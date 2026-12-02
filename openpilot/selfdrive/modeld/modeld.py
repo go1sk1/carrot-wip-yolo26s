@@ -414,6 +414,8 @@ def main(demo=False):
   lat_delay = CP.steerActuatorDelay + .2 + LAT_SMOOTH_SECONDS
   long_delay = CP.longitudinalActuatorDelay + LONG_SMOOTH_SECONDS
   prev_action = log.ModelDataV2.Action()
+  from openpilot.selfdrive.modeld.sidevision_replay import ReplayHook
+  sidevision_replay = ReplayHook.optional(SIMULATION)
 
   from opendbc.car.tesla.values import TeslaFlags
   from opendbc.car.hyundai.values import HyundaiSafetyFlags
@@ -557,6 +559,9 @@ def main(demo=False):
     inference_backend, inference_usbgpu = type(model).__name__, model.usbgpu
 
     if model_output is not None:
+      if sidevision_replay is not None:
+        model_output = sidevision_replay.apply(model_output, meta_main.frame_id, meta_main.timestamp_eof,
+                                              v_ego, lat_action_t, long_action_t, vEgoStopping)
       shadow_payload = model_output.pop('_signal_shadow', None)
       if shadow_payload is not None:
         shadow_client, shadow_sample = shadow_payload
@@ -724,3 +729,4 @@ if __name__ == "__main__":
     main(demo=args.demo)
   except KeyboardInterrupt:
     cloudlog.warning("got SIGINT")
+
