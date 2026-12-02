@@ -8,7 +8,7 @@
 - GET `/api/sidevision/review_status`: 현재 주행 ID와 최신 구간 번호. 대기 상태에서는 이전 주행을 재사용하지 않습니다.
 - GET `/api/sidevision/rlogs?route=<주행>&first=<번호>&last=<번호>`: 최대 5구간의 기록 완료 여부·원본 rlog 크기·SHA256. `.lock`이 있는 구간은 완료로 반환하지 않습니다. 로그 다운로드는 기존 `/api/dashcam/replay-source/<구간>/rlog`를 사용합니다.
 - 두 API는 Params, 주행 설정, 로그 파일을 변경하지 않습니다. 파일 해시는 이벤트 루프 밖에서 계산하고 변경되지 않은 파일은 캐시합니다.
-- Jetson 수집 설치 파일은 [carrot-jetson의 안내](https://github.com/go1sk1/carrot-jetson/blob/sidevision-review/docs/SIDEVISION-LEARNING-KO.md)를 따릅니다. 별도로 설치·시작해야 합니다.
+- Jetson 수집 설치 파일은 [carrot-jetson의 안내](https://github.com/go1sk1/carrot-jetson-yolo26s/blob/sidevision-review/docs/SIDEVISION-LEARNING-KO.md)를 따릅니다. 별도로 설치·시작해야 합니다.
 
 ## 제어 입력 연결 연구
 
