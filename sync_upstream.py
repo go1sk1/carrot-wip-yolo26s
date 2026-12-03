@@ -67,7 +67,15 @@ def sync(api, apply=False):
             records.append({"branch": name, "before": old, "after": sha, "result": result})
         except (urllib.error.HTTPError, RuntimeError) as exc:
             # Do not print response/request headers or credentials.
-            errors.append({"branch": name, "error": str(exc)})
+            message = str(exc)
+            if isinstance(exc, urllib.error.HTTPError):
+                try:
+                    message += ": " + json.loads(exc.read()).get("message", "")
+                except (ValueError, OSError):
+                    pass
+            errors.append({"branch": name, "error": message})
+            if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403):
+                break  # Stop writes on permission denial; never try another API.
     report = {"upstream": UPSTREAM, "target": TARGET, "apply": apply,
               "branches": records, "errors": errors}
     print(json.dumps(report, indent=2))
