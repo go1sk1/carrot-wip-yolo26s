@@ -8,7 +8,7 @@ import urllib.request
 
 UPSTREAM = "ajouatom/openpilot"
 TARGET = "go1sk1/carrot-wip-yolo26s"
-PROTECTED = ("sidevision", "baseline-", "sync-maintenance")
+SYNC_BRANCHES = frozenset({"carrot", "carrot-wip"})
 API = "https://api.github.com"
 
 class Api:
@@ -41,8 +41,7 @@ def sync(api, apply=False):
     target = api.branches(TARGET)
     records, errors = [], []
     for name, sha in sorted(upstream.items()):
-        if name.startswith(PROTECTED):
-            records.append({"branch": name, "result": "protected"})
+        if name not in SYNC_BRANCHES:
             continue
         old = target.get(name)
         result = "unchanged"
@@ -77,7 +76,7 @@ def sync(api, apply=False):
             if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403):
                 break  # Stop writes on permission denial; never try another API.
     report = {"upstream": UPSTREAM, "target": TARGET, "apply": apply,
-              "branches": records, "errors": errors}
+              "allowed_branches": sorted(SYNC_BRANCHES), "branches": records, "errors": errors}
     print(json.dumps(report, indent=2))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

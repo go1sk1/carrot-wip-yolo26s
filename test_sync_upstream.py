@@ -47,10 +47,19 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.run_sync(api), 1)
         self.assertEqual(api.writes, [])
 
-    def test_namespaced_branch_is_encoded(self):
+    def test_namespaced_branch_is_not_synced(self):
         api = FakeApi({"user/carrot-wip": "new"}, {"user/carrot-wip": "old"})
         self.assertEqual(self.run_sync(api), 0)
-        self.assertIn("user%2Fcarrot-wip", api.writes[0][1])
+        self.assertEqual(api.writes, [])
+
+    def test_only_exact_two_branch_names_are_written(self):
+        source = {name: "new" for name in (
+            "carrot", "carrot-wip", "carrot-experiment", "carrot-wip-test",
+            "apilot-c2", "c3-wip", "someone/carrot", "sidevision-review")}
+        api = FakeApi(source, {})
+        self.assertEqual(self.run_sync(api), 0)
+        self.assertEqual([w[2]["ref"] for w in api.writes],
+                         ["refs/heads/carrot", "refs/heads/carrot-wip"])
 
     def test_dry_run_does_not_write(self):
         api = FakeApi({"carrot": "new"}, {})
