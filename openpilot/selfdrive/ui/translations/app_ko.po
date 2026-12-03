@@ -1567,3 +1567,40 @@ msgstr "전방 안전 시스템 오류: 차량을 점검하세요"
 
 msgid "comma Connect is disabled"
 msgstr "comma Connect가 꺼져 있습니다"
+
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Jetson Viewer"
+msgstr "젯슨 인식 화면"
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Scan a QR code to open the Jetson recognition screen on your phone."
+msgstr "QR코드를 스캔해 휴대폰에서 젯슨 인식 화면을 엽니다."
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Finding the Jetson viewer..."
+msgstr "젯슨 인식 화면 찾는 중..."
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Update the Jetson viewer app\nand check the USB connection."
+msgstr "젯슨 앱을 업데이트하고\nUSB 연결을 확인해 주세요."
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Jetson connection lost.\nWaiting for a new address..."
+msgstr "젯슨 연결이 끊겼습니다.\n새 주소를 기다리는 중..."
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Connect Jetson to your\nphone hotspot or Wi-Fi."
+msgstr "젯슨을 휴대폰 핫스팟이나\nWi-Fi에 연결해 주세요."
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Checking the connection.\nPlease wait a moment."
+msgstr "연결을 확인하고 있습니다.\n잠시 기다려 주세요."
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Scan with your phone camera.\nUse the same hotspot or Wi-Fi."
+msgstr "휴대폰 카메라로 스캔하세요.\n같은 핫스팟·Wi-Fi를 사용하세요."
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Next address"
+msgstr "다른 주소"

@@ -1514,3 +1514,40 @@ msgstr "Driver camera unavailable"
 #: openpilot/selfdrive/selfdrived/events.py
 msgid "Monitoring driver controls"
 msgstr "Monitoring driver controls"
+
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Jetson Viewer"
+msgstr "Jetson Viewer"
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Scan a QR code to open the Jetson recognition screen on your phone."
+msgstr "Scan a QR code to open the Jetson recognition screen on your phone."
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Finding the Jetson viewer..."
+msgstr "Finding the Jetson viewer..."
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Update the Jetson viewer app\nand check the USB connection."
+msgstr "Update the Jetson viewer app\nand check the USB connection."
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Jetson connection lost.\nWaiting for a new address..."
+msgstr "Jetson connection lost.\nWaiting for a new address..."
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Connect Jetson to your\nphone hotspot or Wi-Fi."
+msgstr "Connect Jetson to your\nphone hotspot or Wi-Fi."
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Checking the connection.\nPlease wait a moment."
+msgstr "Checking the connection.\nPlease wait a moment."
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Scan with your phone camera.\nUse the same hotspot or Wi-Fi."
+msgstr "Scan with your phone camera.\nUse the same hotspot or Wi-Fi."
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Next address"
+msgstr "Next address"

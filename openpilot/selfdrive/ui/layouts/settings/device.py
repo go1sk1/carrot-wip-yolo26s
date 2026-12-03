@@ -57,6 +57,9 @@ class DeviceLayout(Widget):
       text_item(lambda: tr("Dongle ID"), self._params.get("DongleId") or (lambda: tr("N/A"))),
       text_item(lambda: tr("Serial"), self._params.get("HardwareSerial") or (lambda: tr("N/A"))),
       self._pair_device_btn,
+      button_item(lambda: tr("Jetson Viewer"), "QR",
+                  lambda: tr("Scan a QR code to open the Jetson recognition screen on your phone."),
+                  callback=self._open_jetson_viewer, enabled=ui_state.is_offroad),
       button_item(lambda: tr("Driver Camera"), lambda: tr("PREVIEW"), lambda: tr(DESCRIPTIONS['driver_camera']),
                   callback=lambda: gui_app.push_widget(DriverCameraDialog()), enabled=ui_state.is_offroad),
       self._reset_calib_btn,
@@ -71,6 +74,11 @@ class DeviceLayout(Widget):
   def _offroad_transition(self):
     self._power_off_btn.action_item.right_button.set_visible(ui_state.is_offroad())
     self._update_device_position()
+
+  def _open_jetson_viewer(self):
+    if ui_state.is_offroad():
+      from openpilot.selfdrive.ui.widgets.jetson_viewer_dialog import JetsonViewerDialog
+      gui_app.push_widget(JetsonViewerDialog())
 
   def show_event(self):
     super().show_event()
@@ -208,3 +216,4 @@ class DeviceLayout(Widget):
     if not self._training_guide:
       self._training_guide = TrainingGuide()
     gui_app.push_widget(self._training_guide)
+

@@ -1516,3 +1516,40 @@ msgstr ""
 #: openpilot/selfdrive/selfdrived/events.py
 msgid "Park safely before rebooting your device"
 msgstr ""
+
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Jetson Viewer"
+msgstr ""
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Scan a QR code to open the Jetson recognition screen on your phone."
+msgstr ""
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Finding the Jetson viewer..."
+msgstr ""
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Update the Jetson viewer app\nand check the USB connection."
+msgstr ""
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Jetson connection lost.\nWaiting for a new address..."
+msgstr ""
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Connect Jetson to your\nphone hotspot or Wi-Fi."
+msgstr ""
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Checking the connection.\nPlease wait a moment."
+msgstr ""
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Scan with your phone camera.\nUse the same hotspot or Wi-Fi."
+msgstr ""
+
+#: openpilot/selfdrive/ui/widgets/jetson_viewer_dialog.py
+msgid "Next address"
+msgstr ""

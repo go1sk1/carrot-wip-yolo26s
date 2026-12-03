@@ -50,6 +50,15 @@ See [Carrot Web](https://github.com/ajouatom/openpilot/wiki/Guide-Carrot-Web) fo
 
 On a fresh install, `Tools > Web Settings > Layout` starts with **Area 1 full screen** in both orientations: Area 1 is **Carrot Vision** and Area 2 is **Carrot Navi**. **Default** restores both orientations to Area 1 full screen with Carrot Vision in Area 1 and Carrot Navi in Area 2. See [Carrot Web layout](carrot-web.md#layout) for the per-screen details.
 
+### Connect to the Jetson viewer with a QR code
+
+On `sidevision-review`, open **Settings → Device → Jetson Viewer → QR** while comma is on its ignition-off screen. Scan the code with your phone camera to open Jetson's object, road and lane recognition viewer. The phone and Jetson must use the same Wi-Fi or phone hotspot. The QR dialog closes when comma goes onroad.
+
+Both comma and Jetson need the QR-support update. Jetson advertises its current Wi-Fi address; comma's own IP, USB addresses and Ethernet addresses are not used in the code. An open QR updates when the Wi-Fi address changes and disappears when connection information expires. Use **Next address** if more than one Wi-Fi address is available. The dialog closes automatically after 60 seconds.
+
+The button only displays a connection link. It does not start model preparation, video capture, training or vehicle control, or change their settings. A viewer awaiting model preparation will show that same state on the phone.
+
+
 ## Using the Settings screen
 
 Carrot Web provides:
@@ -574,3 +583,4 @@ Manual indication projects 0.3s of measured boundary approach, advancing the cen
 After confirmed turn entry, the TBT indicator ends its hold as the wheel returns within ±20 degrees while moving, without waiting for the remaining 30m. Pre-turn traffic-light waits remain held; see [lane changes](lane-change.md) for the entry conditions.
 
 The ATC right lane-change distance uses 0m for off and 50m steps up to 500m. The former ON setting migrates to 250m at restart.
+
