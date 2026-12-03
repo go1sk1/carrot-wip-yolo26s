@@ -1,0 +1,163 @@
+"""Receive-only exact-frame context for Jetson parallel-decision research.
+
+No publisher, Params writes, model replacement, control request, or CAN access.
+Subscriptions run only while a viewer requests context, in one event-loop task.
+"""
+import asyncio
+from collections import OrderedDict, deque
+from contextlib import suppress
+import json
+import math
+import time
+import uuid
+
+SCHEMA = 'sidevision-shadow-context-v1'
+SERVICES = ('carState', 'roadCameraState', 'liveCalibration', 'modelV2')
+GROUPS = ('position', 'velocity', 'acceleration', 'orientation', 'orientationRate')
+
+
+class ContextCache:
+  def __init__(self):
+    self.epoch = uuid.uuid4().hex
+    self.route = None
+    self.models = OrderedDict()
+    self.cameras = OrderedDict()
+    self.cars = deque(maxlen=300)
+    self.calibration = deque(maxlen=40)
+    self.last_request = -1e9
+    self.error = None
+    self.polls = 0
+
+  def reset(self, route=None):
+    self.models.clear(); self.cameras.clear(); self.cars.clear(); self.calibration.clear()
+    self.route = route
+    self.epoch = uuid.uuid4().hex
+
+  def add(self, service, mono, valid, value):
+    item = {'mono':int(mono), 'valid':bool(valid), 'value':value}
+    if service == 'carState':target = self.cars
+    elif service == 'liveCalibration':target = self.calibration
+    else:
+      target = self.models if service == 'modelV2' else self.cameras
+      fid = int(value['frameId'])
+      # Newest invalid samples overwrite old ones; a frame is never repaired.
+      target[fid] = item
+      target.move_to_end(fid)
+      while len(target) > 160:target.popitem(last=False)
+      return
+    if target and mono <= target[-1]['mono']:
+      if mono == target[-1]['mono']:target.pop()
+      else:target.clear()
+    target.append(item)
+
+  @staticmethod
+  def preceding(rows, timestamp):
+    return next((item for item in reversed(rows) if item['mono'] <= timestamp), None)
+
+  def snapshot(self, frame_id, now_ns):
+    result = {'schema':SCHEMA, 'vehicle_control_enabled':False, 'epoch':self.epoch,
+              'route_id':self.route, 'source_now_ns':int(now_ns), 'frame_id':frame_id,
+              'available':False, 'reason':self.error or 'exact_frame_unavailable'}
+    m, camera = self.models.get(frame_id), self.cameras.get(frame_id)
+    if not m or not camera:return result
+    timestamp = int(camera['value']['timestampEof'])
+    if abs(int(m['value']['timestampEof'])-timestamp) > 1_000_000:
+      return {**result,'reason':'camera_model_timestamp_mismatch'}
+    car = self.preceding(self.cars, timestamp)
+    cal = self.preceding(self.calibration, timestamp)
+    if not car or not cal:return {**result,'reason':'preceding_context_unavailable'}
+    if not all(item['valid'] for item in (m,camera,car,cal)):
+      return {**result,'reason':'invalid_source_message'}
+    if not 0 <= now_ns-timestamp <= 700_000_000:
+      return {**result,'reason':'stale_or_future_frame'}
+    if not 0 <= m['mono']-timestamp <= 250_000_000 or timestamp-car['mono'] > 100_000_000:
+      return {**result,'reason':'stale_or_future_context'}
+    if timestamp-cal['mono'] > 1_000_000_000:
+      return {**result,'reason':'stale_calibration'}
+    cv = cal['value']
+    if cv.get('calStatus') != 'calibrated':return {**result,'reason':'calibration_not_valid'}
+    rpy, heights = cv.get('rpyCalib',[]), cv.get('height',[])
+    if (len(rpy)!=3 or len(heights)!=1 or not all(math.isfinite(x) and abs(x)<.3 for x in rpy)
+        or not math.isfinite(heights[0]) or not .5<=heights[0]<=2.5):
+      return {**result,'reason':'invalid_calibration'}
+    model = {k:m['value'][k] for k in (*GROUPS,'action')}
+    model.update(mono=m['mono'],timestamp=timestamp)
+    result.update(available=True,reason='exact_frame',timestamp_ns=timestamp,
+      source_frame_age_ms=(now_ns-timestamp)/1e6,
+      source_valid={s:True for s in SERVICES},
+      state={'frame_id':frame_id,'timestamp':timestamp,'model':model,'car':car['value'],
+             'alignment':{'model':'same_frame','model_publish_delay_ms':(m['mono']-timestamp)/1e6,
+                          'car_age_ms':(timestamp-car['mono'])/1e6}},
+      calibration={'valid':True,'rpy':rpy,'height_m':heights[0],
+                   'calibration_mono_ns':cal['mono'],'sensor':camera['value'].get('sensor')})
+    return result
+
+
+def compact(service, value):
+  if service == 'carState':
+    return {k:getattr(value,k) for k in ('vEgo','aEgo','steeringAngleDeg','brakePressed','gasPressed','leftBlinker','rightBlinker')}
+  if service == 'roadCameraState':
+    return {'frameId':int(value.frameId),'timestampEof':int(value.timestampEof),'sensor':str(value.sensor)}
+  if service == 'liveCalibration':
+    return {'calStatus':str(value.calStatus),'rpyCalib':list(value.rpyCalib),'height':list(value.height)}
+  result = {'frameId':int(value.frameId),'timestampEof':int(value.timestampEof),'action':value.action.to_dict()}
+  result.update({k:getattr(value,k).to_dict() for k in GROUPS})
+  return result
+
+
+async def collect(app, cache):
+  sm = None
+  while True:
+    try:
+      if time.monotonic()-cache.last_request > 5:
+        if sm is not None:
+          sm = None;cache.reset()
+        await asyncio.sleep(.1);continue
+      params = app.get('params')
+      if params is None or not params.get_bool('IsOnroad'):
+        if cache.models:cache.reset()
+        cache.error = 'comma_offroad'
+        await asyncio.sleep(.1);continue
+      route = params.get('CurrentRoute')
+      if isinstance(route,bytes):route=route.decode('utf-8',errors='replace')
+      if route != cache.route:cache.reset(route)
+      if sm is None:
+        from openpilot.cereal import messaging
+        sm = messaging.SubMaster(list(SERVICES))
+      sm.update(0)
+      for service in SERVICES:
+        if sm.updated[service]:
+          cache.add(service,int(sm.logMonoTime[service]),bool(sm.valid[service]),compact(service,sm[service]))
+      cache.polls += 1;cache.error = None
+      await asyncio.sleep(.015)
+    except asyncio.CancelledError:raise
+    except Exception as exc:
+      cache.reset();cache.error = type(exc).__name__+': '+str(exc)[:150]
+      sm = None
+      await asyncio.sleep(1)
+
+
+async def lifecycle(app):
+  cache = ContextCache();app['sidevision_shadow_cache']=cache
+  task = asyncio.create_task(collect(app,cache))
+  yield
+  task.cancel()
+  with suppress(asyncio.CancelledError):await task
+
+
+async def context(request):
+  from aiohttp import web
+  cache = request.app['sidevision_shadow_cache']
+  cache.last_request = time.monotonic()
+  try:
+    fid = int(request.query.get('frame_id','-1'))
+    if not -1 <= fid <= 0xffffffff:raise ValueError('invalid_frame_id')
+    result = cache.snapshot(fid,time.monotonic_ns())
+    return web.json_response(result,dumps=lambda d:json.dumps(d,allow_nan=False),headers={'Cache-Control':'no-store'})
+  except (ValueError,TypeError,KeyError) as exc:
+    return web.json_response({'schema':SCHEMA,'available':False,'reason':str(exc)[:150]},status=400)
+
+
+def register(app):
+  app.cleanup_ctx.append(lifecycle)
+  app.router.add_get('/api/sidevision/shadow_context',context)
