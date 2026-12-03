@@ -1,6 +1,8 @@
 # 당근 브랜치와 Sidevision
 
-이 기본 브랜치 `sync-maintenance`는 GitHub 자동 동기화 관리 전용입니다.
+> 상태 (2026-12-03): 자동 동기화는 아직 활성화되지 않았습니다. 최초 실행에서 GitHub가 일부 원본 브랜치의 갱신을 HTTP 403 `Resource not accessible by integration`으로 거절했습니다. 반복 실패를 막기 위해 워크플로를 비활성화했고 저장소 기본 브랜치는 carrot-wip으로 복원했습니다. 별도 권한을 승인·설정하고 실제 전체 동기화 성공을 확인하기 전에는 완료로 간주하지 마세요.
+
+이 관리 브랜치 `sync-maintenance`는 GitHub 자동 동기화 관리 전용입니다.
 장치 설치 대상으로 선택하지 마세요.
 
 ## 장치에서 선택할 브랜치
@@ -12,7 +14,7 @@
 
 ## 자동 동기화
 
-`Sync upstream branches`가 매시간 17분(UTC 기준, 한국에서도 매시간 17분)에 실행됩니다.
+활성화 후 `Sync upstream branches`가 매시간 17분(UTC 기준, 한국에서도 매시간 17분)에 실행됩니다.
 GitHub 상황에 따라 실행이 지연될 수 있습니다. Actions에서 수동 실행할 수도 있습니다.
 
 원본의 모든 공개 브랜치를 조회해 새 브랜치를 만들고 fast-forward 업데이트합니다.
