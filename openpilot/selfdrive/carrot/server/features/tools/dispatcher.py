@@ -270,6 +270,35 @@ def _needs_repo_lock(action: str, body: dict) -> bool:
   )
 
 
+def _checkout_remote(body: dict, known_remotes: list[str]) -> tuple[str, str] | None:
+  """Only a selected remote branch needs a network fetch; local branches do not."""
+  branch = str(body.get("branch") or "").strip()
+  kind = str(body.get("kind") or "").strip()
+  if kind == "local":
+    return None
+  if kind == "remote":
+    remote = str(body.get("remote") or "").strip()
+    name = str(body.get("name") or "").strip()
+    if not remote or not name:
+      raise ValueError("missing remote branch info")
+    if remote not in known_remotes:
+      raise ValueError(f"unknown remote: {remote}")
+    return remote, name
+  if kind:
+    raise ValueError(f"unknown branch kind: {kind}")
+  for remote in sorted(known_remotes, key=len, reverse=True):
+    if branch.startswith(f"{remote}/"):
+      return remote, branch[len(remote) + 1:]
+  return None
+
+
+def _checkout_fetch_args(remote: str, name: str) -> list[str]:
+  # An explicit refspec avoids unrelated branches, tags, and submodules. The
+  # selected name is validated with check-ref-format before this command runs.
+  return ["git", "fetch", "--no-tags", "--no-recurse-submodules", "--", remote,
+          f"+refs/heads/{name}:refs/remotes/{remote}/{name}"]
+
+
 async def run_tool_job(job: Dict[str, Any]) -> None:
   if not _needs_repo_lock(normalize_action(job.get("action")), job.get("payload") or {}):
     return await _run_tool_job(job)
@@ -367,7 +396,6 @@ async def _run_tool_job(job: Dict[str, Any]) -> None:
       branch = (body.get("branch") or "").strip()
       kind = str(body.get("kind") or "").strip()
       item_name = str(body.get("name") or "").strip()
-      item_remote = str(body.get("remote") or "").strip()
       if not branch and not item_name:
         jobs.finish(
           job,
@@ -378,61 +406,37 @@ async def _run_tool_job(job: Dict[str, Any]) -> None:
         )
         return
 
-      jobs.progress(job, message="fetch --all --prune", current=1, total=2)
-      rc_fetch = await jobs.stream_exec(job, ["git", "fetch", "--all", "--prune"], cwd=repo_dir, timeout=180)
-      if rc_fetch != 0:
-        jobs.finish(job, ok=False, result=jobs.result_from_log(job, rc_fetch))
-        return
-
-      jobs.progress(job, message=f"switch {branch}", current=2, total=2)
-
       rc_remotes, remotes_out = await jobs.capture_exec(["git", "remote"], cwd=repo_dir, timeout=30)
       known_remotes = remotes_out.split() if rc_remotes == 0 else ["origin"]
-
-      summary_branch = branch
-      if kind == "local":
-        local_branch = item_name or branch
-        summary_branch = local_branch
-        script = f"git switch {shlex.quote(local_branch)}"
-      elif kind == "remote":
-        if not item_remote or not item_name:
-          jobs.finish(job, ok=False, result={"ok": False, "error": "missing remote branch info"}, error="missing remote branch info")
+      selected = _checkout_remote(body, known_remotes)
+      if selected is None and not kind and "origin" in known_remotes:
+        rc_local, _ = await jobs.capture_exec(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=repo_dir, timeout=10)
+        if rc_local != 0:
+          selected = "origin", branch
+      if selected is not None:
+        remote, name = selected
+        rc_ref, _ = await jobs.capture_exec(["git", "check-ref-format", f"refs/heads/{name}"], cwd=repo_dir, timeout=10)
+        if rc_ref != 0:
+          jobs.finish(job, ok=False, error="invalid remote branch name", result={"ok": False, "error": "invalid remote branch name"})
           return
-        if item_remote not in known_remotes:
-          jobs.finish(job, ok=False, result={"ok": False, "error": f"unknown remote: {item_remote}"}, error=f"unknown remote: {item_remote}")
+        jobs.progress(job, message=f"fetch {remote}/{name}", current=1, total=2)
+        rc_fetch = await jobs.stream_exec(job, _checkout_fetch_args(remote, name), cwd=repo_dir, timeout=180)
+        if rc_fetch != 0:
+          jobs.finish(job, ok=False, result=jobs.result_from_log(job, rc_fetch))
           return
-        branch = f"{item_remote}/{item_name}"
-        local_branch = item_name
-        summary_branch = local_branch
-        script = (
-          f"if git show-ref --verify --quiet {shlex.quote(f'refs/heads/{local_branch}')}; "
-          f"then git switch {shlex.quote(local_branch)}; "
-          f"else git switch -c {shlex.quote(local_branch)} --track {shlex.quote(branch)}; fi"
-        )
-      else:
-        # Backward compatibility for older clients that only send a branch string.
-        remote_prefix = None
-        for r in known_remotes:
-          if branch.startswith(f"{r}/"):
-            remote_prefix = r
-            break
+      jobs.progress(job, message=f"switch {branch}", current=2, total=2)
 
-        if remote_prefix is not None:
-          local_branch = branch[len(remote_prefix) + 1:]
-          summary_branch = local_branch
-          script = (
-            f"if git show-ref --verify --quiet {shlex.quote(f'refs/heads/{local_branch}')}; "
-            f"then git switch {shlex.quote(local_branch)}; "
-            f"else git switch -c {shlex.quote(local_branch)} --track {shlex.quote(branch)}; fi"
-          )
-        else:
-          summary_branch = branch
-          script = (
-            f"git switch {shlex.quote(branch)} || "
-            f"git switch -c {shlex.quote(branch)} --track {shlex.quote(f'origin/{branch}')}"
-          )
-      rc = await jobs.stream_exec(job, ["bash", "-lc", script], cwd=repo_dir, timeout=180)
-      jobs.finish(job, ok=rc == 0, result=jobs.result_from_log(job, rc, summary_key="git_result_checkout_done", summary_vars={"branch": summary_branch}))
+      local_branch = selected[1] if selected else ((item_name or branch) if kind == "local" else branch)
+      command = ["git", "switch", local_branch]
+      if selected:
+        rc_exists, _ = await jobs.capture_exec(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{local_branch}"], cwd=repo_dir, timeout=10)
+        if rc_exists != 0:
+          command = ["git", "switch", "-c", local_branch, "--track", f"{selected[0]}/{local_branch}"]
+      rc = await jobs.stream_exec(job, command, cwd=repo_dir, timeout=180)
+      if rc != 0 and not kind and selected is None:
+        # Older clients can request an existing origin ref without its prefix.
+        rc = await jobs.stream_exec(job, ["git", "switch", "-c", local_branch, "--track", f"origin/{local_branch}"], cwd=repo_dir, timeout=180)
+      jobs.finish(job, ok=rc == 0, result=jobs.result_from_log(job, rc, summary_key="git_result_checkout_done", summary_vars={"branch": local_branch}))
       return
 
     if action == "git_remote_set":
@@ -453,13 +457,9 @@ async def _run_tool_job(job: Dict[str, Any]) -> None:
       return
 
     if action == "git_branch_list":
-      jobs.progress(job, message="fetch --all --prune", current=1, total=2)
-      rc_fetch = await jobs.stream_exec(job, ["git", "fetch", "--all", "--prune"], cwd=repo_dir, timeout=180)
-      if rc_fetch != 0:
-        jobs.finish(job, ok=False, result=jobs.result_from_log(job, rc_fetch))
-        return
-
-      jobs.progress(job, message="git refs", current=2, total=2)
+      # Opening a picker must not download every model branch from every remote.
+      # The existing checkout lock still protects this consistent local snapshot.
+      jobs.progress(job, message="git refs", current=1, total=1)
       rc_local, local_refs_out = await jobs.capture_exec(
         ["git", "for-each-ref", "--format=%(refname:short)", "refs/heads"],
         cwd=repo_dir,
@@ -504,6 +504,7 @@ async def _run_tool_job(job: Dict[str, Any]) -> None:
         "branch_items": branch_items,
         "current_branch": current_branch,
         "fetch": (job.get("log") or "").strip(),
+        "cached_branches": True,
         "device_type": HARDWARE.get_device_type(),
         "branch_prefix": jobs.get_branch_prefix(),
         "remotes": remotes,
@@ -894,8 +895,8 @@ async def _dispatch_sync(request: web.Request, body: Dict[str, Any]) -> web.Resp
     error, error_code = action_error
     return web.json_response({"ok": False, "error": error, "error_code": error_code}, status=400)
 
-  def run(cmd: List[str], cwd: Optional[str] = None) -> Tuple[int, str]:
-    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, **child_lock_kwargs())
+  def run(cmd: List[str], cwd: Optional[str] = None, timeout: float | None = None) -> Tuple[int, str]:
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, **child_lock_kwargs())
     out = (p.stdout or "") + (("\n" + p.stderr) if p.stderr else "")
     return p.returncode, out.strip()
 
@@ -955,12 +956,21 @@ async def _dispatch_sync(request: web.Request, body: Dict[str, Any]) -> web.Resp
       if not branch and not item_name:
         return web.json_response({"ok": False, "error": "missing branch"}, status=400)
 
-      rc_fetch, out_fetch = run(["git", "fetch", "--all", "--prune"], cwd=REPO_DIR)
-      if rc_fetch != 0:
-        return web.json_response({"ok": False, "rc": rc_fetch, "out": out_fetch})
-
       rc_remotes, out_remotes = run(["git", "remote"], cwd=REPO_DIR)
       known_remotes = out_remotes.split() if rc_remotes == 0 else ["origin"]
+      selected = _checkout_remote(body, known_remotes)
+      if selected is None and not kind and "origin" in known_remotes:
+        rc_local, _ = run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=REPO_DIR)
+        if rc_local != 0:
+          selected = "origin", branch
+      if selected is not None:
+        remote, name = selected
+        rc_ref, _ = run(["git", "check-ref-format", f"refs/heads/{name}"], cwd=REPO_DIR)
+        if rc_ref != 0:
+          return web.json_response({"ok": False, "error": "invalid remote branch name"}, status=400)
+        rc_fetch, out_fetch = await run_locked_thread(run, _checkout_fetch_args(remote, name), cwd=REPO_DIR, timeout=180)
+        if rc_fetch != 0:
+          return web.json_response({"ok": False, "rc": rc_fetch, "out": out_fetch})
       remote_prefix = None
       for remote in known_remotes:
         if branch.startswith(f"{remote}/"):
@@ -1013,10 +1023,6 @@ async def _dispatch_sync(request: web.Request, body: Dict[str, Any]) -> web.Resp
         return web.json_response({"ok": False, "error": str(e)}, status=500)
 
     if action == "git_branch_list":
-      rc0, out0 = run(["git", "fetch", "--all", "--prune"], cwd=REPO_DIR)
-      if rc0 != 0:
-        return web.json_response({"ok": False, "rc": rc0, "out": out0})
-
       rc_local, out_local = run(
         ["git", "for-each-ref", "--format=%(refname:short)", "refs/heads"],
         cwd=REPO_DIR
@@ -1026,7 +1032,7 @@ async def _dispatch_sync(request: web.Request, body: Dict[str, Any]) -> web.Resp
         cwd=REPO_DIR
       )
       if rc_local != 0 or rc_remote != 0:
-        merged = (out0 + "\n\n" + out_local + "\n" + out_remote).strip()
+        merged = (out_local + "\n" + out_remote).strip()
         return web.json_response({"ok": False, "rc": rc_local if rc_local != 0 else rc_remote, "out": merged})
 
       rc_current, out_current = run(["git", "branch", "--show-current"], cwd=REPO_DIR)
@@ -1046,7 +1052,8 @@ async def _dispatch_sync(request: web.Request, body: Dict[str, Any]) -> web.Resp
         "branches": branches,
         "branch_items": branch_items,
         "current_branch": current_branch,
-        "fetch": out0.strip(),
+        "fetch": "",
+        "cached_branches": True,
         "device_type": HARDWARE.get_device_type(),
         "branch_prefix": jobs.get_branch_prefix(),
         "remotes": remotes,

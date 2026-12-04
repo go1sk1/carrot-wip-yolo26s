@@ -370,6 +370,82 @@ def add_other_model(device):
 
 
 @pytest.mark.parametrize("api", ["job", "sync"])
+def test_branch_picker_reads_cached_refs_without_fetching_remotes(web_dispatcher, api):
+  dispatcher, device, commands = web_dispatcher
+  git(device, "remote", "add", "carrot-upstream", str(device / "unreachable.git"))
+  git(device, "remote", "set-url", "origin", str(device / "also-unreachable.git"))
+  before = (device / ".git/config").read_bytes()
+  head = git(device, "rev-parse", "HEAD")
+  result = dispatch(dispatcher, api, "git_branch_list")
+  assert result["ok"], result
+  assert result["cached_branches"] is True
+  assert "origin/carrot-wip" in result["branches"]
+  assert result["current_branch"] == "carrot-wip"
+  assert not any(cmd[:2] == ["git", "fetch"] for cmd in commands)
+  assert (device / ".git/config").read_bytes() == before
+  assert git(device, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+def test_branch_picker_still_honors_checkout_lock(web_dispatcher, api):
+  from openpilot.common.repo_update import repo_lock
+  dispatcher, _, commands = web_dispatcher
+  with repo_lock():
+    result = dispatch(dispatcher, api, "git_branch_list")
+  assert not result["ok"] and result["error_code"] == "GIT_BUSY"
+  assert commands == []
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+@pytest.mark.parametrize("selection", ["remote", "legacy-prefixed", "legacy-bare"])
+def test_checkout_fetches_only_selected_branch_despite_unreachable_remote(web_dispatcher, api, selection):
+  dispatcher, device, commands = web_dispatcher
+  add_other_model(device)
+  git(device, "remote", "add", "carrot-upstream", str(device / "unreachable.git"))
+  payload = {"branch": "origin/carrot-other"}
+  if selection == "remote":
+    payload.update(kind="remote", remote="origin", name="carrot-other")
+  elif selection == "legacy-bare":
+    payload["branch"] = "carrot-other"
+  (device / "keep-untracked.txt").write_text("user data\n")
+  result = dispatch(dispatcher, api, "git_checkout", **payload)
+  assert result["ok"], result
+  assert git(device, "branch", "--show-current") == "carrot-other"
+  assert git(device, "rev-parse", "HEAD") == git(device.parent / "origin.git", "rev-parse", "carrot-other")
+  assert (device / "keep-untracked.txt").read_text() == "user data\n"
+  fetches = [cmd for cmd in commands if cmd[:2] == ["git", "fetch"]]
+  assert fetches == [["git", "fetch", "--no-tags", "--no-recurse-submodules", "--", "origin",
+                      "+refs/heads/carrot-other:refs/remotes/origin/carrot-other"]]
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+def test_local_checkout_works_without_any_remote_connection(web_dispatcher, api):
+  dispatcher, device, commands = web_dispatcher
+  git(device, "branch", "saved-local", "HEAD")
+  git(device, "remote", "set-url", "origin", str(device / "unreachable.git"))
+  result = dispatch(dispatcher, api, "git_checkout", kind="local", name="saved-local")
+  assert result["ok"], result
+  assert git(device, "branch", "--show-current") == "saved-local"
+  assert not any(cmd[:2] == ["git", "fetch"] for cmd in commands)
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+@pytest.mark.parametrize("failure", ["missing-branch", "invalid-ref", "unknown-remote"])
+def test_failed_selected_fetch_never_switches_branch(web_dispatcher, api, failure):
+  dispatcher, device, commands = web_dispatcher
+  before = git(device, "rev-parse", "HEAD")
+  name = "missing-branch" if failure != "invalid-ref" else "carrot-wip:refs/heads/injected"
+  remote = "not-configured" if failure == "unknown-remote" else "origin"
+  result = dispatch(dispatcher, api, "git_checkout", kind="remote", remote=remote, name=name)
+  assert not result["ok"], result
+  assert git(device, "rev-parse", "HEAD") == before
+  assert git(device, "branch", "--show-current") == "carrot-wip"
+  assert not any(cmd[:2] == ["git", "switch"] for cmd in commands)
+  if failure != "missing-branch":
+    assert not any(cmd[:2] == ["git", "fetch"] for cmd in commands)
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
 @pytest.mark.parametrize("duplicate_tracking", [False, True])
 def test_pull_applies_only_selected_model_despite_multiple_fetch_heads(web_dispatcher, monkeypatch, api, duplicate_tracking):
   dispatcher, device, commands = web_dispatcher
