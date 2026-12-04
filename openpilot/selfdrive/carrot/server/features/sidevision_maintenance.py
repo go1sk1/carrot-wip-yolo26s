@@ -9,8 +9,10 @@ import re
 import time
 
 SCHEMA = 'sidevision-maintenance-v1'
+REVISION = '2026.12.04.2'
+ACQUIRE_SECONDS = .1
 FIELDS = {
-  'carState': ('vEgo', 'standstill', 'gasPressed'),
+  'carState': ('vEgo', 'standstill', 'gasPressed', 'canValid', 'canTimeout'),
   'selfdriveState': ('enabled', 'active'),
   'carControl': ('enabled', 'latActive', 'longActive'),
 }
@@ -22,7 +24,7 @@ def snapshot(broker, nonce, clock=time.monotonic):
   if params is not None:
     device = {'is_offroad': params.get_bool('IsOffroad'), 'is_onroad': params.get_bool('IsOnroad')}
   now = clock()
-  result = {'schema': SCHEMA, 'nonce': nonce, 'device': device,
+  result = {'schema': SCHEMA, 'nonce': nonce, 'device': device, 'revision': REVISION,
             'source_now_ns': int(now * 1e9), 'services': {}}
   if device == {'is_offroad': True, 'is_onroad': False}:
     return result
@@ -43,6 +45,7 @@ def snapshot(broker, nonce, clock=time.monotonic):
         value = None
       values[field] = value
     result['services'][name] = {
+      'subscribed': message is not None,
       'seen': bool(sm.seen.get(name, False)), 'valid': bool(sm.valid.get(name, False)),
       'alive': bool(sm.alive.get(name, False)), 'receive_age_ms': age(received),
       'event_age_ms': age(event / 1e9) if type(event) is int and event > 0 else None,
@@ -51,9 +54,48 @@ def snapshot(broker, nonce, clock=time.monotonic):
   return result
 
 
-def poll_snapshot(broker, nonce):
-  broker.poll(0)
-  return snapshot(broker, nonce)
+def freshness_failures(result):
+  """Diagnostics only. Preserve the client's original flags and 250 ms limit."""
+  failures = {}
+  for name in FIELDS:
+    row = result.get('services', {}).get(name, {})
+    reasons = [key for key in ('subscribed', 'seen', 'valid', 'alive') if row.get(key) is not True]
+    for key in ('receive_age_ms', 'event_age_ms'):
+      value = row.get(key)
+      if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value < 250:
+        reasons.append(key)
+    if reasons:
+      failures[name] = reasons
+  return failures
+
+
+def poll_snapshot(broker, nonce, clock=time.monotonic, sleep=time.sleep):
+  """Read the existing subscriptions, without HUD/route serialization or cache.
+
+  The first nonblocking poll may precede one of the three publishers. Allow a
+  bounded acquisition interval; never manufacture health or reuse an old reply.
+  The caller holds the same broker lock used by the other HTTP readers.
+  """
+  start = clock()
+  attempts = 0
+  while True:
+    broker.sm.update(0)
+    result = snapshot(broker, nonce, clock)
+    attempts += 1
+    mode = result['device']
+    failures = freshness_failures(result) if mode == {'is_offroad': False, 'is_onroad': True} else {}
+    rows = result['services'].values()
+    # A missing subscription needs a comma software fix, and a received invalid
+    # CAN/control message must be reported immediately, not hidden by retries.
+    invalid = any(row['subscribed'] is not True or (row['seen'] is True and (
+      row['valid'] is not True or any(type(row[key]) in (int, float) and row[key] < 0
+                                     for key in ('receive_age_ms', 'event_age_ms')))) for row in rows)
+    elapsed = clock() - start
+    if not failures or invalid or elapsed >= ACQUIRE_SECONDS or attempts >= 21:
+      result['freshness_failures'] = failures
+      result['acquisition'] = {'attempts': attempts, 'elapsed_ms': max(0., elapsed * 1000)}
+      return result
+    sleep(min(.005, max(0., ACQUIRE_SECONDS - elapsed)))
 
 
 async def status(request):
@@ -87,4 +129,3 @@ async def status(request):
 
 def register(app):
   app.router.add_get('/api/sidevision/maintenance', status)
-
