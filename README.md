@@ -1,6 +1,6 @@
 # 당근 브랜치와 Sidevision
 
-> 상태 (2026-12-03): 예약 자동 실행을 준비했으며 사용자 인증키 등록이 필요합니다. 기본 GITHUB_TOKEN으로 실행했을 때 GitHub가 브랜치 갱신을 HTTP 403 `Resource not accessible by integration`으로 거절했습니다. 아래 인증키가 없으면 실행은 동기화를 건너뛰고 대기 상태를 요약에 표시합니다. 실제 두 브랜치 동기화 성공을 확인하기 전에는 인증 완료로 간주하지 마세요.
+> 상태 (2026-12-04): 기존 전용 인증으로 `carrot`·`carrot-wip` 미러를 운영합니다. `sidevision-review`에는 젯슨·객체인식 기능 보존 검사와 회귀 검사를 통과한 병합을 자동 반영합니다. [자동 병합 상세](sidevision_sync/README-KO.md)를 확인하세요.
 
 이 관리 브랜치 `sync-maintenance`는 GitHub 자동 동기화 관리 전용입니다.
 장치 설치 대상으로 선택하지 마세요.
@@ -10,7 +10,8 @@
 - [carrot](../../tree/carrot): ajouatom/openpilot의 carrot
 - [carrot-wip](../../tree/carrot-wip): ajouatom/openpilot의 carrot-wip
 - [sidevision-review](../../tree/sidevision-review): 사용자 Sidevision
-- 자동 동기화 대상은 정확히 `carrot`, `carrot-wip` 두 개뿐입니다.
+- 원본 그대로의 미러 대상은 정확히 `carrot`, `carrot-wip`입니다.
+- `sidevision-review`는 `carrot-wip` 변경을 검사 후 별도로 병합합니다.
 - 이미 존재하는 나머지 브랜치는 보존하지만 새로 복사하거나 자동 갱신하지 않습니다.
 
 ## 자동 동기화
@@ -19,19 +20,21 @@
 GitHub 상황에 따라 실행이 지연될 수 있습니다. Actions에서 수동 실행할 수도 있습니다.
 
 원본의 `carrot`, `carrot-wip`만 같은 이름으로 만들거나 fast-forward 업데이트합니다.
-Sidevision을 포함한 다른 모든 브랜치는 자동 생성·갱신·삭제 대상에서 제외합니다.
+`sidevision-review`는 기능 보존·회귀 검사 뒤 별도 작업에서 병합합니다. 나머지 사용자 브랜치는 자동 갱신하거나 삭제하지 않습니다.
 원본에서 삭제된 브랜치는 이 저장소에서도 자동으로 삭제하지 않습니다.
 이력이 갈라지거나 원본이 강제로 되감긴 경우 해당 브랜치를 보존하고 작업을 실패 처리합니다.
 다른 정상 브랜치는 계속 동기화합니다. Actions 실행 요약에서 결과를 확인하세요.
 사용자 수정은 Sidevision 등 별도 브랜치에 보관하세요.
 
 이 저장소는 원본과 같은 fork 네트워크에 있어 GitHub API로 기존 커밋을 참조합니다.
-원본 코드를 실행하거나 병합 커밋을 만들지 않으며 강제 갱신하지 않습니다.
+두 원본 미러는 커밋 참조만 앞으로 옮깁니다. Sidevision 후보는 게시 인증이 없는 별도 실행기에서 검사한 뒤, 게시 실행기가 동일 tree SHA를 재현해야 반영합니다. 강제 갱신하지 않습니다.
 동기화에는 `upstream-sync` 환경의 `UPSTREAM_SYNC_TOKEN`을 사용합니다.
 이 환경은 `sync-maintenance` 브랜치에서만 사용할 수 있습니다.
 기본 GITHUB_TOKEN은 소스 체크아웃용 읽기 권한만 갖습니다.
 
-## 최초 인증 설정
+## 인증 유지 관리
+
+기존에 등록한 인증을 그대로 사용합니다. 만료 또는 권한 오류가 생길 때만 아래 설정을 확인하세요.
 
 1. GitHub의 fine-grained personal access token을 만듭니다. 대상 소유자는 `go1sk1`, 저장소는 `carrot-wip-yolo26s` 하나만 선택합니다.
 2. Repository permissions에서 `Contents: Read and write`, `Workflows: Read and write`를 설정합니다. 계정 권한이나 다른 저장소 권한은 필요하지 않습니다. 유효기간을 정하고 만료 전에 갱신하세요.
@@ -43,3 +46,4 @@ Sidevision을 포함한 다른 모든 브랜치는 자동 생성·갱신·삭제
 그 경우 Actions에서 다시 활성화하세요.
 
 동기화는 GitHub 저장소만 갱신하며 장치 코드, 설정, 서비스는 변경하지 않습니다.
+
