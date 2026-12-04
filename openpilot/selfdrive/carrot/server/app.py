@@ -90,14 +90,14 @@ async def on_startup(app: web.Application) -> None:
   app["http"] = ClientSession()
   app["params"] = Params() if HAS_PARAMS and Params is not None else None
   app["hb_last"] = {"ok": None, "msg": "not yet", "ts": 0}
-  # Keep only route metadata plus the server-side engagement safety signal
-  # outside the compact HUD/overlay relay.
+  # Keep route metadata and the three read-only maintenance signals. The
+  # compact HUD/overlay relay remains separate; no control publisher is added.
   try:
     broker = RealtimeBroker(
       repo_flavor="c3",
-      include_optional=("navInstructionCarrot", "navRoute"),
+      include_optional=("navInstructionCarrot", "navRoute", "carControl"),
       exclude_services=(
-        "carState", "controlsState", "longitudinalPlan",
+        "controlsState", "longitudinalPlan",
         "liveCalibration", "modelV2", "roadCameraState", "deviceState",
       ),
     )
@@ -234,3 +234,4 @@ def make_app() -> web.Application:
   # /ws/..., /download/... win the match.
   app.router.add_static("/", str(WEB_DIR), show_index=True)
   return app
+

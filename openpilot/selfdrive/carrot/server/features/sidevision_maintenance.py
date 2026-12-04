@@ -32,9 +32,11 @@ def snapshot(broker, nonce, clock=time.monotonic):
     event = sm.logMonoTime.get(name)
     def age(value):
       return (now - value) * 1000 if type(value) in (int, float) and math.isfinite(value) else None
+    try: message = sm[name]
+    except KeyError: message = None
     values = {}
     for field in fields:
-      value = getattr(sm[name], field, None)
+      value = getattr(message, field, None)
       if field == 'vEgo':
         value = float(value) if type(value) in (int, float) and math.isfinite(value) else None
       elif type(value) is not bool:
@@ -85,3 +87,4 @@ async def status(request):
 
 def register(app):
   app.router.add_get('/api/sidevision/maintenance', status)
+
