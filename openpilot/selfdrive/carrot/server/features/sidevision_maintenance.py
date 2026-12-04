@@ -9,10 +9,10 @@ import re
 import time
 
 SCHEMA = 'sidevision-maintenance-v1'
-REVISION = '2026.12.04.2'
+REVISION = '2026.12.04.3'
 ACQUIRE_SECONDS = .1
 FIELDS = {
-  'carState': ('vEgo', 'standstill', 'gasPressed', 'canValid', 'canTimeout'),
+  'carState': ('vEgo', 'gearShifter', 'standstill', 'gasPressed', 'canValid', 'canTimeout'),
   'selfdriveState': ('enabled', 'active'),
   'carControl': ('enabled', 'latActive', 'longActive'),
 }
@@ -41,6 +41,11 @@ def snapshot(broker, nonce, clock=time.monotonic):
       value = getattr(message, field, None)
       if field == 'vEgo':
         value = float(value) if type(value) in (int, float) and math.isfinite(value) else None
+      elif field == 'gearShifter':
+        # cereal's enum string, not a display label or a guessed numeric value.
+        value = str(value) if value is not None else None
+        if value not in ('unknown', 'park', 'drive', 'neutral', 'reverse', 'sport', 'low', 'brake', 'eco', 'manumatic'):
+          value = None
       elif type(value) is not bool:
         value = None
       values[field] = value
@@ -83,7 +88,7 @@ def poll_snapshot(broker, nonce, clock=time.monotonic, sleep=time.sleep):
     result = snapshot(broker, nonce, clock)
     attempts += 1
     mode = result['device']
-    failures = freshness_failures(result) if mode == {'is_offroad': False, 'is_onroad': True} else {}
+    failures = {} if mode == {'is_offroad': True, 'is_onroad': False} else freshness_failures(result)
     rows = result['services'].values()
     # A missing subscription needs a comma software fix, and a received invalid
     # CAN/control message must be reported immediately, not hidden by retries.
