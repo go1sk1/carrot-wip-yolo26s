@@ -1,14 +1,12 @@
-# Jetson update repository migration (2026-12-05)
+# Jetson update channel migration
 
-Canonical repository: https://github.com/go1sk1/carrot-wip-yolo26s
-Canonical update branch: sidevision-updates.
-Comma branches sidevision-review and cd210-native-research are unchanged.
-Jetson development history is preserved as jetson-sidevision-review; its baseline is jetson-baseline-20261130.
+Canonical channel: https://github.com/go1sk1/carrot-wip-yolo26s/tree/jetson-updates
+The .21 / sequence 22 signed bridge is identical at three locations: canonical jetson-updates, transitional carrot-wip-yolo26s/sidevision-updates, and legacy carrot-jetson-yolo26s/sidevision-updates. Each signed channel points to its own location for installed-client compatibility. Do not delete either transitional endpoint while old clients remain.
 
-2026.12.04.20 (sequence 21) is the bridge release. Both repositories serve the identical signed archive. The old channel deliberately points to the OLD archive URL so installed old clients can validate and download it. Do not redirect or delete that channel, its releases, or its repository while old clients remain.
+mobile9 polls jetson-updates and accepts only these three pinned origins for old signed cache compatibility. It preserves signing key, rollback checks, stationary/disengaged apply gates, models and device-specific settings. No research recording or experimental vehicle control is enabled by this migration. Known mobile8 and older managers use the existing verified setup upgrade path.
 
-The new manager mobile8 polls the new repository and accepts only the two pinned origins for signed cached releases. Signing key, rollback checks, stationary/disengaged gates, installation root, selected model and per-device recording preferences are unchanged. Devices with automatic updates disabled still require a manual update. Completed installations upgrade their known manager through the existing setup path; incomplete installations still require their setup procedure. This release does not enable research recording or experimental vehicle control.
+Future releases must be published on carrot-wip-yolo26s/jetson-updates. Retain the exact prior manager hash in the upgrade allowlist. Existing users do not need to reinstall their SSD; automatic-update-disabled users apply this bridge and any pending settings upgrade manually.
 
-Publisher rule: future signed releases go to carrot-wip-yolo26s/sidevision-updates. Preserve the exact previous manager hash in the approved upgrade list. Keep the legacy sequence-21 bridge available for devices returning after a long offline period. Repository migration alone does not prove every device has migrated.
+Active Comma development branch: cd210-native-research. sync-maintenance remains the default automation branch for carrot/carrot-wip mirrors and validated CD210 merges. The retired sidevision-review, jetson-sidevision-review and jetson-baseline-20261130 histories are retained as archive/*-20261205 tags.
 
-Validation: 10 migration tests passed, including signature/origin rejection, cached old releases, blocked moving application and manager-only replacement preserving settings. No physical device or vehicle was used for this release.
+Local migration tests and old-client signature compatibility passed. This release was not installed or vehicle-tested in this task.

@@ -31,15 +31,16 @@ ROOT = Path('/run/carrot-data/sidevision-learning')
 UNIT = 'sidevision-review-observer.service'
 WORKER = 'sidevision-review-app-update.service'
 PUBLIC_KEY = 'e79c8d3948950b5c911757b385d56c0aa41ebd9b2bc23e33ffd679916bdd3db0'
-BASE_URL = 'https://raw.githubusercontent.com/go1sk1/carrot-wip-yolo26s/sidevision-updates/'
+BASE_URL = 'https://raw.githubusercontent.com/go1sk1/carrot-wip-yolo26s/jetson-updates/'
+TRANSITION_BASE_URL = 'https://raw.githubusercontent.com/go1sk1/carrot-wip-yolo26s/sidevision-updates/'
 LEGACY_BASE_URL = 'https://raw.githubusercontent.com/go1sk1/carrot-jetson-yolo26s/sidevision-updates/'
 # Only these two pinned origins; legacy signed cached metadata remains usable.
-UPDATE_BASE_URLS = (BASE_URL, LEGACY_BASE_URL)
+UPDATE_BASE_URLS = (BASE_URL, TRANSITION_BASE_URL, LEGACY_BASE_URL)
 CHANNEL_URL = BASE_URL + 'updates/channel.json'
 MAX_BYTES = 8 << 20
 VERSION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 PLATFORM = {'architecture': 'aarch64', 'l4t': '36.4.7', 'python': '3.10'}
-MANAGER_VERSION = '2026.12.05.mobile8'
+MANAGER_VERSION = '2026.12.05.mobile9'
 MAINTENANCE_URL = 'http://192.168.60.1:7000/api/sidevision/maintenance'
 
 
