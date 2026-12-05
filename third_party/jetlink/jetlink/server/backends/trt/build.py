@@ -21,6 +21,7 @@ fp16 end to end, so the engine is the same and only the calls differ.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import tempfile
@@ -76,6 +77,19 @@ def version_tag(device: int = 0) -> str:
 
 def timing_cache_path(engines_dir: str | Path, device: int = 0) -> Path:
   return Path(engines_dir) / f"{TIMING_CACHE}.{version_tag(device)}.cache"
+
+
+# This graph's 82 packed boundaries and FP32 weights are numerical fixes,
+# not a performance preference. Other reviewed graphs keep their original path.
+CD210_FP32_SHA256 = '9fcb367ed46e9da9fb73dfbd6c9ebf73a7fc6457dd5bafcb15b5fd96e816bbcc'
+
+
+def cd210_precision_profile(path: Path) -> bool:
+  with Path(path).open('rb') as stream:
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(4 << 20), b''):
+      digest.update(block)
+    return digest.hexdigest() == CD210_FP32_SHA256
 
 
 def strongly_typed_only() -> bool:
@@ -207,12 +221,14 @@ def build_engine(onnx_path: str | Path, out_path: str | Path,
 
   with tempfile.TemporaryDirectory(dir=str(out_path.parent)) as tmp:
     report('patch', 0.0, 'retyping uint8 image inputs to fp16')
-    patched = Path(tmp) / 'patched.onnx'
-    patch_file(str(onnx_path), str(patched))
+    cd210 = cd210_precision_profile(onnx_path)
+    patched = onnx_path if cd210 else Path(tmp) / 'patched.onnx'
+    if not cd210:
+      patch_file(str(onnx_path), str(patched))
     report('patch', 1.0, 'patched')
 
     builder = trt.Builder(logger)
-    network = builder.create_network(network_flags())
+    network = builder.create_network((1 << int(trt.NetworkDefinitionCreationFlag.STRONGLY_TYPED)) if cd210 else network_flags())
     parser = trt.OnnxParser(network, logger)
     report('parse', 0.0, 'parsing onnx')
     if not parser.parse_from_file(str(patched)):
@@ -221,7 +237,13 @@ def build_engine(onnx_path: str | Path, out_path: str | Path,
     report('parse', 1.0, f'{network.num_layers} layers')
 
     config = builder.create_builder_config()
-    precision = configure_precision(config, fp16)
+    if cd210:
+      fp16 = False
+      workspace = min(workspace, 256 << 20)
+      config.clear_flag(trt.BuilderFlag.TF32)
+      precision = 'CD210 pinned strongly typed FP32, TF32 disabled'
+    else:
+      precision = configure_precision(config, fp16)
     log.info("tensorrt %s: %s", trt.__version__, precision)
     config.builder_optimization_level = optimization_level
     config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, workspace)
@@ -254,7 +276,8 @@ def build_engine(onnx_path: str | Path, out_path: str | Path,
     'trt_version': trt.__version__,
     'device': device_tag(),
     'fp16': fp16,
-    'strongly_typed': strongly_typed_only(),
+    'strongly_typed': cd210 or strongly_typed_only(),
+    'precision_profile': 'cd210-fp32-boundaries-v1' if cd210 else 'original',
     'optimization_level': optimization_level,
     'build_seconds': round(time.time() - t0, 1),
     'onnx': onnx_path.name,

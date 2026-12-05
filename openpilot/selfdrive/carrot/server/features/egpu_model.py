@@ -29,6 +29,10 @@ def build_status_payload(params: Any | None = None) -> dict[str, Any]:
   if not hardware_seen:
     return {"ok": True, "available": False}
 
+  from openpilot.common.big_model_catalog import selected
+  if selected().get('jetson_only'):
+    return {'ok': True, 'available': False, 'reason': 'selected_model_jetson_only'}
+
   status = read_big_model_status(model_cache_dir()) or {}
   manifest = active_manifest()
   # Status describes the model being updated; active_manifest can still refer
@@ -83,7 +87,7 @@ def build_status_payload(params: Any | None = None) -> dict[str, Any]:
 
   from openpilot.common.big_model_catalog import catalog
   displayed_sha = status.get('sha256') if status else (manifest.sha256 if manifest is not None else None)
-  entry = next((row for row in catalog().values() if row['egpu']['sha256'] == displayed_sha), None)
+  entry = next((row for row in catalog().values() if row.get('egpu') and row['egpu']['sha256'] == displayed_sha), None)
   return {
     "ok": True,
     "available": True,

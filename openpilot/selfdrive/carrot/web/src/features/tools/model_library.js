@@ -4,6 +4,7 @@ const EN = {
   help: "One choice for eGPU and Jetson. Choosing saves the next-boot selection. Reboot comma and Jetson while parked with ignition off and internet available. First use downloads files; Jetson also prepares its engine.",
   change: "Change model", close: "Close", pending_apply: "Apply after restart",
   current: "This boot", next: "Next boot", saved: "Saved. Reboot comma and Jetson to apply.",
+  jetson_only: "Jetson only", research: "Research model",
   noo: "NOO supported", no_noo: "NOO not supported", shared: "N16 supports navigation inputs. Flip Flop, Light speed and Light speed 2 do not.",
 
 };
@@ -68,7 +69,8 @@ export function renderLibrary(library, force = false) {
   const select = document.createElement("select");
   select.setAttribute("aria-label", t("next"));
   for (const model of library.models) {
-    const option = text("option", `${model.name} · ${t(model.noo ? "noo" : "no_noo")}`);
+    const scope = [model.jetson_only ? t("jetson_only") : "", model.research ? t("research") : ""].filter(Boolean);
+    const option = text("option", [model.name, t(model.noo ? "noo" : "no_noo"), ...scope].join(" · "));
     option.value = model.id;
     select.append(option);
   }
@@ -79,6 +81,7 @@ export function renderLibrary(library, force = false) {
     if (!await action("select", select.value)) renderLibrary(library, true);
     select.disabled = false;
   });
-  editor.append(label, text("p", t("shared")));
+  editor.append(label);
+  if (selected?.jetson_only) editor.append(text("p", "이 연구 프로젝트는 CD210을 기준으로 사용합니다. 전용 Jetson 호스트 프로필을 먼저 설치해야 합니다. 원본 Carrot의 모델 선택과 복귀용 파일은 따로 보관됩니다. Git 도구의 Change branch로 원본 Carrot을 선택하고 정차·주행보조 해제 상태에서 콤마·젯슨을 재부팅하면 원본 설정으로 돌아갑니다. YOLO26s·YOLOP 보정층은 아직 제어에 연결되지 않았습니다."));
   if (library.reboot_required) editor.append(text("p", t("saved")));
 }

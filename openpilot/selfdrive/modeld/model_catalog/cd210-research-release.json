@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "delivery": "local",
+  "profile": "cd210-fp32-boundaries-v1",
+  "model": {
+    "sha256": "9fcb367ed46e9da9fb73dfbd6c9ebf73a7fc6457dd5bafcb15b5fd96e816bbcc",
+    "size": 120823231
+  }
+}

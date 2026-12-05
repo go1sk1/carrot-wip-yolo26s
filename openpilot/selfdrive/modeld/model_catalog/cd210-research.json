@@ -1,0 +1,102 @@
+{
+  "sha256": "9fcb367ed46e9da9fb73dfbd6c9ebf73a7fc6457dd5bafcb15b5fd96e816bbcc",
+  "nbytes": 120823231,
+  "frame_skip": 4,
+  "checkpoint": "6a7d09ad-bcc9-43bc-916d-29287e60cee2/200+a27b3122-733e-4a65-938b-acfebebbe5e8/100",
+  "input_shapes": {
+    "img": [
+      1,
+      12,
+      128,
+      256
+    ],
+    "big_img": [
+      1,
+      12,
+      128,
+      256
+    ],
+    "desire_pulse": [
+      1,
+      25,
+      8
+    ],
+    "traffic_convention": [
+      1,
+      2
+    ],
+    "action_t": [
+      1,
+      2
+    ],
+    "features_buffer": [
+      1,
+      24,
+      512
+    ]
+  },
+  "output_shapes": {
+    "outputs": [
+      1,
+      31742
+    ]
+  },
+  "output_slices": {
+    "meta": [
+      0,
+      55
+    ],
+    "desire_pred": [
+      55,
+      87
+    ],
+    "pose": [
+      87,
+      99
+    ],
+    "wide_from_device_euler": [
+      99,
+      105
+    ],
+    "road_transform": [
+      105,
+      117
+    ],
+    "lane_lines": [
+      117,
+      645
+    ],
+    "lane_lines_prob": [
+      645,
+      653
+    ],
+    "road_edges": [
+      653,
+      917
+    ],
+    "lead": [
+      917,
+      1061
+    ],
+    "lead_prob": [
+      1061,
+      1064
+    ],
+    "hidden_state": [
+      1064,
+      1576
+    ],
+    "plan": [
+      1576,
+      2566
+    ],
+    "desire_state": [
+      2566,
+      2574
+    ],
+    "pad": [
+      2574,
+      2576
+    ]
+  }
+}

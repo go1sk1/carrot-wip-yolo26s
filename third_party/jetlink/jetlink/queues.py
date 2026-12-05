@@ -324,7 +324,8 @@ def make_queues(spec, host_inputs, device_state=None, *, direct_map=False, nativ
       raise ValueError('Device recurrence requires a stateful model')
     queues = DeviceStateQueues(spec, host_inputs, device_state)
   else:
-    queues = StatefulQueues(spec, host_inputs) if spec.stateful else PolicyQueues(spec)
+    queues = StatefulQueues(spec, host_inputs) if spec.stateful else PolicyQueues(
+      spec, dtype=host_inputs['features_buffer'].dtype)
   if direct_map:
     from jetlink.direct_map import DirectMap
     queues.direct_map = DirectMap(spec, host_inputs)

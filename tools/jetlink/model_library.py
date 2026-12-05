@@ -20,6 +20,7 @@ def host_request(host, request, root):
     if host.job is not None and host.job.state == 'building':
       raise ValueError('model preparation in progress')
     protected = {pinned, host.loaded.sha256 if host.loaded else None}
+    protected.update(C.model_spec(key)['sha256'] for key, entry in C.catalog().items() if entry.get('research_excluded') is True)
     deleted = []
     for sha in requested:
       if sha in protected:
@@ -55,7 +56,7 @@ class Client:
 
   def _exchange(self, client):
     from openpilot.selfdrive.modeld.model_library import protected_ids
-    queue_path = C.storage() / 'jetson-delete.json'
+    queue_path = C.storage() / C.DELETE_QUEUE_FILE
     queue = C.read_json(queue_path).get('models', [])
     protected = {C.model_spec(key)['sha256'] for key in protected_ids()}
     retained = {C.model_spec(key)['sha256'] for key in C.available()}
@@ -66,7 +67,7 @@ class Client:
     result = json.loads(bytes(client._expect(RESPONSE, seq, 3.).payload))
     if not isinstance(result, dict) or not isinstance(result.get('models'), dict):
       return
-    C.atomic_json(C.storage() / 'jetson-library.json', dict(result, updated=time.monotonic(), boot=C.boot_id()))
+    C.atomic_json(C.storage() / C.HOST_INVENTORY_FILE, dict(result, updated=time.monotonic(), boot=C.boot_id()))
     # Re-read so requests submitted while the transaction ran are not lost.
     current = C.read_json(queue_path).get('models', [])
     done = set(result.get('deleted', []))

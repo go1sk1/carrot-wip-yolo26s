@@ -22,13 +22,17 @@ def delivery_lock():
 
 def protected_ids():
   protected = {C.effective_id(), C.preferences()['selected']}
+  # Retained only for original Carrot rollback, never a research cleanup target.
+  protected.update(key for key, entry in C.catalog().items() if entry.get('research_excluded') is True)
   active = C.read_json(C.storage() / 'state.json').get('active') or {}
-  protected.update(key for key, entry in C.catalog().items() if entry['egpu']['sha256'] == active.get('sha256'))
+  protected.update(key for key, entry in C.catalog().items() if entry.get('egpu') and entry['egpu']['sha256'] == active.get('sha256'))
   return protected
 
 
 def paths(key):
-  item = C.catalog()[key]['egpu']
+  item = C.catalog()[key].get('egpu')
+  if not item:
+    return []
   stem, ext = os.path.splitext(item['filename'])
   model = C.storage() / f"{stem}-{item['sha256'][:16]}{ext}"
   return [model, model.with_suffix(model.suffix + '.part'), C.storage() / 'precompiled' / item['sha256']]
@@ -66,9 +70,9 @@ def _remove_cache(key, offroad=None):
       else:
         path.unlink(missing_ok=True)
     _SIZES.pop(key, None)
-    queue = C.read_json(C.storage() / 'jetson-delete.json')
+    queue = C.read_json(C.storage() / C.DELETE_QUEUE_FILE)
     keys = set(queue.get('models', [])) | {key}
-    C.atomic_json(C.storage() / 'jetson-delete.json', {'models': sorted(keys)})
+    C.atomic_json(C.storage() / C.DELETE_QUEUE_FILE, {'models': sorted(keys)})
 
 
 def reconcile_retired(params):
@@ -79,7 +83,7 @@ def reconcile_retired(params):
     return []
   removed = []
   for key, entry in C.catalog().items():
-    if entry.get('retired') is not True:
+    if entry.get('retired') is not True or entry.get('research_excluded') is True:
       continue
     if not offroad():
       break
@@ -107,15 +111,16 @@ def cached_bytes(key):
 @C.synchronized
 def status():
   prefs, protected = C.preferences(), protected_ids()
-  host = C.read_json(C.storage() / 'jetson-library.json')
+  host = C.read_json(C.storage() / C.HOST_INVENTORY_FILE)
   host_fresh = host.get('boot') == C.boot_id() and 0 <= time.monotonic() - host.get('updated', 0) < 30
-  queue = C.read_json(C.storage() / 'jetson-delete.json').get('models', [])
+  queue = C.read_json(C.storage() / C.DELETE_QUEUE_FILE).get('models', [])
   rows = []
   for key, entry in C.available().items():
     sha = C.model_spec(key)['sha256']
     rows.append({'id': key, 'name': entry['name'], 'noo': C.noo(key),
                  'protected': key in protected, 'egpu_bytes': cached_bytes(key),
-                 'download_bytes': entry['egpu']['size'], 'jetson_sha256': sha,
+                 'download_bytes': (entry.get('egpu') or {}).get('size', C.model_spec(key)['nbytes']), 'jetson_sha256': sha,
+                 'jetson_only': entry.get('jetson_only', False), 'research': entry.get('research', False),
                  'jetson_bytes': host.get('models', {}).get(sha) if host_fresh else None,
                  'delete_pending': key in queue})
   return {'models': rows, 'effective': C.effective_id(), 'selected': prefs['selected'],
