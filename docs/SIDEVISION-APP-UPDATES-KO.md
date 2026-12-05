@@ -36,7 +36,7 @@ sudo /run/carrot-data/sidevision-learning/venv/bin/python -B /run/carrot-data/si
 
 ## 배포자가 새 버전을 제공하는 방법
 
-공개 배포 채널은 `go1sk1/carrot-jetson-yolo26s` 저장소의 `sidevision-updates` 브랜치입니다. `updates/channel.json`과 `updates/releases/버전.json.gz`는 Ed25519 서명을 검증한 뒤 사용합니다.
+공개 배포 채널은 `go1sk1/carrot-wip-yolo26s` 저장소의 `sidevision-updates` 브랜치입니다. `updates/channel.json`과 `updates/releases/버전.json.gz`는 Ed25519 서명을 검증한 뒤 사용합니다.
 
 이미지를 로컬에서 수정하는 것만으로 사용자 기기에 배포되지는 않습니다. 변경한 프로그램 소스의 검증 결과와 새 버전 번호를 준비하고 `tools.sidevision.publish_app`으로 서명한 다음 공개 채널에 게시해야 합니다. 기존 버전 파일을 덮어쓰지 않고 버전과 sequence를 증가시킵니다. 서명 개인키는 배포자의 PC에만 보존합니다.
 
