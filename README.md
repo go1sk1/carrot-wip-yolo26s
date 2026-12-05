@@ -1,6 +1,6 @@
 # 당근 브랜치와 Sidevision
 
-> 상태 (2026-12-04): 기존 전용 인증으로 `carrot`·`carrot-wip` 미러를 운영합니다. `sidevision-review`에는 젯슨·객체인식 기능 보존 검사와 회귀 검사를 통과한 병합을 자동 반영합니다. [자동 병합 상세](sidevision_sync/README-KO.md)를 확인하세요.
+> 상태 (2026-12-05): `carrot`·`carrot-wip` 미러를 운영하고, `sidevision-review`와 `cd210-native-research`에는 기능 보존·회귀 검사를 통과한 변경을 각각 병합합니다. [자동 병합 상세](sidevision_sync/README-KO.md) · [CD210 설치 전 확인사항](sidevision_sync/CD210-KO.md).
 
 이 관리 브랜치 `sync-maintenance`는 GitHub 자동 동기화 관리 전용입니다.
 장치 설치 대상으로 선택하지 마세요.
@@ -10,8 +10,9 @@
 - [carrot](../../tree/carrot): ajouatom/openpilot의 carrot
 - [carrot-wip](../../tree/carrot-wip): ajouatom/openpilot의 carrot-wip
 - [sidevision-review](../../tree/sidevision-review): 사용자 Sidevision
+- [cd210-native-research](../../tree/cd210-native-research): CD210 native 연구 브랜치. 별도 Jetson 호스트 패키지가 필요합니다.
 - 원본 그대로의 미러 대상은 정확히 `carrot`, `carrot-wip`입니다.
-- `sidevision-review`는 `carrot-wip` 변경을 검사 후 별도로 병합합니다.
+- 두 사용자 브랜치는 `carrot-wip` 변경을 독립적으로 검사한 뒤 병합합니다. `sidevision-review`는 기존 사용자·공유 SSD·복귀 기준으로 유지합니다.
 - 이미 존재하는 나머지 브랜치는 보존하지만 새로 복사하거나 자동 갱신하지 않습니다.
 
 ## 자동 동기화
@@ -20,14 +21,14 @@
 GitHub 상황에 따라 실행이 지연될 수 있습니다. Actions에서 수동 실행할 수도 있습니다.
 
 원본의 `carrot`, `carrot-wip`만 같은 이름으로 만들거나 fast-forward 업데이트합니다.
-`sidevision-review`는 기능 보존·회귀 검사 뒤 별도 작업에서 병합합니다. 나머지 사용자 브랜치는 자동 갱신하거나 삭제하지 않습니다.
+`sidevision-review`와 `cd210-native-research`는 기능 보존·회귀 검사 뒤 별도 작업에서 병합합니다. 나머지 사용자 브랜치는 자동 갱신하거나 삭제하지 않습니다.
 원본에서 삭제된 브랜치는 이 저장소에서도 자동으로 삭제하지 않습니다.
 이력이 갈라지거나 원본이 강제로 되감긴 경우 해당 브랜치를 보존하고 작업을 실패 처리합니다.
 다른 정상 브랜치는 계속 동기화합니다. Actions 실행 요약에서 결과를 확인하세요.
 사용자 수정은 Sidevision 등 별도 브랜치에 보관하세요.
 
 이 저장소는 원본과 같은 fork 네트워크에 있어 GitHub API로 기존 커밋을 참조합니다.
-두 원본 미러는 커밋 참조만 앞으로 옮깁니다. Sidevision 후보는 게시 인증이 없는 별도 실행기에서 검사한 뒤, 게시 실행기가 동일 tree SHA를 재현해야 반영합니다. 강제 갱신하지 않습니다.
+두 원본 미러는 커밋 참조만 앞으로 옮깁니다. 두 사용자 브랜치는 게시 인증이 없는 별도 실행기에서 각각 검사한 뒤, 각 게시 실행기가 동일 브랜치·tree SHA를 재현해야 반영합니다. 강제 갱신하지 않습니다.
 동기화에는 `upstream-sync` 환경의 `UPSTREAM_SYNC_TOKEN`을 사용합니다.
 이 환경은 `sync-maintenance` 브랜치에서만 사용할 수 있습니다.
 기본 GITHUB_TOKEN은 소스 체크아웃용 읽기 권한만 갖습니다.

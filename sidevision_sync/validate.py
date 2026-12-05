@@ -27,7 +27,8 @@ def main():
     parser.add_argument('--out',type=Path,required=True)
     parser.add_argument('--tmp',type=Path,required=True)
     parser.add_argument('--git-fixtures',type=Path,required=True)
-    parser.add_argument('--suite',choices=['signals','audio','jetlink','sidevision','branch-picker','maintenance-qr'])
+    parser.add_argument('--branch',choices=['sidevision-review','cd210-native-research'],default='sidevision-review')
+    parser.add_argument('--suite',choices=['signals','audio','jetlink','sidevision','branch-picker','maintenance-qr','cd210'])
     args=parser.parse_args()
     root=args.repo.resolve();out=args.out.resolve();tmp=args.tmp.resolve()
     out.mkdir(parents=True,exist_ok=True);tmp.mkdir(parents=True,exist_ok=True)
@@ -42,13 +43,17 @@ def main():
     ordinary=py+['-m','pytest','-c','/dev/null','--noconftest','-q']
     signal=py+['tools/signal_validation/run.py']
     suites=[
-      ('signals',signal+SIGNAL,716,0),
+      ('signals',signal+SIGNAL,753,0),
       ('audio',signal+['openpilot/selfdrive/ui/tests/test_soundd.py','-k','not timeout'],50,0),
       ('jetlink',ordinary+JETLINK,286,1),
       ('sidevision',ordinary+SIDEVISION,19,0),
       ('branch-picker',ordinary+['openpilot/selfdrive/carrot/server/tests/test_git_config.py'],68,0),
       ('maintenance-qr',ordinary+[str(Path(__file__).with_name('candidate_contracts.py').resolve())],24,0),
     ]
+    if args.branch == 'cd210-native-research':
+        suites.append(('cd210',ordinary+[str(Path(__file__).with_name('cd210_contracts.py').resolve())],13,0))
+    elif args.suite == 'cd210':
+        raise RuntimeError('CD210 contracts require the CD210 target branch')
     results=[]
     for name,command,minimum,allowed_skip in suites:
         if args.suite and name != args.suite: continue

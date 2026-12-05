@@ -1,0 +1,97 @@
+{
+  "base": "0c8d77d8f23a95750c3063e2db14c6e9ec237c09",
+  "files": [
+    {
+      "path": "tools/jetlink/model_library.py",
+      "before": "c1e44f6931d719b554b670643fb7cc16f8647b0732a73dc17c59fd4bca54644a",
+      "sha256": "c4eb4630d2bb71c06d4b66491cc42f2f00d32d9dcc79f0025545452e4fd55b98",
+      "mode": "100644"
+    },
+    {
+      "path": "third_party/jetlink/jetlink/queues.py",
+      "before": "c251eecc45e38704c15b2a10f0969c270cd9fa11603ebdaae88c1b1187112ea8",
+      "sha256": "e90bdf37115ded4837667cacf10397eb5791a5b2127accc1d0242c9a3b1f2edc",
+      "mode": "100644"
+    },
+    {
+      "path": "third_party/jetlink/jetlink/server/backends/trt/build.py",
+      "before": "45d7080bf85c897e0cf92980ae1006e4db9205b27ae2e335244f3a4ec657c8c1",
+      "sha256": "8cbfae21fe77c3ead67fdfdb2e925a82fdedf8b1cab5fcce862cc0590729fd4c",
+      "mode": "100644"
+    },
+    {
+      "path": "openpilot/common/big_model_catalog.py",
+      "before": "88279cceb1fdb92aec024ee9c83a16193c9d78e9682330f82b2285e252c6b584",
+      "sha256": "1d8a4dd0724ef1b9268ab6a1966c604ade756ef6df5c1eb53ad247770c9e3b9d",
+      "mode": "100644"
+    },
+    {
+      "path": "openpilot/common/jetson_model.py",
+      "before": "ed94b0f12558cc7ec195d61885bb2716cadee80116c19fff1de93d4a7a95fe5e",
+      "sha256": "703e32dd3623082d4d8bc42f9194812af69fa864ef5fb20187b67bf2d5bb2285",
+      "mode": "100644"
+    },
+    {
+      "path": "openpilot/selfdrive/modeld/big_model.py",
+      "before": "5510b81132e01225bb675c58d141dbcc5782e98b986c663d2fc15960d9853605",
+      "sha256": "86b7a5d99c701d109c0489a1496474be708734f18b4a003df49b3702721d011a",
+      "mode": "100644"
+    },
+    {
+      "path": "openpilot/selfdrive/modeld/model_library.py",
+      "before": "78fb836bbe11939d69bd023d1972080696f3d3bbb50a161ae14e52651bf5f3b1",
+      "sha256": "60f2e6ca510bd790f720ad8606096b407b287b139c1e8d870505aee0d479cf2c",
+      "mode": "100644"
+    },
+    {
+      "path": "openpilot/selfdrive/modeld/model_catalog/catalog.json",
+      "before": "2a6f3f16b3d7741355465769304100fbf52db86d40cbdfb7ac509773a5e4cde0",
+      "sha256": "887fd8ddb2dfb2fb2954235b0c17232b54c0cc01c20cf79ddaf9626ba8f5d225",
+      "mode": "100644"
+    },
+    {
+      "path": "openpilot/selfdrive/modeld/model_catalog/cd210-research-release.json",
+      "before": null,
+      "sha256": "d885593062cc0b141bdf3a3e0d7b9c4a698ba1985f7e903f1cded01892e46fff",
+      "mode": "100644"
+    },
+    {
+      "path": "openpilot/selfdrive/modeld/model_catalog/cd210-research.json",
+      "before": null,
+      "sha256": "1556edfe726223c8ce63b7399ae5898525e661dae2d512a40793c017f99a5c47",
+      "mode": "100644"
+    },
+    {
+      "path": "openpilot/selfdrive/carrot/web/src/features/tools/model_library.js",
+      "before": "cd043107c7d50d26c066b826c358dd2947cfe171d2690cf2fd74d4d75afcb640",
+      "sha256": "9a4b66ed78e6ed8043d527df122780a39d62dbba4ffaf2b37d12cd261d68a235",
+      "mode": "100644"
+    },
+    {
+      "path": "openpilot/selfdrive/carrot/server/features/egpu_model.py",
+      "before": "011f28e531750a7d4e201316a8504bdda72b6365bd86aea949f0e85e1874a463",
+      "sha256": "a02930c5ccf7e645dcdeee25ef6ba05fbae3b755749c35d3ba36f622ff4ad61d",
+      "mode": "100644"
+    },
+    {
+      "path": "openpilot/selfdrive/carrot/web/generated/asset-manifest.json",
+      "before": "77a56645858f6ca886f7edb6ba7830b11c8c2b2fd1fe0f36a41fa02a65510008",
+      "sha256": "e579999e974ab108631ce074b0d3b596bcc6f0a7cab512f066f0b53a48f6e0a2",
+      "mode": "100644"
+    },
+    {
+      "path": "openpilot/selfdrive/carrot/web/js/generated/tools.js",
+      "before": "ecb01df95514fd2a201714aec343c4d9d9e65efa46962a69e78f845856e92297",
+      "sha256": "50c2c3fdc72b2c07b7fc15f40c0d539ae1dec2df99717e4fad6f87934356633c",
+      "mode": "100644"
+    }
+  ],
+  "branch": "cd210-native-research",
+  "head": "21ed60919ae13c4de3e45bb588c772ef537b7dd7",
+  "tree": "dc06bac788fcde29831491861f144adc3fb34aad",
+  "commits": [
+    "21ed60919ae13c4de3e45bb588c772ef537b7dd7"
+  ],
+  "bundle_sha256": "9041d076e87fe89e8fb8f3d2d513f5f941ee7e2dac7e5e89195be5a22cd4e9d2",
+  "maintenance_before": "86b3dd1e021be8bf4243e3d485b33ab44f4456f1"
+}

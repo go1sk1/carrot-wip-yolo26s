@@ -79,7 +79,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(m.entry(self.repo,source,'new.py'),m.entry(self.repo,result['tree'],'new.py'))
 
     def test_publish_refuses_different_source_target_or_tree(self):
-        original=dict(source='a'*40,target='b'*40,tree='c'*40,state='candidate')
+        original=dict(source='a'*40,target='b'*40,tree='c'*40,state='candidate',branch=m.TARGET)
         for field in ('source','target','tree','state'):
             with self.subTest(field=field):
                 changed=dict(original);changed[field]='d'*40 if field!='state' else 'unchanged'
@@ -106,7 +106,7 @@ class MergeTests(unittest.TestCase):
 
 class PublicationTests(unittest.TestCase):
     def setUp(self):
-        self.body=dict(source='a'*40,target='b'*40,tree='c'*40,state='candidate')
+        self.body=dict(source='a'*40,target='b'*40,tree='c'*40,state='candidate',branch=m.TARGET)
 
     def test_publish_uses_only_normal_push_to_fixed_target(self):
         tips=[self.body['target'],self.body['source'],self.body['source'],'d'*40]
@@ -149,6 +149,28 @@ class PublicationTests(unittest.TestCase):
         with patch.object(m,'prepare',return_value=self.body),patch.object(m,'git') as run:
             with self.assertRaises(m.Held):m.publish(Path('.'),dict(self.body,tree='e'*40),Path('askpass.sh'))
             run.assert_not_called()
+
+    def test_cd210_publication_updates_only_the_validated_research_branch(self):
+        expected=dict(self.body,branch='cd210-native-research')
+        with patch.object(m,'prepare',return_value=expected) as prepare, \
+             patch.object(m,'make_commit',return_value='d'*40), \
+             patch.object(m,'tip',side_effect=['b'*40,'a'*40,'a'*40,'d'*40]), \
+             patch.object(m,'git') as run,patch.dict(os.environ,{'UPSTREAM_SYNC_TOKEN':'test'}):
+            result=m.publish(Path('.'),expected,Path('askpass.sh'),branch='cd210-native-research')
+        prepare.assert_called_once_with(Path('.'),checkout=False,branch='cd210-native-research')
+        self.assertEqual(run.call_args.args[-1],'d'*40+':refs/heads/cd210-native-research')
+        self.assertEqual(result['branch'],'cd210-native-research')
+
+    def test_validation_for_one_branch_cannot_authorize_another(self):
+        with patch.object(m,'prepare') as prepare,patch.object(m,'git') as run:
+            with self.assertRaises(m.Held):m.publish(Path('.'),self.body,Path('askpass.sh'),branch='cd210-native-research')
+            prepare.assert_not_called();run.assert_not_called()
+
+    def test_unconfigured_branch_is_rejected_before_fetch(self):
+        for name in ('main','carrot','carrot-wip','../sidevision-review','cd210-native-research/other'):
+            with self.subTest(branch=name),patch.object(m,'fetch_repo') as fetch:
+                with self.assertRaises(m.Held):m.prepare(Path('.'),branch=name)
+                fetch.assert_not_called()
 
 
 if __name__=='__main__':unittest.main()

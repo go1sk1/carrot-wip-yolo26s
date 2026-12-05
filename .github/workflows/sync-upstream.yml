@@ -67,6 +67,7 @@ jobs:
       target: ${{ steps.merge.outputs.target }}
       tree: ${{ steps.merge.outputs.tree }}
       state: ${{ steps.merge.outputs.state }}
+      branch: ${{ steps.merge.outputs.branch }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -113,7 +114,99 @@ jobs:
           VALIDATED_TARGET: ${{ needs.validate-sidevision.outputs.target }}
           VALIDATED_TREE: ${{ needs.validate-sidevision.outputs.tree }}
           VALIDATED_STATE: ${{ needs.validate-sidevision.outputs.state }}
+          VALIDATED_BRANCH: ${{ needs.validate-sidevision.outputs.branch }}
         run: |
           chmod 700 sidevision_sync/askpass.sh
           python3 -B sidevision_sync/merge.py publish \
+            --repo "$RUNNER_TEMP/publication" --report "$RUNNER_TEMP/publication.json"
+
+  bootstrap-cd210:
+    needs: sync
+    # This one-time push imports the exact device commit. Schedules and later
+    # pushes never recreate a deliberately removed research branch.
+    if: needs.sync.outputs.available == 'true' && github.event_name == 'push' && github.event.before == '86b3dd1e021be8bf4243e3d485b33ab44f4456f1'
+    runs-on: ubuntu-24.04
+    environment: upstream-sync
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify history import and refusal contracts
+        run: python3 -B -m unittest discover -s sidevision_sync -p test_bootstrap.py -v
+      - name: Import the original CD210 commit without rewriting its history
+        env:
+          UPSTREAM_SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          chmod 700 sidevision_sync/askpass.sh
+          python3 -B sidevision_sync/bootstrap.py \
+            --repo "$RUNNER_TEMP/cd210-import" \
+            --manifest sidevision_sync/bootstrap/cd210.json \
+            --bundle sidevision_sync/bootstrap/cd210.bundle \
+            --report "$RUNNER_TEMP/cd210-import.json"
+
+  validate-cd210:
+    needs: [sync, bootstrap-cd210]
+    if: ${{ !cancelled() && needs.sync.result == 'success' && needs.sync.outputs.available == 'true' && (needs.bootstrap-cd210.result == 'success' || needs.bootstrap-cd210.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    # Independent outputs prevent a sidevision result from authorizing CD210.
+    # Candidate code runs without the upstream-sync environment or credential.
+    outputs:
+      source: ${{ steps.merge.outputs.source }}
+      target: ${{ steps.merge.outputs.target }}
+      tree: ${{ steps.merge.outputs.tree }}
+      state: ${{ steps.merge.outputs.state }}
+      branch: ${{ steps.merge.outputs.branch }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          path: controller
+      - name: Verify branch isolation and merge publication contracts
+        run: python3 -B -m unittest discover -s controller/sidevision_sync -p test_merge.py -v
+      - name: Prepare CD210 while preserving custom and upstream changes
+        id: merge
+        run: |
+          python3 -B controller/sidevision_sync/merge.py prepare --branch cd210-native-research \
+            --repo "$RUNNER_TEMP/candidate" --checkout --report "$RUNNER_TEMP/merge.json"
+      - name: Install isolated CPU test dependencies
+        if: steps.merge.outputs.state == 'candidate' || github.event_name != 'schedule'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/testenv"
+          "$RUNNER_TEMP/testenv/bin/python" -B -m pip install --no-cache-dir --no-compile --only-binary=:all: -r controller/sidevision_sync/requirements.txt
+      - name: Validate common regressions, CD210 history precision and original-model rollback settings
+        if: steps.merge.outputs.state == 'candidate' || github.event_name != 'schedule'
+        run: |
+          "$RUNNER_TEMP/testenv/bin/python" -B controller/sidevision_sync/validate.py --branch cd210-native-research \
+            --repo "$RUNNER_TEMP/candidate" --out "$RUNNER_TEMP/results" \
+            --tmp /tmp/cd210-ci --git-fixtures "$RUNNER_TEMP/git-fixtures"
+      - name: Explain a held CD210 update
+        if: failure()
+        run: |
+          echo '## cd210-native-research was not updated' >> "$GITHUB_STEP_SUMMARY"
+          echo 'A merge or regression check failed. Existing custom code remains unchanged; review this job log.' >> "$GITHUB_STEP_SUMMARY"
+
+  publish-cd210:
+    needs: [sync, validate-cd210]
+    if: ${{ !cancelled() && needs.validate-cd210.result == 'success' && (needs.validate-cd210.outputs.state == 'candidate' || github.event_name != 'schedule') }}
+    runs-on: ubuntu-24.04
+    environment: upstream-sync
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Reconstruct the tested CD210 tree and use normal fast-forward publication
+        env:
+          UPSTREAM_SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+          VALIDATED_SOURCE: ${{ needs.validate-cd210.outputs.source }}
+          VALIDATED_TARGET: ${{ needs.validate-cd210.outputs.target }}
+          VALIDATED_TREE: ${{ needs.validate-cd210.outputs.tree }}
+          VALIDATED_STATE: ${{ needs.validate-cd210.outputs.state }}
+          VALIDATED_BRANCH: ${{ needs.validate-cd210.outputs.branch }}
+        run: |
+          chmod 700 sidevision_sync/askpass.sh
+          python3 -B sidevision_sync/merge.py publish --branch cd210-native-research \
             --repo "$RUNNER_TEMP/publication" --report "$RUNNER_TEMP/publication.json"
