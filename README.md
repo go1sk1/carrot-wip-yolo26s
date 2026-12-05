@@ -1,4 +1,4 @@
-# 당근 브랜치와 Sidevision
+# 당근 브랜치와 cd210-native-research
 
 > 상태 (2026-12-05): `carrot`·`carrot-wip` 미러를 운영하고, `cd210-native-research`에는 기능 보존·회귀 검사를 통과한 변경을 병합합니다. 젯슨 앱은 `jetson-updates`에서 배포합니다. [자동 병합 상세](sidevision_sync/README-KO.md) · [CD210 설치 전 확인사항](sidevision_sync/CD210-KO.md).
 
