@@ -227,6 +227,9 @@ class Observer:
             return
         changed = state != self.state or reason != self.reason
         if changed:
+            history=getattr(self,'transition_history',[])
+            history.append({'elapsed_s':round(time.monotonic()-self.started,3),'state':state,'reason':str(reason)[:250]})
+            self.transition_history=history[-12:]
             print(json.dumps({'state':state,'reason':reason},ensure_ascii=False),flush=True)
         self.state,self.reason = state,str(reason)[:300]
         self.state_counts[state] = self.state_counts.get(state,0)+1
@@ -279,6 +282,7 @@ class Observer:
 
     async def consume(self):
         next_at = 0
+        frame_interval = 1/self.args.max_fps if self.args.max_fps > 0 else 0
         loop = asyncio.get_running_loop()
         while not self.stop.is_set():
             await asyncio.sleep(max(0,next_at-time.monotonic()))
@@ -291,6 +295,7 @@ class Observer:
                 self.counts['stale_dropped'] += 1
                 continue
             if not self.gpu_allowed():
+                self.last_gpu_deferred={'reason':self.gpu_reason(),'elapsed_s':round(time.monotonic()-self.started,3),'stage':'admission'}
                 self.counts['gpu_deferred'] += 1
                 self.last_result_at = None
                 self.transition('driving_model_priority',self.gpu_reason())
@@ -299,9 +304,10 @@ class Observer:
             cycle_start = time.monotonic()
             try:
                 result,jpeg = await loop.run_in_executor(self.executor,self.detector.process,frame,session,received)
-            except GpuDeferred:
+            except GpuDeferred as error:
+                self.last_gpu_deferred={'reason':str(error)[:200],'elapsed_s':round(time.monotonic()-self.started,3)}
                 self.counts['gpu_deferred']+=1
-                next_at=cycle_start+1/self.args.max_fps
+                next_at=cycle_start+frame_interval
                 continue  # No partial result or empty object annotation is recorded.
             masks = result.pop('_masks', None)
             # Frame-sync messages are sent with the NEXT frame. Never attach the
@@ -313,7 +319,7 @@ class Observer:
                     break
                 await asyncio.sleep(.005)
             now = time.monotonic()
-            next_at = cycle_start+1/self.args.max_fps
+            next_at = cycle_start+frame_interval
             if session != self.session_id or now-received > .5:
                 self.counts['stale_dropped'] += 1
                 continue
@@ -329,7 +335,7 @@ class Observer:
                       'source_frame_id':fid,'rtp_timestamp':rtp,
                       'source_timestamp_eof_ns':context.get('roadCameraState',{}).get('value',{}).get('timestampEof'),
                       'camera_to_result_ms':None,'context':context,**result}
-            record['preview_time_s'] = record['index']/self.args.max_fps
+            record['preview_time_s'] = (record['index']/self.args.max_fps if self.args.max_fps > 0 else max(0,received-self.started))
             if self.shadow:
                 from .shadow_decision import compact_result
                 record['shadow_decision'] = await self.shadow.evaluate(record,masks,self.executor)
@@ -366,7 +372,9 @@ class Observer:
             self.last_result_at = now
             self.transition('receiving')
             try:
-                self.publish_preview(record, jpeg)
+                prepare_preview=getattr(self,'prepare_preview',None)
+                preview_record=await prepare_preview(record,masks) if prepare_preview else record
+                self.publish_preview(preview_record, jpeg)
             except Exception:
                 logging.exception('Preview publication failed')
             if self.recorder:
@@ -395,6 +403,9 @@ class Observer:
             self.counts['exact_model_matches'] += context['model_frame_id_exact']
             self.processing.append(result['processing_ms'])
             self.local_latency.append(record['receive_to_result_ms'])
+
+    def offer_camera_preview(self,frame,received,session):
+        """Optional CPU-only live preview; no camera or GPU ownership changes."""
 
     def publish_preview(self, record, jpeg):
         """Optional latest-frame consumer, called before optional evidence storage."""
@@ -518,6 +529,7 @@ class Observer:
                 now = time.monotonic()
                 timestamp = rtp_timestamp(transceiver.receiver,frame)
                 self.last_frame_at = now
+                self.offer_camera_preview(frame,now,session)
                 self.counts['received'] += 1
                 if self.frame_queue.full():
                     self.frame_queue.get_nowait()
@@ -578,10 +590,8 @@ class Observer:
                     if not onroad or not enabled:
                         self.transition('camera_waiting','Comma offroad or Carrot Vision disabled')
                         return
-                    if not self.gpu_allowed():
-                        self.last_result_at = None
-                        self.transition('driving_model_priority',self.gpu_reason())
-                        return
+                    # GPU admission gates inference only. Keep camera/metadata
+                    # connected while optional perception yields to CD210.
         finally:
             self.session_id = None
             self.last_result_at = None
@@ -603,13 +613,12 @@ class Observer:
                         self.transition('vision_disabled','Carrot Vision is disabled')
                     elif not onroad:
                         self.transition('camera_waiting','Comma is offroad; no stream requested')
-                    elif not self.gpu_allowed():
-                        self.transition('driving_model_priority',self.gpu_reason())
                     else:
                         await self.connection(http)
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
+                    self.last_connection_error={'type':type(error).__name__,'reason':str(error)[:250],'elapsed_s':round(time.monotonic()-self.started,3)}
                     self.transition('connection_waiting',str(error))
                 try:
                     await asyncio.wait_for(self.stop.wait(),timeout=3)
@@ -685,7 +694,7 @@ def parser():
     p.add_argument('--review-spool',type=Path,help='Save bounded candidate clips instead of full-session JPEGs')
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--duration',type=float,default=1800,help='Total session wall time including waiting')
-    p.add_argument('--max-fps',type=float,default=10)
+    p.add_argument('--max-fps',type=float,default=0,help='0: no fixed rate cap; GPU admission remains mandatory')
     p.add_argument('--max-mb',type=int,default=512)
     p.add_argument('--reserve-mb',type=int,default=2048)
     p.add_argument('--simulation',action='store_true',help='Label fixture tests; never enables a real camera')
@@ -705,7 +714,7 @@ def main(observer_factory=Observer):
     if u.scheme not in ('http','https') or not u.hostname or u.username or u.path:
         raise ValueError('Endpoint must be an HTTP(S) origin without credentials or a path')
     if bool(args.cooperative_schedule)!=bool(args.cooperative_id):raise ValueError('Cooperative directory and identity are both required')
-    if not 1 <= args.max_fps <= 20 or not 1 <= args.duration <= (86400 if args.cooperative_schedule else 3600):
+    if not (args.max_fps == 0 or 1 <= args.max_fps <= 20) or not 1 <= args.duration <= (86400 if args.cooperative_schedule else 3600):
         raise ValueError('Invalid frame rate or session duration')
     if not 1 <= args.max_mb <= 2048 or args.reserve_mb < 1024:
         raise ValueError('Recording limit 1..2048 MiB; keep at least 1024 MiB free')

@@ -12,9 +12,16 @@ import uuid
 from .diagnostics import Store, clean
 
 class HardwareSampler:
-    def __init__(self, proc=Path('/proc/stat'), thermal=Path('/sys/class/thermal')):
+    def __init__(self, proc=Path('/proc/stat'), thermal=Path('/sys/class/thermal'), meminfo=Path('/proc/meminfo'), gpu_paths=None):
         self.proc, self.thermal = Path(proc), Path(thermal)
         self.previous = None
+        self.meminfo=Path(meminfo)
+        self.gpu_paths=[Path(p) for p in (gpu_paths if gpu_paths is not None else (
+            '/sys/devices/platform/17000000.gpu/load',
+            '/sys/devices/platform/bus@0/17000000.gpu/load',
+            '/sys/devices/17000000.ga10b/load',
+            '/sys/devices/platform/17000000.ga10b/load',
+            '/sys/class/devfreq/17000000.gpu/device/load'))]
 
     def sample(self):
         cpu = None
@@ -43,7 +50,22 @@ class HardwareSampler:
                 value = int((zone/'temp').read_text()) / 1000
                 if -20 <= value <= 150: temperatures.append(value)
             except (OSError, ValueError): pass
-        return {'cpu_percent':cpu, 'temperature_c':round(max(temperatures),1) if temperatures else None,
+        memory={'ram_percent':None,'ram_used_bytes':None,'ram_total_bytes':None}
+        try:
+            values={line.split(':')[0]:int(line.split()[1])*1024 for line in self.meminfo.read_text().splitlines() if line.startswith(('MemTotal:','MemAvailable:'))}
+            total,available=values['MemTotal'],values['MemAvailable']
+            if not 0<=available<=total or total<=0:raise ValueError('Invalid memory counters')
+            memory={'ram_percent':round(100*(total-available)/total,1),'ram_used_bytes':total-available,'ram_total_bytes':total}
+        except (OSError,ValueError,KeyError,IndexError):pass
+        gpu=None;gpu_source=None
+        for path in self.gpu_paths:
+            try:
+                load=int(path.read_text().strip())
+                if 0<=load<=1000:gpu=round(load/10,1);gpu_source=str(path)
+                break
+            except FileNotFoundError:continue
+            except (OSError,ValueError):break
+        return {**memory,'gpu_percent':gpu,'gpu_source':gpu_source,'cpu_percent':cpu, 'temperature_c':round(max(temperatures),1) if temperatures else None,
                 'temperature_basis':'maximum CPU/GPU/SoC junction zone', 'sampled_monotonic_s':time.monotonic()}
 
 

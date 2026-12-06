@@ -37,7 +37,7 @@ def observe(root):
          '--installation-root',str(root),
          '--metadata',str(models/'model-meta.json'),'--profile',str(models/'profile.json'),
          '--road-engine',str(models/'yolop-fp16.plan'),'--review-spool',str(root/'candidates'),
-         '--output',str(output),'--duration','3600','--max-fps','5','--max-mb','128']
+         '--output',str(output),'--duration','3600','--max-fps','0','--max-mb','128']
     shadow=root/'shadow-decision'/'config.json'
     if shadow.is_file():cmd+=['--shadow-config',str(shadow)]
     try:

@@ -14,6 +14,8 @@ class Preview:
     def __init__(self, clock=time.monotonic):
         self.clock = clock
         self.frame = None
+        self.video = None
+        self.last_requested = 0
         self.published_at = None
         self.changed = asyncio.Event()
 
@@ -32,6 +34,8 @@ class Preview:
             'processing_ms': record['processing_ms'],
             'receive_to_result_ms': record['receive_to_result_ms'],
             'source_frame_id': record.get('source_frame_id'),
+            'road_layers':record.get('road_layers'),
+            'road_layers_error':record.get('road_layers_error'),
             'trial_capture': {k:v for k,v in record.get('trial_capture',{}).items() if k!='source_context'},
             'shadow_decision': {k:v for k,v in record.get('shadow_decision',{}).items()
                                 if k not in ('source_context','candidate_plan','baseline_plan','coefficients')},
@@ -43,37 +47,46 @@ class Preview:
         self.changed.set()
         self.changed = asyncio.Event()
 
-    async def next_snapshot(self, status, after):
-        started = time.monotonic()
-        changed = self.changed
-        frame = self.frame
-        if after and frame and after == str(frame['session']) + ':' + str(frame['index']):
-            try:
-                await asyncio.wait_for(changed.wait(), .25)
-            except asyncio.TimeoutError:
-                pass
-        value = self.snapshot(status())
-        value['server_wait_ms'] = (time.monotonic() - started) * 1000
-        frame = value['frame']
-        if frame and after == str(frame['session']) + ':' + str(frame['index']):
-            # Do not repeatedly send a large JPEG or reset its age in the UI.
-            value['unchanged'] = True
-            value['frame'] = None
+    def publish_video(self, record, jpeg):
+        if len(jpeg)>2*1024*1024:return
+        self.video={**record,'jpeg':base64.b64encode(jpeg).decode('ascii')}
+        self.changed.set();self.changed=asyncio.Event()
+
+    async def next_snapshot(self, status, after, mode='live', seen=None):
+        self.last_requested=time.monotonic()
+        started=time.monotonic();changed=self.changed
+        value=self.snapshot(status(),mode)
+        frame=value['frame']
+        if after and frame and after==str(frame['session'])+':'+str(frame['index']):
+            try:await asyncio.wait_for(changed.wait(),.25)
+            except asyncio.TimeoutError:pass
+        value=self.snapshot(status(),mode)
+        value['server_wait_ms']=(time.monotonic()-started)*1000
+        frame=value['frame']
+        if frame and after==str(frame['session'])+':'+str(frame['index']):
+            value['unchanged']=True;value['frame']=None
+        recognition=value.get('recognition')
+        if recognition and seen==str(recognition['session'])+':'+str(recognition['index']):
+            value['recognition']={**recognition,'jpeg':None,'road_layers':None}
         return value
 
-    def snapshot(self, state):
-        frame = self.frame
-        age = None if frame is None else self.clock() - frame['received']
-        fresh = (state['state'] == 'receiving' and state['session'] is not None
-                 and frame is not None and frame['session'] == state['session']
-                 and age is not None and 0 <= age <= .75)
-        return {
-            'state': state['state'], 'simulation': state.get('simulation', False),
-            'trial_capture': state.get('trial_capture',{'enabled':False}),
-            'reason': str(state.get('reason', ''))[:300],
-            'fresh': fresh, 'age_ms': None if age is None else round(age * 1000),
-            'frame': frame if fresh else None,
-        }
+    def snapshot(self, state, mode='live'):
+        now=self.clock()
+        def fresh(frame):
+            return (state['session'] is not None and frame is not None and frame['session']==state['session']
+                    and 0<=now-frame['received']<=.75)
+        recognition=self.frame if state['state']=='receiving' and fresh(self.frame) else None
+        live=mode!='recognition' and self.video is not None
+        frame=self.video if live else recognition
+        allowed=state['state'] in ('receiving','driving_model_priority','connecting','camera_waiting')
+        valid=allowed and fresh(frame)
+        return {'state':state['state'],'simulation':state.get('simulation',False),
+                'trial_capture':state.get('trial_capture',{'enabled':False}),
+                'reason':str(state.get('reason',''))[:300],'fresh':bool(valid),
+                'age_ms':None if frame is None else round((now-frame['received'])*1000),
+                'frame':frame if valid else None,'live_video':live,
+                'recognition':recognition if live else None,
+                'recognition_age_ms':None if recognition is None else round((now-recognition['received'])*1000)}
 
 
 def application(preview, status, installation_root=None, *, comma_endpoint=None, viewer_port=8787, diagnostics=None, diagnostic_details=None):
@@ -99,7 +112,7 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
 
     async def snapshot(request):
         after = request.query.get('after', '')[:160]
-        value = await preview.next_snapshot(status, after)
+        value = await preview.next_snapshot(status, after, request.query.get('mode','live'),request.query.get('seen','')[:160])
         value['hardware'] = {**hardware,'age_ms':round((time.monotonic()-hardware['sampled_monotonic_s'])*1000)} if hardware else {}
         return web.json_response(value,
                                  dumps=lambda data: json.dumps(data, allow_nan=False))
@@ -191,12 +204,27 @@ def main():
         def __init__(self, args):
             self.wifi_preview = Preview()
             super().__init__(args)
+            from .viewer_video import CameraPreview
+            self.camera_preview = CameraPreview(self.wifi_preview,lambda:self.session_id)
+
+        def offer_camera_preview(self,frame,received,session):
+            self.camera_preview.offer(frame,received,session)
+
+        async def prepare_preview(self,record,masks):
+            if time.monotonic()-self.wifi_preview.last_requested>3:return record
+            from .viewer_video import encode_masks
+            try:
+                layers=await asyncio.get_running_loop().run_in_executor(self.executor,encode_masks,masks)
+                return {**record,'road_layers':layers}
+            except Exception as error:
+                return {**record,'road_layers_error':str(error)[:160]}
 
         def publish_preview(self, record, jpeg):
             self.wifi_preview.publish(record, jpeg)
 
         async def run(self):
             runner = None
+            camera_task = asyncio.create_task(self.camera_preview.run())
             try:
                 config = configured_port(settings_root(self.args))
                 from .viewer_diagnostics import snapshot as diagnostic_snapshot
@@ -222,6 +250,8 @@ def main():
             try:
                 await super().run()
             finally:
+                camera_task.cancel()
+                await asyncio.gather(camera_task,return_exceptions=True)
                 if runner:
                     await runner.cleanup()
 

@@ -10,8 +10,14 @@ def build(directory):
     rows=[json.loads(line) for line in (directory/'observations.jsonl').read_text().splitlines()]
     frames=[row for row in rows if row.get('type')=='frame']
     if frames:
+        playback_fps=meta['max_fps']
+        if not playback_fps:
+            span=frames[-1]['received_monotonic_s']-frames[0]['received_monotonic_s']
+            playback_fps=max(1,min(60,(len(frames)-1)/span)) if span>0 else 1
+            meta={**meta,'preview_resampled':True,'preview_fps':playback_fps}
+            frames=[{**row,'preview_time_s':i/playback_fps} for i,row in enumerate(frames)]
         if not (directory/'preview.mp4').exists():
-            subprocess.run(['ffmpeg','-nostdin','-v','error','-f','mjpeg','-framerate',str(meta['max_fps']),
+            subprocess.run(['ffmpeg','-nostdin','-v','error','-f','mjpeg','-framerate',str(playback_fps),
                             '-i',str(directory/'frames.mjpeg'),'-an','-c:v','libx264','-preset','veryfast',
                             '-crf','22','-pix_fmt','yuv420p','-movflags','+faststart',
                             str(directory/'preview.mp4')],check=True)
