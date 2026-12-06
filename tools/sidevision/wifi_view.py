@@ -18,6 +18,8 @@ class Preview:
         self.last_requested = 0
         self.published_at = None
         self.changed = asyncio.Event()
+        self.video_changed = asyncio.Event()
+        self.result_changed = asyncio.Event()
 
     def publish(self, record, jpeg):
         now = self.clock()
@@ -41,6 +43,7 @@ class Preview:
                                 if k not in ('source_context','candidate_plan','baseline_plan','coefficients')},
             'jpeg': base64.b64encode(jpeg).decode('ascii'),
         }
+        self.result_changed.set();self.result_changed=asyncio.Event()
         self.published_at = now
         # Keep exactly one completed, image/boxes-matched result. Slow clients
         # skip intermediate results instead of building a playback backlog.
@@ -50,11 +53,12 @@ class Preview:
     def publish_video(self, record, jpeg):
         if len(jpeg)>2*1024*1024:return
         self.video={**record,'jpeg':base64.b64encode(jpeg).decode('ascii')}
+        self.video_changed.set();self.video_changed=asyncio.Event()
         self.changed.set();self.changed=asyncio.Event()
 
     async def next_snapshot(self, status, after, mode='live', seen=None):
         self.last_requested=time.monotonic()
-        started=time.monotonic();changed=self.changed
+        started=time.monotonic();changed=self.result_changed if mode=='overlays' else self.video_changed if mode=='video' else self.changed
         value=self.snapshot(status(),mode)
         frame=value['frame']
         if after and frame and after==str(frame['session'])+':'+str(frame['index']):
@@ -76,8 +80,9 @@ class Preview:
             return (state['session'] is not None and frame is not None and frame['session']==state['session']
                     and 0<=now-frame['received']<=.75)
         recognition=self.frame if state['state']=='receiving' and fresh(self.frame) else None
-        live=mode!='recognition' and self.video is not None
+        live=mode not in ('recognition','overlays') and (mode=='video' or self.video is not None)
         frame=self.video if live else recognition
+        if mode=='overlays' and frame is not None:frame={**frame,'jpeg':None}
         allowed=state['state'] in ('receiving','driving_model_priority','connecting','camera_waiting')
         valid=allowed and fresh(frame)
         return {'state':state['state'],'simulation':state.get('simulation',False),
@@ -85,7 +90,7 @@ class Preview:
                 'reason':str(state.get('reason',''))[:300],'fresh':bool(valid),
                 'age_ms':None if frame is None else round((now-frame['received'])*1000),
                 'frame':frame if valid else None,'live_video':live,
-                'recognition':recognition if live else None,
+                'recognition':recognition if live and mode!='video' else None,
                 'recognition_age_ms':None if recognition is None else round((now-recognition['received'])*1000)}
 
 

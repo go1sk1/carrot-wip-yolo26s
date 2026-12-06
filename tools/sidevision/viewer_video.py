@@ -1,4 +1,4 @@
-"""CPU-only preview, one pending frame and one encoder, demand-driven at 10fps."""
+"""CPU-only preview, one pending frame and one encoder, demand-driven without a fixed FPS cap."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import time
@@ -26,12 +26,11 @@ class CameraPreview:
         self.queue.put_nowait((frame,received,session))
     async def run(self):
         pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='preview-cpu')
-        due=0;index=0
+        index=0
         try:
             while True:
-                await asyncio.sleep(max(0,due-time.monotonic()))
                 frame,received,session=await self.queue.get()
-                started=time.monotonic();due=started+.1
+                started=time.monotonic()
                 if session!=self.session() or started-received>.25:continue
                 try:
                     width,height,jpeg=await asyncio.get_running_loop().run_in_executor(pool,self.encoder,frame)
