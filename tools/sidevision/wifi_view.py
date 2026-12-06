@@ -94,9 +94,14 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
     async def page(request):
         return web.Response(text=html, content_type='text/html')
 
+    hardware = {}
+    capture_status = {'state':'waiting','interval_s':300}
+
     async def snapshot(request):
         after = request.query.get('after', '')[:160]
-        return web.json_response(await preview.next_snapshot(status, after),
+        value = await preview.next_snapshot(status, after)
+        value['hardware'] = {**hardware,'age_ms':round((time.monotonic()-hardware['sampled_monotonic_s'])*1000)} if hardware else {}
+        return web.json_response(value,
                                  dumps=lambda data: json.dumps(data, allow_nan=False))
 
     app = web.Application(middlewares=[headers], client_max_size=4096)
@@ -110,7 +115,7 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
     details_task=None
     details_cache={}
     details_at=0
-    async def diagnostic_status(request):
+    async def collect_diagnostics():
         nonlocal details_task,details_cache,details_at
         value = diagnostics() if diagnostics else {'unavailable': True}
         if diagnostic_details is not None:
@@ -120,8 +125,35 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
                 details_cache=await asyncio.shield(details_task)
                 details_at=time.monotonic()
             value={**value,**details_cache,'details_age_ms':round((time.monotonic()-details_at)*1000)}
-        return web.json_response(value, dumps=lambda data: json.dumps(data, ensure_ascii=False, allow_nan=False))
+        return {**value,'hardware':dict(hardware),'periodic_capture':dict(capture_status)}
+
+    async def diagnostic_status(request):
+        return web.json_response(await collect_diagnostics(), dumps=lambda data: json.dumps(data, ensure_ascii=False, allow_nan=False))
     app.router.add_get('/api/diagnostics', diagnostic_status)
+    async def monitoring_lifecycle(app):
+        from .viewer_monitor import HardwareSampler, periodic_snapshots
+        sampler = HardwareSampler()
+        async def sample_hardware():
+            while True:
+                try:
+                    value = await asyncio.to_thread(sampler.sample)
+                    hardware.clear()
+                    hardware.update(value)
+                except Exception:
+                    hardware.clear()
+                    logging.exception('Hardware sampling unavailable')
+                await asyncio.sleep(2)
+        tasks = [asyncio.create_task(sample_hardware())]
+        if installation_root is not None and diagnostics is not None:
+            tasks.append(asyncio.create_task(periodic_snapshots(
+                collect_diagnostics, Path(installation_root)/'diagnostics', capture_status)))
+        try:
+            yield
+        finally:
+            for task in tasks: task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
+    app.cleanup_ctx.append(monitoring_lifecycle)
+
     if comma_endpoint is not None:
         from .viewer_discovery import announce_loop
         async def discovery_lifecycle(app):

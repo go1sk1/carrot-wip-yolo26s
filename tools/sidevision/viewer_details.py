@@ -100,6 +100,9 @@ def recent_events(root,boot_id=None):
                 except (ValueError,UnicodeError):continue
                 if not isinstance(row,dict) or normalized_boot_id(row.get('boot_id'))!=boot_id:continue
                 message=row.get('message','')
+                # Snapshot payloads are archive data, not service errors. Never
+                # recursively include previous snapshots in the next capture.
+                if isinstance(message,dict) and message.get('sidevision_event')=='viewer_snapshot':continue
                 if not isinstance(message,str):message=json.dumps(message,ensure_ascii=False)
                 if row.get('unit')!=UNIT and not (row.get('transport')=='kernel' and re.search(r'oom|out of memory|killed process',message,re.I)):continue
                 events.append({'utc':str(row.get('utc',''))[:40],'pid':str(row.get('pid',''))[:20],

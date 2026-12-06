@@ -363,9 +363,17 @@ class Observer:
                 if session != self.session_id or now-received > .5:
                     self.counts['stale_dropped'] += 1
                     continue
+            self.last_result_at = now
+            self.transition('receiving')
+            try:
+                self.publish_preview(record, jpeg)
+            except Exception:
+                logging.exception('Preview publication failed')
             if self.recorder:
                 try:
-                    record['review_reasons'] = self.recorder.observe(record.copy(),jpeg,masks)
+                    # Same serial executor: HTTP reception stays responsive during recording.
+                    record['review_reasons'] = await loop.run_in_executor(
+                        self.executor,self.recorder.observe,record.copy(),jpeg,masks)
                 except Exception as error:
                     # Optional evidence storage must not terminate the viewer.
                     self.recorder.state.update(state='write_failed',error=str(error)[:200],
@@ -387,15 +395,9 @@ class Observer:
             self.counts['exact_model_matches'] += context['model_frame_id_exact']
             self.processing.append(result['processing_ms'])
             self.local_latency.append(record['receive_to_result_ms'])
-            self.last_result_at = now
-            self.transition('receiving')
-            try:
-                self.publish_preview(record, jpeg)
-            except Exception:
-                logging.exception('Preview publication failed')
 
     def publish_preview(self, record, jpeg):
-        """Optional latest-frame consumer, called after the observation is complete."""
+        """Optional latest-frame consumer, called before optional evidence storage."""
 
     async def runtime(self, http):
         async with http.get(self.args.endpoint+'/api/vision_test/status',
