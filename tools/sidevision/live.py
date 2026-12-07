@@ -29,6 +29,33 @@ def atomic_json(path, value):
     temporary.replace(path)
 
 
+class VideoCleanupError(RuntimeError):
+    pass
+
+
+async def bounded_video_cleanup(tasks, peer, report):
+    """A dead peer must not retain the camera connection loop indefinitely."""
+    report('video_cleanup_receivers')
+    for task in tasks:
+        task.cancel()
+    pending = set()
+    if tasks:
+        done, pending = await asyncio.wait(tasks, timeout=2)
+        for task in done:
+            if not task.cancelled():
+                task.exception()
+    report('video_cleanup_peer')
+    close = asyncio.create_task(peer.close())
+    done, stuck = await asyncio.wait({close}, timeout=3)
+    if stuck:
+        close.cancel()
+    elif not close.cancelled():
+        close.result()
+    if pending or stuck:
+        raise VideoCleanupError('Video cleanup timed out; observer restart required')
+    report('video_cleanup_complete')
+
+
 class Detector:
     """All CUDA and image work is owned by one worker thread."""
     def __init__(self, args):
@@ -583,9 +610,10 @@ class Observer:
                 if self.last_frame_at is not None and now-self.last_frame_at > .5:
                     self.transition('camera_waiting','Video is stale; previous detections invalidated')
                     if now-self.last_frame_at > 3:
+                        self.write({'type':'camera_stalled','age_s':now-self.last_frame_at,'elapsed_s':now-self.started})
                         raise TimeoutError('Camera stalled')
                 if now >= runtime_at:
-                    onroad,enabled = await self.runtime(http)
+                    onroad,enabled = await asyncio.wait_for(self.runtime(http),timeout=8)
                     runtime_at = now+2
                     if not onroad or not enabled:
                         self.transition('camera_waiting','Comma offroad or Carrot Vision disabled')
@@ -597,8 +625,7 @@ class Observer:
             self.last_result_at = None
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks,return_exceptions=True)
-            await pc.close()
+            await bounded_video_cleanup(tasks,pc,lambda stage:self.write({'type':stage,'elapsed_s':time.monotonic()-self.started}))
             while not self.frame_queue.empty():
                 self.frame_queue.get_nowait()
             self.history,self.sync = StateHistory(),FrameSync()
@@ -615,7 +642,7 @@ class Observer:
                         self.transition('camera_waiting','Comma is offroad; no stream requested')
                     else:
                         await self.connection(http)
-                except asyncio.CancelledError:
+                except (asyncio.CancelledError,VideoCleanupError):
                     raise
                 except Exception as error:
                     self.last_connection_error={'type':type(error).__name__,'reason':str(error)[:250],'elapsed_s':round(time.monotonic()-self.started,3)}
