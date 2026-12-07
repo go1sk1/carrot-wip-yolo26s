@@ -120,6 +120,45 @@ def saved_ids(directory=DIRECTORY):
   return [uid for _, uid in sorted(profiles, reverse=True)]
 
 
+
+def registered_hotspot(directory, command=nm, persist=lambda: None):
+  """Installer-owned profile is authoritative; Ethernet is never changed."""
+  profiles = []
+  for path in directory.glob('*.nmconnection'):
+    if path.is_symlink() or path.stat().st_size > 32768:
+      raise ValueError('Unexpected network profile')
+    value = configparser.ConfigParser(interpolation=None, strict=False)
+    value.read_string(path.read_text(encoding='utf-8'))
+    if value.get('connection', 'type', fallback='') not in ('wifi', '802-11-wireless'):
+      continue
+    profiles.append((path, value))
+  registered = [(p, v) for p, v in profiles if v.get('connection', 'id', fallback='') == 'carrot-setup']
+  if not registered:
+    return None
+  if len(registered) != 1:
+    raise ValueError('Ambiguous registered hotspot')
+  target = str(uuid.UUID(registered[0][1]['connection']['uuid']))
+  changed = False
+  for path, value in profiles:
+    uid = str(uuid.UUID(value['connection']['uuid']))
+    desired = 'true' if uid == target else 'false'
+    connection = value['connection']
+    if connection.get('autoconnect', 'true').lower() != desired or (uid == target and connection.get('autoconnect-retries') != '0'):
+      # Modify via NetworkManager to preserve keyfile escaping and private PSKs.
+      args = ['connection', 'modify', 'uuid', uid, 'connection.autoconnect', desired]
+      if uid == target:
+        args += ['connection.autoconnect-retries', '0']
+      command(*args)
+      changed = True
+  if changed:
+    persist()
+  active = command('-t', '-f', 'UUID', 'connection', 'show', '--active').splitlines()
+  for _, value in profiles:
+    uid = str(uuid.UUID(value['connection']['uuid']))
+    if uid != target and uid in active:
+      command('connection', 'down', 'uuid', uid)
+  return target
+
 class Worker:
   """Wi-Fi recovery does not depend on USB, a model, or an update succeeding."""
   def __init__(self, directory=DIRECTORY, command=nm, persist=lambda: None):
@@ -172,6 +211,11 @@ class Worker:
           journal = self.directory / '.carrot-wifi-rollback.json'
           journal.replace(self.directory / '.carrot-wifi-rollback.invalid')
         self.recovered = True
+      registered = registered_hotspot(self.directory, self.command, self.persist)
+      if registered is not None:
+        self.count = 1
+        self.state = connect([registered], self.command, preferred=registered)
+        return self.state
       # Snapshot profiles before replacement. Failed credentials must not remove
       # the only previously working network, even across a service restart.
       value = packet[1] if packet is not None else None

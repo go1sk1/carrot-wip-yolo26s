@@ -461,7 +461,18 @@ class Observer:
             self.trial.update_selection(model)
         resident=bool(getattr(self.args,'resident_socket',None))
         if resident:
-            await asyncio.get_running_loop().run_in_executor(self.executor,self.detector.refresh)
+            # Optional inference/status shares a serial worker with recording.
+            # A slow recorder must not block the camera watchdog or reconnection.
+            future=getattr(self,'_resident_refresh_future',None)
+            if future is None or future.done():
+                future=asyncio.get_running_loop().run_in_executor(self.executor,self.detector.refresh)
+                self._resident_refresh_future=future
+            try:
+                await asyncio.wait_for(asyncio.shield(future),timeout=2)
+            except asyncio.TimeoutError:
+                self.counts['resident_status_timeouts']=self.counts.get('resident_status_timeouts',0)+1
+                # Keep one pending request, not an unbounded executor queue.
+                # Resident availability expires independently; video stays alive.
         offroad=device.get('is_offroad') in (True,1) and device.get('is_onroad') in (False,0)
         self.offroad_since=(self.offroad_since or time.monotonic()) if offroad else None
         self.offroad_observations += int(offroad)
@@ -635,7 +646,7 @@ class Observer:
         async with aiohttp.ClientSession() as http:
             while not self.stop.is_set():
                 try:
-                    onroad,enabled = await self.runtime(http)
+                    onroad,enabled = await asyncio.wait_for(self.runtime(http),timeout=8)
                     if not enabled:
                         self.transition('vision_disabled','Carrot Vision is disabled')
                     elif not onroad:
