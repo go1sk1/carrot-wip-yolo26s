@@ -125,18 +125,29 @@ def registered_hotspot(directory, command=nm, persist=lambda: None):
   """Installer-owned profile is authoritative; Ethernet is never changed."""
   profiles = []
   for path in directory.glob('*.nmconnection'):
+    installer_owned = path.name == 'carrot-setup.nmconnection'
     try:
       if path.is_symlink() or path.stat().st_size > 32768:
-        continue
+        raise ValueError('Unexpected network profile')
       value = configparser.ConfigParser(interpolation=None, strict=False)
       value.read_string(path.read_text(encoding='utf-8'))
+      installer_owned |= value.get('connection', 'id', fallback='') == 'carrot-setup'
       if value.get('connection', 'type', fallback='') not in ('wifi', '802-11-wireless'):
+        if installer_owned:
+          raise ValueError('Registered hotspot is not Wi-Fi')
         continue
       wifi = value['wifi'] if 'wifi' in value else value['802-11-wireless']
       if wifi.get('mode', 'infrastructure') != 'infrastructure':
+        if installer_owned:
+          raise ValueError('Registered hotspot is not a client profile')
         continue
       uid = str(uuid.UUID(value['connection']['uuid']))
+      if installer_owned and value.get('connection', 'id', fallback='') != 'carrot-setup':
+        raise ValueError('Registered hotspot ID has changed')
     except (OSError, ValueError, KeyError, configparser.Error):
+      if installer_owned:
+        # Never fall back to a different network if a configured hotspot is damaged.
+        raise ValueError('Invalid registered hotspot') from None
       # A stale/unrelated keyfile must not block a valid installer profile.
       continue
     profiles.append((path, value, uid))

@@ -306,3 +306,13 @@ def test_installer_hotspot_visible_before_jetson_boot(tmp_path):
 
 def test_installer_hotspot_appears_after_jetson_boot(tmp_path):
   _exercise_installer_hotspot(tmp_path, starts_visible=False)
+
+
+@pytest.mark.parametrize('name, contents', [
+  ('carrot-setup.nmconnection', 'incomplete registered keyfile'),
+  ('renamed.nmconnection', '[connection]\nid=carrot-setup\ntype=wifi\nuuid=bad\n[wifi]\nmode=infrastructure\n'),
+])
+def test_damaged_registered_profile_never_falls_back(tmp_path, name, contents):
+  (tmp_path/name).write_text(contents, encoding='utf-8')
+  worker = host.Worker(tmp_path, lambda *a: pytest.fail('unexpected NetworkManager operation'))
+  assert worker.step((0, config()), 0) == 'retrying'
