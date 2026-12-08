@@ -125,22 +125,36 @@ def registered_hotspot(directory, command=nm, persist=lambda: None):
   """Installer-owned profile is authoritative; Ethernet is never changed."""
   profiles = []
   for path in directory.glob('*.nmconnection'):
-    if path.is_symlink() or path.stat().st_size > 32768:
-      raise ValueError('Unexpected network profile')
-    value = configparser.ConfigParser(interpolation=None, strict=False)
-    value.read_string(path.read_text(encoding='utf-8'))
-    if value.get('connection', 'type', fallback='') not in ('wifi', '802-11-wireless'):
+    try:
+      if path.is_symlink() or path.stat().st_size > 32768:
+        continue
+      value = configparser.ConfigParser(interpolation=None, strict=False)
+      value.read_string(path.read_text(encoding='utf-8'))
+      if value.get('connection', 'type', fallback='') not in ('wifi', '802-11-wireless'):
+        continue
+      wifi = value['wifi'] if 'wifi' in value else value['802-11-wireless']
+      if wifi.get('mode', 'infrastructure') != 'infrastructure':
+        continue
+      uid = str(uuid.UUID(value['connection']['uuid']))
+    except (OSError, ValueError, KeyError, configparser.Error):
+      # A stale/unrelated keyfile must not block a valid installer profile.
       continue
-    profiles.append((path, value))
-  registered = [(p, v) for p, v in profiles if v.get('connection', 'id', fallback='') == 'carrot-setup']
+    profiles.append((path, value, uid))
+  registered = [(p, uid) for p, v, uid in profiles if v.get('connection', 'id', fallback='') == 'carrot-setup']
   if not registered:
     return None
   if len(registered) != 1:
     raise ValueError('Ambiguous registered hotspot')
-  target = str(uuid.UUID(registered[0][1]['connection']['uuid']))
+  target_path, target = registered[0]
+  loaded = set(command('-t', '-f', 'UUID', 'connection', 'show').splitlines())
+  if target not in loaded:
+    # First boot or storage restore can write the keyfile after NetworkManager
+    # started. Import just this private profile; do not reload other networks.
+    command('connection', 'load', str(target_path))
   changed = False
-  for path, value in profiles:
-    uid = str(uuid.UUID(value['connection']['uuid']))
+  for _, value, uid in profiles:
+    if uid != target and uid not in loaded:
+      continue
     desired = 'true' if uid == target else 'false'
     connection = value['connection']
     if connection.get('autoconnect', 'true').lower() != desired or (uid == target and connection.get('autoconnect-retries') != '0'):
@@ -153,8 +167,7 @@ def registered_hotspot(directory, command=nm, persist=lambda: None):
   if changed:
     persist()
   active = command('-t', '-f', 'UUID', 'connection', 'show', '--active').splitlines()
-  for _, value in profiles:
-    uid = str(uuid.UUID(value['connection']['uuid']))
+  for _, _, uid in profiles:
     if uid != target and uid in active:
       command('connection', 'down', 'uuid', uid)
   return target

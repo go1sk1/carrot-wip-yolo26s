@@ -239,3 +239,81 @@ def test_server_accepts_provisioning_without_engine(tmp_path, monkeypatch):
   # Replaying an earlier USB sequence cannot overwrite the current owner.
   session.handle(SimpleNamespace(msg_type=protocol.MESSAGE, seq=1, payload=memoryview(json.dumps(config('b')).encode())))
   assert protocol.read_packet()[1]['owner'] == 'a' * 64
+
+
+def test_installer_hotspot_profile_enables_unlimited_autoconnect():
+  import configparser
+  from image_first_boot import wifi_connection
+  p = configparser.ConfigParser(interpolation=None)
+  p.read_string(wifi_connection({'ssid': ' Hotspot ', 'password': 'test password'}))
+  assert p['connection']['id'] == 'carrot-setup'
+  assert p['connection'].getboolean('autoconnect')
+  assert p['connection'].getint('autoconnect-retries') == 0
+  assert p['wifi']['ssid'] == r'\sHotspot\s'
+
+
+def _exercise_installer_hotspot(tmp_path, starts_visible):
+  from image_first_boot import wifi_connection
+  import configparser
+  keyfile = tmp_path/'carrot-setup.nmconnection'
+  # Reproduce an already installed image whose profile was saved before the fix.
+  profile = wifi_connection({'ssid': 'Synthetic hotspot', 'password': 'test password'})
+  keyfile.write_text(profile.replace('autoconnect-retries=0\n', ''), encoding='utf-8')
+  (tmp_path/'stale.nmconnection').write_text('incomplete unrelated profile', encoding='utf-8')
+  p = configparser.ConfigParser(interpolation=None)
+  p.read_string(profile)
+  uid = p['connection']['uuid']
+  calls = []
+  loaded = active = False
+  visible = starts_visible
+  def nm(*args):
+    nonlocal loaded, active
+    calls.append(args)
+    if args == ('-t', '-f', 'UUID', 'connection', 'show'):
+      return uid if loaded else ''
+    if args == ('connection', 'load', str(keyfile)):
+      loaded = True
+      return ''
+    if args[:2] == ('connection', 'modify'):
+      assert loaded
+      assert args == ('connection', 'modify', 'uuid', uid, 'connection.autoconnect', 'true',
+                      'connection.autoconnect-retries', '0')
+      keyfile.write_text(profile, encoding='utf-8')
+      return ''
+    if args[-1] == '--active':
+      return uid if active else ''
+    if args[-1] == 'status':
+      return 'wlan0:wifi:' + ('connected' if active else 'disconnected')
+    if args == ('radio', 'wifi', 'on'):
+      return ''
+    if args == ('--wait', '12', 'connection', 'up', 'uuid', uid):
+      assert loaded
+      if not visible:
+        raise RuntimeError('synthetic unavailable hotspot')
+      active = True
+      return ''
+    raise AssertionError(args)
+
+  saves = []
+  worker = host.Worker(tmp_path, nm, lambda: saves.append(True))
+  assert worker.step(None, 0) == ('connected' if starts_visible else 'retrying')
+  assert saves == [True]
+  visible = True
+  assert worker.step(None, 30) == 'connected'
+  # The phone hotspot drops. A fresh attempt fails, but the following one
+  # recovers automatically without another USB packet or changing the PSK.
+  visible = active = False
+  assert worker.step(None, 60) == 'retrying'
+  visible = True
+  assert worker.step(None, 90) == 'connected'
+  assert calls.count(('connection', 'load', str(keyfile))) == 1
+  assert saves == [True]
+  assert keyfile.read_text(encoding='utf-8') == profile
+
+
+def test_installer_hotspot_visible_before_jetson_boot(tmp_path):
+  _exercise_installer_hotspot(tmp_path, starts_visible=True)
+
+
+def test_installer_hotspot_appears_after_jetson_boot(tmp_path):
+  _exercise_installer_hotspot(tmp_path, starts_visible=False)

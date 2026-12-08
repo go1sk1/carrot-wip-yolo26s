@@ -64,6 +64,14 @@ def nm_escape(text):
   return text.replace('\\', '\\\\').replace('\t', '\\t').replace(' ', '\\s')
 
 
+def wifi_connection(wifi):
+  return ('[connection]\nid=carrot-setup\nuuid=' + str(uuid.uuid4()) + '\ntype=wifi\nautoconnect=true\n'
+          'autoconnect-retries=0\n'
+          '[wifi]\nmode=infrastructure\nssid=' + nm_escape(wifi['ssid']) + '\n'
+          '[wifi-security]\nkey-mgmt=wpa-psk\npsk=' + nm_escape(wifi['password']) + '\n'
+          '[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n')
+
+
 def main():
   if os.geteuid() != 0 or not Path('/etc/carrot-jetlink-image.json').is_file():
     raise RuntimeError('Only installed Carrot SD images are supported')
@@ -92,12 +100,8 @@ def main():
       atomic(directory/'authorized_keys', '\n'.join(keys) + '\n', 0o600)
       os.chown(directory/'authorized_keys', 1000, 1000)
     if config.get('wifi'):
-      wifi = config['wifi']
-      connection = ('[connection]\nid=carrot-setup\nuuid=' + str(uuid.uuid4()) + '\ntype=wifi\nautoconnect=true\n'
-                    '[wifi]\nmode=infrastructure\nssid=' + nm_escape(wifi['ssid']) + '\n'
-                    '[wifi-security]\nkey-mgmt=wpa-psk\npsk=' + nm_escape(wifi['password']) + '\n'
-                    '[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n')
-      atomic(Path('/etc/NetworkManager/system-connections/carrot-setup.nmconnection'), connection, 0o600)
+      atomic(Path('/etc/NetworkManager/system-connections/carrot-setup.nmconnection'),
+             wifi_connection(config['wifi']), 0o600)
     subprocess.run(['ssh-keygen', '-A'], check=True)
     # No credentials in the persistent status file or journal.
     status = {'hostname': hostname, 'ssh_keys_installed': len(keys), 'wifi_configured': bool(config.get('wifi'))}
