@@ -241,28 +241,17 @@ def test_server_accepts_provisioning_without_engine(tmp_path, monkeypatch):
   assert protocol.read_packet()[1]['owner'] == 'a' * 64
 
 
-def test_installer_hotspot_profile_enables_unlimited_autoconnect():
-  import configparser
-  from image_first_boot import wifi_connection
-  p = configparser.ConfigParser(interpolation=None)
-  p.read_string(wifi_connection({'ssid': ' Hotspot ', 'password': 'test password'}))
-  assert p['connection']['id'] == 'carrot-setup'
-  assert p['connection'].getboolean('autoconnect')
-  assert p['connection'].getint('autoconnect-retries') == 0
-  assert p['wifi']['ssid'] == r'\sHotspot\s'
-
-
 def _exercise_installer_hotspot(tmp_path, starts_visible):
-  from image_first_boot import wifi_connection
-  import configparser
   keyfile = tmp_path/'carrot-setup.nmconnection'
-  # Reproduce an already installed image whose profile was saved before the fix.
-  profile = wifi_connection({'ssid': 'Synthetic hotspot', 'password': 'test password'})
-  keyfile.write_text(profile.replace('autoconnect-retries=0\n', ''), encoding='utf-8')
+  uid = '12345678-1234-1234-1234-123456789abc'
+  # Match the unchanged installer format before the worker configures retries.
+  old_profile = (f'[connection]\nid=carrot-setup\nuuid={uid}\ntype=wifi\nautoconnect=true\n'
+                 '[wifi]\nmode=infrastructure\nssid=Synthetic\\shotspot\n'
+                 '[wifi-security]\nkey-mgmt=wpa-psk\npsk=test\\spassword\n'
+                 '[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n')
+  profile = old_profile.replace('autoconnect=true\n', 'autoconnect=true\nautoconnect-retries=0\n')
+  keyfile.write_text(old_profile, encoding='utf-8')
   (tmp_path/'stale.nmconnection').write_text('incomplete unrelated profile', encoding='utf-8')
-  p = configparser.ConfigParser(interpolation=None)
-  p.read_string(profile)
-  uid = p['connection']['uuid']
   calls = []
   loaded = active = False
   visible = starts_visible
