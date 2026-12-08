@@ -1,6 +1,7 @@
 """Explicit phone setup actions, confined to one installed signed helper."""
 import asyncio
 import json
+import re
 from pathlib import Path
 import time
 
@@ -29,12 +30,16 @@ def fixed_command(root, action):
             'tools.sidevision.mobile_setup', action], source
 
 
-async def execute(root, action):
+async def execute(root, action, bench_code=None):
     command, source = fixed_command(root, action)
     # Capture a bounded result in memory. The helper also saves a persistent
     # setup receipt/error on DATA, so reconnecting the phone loses no result.
     process = await asyncio.create_subprocess_exec(*command, cwd=str(source),
+        stdin=asyncio.subprocess.PIPE if bench_code is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    if bench_code is not None:
+        process.stdin.write((bench_code+'\n').encode('ascii'))
+        process.stdin.close()
     output = bytearray()
     async def drain():
         while True:
@@ -149,6 +154,11 @@ def add_routes(app, root):
         except (OSError,ValueError):pass
         return web.json_response(result)
 
+    def local_console_view(request):
+        peer = request.transport.get_extra_info('peername') if request.transport else None
+        return (peer and peer[0] in ('127.0.0.1', '::1') and
+                re.fullmatch(r'(?:127\.0\.0\.1|\[::1\]|localhost)(?::[0-9]+)?', request.host) is not None)
+
     async def action(request):
         nonlocal task, operation
         if not same_origin(request):
@@ -157,9 +167,15 @@ def add_routes(app, root):
             data = await request.json()
         except (ValueError, TypeError):
             return web.json_response({'error': '잘못된 요청입니다.'}, status=400)
-        if (not isinstance(data, dict) or set(data) != {'action'} or
+        if (not isinstance(data, dict) or set(data) not in ({'action'}, {'action', 'bench_code'}) or
                 data['action'] not in ('install', 'reboot', 'shutdown')):
             return web.json_response({'error': '지원하지 않는 요청입니다.'}, status=400)
+        bench_code = data.get('bench_code')
+        if 'bench_code' in data:
+            if data['action'] != 'shutdown' or not isinstance(bench_code, str) or not re.fullmatch(r'[a-fA-F0-9]{24}', bench_code):
+                return web.json_response({'error': '정비 종료 코드를 확인하세요.'}, status=400)
+            if not local_console_view(request):
+                return web.json_response({'error': '콤마 없는 정비 종료는 젯슨의 로컬 화면에서만 요청할 수 있습니다.'}, status=403)
         if task and not task.done():
             return web.json_response({'error': '설정 작업이 진행 중입니다.'}, status=409)
         try:
@@ -179,7 +195,10 @@ def add_routes(app, root):
         async def job():
             nonlocal operation
             try:
-                await execute(root, action_name)
+                if bench_code is None:
+                    await execute(root, action_name)
+                else:
+                    await execute(root, action_name, bench_code)
                 operation = {'action': action_name, 'state': 'complete', 'time': time.time()}
             except (OSError, ValueError, RuntimeError, asyncio.TimeoutError) as error:
                 operation = {'action': action_name, 'state': 'failed', 'error': str(error), 'time': time.time()}

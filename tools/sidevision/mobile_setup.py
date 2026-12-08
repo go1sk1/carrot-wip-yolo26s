@@ -11,6 +11,11 @@ import os
 from pathlib import Path
 import signal
 import socket
+import hmac
+import re
+import secrets
+import stat
+import sys
 import subprocess
 import time
 import types
@@ -258,11 +263,90 @@ def reboot(root,manager):
     return {'reboot_requested':True}
 
 
-def shutdown(root,manager):
-    """Graceful poweroff, only after the existing fresh stationary admission."""
+BENCH_GRANT = Path('/run/carrot-sidevision-bench-shutdown.json')
+BENCH_TTL = 180
+BENCH_CODE = re.compile(r'[A-Fa-f0-9]{24}\Z')
+
+
+def require_bench_console():
+    # A web request, SSH PTY, pipe, or cron is not physical console authorization.
+    if not all(os.isatty(fd) and re.fullmatch(r'/dev/tty[1-6]', os.ttyname(fd))
+               for fd in (0, 1)) or os.ttyname(0) != os.ttyname(1):
+        raise PermissionError('젯슨 본체의 관리자 콘솔에서만 정비모드를 열 수 있습니다.')
+
+
+def require_no_known_comma_link(manager):
+    # This is an additional veto, not proof of safety. Local admin must confirm
+    # physical separation from the vehicle before arming.
+    rows = json.loads(manager.command('ip', '-j', '-4', 'addr', 'show'))
+    if not isinstance(rows, list):
+        raise ValueError('젯슨 연결 상태를 확인할 수 없습니다.')
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get('flags'), list):
+            raise ValueError('젯슨 연결 상태를 확인할 수 없습니다.')
+        if 'LOWER_UP' in row['flags'] and any(
+                str(item.get('local', '')).startswith('192.168.60.')
+                for item in row.get('addr_info', [])):
+            raise ValueError('차량 확인용 연결이 살아 있어 정비 종료를 사용할 수 없습니다.')
+
+
+def arm_bench_shutdown(root, manager):
+    require_bench_console()
+    if input('젯슨을 차량에서 물리적으로 분리했다면 BENCH를 입력하세요: ').strip() != 'BENCH':
+        raise ValueError('정비모드를 열지 않았습니다.')
+    with manager.update_lock(root):
+        if manager.state(root).get('transaction'):
+            raise ValueError('Update still running')
+        require_no_known_comma_link(manager)
+        code = secrets.token_hex(12)
+        record = {'boot': manager.boot_id(), 'issued': time.monotonic(),
+                  'digest': hashlib.sha256(code.encode('ascii')).hexdigest()}
+        # /run is root-owned. Publish atomically, with no readable code on disk.
+        pending = BENCH_GRANT.with_name('.carrot-bench-' + secrets.token_hex(8))
+        fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, 'w', encoding='ascii') as out:
+                json.dump(record, out)
+            os.replace(pending, BENCH_GRANT)
+        finally:
+            pending.unlink(missing_ok=True)
+    print('종료 정비 코드 (3분, 1회): ' + code, flush=True)
+    return {'bench_armed': True}
+
+
+def consume_bench_shutdown(manager, code):
+    if not isinstance(code, str) or not BENCH_CODE.fullmatch(code):
+        raise ValueError('정비 종료 코드를 확인하세요.')
+    try:
+        fd = os.open(BENCH_GRANT, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'r', encoding='ascii') as stream:
+            st = os.fstat(stream.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or stat.S_IMODE(st.st_mode) != 0o600 or st.st_size > 512:
+                raise ValueError('관리자 정비 허가 파일이 올바르지 않습니다.')
+            record = json.loads(stream.read(513))
+        if (not isinstance(record, dict) or record.get('boot') != manager.boot_id()
+                or type(record.get('issued')) not in (int, float)
+                or not 0 <= time.monotonic() - record['issued'] <= BENCH_TTL
+                or not isinstance(record.get('digest'), str)
+                or not hmac.compare_digest(record['digest'], hashlib.sha256(code.lower().encode('ascii')).hexdigest())):
+            raise ValueError('정비 종료 코드가 틀렸거나 만료되었습니다.')
+    except FileNotFoundError:
+        raise ValueError('젯슨 본체에서 관리자 정비모드를 먼저 열어 주세요.') from None
+    require_no_known_comma_link(manager)
+    BENCH_GRANT.unlink()
+
+
+def shutdown(root,manager,bench_code=None):
+    """Normal shutdown uses the stationary gate; bench requires a separate local grant."""
     with manager.update_lock(root):
         if manager.state(root).get('transaction'):raise ValueError('Update still running')
-        manager.MaintenanceGate()()
+        if bench_code is None:
+            manager.MaintenanceGate()()
+        else:
+            try:
+                consume_bench_shutdown(manager, bench_code)
+            except (OSError, ValueError) as error:
+                raise manager.UpdateBlocked('bench_shutdown_denied', str(error)) from error
         record={'state':'requested','boot_id':manager.boot_id(),'time':time.time()}
         manager.durable(root/'mobile-shutdown.json',record)
         try:manager.command('systemctl','poweroff')
@@ -273,7 +357,7 @@ def shutdown(root,manager):
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('action',choices=('install','reboot','shutdown','check','auto-manager'))
+    parser=argparse.ArgumentParser();parser.add_argument('action',choices=('install','reboot','shutdown','check','auto-manager','arm-bench-shutdown'))
     args=parser.parse_args()
     if os.geteuid()!=0:raise PermissionError('This fixed action needs the installed owner sudo authorization')
     def interrupted(*_):raise KeyboardInterrupt('Setup service was interrupted')
@@ -290,7 +374,14 @@ def main():
             progress=manager.Progress(ROOT,'setup')
             result=install(ROOT,source,body,files,manager,progress=progress,manager_only=args.action=='auto-manager')
             progress.finish()
-        elif args.action=='shutdown':result=shutdown(ROOT,manager)
+        elif args.action=='shutdown':
+            # The existing fixed sudo action remains unchanged. Never accept a
+            # command, path, or additional arguments from the HTTP request.
+            raw = b'' if os.isatty(0) else sys.stdin.buffer.read(64)
+            if raw and (len(raw) != 25 or not raw.endswith(b'\n')):
+                raise manager.UpdateBlocked('bench_shutdown_denied','정비 종료 요청 형식이 올바르지 않습니다.')
+            result=shutdown(ROOT,manager,raw[:-1].decode('ascii') if raw else None)
+        elif args.action=='arm-bench-shutdown':result=arm_bench_shutdown(ROOT,manager)
         else:result=reboot(ROOT,manager)
         print(json.dumps(result,ensure_ascii=False))
     except Exception as error:

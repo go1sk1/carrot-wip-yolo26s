@@ -76,7 +76,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 <section id="updateProgress" class="panel" hidden aria-live="polite"><strong id="progressLabel">작업 준비 중</strong><span id="progressPercent"></span><progress id="updateMeter" max="100" value="0" aria-label="전체 작업 진행률"></progress><div id="updateTimes"><span id="progressElapsed"></span><span id="progressTotal"></span><span id="progressRemaining"></span></div><p id="progressNote"></p></section>
 <section id="setupPanel" class="panel" aria-label="관리자 설정" hidden><strong id="setupTitle">휴대폰 최초 설정</strong><p id="setupDetail" role="status"></p><button id="installSetup" type="button">최초 설정 설치</button></section>
 <section id="networkPanel" class="panel" aria-label="접속 주소 전환"><strong>접속 주소 전환</strong><p id="networkStatus" role="status">현재 주소를 확인합니다.</p><button id="useVpn" type="button" disabled aria-pressed="false">Tailscale VPN으로 접속</button><span id="vpnAddress" class="address">주소 확인 중</span><button id="useWifi" type="button" disabled aria-pressed="false">핫스팟 · Wi-Fi로 접속</button><span id="wifiAddress" class="address">주소 확인 중</span><p class="note">핫스팟은 젯슨과 같은 Wi-Fi에서, VPN은 Tailscale에 연결된 기기에서 열립니다. 버튼은 화면의 접속 주소만 바꿉니다.</p></section>
-<section id="deviceActions" class="panel" aria-label="젯슨 관리"><button id="rebootDevice" type="button" disabled>젯슨 재부팅</button><button id="shutdownDevice" type="button" disabled>젯슨 종료</button><p id="deviceStatus" role="status">정차·주행보조 해제 상태에서 요청할 수 있습니다.</p><p class="note">종료하면 영상과 원격 접속이 끊깁니다. 다시 켜려면 기기에서 전원을 켜야 합니다.</p></section>
+<section id="deviceActions" class="panel" aria-label="젯슨 관리"><button id="rebootDevice" type="button" disabled>젯슨 재부팅</button><button id="shutdownDevice" type="button" disabled>젯슨 종료</button><label class="option"><input type="checkbox" id="benchShutdown" aria-describedby="benchShutdownHint" autocomplete="off" disabled>정비모드</label><p class="note" id="benchShutdownHint">차량에서 분리한 젯슨에서만 사용합니다. 관리자 정비 코드가 필요하며 재부팅에는 적용되지 않습니다.</p><p id="deviceStatus" role="status">정차·주행보조 해제 상태에서 요청할 수 있습니다.</p><p class="note">종료하면 영상과 원격 접속이 끊깁니다. 다시 켜려면 기기에서 전원을 켜야 합니다.</p></section>
 <section class="panel"><label class="option"><input type="checkbox" id="showRoad" checked>도로 영역 표시 · 녹색</label><label class="option"><input type="checkbox" id="showLane" checked>차선 표시 · 노란색</label><label class="option"><input type="checkbox" id="showScreenDetails" checked>왼쪽 인식 상세 표시</label><label class="option"><input type="checkbox" id="automaticUpdates" checked>인터넷 연결 시 자동 업데이트</label><p id="automaticDetail" role="status">다운로드 후 정차·주행보조 해제 상태에서 자동 적용합니다. 적용할 때 인식 화면이 잠시 재연결됩니다.</p></section>
 <section class="panel" id="recognitionDetails"><strong>인식 상세</strong><p id="detail">영상 대기 중</p><ul id="objects"></ul><div id="decision">결합 판단 비교: 영상 대기 중</div></section>
 <section class="panel" id="trialPanel" style="height:10rem;overflow:auto"><strong>CD210 시험 기록 · 보정 제어 미적용</strong><p id="trialState">기록 상태 확인 중</p><p id="trialCount">영상·로그는 검토 후 학습에 사용합니다.</p></section>
@@ -412,9 +412,24 @@ async function setupStatus(){
   renderPowerButtons();
  }catch{/* Keep the last result while the Jetson reboots. */}
 }
+const benchShutdown=$('benchShutdown');
+benchShutdown.checked=false;
+const benchLocal=['127.0.0.1','localhost','[::1]'].includes(location.hostname);
+benchShutdown.disabled=!benchLocal;
+if(!benchLocal)$('benchShutdownHint').textContent='콤마 없는 정비 종료는 젯슨의 로컬 화면에서만 사용할 수 있어요.';
 async function setupAction(action){
  if(setupBusy||updateBusy||powerBusy())return;
+ const bench=action==='shutdown'&&benchLocal&&benchShutdown.checked;
+ let benchCode=null;
+ if(bench){
+  benchShutdown.checked=false;
+  benchCode=prompt('차량에서 분리한 젯슨의 관리자 콘솔에 표시된 일회용 정비 코드를 입력하세요.');
+  if(benchCode===null)return;
+  benchCode=benchCode.trim();
+  if(!/^[a-fA-F0-9]{24}$/.test(benchCode)){$('deviceStatus').textContent='정비 종료 코드 형식을 확인하세요.';return}
+ }
  const message=action==='reboot'?'주차하고 주행보조를 해제했나요? 젯슨을 재부팅하면 연결이 잠시 끊깁니다.':
+  bench?'차량에서 분리한 젯슨을 정비모드로 종료할까요? 다시 켜려면 본체 전원이 필요합니다.':
   action==='shutdown'?'젯슨을 종료할까요? 정차·주행보조 해제 상태를 확인한 뒤 종료합니다. 영상과 원격 접속이 끊기며, 다시 켜려면 기기 전원을 직접 켜야 합니다.':
   '주차하고 주행보조를 해제했나요? 최초 설정을 설치합니다. 완료될 때까지 젯슨 전원을 유지해 주세요.';
  if(!confirm(message))return;
@@ -422,7 +437,7 @@ async function setupAction(action){
  $('setupDetail').textContent='요청을 확인하고 있습니다.';
  try{
   const response=await fetch('/api/setup',{method:'POST',headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({action}),signal:AbortSignal.timeout(10000)});
+   body:JSON.stringify(bench?{action,bench_code:benchCode}:{action}),signal:AbortSignal.timeout(10000)});
   const data=await response.json();if(!response.ok||data.error)throw Error(data.error||'요청 실패');
   if(action==='reboot'){
    rebootPending={boot:lastSetup?.boot_id,at:Date.now()};try{sessionStorage.setItem('jetson-reboot',JSON.stringify(rebootPending))}catch{}
