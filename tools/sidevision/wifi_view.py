@@ -163,6 +163,28 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
                 await asyncio.sleep(2)
         tasks = [asyncio.create_task(sample_hardware())]
         if installation_root is not None and diagnostics is not None:
+            async def comma_health():
+                process = None
+                try:
+                    # Use the installed host capnp runtime; don't add a dependency
+                    # to the vision venv or a service to the read-only OS.
+                    process = await asyncio.create_subprocess_exec(
+                        '/opt/carrot-jetlink/venv/bin/python', '-I', '-B',
+                        str(Path(__file__).with_name('comma_performance.py')),
+                        stdin=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                    if await process.wait():
+                        logging.warning('Comma performance diagnostics unavailable')
+                except OSError:
+                    logging.warning('Comma performance diagnostics runtime unavailable')
+                finally:
+                    if process is not None and process.returncode is None:
+                        try:
+                            process.terminate()
+                        except ProcessLookupError:
+                            pass
+                        await process.wait()
+            tasks.append(asyncio.create_task(comma_health()))
+        if installation_root is not None and diagnostics is not None:
             tasks.append(asyncio.create_task(periodic_snapshots(
                 collect_diagnostics, Path(installation_root)/'diagnostics', capture_status)))
         try:
