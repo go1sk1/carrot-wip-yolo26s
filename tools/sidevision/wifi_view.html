@@ -49,6 +49,8 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 #viewerShell.theater #screenDetails{top:38px}#viewerShell.theater .paneTitle{top:7px}
 @media(max-width:600px){#screenDetails{height:156px;grid-template-rows:17px 38px 26px 23px minmax(0,1fr);font-size:10px;padding:5px}#screenDetails strong{font-size:11px}#screenDetails #hardware{font-size:10px}.paneTitle{font-size:11px}#overlayAge{font-size:10px}}
 
+#appShutdownTitle{font:inherit;color:inherit;background:none;border:0;border-radius:3px;padding:0;text-align:start}#appShutdownTitle:focus-visible{outline:2px solid #81e4bc;outline-offset:4px}
+#titleShutdownStatus{font-size:12px;color:#f4d4bd}
 /* Details participate in layout; they can never cover either video. */
 #screen{grid-template-columns:clamp(140px,20vw,260px) minmax(0,1fr) minmax(0,1fr)}
 #screen.detailsHidden{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
@@ -65,14 +67,14 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 @media(max-width:600px){#screen{grid-template-columns:120px minmax(0,1fr) minmax(0,1fr)}#screen #screenDetails{padding:6px;font-size:10px;grid-template-rows:34px 60px minmax(40px,1fr) minmax(45px,1fr)}#screen #screenDetails strong{font-size:11px}#statusBar #hardware{font-size:11px}}
 </style></head>
 <body><main id="viewerShell">
-<header id="toolbar"><h1>젯슨 객체인식</h1><nav aria-label="화면 조작"><button id="fullscreen" type="button" aria-pressed="false">전체 화면</button><button id="openSettings" type="button" aria-controls="management" aria-expanded="false">설정<span id="updateNotice" hidden>새 버전</span></button></nav></header>
+<header id="toolbar"><h1><span id="normalViewerTitle">젯슨 객체인식</span><button id="appShutdownTitle" type="button" hidden disabled aria-label="젯슨 객체인식, 젯슨 종료">젯슨 객체인식</button></h1><nav aria-label="화면 조작"><button id="fullscreen" type="button" aria-pressed="false">전체 화면</button><button id="openSettings" type="button" aria-controls="management" aria-expanded="false">설정<span id="updateNotice" hidden>새 버전</span></button></nav></header>
 <section id="screen" aria-label="좌우 실시간 인식 영상">
 <div id="screenDetails" aria-label="영상 인식 상세"><strong>인식 상세 · 차량 제어 미적용</strong><span id="screenDetail">영상 대기 중</span><span id="screenObjects"></span><span id="screenDecision">새 결과 대기 중</span></div>
 <div class="viewPane" id="objectPane"><strong class="paneTitle">객체인식</strong><canvas id="canvas" hidden></canvas><canvas id="overlay" hidden></canvas>
 </div>
 <div class="viewPane" id="roadPane"><strong class="paneTitle">도로 · 차선인식</strong><canvas id="roadCanvas" hidden></canvas><canvas id="roadOverlay" hidden></canvas><span id="overlayAge">인식 결과 대기</span></div>
 <div id="empty"><strong id="emptyTitle">젯슨 연결 중</strong><span id="emptyDetail">카메라 영상을 기다리고 있습니다.</span></div><div id="holdNotice" role="status" hidden></div></section>
-<div id="statusBar"><span id="state" role="status">연결 중</span><span id="timing"></span><span id="hardware">젯슨 --°C · CPU --% · GPU --% · RAM --</span><span id="commaHardware" data-stale="true">콤마 상태 대기 중</span><span id="simulation"></span></div>
+<div id="statusBar"><span id="state" role="status">연결 중</span><span id="timing"></span><span id="hardware">젯슨 --°C · CPU --% · GPU --% · RAM --</span><span id="commaHardware" data-stale="true">콤마 상태 대기 중</span><span id="simulation"></span><span id="titleShutdownStatus" role="status" hidden></span></div>
 <div id="management" hidden><section class="sheet" role="dialog" aria-modal="true" aria-labelledby="settingsHeading"><header><h2 id="settingsHeading">설정 · 업데이트</h2><button id="closeSettings" type="button">영상으로</button></header><div class="sheetContent">
 <section id="updates" class="panel" aria-label="앱 업데이트"><strong id="updateTitle">업데이트 상태 확인 중</strong><p id="updateDetail" role="status"></p><p id="updateActionStatus" role="status" hidden></p><p id="maintenanceRule" class="note">업데이트 관리자의 정차 기준을 확인합니다.</p><button id="checkUpdate" type="button">새 버전 확인</button><button id="applyUpdate" type="button" hidden>정차 후 업데이트</button><button id="rollbackUpdate" type="button" hidden>이전 버전 복구</button></section>
 <section id="updateProgress" class="panel" hidden aria-live="polite"><strong id="progressLabel">작업 준비 중</strong><span id="progressPercent"></span><progress id="updateMeter" max="100" value="0" aria-label="전체 작업 진행률"></progress><div id="updateTimes"><span id="progressElapsed"></span><span id="progressTotal"></span><span id="progressRemaining"></span></div><p id="progressNote"></p></section>
@@ -353,7 +355,7 @@ function renderProgress(){
 function clearReboot(){rebootPending=null;try{sessionStorage.removeItem('jetson-reboot')}catch{}}
 function clearShutdown(){shutdownPending=null;try{sessionStorage.removeItem('jetson-shutdown')}catch{}}
 function powerBusy(){return powerRequestBusy||Boolean(rebootPending)||Boolean(shutdownPending)}
-function renderPowerButtons(){for(const id of ['rebootDevice','shutdownDevice'])$(id).disabled=setupBusy||updateBusy||powerBusy()||!lastSetup?.boot_id}
+function renderPowerButtons(){for(const id of ['rebootDevice','shutdownDevice','appShutdownTitle'])$(id).disabled=setupBusy||updateBusy||powerBusy()||!lastSetup?.boot_id}
 function renderReboot(){if(rebootPending)$('deviceStatus').textContent='재부팅 요청 처리·재연결 대기 중 · '+duration((Date.now()-rebootPending.at)/1000);else if(shutdownPending)$('deviceStatus').textContent='종료 요청 접수 · 전원 상태를 직접 확인해 주세요. 연결이 끊겼다는 이유만으로 종료 완료를 확정할 수는 없습니다.'}
 setInterval(()=>{renderProgress();renderReboot()},1000);
 async function updateStatus(){
@@ -418,17 +420,19 @@ async function setupStatus(){
   if(rebootPending&&d.boot_id&&d.boot_id!==rebootPending.boot){clearReboot();$('deviceStatus').textContent='젯슨 재부팅 완료 · 다시 연결됐습니다.'}
   if(d.operation?.action==='reboot'&&d.operation.state==='failed'){clearReboot();$('deviceStatus').textContent=d.operation.error}
   if(shutdownPending&&d.boot_id&&d.boot_id!==shutdownPending.boot){clearShutdown();$('deviceStatus').textContent='젯슨이 새로 부팅되어 다시 연결됐습니다.'}
-  if(d.operation?.action==='shutdown'&&d.operation.state==='failed'){clearShutdown();$('deviceStatus').textContent=d.operation.error}
-  else if(d.shutdown?.state==='failed'&&shutdownPending){clearShutdown();$('deviceStatus').textContent=d.shutdown.error||'종료 요청이 실패했습니다.'}
+  if(d.operation?.action==='shutdown'&&d.operation.state==='failed'){clearShutdown();$('deviceStatus').textContent=d.operation.error;if(!$('titleShutdownStatus').hidden)showTitleShutdownStatus(d.operation.error||'종료 요청이 실패했습니다.')}
+  else if(d.shutdown?.state==='failed'&&shutdownPending){clearShutdown();$('deviceStatus').textContent=d.shutdown.error||'종료 요청이 실패했습니다.';if(!$('titleShutdownStatus').hidden)showTitleShutdownStatus($('deviceStatus').textContent)}
   renderPowerButtons();
  }catch{/* Keep the last result while the Jetson reboots. */}
 }
-async function setupAction(action){
- if(setupBusy||updateBusy||powerBusy())return;
+function showTitleShutdownStatus(message){const status=$('titleShutdownStatus');status.textContent=message;status.hidden=!message}
+async function setupAction(action, fromTitle=false){
+ if(setupBusy||updateBusy||powerBusy()||(fromTitle&&!lastSetup?.boot_id))return;
  const message=action==='reboot'?'주차하고 주행보조를 해제했나요? 젯슨을 재부팅하면 연결이 잠시 끊깁니다.':
-  action==='shutdown'?'젯슨을 종료할까요? 정차·주행보조 해제 상태를 확인한 뒤 종료합니다. 영상과 원격 접속이 끊기며, 다시 켜려면 기기 전원을 직접 켜야 합니다.':
+  action==='shutdown'?'종료하시겠습니까? 정차·주행보조 해제 상태를 확인한 뒤 종료합니다. 영상과 원격 접속이 끊기며, 다시 켜려면 기기 전원을 직접 켜야 합니다.':
   '주차하고 주행보조를 해제했나요? 최초 설정을 설치합니다. 완료될 때까지 젯슨 전원을 유지해 주세요.';
  if(!confirm(message))return;
+ if(fromTitle)showTitleShutdownStatus('젯슨 종료 요청을 확인하고 있습니다.');
  powerRequestBusy=true;renderPowerButtons();
  $('setupDetail').textContent='요청을 확인하고 있습니다.';
  try{
@@ -442,14 +446,20 @@ async function setupAction(action){
   if(action==='shutdown'){
    shutdownPending={boot:lastSetup?.boot_id,at:Date.now()};try{sessionStorage.setItem('jetson-shutdown',JSON.stringify(shutdownPending))}catch{}
    renderReboot();
+   if(fromTitle)showTitleShutdownStatus('종료 요청을 보냈어요. 젯슨 전원 상태를 확인해 주세요.');
   }
   await setupStatus();
- }catch(error){if(['reboot','shutdown'].includes(action))$('deviceStatus').textContent=error.message+' · 응답이 끊겼다면 기기 상태를 먼저 확인해 주세요.';else $('setupDetail').textContent=error.message}
+ }catch(error){if(fromTitle)showTitleShutdownStatus(error.message+' · 전원 상태를 확인해 주세요.');if(['reboot','shutdown'].includes(action))$('deviceStatus').textContent=error.message+' · 응답이 끊겼다면 기기 상태를 먼저 확인해 주세요.';else $('setupDetail').textContent=error.message}
  finally{powerRequestBusy=false;renderPowerButtons()}
 }
 $('installSetup').addEventListener('click',()=>setupAction('install'));
 $('rebootDevice').addEventListener('click',()=>setupAction('reboot'));
 $('shutdownDevice').addEventListener('click',()=>setupAction('shutdown'));
+const appTitleShutdown=new URLSearchParams(location.search).get('app')==='1';
+if(appTitleShutdown){
+ $('normalViewerTitle').hidden=true;$('appShutdownTitle').hidden=false;
+ $('appShutdownTitle').addEventListener('click',()=>setupAction('shutdown',true));
+}
 setInterval(setupStatus,3000);setupStatus();
 
 let networkData=null,networkRequestBusy=false,networkError='';
@@ -476,7 +486,7 @@ async function networkStatus(){
 }
 async function switchNetwork(kind){
  if(networkRequestBusy||powerBusy())return;networkError='';networkRequestBusy=true;renderNetwork();
- try{await networkStatus();const target=targetUrl(networkData,kind);if(!target){networkError='해당 연결 주소를 확인하지 못했습니다. 연결 상태를 확인해 주세요.';return}location.assign(target)}
+ try{await networkStatus();const target=targetUrl(networkData,kind);if(!target){networkError='해당 연결 주소를 확인하지 못했습니다. 연결 상태를 확인해 주세요.';return}const url=new URL(target);if(appTitleShutdown)url.searchParams.set('app','1');location.assign(url.toString())}
  finally{networkRequestBusy=false;renderNetwork()}
 }
 $('useVpn').addEventListener('click',()=>switchNetwork('vpn'));$('useWifi').addEventListener('click',()=>switchNetwork('wifi'));
