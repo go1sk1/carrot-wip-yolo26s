@@ -108,7 +108,7 @@ def read_packet(path):
         return stream.read(MAX_PACKET + HEADER.size + 1)
 
 
-def collect(once=False):
+def collect(once=False, interval=10):
     import capnp
     root = HOST.resolve(strict=True)
     cereal = root / 'openpilot/cereal'
@@ -127,10 +127,12 @@ def collect(once=False):
                              allow_nan=False, separators=(',', ':')), flush=True)
         if once:
             return
-        time.sleep(10)
+        time.sleep(interval)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--once', action='store_true')
-    collect(parser.parse_args().once)
+    parser.add_argument('--interval', type=int, choices=(2, 10), default=10)
+    args = parser.parse_args()
+    collect(args.once, args.interval)

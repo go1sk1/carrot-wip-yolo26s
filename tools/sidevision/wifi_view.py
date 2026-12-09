@@ -94,6 +94,23 @@ class Preview:
                 'recognition_age_ms':None if recognition is None else round((now-recognition['received'])*1000)}
 
 
+def comma_display(sample, now):
+    """Expose only display values, and never reuse a disconnected peer sample."""
+    received = sample.get('received')
+    if received is None or not 0 <= now - received <= 7:
+        return {}
+    row = sample['row']
+    from .comma_performance import number
+    return {
+        'age_ms': round((now - received) * 1000),
+        'temperature_c': number(row.get('comma_max_temp_c'), 1, 160),
+        'cpu_percent': number(row.get('comma_cpu_mean_percent'), 0, 100),
+        'cpu_peak_percent': number(row.get('comma_cpu_peak_core_percent'), 0, 100),
+        'gpu_percent': number(row.get('comma_gpu_percent'), 0, 100),
+        'ram_percent': number(row.get('comma_memory_percent'), 0, 100),
+    }
+
+
 def application(preview, status, installation_root=None, *, comma_endpoint=None, viewer_port=8787, diagnostics=None, diagnostic_details=None):
     html = Path(__file__).with_suffix('.html').read_text(encoding='utf-8')
 
@@ -113,12 +130,14 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
         return web.Response(text=html, content_type='text/html')
 
     hardware = {}
+    comma_hardware = {}
     capture_status = {'state':'waiting','interval_s':300}
 
     async def snapshot(request):
         after = request.query.get('after', '')[:160]
         value = await preview.next_snapshot(status, after, request.query.get('mode','live'),request.query.get('seen','')[:160])
         value['hardware'] = {**hardware,'age_ms':round((time.monotonic()-hardware['sampled_monotonic_s'])*1000)} if hardware else {}
+        value['comma_hardware'] = comma_display(comma_hardware, time.monotonic())
         return web.json_response(value,
                                  dumps=lambda data: json.dumps(data, allow_nan=False))
 
@@ -171,12 +190,25 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
                     process = await asyncio.create_subprocess_exec(
                         '/opt/carrot-jetlink/venv/bin/python', '-I', '-B',
                         str(Path(__file__).with_name('comma_performance.py')),
-                        stdin=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                        '--interval', '2',
+                        stdin=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                        stdout=asyncio.subprocess.PIPE, limit=4096)
+                    last_log = -10.0
+                    while line := await process.stdout.readline():
+                        row = json.loads(line)
+                        if not isinstance(row, dict) or row.get('sidevision_event') != 'comma_performance':
+                            continue
+                        now = time.monotonic()
+                        comma_hardware.update(row=row, received=now)
+                        if now - last_log >= 10:
+                            print(json.dumps(row, allow_nan=False, separators=(',', ':')), flush=True)
+                            last_log = now
                     if await process.wait():
                         logging.warning('Comma performance diagnostics unavailable')
-                except OSError:
+                except (OSError, ValueError, TypeError):
                     logging.warning('Comma performance diagnostics runtime unavailable')
                 finally:
+                    comma_hardware.clear()
                     if process is not None and process.returncode is None:
                         try:
                             process.terminate()
