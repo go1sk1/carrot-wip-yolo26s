@@ -1,6 +1,0 @@
-Observation app 2026.12.04.1
-Adds original-perception feature recording, normal driving reference clips and driver-input context.
-Reference clips require frame-matched shadow context and moving vehicle; normal reference every 5 minutes after initial 10-second interval. Input rising edges have a 60-second cooldown, not automatic error labels.
-Video clips target 5 seconds before/after, but gaps or shutdown can truncate them. Existing rlog pairing, verified USB export and SSD retirement policy remain.
-No vehicle control, model weights, OS or primary Jetlink changes. Update after stopping through the existing manual updater.
-70 snapshot tests pass; original-output pooling compared on 10 recorded frames. Jetson installed and verified offroad; on-road capture still requires a driving check.

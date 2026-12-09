@@ -1,7 +1,0 @@
-# Install only in the separate sidevision-yolo venv, never the Carrot venv.
-aiortc==1.15.0
-aiohttp==3.13.2
-av==17.0.0
-pyopenssl==25.3.0
-cryptography==46.0.7
-cuda-python==12.9.0
