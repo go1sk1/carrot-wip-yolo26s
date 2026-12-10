@@ -266,6 +266,8 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
         from .mobile_setup_ui import add_routes as add_setup_routes
         add_routes(app, installation_root)
         add_setup_routes(app, installation_root)
+        from .model_ui import add_routes as add_model_routes
+        add_model_routes(app, installation_root)
     if track_bridge is not None:
         from .track_ui import add_routes as add_track_routes
         add_track_routes(app, track_bridge)

@@ -76,21 +76,22 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 <div id="management" hidden><section class="sheet" role="dialog" aria-modal="true" aria-labelledby="settingsHeading"><header><h2 id="settingsHeading">설정 · 업데이트</h2><button id="closeSettings" type="button">영상으로</button></header><div class="sheetContent">
 <section id="updates" class="panel" aria-label="앱 업데이트"><strong id="updateTitle">업데이트 상태 확인 중</strong><p id="updateDetail" role="status"></p><p id="updateActionStatus" role="status" hidden></p><p id="maintenanceRule" class="note">업데이트 관리자의 정차 기준을 확인합니다.</p><button id="checkUpdate" type="button">새 버전 확인</button><button id="applyUpdate" type="button" hidden>정차 후 업데이트</button><button id="rollbackUpdate" type="button" hidden>이전 버전 복구</button></section>
 <section id="updateProgress" class="panel" hidden aria-live="polite"><strong id="progressLabel">작업 준비 중</strong><span id="progressPercent"></span><progress id="updateMeter" max="100" value="0" aria-label="전체 작업 진행률"></progress><div id="updateTimes"><span id="progressElapsed"></span><span id="progressTotal"></span><span id="progressRemaining"></span></div><p id="progressNote"></p></section>
-<section id="trackPanel" class="panel" aria-label="트랙 주행 보조"><strong>트랙 주행 보조</strong><p id="trackStatus" role="status">콤마 연결 상태 확인 중</p><p class="note">CD210을 기본으로 끼어들기 감속·회전 조향을 보조합니다. 별도의 속도 상한·10분 타이머 없이 수동 종료까지 사용합니다. 통행을 차단한 트랙에서 정차·주행보조 해제 후 시작하세요.</p><button id="trackPair" type="button" disabled>콤마 연결</button><button id="trackArm" type="button" disabled>트랙 보조 시작</button><button id="trackStop" type="button" disabled>트랙 보조 종료</button><p id="trackAction" role="status"></p><p class="note">콤마 연결은 Offroad에서도 가능합니다. 보조 시작에는 시동이 켜진 차량 신호가 필요합니다. USB 연결 상실·재부팅·앱 재시작 후에는 다시 시작하세요. 보조 세션 시간은 녹화 시간과 별개이며, 보정 요청 표시는 실제 액추에이터 작동 확인과 구분됩니다.</p></section>
+<section id="drivingModelPanel" class="panel" aria-label="주행 모델"><strong>주행 모델 · YOLO 결합</strong><p id="drivingModelStatus" role="status">콤마 연결 상태 확인 중</p><label for="drivingModelSelect">다음 부팅에 사용할 모델</label> <select id="drivingModelSelect" disabled aria-describedby="drivingModelRule"></select><button id="saveDrivingModel" type="button" disabled>모델 선택 저장</button><button id="applyDrivingModel" type="button" disabled>적용하고 콤마·젯슨 재부팅</button><p id="drivingModelAction" role="status"></p><p id="drivingModelRule" class="note">완전히 정차하고 주행보조를 해제한 상태에서 변경할 수 있습니다. CD210 원본과 YOLO26s·YOLOP는 보존합니다. 처음 선택하는 모델은 인터넷 연결과 다운로드·엔진 준비 시간이 필요합니다. NOO 경로 입력은 N16 Nav에서 지원합니다. YOLO는 주행 모델 추론을 우선하며 GPU 여유가 부족하면 인식 빈도를 낮춥니다. 재부팅 후 트랙 보조는 직접 다시 시작하세요.</p></section>
+<section id="trackPanel" class="panel" aria-label="트랙 주행 보조"><strong>트랙 주행 보조</strong><p id="trackStatus" role="status">콤마 연결 상태 확인 중</p><p class="note">선택한 주행 모델을 기본으로 끼어들기 감속·회전 조향을 보조합니다. 별도의 속도 상한·10분 타이머 없이 수동 종료까지 사용합니다. 통행을 차단한 트랙에서 정차·주행보조 해제 후 시작하세요.</p><button id="trackPair" type="button" disabled>콤마 연결</button><button id="trackArm" type="button" disabled>트랙 보조 시작</button><button id="trackStop" type="button" disabled>트랙 보조 종료</button><p id="trackAction" role="status"></p><p class="note">콤마 연결은 Offroad에서도 가능합니다. 보조 시작에는 시동이 켜진 차량 신호가 필요합니다. USB 연결 상실·재부팅·앱 재시작 후에는 다시 시작하세요. 보조 세션 시간은 녹화 시간과 별개이며, 보정 요청 표시는 실제 액추에이터 작동 확인과 구분됩니다.</p></section>
 <section id="setupPanel" class="panel" aria-label="관리자 설정" hidden><strong id="setupTitle">휴대폰 최초 설정</strong><p id="setupDetail" role="status"></p><button id="installSetup" type="button">최초 설정 설치</button></section>
 <section id="networkPanel" class="panel" aria-label="접속 주소 전환"><strong>접속 주소 전환</strong><p id="networkStatus" role="status">현재 주소를 확인합니다.</p><button id="useVpn" type="button" disabled aria-pressed="false">Tailscale VPN으로 접속</button><span id="vpnAddress" class="address">주소 확인 중</span><button id="useWifi" type="button" disabled aria-pressed="false">핫스팟 · Wi-Fi로 접속</button><span id="wifiAddress" class="address">주소 확인 중</span><p class="note">핫스팟은 젯슨과 같은 Wi-Fi에서, VPN은 Tailscale에 연결된 기기에서 열립니다. 버튼은 화면의 접속 주소만 바꿉니다.</p></section>
 <section class="panel" aria-label="핫스팟 자동 찾기 테스트"><strong>핫스팟 자동 찾기 테스트</strong><p class="note">핫스팟을 켠 폰에서 테스트를 시작한 다음 90초 안에 앱에서 젯슨 찾기를 누르세요.</p><button id="hotspotFindTest" type="button">90초 테스트 시작</button><p id="hotspotFindState" role="status" aria-live="polite">준비됐어요. 핫스팟을 켠 휴대폰에서 이 화면을 젯슨의 핫스팟 주소로 열어 주세요.</p></section>
 <section id="deviceActions" class="panel" aria-label="젯슨 관리"><button id="rebootDevice" type="button" disabled>젯슨 재부팅</button><button id="shutdownDevice" type="button" disabled>젯슨 종료</button><p id="deviceStatus" role="status">정차·주행보조 해제 상태에서 요청할 수 있습니다.</p><p class="note">종료하면 영상과 원격 접속이 끊깁니다. 다시 켜려면 기기에서 전원을 켜야 합니다.</p></section>
 <section class="panel"><label class="option"><input type="checkbox" id="showRoad" checked>도로 영역 표시 · 녹색</label><label class="option"><input type="checkbox" id="showLane" checked>차선 표시 · 노란색</label><label class="option"><input type="checkbox" id="showScreenDetails" checked>왼쪽 인식 상세 표시</label><label class="option"><input type="checkbox" id="cutinEnabled" disabled>끼어들기 관찰 (연구용)</label><p id="cutinStatus" class="note">화면과 로그만 사용하며 주행 제어에는 반영되지 않습니다.</p><label class="option"><input type="checkbox" id="automaticUpdates" checked>인터넷 연결 시 자동 업데이트</label><p id="automaticDetail" role="status">다운로드 후 정차·주행보조 해제 상태에서 자동 적용합니다. 적용할 때 인식 화면이 잠시 재연결됩니다.</p></section>
 <section class="panel" id="recognitionDetails"><strong>인식 상세</strong><p id="detail">영상 대기 중</p><ul id="objects"></ul><div id="decision">결합 판단 비교: 영상 대기 중</div></section>
-<section class="panel" id="trialPanel" style="height:10rem;overflow:auto"><strong>CD210 시험 기록 · 원본 판단 보존</strong><p id="trialState">기록 상태 확인 중</p><p id="trialCount">영상·로그는 검토 후 학습에 사용합니다.</p><a href="/replay" target="_blank" rel="noopener">저장된 주행 영상·YOLO·모델 경로 비교 재생</a></section>
+<section class="panel" id="trialPanel" style="height:10rem;overflow:auto"><strong>주행 모델 시험 기록 · 원본 판단 보존</strong><p id="trialState">기록 상태 확인 중</p><p id="trialCount">영상·로그는 검토 후 학습에 사용합니다.</p><a href="/replay" target="_blank" rel="noopener">저장된 주행 영상·YOLO·모델 경로 비교 재생</a></section>
 <details id="diagnosticPanel" class="panel"><summary>인식 대기 원인 · 진단 정보</summary><pre id="diagnosticText">진단 정보를 확인합니다.</pre><button id="refreshDiagnostic" type="button">진단 새로고침</button><button id="saveDiagnostic" type="button" disabled>진단 파일 저장</button></details>
 <p class="note">파랑 선은 같은 인식 프레임의 주행모델 경로입니다. 녹색 도로·노란 차선은 YOLOP입니다. 동승자 또는 정차 상태에서 확인해 주세요. 프레임이 늦어지면 마지막 영상을 유지하며 오래된 인식 박스는 지웁니다. 화면 버전 <span id="viewerVersion"></span>. 진단 정보는 5분마다 기존 SSD 진단 기록에 전달되며 USB 진단 ZIP에도 포함됩니다.</p>
 </div></section></div>
 </main>
 <script>
 'use strict';
-const UI_VERSION='2026.12.10.5';
+const UI_VERSION='2026.12.11.1';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d'),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('viewerVersion').textContent=UI_VERSION;
 const states={starting:'인식 준비 중',receiving:'객체인식',camera_waiting:'카메라 대기 중',vision_disabled:'Carrot Vision 꺼짐',driving_model_priority:'주행모델 처리 대기 중',connecting:'콤마 영상 연결 중',connection_waiting:'콤마 재연결 중',stream_busy:'콤마 영상 사용 중',stopped:'인식 서비스 종료',failed:'인식 서비스 확인 필요',storage_limit:'기록 저장 공간 확인 필요'};
@@ -217,7 +218,7 @@ async function drawRecognition(data,mine,arrived){
  recognitionKey=key;overlayImages=images;overlayRecord={frame:f,arrived,age};recognitionUntil=arrived+Math.max(0,750-age);paintOverlays();
  $('objects').replaceChildren(...(f.detections||[]).slice(0,20).map(d=>{const li=document.createElement('li');li.textContent=d.label+' '+Math.round(d.confidence*100)+'%';return li}));
  const native=f.native_comparison,a=native?.native_action;
- $('decision').textContent=(native?.available&&a?'CD210 원본 가속 '+Number(a.desiredAcceleration).toFixed(2)+'m/s² · 곡률 '+Number(a.desiredCurvature).toFixed(5)+'/m · ':'')+'인식 '+Math.round(f.processing_ms||0)+'ms · 수신→결과 '+Math.round(f.receive_to_result_ms||0)+'ms · 이전 프레임 결과 표시';syncScreenDetails();
+ $('decision').textContent=(native?.available&&a?(native.driving_model?.name||'주행 모델')+' 원본 가속 '+Number(a.desiredAcceleration).toFixed(2)+'m/s² · 곡률 '+Number(a.desiredCurvature).toFixed(5)+'/m · ':'')+'인식 '+Math.round(f.processing_ms||0)+'ms · 수신→결과 '+Math.round(f.receive_to_result_ms||0)+'ms · 이전 프레임 결과 표시';syncScreenDetails();
 }
 async function draw(data,mine,arrived){
  if(data.unchanged){renderContinuity();return}
@@ -237,7 +238,8 @@ async function draw(data,mine,arrived){
 
 function renderTrial(t){
  if(!t?.enabled){$('trialState').textContent='시험 기록 꺼짐'+(t?.reason?' · '+t.reason:'');$('trialCount').textContent='기존 인식 화면·수정 후보 저장 설정은 유지됩니다.';return}
- $('trialState').textContent=!t.model_selection_confirmed?'CD210 활성 연결·카메라 대기 중':t.last_reason==='exact_cd210_observation'?'CD210 원본 판단 정합 · 시험 기록 중':'CD210 연결 확인 · 정합 정보 대기: '+(t.last_reason||'대기');
+ const name=t.driving_model?.name||'주행 모델';
+ $('trialState').textContent=!t.model_selection_confirmed?name+' 활성 연결·카메라 대기 중':['exact_cd210_observation','exact_driving_model_observation'].includes(t.last_reason)?name+' 원본 판단 정합 · 시험 기록 중':name+' 연결 확인 · 정합 정보 대기: '+(t.last_reason||'대기');
  $('trialCount').textContent='정합 프레임 '+(t.frames_with_exact_context||0)+' · 이 실행에서 저장 '+(t.recorder?.saved||0)+'건 · '+(t.recorder?.capture_mode==='continuous'?'전체 추론 프레임 '+(t.recorder.frames_saved||0)+'개 · 누락 '+(t.recorder.frames_dropped||0)+'개 · ':'')+(t.recorder?.state||t.last_reason||'대기')+' · 원본 rlog는 구간 종료 후 회수';
 }
 async function poll(mine){
@@ -294,7 +296,7 @@ $('management').addEventListener('click',event=>{if(event.target===$('management
 document.addEventListener('fullscreenchange',refreshFullscreen);document.addEventListener('webkitfullscreenchange',refreshFullscreen);
 document.addEventListener('keydown',event=>{
  if(event.key==='Escape'){if(!$('management').hidden){setManagement(false);event.preventDefault()}else if(fullWindow){fullWindow=false;refreshFullscreen()}}
- if(event.key==='Tab'&&!$('management').hidden){const buttons=[...$('management').querySelectorAll('button:not([disabled]):not([hidden]),input:not([disabled]),summary')].filter(e=>e.getClientRects().length),first=buttons[0],last=buttons[buttons.length-1];
+ if(event.key==='Tab'&&!$('management').hidden){const buttons=[...$('management').querySelectorAll('button:not([disabled]):not([hidden]),input:not([disabled]),select:not([disabled]),summary')].filter(e=>e.getClientRects().length),first=buttons[0],last=buttons[buttons.length-1];
   if(event.shiftKey&&document.activeElement===first){last.focus();event.preventDefault()}else if(!event.shiftKey&&document.activeElement===last){first.focus();event.preventDefault()}}
 });
 function checkPageVersion(version,updating){
@@ -433,6 +435,49 @@ $('automaticUpdates').addEventListener('change',async()=>{
  }catch(e){$('automaticUpdates').checked=!enabled;$('automaticDetail').textContent=e.message}
  finally{$('automaticUpdates').disabled=false}
 });
+let drivingModel=null,modelRequestBusy=false,modelFetched=0,modelOptions='';
+function renderModelButtons(){
+ const ready=drivingModel?.eligible===true&&Date.now()-modelFetched<6000&&!drivingModel.busy&&!modelRequestBusy&&!setupBusy&&!updateBusy&&!powerBusy();
+ $('drivingModelSelect').disabled=!ready;
+ $('saveDrivingModel').disabled=!ready||$('drivingModelSelect').value===drivingModel?.selected;
+ $('applyDrivingModel').disabled=!ready||$('drivingModelSelect').value!==drivingModel?.selected;
+}
+async function drivingModelStatus(){
+ try{
+  const r=await fetch('/api/driving-model',{cache:'no-store',signal:AbortSignal.timeout(5000)}),d=await r.json();
+  if(!r.ok||d.error)throw Error(d.error||'모델 상태 확인 실패');
+  const before=drivingModel;drivingModel=d;modelFetched=Date.now();
+  const key=JSON.stringify(d.models),select=$('drivingModelSelect');
+  if(key!==modelOptions){select.replaceChildren(...d.models.map(m=>{const o=document.createElement('option');o.value=m.id;o.textContent=m.name+(m.noo?' · NOO':'');return o}));modelOptions=key;select.value=d.selected}
+  else if(!before||before.selected!==d.selected)select.value=d.selected;
+  const name=k=>d.models.find(m=>m.id===k)?.name||k;
+  const ready=d.compatibility?.runtime_model===d.effective&&d.jetlink?.active===true&&d.jetlink?.fresh===true&&d.jetlink?.state==='ready';
+  $('drivingModelStatus').textContent=(ready?'실행 중: ':'이번 부팅 선택: ')+name(d.effective)+' · 다음 부팅: '+name(d.selected)+
+   (ready?' · 주행 모델 준비 완료':' · '+(d.jetlink?.reason||'호스트·엔진 준비 상태 확인 중'))+
+   (d.eligible?'': ' · '+(d.reason||'정차·주행보조 해제 후 변경 가능'));
+  if(d.operation?.state==='failed')$('drivingModelAction').textContent=d.operation.error;
+  else if(d.busy)$('drivingModelAction').textContent='정차 상태 재확인 후 콤마·젯슨을 재부팅합니다. 연결이 잠시 끊길 수 있습니다.';
+  else if(d.last_reboot?.state==='jetson_reboot_failed'&&d.last_reboot.boot_id===d.jetson_boot_id)$('drivingModelAction').textContent='콤마 재부팅 요청 후 젯슨 재부팅에 실패했습니다. 정차 상태에서 젯슨을 재부팅하세요.';
+  else if(ready&&d.last_reboot?.model===d.effective&&d.selected===d.effective&&d.jetson_boot_id&&d.last_reboot.boot_id!==d.jetson_boot_id&&d.last_reboot.comma_boot_id!==d.boot_id)$('drivingModelAction').textContent='양쪽 재부팅과 선택 모델 준비를 확인했습니다. 트랙 보조는 직접 다시 시작하세요.';
+ }catch(error){drivingModel=null;$('drivingModelStatus').textContent=error.message+' · 연결 전에는 변경할 수 없습니다.'}
+ renderModelButtons();
+}
+async function drivingModelAction(action){
+ renderModelButtons();if((action==='select'?$('saveDrivingModel'):$('applyDrivingModel')).disabled)return;
+ const model=$('drivingModelSelect').value,snapshot=drivingModel;
+ if(action==='reboot'&&!confirm('선택한 주행 모델을 적용하고 콤마·젯슨을 재부팅할까요? 완전 정차·주행보조 해제 상태를 다시 확인합니다.'))return;
+ modelRequestBusy=true;renderModelButtons();
+ try{
+  const r=await fetch('/api/driving-model',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,model,boot_id:snapshot.boot_id,selected:snapshot.selected}),signal:AbortSignal.timeout(10000)});
+  const d=await r.json();if(!r.ok||d.error)throw Error(d.error||'모델 변경 실패');
+  $('drivingModelAction').textContent=action==='select'?'선택을 저장했습니다. 현재 모델은 재부팅 전까지 유지됩니다.':'정차 상태를 확인하고 있습니다. 재부팅 후 연결·모델 준비 상태를 다시 확인하세요.';
+ }catch(error){$('drivingModelAction').textContent=error.message+' · 상태를 다시 확인한 후 재시도하세요.'}
+ finally{modelRequestBusy=false;await drivingModelStatus()}
+}
+$('drivingModelSelect').addEventListener('change',renderModelButtons);
+$('saveDrivingModel').addEventListener('click',()=>drivingModelAction('select'));
+$('applyDrivingModel').addEventListener('click',()=>drivingModelAction('reboot'));
+setInterval(drivingModelStatus,4000);setInterval(renderModelButtons,1000);drivingModelStatus();
 setInterval(updateStatus,3000);updateStatus();
 async function setupStatus(){
  try{

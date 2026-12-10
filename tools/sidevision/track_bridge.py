@@ -205,7 +205,7 @@ class TrackBridge:
       if action == 'pair':
         from .cooperative import load_config
         if not await asyncio.to_thread(load_config, self.root, verify_models=True):
-          raise ValueError('CD210 우선 인식 스케줄 설정이 필요합니다.')
+          raise ValueError('주행 모델 우선 인식 스케줄 설정이 필요합니다.')
         result = await self.remote_command('pair', perception_sha256=self.hashes)
         config = validate_configuration(result.get('configuration'), self.hashes)
         await asyncio.to_thread(save_configuration, self.path, config)

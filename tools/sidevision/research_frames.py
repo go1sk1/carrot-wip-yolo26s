@@ -25,7 +25,7 @@ def native_view(row):
             # Older archives retained the validated frame clock in trial_capture.
             # Recheck its original route, frame, clock, sources and model arrays.
             trial = row.get('trial_capture', {})
-            if (trial.get('schema') != 'sidevision-cd210-trial-v1' or trial.get('available') is not True
+            if (trial.get('schema') not in ('sidevision-cd210-trial-v1','sidevision-driving-model-trial-v2') or trial.get('available') is not True
                     or trial.get('source_frame_id') != fid or type(trial.get('source_timestamp_ns')) is not int):
                 raise ValueError('recorded_exact_frame_clock_unavailable')
             from .shadow_decision import verify_context
@@ -61,6 +61,7 @@ def native_view(row):
         action = {k:v for k,v in model['action'].items() if finite(v)}
         speed = state['car'].get('vEgo')
         result.update(available=True,reason='same_recorded_frame',path_pixels=pixels,native_action=action,
+                      driving_model=row.get('trial_capture',{}).get('driving_model'),
                       source_timestamp_ns=stamp,timestamp_source=stamp_source,
                       speed_kph=speed*3.6 if finite(speed) else None,
                       published_track_request=model.get('sidevisionTrack'),

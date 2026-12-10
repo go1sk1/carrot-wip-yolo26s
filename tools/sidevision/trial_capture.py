@@ -1,4 +1,4 @@
-"""Opt-in exact-frame CD210 road-trial evidence. No control outputs or GPU work.
+"""Opt-in exact-frame driving-model evidence. No control outputs or GPU work.
 
 Driving remains on the installed original policy. Captures are unreviewed data,
 not false-positive labels or approvals for a correction model.
@@ -9,8 +9,10 @@ import math
 from pathlib import Path
 import time
 import aiohttp
+from .driving_models import identity
 
 SCHEMA='sidevision-cd210-trial-v1'
+MODEL_SCHEMA='sidevision-driving-model-trial-v2'
 CD210='9fcb367ed46e9da9fb73dfbd6c9ebf73a7fc6457dd5bafcb15b5fd96e816bbcc'
 FEATURE_SCHEMA='sidevision-frozen-perception-164-v1'
 
@@ -28,16 +30,22 @@ def configuration(root):
         raise ValueError('invalid_trial_sampling_period')
     return value if value['enabled'] else None
 
-def selection(model):
-    if not isinstance(model,dict) or model.get('ok') is not True:return False
+def selected_model(model):
+    if not isinstance(model,dict) or model.get('ok') is not True:return None
     library=model.get('library',{});link=model.get('jetlink',{})
-    if not isinstance(library,dict) or not isinstance(link,dict):return False
+    if not isinstance(library,dict) or not isinstance(link,dict):return None
     models=library.get('models')
-    if not isinstance(models,list) or len(models)>64:return False
+    if not isinstance(models,list) or len(models)>64:return None
     entries=[x for x in models if isinstance(x,dict) and x.get('id')==library.get('effective')]
     entry=entries[0] if len(entries)==1 else None
-    return (library.get('internal')=='CD210' and isinstance(entry,dict) and entry.get('jetson_sha256')==CD210
-            and link.get('active') is True and link.get('fresh') is True and link.get('state')=='ready')
+    if not (isinstance(entry,dict) and link.get('active') is True and link.get('fresh') is True and link.get('state')=='ready'):
+        return None
+    try:return identity(entry.get('id'),entry.get('jetson_sha256'))
+    except ValueError:return None
+
+
+def selection(model):
+    return bool(selected_model(model))
 
 def verify(packet,row):
     from .shadow_decision import verify_context
@@ -59,10 +67,12 @@ def verify(packet,row):
 class TrialCapture:
     def __init__(self,config,endpoint,clock=time.monotonic):
         self.config=config;self.endpoint=endpoint;self.clock=clock;self.http=None
-        self.model_confirmed=False;self.model_checked=None;self.last=None;self.counts=Counter()
+        self.model_confirmed=False;self.driving_model=None;self.model_checked=None;self.last=None;self.counts=Counter()
         self.last_result={'available':False,'reason':'camera_waiting'}
     def update_selection(self,model):
-        self.model_confirmed=selection(model);self.model_checked=self.clock()
+        current=selected_model(model)
+        if current!=self.driving_model:self.last=None
+        self.driving_model=current;self.model_confirmed=bool(current);self.model_checked=self.clock()
     async def start(self):
         self.http=aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=.06))
     async def close(self):
@@ -73,9 +83,13 @@ class TrialCapture:
                 'available':False,'confirmed_false_positive':False,'human_review_required':True,
                 'correction_applied':None,'control_application_verified':False,'correction_evaluation':'original_rlog_required',
                 'expected_cd210_sha256':CD210,'model_selection_confirmed':False}
+        result['driving_model']=self.driving_model
+        if self.driving_model and self.driving_model['id']!='cd210-research':
+            result.update(schema=MODEL_SCHEMA,mode='driving-model-observation')
+            result.pop('expected_cd210_sha256')
         try:
             if not self.model_confirmed or self.model_checked is None or not 0<=began-self.model_checked<=3:
-                raise ValueError('cd210_active_selection_unconfirmed')
+                raise ValueError('driving_model_active_selection_unconfirmed')
             fid=row.get('source_frame_id')
             if type(fid) is not int or not row.get('route_id'):raise ValueError('source_frame_or_route_unavailable')
             async with self.http.get(self.endpoint+'/api/sidevision/shadow_context',params={'frame_id':fid}) as response:
@@ -93,13 +107,15 @@ class TrialCapture:
             if self.last and self.last[0]==key and (fid<=self.last[1] or stamp<=self.last[2]):
                 raise ValueError('duplicate_or_reordered_context')
             self.last=(key,fid,stamp)
-            result.update(available=True,reason='exact_cd210_observation',model_selection_confirmed=True,
+            cd210=self.driving_model['id']=='cd210-research'
+            result.update(available=True,reason='exact_cd210_observation' if cd210 else 'exact_driving_model_observation',model_selection_confirmed=True,
                 source_frame_id=fid,source_timestamp_ns=stamp,source_frame_age_ms=age,source_context=packet,
-                published_cd210_action={k:action[k] for k in ('desiredCurvature','desiredAcceleration','desiredVelocity')},
+                published_driving_model_action={k:action[k] for k in ('desiredCurvature','desiredAcceleration','desiredVelocity')},
                 driver_input={k:car.get(k) if type(car.get(k)) is bool else None for k in ('gasPressed','brakePressed','steeringPressed')},
                 missing_driver_fields=[k for k in ('steeringPressed',) if type(car.get(k)) is not bool],
                 driver_state_source='exact-frame preceding carState; missing fields require attached original rlog',
                 camera_to_result_ms=None,timing_scope='source age on comma; receive-to-result on Jetson; no cross-device clock subtraction')
+            if cd210:result['published_cd210_action']=result['published_driving_model_action']
         except Exception as error:
             result['reason']=str(error)[:200] or type(error).__name__
         result['extra_ms']=(self.clock()-began)*1000
@@ -108,12 +124,13 @@ class TrialCapture:
         self.last_result=result
         return result
     def status(self):
-        return {'schema':SCHEMA,'enabled':True,'mode':'cd210-observation','vehicle_control_enabled':False,
+        return {'schema':MODEL_SCHEMA,'enabled':True,'mode':'driving-model-observation','vehicle_control_enabled':False,
+                'driving_model':self.driving_model,
                 'correction_applied':None,'capture_mode':'continuous' if self.config.get('capture_all_frames') else 'events',
                 'normal_period_s':self.config.get('normal_period_s',180),
                 'model_selection_confirmed':self.model_confirmed and self.model_checked is not None and 0<=self.clock()-self.model_checked<=3,
                 'counts':dict(self.counts),'last_reason':self.last_result['reason'],
-                'frames_with_exact_context':self.counts['exact_cd210_observation'],'requires_human_review':True}
+                'frames_with_exact_context':self.counts['exact_cd210_observation']+self.counts['exact_driving_model_observation'],'requires_human_review':True}
 
 def compact(value):
     return {k:v for k,v in value.items() if k!='source_context'}

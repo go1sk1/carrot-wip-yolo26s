@@ -20,7 +20,7 @@ RETRYABLE={'stale_vehicle_state','vehicle_moving','accelerator_pressed','station
 
 
 def fixed_command(root, action):
-    if Path(root) != ROOT or action not in ('install', 'reboot', 'shutdown', 'auto-manager'):
+    if Path(root) != ROOT or action not in ('install', 'reboot', 'shutdown', 'auto-manager', 'model-reboot'):
         raise ValueError('Unsupported setup request')
     source = plain(Path(__file__).absolute().parents[2])
     if source.parent != plain(ROOT/'app-updater/releases'):
@@ -29,12 +29,17 @@ def fixed_command(root, action):
             'tools.sidevision.mobile_setup', action], source
 
 
-async def execute(root, action):
+async def execute(root, action, payload=None):
     command, source = fixed_command(root, action)
     # Capture a bounded result in memory. The helper also saves a persistent
     # setup receipt/error on DATA, so reconnecting the phone loses no result.
     process = await asyncio.create_subprocess_exec(*command, cwd=str(source),
+        stdin=asyncio.subprocess.PIPE if payload is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    if payload is not None:
+        process.stdin.write(json.dumps(payload).encode()+b'\n')
+        await process.stdin.drain()
+        process.stdin.close()
     output = bytearray()
     async def drain():
         while True:

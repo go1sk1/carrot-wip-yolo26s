@@ -48,6 +48,9 @@ class GpuAdmissionTests(unittest.TestCase):
             from .live import Observer
         async def check():
             observer=Observer.__new__(Observer)
+            observer.args=SimpleNamespace(max_fps=20,cooperative_schedule=None)
+            import time
+            observer.started=time.monotonic()
             observer.stop=asyncio.Event()
             observer.frame_queue=asyncio.Queue()
             observer.session_id='session'

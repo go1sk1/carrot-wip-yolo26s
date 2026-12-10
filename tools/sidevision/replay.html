@@ -26,7 +26,7 @@ async function draw(i){const mine=++generation;index=i;$('position').value=i;con
  if(f.has_masks){mask(right,images[1],[30,216,138],76,f.width,f.height);mask(right,images[2],[255,224,62],230,f.width,f.height)}
  if(f.native.available){path(left,f.native.path_pixels);path(right,f.native.path_pixels)}
  const a=f.native.native_action||{},r=f.assessment,ratio=r.native_path_in_yolop_road_fraction;
- $('native').textContent=(f.model_confirmed?'CD210':'기록된 주행모델')+' · '+fmt(f.native.speed_kph,1)+'km/h · 원본 가속 '+fmt(a.desiredAcceleration)+'m/s² · 원본 곡률 '+fmt(a.desiredCurvature,5)+'/m';
+ $('native').textContent=(f.native.driving_model?.name||'기록된 주행모델')+' · '+fmt(f.native.speed_kph,1)+'km/h · 원본 가속 '+fmt(a.desiredAcceleration)+'m/s² · 원본 곡률 '+fmt(a.desiredCurvature,5)+'/m';
  $('perception').textContent='객체 '+f.detections.length+'개 · 모델 경로의 도로영역 포함 '+(Number.isFinite(ratio)?Math.round(ratio*100)+'%':'비교 불가')+' · '+(f.native.available?'같은 프레임의 보정값으로 투영':'경로 정합 정보 부족');
  const labels={native_curve:'커브 주행',yolo_lane_entry_observed:'끼어들기 관찰',published_cutin_deceleration_request:'끼어들기 감속 요청',native_path_outside_yolop_road:'모델 경로·YOLOP 도로 차이 검토',native_acceleration_vs_yolo_deceleration_request:'가속·감속 요청 차이 검토'};
  $('events').textContent=[...(r.events||[]),...(r.possible_disagreements||[])].map(k=>labels[k]||k).join(' · ')||'이벤트 없음 · 원본 인식 결과 보존';

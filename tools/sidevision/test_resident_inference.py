@@ -17,8 +17,9 @@ from unittest.mock import Mock,patch
 import uuid
 
 HERE=Path(__file__).parent
-# HTTP is injected; WSL has numpy but no aiohttp. Runtime dependencies unchanged.
-sys.modules['aiohttp']=SimpleNamespace(ClientTimeout=lambda **_:None,ClientError=type('ClientError',(Exception,),{}))
+# HTTP is injected only where unavailable; do not pollute other tests' imports.
+if importlib.util.find_spec('aiohttp') is None:
+    sys.modules['aiohttp']=SimpleNamespace(ClientTimeout=lambda **_:None,ClientError=type('ClientError',(Exception,),{}))
 from tools.sidevision import resident_inference as resident,live,viewer_diagnostics
 
 
@@ -76,6 +77,7 @@ class FakeDetector:
 def header(now=10):return {'protocol':resident.PROTOCOL,'identity':'models','action':'frame','width':16,'height':16,'session':'s1','received':now}
 
 
+@unittest.skipUnless(sys.platform.startswith('linux'), 'Linux abstract UNIX socket integration runs on Jetson')
 class WorkerTests(unittest.TestCase):
     def test_stale_future_busy_or_unprepared_never_infer(self):
         detector=FakeDetector();worker=resident.Worker(detector,'models',lambda:10)
@@ -174,7 +176,7 @@ class IntegrationTests(unittest.TestCase):
         obj.args=SimpleNamespace(endpoint='http://fixture',cooperative_schedule=Path('/fixture'),resident_socket=Path('/fixture.sock'))
         obj.gpu_admission=SimpleNamespace(update=lambda _:None)
         obj.offroad_since=None;obj.preparation_error=None;obj.prepare_attempts=0;obj.prepare_last_deferred=None
-        obj.offroad_observations=0;obj.started=time.monotonic();obj.state='driving_model_priority';obj.counts={};obj.reason=''
+        obj.offroad_observations=0;obj.started=time.monotonic();obj.state='driving_model_priority';obj.counts={};obj.reason='';obj.last_frame_at=None
         obj.detector=SimpleNamespace(cooperative_prepared=True,scheduler=SimpleNamespace(available=lambda:True,
             read_state=lambda:{'updated':time.monotonic(),'enabled':True}),refresh=Mock(),
             prepare_cooperative=Mock(side_effect=AssertionError('No cold GPU preparation')))
@@ -190,7 +192,7 @@ class IntegrationTests(unittest.TestCase):
         viewer.cooperative_prepared=True;viewer.last_status=time.monotonic();viewer.available_cached=True
         viewer.schedule_state={'updated':time.monotonic(),'enabled':True,'frames':123};viewer.worker_pid=55
         observer=SimpleNamespace(args=SimpleNamespace(cooperative_schedule=Path('/fixture'),resident_socket=Path('/fixture.sock')),
-            detector=viewer,state='driving_model_priority',preparation_error=None,reason='',started=time.monotonic(),counts={})
+            detector=viewer,state='driving_model_priority',preparation_error=None,reason='',started=time.monotonic(),counts={},last_frame_at=None)
         result=viewer_diagnostics.snapshot(observer)
         self.assertTrue(result['scheduler']['present']);self.assertEqual(result['scheduler']['frames'],123)
         self.assertEqual(result['resident']['worker_pid'],55)
