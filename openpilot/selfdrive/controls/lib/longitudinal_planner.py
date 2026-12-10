@@ -32,6 +32,8 @@ from openpilot.selfdrive.carrot.carrot_man_input import get_carrot_man
 from openpilot.selfdrive.carrot.signal_stop_prepare import PrepareAccel
 from openpilot.selfdrive.controls.lib.cruise_coasting import CruiseCoastingPlan, coasting_percent, no_coasting_lead
 from openpilot.selfdrive.controls.lib.tesla_traffic_stop import STOP_BUFFER, create_tesla_traffic_stop
+from openpilot.selfdrive.modeld.sidevision_track.control import LongitudinalAssist
+from openpilot.selfdrive.modeld.sidevision_track.runtime import clock_ns as track_clock_ns
 
 
 LON_MPC_STEP = 0.2  # first step is 0.2s
@@ -99,6 +101,7 @@ class LongitudinalPlanner:
     self.tesla_traffic_blended = False
     self._tesla_traffic_status = None
     self._tesla_traffic_log_ns = 0
+    self.sidevision_track = LongitudinalAssist()
 
   def update_tesla_traffic_stop(self, sm, carrot, reset_state, now=None):
     if self.tesla_traffic_stop is None:
@@ -422,6 +425,21 @@ class LongitudinalPlanner:
     self.apply_signal_start_guard(carrot, v_ego)
     if getattr(self, 'tesla_traffic_decision', None) is not None:
       self.apply_tesla_traffic_stop()
+    self.apply_sidevision_track(sm, reset_state)
+
+  def apply_sidevision_track(self, sm, reset_state):
+    # Apply after mode selection, coasting and other assistants, including ACC.
+    # Existing model/radar braking, stopping and vehicle/Panda gates retain priority.
+    native = self.output_a_target
+    self.output_a_target, applied = self.sidevision_track.apply(native, sm['modelV2'], sm['carState'], track_clock_ns(),
+      active=not reset_state and self.CP.openpilotLongitudinalControl and sm['carControl'].longActive,
+      healthy=sm.all_checks(['modelV2', 'carState', 'carControl', 'selfdriveState', 'controlsState']), dt=self.dt)
+    if applied:
+      self.coasting_target = 0.
+      self.coasting.reset()
+      self.a_desired = min(self.a_desired, self.output_a_target)
+      self.output_v_target_now = min(self.output_v_target_now, max(0., sm['carState'].vEgo+self.output_a_target*self.dt))
+      self.output_j_target_now = min(self.output_j_target_now, (self.output_a_target-native)/self.dt)
 
   def apply_signal_stop_prepare(self, sm, carrot, reset_state, now=None):
     from openpilot.selfdrive.carrot.signal_stop_prepare import prepare_lead_blocked
