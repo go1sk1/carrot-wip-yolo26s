@@ -41,8 +41,7 @@ async def collect(ingress):
           elif service == 'modelV2':
             compact = {'frameId': int(value.frameId), 'timestampEof': int(value.timestampEof),
                            'position': {k: list(getattr(value.position, k)) for k in ('x', 'y', 'z')},
-                           'track': {key: getattr(value.sidevisionTrack, key) for key in
-                             ('active', 'lateralActive', 'longitudinalActive', 'reason', 'decisionMonoTime', 'validUntilNs')}}
+                           'track': value.sidevisionTrack.to_dict()}
           else:
             compact = {'calStatus': str(value.calStatus), 'rpyCalib': list(value.rpyCalib), 'height': list(value.height)}
           ingress.cache.add(service, int(sm.logMonoTime[service]), bool(sm.valid[service]), compact)
@@ -108,7 +107,8 @@ async def status(request):
   try:
     _, arm = ingress.session(now_ns)
     result.update(armed=True, manual_session=arm['expires_ns'] is None,
-                  expires_in_s=None if arm['expires_ns'] is None else max(0., (arm['expires_ns']-now_ns)/1e9), source_age_ms=None)
+                  expires_in_s=None if arm['expires_ns'] is None else max(0., (arm['expires_ns']-now_ns)/1e9), source_age_ms=None,
+                  session_id=arm['epoch'], session_issued_ns=arm['issued_ns'])
     try:
       observation = read_json(ingress.runtime/'observation.json')
       result['source_age_ms'] = (now_ns-observation['timestamp_ns'])/1e6
@@ -117,6 +117,8 @@ async def status(request):
     newest = next(reversed(ingress.cache.models.values()), None)
     if newest and newest['valid'] and 0 <= now_ns-newest['mono_ns'] <= 200_000_000:
       track = newest['value'].get('track', {})
+      result['latest_request'] = {'model_frame_id':newest['value']['frameId'], 'model_timestamp_ns':newest['value']['timestampEof'],
+                                  'published_mono_ns':newest['mono_ns'], 'request':track}
       if track.get('active') and now_ns < track.get('validUntilNs', 0):
         result.update(control_request=True, lateral_request=track.get('lateralActive', False),
                       longitudinal_request=track.get('longitudinalActive', False), request_reason=track.get('reason', ''))

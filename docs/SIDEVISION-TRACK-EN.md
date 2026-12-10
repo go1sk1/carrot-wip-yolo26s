@@ -57,3 +57,18 @@ Restore the original Jetson observer offroad with
 
 Tests: `python -m pytest -c /dev/null --noconftest --rootdir=. -q tools/sidevision_track`.
 They cover real cereal serialization and the software ingress/control path; they do not send CAN or establish physical driving readiness.
+
+## Complete produced-frame research capture
+
+Viewer 2026.12.10.4 can retain every produced inference frame: JPEG, raw/filtered objects, track IDs and confidence,
+road/lane masks, perception features, timing and dropped-frame counters. Exact-frame native paths/actions, calibration,
+driver inputs and timestamped published control snapshots accompany the observations. Cut-in observations, curves,
+native-path/YOLOP-road differences and acceleration/deceleration request differences are review cues rather than truth labels.
+Original closed rlog segments are copied once per route/segment and preserve the full-rate native timeline. A latest control
+snapshot carries its own timestamp and validity; it is not declared simultaneous with the camera frame. Session commands and
+observation delivery outcomes are written to `sessions/<run>/track-events.jsonl` without pairing keys.
+
+Continuous ZIPs remain in `candidates`, with original log ZIPs in `candidates/rlogs`; verified USB copies do not automatically
+delete continuous local originals. Storage failures/backlog are reported with missing-frame counts. Frames not inferred because
+of GPU priority or video loss are counted separately. Read-only `/replay` displays recorded objects/masks and the calibrated blue
+native path with seek/play controls; it cannot engage or command a vehicle. Historical observation clips do not establish actual assistance effects.

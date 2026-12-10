@@ -13,6 +13,7 @@ import uuid
 
 SCHEMA = 'sidevision-shadow-context-v1'
 SERVICES = ('carState', 'roadCameraState', 'liveCalibration', 'modelV2')
+AUXILIARY = ('carControl', 'carOutput', 'controlsState', 'longitudinalPlan', 'lateralPlan', 'selfdriveState', 'radarState')
 GROUPS = ('position', 'velocity', 'acceleration', 'orientation', 'orientationRate')
 
 
@@ -24,18 +25,21 @@ class ContextCache:
     self.cameras = OrderedDict()
     self.cars = deque(maxlen=300)
     self.calibration = deque(maxlen=40)
+    self.telemetry = {name: deque(maxlen=160) for name in AUXILIARY}
     self.last_request = -1e9
     self.error = None
     self.polls = 0
 
   def reset(self, route=None):
     self.models.clear(); self.cameras.clear(); self.cars.clear(); self.calibration.clear()
+    for rows in self.telemetry.values(): rows.clear()
     self.route = route
     self.epoch = uuid.uuid4().hex
 
   def add(self, service, mono, valid, value):
     item = {'mono':int(mono), 'valid':bool(valid), 'value':value}
-    if service == 'carState':target = self.cars
+    if service in self.telemetry:target = self.telemetry[service]
+    elif service == 'carState':target = self.cars
     elif service == 'liveCalibration':target = self.calibration
     else:
       target = self.models if service == 'modelV2' else self.cameras
@@ -81,28 +85,55 @@ class ContextCache:
         or not math.isfinite(heights[0]) or not .5<=heights[0]<=2.5):
       return {**result,'reason':'invalid_calibration'}
     model = {k:m['value'][k] for k in (*GROUPS,'action')}
+    model.update({k:m['value'][k] for k in ('sidevisionTrack', 'leadsV3', 'laneLines', 'roadEdges',
+                                          'laneLineProbs', 'roadEdgeStds', 'meta') if k in m['value']})
     model.update(mono=m['mono'],timestamp=timestamp)
     result.update(available=True,reason='exact_frame',timestamp_ns=timestamp,
       source_frame_age_ms=(now_ns-timestamp)/1e6,
-      source_valid={s:True for s in SERVICES},
+      source_valid=dict.fromkeys(SERVICES,True),
       state={'frame_id':frame_id,'timestamp':timestamp,'model':model,'car':car['value'],
              'alignment':{'model':'same_frame','model_publish_delay_ms':(m['mono']-timestamp)/1e6,
                           'car_age_ms':(timestamp-car['mono'])/1e6}},
       calibration={'valid':True,'rpy':rpy,'height_m':heights[0],
                    'calibration_mono_ns':cal['mono'],'sensor':camera['value'].get('sensor')})
+    result['native_telemetry'] = {}
+    for name, rows in self.telemetry.items():
+      item = self.preceding(rows, now_ns)
+      if item is not None:
+        result['native_telemetry'][name] = {
+          'mono_ns':item['mono'], 'valid':item['valid'], 'age_ms':(now_ns-item['mono'])/1e6,
+          'offset_from_camera_ms':(item['mono']-timestamp)/1e6, 'value':item['value'],
+          'alignment':'latest published sample at capture; full-rate chronology remains in original rlog',
+        }
     return result
 
 
 def compact(service, value):
   if service == 'carState':
-    return {k:getattr(value,k) for k in ('vEgo','aEgo','steeringAngleDeg','brakePressed','gasPressed','leftBlinker','rightBlinker')}
+    result = {k:getattr(value,k) for k in ('vEgo','aEgo','steeringAngleDeg','brakePressed','gasPressed',
+                                         'leftBlinker','rightBlinker','steeringPressed','steeringTorque',
+                                         'standstill','canValid','canTimeout')}
+    result['gearShifter'] = str(value.gearShifter)
+    return result
   if service == 'roadCameraState':
     return {'frameId':int(value.frameId),'timestampEof':int(value.timestampEof),'sensor':str(value.sensor)}
   if service == 'liveCalibration':
     return {'calStatus':str(value.calStatus),'rpyCalib':list(value.rpyCalib),'height':list(value.height)}
+  if service in AUXILIARY:
+    return json_safe(value.to_dict())
   result = {'frameId':int(value.frameId),'timestampEof':int(value.timestampEof),'action':value.action.to_dict()}
   result.update({k:getattr(value,k).to_dict() for k in GROUPS})
-  return result
+  for name in ('sidevisionTrack', 'leadsV3', 'laneLines', 'roadEdges', 'laneLineProbs', 'roadEdgeStds', 'meta'):
+    item = getattr(value, name)
+    result[name] = item.to_dict() if hasattr(item, 'to_dict') else [v.to_dict() if hasattr(v, 'to_dict') else v for v in item]
+  return json_safe(result)
+
+
+def json_safe(value):
+  if isinstance(value, float) and not math.isfinite(value): return None
+  if isinstance(value, dict): return {k:json_safe(v) for k,v in value.items()}
+  if isinstance(value, (tuple, list)): return [json_safe(v) for v in value]
+  return value
 
 
 async def collect(app, cache):
@@ -123,9 +154,9 @@ async def collect(app, cache):
       if route != cache.route:cache.reset(route)
       if sm is None:
         from openpilot.cereal import messaging
-        sm = messaging.SubMaster(list(SERVICES))
+        sm = messaging.SubMaster(list(SERVICES+AUXILIARY))
       sm.update(0)
-      for service in SERVICES:
+      for service in SERVICES+AUXILIARY:
         if sm.updated[service]:
           cache.add(service,int(sm.logMonoTime[service]),bool(sm.valid[service]),compact(service,sm[service]))
       cache.polls += 1;cache.error = None

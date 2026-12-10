@@ -59,5 +59,26 @@ class ContextTests(unittest.TestCase):
     c,ts=self.cache();c.add('modelV2',ts+1,False,c.models[7]['value'])
     self.assertEqual(c.snapshot(7,ts+50_000_000)['reason'],'invalid_source_message')
 
+  def test_actual_output_is_timestamped_and_never_claimed_exact_camera_alignment(self):
+    c,ts=self.cache()
+    c.add('carControl',ts+60_000_000,True,{'actuators':{'accel':-.2}})
+    c.add('carControl',ts+200_000_000,True,{'actuators':{'accel':99}})
+    result=c.snapshot(7,ts+100_000_000)
+    row=result['native_telemetry']['carControl']
+    self.assertEqual(row['value']['actuators']['accel'],-.2)
+    self.assertEqual(row['offset_from_camera_ms'],60.)
+    self.assertIn('full-rate chronology',row['alignment'])
+    c.reset('next-route')
+    self.assertFalse(c.telemetry['carControl'])
+
+  def test_published_track_request_is_distinct_from_actual_output(self):
+    c,ts=self.cache()
+    c.models[7]['value']['sidevisionTrack']={'active':True,'curvatureDelta':.0001,'reason':'native_turn_lane_assist'}
+    c.add('carOutput',ts+70_000_000,False,{'actuatorsOutput':{'steer':0.}})
+    result=c.snapshot(7,ts+100_000_000)
+    self.assertTrue(result['state']['model']['sidevisionTrack']['active'])
+    self.assertFalse(result['native_telemetry']['carOutput']['valid'])
+    self.assertIsNone(module.json_safe({'bad':float('nan')})['bad'])
+
 
 if __name__=='__main__':unittest.main()
