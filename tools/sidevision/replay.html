@@ -64,7 +64,7 @@
 })(globalThis);
 
 /* END CONTROL APPLICATION JS */
-const $=id=>document.getElementById(id);let clip=null,index=0,playing=false,timer=null,generation=0;
+const $=id=>document.getElementById(id);let clip=null,index=0,playing=false,timer=null,generation=0,loadGeneration=0,deleting=false;
 const fmt=(v,n=2)=>Number.isFinite(v)?v.toFixed(n):'미기록';
 function stop(){playing=false;clearTimeout(timer);$('play').textContent='재생'}
 async function asset(i,layer){const im=new Image();im.src='/api/replay/image?'+new URLSearchParams({name:clip.name,index:i,layer});await im.decode();return im}
@@ -85,15 +85,26 @@ async function draw(i){const mine=++generation;index=i;$('position').value=i;con
  $('status').textContent=new Date(clip.created_utc).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' · '+fmt(f.offset_s,2)+'초 / '+fmt(clip.frames.at(-1).offset_s,2)+'초 · 프레임 '+(i+1)+'/'+clip.frames.length+' · 원본 ID '+f.source_frame_id;
 }
 async function step(){if(!playing||!clip)return;const next=index+1;if(next>=clip.frames.length){stop();return}const delta=Math.max(.04,clip.frames[next].offset_s-clip.frames[index].offset_s);timer=setTimeout(async()=>{try{await draw(next);step()}catch(e){stop();$('error').textContent=e.message}},delta*1000/Number($('speed').value))}
-async function load(name){stop();$('error').textContent='';const r=await fetch('/api/replay/clip?'+new URLSearchParams({name}));const data=await r.json();if(!r.ok)throw Error(data.error||'기록을 열 수 없습니다.');if(!data.recorded||data.vehicle_control_enabled!==false||!data.frames.length)throw Error('재생 전용 기록을 확인하지 못했습니다.');clip=data;index=0;$('position').max=clip.frames.length-1;for(const id of ['position','play','prev','next','deleteClip'])$(id).disabled=false;await draw(0);history.replaceState(null,'','/replay?'+new URLSearchParams({clip:name}))}
+function clipControls(enabled){for(const id of ['position','play','prev','next','deleteClip'])$(id).disabled=!enabled}
+async function load(name){
+ if(deleting)return;
+ const mine=++loadGeneration;stop();++generation;clip=null;clipControls(false);$('error').textContent='';$('status').textContent='선택한 기록을 여는 중입니다.';
+ try{
+  const r=await fetch('/api/replay/clip?'+new URLSearchParams({name}));const data=await r.json();if(mine!==loadGeneration)return;
+  if(!r.ok)throw Error(data.error||'기록을 열 수 없습니다.');
+  if(data.name!==name||!data.recorded||data.vehicle_control_enabled!==false||!data.frames.length||!/^[a-f0-9]{64}$/.test(data.archive_sha256))throw Error('선택한 재생 기록을 확인하지 못했습니다.');
+  clip=data;index=0;$('position').max=clip.frames.length-1;await draw(0);if(mine!==loadGeneration)return;
+  clipControls(true);history.replaceState(null,'','/replay?'+new URLSearchParams({clip:name}));
+ }catch(e){if(mine===loadGeneration){clip=null;clipControls(false);$('error').textContent=e.message;$('status').textContent='선택한 기록을 열지 못했습니다.'}}
+}
 $('play').onclick=async()=>{if(playing){stop();return}if(index===clip.frames.length-1)await draw(0);playing=true;$('play').textContent='일시 정지';step()};
 $('prev').onclick=async()=>{stop();await draw(Math.max(0,index-1))};$('next').onclick=async()=>{stop();await draw(Math.min(clip.frames.length-1,index+1))};$('position').oninput=async()=>{stop();await draw(Number($('position').value))};$('speed').onchange=()=>{if(playing){clearTimeout(timer);step()}};$('clips').onchange=()=>load($('clips').value).catch(e=>$('error').textContent=e.message);
 $('deleteClip').onclick=async()=>{
- stop();const selected=clip;if(!selected)return;
- if(!confirm('선택한 젯슨 주행 기록의 영상·인식 로그와 다른 기록에서 쓰지 않는 관련 rlog를 삭제할까요?\nUSB에 이미 복사한 사본은 유지됩니다. 삭제는 되돌릴 수 없습니다.'))return;
- $('deleteClip').disabled=true;$('error').textContent='';
+ stop();const selected=clip;if(deleting||!selected||selected.name!==$('clips').value)return;
+ if(!confirm('다음 젯슨 주행 기록을 삭제할까요?\n'+selected.name+'\n영상·인식 로그와 다른 기록에서 쓰지 않는 관련 rlog를 삭제합니다.\nUSB에 이미 복사한 사본은 유지됩니다. 삭제는 되돌릴 수 없습니다.'))return;
+ deleting=true;clipControls(false);$('clips').disabled=true;$('error').textContent='';
  try{const response=await fetch('/api/replay/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:selected.name,archive_sha256:selected.archive_sha256})});const result=await response.json();if(!response.ok)throw Error(result.error||'기록을 삭제하지 못했습니다.');location.reload()}
- catch(e){$('error').textContent=e.message;$('deleteClip').disabled=false}
+ catch(e){deleting=false;$('error').textContent=e.message;$('clips').disabled=false;clipControls(Boolean(clip))}
 };
 (async()=>{const r=await fetch('/api/replay');const data=await r.json();for(const c of data.clips){const o=document.createElement('option');o.value=c.name;o.textContent=c.created_utc+' · '+c.frames+'프레임 · '+c.name.slice(0,16);$('clips').append(o)}const wanted=new URLSearchParams(location.search).get('clip');const name=data.clips.find(c=>c.name===wanted)?.name||data.clips[0]?.name;if(!name){$('status').textContent='아직 저장된 주행 기록이 없습니다.';return}$('clips').value=name;await load(name)})().catch(e=>$('error').textContent=e.message);
 </script></html>
