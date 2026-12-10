@@ -140,6 +140,17 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         await self.bridge.command('disarm')
         self.bridge.remote_command.assert_awaited_with('disarm')
 
+    async def test_session_event_log_never_persists_pairing_key(self):
+        self.bridge.event_path=self.root/'track-events.jsonl'
+        async def reply(path, packet=None, **kwargs):
+            return dict(protocol=bridge.PROTOCOL,nonce=packet['nonce'],ok=True,configuration=CONFIG)
+        self.bridge.request=reply
+        await self.bridge.remote_command('pair',perception_sha256=HASHES)
+        raw=self.bridge.event_path.read_text()
+        self.assertNotIn(CONFIG['token'],raw)
+        self.assertNotIn('configuration',raw)
+        self.assertTrue(json.loads(raw)['accepted'])
+
     async def test_request_rejects_redirect_and_wrong_protocol(self):
         secret_headers = []
         async def redirect(request):

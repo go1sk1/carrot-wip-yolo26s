@@ -83,15 +83,16 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 <section id="deviceActions" class="panel" aria-label="젯슨 관리"><button id="rebootDevice" type="button" disabled>젯슨 재부팅</button><button id="shutdownDevice" type="button" disabled>젯슨 종료</button><p id="deviceStatus" role="status">정차·주행보조 해제 상태에서 요청할 수 있습니다.</p><p class="note">종료하면 영상과 원격 접속이 끊깁니다. 다시 켜려면 기기에서 전원을 켜야 합니다.</p></section>
 <section class="panel"><label class="option"><input type="checkbox" id="showRoad" checked>도로 영역 표시 · 녹색</label><label class="option"><input type="checkbox" id="showLane" checked>차선 표시 · 노란색</label><label class="option"><input type="checkbox" id="showScreenDetails" checked>왼쪽 인식 상세 표시</label><label class="option"><input type="checkbox" id="cutinEnabled" disabled>끼어들기 관찰 (연구용)</label><p id="cutinStatus" class="note">화면과 로그만 사용하며 주행 제어에는 반영되지 않습니다.</p><label class="option"><input type="checkbox" id="automaticUpdates" checked>인터넷 연결 시 자동 업데이트</label><p id="automaticDetail" role="status">다운로드 후 정차·주행보조 해제 상태에서 자동 적용합니다. 적용할 때 인식 화면이 잠시 재연결됩니다.</p></section>
 <section class="panel" id="recognitionDetails"><strong>인식 상세</strong><p id="detail">영상 대기 중</p><ul id="objects"></ul><div id="decision">결합 판단 비교: 영상 대기 중</div></section>
-<section class="panel" id="trialPanel" style="height:10rem;overflow:auto"><strong>CD210 시험 기록 · 원본 판단 보존</strong><p id="trialState">기록 상태 확인 중</p><p id="trialCount">영상·로그는 검토 후 학습에 사용합니다.</p></section>
+<section class="panel" id="trialPanel" style="height:10rem;overflow:auto"><strong>CD210 시험 기록 · 원본 판단 보존</strong><p id="trialState">기록 상태 확인 중</p><p id="trialCount">영상·로그는 검토 후 학습에 사용합니다.</p><a href="/replay" target="_blank" rel="noopener">저장된 주행 영상·YOLO·모델 경로 비교 재생</a></section>
 <details id="diagnosticPanel" class="panel"><summary>인식 대기 원인 · 진단 정보</summary><pre id="diagnosticText">진단 정보를 확인합니다.</pre><button id="refreshDiagnostic" type="button">진단 새로고침</button><button id="saveDiagnostic" type="button" disabled>진단 파일 저장</button></details>
-<p class="note">동승자 또는 정차 상태에서 확인해 주세요. 프레임이 늦어지면 마지막 영상을 유지하며 오래된 인식 박스는 지웁니다. 화면 버전 2026.12.09.5. 진단 정보는 5분마다 기존 SSD 진단 기록에 전달되며 USB 진단 ZIP에도 포함됩니다.</p>
+<p class="note">파랑 선은 같은 인식 프레임의 주행모델 경로입니다. 녹색 도로·노란 차선은 YOLOP입니다. 동승자 또는 정차 상태에서 확인해 주세요. 프레임이 늦어지면 마지막 영상을 유지하며 오래된 인식 박스는 지웁니다. 화면 버전 <span id="viewerVersion"></span>. 진단 정보는 5분마다 기존 SSD 진단 기록에 전달되며 USB 진단 ZIP에도 포함됩니다.</p>
 </div></section></div>
 </main>
 <script>
 'use strict';
-const UI_VERSION='2026.12.10.3';
+const UI_VERSION='2026.12.10.4';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d'),overlay=$('overlay'),boxes=overlay.getContext('2d');
+$('viewerVersion').textContent=UI_VERSION;
 const states={starting:'인식 준비 중',receiving:'객체인식',camera_waiting:'카메라 대기 중',vision_disabled:'Carrot Vision 꺼짐',driving_model_priority:'주행모델 처리 대기 중',connecting:'콤마 영상 연결 중',connection_waiting:'콤마 재연결 중',stream_busy:'콤마 영상 사용 중',stopped:'인식 서비스 종료',failed:'인식 서비스 확인 필요',storage_limit:'기록 저장 공간 확인 필요'};
 let generation=0,deadline=0,hasImage=false,lastFrameKey=null,lastImageAt=null,heldReason='',networkConnected=true,fullWindow=false,reloading=false;
 let recognitionKey=null,recognitionUntil=0,overlayRecord=null,overlayImages={},overlayBusy=false;
@@ -180,6 +181,11 @@ for(const id of ['showRoad','showLane']){
  });
 }
 function sizeCanvas(c,width,height){if(c.width!==width||c.height!==height){c.width=width;c.height=height}}
+function paintNativePath(c,f,w,h){
+ const native=f.native_comparison;if(!native?.available||!native.path_pixels?.length)return;
+ c.save();c.scale(w/f.width,h/f.height);c.strokeStyle='#69d6ff';c.lineWidth=Math.max(3,f.width/150);c.beginPath();
+ let first=true;for(const [x,y] of native.path_pixels){if(!Number.isFinite(x)||!Number.isFinite(y))continue;if(first){c.moveTo(x,y);first=false}else c.lineTo(x,y)}c.stroke();c.restore();
+}
 function paintOverlays(){
  if(!overlayRecord||performance.now()>=recognitionUntil||!hasImage)return;
  if(lastFrameKey&&!lastFrameKey.startsWith(overlayRecord.frame.session+':')){clearDetections();return}
@@ -194,6 +200,7 @@ function paintOverlays(){
  }
  boxes.restore();
  for(const [name,id] of [['road','showRoad'],['lane','showLane']])if($(id).checked&&overlayImages[name])roadBoxes.drawImage(overlayImages[name],0,0,w,h);
+ paintNativePath(boxes,f,w,h);paintNativePath(roadBoxes,f,w,h);
  overlay.hidden=false;roadOverlay.hidden=false;overlay.style.opacity='1';roadOverlay.style.opacity='1';
 }
 async function drawRecognition(data,mine,arrived){
@@ -209,7 +216,8 @@ async function drawRecognition(data,mine,arrived){
  if(mine!==generation||performance.now()-arrived+age>=750)return;
  recognitionKey=key;overlayImages=images;overlayRecord={frame:f,arrived,age};recognitionUntil=arrived+Math.max(0,750-age);paintOverlays();
  $('objects').replaceChildren(...(f.detections||[]).slice(0,20).map(d=>{const li=document.createElement('li');li.textContent=d.label+' '+Math.round(d.confidence*100)+'%';return li}));
- $('decision').textContent='인식 '+Math.round(f.processing_ms||0)+'ms · 수신→결과 '+Math.round(f.receive_to_result_ms||0)+'ms · 이전 프레임 결과 표시';syncScreenDetails();
+ const native=f.native_comparison,a=native?.native_action;
+ $('decision').textContent=(native?.available&&a?'CD210 원본 가속 '+Number(a.desiredAcceleration).toFixed(2)+'m/s² · 곡률 '+Number(a.desiredCurvature).toFixed(5)+'/m · ':'')+'인식 '+Math.round(f.processing_ms||0)+'ms · 수신→결과 '+Math.round(f.receive_to_result_ms||0)+'ms · 이전 프레임 결과 표시';syncScreenDetails();
 }
 async function draw(data,mine,arrived){
  if(data.unchanged){renderContinuity();return}
@@ -230,7 +238,7 @@ async function draw(data,mine,arrived){
 function renderTrial(t){
  if(!t?.enabled){$('trialState').textContent='시험 기록 꺼짐'+(t?.reason?' · '+t.reason:'');$('trialCount').textContent='기존 인식 화면·수정 후보 저장 설정은 유지됩니다.';return}
  $('trialState').textContent=!t.model_selection_confirmed?'CD210 활성 연결·카메라 대기 중':t.last_reason==='exact_cd210_observation'?'CD210 원본 판단 정합 · 시험 기록 중':'CD210 연결 확인 · 정합 정보 대기: '+(t.last_reason||'대기');
- $('trialCount').textContent='정합 프레임 '+(t.frames_with_exact_context||0)+' · 이 실행에서 저장 '+(t.recorder?.saved||0)+'건 · '+(t.recorder?.state||t.last_reason||'대기')+' · 원본 rlog는 구간 종료 후 회수';
+ $('trialCount').textContent='정합 프레임 '+(t.frames_with_exact_context||0)+' · 이 실행에서 저장 '+(t.recorder?.saved||0)+'건 · '+(t.recorder?.capture_mode==='continuous'?'전체 추론 프레임 '+(t.recorder.frames_saved||0)+'개 · 누락 '+(t.recorder.frames_dropped||0)+'개 · ':'')+(t.recorder?.state||t.last_reason||'대기')+' · 원본 rlog는 구간 종료 후 회수';
 }
 async function poll(mine){
  while(mine===generation){

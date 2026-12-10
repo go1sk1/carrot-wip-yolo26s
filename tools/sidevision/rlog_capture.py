@@ -10,6 +10,7 @@ import time
 import urllib.parse
 import urllib.request
 import zipfile
+from functools import lru_cache
 from .core import immutable_digest as sha256
 from .learning_events import read_event, write_json
 from .spool_lock import spool_lock
@@ -83,16 +84,47 @@ def bundle(event, logs, destination):
     return destination
 
 
-def capture(event, spool, endpoint):
-    event,spool=Path(event),Path(spool);digest=sha256(event);out=spool/'rlogs'/(digest+'.zip')
-    if out.is_file():read_bundle(out);return {'state':'complete','bundle':str(out)}
-    meta,_,_=read_event(event);route=meta.get('route_id');segments=meta.get('source_segments',[])
+@lru_cache(maxsize=1024)
+def _manifest(path, size, modified, changed):
+    with zipfile.ZipFile(path) as archive:
+        item=archive.getinfo('event.json')
+        if item.file_size>65536:raise ValueError('Oversized event manifest')
+        value=json.loads(archive.read(item))
+    if value.get('schema')!='sidevision-review-event-v1' or not 0<value.get('frames',0)<=110:
+        raise ValueError('Invalid event identity')
+    return value
+
+
+def event_manifest(path):
+    path=Path(path);info=path.stat()
+    if path.is_symlink():raise ValueError('Linked event refused')
+    return _manifest(str(path),info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+
+
+def capture(event, spool, endpoint, _segment=None):
+    event,spool=Path(event),Path(spool);meta=event_manifest(event)
+    route=meta.get('route_id');segments=meta.get('source_segments',[])
     if not route or not segments:raise ValueError('콤마 시험 브랜치의 주행/구간 정보가 없어 원본 rlog 연결 대기 중입니다.')
     if not re.fullmatch('[A-Za-z0-9_-]{1,96}',route):raise ValueError('Invalid event route')
     if any(type(i)is not int or not 0<=i<=100000 for i in segments) or max(segments)-min(segments)>2:raise ValueError('Invalid event segment range')
+    continuous=meta.get('recording_mode')=='continuous'
+    if continuous and _segment is None:
+        results=[capture(event,spool,endpoint,_segment=i) for i in segments]
+        return {'state':'complete','bundles':[r['bundle'] for r in results],'segments':[f'{route}--{i}' for i in segments]}
+    if _segment is not None:
+        if not continuous or _segment not in segments:raise ValueError('Invalid continuous segment')
+        segments=[_segment]
+    digest=sha256(event)
+    out=spool/'rlogs'/((f'{route}--{_segment}' if continuous else digest)+'.zip')
+    if out.is_file():
+        existing=read_bundle(out)
+        if existing['route_id']!=route or (not continuous and existing['event_sha256']!=digest):raise ValueError('Conflicting rlog archive retained')
+        if continuous and {Path(n).parts[1] for n in existing['files']}!={f'{route}--{_segment}'}:raise ValueError('Wrong continuous rlog coverage')
+        return {'state':'complete','bundle':str(out)}
     parsed=urllib.parse.urlsplit(endpoint)
     if parsed.scheme not in ('http','https') or parsed.username or parsed.query or parsed.fragment:raise ValueError('Invalid comma endpoint')
-    query=urllib.parse.urlencode({'route':route,'first':max(0,min(segments)-1),'last':max(segments)+1})
+    neighbors=0 if continuous else 1
+    query=urllib.parse.urlencode({'route':route,'first':max(0,min(segments)-neighbors),'last':max(segments)+neighbors})
     with urllib.request.urlopen(endpoint+'/api/sidevision/rlogs?'+query,timeout=30) as response:
         catalog=json.loads(response.read(65537))
     if catalog.get('schema')!='sidevision-rlog-catalog-v1' or catalog.get('route_id')!=route:raise ValueError('Invalid comma log catalog')
@@ -102,10 +134,10 @@ def capture(event, spool, endpoint):
     if not wanted or len(wanted)>5 or sum(x['bytes'] for x in wanted)>MAX_BYTES-65536:raise ValueError('Rlog bundle exceeds bound')
     used=sum(p.stat().st_size for p in (spool/'rlogs').glob('*.zip'))+sum(p.stat().st_size for p in (spool/'rlog-cache').glob('*/*'))
     needed=sum(x['bytes'] for x in wanted)
-    if used+needed*2>8*1024**3 or shutil.disk_usage(spool).free-needed*2<4*1024**3:raise OSError('원본 rlog 저장 공간 한도에 도달했습니다. 기존 자료는 보존합니다.')
+    if (not continuous and used+needed*2>8*1024**3) or shutil.disk_usage(spool).free-needed*2<4*1024**3:raise OSError('원본 rlog 저장 공간 한도에 도달했습니다. 기존 자료는 보존합니다.')
     logs=[]
     for item in wanted:
-        if (type(item.get('index'))is not int or not max(0,min(segments)-1)<=item['index']<=max(segments)+1
+        if (type(item.get('index'))is not int or not max(0,min(segments)-neighbors)<=item['index']<=max(segments)+neighbors
             or item.get('segment')!=f"{route}--{item['index']}" or item.get('name') not in ('rlog','rlog.zst','rlog.bz2')
             or not re.fullmatch('[a-f0-9]{64}',item.get('sha256','')) or not 0<item['bytes']<=256*1024**2):raise ValueError('Invalid source log metadata')
         target=spool/'rlog-cache'/item['segment']/item['name'];target.parent.mkdir(parents=True,exist_ok=True)

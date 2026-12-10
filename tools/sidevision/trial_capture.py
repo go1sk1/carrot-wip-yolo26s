@@ -22,6 +22,7 @@ def configuration(root):
     if not isinstance(value,dict) or value.get('schema')!=1 or value.get('mode')!='cd210-observation' or type(value.get('enabled')) is not bool:
         raise ValueError('invalid_trial_configuration')
     if value.get('expected_cd210_sha256')!=CD210:raise ValueError('unexpected_trial_baseline')
+    if 'capture_all_frames' in value and type(value['capture_all_frames']) is not bool:raise ValueError('invalid_full_recording_policy')
     period=value.get('normal_period_s',180)
     if type(period) not in (int,float) or not math.isfinite(period) or not 60<=period<=600:
         raise ValueError('invalid_trial_sampling_period')
@@ -70,7 +71,7 @@ class TrialCapture:
         began=self.clock()
         result={'schema':SCHEMA,'vehicle_control_enabled':False,'mode':'cd210-observation',
                 'available':False,'confirmed_false_positive':False,'human_review_required':True,
-                'correction_applied':False,'correction_evaluation':'offline_replay_required',
+                'correction_applied':None,'control_application_verified':False,'correction_evaluation':'original_rlog_required',
                 'expected_cd210_sha256':CD210,'model_selection_confirmed':False}
         try:
             if not self.model_confirmed or self.model_checked is None or not 0<=began-self.model_checked<=3:
@@ -108,7 +109,8 @@ class TrialCapture:
         return result
     def status(self):
         return {'schema':SCHEMA,'enabled':True,'mode':'cd210-observation','vehicle_control_enabled':False,
-                'correction_applied':False,'normal_period_s':self.config.get('normal_period_s',180),
+                'correction_applied':None,'capture_mode':'continuous' if self.config.get('capture_all_frames') else 'events',
+                'normal_period_s':self.config.get('normal_period_s',180),
                 'model_selection_confirmed':self.model_confirmed and self.model_checked is not None and 0<=self.clock()-self.model_checked<=3,
                 'counts':dict(self.counts),'last_reason':self.last_result['reason'],
                 'frames_with_exact_context':self.counts['exact_cd210_observation'],'requires_human_review':True}

@@ -119,6 +119,10 @@ def retire_verified(spool, mount):
         except Exception as e:waiting.append({'record':record_path.name,'reason':str(e)[:200]})
     for event in sorted(spool.glob('*.zip')):
         try:
+            from .rlog_capture import event_manifest
+            # Continuous research keeps its local originals as well as verified
+            # USB copies. Deduplicated route rlogs are shared across many clips.
+            if event_manifest(event).get('recording_mode')=='continuous':continue
             event_hash=sha256(event);record_path=records/(event_hash+'.json')
             if record_path.exists():continue
             logs=spool/'rlogs'/(event_hash+'.zip')

@@ -147,6 +147,7 @@ def event_archive(destination, samples, meta, reasons, truncated=False):
                   'session':samples[0][0]['session'],'frames':len(records),'reasons':reasons,
                   'human_review_required':True,'control_enabled':False,'truncated_post_roll':truncated,
                   'confirmed_false_positive':False,
+                  'recording_mode':meta.get('recording_mode','events'),
                   'sample_kind':'research_observation' if reasons and all(r['code'].startswith('research_') for r in reasons) else 'review_candidate',
                   'log_kind':'received compact-state JSONL, not a complete rlog',
                   'perception':meta,'files':files}
@@ -164,18 +165,24 @@ class EventRecorder:
         from .perception_summary import SCHEMA as FEATURE_SCHEMA
         self.research=ResearchSampler(enabled=meta.get('research_capture_schema')==FEATURE_SCHEMA)
         self.next_event=0;self.worker=ThreadPoolExecutor(max_workers=1,thread_name_prefix='review-writer')
-        self.future=None;self.state={'state':'ready','saved':0,'skipped':0}
+        self.future=None;self.future_frames=0;self.record_all=False;self.full_identity=None
+        self.state={'state':'ready','saved':0,'skipped':0,'frames_saved':0,'frames_accepted':0,'frames_dropped':0,'capture_mode':'events'}
+        from .research_frames import FrameAssessment
+        self.assessment=FrameAssessment()
 
     def poll(self):
         if self.future is not None and self.future.done():
             try:
-                self.state.update(state='ready',last_archive=str(self.future.result()),saved=self.state['saved']+1)
-            except Exception as e: self.state.update(state='write_failed',error=str(e))
+                self.state.update(state='ready',last_archive=str(self.future.result()),saved=self.state['saved']+1,
+                                  frames_saved=self.state['frames_saved']+self.future_frames)
+            except Exception as e:self.state.update(state='write_failed',error=str(e),
+                                                    frames_dropped=self.state['frames_dropped']+self.future_frames)
             self.future=None
         write_json(self.spool/'recorder-status.json',self.state)
 
     def flush(self, truncated=False):
         if self.pending:
+            if self.record_all and self.future is not None:return
             samples,self.pending=self.pending,None
             if self.future is not None:
                 self.state['skipped']+=1;return
@@ -184,13 +191,46 @@ class EventRecorder:
                 try:used+=p.stat().st_size
                 except FileNotFoundError:pass  # A verified USB transfer retired it.
             estimated=sum(len(s[1])+s[0]['width']*s[0]['height']*2+s[0].get('_record_bytes',8192) for s in samples)
-            if used+estimated > self.max_mb*1024**2 or shutil.disk_usage(self.spool).free-estimated < self.reserve_mb*1024**2:
-                self.state.update(state='storage_limit',skipped=self.state['skipped']+1);return
+            if (not self.record_all and used+estimated > self.max_mb*1024**2) or shutil.disk_usage(self.spool).free-estimated < self.reserve_mb*1024**2:
+                self.state.update(state='storage_limit',skipped=self.state['skipped']+1,
+                                  frames_dropped=self.state['frames_dropped']+len(samples));return
             path=self.spool/(datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')+'-'+uuid.uuid4().hex+'.zip')
-            self.future=self.worker.submit(event_archive,path,samples,self.meta,list(self.reasons),truncated)
+            self.future_frames=len(samples)
+            self.future=self.worker.submit(event_archive,path,samples,dict(self.meta),list(self.reasons),truncated)
+
+    def observe_all(self,row,jpeg,masks):
+        self.state['capture_mode']='continuous'
+        self.meta['recording_mode']='continuous'
+        identity=(row['session'],row.get('route_id'))
+        if self.pending and identity!=self.full_identity:
+            self.flush(True)
+            if self.pending:
+                self.state.update(state='writer_backlog',frames_dropped=self.state['frames_dropped']+1)
+                return []
+        if self.pending and len(self.pending)>=40:self.flush()
+        if self.pending:
+            used=sum(len(s[1])+(s[2].nbytes if s[2] is not None else 0)+s[0].get('_record_bytes',8192) for s in self.pending)
+            if len(self.pending)>=110 or used>120*1024**2:
+                self.state.update(state='writer_backlog',frames_dropped=self.state['frames_dropped']+1)
+                return []
+        self.full_identity=identity
+        if self.pending is None:
+            self.pending=[];self.reasons=[]
+        try:row['research_assessment']=self.assessment.observe(row,masks)
+        except Exception as error:row['research_assessment']={'available':False,'reason':str(error)[:160]}
+        row['recording_coverage']={'mode':'all_produced_inference_frames','dropped_before':self.state['frames_dropped']}
+        reasons=self.rules.update(row,masks)
+        row['review_reasons']=reasons
+        self.reasons.append({'time_s':row['received_monotonic_s'],'code':'research_continuous'})
+        self.reasons.extend({'time_s':row['received_monotonic_s'],'code':r} for r in reasons)
+        self.pending.append((row,jpeg,masks));self.state['frames_accepted']+=1
+        if len(self.pending)>=40:self.flush()
+        return reasons
 
     def observe(self,row,jpeg,masks=None):
         self.poll()
+        row['_record_bytes']=len(json.dumps(row,ensure_ascii=False,allow_nan=False).encode('utf-8'))+256
+        if self.record_all:return self.observe_all(row,jpeg,masks)
         t=row['received_monotonic_s']
         if self.ring and (row['session'] != self.ring[-1][0]['session'] or row.get('route_id') != self.ring[-1][0].get('route_id') or not 0<t-self.ring[-1][0]['received_monotonic_s']<=.3):
             self.flush(True); self.ring.clear(); self.rules.reset()
@@ -213,6 +253,10 @@ class EventRecorder:
         return reasons
 
     def close(self):
+        if self.record_all and self.future is not None:
+            try:self.future.result()
+            except Exception:pass
+            self.poll()
         self.poll();self.flush(True);self.worker.shutdown(wait=True);self.poll()
 
 

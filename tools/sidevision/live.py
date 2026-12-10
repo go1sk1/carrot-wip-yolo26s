@@ -231,6 +231,11 @@ class Observer:
                 self.meta['research_sampling'] = 'Bounded normal reference and driver-input context; not automatic error labels'
                 if self.recorder:
                     self.recorder.research.period = trial_config.get('normal_period_s',180)
+                    self.recorder.record_all = trial_config.get('capture_all_frames') is True
+                    if self.recorder.record_all:
+                        self.meta['recording_mode']='continuous'
+                        self.meta['research_sampling']='All produced inference frames, with original detections, masks and exact native context when available'
+                        self.recorder.state['capture_mode']='continuous'
         except Exception as error:
             self.trial_error = str(error)[:200]
         self.shadow = None
@@ -362,6 +367,7 @@ class Observer:
                       'source_frame_id':fid,'rtp_timestamp':rtp,
                       'source_timestamp_eof_ns':context.get('roadCameraState',{}).get('value',{}).get('timestampEof'),
                       'camera_to_result_ms':None,'context':context,**result}
+            record['observer_counters']=dict(self.counts)
             record['preview_time_s'] = (record['index']/self.args.max_fps if self.args.max_fps > 0 else max(0,received-self.started))
             if self.shadow:
                 from .shadow_decision import compact_result
@@ -402,6 +408,7 @@ class Observer:
                 prepare_preview=getattr(self,'prepare_preview',None)
                 preview_record=await prepare_preview(record,masks) if prepare_preview else record
                 self.publish_preview(preview_record, jpeg)
+                record=preview_record
             except Exception:
                 logging.exception('Preview publication failed')
             if self.recorder:

@@ -89,6 +89,21 @@ class TrackBridge:
     self.remote, self.remote_at = {}, 0.
     self.pending_disarm, self.command_lock = True, asyncio.Lock()
     self.error, self.sent, self.rejected = '', 0, 0
+    self.last_delivery, self.log_errors, self.queue_dropped = None, 0, 0
+    self.event_path = Path(args.output)/'track-events.jsonl' if getattr(args,'output',None) is not None else None
+
+  async def record_event(self, kind, **fields):
+    if self.event_path is None:
+      return
+    row = dict(schema='sidevision-track-events-v1', kind=kind, jetson_monotonic_s=time.monotonic(), **fields)
+    def append():
+      with self.event_path.open('a',encoding='utf-8') as stream:
+        stream.write(json.dumps(row,allow_nan=False,separators=(',',':'))+'\n')
+        stream.flush()
+    try:
+      await asyncio.to_thread(append)
+    except (OSError, ValueError):
+      self.log_errors += 1
 
   async def start(self):
     try:
@@ -146,9 +161,14 @@ class TrackBridge:
     nonce = secrets.token_hex(16)
     packet = dict(schema=1, nonce=nonce, action=action, **extra)
     token = self.config['token'] if self.config is not None else None
-    result = await self.request('/api/sidevision/track/session', packet, token=token)
+    try:
+      result = await self.request('/api/sidevision/track/session', packet, token=token)
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as error:
+      await self.record_event('session_command',action=action,accepted=False,error_type=type(error).__name__)
+      raise
     if result.get('nonce') != nonce or result.get('ok') is not True:
       raise ValueError('콤마 요청의 응답을 확인할 수 없습니다.')
+    await self.record_event('session_command',action=action,accepted=True,duration_s=result.get('duration_s'))
     return result
 
   def clear_queue(self):
@@ -215,6 +235,7 @@ class TrackBridge:
     if packet is not None and not self.pending_disarm and self.paired() and self.remote.get('armed'):
       if self.queue.full():
         self.queue.get_nowait()
+        self.queue_dropped += 1
       self.queue.put_nowait(packet)
 
   async def send(self):
@@ -222,6 +243,8 @@ class TrackBridge:
       packet = await self.queue.get()
       if self.pending_disarm or not self.paired() or not self.remote.get('armed'):
         continue
+      delivery = dict(source_frame_id=packet['source_frame_id'],source_timestamp_ns=packet['source_timestamp_eof_ns'],
+                      source_session=packet['session'],session_id=self.remote.get('session_id'))
       try:
         async with self.http.post(ORIGIN+'/api/sidevision/track/observation',
             data=json.dumps(packet, allow_nan=False, separators=(',', ':')).encode(), allow_redirects=False,
@@ -232,8 +255,12 @@ class TrackBridge:
             self.sent += 1
           else:
             self.rejected += 1
+          delivery.update(http_status=response.status,accepted=response.status==200)
       except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
         self.rejected += 1
+        delivery.update(accepted=False,error_type='connection_or_timeout')
+      self.last_delivery=delivery
+      await self.record_event('observation_delivery',**delivery)
 
   def status(self):
     paired = self.paired()
@@ -247,6 +274,9 @@ class TrackBridge:
       control_request=armed and self.remote.get('control_request') is True,
       lateral_request=armed and self.remote.get('lateral_request') is True,
       longitudinal_request=armed and self.remote.get('longitudinal_request') is True,
+      session_id=self.remote.get('session_id') if paired else None,
+      latest_request=self.remote.get('latest_request') if paired else None,
+      last_delivery=self.last_delivery,log_errors=self.log_errors,queue_dropped=self.queue_dropped,
       sent=self.sent, rejected=self.rejected)
 
   async def close(self):

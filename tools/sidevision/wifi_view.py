@@ -40,6 +40,7 @@ class Preview:
             'road_layers':record.get('road_layers'),
             'road_layers_error':record.get('road_layers_error'),
             'trial_capture': {k:v for k,v in record.get('trial_capture',{}).items() if k!='source_context'},
+            'native_comparison': {k:v for k,v in record.get('native_comparison',{}).items() if k!='native_telemetry'},
             'shadow_decision': {k:v for k,v in record.get('shadow_decision',{}).items()
                                 if k not in ('source_context','candidate_plan','baseline_plan','coefficients')},
             'jpeg': base64.b64encode(jpeg).decode('ascii'),
@@ -165,6 +166,9 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
     async def trial_status(request):
         return web.json_response(status().get('trial_capture',{'enabled':False}),headers={'Cache-Control':'no-store'})
     app.router.add_get('/api/trial',trial_status)
+    if installation_root is not None:
+        from .replay_ui import add_routes as add_replay_routes
+        add_replay_routes(app,Path(installation_root)/'candidates')
     from .viewer_network import add_routes as add_network_routes
     add_network_routes(app, viewer_port)
     from .viewer_hotspot_test import add_routes as add_hotspot_test_routes
@@ -297,6 +301,8 @@ def main():
             self.camera_preview.offer(frame,received,session)
 
         async def prepare_preview(self,record,masks):
+            from .research_frames import native_view
+            record={**record,'native_comparison':native_view(record),'track_session':self.track_bridge.status()}
             try:
                 await self.track_bridge.offer(record,masks,self.executor)
             except (OSError,ValueError,TypeError,KeyError):
@@ -335,7 +341,8 @@ def main():
                 status = lambda: {'state': self.state, 'session': self.session_id,
                                   'simulation': self.args.simulation, 'reason': diagnostics()['message'],
                                   'trial_capture': {**(self.trial.status() if self.trial else {'enabled':False,'reason':self.trial_error}),
-                                    'recorder':{k:v for k,v in (self.recorder.state if self.recorder else {}).items() if k in ('state','saved','skipped','error')}}}
+                                    'recorder':{k:v for k,v in (self.recorder.state if self.recorder else {}).items() if k in
+                                      ('state','saved','skipped','error','frames_saved','frames_accepted','frames_dropped','capture_mode')}}}
                 runner = web.AppRunner(application(self.wifi_preview, status, settings_root(self.args),
                                        comma_endpoint=self.args.endpoint, viewer_port=config['port'], diagnostics=diagnostics,
                                        diagnostic_details=diagnostic_details, track_bridge=self.track_bridge, cutin=self.cutin),
