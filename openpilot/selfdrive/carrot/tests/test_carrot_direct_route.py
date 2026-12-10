@@ -28,6 +28,7 @@ def test_all_vertices_survive_receiver_parser_and_route_selection():
   assert len(received["route"]["polyline"]) == 4096
   control = parse_carrot_navi_control(received)
   assert len(control.route.polyline) == 4096
+  assert control.route.window == (2048, 6244, 2064)
   selected = RouteSource().select(True, control)
   assert [(p["latitude"], p["longitude"]) for p in selected] == [(p["lat"], p["lon"]) for p in source["polyline"]]
 
@@ -77,3 +78,76 @@ def test_coordinate_jump_is_not_joined():
   source = route(300)
   source["polyline"][150]["lat"] += 1
   assert payload(source)["route"]["polyline"] == []
+
+
+def test_window_survives_real_cereal_serialization():
+  from openpilot.cereal import log
+  message = log.Event.new_message(carrotNavi=payload(route(4096, 2048)))
+  with log.Event.from_bytes(message.to_bytes()) as wire:
+    control = parse_carrot_navi_control(wire.carrotNavi)
+    assert control.route.window == (2048, 6244, 2064)
+    assert len(control.route.polyline) == 4096
+
+
+@pytest.mark.parametrize('key,value', [('polylineIndex', 99999), ('polylineOffset', -1), ('polylineTotal', 10)])
+def test_invalid_cereal_window_clears_geometry(key, value):
+  received = payload(route(300))
+  received['route'][key] = value
+  control = parse_carrot_navi_control(received)
+  assert not control.route.polyline and control.route.window is None
+
+
+def test_guidance_cancel_and_off_route_clear_even_before_route_item_expires():
+  chooser = RouteSource()
+  received = payload(route(300))
+  assert len(chooser.select(True, parse_carrot_navi_control(received))) == 300
+  received['navigationStatus'].update(meta={'present': True, 'sequence': 2}, guidanceActive=False)
+  assert chooser.select(True, parse_carrot_navi_control(received)) == []
+  received['navigationStatus'].update(guidanceActive=True)
+  assert len(chooser.select(True, parse_carrot_navi_control(received))) == 300
+  received['navigationStatus']['offRoute'] = True
+  assert chooser.select(True, parse_carrot_navi_control(received)) == []
+
+
+def test_same_geometry_new_session_or_window_resets_but_progress_update_does_not():
+  chooser = RouteSource()
+  received = payload(route(300))
+  assert chooser.select(True, parse_carrot_navi_control(received))
+  assert chooser.select(True, parse_carrot_navi_control(received)) is None
+  received['route']['polylineIndex'] += 1
+  assert chooser.select(True, parse_carrot_navi_control(received)) is None
+  assert chooser.window == (0, 400, 17)
+  received['sessionId'] = 'another-phone-session'
+  assert chooser.select(True, parse_carrot_navi_control(received))
+  received['route']['polylineOffset'] = 1
+  assert chooser.select(True, parse_carrot_navi_control(received))
+
+
+@pytest.mark.parametrize('name', ['route', 'navigationStatus', 'guidanceCurrent', 'guidanceNext'])
+@pytest.mark.parametrize('stamp', [999, 1001])
+def test_partial_delivery_of_new_phone_sample_cannot_feed_noo(name, stamp):
+  received = payload(route(300))
+  for key in ('route', 'navigationStatus', 'guidanceCurrent', 'guidanceNext'):
+    received[key]['meta'].update(present=True, sourceTimestampMillis=1000)
+  received['navigationStatus']['guidanceActive'] = True
+  control = parse_carrot_navi_control(received)
+  assert control.noo_snapshot_coherent
+  chooser = RouteSource()
+  assert chooser.select(True, control) and chooser.model_guidance_allowed
+  received[name]['meta']['sourceTimestampMillis'] = stamp
+  control = parse_carrot_navi_control(received)
+  assert not control.noo_snapshot_coherent
+  assert chooser.select(True, control) is None  # no geometry churn while a packet is in flight
+  assert not chooser.model_guidance_allowed
+  received[name]['meta']['sourceTimestampMillis'] = 1000
+  chooser.select(True, parse_carrot_navi_control(received))
+  assert chooser.model_guidance_allowed
+
+
+def test_absent_turn_can_stay_absent_across_phone_samples_but_new_clear_waits_for_route():
+  received = payload(route(300))
+  received['route']['meta']['sourceTimestampMillis'] = 1000
+  received['navigationStatus'].update(meta={'present': True, 'sourceTimestampMillis': 1000}, guidanceActive=True)
+  assert parse_carrot_navi_control(received).noo_snapshot_coherent
+  received['guidanceCurrent']['meta']['sourceTimestampMillis'] = 1001
+  assert not parse_carrot_navi_control(received).noo_snapshot_coherent

@@ -58,6 +58,17 @@ def test_navigation_page_is_served():
   asyncio.run(run())
 
 
+def test_external_route_is_reported_without_a_web_destination(monkeypatch):
+  monkeypatch.setattr(navigation, 'get_param_value', lambda key, default: default)
+  monkeypatch.setattr(navigation, 'preview_fresh', lambda: True)
+  monkeypatch.setattr(navigation, 'preview_reason', lambda: 'ready')
+  monkeypatch.setattr(navigation, 'preview_route_status', lambda: {'source': 'carrot_navi', 'points': 4096})
+  response = asyncio.run(navigation.get_destination(None))
+  value = json.loads(response.text)
+  assert value['destination'] is None and value['map_ready']
+  assert value['route'] == {'source': 'carrot_navi', 'points': 4096}
+
+
 @pytest.mark.parametrize('fresh,reason,ready', [
   (True, 'route', False), (True, 'position', False), (True, 'ready', True), (False, 'ready', False),
 ])

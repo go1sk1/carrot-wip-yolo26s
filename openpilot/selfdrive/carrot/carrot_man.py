@@ -415,7 +415,10 @@ class CarrotMan:
 
         #print("coords=", coords)
         #print("curvatures=", curvatures)
-        self.carrot_serv.update_navi(remote_ip, self.sm, self.pm, vturn_speed, coords, distances, route_speed, self.gps_location_service)
+        source = self.route_source.selected[0]
+        route_context = (self.nav_route_id, source, self.route_source.model_guidance_allowed)
+        self.carrot_serv.update_navi(remote_ip, self.sm, self.pm, vturn_speed, coords, distances, route_speed,
+                                     self.gps_location_service, route_context=route_context)
 
         now = time.monotonic()
         if now >= next_broadcast_time:
@@ -1290,6 +1293,10 @@ class CarrotMan:
     msg = messaging.new_message('navRoute', valid=True)
     msg.navRoute.coordinates = coords
     msg.navRoute.carrotRouteId = self.nav_route_id
+    msg.navRoute.carrotRouteSource = self.route_source.selected[0]
+    if self.route_source.window is not None:
+      msg.navRoute.carrotRouteWindowValid = True
+      msg.navRoute.carrotRouteOffset, msg.navRoute.carrotRouteTotal, msg.navRoute.carrotRouteIndex = self.route_source.window
     self.pm.send('navRoute', msg)
 
   def carrot_route(self):

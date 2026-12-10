@@ -11,14 +11,19 @@
   $("billingUsage").textContent = tr("이 화면의 목적지 검색·경로 계산·지도 표시는 Mapbox API를 사용합니다. 계정 요금제와 무료 한도에 따라 사용료가 청구될 수 있습니다. 사용 전 요금과 사용량을 확인하세요.", "Destination search, route calculation and map display on this page use Mapbox APIs. Charges may apply depending on your account plan and free limits. Check pricing and account usage before use.");
   $("billingExternal").textContent = tr("외부 내비의 안내·경로 수신 자체는 Mapbox 검색을 사용하지 않습니다. 다만 Mapbox 키로 배경 지도를 표시하면 지도 사용량이 발생할 수 있습니다.", "Receiving guidance and routes from external navigation does not use Mapbox search. Displaying a background map with a Mapbox key can still generate Mapbox map usage.");
   $("billingPricing").textContent = tr("Mapbox 요금 확인 ↗", "View Mapbox pricing ↗");
-  $("note").textContent = tr("키 등록 후 목적지를 검색하고 선택하세요. 선택한 위치는 현재 주행 세션에만 사용되며, 주행이 끝나거나 장치가 재시작되면 지워집니다. 경로 지도는 주행 화면이 켜져 있고 현재 위치와 안내 경로가 있을 때 표시됩니다. 외부 내비 안내가 우선이며, 연결이 끝나면 현재 주행의 Mapbox 목적지를 사용합니다.", "After saving your Public key, search for and select a destination. The selected place is used only for the current drive and is cleared when the drive ends or the device restarts. The route map needs the driving screen, a current position and route guidance. External navigation takes priority; the current drive's Mapbox destination resumes after it disconnects.");
+  $("note").textContent = tr("콤마패치 직접 전송을 연결한 뒤 티맵·네이버지도에서 안내를 시작하면 원본 경로가 Mapbox 배경 지도에 자동 반영됩니다. 이 화면에서 목적지를 다시 검색할 필요가 없습니다. Mapbox Public 키와 네트워크, 현재 GPS 위치가 필요합니다. 젯슨뷰어에서 N16 Nav를 선택하면 주행 중 이 지도와 회전 안내가 NOO 입력에 사용됩니다. CD210은 NOO 지도 입력을 지원하지 않습니다. 아래에서 따로 선택한 Mapbox 목적지는 현재 주행 세션에만 저장되며 외부 연결이 끝나면 사용합니다.", "Connect CommaPatch direct sending and start guidance in TMAP or NAVER Map to place the original route on the Mapbox background automatically. You do not need to search for the destination again here. A Mapbox Public key, network and current GPS position are required. Select N16 Nav in Jetson Viewer to use this map and turn guidance as NOO inputs during a drive. CD210 does not support NOO map inputs. A Mapbox destination selected here is kept for this drive only and resumes after the external connection ends.");
   async function api(path, options) {
     const response = await fetch(`/api/navigation/${path}`, {...options, cache:"no-store"});
     const value = await response.json();
     if (!response.ok) throw new Error(value.error || `HTTP ${response.status}`);
     return value;
   }
-  function current(value) { $("current").textContent = value.destination?.place_name || tr("현재 목적지 없음", "No current destination"); }
+  function current(value) {
+    const route = value.route;
+    $("current").textContent = route && ["carrot_navi", "external"].includes(route.source) && route.points >= 2
+      ? tr("외부 내비 원본 경로 수신 · 지도 자동 연결", "Original external route received · Automatic map connection")
+      : value.destination?.place_name || tr("티맵·네이버지도에서 안내를 시작하면 경로가 자동 연결됩니다.", "Start guidance in TMAP or NAVER Map to connect the route automatically.");
+  }
   $("form").addEventListener("submit", async (event) => {
     event.preventDefault(); $("search").disabled = true; $("results").replaceChildren();
     $("status").textContent = tr("검색 중…", "Searching…");
@@ -41,7 +46,7 @@
   });
   $("clear").addEventListener("click", async () => { try { current(await api("destination", {method:"DELETE"})); $("status").textContent = ""; } catch (error) { $("status").textContent = error.message; } });
   api("destination").then(current).catch((error) => { $("status").textContent = error.message; });
-  let imageUrl;
+  let imageUrl, refreshCount = 0;
   function waiting(message) {
     $("map").hidden = true; $("map").removeAttribute("src");
     if (imageUrl) URL.revokeObjectURL(imageUrl); imageUrl = undefined;
@@ -51,13 +56,14 @@
   async function refresh() {
     if (!document.hidden) {
       try {
+        if (++refreshCount % 4 === 0) await api("destination").then(current).catch(() => {});
         const response = await fetch("/api/navigation/map.png", {cache:"no-store"});
         if (response.status !== 200 && response.status !== 204) throw new Error("waiting");
         const reasons = {
           ready: tr("Nav 모델 지도 · 실시간 경로", "Nav model map · Live route"),
           tiles: tr("지도 데이터를 받지 못했습니다. Mapbox 키와 네트워크를 확인하세요.", "Map data unavailable. Check your Mapbox key and network."),
-          route: tr("아래에서 목적지를 검색·선택하거나 외부 네비의 안내를 시작하세요. 키 등록만으로는 경로 지도가 표시되지 않습니다.", "Search for and select a destination below, or start external navigation guidance. Saving keys alone does not display a route map."),
-          offroad: tr("차량의 주행 화면이 켜지면 경로 지도를 표시합니다. 먼저 아래에서 목적지를 선택하세요.", "The route map is available when the vehicle's driving screen is active. Select a destination below first."),
+          route: tr("콤마패치를 연결하고 티맵·네이버지도에서 안내를 시작하세요. 원본 경로가 자동으로 표시됩니다. Mapbox 목적지는 아래에서 따로 검색할 수 있습니다.", "Connect CommaPatch and start TMAP or NAVER Map guidance to display the original route automatically. You can also select a destination below for Mapbox navigation."),
+          offroad: tr("차량의 주행 화면이 켜지면 경로 지도를 표시합니다. 티맵·네이버지도에서 안내를 시작하면 자동 연결됩니다.", "The route map is available when the vehicle's driving screen is active. Start TMAP or NAVER Map guidance for automatic connection."),
           waiting: tr("지도 서비스를 기다리는 중입니다. 목적지와 현재 위치를 확인하세요.", "Waiting for the map service. Check your destination and current position."),
           position: tr("현재 GPS 위치를 기다리는 중입니다.", "Waiting for a current GPS position."),
           instruction: tr("현재 경로의 안내를 기다리는 중입니다.", "Waiting for current route instructions."),

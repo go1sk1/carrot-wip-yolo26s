@@ -304,6 +304,10 @@ def build_carrot_navi_payload(snapshot: dict[str, Any], publish_mono_ns: int | N
       "movedTimeSec": _integer(route.get("moved_time_sec"), minimum=0, maximum=604_800),
       "totalDistanceM": _integer(route.get("total_distance_m"), minimum=0, maximum=2_000_000),
       "polyline": polyline,
+      "polylineWindowValid": bool(polyline) and "polyline_index" in route,
+      "polylineOffset": route["polyline_offset"] if polyline and "polyline_offset" in route else 0,
+      "polylineTotal": route["polyline_total"] if polyline and "polyline_total" in route else 0,
+      "polylineIndex": route["polyline_index"] if polyline and "polyline_index" in route else 0,
     },
     "navigationStatus": {
       "meta": _meta(status_record),

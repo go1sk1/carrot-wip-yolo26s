@@ -202,6 +202,10 @@ struct CarrotNaviState @0xaedffd8f31e7b55d {
 		movedTimeSec @4 :Int32;
 		totalDistanceM @5 :Int32;
 		polyline @6 :List(Coordinate);
+		polylineWindowValid @7 :Bool;
+		polylineOffset @8 :UInt32;
+		polylineTotal @9 :UInt32;
+		polylineIndex @10 :UInt32;  # original route index, before windowing
 	}
 
 	struct NavigationStatus {

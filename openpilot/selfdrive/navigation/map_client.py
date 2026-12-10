@@ -4,6 +4,7 @@ import time
 import numpy as np
 
 from openpilot.selfdrive.navigation.helpers import NavigationInputTracker, VALHALLA_COMMAND_COUNT
+from openpilot.selfdrive.navigation.context import INSTRUCTION_MAX_AGE, ROUTE_MAX_AGE, instruction_matches_route
 
 
 class MapInput:
@@ -48,7 +49,7 @@ class MapInput:
           self.image_time = self.image_time_ns * 1e-9
           self.route_time = self.client.timestamp_sof
     result = {}
-    if sm.valid['navInstructionCarrot'] and 0 <= now - sm.recv_time['navInstructionCarrot'] < 2:
+    if instruction_matches_route(sm, now):
       route = sm['navRoute'].carrotRouteId if sm.valid['navRoute'] else None
       if route != self.instruction_route:
         self.nav_tracker.reset()
@@ -57,6 +58,11 @@ class MapInput:
         self.image is not None and 0 <= now - self.image_time < .5
         and self.route_time != 0 and self.route_time == sm['navRoute'].carrotRouteId and sm.valid['navRoute']
       )
+      if getattr(sm['navRoute'], 'carrotRouteSource', '') == 'carrot_navi' and not nav_map_valid:
+        # Phone-route NOO must use that route's rendered map, not silently
+        # degrade to turn commands on an empty/stale map when tiles fail.
+        self.nav_tracker.reset()
+        return {}
       if self._poll_commands_enabled(now):
         result['navigation'] = self.nav_tracker.update(
           sm['navInstructionCarrot'].allManeuvers,
@@ -72,7 +78,9 @@ class MapInput:
         result['nav_map'] = self.image
         if note_map is not None:
           note_map((int(self.route_time), self.image_time_ns,
-                    min(self.image_time_ns + 500_000_000, int((sm.recv_time['navInstructionCarrot'] + 2.) * 1e9))))
+                    min(self.image_time_ns + 500_000_000,
+                        int((sm.recv_time['navInstructionCarrot'] + INSTRUCTION_MAX_AGE) * 1e9),
+                        int((sm.recv_time['navRoute'] + ROUTE_MAX_AGE) * 1e9))))
     else:
       self.nav_tracker.reset()
     return result

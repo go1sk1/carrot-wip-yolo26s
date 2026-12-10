@@ -100,9 +100,9 @@ def test_map_input_rejects_stale_image_wrong_route_and_invalid_tbt(monkeypatch):
   client.image, client.image_time, client.route_time = np.ones((256, 256), np.uint8), 9.8, 123
   class SM(dict):
     pass
-  sm = SM(navInstructionCarrot=NS(allManeuvers=[NS(type='turn', modifier='right', distance=100)]))
+  sm = SM(navInstructionCarrot=NS(carrotRouteId=123, allManeuvers=[NS(type='turn', modifier='right', distance=100)]))
   sm.valid = {'navInstructionCarrot': True, 'navRoute': True}
-  sm.recv_time = {'navInstructionCarrot': 9.9}
+  sm.recv_time = {'navInstructionCarrot': 9.9, 'navRoute': 9.9}
   sm['navRoute'] = NS(carrotRouteId=123)
   model = NS(views={'nav_map': None})
   assert 'nav_map' in client.update(model, sm, 10)
@@ -224,15 +224,17 @@ def test_route_replacement_cannot_inherit_previous_zero_turn(monkeypatch):
   class SM(dict):
     pass
   turn = NS(type='turn', modifier='right', distance=3)
-  sm = SM(navInstructionCarrot=NS(allManeuvers=[turn]), navRoute=NS(carrotRouteId=123))
+  sm = SM(navInstructionCarrot=NS(carrotRouteId=123, allManeuvers=[turn]), navRoute=NS(carrotRouteId=123))
   sm.valid = {'navInstructionCarrot': True, 'navRoute': True}
-  sm.recv_time = {'navInstructionCarrot': 9.99}
+  sm.recv_time = {'navInstructionCarrot': 9.99, 'navRoute': 9.99}
   client = MapInput(nav_command_enabled=True)
   client.client = NS(is_connected=lambda: True, recv=lambda _: None)
   model = NS(views={'nav_map': None})
   assert client.update(model, sm, 8)['navigation'][10] == 1
   turn.distance = 0
   sm['navRoute'].carrotRouteId = 456
+  assert client.update(model, sm, 8) == {}  # new route, old instruction
+  sm['navInstructionCarrot'].carrotRouteId = 456
   assert not client.update(model, sm, 8)['navigation'].any()
 
 
@@ -242,9 +244,9 @@ def test_nav_model_command_zero_by_default_keeps_nav_map(monkeypatch):
   class SM(dict):
     pass
   turn = NS(type='turn', modifier='right', distance=40)
-  sm = SM(navInstructionCarrot=NS(allManeuvers=[turn]), navRoute=NS(carrotRouteId=123))
+  sm = SM(navInstructionCarrot=NS(carrotRouteId=123, allManeuvers=[turn]), navRoute=NS(carrotRouteId=123))
   sm.valid = {'navInstructionCarrot': True, 'navRoute': True}
-  sm.recv_time = {'navInstructionCarrot': 9.99}
+  sm.recv_time = {'navInstructionCarrot': 9.99, 'navRoute': 9.99}
   client = MapInput(nav_command_enabled=False)
   client.client = NS(is_connected=lambda: True, recv=lambda _: None)
   client.image, client.image_time, client.route_time = np.ones((256, 256), np.uint8), 9.9, 123

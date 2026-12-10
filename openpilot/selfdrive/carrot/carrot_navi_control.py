@@ -66,6 +66,7 @@ class NaviRouteControl:
   remaining_distance_m: int = 0
   remaining_time_sec: int = 0
   polyline: tuple[tuple[float, float], ...] = ()
+  window: tuple[int, int, int] | None = None  # original offset, total, current index
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,8 @@ class CarrotNaviControl:
   traffic: NaviTrafficControl
   off_route: bool = False
   guidance_active: bool = False
+  navigation_status_present: bool = False
+  noo_snapshot_coherent: bool = True
   road_category: int | None = None
 
 
@@ -189,12 +192,21 @@ def _route(data: Any) -> NaviRouteControl:
         points = []
         break
       points.append((latitude, longitude))
+  window = None
+  if points and bool(_get(item, "polylineWindowValid", False)):
+    offset, total, index = (_get(item, key) for key in ("polylineOffset", "polylineTotal", "polylineIndex"))
+    if (all(type(value) is int for value in (offset, total, index)) and
+        2 <= total <= 262144 and 0 <= offset <= index < offset + len(points) <= total):
+      window = (offset, total, index)
+    else:
+      points = []
   return NaviRouteControl(
     present=present,
     sequence=sequence,
     remaining_distance_m=max(0, _int(item, "remainingDistanceM")) if present else 0,
     remaining_time_sec=max(0, _int(item, "remainingTimeSec")) if present else 0,
     polyline=tuple(points),
+    window=window,
   )
 
 
@@ -220,6 +232,24 @@ def _traffic(data: Any) -> NaviTrafficControl:
     lamp=lamp,
     remain_sec=remain_sec,
   )
+
+
+def _noo_snapshot_coherent(data: Any, route: NaviRouteControl) -> bool:
+  if route.window is None:
+    return True  # legacy senders publish independent streams, without an atomic window contract
+  # CommaPatch54 stamps every present item of a source sample identically.
+  # Separate WebSockets can arrive in either order. Do not pair a new turn
+  # with an older route (or the reverse) while that sample is being delivered.
+  stamp = _int(_get(_get(data, 'route'), 'meta'), 'sourceTimestampMillis')
+  status = _get(data, 'navigationStatus')
+  if stamp <= 0 or not _meta(status)[0] or _int(_get(status, 'meta'), 'sourceTimestampMillis') != stamp:
+    return False
+  for name in ('guidanceCurrent', 'guidanceNext'):
+    item = _get(data, name)
+    item_stamp = _int(_get(item, 'meta'), 'sourceTimestampMillis')
+    if (_meta(item)[0] and item_stamp != stamp) or item_stamp > stamp:
+      return False
+  return True
 
 
 def parse_carrot_navi_control(data: Any) -> CarrotNaviControl | None:
@@ -284,15 +314,18 @@ def parse_carrot_navi_control(data: Any) -> CarrotNaviControl | None:
   lane_present, _ = _meta(lane)
   road_category = _int(lane, "roadCategory") if lane_present else None
 
+  route = _route(data)
   return CarrotNaviControl(
     session_id=_text(data, "sessionId"),
     vehicle=_vehicle(data),
     speed=speed,
     current=_guidance(_get(data, "guidanceCurrent"), not off_route),
     next=_guidance(_get(data, "guidanceNext"), not off_route),
-    route=_route(data),
+    route=route,
     traffic=_traffic(data),
     off_route=off_route,
     guidance_active=guidance_active,
+    navigation_status_present=status_present,
+    noo_snapshot_coherent=_noo_snapshot_coherent(data, route),
     road_category=road_category,
   )

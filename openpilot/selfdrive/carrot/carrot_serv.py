@@ -1911,7 +1911,7 @@ class CarrotServ:
         self.xSpdDist = distance
         self.xSpdType = xSpdType
 
-  def update_navi(self, remote_ip, sm, pm, vturn_speed, coords, distances, route_speed, gps_service):
+  def update_navi(self, remote_ip, sm, pm, vturn_speed, coords, distances, route_speed, gps_service, *, route_context=None):
 
     self.debugText = ""
     self.update_params()
@@ -2206,9 +2206,14 @@ class CarrotServ:
     msg.carrotMan.leftSec = int(self.carrot_left_sec)
     pm.send('carrotMan', msg)
 
+    self._publish_nav_instruction(sm, pm, route_context=route_context)
+
+  def _publish_nav_instruction(self, sm, pm, *, route_context=None):
     inst = messaging.new_message('navInstructionCarrot', valid=False)
+    instruction_source = None
     if self.external_navigation_active and self.active_carrot > 1 and self.active_kisa_count <= 0:
       inst.valid = True
+      instruction_source = 'carrot_navi' if self.carrot_navi_active else 'external'
 
       instruction = inst.navInstructionCarrot
       instruction.distanceRemaining = self.nGoPosDist
@@ -2247,6 +2252,7 @@ class CarrotServ:
 
       instruction.allManeuvers = maneuvers
     elif getattr(self, "vehicle_navi_tbt_active", False) and self.xTurnInfo > 0:
+      instruction_source = 'vehicle_navi'
       navType, navModifier = self._vehicle_navi_tbt_maneuver(
         getattr(self, "vehicle_navi_tbt_display_type", 0), self.xTurnInfo,
       )
@@ -2264,6 +2270,7 @@ class CarrotServ:
           'modifier': navModifier,
         }]
     elif self.vehicle_navi_guidance is not None:
+      instruction_source = 'vehicle_navi'
       inst.valid = True
       instruction = inst.navInstructionCarrot
       instruction.speedLimit = self.nRoadLimitSpeed / 3.6 if self.nRoadLimitSpeed > 0 else 0
@@ -2278,11 +2285,16 @@ class CarrotServ:
         'modifier': modifier,
       }]
     elif not self._external_route_connected() and sm.alive['navInstruction'] and sm.valid['navInstruction']:
+      instruction_source = 'mapbox'
       inst.valid = True
       inst.navInstructionCarrot = sm['navInstruction']
       if self.active_kisa_count > 0:
         inst.navInstructionCarrot.speedLimit = self.nRoadLimitSpeed / 3.6 if self.nRoadLimitSpeed > 0 else 0
 
+    if route_context is not None:
+      route_id, route_source, allowed = route_context
+      inst.valid = inst.valid and allowed and instruction_source == route_source
+      inst.navInstructionCarrot.carrotRouteId = route_id if inst.valid else 0
     pm.send('navInstructionCarrot', inst)
 
   def _update_system_time(self, epoch_time_remote, timezone_remote):

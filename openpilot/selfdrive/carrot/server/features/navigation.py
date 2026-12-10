@@ -12,7 +12,7 @@ from aiohttp import web
 from openpilot.common.params import Params
 from ..config import WEB_DIR
 from ..services.params import get_param_value, set_param_value
-from openpilot.selfdrive.navigation.preview import PREVIEW_PATH, WEB_DEMAND_PATH, preview_fresh, preview_reason
+from openpilot.selfdrive.navigation.preview import PREVIEW_PATH, WEB_DEMAND_PATH, preview_fresh, preview_reason, preview_route_status
 
 MAX_RESPONSE = 1024 * 1024
 
@@ -80,6 +80,7 @@ async def get_destination(request):
   except (ValueError, KeyError, TypeError):
     current = None
   return web.json_response({'destination': current, 'map_ready': preview_fresh() and preview_reason() == 'ready',
+                            'route': preview_route_status(),
                             'key_configured': bool(get_param_value('MapboxPublicKey', ''))},
                            headers={'Cache-Control': 'no-store'})
 

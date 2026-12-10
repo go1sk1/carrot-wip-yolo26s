@@ -6,6 +6,7 @@ import time
 import numpy as np
 
 from openpilot.selfdrive.navigation.helpers import ParkedPosition
+from openpilot.selfdrive.navigation.context import instruction_matches_route, map_frame_route_id
 from openpilot.selfdrive.navigation.jetlink_demand import jetlink_map_demand
 from openpilot.selfdrive.navigation.pmtiles import PMTiles
 from openpilot.selfdrive.navigation.preview import write_preview, preview_fresh, WEB_DEMAND_PATH
@@ -108,11 +109,15 @@ def main():
       if sm.updated['navRoute'] and sm['navRoute'].carrotRouteId != route_id:
         route_id = sm['navRoute'].carrotRouteId
         route = route_coordinates(sm['navRoute']) if sm.valid['navRoute'] else np.empty((0, 2))
-        tracker = RouteTracker(route) if route_id and 2 <= len(route) <= 4096 and np.isfinite(route).all() else None
+        message = sm['navRoute']
+        initial_index = message.carrotRouteIndex - message.carrotRouteOffset if message.carrotRouteWindowValid else None
+        index_valid = initial_index is None or 0 <= initial_index < len(route)
+        tracker = (RouteTracker(route, initial_index=initial_index)
+                   if route_id and index_valid and 2 <= len(route) <= 4096 and np.isfinite(route).all() else None)
         synthesizer.reset()
         next_render = 0.
       gps = position.update(sm)
-      fresh_tbt = sm.valid['navInstructionCarrot'] and 0 <= now - sm.recv_time['navInstructionCarrot'] < 2.
+      fresh_tbt = instruction_matches_route(sm, now)
       # Navigation without usable position/instruction immediately publishes black.
       if now >= demand_checked:
         demand = (params.get_bool('UsbGpuActive') or jetlink_map_demand(now=now) or
@@ -209,9 +214,9 @@ def main():
         next_render = finished + (render_interval(cpu) if valid else max(1., render_interval(cpu)))
         # Timestamp at render START prevents a slow tile request looking fresh.
         server.send(VisionStreamType.VISION_STREAM_MAP, image.tobytes(), rk.frame,
-                    route_id, int(started * 1e9))
+                    map_frame_route_id(route_id, valid), int(started * 1e9))
         if finished >= next_preview:
-          write_preview(image, reason=reason)
+          write_preview(image, reason=reason, route_source=sm['navRoute'].carrotRouteSource, route_points=len(route))
           next_preview = finished + .5
         diagnostics.record(render_ms=(finished - started) * 1000, cpu_ms=cpu * 1000,
                            context={'map_valid': valid, 'route_points': rendered_route_points, 'interval': render_interval(cpu),

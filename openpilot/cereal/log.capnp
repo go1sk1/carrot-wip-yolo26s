@@ -2556,6 +2556,7 @@ struct NavInstruction {
   speedLimitSign @11 :SpeedLimitSign;
 
   allManeuvers @12 :List(Maneuver);
+  carrotRouteId @13 :UInt64;  # navInstructionCarrot: matches the selected navRoute, never a receipt timestamp
 
   struct Lane {
     directions @0 :List(Direction);
@@ -2587,6 +2588,11 @@ struct NavInstruction {
 struct NavRoute {
   coordinates @0 :List(Coordinate);
   carrotRouteId @1 :UInt64;  # stable across route heartbeats; changes on source/geometry replacement
+  carrotRouteSource @2 :Text;
+  carrotRouteWindowValid @3 :Bool;
+  carrotRouteOffset @4 :UInt32;
+  carrotRouteTotal @5 :UInt32;
+  carrotRouteIndex @6 :UInt32;  # original route index; subtract offset for the local vertex
 
   struct Coordinate {
     latitude @0 :Float32;

@@ -26,10 +26,13 @@ def cumulative_distance(route: np.ndarray) -> np.ndarray:
 class RouteTracker:
   """Progress of the ego along a route, in meters, and the map pose at that progress."""
 
-  def __init__(self, route: np.ndarray):
+  def __init__(self, route: np.ndarray, *, initial_index: int | None = None):
     self.route = np.asarray(route, dtype=np.float64).reshape((-1, 2))
     self.distance = cumulative_distance(self.route) if len(self.route) >= 2 else np.zeros(len(self.route))
     self.progress = -np.inf  # the first fix may land anywhere on the route
+    if initial_index is not None and not 0 <= initial_index < len(self.route):
+      raise ValueError('Route index outside the supplied window')
+    self.initial_progress = self.distance[initial_index] if initial_index is not None else -np.inf
 
   def project(self, longitude: float, latitude: float) -> float:
     """Advance to the nearest spot on the route within the window ahead of the previous progress."""
@@ -38,7 +41,8 @@ class RouteTracker:
     origin = self.route[0]
     scale = np.array([111320.0 * np.cos(np.radians(origin[1])), 110540.0])
     path, point = (self.route - origin) * scale, (np.array([longitude, latitude]) - origin) * scale
-    near = np.flatnonzero((self.distance[1:] >= self.progress + PROJECTION_WINDOW[0]) & (self.distance[:-1] <= self.progress + PROJECTION_WINDOW[1]))
+    anchor = self.progress if np.isfinite(self.progress) else self.initial_progress
+    near = np.flatnonzero((self.distance[1:] >= anchor + PROJECTION_WINDOW[0]) & (self.distance[:-1] <= anchor + PROJECTION_WINDOW[1]))
     if not len(near):
       near = np.arange(len(path) - 1)
     a, ab = path[near], path[near + 1] - path[near]
