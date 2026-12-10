@@ -191,7 +191,15 @@ class EventRecorder:
                 try:used+=p.stat().st_size
                 except FileNotFoundError:pass  # A verified USB transfer retired it.
             estimated=sum(len(s[1])+s[0]['width']*s[0]['height']*2+s[0].get('_record_bytes',8192) for s in samples)
-            if (not self.record_all and used+estimated > self.max_mb*1024**2) or shutil.disk_usage(self.spool).free-estimated < self.reserve_mb*1024**2:
+            from .storage_policy import configuration
+            storage_policy=configuration(self.spool)
+            if storage_policy['delete_oldest'] and shutil.disk_usage(self.spool).free-estimated < storage_policy['reserve_mb']*1024**2:
+                # Reclaim runs off the inference executor, using the archive lock.
+                self.pending=samples
+                self.state.update(state='storage_reclaim_pending')
+                return
+            reserve_mb=storage_policy['reserve_mb'] if storage_policy['delete_oldest'] else self.reserve_mb
+            if (not self.record_all and used+estimated > self.max_mb*1024**2) or shutil.disk_usage(self.spool).free-estimated < reserve_mb*1024**2:
                 self.state.update(state='storage_limit',skipped=self.state['skipped']+1,
                                   frames_dropped=self.state['frames_dropped']+len(samples));return
             path=self.spool/(datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')+'-'+uuid.uuid4().hex+'.zip')

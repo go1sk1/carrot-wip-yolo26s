@@ -1,19 +1,19 @@
 // Actual published-page script regression tests; no device or browser requests.
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path');
-const html=fs.readFileSync(path.join(__dirname,'wifi_view.html'),'utf8');
+const html=fs.readFileSync(path.join(__dirname,'wifi_view.html'),'utf8'),version=html.match(/const UI_VERSION='([^']+)'/)[1];
 const script=html.match(/<script>([\s\S]*?)<\/script>/)[1],elements=new Map(),storage=new Map(),checks=[];
 const record=(name)=>checks.push(name);
 const drawing=()=>({clears:0,draws:0,strokes:0,clearRect(){this.clears++},drawImage(){this.draws++},strokeRect(){this.strokes++},save(){},restore(){},scale(){},fillRect(){},fillText(){},measureText(t){return{width:t.length*10}}});
 for(const [,id] of html.matchAll(/id="([^"]+)"/g)){
  const tag=html.match(new RegExp('<[^>]*id="'+id+'"[^>]*>'))[0];
- const classes=new Set(),paint=drawing();elements.set(id,{id,hidden:/\shidden\b/.test(tag),disabled:/\sdisabled\b/.test(tag),textContent:'',checked:/\schecked\b/.test(tag),children:[],listeners:{},dataset:{},attributes:{},width:0,height:0,
+ const classes=new Set(),paint=drawing();elements.set(id,{id,hidden:/\shidden\b/.test(tag),disabled:/\sdisabled\b/.test(tag),textContent:'',style:{},checked:/\schecked\b/.test(tag),children:[],listeners:{},dataset:{},attributes:{},width:0,height:0,
   classList:{toggle(name,value){if(value)classes.add(name);else classes.delete(name)},contains:name=>classes.has(name)},
   setAttribute(k,v){this.attributes[k]=v},addEventListener(e,fn){this.listeners[e]=fn},getContext(){return paint},
   replaceChildren(...children){this.children=children},focus(){context.document.activeElement=this},
   querySelectorAll(){return [...elements.values()].filter(e=>['closeSettings','saveDiagnostic'].includes(e.id))},getClientRects(){return[{}]}});
 }
 let clock=100,decodeAdvance=0,decodeFailure=false,setup={supported:true,complete:false,busy:false,boot_id:'boot-a'},
- update={installed:'2026.12.04.12',available:false,check:{error:null}},requests=[],offline=false,redirects=[],documentListeners={};
+ update={installed:version,available:false,check:{error:null}},requests=[],offline=false,redirects=[],documentListeners={};
 const context={document:{getElementById:id=>{assert(elements.has(id),id);return elements.get(id)},createElement:()=>({}),addEventListener:(e,fn)=>documentListeners[e]=fn},
  performance:{now:()=>clock},AbortController,AbortSignal,URL,
  Image:class{async decode(){clock+=decodeAdvance;if(decodeFailure)throw Error('bad test image')}},
@@ -31,7 +31,7 @@ const e=id=>elements.get(id),run=s=>vm.runInContext(s,context);
 function frame(index,age=20,detections=[{box:[10,20,300,200],label:'car',confidence:.9}]){
  return{state:'receiving',fresh:true,age_ms:age,frame:{session:'a',index,width:1280,height:720,jpeg:'synthetic',detections,processing_ms:20}};
 }
-async function show(data){context.frameData=data;context.arrival=clock;await run('draw(frameData,generation,arrival)')}
+async function show(data){context.frameData=data;context.arrival=clock;await run('(async()=>{await draw(frameData,generation,arrival);await drawRecognition(frameData,generation,arrival)})()')}
 (async()=>{
  await run('setupStatus()');assert.equal(requests.length,0);assert.equal(redirects.length,0);record('read-only page startup');
  assert.equal(e('canvas').hidden,true);record('initial waiting before any frame');
@@ -40,16 +40,16 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  assert.equal(e('canvas').getContext().strokes,0);record('detection boxes never painted into retained raw image');
  const firstDraws=e('canvas').getContext().draws;
  clock+=400;await show(frame(1,420));assert.equal(e('canvas').getContext().draws,firstDraws);record('same frame avoids redundant decoding');
- clock+=400;run('renderContinuity()');assert.equal(e('overlay').hidden,true);assert.equal(e('canvas').hidden,false);assert.equal(e('state').textContent,'객체인식');assert.equal(e('holdNotice').hidden,true);record('750ms detection expiry keeps video and stable short-gap status');
- await show(frame(1,0));assert.equal(e('overlay').hidden,true);record('repeated frame cannot rejuvenate old detections');
- await show({fresh:false,state:'receiving',reason:'new result waiting'});assert.equal(e('canvas').hidden,false);assert.equal(e('empty').hidden,true);assert.equal(e('state').textContent,'객체인식');record('backend stale response does not blank video');
+ clock+=400;run('renderContinuity()');assert.equal(e('overlay').style.opacity,'0');assert.equal(e('canvas').hidden,false);assert.equal(e('state').textContent,'실시간 영상');assert.equal(e('holdNotice').hidden,true);record('750ms detection expiry keeps video and stable short-gap status');
+ await show(frame(1,0));assert.equal(e('overlay').style.opacity,'0');record('repeated frame cannot rejuvenate old detections');
+ await show({fresh:false,state:'receiving',reason:'new result waiting'});assert.equal(e('canvas').hidden,false);assert.equal(e('empty').hidden,true);assert.equal(e('state').textContent,'실시간 영상');record('backend stale response does not blank video');
  clock+=900;run('renderContinuity()');assert.equal(e('holdNotice').hidden,false);assert.match(e('holdNotice').textContent,/마지막 영상/);assert.equal(e('canvas').hidden,false);record('long gap explicitly labels held image');
  await show(frame(2));assert.equal(e('holdNotice').hidden,true);assert.equal(e('overlay').hidden,false);record('new frame resumes without waiting-page flash');
- run("networkConnected=false;blank('재연결 중','network test')");assert.equal(e('canvas').hidden,false);assert.equal(e('overlay').hidden,true);assert.match(e('holdNotice').textContent,/재연결/);record('network outage keeps last image but expires boxes');
- run('networkConnected=true');await show(frame(3,10,[]));assert.equal(e('overlay').hidden,true);assert.match(e('detail').textContent,/검출 객체 없음/);record('zero objects leaves clean image');
- decodeAdvance=900;await show(frame(4));decodeAdvance=0;assert.equal(e('overlay').hidden,true);assert.equal(e('canvas').hidden,false);record('slow image decode cannot display stale detections');
+ clock+=800;run("networkConnected=false;blank('재연결 중','network test')");assert.equal(e('canvas').hidden,false);assert.equal(e('overlay').style.opacity,'0');assert.match(e('holdNotice').textContent,/재연결/);record('network outage keeps last image but expires boxes');
+ run('networkConnected=true');await show(frame(3,10,[]));assert.equal(e('objects').children.length,0);record('zero objects leaves clean image');
+ decodeAdvance=900;await show(frame(4));decodeAdvance=0;assert.equal(e('overlay').style.opacity,'0');assert.equal(e('canvas').hidden,false);record('slow image decode cannot display stale detections');
  const sessionFrame=frame(1);sessionFrame.frame.session='b';await show(sessionFrame);assert.equal(e('overlay').hidden,false);record('new session index resets safely');
- for(let i=0;i<20;i++){clock+=500;await show(frame(10+i));clock+=400;await show({fresh:false,state:'receiving'});assert.equal(e('canvas').hidden,false);assert.equal(e('empty').hidden,true);assert.equal(e('state').textContent,'객체인식')}
+ for(let i=0;i<20;i++){clock+=500;await show(frame(10+i));clock+=400;await show({fresh:false,state:'receiving'});assert.equal(e('canvas').hidden,false);assert.equal(e('empty').hidden,true);assert.equal(e('state').textContent,'실시간 영상')}
  assert.equal(e('canvas').getContext().clears,0);record('20 alternating receiving/stale cycles never clear base video');
  await run('toggleFullscreen()');assert(e('viewerShell').classList.contains('theater'));assert.equal(e('fullscreen').textContent,'전체 화면 닫기');record('unsupported fullscreen uses viewport fallback');
  await run('toggleFullscreen()');assert(!e('viewerShell').classList.contains('theater'));record('fallback exit restores fitted layout');
@@ -73,8 +73,8 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  context.confirm=()=>false;await run("setupAction('reboot')");assert.equal(requests.length,0);record('reboot cancellation sends nothing');
  context.confirm=()=>true;await run("setupAction('reboot')");assert.deepEqual(requests,[{url:'/api/setup',data:{action:'reboot'}}]);assert(storage.has('jetson-reboot'));assert(e('rebootDevice').disabled);record('reboot explicit confirmation and pending state preserved');
  setup.boot_id='boot-b';await run('setupStatus()');assert.match(e('deviceStatus').textContent,/재부팅 완료/);assert(!storage.has('jetson-reboot'));record('reboot completion detected');
- run("checkPageVersion('bad',false);checkPageVersion('2026.12.04.12',false);checkPageVersion('2026.12.04.13',true)");assert.equal(redirects.length,0);record('no reload on same invalid or busy version');
- run("checkPageVersion('2026.12.04.13',false);checkPageVersion('2026.12.04.13',false)");assert.equal(redirects.length,1);assert.match(redirects[0],/ui=2026.12.04.13/);record('completed future update refreshes UI exactly once');
+ run(`checkPageVersion('bad',false);checkPageVersion('${version}',false);checkPageVersion('2099.12.31.1',true)`);assert.equal(redirects.length,0);record('no reload on same invalid or busy version');
+ run("checkPageVersion('2099.12.31.1',false);checkPageVersion('2099.12.31.1',false)");assert.equal(redirects.length,1);assert.match(redirects[0],/ui=2099.12.31.1/);record('completed future update refreshes UI exactly once');
 
  update.operation={action:'update',state:'failed',time:100,error_code:'stale_vehicle_state',error:'carControl 수신 중단'};
  await run('updateStatus()');assert.match(e('updateActionStatus').textContent,/carControl 수신 중단/);assert.equal(e('updateActionStatus').dataset.state,'failed');record('old manager operation failure visibly reported even without progress');
@@ -88,8 +88,8 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  update.activation_policy='offroad_or_verified_zero_speed_or_park_disengaged';await run('updateStatus()');assert.match(e('maintenanceRule').textContent,/정차 기준: 속도 0 또는 P단/);record('installed new manager advertises the active rule');
 
  await show(frame(100,10,[{box:[10,20,300,200],label:'car',confidence:.91}]));
- assert.match(e('screenDetail').textContent,/1개 객체/);assert.match(e('screenObjects').textContent,/car 91%/);record('video details mirror the actual fresh frame');
- clock+=800;run('renderContinuity()');assert.match(e('screenDetail').textContent,/기다립니다/);assert.equal(e('screenObjects').textContent,'');record('video detail labels expire with stale boxes');
+ assert.match(e('screenDetail').textContent,/영상 준비/);assert.match(e('screenObjects').textContent,/car 91%/);record('video details mirror the actual fresh frame');
+ clock+=800;run('renderContinuity()');assert.match(e('screenDecision').textContent,/인식 결과 대기/);assert.equal(e('screenObjects').textContent,'');record('video detail labels expire with stale boxes');
  e('showScreenDetails').checked=false;e('showScreenDetails').listeners.change();assert(e('screenDetails').hidden);assert.equal(storage.get('jetson-show-details'),'false');
  e('showScreenDetails').checked=true;e('showScreenDetails').listeners.change();assert(!e('screenDetails').hidden);record('video details toggle persists without changing frame');
  update.automatic={supported:true,enabled:true,message:'다운로드 완료 · 정차 확인 대기'};await run('updateStatus()');assert(e('automaticUpdates').checked);assert.match(e('automaticDetail').textContent,/정차/);
@@ -100,6 +100,6 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  assert.equal(run('lastImageAt'),imageAt);assert.equal(e('canvas').getContext().draws,draws);record('unchanged heartbeat neither redraws nor rejuvenates image');
  assert.match(e('timing').textContent,/수신 후 약/);assert.doesNotMatch(e('timing').textContent,/Infinity|NaN/);record('display age explicitly starts at Jetson receipt');
  context.frameData=frame(101);context.frameData.frame.receive_to_result_ms=170;context.frameData.transfer_ms=12;context.arrival=clock;
- await run('draw(frameData,generation,arrival)');assert.match(e('detail').textContent,/수신→결과 170ms/);assert.match(e('detail').textContent,/화면 통신 약 12ms/);assert.match(e('detail').textContent,/카메라 촬영→젯슨 수신 구간은 별도/);record('processing and display transfer are distinguished from camera capture latency');
+ await run('(async()=>{await draw(frameData,generation,arrival);await drawRecognition(frameData,generation,arrival)})()');assert.match(e('decision').textContent,/수신→결과 170ms/);assert.match(e('detail').textContent,/통신 약 12ms/);assert.match(e('detail').textContent,/촬영→수신 미측정/);record('processing and display transfer are distinguished from camera capture latency');
  const result={passed:true,checks:checks.length,cases:checks,real_device:false};console.log(result);
 })().catch(error=>{console.error(error);process.exitCode=1});

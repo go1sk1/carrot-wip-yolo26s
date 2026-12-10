@@ -7,6 +7,26 @@ from .app_update_ui import same_origin
 
 
 def add_routes(app, bridge):
+  async def applications_csv(request):
+    path=getattr(bridge,'event_path',None)
+    if path is None or path.is_symlink() or not path.is_file():
+      raise web.HTTPNotFound(text='개입 기록이 아직 없습니다.')
+    from .control_application import csv_blocks
+    response=web.StreamResponse(headers={'Content-Type':'text/csv; charset=utf-8',
+      'Content-Disposition':'attachment; filename="track-control-application.csv"',
+      'Cache-Control':'no-store','X-Recording-Scope':'viewer-observed-control-samples'})
+    await response.prepare(request)
+    blocks=csv_blocks(path);end=object()
+    try:
+      while True:
+        chunk=await asyncio.to_thread(next,blocks,end)
+        if chunk is end:break
+        await response.write(chunk)
+    finally:
+      await asyncio.to_thread(blocks.close)
+    await response.write_eof()
+    return response
+
   async def status(request):
     return web.json_response(bridge.status(), headers={'Cache-Control': 'no-store'})
 
@@ -17,6 +37,8 @@ def add_routes(app, bridge):
       if request.content_length is None or request.content_length > 256:
         raise ValueError('요청 크기가 올바르지 않습니다.')
       data = await asyncio.wait_for(request.json(), .5)
+      if isinstance(data,dict) and set(data)=={'action','enabled'} and data.get('action')=='automatic' and type(data['enabled']) is bool:
+        return web.json_response(await bridge.set_automatic(data['enabled']),headers={'Cache-Control':'no-store'})
       if not isinstance(data, dict) or set(data) != {'action'} or data['action'] not in ('pair', 'arm', 'disarm'):
         raise ValueError('지원하지 않는 요청입니다.')
       result = await asyncio.wait_for(bridge.command(data['action']), 5.)
@@ -26,3 +48,4 @@ def add_routes(app, bridge):
 
   app.router.add_get('/api/track', status)
   app.router.add_post('/api/track', command)
+  app.router.add_get('/api/track/applications.csv',applications_csv)

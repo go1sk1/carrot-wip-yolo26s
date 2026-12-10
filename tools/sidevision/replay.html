@@ -2,17 +2,68 @@
 <title>캐롯젯슨뷰어 · 주행 기록 재생</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#081117;color:#e7f2f6;font:16px system-ui,sans-serif}main{max-width:1500px;margin:auto;padding:20px}header{display:flex;gap:16px;align-items:center;flex-wrap:wrap}h1{font-size:22px;margin:0}.badge{background:#695028;color:#fff0b9;padding:8px 12px;border-radius:8px}a{color:#96dafa}button,select{background:#1c303d;border:1px solid #446171;color:#fff;border-radius:8px;padding:11px;font:inherit;cursor:pointer}select{max-width:100%}.controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:18px 0}input[type=range]{width:100%;accent-color:#71d1ff}.panes{display:grid;grid-template-columns:1fr 1fr;gap:14px}.pane{background:#0e1d27;border:1px solid #2c424f;border-radius:12px;overflow:hidden}.pane h2{font-size:16px;margin:10px 14px}canvas{width:100%;display:block;background:#03090d}.legend{display:flex;gap:18px;flex-wrap:wrap;color:#b6cdd9;margin:15px 0}.blue{color:#6bd5ff}.green{color:#70edac}.yellow{color:#ffe365}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:16px 0}.card{background:#102330;border-radius:10px;padding:14px;line-height:1.7}.label{display:block;color:#9ab6c5;font-size:13px}#status{color:#c5d5df;min-height:1.5em}#events{color:#ffd98a}#error{color:#ffb4b4}.note{color:#a6bac7;font-size:14px;line-height:1.7}@media(max-width:850px){.panes{grid-template-columns:1fr}.cards{grid-template-columns:1fr}}
+/* BEGIN CONTROL APPLICATION CSS */
+.appliedPanel{flex:none;background:#0c1b24;border:1px solid #365665;border-radius:8px;padding:8px 11px;font:12px/1.5 system-ui,sans-serif;color:#c9dce6;font-variant-numeric:tabular-nums}.appliedPanel strong{color:#a5c8dc;font-size:13px}.appliedPanel[data-mode=applied]{border-color:#69dba4;background:#102c25}.appliedPanel[data-mode=applied] strong{color:#a0ffd1}.appliedPanel[data-mode=requested]{border-color:#d7b66c}.appliedGrid{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;margin:3px 0}.appliedGrid>div{white-space:pre-line;overflow-wrap:anywhere}.appliedPanel small{display:block;color:#8ca9b8;font-size:10px}.appliedPanel #appliedTotals,.appliedPanel #appliedResponse{color:#aac3d2;font-size:11px}.appliedPanel #appliedResponse{display:inline}.appliedPanel #appliedTotals{overflow-wrap:anywhere}@media(max-width:600px){.appliedPanel{font-size:11px;padding:6px 8px}.appliedPanel strong{font-size:12px}.appliedGrid{gap:6px}}@media(max-height:420px){.appliedPanel{padding:4px 8px;font-size:10px;line-height:1.3}.appliedPanel strong{font-size:11px}.appliedPanel #appliedTotals,.appliedPanel #appliedResponse{font-size:10px}.appliedPanel small{font-size:9px}}
+
+/* END CONTROL APPLICATION CSS */
 </style><main>
 <header><h1>캐롯젯슨뷰어 · 주행 기록 재생</h1><span class="badge">저장된 영상 · 차량 제어 없음</span><a href="/">실시간 뷰어</a></header>
-<div class="controls"><select id="clips" aria-label="주행 기록 선택"></select><button id="play" disabled>재생</button><button id="prev" disabled>이전 프레임</button><button id="next" disabled>다음 프레임</button><select id="speed" aria-label="재생 속도"><option value="1">1배속</option><option value="0.5">0.5배속</option><option value="0.25">0.25배속</option></select></div>
+<div class="controls"><select id="clips" aria-label="주행 기록 선택"></select><button id="play" disabled>재생</button><button id="prev" disabled>이전 프레임</button><button id="next" disabled>다음 프레임</button><button id="deleteClip" disabled style="border-color:#a35d5d;color:#ffb8b8">선택 기록 삭제</button><select id="speed" aria-label="재생 속도"><option value="1">1배속</option><option value="0.5">0.5배속</option><option value="0.25">0.25배속</option></select></div>
 <p id="status">저장된 기록을 확인하고 있습니다.</p><p id="error" role="alert"></p>
-<div class="panes"><section class="pane"><h2>YOLO 객체 + 주행모델 경로</h2><canvas id="objects" width="526" height="330"></canvas></section><section class="pane"><h2>YOLOP 도로·차선 + 주행모델 경로</h2><canvas id="road" width="526" height="330"></canvas></section></div>
+<section id="appliedPanel" class="appliedPanel" aria-label="기록된 YOLO 제어 목표 반영량"><strong id="appliedState">기록된 실제 반영 데이터 대기</strong><div class="appliedGrid"><div id="appliedLateral">조향: 확인 대기</div><div id="appliedLongitudinal">감속: 확인 대기</div></div><div id="appliedTotals">세션 개입 시간: 확인 대기</div><div id="appliedResponse">실측 차량 반응: 수신 대기</div><small>당시 제어 목표에 반영된 차이입니다. 차량의 실측 반응과 구분합니다.</small></section><div class="panes"><section class="pane"><h2>YOLO 객체 + 주행모델 경로</h2><canvas id="objects" width="526" height="330"></canvas></section><section class="pane"><h2>YOLOP 도로·차선 + 주행모델 경로</h2><canvas id="road" width="526" height="330"></canvas></section></div>
 <div class="legend"><span class="blue">━ 파랑: 기록된 주행모델 경로</span><span class="green">녹색: 객체 상자·주행 가능 도로</span><span class="yellow">노랑: YOLOP 차선</span></div>
 <input id="position" type="range" min="0" max="0" value="0" aria-label="프레임 위치" disabled>
 <div class="cards"><div class="card"><span class="label">기록된 차량·주행모델</span><div id="native">프레임 선택 대기</div></div><div class="card"><span class="label">YOLO 인식·도로 비교</span><div id="perception">프레임 선택 대기</div></div><div class="card"><span class="label">연구 이벤트·검토 지점</span><div id="events">프레임 선택 대기</div></div></div>
 <p class="note">이 화면은 당시 저장된 JPEG·객체·마스크·주행모델을 같은 프레임으로 재생합니다. 주행모델 경로와 YOLOP 도로 영역의 차이는 검토 단서이며 정답·오류 판정이 아닙니다. 보정 요청과 실제 제어 출력의 시간별 대조에는 함께 보존된 원본 rlog를 사용합니다. 과거 관찰 모드 기록으로 현재 보조의 실차 효과를 판정하지 않습니다.</p>
 </main><script>
 'use strict';
+/* BEGIN CONTROL APPLICATION JS */
+/* Controller-confirmed target contributions. No vehicle commands. */
+(function(root){
+ 'use strict';
+ const finite=Number.isFinite,fmt=(v,n=3)=>finite(v)?v.toFixed(n):'확인 대기';
+ const signed=(v,n)=>finite(v)?(v>0?'+':'')+v.toFixed(n):'확인 대기';
+ const reasons={session_not_armed:'보조 세션 꺼짐',native_control_inactive:'주행보조 비활성',native_longitudinal_unavailable:'콤마 종방향 제어 비활성',source_checks_failed:'차량 신호 확인 대기',driver_override:'운전자 개입',stale_request:'인식 결과 유효시간 경과',native_limits_or_no_increment:'기존 제어 한계 또는 추가 보정 불필요',observing:'보정 조건 대기',no_request:'보정 요청 없음',applied_to_control_target:'제어 목표에 반영'};
+ function axis(value,name,elapsed){
+  const item=value?.[name],s=item?.sample,scope=name==='lateral'?'lateral_target_after_curvature_limit':'longitudinal_target';
+  const fresh=item?.fresh===true&&finite(item.age_ms)&&item.age_ms+elapsed<=750&&item.age_ms>=0;
+  const valid=s?.formatVersion===1&&s.valid===true&&s.scope===scope&&[s.nativeValue,s.finalValue,s.deltaValue].every(finite)&&Math.abs((s.finalValue-s.nativeValue)-s.deltaValue)<1e-8;
+  return {sample:s,known:fresh&&valid,active:fresh&&valid&&s.applied===true&&Math.abs(s.deltaValue)>1e-15};
+ }
+ function view(value,options={}){
+  const recorded=options.recorded===true,elapsed=recorded?0:Math.max(0,options.elapsed_ms||0);
+  const ok=value?.schema==='sidevision-control-application-v1'&&value.available===true;
+  const lat=axis(ok?value:null,'lateral',elapsed),lon=axis(ok?value:null,'longitudinal',elapsed);
+  const active=lat.active||lon.active,requested=(lat.known&&lat.sample.requested)||(lon.known&&lon.sample.requested);
+  const result={active,mode:active?'applied':requested?'requested':'waiting',state:active?'YOLO 제어 목표에 반영 중':requested?'YOLO 요청 있음 · 추가 반영 없음':'YOLO 실제 반영 데이터 대기',
+   lateral:'조향: 확인 대기',longitudinal:'감속: 확인 대기',totals:'세션 개입 시간: 확인 대기',response:'실측 차량 반응: 수신 대기'};
+  if(lat.known){const s=lat.sample;result.lateral='조향 Δ '+signed(s.deltaValue,7)+' 1/m · 횡가속도 환산 '+signed(s.lateralAccelerationDelta,3)+' m/s²\n기본 '+signed(s.nativeValue,7)+' → 최종 '+signed(s.finalValue,7)+' 1/m · '+(reasons[s.reason]||s.reason)}
+  if(lon.known){const s=lon.sample;result.longitudinal='추가 감속 '+fmt(Math.max(0,-s.deltaValue))+' m/s²\n기본 '+signed(s.nativeValue,3)+' → 최종 '+signed(s.finalValue,3)+' m/s² · '+(reasons[s.reason]||s.reason)}
+  if(!active&&!requested&&(lat.known||lon.known))result.state='YOLO 추가 반영 없음 · 최신 제어 목표 확인';
+  const summary=[];
+  for(const [name,label,unit,n] of [['lateral','조향','1/m',7],['longitudinal','감속','m/s²',3]]){
+   const s=ok?value[name]?.sample:null;
+   if(s?.summarySessionId&&[s.appliedSeconds,s.observedSeconds,s.peakAbsDelta].every(finite)&&s.observedSeconds>=0&&s.appliedSeconds>=0&&s.appliedSeconds<=s.observedSeconds+.001){
+    const percent=s.observedSeconds>0?100*s.appliedSeconds/s.observedSeconds:0;
+    summary.push(label+' '+fmt(s.appliedSeconds,2)+'초 / '+fmt(s.observedSeconds,2)+'초 ('+fmt(percent,1)+'%) · 최대 Δ '+fmt(s.peakAbsDelta,n)+' '+unit);
+   }
+  }
+  if(summary.length)result.totals=(lat.known||lon.known?'세션 개입 · ':'마지막 수신 요약 · ')+summary.join(' | ');
+  const v=ok?value.vehicle:null;
+  if(v?.fresh===true&&finite(v.age_ms)&&v.age_ms+elapsed<=750&&finite(v.steeringAngleDeg)&&finite(v.aEgo))result.response='실측 조향각 '+signed(v.steeringAngleDeg,1)+'° · 가속도 '+signed(v.aEgo,3)+' m/s²';
+  if(recorded){result.state='기록 시점 · '+(value?result.state:'실제 반영 수치가 없는 과거 기록');result.mode=active?'applied':'recorded'}
+  return result;
+ }
+ function render(value,options={}){
+  const v=view(value,options),doc=options.document||root.document;if(!doc)return v;
+  for(const [id,key] of [['appliedState','state'],['appliedLateral','lateral'],['appliedLongitudinal','longitudinal'],['appliedTotals','totals'],['appliedResponse','response']]){const e=doc.getElementById(id);if(e)e.textContent=v[key]}
+  const p=doc.getElementById('appliedPanel');if(p)p.dataset.mode=v.mode;
+  return v;
+ }
+ root.SidevisionApplication={view,render};
+})(globalThis);
+
+/* END CONTROL APPLICATION JS */
 const $=id=>document.getElementById(id);let clip=null,index=0,playing=false,timer=null,generation=0;
 const fmt=(v,n=2)=>Number.isFinite(v)?v.toFixed(n):'미기록';
 function stop(){playing=false;clearTimeout(timer);$('play').textContent='재생'}
@@ -25,6 +76,7 @@ async function draw(i){const mine=++generation;index=i;$('position').value=i;con
  for(const d of f.detections){const [x,y,x2,y2]=d.box;left.strokeRect(x,y,x2-x,y2-y);left.fillStyle='#b5ffd5';left.fillText((d.label||'class '+d.class_id)+' '+Math.round(d.confidence*100)+'% · #'+d.track_id,x,Math.max(16,y-5))}
  if(f.has_masks){mask(right,images[1],[30,216,138],76,f.width,f.height);mask(right,images[2],[255,224,62],230,f.width,f.height)}
  if(f.native.available){path(left,f.native.path_pixels);path(right,f.native.path_pixels)}
+ globalThis.SidevisionApplication?.render(f.control_application,{recorded:true});
  const a=f.native.native_action||{},r=f.assessment,ratio=r.native_path_in_yolop_road_fraction;
  $('native').textContent=(f.native.driving_model?.name||'기록된 주행모델')+' · '+fmt(f.native.speed_kph,1)+'km/h · 원본 가속 '+fmt(a.desiredAcceleration)+'m/s² · 원본 곡률 '+fmt(a.desiredCurvature,5)+'/m';
  $('perception').textContent='객체 '+f.detections.length+'개 · 모델 경로의 도로영역 포함 '+(Number.isFinite(ratio)?Math.round(ratio*100)+'%':'비교 불가')+' · '+(f.native.available?'같은 프레임의 보정값으로 투영':'경로 정합 정보 부족');
@@ -33,8 +85,15 @@ async function draw(i){const mine=++generation;index=i;$('position').value=i;con
  $('status').textContent=new Date(clip.created_utc).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' · '+fmt(f.offset_s,2)+'초 / '+fmt(clip.frames.at(-1).offset_s,2)+'초 · 프레임 '+(i+1)+'/'+clip.frames.length+' · 원본 ID '+f.source_frame_id;
 }
 async function step(){if(!playing||!clip)return;const next=index+1;if(next>=clip.frames.length){stop();return}const delta=Math.max(.04,clip.frames[next].offset_s-clip.frames[index].offset_s);timer=setTimeout(async()=>{try{await draw(next);step()}catch(e){stop();$('error').textContent=e.message}},delta*1000/Number($('speed').value))}
-async function load(name){stop();$('error').textContent='';const r=await fetch('/api/replay/clip?'+new URLSearchParams({name}));const data=await r.json();if(!r.ok)throw Error(data.error||'기록을 열 수 없습니다.');if(!data.recorded||data.vehicle_control_enabled!==false||!data.frames.length)throw Error('재생 전용 기록을 확인하지 못했습니다.');clip=data;index=0;$('position').max=clip.frames.length-1;for(const id of ['position','play','prev','next'])$(id).disabled=false;await draw(0);history.replaceState(null,'','/replay?'+new URLSearchParams({clip:name}))}
+async function load(name){stop();$('error').textContent='';const r=await fetch('/api/replay/clip?'+new URLSearchParams({name}));const data=await r.json();if(!r.ok)throw Error(data.error||'기록을 열 수 없습니다.');if(!data.recorded||data.vehicle_control_enabled!==false||!data.frames.length)throw Error('재생 전용 기록을 확인하지 못했습니다.');clip=data;index=0;$('position').max=clip.frames.length-1;for(const id of ['position','play','prev','next','deleteClip'])$(id).disabled=false;await draw(0);history.replaceState(null,'','/replay?'+new URLSearchParams({clip:name}))}
 $('play').onclick=async()=>{if(playing){stop();return}if(index===clip.frames.length-1)await draw(0);playing=true;$('play').textContent='일시 정지';step()};
 $('prev').onclick=async()=>{stop();await draw(Math.max(0,index-1))};$('next').onclick=async()=>{stop();await draw(Math.min(clip.frames.length-1,index+1))};$('position').oninput=async()=>{stop();await draw(Number($('position').value))};$('speed').onchange=()=>{if(playing){clearTimeout(timer);step()}};$('clips').onchange=()=>load($('clips').value).catch(e=>$('error').textContent=e.message);
+$('deleteClip').onclick=async()=>{
+ stop();const selected=clip;if(!selected)return;
+ if(!confirm('선택한 젯슨 주행 기록의 영상·인식 로그와 다른 기록에서 쓰지 않는 관련 rlog를 삭제할까요?\nUSB에 이미 복사한 사본은 유지됩니다. 삭제는 되돌릴 수 없습니다.'))return;
+ $('deleteClip').disabled=true;$('error').textContent='';
+ try{const response=await fetch('/api/replay/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:selected.name,archive_sha256:selected.archive_sha256})});const result=await response.json();if(!response.ok)throw Error(result.error||'기록을 삭제하지 못했습니다.');location.reload()}
+ catch(e){$('error').textContent=e.message;$('deleteClip').disabled=false}
+};
 (async()=>{const r=await fetch('/api/replay');const data=await r.json();for(const c of data.clips){const o=document.createElement('option');o.value=c.name;o.textContent=c.created_utc+' · '+c.frames+'프레임 · '+c.name.slice(0,16);$('clips').append(o)}const wanted=new URLSearchParams(location.search).get('clip');const name=data.clips.find(c=>c.name===wanted)?.name||data.clips[0]?.name;if(!name){$('status').textContent='아직 저장된 주행 기록이 없습니다.';return}$('clips').value=name;await load(name)})().catch(e=>$('error').textContent=e.message);
 </script></html>

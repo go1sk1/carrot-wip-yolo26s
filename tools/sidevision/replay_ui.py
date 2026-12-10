@@ -7,6 +7,7 @@ from pathlib import Path
 
 from aiohttp import web
 
+from .core import immutable_digest as sha256
 from .learning_events import read_event
 from .research_frames import FrameAssessment
 from .rlog_capture import event_manifest
@@ -56,10 +57,12 @@ class Library:
                                width=row['width'],height=row['height'],source_frame_id=row.get('source_frame_id'),
                                source_timestamp_ns=native.get('source_timestamp_ns'),detections=row.get('detections',[]),
                                native=native,assessment={k:v for k,v in comparison.items() if k!='native'},
+                               control_application=row.get('control_application') or row.get('track_session',{}).get('application'),
                                has_masks=masks is not None,
                                model_confirmed=row.get('trial_capture',{}).get('model_selection_confirmed') is True))
         value=(dict(name=name,recorded=True,vehicle_control_enabled=False,created_utc=meta.get('created_utc'),
-                    route=meta.get('route_id'),recording_mode=meta.get('recording_mode','events'),frames=frames),rows,data)
+                    route=meta.get('route_id'),recording_mode=meta.get('recording_mode','events'),
+                    archive_sha256=sha256(path),frames=frames),rows,data)
         self.cached=(key,value)
         return value
 
@@ -94,3 +97,18 @@ def add_routes(app,spool):
     app.router.add_get('/api/replay',index)
     app.router.add_get('/api/replay/clip',clip)
     app.router.add_get('/api/replay/image',image)
+    async def delete(request):
+        from .app_update_ui import same_origin
+        if not same_origin(request):raise web.HTTPForbidden()
+        if request.content_length is None or request.content_length>512:raise web.HTTPBadRequest()
+        try:
+            body=await request.json()
+            if not isinstance(body,dict) or set(body)!={'name','archive_sha256'}:raise ValueError('잘못된 삭제 요청입니다.')
+            library.path(body['name'])
+            from .storage_policy import delete_event
+            result=await asyncio.to_thread(delete_event,library.spool,body['name'],body['archive_sha256'])
+            library.cached=None
+            return web.json_response(result,headers={'Cache-Control':'no-store'})
+        except (ValueError,OSError) as error:
+            return web.json_response({'error':str(error)[:180]},status=409)
+    app.router.add_post('/api/replay/delete',delete)

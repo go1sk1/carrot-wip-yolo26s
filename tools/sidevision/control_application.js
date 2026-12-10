@@ -1,0 +1,44 @@
+/* Controller-confirmed target contributions. No vehicle commands. */
+(function(root){
+ 'use strict';
+ const finite=Number.isFinite,fmt=(v,n=3)=>finite(v)?v.toFixed(n):'확인 대기';
+ const signed=(v,n)=>finite(v)?(v>0?'+':'')+v.toFixed(n):'확인 대기';
+ const reasons={session_not_armed:'보조 세션 꺼짐',native_control_inactive:'주행보조 비활성',native_longitudinal_unavailable:'콤마 종방향 제어 비활성',source_checks_failed:'차량 신호 확인 대기',driver_override:'운전자 개입',stale_request:'인식 결과 유효시간 경과',native_limits_or_no_increment:'기존 제어 한계 또는 추가 보정 불필요',observing:'보정 조건 대기',no_request:'보정 요청 없음',applied_to_control_target:'제어 목표에 반영'};
+ function axis(value,name,elapsed){
+  const item=value?.[name],s=item?.sample,scope=name==='lateral'?'lateral_target_after_curvature_limit':'longitudinal_target';
+  const fresh=item?.fresh===true&&finite(item.age_ms)&&item.age_ms+elapsed<=750&&item.age_ms>=0;
+  const valid=s?.formatVersion===1&&s.valid===true&&s.scope===scope&&[s.nativeValue,s.finalValue,s.deltaValue].every(finite)&&Math.abs((s.finalValue-s.nativeValue)-s.deltaValue)<1e-8;
+  return {sample:s,known:fresh&&valid,active:fresh&&valid&&s.applied===true&&Math.abs(s.deltaValue)>1e-15};
+ }
+ function view(value,options={}){
+  const recorded=options.recorded===true,elapsed=recorded?0:Math.max(0,options.elapsed_ms||0);
+  const ok=value?.schema==='sidevision-control-application-v1'&&value.available===true;
+  const lat=axis(ok?value:null,'lateral',elapsed),lon=axis(ok?value:null,'longitudinal',elapsed);
+  const active=lat.active||lon.active,requested=(lat.known&&lat.sample.requested)||(lon.known&&lon.sample.requested);
+  const result={active,mode:active?'applied':requested?'requested':'waiting',state:active?'YOLO 제어 목표에 반영 중':requested?'YOLO 요청 있음 · 추가 반영 없음':'YOLO 실제 반영 데이터 대기',
+   lateral:'조향: 확인 대기',longitudinal:'감속: 확인 대기',totals:'세션 개입 시간: 확인 대기',response:'실측 차량 반응: 수신 대기'};
+  if(lat.known){const s=lat.sample;result.lateral='조향 Δ '+signed(s.deltaValue,7)+' 1/m · 횡가속도 환산 '+signed(s.lateralAccelerationDelta,3)+' m/s²\n기본 '+signed(s.nativeValue,7)+' → 최종 '+signed(s.finalValue,7)+' 1/m · '+(reasons[s.reason]||s.reason)}
+  if(lon.known){const s=lon.sample;result.longitudinal='추가 감속 '+fmt(Math.max(0,-s.deltaValue))+' m/s²\n기본 '+signed(s.nativeValue,3)+' → 최종 '+signed(s.finalValue,3)+' m/s² · '+(reasons[s.reason]||s.reason)}
+  if(!active&&!requested&&(lat.known||lon.known))result.state='YOLO 추가 반영 없음 · 최신 제어 목표 확인';
+  const summary=[];
+  for(const [name,label,unit,n] of [['lateral','조향','1/m',7],['longitudinal','감속','m/s²',3]]){
+   const s=ok?value[name]?.sample:null;
+   if(s?.summarySessionId&&[s.appliedSeconds,s.observedSeconds,s.peakAbsDelta].every(finite)&&s.observedSeconds>=0&&s.appliedSeconds>=0&&s.appliedSeconds<=s.observedSeconds+.001){
+    const percent=s.observedSeconds>0?100*s.appliedSeconds/s.observedSeconds:0;
+    summary.push(label+' '+fmt(s.appliedSeconds,2)+'초 / '+fmt(s.observedSeconds,2)+'초 ('+fmt(percent,1)+'%) · 최대 Δ '+fmt(s.peakAbsDelta,n)+' '+unit);
+   }
+  }
+  if(summary.length)result.totals=(lat.known||lon.known?'세션 개입 · ':'마지막 수신 요약 · ')+summary.join(' | ');
+  const v=ok?value.vehicle:null;
+  if(v?.fresh===true&&finite(v.age_ms)&&v.age_ms+elapsed<=750&&finite(v.steeringAngleDeg)&&finite(v.aEgo))result.response='실측 조향각 '+signed(v.steeringAngleDeg,1)+'° · 가속도 '+signed(v.aEgo,3)+' m/s²';
+  if(recorded){result.state='기록 시점 · '+(value?result.state:'실제 반영 수치가 없는 과거 기록');result.mode=active?'applied':'recorded'}
+  return result;
+ }
+ function render(value,options={}){
+  const v=view(value,options),doc=options.document||root.document;if(!doc)return v;
+  for(const [id,key] of [['appliedState','state'],['appliedLateral','lateral'],['appliedLongitudinal','longitudinal'],['appliedTotals','totals'],['appliedResponse','response']]){const e=doc.getElementById(id);if(e)e.textContent=v[key]}
+  const p=doc.getElementById('appliedPanel');if(p)p.dataset.mode=v.mode;
+  return v;
+ }
+ root.SidevisionApplication={view,render};
+})(globalThis);

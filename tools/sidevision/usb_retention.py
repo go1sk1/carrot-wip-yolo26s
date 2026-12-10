@@ -5,6 +5,7 @@ interrupted deletion to resume. Original comma logs and USB files are untouched.
 """
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -14,6 +15,7 @@ import time
 from .core import sha256
 from .learning_events import read_event
 from .rlog_capture import read_bundle
+from .spool_lock import event_lock
 
 
 def identity(path, root):
@@ -64,19 +66,33 @@ def usb_pair(mount, event_hash, logs_hash):
 
 def needed_cache(spool, segment, retiring_event):
     route,number=segment.rsplit('--',1);number=int(number)
+    skipped_retiring=False
     for event in Path(spool).glob('*.zip'):
-        if sha256(event)==retiring_event:continue
-        try:meta,_,_=read_event(event)
+        if event.is_symlink():return True
+        if sha256(event)==retiring_event and not skipped_retiring:
+            skipped_retiring=True;continue
+        try:
+            from .rlog_capture import event_manifest
+            meta=event_manifest(event)
         except Exception:return True  # Unknown input cannot authorize cache deletion.
-        if meta.get('route_id')==route and any(abs(number-i)<=1 for i in meta.get('source_segments',[])):
+        neighbors=0 if meta.get('recording_mode')=='continuous' else 1
+        if meta.get('route_id')==route and any(abs(number-i)<=neighbors for i in meta.get('source_segments',[])):
             return True
     return False
 
 
 def resume(record, record_path, spool, mount):
-    if record.get('schema')!='sidevision-usb-retirement-v1' or record.get('usb_verified') is not True:
+    with event_lock(spool,record['event_sha256'],exclusive=True) as locked:
+        if not locked:raise RuntimeError('원본 로그 복사 중인 기록을 보존합니다.')
+        return _resume_leased(record,record_path,spool,mount)
+
+
+def _resume_leased(record, record_path, spool, mount):
+    if record.get('schema') not in ('sidevision-usb-retirement-v1','sidevision-usb-retirement-v2') or record.get('usb_verified') is not True:
         raise ValueError('Invalid retirement record')
-    usb_pair(mount,record['event_sha256'],record['logs_sha256'])
+    if record['schema']=='sidevision-usb-retirement-v2':
+        continuous_pair(mount,record['event_sha256'],record['logs_sha256s'])
+    else:usb_pair(mount,record['event_sha256'],record['logs_sha256'])
     deleted=0;released=0;deferred=[]
     for item in record['files']:
         relative=Path(item['path'])
@@ -91,6 +107,8 @@ def resume(record, record_path, spool, mount):
         if path.is_symlink():raise ValueError('Changed source is a symlink')
         if not path.exists():continue
         if relative.parts[0]=='rlog-cache' and needed_cache(spool,relative.parts[1],record['event_sha256']):
+            deferred.append(item['path']);continue
+        if record['schema']=='sidevision-usb-retirement-v2' and relative.parts[0]=='rlogs' and needed_cache(spool,relative.stem,record['event_sha256']):
             deferred.append(item['path']);continue
         if identity(path,spool)!=item:raise ValueError('Local source changed; retained')
         if os.name!='nt':
@@ -107,6 +125,44 @@ def resume(record, record_path, spool, mount):
     return deleted,released
 
 
+def continuous_pair(mount,event_hash,logs_hashes):
+    if not 1<=len(logs_hashes)<=3 or any(not re.fullmatch('[a-f0-9]{64}',d) for d in [event_hash,*logs_hashes]):
+        raise ValueError('Invalid continuous USB identity')
+    event=Path(mount)/f'sidevision-event-{event_hash}.zip'
+    paths=[event,*[Path(mount)/f'sidevision-rlogs-{d}.zip' for d in logs_hashes]]
+    for path,digest in zip(paths,[event_hash,*logs_hashes]):
+        if path.is_symlink() or not path.is_file() or sha256(path)!=digest:raise ValueError('USB copy missing or changed')
+        with path.open('r+b') as f:os.fsync(f.fileno())
+    meta,_,_=read_event(event);bundles=[read_bundle(p) for p in paths[1:]]
+    expected={f"{meta['route_id']}--{i}" for i in meta.get('source_segments',[])}
+    present={Path(n).parts[1] for b in bundles for n in b['files']}
+    if not expected or not expected.issubset(present) or any(b['route_id']!=meta['route_id'] for b in bundles):
+        raise ValueError('Continuous USB rlog coverage is incomplete')
+    sync_usb(mount)
+    return meta,bundles
+
+
+def retire_continuous(event,spool,mount,record_path):
+    from .rlog_capture import event_manifest
+    meta=event_manifest(event);event_hash=sha256(event)
+    logs=[Path(spool)/'rlogs'/f"{meta['route_id']}--{i}.zip" for i in meta.get('source_segments',[])]
+    if not logs or any(not p.is_file() for p in logs):raise ValueError('원본 rlog 구간의 USB 복사를 기다립니다.')
+    hashes=[sha256(p) for p in logs];_,bundles=continuous_pair(mount,event_hash,hashes)
+    files=[]
+    for bundle in bundles:
+        for n,info in bundle['files'].items():
+            parts=Path(n).parts;raw=Path(spool)/'rlog-cache'/parts[1]/parts[2]
+            if raw.exists():
+                item=identity(raw,spool)
+                if item['sha256']!=info['sha256']:raise ValueError('Cached log changed')
+                files.append(item)
+    files.extend(identity(p,spool) for p in logs);files.append(identity(event,spool))
+    record=dict(schema='sidevision-usb-retirement-v2',usb_verified=True,state='retiring',event_sha256=event_hash,
+                logs_sha256s=hashes,usb_root=str(mount),files=files,deleted=[],deleted_bytes=0,created_utc_s=time.time())
+    save(record_path,record)
+    return resume(record,record_path,spool,mount)
+
+
 def retire_verified(spool, mount):
     spool=Path(spool);records=spool/'usb-retirements'
     deleted=0;released=0;waiting=[]
@@ -120,11 +176,15 @@ def retire_verified(spool, mount):
     for event in sorted(spool.glob('*.zip')):
         try:
             from .rlog_capture import event_manifest
-            # Continuous research keeps its local originals as well as verified
-            # USB copies. Deduplicated route rlogs are shared across many clips.
-            if event_manifest(event).get('recording_mode')=='continuous':continue
+            continuous=event_manifest(event).get('recording_mode')=='continuous'
+            if continuous:
+                from .storage_policy import configuration
+                if not configuration(spool)['delete_after_usb']:continue
             event_hash=sha256(event);record_path=records/(event_hash+'.json')
             if record_path.exists():continue
+            if continuous:
+                n,b=retire_continuous(event,spool,mount,record_path);deleted+=n;released+=b
+                continue
             logs=spool/'rlogs'/(event_hash+'.zip')
             if not logs.is_file():
                 waiting.append({'event':event.name,'reason':'원본 rlog 복사가 완료될 때까지 젯슨에 보관합니다.'});continue
@@ -145,4 +205,7 @@ def retire_verified(spool, mount):
             save(record_path,record)
             n,b=resume(record,record_path,spool,mount);deleted+=n;released+=b
         except Exception as e:waiting.append({'event':event.name,'reason':str(e)[:200]})
+    if deleted:
+        from .storage_policy import update_notice
+        update_notice(spool,'usb_verified',released,deleted)
     return {'deleted_local_files':deleted,'deleted_local_bytes':released,'retained':waiting}

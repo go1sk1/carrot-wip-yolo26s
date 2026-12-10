@@ -133,6 +133,25 @@ def _export_locked(spool, mount, device_id='jetson'):
         completed+=1
     from .usb_retention import retire_verified
     retirement=retire_verified(spool,destination)
+    from .storage_policy import closed_journals, configuration, delete_journal
+    journal_files=journal_bytes=0
+    for source in closed_journals(spool):
+        digest=sha256(source);target=destination/f'sidevision-control-{digest}.jsonl'
+        if source.is_symlink() or target.is_symlink():raise ValueError('Linked control journal refused')
+        if not target.exists():
+            if shutil.disk_usage(destination).free<source.stat().st_size+64*1024**2:raise OSError('USB 여유 공간이 부족합니다.')
+            temp=destination/(target.name+f'.{time.time_ns()}.copying')
+            with source.open('rb') as src,temp.open('xb') as dst:
+                shutil.copyfileobj(src,dst,1024*1024);dst.flush();os.fsync(dst.fileno())
+            if sha256(temp)!=digest:raise ValueError('Control journal USB checksum mismatch')
+            temp.rename(target);completed+=1
+        if sha256(target)!=digest:raise ValueError('USB control journal changed; local retained')
+        if configuration(spool)['delete_after_usb']:
+            from .usb_retention import sync_usb
+            sync_usb(destination)
+            result=delete_journal(spool,source,digest);journal_files+=1;journal_bytes+=result['released_bytes']
+    retirement['deleted_local_files']=retirement.get('deleted_local_files',0)+journal_files
+    retirement['deleted_local_bytes']=retirement.get('deleted_local_bytes',0)+journal_bytes
     return {'copied':completed,'destination':str(destination),**retirement}
 
 

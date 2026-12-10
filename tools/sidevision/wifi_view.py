@@ -41,6 +41,7 @@ class Preview:
             'road_layers_error':record.get('road_layers_error'),
             'trial_capture': {k:v for k,v in record.get('trial_capture',{}).items() if k!='source_context'},
             'native_comparison': {k:v for k,v in record.get('native_comparison',{}).items() if k!='native_telemetry'},
+            'control_application':record.get('control_application'),
             'shadow_decision': {k:v for k,v in record.get('shadow_decision',{}).items()
                                 if k not in ('source_context','candidate_plan','baseline_plan','coefficients')},
             'jpeg': base64.b64encode(jpeg).decode('ascii'),
@@ -169,6 +170,39 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
     if installation_root is not None:
         from .replay_ui import add_routes as add_replay_routes
         add_replay_routes(app,Path(installation_root)/'candidates')
+        from .storage_policy import maintain, status as storage_status
+        spool=Path(installation_root)/'candidates'
+        storage_cache={}
+        async def storage_lifecycle(app):
+            async def monitor_storage():
+                while True:
+                    try:
+                        value=await asyncio.to_thread(maintain,spool,256*1024**2)
+                        storage_cache.clear();storage_cache.update(value)
+                    except Exception as error:
+                        storage_cache.update(error=str(error)[:180])
+                    await asyncio.sleep(2)
+            task=asyncio.create_task(monitor_storage())
+            yield
+            task.cancel();await asyncio.gather(task,return_exceptions=True)
+        app.cleanup_ctx.append(storage_lifecycle)
+        async def storage_state(request):
+            return web.json_response(storage_cache or await asyncio.to_thread(storage_status,spool),headers={'Cache-Control':'no-store'})
+        app.router.add_get('/api/storage',storage_state)
+        async def storage_setting(request):
+            from .app_update_ui import same_origin
+            if not same_origin(request):raise web.HTTPForbidden()
+            if request.content_length is None or request.content_length>256:raise web.HTTPBadRequest()
+            value=await request.json()
+            if (not isinstance(value,dict) or set(value)!={'delete_after_usb','delete_oldest'}
+                    or any(type(value.get(k)) is not bool for k in value)):raise web.HTTPBadRequest()
+            from .storage_policy import configuration
+            from .track_bridge import save_configuration
+            policy={**configuration(spool),**value}
+            await asyncio.to_thread(save_configuration,Path(installation_root)/'sessions/recording-storage.json',policy)
+            storage_cache.clear()
+            return web.json_response(await asyncio.to_thread(storage_status,spool),headers={'Cache-Control':'no-store'})
+        app.router.add_post('/api/storage',storage_setting)
     from .viewer_network import add_routes as add_network_routes
     add_network_routes(app, viewer_port)
     from .viewer_hotspot_test import add_routes as add_hotspot_test_routes
@@ -304,7 +338,9 @@ def main():
 
         async def prepare_preview(self,record,masks):
             from .research_frames import native_view
-            record={**record,'native_comparison':native_view(record),'track_session':self.track_bridge.status()}
+            track_status = self.track_bridge.status()
+            record={**record,'native_comparison':native_view(record),'track_session':track_status,
+                    'control_application':track_status['application']}
             try:
                 await self.track_bridge.offer(record,masks,self.executor)
             except (OSError,ValueError,TypeError,KeyError):

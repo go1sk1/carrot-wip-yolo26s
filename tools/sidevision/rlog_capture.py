@@ -13,7 +13,7 @@ import zipfile
 from functools import lru_cache
 from .core import immutable_digest as sha256
 from .learning_events import read_event, write_json
-from .spool_lock import spool_lock
+from .spool_lock import event_lock
 
 SCHEMA='sidevision-rlogs-v1'
 MAX_BYTES=512*1024**2
@@ -134,7 +134,8 @@ def capture(event, spool, endpoint, _segment=None):
     if not wanted or len(wanted)>5 or sum(x['bytes'] for x in wanted)>MAX_BYTES-65536:raise ValueError('Rlog bundle exceeds bound')
     used=sum(p.stat().st_size for p in (spool/'rlogs').glob('*.zip'))+sum(p.stat().st_size for p in (spool/'rlog-cache').glob('*/*'))
     needed=sum(x['bytes'] for x in wanted)
-    if (not continuous and used+needed*2>8*1024**3) or shutil.disk_usage(spool).free-needed*2<4*1024**3:raise OSError('원본 rlog 저장 공간 한도에 도달했습니다. 기존 자료는 보존합니다.')
+    from .storage_policy import configuration
+    if (not continuous and not configuration(spool)['delete_oldest'] and used+needed*2>8*1024**3) or shutil.disk_usage(spool).free-needed*2<4*1024**3:raise OSError('원본 rlog 저장 공간 정리를 기다립니다.')
     logs=[]
     for item in wanted:
         if (type(item.get('index'))is not int or not max(0,min(segments)-neighbors)<=item['index']<=max(segments)+neighbors
@@ -162,20 +163,32 @@ def capture(event, spool, endpoint, _segment=None):
 
 
 def scan(spool, endpoint):
-    with spool_lock(spool) as locked:
-        if not locked:return []
-        return _scan_locked(spool,endpoint)
+    from .storage_policy import maintain
+    maintain(spool,256*1024**2)
+    return _scan_locked(spool,endpoint)
 
 
 def _scan_locked(spool, endpoint):
     spool=Path(spool);results=[]
     for event in sorted(spool.glob('*.zip')):
         try:
+            deletion=spool/'record-deletions'/(sha256(event)+'.json')
+            if deletion.is_file():
+                results.append({'event':event.name,'state':'retired','reason':'사용자가 요청한 기록 정리 중입니다.'})
+                continue
             record=spool/'usb-retirements'/(sha256(event)+'.json')
             retired=json.loads(record.read_text()) if record.is_file() else {}
             if retired.get('usb_verified') is True and retired.get('event_sha256')==sha256(event):
                 result={'state':'usb_archived','reason':'검증된 USB 복사본이 있어 젯슨 자료 정리 중입니다.'}
-            else:result=capture(event,spool,endpoint)
+            else:
+                # A slow network copy leases only this immutable event, so FIFO
+                # can reclaim other completed recordings without dropping frames.
+                with event_lock(spool,sha256(event)) as locked:
+                    if not locked:
+                        results.append({'event':event.name,'state':'waiting','reason':'기록 정리 작업 후 다시 시도합니다.'})
+                        continue
+                    with event.open('rb'):
+                        result=capture(event,spool,endpoint)
         except Exception as exc:result={'state':'waiting','reason':str(exc)[:250]}
         results.append({'event':event.name,**result})
     write_json(spool/'rlog-status.json',{'checked_utc_s':time.time(),'events':results})

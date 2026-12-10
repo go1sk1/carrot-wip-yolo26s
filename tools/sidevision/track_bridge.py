@@ -80,16 +80,34 @@ def save_configuration(path, value):
     pending.unlink(missing_ok=True)
 
 
+def automatic_policy(path):
+  from .app_updater import read_json
+  try:
+    value=read_json(path,4096)
+    if (value.get('schema')!=1 or type(value.get('enabled')) is not bool
+        or value.get('paused_epoch') is not None and (not isinstance(value['paused_epoch'],str) or len(value['paused_epoch'])>256)):
+      raise ValueError('invalid_automatic_track_policy')
+    return {key:value.get(key) for key in ('schema','enabled','paused_epoch')}
+  except (OSError,ValueError,TypeError,AttributeError):
+    return dict(schema=1,enabled=False,paused_epoch=None)
+
+
 class TrackBridge:
   def __init__(self, root, args):
     self.root, self.args = Path(root), args
     self.path = self.root/'sessions/track-bridge.json'
+    self.auto_path = self.root/'sessions/track-automatic.json'
+    self.auto_policy = automatic_policy(self.auto_path)
+    self.auto_state = dict(phase='waiting',error='')
+    self.auto_next = 0.
     self.hashes, self.config, self.http = None, None, None
     self.tasks, self.queue = [], asyncio.Queue(maxsize=1)
     self.remote, self.remote_at = {}, 0.
     self.pending_disarm, self.command_lock = True, asyncio.Lock()
     self.error, self.sent, self.rejected = '', 0, 0
     self.last_delivery, self.log_errors, self.queue_dropped = None, 0, 0
+    self.last_application_key = None
+    self.event_lock = asyncio.Lock()
     self.event_path = Path(args.output)/'track-events.jsonl' if getattr(args,'output',None) is not None else None
 
   async def record_event(self, kind, **fields):
@@ -97,11 +115,14 @@ class TrackBridge:
       return
     row = dict(schema='sidevision-track-events-v1', kind=kind, jetson_monotonic_s=time.monotonic(), **fields)
     def append():
+      if self.event_path.exists() and self.event_path.stat().st_size>=64*1024**2:
+        self.event_path.rename(self.event_path.with_name(f'track-events.{time.time_ns()}.jsonl'))
       with self.event_path.open('a',encoding='utf-8') as stream:
         stream.write(json.dumps(row,allow_nan=False,separators=(',',':'))+'\n')
         stream.flush()
     try:
-      await asyncio.to_thread(append)
+      async with self.event_lock:
+        await asyncio.to_thread(append)
     except (OSError, ValueError):
       self.log_errors += 1
 
@@ -189,8 +210,15 @@ class TrackBridge:
             self.pending_disarm = False
           self.remote = await self.request('/api/sidevision/track/status')
           self.remote_at, self.error = time.monotonic(), ''
+          application = self.status()['application']
+          key = tuple((application.get(axis,{}).get('sample') or {}).get('sampleMonoTime') for axis in ('lateral','longitudinal'))
+          state = (application.get('available'), *(application.get(axis,{}).get('fresh',False) for axis in ('lateral','longitudinal')), *key)
+          if state != self.last_application_key:
+            self.last_application_key = state
+            await self.record_event('control_application', application=application)
           if not self.paired() or not self.remote.get('armed'):
             self.clear_queue()
+        await self.automatic_step()
       except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
         self.pending_disarm = True
         self.remote = {}
@@ -198,10 +226,60 @@ class TrackBridge:
         self.clear_queue()
       await asyncio.sleep(.5)
 
-  async def command(self, action):
+  async def automatic_step(self):
+    if not self.auto_policy['enabled'] or self.http is None or self.hashes is None:
+      return
+    if not self.remote or time.monotonic()-self.remote_at>1.5:
+      self.auto_state=dict(phase='waiting_connection',error='');return
+    admission=self.remote.get('automatic_admission')
+    if not isinstance(admission,dict):
+      self.auto_state=dict(phase='native_update_required',error='');return
+    epoch=admission.get('vehicle_epoch')
+    paused=self.auto_policy.get('paused_epoch')
+    if paused:
+      if not epoch or epoch==paused or admission.get('arm_ready') is not True:
+        self.auto_state=dict(phase='paused',error='');return
+      self.auto_policy['paused_epoch']=None
+      await asyncio.to_thread(save_configuration,self.auto_path,self.auto_policy)
+    if self.paired() and self.remote.get('armed') is True and not self.pending_disarm:
+      self.auto_state=dict(phase='active',error='');return
+    if time.monotonic()<self.auto_next:
+      return
+    action='arm' if self.paired() else 'pair'
+    if admission.get('arm_ready' if action=='arm' else 'pair_ready') is not True:
+      self.auto_state=dict(phase='waiting_stationary_disengaged',error='');return
+    self.auto_next=time.monotonic()+3.
+    self.auto_state=dict(phase='starting' if action=='arm' else 'pairing',error='')
+    try:
+      await self.command(action,automatic=True)
+      await self.record_event('automatic_session_action',action=action,accepted=True)
+      self.auto_state=dict(phase='active' if action=='arm' else 'waiting_stationary_disengaged',error='')
+    except (aiohttp.ClientError,asyncio.TimeoutError,OSError,ValueError) as error:
+      self.auto_state=dict(phase='waiting_stationary_disengaged',error=str(error)[:180])
+      await self.record_event('automatic_session_action',action=action,accepted=False,error_type=type(error).__name__)
+
+  async def set_automatic(self,enabled):
+    if type(enabled) is not bool:raise ValueError('잘못된 자동 시작 설정입니다.')
+    async with self.command_lock:
+      value=dict(schema=1,enabled=enabled,paused_epoch=None)
+      await asyncio.to_thread(save_configuration,self.auto_path,value)
+      self.auto_policy=value;self.auto_next=0.
+      self.auto_state=dict(phase='waiting_stationary_disengaged' if enabled else 'disabled',error='')
+      await self.record_event('automatic_session_policy',enabled=enabled)
+    return self.status()
+
+  async def command(self, action, *, automatic=False):
     if self.http is None or self.hashes is None:
       raise ValueError(self.error or '트랙 보조 연결이 준비되지 않았습니다.')
     async with self.command_lock:
+      if automatic:
+        admission=self.remote.get('automatic_admission') or {}
+        if (not self.auto_policy['enabled'] or self.auto_policy.get('paused_epoch')
+            or not self.remote or time.monotonic()-self.remote_at>1.5
+            or admission.get('arm_ready' if action=='arm' else 'pair_ready') is not True):
+          raise ValueError('automatic_session_not_admitted')
+        if action=='arm' and self.remote.get('armed') is True and not self.pending_disarm:
+          return self.status()
       if action == 'pair':
         from .cooperative import load_config
         if not await asyncio.to_thread(load_config, self.root, verify_models=True):
@@ -214,10 +292,16 @@ class TrackBridge:
         if self.config is None or not self.paired() or self.pending_disarm:
           raise ValueError('먼저 콤마 연결을 완료해 주세요.')
         await self.remote_command('arm', seconds=None)
+        if self.auto_policy['enabled'] and not automatic:
+          self.auto_policy['paused_epoch']=None
+          await asyncio.to_thread(save_configuration,self.auto_path,self.auto_policy)
       elif action == 'disarm':
         self.pending_disarm = True
         self.remote['armed'] = False
         self.clear_queue()
+        if self.auto_policy['enabled']:
+          self.auto_policy['paused_epoch']=(self.remote.get('automatic_admission') or {}).get('vehicle_epoch') or '@until_next_vehicle_session'
+          await asyncio.to_thread(save_configuration,self.auto_path,self.auto_policy)
         if self.config is not None:
           await self.remote_command('disarm')
         self.pending_disarm = False
@@ -267,6 +351,8 @@ class TrackBridge:
     age = time.monotonic()-self.remote_at
     armed = paired and not self.pending_disarm and self.remote.get('armed') is True
     manual = armed and self.remote.get('manual_session') is True
+    from .control_application import snapshot
+    application = snapshot(self.remote,age,bool(self.remote) and age<=1.5)
     return dict(supported=self.hashes is not None, paired=paired, armed=armed, manual_session=manual,
       connected=bool(self.remote) and age <= 1.5, error=self.error,
       expires_in_s=None if manual else max(0., self.remote.get('expires_in_s', 0.)-age) if armed else 0.,
@@ -276,6 +362,8 @@ class TrackBridge:
       longitudinal_request=armed and self.remote.get('longitudinal_request') is True,
       session_id=self.remote.get('session_id') if paired else None,
       latest_request=self.remote.get('latest_request') if paired else None,
+      automatic=dict(enabled=self.auto_policy['enabled'],**self.auto_state),
+      application=application,
       last_delivery=self.last_delivery,log_errors=self.log_errors,queue_dropped=self.queue_dropped,
       sent=self.sent, rejected=self.rejected)
 

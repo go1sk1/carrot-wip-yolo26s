@@ -1,0 +1,84 @@
+import asyncio
+import copy
+import csv
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from .control_application import SCHEMA, csv_blocks, snapshot
+from .track_ui import add_routes
+
+
+def sample(axis='lateral', stamp=100):
+    return dict(formatVersion=1,scope='lateral_target_after_curvature_limit' if axis=='lateral' else 'longitudinal_target',
+                sessionId='session-a',summarySessionId='session-a',sampleMonoTime=stamp,modelFrameId=10,
+                nativeValue=.01,finalValue=.011,deltaValue=.001,valid=True,applied=True,
+                sourceFrameId=9,sourceTimestampNs=50,requested=True,requestedValue=.002,
+                reason='applied_to_control_target',requestReason='native_turn_lane_assist',
+                lateralAccelerationDelta=.1,observedSeconds=10.,appliedSeconds=2.,peakAbsDelta=.001,
+                sampleCount=1000,appliedSampleCount=200,speedMps=10.)
+
+
+def remote():
+    return dict(armed=True,session_id='session-a',application=dict(schema=SCHEMA,
+        lateral=dict(fresh=True,age_ms=10,sample=sample()),
+        longitudinal=dict(fresh=True,age_ms=10,sample=sample('longitudinal')),
+        vehicle=dict(fresh=True,age_ms=5,valid=True,steeringAngleDeg=2.,aEgo=-.2)))
+
+
+class ApplicationTests(unittest.TestCase):
+    def test_no_telemetry_is_unknown_and_does_not_invent_zero_intervention(self):
+        self.assertFalse(snapshot({},0.,True)['available'])
+        value=snapshot(remote(),0.,False)
+        self.assertFalse(value['available']);self.assertNotIn('lateral',value)
+
+    def test_display_age_includes_transport_cache_and_rejects_old_session(self):
+        source=remote();before=copy.deepcopy(source)
+        self.assertTrue(snapshot(source,.2,True)['lateral']['fresh'])
+        self.assertFalse(snapshot(source,.8,True)['lateral']['fresh'])
+        source['session_id']='other'
+        self.assertFalse(snapshot(source,0.,True)['lateral']['fresh'])
+        source['armed']=False
+        self.assertFalse(snapshot(source,0.,True)['lateral']['fresh'])
+        self.assertEqual(before['application']['lateral']['age_ms'],10)
+        self.assertEqual(source['application']['lateral']['age_ms'],10)
+
+    def test_csv_deduplicates_unchanged_axis_and_preserves_clock_and_delta(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p=Path(folder)/'track-events.jsonl';app=snapshot(remote(),0.,True)
+            second=copy.deepcopy(app);second['lateral']['sample']['sampleMonoTime']=101
+            records=[dict(kind='session_command',action='arm'),dict(kind='control_application',application=app),
+                     dict(kind='control_application',application=second)]
+            p.write_text(''.join(json.dumps(r)+'\n' for r in records)+'{"partial":',encoding='utf-8')
+            data=b''.join(csv_blocks(p)).decode('utf-8-sig')
+            rows=list(csv.DictReader(io.StringIO(data)))
+            self.assertEqual(len(rows),3)
+            self.assertEqual(rows[-1]['sampleMonoTime'],'101')
+            self.assertEqual(rows[0]['deltaValue'],'0.001')
+            self.assertEqual(rows[0]['sourceFrameId'],'9')
+            self.assertEqual(rows[0]['scope'],'lateral_target_after_curvature_limit')
+            self.assertNotIn('token',data)
+
+    def test_download_is_read_only_and_ignores_path_parameters(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as folder:
+                p=Path(folder)/'track-events.jsonl'
+                p.write_text(json.dumps(dict(kind='control_application',application=snapshot(remote(),0.,True)))+'\n')
+                bridge=SimpleNamespace(event_path=p,status=lambda:{'armed':False})
+                app=web.Application();add_routes(app,bridge)
+                async with TestClient(TestServer(app)) as client:
+                    response=await client.get('/api/track/applications.csv?path=/etc/shadow')
+                    self.assertEqual(response.status,200)
+                    self.assertEqual(response.headers['X-Recording-Scope'],'viewer-observed-control-samples')
+                    self.assertIn('deltaValue',await response.text())
+                    self.assertEqual((await client.post('/api/track/applications.csv')).status,405)
+        asyncio.run(run())
+
+
+if __name__=='__main__':unittest.main()
