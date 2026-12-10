@@ -8,7 +8,7 @@ import argparse
 import asyncio
 import base64
 from contextlib import suppress
-from datetime import datetime, UTC
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import json
@@ -211,7 +211,7 @@ def launch(root, bridge_path):
 
   live.Observer.__init__, live.Observer.run = initialize, run
   models = root/'models'
-  output = root/'sessions'/(datetime.now(UTC).strftime('%Y%m%dT%H%M%S')+'-track-'+uuid.uuid4().hex[:8])
+  output = root/'sessions'/(datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')+'-track-'+uuid.uuid4().hex[:8])  # noqa: UP017 -- Jetson Python 3.10
   sys.argv = ['sidevision-track', '--engine', str(models/'yolo26s-fp16.plan'), '--metadata', str(models/'model-meta.json'),
     '--profile', str(models/'profile.json'), '--road-engine', str(models/'yolop-fp16.plan'), '--installation-root', str(root),
     '--review-spool', str(root/'candidates'), '--output', str(output), '--duration', '86400', '--max-fps', '0', '--max-mb', '128',

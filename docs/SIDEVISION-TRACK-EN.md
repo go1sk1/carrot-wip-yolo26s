@@ -22,6 +22,12 @@ vehicle limits or closed-loop driving evidence. Grade, occlusion and perception 
 
 ## Installation and activation
 
+Viewer 2026.12.10.2 adds pairing, a ten-minute session start and stop in Settings > Track assistance. Update comma through its existing
+Carrot Web Git Pull first, then install the signed app update in the existing Jetson viewer. Pairing keys stay between devices and are
+not exposed to the browser. Pair/start requires fresh, stopped and disengaged vehicle signals with ignition on; a PC/offroad connection
+can install the app and inspect status but cannot authorize a test session. Updating/restarting the observer disarms the old session.
+With this viewer version the manual file-copy procedure below is optional; the same model/scheduling prerequisites and limits apply.
+
 Apply the full research checkout to comma while stopped/disengaged, rebuild cereal bindings using the existing project build process,
 and restart. Updating the schema while retaining old binaries is insufficient. Keep the installed CD210 native host, signed Sidevision
 app updater, verified YOLO engines and CD210-priority cooperative schedule on Jetson. No new model inference worker is created.

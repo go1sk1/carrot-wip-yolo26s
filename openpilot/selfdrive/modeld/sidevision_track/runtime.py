@@ -46,7 +46,10 @@ def atomic_json(path, value):
 
 
 def configuration(path=CONFIG):
-  value = read_json(path, 4096)
+  return validate_configuration(read_json(path, 4096))
+
+
+def validate_configuration(value):
   if not isinstance(value, dict) or value.get('schema') != 1 or type(value.get('enabled')) is not bool:
     raise ValueError('invalid_configuration')
   token = value.get('token')

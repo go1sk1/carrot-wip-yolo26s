@@ -4,12 +4,14 @@ from contextlib import suppress
 import hmac
 from ipaddress import IPv4Address
 import json
+import re
 
 from aiohttp import web
 
 from openpilot.common.sidevision_viewer import USB_NETWORK
 from openpilot.selfdrive.modeld.sidevision_track.ingress import Ingress
-from openpilot.selfdrive.modeld.sidevision_track.runtime import MAX_BYTES, SourceCache, clock_ns, read_json
+from openpilot.selfdrive.modeld.sidevision_track.runtime import MAX_BYTES, SourceCache, clock_ns, config_id, configuration, read_json
+from openpilot.selfdrive.modeld.sidevision_track.session import Sessions, authenticate, stationary_facts
 
 
 def is_usb_peer(remote, local):
@@ -38,7 +40,9 @@ async def collect(ingress):
             compact = {'frameId': int(value.frameId), 'timestampEof': int(value.timestampEof), 'sensor': str(value.sensor)}
           elif service == 'modelV2':
             compact = {'frameId': int(value.frameId), 'timestampEof': int(value.timestampEof),
-                           'position': {k: list(getattr(value.position, k)) for k in ('x', 'y', 'z')}}
+                           'position': {k: list(getattr(value.position, k)) for k in ('x', 'y', 'z')},
+                           'track': {key: getattr(value.sidevisionTrack, key) for key in
+                             ('active', 'lateralActive', 'longitudinalActive', 'reason', 'decisionMonoTime', 'validUntilNs')}}
           else:
             compact = {'calStatus': str(value.calStatus), 'rpyCalib': list(value.rpyCalib), 'height': list(value.height)}
           ingress.cache.add(service, int(sm.logMonoTime[service]), bool(sm.valid[service]), compact)
@@ -95,20 +99,98 @@ async def observation(request):
 async def status(request):
   ingress = request.app['sidevision_track_ingress']
   now_ns = clock_ns()
+  result = {'armed': False, 'configured': False, 'control_request': False}
+  try:
+    config = configuration(ingress.config_path)
+    result.update(configured=config['enabled'], config_id=config_id(config))
+  except (OSError, ValueError, TypeError):
+    pass
   try:
     _, arm = ingress.session(now_ns)
-    result = {'armed': True, 'expires_in_s': max(0., (arm['expires_ns']-now_ns)/1e9), 'source_age_ms': None}
+    result.update(armed=True, expires_in_s=max(0., (arm['expires_ns']-now_ns)/1e9), source_age_ms=None)
     try:
       observation = read_json(ingress.runtime/'observation.json')
       result['source_age_ms'] = (now_ns-observation['timestamp_ns'])/1e6
     except (OSError, ValueError, KeyError, TypeError):
       pass
+    newest = next(reversed(ingress.cache.models.values()), None)
+    if newest and newest['valid'] and 0 <= now_ns-newest['mono_ns'] <= 200_000_000:
+      track = newest['value'].get('track', {})
+      if track.get('active') and now_ns < track.get('validUntilNs', 0):
+        result.update(control_request=True, lateral_request=track.get('lateralActive', False),
+                      longitudinal_request=track.get('longitudinalActive', False), request_reason=track.get('reason', ''))
   except (OSError, ValueError, KeyError, TypeError):
-    result = {'armed': False}
-  return web.json_response(dict(mode='closed-track-research', reason=ingress.reason, **result), headers={'Cache-Control': 'no-store'})
+    pass
+  return web.json_response(dict(protocol='sidevision-track-session-v1', mode='closed-track-research', reason=ingress.reason, **result),
+                           headers={'Cache-Control': 'no-store'})
+
+
+async def parked(request):
+  # Use the same serialized broker read as the maintenance endpoint. Do not
+  # accept the Jetson/browser's claim that the car is stopped or disengaged.
+  from .sidevision_maintenance import poll_snapshot
+  broker = request.app.get('realtime_broker')
+  lock = request.app.get('realtime_broker_poll_lock')
+  if broker is None or lock is None:
+    raise ValueError('fresh_vehicle_state_required')
+  async with lock:
+    task = asyncio.create_task(asyncio.to_thread(poll_snapshot, broker, '0'*32))
+    try:
+      facts = await asyncio.shield(task)
+    except asyncio.CancelledError:
+      try:
+        await task
+      finally:
+        raise
+  stationary_facts(facts)
+
+
+async def command(request):
+  local = request.transport.get_extra_info('sockname') if request.transport else None
+  if not is_usb_peer(request.remote, local[0] if local else None):
+    raise web.HTTPForbidden(text='Private USB link required')
+  if request.content_type != 'application/json':
+    raise web.HTTPBadRequest(text='JSON required')
+  ingress = request.app['sidevision_track_ingress']
+  try:
+    async def body():
+      raw = bytearray()
+      async for block in request.content.iter_chunked(1024):
+        raw.extend(block)
+        if len(raw) > 4096:
+          raise ValueError('oversized_command')
+      return json.loads(raw)
+    packet = await asyncio.wait_for(body(), .5)
+    if (not isinstance(packet, dict) or packet.get('schema') != 1 or
+        not isinstance(packet.get('nonce'), str) or not re.fullmatch('[0-9a-f]{32}', packet['nonce'])):
+      raise ValueError('invalid_session_command')
+    action = packet.get('action')
+    keys = {'schema', 'nonce', 'action'} | ({'perception_sha256'} if action == 'pair' else {'seconds'} if action == 'arm' else set())
+    if action not in ('pair', 'arm', 'disarm') or set(packet) != keys:
+      raise ValueError('invalid_session_command')
+    sessions = Sessions(ingress)
+    if action != 'pair':
+      authenticate(configuration(ingress.config_path), request.headers.get('Authorization', '').removeprefix('Bearer '))
+    if action in ('pair', 'arm'):
+      await parked(request)
+    result = {'protocol': 'sidevision-track-session-v1', 'nonce': packet['nonce'], 'ok': True}
+    if action == 'pair':
+      result['configuration'] = sessions.pair(packet['perception_sha256'])
+    elif action == 'arm':
+      arm = sessions.arm(request.headers.get('Authorization', '').removeprefix('Bearer '), packet['seconds'], clock_ns())
+      result['duration_s'] = (arm['expires_ns']-arm['issued_ns'])/1e9
+    else:
+      sessions.disarm()
+    return web.json_response(result, headers={'Cache-Control': 'no-store'})
+  except PermissionError:
+    raise web.HTTPForbidden(text='Invalid pairing key') from None
+  except (TimeoutError, OSError, ValueError, TypeError, KeyError):
+    return web.json_response({'ok': False, 'error': '정차·주행보조 해제 상태와 연결을 확인해 주세요.'}, status=400,
+                             headers={'Cache-Control': 'no-store'})
 
 
 def register(app):
   app.cleanup_ctx.append(lifecycle)
   app.router.add_post('/api/sidevision/track/observation', observation)
   app.router.add_get('/api/sidevision/track/status', status)
+  app.router.add_post('/api/sidevision/track/session', command)
