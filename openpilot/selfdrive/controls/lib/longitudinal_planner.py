@@ -431,15 +431,21 @@ class LongitudinalPlanner:
     # Apply after mode selection, coasting and other assistants, including ACC.
     # Existing model/radar braking, stopping and vehicle/Panda gates retain priority.
     native = self.output_a_target
-    self.output_a_target, applied = self.sidevision_track.apply(native, sm['modelV2'], sm['carState'], track_clock_ns(),
+    track_now = track_clock_ns()
+    track_healthy = sm.all_checks(['modelV2', 'carState', 'carControl', 'selfdriveState', 'controlsState'])
+    self.output_a_target, applied = self.sidevision_track.apply(native, sm['modelV2'], sm['carState'], track_now,
       active=not reset_state and self.CP.openpilotLongitudinalControl and sm['carControl'].longActive,
-      healthy=sm.all_checks(['modelV2', 'carState', 'carControl', 'selfdriveState', 'controlsState']), dt=self.dt)
+      healthy=track_healthy, dt=self.dt)
     if applied:
       self.coasting_target = 0.
       self.coasting.reset()
       self.a_desired = min(self.a_desired, self.output_a_target)
       self.output_v_target_now = min(self.output_v_target_now, max(0., sm['carState'].vEgo+self.output_a_target*self.dt))
       self.output_j_target_now = min(self.output_j_target_now, (self.output_a_target-native)/self.dt)
+    self.sidevision_track.application.capture(sm['modelV2'], sm['carState'], track_now, before=native, after=self.output_a_target,
+      requested_active=sm['modelV2'].sidevisionTrack.longitudinalActive, requested_value=sm['modelV2'].sidevisionTrack.accelerationLimit,
+      active=not reset_state and self.CP.openpilotLongitudinalControl and sm['carControl'].longActive, healthy=track_healthy,
+      dt=self.dt, unavailable_reason='native_longitudinal_unavailable' if not self.CP.openpilotLongitudinalControl else 'native_control_inactive')
 
   def apply_signal_stop_prepare(self, sm, carrot, reset_state, now=None):
     from openpilot.selfdrive.carrot.signal_stop_prepare import prepare_lead_blocked
@@ -558,6 +564,7 @@ class LongitudinalPlanner:
     longitudinalPlan.fcw = self.fcw
 
     longitudinalPlan.aTarget = float(self.output_a_target)
+    longitudinalPlan.sidevisionApplication = self.sidevision_track.application.value
     longitudinalPlan.aTargetBase = float(self.output_a_target_base)
     longitudinalPlan.leadPreviewSeconds = float(self.lead_preview)
     longitudinalPlan.leadPreviewActionTime = float(self.lead_preview_action_time)

@@ -17,7 +17,7 @@ class TrackHook:
 
   def update(self, model, sm, model_valid, now_ns=None):
     now_ns = clock_ns() if now_ns is None else now_ns
-    decision, expiry = Decision(reason='not_configured'), 0
+    decision, expiry, session_id = Decision(reason='not_configured'), 0, ''
     try:
       if now_ns >= self.next_refresh:
         self.next_refresh = now_ns+1_000_000_000
@@ -28,6 +28,7 @@ class TrackHook:
       arm = read_json(self.runtime/'arm.json', 4096)
       if not armed(self.config, arm, now_ns, self.boot_id):
         raise ValueError('session_not_armed')
+      session_id = arm['epoch']
       packet = read_json(self.runtime/'observation.json')
       if packet['epoch'] != arm['epoch'] or packet['config_id'] != config_id(self.config):
         raise ValueError('session_identity_mismatch')
@@ -46,6 +47,7 @@ class TrackHook:
       self.policy.reset()
       decision = Decision(reason='not_configured' if isinstance(exc, FileNotFoundError) else str(exc)[:100])
     track = model.sidevisionTrack
+    track.sessionId = session_id
     track.active = decision.acceleration_limit is not None or decision.curvature_delta != 0.
     track.lateralActive = decision.curvature_delta != 0.
     track.longitudinalActive = decision.acceleration_limit is not None

@@ -1,4 +1,5 @@
 """Final planner/controller consumers, before the existing vehicle/Panda limits."""
+from .application import ApplicationMetrics
 from .runtime import MAX_AGE_NS, MAX_DECEL, MAX_LAT_ACCEL, finite
 
 
@@ -14,6 +15,7 @@ def allowed(model, cs, now_ns, *, active, healthy):
 class LateralAssist:
   def __init__(self):
     self.delta = 0.
+    self.application = ApplicationMetrics('lateral')
 
   def apply(self, native, model, cs, now_ns, *, active, healthy, dt):
     track = model.sidevisionTrack
@@ -33,6 +35,7 @@ class LateralAssist:
 class LongitudinalAssist:
   def __init__(self):
     self.previous = None
+    self.application = ApplicationMetrics('longitudinal')
 
   def apply(self, native, model, cs, now_ns, *, active, healthy, dt):
     track = model.sidevisionTrack

@@ -16,7 +16,7 @@ Releasing its cap returns acceleration to the native planner.
 
 There is no separate minimum/maximum speed gate or default session timer. Stationary input is supported. Driver pedal/steering input,
 disengagement, invalid calibration/messages, observations older than 200 ms and USB loss remove the correction. Start a session while
-stopped and disengaged; it lasts until manual stop, with no automatic restart after USB loss or observer restart. It is bound to this boot
+stopped and disengaged; it lasts until manual stop. With the optional viewer 2026.12.11.2 automatic policy, USB loss/restart first disarms; a new session requires freshly verified stationary, disengaged vehicle signals. It is bound to this boot
 and the exact engine/profile identities. Session lifetime is independent of recording duration. Native vehicle conditions and speed-scaled correction bounds still apply.
 The ground-plane estimate is a weak monocular cue, not depth ground truth. These software bounds are not validated physical
 vehicle limits or closed-loop driving evidence. Grade, occlusion and perception errors still require separate track evaluation.
@@ -26,7 +26,7 @@ vehicle limits or closed-loop driving evidence. Grade, occlusion and perception 
 Viewer 2026.12.10.3 provides pairing and manual start/stop in Settings > Track assistance. Update comma through its existing
 Carrot Web Git Pull first, then install the signed app update in the existing Jetson viewer. Pairing keys stay between devices and are
 not exposed to the browser. Pairing also works offroad with a PC connection; starting assistance requires fresh, stopped and disengaged
-vehicle signals with ignition on. Updating/restarting the observer disarms the old session.
+vehicle signals with ignition on. Updating/restarting the observer disarms the old session. Optional automatic pairing/arming rechecks current native admission; it never engages vehicle controls. Manual stop pauses automatic rearming for that vehicle route/boot epoch, including app restarts.
 With this viewer version the manual file-copy procedure below is optional; the same model/scheduling prerequisites and limits apply.
 
 Apply the full research checkout to comma while stopped/disengaged, rebuild cereal bindings using the existing project build process,
@@ -68,7 +68,24 @@ Original closed rlog segments are copied once per route/segment and preserve the
 snapshot carries its own timestamp and validity; it is not declared simultaneous with the camera frame. Session commands and
 observation delivery outcomes are written to `sessions/<run>/track-events.jsonl` without pairing keys.
 
-Continuous ZIPs remain in `candidates`, with original log ZIPs in `candidates/rlogs`; verified USB copies do not automatically
-delete continuous local originals. Storage failures/backlog are reported with missing-frame counts. Frames not inferred because
-of GPU priority or video loss are counted separately. Read-only `/replay` displays recorded objects/masks and the calibrated blue
+Continuous ZIPs use `candidates`, with original log ZIPs in `candidates/rlogs`. With the explicit storage policy, complete USB copies are hash/content/coverage verified and flushed before local retirement; rlogs shared by remaining local candidates are deferred. Storage failures/backlog are reported with missing-frame counts. Frames not inferred because
+of GPU priority or video loss are counted separately. `/replay` displays recorded objects/masks and the calibrated blue
 native path with seek/play controls; it cannot engage or command a vehicle. Historical observation clips do not establish actual assistance effects.
+
+
+## Controller-confirmed target contributions and retention (2026.12.11.2)
+
+`controlsState.sidevisionApplication` compares the native and assisted curvature through the same existing limiter and previous target.
+`longitudinalPlan.sidevisionApplication` records the acceleration target immediately before/after the assistant. Both preserve source and
+consumer frame IDs/clocks, session identity, applied status/reason, observed/applied duration and peak absolute contribution. The display
+shows curvature delta, its speed-squared lateral-acceleration equivalent, and acceleration-target delta. These are control targets, not
+counterfactual physical forces or a claim that measured steering/acceleration was caused solely by YOLO. Native calculations and limits remain.
+
+The status API reads original consumer publications. Missing/stale values are unknown, never fabricated zero effects. Viewer-observed samples
+are journaled/exported as CSV; the original rlog retains full-rate messages. Large journals rotate into closed chunks for verified USB copy
+and FIFO retention. Historical observation recordings without these fields remain explicitly unverified.
+
+The storage policy optionally retires locally after complete verified USB copies and reclaims oldest completed recordings when the reserve
+plus pending-write headroom is reached. The top of Settings/Update shows the reason, released bytes and remaining space. Models, settings,
+active writes and unrelated files are excluded. Explicit playback deletion checks origin and exact archive digest, then removes the selected
+local candidate and unshared supplements after confirmation. It never removes the USB copy or comma's original files.

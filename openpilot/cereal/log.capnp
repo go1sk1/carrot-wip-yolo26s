@@ -855,6 +855,38 @@ struct SelfdriveState {
   }
 }
 
+# Published at the real consumers. Delta is a target contribution, not physical-force attribution.
+struct SidevisionApplication {
+  formatVersion @0 :UInt16;
+  scope @1 :Text;
+  sessionId @2 :Text;
+  summarySessionId @3 :Text;
+  sampleMonoTime @4 :UInt64;
+  modelFrameId @5 :UInt32;
+  modelTimestampNs @6 :UInt64;
+  sourceFrameId @7 :UInt32;
+  sourceTimestampNs @8 :UInt64;
+  decisionMonoTime @9 :UInt64;
+  requested @10 :Bool;
+  requestedValue @11 :Float64;
+  valid @12 :Bool;
+  nativeValue @13 :Float64;
+  finalValue @14 :Float64;
+  deltaValue @15 :Float64;
+  applied @16 :Bool;
+  reason @17 :Text;
+  requestReason @18 :Text;
+  speedMps @19 :Float64;
+  lateralAccelerationDelta @20 :Float64;
+  sampleCount @21 :UInt64;
+  appliedSampleCount @22 :UInt64;
+  observedSeconds @23 :Float64;
+  appliedSeconds @24 :Float64;
+  peakAbsDelta @25 :Float64;
+  nativeControlActive @26 :Bool;
+  sourceHealthy @27 :Bool;
+}
+
 struct ControlsState @0x97ff69c53601abf1 {
   longitudinalPlanMonoTime @28 :UInt64;
   lateralPlanMonoTime @50 :UInt64;
@@ -868,6 +900,7 @@ struct ControlsState @0x97ff69c53601abf1 {
   forceDecel @51 :Bool;
 
   activeLaneLine @67 : Bool;
+  sidevisionApplication @68 :SidevisionApplication;
 
   lateralControlState :union {
     pidState @53 :LateralPIDState;
@@ -1068,6 +1101,7 @@ struct ModelDataV2 {
     decisionMonoTime @7 :UInt64;
     validUntilNs @8 :UInt64;
     reason @9 :Text;
+    sessionId @10 :Text; # Explicit boot-bound arm epoch; empty outside an armed session.
   }
 
   lateralPlannerSolutionDEPRECATED @25: Deprecated.LateralPlannerSolution;
@@ -1296,6 +1330,7 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
   signalDetectionSuspended @64 :Bool; # fresh vNavi motorway/urban expressway classification
   signalObservationColor @65 :UInt8; # helper current evidence: 0 unknown, 1 red, 2 green, 3 mixed
   signalAssistAction @66 :UInt8; # actual helper action: 0 none, 1 departure veto, 2 preparation, 3 confirmed green transition
+  sidevisionApplication @67 :SidevisionApplication;
 
   solverExecutionTime @35 :Float32;
 

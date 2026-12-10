@@ -4,12 +4,16 @@ from contextlib import suppress
 import hmac
 from ipaddress import IPv4Address
 import json
+import math
 import re
+import time
 
 from aiohttp import web
 
 from openpilot.common.sidevision_viewer import USB_NETWORK
 from openpilot.selfdrive.modeld.sidevision_track.ingress import Ingress
+from openpilot.selfdrive.modeld.sidevision_track.application import ApplicationCache
+from openpilot.selfdrive.modeld.sidevision_track.automatic import AutomaticAdmission
 from openpilot.selfdrive.modeld.sidevision_track.runtime import MAX_BYTES, SourceCache, clock_ns, config_id, configuration, read_json
 from openpilot.selfdrive.modeld.sidevision_track.session import Sessions, authenticate, pairing_facts, stationary_facts
 
@@ -25,18 +29,42 @@ def is_usb_peer(remote, local):
 
 async def collect(ingress):
   sm = None
+  next_session_check = 0
   while True:
     try:
-      ingress.session(clock_ns())
+      now = clock_ns()
+      if now >= next_session_check:
+        next_session_check = now+100_000_000
+        try:
+          ingress.session(now)
+        except (OSError, ValueError, TypeError):
+          if ingress.reason != 'session_not_armed':
+            ingress.invalidate('session_not_armed')
       if sm is None:
         from openpilot.cereal import messaging
-        sm = messaging.SubMaster(['roadCameraState', 'modelV2', 'liveCalibration'])
+        sm = messaging.SubMaster(['roadCameraState', 'modelV2', 'liveCalibration', 'controlsState', 'longitudinalPlan', 'carState', 'carControl', 'selfdriveState'])
         ingress.cache = SourceCache()
       sm.update(0)
-      for service in ('roadCameraState', 'modelV2', 'liveCalibration'):
+      for service in ('roadCameraState', 'modelV2', 'liveCalibration', 'controlsState', 'longitudinalPlan', 'carState', 'carControl', 'selfdriveState'):
         if sm.updated[service]:
           value = sm[service]
-          if service == 'roadCameraState':
+          if service in ('carState', 'carControl', 'selfdriveState'):
+            from .sidevision_maintenance import FIELDS
+            values = {key:getattr(value,key) for key in FIELDS[service] if key not in ('gearShifter', 'standstill')}
+            received_ns = clock_ns()-int(max(0.,time.monotonic()-sm.recv_time[service])*1e9)
+            ingress.automatic.add(service, sm.logMonoTime[service], received_ns, sm.valid[service], sm.alive[service], values)
+          if service in ('controlsState', 'longitudinalPlan'):
+            ingress.application.add('lateral' if service == 'controlsState' else 'longitudinal',
+                                    sm.logMonoTime[service], sm.valid[service], value.sidevisionApplication.to_dict())
+            continue
+          elif service == 'carState':
+            values = {key:float(getattr(value,key)) for key in ('vEgo', 'aEgo', 'steeringAngleDeg')}
+            ingress.application.vehicle = {'mono_ns':int(sm.logMonoTime[service]), 'valid':bool(sm.valid[service]),
+              **{key:v if math.isfinite(v) else None for key,v in values.items()}}
+            continue
+          elif service in ('carControl', 'selfdriveState'):
+            continue
+          elif service == 'roadCameraState':
             compact = {'frameId': int(value.frameId), 'timestampEof': int(value.timestampEof), 'sensor': str(value.sensor)}
           elif service == 'modelV2':
             compact = {'frameId': int(value.frameId), 'timestampEof': int(value.timestampEof),
@@ -56,6 +84,8 @@ async def collect(ingress):
 
 async def lifecycle(app):
   ingress = Ingress()
+  ingress.application = ApplicationCache()
+  ingress.automatic = AutomaticAdmission()
   app['sidevision_track_ingress'] = ingress
   task = asyncio.create_task(collect(ingress))
   yield
@@ -99,6 +129,13 @@ async def status(request):
   ingress = request.app['sidevision_track_ingress']
   now_ns = clock_ns()
   result = {'armed': False, 'configured': False, 'control_request': False}
+  result['application'] = (getattr(ingress, 'application', None) or ApplicationCache()).snapshot(now_ns)
+  params = request.app.get('params') or getattr(request.app.get('realtime_broker'), 'params', None)
+  device = {'is_offroad':params.get_bool('IsOffroad'), 'is_onroad':params.get_bool('IsOnroad')} if params is not None else {}
+  route = params.get('CurrentRoute') if params is not None and device.get('is_onroad') else None
+  if isinstance(route,bytes):route=route.decode('utf-8',errors='replace')
+  epoch = ingress.boot_id+':'+route if isinstance(route,str) and 0<len(route)<=128 else None
+  result['automatic_admission'] = (getattr(ingress, 'automatic', None) or AutomaticAdmission()).snapshot(now_ns, device, epoch)
   try:
     config = configuration(ingress.config_path)
     result.update(configured=config['enabled'], config_id=config_id(config))

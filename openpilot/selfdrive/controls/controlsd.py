@@ -93,7 +93,7 @@ class Controls:
 
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
-    
+
     self.side_state = {
         "left":  {"main": {"dRel": None, "lat": None}, "sub": {"dRel": None, "lat": None}},
         "right": {"main": {"dRel": None, "lat": None}, "sub": {"dRel": None, "lat": None}},
@@ -202,7 +202,7 @@ class Controls:
       steer_actuator_delay = self.params.get_float("SteerActuatorDelay") * 0.01
       if steer_actuator_delay == 0.0:
         steer_actuator_delay = self.sm['liveDelay'].lateralDelay
-    
+
     def smooth_value(val, prev_val, tau):
       alpha = 1 - np.exp(-DT_CTRL / tau) if tau > 0 else 1
       return alpha * val + (1 - alpha) * prev_val
@@ -230,9 +230,16 @@ class Controls:
       laneless_tau = laneless_curvature_smooth_tau(CS.vEgo, target_curvature, self.desired_curvature)
       new_desired_curvature = smooth_value(target_curvature, self.desired_curvature, laneless_tau)
 
-    new_desired_curvature = self.sidevision_track.apply(new_desired_curvature, model_v2, CS, track_clock_ns(),
-      active=CC.latActive, healthy=self.sm.all_checks(['modelV2', 'carState', 'selfdriveState']), dt=DT_CTRL)
+    native_target_curvature = new_desired_curvature
+    track_now = track_clock_ns()
+    track_healthy = self.sm.all_checks(['modelV2', 'carState', 'selfdriveState'])
+    new_desired_curvature = self.sidevision_track.apply(new_desired_curvature, model_v2, CS, track_now,
+      active=CC.latActive, healthy=track_healthy, dt=DT_CTRL)
+    native_limited_curvature, _ = clip_curvature(CS.vEgo, self.desired_curvature, native_target_curvature, lp.roll)
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
+    self.sidevision_track.application.capture(model_v2, CS, track_now, before=native_limited_curvature, after=self.desired_curvature,
+      requested_active=model_v2.sidevisionTrack.lateralActive, requested_value=model_v2.sidevisionTrack.curvatureDelta,
+      active=CC.latActive, healthy=track_healthy, dt=DT_CTRL)
 
     actuators.curvature = float(self.desired_curvature)
 
@@ -467,6 +474,7 @@ class Controls:
     cs.longitudinalPlanMonoTime = self.sm.logMonoTime['longitudinalPlan']
     cs.lateralPlanMonoTime = self.sm.logMonoTime['modelV2']
     cs.desiredCurvature = self.desired_curvature
+    cs.sidevisionApplication = self.sidevision_track.application.value
     cs.longControlState = self.LoC.long_control_state
     cs.upAccelCmd = float(self.LoC.pid.p)
     cs.uiAccelCmd = float(self.LoC.pid.i)
