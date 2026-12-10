@@ -9,6 +9,7 @@ for(const [,id] of html.matchAll(/id="([^"]+)"/g)){
 }
 let disconnected=false;
 let track={supported:true,connected:true,paired:false,armed:false,error:'',expires_in_s:0,control_request:false};
+let update={installed:version,available:false};
 const ctx={document:{getElementById:id=>{assert(elements.has(id),id);return elements.get(id)},createElement:()=>({}),addEventListener(){}},
  performance:{now:()=>100},AbortController,AbortSignal,URL,Image:class{async decode(){}},console,
  location:{href:'http://192.168.55.55:8787/',hash:'',replace(){},assign(){}},history:{},
@@ -21,10 +22,10 @@ const ctx={document:{getElementById:id=>{assert(elements.has(id),id);return elem
   if(options.method==='POST'){
    const data=JSON.parse(options.body);posts.push({url,data});assert.equal(url,'/api/track');
    if(data.action==='pair')track={...track,paired:true,armed:false};
-   if(data.action==='arm')track={...track,armed:true,expires_in_s:600};
+   if(data.action==='arm')track={...track,armed:true,manual_session:true,expires_in_s:null};
    if(data.action==='disarm')track={...track,armed:false,control_request:false};
   }
-  const data=url==='/api/track'?track:url==='/api/update'?{installed:version,available:false}:url==='/api/cutin-observer'?{enabled:false}:{};
+  const data=url==='/api/track'?track:url==='/api/update'?update:url==='/api/cutin-observer'?{enabled:false}:{};
   return{ok:true,json:async()=>({...data})};
  }};
 vm.createContext(ctx);vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],ctx);
@@ -35,13 +36,26 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id),check=s=>checks.push(
  await run("trackAction('pair')");assert.deepEqual(posts,[{url:'/api/track',data:{action:'pair'}}]);
  assert.equal(track.armed,false);assert(!e('trackArm').disabled);assert.match(e('trackAction').textContent,/아직 시작하지/);check('pairing does not start a session');
  await run("trackAction('arm')");assert.deepEqual(posts.at(-1),{url:'/api/track',data:{action:'arm'}});
- assert.match(e('trackBadge').textContent,/시험 세션/);assert.doesNotMatch(e('trackBadge').textContent,/보정 요청 중/);
- assert.match(e('trackStatus').textContent,/600초.*요청 대기/);check('armed session is distinguished from a correction request');
+ assert.match(e('trackBadge').textContent,/보조 세션/);assert.doesNotMatch(e('trackBadge').textContent,/보정 요청 중/);
+ assert.match(e('trackStatus').textContent,/수동 종료까지.*요청 대기/);assert.doesNotMatch(e('trackStatus').textContent,/초 남음/);
+ check('manual session has no countdown and remains distinct from a correction request');
  track={...track,control_request:true,lateral_request:true,longitudinal_request:true};await run('trackStatus()');
  assert.match(e('trackBadge').textContent,/보정 요청 중/);assert.match(e('trackStatus').textContent,/조향·감속/);check('fresh comma request status labels both axes');
  await run("trackAction('disarm')");assert.deepEqual(posts.at(-1),{url:'/api/track',data:{action:'disarm'}});
  assert.match(e('trackBadge').textContent,/꺼짐/);check('stop is an explicit fixed command');
  disconnected=true;await run('trackStatus()');assert(e('trackArm').disabled);assert.match(e('trackBadge').textContent,/꺼짐/);check('lost status cannot claim an active session');
  assert.equal(posts.length,3);assert(!html.includes('Bearer '));check('browser never receives a pairing key or token header');
+ disconnected=false;
+ update={installed:version,available:false,last_result:{state:'complete',version,time:200},
+  operation:{action:'update',state:'failed',time:100,error_code:'verification_failed',error:'old verification failure'},
+  check:{checked_at:100,error:'old verification failure'}};
+ await run('updateStatus()');assert.equal(e('updateActionStatus').dataset.state,'complete');
+ assert.doesNotMatch(e('updateDetail').textContent,/old verification failure/);check('verified later success supersedes a stale failure notice');
+ update.operation={...update.operation,time:300,error:'new verification failure'};
+ update.check={checked_at:300,error:'new verification failure'};
+ await run('updateStatus()');assert.equal(e('updateActionStatus').dataset.state,'failed');
+ assert.match(e('updateDetail').textContent,/new verification failure/);check('a newer verification failure stays visible');
+ assert.match(html,/별도의 속도 상한/);assert.match(html,/보조 세션 시간은 녹화 시간과 별개/);
+ check('page explains session duration and absence of an added speed cap');
  console.log(JSON.stringify({passed:true,cases:checks.length,checks,real_device:false}));
 })().catch(e=>{console.error(e);process.exitCode=1});

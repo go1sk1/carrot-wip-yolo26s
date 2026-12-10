@@ -16,7 +16,7 @@ from pathlib import Path
 import aiohttp
 
 SCHEMA = 'sidevision-track-observation-v1'
-PROTOCOL = 'sidevision-track-session-v1'
+PROTOCOL = 'sidevision-track-session-v2'
 ORIGIN = 'http://192.168.60.1:7000'
 
 
@@ -123,7 +123,20 @@ class TrackBridge:
       if response.status == 404:
         raise ValueError('콤마 당근웹에서 Git Pull 후 재시작해 주세요. 트랙 보조 API가 필요합니다.')
       if response.status != 200:
-        raise ValueError('콤마가 요청을 거부했습니다. 정차·주행보조 해제와 연결 상태를 확인해 주세요.')
+        try:
+          failure = json.loads(raw)
+        except (ValueError, UnicodeError):
+          failure = {}
+        messages = {
+          'vehicle_ignition_required': '차량 신호가 없습니다. 차량에 연결하고 시동을 켠 뒤 정차·주행보조 해제 상태에서 보조를 시작하세요.',
+          'fresh_vehicle_state_required': '최신 차량 신호를 확인할 수 없습니다. 시동과 콤마 차량 연결을 확인하세요.',
+          'stationary_vehicle_required': '차량을 완전히 정차하고 가속페달에서 발을 뗀 뒤 다시 시도하세요.',
+          'disengaged_controls_required': '주행보조를 해제한 뒤 다시 시도하세요.',
+        }
+        code = failure.get('error_code') if isinstance(failure, dict) else None
+        fallback = ('페어링 정보가 맞지 않습니다. 콤마 연결을 다시 진행하세요.' if response.status == 403 else
+                    '콤마가 요청을 거부했습니다. 연결과 트랙 보조 설정을 확인해 주세요.')
+        raise ValueError(messages.get(code, fallback))
       result = json.loads(raw)
       if not isinstance(result, dict) or result.get('protocol') != PROTOCOL:
         raise ValueError('콤마 트랙 보조 API 업데이트가 필요합니다.')
@@ -159,6 +172,7 @@ class TrackBridge:
           if not self.paired() or not self.remote.get('armed'):
             self.clear_queue()
       except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
+        self.pending_disarm = True
         self.remote = {}
         self.error = '콤마 연결 또는 트랙 API를 확인해 주세요. 당근웹 Git Pull이 필요할 수 있습니다.'
         self.clear_queue()
@@ -179,7 +193,7 @@ class TrackBridge:
       elif action == 'arm':
         if self.config is None or not self.paired() or self.pending_disarm:
           raise ValueError('먼저 콤마 연결을 완료해 주세요.')
-        await self.remote_command('arm', seconds=600)
+        await self.remote_command('arm', seconds=None)
       elif action == 'disarm':
         self.pending_disarm = True
         self.remote['armed'] = False
@@ -225,9 +239,10 @@ class TrackBridge:
     paired = self.paired()
     age = time.monotonic()-self.remote_at
     armed = paired and not self.pending_disarm and self.remote.get('armed') is True
-    return dict(supported=self.hashes is not None, paired=paired, armed=armed,
+    manual = armed and self.remote.get('manual_session') is True
+    return dict(supported=self.hashes is not None, paired=paired, armed=armed, manual_session=manual,
       connected=bool(self.remote) and age <= 1.5, error=self.error,
-      expires_in_s=max(0., self.remote.get('expires_in_s', 0.)-age) if armed else 0.,
+      expires_in_s=None if manual else max(0., self.remote.get('expires_in_s', 0.)-age) if armed else 0.,
       source_age_ms=self.remote.get('source_age_ms') if armed else None,
       control_request=armed and self.remote.get('control_request') is True,
       lateral_request=armed and self.remote.get('lateral_request') is True,

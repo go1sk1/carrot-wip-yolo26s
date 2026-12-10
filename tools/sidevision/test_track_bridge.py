@@ -136,7 +136,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bridge.remote_command.call_args.args[0], 'pair')
         self.assertFalse(self.bridge.status()['armed'])
         await self.bridge.command('arm')
-        self.bridge.remote_command.assert_awaited_with('arm', seconds=600)
+        self.bridge.remote_command.assert_awaited_with('arm', seconds=None)
         await self.bridge.command('disarm')
         self.bridge.remote_command.assert_awaited_with('disarm')
 
@@ -158,6 +158,50 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await self.bridge.http.close()
             self.bridge.http = None
         self.assertEqual(secret_headers, ['Bearer '+CONFIG['token']])
+
+    async def test_manual_session_has_no_countdown_and_link_loss_requires_disarm(self):
+        self.bridge.pending_disarm = False
+        self.bridge.remote.update(armed=True, manual_session=True, expires_in_s=None)
+        self.assertIsNone(self.bridge.status()['expires_in_s'])
+        state = dict(self.bridge.remote)
+        attempts = 0
+        async def request(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OSError('USB disconnected')
+            return dict(state)
+        async def command(action, **kwargs):
+            self.assertEqual(action, 'disarm')
+            state['armed'] = False
+        self.bridge.request = request
+        self.bridge.remote_command = AsyncMock(side_effect=command)
+        task = asyncio.create_task(self.bridge.monitor())
+        try:
+            await asyncio.sleep(.02)
+            self.assertTrue(self.bridge.pending_disarm)
+            self.assertFalse(self.bridge.status()['armed'])
+            await asyncio.sleep(.55)
+            self.bridge.remote_command.assert_awaited_once_with('disarm')
+            self.assertFalse(self.bridge.status()['armed'])
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_vehicle_error_is_specific_and_does_not_echo_untrusted_error_text(self):
+        async def rejected(request):
+            return web.json_response(dict(error_code='vehicle_ignition_required', error='secret-not-for-ui'), status=400)
+        app = web.Application()
+        app.router.add_post('/command', rejected)
+        async with TestServer(app) as server:
+            import aiohttp
+            self.bridge.http = aiohttp.ClientSession()
+            with patch.object(bridge, 'ORIGIN', str(server.make_url('/')).rstrip('/')):
+                with self.assertRaisesRegex(ValueError, '차량 신호가 없습니다') as caught:
+                    await self.bridge.request('/command', dict(action='arm'))
+                self.assertNotIn('secret-not-for-ui', str(caught.exception))
+            await self.bridge.http.close()
+            self.bridge.http = None
 
 
 class UiTests(unittest.IsolatedAsyncioTestCase):
