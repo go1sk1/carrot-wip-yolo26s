@@ -82,6 +82,6 @@ export function renderLibrary(library, force = false) {
     select.disabled = false;
   });
   editor.append(label);
-  if (selected?.jetson_only) editor.append(text("p", "이 연구 프로젝트는 CD210을 기준으로 사용합니다. 전용 Jetson 호스트 프로필을 먼저 설치해야 합니다. 원본 Carrot의 모델 선택과 복귀용 파일은 따로 보관됩니다. Git 도구의 Change branch로 원본 Carrot을 선택하고 정차·주행보조 해제 상태에서 콤마·젯슨을 재부팅하면 원본 설정으로 돌아갑니다. YOLO26s·YOLOP 보정층은 아직 제어에 연결되지 않았습니다."));
+  if (selected?.jetson_only) editor.append(text("p", "CD210과 전용 Jetson 프로필은 그대로 보존합니다. 젯슨뷰어 설정에서 다른 주행 모델을 선택하고 정차·주행보조 해제 후 콤마·젯슨을 재부팅하면 적용됩니다. YOLO는 선택한 모델과 함께 동작하며 트랙 보조 세션은 재부팅 후 직접 시작해야 합니다."));
   if (library.reboot_required) editor.append(text("p", t("saved")));
 }

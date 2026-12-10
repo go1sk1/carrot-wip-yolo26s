@@ -190,7 +190,8 @@ async def api_library(request: web.Request) -> web.Response:
     action, key = body['action'], body['model']
     if action != 'select' or not isinstance(key, str) or key not in catalog.available():
       raise ValueError('unknown model action')
-    await asyncio.to_thread(catalog.select, key)
+    from .sidevision_model import select_guarded
+    await select_guarded(request, key)
     return web.json_response({'ok': True, 'library': await asyncio.to_thread(library.status)})
   except (ValueError, OSError) as exc:
     return web.json_response({'ok': False, 'error': str(exc)}, status=409)

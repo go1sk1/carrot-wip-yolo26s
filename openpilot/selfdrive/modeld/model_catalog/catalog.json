@@ -10,8 +10,7 @@
       "url": "https://upload.shind0.synology.me/models/comma4-big-nav-n16-96244b1f/big_driving_tinygrad.pkl"
     },
     "jetson_spec": "n16.json",
-    "jetson_release": "../jetlink/host_release.json",
-    "research_excluded": true
+    "jetson_release": "../jetlink/host_release.json"
   },
   "md-v3": {
     "name": "MD v3",
@@ -39,8 +38,7 @@
       "url": "https://upload.shind0.synology.me/models/comma4-big-flip-flop-f0667cf6/big_driving_tinygrad.pkl"
     },
     "jetson_spec": "md-v3.json",
-    "jetson_release": "md-v3-release.json",
-    "research_excluded": true
+    "jetson_release": "md-v3-release.json"
   },
   "light-speed": {
     "name": "Light speed",
@@ -53,8 +51,7 @@
       "url": "https://upload.shind0.synology.me/models/comma4-big-light-speed-f22b8b34/big_driving_tinygrad.pkl"
     },
     "jetson_spec": "light-speed.json",
-    "jetson_release": "light-speed-release.json",
-    "research_excluded": true
+    "jetson_release": "light-speed-release.json"
   },
   "light-speed-2": {
     "name": "Light speed 2",
@@ -67,8 +64,7 @@
       "url": "https://upload.shind0.synology.me/models/comma4-big-light-speed-2-b4dead3e/big_driving_tinygrad.pkl"
     },
     "jetson_spec": "light-speed-2.json",
-    "jetson_release": "light-speed-2-release.json",
-    "research_excluded": true
+    "jetson_release": "light-speed-2-release.json"
   },
   "cd210-research": {
     "name": "CD210 · Jetson research",
