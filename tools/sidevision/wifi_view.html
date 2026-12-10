@@ -90,7 +90,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 </main>
 <script>
 'use strict';
-const UI_VERSION='2026.12.10.4';
+const UI_VERSION='2026.12.10.5';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d'),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('viewerVersion').textContent=UI_VERSION;
 const states={starting:'인식 준비 중',receiving:'객체인식',camera_waiting:'카메라 대기 중',vision_disabled:'Carrot Vision 꺼짐',driving_model_priority:'주행모델 처리 대기 중',connecting:'콤마 영상 연결 중',connection_waiting:'콤마 재연결 중',stream_busy:'콤마 영상 사용 중',stopped:'인식 서비스 종료',failed:'인식 서비스 확인 필요',storage_limit:'기록 저장 공간 확인 필요'};

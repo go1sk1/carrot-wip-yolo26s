@@ -54,7 +54,7 @@ class Library:
             native=comparison['native'];native.pop('native_telemetry',None)
             frames.append(dict(index=len(frames),offset_s=row['received_monotonic_s']-start,
                                width=row['width'],height=row['height'],source_frame_id=row.get('source_frame_id'),
-                               source_timestamp_ns=row.get('source_timestamp_eof_ns'),detections=row.get('detections',[]),
+                               source_timestamp_ns=native.get('source_timestamp_ns'),detections=row.get('detections',[]),
                                native=native,assessment={k:v for k,v in comparison.items() if k!='native'},
                                has_masks=masks is not None,
                                model_confirmed=row.get('trial_capture',{}).get('model_selection_confirmed') is True))

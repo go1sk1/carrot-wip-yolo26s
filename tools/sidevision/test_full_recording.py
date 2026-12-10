@@ -100,6 +100,27 @@ class FullRecordingTests(unittest.TestCase):
                 self.assertEqual((await client.get('/api/replay/image',params={'name':'../bad.zip','index':'0'})).status,404)
         asyncio.run(run())
 
+    def test_legacy_camera_clock_uses_only_verified_exact_frame_trial_context(self):
+        import copy
+
+        from .test_shadow_decision import fixture
+        packet,row=fixture();row.update(width=964,height=604,source_timestamp_eof_ns=None)
+        row['trial_capture']={'schema':'sidevision-cd210-trial-v1','available':True,
+                              'source_frame_id':row['source_frame_id'],'source_timestamp_ns':packet['timestamp_ns'],
+                              'source_context':packet}
+        view=native_view(row)
+        self.assertTrue(view['available']);self.assertTrue(view['path_pixels'])
+        self.assertEqual(view['timestamp_source'],'recorded_exact_frame_context')
+        for field in ('route','frame','trial_clock','nested_clock','invalid_source','missing_trial_clock'):
+            bad=copy.deepcopy(row);trial=bad['trial_capture'];ctx=trial['source_context']
+            if field=='route':ctx['route_id']='other'
+            if field=='frame':ctx['frame_id']+=1
+            if field=='trial_clock':trial['source_timestamp_ns']+=2_000_000
+            if field=='nested_clock':ctx['state']['timestamp']+=2_000_000
+            if field=='invalid_source':ctx['source_valid']['roadCameraState']=False
+            if field=='missing_trial_clock':trial.pop('source_timestamp_ns')
+            self.assertFalse(native_view(bad)['available'],field)
+
     def test_continuous_rlogs_are_downloaded_once_per_route_segment(self):
         for index in range(2):
             event_archive(self.root/f'clip{index}.zip',[(sample(index),self.jpeg,self.masks)],

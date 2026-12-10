@@ -20,6 +20,18 @@ def native_view(row):
         context = native_context(row)
         state, calibration = context['state'], context['calibration']
         fid, stamp = row['source_frame_id'], row['source_timestamp_eof_ns']
+        stamp_source = 'road_camera_eof'
+        if stamp is None:
+            # Older archives retained the validated frame clock in trial_capture.
+            # Recheck its original route, frame, clock, sources and model arrays.
+            trial = row.get('trial_capture', {})
+            if (trial.get('schema') != 'sidevision-cd210-trial-v1' or trial.get('available') is not True
+                    or trial.get('source_frame_id') != fid or type(trial.get('source_timestamp_ns')) is not int):
+                raise ValueError('recorded_exact_frame_clock_unavailable')
+            from .shadow_decision import verify_context
+            verify_context(context, row)
+            stamp = trial['source_timestamp_ns']
+            stamp_source = 'recorded_exact_frame_context'
         if (context.get('available') is not True or context['frame_id'] != fid or state['frame_id'] != fid
                 or type(stamp) is not int or abs(context['timestamp_ns']-stamp) > 1_000_000
                 or calibration.get('valid') is not True):
@@ -49,6 +61,7 @@ def native_view(row):
         action = {k:v for k,v in model['action'].items() if finite(v)}
         speed = state['car'].get('vEgo')
         result.update(available=True,reason='same_recorded_frame',path_pixels=pixels,native_action=action,
+                      source_timestamp_ns=stamp,timestamp_source=stamp_source,
                       speed_kph=speed*3.6 if finite(speed) else None,
                       published_track_request=model.get('sidevisionTrack'),
                       native_telemetry=context.get('native_telemetry', {}))
