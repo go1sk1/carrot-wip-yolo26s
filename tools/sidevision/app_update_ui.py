@@ -2,6 +2,9 @@
 import asyncio
 import ipaddress
 import json
+import math
+import re
+import time
 from pathlib import Path
 from aiohttp import web
 
@@ -35,7 +38,65 @@ def same_origin(request):
             and request.content_type == 'application/json')
 
 
+
+def add_eligibility_route(app, *, sample=None, clock=time.monotonic):
+    # This is only a UI hint, never an authorization to operate the vehicle.
+    # Sample separately per admitted request; do not serve cached positives.
+    active = None
+    last_start = -math.inf
+    nonce_pattern = re.compile(r'[0-9a-f]{32}')
+    allowed = {'parked_gear', 'stationary_speed'}
+
+    async def read_sample():
+        try:
+            if sample is None:
+                from .mobile_manager import maintenance_sample
+                return await asyncio.to_thread(maintenance_sample)
+            return await asyncio.to_thread(sample)
+        except Exception:
+            return None
+
+    def reply(nonce, state='unavailable', age_ms=0, status=200):
+        return web.json_response({'schema': 'sidevision-viewer-update-eligibility-v1',
+                                  'nonce': nonce, 'eligible': state in allowed,
+                                  'age_ms': age_ms, 'state': state},
+                                 status=status, headers={'Cache-Control': 'no-store'})
+
+    async def eligibility(request):
+        nonlocal active, last_start
+        values = request.query.getall('nonce', [])
+        if len(request.query) != 1 or len(values) != 1 or not nonce_pattern.fullmatch(values[0]):
+            return reply(None, status=400)
+        nonce = values[0]
+        try:
+            host = ipaddress.IPv4Address(request.host.rsplit(':', 1)[0])
+            local = ipaddress.IPv4Address(request.transport.get_extra_info('sockname')[0])
+        except (ValueError, TypeError, AttributeError):
+            return reply(nonce, status=403)
+        network = request.app.get('viewer_network')
+        if host != local and not (local.is_loopback and network is not None and network.local_vpn_address(host)):
+            return reply(nonce, status=403)
+        started = clock()
+        if (active is not None and not active.done()) or started - last_start < .75:
+            return reply(nonce)
+        last_start = started
+        active = asyncio.create_task(read_sample())
+        try:
+            mode = await asyncio.wait_for(asyncio.shield(active), 1.25)
+        except asyncio.TimeoutError:
+            return reply(nonce)
+        elapsed = clock() - started
+        # maintenance_sample admits original messages with age <250 ms and
+        # a round trip <500 ms. Add the measured time as a conservative bound.
+        if not isinstance(mode, str) or mode not in allowed or not 0 <= elapsed < .5:
+            return reply(nonce)
+        return reply(nonce, mode, 250 + math.ceil(elapsed * 1000))
+
+    app.router.add_get('/api/update/eligibility', eligibility, allow_head=False)
+
+
 def add_routes(app, root):
+    add_eligibility_route(app)
     async def status(request):
         try:
             result=await worker(root, {'action': 'status'})

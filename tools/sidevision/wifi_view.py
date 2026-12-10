@@ -36,6 +36,7 @@ class Preview:
             'processing_ms': record['processing_ms'],
             'receive_to_result_ms': record['receive_to_result_ms'],
             'source_frame_id': record.get('source_frame_id'),
+            'cutin_observation':record.get('cutin_observation'),
             'road_layers':record.get('road_layers'),
             'road_layers_error':record.get('road_layers_error'),
             'trial_capture': {k:v for k,v in record.get('trial_capture',{}).items() if k!='source_context'},
@@ -111,7 +112,8 @@ def comma_display(sample, now):
     }
 
 
-def application(preview, status, installation_root=None, *, comma_endpoint=None, viewer_port=8787, diagnostics=None, diagnostic_details=None):
+def application(preview, status, installation_root=None, *, comma_endpoint=None, viewer_port=8787, diagnostics=None,
+                diagnostic_details=None, track_bridge=None, cutin=None):
     html = Path(__file__).with_suffix('.html').read_text(encoding='utf-8')
 
     @web.middleware
@@ -144,11 +146,29 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
     app = web.Application(middlewares=[headers], client_max_size=4096)
     app.router.add_get('/', page)
     app.router.add_get('/api/frame', snapshot)
+    if cutin is not None:
+        from .app_update_ui import same_origin
+        async def cutin_status(request):
+            return web.json_response({'enabled':cutin.enabled})
+        async def cutin_setting(request):
+            if not same_origin(request):
+                raise web.HTTPForbidden()
+            try:
+                data=await request.json()
+            except (ValueError,TypeError):
+                raise web.HTTPBadRequest()
+            if not isinstance(data,dict) or set(data)!={'enabled'} or type(data['enabled']) is not bool:
+                raise web.HTTPBadRequest()
+            return web.json_response({'enabled':cutin.set_enabled(data['enabled'])})
+        app.router.add_get('/api/cutin-observer',cutin_status)
+        app.router.add_post('/api/cutin-observer',cutin_setting)
     async def trial_status(request):
         return web.json_response(status().get('trial_capture',{'enabled':False}),headers={'Cache-Control':'no-store'})
     app.router.add_get('/api/trial',trial_status)
     from .viewer_network import add_routes as add_network_routes
     add_network_routes(app, viewer_port)
+    from .viewer_hotspot_test import add_routes as add_hotspot_test_routes
+    add_hotspot_test_routes(app)
     details_task=None
     details_cache={}
     details_at=0
@@ -242,6 +262,9 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
         from .mobile_setup_ui import add_routes as add_setup_routes
         add_routes(app, installation_root)
         add_setup_routes(app, installation_root)
+    if track_bridge is not None:
+        from .track_ui import add_routes as add_track_routes
+        add_track_routes(app, track_bridge)
     return app
 
 
@@ -265,11 +288,29 @@ def main():
             super().__init__(args)
             from .viewer_video import CameraPreview
             self.camera_preview = CameraPreview(self.wifi_preview,lambda:self.session_id)
+            from .cutin_observer import Observer as CutInObserver
+            self.cutin=CutInObserver(Path(settings_root(args))/'sessions'/'cutin-observations.jsonl')
+            from .track_bridge import TrackBridge
+            self.track_bridge = TrackBridge(settings_root(args), args)
 
         def offer_camera_preview(self,frame,received,session):
             self.camera_preview.offer(frame,received,session)
 
         async def prepare_preview(self,record,masks):
+            try:
+                await self.track_bridge.offer(record,masks,self.executor)
+            except (OSError,ValueError,TypeError,KeyError):
+                logging.exception('Track observation unavailable; native policy retained')
+            if self.cutin.enabled and masks is not None:
+                try:
+                    epoch=self.cutin.epoch
+                    item=await asyncio.get_running_loop().run_in_executor(
+                        self.executor,self.cutin.observe,record,masks,epoch)
+                    if item is not None and self.cutin.enabled and epoch==self.cutin.epoch:
+                        record={**record,'cutin_observation':item}
+                except Exception:
+                    self.cutin.set_enabled(False)
+                    logging.exception('Lane entry observation disabled; existing viewer continues')
             if time.monotonic()-self.wifi_preview.last_requested>3:return record
             from .viewer_video import encode_masks
             try:
@@ -283,6 +324,7 @@ def main():
 
         async def run(self):
             runner = None
+            await self.track_bridge.start()
             camera_task = asyncio.create_task(self.camera_preview.run())
             try:
                 config = configured_port(settings_root(self.args))
@@ -296,7 +338,7 @@ def main():
                                     'recorder':{k:v for k,v in (self.recorder.state if self.recorder else {}).items() if k in ('state','saved','skipped','error')}}}
                 runner = web.AppRunner(application(self.wifi_preview, status, settings_root(self.args),
                                        comma_endpoint=self.args.endpoint, viewer_port=config['port'], diagnostics=diagnostics,
-                                       diagnostic_details=diagnostic_details),
+                                       diagnostic_details=diagnostic_details, track_bridge=self.track_bridge, cutin=self.cutin),
                                        access_log=None, shutdown_timeout=2)
                 await runner.setup()
                 await web.TCPSite(runner, '0.0.0.0', config['port']).start()
@@ -309,6 +351,7 @@ def main():
             try:
                 await super().run()
             finally:
+                await self.track_bridge.close()
                 camera_task.cancel()
                 await asyncio.gather(camera_task,return_exceptions=True)
                 if runner:

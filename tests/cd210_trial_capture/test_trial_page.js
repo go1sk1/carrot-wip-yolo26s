@@ -1,5 +1,6 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path');
 let root=__dirname;while(!fs.existsSync(path.join(root,'app-source/tools/sidevision/wifi_view.html'))&&!fs.existsSync(path.join(root,'tools/sidevision/wifi_view.html'))){const up=path.dirname(root);if(up===root)throw Error('source root missing');root=up}const source=fs.existsSync(path.join(root,'app-source'))?path.join(root,'app-source'):root,html=fs.readFileSync(path.join(source,'tools/sidevision/wifi_view.html'),'utf8');
+const pageVersion=html.match(/const UI_VERSION='([^']+)'/)[1];
 const elements=new Map(),storage=new Map(),checks=[],posts=[],navigations=[];
 const drawing=()=>({clearRect(){},drawImage(){},strokeRect(){},save(){},restore(){},scale(){},fillRect(){},fillText(){},measureText(t){return{width:t.length*8}}});
 for(const [,id] of html.matchAll(/id="([^"]+)"/g)){
@@ -19,14 +20,14 @@ const context={document:{getElementById:id=>{assert(elements.has(id),id);return 
   if(url.startsWith('/api/frame'))return new Promise(()=>{});
   if(disconnected)throw Error('network unavailable');
   if(options.method==='POST'){posts.push({url,data:JSON.parse(options.body)});return postHandler?postHandler():{ok:true,json:async()=>({accepted:true})}}
-  return {ok:true,json:async()=>url==='/api/setup'?setup:url==='/api/network'?network:{installed:'2026.12.04.19',available:false}};
+  return {ok:true,json:async()=>url==='/api/setup'?setup:url==='/api/network'?network:{installed:pageVersion,available:false}};
  }};
 vm.createContext(context);vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],context);
 const run=s=>vm.runInContext(s,context),e=id=>elements.get(id),check=name=>checks.push(name);
 (async()=>{
  await run('setupStatus()');await run('networkStatus()');assert.equal(posts.length,0);assert.equal(navigations.length,0);check('page read-only startup');
  assert(e('useVpn').disabled);assert(!e('useWifi').disabled);assert.match(e('networkStatus').textContent,/Tailscale VPN/);check('VPN current route and available Wi-Fi target');
- await run("switchNetwork('wifi')");assert.equal(navigations.pop(),'http://10.145.202.115:8787/?ui=2026.12.04.19');assert.equal(posts.length,0);check('switch changes URL only');
+ await run("switchNetwork('wifi')");assert.equal(navigations.pop(),'http://10.145.202.115:8787/?ui='+pageVersion);assert.equal(posts.length,0);check('switch changes URL only');
  network.wifi=['172.29.77.188'];await run("switchNetwork('wifi')");assert.match(navigations.pop(),/172.29.77.188:8787/);check('switch refreshes DHCP address before navigation');
  for(const ip of ['javascript:alert(1)','8.8.8.8','127.0.0.1','10.1.2.3@evil.invalid','10.1.2.999','010.1.2.3']){
   network.wifi=[ip];await run("switchNetwork('wifi')");assert.equal(navigations.length,0);
@@ -46,7 +47,7 @@ const run=s=>vm.runInContext(s,context),e=id=>elements.get(id),check=name=>check
 
  run('renderTrial(undefined)');assert.match(e('trialState').textContent,/시험 기록 꺼짐/);check('no opt-in is clearly disabled');
  run('renderTrial({enabled:true,model_selection_confirmed:false,last_reason:"camera_waiting"})');assert.match(e('trialState').textContent,/대기/);assert.doesNotMatch(e('trialState').textContent,/기록 중/);check('offroad waiting never claims recording');
- run('renderTrial({enabled:true,model_selection_confirmed:true,last_reason:"exact_cd210_observation",frames_with_exact_context:42,recorder:{saved:2,state:"ready"}})');assert.match(e('trialState').textContent,/보정 제어 미적용/);assert.match(e('trialCount').textContent,/42.*저장 2건/);check('baseline control and actual saved count are distinct');
+ run('renderTrial({enabled:true,model_selection_confirmed:true,last_reason:"exact_cd210_observation",frames_with_exact_context:42,recorder:{saved:2,state:"ready"}})');assert.match(e('trialState').textContent,/시험 기록 중/);assert.match(e('trialCount').textContent,/42.*저장 2건/);check('baseline control and actual saved count are distinct');
  run('renderTrial({enabled:true,model_selection_confirmed:true,last_reason:"context_stale_or_future",recorder:{saved:0,state:"write_failed"}})');assert.match(e('trialState').textContent,/context_stale_or_future/);assert.match(e('trialCount').textContent,/write_failed/);check('context and write failures remain visible');
  assert.match(html,/<section[^>]*id="trialPanel"[^>]*height:10rem;overflow:auto/);check('trial text changes stay in bounded region');
  const beforeNav=navigations.length;run("checkPageVersion('2026.12.04.20')");assert.equal(navigations.length,beforeNav+1);

@@ -67,8 +67,8 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 <body><main id="viewerShell">
 <header id="toolbar"><h1>젯슨 객체인식</h1><nav aria-label="화면 조작"><button id="fullscreen" type="button" aria-pressed="false">전체 화면</button><button id="openSettings" type="button" aria-controls="management" aria-expanded="false">설정<span id="updateNotice" hidden>새 버전</span></button></nav></header>
 <section id="screen" aria-label="좌우 실시간 인식 영상">
-<div id="screenDetails" aria-label="영상 인식 상세"><strong>인식 상세 · 차량 제어 미적용</strong><span id="screenDetail">영상 대기 중</span><span id="screenObjects"></span><span id="screenDecision">새 결과 대기 중</span></div>
-<div class="viewPane" id="objectPane"><strong class="paneTitle">객체인식</strong><canvas id="canvas" hidden></canvas><canvas id="overlay" hidden></canvas>
+<div id="screenDetails" aria-label="영상 인식 상세"><strong id="trackBadge">인식 상세 · 트랙 보조 꺼짐</strong><span id="screenDetail">영상 대기 중</span><span id="screenObjects"></span><span id="screenDecision">새 결과 대기 중</span></div>
+<div class="viewPane" id="objectPane"><strong class="paneTitle">객체인식</strong><canvas id="canvas" hidden></canvas><canvas id="overlay" hidden></canvas><span id="cutinBadge" hidden role="status" style="position:absolute;top:33px;right:8px;background:#231d11;color:#ffda90;padding:4px 7px;border-radius:4px;pointer-events:none">끼어들기 관찰</span>
 </div>
 <div class="viewPane" id="roadPane"><strong class="paneTitle">도로 · 차선인식</strong><canvas id="roadCanvas" hidden></canvas><canvas id="roadOverlay" hidden></canvas><span id="overlayAge">인식 결과 대기</span></div>
 <div id="empty"><strong id="emptyTitle">젯슨 연결 중</strong><span id="emptyDetail">카메라 영상을 기다리고 있습니다.</span></div><div id="holdNotice" role="status" hidden></div></section>
@@ -76,19 +76,21 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 <div id="management" hidden><section class="sheet" role="dialog" aria-modal="true" aria-labelledby="settingsHeading"><header><h2 id="settingsHeading">설정 · 업데이트</h2><button id="closeSettings" type="button">영상으로</button></header><div class="sheetContent">
 <section id="updates" class="panel" aria-label="앱 업데이트"><strong id="updateTitle">업데이트 상태 확인 중</strong><p id="updateDetail" role="status"></p><p id="updateActionStatus" role="status" hidden></p><p id="maintenanceRule" class="note">업데이트 관리자의 정차 기준을 확인합니다.</p><button id="checkUpdate" type="button">새 버전 확인</button><button id="applyUpdate" type="button" hidden>정차 후 업데이트</button><button id="rollbackUpdate" type="button" hidden>이전 버전 복구</button></section>
 <section id="updateProgress" class="panel" hidden aria-live="polite"><strong id="progressLabel">작업 준비 중</strong><span id="progressPercent"></span><progress id="updateMeter" max="100" value="0" aria-label="전체 작업 진행률"></progress><div id="updateTimes"><span id="progressElapsed"></span><span id="progressTotal"></span><span id="progressRemaining"></span></div><p id="progressNote"></p></section>
+<section id="trackPanel" class="panel" aria-label="트랙 주행 보조"><strong>트랙 주행 보조</strong><p id="trackStatus" role="status">콤마 연결 상태 확인 중</p><p class="note">CD210을 기본으로 끼어들기 감속·회전 조향을 보조합니다. 시험 범위 3.6~30km/h. 통행을 차단한 트랙에서 정차·주행보조 해제 후 시작하세요.</p><button id="trackPair" type="button" disabled>콤마 연결</button><button id="trackArm" type="button" disabled>10분 시험 시작</button><button id="trackStop" type="button" disabled>시험 종료</button><p id="trackAction" role="status"></p><p class="note">앱 업데이트와 재시작만으로 시험이 시작되지 않습니다. 콤마 당근웹 Git Pull이 먼저 필요하며, 보정 요청 표시는 실제 액추에이터 작동 확인과 구분됩니다.</p></section>
 <section id="setupPanel" class="panel" aria-label="관리자 설정" hidden><strong id="setupTitle">휴대폰 최초 설정</strong><p id="setupDetail" role="status"></p><button id="installSetup" type="button">최초 설정 설치</button></section>
 <section id="networkPanel" class="panel" aria-label="접속 주소 전환"><strong>접속 주소 전환</strong><p id="networkStatus" role="status">현재 주소를 확인합니다.</p><button id="useVpn" type="button" disabled aria-pressed="false">Tailscale VPN으로 접속</button><span id="vpnAddress" class="address">주소 확인 중</span><button id="useWifi" type="button" disabled aria-pressed="false">핫스팟 · Wi-Fi로 접속</button><span id="wifiAddress" class="address">주소 확인 중</span><p class="note">핫스팟은 젯슨과 같은 Wi-Fi에서, VPN은 Tailscale에 연결된 기기에서 열립니다. 버튼은 화면의 접속 주소만 바꿉니다.</p></section>
+<section class="panel" aria-label="핫스팟 자동 찾기 테스트"><strong>핫스팟 자동 찾기 테스트</strong><p class="note">핫스팟을 켠 폰에서 테스트를 시작한 다음 90초 안에 앱에서 젯슨 찾기를 누르세요.</p><button id="hotspotFindTest" type="button">90초 테스트 시작</button><p id="hotspotFindState" role="status" aria-live="polite">준비됐어요. 핫스팟을 켠 휴대폰에서 이 화면을 젯슨의 핫스팟 주소로 열어 주세요.</p></section>
 <section id="deviceActions" class="panel" aria-label="젯슨 관리"><button id="rebootDevice" type="button" disabled>젯슨 재부팅</button><button id="shutdownDevice" type="button" disabled>젯슨 종료</button><p id="deviceStatus" role="status">정차·주행보조 해제 상태에서 요청할 수 있습니다.</p><p class="note">종료하면 영상과 원격 접속이 끊깁니다. 다시 켜려면 기기에서 전원을 켜야 합니다.</p></section>
-<section class="panel"><label class="option"><input type="checkbox" id="showRoad" checked>도로 영역 표시 · 녹색</label><label class="option"><input type="checkbox" id="showLane" checked>차선 표시 · 노란색</label><label class="option"><input type="checkbox" id="showScreenDetails" checked>왼쪽 인식 상세 표시</label><label class="option"><input type="checkbox" id="automaticUpdates" checked>인터넷 연결 시 자동 업데이트</label><p id="automaticDetail" role="status">다운로드 후 정차·주행보조 해제 상태에서 자동 적용합니다. 적용할 때 인식 화면이 잠시 재연결됩니다.</p></section>
+<section class="panel"><label class="option"><input type="checkbox" id="showRoad" checked>도로 영역 표시 · 녹색</label><label class="option"><input type="checkbox" id="showLane" checked>차선 표시 · 노란색</label><label class="option"><input type="checkbox" id="showScreenDetails" checked>왼쪽 인식 상세 표시</label><label class="option"><input type="checkbox" id="cutinEnabled" disabled>끼어들기 관찰 (연구용)</label><p id="cutinStatus" class="note">화면과 로그만 사용하며 주행 제어에는 반영되지 않습니다.</p><label class="option"><input type="checkbox" id="automaticUpdates" checked>인터넷 연결 시 자동 업데이트</label><p id="automaticDetail" role="status">다운로드 후 정차·주행보조 해제 상태에서 자동 적용합니다. 적용할 때 인식 화면이 잠시 재연결됩니다.</p></section>
 <section class="panel" id="recognitionDetails"><strong>인식 상세</strong><p id="detail">영상 대기 중</p><ul id="objects"></ul><div id="decision">결합 판단 비교: 영상 대기 중</div></section>
-<section class="panel" id="trialPanel" style="height:10rem;overflow:auto"><strong>CD210 시험 기록 · 보정 제어 미적용</strong><p id="trialState">기록 상태 확인 중</p><p id="trialCount">영상·로그는 검토 후 학습에 사용합니다.</p></section>
+<section class="panel" id="trialPanel" style="height:10rem;overflow:auto"><strong>CD210 시험 기록 · 원본 판단 보존</strong><p id="trialState">기록 상태 확인 중</p><p id="trialCount">영상·로그는 검토 후 학습에 사용합니다.</p></section>
 <details id="diagnosticPanel" class="panel"><summary>인식 대기 원인 · 진단 정보</summary><pre id="diagnosticText">진단 정보를 확인합니다.</pre><button id="refreshDiagnostic" type="button">진단 새로고침</button><button id="saveDiagnostic" type="button" disabled>진단 파일 저장</button></details>
-<p class="note">동승자 또는 정차 상태에서 확인해 주세요. 프레임이 늦어지면 마지막 영상을 유지하며 오래된 인식 박스는 지웁니다. 화면 버전 2026.12.09.1. 진단 정보는 5분마다 기존 SSD 진단 기록에 전달되며 USB 진단 ZIP에도 포함됩니다.</p>
+<p class="note">동승자 또는 정차 상태에서 확인해 주세요. 프레임이 늦어지면 마지막 영상을 유지하며 오래된 인식 박스는 지웁니다. 화면 버전 2026.12.09.5. 진단 정보는 5분마다 기존 SSD 진단 기록에 전달되며 USB 진단 ZIP에도 포함됩니다.</p>
 </div></section></div>
 </main>
 <script>
 'use strict';
-const UI_VERSION='2026.12.09.1';
+const UI_VERSION='2026.12.10.2';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d'),overlay=$('overlay'),boxes=overlay.getContext('2d');
 const states={starting:'인식 준비 중',receiving:'객체인식',camera_waiting:'카메라 대기 중',vision_disabled:'Carrot Vision 꺼짐',driving_model_priority:'주행모델 처리 대기 중',connecting:'콤마 영상 연결 중',connection_waiting:'콤마 재연결 중',stream_busy:'콤마 영상 사용 중',stopped:'인식 서비스 종료',failed:'인식 서비스 확인 필요',storage_limit:'기록 저장 공간 확인 필요'};
 let generation=0,deadline=0,hasImage=false,lastFrameKey=null,lastImageAt=null,heldReason='',networkConnected=true,fullWindow=false,reloading=false;
@@ -132,9 +134,29 @@ function clearDetections(){
  overlay.style.opacity='0';roadOverlay.style.opacity='0';
  $('objects').replaceChildren();$('decision').textContent='인식 결과 대기 · 영상은 계속 표시';syncScreenDetails();
 }
+let cutinEnabled=false;
+async function cutinRequest(value){
+ const input=$('cutinEnabled');
+ input.disabled=true;
+ try{
+  const opts={cache:'no-store',signal:AbortSignal.timeout(2500)};
+  if(typeof value==='boolean')Object.assign(opts,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:value})});
+  const r=await fetch('/api/cutin-observer',opts);if(!r.ok)throw Error();
+  cutinEnabled=(await r.json()).enabled===true;input.checked=cutinEnabled;input.disabled=false;
+  $('cutinStatus').textContent='화면과 로그만 사용하며 주행 제어에는 반영되지 않습니다.';
+ }catch{cutinEnabled=false;input.checked=false;$('cutinStatus').textContent='끼어들기 관찰 설정을 확인하지 못했어요. 설정을 다시 열어주세요.'}
+}
+$('cutinEnabled').addEventListener('change',e=>cutinRequest(e.target.checked));
+$('openSettings').addEventListener('click',()=>cutinRequest());
+void cutinRequest();
 function renderContinuity(){
  const now=performance.now();
  if(recognitionUntil&&now>=recognitionUntil)clearDetections();
+ const observation=overlayRecord?.frame?.cutin_observation;
+ const fresh=Boolean(cutinEnabled && observation && networkConnected && recognitionUntil>now &&
+    overlayRecord.frame.session===observation.session && lastFrameKey?.startsWith(observation.session+':'));
+ $('cutinBadge').hidden=!fresh;
+ if(fresh)$('cutinBadge').textContent=(observation.side==='left'?'왼쪽':'오른쪽')+' 끼어들기 관찰';
  $('overlayAge').textContent=overlayRecord?'이전 프레임 인식 · '+Math.max(0,Math.round(now-overlayRecord.arrived+overlayRecord.age))+'ms 전':'인식 결과 대기 · 영상 유지';
  if(!hasImage)return;
  const age=Math.max(0,now-lastImageAt),delayed=!networkConnected||age>=1500;
@@ -207,7 +229,7 @@ async function draw(data,mine,arrived){
 
 function renderTrial(t){
  if(!t?.enabled){$('trialState').textContent='시험 기록 꺼짐'+(t?.reason?' · '+t.reason:'');$('trialCount').textContent='기존 인식 화면·수정 후보 저장 설정은 유지됩니다.';return}
- $('trialState').textContent=!t.model_selection_confirmed?'CD210 활성 연결·카메라 대기 중':t.last_reason==='exact_cd210_observation'?'CD210 원본 판단 정합 · 보정 제어 미적용':'CD210 연결 확인 · 정합 정보 대기: '+(t.last_reason||'대기');
+ $('trialState').textContent=!t.model_selection_confirmed?'CD210 활성 연결·카메라 대기 중':t.last_reason==='exact_cd210_observation'?'CD210 원본 판단 정합 · 시험 기록 중':'CD210 연결 확인 · 정합 정보 대기: '+(t.last_reason||'대기');
  $('trialCount').textContent='정합 프레임 '+(t.frames_with_exact_context||0)+' · 이 실행에서 저장 '+(t.recorder?.saved||0)+'건 · '+(t.recorder?.state||t.last_reason||'대기')+' · 원본 rlog는 구간 종료 후 회수';
 }
 async function poll(mine){
@@ -450,6 +472,29 @@ async function setupAction(action){
 $('installSetup').addEventListener('click',()=>setupAction('install'));
 $('rebootDevice').addEventListener('click',()=>setupAction('reboot'));
 $('shutdownDevice').addEventListener('click',()=>setupAction('shutdown'));
+$('hotspotFindTest').addEventListener('click',async()=>{
+ const control=$('hotspotFindTest'), state=$('hotspotFindState'), label=control.textContent;
+ control.disabled=true;control.textContent='시작 확인 중…';
+ state.textContent='젯슨이 핫스팟 연결을 확인하고 있어요.';
+ const timeout=new AbortController();const timer=setTimeout(()=>timeout.abort(),7000);
+ try {
+  const r=await fetch('/api/viewer-hotspot/test',{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',headers:{'X-Carrot-Viewer-Test':'hotspot-v1'},signal:timeout.signal});
+  const d=await r.json().catch(()=>null);
+  if(!r.ok||d?.seconds!==90)throw Error(d?.error||'젯슨에서 테스트를 시작하지 못했어요. 새로고침 후 다시 눌러 주세요.');
+  const end=Date.now()+90000;
+  const tick=()=>{
+   const left=Math.max(0,Math.ceil((end-Date.now())/1000));
+   if(!left){state.textContent='테스트 시간이 끝났어요.';control.disabled=false;control.textContent=label;return}
+   control.textContent='테스트 시간 '+left+'초 남음';
+   setTimeout(tick,1000);
+  };
+  state.textContent='젯슨이 첫 신호를 보냈어요. 앱에서 젯슨 찾기를 누르세요.';tick();
+ }catch(error){
+  state.textContent=error.name==='AbortError'?'젯슨이 제시간에 응답하지 않았어요. 주소와 연결을 확인한 뒤 다시 눌러 주세요.':error.message;
+  control.disabled=false;control.textContent=label;
+ }finally{clearTimeout(timer)}
+});
+
 setInterval(setupStatus,3000);setupStatus();
 
 let networkData=null,networkRequestBusy=false,networkError='';
@@ -481,5 +526,38 @@ async function switchNetwork(kind){
 }
 $('useVpn').addEventListener('click',()=>switchNetwork('vpn'));$('useWifi').addEventListener('click',()=>switchNetwork('wifi'));
 setInterval(networkStatus,10000);networkStatus();
+
+let trackData=null,trackBusy=false;
+function renderTrack(){
+ const d=trackData||{},armed=d.armed===true,requested=armed&&d.control_request===true;
+ $('trackPair').disabled=trackBusy||!d.supported||!d.connected||armed;
+ $('trackArm').disabled=trackBusy||!d.paired||!d.connected||armed;
+ $('trackStop').disabled=trackBusy||!d.paired;
+ $('trackBadge').textContent=requested?'인식 상세 · 트랙 보정 요청 중':armed?'인식 상세 · 트랙 시험 세션':'인식 상세 · 트랙 보조 꺼짐';
+ if(d.error)$('trackStatus').textContent=d.error;
+ else if(!d.connected)$('trackStatus').textContent='콤마 트랙 API 연결 대기 · 당근웹 Git Pull 후 재시작해 주세요.';
+ else if(!d.paired)$('trackStatus').textContent='연결 준비 완료 · 시동을 켜고 정차·주행보조 해제 후 콤마 연결을 누르세요.';
+ else if(armed){
+  const parts=[];if(d.lateral_request)parts.push('조향');if(d.longitudinal_request)parts.push('감속');
+  $('trackStatus').textContent='시험 세션 · '+Math.ceil(d.expires_in_s||0)+'초 남음 · '+(requested?parts.join('·')+' 보정 요청':'보정 요청 대기');
+ }else $('trackStatus').textContent='콤마 연결 완료 · 정차·주행보조 해제 후 10분 시험 시작을 누르세요.';
+}
+async function trackStatus(){
+ try{const r=await fetch('/api/track',{cache:'no-store',signal:AbortSignal.timeout(2500)});if(!r.ok)throw Error();trackData=await r.json()}
+ catch{trackData=null}renderTrack();
+}
+async function trackAction(action){
+ if(trackBusy)return;trackBusy=true;renderTrack();$('trackAction').textContent='요청을 확인하고 있습니다.';
+ try{
+  const r=await fetch('/api/track',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action}),signal:AbortSignal.timeout(6000)});
+  const d=await r.json();if(!r.ok)throw Error(d.error||'요청을 완료하지 못했습니다.');trackData=d;
+  $('trackAction').textContent=action==='pair'?'콤마 연결 완료. 시험은 아직 시작하지 않았습니다.':action==='arm'?'10분 시험 세션을 시작했습니다. 기존 방식으로 주행보조를 켜세요.':'시험 종료 요청을 완료했습니다.';
+ }catch(e){$('trackAction').textContent='요청 실패 · '+e.message}
+ finally{trackBusy=false;renderTrack()}
+}
+$('trackPair').addEventListener('click',()=>trackAction('pair'));
+$('trackArm').addEventListener('click',()=>trackAction('arm'));
+$('trackStop').addEventListener('click',()=>trackAction('disarm'));
+setInterval(trackStatus,1000);trackStatus();
 
 </script></body></html>

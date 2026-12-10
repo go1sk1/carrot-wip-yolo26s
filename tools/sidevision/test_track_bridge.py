@@ -1,0 +1,198 @@
+"""Viewer update, private pairing and explicit session controls without a vehicle."""
+import asyncio
+import json
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import numpy as np
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from . import track_bridge as bridge
+from . import track_ui
+
+HASHES = dict(engine='a'*64, road_engine='b'*64, profile='c'*64)
+CONFIG = dict(schema=1, enabled=True, token='d'*64, perception_sha256=HASHES)
+
+
+class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.root = Path(self.folder.name)
+        self.args = SimpleNamespace(simulation=False)
+        for name in HASHES:
+            path = self.root/name
+            path.write_bytes(name.encode())
+            setattr(self.args, name, path)
+        self.bridge = bridge.TrackBridge(self.root, self.args)
+        self.bridge.hashes = HASHES
+        self.bridge.config = dict(CONFIG)
+        self.bridge.remote = dict(configured=True, config_id=bridge.configuration_id(CONFIG), armed=False)
+        self.bridge.remote_at = time.monotonic()
+
+    async def asyncTearDown(self):
+        if self.bridge.http is not None:
+            await self.bridge.close()
+        self.folder.cleanup()
+
+    async def test_status_and_default_state_never_expose_key_or_arm(self):
+        value = self.bridge.status()
+        self.assertTrue(value['paired'])
+        self.assertFalse(value['armed'])
+        self.assertNotIn(CONFIG['token'], json.dumps(value))
+        self.assertNotIn('token', value)
+        fresh = bridge.TrackBridge(self.root, self.args)
+        self.assertFalse(fresh.status()['armed'])
+        self.assertFalse(fresh.status()['paired'])
+
+    async def test_atomic_pairing_storage_is_private_and_identity_bound(self):
+        bridge.save_configuration(self.bridge.path, CONFIG)
+        self.assertEqual(bridge.validate_configuration(json.loads(self.bridge.path.read_text()), HASHES), CONFIG)
+        for invalid in ({}, dict(CONFIG, token='bad'), dict(CONFIG, perception_sha256={}), dict(CONFIG, enabled=False)):
+            with self.assertRaises(ValueError):
+                bridge.validate_configuration(invalid, HASHES)
+        if hasattr(__import__('os'), 'geteuid'):
+            self.assertEqual(self.bridge.path.stat().st_mode & 0o777, 0o600)
+
+    async def test_restart_disarms_existing_session_before_observation(self):
+        hashes = bridge.identity({name:getattr(self.args, name) for name in HASHES})
+        config = dict(CONFIG, perception_sha256=hashes)
+        bridge.save_configuration(self.bridge.path, config)
+        state = dict(configured=True, config_id=bridge.configuration_id(config), armed=True)
+        actions = []
+        async def status(request):
+            return web.json_response(dict(protocol=bridge.PROTOCOL, **state))
+        async def command(request):
+            data = await request.json()
+            actions.append(data['action'])
+            self.assertEqual(request.headers['Authorization'], 'Bearer '+config['token'])
+            if data['action'] == 'disarm':
+                state['armed'] = False
+            return web.json_response(dict(protocol=bridge.PROTOCOL, ok=True, nonce=data['nonce']))
+        app = web.Application()
+        app.router.add_get('/api/sidevision/track/status', status)
+        app.router.add_post('/api/sidevision/track/session', command)
+        async with TestServer(app) as server:
+            with patch.object(bridge, 'ORIGIN', str(server.make_url('/')).rstrip('/')):
+                await self.bridge.start()
+                for _ in range(100):
+                    if self.bridge.remote_at and actions:
+                        break
+                    await asyncio.sleep(.005)
+                self.assertIn('disarm', actions)
+                self.assertNotIn('arm', actions)
+                self.assertFalse(self.bridge.status()['armed'])
+                await self.bridge.close()
+                self.bridge.http = None
+
+    async def test_failed_disarm_cannot_restore_old_arm(self):
+        self.bridge.remote['armed'] = True
+        self.bridge.pending_disarm = True
+        self.bridge.remote_command = AsyncMock(side_effect=ValueError('unavailable'))
+        task = asyncio.create_task(self.bridge.monitor())
+        await asyncio.sleep(.02)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        self.assertTrue(self.bridge.pending_disarm)
+        self.assertFalse(self.bridge.status()['armed'])
+        self.assertEqual(self.bridge.queue.qsize(), 0)
+
+    async def test_stale_remote_status_cannot_admit_frames(self):
+        self.bridge.pending_disarm = False
+        self.bridge.remote['armed'] = True
+        self.bridge.remote_at = time.monotonic()-2
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            await self.bridge.offer({}, None, executor)
+        self.assertTrue(self.bridge.queue.empty())
+        self.assertFalse(self.bridge.status()['armed'])
+
+    async def test_queue_keeps_only_latest_exact_frame_and_masks(self):
+        self.bridge.pending_disarm = False
+        self.bridge.remote['armed'] = True
+        masks = np.ones((2, 330, 526), dtype=np.bool_)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            for i in range(3):
+                record = dict(session='source', width=526, height=330, detections=[], source_frame_id=i,
+                              source_timestamp_eof_ns=10_000_000_000+i*50_000_000)
+                await self.bridge.offer(record, masks, executor)
+        self.assertEqual(self.bridge.queue.qsize(), 1)
+        packet = self.bridge.queue.get_nowait()
+        self.assertEqual(packet['source_frame_id'], 2)
+        self.assertFalse(packet['simulation'])
+        self.assertEqual(packet['perception_sha256'], HASHES)
+
+    async def test_pair_and_arm_are_distinct_explicit_actions(self):
+        self.bridge.http = SimpleNamespace(close=AsyncMock())
+        self.bridge.remote_command = AsyncMock(return_value=dict(configuration=CONFIG))
+        self.bridge.request = AsyncMock(return_value=dict(protocol=bridge.PROTOCOL, configured=True,
+                                                         config_id=bridge.configuration_id(CONFIG), armed=False))
+        with patch('tools.sidevision.cooperative.load_config', return_value={'identity':'verified'}):
+            await self.bridge.command('pair')
+        self.assertEqual(self.bridge.remote_command.call_args.args[0], 'pair')
+        self.assertFalse(self.bridge.status()['armed'])
+        await self.bridge.command('arm')
+        self.bridge.remote_command.assert_awaited_with('arm', seconds=600)
+        await self.bridge.command('disarm')
+        self.bridge.remote_command.assert_awaited_with('disarm')
+
+    async def test_request_rejects_redirect_and_wrong_protocol(self):
+        secret_headers = []
+        async def redirect(request):
+            secret_headers.append(request.headers.get('Authorization'))
+            raise web.HTTPFound('/destination')
+        async def destination(request):
+            self.fail('Pairing key must never follow a redirect')
+        app = web.Application()
+        app.router.add_get('/redirect', redirect)
+        app.router.add_get('/destination', destination)
+        async with TestServer(app) as server:
+            import aiohttp
+            self.bridge.http = aiohttp.ClientSession()
+            with patch.object(bridge, 'ORIGIN', str(server.make_url('/')).rstrip('/')), self.assertRaises(ValueError):
+                await self.bridge.request('/redirect', token=CONFIG['token'])
+            await self.bridge.http.close()
+            self.bridge.http = None
+        self.assertEqual(secret_headers, ['Bearer '+CONFIG['token']])
+
+
+class UiTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.backend = SimpleNamespace(status=lambda:dict(paired=False, armed=False), command=AsyncMock(return_value=dict(armed=False)))
+        app = web.Application()
+        track_ui.add_routes(app, self.backend)
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+        self.origin = str(self.client.make_url('/')).rstrip('/')
+
+    async def asyncTearDown(self):
+        await self.client.close()
+
+    async def test_startup_get_has_no_mutation(self):
+        response = await self.client.get('/api/track')
+        self.assertEqual(response.status, 200)
+        self.assertFalse((await response.json())['armed'])
+        self.backend.command.assert_not_awaited()
+
+    async def test_cross_origin_or_unbounded_actions_rejected(self):
+        for headers in ({}, {'Origin':'http://evil.invalid'}):
+            response = await self.client.post('/api/track', json={'action':'arm'}, headers=headers)
+            self.assertEqual(response.status, 403)
+        for data in ({'action':'exec'}, {'action':'arm','seconds':3600}, {'action':'pair','token':'injected'}):
+            response = await self.client.post('/api/track', json=data, headers={'Origin':self.origin})
+            self.assertEqual(response.status, 400)
+        self.backend.command.assert_not_awaited()
+
+    async def test_explicit_buttons_map_to_fixed_commands(self):
+        for action in ('pair', 'arm', 'disarm'):
+            response = await self.client.post('/api/track', json={'action':action}, headers={'Origin':self.origin})
+            self.assertEqual(response.status, 200)
+        self.assertEqual([c.args for c in self.backend.command.await_args_list], [('pair',), ('arm',), ('disarm',)])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,248 @@
+"""Opt-in private-USB observations for comma closed-track research sessions.
+
+The signed viewer update never arms vehicle assistance by itself. Restarting
+this observer requires a fresh user arm, while the original GPU schedule stays.
+"""
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import secrets
+import time
+from contextlib import suppress
+from pathlib import Path
+
+import aiohttp
+
+SCHEMA = 'sidevision-track-observation-v1'
+PROTOCOL = 'sidevision-track-session-v1'
+ORIGIN = 'http://192.168.60.1:7000'
+
+
+def pack_packet(record, masks, hashes, simulation):
+  import numpy as np
+  if (masks is None or masks.dtype != np.bool_ or masks.shape != (2, record['height'], record['width'])
+      or type(record.get('source_frame_id')) is not int or type(record.get('source_timestamp_eof_ns')) is not int):
+    return None
+  # Max-pool thin lane paint; nearest-neighbor sampling can erase whole lines.
+  height, width = masks.shape[1:]
+  step = max(1, (width+159)//160, (height+99)//100)
+  mh, mw = (height+step-1)//step, (width+step-1)//step
+  padded = np.zeros((2, mh*step, mw*step), dtype=np.bool_)
+  padded[:, :height, :width] = masks
+  small = padded.reshape(2, mh, step, mw, step).any(axis=(2, 4))
+  layers = {name: base64.b64encode(np.packbits(small[i].ravel(), bitorder='little')).decode('ascii')
+            for i, name in enumerate(('road', 'lane'))}
+  detections = [{key: d[key] for key in ('track_id', 'class_id', 'confidence', 'box')} for d in record['detections'][:100]]
+  return {'schema': SCHEMA, 'simulation': simulation, 'perception_sha256': hashes, 'session': record['session'],
+              'source_frame_id': record['source_frame_id'], 'source_timestamp_eof_ns': record['source_timestamp_eof_ns'],
+              'width': record['width'], 'height': record['height'], 'masks': dict(width=mw, height=mh, **layers), 'detections': detections}
+
+
+def identity(paths):
+  hashes = {}
+  for name, path in paths.items():
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+      while data := stream.read(1024*1024):
+        digest.update(data)
+    hashes[name] = digest.hexdigest()
+  return hashes
+
+
+def configuration_id(config):
+  return hashlib.sha256(json.dumps(config, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def validate_configuration(value, hashes):
+  if (not isinstance(value, dict) or set(value) != {'schema', 'enabled', 'token', 'perception_sha256'}
+      or value['schema'] != 1 or value['enabled'] is not True or value['perception_sha256'] != hashes
+      or not isinstance(value['token'], str) or len(value['token']) != 64
+      or any(c not in '0123456789abcdef' for c in value['token'])):
+    raise ValueError('페어링 정보가 현재 인식 모델과 맞지 않습니다. 다시 연결해 주세요.')
+  return value
+
+
+def save_configuration(path, value):
+  from .app_updater import plain
+  path = plain(path)
+  path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+  pending = plain(path.with_name(path.name+'.'+secrets.token_hex(8)+'.pending'))
+  try:
+    fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+      json.dump(value, stream, allow_nan=False, separators=(',', ':'))
+      stream.flush()
+      os.fsync(stream.fileno())
+    os.replace(pending, path)
+  finally:
+    pending.unlink(missing_ok=True)
+
+
+class TrackBridge:
+  def __init__(self, root, args):
+    self.root, self.args = Path(root), args
+    self.path = self.root/'sessions/track-bridge.json'
+    self.hashes, self.config, self.http = None, None, None
+    self.tasks, self.queue = [], asyncio.Queue(maxsize=1)
+    self.remote, self.remote_at = {}, 0.
+    self.pending_disarm, self.command_lock = True, asyncio.Lock()
+    self.error, self.sent, self.rejected = '', 0, 0
+
+  async def start(self):
+    try:
+      if self.args.simulation:
+        raise ValueError('시뮬레이션에서는 트랙 보조를 활성화하지 않습니다.')
+      paths = {key: getattr(self.args, key) for key in ('engine', 'road_engine', 'profile')}
+      self.hashes = await asyncio.to_thread(identity, paths)
+      from .app_updater import read_json
+      try:
+        self.config = validate_configuration(read_json(self.path, 4096), self.hashes)
+      except FileNotFoundError:
+        pass
+      except (OSError, ValueError, TypeError):
+        self.config = None
+      self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=.75), trust_env=False)
+      self.tasks = [asyncio.create_task(self.monitor()), asyncio.create_task(self.send())]
+    except (OSError, ValueError, TypeError) as exc:
+      self.error = str(exc)[:180]
+
+  async def request(self, path, packet=None, *, token=None, timeout=.75):
+    headers = {'Cache-Control': 'no-cache'}
+    if token:
+      headers['Authorization'] = 'Bearer '+token
+    method = 'GET' if packet is None else 'POST'
+    async with self.http.request(method, ORIGIN+path, json=packet, headers=headers, allow_redirects=False,
+                                 timeout=aiohttp.ClientTimeout(total=timeout)) as response:
+      raw = bytearray()
+      async for chunk in response.content.iter_chunked(4096):
+        raw.extend(chunk)
+        if len(raw) > 16384:
+          raise ValueError('콤마 응답 크기가 올바르지 않습니다.')
+      if response.status == 404:
+        raise ValueError('콤마 당근웹에서 Git Pull 후 재시작해 주세요. 트랙 보조 API가 필요합니다.')
+      if response.status != 200:
+        raise ValueError('콤마가 요청을 거부했습니다. 정차·주행보조 해제와 연결 상태를 확인해 주세요.')
+      result = json.loads(raw)
+      if not isinstance(result, dict) or result.get('protocol') != PROTOCOL:
+        raise ValueError('콤마 트랙 보조 API 업데이트가 필요합니다.')
+      return result
+
+  async def remote_command(self, action, **extra):
+    nonce = secrets.token_hex(16)
+    packet = dict(schema=1, nonce=nonce, action=action, **extra)
+    token = self.config['token'] if self.config is not None else None
+    result = await self.request('/api/sidevision/track/session', packet, token=token)
+    if result.get('nonce') != nonce or result.get('ok') is not True:
+      raise ValueError('콤마 요청의 응답을 확인할 수 없습니다.')
+    return result
+
+  def clear_queue(self):
+    while not self.queue.empty():
+      self.queue.get_nowait()
+
+  def paired(self):
+    return (self.config is not None and time.monotonic()-self.remote_at <= 1.5
+            and self.remote.get('configured') is True and self.remote.get('config_id') == configuration_id(self.config))
+
+  async def monitor(self):
+    while True:
+      try:
+        async with self.command_lock:
+          if self.pending_disarm and self.config is not None:
+            # Never silently resume an old arm after app update/restart.
+            await self.remote_command('disarm')
+            self.pending_disarm = False
+          self.remote = await self.request('/api/sidevision/track/status')
+          self.remote_at, self.error = time.monotonic(), ''
+          if not self.paired() or not self.remote.get('armed'):
+            self.clear_queue()
+      except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
+        self.remote = {}
+        self.error = '콤마 연결 또는 트랙 API를 확인해 주세요. 당근웹 Git Pull이 필요할 수 있습니다.'
+        self.clear_queue()
+      await asyncio.sleep(.5)
+
+  async def command(self, action):
+    if self.http is None or self.hashes is None:
+      raise ValueError(self.error or '트랙 보조 연결이 준비되지 않았습니다.')
+    async with self.command_lock:
+      if action == 'pair':
+        from .cooperative import load_config
+        if not await asyncio.to_thread(load_config, self.root, verify_models=True):
+          raise ValueError('CD210 우선 인식 스케줄 설정이 필요합니다.')
+        result = await self.remote_command('pair', perception_sha256=self.hashes)
+        config = validate_configuration(result.get('configuration'), self.hashes)
+        await asyncio.to_thread(save_configuration, self.path, config)
+        self.config, self.pending_disarm = config, False
+      elif action == 'arm':
+        if self.config is None or not self.paired() or self.pending_disarm:
+          raise ValueError('먼저 콤마 연결을 완료해 주세요.')
+        await self.remote_command('arm', seconds=600)
+      elif action == 'disarm':
+        self.pending_disarm = True
+        self.remote['armed'] = False
+        self.clear_queue()
+        if self.config is not None:
+          await self.remote_command('disarm')
+        self.pending_disarm = False
+      else:
+        raise ValueError('지원하지 않는 요청입니다.')
+      self.remote = await self.request('/api/sidevision/track/status')
+      self.remote_at, self.error = time.monotonic(), ''
+      self.clear_queue()
+    return self.status()
+
+  async def offer(self, record, masks, executor):
+    if self.pending_disarm or not self.paired() or not self.remote.get('armed'):
+      return
+    packet = await asyncio.get_running_loop().run_in_executor(executor, pack_packet, record, masks, self.hashes, False)
+    if packet is not None and not self.pending_disarm and self.paired() and self.remote.get('armed'):
+      if self.queue.full():
+        self.queue.get_nowait()
+      self.queue.put_nowait(packet)
+
+  async def send(self):
+    while True:
+      packet = await self.queue.get()
+      if self.pending_disarm or not self.paired() or not self.remote.get('armed'):
+        continue
+      try:
+        async with self.http.post(ORIGIN+'/api/sidevision/track/observation',
+            data=json.dumps(packet, allow_nan=False, separators=(',', ':')).encode(), allow_redirects=False,
+            headers={'Authorization': 'Bearer '+self.config['token'], 'Content-Type': 'application/json'},
+            timeout=aiohttp.ClientTimeout(total=.1)) as response:
+          await response.content.read(1024)
+          if response.status == 200:
+            self.sent += 1
+          else:
+            self.rejected += 1
+      except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+        self.rejected += 1
+
+  def status(self):
+    paired = self.paired()
+    age = time.monotonic()-self.remote_at
+    armed = paired and not self.pending_disarm and self.remote.get('armed') is True
+    return dict(supported=self.hashes is not None, paired=paired, armed=armed,
+      connected=bool(self.remote) and age <= 1.5, error=self.error,
+      expires_in_s=max(0., self.remote.get('expires_in_s', 0.)-age) if armed else 0.,
+      source_age_ms=self.remote.get('source_age_ms') if armed else None,
+      control_request=armed and self.remote.get('control_request') is True,
+      lateral_request=armed and self.remote.get('lateral_request') is True,
+      longitudinal_request=armed and self.remote.get('longitudinal_request') is True,
+      sent=self.sent, rejected=self.rejected)
+
+  async def close(self):
+    self.pending_disarm = True
+    self.clear_queue()
+    for task in self.tasks:
+      task.cancel()
+    await asyncio.gather(*self.tasks, return_exceptions=True)
+    if self.http is not None:
+      if self.config is not None:
+        with suppress(aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
+          await self.remote_command('disarm')
+      await self.http.close()
+
