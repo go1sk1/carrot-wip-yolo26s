@@ -50,5 +50,21 @@ class RecordingWorkerTests(unittest.TestCase):
             worker.install(self.root)
         self.assertFalse((self.root/'app-updater/recording_worker.py').exists())
 
+    def test_supervisor_writes_status_without_root_diagnostics_access(self):
+        handlers={}
+        child=Mock(pid=1234);child.poll.return_value=None
+        def durable(path,value):
+            if path.parent==self.root/'diagnostics':raise PermissionError('root-owned diagnostics')
+            path.parent.mkdir(exist_ok=True);path.write_text(json.dumps(value))
+        def sleep(_):handlers[worker.signal.SIGTERM](None,None)
+        manager={'selected':lambda root:'2026.12.11.3',
+                 'verified_folder':lambda root,version:(self.source,self.meta),'durable':durable}
+        with patch.object(worker,'manager',return_value=manager),patch.object(worker.signal,'signal',side_effect=lambda number,handler:handlers.update({number:handler})),patch.object(worker.subprocess,'Popen',return_value=child),patch.object(worker.time,'sleep',side_effect=sleep):
+            worker.run(self.root,'rlogs')
+        state=json.loads((self.root/'candidates/.recording-worker-rlogs.json').read_text())
+        self.assertEqual(state['version'],'2026.12.11.3')
+        self.assertEqual(state['state'],'active')
+        child.terminate.assert_called_once()
+
 
 if __name__=='__main__':unittest.main()

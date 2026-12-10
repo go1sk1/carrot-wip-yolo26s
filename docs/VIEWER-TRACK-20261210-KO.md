@@ -1,4 +1,4 @@
-# 캐롯젯슨뷰어 2026.12.11.2 · 실제 목표 보정량·자동 시작·기록 관리
+# 캐롯젯슨뷰어 2026.12.11.3 · 실제 목표 보정량·자동 시작·기록 관리
 
 기존 뷰어의 설정에서 새 버전을 확인하고 정차·주행보조 해제 후 앱 업데이트를 누른다. 콤마는
 `carrot-wip-yolo26s`의 `cd210-native-research`에서 당근웹 Git Pull과 재시작을 먼저 수행한다.
@@ -63,7 +63,7 @@ CD210·resident inference 서비스와 엔진은 변경하지 않는다.
 
 ```bash
 ROOT=/run/carrot-data/sidevision-learning
-cd "$ROOT/app-updater/releases/2026.12.11.2"
+cd "$ROOT/app-updater/releases/2026.12.11.3"
 sudo "$ROOT/venv/bin/python" -B -m tools.sidevision.recording_worker --root "$ROOT" --install
 ```
 

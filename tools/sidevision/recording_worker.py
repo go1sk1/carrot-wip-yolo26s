@@ -70,7 +70,9 @@ def run(root,worker):
                     if worker=='usb':argv.append('--auto-mount')
                     process=subprocess.Popen(argv,cwd=source)
                     version=selected
-                m['durable'](root/f'diagnostics/recording-worker-{worker}.json',
+                # rlogs keeps its unprivileged service account. Its spool is writable;
+                # the root-owned diagnostics directory intentionally is not.
+                m['durable'](root/f'candidates/.recording-worker-{worker}.json',
                              {'state':'active','version':version,'pid':process.pid,'worker':worker,'utc_s':time.time()})
             except (OSError,ValueError,RuntimeError,KeyError,TypeError) as error:
                 print(json.dumps({'worker':worker,'error':str(error)[:180]}),flush=True)
