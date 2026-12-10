@@ -16,7 +16,7 @@ PUBLISH_COALESCE_SECONDS = 0.05
 MEDIA_REQUEST_POLL_SECONDS = 0.25
 MAX_AHEAD_LANES = 8
 MAX_LANE_VALUES = 16
-MAX_ROUTE_POINTS = 256
+MAX_ROUTE_POINTS = 4096
 MAX_ROAD_LIMIT_KPH = 200
 ROAD_LIMIT_STEP_KPH = 10
 WEB_BOOTSTRAP_KIND = "web_render"
@@ -33,6 +33,39 @@ def _dict(value: Any) -> dict[str, Any]:
 
 def _list(value: Any) -> list[Any]:
   return value if isinstance(value, list) else []
+
+
+def _route_polyline(route: dict[str, Any]) -> list[dict[str, float]]:
+  """Keep an entire bounded source window; never truncate or join malformed points."""
+  points = route.get("polyline")
+  if not isinstance(points, list) or not 2 <= len(points) <= MAX_ROUTE_POINTS:
+    return []
+  metadata = ("polyline_offset", "polyline_total", "polyline_index")
+  if any(key in route for key in metadata):
+    if any(type(route.get(key)) is not int for key in metadata):
+      return []
+    offset, total, index = (route[key] for key in metadata)
+    if not (2 <= total <= 262144 and 0 <= offset <= index < offset + len(points) <= total):
+      return []
+  result = []
+  distinct = False
+  previous = None
+  for point in points:
+    if not isinstance(point, dict):
+      return []
+    lat, lon = point.get("lat"), point.get("lon")
+    if (type(lat) not in (int, float) or type(lon) not in (int, float) or
+        not math.isfinite(lat) or not math.isfinite(lon) or
+        abs(lat) > 85.05112878 or abs(lon) > 180 or (lat == 0 and lon == 0)):
+      return []
+    if previous is not None:
+      distinct |= (lat, lon) != previous
+      if math.hypot((lat - previous[0]) * 111320,
+                    (lon - previous[1]) * 111320 * math.cos(math.radians(lat))) > 20000:
+        return []
+    result.append({"latitude": float(lat), "longitude": float(lon)})
+    previous = (lat, lon)
+  return result if distinct else []
 
 
 def _finite(value: Any, default: float = 0.0,
@@ -174,15 +207,7 @@ def build_carrot_navi_payload(snapshot: dict[str, Any], publish_mono_ns: int | N
 
   route_record = _record(snapshot, "route")
   route = _dict(route_record.get("value")) if route_record.get("present") else {}
-  polyline = []
-  for point_value in _list(route.get("polyline"))[:MAX_ROUTE_POINTS]:
-    point = _dict(point_value)
-    if point.get("lat") is None or point.get("lon") is None:
-      continue
-    polyline.append({
-      "latitude": _finite(point.get("lat"), minimum=-90.0, maximum=90.0),
-      "longitude": _finite(point.get("lon"), minimum=-180.0, maximum=180.0),
-    })
+  polyline = _route_polyline(route)
 
   status_record = _record(snapshot, "navigation_status")
   status = _dict(status_record.get("value")) if status_record.get("present") else {}
