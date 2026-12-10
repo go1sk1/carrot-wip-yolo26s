@@ -53,7 +53,14 @@ def choose_subnet(routes):
 def channel():
   # Query the existing scan cache only; never trigger a scan or move wlan0.
   rows = nm('-t', '-f', 'IN-USE,FREQ', 'device', 'wifi', 'list', 'ifname', 'wlan0', '--rescan', 'no').splitlines()
-  freq = next((int(r.split(':')[1]) for r in rows if r.startswith('*:') and r.split(':')[1].isdigit()), 5180)
+  freq = 5180
+  for row in rows:
+    active, _, raw = row.partition(':')
+    # Terse nmcli output still includes the MHz unit on deployed AGNOS.
+    match = re.fullmatch(r'(\d+)(?:\s+MHz)?', raw.strip())
+    if active.strip() == '*' and match:
+      freq = int(match.group(1))
+      break
   if freq in range(2412, 2473, 5):
     return 'bg', (freq - 2407) // 5
   number = (freq - 5000) // 5
