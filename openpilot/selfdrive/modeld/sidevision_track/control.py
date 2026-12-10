@@ -1,11 +1,11 @@
 """Final planner/controller consumers, before the existing vehicle/Panda limits."""
-from .runtime import MAX_AGE_NS, MAX_DECEL, MAX_LAT_ACCEL, MAX_SPEED, finite
+from .runtime import MAX_AGE_NS, MAX_DECEL, MAX_LAT_ACCEL, finite
 
 
 def allowed(model, cs, now_ns, *, active, healthy):
   track = model.sidevisionTrack
   return (active and healthy and track.active and not cs.gasPressed and not cs.brakePressed and not cs.steeringPressed
-          and str(cs.gearShifter) in ('drive', 'low', 'sport', 'eco') and finite(cs.vEgo) and 1. <= cs.vEgo <= MAX_SPEED
+          and str(cs.gearShifter) in ('drive', 'low', 'sport', 'eco') and finite(cs.vEgo) and cs.vEgo >= 0.
           and track.sourceTimestampNs <= model.timestampEof <= now_ns
           and 0 <= now_ns-track.sourceTimestampNs <= MAX_AGE_NS
           and 0 <= now_ns-track.decisionMonoTime <= MAX_AGE_NS and now_ns < track.validUntilNs)
@@ -22,9 +22,10 @@ class LateralAssist:
         or not 0 < dt <= .1 or native * model.action.desiredCurvature <= 0):
       self.delta = 0.
       return native
-    limit = min(.002, MAX_LAT_ACCEL/max(2.5, cs.vEgo)**2, .25*abs(native), .25*abs(model.action.desiredCurvature))
+    speed = max(2.5, cs.vEgo)
+    limit = min(.002, MAX_LAT_ACCEL/speed/speed, .25*abs(native), .25*abs(model.action.desiredCurvature))
     target = max(-limit, min(limit, track.curvatureDelta))
-    step = .3 * dt / max(2.5, cs.vEgo)**2
+    step = .3 * dt / speed / speed
     self.delta = max(-limit, min(limit, max(self.delta-step, min(self.delta+step, target))))
     return native+self.delta
 

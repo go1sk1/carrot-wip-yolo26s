@@ -8,6 +8,8 @@ from .runtime import atomic_json, config_id, configuration, finite, validate_con
 
 def stationary_facts(body):
   """Require current original vehicle facts even while offroad is reported."""
+  if body.get('device') == {'is_offroad': True, 'is_onroad': False}:
+    raise ValueError('vehicle_ignition_required')
   services = body.get('services', {})
   for name in ('carState', 'selfdriveState', 'carControl'):
     row = services.get(name, {})
@@ -22,6 +24,14 @@ def stationary_facts(body):
   for name, fields in (('selfdriveState', ('enabled', 'active')), ('carControl', ('enabled', 'latActive', 'longActive'))):
     if any(services[name]['values'].get(key) is not False for key in fields):
       raise ValueError('disengaged_controls_required')
+
+
+def pairing_facts(body):
+  # Pairing stores identities and disarms; it cannot authorize control. The
+  # device facts come from the comma's local Params, never the browser/Jetson.
+  if body.get('device') == {'is_offroad': True, 'is_onroad': False}:
+    return
+  stationary_facts(body)
 
 
 def authenticate(config, token):
@@ -46,10 +56,10 @@ class Sessions:
   def arm(self, token, seconds, now_ns):
     config = configuration(self.ingress.config_path)
     authenticate(config, token)
-    if type(seconds) is not int or not 10 <= seconds <= 3600 or not config['enabled']:
+    if (seconds is not None and (type(seconds) is not int or seconds <= 0)) or not config['enabled']:
       raise ValueError('invalid_or_disabled_session')
     self.disarm()
     arm = {'schema': 1, 'boot_id': self.ingress.boot_id, 'epoch': uuid.uuid4().hex, 'config_id': config_id(config),
-           'issued_ns': now_ns, 'expires_ns': now_ns+seconds*1_000_000_000}
+           'issued_ns': now_ns, 'expires_ns': None if seconds is None else now_ns+seconds*1_000_000_000}
     atomic_json(self.ingress.runtime/'arm.json', arm)
     return arm

@@ -11,7 +11,7 @@ from aiohttp import web
 from openpilot.common.sidevision_viewer import USB_NETWORK
 from openpilot.selfdrive.modeld.sidevision_track.ingress import Ingress
 from openpilot.selfdrive.modeld.sidevision_track.runtime import MAX_BYTES, SourceCache, clock_ns, config_id, configuration, read_json
-from openpilot.selfdrive.modeld.sidevision_track.session import Sessions, authenticate, stationary_facts
+from openpilot.selfdrive.modeld.sidevision_track.session import Sessions, authenticate, pairing_facts, stationary_facts
 
 
 def is_usb_peer(remote, local):
@@ -107,7 +107,8 @@ async def status(request):
     pass
   try:
     _, arm = ingress.session(now_ns)
-    result.update(armed=True, expires_in_s=max(0., (arm['expires_ns']-now_ns)/1e9), source_age_ms=None)
+    result.update(armed=True, manual_session=arm['expires_ns'] is None,
+                  expires_in_s=None if arm['expires_ns'] is None else max(0., (arm['expires_ns']-now_ns)/1e9), source_age_ms=None)
     try:
       observation = read_json(ingress.runtime/'observation.json')
       result['source_age_ms'] = (now_ns-observation['timestamp_ns'])/1e6
@@ -121,11 +122,11 @@ async def status(request):
                       longitudinal_request=track.get('longitudinalActive', False), request_reason=track.get('reason', ''))
   except (OSError, ValueError, KeyError, TypeError):
     pass
-  return web.json_response(dict(protocol='sidevision-track-session-v1', mode='closed-track-research', reason=ingress.reason, **result),
+  return web.json_response(dict(protocol='sidevision-track-session-v2', mode='closed-track-research', reason=ingress.reason, **result),
                            headers={'Cache-Control': 'no-store'})
 
 
-async def parked(request):
+async def parked(request, *, pairing=False):
   # Use the same serialized broker read as the maintenance endpoint. Do not
   # accept the Jetson/browser's claim that the car is stopped or disengaged.
   from .sidevision_maintenance import poll_snapshot
@@ -142,7 +143,7 @@ async def parked(request):
         await task
       finally:
         raise
-  stationary_facts(facts)
+  (pairing_facts if pairing else stationary_facts)(facts)
 
 
 async def command(request):
@@ -172,20 +173,28 @@ async def command(request):
     if action != 'pair':
       authenticate(configuration(ingress.config_path), request.headers.get('Authorization', '').removeprefix('Bearer '))
     if action in ('pair', 'arm'):
-      await parked(request)
-    result = {'protocol': 'sidevision-track-session-v1', 'nonce': packet['nonce'], 'ok': True}
+      await parked(request, pairing=action == 'pair')
+    result = {'protocol': 'sidevision-track-session-v2', 'nonce': packet['nonce'], 'ok': True}
     if action == 'pair':
       result['configuration'] = sessions.pair(packet['perception_sha256'])
     elif action == 'arm':
       arm = sessions.arm(request.headers.get('Authorization', '').removeprefix('Bearer '), packet['seconds'], clock_ns())
-      result['duration_s'] = (arm['expires_ns']-arm['issued_ns'])/1e9
+      result['duration_s'] = None if arm['expires_ns'] is None else (arm['expires_ns']-arm['issued_ns'])/1e9
     else:
       sessions.disarm()
     return web.json_response(result, headers={'Cache-Control': 'no-store'})
   except PermissionError:
     raise web.HTTPForbidden(text='Invalid pairing key') from None
-  except (TimeoutError, OSError, ValueError, TypeError, KeyError):
-    return web.json_response({'ok': False, 'error': '정차·주행보조 해제 상태와 연결을 확인해 주세요.'}, status=400,
+  except (TimeoutError, OSError, ValueError, TypeError, KeyError) as exc:
+    messages = {
+      'vehicle_ignition_required': '차량 신호가 없습니다. 차량에 연결하고 시동을 켠 뒤 정차·주행보조 해제 상태에서 보조를 시작하세요.',
+      'fresh_vehicle_state_required': '최신 차량 신호를 확인할 수 없습니다. 시동과 콤마 차량 연결을 확인하세요.',
+      'stationary_vehicle_required': '차량을 완전히 정차하고 가속페달에서 발을 뗀 뒤 다시 시도하세요.',
+      'disengaged_controls_required': '주행보조를 해제한 뒤 다시 시도하세요.',
+    }
+    code = str(exc) if str(exc) in messages else 'invalid_session_command'
+    return web.json_response({'protocol': 'sidevision-track-session-v2', 'ok': False, 'error_code': code,
+                             'error': messages.get(code, '트랙 보조 요청을 확인할 수 없습니다. 연결과 설정을 확인해 주세요.')}, status=400,
                              headers={'Cache-Control': 'no-store'})
 
 

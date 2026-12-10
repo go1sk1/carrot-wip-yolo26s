@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import math
 
 from .geometry import Geometry, Masks, interpolate, lane_center
-from .runtime import MAX_AGE_NS, MAX_DECEL, MAX_LAT_ACCEL, MAX_SPEED, SCHEMA, finite
+from .runtime import MAX_AGE_NS, MAX_DECEL, MAX_LAT_ACCEL, SCHEMA, finite
 
 
 @dataclass
@@ -30,7 +30,7 @@ class TrackPolicy:
     try:
       if (not context['valid'] or not context['engaged'] or context['override']
           or context['gear'] not in ('drive', 'low', 'sport', 'eco') or not finite(context['speed'])
-          or not 1. <= context['speed'] <= MAX_SPEED):
+          or context['speed'] < 0.):
         self.reset()
         return reject('driver_or_vehicle_gate')
       if packet['schema'] != SCHEMA or packet['simulation'] is not False:
@@ -69,7 +69,8 @@ class TrackPolicy:
       if (context['lateral_active'] and not context['lane_change'] and .003 <= abs(base) <= .12
           and self.corridor_count >= 3 and self.corridor is not None):
         lookahead = max(6., min(16., 4. + context['speed'] * 1.2))
-        limit = min(.002, MAX_LAT_ACCEL / max(2.5, context['speed'])**2, .25 * abs(base))
+        speed = max(2.5, context['speed'])
+        limit = min(.002, MAX_LAT_ACCEL / speed / speed, .25 * abs(base))
         delta = .25 * 2 * max(-.35, min(.35, self.corridor)) / lookahead**2
         decision.curvature_delta = max(-limit, min(limit, delta))
         decision.reason = 'native_turn_lane_assist'

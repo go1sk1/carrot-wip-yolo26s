@@ -31,7 +31,9 @@ class TrackHook:
       packet = read_json(self.runtime/'observation.json')
       if packet['epoch'] != arm['epoch'] or packet['config_id'] != config_id(self.config):
         raise ValueError('session_identity_mismatch')
-      expiry = min(arm['expires_ns'], packet['timestamp_ns']+200_000_000)
+      expiry = packet['timestamp_ns']+200_000_000
+      if arm['expires_ns'] is not None:
+        expiry = min(arm['expires_ns'], expiry)
       services = ('carState', 'carControl', 'selfdriveState', 'liveCalibration')
       healthy = (model_valid and str(sm['liveCalibration'].calStatus) == 'calibrated'
                  and all(sm.valid[k] and sm.alive[k] and 0 <= now_ns-sm.logMonoTime[k] < 300_000_000 for k in services))

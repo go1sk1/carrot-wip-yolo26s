@@ -12,7 +12,6 @@ RUNTIME = Path('/dev/shm/sidevision-track')
 SCHEMA = 'sidevision-track-observation-v1'
 MAX_BYTES = 32768
 MAX_AGE_NS = 200_000_000
-MAX_SPEED = 30 / 3.6
 MAX_DECEL = .5
 MAX_LAT_ACCEL = .15
 
@@ -68,10 +67,15 @@ def config_id(config):
 
 
 def armed(config, arm, now_ns, boot_id):
-  return (isinstance(arm, dict) and config['enabled'] and arm.get('schema') == 1 and arm.get('boot_id') == boot_id
+  valid = (isinstance(arm, dict) and config['enabled'] and arm.get('schema') == 1 and arm.get('boot_id') == boot_id
           and arm.get('config_id') == config_id(config) and isinstance(arm.get('epoch'), str) and len(arm['epoch']) == 32
-          and type(arm.get('issued_ns')) is int and type(arm.get('expires_ns')) is int
-          and 0 <= now_ns - arm['issued_ns'] < arm['expires_ns'] - arm['issued_ns'] <= 3600_000_000_000)
+          and type(arm.get('issued_ns')) is int and 0 <= arm['issued_ns'] <= now_ns and 'expires_ns' in arm)
+  if not valid:
+    return False
+  expiry = arm['expires_ns']
+  # Explicit null means a manually ended, boot-bound session. Missing or
+  # malformed deadlines must never turn a damaged timed session into one.
+  return expiry is None or (type(expiry) is int and now_ns < expiry and arm['issued_ns'] < expiry)
 
 
 def finite(value):

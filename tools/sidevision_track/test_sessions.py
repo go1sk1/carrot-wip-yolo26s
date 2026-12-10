@@ -9,7 +9,7 @@ import pytest
 
 from test_track import BASE, CONFIG, HASHES, setup as track_runtime  # noqa: F401
 from openpilot.selfdrive.modeld.sidevision_track.runtime import armed, configuration, read_json
-from openpilot.selfdrive.modeld.sidevision_track.session import Sessions, stationary_facts
+from openpilot.selfdrive.modeld.sidevision_track.session import Sessions, pairing_facts, stationary_facts
 
 
 def facts():
@@ -24,7 +24,7 @@ def facts():
 
 
 @pytest.mark.parametrize('kind', ('offroad_only', 'stale', 'unseen', 'moving', 'reverse', 'gas', 'can', 'enabled', 'lateral', 'unknown_speed'))
-def test_unknown_moving_or_engaged_vehicle_cannot_pair_or_arm(kind):
+def test_unknown_moving_or_engaged_vehicle_cannot_arm(kind):
   value = facts()
   if kind == 'offroad_only':
     value = {'device': {'is_offroad': True}, 'services': {}}
@@ -41,6 +41,24 @@ def test_unknown_moving_or_engaged_vehicle_cannot_pair_or_arm(kind):
   else:
     value['services']['carControl']['values']['latActive'] = True
   with pytest.raises(ValueError):
+    stationary_facts(value)
+
+
+@pytest.mark.parametrize('device', ({'is_offroad': True}, {'is_offroad': True, 'is_onroad': True},
+                                   {'is_offroad': False, 'is_onroad': False}, {}))
+def test_pairing_cannot_infer_offroad_from_unknown_or_conflicting_device_flags(device):
+  with pytest.raises(ValueError):
+    pairing_facts({'device': device, 'services': {}})
+
+
+def test_offroad_pairing_is_setup_and_cannot_authorize_control(track_runtime):  # noqa: F811
+  ingress, _, _ = track_runtime
+  value = {'device': {'is_offroad': True, 'is_onroad': False}, 'services': {}}
+  pairing_facts(value)
+  manager = Sessions(ingress)
+  manager.pair(HASHES)
+  assert not (ingress.runtime/'arm.json').exists()
+  with pytest.raises(ValueError, match='vehicle_ignition_required'):
     stationary_facts(value)
 
 
@@ -67,8 +85,8 @@ def test_private_http_pairing_and_authenticated_start_stop(track_runtime, monkey
   feature = importlib.util.module_from_spec(spec)
   spec.loader.exec_module(feature)
   monkeypatch.setattr(feature, 'clock_ns', lambda: BASE)
-  async def parked(request):
-    stationary_facts(facts())
+  async def parked(request, *, pairing=False):
+    (pairing_facts if pairing else stationary_facts)(facts())
   monkeypatch.setattr(feature, 'parked', parked)
   async def run():
     app = web.Application()
@@ -83,13 +101,15 @@ def test_private_http_pairing_and_authenticated_start_stop(track_runtime, monkey
       assert response.status == 200
       config = (await response.json())['configuration']
       assert not (ingress.runtime/'arm.json').exists()
-      command = {'schema': 1, 'nonce': 'b'*32, 'action': 'arm', 'seconds': 600}
+      command = {'schema': 1, 'nonce': 'b'*32, 'action': 'arm', 'seconds': None}
       response = await client.post('/session', json=command)
       assert response.status == 403
       headers = {'Authorization': 'Bearer '+config['token']}
       response = await client.post('/session', json=command, headers=headers)
       assert response.status == 200
       assert read_json(ingress.runtime/'arm.json')['issued_ns'] == BASE
+      assert read_json(ingress.runtime/'arm.json')['expires_ns'] is None
+      assert (await response.json())['duration_s'] is None
       response = await client.post('/session', json={'schema': 1, 'nonce': 'c'*32, 'action': 'disarm'}, headers=headers)
       assert response.status == 200
       assert not (ingress.runtime/'arm.json').exists()
@@ -97,4 +117,15 @@ def test_private_http_pairing_and_authenticated_start_stop(track_runtime, monkey
       bad['perception_sha256']['engine'] = 'invalid'
       response = await client.post('/session', json=bad)
       assert response.status == 400
+      async def offroad(request, *, pairing=False):
+        value = {'device': {'is_offroad': True, 'is_onroad': False}, 'services': {}}
+        (pairing_facts if pairing else stationary_facts)(value)
+      monkeypatch.setattr(feature, 'parked', offroad)
+      response = await client.post('/session', json=packet)
+      assert response.status == 200
+      config = (await response.json())['configuration']
+      response = await client.post('/session', json=command, headers={'Authorization': 'Bearer '+config['token']})
+      assert response.status == 400
+      assert (await response.json())['error_code'] == 'vehicle_ignition_required'
+      assert not (ingress.runtime/'arm.json').exists()
   asyncio.run(run())

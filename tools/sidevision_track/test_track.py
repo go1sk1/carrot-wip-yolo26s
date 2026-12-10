@@ -45,13 +45,13 @@ def image_masks(sensor='ox03c10', curvature=0., center=.25):
   return np.stack((valid & (abs(offset) < 5.), valid & (abs(abs(offset)-1.8) < .08)))
 
 
-def raw_packet(fid, stamp, *, curvature=0., sensor='ox03c10', object_y=None, center=.25):
+def raw_packet(fid, stamp, *, curvature=0., sensor='ox03c10', object_y=None, object_x=10., center=.25):
   masks = image_masks(sensor, curvature, center)
   height, width = masks.shape[1:]
   detections = []
   if object_y is not None:
     geometry = Geometry({'sensor': sensor, 'rpy': [0., 0., 0.], 'height': 1.2}, width, height)
-    u, v = geometry.project(10., object_y, 0.)
+    u, v = geometry.project(object_x, object_y, 0.)
     detections = [{'track_id': 1, 'class_id': 2, 'confidence': .9, 'box': [u-15, v-60, u+15, v]}]
   row = {'session': 'jetson-a', 'source_frame_id': fid, 'source_timestamp_eof_ns': stamp,
              'width': width, 'height': height, 'detections': detections}
@@ -99,14 +99,14 @@ def setup(tmp_path):
   return Ingress(config_path, runtime, 'boot-a'), TrackHook(config_path, runtime, 'boot-a'), arm
 
 
-def cycle(setup, i, *, curvature=0., sensor='ox03c10', object_y=None):
+def cycle(setup, i, *, curvature=0., sensor='ox03c10', object_y=None, object_x=10., speed=5.):
   ingress, hook, _ = setup
   stamp = BASE+i*50_000_000
   add_sources(ingress.cache, i, stamp, curvature=curvature, sensor=sensor)
-  packet = raw_packet(i, stamp, curvature=curvature, sensor=sensor, object_y=object_y)
+  packet = raw_packet(i, stamp, curvature=curvature, sensor=sensor, object_y=object_y, object_x=object_x)
   now = stamp+100_000_000
   bound = ingress.accept(packet, CONFIG['token'], now)
-  model, sm = native_model(stamp+50_000_000, curvature), Subscriber(stamp+50_000_000)
+  model, sm = native_model(stamp+50_000_000, curvature), Subscriber(stamp+50_000_000, vehicle(speed))
   hook.update(model, sm, True, now)
   return model, sm, now, bound
 
@@ -165,7 +165,7 @@ def test_consumers_revoke_immediately(setup, kind):
   elif kind in ('park', 'reverse'):
     cs.gearShifter = kind
   elif kind == 'speed':
-    cs.vEgo = 30/3.6+.01
+    cs.vEgo = -.01
   elif kind == 'inactive':
     active = False
   elif kind == 'unhealthy':
@@ -387,7 +387,8 @@ def test_atomic_mailbox_read_limits_and_clock_session_binding(tmp_path):
     read_json(path)
   arm = {'schema': 1, 'boot_id': 'boot-a', 'epoch': 'e'*32, 'config_id': config_id(CONFIG),
              'issued_ns': BASE, 'expires_ns': BASE+3600_000_000_001}
-  assert not armed(CONFIG, arm, BASE, 'boot-a')
+  assert armed(CONFIG, arm, BASE, 'boot-a')
+  assert not armed(CONFIG, arm, arm['expires_ns'], 'boot-a')
 
 
 def test_installer_service_override_preserves_primary_service_and_validates_paths():

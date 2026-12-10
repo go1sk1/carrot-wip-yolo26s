@@ -14,18 +14,19 @@ added lateral acceleration; its slew is bounded by 0.3 m/s³. A turn-speed ceili
 The assistant does not choose routes, initiate turns/lane changes, request positive acceleration or launch the vehicle.
 Releasing its cap returns acceleration to the native planner.
 
-The assistance envelope is 3.6–30 km/h. Driver pedal/steering input, disengagement, invalid calibration/messages,
-observations older than 200 ms, USB loss and session expiry remove the correction. A session can only be armed while stopped and
-disengaged, defaults to ten minutes and lasts at most one hour. It is bound to this boot and the exact engine/profile identities.
+There is no separate minimum/maximum speed gate or default session timer. Stationary input is supported. Driver pedal/steering input,
+disengagement, invalid calibration/messages, observations older than 200 ms and USB loss remove the correction. Start a session while
+stopped and disengaged; it lasts until manual stop, with no automatic restart after USB loss or observer restart. It is bound to this boot
+and the exact engine/profile identities. Session lifetime is independent of recording duration. Native vehicle conditions and speed-scaled correction bounds still apply.
 The ground-plane estimate is a weak monocular cue, not depth ground truth. These software bounds are not validated physical
 vehicle limits or closed-loop driving evidence. Grade, occlusion and perception errors still require separate track evaluation.
 
 ## Installation and activation
 
-Viewer 2026.12.10.2 adds pairing, a ten-minute session start and stop in Settings > Track assistance. Update comma through its existing
+Viewer 2026.12.10.3 provides pairing and manual start/stop in Settings > Track assistance. Update comma through its existing
 Carrot Web Git Pull first, then install the signed app update in the existing Jetson viewer. Pairing keys stay between devices and are
-not exposed to the browser. Pair/start requires fresh, stopped and disengaged vehicle signals with ignition on; a PC/offroad connection
-can install the app and inspect status but cannot authorize a test session. Updating/restarting the observer disarms the old session.
+not exposed to the browser. Pairing also works offroad with a PC connection; starting assistance requires fresh, stopped and disengaged
+vehicle signals with ignition on. Updating/restarting the observer disarms the old session.
 With this viewer version the manual file-copy procedure below is optional; the same model/scheduling prerequisites and limits apply.
 
 Apply the full research checkout to comma while stopped/disengaged, rebuild cereal bindings using the existing project build process,
@@ -45,7 +46,7 @@ app updater, verified YOLO engines and CD210-priority cooperative schedule on Je
    This installs a runtime-only override for the existing observer service, retaining signed app files, the resident worker,
    scheduling, viewer and recording. A Jetson reboot restores the ordinary observer. Installation/removal refuses onroad operation.
 4. At the closed track, with ignition on, stopped and assistance disengaged, run on comma:
-   `python tools/sidevision_track/session.py arm --seconds 600` and inspect `... session.py status`.
+   `python tools/sidevision_track/session.py arm` and inspect `... session.py status`.
    Then engage normally. The session command cannot engage controls. Changed perception engines/profile require re-pairing and re-arming.
 
 `GET /api/sidevision/track/status` reports the arm and input age, not actual actuation. Inspect `modelV2.sidevisionTrack` requests together
