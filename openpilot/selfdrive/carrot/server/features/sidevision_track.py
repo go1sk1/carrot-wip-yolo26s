@@ -42,7 +42,8 @@ async def collect(ingress):
             ingress.invalidate('session_not_armed')
       if sm is None:
         from openpilot.cereal import messaging
-        sm = messaging.SubMaster(['roadCameraState', 'modelV2', 'liveCalibration', 'controlsState', 'longitudinalPlan', 'carState', 'carControl', 'selfdriveState'])
+        sm = messaging.SubMaster(['roadCameraState', 'modelV2', 'liveCalibration', 'controlsState', 'longitudinalPlan',
+                                  'carState', 'carControl', 'selfdriveState'])
         ingress.cache = SourceCache()
       sm.update(0)
       for service in ('roadCameraState', 'modelV2', 'liveCalibration', 'controlsState', 'longitudinalPlan', 'carState', 'carControl', 'selfdriveState'):
@@ -133,7 +134,8 @@ async def status(request):
   params = request.app.get('params') or getattr(request.app.get('realtime_broker'), 'params', None)
   device = {'is_offroad':params.get_bool('IsOffroad'), 'is_onroad':params.get_bool('IsOnroad')} if params is not None else {}
   route = params.get('CurrentRoute') if params is not None and device.get('is_onroad') else None
-  if isinstance(route,bytes):route=route.decode('utf-8',errors='replace')
+  if isinstance(route, bytes):
+    route = route.decode('utf-8', errors='replace')
   epoch = ingress.boot_id+':'+route if isinstance(route,str) and 0<len(route)<=128 else None
   result['automatic_admission'] = (getattr(ingress, 'automatic', None) or AutomaticAdmission()).snapshot(now_ns, device, epoch)
   try:
