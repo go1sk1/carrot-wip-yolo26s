@@ -416,6 +416,8 @@ def main(demo=False):
   prev_action = log.ModelDataV2.Action()
   from openpilot.selfdrive.modeld.sidevision_replay import ReplayHook
   sidevision_replay = ReplayHook.optional(SIMULATION)
+  from openpilot.selfdrive.modeld.sidevision_track.hook import TrackHook
+  sidevision_track = TrackHook()
 
   from opendbc.car.tesla.values import TeslaFlags
   from opendbc.car.hyundai.values import HyundaiSafetyFlags
@@ -668,6 +670,7 @@ def main(demo=False):
       drivingdata_send.drivingModelData.modelExecutionTime = mt3 - mt1
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
+      sidevision_track.update(modelv2_send.modelV2, sm, modelv2_send.valid)
       # Slow PC inference can exceed locationd's rewind window. The simulator
       # pose represents current simulated motion, so timestamp it at publish.
       pose_timestamp_eof = time.monotonic_ns() if SIMULATION else meta_main.timestamp_eof

@@ -1,0 +1,34 @@
+name: Sidevision closed-track checks
+on:
+  pull_request:
+    branches: [cd210-native-research]
+  push:
+    branches: [cd210-native-research, 'codex/yolo-track-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research-contracts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy pytest aiohttp pycapnp ruff
+      - name: Ingress, real cereal, native planner routing and revocation
+        run: python -m pytest -c /dev/null --noconftest --rootdir=. -q tools/sidevision_track
+      - name: Existing turn and cut-in regressions
+        run: |
+          python -m pytest -c /dev/null --noconftest --rootdir=. -q \
+            openpilot/selfdrive/controls/tests/test_turn_accel.py \
+            openpilot/selfdrive/carrot/tests/test_longitudinal_planner_cutin.py
+          python openpilot/selfdrive/carrot/server/tests/test_sidevision_shadow.py
+      - name: Syntax and focused lint
+        run: |
+          python -m compileall -q openpilot/selfdrive/modeld/sidevision_track tools/sidevision_track \
+            openpilot/selfdrive/modeld/modeld.py openpilot/selfdrive/controls/controlsd.py \
+            openpilot/selfdrive/controls/lib/longitudinal_planner.py \
+            openpilot/selfdrive/carrot/server/features/sidevision_track.py
+          python -m ruff check openpilot/selfdrive/modeld/sidevision_track tools/sidevision_track \
+            openpilot/selfdrive/carrot/server/features/sidevision_track.py

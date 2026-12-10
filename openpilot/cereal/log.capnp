@@ -1055,6 +1055,20 @@ struct ModelDataV2 {
 
   # e2e lateral planner
   action @26: Action;
+  sidevisionTrack @27 :SidevisionTrack; # Opt-in closed-track assistance; native action/plan stay intact.
+
+  struct SidevisionTrack {
+    active @0 :Bool;
+    lateralActive @1 :Bool;
+    longitudinalActive @2 :Bool;
+    curvatureDelta @3 :Float32; # 1/m; added before ordinary curvature/vehicle limits
+    accelerationLimit @4 :Float32; # m/s^2; never weakens native braking
+    sourceFrameId @5 :UInt32;
+    sourceTimestampNs @6 :UInt64; # Original comma camera clock, not Jetson receipt time
+    decisionMonoTime @7 :UInt64;
+    validUntilNs @8 :UInt64;
+    reason @9 :Text;
+  }
 
   lateralPlannerSolutionDEPRECATED @25: Deprecated.LateralPlannerSolution;
 

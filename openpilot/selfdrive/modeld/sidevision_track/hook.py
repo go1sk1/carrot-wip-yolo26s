@@ -1,0 +1,54 @@
+"""modeld-local consumer. No network, GPU work, engagements or CAN writes."""
+from pathlib import Path
+
+from .policy import Decision, TrackPolicy
+from .runtime import CONFIG, RUNTIME, armed, clock_ns, config_id, configuration, read_json
+
+
+class TrackHook:
+  def __init__(self, config_path=CONFIG, runtime=RUNTIME, boot_id=None):
+    self.config_path, self.runtime = Path(config_path), Path(runtime)
+    try:
+      self.boot_id = boot_id or Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    except OSError:
+      self.boot_id = ''
+    self.policy = TrackPolicy()
+    self.config, self.next_refresh = None, 0
+
+  def update(self, model, sm, model_valid, now_ns=None):
+    now_ns = clock_ns() if now_ns is None else now_ns
+    decision, expiry = Decision(reason='not_configured'), 0
+    try:
+      if now_ns >= self.next_refresh:
+        self.next_refresh = now_ns+1_000_000_000
+        self.config = None
+        self.config = configuration(self.config_path)
+      if self.config is None:
+        raise ValueError('not_configured')
+      arm = read_json(self.runtime/'arm.json', 4096)
+      if not armed(self.config, arm, now_ns, self.boot_id):
+        raise ValueError('session_not_armed')
+      packet = read_json(self.runtime/'observation.json')
+      if packet['epoch'] != arm['epoch'] or packet['config_id'] != config_id(self.config):
+        raise ValueError('session_identity_mismatch')
+      expiry = min(arm['expires_ns'], packet['timestamp_ns']+200_000_000)
+      services = ('carState', 'carControl', 'selfdriveState', 'liveCalibration')
+      healthy = (model_valid and str(sm['liveCalibration'].calStatus) == 'calibrated'
+                 and all(sm.valid[k] and sm.alive[k] and 0 <= now_ns-sm.logMonoTime[k] < 300_000_000 for k in services))
+      cs, cc = sm['carState'], sm['carControl']
+      decision = self.policy.update(packet, {'valid': healthy, 'engaged': sm['selfdriveState'].active,
+        'override': cs.gasPressed or cs.brakePressed or cs.steeringPressed, 'speed': cs.vEgo, 'gear': str(cs.gearShifter),
+        'lateral_active': cc.latActive, 'longitudinal_active': cc.longActive, 'curvature': model.action.desiredCurvature,
+        'lane_change': str(model.meta.laneChangeState) != 'off', 'model_timestamp_ns': model.timestampEof}, now_ns)
+    except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+      self.policy.reset()
+      decision = Decision(reason='not_configured' if isinstance(exc, FileNotFoundError) else str(exc)[:100])
+    track = model.sidevisionTrack
+    track.active = decision.acceleration_limit is not None or decision.curvature_delta != 0.
+    track.lateralActive = decision.curvature_delta != 0.
+    track.longitudinalActive = decision.acceleration_limit is not None
+    track.curvatureDelta = decision.curvature_delta
+    track.accelerationLimit = decision.acceleration_limit if decision.acceleration_limit is not None else 0.
+    track.sourceFrameId, track.sourceTimestampNs = decision.source_frame_id, decision.source_timestamp_ns
+    track.decisionMonoTime, track.validUntilNs = now_ns, expiry
+    track.reason = decision.reason

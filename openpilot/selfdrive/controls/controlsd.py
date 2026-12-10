@@ -27,6 +27,8 @@ from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.controls.lib.steer_ratio import resolve_vehicle_model_steer_ratio
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
+from openpilot.selfdrive.modeld.sidevision_track.control import LateralAssist
+from openpilot.selfdrive.modeld.sidevision_track.runtime import clock_ns as track_clock_ns
 
 
 from openpilot.common.realtime import DT_CTRL, DT_MDL
@@ -77,6 +79,7 @@ class Controls:
     self.desired_curvature = 0.0
     self.lateral_startup = LateralStartupGate()
     self.lateral_started = False
+    self.sidevision_track = LateralAssist()
 
     # VW MEB(ID.4/ID.5)에서만 사용. infiniteCable2 LatControlCurvature 정확 복제:
     # EnableCurvatureController=1(기본 ON) 상태의 곡률 폐루프 PID + useCarSteerCurvature 보정
@@ -227,6 +230,8 @@ class Controls:
       laneless_tau = laneless_curvature_smooth_tau(CS.vEgo, target_curvature, self.desired_curvature)
       new_desired_curvature = smooth_value(target_curvature, self.desired_curvature, laneless_tau)
 
+    new_desired_curvature = self.sidevision_track.apply(new_desired_curvature, model_v2, CS, track_clock_ns(),
+      active=CC.latActive, healthy=self.sm.all_checks(['modelV2', 'carState', 'selfdriveState']), dt=DT_CTRL)
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
 
     actuators.curvature = float(self.desired_curvature)
