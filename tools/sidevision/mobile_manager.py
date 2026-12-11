@@ -40,9 +40,10 @@ CHANNEL_URL = BASE_URL + 'updates/channel.json'
 MAX_BYTES = 8 << 20
 VERSION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 PLATFORM = {'architecture': 'aarch64', 'l4t': '36.4.7', 'python': '3.10'}
-MANAGER_VERSION = '2026.12.11.mobile10'
+MANAGER_VERSION = '2026.12.11.mobile11'
 MAINTENANCE_URL = 'http://192.168.60.1:7000/api/sidevision/maintenance'
-COMPLETION_POLICY = 'comma-pull-jetson-reboot-v1'
+COMPLETION_POLICY = 'comma-pull-request-jetson-reboot-v1'
+LEGACY_COMPLETION_POLICY = 'comma-pull-jetson-reboot-v1'
 COMMA_UPDATE_URL = 'http://192.168.60.1:7000/api/sidevision/update'
 
 
@@ -840,7 +841,7 @@ def hold_automatic(root, sequence, version, reason):
 
 def new_completion(version):
     return {'schema': 1, 'request_id': uuid.uuid4().hex, 'version': version,
-            'stage': 'comma_pending', 'message': '젯슨 업데이트 적용 · 정차 후 콤마 Git Pull 확인 대기',
+            'stage': 'comma_pending', 'message': '젯슨 업데이트 적용 · 정차 후 콤마 Git Pull 명령 전송 대기',
             'boot_id': boot_id(), 'time': time.time()}
 
 
@@ -854,14 +855,15 @@ def ensure_completion(root):
     if value.get('transaction') or value.get('completion'):
         return
     _, body = verified_folder(root, value['active'])
-    if body.get('completion_policy') == COMPLETION_POLICY:
+    if body.get('completion_policy') in (COMPLETION_POLICY, LEGACY_COMPLETION_POLICY):
         durable(home(root)/'selection.json', {**value, 'completion': new_completion(value['active'])})
 
 
-def comma_update(completion, start=False):
+def comma_update(completion):
+    """Submit the fixed background command once; never poll Git outcome or HEAD."""
     nonce = uuid.uuid4().hex
-    payload = canonical({'nonce': nonce, 'request_id': completion['request_id'], 'version': completion['version']}) if start else None
-    request = urllib.request.Request(COMMA_UPDATE_URL + ('' if start else '?nonce='+nonce), data=payload,
+    payload = canonical({'nonce': nonce, 'request_id': completion['request_id'], 'version': completion['version']})
+    request = urllib.request.Request(COMMA_UPDATE_URL, data=payload,
         headers={'Cache-Control': 'no-cache', 'Content-Type': 'application/json'})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     try:
@@ -879,21 +881,14 @@ def comma_update(completion, start=False):
         if not isinstance(value, dict) or value.get('protocol') != 'sidevision-update-v1' or value.get('nonce') != nonce:
             raise ValueError('Invalid comma response')
         if value.get('ok') is not True:
-            raise UpdateBlocked('comma_pull_failed', str(value.get('error', '콤마 Git Pull 실패'))[:400])
+            raise UpdateBlocked('comma_command_rejected', str(value.get('error', '콤마 Git Pull 명령을 접수하지 못했습니다.'))[:400])
         job = value.get('job')
-        if not isinstance(job, dict):
-            raise ValueError('Invalid comma job')
-        return job
+        if (not isinstance(job, dict) or job.get('request_id') != completion['request_id']
+                or job.get('version') != completion['version']):
+            raise ValueError('Invalid command acknowledgement')
+        return {'request_id': completion['request_id'], 'version': completion['version'], 'sent_at': time.time()}
     except (OSError, ValueError, TypeError) as error:
-        raise UpdateBlocked('comma_unavailable', '콤마 Git Pull 결과를 확인하지 못했습니다. 연결 후 재시도합니다.') from error
-
-
-def verified_pull(job, completion):
-    return (job.get('state') == 'complete' and job.get('verified') is True
-        and job.get('request_id') == completion['request_id'] and job.get('version') == completion['version']
-        and isinstance(job.get('head'), str) and re.fullmatch('[0-9a-f]{40,64}', job['head'])
-        and job['head'] == job.get('target') and isinstance(job.get('boot_id'), str) and bool(job['boot_id'])
-        and isinstance(job.get('branch'), str) and bool(job['branch']))
+        raise UpdateBlocked('comma_unavailable', '콤마 Git Pull 명령을 전송하지 못했습니다. 연결 후 재시도합니다.') from error
 
 
 def observer_ready(root, version):
@@ -964,22 +959,15 @@ def finish_update(root, retry=False):
         gate = MaintenanceGate(sample=lambda: maintenance_sample(connected=True))
         try:
             gate()
-            job = comma_update(c)
-            if not verified_pull(job, c):
-                if (job.get('request_id') == c['request_id'] and job.get('state') in ('failed', 'interrupted', 'unverified')
-                        and c['stage'] != 'waiting' and not retry):
-                    raise UpdateBlocked('comma_pull_failed', str(job.get('error', '콤마 Git Pull 확인 실패'))[:400])
-                if (job.get('request_id') != c['request_id'] or job.get('version') != c['version']
-                        or job.get('state') != 'running'):
-                    gate()
-                    job = comma_update(c, start=True)
-                if job.get('state') in ('failed', 'interrupted', 'unverified'):
-                    raise UpdateBlocked('comma_pull_failed', str(job.get('error', '콤마 Git Pull 확인 실패'))[:400])
-                return save('comma_pending', '콤마 Git Pull 진행·성공 확인 중', error=None)
+            if not c.get('comma_command'):
+                receipt = comma_update(c)
+                # Persist delivery before any subsequent gate can defer the reboot.
+                # Retries/restarts must not submit another Git job or wait for it.
+                save('comma_pending', '콤마 Git Pull 명령 전송 완료 · 젯슨 재부팅 준비',
+                     comma_command=receipt, error=None)
             gate()
-            proof = {key:job[key] for key in ('head', 'target', 'boot_id', 'branch')}
-            if (c['stage'] != 'reboot_notice' or c.get('comma') != proof or c.get('boot_id') != current_boot):
-                return save('reboot_notice', '재부팅합니다.', comma=proof, boot_id=current_boot,
+            if c['stage'] != 'reboot_notice' or c.get('boot_id') != current_boot:
+                return save('reboot_notice', '재부팅합니다.', boot_id=current_boot,
                             notice_monotonic=time.monotonic(), error=None)
             if time.monotonic() - c['notice_monotonic'] < 5:
                 return c
@@ -1073,6 +1061,7 @@ def status(root):
     for file, key in [('check.json', 'check'), ('last-result.json', 'last_result'), ('operation.json', 'operation')]:
         if (home(root)/file).exists(): result[key] = read_json(home(root)/file, 65536)
     result['completion_supported'] = True
+    result['completion_policy'] = COMPLETION_POLICY
     c = value.get('completion')
     result['completion'] = c
     if completion_pending(value):

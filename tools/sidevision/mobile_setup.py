@@ -29,6 +29,7 @@ PHONE6_MANAGER='a72e8611a3054680d5c468292560a2e576c868d573c9b0de8b45976ae8b9660f
 PHONE7_MANAGER='620e4fd37706786408b89d3b85d188825f6848846490fad4bf3e1218c9ad2abd'
 PHONE8_MANAGER = 'c116f7689190ab432bbf98ca5fed9078b92a376c0a1efe12a5102add702cd485'
 PHONE9_MANAGER = '26e674aba81b83b6b9fa1121d3da7deb35d399769ca3e8fffde71c652a27799b'
+PHONE10_MANAGER = '30dc4164acae3c031ae9bf36ae56d4bc1fea08032ac4b712656533ef74f2515c'
 OLD_HELPERS={'boot.py':'6e19936a1b16c86ea24687286482fad17ce82e1d6dcdb3431a19dc8a98896507',
              'cooperative.py':'2c7de1e09c41c5c3662fd1923bc5112ab25fa50a6363755dde8d9d44a5a320b2'}
 INFERENCE='sidevision-review-inference.service'
@@ -156,7 +157,7 @@ def plan(root,source,files,manager):
             raise ValueError('Required installed helper is missing')
         old=path.read_bytes()
         if old==new:continue
-        if name=='app-updater/app_updater.py' and digest(old) in (OLD_MANAGER,PARKED_MANAGER,PHONE1_MANAGER,PHONE2_MANAGER,PHONE3_MANAGER,PHONE4_MANAGER,PHONE5_MANAGER,PHONE6_MANAGER,PHONE7_MANAGER,PHONE8_MANAGER,PHONE9_MANAGER):continue
+        if name=='app-updater/app_updater.py' and digest(old) in (OLD_MANAGER,PARKED_MANAGER,PHONE1_MANAGER,PHONE2_MANAGER,PHONE3_MANAGER,PHONE4_MANAGER,PHONE5_MANAGER,PHONE6_MANAGER,PHONE7_MANAGER,PHONE8_MANAGER,PHONE9_MANAGER,PHONE10_MANAGER):continue
         if name.startswith('tools/sidevision/') and digest(old.replace(b'\r\n',b'\n'))==OLD_HELPERS.get(path.name):continue
         raise ValueError('An installed helper changed independently: '+name)
     return mapping
