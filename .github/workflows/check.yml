@@ -9,7 +9,7 @@ jobs:
   viewer:
     runs-on: ubuntu-latest
     env:
-      SIDEVISION_TEST_ROOT: ${{ runner.temp }}/sidevision-viewer-fixtures
+      SIDEVISION_TEST_ROOT: /tmp/sidevision-viewer-fixtures
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
