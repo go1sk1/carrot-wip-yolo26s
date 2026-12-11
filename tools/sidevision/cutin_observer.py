@@ -75,7 +75,7 @@ class Observer:
     """Optional viewer sidecar; consumes completed results and never sends commands."""
     def __init__(self, path):
         self.path=path
-        self.enabled=False
+        self.enabled=True
         self.epoch=0
         self.session=None
         self.latest=None
