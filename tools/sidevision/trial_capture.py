@@ -3,7 +3,9 @@
 Driving remains on the installed original policy. Captures are unreviewed data,
 not false-positive labels or approvals for a correction model.
 """
+import asyncio
 from collections import Counter
+from contextlib import suppress
 import json
 import math
 from pathlib import Path
@@ -15,6 +17,8 @@ SCHEMA='sidevision-cd210-trial-v1'
 MODEL_SCHEMA='sidevision-driving-model-trial-v2'
 CD210='9fcb367ed46e9da9fb73dfbd6c9ebf73a7fc6457dd5bafcb15b5fd96e816bbcc'
 FEATURE_SCHEMA='sidevision-frozen-perception-164-v1'
+CONTEXT_TIMEOUT_S=.20
+JOIN_TIMEOUT_S=.06
 
 def configuration(root):
     path=Path(root)/'research-trial.json'
@@ -68,17 +72,71 @@ class TrialCapture:
     def __init__(self,config,endpoint,clock=time.monotonic):
         self.config=config;self.endpoint=endpoint;self.clock=clock;self.http=None
         self.model_confirmed=False;self.driving_model=None;self.model_checked=None;self.last=None;self.counts=Counter()
+        self.pending=None
         self.last_result={'available':False,'reason':'camera_waiting'}
     def update_selection(self,model):
         current=selected_model(model)
         if current!=self.driving_model:self.last=None
         self.driving_model=current;self.model_confirmed=bool(current);self.model_checked=self.clock()
     async def start(self):
-        self.http=aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=.06))
+        self.http=aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=CONTEXT_TIMEOUT_S))
     async def close(self):
+        pending=self.pending
+        self.cancel_prefetch()
+        if pending:
+            with suppress(asyncio.CancelledError):await pending[1]
         if self.http:await self.http.close()
+    def cancel_prefetch(self):
+        if self.pending:self.pending[1].cancel()
+        self.pending=None
+    def prefetch(self,session,frame_id,deadline):
+        """One exact-frame request overlaps optional inference, never a FIFO backlog.
+
+        Frame sync can arrive with the next video frame. Resolve that mapping,
+        never guess the newest model/frame. The normal post-inference wait stays
+        capped at 60 ms even if the network takes longer than 60 ms in total.
+        """
+        self.cancel_prefetch()
+        if not self.model_confirmed:return
+        async def fetch():
+            try:
+                # The resident worker can immediately defer an optional frame.
+                # Let that rejection cancel us before spending a network query.
+                await asyncio.sleep(.015)
+                fid=frame_id()
+                while fid is None and self.clock()<deadline:
+                    await asyncio.sleep(.005)
+                    fid=frame_id()
+                if type(fid) is not int:raise ValueError('source_frame_or_route_unavailable')
+                started=self.clock()
+                async def request():
+                    packet=await self.request_context(fid)
+                    # The video mapping can precede the collector's next poll.
+                    # Retry that same missing frame once, within the same budget;
+                    # never substitute another frame or retry invalid/stale data.
+                    if (isinstance(packet,dict) and packet.get('available') is False
+                            and packet.get('reason') in ('exact_frame_unavailable','preceding_context_unavailable')):
+                        await asyncio.sleep(.015)
+                        packet=await self.request_context(fid)
+                    return packet
+                packet=await asyncio.wait_for(request(),CONTEXT_TIMEOUT_S)
+                return fid,packet,started,None
+            except Exception as error:
+                return None,None,None,error
+        self.pending=(session,asyncio.create_task(fetch()),self.driving_model)
+    async def request_context(self,fid):
+        async with self.http.get(self.endpoint+'/api/sidevision/shadow_context',params={'frame_id':fid}) as response:
+            if response.status!=200:raise ValueError('context_http_'+str(response.status))
+            raw=bytearray()
+            async for block in response.content.iter_chunked(8192):
+                raw.extend(block)
+                if len(raw)>128*1024:raise ValueError('context_too_large')
+            return json.loads(raw)
     async def evaluate(self,row):
         began=self.clock()
+        selected=self.driving_model
+        pending=self.pending
+        self.pending=None
         result={'schema':SCHEMA,'vehicle_control_enabled':False,'mode':'cd210-observation',
                 'available':False,'confirmed_false_positive':False,'human_review_required':True,
                 'correction_applied':None,'control_application_verified':False,'correction_evaluation':'original_rlog_required',
@@ -92,14 +150,22 @@ class TrialCapture:
                 raise ValueError('driving_model_active_selection_unconfirmed')
             fid=row.get('source_frame_id')
             if type(fid) is not int or not row.get('route_id'):raise ValueError('source_frame_or_route_unavailable')
-            async with self.http.get(self.endpoint+'/api/sidevision/shadow_context',params={'frame_id':fid}) as response:
-                if response.status!=200:raise ValueError('context_http_'+str(response.status))
-                raw=bytearray()
-                async for block in response.content.iter_chunked(8192):
-                    raw.extend(block)
-                    if len(raw)>128*1024:raise ValueError('context_too_large')
-                packet=json.loads(raw)
+            requested=began
+            if pending and pending[0]==row.get('session'):
+                if pending[2]!=selected:raise ValueError('driving_model_active_selection_changed')
+                fetched,packet,requested,error=await asyncio.wait_for(pending[1],JOIN_TIMEOUT_S)
+                if error:raise error
+                if fetched!=fid:raise ValueError('context_frame_mismatch')
+            else:
+                if pending:pending[1].cancel()
+                packet=await asyncio.wait_for(self.request_context(fid),JOIN_TIMEOUT_S)
+            if (selected!=self.driving_model or not self.model_confirmed or self.model_checked is None
+                    or not 0<=self.clock()-self.model_checked<=3):
+                raise ValueError('driving_model_active_selection_changed')
             age,car,action=verify(packet,row)
+            # Include a conservative local request-to-validation bound. Prefetch
+            # must not turn an old response into a newly fresh source context.
+            if age+(self.clock()-requested)*1000>700:raise ValueError('context_stale_or_future')
             # Do not pass non-finite optional source fields to durable JSON.
             json.dumps(packet,allow_nan=False)
             key=(row['session'],row['route_id'],packet['epoch'])
@@ -118,6 +184,8 @@ class TrialCapture:
             if cd210:result['published_cd210_action']=result['published_driving_model_action']
         except Exception as error:
             result['reason']=str(error)[:200] or type(error).__name__
+        finally:
+            if pending and not pending[1].done():pending[1].cancel()
         result['extra_ms']=(self.clock()-began)*1000
         reason=result['reason']
         self.counts[reason if reason in self.counts or len(self.counts)<32 else 'other_context_error']+=1

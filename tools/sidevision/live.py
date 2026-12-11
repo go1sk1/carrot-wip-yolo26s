@@ -337,9 +337,13 @@ class Observer:
                 continue
             cycle_start = time.monotonic()
             self.detector.control_observations = control_active
+            trial=getattr(self,'trial',None)
+            if trial:
+                trial.prefetch(session,lambda:self.sync.frame_id(rtp,time.monotonic()),received+.20)
             try:
                 result,jpeg = await loop.run_in_executor(self.executor,self.detector.process,frame,session,received)
             except GpuDeferred as error:
+                if trial:trial.cancel_prefetch()
                 self.last_gpu_deferred={'reason':str(error)[:200],'elapsed_s':round(time.monotonic()-self.started,3)}
                 self.counts['gpu_deferred']+=1
                 next_at=max(cycle_start+frame_interval,getattr(self.detector,'next_frame_at',0))
@@ -358,9 +362,11 @@ class Observer:
             now = time.monotonic()
             next_at = max(cycle_start+frame_interval,getattr(self.detector,'next_frame_at',0))
             if session != self.session_id or now-received > .5:
+                if trial:trial.cancel_prefetch()
                 self.counts['stale_dropped'] += 1
                 continue
             if not self.limits_ok():
+                if trial:trial.cancel_prefetch()
                 return
             fid = self.sync.frame_id(rtp,now)
             context = self.history.associated(fid,now)
@@ -412,6 +418,7 @@ class Observer:
                 now = time.monotonic()
                 record['receive_to_result_ms'] = (now-received)*1000
                 if session != self.session_id or now-received > .5:
+                    if trial:trial.cancel_prefetch()
                     self.counts['stale_dropped'] += 1
                     continue
             elif self.shadow_error:
@@ -534,17 +541,21 @@ class Observer:
                 except Exception as error:
                     self.preparation_error=str(error)[:250]
                     self.write({'type':'cooperative_prepare_failed','error':self.preparation_error})
-        self.route_id = None
-        self.source_segment_index = None
+        route_id = None
+        source_segment_index = None
         try:
             async with http.get(self.args.endpoint+'/api/sidevision/review_status', timeout=aiohttp.ClientTimeout(total=1)) as response:
                 if response.status == 200:
                     review = await response.json()
                     if review.get('schema')=='sidevision-review-status-v1' and review.get('is_onroad'):
-                        self.route_id = review.get('route_id')
-                        self.source_segment_index = review.get('active_segment')
+                        route_id = review.get('route_id')
+                        source_segment_index = review.get('active_segment')
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             pass  # Older Carrot remains usable; unknown routes cannot be split for training.
+        # Publish both values together after the request completes. Clearing
+        # them before awaiting HTTP creates false missing-route frames on every
+        # refresh. A failed/offroad response still clears stale identity.
+        self.route_id,self.source_segment_index=route_id,source_segment_index
         return device.get('is_onroad') in (True,1), device.get('carrot_vision_enabled') in (True,1)
 
     async def metadata(self, http, session):
