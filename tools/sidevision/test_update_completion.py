@@ -32,8 +32,7 @@ class CompletionTests(unittest.TestCase):
         ):
             context.start(); self.addCleanup(context.stop)
         self.c = app.new_completion('v1')
-        self.job = {'request_id':self.c['request_id'], 'version':'v1', 'state':'complete', 'verified':True,
-                    'head':'a'*40, 'target':'a'*40, 'boot_id':'comma-a', 'branch':'test-selected'}
+        self.job = {'request_id':self.c['request_id'], 'version':'v1', 'sent_at':10.}
         self.send.side_effect = lambda *args, **kw:dict(self.job)
         app.durable(self.root/'app-updater/selection.json', {'active':'v1', 'baseline':'v0', 'previous':'v0',
                     'highest_sequence':1, 'completion':self.c})
@@ -41,7 +40,7 @@ class CompletionTests(unittest.TestCase):
     def tick(self, retry=False):
         return app.finish_update(self.root, retry=retry)
 
-    def test_success_requires_verified_pull_notice_real_boot_and_healthy_viewer(self):
+    def test_command_only_then_notice_real_boot_and_healthy_viewer(self):
         self.assertEqual(self.tick()['stage'], 'reboot_notice')
         self.power.assert_not_called()
         self.now += 4
@@ -60,21 +59,16 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(app.read_json(self.root/'app-updater/last-result.json')['state'], 'complete')
         self.assertEqual(self.tick()['stage'], 'complete')
         self.assertEqual(self.power.call_count, 1)
+        self.send.assert_called_once()
 
-    def test_unverified_or_unrelated_receipt_never_reboots(self):
-        for bad in ({'head':'b'*40}, {'request_id':'f'*32}, {'version':'v2'}, {'verified':False}, {'branch':None}):
-            self.send.side_effect = lambda *a, **kw:{**self.job, **bad}
-            self.assertEqual(self.tick()['stage'], 'comma_pending')
-        self.power.assert_not_called()
-
-    def test_failed_git_is_visible_and_rate_limited(self):
-        self.job.update(state='failed', error='network failure')
+    def test_failed_command_delivery_is_visible_and_rate_limited(self):
+        self.send.side_effect = app.UpdateBlocked('comma_unavailable', 'command not delivered')
         first = self.tick()
-        self.assertEqual(first['stage'], 'waiting'); self.assertEqual(first['error'], 'comma_pull_failed')
+        self.assertEqual(first['stage'], 'waiting'); self.assertEqual(first['error'], 'comma_unavailable')
         count = self.send.call_count
         self.tick(); self.assertEqual(self.send.call_count, count)
-        self.now += 31; self.job['state'] = 'running'
-        self.assertEqual(self.tick()['stage'], 'comma_pending')
+        self.now += 31; self.send.side_effect = lambda *a, **kw:dict(self.job)
+        self.assertEqual(self.tick()['stage'], 'reboot_notice')
         self.power.assert_not_called()
 
     def test_moving_and_unknown_state_defer_both_operations(self):
@@ -91,12 +85,21 @@ class CompletionTests(unittest.TestCase):
         self.boot = 'boot-b'; self.gate.side_effect = None
         self.assertNotEqual(self.tick()['stage'], 'complete')
 
-    def test_changed_comma_head_or_boot_restarts_notice_interval(self):
+    def test_delivery_persists_without_polling_comma_again(self):
         self.tick(); self.now += 6
-        self.job.update(head='b'*40, target='b'*40, boot_id='comma-b')
+        self.send.side_effect = AssertionError('No Git outcome or commit queries after delivery')
+        self.assertEqual(self.tick()['stage'], 'reboot_requested')
+        self.power.assert_called_once(); self.send.assert_called_once()
+
+    def test_movement_after_delivery_preserves_command_and_retries_only_reboot(self):
+        self.gate.side_effect = ['offroad', app.UpdateBlocked('vehicle_moving', 'moving')]
+        self.assertEqual(self.tick()['stage'], 'waiting')
+        self.assertIsNotNone(app.state(self.root)['completion']['comma_command'])
+        self.send.side_effect = AssertionError('Already delivered')
+        self.gate.side_effect = None; self.now += 31
         self.assertEqual(self.tick()['stage'], 'reboot_notice')
-        self.power.assert_not_called()
         self.now += 5; self.tick(); self.power.assert_called_once()
+        self.send.assert_called_once()
 
     def test_reboot_command_failure_does_not_loop(self):
         self.tick(); self.now += 6; self.power.side_effect = OSError('denied')
@@ -200,6 +203,36 @@ class CompletionTests(unittest.TestCase):
     _real_ready = staticmethod(app.observer_ready)
 
     _real_sample = staticmethod(app.maintenance_sample)
+
+
+class CommandDeliveryTests(unittest.TestCase):
+    def setUp(self):
+        self.c = {'request_id':'b'*32, 'version':'v1'}
+
+    def deliver(self, job, ok=True):
+        from types import SimpleNamespace
+        value = {'protocol':'sidevision-update-v1', 'nonce':'a'*32, 'ok':ok, 'job':job}
+        with patch.object(app.uuid,'uuid4',return_value=SimpleNamespace(hex='a'*32)), \
+             patch.object(app.urllib.request,'build_opener') as opener:
+            opener.return_value.open.return_value=io.BytesIO(json.dumps(value).encode())
+            receipt=app.comma_update(self.c)
+            opener.return_value.open.assert_called_once()
+            request=opener.return_value.open.call_args.args[0]
+            self.assertEqual(request.get_method(),'POST')
+            self.assertEqual(request.full_url,app.COMMA_UPDATE_URL)
+            self.assertEqual(json.loads(request.data),{'nonce':'a'*32,**self.c})
+            return receipt
+
+    def test_accepted_command_does_not_require_running_success_or_commit_match(self):
+        for state in ('running','complete','failed','unverified','interrupted'):
+            receipt=self.deliver({**self.c,'state':state,'verified':False,'head':'old','target':'new'})
+            self.assertEqual(receipt['request_id'],self.c['request_id'])
+            self.assertNotIn('head',receipt)
+
+    def test_unaccepted_or_unrelated_commands_are_not_delivery(self):
+        for bad in ({}, {**self.c,'request_id':'c'*32}, {**self.c,'version':'v2'}):
+            with self.assertRaises(app.UpdateBlocked):self.deliver(bad)
+        with self.assertRaises(app.UpdateBlocked):self.deliver(self.c,ok=False)
 
 
 if __name__ == '__main__':

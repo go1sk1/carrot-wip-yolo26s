@@ -16,7 +16,9 @@ class SetupFailure(RuntimeError):
 
 RETRYABLE={'stale_vehicle_state','vehicle_moving','accelerator_pressed','stationary_unconfirmed',
            'assistance_engaged','vehicle_state_unavailable','slow_vehicle_state','vehicle_api_error',
-           'comma_update_required','unknown_vehicle_mode'}
+           'comma_update_required','unknown_vehicle_mode','comma_link_present','standalone_network_unknown',
+           'standalone_gpu_unknown','primary_gpu_active','standalone_video_unknown',
+           'standalone_observer_unknown','standalone_probe_failed'}
 
 
 def fixed_command(root, action):
@@ -94,11 +96,11 @@ def add_routes(app, root):
     operation = None
     automatic_task = None
 
-    def auto_note(phase,message,hold=False):
+    def auto_note(phase,message,hold=False,error_code=None):
         from .mobile_manager import durable,read_json
         path=Path(root)/'sessions/auto-manager-status.json'
         record={'version':Path(__file__).absolute().parents[2].name,
-                'phase':phase,'message':message,'hold':hold}
+                'phase':phase,'message':message,'hold':hold,'error_code':error_code}
         try:
             old=read_json(path,65536)
             if all(old.get(k)==v for k,v in record.items()):return
@@ -134,7 +136,7 @@ def add_routes(app, root):
                     return
             except (UpdateBlocked,SetupFailure) as error:
                 retry=error.code in RETRYABLE
-                auto_note('waiting_vehicle' if retry else 'review_required',str(error),hold=not retry)
+                auto_note('waiting_vehicle' if retry else 'review_required',str(error),hold=not retry,error_code=error.code)
                 operation={'action':'auto-manager','state':'failed','error':str(error),'time':time.time()}
                 if not retry:return
             except (OSError,ValueError,RuntimeError,asyncio.TimeoutError) as error:

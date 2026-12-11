@@ -105,11 +105,19 @@ def add_routes(app, root, *, diagnostics=None):
             result.setdefault('progress_supported',False)
             result.setdefault('completion_supported',False)
             if not result['completion_supported']:
-                result['completion']={'stage':'manager_required', 'message':'필수 업데이트 절차를 위한 관리자 설정 중 · 정차 상태를 유지하세요.'}
-                result['operation']={'action':'update','state':'pending_completion'}
+                from .mobile_setup import public_status
+                from .mobile_manager import read_json
+                setup=public_status(Path(root))
+                try: manager_status=read_json(Path(root)/'sessions/auto-manager-status.json',65536)
+                except (OSError,ValueError): manager_status={}
+                if manager_status.get('version')!=result.get('installed'): manager_status={}
+                reason=manager_status.get('message') or setup.get('error') or '정차 상태에서 설정 업데이트를 진행해 주세요.'
+                message='업데이트 관리자 준비 필요 · '+reason
+                result['completion']={'stage':'manager_required', 'message':message}
+                result['operation']={'action':'update','state':'pending_completion','error':message}
                 result['last_result']={'state':'pending_completion'}
                 if result.get('progress',{}):
-                    result['progress'].update(state='pending_completion',percent=99,label='필수 업데이트 관리자 준비 중')
+                    result['progress'].update(state='pending_completion',percent=99,label=message,remaining_s=None)
             from .mobile_manager import automatic_enabled
             if 'automatic' not in result:
                 result['automatic']={'supported':False,'phase':'manager_pending',

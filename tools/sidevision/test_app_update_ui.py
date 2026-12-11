@@ -52,5 +52,25 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
         response=await self.client.get('/api/update')
         self.assertEqual(response.status,200);self.assertTrue((await response.json())['unavailable'])
 
+    async def test_old_manager_reports_actual_hold_reason_instead_of_generic_progress(self):
+        from . import mobile_manager, mobile_setup
+        reason='USB 연결 확인 후 자동으로 다시 시도합니다.'
+        self.backend.return_value={'installed':'v1','progress':{'state':'complete','percent':100,'remaining_s':0}}
+        with patch.object(mobile_setup,'public_status',return_value={'error':'old error'}), \
+             patch.object(mobile_manager,'read_json',return_value={'version':'v1','message':reason}):
+            value=await (await self.client.get('/api/update')).json()
+        self.assertEqual(value['completion']['stage'],'manager_required')
+        self.assertIn(reason,value['operation']['error'])
+        self.assertIn(reason,value['progress']['label'])
+        self.assertIsNone(value['progress']['remaining_s'])
+
+    async def test_prior_release_manager_hold_is_not_displayed_as_current(self):
+        from . import mobile_manager, mobile_setup
+        with patch.object(mobile_setup,'public_status',return_value={}), \
+             patch.object(mobile_manager,'read_json',return_value={'version':'v0','message':'obsolete hold'}):
+            value=await (await self.client.get('/api/update')).json()
+        self.assertNotIn('obsolete hold',value['operation']['error'])
+        self.assertIn('설정 업데이트',value['operation']['error'])
+
 
 if __name__=='__main__':unittest.main()
