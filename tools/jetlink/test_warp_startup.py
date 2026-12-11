@@ -145,10 +145,10 @@ def test_worker_is_bounded_reaped_and_cleans_private_artifacts(monkeypatch, tmp_
   if hasattr(prepare.os, 'sched_setscheduler'):
     monkeypatch.setattr(prepare.os, 'sched_setscheduler', lambda *a: None)
     monkeypatch.setattr(prepare.os, 'sched_setaffinity', lambda *a: None)
-  if outcome == 'timeout':
-    monkeypatch.setattr(prepare, 'PREPARE_TIMEOUT', -.1)
   worker = prepare.WarpPreparation(1344, 760)
   assert entered.wait(2)
+  if outcome == 'timeout':
+    monkeypatch.setattr(prepare, 'PREPARE_TIMEOUT', -.1)
   try:
     if outcome == 'cancel':
       worker.close()

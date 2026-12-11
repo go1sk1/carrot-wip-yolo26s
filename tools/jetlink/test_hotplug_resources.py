@@ -60,6 +60,7 @@ def joining_model(monkeypatch):
   m.frame = m.source_sof = 0
   m.last_slow_log = 0
   m.warp = lambda *a, prepare=None, output_buffer=None: prepare() if prepare is not None else None
+  m.warp.timings = (0., 0., 0.)
   m.parser = NS(parse_outputs=lambda _: 'external')
   monkeypatch.setattr(model, 'parse_outputs', lambda parser, spec, result: parser.parse_outputs(result))
   return m
@@ -91,7 +92,7 @@ def test_completed_handshake_still_resets_external_history_and_recovers_on_failu
       raise ConnectionError('unplugged')
     return output
 
-  client = NS(spec=link.SPEC, image_buffer=lambda: None, infer=infer, close=lambda: calls.append('closed'))
+  client = NS(spec=link.SPEC, image_buffer=lambda: None, infer=infer, close=lambda: calls.append('closed'), timings=(0., 0., 0.))
   future = Future()
   future.set_result(client)
   m.connection = NS(future=future)
@@ -99,7 +100,7 @@ def test_completed_handshake_still_resets_external_history_and_recovers_on_failu
   fault = tmp_path / 'fault'
   monkeypatch.setattr(model, 'FAULT', fault)
   inputs = {'desire_pulse': np.zeros(8), 'traffic_convention': [1, 0], 'action_t': [.2, .3]}
-  assert m.run({}, {}, inputs, False) == 'external'
+  assert m.run({}, {}, inputs, False) == 'external', m.error
   assert calls[0][0:2] == (1, True)
   assert not calls[0][2][12:].any()
   assert m.active and m.client is client
