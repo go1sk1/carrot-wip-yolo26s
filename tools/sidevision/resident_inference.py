@@ -25,20 +25,26 @@ PROTOCOL = 'sidevision-resident-v1'
 
 
 def receive_exact(stream, size):
-    result = bytearray()
-    while len(result) < size:
-        part = stream.recv(min(65536, size - len(result)))
-        if not part:
+    # One bounded allocation avoids growing/copying a multi-megabyte BGR frame
+    # in 64 KiB pieces and then copying the completed frame once more.
+    result = bytearray(size)
+    view = memoryview(result)
+    offset = 0
+    while offset < size:
+        count = stream.recv_into(view[offset:])
+        if not count:
             raise ConnectionError('Incomplete inference message')
-        result.extend(part)
-    return bytes(result)
+        offset += count
+    return result
 
 
 def send(stream, header, body=b''):
     raw = json.dumps(header, allow_nan=False, separators=(',', ':')).encode()
     if len(raw) > MAX_JSON or len(body) > MAX_BODY:
         raise ValueError('Oversized inference message')
-    stream.sendall(struct.pack('!II', len(raw), len(body)) + raw + body)
+    stream.sendall(struct.pack('!II', len(raw), len(body)) + raw)
+    if body:
+        stream.sendall(body)
 
 
 def receive(stream):
@@ -288,15 +294,16 @@ class ResidentDetector:
         height, width = pixels.shape[:2]
         if width * height > MAX_PIXELS:
             raise ValueError('Oversized camera frame')
+        body = memoryview(np.ascontiguousarray(pixels)).cast('B')
         try:
             header = {'action': 'frame', 'width': width, 'height': height,
                 'session': session, 'received': timestamp,
                 'control_observation':self.control_observations}
             if callback is not None:
                 header['early_observation'] = True
-                reply, data = self.request(header, pixels.tobytes(), observation_callback=callback)
+                reply, data = self.request(header, body, observation_callback=callback)
             else:
-                reply, data = self.request(header, pixels.tobytes())
+                reply, data = self.request(header, body)
         except (OSError, ValueError) as error:
             self.available_cached = False
             raise GpuDeferred('Resident inference connection interrupted') from error
@@ -311,11 +318,11 @@ class ResidentDetector:
             raise ValueError('Inference dimensions changed')
         masks = None
         if mask_size:
-            packed = np.frombuffer(data[jpeg_size:], dtype=np.uint8).reshape(2, -1)
+            packed = np.frombuffer(memoryview(data)[jpeg_size:], dtype=np.uint8).reshape(2, -1)
             masks = np.unpackbits(packed, axis=1, count=width * height,
                                   bitorder='little').reshape(2, height, width).astype(bool)
         result['_masks'] = masks
-        return result, data[:jpeg_size]
+        return result, bytes(memoryview(data)[:jpeg_size])
 
     def close(self):
         # Closing a viewer never destroys resident GPU engines.

@@ -71,6 +71,7 @@ class ConnectedSocket:
     def settimeout(self,value):self.stream.settimeout(value)
     def sendall(self,value):self.stream.sendall(value)
     def recv(self,size):return self.stream.recv(size)
+    def recv_into(self,buffer):return self.stream.recv_into(buffer)
 
 
 def exchange(detector,callback,*,legacy=False,alter=None):

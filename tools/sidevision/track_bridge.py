@@ -21,6 +21,7 @@ ORIGIN = 'http://192.168.60.1:7000'
 
 
 def compact_masks(masks, width, height):
+  import cv2
   import numpy as np
   if masks is None or masks.dtype != np.bool_ or masks.shape != (2, height, width):
     return None
@@ -28,9 +29,12 @@ def compact_masks(masks, width, height):
   height, width = masks.shape[1:]
   step = max(1, (width+159)//160, (height+99)//100)
   mh, mw = (height+step-1)//step, (width+step-1)//step
-  padded = np.zeros((2, mh*step, mw*step), dtype=np.bool_)
-  padded[:, :height, :width] = masks
-  small = padded.reshape(2, mh, step, mw, step).any(axis=(2, 4))
+  # A top-left-anchored rectangular dilation followed by integer sampling is
+  # exactly the same block maximum, including partially filled edge blocks.
+  # The OpenCV uint8 path avoids a full padded copy and strided NumPy reduction.
+  kernel = np.ones((step, step), dtype=np.uint8)
+  small = [cv2.dilate(layer.view(np.uint8), kernel, anchor=(0, 0),
+           borderType=cv2.BORDER_CONSTANT, borderValue=0)[::step, ::step] for layer in masks]
   layers = {name: base64.b64encode(np.packbits(small[i].ravel(), bitorder='little')).decode('ascii')
             for i, name in enumerate(('road', 'lane'))}
   return dict(width=mw, height=mh, **layers)

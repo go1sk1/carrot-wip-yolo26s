@@ -126,13 +126,6 @@ class Detector:
             _, road_transform = road_prepare(pixels, 'yolop', out=self.road_engine.host_input('images'))
             road_outputs = self.infer(self.road_engine,.010)
             masks = road_decode(road_outputs['road'],road_outputs['lane'],road_transform,'yolop')
-            if getattr(self.args,'review_spool',None):
-                from .perception_summary import summarize, SCHEMA as FEATURE_SCHEMA
-                try:
-                    perception_features = summarize(output,road_outputs['road'],road_outputs['lane'])
-                except ValueError as error:
-                    perception_features = {'schema':FEATURE_SCHEMA,'available':False,'reason':str(error),
-                                           'vehicle_control_enabled':False}
         tracked = self.tracker.update(filtered, timestamp)
         brightness = float(pixels[::16,::16].mean()/255)
         jump = 1 if self.brightness is None else abs(brightness-self.brightness)
@@ -146,8 +139,21 @@ class Detector:
                 'perception_features':perception_features,
                 'cooperative_gpu':self.scheduler is not None,
                 'cuda_graph': self.engine.graph_exec is not None}
+        observation_elapsed = 0.
         if observation_ready is not None:
+            observation_started = time.monotonic()
             observation_ready(result)
+            observation_elapsed = time.monotonic()-observation_started
+        # Research features use the same original GPU outputs, but do not need
+        # to delay the exact-frame control observation or own its time budget.
+        if masks is not None and getattr(self.args,'review_spool',None):
+            from .perception_summary import summarize, SCHEMA as FEATURE_SCHEMA
+            try:
+                result['perception_features'] = summarize(output,road_outputs['road'],road_outputs['lane'])
+            except ValueError as error:
+                result['perception_features'] = {'schema':FEATURE_SCHEMA,'available':False,'reason':str(error),
+                                                'vehicle_control_enabled':False}
+        result['processing_ms'] = (time.monotonic()-begin-observation_elapsed)*1000
         preview = pixels
         if w > 960 and not getattr(self.args, 'review_spool', None):
             preview = cv2.resize(pixels,(960,max(2,round(h*960/w))))
