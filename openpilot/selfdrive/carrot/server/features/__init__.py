@@ -34,6 +34,7 @@ from . import (
   sidevision_track,
   sidevision_maintenance,
   sidevision_model,
+  sidevision_update,
   web_sound,
   web_settings,
   ws,
@@ -77,6 +78,7 @@ def register_all(app: web.Application) -> None:
   sidevision_track.register(app)
   sidevision_maintenance.register(app)
   sidevision_model.register(app)
+  sidevision_update.register(app)
   vision_diag.register(app)
   web_sound.register(app)
 
