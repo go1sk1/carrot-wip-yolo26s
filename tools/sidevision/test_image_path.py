@@ -1,5 +1,7 @@
 """Recognition-preserving image path regressions for CPU latency changes."""
 import unittest
+import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 import cv2
 import numpy as np
@@ -7,7 +9,89 @@ import numpy as np
 from . import native_trt,road
 
 
+class ImagePreparationTests(unittest.TestCase):
+    def detector(self):
+        from .live import Detector
+        detector=Detector(SimpleNamespace(cooperative_schedule='guarded',road_engine='road',review_spool=None))
+        def engine(size,outputs):
+            tensor=np.empty((1,3,*size),np.float32)
+            return SimpleNamespace(host_input=lambda _:tensor,run=lambda:outputs,graph_exec=None)
+        detector.engine=engine((640,640),{'output':np.array([[[100,200,200,300,.9,2]]],np.float32)})
+        detector.road_engine=engine((416,640),{name:np.zeros((1,2,416,640),np.float32) for name in ('road','lane')})
+        detector.meta={'imgsz':640,'names':{'2':'car'},'classes':[2],'conf':.25}
+        detector.profile={'rules':{'vehicle_duplicate_filter':False}}
+        return detector
+
+    def test_preparation_warms_full_camera_and_masks_without_camera_state(self):
+        from . import track_bridge
+        detector=self.detector()
+        with patch.object(track_bridge,'compact_masks',wraps=track_bridge.compact_masks) as masks:
+            detector._prepare_image_path()
+        self.assertEqual(masks.call_count,1)
+        self.assertEqual(masks.call_args.args[0].shape,(2,1208,1928))
+        self.assertEqual(masks.call_args.args[1:],(1928,1208))
+        self.assertIsNone(detector.session);self.assertIsNone(detector.brightness)
+        self.assertFalse(hasattr(detector,'tracker'));self.assertFalse(detector.cooperative_prepared)
+
+    def test_first_camera_frame_keeps_fresh_tracking_and_same_output(self):
+        from .resident_inference import Pixels
+        cold,warm=self.detector(),self.detector()
+        warm._prepare_image_path()
+        frame=Pixels(bytes(1928*1208*3),1928,1208)
+        for detector in (cold,warm):detector.cooperative_prepared=True
+        expected,jpeg=cold.process(frame,'camera',123.)
+        actual,warmed_jpeg=warm.process(frame,'camera',123.)
+        self.assertEqual(actual['detections'],expected['detections'])
+        self.assertEqual(actual['detections'][0]['track_id'],1)
+        self.assertEqual(actual['detections'][0]['first_seen_s'],123.)
+        self.assertEqual(actual['brightness_jump'],1)
+        np.testing.assert_array_equal(actual['_masks'],expected['_masks'])
+        self.assertEqual(jpeg,warmed_jpeg)
+
+    def test_failed_warmup_preserves_session_and_never_claims_prepared(self):
+        detector=self.detector();tracker=object()
+        detector.session,detector.brightness,detector.tracker='existing',.7,tracker
+        with patch.object(cv2,'imencode',side_effect=RuntimeError('image path failure')), \
+                patch.dict(sys.modules,{'tools.sidevision.trt_backend':SimpleNamespace(TrtEngine=None)}):
+            with self.assertRaisesRegex(RuntimeError,'image path failure'):detector.prepare()
+        self.assertEqual(detector.session,'existing');self.assertEqual(detector.brightness,.7)
+        self.assertIs(detector.tracker,tracker);self.assertFalse(detector.image_path_prepared)
+        self.assertFalse(detector.cooperative_prepared)
+
+    def test_preparation_is_once_and_never_bypasses_live_guard(self):
+        from .gpu_schedule import GpuDeferred
+        detector=self.detector()
+        with patch.object(detector,'_prepare_image_path',wraps=detector._prepare_image_path) as warm, \
+                patch.dict(sys.modules,{'tools.sidevision.trt_backend':SimpleNamespace(TrtEngine=None)}):
+            detector.prepare();detector.prepare();self.assertEqual(warm.call_count,1)
+        with self.assertRaises(GpuDeferred):detector.process(None,'camera',123.)
+
 class ImagePathTests(unittest.TestCase):
+    def test_reused_segmentation_planes_are_exact_bounded_and_do_not_mutate_old_masks(self):
+        rng=np.random.default_rng(186)
+        workspace={}
+        previous=None
+        for model in ('yolop','yolopv2'):
+            for width,height in ((1928,1208),(1928,1208),(641,417),(960,602)):
+                frame=np.zeros((height,width,3),np.uint8)
+                _,transform=road.prepare(frame,model)
+                road_output=rng.random((1,2,416,640),dtype=np.float32)
+                lane_output=rng.random((1,2 if model=='yolop' else 1,416,640),dtype=np.float32)
+                expected=road.decode(road_output,lane_output,transform,model)
+                old_planes=workspace.get('planes')
+                old_shape=workspace.get('shape')
+                actual=road.decode(road_output,lane_output,transform,model,workspace=workspace)
+                np.testing.assert_array_equal(actual,expected)
+                if previous is not None:np.testing.assert_array_equal(*previous)
+                previous=(actual,actual.copy())
+                self.assertEqual(set(workspace),{'shape','planes'})
+                self.assertEqual(sum(p.nbytes for p in workspace['planes']),2*height*width*4)
+                if old_shape==(height,width):self.assertIs(workspace['planes'],old_planes)
+                # Full-plane ties must still choose background, with no stale pixels.
+                road_output.fill(0);lane_output.fill(0)
+                empty=road.decode(road_output,lane_output,transform,model,workspace=workspace)
+                self.assertFalse(empty.any());np.testing.assert_array_equal(*previous)
+
     def test_letterbox_only_and_zero_area_detections_do_not_reject_whole_frame(self):
         rows=np.array([[[20,0,80,60,.8,2],[20,580,80,640,.8,2],
                         [80,200,80,240,.8,2],[90,200,80,240,.8,2],

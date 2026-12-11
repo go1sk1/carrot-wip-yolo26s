@@ -58,7 +58,7 @@ def prepare(frame, model, shape=(416, 640), out=None, resize_cache=None):
     return tensor, Transform(w, h, rw, rh, left, top, iw, ih)
 
 
-def decode(road, lane, transform, model):
+def decode(road, lane, transform, model, workspace=None):
     """Restore probability maps before deciding classes; never stretch padding."""
     if model not in ('yolop', 'yolopv2'):
         raise ValueError('Unsupported model')
@@ -69,13 +69,23 @@ def decode(road, lane, transform, model):
     lane_channels = 2 if model == 'yolop' else 1
     if tuple(lane.shape) != (1, lane_channels, t.input_height, t.input_width):
         raise ValueError(f'Unexpected lane output {lane.shape}')
+    planes = None
+    if workspace is not None:
+        shape = (t.height, t.width)
+        if workspace.get('shape') != shape:
+            # Bound retained storage to two float planes at the current size.
+            # Repeated full-camera allocations cause latency spikes on Jetson.
+            workspace.clear()
+            workspace.update(shape=shape, planes=[np.empty(shape, np.float32) for _ in range(2)])
+        planes = workspace['planes']
     masks = np.empty((2, t.height, t.width), dtype=np.bool_)
     for index, value in enumerate((road, lane)):
         if not np.isfinite(value).all():
             raise ValueError('Non-finite segmentation output')
         crop = value[0, :, t.top:t.top+t.resized_height, t.left:t.left+t.resized_width]
-        restored = [cv2.resize(c.astype(np.float32), (t.width, t.height),
-                              interpolation=cv2.INTER_LINEAR) for c in crop]
+        restored = [cv2.resize(c.astype(np.float32, copy=False), (t.width, t.height),
+                              dst=None if planes is None else planes[channel],
+                              interpolation=cv2.INTER_LINEAR) for channel, c in enumerate(crop)]
         # Two-class argmax is exactly a strict comparison (ties choose class 0).
         # Avoid stacking and the strided generic argmax over full-resolution maps.
         if len(restored) == 2:

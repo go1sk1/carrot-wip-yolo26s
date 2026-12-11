@@ -61,9 +61,11 @@ class Detector:
     def __init__(self, args):
         self.args, self.engine, self.session = args, None, None
         self.road_engine = None
+        self.road_workspace = {}
         self.brightness = None
         self.scheduler = None
         self.cooperative_prepared = False
+        self.image_path_prepared = False
 
     def prepare(self):
         import cv2
@@ -82,13 +84,35 @@ class Detector:
             self.engine.host_input('images').fill(0)
             for _ in range(20):
                 self.engine.run()
-            self.engine.capture_graph()
+            self.engine.warm()
         if getattr(self.args, 'road_engine', None) and self.road_engine is None:
             self.road_engine = TrtEngine(str(self.args.road_engine))
             if self.road_engine.input_shapes != {'images': (1,3,416,640)} or set(self.road_engine.outputs) != {'road','lane'}:
                 raise ValueError('Expected YOLOP 640x416 segmentation engine')
             self.road_engine.host_input('images').fill(0)
             self.road_engine.warm()
+        if not self.image_path_prepared:
+            self._prepare_image_path()
+            self.image_path_prepared = True
+
+    def _prepare_image_path(self):
+        """Pay first image allocations/imports before the camera's 200 ms lease."""
+        from .resident_inference import Pixels
+        from .track_bridge import compact_masks
+        # This runs inside the existing pre-primary/offroad preparation guard,
+        # just like the engine warmups above. No observation is published.
+        session, brightness = self.session, self.brightness
+        tracker = getattr(self, 'tracker', None)
+        try:
+            self._process(Pixels(bytes(1928 * 1208 * 3), 1928, 1208),
+                object(), time.monotonic(), lambda engine, budget: engine.run(),
+                lambda result: compact_masks(result['_masks'], result['width'], result['height']))
+        finally:
+            self.session, self.brightness = session, brightness
+            if tracker is None:
+                self.__dict__.pop('tracker', None)
+            else:
+                self.tracker = tracker
 
     def prepare_cooperative(self):
         if self.scheduler is None:
@@ -100,14 +124,17 @@ class Detector:
         return self.scheduler.run(engine.run,budget) if self.scheduler else engine.run()
 
     def process(self, frame, session, timestamp, observation_ready=None):
+        if getattr(self.args,'cooperative_schedule',None) and not self.cooperative_prepared:
+            raise GpuDeferred('Offroad preparation is required before cooperative inference')
+        if self.engine is None:self.prepare()
+        return self._process(frame, session, timestamp, self.infer, observation_ready)
+
+    def _process(self, frame, session, timestamp, infer, observation_ready=None):
         import cv2
         import numpy as np
         from .core import Tracker
         from .native_trt import prepare, decode
         from .profile import filter_detections
-        if getattr(self.args,'cooperative_schedule',None) and not self.cooperative_prepared:
-            raise GpuDeferred('Offroad preparation is required before cooperative inference')
-        if self.engine is None:self.prepare()
         if self.session != session:
             self.tracker, self.session = Tracker(), session
             self.brightness = None
@@ -119,7 +146,7 @@ class Detector:
         _, transform = prepare(pixels, self.meta['imgsz'], out=self.engine.host_input('images'),
                                resize_cache=resize_cache)
         before_infer = time.monotonic()
-        output = next(iter(self.infer(self.engine,.008).values()))
+        output = next(iter(infer(self.engine,.008).values()))
         inference_ms = (time.monotonic()-before_infer)*1000
         raw = decode(output, transform, self.meta)
         filtered = filter_detections(raw, self.profile['rules'])
@@ -129,8 +156,9 @@ class Detector:
             from .road import prepare as road_prepare, decode as road_decode
             _, road_transform = road_prepare(pixels, 'yolop', out=self.road_engine.host_input('images'),
                                              resize_cache=resize_cache)
-            road_outputs = self.infer(self.road_engine,.010)
-            masks = road_decode(road_outputs['road'],road_outputs['lane'],road_transform,'yolop')
+            road_outputs = infer(self.road_engine,.010)
+            masks = road_decode(road_outputs['road'],road_outputs['lane'],road_transform,'yolop',
+                                workspace=self.road_workspace)
         tracked = self.tracker.update(filtered, timestamp)
         brightness = float(pixels[::16,::16].mean()/255)
         jump = 1 if self.brightness is None else abs(brightness-self.brightness)
