@@ -1,0 +1,21 @@
+{
+  "created_utc": "2026-12-11T04:16:40.892288+00:00",
+  "diagnostics": {
+    "model_trial": {
+      "state": "synthetic verification"
+    },
+    "purpose": "Tokenless intake deployment verification; synthetic data only",
+    "recognition_wait_reason": "Synthetic camera disconnected test",
+    "test_fixture": true
+  },
+  "driving_model_trials": {
+    "completed_packages": 0,
+    "omitted": [],
+    "raw_video_and_rlog_included": false,
+    "records": [],
+    "scope": "latest 3 completed ZIPs; first 20 observations each; 128 KiB per member"
+  },
+  "redaction": "credentials and named GPS/device identifiers removed; lists limited to 100 items",
+  "request_id": "7da24c915951403ea29a1ebcc7806a60",
+  "schema": "sidevision-github-diagnostics-v1"
+}
