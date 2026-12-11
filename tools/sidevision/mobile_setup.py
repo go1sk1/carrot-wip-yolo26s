@@ -28,6 +28,7 @@ PHONE5_MANAGER='771b7523f06e90ace2e3b9fa85d575ba80b21f70c9eb6209709a44b4ef846bf4
 PHONE6_MANAGER='a72e8611a3054680d5c468292560a2e576c868d573c9b0de8b45976ae8b9660f'
 PHONE7_MANAGER='620e4fd37706786408b89d3b85d188825f6848846490fad4bf3e1218c9ad2abd'
 PHONE8_MANAGER = 'c116f7689190ab432bbf98ca5fed9078b92a376c0a1efe12a5102add702cd485'
+PHONE9_MANAGER = '26e674aba81b83b6b9fa1121d3da7deb35d399769ca3e8fffde71c652a27799b'
 OLD_HELPERS={'boot.py':'6e19936a1b16c86ea24687286482fad17ce82e1d6dcdb3431a19dc8a98896507',
              'cooperative.py':'2c7de1e09c41c5c3662fd1923bc5112ab25fa50a6363755dde8d9d44a5a320b2'}
 INFERENCE='sidevision-review-inference.service'
@@ -155,7 +156,7 @@ def plan(root,source,files,manager):
             raise ValueError('Required installed helper is missing')
         old=path.read_bytes()
         if old==new:continue
-        if name=='app-updater/app_updater.py' and digest(old) in (OLD_MANAGER,PARKED_MANAGER,PHONE1_MANAGER,PHONE2_MANAGER,PHONE3_MANAGER,PHONE4_MANAGER,PHONE5_MANAGER,PHONE6_MANAGER,PHONE7_MANAGER,PHONE8_MANAGER):continue
+        if name=='app-updater/app_updater.py' and digest(old) in (OLD_MANAGER,PARKED_MANAGER,PHONE1_MANAGER,PHONE2_MANAGER,PHONE3_MANAGER,PHONE4_MANAGER,PHONE5_MANAGER,PHONE6_MANAGER,PHONE7_MANAGER,PHONE8_MANAGER,PHONE9_MANAGER):continue
         if name.startswith('tools/sidevision/') and digest(old.replace(b'\r\n',b'\n'))==OLD_HELPERS.get(path.name):continue
         raise ValueError('An installed helper changed independently: '+name)
     return mapping
@@ -176,7 +177,8 @@ def install(root,source,body,files,manager,progress=None,manager_only=False):
     mapping=plan(root,source,files,manager)
     if manager_only:
         status=public_status(root)
-        if not manager.automatic_enabled(root) or not status['complete'] or status['reboot_required']:
+        required = body.get('completion_policy') == manager.COMPLETION_POLICY
+        if (not manager.automatic_enabled(root) and not required) or not status['complete'] or status['reboot_required']:
             raise ValueError('Automatic manager upgrade requires completed setup and enabled policy')
         if any(not plain(root/n).is_file() or plain(root/n).read_bytes()!=v
                for n,v in mapping.items() if n!='app-updater/app_updater.py'):
@@ -221,6 +223,7 @@ def install(root,source,body,files,manager,progress=None,manager_only=False):
                 if current!=new:manager.durable(path,new);written[name]=new
                 if progress:progress.step('install',index,len(mapping))
             if progress:progress.step('service',force=True)
+            manager.ensure_completion(root)
             manager.command('systemctl','start',manager.WORKER)
             until=time.monotonic()+10
             while True:
@@ -249,6 +252,8 @@ def install(root,source,body,files,manager,progress=None,manager_only=False):
 def reboot(root,manager):
     with manager.update_lock(root):
         if manager.state(root).get('transaction'):raise ValueError('Update still running')
+        if manager.completion_pending(manager.state(root)):
+            raise manager.UpdateBlocked('completion_required', '필수 업데이트 작업에서 콤마 Git Pull 확인 후 자동으로 재부팅합니다.')
         manager.MaintenanceGate()()
         record={'state':'requested','boot_id':manager.boot_id(),'time':time.time()}
         manager.durable(root/'mobile-reboot.json',record)
