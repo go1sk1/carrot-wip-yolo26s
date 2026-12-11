@@ -1,0 +1,2086 @@
+{
+  "created_utc": "2026-12-11T08:53:02.225063+00:00",
+  "diagnostics": {
+    "comma": {
+      "carrot_vision_enabled": 1,
+      "checked_at": 1115.300478587,
+      "is_offroad": false,
+      "is_onroad": true,
+      "link_active": true,
+      "link_fresh": true,
+      "link_state": "ready",
+      "model_ok": true,
+      "offroad_for_s": null,
+      "offroad_observations": 0
+    },
+    "cooperative_enabled": true,
+    "cooperative_prepared": true,
+    "counts": {
+      "control_queue_dropped": 1945,
+      "gpu_deferred": 2503,
+      "processed": 2515,
+      "received": 11195,
+      "reconnections": 0,
+      "recording_errors": null,
+      "stale_dropped": 0,
+      "stream_requests": 1
+    },
+    "details_age_ms": 0,
+    "hardware": {
+      "cpu_percent": 28.4,
+      "gpu_percent": 23.8,
+      "gpu_source": "/sys/devices/platform/17000000.gpu/load",
+      "ram_percent": 30.3,
+      "ram_total_bytes": 7989972992,
+      "ram_used_bytes": 2417709056,
+      "sampled_monotonic_s": 1116.956184923,
+      "temperature_basis": "maximum CPU/GPU/SoC junction zone",
+      "temperature_c": 45.2
+    },
+    "last_connection_error": null,
+    "last_gpu_deferred": {
+      "elapsed_s": 568.012,
+      "reason": "Waiting for a fresh frame and a primary GPU window"
+    },
+    "memory_events": {
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0
+    },
+    "message": "객체인식 영상을 수신하고 있습니다.",
+    "observer_pid": 41871,
+    "periodic_capture": {
+      "error": null,
+      "interval_s": 300,
+      "last_saved_utc_s": 1796978914.397487,
+      "snapshot_sha256": "958548b0dcc776bc7ecff8a923003248b88e4a956012ce83d7821cb4a2611933",
+      "state": "submitted_to_diagnostic_collector"
+    },
+    "pipeline": {
+      "browser_delivery_ms": "reported in viewing browser",
+      "camera_preview": {
+        "encode_ms": 6.6,
+        "encoded": 1945,
+        "encoded_fps": 20.0,
+        "errors": 0,
+        "receive_to_preview_ms": 6.8,
+        "received": 1956,
+        "received_fps": 19.9,
+        "replaced": 10
+      },
+      "camera_to_receive_ms": null,
+      "last_camera_age_ms": 6,
+      "perception_processing": {
+        "median_ms": 54.86774099995273,
+        "p95_ms": 63.50321769994025,
+        "samples": 2515
+      },
+      "receive_to_result": {
+        "median_ms": 72.5187810000989,
+        "p95_ms": 87.84019119992762,
+        "samples": 2515
+      }
+    },
+    "preparation_error": null,
+    "prepare_attempts": 0,
+    "prepare_last_deferred": null,
+    "raw_schedule": {
+      "age_ms": 20,
+      "enabled": true,
+      "file_state": "readable",
+      "frames": 13935,
+      "identity_matches": true,
+      "lock_exists": true,
+      "owner_alive": true
+    },
+    "read_only": true,
+    "recent_service_events": [],
+    "recent_transitions": [
+      {
+        "elapsed_s": 0.738,
+        "reason": "",
+        "state": "connecting"
+      },
+      {
+        "elapsed_s": 5.864,
+        "reason": "",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 6.668,
+        "reason": "",
+        "state": "driving_model_priority"
+      },
+      {
+        "elapsed_s": 8.152,
+        "reason": "",
+        "state": "receiving"
+      },
+      {
+        "elapsed_s": 209.097,
+        "reason": "Video is stale; previous detections invalidated",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 209.185,
+        "reason": "",
+        "state": "receiving"
+      }
+    ],
+    "resident": {
+      "control_max_fps": 5,
+      "early_observation_supported": false,
+      "enabled": true,
+      "error": null,
+      "worker_pid": 1572
+    },
+    "scheduler": {
+      "age_ms": 1961,
+      "busy": false,
+      "enabled": true,
+      "frames": 13896,
+      "last_wait_ms": 0.5062519999228243,
+      "max_wait_ms": 1.8411040000501089,
+      "present": true,
+      "timeouts": 0
+    },
+    "schema": "sidevision-viewer-diagnostics-v1",
+    "service": {
+      "ActiveState": "active",
+      "ExecMainCode": "0",
+      "ExecMainStatus": "0",
+      "MainPID": "41867",
+      "MemoryCurrent": "241364992",
+      "MemoryHigh": "805306368",
+      "MemoryMax": "1258291200",
+      "NRestarts": "0",
+      "Result": "success",
+      "SubState": "running",
+      "available": true
+    },
+    "state": "receiving",
+    "trial_capture": {
+      "enabled": false,
+      "reason": null
+    },
+    "uptime_s": 568.1,
+    "viewer_revision": "2026.12.11.12",
+    "wait_code": "receiving"
+  },
+  "driving_model_trials": {
+    "completed_packages": 357,
+    "omitted": [
+      "observations exceeded report size limit"
+    ],
+    "raw_video_and_rlog_included": false,
+    "records": [
+      {
+        "file": "20261211T085244-1eaf05db87234e03aa0cff87865abf0c.zip",
+        "manifest": {
+          "confirmed_false_positive": false,
+          "control_enabled": false,
+          "created_utc": "2026-12-11T08:52:44.772782+00:00",
+          "files": {
+            "images/000000.jpg": {
+              "bytes": 17062,
+              "sha256": "8342e60644633acb0601ab69d453979d44566e20ca4bd19b510ce4ea89979f83"
+            },
+            "images/000001.jpg": {
+              "bytes": 18291,
+              "sha256": "725b2de6e1e941167b124e3682aae8f43fff8a9629bf882236136d7bd35cb30f"
+            },
+            "images/000002.jpg": {
+              "bytes": 18562,
+              "sha256": "13a15dd7182c5baa1e5bfbd20e2d3747672033b7b3b8c9ebe94adef21e215393"
+            },
+            "images/000003.jpg": {
+              "bytes": 17975,
+              "sha256": "95c8f797ae60ea11edb229f45d6db789096417fcf3b761a658503d7adc900363"
+            },
+            "images/000004.jpg": {
+              "bytes": 18526,
+              "sha256": "8beb7286e18d917f1ab6afef8a0f37dbfb71b718e38d0c4c9272224ab5570a13"
+            },
+            "images/000005.jpg": {
+              "bytes": 19607,
+              "sha256": "c2d8ba9f784bb1663d18e0ebda5d7f24901f592a5b33725b0faf0b7be6b9f13a"
+            },
+            "images/000006.jpg": {
+              "bytes": 17907,
+              "sha256": "a3d408d71a04bbb8fd140eafc79c0da91fa233c0eaeeb0c1b0d50d1105f4dcd9"
+            },
+            "images/000007.jpg": {
+              "bytes": 19555,
+              "sha256": "96f3f6860fd958d1e6f4f899a11fdfc44953f5881dd06727a352f8b4b038ac90"
+            },
+            "images/000008.jpg": {
+              "bytes": 19941,
+              "sha256": "36d09d2c9e2f6d4b59d9b692518fa89633e96ae17b1390acdf07402d833f3bb2"
+            },
+            "images/000009.jpg": {
+              "bytes": 19578,
+              "sha256": "4b306420b93b392c6af896208b560c56d874275842d02c5e753e9f6e84978e21"
+            },
+            "images/000010.jpg": {
+              "bytes": 19859,
+              "sha256": "48b5e805a0f5c61cda514577e2bc1a458bb18d7276f05064be7841066bb032a8"
+            },
+            "images/000011.jpg": {
+              "bytes": 19754,
+              "sha256": "d23d16cb2aca8095008fb9fb4a18670845e93017829b3165141a9f52e02ac8ef"
+            },
+            "images/000012.jpg": {
+              "bytes": 19957,
+              "sha256": "b0d57e79533ec5e1cd2ce503c3f8fe21677d2cc09151eb9a11fb4ef7a5916a64"
+            },
+            "images/000013.jpg": {
+              "bytes": 20289,
+              "sha256": "0dd51b493d44bd99ae5fd9d5b21bfde9f2b3390c50b7d53572428b59977b6789"
+            },
+            "images/000014.jpg": {
+              "bytes": 20811,
+              "sha256": "d8390e41215d15b8b11108d58acc7519b73e388265c7e584c2cbafdf88be347d"
+            },
+            "images/000015.jpg": {
+              "bytes": 20571,
+              "sha256": "998d66d207eeef9148185c7bff2b9150ef41ec414231c5afd2782eff0df2b4fe"
+            },
+            "images/000016.jpg": {
+              "bytes": 19760,
+              "sha256": "c01132b94f59b7c7ebeedab3e559b25c686862aaafe5c886b1c19a7852d42c8a"
+            },
+            "images/000017.jpg": {
+              "bytes": 19485,
+              "sha256": "95a12e95fae31a63c254ebaf5f81bf0411eda366f20ce349dc7d1ac452224681"
+            },
+            "images/000018.jpg": {
+              "bytes": 20256,
+              "sha256": "63653c87026d35daff3cebfd783a3c625dc503709e55d06d5e12c6d180c6b3fc"
+            },
+            "images/000019.jpg": {
+              "bytes": 20358,
+              "sha256": "d8e2233cf9639881135174c787d0cccebce441cc2cbaedd60f49dd24fd0f24db"
+            },
+            "images/000020.jpg": {
+              "bytes": 20917,
+              "sha256": "3f327cd6ebd5363274fca42b4b5395525fb8c4a198cf727f64fba2e43762198a"
+            },
+            "images/000021.jpg": {
+              "bytes": 21449,
+              "sha256": "0b3761bd7f7dae1009fd4792323c87b02e1df33d41bdbbca10d37961c6c886e6"
+            },
+            "images/000022.jpg": {
+              "bytes": 21562,
+              "sha256": "3afbf0ac39044c4e0db9c37351cc6a6e1a7095b1d4e38c9b3ee72cd88c5d0076"
+            },
+            "images/000023.jpg": {
+              "bytes": 19786,
+              "sha256": "debf53ced3cff62fb66e29572caf0fb1fa2fe1825713dece2a74eee418236e01"
+            },
+            "images/000024.jpg": {
+              "bytes": 18143,
+              "sha256": "0030f4cf2c60e9d65be106305d49471a1920391d883e0766b8b889c3e020e8e5"
+            },
+            "images/000025.jpg": {
+              "bytes": 19032,
+              "sha256": "84e808aa592d06eb600dcd530f2a64af548a86884aa5840a65183b06b0deb530"
+            },
+            "images/000026.jpg": {
+              "bytes": 18239,
+              "sha256": "7eeb5ba3f7704e12c923814fe9daa8856ad4b725ae58c66354d1b45bdfa68f20"
+            },
+            "images/000027.jpg": {
+              "bytes": 18457,
+              "sha256": "f255fc533df3bc16cf335e7632dfef57a3c382b0b872d951e4653bbafd415e2e"
+            },
+            "images/000028.jpg": {
+              "bytes": 18659,
+              "sha256": "93e3763bd303c744ebd48772e7fe3f409a783862cdc6591c9d53a45efac0cdc5"
+            },
+            "images/000029.jpg": {
+              "bytes": 19565,
+              "sha256": "c23d3d200ed14872c53bcee1946000642a7a917d007f1932edf6939ae0a35a9c"
+            },
+            "images/000030.jpg": {
+              "bytes": 19337,
+              "sha256": "a887fd35e3c9719b64d907c21417ef1ef211884b2a6b1a9730fb38384ad3243c"
+            },
+            "images/000031.jpg": {
+              "bytes": 18911,
+              "sha256": "ab05d6fabba39911443676cc733331748249088d74a04f42ba3f29dbe64b641b"
+            },
+            "images/000032.jpg": {
+              "bytes": 18118,
+              "sha256": "6f22c8afd52e58ba190715a3dd818b7fafdbfeb5a32656a954f27dab791f6f89"
+            },
+            "images/000033.jpg": {
+              "bytes": 18200,
+              "sha256": "cc17fcddb27923f9416634ccbc857fb8b72a5b8fc52179a798e011f3eda21198"
+            },
+            "images/000034.jpg": {
+              "bytes": 17513,
+              "sha256": "6ff7a7f14f81bb5715788d1e189f7e31584cee558f096cf3a296c32cbfe58e4a"
+            },
+            "images/000035.jpg": {
+              "bytes": 17834,
+              "sha256": "4c889760a9430516aeb8165fb2a76b063ba6daeabaa514a93612a53136213482"
+            },
+            "images/000036.jpg": {
+              "bytes": 18657,
+              "sha256": "c6e9efa28c43ab7d97e6be1f656a1d9afb667f27afdd4dfe06d2306c4f7ce4af"
+            },
+            "images/000037.jpg": {
+              "bytes": 18318,
+              "sha256": "6aca1398f5ae538838efac5142e053cfd8e2605d25106ca1e1606a7f4a3b6c67"
+            },
+            "images/000038.jpg": {
+              "bytes": 19269,
+              "sha256": "edbd4935c3d0f58fb95e646d91d3d42f4bb14276ae140766d30936838ef50d85"
+            },
+            "images/000039.jpg": {
+              "bytes": 20105,
+              "sha256": "3af1d7a1ce2e66899b58e8de56f5ade32aa3c6c0fb393fa77ac6d8e87e330b1c"
+            },
+            "images/000040.jpg": {
+              "bytes": 19589,
+              "sha256": "73e2c49e3f5a8da31bbf64f6f727a03a15ab3bf66c44c73f773867458d6396be"
+            },
+            "images/000041.jpg": {
+              "bytes": 19609,
+              "sha256": "f61f64146922cab101d3a097ea688e9854cfc95a9750e168620787813d204aa9"
+            },
+            "images/000042.jpg": {
+              "bytes": 19764,
+              "sha256": "4e8d12199ab417c31201819ab74374747759256dfc93303facbcc19762f1dec3"
+            },
+            "images/000043.jpg": {
+              "bytes": 18636,
+              "sha256": "0b7a7cd100a8ac81a848aca2677b6232476459737ed2dc4d1c047a95e3f01033"
+            },
+            "images/000044.jpg": {
+              "bytes": 18073,
+              "sha256": "36a0b473135644637c27b8dd8e6d7de00b93d6e1b854f958406b11aaed3d2f67"
+            },
+            "images/000045.jpg": {
+              "bytes": 18474,
+              "sha256": "348c7208772bd547773af4f6d406e11c27460f59d527d149aa53c6d356c23a9a"
+            },
+            "images/000046.jpg": {
+              "bytes": 19148,
+              "sha256": "316d4b3014c3317daa689ee9356932c1620d177e402e0e0d1fd73132fda7ee33"
+            },
+            "masks/000000-lane.png": {
+              "bytes": 2962,
+              "sha256": "156d4f7cbf2a3e4f41a92cf912724da9b2433caba3a1ec2369e1e7c7dc8bfb5b"
+            },
+            "masks/000000-road.png": {
+              "bytes": 2791,
+              "sha256": "69cb60bbb79a4083d556de6c9271b58d64f293be30c4c2058fa55a1ca1e6042a"
+            },
+            "masks/000001-lane.png": {
+              "bytes": 3385,
+              "sha256": "56db7d34a2a29ed5d535e5600447d7d3727f2b5a53c9d396c26d31f773fbfa2a"
+            },
+            "masks/000001-road.png": {
+              "bytes": 3167,
+              "sha256": "be57a30a18254a834421e7ffc3f5b4305af3717df83edddb6ff079bad7966b6d"
+            },
+            "masks/000002-lane.png": {
+              "bytes": 2759,
+              "sha256": "caa336102a5488a73fec24516d218d16cb5e660cc1bdc12d28e338877c2af28d"
+            },
+            "masks/000002-road.png": {
+              "bytes": 3133,
+              "sha256": "9b1552ab30abb537fe56e41cadb2e467b1b3be86264b0b6102ea035a09774f65"
+            },
+            "masks/000003-lane.png": {
+              "bytes": 2973,
+              "sha256": "6eae93409d93329fe57c0ee5d403a75f3b70061a95e0062ca6e13b3242c3d06b"
+            },
+            "masks/000003-road.png": {
+              "bytes": 3234,
+              "sha256": "b5ccf0478454c1e2c28ea3cc347130dea793aafdfb38ce045a2c9b504a1aa67f"
+            },
+            "masks/000004-lane.png": {
+              "bytes": 3281,
+              "sha256": "8284467044a70625f364b20f12267cdcf6e08aef224c9ac1e3c041e06f987f55"
+            },
+            "masks/000004-road.png": {
+              "bytes": 3465,
+              "sha256": "7661d64e5f65e67f51fdbd49012e41561ba8df36ff607c212198313a71e34c97"
+            },
+            "masks/000005-lane.png": {
+              "bytes": 3064,
+              "sha256": "43ec21b3858d04200a7c724ac0e432037af5fa2fa81de29f53611912a4417e5e"
+            },
+            "masks/000005-road.png": {
+              "bytes": 3086,
+              "sha256": "1dbd322d3999656e95dfe00a55dedb3d80e2c938d80a20c14602464b094fcaaf"
+            },
+            "masks/000006-lane.png": {
+              "bytes": 2958,
+              "sha256": "a519895eba70ee8e2d8b5e380ac70b57dbed463c3e4e4631ae28bb35679bdc24"
+            },
+            "masks/000006-road.png": {
+              "bytes": 2919,
+              "sha256": "117b9a5190b284b7fe77e911b18a9701f1b7c93f5461d32503b76190522af8b8"
+            },
+            "masks/000007-lane.png": {
+              "bytes": 3192,
+              "sha256": "3a3f4c3a484501f94071b255982b64c720f5e5fb8f5c808d748c369fc72bea97"
+            },
+            "masks/000007-road.png": {
+              "bytes": 3039,
+              "sha256": "9e64b9c46df6eb39ea4cce411b97324890d313e6b06902b7eaa8332cf4011477"
+            },
+            "masks/000008-lane.png": {
+              "bytes": 3397,
+              "sha256": "e2088d45c7719b1c3afcbd7aea519cc6952668f9dd33849d225f9d6dce4cd948"
+            },
+            "masks/000008-road.png": {
+              "bytes": 3138,
+              "sha256": "3d727f8edb173f1e560f4be509d7477f78b53a1f2e7dd2f0170c520e5127987b"
+            },
+            "masks/000009-lane.png": {
+              "bytes": 3378,
+              "sha256": "b1b696602683ffb03699e45bb943877a13220ef7e2b0a04a8f51a6901b6f63d1"
+            },
+            "masks/000009-road.png": {
+              "bytes": 3328,
+              "sha256": "c00440e3595214dbeda9065a655107f7f8b6c0c29570215cdcda034defad2c2f"
+            },
+            "masks/000010-lane.png": {
+              "bytes": 3369,
+              "sha256": "f413568d6a8cb599e014f8d6fbcadbdd0c5a5d8dfe76410a5412b4f916c343d1"
+            },
+            "masks/000010-road.png": {
+              "bytes": 2994,
+              "sha256": "52bc82e70b09de6ea95d9e4c5d34e5992a6aedd2dc494e4ef761598b1bdd813f"
+            },
+            "masks/000011-lane.png": {
+              "bytes": 3517,
+              "sha256": "518515cb8b58b8f099cd6253eee5078a64fcce6bb56bb98ffbb98ef9e8446db2"
+            },
+            "masks/000011-road.png": {
+              "bytes": 3096,
+              "sha256": "9eeea58ffc910591ce0bcee1e2ddb05e7f195d88fde45d07dd854a82dc504097"
+            },
+            "masks/000012-lane.png": {
+              "bytes": 3582,
+              "sha256": "7e3352fac2bee429bc5be5449f8c4698c58d34edb61e468460adcd4f28a976a3"
+            },
+            "masks/000012-road.png": {
+              "bytes": 3349,
+              "sha256": "be9b27031d2804281e06c1dd9c66a0803286c76762e882c2488d401976313bfa"
+            },
+            "masks/000013-lane.png": {
+              "bytes": 3809,
+              "sha256": "fe3b7c5f49f252199ff1c0d381821d2dfc963253f3d5eea10642510983bfe726"
+            },
+            "masks/000013-road.png": {
+              "bytes": 3285,
+              "sha256": "f5ad97431d5c24f05b923fde2a5e73fab82f39cf39623c5722e9e749aa579b63"
+            },
+            "masks/000014-lane.png": {
+              "bytes": 3585,
+              "sha256": "212da47290ca2bde1de497a4e6729e532dda54274ca2d18b2301bb8910e4d249"
+            },
+            "masks/000014-road.png": {
+              "bytes": 2841,
+              "sha256": "32a1ea2222585ad45af8cbb3e4ddda44aaa6bd9d78391a438c3660c781b11c53"
+            },
+            "masks/000015-lane.png": {
+              "bytes": 3854,
+              "sha256": "066ad3a05c42b73e0fe372331dd2279078422dccafa8ad9c6d01d22e7f6a0d36"
+            },
+            "masks/000015-road.png": {
+              "bytes": 3450,
+              "sha256": "1fb559ff636aff1f86b8f515b42b6bda2d2e58f390f6fc1741cd9b332974c958"
+            },
+            "masks/000016-lane.png": {
+              "bytes": 3753,
+              "sha256": "d06c57ef90be1666774a026ae0e32d1ae0384d1b5456bfb7afa201cf0ac20968"
+            },
+            "masks/000016-road.png": {
+              "bytes": 3342,
+              "sha256": "8aa44281f8540440534b73c7bd333ff6f78060d25e3f093752f0a4ee8fd5ff5a"
+            },
+            "masks/000017-lane.png": {
+              "bytes": 4101,
+              "sha256": "b100f320d51fabc9ce79eb05788825881d17ceae82444f6b959325170ef0e376"
+            },
+            "masks/000017-road.png": {
+              "bytes": 3494,
+              "sha256": "c83fe5eb17158758a845f8ed93fa19571e55dd8ab02e4a984789d6c1d659d48c"
+            },
+            "masks/000018-lane.png": {
+              "bytes": 3879,
+              "sha256": "47914a029b5aa92a985efe0a7ad82cb91fae2b654681dff5a73ed023f2598137"
+            },
+            "masks/000018-road.png": {
+              "bytes": 3033,
+              "sha256": "c1c66c6abf99e593252a65370a2371320b58d8199c1b3e582d8deb1a345ca838"
+            },
+            "masks/000019-lane.png": {
+              "bytes": 3881,
+              "sha256": "8cfdc07e93a90a6148fb08ea2e63d6c97e4ff2839d123ff1c1f8fea6f0173dcd"
+            },
+            "masks/000019-road.png": {
+              "bytes": 3370,
+              "sha256": "9b3b45ecdc6bfd272dd1c4714eec93ff27828659b8400545cb0429b844198e39"
+            },
+            "masks/000020-lane.png": {
+              "bytes": 3911,
+              "sha256": "988fa6da9c0695b5a9fef28b975de5bb9422d97f05aea0a6624639780a16f044"
+            },
+            "masks/000020-road.png": {
+              "bytes": 3134,
+              "sha256": "77d08ec829809fb2cb6978778d608248b48dbc15f1849394a14fe284b90267fb"
+            },
+            "masks/000021-lane.png": {
+              "bytes": 3840,
+              "sha256": "55480dc31e587ad1527d0eae09847dc12e771aa0543770c740bac89eff8ec502"
+            },
+            "masks/000021-road.png": {
+              "bytes": 3162,
+              "sha256": "48e9353b83b0ebb0c8951c44c8b8fb835f013956204061329115a0cb6627fd49"
+            },
+            "masks/000022-lane.png": {
+              "bytes": 3902,
+              "sha256": "2622778a4421b7d2a7fbebddb19bc948f8840e129a587bfcfca968d0cf31ebbd"
+            },
+            "masks/000022-road.png": {
+              "bytes": 3360,
+              "sha256": "88f8b51ce8230d5c90893dda27cd04963492f47d0a496eb29472a8a6227d72c6"
+            },
+            "masks/000023-lane.png": {
+              "bytes": 3787,
+              "sha256": "31913bdb431e71fcbd8374f8a8efb11f86fe7d97fb485a51e62eb6bdf725337d"
+            },
+            "masks/000023-road.png": {
+              "bytes": 3081,
+              "sha256": "86e5fb043dde503d13e03aaab8a41177f6cc1bdded4acf28280ddc3c80ffbee6"
+            },
+            "masks/000024-lane.png": {
+              "bytes": 3834,
+              "sha256": "efffdc67a3e74756a90c72ff8d54655e4b34ec6689da6548e0460e620e0a8ebb"
+            },
+            "masks/000024-road.png": {
+              "bytes": 3483,
+              "sha256": "842b8816fc11293921d1076d5dbd67d8906a420904ae9d011e7c9bcb5642a674"
+            },
+            "masks/000025-lane.png": {
+              "bytes": 3914,
+              "sha256": "c605571fad41baa324d3d1b49269677c4d867d93b701d8320403c0b9aa8e9e18"
+            },
+            "masks/000025-road.png": {
+              "bytes": 3709,
+              "sha256": "cfe313a9434e4dddfd9e83b125c796c5685cb74af69cae62d9e6f238966229c4"
+            },
+            "masks/000026-lane.png": {
+              "bytes": 3595,
+              "sha256": "a9de96839a5e916c0322c0de373a7f9b47eafcf9082f40fcd2c8ac2b3b4e1776"
+            },
+            "masks/000026-road.png": {
+              "bytes": 3078,
+              "sha256": "28d4476972811ea796f3ada7b60f1e8f8b151c4e5a8b65411eadaa17a50ee857"
+            },
+            "masks/000027-lane.png": {
+              "bytes": 4061,
+              "sha256": "362a768233f952247bc410a4e31e10a6d1cba838688469bed42341118570d0fa"
+            },
+            "masks/000027-road.png": {
+              "bytes": 3665,
+              "sha256": "058bb4c0e88943ed8c0f5be0d31e646a82e8393c9033f2ff9133629d1c36c32a"
+            },
+            "masks/000028-lane.png": {
+              "bytes": 4038,
+              "sha256": "f246918b6c50dbd8b27bf77e2035c7f4f4170039d4efdc123c68e4f3a295cf81"
+            },
+            "masks/000028-road.png": {
+              "bytes": 3459,
+              "sha256": "33d831dca89eda62dd63f26c76e80418401999112d3359858629ee1b5980694b"
+            },
+            "masks/000029-lane.png": {
+              "bytes": 4148,
+              "sha256": "49327e13deb82459feeab7b653804763e98c732478dc7642b32eb6d5675a2e9e"
+            },
+            "masks/000029-road.png": {
+              "bytes": 3444,
+              "sha256": "70889918a5724753b7e895c055b3d1644f4eb71b24d67d098732d2286130e975"
+            },
+            "masks/000030-lane.png": {
+              "bytes": 4113,
+              "sha256": "0eacb709d2414cfdd15c764a0fe0ed067ff9ec1acc73e4d4c8d186508b7f1644"
+            },
+            "masks/000030-road.png": {
+              "bytes": 3563,
+              "sha256": "3d6a4ec7f6344c35ad9f04746fbea1a31717bf8fd5b3ccb8a3d422028db56af8"
+            },
+            "masks/000031-lane.png": {
+              "bytes": 3940,
+              "sha256": "d490a2df071c646ea96bf1ac51cd20d7998dea81953cb0acde946aa83e07fb3c"
+            },
+            "masks/000031-road.png": {
+              "bytes": 3826,
+              "sha256": "503ab64a950442ab5417d48199c1af1c92f0039cb3bd71806cd8ca49a369c154"
+            },
+            "masks/000032-lane.png": {
+              "bytes": 3635,
+              "sha256": "9c08354dfa65337b80d463acd58665840825c8cdee6bb7971373c5ca087addfa"
+            },
+            "masks/000032-road.png": {
+              "bytes": 3339,
+              "sha256": "0f0c53fb1b47b0058426f9d79e238a19a4e398feab96340bf907517b9a575af2"
+            },
+            "masks/000033-lane.png": {
+              "bytes": 3759,
+              "sha256": "8804cf6a9c8c162e09a236334a2cac56a86365c685136dc65172bf7523c1661f"
+            },
+            "masks/000033-road.png": {
+              "bytes": 3802,
+              "sha256": "b37e2e49397fe201dfbfef2815c615501fb9d2363d9054e3dc2a737858dd8b7d"
+            },
+            "masks/000034-lane.png": {
+              "bytes": 3466,
+              "sha256": "030c6fd6953c7cda6584b8e3192593ed407d7d5751f1724dbb53f136194f12f3"
+            },
+            "masks/000034-road.png": {
+              "bytes": 3202,
+              "sha256": "ea657abea25255242a8431f1ebfb3769757088f509e81fbe47bda8a5658f3b13"
+            },
+            "masks/000035-lane.png": {
+              "bytes": 3638,
+              "sha256": "d432057a899c7f7776659ad35c4f5b66b042c97ae60c8ffb8d5e3c53b25a19f6"
+            },
+            "masks/000035-road.png": {
+              "bytes": 3630,
+              "sha256": "307a44a1aa9cf59003c8a0069b83c088e1489f1391c4567c768529e058a19e32"
+            },
+            "masks/000036-lane.png": {
+              "bytes": 3831,
+              "sha256": "e30e52f75059a2d625c5c42a581be129674d82dbb1b71c3b98dff18f4a7d3ec4"
+            },
+            "masks/000036-road.png": {
+              "bytes": 3481,
+              "sha256": "ea0abfe82e902cfe52789cb8a27f67e4b31ad5905b78b12de86136bb27afe5cb"
+            },
+            "masks/000037-lane.png": {
+              "bytes": 3609,
+              "sha256": "6bb8bc17abcb4eb083b12c6a4c675605c9e72cbcc3ecf1063f93d1384805b240"
+            },
+            "masks/000037-road.png": {
+              "bytes": 3371,
+              "sha256": "f00b07ea55a990bbf11e393279ff3a2bdc7afda2289d5465a5c9674c53774fc3"
+            },
+            "masks/000038-lane.png": {
+              "bytes": 3916,
+              "sha256": "ef026bfb27f396cc796790727d7179ac0a95546f899234ede9a58b0926f9fd03"
+            },
+            "masks/000038-road.png": {
+              "bytes": 3943,
+              "sha256": "3b8962a548b314fb23c3028527813243ee8b2e4157e81b7f3d77846651f56fe7"
+            },
+            "masks/000039-lane.png": {
+              "bytes": 3946,
+              "sha256": "5157d640146032f4a4a6fae957825d0c4702ea8541577190b184de62399b9cbc"
+            },
+            "masks/000039-road.png": {
+              "bytes": 3751,
+              "sha256": "d8353550ed8a7b8adfb1d5c8c3a194a6bcb44e6035431db849e68043ac32608f"
+            },
+            "masks/000040-lane.png": {
+              "bytes": 4014,
+              "sha256": "eea7abf713c1d056963c7ac084109407fda0c19a5202fc9b7b0bba9f66aac15f"
+            },
+            "masks/000040-road.png": {
+              "bytes": 3471,
+              "sha256": "1c80372273e183a219c9d5bfba7f1f16ecd19e147981c32a0526a18d1d9bf58a"
+            },
+            "masks/000041-lane.png": {
+              "bytes": 4047,
+              "sha256": "94e4dd0a1c7a9343b2f2948f126730335d17e3cd2bad07fd36111429ae0b8808"
+            },
+            "masks/000041-road.png": {
+              "bytes": 3472,
+              "sha256": "e51a0530e4ffc3d179919b6cf5054037dcfc2dc422b750e1e85f5ddfd242c93a"
+            },
+            "masks/000042-lane.png": {
+              "bytes": 3997,
+              "sha256": "74494e16636282677e18104cb901bd330ae535102fa3686ed0e1a7d062d9e0b8"
+            },
+            "masks/000042-road.png": {
+              "bytes": 3482,
+              "sha256": "167be23d96b490f557986a9f5ea1d2b452fe743cdf01f045e138e37be824f408"
+            },
+            "masks/000043-lane.png": {
+              "bytes": 4117,
+              "sha256": "595a8333f5be423f7069bac15fed381990f1766c35c353ea5a7877fcbc8247fb"
+            },
+            "masks/000043-road.png": {
+              "bytes": 3596,
+              "sha256": "65611f7ab43d4cb46e35432f7eb8a648958f7b2997c9af5ba47f6d6c6d9d01cd"
+            },
+            "masks/000044-lane.png": {
+              "bytes": 3996,
+              "sha256": "50a2bed3d80552cb57d122f4cbdadb0809aaca741f90b9f53dfe0f32a08df014"
+            },
+            "masks/000044-road.png": {
+              "bytes": 3400,
+              "sha256": "a5ca1507fb81f3044bf3c98bb893131498ae4e89c8ebab80bcc7cf3028bf9878"
+            },
+            "masks/000045-lane.png": {
+              "bytes": 4211,
+              "sha256": "206bbcfb16d27fa17d4b7daee68e1913603408253033ea3b2d95f8718241a69c"
+            },
+            "masks/000045-road.png": {
+              "bytes": 3809,
+              "sha256": "dd48b1aef62915378c3d8dee920ca9ef59f2e469aa0bec34f793db03c2fe1095"
+            },
+            "masks/000046-lane.png": {
+              "bytes": 4259,
+              "sha256": "7908e40b389af63df15c79d743dde29e1dbbfce5a1643d428a0cdbf95d16a1b6"
+            },
+            "masks/000046-road.png": {
+              "bytes": 3541,
+              "sha256": "da81ca5f911e96f363050a4c5ef1540d5023bc4d044fe40151d141f2c63a133e"
+            },
+            "observations.jsonl": {
+              "bytes": 1383363,
+              "sha256": "2cb41fea91b43456f368fb6960f855a684140c5a86d405cd2b941ddd4468b6e1"
+            }
+          },
+          "frames": 47,
+          "human_review_required": true,
+          "log_kind": "received compact-state JSONL, not a complete rlog",
+          "perception": {
+            "camera": "road",
+            "created_utc": "2026-12-11T08:43:34.093795+00:00",
+            "endpoint": "http://192.168.60.1:7000",
+            "engine_sha256": "2ed3ccee6faa67eb663499b5867f37b3e5274e251bdd364731b4b6c83a7ccc58",
+            "gpu_policy": "cooperative-primary-priority",
+            "max_fps": 0.0,
+            "metadata_sha256": "e6b0215a451bd59f46d8c39aecd36b2247d7b2d70023ccf8f4ab26f577f0f09c",
+            "observation_only": true,
+            "observer_source_sha256": "d99ac93dd3d2d622d2a608b1768492555a83eb3648781c91a99a77d88db39286",
+            "profile_sha256": "e903a3a0246a67e53be2abfa0a11746fc3caddc26c0820da3f2669a69b4bd947",
+            "protocol_source_sha256": "139e065aaaf8e523670811ca9f82a12d82a93731ec954aeaa072c9a859fe342b",
+            "research_capture_schema": "sidevision-frozen-perception-164-v1",
+            "research_sampling": "Normal reference every 5 minutes and driver-input context; not automatic error labels",
+            "review_rules_sha256": "eb085a5fbac57194b9b37624f53e8ca477ea0b9b0a39a402ecb8952499a2fb2a",
+            "road_engine_sha256": "40ab3b09479d9ac296c32aae90b6a92a789dd5a5aef78e5c63b9a4806b1fdbdd",
+            "runtime_versions": {
+              "aiohttp": "3.13.2",
+              "aiortc": "1.15.0",
+              "av": "17.0.0",
+              "cryptography": "46.0.7",
+              "pyopenssl": "25.3.0"
+            },
+            "schema": "sidevision-live-v1",
+            "simulation": false,
+            "state_note": "compact state omits cereal valid/alive/logMonoTime; display evidence only",
+            "timing_note": "receive-to-result is Jetson local time; not camera-to-result latency"
+          },
+          "reasons": [
+            {
+              "code": "brief_object_flash",
+              "time_s": 1094.292772811
+            }
+          ],
+          "recording_mode": "events",
+          "route_id": "000003f7--521d9f071f",
+          "sample_kind": "review_candidate",
+          "schema": "sidevision-review-event-v1",
+          "session": "005462ccefe5425aa47f37e6fbc0eeb8",
+          "source_segments": [
+            14
+          ],
+          "truncated_post_roll": false
+        },
+        "observations": [],
+        "observations_truncated": true
+      },
+      {
+        "file": "20261211T085231-6d87dbdc05b4415e8ee44130c4ace812.zip",
+        "manifest": {
+          "confirmed_false_positive": false,
+          "control_enabled": false,
+          "created_utc": "2026-12-11T08:52:31.726041+00:00",
+          "files": {
+            "images/000000.jpg": {
+              "bytes": 19323,
+              "sha256": "f037898c3710472e1323ccaca2385162d68aefc61e4304700b6759cfeb713118"
+            },
+            "images/000001.jpg": {
+              "bytes": 19261,
+              "sha256": "9ff2e06cd5949fa01fce86fbd05d3bad67868b7678ad087441a82f58fdba2991"
+            },
+            "images/000002.jpg": {
+              "bytes": 17028,
+              "sha256": "9dbd9c6afc8722616b906c5401a78432fb023bbca6b5644b769472d864eaccc0"
+            },
+            "images/000003.jpg": {
+              "bytes": 17296,
+              "sha256": "3ac5a52eb72b75ef4f65771ba280c39d31bc2ef76e676b7a297313e993f83d9d"
+            },
+            "images/000004.jpg": {
+              "bytes": 16904,
+              "sha256": "44afa7c52fb322caec064733ab34b4e3720eed60b3ed7f59b16d0a164e649518"
+            },
+            "images/000005.jpg": {
+              "bytes": 17884,
+              "sha256": "caa14cde08ac80a7ee6491c4e1c0b2d94c612d79b63aad445835593d95809fca"
+            },
+            "images/000006.jpg": {
+              "bytes": 18099,
+              "sha256": "796cccc037bcc4bbc41315e2972b9536b1ccf9c2901381b5f35b6a441bb83c83"
+            },
+            "images/000007.jpg": {
+              "bytes": 17565,
+              "sha256": "b37a6721cdd8102895c5b6d1d1cc54e427dd1fa834c6b5b1bd1dd8575bb84b9b"
+            },
+            "images/000008.jpg": {
+              "bytes": 16864,
+              "sha256": "5e588d3085d0fa88f559946eccfe1c334971d59a21443dc73d7d62509f6e50c8"
+            },
+            "images/000009.jpg": {
+              "bytes": 17417,
+              "sha256": "4abbfe63be218a0aefacab38a94c779a38ed25d0f883202674713dbb1aea23e6"
+            },
+            "images/000010.jpg": {
+              "bytes": 17345,
+              "sha256": "c8ea1a1762b4607f8222a93d8398fe2678a4ecc730c5753cc7f733a042f93159"
+            },
+            "images/000011.jpg": {
+              "bytes": 18082,
+              "sha256": "d2bd2ce6ef67863f8e015ebc6724e6488d4540a405390f2fafe96f221d7f2ba4"
+            },
+            "images/000012.jpg": {
+              "bytes": 17637,
+              "sha256": "3202e8bbd244f836510f28171edb23bf34f2fca1405f035fc1250ac29a885900"
+            },
+            "images/000013.jpg": {
+              "bytes": 19401,
+              "sha256": "99fe681669f45811e34e764804cb089f58d3a656239cfacc06201c7938e33d5d"
+            },
+            "images/000014.jpg": {
+              "bytes": 18821,
+              "sha256": "55751bda6a04a328e61ce0e25fec7eef61ba47ca602017c5b8d63e5703bf74ea"
+            },
+            "images/000015.jpg": {
+              "bytes": 18980,
+              "sha256": "2234eaace1c6e935567aa74560b4ad1e175be38bf19bc7ea9e6b9ec001c168b7"
+            },
+            "images/000016.jpg": {
+              "bytes": 18052,
+              "sha256": "b90d5c1800a49b3f8cebe56a39cff846e87d2e2bf52fb81212c6574305a49e91"
+            },
+            "images/000017.jpg": {
+              "bytes": 17914,
+              "sha256": "ac3f58ebf8372f6a35016d96a2b4f4a7da9fa184832bcb9bd303a72fa5cc5b97"
+            },
+            "images/000018.jpg": {
+              "bytes": 17722,
+              "sha256": "2d6e1107fe9cedfb30b540718c8483d7b23fe93fbb11d5fa36bf1e4cf2a4a848"
+            },
+            "images/000019.jpg": {
+              "bytes": 18907,
+              "sha256": "5c21a0a46304e918a123cb6a9991ad0c0cc7bbdb3e59346be7119fbbfdc3c8bd"
+            },
+            "images/000020.jpg": {
+              "bytes": 19380,
+              "sha256": "b8a308c1ef6baec325b8f30d5c326357bbbbcbea936e6074fb2f8e03b9fe7d9e"
+            },
+            "images/000021.jpg": {
+              "bytes": 19659,
+              "sha256": "bcf8a4529b1146a2dbc56e4b1895b283edb44cb217e4b63c4ebbac2ab6dba2dc"
+            },
+            "images/000022.jpg": {
+              "bytes": 19247,
+              "sha256": "8cb18d7dbbb0c4cd0e8de0a4054a005304136c20a21bcd1d17c1e7e683fa0a72"
+            },
+            "images/000023.jpg": {
+              "bytes": 18929,
+              "sha256": "f5df828d07d8fc52c3ae681afea43ce7b665356c75b959d77c7e09008f1b2444"
+            },
+            "images/000024.jpg": {
+              "bytes": 17677,
+              "sha256": "cb0cbd5a6f7852bbb249c1ed0bbacb742b350816887f2b4511aa8c91f2dba5d8"
+            },
+            "images/000025.jpg": {
+              "bytes": 17657,
+              "sha256": "a5f19eb5c056cbd3e6fabd54698d55de8757dd184004be4fba3360d343d2391f"
+            },
+            "images/000026.jpg": {
+              "bytes": 16939,
+              "sha256": "bb2e2610fafe48bf67ea81206232648169ae1c5d2e6f0a6d692d80f5287081d3"
+            },
+            "images/000027.jpg": {
+              "bytes": 17193,
+              "sha256": "db10a0ed8e4377595f249fbba88455a5933fe774545138586cb3dfce070cd37c"
+            },
+            "images/000028.jpg": {
+              "bytes": 17000,
+              "sha256": "16e80407839af77e994a874cec7625ce0f40b8618a17f5d14cfa1d611db2c901"
+            },
+            "images/000029.jpg": {
+              "bytes": 18102,
+              "sha256": "9a58af7967bfd7b619cd721282d48af091925367023ef60528cb7a3424082ecf"
+            },
+            "images/000030.jpg": {
+              "bytes": 18791,
+              "sha256": "525b2365ac11d35b4776d2477cebc1315698e7fab79ee1700c469621bcc30604"
+            },
+            "images/000031.jpg": {
+              "bytes": 18206,
+              "sha256": "5b0d8953887802610c898a80d4f7a99bbe8b9bc94380add6f3173a685d8ac045"
+            },
+            "images/000032.jpg": {
+              "bytes": 17899,
+              "sha256": "81433471e7356e6b99bf89d2d4e82bab1ed27f9133d3dc15ffff40d8a712e096"
+            },
+            "images/000033.jpg": {
+              "bytes": 17807,
+              "sha256": "b68882851186409bb6876a37e89d5d179c2170759ff57d1b7ab3f86ccd3fd1be"
+            },
+            "images/000034.jpg": {
+              "bytes": 17971,
+              "sha256": "7158bd4f82c90781e3c84f6cda730311771c1e705c0a0acbc7f2000cbcd0d03e"
+            },
+            "images/000035.jpg": {
+              "bytes": 17522,
+              "sha256": "5e4879a5542f0b54fe61835343158c85bfff54b9594ea9f37007e72e0de12802"
+            },
+            "images/000036.jpg": {
+              "bytes": 18442,
+              "sha256": "09a1526ac66728178881c0dfbcfe5fe275e9353e536711a5f01a7f25984c1344"
+            },
+            "images/000037.jpg": {
+              "bytes": 19099,
+              "sha256": "b071265bfdc335ddf5444e81fc464d835c7a6c6c2b762e721ed41230852cf1a3"
+            },
+            "images/000038.jpg": {
+              "bytes": 19102,
+              "sha256": "0d2113cce41d270d24ce420d8478909d27a71885a77be794b79d12105bdcc3e4"
+            },
+            "images/000039.jpg": {
+              "bytes": 20195,
+              "sha256": "ea44a8fc6ce2adf47acf49558f4eab6ba9dc310922989e0395bb994d034498d1"
+            },
+            "images/000040.jpg": {
+              "bytes": 19027,
+              "sha256": "7b71dd5cceb8c5f60c633c61f47db270b2edbdcf89f1a0f9dc0c0242ef98bd0d"
+            },
+            "images/000041.jpg": {
+              "bytes": 18056,
+              "sha256": "7337caa7c4b2a9126d6afe7de212dec75912b4922a6912750ffb64c11859b705"
+            },
+            "images/000042.jpg": {
+              "bytes": 18362,
+              "sha256": "7dcb52870c8553809272c639c74a14dff886f6cfe11089459148666b0db955b4"
+            },
+            "images/000043.jpg": {
+              "bytes": 18391,
+              "sha256": "358d9ccfd04134fd70c60873e16e31f432443702fd4061e60614b1347febb046"
+            },
+            "images/000044.jpg": {
+              "bytes": 20113,
+              "sha256": "a196406b1e08e035aecd0bb88e6a37460dc4aafa9c48f3e410a6da830e81f444"
+            },
+            "masks/000000-lane.png": {
+              "bytes": 3560,
+              "sha256": "815a438f0d4d9ea4ba33e2ba607d395d34d43303382a0543d835895af0e54ea2"
+            },
+            "masks/000000-road.png": {
+              "bytes": 3833,
+              "sha256": "2fb3a81445362978014be90f211399b77f826fd143605b887731db7f1764c594"
+            },
+            "masks/000001-lane.png": {
+              "bytes": 3449,
+              "sha256": "0a25ee721295ba8ba41561444d2da0d9b41d5d4d723949a735f80073aaa60225"
+            },
+            "masks/000001-road.png": {
+              "bytes": 4162,
+              "sha256": "277bd89e9264e32e5ec8c1511a433c01e570537065dbc92ada354fbac4fe10d2"
+            },
+            "masks/000002-lane.png": {
+              "bytes": 3524,
+              "sha256": "93ddaca6315cb950166fc00a404c24af12c854240fa9c29336473e1d662dcc80"
+            },
+            "masks/000002-road.png": {
+              "bytes": 4115,
+              "sha256": "b0580c27426dd7ff80c75044724e1d5efa07e4d1c1c61c37e39f2bc4e95d4ff8"
+            },
+            "masks/000003-lane.png": {
+              "bytes": 3658,
+              "sha256": "9ca3ba761d24fa7d2306a8c0e844159849d72b3f9b5486259601da8cc9934b5b"
+            },
+            "masks/000003-road.png": {
+              "bytes": 3623,
+              "sha256": "cb8611d80225b5d3e6a4a340a345358faac2f5512a55f11052da9f5c5653513a"
+            },
+            "masks/000004-lane.png": {
+              "bytes": 3467,
+              "sha256": "e4d83d65949f06038d05c78dfb51ddb12e157a5be81e8af0d25a3b9bab11613b"
+            },
+            "masks/000004-road.png": {
+              "bytes": 3160,
+              "sha256": "7c8c0e22eef18d6cfebef8df9aa7ea73e9bb0b1f9db6b722bd5d22860eeaca38"
+            },
+            "masks/000005-lane.png": {
+              "bytes": 3800,
+              "sha256": "968580dbdddb42e5cd40daa699b0303b395c8348951d0d18dd633446c1be3e21"
+            },
+            "masks/000005-road.png": {
+              "bytes": 3572,
+              "sha256": "9386c24a4f1df95ca8f42893bade4117b34c09e80648561049fa7ee61964c05c"
+            },
+            "masks/000006-lane.png": {
+              "bytes": 3592,
+              "sha256": "ff50ef6166098e4816ee49152fe930762cf1a07b6bbd01676ebb83afb1518051"
+            },
+            "masks/000006-road.png": {
+              "bytes": 3134,
+              "sha256": "3e2e4b624181bbbfe0c3b9d5e489dfaea62b571988a9eaa7d3e93ec84fc30ad3"
+            },
+            "masks/000007-lane.png": {
+              "bytes": 3581,
+              "sha256": "1a2ada786d5f20dbbaed48ffca898c6e5d7b1d9c1aa849ee2d6fc149d5cbc6f0"
+            },
+            "masks/000007-road.png": {
+              "bytes": 3716,
+              "sha256": "691e973970dd1267e59b4dfc42e02be24af50cf27a5d140d8b6e382ccae74792"
+            },
+            "masks/000008-lane.png": {
+              "bytes": 3474,
+              "sha256": "c6fe00276b0201e18785185559f3400617ce3be2302963f7d6eddc56620436d6"
+            },
+            "masks/000008-road.png": {
+              "bytes": 3182,
+              "sha256": "365f27dbd681cae0648681f71d61ffdd220fa0a0333ba088d90fd490f7c62565"
+            },
+            "masks/000009-lane.png": {
+              "bytes": 3874,
+              "sha256": "9f5d77574eb18fa6053534c19feacb1e16e7c837126a6abfd597a65ff45ec3a2"
+            },
+            "masks/000009-road.png": {
+              "bytes": 3351,
+              "sha256": "11dde464392fb3827425d88d19f3809cd3ae38fe8700f28cca171921593fe2ad"
+            },
+            "masks/000010-lane.png": {
+              "bytes": 3441,
+              "sha256": "c044f77ad04c23393bf15971bcd389f9b291162723feea438dcde01709787d28"
+            },
+            "masks/000010-road.png": {
+              "bytes": 3310,
+              "sha256": "1df8cbf425f00fe89572f432e1ff605cca731db42b415e4912eea9d999a7c60d"
+            },
+            "masks/000011-lane.png": {
+              "bytes": 3737,
+              "sha256": "02243b0370355829428ccb5b0750eabb1b4a690d5e6760c0eda19abe787e9feb"
+            },
+            "masks/000011-road.png": {
+              "bytes": 3333,
+              "sha256": "c91c8efb2df9eecf51a877224d68cfff4789ce063a3000daafc73b6bbf0a1687"
+            },
+            "masks/000012-lane.png": {
+              "bytes": 3436,
+              "sha256": "e2c0f693d85e5064f97feda3a23294769d8e9db535c1a2b61c11a38c2a9aef9e"
+            },
+            "masks/000012-road.png": {
+              "bytes": 3298,
+              "sha256": "d12081cacc4e44aa45596f45dcd0f6706fb980c8acad8d445e51ff30635066df"
+            },
+            "masks/000013-lane.png": {
+              "bytes": 3816,
+              "sha256": "9e8b3650d28f778dd9f4b299919787acbbb8765b862dfd546a86293ec40d9ce2"
+            },
+            "masks/000013-road.png": {
+              "bytes": 3300,
+              "sha256": "14381867c12e67f47af0c39b85243d1922353356bb1f21eab2a095cd5104b479"
+            },
+            "masks/000014-lane.png": {
+              "bytes": 3471,
+              "sha256": "607494481894c146655783fbd7161ebba5feb035649357744401fa6addd7c2c7"
+            },
+            "masks/000014-road.png": {
+              "bytes": 3486,
+              "sha256": "ad203d4e7d5944723151dc7426034afda026aaec46b102b9d6003b54eaa1c71f"
+            },
+            "masks/000015-lane.png": {
+              "bytes": 3774,
+              "sha256": "31bb6f6d85d469d66c631fd018c10adc85a2bb13bac7a21836ab1165a2b1a575"
+            },
+            "masks/000015-road.png": {
+              "bytes": 3261,
+              "sha256": "9a264d6fa9e81ac7c12f0ea9121d33e4ee21a835d2b8f3b82ae26f33044288b2"
+            },
+            "masks/000016-lane.png": {
+              "bytes": 3710,
+              "sha256": "89cb3f255e978c0eea34f1db21ad659609c9835fbd9a37be5d23bad13d77039e"
+            },
+            "masks/000016-road.png": {
+              "bytes": 3795,
+              "sha256": "4a7af23b76969652b95102801d7981cde0da91062cd9a52d72d311334788de33"
+            },
+            "masks/000017-lane.png": {
+              "bytes": 3716,
+              "sha256": "d81885a63a085208b1fe405cfd94b1c0eff91da5574f87e903bbaf3604f1c6bd"
+            },
+            "masks/000017-road.png": {
+              "bytes": 3500,
+              "sha256": "7a1a018bdde92b78da81fedff82aa626c0a0e2861538cb17aba526fb06b259ab"
+            },
+            "masks/000018-lane.png": {
+              "bytes": 3602,
+              "sha256": "49e8e66cce930900caa6322af3b16a2c01243d386a5661cd2edab222c09754ac"
+            },
+            "masks/000018-road.png": {
+              "bytes": 3506,
+              "sha256": "ab5795ba9297cd861b85cb07d9075c702d9254e9e7728ddb210352f50734c88f"
+            },
+            "masks/000019-lane.png": {
+              "bytes": 3873,
+              "sha256": "5c8e354f1782023152bcfae3639b1897fede885381f0159612d7d201cb176e48"
+            },
+            "masks/000019-road.png": {
+              "bytes": 3583,
+              "sha256": "33eeb8ad1ba7ac08c160267941f903ffa10cb2982b8e8db9dc9e0e1458c41b1a"
+            },
+            "masks/000020-lane.png": {
+              "bytes": 3902,
+              "sha256": "67fd1fabcb0127713edfa65eef4200c17533503120966d04137aa5f9d9aeaade"
+            },
+            "masks/000020-road.png": {
+              "bytes": 3316,
+              "sha256": "b7c816f6bd25f942835e9481e83d32e1099dfcfdfb25ada061297fd8bbc1d555"
+            },
+            "masks/000021-lane.png": {
+              "bytes": 3704,
+              "sha256": "d837a6a8d46a3612c6296539da3ab2db007309fa6ddc66db6a40aa71107007fe"
+            },
+            "masks/000021-road.png": {
+              "bytes": 3406,
+              "sha256": "eaa98bfc8d73fd2df30b39292115a3633108f4f618d659ef86dfbb9e96aba562"
+            },
+            "masks/000022-lane.png": {
+              "bytes": 3691,
+              "sha256": "8aabd70a058d82ef6b1be873393c7abe239599fdbece76eb419013076c5cd6e0"
+            },
+            "masks/000022-road.png": {
+              "bytes": 3388,
+              "sha256": "1cd4a41e1e5e197d657791a6ace50189a5446e65eed12ae4419eb38c90ae4f1b"
+            },
+            "masks/000023-lane.png": {
+              "bytes": 3389,
+              "sha256": "ce93be1caa09c774f2d46488dc7f8dc0059b7c34c7ef32e65e8456992c41e1b3"
+            },
+            "masks/000023-road.png": {
+              "bytes": 3471,
+              "sha256": "2ad26ebd6b706008ccedcf11c9ae73d6234d1580595ac6cf3b406c3183bc23a1"
+            },
+            "masks/000024-lane.png": {
+              "bytes": 3260,
+              "sha256": "093018df89eb12a1393153de4145a77ff9b531b4fcdda586d3cb7e4855f55678"
+            },
+            "masks/000024-road.png": {
+              "bytes": 3460,
+              "sha256": "95b520c20ef4cf1cfa536f99ead83c8ff77e2f031e208471a7d14e066ba638a1"
+            },
+            "masks/000025-lane.png": {
+              "bytes": 3541,
+              "sha256": "16a68751fae7d47daa093f469d5a8c7ff10800d09a4bf898372184912ea8f0e4"
+            },
+            "masks/000025-road.png": {
+              "bytes": 3561,
+              "sha256": "689aadee6fafd80549a8b125d6d617c1704124e9df896f4737b71cb1a68c8d8f"
+            },
+            "masks/000026-lane.png": {
+              "bytes": 3414,
+              "sha256": "786df8ea442edf1976178a9f26fad3d9bceb639f5604fa5f4ea294a1f634c9bf"
+            },
+            "masks/000026-road.png": {
+              "bytes": 3251,
+              "sha256": "357466c8dc6726689349555f4c4a99c1659f3ba93cede5575bbe24a5888ba2ca"
+            },
+            "masks/000027-lane.png": {
+              "bytes": 3304,
+              "sha256": "c8af86cdd4814cf7a83a7736dda3ae11bca305496194a23f3542b4e1f336daba"
+            },
+            "masks/000027-road.png": {
+              "bytes": 3233,
+              "sha256": "f0f31392289a5692145420d2a6f2860b14fea43ed60443c15b4294baadd806d3"
+            },
+            "masks/000028-lane.png": {
+              "bytes": 3254,
+              "sha256": "dce66f7b2be1e0e87b9e97af59a703a6b0fbab01cbfd076faf8cf2109634b974"
+            },
+            "masks/000028-road.png": {
+              "bytes": 3440,
+              "sha256": "b5e593082a87b6ceaae32741969d760582acecde94a34c4947b2238899df782c"
+            },
+            "masks/000029-lane.png": {
+              "bytes": 3532,
+              "sha256": "dd2b8f7976ca1c85e3fe541d0025ef68be53f94deb2604ba7b2cde0ff5811481"
+            },
+            "masks/000029-road.png": {
+              "bytes": 3168,
+              "sha256": "350be51861b4fb0d974b691db90a83ecac12e2a78d3d7d9232054307bdc9be65"
+            },
+            "masks/000030-lane.png": {
+              "bytes": 3406,
+              "sha256": "27bf194d9df24bd74afa32f712a4e34c4b0fbd0d908090b789bab021ce093777"
+            },
+            "masks/000030-road.png": {
+              "bytes": 3550,
+              "sha256": "2709ce1c4881df19331ed591129fba358e93ec35ce4cfc8cd6a910ae9de52a04"
+            },
+            "masks/000031-lane.png": {
+              "bytes": 3637,
+              "sha256": "94f9ce11c41612038a4e8a22c93b6906a485eddfe373e0cce002e13f88243dad"
+            },
+            "masks/000031-road.png": {
+              "bytes": 3378,
+              "sha256": "f8a8f3abd0c6c318796f0a0e9d52bd53bbcfbbf3f9d1a4bd4d993fadb2abc921"
+            },
+            "masks/000032-lane.png": {
+              "bytes": 3519,
+              "sha256": "678ea2c8524d9c7e343bb1549b6da42953fc6b9a958e22989d29ac17875b74c5"
+            },
+            "masks/000032-road.png": {
+              "bytes": 3525,
+              "sha256": "67302b79df93fc45e6f261ef9de3c83dae4a1ab03454e998607dcbd3c2ecdb3c"
+            },
+            "masks/000033-lane.png": {
+              "bytes": 3517,
+              "sha256": "3fb10104aa7e52df385251a95dd2c4bdf8cf232fc799a547882ed53f0d335c71"
+            },
+            "masks/000033-road.png": {
+              "bytes": 3236,
+              "sha256": "1d762022b1e659469f0875962013e9806287faf2003a98a5f7779506d9f7dc44"
+            },
+            "masks/000034-lane.png": {
+              "bytes": 3543,
+              "sha256": "9b641c40288b3f3c8d4128436df72a846737a857e91e0c5bdf84b01745761b80"
+            },
+            "masks/000034-road.png": {
+              "bytes": 3622,
+              "sha256": "a935ed9680cb2f3e682e9c3dee9d8fcc89d296ae5c36f60470a9204cacccf026"
+            },
+            "masks/000035-lane.png": {
+              "bytes": 3444,
+              "sha256": "f317340713c9fd9eb9a6000c5d84488103e68e681521b327b6d0fcc8a507b929"
+            },
+            "masks/000035-road.png": {
+              "bytes": 3188,
+              "sha256": "bdb4cf3b288096cd33bba93edf6b0d0451179783c59a196af3a9260216c6a5d8"
+            },
+            "masks/000036-lane.png": {
+              "bytes": 3600,
+              "sha256": "a0e5d813efb098ee4ec20016c8fc7b162ab4f216f34bd48e8db63647779bad78"
+            },
+            "masks/000036-road.png": {
+              "bytes": 3513,
+              "sha256": "caaed3f2dedb6b01c6375a91c9de2c31fc34aa875f587fb1d54376547484c202"
+            },
+            "masks/000037-lane.png": {
+              "bytes": 3443,
+              "sha256": "6ec96503ded48763e84541477bf7a877b9dfd6d83c48dceb1a5e5a0cd13cd367"
+            },
+            "masks/000037-road.png": {
+              "bytes": 3175,
+              "sha256": "65358db13e1c9e432fbf4259da0b828003c9aae3c66b8fa0ea1e206514b069b5"
+            },
+            "masks/000038-lane.png": {
+              "bytes": 3290,
+              "sha256": "8b46220656d39f11996241402903f034431d63b814618f23470daa1d6e2e5cf9"
+            },
+            "masks/000038-road.png": {
+              "bytes": 3132,
+              "sha256": "ad6d7f5761e2368c63570fe2cb90572db0dd01e4e8d7f4be06833ff8773a2e90"
+            },
+            "masks/000039-lane.png": {
+              "bytes": 3597,
+              "sha256": "144ed07d8d87d342ca39390e588ad947beca1129eeb2e318741a0423ab3736e7"
+            },
+            "masks/000039-road.png": {
+              "bytes": 3079,
+              "sha256": "46df58e1808286ca5f6984c424a1114c04433a0e42acd5a07b836df2e2f49e36"
+            },
+            "masks/000040-lane.png": {
+              "bytes": 3433,
+              "sha256": "7dcf79f8d8bcacd93390517fce29bab4f2ad5845686cdc1950df54ca2c7b4ce2"
+            },
+            "masks/000040-road.png": {
+              "bytes": 2766,
+              "sha256": "5b3c38147850c2b4dc5296fd75ff18b125ccac095a4e817e292e2d01ddeb1aa5"
+            },
+            "masks/000041-lane.png": {
+              "bytes": 3373,
+              "sha256": "2fee3aced9c75f28e541856d17f3dcbc2319d5e9b4977ac7d7ce40efbc25c4f6"
+            },
+            "masks/000041-road.png": {
+              "bytes": 3398,
+              "sha256": "15bb08790b2890021b3a1a64aef19e6b8198ba8ad71b9b6fc3560a0200b49fde"
+            },
+            "masks/000042-lane.png": {
+              "bytes": 3317,
+              "sha256": "99ad6a19171d3290a84240f2ad427a56466515db8f21619df3e8b1435beed5d0"
+            },
+            "masks/000042-road.png": {
+              "bytes": 2928,
+              "sha256": "0f0e29bb1199e410cf5703d0299553360aded499d850f8d32f53bbc470e7dbb9"
+            },
+            "masks/000043-lane.png": {
+              "bytes": 3307,
+              "sha256": "d574a03a56beaa3aedd7937a7f4db6915c577a5d0638ed769f4ea7557a833194"
+            },
+            "masks/000043-road.png": {
+              "bytes": 2972,
+              "sha256": "456f953bb2d018072cf4b6ebf14f1fb1b74ba1fccda0134865035c956c4d2c2f"
+            },
+            "masks/000044-lane.png": {
+              "bytes": 3129,
+              "sha256": "d046fe89c12189a5109ce03907ab727ad13abcb667cbb04ea584c6ccd1cb9fde"
+            },
+            "masks/000044-road.png": {
+              "bytes": 3798,
+              "sha256": "938d0219c3f0f06204296adcef796ea6f9ea9301b51ab9b20ea3d287ec0cd1c3"
+            },
+            "observations.jsonl": {
+              "bytes": 1103043,
+              "sha256": "747edba1e72e47bd8cd3d6e8d2fef84ea09ed1a62f1892a73ef3a11c364f541f"
+            }
+          },
+          "frames": 45,
+          "human_review_required": true,
+          "log_kind": "received compact-state JSONL, not a complete rlog",
+          "perception": {
+            "camera": "road",
+            "created_utc": "2026-12-11T08:43:34.093795+00:00",
+            "endpoint": "http://192.168.60.1:7000",
+            "engine_sha256": "2ed3ccee6faa67eb663499b5867f37b3e5274e251bdd364731b4b6c83a7ccc58",
+            "gpu_policy": "cooperative-primary-priority",
+            "max_fps": 0.0,
+            "metadata_sha256": "e6b0215a451bd59f46d8c39aecd36b2247d7b2d70023ccf8f4ab26f577f0f09c",
+            "observation_only": true,
+            "observer_source_sha256": "d99ac93dd3d2d622d2a608b1768492555a83eb3648781c91a99a77d88db39286",
+            "profile_sha256": "e903a3a0246a67e53be2abfa0a11746fc3caddc26c0820da3f2669a69b4bd947",
+            "protocol_source_sha256": "139e065aaaf8e523670811ca9f82a12d82a93731ec954aeaa072c9a859fe342b",
+            "research_capture_schema": "sidevision-frozen-perception-164-v1",
+            "research_sampling": "Normal reference every 5 minutes and driver-input context; not automatic error labels",
+            "review_rules_sha256": "eb085a5fbac57194b9b37624f53e8ca477ea0b9b0a39a402ecb8952499a2fb2a",
+            "road_engine_sha256": "40ab3b09479d9ac296c32aae90b6a92a789dd5a5aef78e5c63b9a4806b1fdbdd",
+            "runtime_versions": {
+              "aiohttp": "3.13.2",
+              "aiortc": "1.15.0",
+              "av": "17.0.0",
+              "cryptography": "46.0.7",
+              "pyopenssl": "25.3.0"
+            },
+            "schema": "sidevision-live-v1",
+            "simulation": false,
+            "state_note": "compact state omits cereal valid/alive/logMonoTime; display evidence only",
+            "timing_note": "receive-to-result is Jetson local time; not camera-to-result latency"
+          },
+          "reasons": [
+            {
+              "code": "brief_object_flash",
+              "time_s": 1081.493945084
+            }
+          ],
+          "recording_mode": "events",
+          "route_id": "000003f7--521d9f071f",
+          "sample_kind": "review_candidate",
+          "schema": "sidevision-review-event-v1",
+          "session": "005462ccefe5425aa47f37e6fbc0eeb8",
+          "source_segments": [
+            14
+          ],
+          "truncated_post_roll": true
+        },
+        "observations": [],
+        "observations_truncated": true
+      },
+      {
+        "file": "20261211T085159-63be8f3b8ba347fe9510d89364f78fe3.zip",
+        "manifest": {
+          "confirmed_false_positive": false,
+          "control_enabled": false,
+          "created_utc": "2026-12-11T08:51:59.849925+00:00",
+          "files": {
+            "images/000000.jpg": {
+              "bytes": 24191,
+              "sha256": "8eaffb15945d80d37c94506441e08b2b55eaa2f5bdd9ea65e88d30a6b9ee6e8e"
+            },
+            "images/000001.jpg": {
+              "bytes": 24119,
+              "sha256": "7b5fce4c17e973a72ca7edf0f07286d8cb3bcc4ec149811d29db8117052212c1"
+            },
+            "images/000002.jpg": {
+              "bytes": 22840,
+              "sha256": "f3bc0cce27a2f80c18a99ecdcc7d2681ede8facec94366c326f43c8129160370"
+            },
+            "images/000003.jpg": {
+              "bytes": 22545,
+              "sha256": "893c4c37d5b85af4d4a00badee96cbaec47a9f82a3406b56c4f6d60f43e0e50b"
+            },
+            "images/000004.jpg": {
+              "bytes": 23102,
+              "sha256": "2feeff21a63c9da0824236b40c353e3ab6091e014232346fc182ddf42fdc78c9"
+            },
+            "images/000005.jpg": {
+              "bytes": 21813,
+              "sha256": "6b330d2a48dc44ff393bac7d4a75d2ba66e97f127f990f8237f241c37b8ac337"
+            },
+            "images/000006.jpg": {
+              "bytes": 23480,
+              "sha256": "7efdf43827a7479cebda2b3a55d3abd2ec360e76b9566abb444b610a0b893f12"
+            },
+            "images/000007.jpg": {
+              "bytes": 23238,
+              "sha256": "915645055b091f6efcf2b0614d733591bf757154ac454243f97a577b73b2ec0c"
+            },
+            "images/000008.jpg": {
+              "bytes": 23314,
+              "sha256": "82c608c2f669cee19a3193bb437751942644890330d641cb7b801686d6040f17"
+            },
+            "images/000009.jpg": {
+              "bytes": 23551,
+              "sha256": "f172e99f6aff600965c35aa5a844df424fa5c83c0b5ed074fb21772e5790d9fd"
+            },
+            "images/000010.jpg": {
+              "bytes": 23565,
+              "sha256": "3830d9ac442235eda1315830cf4506ab4cc69bdff482146ed13b0a9fcdef5f24"
+            },
+            "images/000011.jpg": {
+              "bytes": 24089,
+              "sha256": "3f45662d4365713d19fd3e2a665b1ae45033d5d92cc1a76c04e37684c90cc42f"
+            },
+            "images/000012.jpg": {
+              "bytes": 23313,
+              "sha256": "f8190438a6c4be129ee7e4d9f65d820a56b595a6fdd4e5be1e9a3449b9a8503a"
+            },
+            "images/000013.jpg": {
+              "bytes": 24079,
+              "sha256": "5c05ed2bff7f78d776903cca52d0a960839d7362746b4d5ae2a825af722c8ab5"
+            },
+            "images/000014.jpg": {
+              "bytes": 23471,
+              "sha256": "c07ca34630587074b2ddb579dad7a838cf9e06f4c24b7b401a865fe4e7807258"
+            },
+            "images/000015.jpg": {
+              "bytes": 23664,
+              "sha256": "fcf29b59e6041d5b0cb9d1c85aebae5908d266f4b0d229183183449a416a64fb"
+            },
+            "images/000016.jpg": {
+              "bytes": 23698,
+              "sha256": "9eb39febde1d5dba03b485da27c41b63df6c12114b8fe2472d806e71ac353d18"
+            },
+            "images/000017.jpg": {
+              "bytes": 24103,
+              "sha256": "a304adf4ef26198c9794d2b4ea5ffdfb283d82b19e5ba5880be08d906d9eee47"
+            },
+            "images/000018.jpg": {
+              "bytes": 24512,
+              "sha256": "ffff93cb3d719d9c9c197d4fb34031aec8473c05edb38851aaf3b5ae76946392"
+            },
+            "images/000019.jpg": {
+              "bytes": 22915,
+              "sha256": "3a337e0283d51f9a8147af29bb439cd3853c53b12c2c701d501746135f71f3c1"
+            },
+            "images/000020.jpg": {
+              "bytes": 23504,
+              "sha256": "024a11248c1a5f059401091291db25a21295242a489aabe97f69e7451b20ec80"
+            },
+            "images/000021.jpg": {
+              "bytes": 23597,
+              "sha256": "c515e44348abe9acfe50fe4664f210f5f788dab931ec7b45e27736f3feeb198d"
+            },
+            "images/000022.jpg": {
+              "bytes": 24706,
+              "sha256": "779a8689dacb62cf91528ab1f56954b7c4b72a7f4efaa9e7eca40467d35bf957"
+            },
+            "images/000023.jpg": {
+              "bytes": 25099,
+              "sha256": "e1265cb3fdc5c1b0ebb230ca7e187784f039938e8acaecce8248f87475ec1a6a"
+            },
+            "images/000024.jpg": {
+              "bytes": 25159,
+              "sha256": "6e8871f788797b1a4d356b8870df1a20eb5caef6f42fc8abf079e859ee6a9e9d"
+            },
+            "images/000025.jpg": {
+              "bytes": 25273,
+              "sha256": "aff6b549f986bc7ff2d89f9f3736e96df38c440a660ed19ad2ec90bfa03c24e5"
+            },
+            "images/000026.jpg": {
+              "bytes": 24383,
+              "sha256": "e18c8bdeccd12cf917559eb9ec3510a287ea642c49744b24de58b453e60243fb"
+            },
+            "images/000027.jpg": {
+              "bytes": 25413,
+              "sha256": "bdc5de3366b46a4d55b505cfeece19089a2aed30a1c966671d72db7155a4b670"
+            },
+            "images/000028.jpg": {
+              "bytes": 25482,
+              "sha256": "8df410d5b50447f7d51a4f616c5b5fd2115c43af6b0ff47c58d0fc4853e630b2"
+            },
+            "images/000029.jpg": {
+              "bytes": 26771,
+              "sha256": "5fb43767ef052e50941dc6520bf0a84b4d92682fdd5685c5dc0aabe7ce01570c"
+            },
+            "images/000030.jpg": {
+              "bytes": 26313,
+              "sha256": "5c323632e192b0df70bdb62db789aaf8b31a89312744b34d15b6fda48da9466c"
+            },
+            "images/000031.jpg": {
+              "bytes": 27387,
+              "sha256": "a53e5f14bf6662fc8260def089fe250c1ab95f47cd26a121faf3a40c72faf383"
+            },
+            "images/000032.jpg": {
+              "bytes": 27732,
+              "sha256": "156e797d7b3d1d281785d1eb51afdc53a65fead877744019363c29f1c182f878"
+            },
+            "images/000033.jpg": {
+              "bytes": 24753,
+              "sha256": "13be260e9ecbed8a656c3fa6275f8bca7d7bae654df0281ce4525321cf936778"
+            },
+            "images/000034.jpg": {
+              "bytes": 23357,
+              "sha256": "e7ddf01b5703fd3110ca8dd2897b67dc3ab918419950560cff3d0c0b1c344a0f"
+            },
+            "images/000035.jpg": {
+              "bytes": 23934,
+              "sha256": "a5ddd342740c6b9a6551b1de7de6ec668a4051d7378e8cade72a0e99055bb820"
+            },
+            "images/000036.jpg": {
+              "bytes": 23114,
+              "sha256": "81a10d40b8cce2e9875f97dfedd72d8dd1020929988985a83b7aae1e48d41e5a"
+            },
+            "images/000037.jpg": {
+              "bytes": 23629,
+              "sha256": "86be95def6d2a1010e47a48b108c06bb3df4c6f1eb91d43923d7935bbfdcd481"
+            },
+            "images/000038.jpg": {
+              "bytes": 22839,
+              "sha256": "2335edbf2b3baee469c9d2de89aa4b63976bfa948e202952c037192cc7914dbe"
+            },
+            "images/000039.jpg": {
+              "bytes": 22064,
+              "sha256": "a2ce380ef713755d5298b7427b18d4cab011843201da0b70b0ea7dd27b26dde9"
+            },
+            "images/000040.jpg": {
+              "bytes": 22955,
+              "sha256": "6f98987e7ddac7ee200f27af34f1fb73d60121f59376b9ea12b413d74c27004e"
+            },
+            "images/000041.jpg": {
+              "bytes": 23294,
+              "sha256": "f40d039c6a48630e4f29c21e11f0ca8b290a322a411ec00f9394ef8771657a4e"
+            },
+            "images/000042.jpg": {
+              "bytes": 24393,
+              "sha256": "3ac4a41bb1b7884281ef7ff6a57f76b2220d8c8abf644cde20b3699fd8e2072a"
+            },
+            "images/000043.jpg": {
+              "bytes": 22981,
+              "sha256": "59a23fa2c5aaaa072afc4cf4bf2907e24a32df0d2ec4ffbb7fb72a15812d8cb1"
+            },
+            "images/000044.jpg": {
+              "bytes": 23854,
+              "sha256": "9e66369392d6fc55ba3d7dcd9d803d055b0d6817f83a37fa99ec77c14af0ac88"
+            },
+            "images/000045.jpg": {
+              "bytes": 23641,
+              "sha256": "0fa94e6aec45866a7396efc450062c41de8bfda937368ca203ab7ac0d436a663"
+            },
+            "masks/000000-lane.png": {
+              "bytes": 3223,
+              "sha256": "918104ef11c1e7f5c84e1261fc1ce10bba9d25c11dd28836a88d35a1b399e61e"
+            },
+            "masks/000000-road.png": {
+              "bytes": 2921,
+              "sha256": "fa0fc6aec0e0dc3185efb801a45ef851837a6909a352d9271027df204c67efac"
+            },
+            "masks/000001-lane.png": {
+              "bytes": 3450,
+              "sha256": "b5a5f8900ccf4ee3267577d16514ecdeea93f9767d45b2390f137933a6a499e0"
+            },
+            "masks/000001-road.png": {
+              "bytes": 2938,
+              "sha256": "5ea035262538eeb1114792fec5e717260f1152ca07df4678d304aaf93bd41b19"
+            },
+            "masks/000002-lane.png": {
+              "bytes": 3416,
+              "sha256": "6cae6b8666cb9011d61f624821edd1cdc6063b63b8f5bdabf7b47cd03ed7c390"
+            },
+            "masks/000002-road.png": {
+              "bytes": 2830,
+              "sha256": "4a6f00fa461af3eb7c06a3c4f16aef25b376af08a9529e9002079a690ff8ad38"
+            },
+            "masks/000003-lane.png": {
+              "bytes": 3617,
+              "sha256": "c341070bbcfce1d49633c33f93cbb12f8ea5ab5a39dde3c5dce91490c6f5fd5e"
+            },
+            "masks/000003-road.png": {
+              "bytes": 2994,
+              "sha256": "11e1f2f8793db09ea5d201e7bb7e44d4e889104cd9cdf3e4e770bd9fc06c3e5a"
+            },
+            "masks/000004-lane.png": {
+              "bytes": 3655,
+              "sha256": "39b816e7b78a111909383efac943f9985c772cf75e457c291e0f868c7fdec4da"
+            },
+            "masks/000004-road.png": {
+              "bytes": 3177,
+              "sha256": "c0c5507ca79f228506b3553fc34e5823ee1e6680db195024dcee4376b90e56bb"
+            },
+            "masks/000005-lane.png": {
+              "bytes": 3568,
+              "sha256": "97bc736f5707d557f7a313543b5f9ffc16512010280b49afca37559043e34eba"
+            },
+            "masks/000005-road.png": {
+              "bytes": 3078,
+              "sha256": "e007d621a917d347b4b851d43218acff8aa5da377b7ff94f4a44d881606818e7"
+            },
+            "masks/000006-lane.png": {
+              "bytes": 3378,
+              "sha256": "6d97888bf42455b6ad1b53594cd7c59311fbacccee3c24ab8c72e28b161f9cdc"
+            },
+            "masks/000006-road.png": {
+              "bytes": 2873,
+              "sha256": "a16df31aabe8507bbdff9c5ba27c60c182caf8d430d59b4cc1e316b218dd5002"
+            },
+            "masks/000007-lane.png": {
+              "bytes": 3438,
+              "sha256": "4add68b3845130ad27331c95cdd6d617916290d0bdb3e95b0fa2c9a06dd314ee"
+            },
+            "masks/000007-road.png": {
+              "bytes": 3069,
+              "sha256": "bebad88426c3b0136dac19b873475052dbe492d1c8136dc37fb010f05d0a25d8"
+            },
+            "masks/000008-lane.png": {
+              "bytes": 3618,
+              "sha256": "51ce08d7c4b093e82792451d208205e051bcfe04e65c8f413aaf86a1cd33339a"
+            },
+            "masks/000008-road.png": {
+              "bytes": 3108,
+              "sha256": "db55c03542690091f457a7ac66436f7edb644c4022394fa76ebbf9252fbf4510"
+            },
+            "masks/000009-lane.png": {
+              "bytes": 3107,
+              "sha256": "7aa4c1179d27a670092f822b751747b2051c3819ed930f9aea99df47f2e15937"
+            },
+            "masks/000009-road.png": {
+              "bytes": 2868,
+              "sha256": "a8a2235cd60e79e6eda551de9b5f8e95212b307b01f3a4b4f4aa194a08aa05b6"
+            },
+            "masks/000010-lane.png": {
+              "bytes": 3406,
+              "sha256": "d632aa3528ab5764fd4aad5d4dc6bdd23cdbd4e6a9f7cc558cb14ac147bd73e5"
+            },
+            "masks/000010-road.png": {
+              "bytes": 3020,
+              "sha256": "2201f84e6ed580a40b014a2c458387de86a084bbe22778518ee2242ebb6780b5"
+            },
+            "masks/000011-lane.png": {
+              "bytes": 3325,
+              "sha256": "c667d03e90cb8029e3c56ec68356c9eb3b2bc3de162a8fa077214314330a21ce"
+            },
+            "masks/000011-road.png": {
+              "bytes": 3181,
+              "sha256": "ddf0a9406869b9c67d3e8bc616a19c8794bdd8cb614717f86a641f05431699a0"
+            },
+            "masks/000012-lane.png": {
+              "bytes": 3212,
+              "sha256": "c649faf09b21e36bed6ef290bdc60d0a19563d3df8de508ffbea80a23ee3bd58"
+            },
+            "masks/000012-road.png": {
+              "bytes": 3096,
+              "sha256": "eb134908f85c2ab2197e142914c2397b7f3ee812caa2afac3571d643615509b0"
+            },
+            "masks/000013-lane.png": {
+              "bytes": 3425,
+              "sha256": "bbb0ff0c1788c2bbd4d59e9fdb8fe2b82d4febf1ce6e9141e1cf62eb86b646f0"
+            },
+            "masks/000013-road.png": {
+              "bytes": 3285,
+              "sha256": "a48a51c5f618af444619f16bd6494d057034a332d5aa87052d3750cc1932b14e"
+            },
+            "masks/000014-lane.png": {
+              "bytes": 3602,
+              "sha256": "a94b84546fa6a4b295da484ce8e36e3665873a810d10b7846d6b78cf91776d0b"
+            },
+            "masks/000014-road.png": {
+              "bytes": 3519,
+              "sha256": "389dabebaa74b2070869a3e25747391e6cb933ff415272babc6b6247cf007c1f"
+            },
+            "masks/000015-lane.png": {
+              "bytes": 3636,
+              "sha256": "4fb7ea15d0fdaade662dbded5ca3ae7c7f59a611eda81f748f61bcaacb36b268"
+            },
+            "masks/000015-road.png": {
+              "bytes": 3339,
+              "sha256": "10e97383a26ba3da373ca9815610863dc76b204bb45c833d62095c39727a9249"
+            },
+            "masks/000016-lane.png": {
+              "bytes": 3407,
+              "sha256": "dc724cbc2bda84f95cf6c967e768d44015a6c35f4e9658f29aaaa94213a1afe6"
+            },
+            "masks/000016-road.png": {
+              "bytes": 3085,
+              "sha256": "eeb21ce001649e818ef2a359ac28f36d839c73047a2545b8d6102387f95f837f"
+            },
+            "masks/000017-lane.png": {
+              "bytes": 3431,
+              "sha256": "b236a9e30c39fe3dbc5bff8e275d051f908899e58fb939a71495545c40d9b0f0"
+            },
+            "masks/000017-road.png": {
+              "bytes": 3226,
+              "sha256": "f3f827e4ba5ee1468f2c1af859d75ae7ea516f22b4550485d4287ffd77cbf56e"
+            },
+            "masks/000018-lane.png": {
+              "bytes": 3456,
+              "sha256": "895c3f530b3b297f727ae30802070723b5f2587342a8f81ea4858cc15f7260be"
+            },
+            "masks/000018-road.png": {
+              "bytes": 3258,
+              "sha256": "f86a989353d623a3e5e76a14c578485b3e750d27572ad56c37252d9f808280b7"
+            },
+            "masks/000019-lane.png": {
+              "bytes": 3379,
+              "sha256": "4bdd5416552f0440d9432e871521b44023ca852fc321018ae5e6ddf27ec28574"
+            },
+            "masks/000019-road.png": {
+              "bytes": 3371,
+              "sha256": "1ee785fbbe75cb91101c42acf0ac1744648cb9eada729905152dc5be36a8bfa8"
+            },
+            "masks/000020-lane.png": {
+              "bytes": 3613,
+              "sha256": "6e8cefd2cd33a0123d761c22c1d5f76f102ec99ea17be4dc26ea487ae9d1cca1"
+            },
+            "masks/000020-road.png": {
+              "bytes": 3178,
+              "sha256": "89443add9cd68c542efed6254026736886ab46dc0ddb88c36a939a5292650234"
+            },
+            "masks/000021-lane.png": {
+              "bytes": 3435,
+              "sha256": "06fe30bd357b4da7a92894a9a54fbd0d24f9424b7e49810cd6fd261ada682916"
+            },
+            "masks/000021-road.png": {
+              "bytes": 3131,
+              "sha256": "369eff242f7c14228379b2cef2f6c7a05f28bfd37e8f3a959181aead8c282707"
+            },
+            "masks/000022-lane.png": {
+              "bytes": 3320,
+              "sha256": "232bbd328cfb69bc5233e29ad7559ed94859ed577affa5c0376c0972495b570c"
+            },
+            "masks/000022-road.png": {
+              "bytes": 3308,
+              "sha256": "4a38a22f1511bc55f6a72f643a3823106fa3eb1eb080a4e629b2e26c1df537b4"
+            },
+            "masks/000023-lane.png": {
+              "bytes": 3284,
+              "sha256": "f25b3fa09a42995ac99b248afa2eb7c7fba808efff65daea547588d05e59a4da"
+            },
+            "masks/000023-road.png": {
+              "bytes": 3462,
+              "sha256": "dc95caba753352f3b9e9e89ae30b732c76d4815c55f6534ba303562f1cf844b6"
+            },
+            "masks/000024-lane.png": {
+              "bytes": 3379,
+              "sha256": "ec85d5805bac3225d3f3ed55b9e945f33025fd5b8f83a27c1b33cd14777fd2b2"
+            },
+            "masks/000024-road.png": {
+              "bytes": 2789,
+              "sha256": "d39da974af6a37e9c198bde8b45aa112f39f97c1c4148debe141f845db2ef200"
+            },
+            "masks/000025-lane.png": {
+              "bytes": 3135,
+              "sha256": "eb4c8b8578a3e3442a29cba63bb0e01f7fb06f6e340df04462e3445402515df2"
+            },
+            "masks/000025-road.png": {
+              "bytes": 2650,
+              "sha256": "d6c86387539e9e836e69655202e1c185973dac293f09be5c2fcdb2c3a4ef39a8"
+            },
+            "masks/000026-lane.png": {
+              "bytes": 3060,
+              "sha256": "f1a2f984053e89f9cd0904464a2546b978b67e3f76c0075678e92a277375205c"
+            },
+            "masks/000026-road.png": {
+              "bytes": 2672,
+              "sha256": "5a4198dc43f364b995b03be6c8b149965cf83a53ff5716561ab45cdca8e00840"
+            },
+            "masks/000027-lane.png": {
+              "bytes": 3598,
+              "sha256": "16875160385717acb7134345896b68849819b69d210856e815ce43c6b64fa7d1"
+            },
+            "masks/000027-road.png": {
+              "bytes": 2658,
+              "sha256": "8eca44e41687d497d544458afe934a991692d884f04525233380e53ad089c6fb"
+            },
+            "masks/000028-lane.png": {
+              "bytes": 3441,
+              "sha256": "d347dbc04117c439759cd6ff30b8e4190369925e966ceee756306d33fce3e608"
+            },
+            "masks/000028-road.png": {
+              "bytes": 3251,
+              "sha256": "ca7552fd9c40f403317afc63b8bd544baac81731054984d48bc80c5e8f3bae1e"
+            },
+            "masks/000029-lane.png": {
+              "bytes": 3469,
+              "sha256": "f1c8b3b4a0392126367366cf2ec6d6892435688429de356bbe672a3f1d66622f"
+            },
+            "masks/000029-road.png": {
+              "bytes": 2823,
+              "sha256": "325d2fc0c3f8e2e51654f6ed89cec340fe158ad023b06789a60d46b833b26cd6"
+            },
+            "masks/000030-lane.png": {
+              "bytes": 3862,
+              "sha256": "fc8cb7081946f82179d58045399672682efedc76c2a721fa2a36b3be26f698d3"
+            },
+            "masks/000030-road.png": {
+              "bytes": 3302,
+              "sha256": "6e840cec067e84db0e10e479a1a7267f5f2762ce9e3c8dbdc2f025ba134fbe08"
+            },
+            "masks/000031-lane.png": {
+              "bytes": 3177,
+              "sha256": "44b5492fb7255f6c7a84af098de07890c599bbb9f632a5e28799f29a153c78b4"
+            },
+            "masks/000031-road.png": {
+              "bytes": 4038,
+              "sha256": "a9be32fafe3198a0ff529ee4f686ad27090a21f557cac7591e8010766d901e78"
+            },
+            "masks/000032-lane.png": {
+              "bytes": 3609,
+              "sha256": "0594d1d28c256d4ffcf4cd726a34b70b7da19d5891cd0ad46c411349471b3adc"
+            },
+            "masks/000032-road.png": {
+              "bytes": 4356,
+              "sha256": "70daf732703b40417c64d0ec0cb40bdca81d499974821e9ed8ba0e4875bd320c"
+            },
+            "masks/000033-lane.png": {
+              "bytes": 3003,
+              "sha256": "17d6969f8b5bd240b85dc71d14f5cf6716b0c7d8d5f53b6b1589266cb4cd2081"
+            },
+            "masks/000033-road.png": {
+              "bytes": 3330,
+              "sha256": "ba262180ebb13fef53a7b19349a3eb54397b00890539869dbf498ae595ec43a9"
+            },
+            "masks/000034-lane.png": {
+              "bytes": 3016,
+              "sha256": "0396aa91cdc48270913139b5664b0c26b00bfda75ae1fd9d084047c4d6d55253"
+            },
+            "masks/000034-road.png": {
+              "bytes": 3643,
+              "sha256": "ef8a6fbaa81552e65b273def5af1e32f7de047afa6c2f40d10e8aea16765b087"
+            },
+            "masks/000035-lane.png": {
+              "bytes": 3277,
+              "sha256": "d3cf08cb6a567389def062503f1fcf96ce6b5b83806353887d1a48b8dc61d8d7"
+            },
+            "masks/000035-road.png": {
+              "bytes": 4190,
+              "sha256": "df5143d619eef7a2e20b830a148fa2e8ff3ff88f86029a5d4153856d6c09d8ba"
+            },
+            "masks/000036-lane.png": {
+              "bytes": 2276,
+              "sha256": "2e511d4812cfead680f3fb5d05c063422149ad0f1a58b93fc5f8f7990e1052fd"
+            },
+            "masks/000036-road.png": {
+              "bytes": 3351,
+              "sha256": "8be5a7f11edcddab52a40ed4c0965f0757249bd08898ea609c4da80a61641f36"
+            },
+            "masks/000037-lane.png": {
+              "bytes": 2527,
+              "sha256": "706cb00526154f7d94f5f12b8f945f96d77b7091d539412f0d1387c54a824095"
+            },
+            "masks/000037-road.png": {
+              "bytes": 3758,
+              "sha256": "fa061e49b0a130bf29d32f2a73ef6345189c288c5dde28461d34b085b5b16880"
+            },
+            "masks/000038-lane.png": {
+              "bytes": 3088,
+              "sha256": "dfa8284a14222ec991eb9814eb02f624cc366700073708d40b2273ae6360dba4"
+            },
+            "masks/000038-road.png": {
+              "bytes": 3333,
+              "sha256": "bb29d1f7bd1850a9dc0856a96721d49831fcf7f0e536c2b5c3590dc3042a4bd4"
+            },
+            "masks/000039-lane.png": {
+              "bytes": 2568,
+              "sha256": "f978c87caaf5ffb046044d095f8d9015ea7eb7ca65b17032cfcaf6b0d8bc84fe"
+            },
+            "masks/000039-road.png": {
+              "bytes": 3671,
+              "sha256": "fe5b71971f4ba0871b99aab375c1938747c1ef8476eed156370980a674a4d6fc"
+            },
+            "masks/000040-lane.png": {
+              "bytes": 2829,
+              "sha256": "99c2884064852bc538f7f64befa34da22c2b110a322f5a37c1545b3f2f9384f2"
+            },
+            "masks/000040-road.png": {
+              "bytes": 5445,
+              "sha256": "a33a0b3b25e2e021f6605851630d7306c8a9c24750c72cc581da31f728f7b329"
+            },
+            "masks/000041-lane.png": {
+              "bytes": 2817,
+              "sha256": "cee0d5f6451d0b6f48cee417e64c156d1430b66069fe1db8b5b5e97671561e13"
+            },
+            "masks/000041-road.png": {
+              "bytes": 3992,
+              "sha256": "0fa1a97bc4da7594719076b1d09595023b9b7fe0bd194c43b7e3e0ed5fa094c0"
+            },
+            "masks/000042-lane.png": {
+              "bytes": 2604,
+              "sha256": "186546efad0cf35f83e9b87adf89403e6e9e08d43c2ba784f41285b6440843ba"
+            },
+            "masks/000042-road.png": {
+              "bytes": 3071,
+              "sha256": "fc600cc93d53beabb2e538d9f6d62d3818959b6d489597d60585fcf1f055f495"
+            },
+            "masks/000043-lane.png": {
+              "bytes": 2523,
+              "sha256": "5b088049575e5983cc90143e61f820c7e64e3808b6c596b9e7d4803c82ed68b8"
+            },
+            "masks/000043-road.png": {
+              "bytes": 3087,
+              "sha256": "3ceb5b094f5e6be3849508cbbb49be854fa5ecf5453d41de9e5efae35deb65a1"
+            },
+            "masks/000044-lane.png": {
+              "bytes": 2948,
+              "sha256": "163b7ec922f654c9201ac0afed473eac61e574c78803b430489b16282430755a"
+            },
+            "masks/000044-road.png": {
+              "bytes": 3122,
+              "sha256": "09b833d8263b2bc5a2036761698b044438d43b808ac3226906847fc74514724f"
+            },
+            "masks/000045-lane.png": {
+              "bytes": 3081,
+              "sha256": "9720eb261423dfd50b274b8f112215ac16dec9d4c3a37d0c0e8cf5fd67c926b3"
+            },
+            "masks/000045-road.png": {
+              "bytes": 2972,
+              "sha256": "a68138d90012298abb1c4f515a32d8eccbf36119bb66f9ebe5ac33f7fcfe17ed"
+            },
+            "observations.jsonl": {
+              "bytes": 1556331,
+              "sha256": "051b0a0f9461f316ce6b23501322812f82049bd7a79e627ee9bfabd5d040a4b8"
+            }
+          },
+          "frames": 46,
+          "human_review_required": true,
+          "log_kind": "received compact-state JSONL, not a complete rlog",
+          "perception": {
+            "camera": "road",
+            "created_utc": "2026-12-11T08:43:34.093795+00:00",
+            "endpoint": "http://192.168.60.1:7000",
+            "engine_sha256": "2ed3ccee6faa67eb663499b5867f37b3e5274e251bdd364731b4b6c83a7ccc58",
+            "gpu_policy": "cooperative-primary-priority",
+            "max_fps": 0.0,
+            "metadata_sha256": "e6b0215a451bd59f46d8c39aecd36b2247d7b2d70023ccf8f4ab26f577f0f09c",
+            "observation_only": true,
+            "observer_source_sha256": "d99ac93dd3d2d622d2a608b1768492555a83eb3648781c91a99a77d88db39286",
+            "profile_sha256": "e903a3a0246a67e53be2abfa0a11746fc3caddc26c0820da3f2669a69b4bd947",
+            "protocol_source_sha256": "139e065aaaf8e523670811ca9f82a12d82a93731ec954aeaa072c9a859fe342b",
+            "research_capture_schema": "sidevision-frozen-perception-164-v1",
+            "research_sampling": "Normal reference every 5 minutes and driver-input context; not automatic error labels",
+            "review_rules_sha256": "eb085a5fbac57194b9b37624f53e8ca477ea0b9b0a39a402ecb8952499a2fb2a",
+            "road_engine_sha256": "40ab3b09479d9ac296c32aae90b6a92a789dd5a5aef78e5c63b9a4806b1fdbdd",
+            "runtime_versions": {
+              "aiohttp": "3.13.2",
+              "aiortc": "1.15.0",
+              "av": "17.0.0",
+              "cryptography": "46.0.7",
+              "pyopenssl": "25.3.0"
+            },
+            "schema": "sidevision-live-v1",
+            "simulation": false,
+            "state_note": "compact state omits cereal valid/alive/logMonoTime; display evidence only",
+            "timing_note": "receive-to-result is Jetson local time; not camera-to-result latency"
+          },
+          "reasons": [
+            {
+              "code": "brief_object_flash",
+              "time_s": 1049.385887445
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1049.641605939
+            },
+            {
+              "code": "repeated_class_flip",
+              "time_s": 1049.88713754
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1050.097970017
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1050.298294238
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1050.738328004
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1050.949784326
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1051.637154434
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1051.894263432
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1052.630837356
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1053.097207157
+            },
+            {
+              "code": "repeated_class_flip",
+              "time_s": 1053.597799748
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1053.786392045
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1054.028929081
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1054.237496485
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1054.44075069
+            }
+          ],
+          "recording_mode": "events",
+          "route_id": "000003f7--521d9f071f",
+          "sample_kind": "review_candidate",
+          "schema": "sidevision-review-event-v1",
+          "session": "005462ccefe5425aa47f37e6fbc0eeb8",
+          "source_segments": [
+            14
+          ],
+          "truncated_post_roll": false
+        },
+        "observations": [],
+        "observations_truncated": true
+      }
+    ],
+    "scope": "latest 3 completed ZIPs; first 20 observations each; 128 KiB per member"
+  },
+  "redaction": "credentials and named GPS/device identifiers removed; lists limited to 100 items",
+  "request_id": "9b84e8abfd1fe8199649e938857237cf",
+  "schema": "sidevision-github-diagnostics-v1"
+}
