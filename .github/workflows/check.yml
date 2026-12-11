@@ -30,7 +30,7 @@ jobs:
           tools.sidevision.test_track_bridge tools.sidevision.test_app_update_ui tools.sidevision.test_app_updater
           tools.sidevision.test_full_recording tools.sidevision.test_research_recording tools.sidevision.test_rlog_capture
           tools.sidevision.test_usb_retention tools.sidevision.test_track_automatic tools.sidevision.test_control_application
-          tools.sidevision.test_observation_latency tools.sidevision.test_resident_inference tools.sidevision.test_observer_shadow_logging
+          tools.sidevision.test_trial_transport tools.sidevision.test_observation_latency tools.sidevision.test_resident_inference tools.sidevision.test_observer_shadow_logging
           tools.sidevision.test_gpu_schedule tools.sidevision.test_gpu_admission tools.sidevision.test_cooperative
           tools.sidevision.test_storage_policy tools.sidevision.test_recording_worker tools.sidevision.test_model_switch -q
       - name: Verify browser stream, controls and replay behavior
