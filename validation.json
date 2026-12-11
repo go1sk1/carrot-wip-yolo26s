@@ -1,0 +1,19 @@
+{
+  "android_version": "0.1.10",
+  "same_signer_as_0_1_9": true,
+  "signer": "c4d51c757562a088b90ae2626bf3d2cb62e2ffa92b92c84a6e55a973dad784dc",
+  "routing_and_error_tests": 15,
+  "discovery_assertions": 292,
+  "android_compiled": true,
+  "apk_signature_verified": true,
+  "device_or_emulator_run": false,
+  "emulator_blocker": "Automatic approval review rejected emulator start by policy",
+  "channel": {
+    "schema": "carrot-jetson-android-update-v1",
+    "package": "kr.carrot.jetsonviewer",
+    "version": "0.1.10",
+    "versionCode": 11,
+    "bytes": 123413,
+    "sha256": "8aaed7e392cda539da8cf9e7005f65e7a15f056692a1d970d730b681921d3fbd"
+  }
+}
