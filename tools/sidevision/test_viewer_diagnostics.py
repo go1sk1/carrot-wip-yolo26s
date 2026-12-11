@@ -16,7 +16,7 @@ def observer(**changes):
     result=SimpleNamespace(args=SimpleNamespace(cooperative_schedule='/run/carrot-jetlink'),
         detector=SimpleNamespace(cooperative_prepared=True,scheduler=scheduler),
         state='driving_model_priority',reason='legacy ambiguous message',preparation_error=None,
-        started=1.,counts={'received':10,'processed':4,'gpu_deferred':2})
+        started=1.,last_frame_at=None,counts={'received':10,'processed':4,'gpu_deferred':2})
     for key,value in changes.items():setattr(result,key,value)
     return result,schedule
 
