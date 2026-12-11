@@ -99,7 +99,7 @@ class Detector:
     def infer(self, engine, budget):
         return self.scheduler.run(engine.run,budget) if self.scheduler else engine.run()
 
-    def process(self, frame, session, timestamp):
+    def process(self, frame, session, timestamp, observation_ready=None):
         import cv2
         import numpy as np
         from .core import Tracker
@@ -139,19 +139,22 @@ class Detector:
         self.brightness = brightness
         processing_ms = (time.monotonic()-begin)*1000
         h,w = pixels.shape[:2]
+        result = {'width':w,'height':h, 'detections':tracked,'raw_detections':raw,
+                'processing_ms':processing_ms,'inference_transfer_ms':inference_ms,
+                'duplicate_boxes_removed':len(raw)-len(filtered),
+                'brightness_jump':jump, '_masks':masks,
+                'perception_features':perception_features,
+                'cooperative_gpu':self.scheduler is not None,
+                'cuda_graph': self.engine.graph_exec is not None}
+        if observation_ready is not None:
+            observation_ready(result)
         preview = pixels
         if w > 960 and not getattr(self.args, 'review_spool', None):
             preview = cv2.resize(pixels,(960,max(2,round(h*960/w))))
         ok,jpeg = cv2.imencode('.jpg',preview,[cv2.IMWRITE_JPEG_QUALITY,82])
         if not ok:
             raise RuntimeError('Preview encoding failed')
-        return {'width':w,'height':h, 'detections':tracked,'raw_detections':raw,
-                'processing_ms':processing_ms,'inference_transfer_ms':inference_ms,
-                'duplicate_boxes_removed':len(raw)-len(filtered),
-                'brightness_jump':jump, '_masks':masks,
-                'perception_features':perception_features,
-                'cooperative_gpu':self.scheduler is not None,
-                'cuda_graph': self.engine.graph_exec is not None}, jpeg.tobytes()
+        return result, jpeg.tobytes()
 
     def close(self):
         if self.road_engine is not None:
@@ -328,6 +331,12 @@ class Observer:
             if session != self.session_id or time.monotonic()-received > .25:
                 self.counts['stale_dropped'] += 1
                 continue
+            if control_active and time.monotonic()-received > .020:
+                # The preview/evidence path can finish between camera frames.
+                # Wait for a newly received frame instead of spending part of
+                # the 200 ms camera-time lease on an already queued image.
+                self.counts['control_queue_dropped'] = self.counts.get('control_queue_dropped',0)+1
+                continue
             if not self.gpu_allowed():
                 self.last_gpu_deferred={'reason':self.gpu_reason(),'elapsed_s':round(time.monotonic()-self.started,3),'stage':'admission'}
                 self.counts['gpu_deferred'] += 1
@@ -340,14 +349,32 @@ class Observer:
             trial=getattr(self,'trial',None)
             if trial:
                 trial.prefetch(session,lambda:self.sync.frame_id(rtp,time.monotonic()),received+.20)
+            early = {'future':None,'valid':True}
+            def observation_ready(value, *, state=early, source_session=session, source_rtp=rtp,
+                                  source_received=received, inference_start=cycle_start):
+                if state['valid']:
+                    future=asyncio.run_coroutine_threadsafe(self.offer_early_control_observation(
+                        value,source_session,source_rtp,source_received,inference_start),loop)
+                    state['future']=future
+                    if not state['valid']:future.cancel()
+            early_sent = False
             try:
-                result,jpeg = await loop.run_in_executor(self.executor,self.detector.process,frame,session,received)
+                process_early=getattr(self.detector,'process_early',None) if control_active else None
+                if process_early is not None:
+                    result,jpeg = await loop.run_in_executor(self.executor,process_early,frame,session,received,observation_ready)
+                else:
+                    result,jpeg = await loop.run_in_executor(self.executor,self.detector.process,frame,session,received)
+                if early['future'] is not None:
+                    early_sent = bool(await asyncio.wrap_future(early['future']))
             except GpuDeferred as error:
                 if trial:trial.cancel_prefetch()
                 self.last_gpu_deferred={'reason':str(error)[:200],'elapsed_s':round(time.monotonic()-self.started,3)}
                 self.counts['gpu_deferred']+=1
                 next_at=max(cycle_start+frame_interval,getattr(self.detector,'next_frame_at',0))
                 continue  # No partial result or empty object annotation is recorded.
+            finally:
+                early['valid']=False
+                if early['future'] is not None and not early['future'].done():early['future'].cancel()
             masks = result.pop('_masks', None)
             inference_done = time.monotonic()
             # Frame-sync messages are sent with the NEXT frame. Never attach the
@@ -386,7 +413,7 @@ class Observer:
             # input must not wait for display-state throttling, HTTP trial
             # capture, shadow comparison, preview rendering or recording.
             try:
-                await self.offer_control_observation(record,masks)
+                if not early_sent:await self.offer_control_observation(record,masks)
             except (OSError,ValueError,TypeError,KeyError):
                 logging.exception('Track observation unavailable; native policy retained')
             # Enrich the separate evidence record without delaying the input.
@@ -470,8 +497,31 @@ class Observer:
     def control_observations_active(self):
         return False
 
+    async def offer_early_control_observation(self,result,session,rtp,received,cycle_start):
+        """Resolve camera identity on the event loop; never guess a source frame."""
+        now=time.monotonic()
+        if (self.stop.is_set() or session != self.session_id or not 0 <= now-received <= .5
+                or not self.control_observations_active()):
+            return False
+        fid=self.sync.frame_id(rtp,now)
+        stamp=getattr(self.sync,'source_timestamp',lambda *_:None)(rtp,now)
+        if type(fid) is not int or type(stamp) is not int:
+            return False  # Old peers/missing mapping retain the validated final-result path.
+        record={**result,'type':'frame','session':session,'received_monotonic_s':received,
+                'source_frame_id':fid,'source_timestamp_eof_ns':stamp,'rtp_timestamp':rtp,
+                'route_id':self.route_id,'source_segment_index':self.source_segment_index,
+                'receive_to_result_ms':(now-received)*1000,
+                'observation_timing':{'frame_queue_ms':max(0.,(cycle_start-received)*1000),
+                    'detector_round_trip_ms':(now-cycle_start)*1000,'frame_sync_wait_ms':0.}}
+        try:
+            return bool(await self.offer_control_observation(record,None))
+        except (OSError,ValueError,TypeError,KeyError):
+            logging.exception('Early observation unavailable; retain final-result validation')
+            return False
+
     async def offer_control_observation(self,record,masks):
         """Optional early consumer, before any display/evidence work."""
+        return False
 
     def offer_camera_preview(self,frame,received,session):
         """Optional CPU-only live preview; no camera or GPU ownership changes."""

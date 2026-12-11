@@ -1,0 +1,233 @@
+"""Exact-frame early delivery across the real socket/observer paths; CPU only."""
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import socket
+import struct
+import sys
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from . import live, live_protocol, resident_inference as resident, track_bridge
+from .test_observer_shadow_logging import consume_frames
+from .test_resident_inference import FakeDetector
+from . import test_track_bridge as bridge_fixtures
+
+
+def result(width=32, height=24):
+    masks=np.zeros((2,height,width),bool)
+    masks[0,0,0]=True;masks[1,-1,-1]=True
+    return {'width':width,'height':height,'detections':[],
+            'processing_ms':1.,'_masks':masks},b'jpeg-bytes'
+
+
+def compact(value):
+    return {key:value[key] for key in ('width','height','detections')} | {
+        '_compact_control_masks':track_bridge.compact_masks(value['_masks'],value['width'],value['height'])}
+
+
+class MaskTests(unittest.TestCase):
+    def test_early_and_complete_observations_have_identical_masks(self):
+        rng=np.random.default_rng(7)
+        for width,height in ((32,24),(641,417),(1928,1208)):
+            value,_=result(width,height)
+            value['_masks']=rng.random((2,height,width))<.02
+            row={**value,'session':'s','source_frame_id':123,'source_timestamp_eof_ns':456}
+            normal=track_bridge.pack_packet(row,value['_masks'],{},False)
+            early=track_bridge.pack_packet({**row,**compact(value)},None,{},False)
+            self.assertEqual(early,normal)
+
+    def test_compact_masks_cannot_change_dimensions_or_payload(self):
+        value,_=result();masks=compact(value)['_compact_control_masks']
+        for change in ({'width':33},{'height':True},{'road':'??'},{'lane':''},{'extra':1}):
+            with self.assertRaises(ValueError):track_bridge.checked_compact_masks({**masks,**change},32,24)
+
+    def test_missing_source_identity_is_never_replaced(self):
+        value,_=result()
+        self.assertIsNone(track_bridge.pack_packet(compact(value),None,{},False))
+
+
+class SlowPreviewDetector(FakeDetector):
+    def __init__(self):
+        super().__init__();self.finished=False;self.delay=.09
+
+    def process(self,frame,session,received,observation_ready=None):
+        value,jpeg=super().process(frame,session,received)
+        if observation_ready is not None:observation_ready(value)
+        time.sleep(self.delay)
+        self.finished=True
+        return value,jpeg
+
+
+class ConnectedSocket:
+    def __init__(self,stream):self.stream=stream
+    def __enter__(self):return self
+    def __exit__(self,*_):self.stream.close()
+    def connect(self,_):pass
+    def settimeout(self,value):self.stream.settimeout(value)
+    def sendall(self,value):self.stream.sendall(value)
+    def recv(self,size):return self.stream.recv(size)
+
+
+def exchange(detector,callback,*,legacy=False,alter=None):
+    left,right=socket.socketpair()
+    worker=resident.Worker(detector,'models')
+    errors=[]
+    def server():
+        try:
+            with right:
+                right.settimeout(2)
+                header,body=resident.receive(right)
+                def emit(value):resident.send(right,alter(value) if alter else value)
+                reply,data=worker.handle(header,body,None if legacy else emit)
+                resident.send(right,reply,data)
+        except OSError:
+            if alter is None:errors.append('unexpected socket disconnect')
+        except Exception as error:errors.append(repr(error))
+    thread=threading.Thread(target=server);thread.start()
+    viewer=resident.ResidentDetector(SimpleNamespace(resident_socket='unused',cooperative_id='models'))
+    viewer.control_observations=True
+    try:
+        with patch.object(resident.socket,'socket',return_value=ConnectedSocket(left)):
+            value=viewer.process_early(resident.Pixels(bytes(16*16*3),16,16),'camera-session',time.monotonic(),callback)
+        return value,worker
+    finally:
+        left.close();thread.join(3)
+        if thread.is_alive():raise AssertionError('Socket test did not complete')
+        if errors:raise AssertionError(errors)
+
+
+class SocketTests(unittest.TestCase):
+    def test_control_reply_arrives_before_slow_jpeg_and_final_masks_are_retained(self):
+        detector=SlowPreviewDetector();received=[]
+        def early(value):
+            self.assertFalse(detector.finished)
+            received.append(value)
+        (value,jpeg),worker=exchange(detector,early)
+        self.assertEqual(len(received),1);self.assertTrue(detector.finished)
+        self.assertEqual(jpeg,b'jpeg-bytes');self.assertEqual(np.count_nonzero(value['_masks']),2)
+        self.assertEqual(received[0]['_compact_control_masks'],track_bridge.compact_masks(value['_masks'],16,16))
+        self.assertIsNone(worker.failed);detector.prepare.assert_not_called()
+
+    def test_old_worker_final_reply_remains_compatible(self):
+        detector=SlowPreviewDetector();received=[]
+        (value,jpeg),_=exchange(detector,received.append,legacy=True)
+        self.assertEqual(received,[]);self.assertEqual(jpeg,b'jpeg-bytes')
+        self.assertEqual(np.count_nonzero(value['_masks']),2)
+
+    def test_mismatched_session_time_or_dimensions_never_reaches_callback(self):
+        changes=[lambda value:{**value,'session':'other'},lambda value:{**value,'received':0},
+                 lambda value:{**value,'result':{**value['result'],'width':17}},
+                 lambda value:{**value,'result':{**value['result'],'source_frame_id':999}}]
+        for alter in changes:
+            received=[]
+            with self.assertRaises(resident.GpuDeferred):exchange(SlowPreviewDetector(),received.append,alter=alter)
+            self.assertEqual(received,[])
+
+    def test_detector_emits_before_actual_jpeg_encoder(self):
+        import cv2
+        detector=live.Detector(SimpleNamespace(cooperative_schedule=None,road_engine=None,review_spool=None))
+        detector.engine=SimpleNamespace(host_input=lambda _:np.zeros((1,3,16,16),np.float32),graph_exec=None)
+        detector.meta={'imgsz':16};detector.profile={'rules':{'vehicle_duplicate_filter':False}}
+        detector.infer=lambda *_:{'output':np.zeros(1)}
+        events=[]
+        def encode(*_):
+            events.append('jpeg');self.assertEqual(events,['observation','jpeg'])
+            return True,np.array([1,2,3],dtype=np.uint8)
+        fake=SimpleNamespace(prepare=lambda *a,**k:(None,None),decode=lambda *a:[])
+        with patch.dict(sys.modules,{'tools.sidevision.native_trt':fake}),patch.object(cv2,'imencode',side_effect=encode):
+            detector.process(resident.Pixels(bytes(768),16,16),'s',time.monotonic(),
+                             observation_ready=lambda _:events.append('observation'))
+        self.assertEqual(events,['observation','jpeg'])
+
+
+class ObserverTests(unittest.IsolatedAsyncioTestCase):
+    async def test_early_offer_uses_exact_source_and_does_not_duplicate_final_result(self):
+        events=[];offered=[]
+        async def prepare(obj,_):
+            obj.shadow=None;obj.control_observations_active=lambda:True
+            obj.sync=live_protocol.FrameSync()
+            obj.sync.add(struct.pack('>4sIIQ',b'CVF2',100,100,123456789),time.monotonic())
+            queued=threading.Event()
+            def process_early(frame,session,received,callback):
+                value,jpeg=result();callback(compact(value))
+                if not queued.wait(.8):raise AssertionError('Control observation waited for JPEG completion')
+                events.append('jpeg');return value,jpeg
+            obj.detector.process_early=process_early
+            async def offer(row,masks):
+                events.append('input');offered.append(row)
+                self.assertIsNone(masks);self.assertNotIn('jpeg',events)
+                queued.set();return True
+            obj.offer_control_observation=offer
+        obj,shown,_,_=await consume_frames(live.Observer.consume,on_ready=prepare)
+        self.assertEqual(events,['input','jpeg']);self.assertEqual(len(offered),1)
+        self.assertEqual(offered[0]['source_frame_id'],100)
+        self.assertEqual(offered[0]['source_timestamp_eof_ns'],123456789)
+        self.assertEqual(len(shown),1);self.assertEqual(obj.counts['processed'],1)
+
+    async def test_missing_exact_timestamp_uses_final_legacy_path_once(self):
+        offered=[]
+        async def prepare(obj,_):
+            obj.shadow=None;obj.control_observations_active=lambda:True
+            def process_early(frame,session,received,callback):
+                value,jpeg=result();callback(compact(value));return value,jpeg
+            obj.detector.process_early=process_early
+            async def offer(row,masks):offered.append((row,masks));return True
+            obj.offer_control_observation=offer
+        await consume_frames(live.Observer.consume,on_ready=prepare)
+        self.assertEqual(len(offered),1);self.assertIsNotNone(offered[0][1])
+        self.assertNotIn('_compact_control_masks',offered[0][0])
+
+    async def test_old_session_and_missing_camera_mapping_are_not_sent(self):
+        obj=live.Observer.__new__(live.Observer);obj.stop=asyncio.Event();obj.session_id='new'
+        obj.control_observations_active=lambda:True
+        obj.sync=live_protocol.FrameSync()
+        value,_=result();now=time.monotonic()
+        self.assertFalse(await obj.offer_early_control_observation(compact(value),'old',100,now,now))
+        self.assertFalse(await obj.offer_early_control_observation(compact(value),'new',100,now,now))
+        obj.stop.set()
+        self.assertFalse(await obj.offer_early_control_observation(compact(value),'new',100,now,now))
+
+    async def test_queued_old_frame_is_replaced_before_optional_inference(self):
+        producer=[]
+        async def prepare(obj,_):
+            obj.shadow=None;obj.control_observations_active=lambda:True
+            original=obj.frame_queue.put_nowait
+            def offer(item):
+                frame,received,session,rtp=item
+                original((frame,received-.04 if rtp==100 else received,session,rtp))
+            obj.frame_queue.put_nowait=offer
+            async def fresh():
+                await asyncio.sleep(.03)
+                obj.frame_queue.put_nowait((object(),time.monotonic(),obj.session_id,101))
+            producer.append(asyncio.create_task(fresh()))
+        try:
+            obj,shown,_,_=await consume_frames(live.Observer.consume,on_ready=prepare)
+            self.assertEqual(shown[0]['source_frame_id'],101)
+            self.assertEqual(obj.counts['control_queue_dropped'],1)
+        finally:
+            for task in producer:task.cancel()
+            await asyncio.gather(*producer,return_exceptions=True)
+
+
+class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp=bridge_fixtures.BridgeTests.asyncSetUp
+    asyncTearDown=bridge_fixtures.BridgeTests.asyncTearDown
+
+    async def test_prepared_packet_does_not_wait_for_busy_image_executor(self):
+        self.bridge.pending_disarm=False;self.bridge.remote.update(armed=True,session_id='a')
+        value,_=result();row={**compact(value),'session':'camera','source_frame_id':100,'source_timestamp_eof_ns':123}
+        release=threading.Event()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            busy=pool.submit(release.wait)
+            try:
+                self.assertTrue(await asyncio.wait_for(self.bridge.offer(row,None,pool),.2))
+                self.assertEqual(self.bridge.queue.get_nowait()['source_frame_id'],100)
+            finally:release.set();busy.result(timeout=1)
+
+
+if __name__=='__main__':unittest.main()

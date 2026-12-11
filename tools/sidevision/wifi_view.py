@@ -357,7 +357,7 @@ def main():
             return self.track_bridge.status()['armed']
 
         async def offer_control_observation(self,record,masks):
-            await self.track_bridge.offer(record,masks,self.executor)
+            return await self.track_bridge.offer(record,masks,self.executor)
 
         async def prepare_preview(self,record,masks):
             from .research_frames import native_view

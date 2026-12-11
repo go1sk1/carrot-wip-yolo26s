@@ -124,7 +124,7 @@ class Worker:
         except (OSError, ValueError):
             return False
 
-    def handle(self, header, body):
+    def handle(self, header, body, emit=None):
         if header.get('protocol') != PROTOCOL or header.get('identity') != self.identity:
             raise ValueError('Inference protocol/model identity mismatch')
         ready = self.ready()
@@ -139,7 +139,7 @@ class Worker:
                     pass
             return {'protocol': PROTOCOL, 'prepared': self.detector.cooperative_prepared and not bool(self.failed),
                     'available': ready, 'worker_pid': os.getpid(), 'error_reason':self.failed,
-                    'schedule':schedule,'control_max_fps':10}, b''
+                    'schedule':schedule,'control_max_fps':10,'early_observation_supported':True}, b''
         if header.get('action') != 'frame':
             raise ValueError('Unsupported inference request')
         width, height = header.get('width'), header.get('height')
@@ -157,8 +157,26 @@ class Worker:
         # 10 Hz to replenish a 200 ms camera-time lease after transport/inference.
         # All inference still passes the unchanged primary-priority GPU scheduler.
         self.next_frame = now + (.1 if header.get('control_observation') is True else .2)
+        def observation_ready(result):
+            from .track_bridge import compact_masks
+            masks = compact_masks(result.get('_masks'), width, height)
+            if masks is None:
+                return
+            # No JPEG, full-size segmentation transfer or evidence work is
+            # needed to send the exact same bounded control observation.
+            observation = {key:result[key] for key in ('width', 'height', 'detections')}
+            observation['_compact_control_masks'] = masks
+            try:
+                emit({'protocol':PROTOCOL,'kind':'observation','session':session,
+                      'received':received,'result':observation})
+            except OSError:
+                pass  # A disconnected client must not poison resident engines.
         try:
-            result, jpeg = self.detector.process(Pixels(body, width, height), session, received)
+            if emit is not None and header.get('early_observation') is True:
+                result, jpeg = self.detector.process(Pixels(body, width, height), session, received,
+                                                    observation_ready=observation_ready)
+            else:
+                result, jpeg = self.detector.process(Pixels(body, width, height), session, received)
         except GpuDeferred:
             raise
         except Exception as error:
@@ -194,13 +212,29 @@ class ResidentDetector:
         self.control_observations = False
         self.next_frame_at = 0.
         self.control_max_fps = 5
+        self.early_observation_supported = False
 
-    def request(self, header, body=b''):
+    def request(self, header, body=b'', observation_callback=None):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
             stream.settimeout(1)
             stream.connect(str(self.args.resident_socket))
             send(stream, {'protocol': PROTOCOL, 'identity': self.args.cooperative_id, **header}, body)
             reply, data = receive(stream)
+            if reply.get('kind') == 'observation':
+                result = reply.get('result')
+                if (observation_callback is None or header.get('early_observation') is not True
+                        or reply.get('protocol') != PROTOCOL or data
+                        or reply.get('session') != header.get('session') or reply.get('received') != header.get('received')
+                        or not isinstance(result, dict)
+                        or set(result) != {'width', 'height', 'detections', '_compact_control_masks'}
+                        or (result.get('width'), result.get('height')) != (header.get('width'), header.get('height'))):
+                    raise ValueError('Invalid early observation identity')
+                from .track_bridge import checked_compact_masks
+                checked_compact_masks(result.get('_compact_control_masks'), result['width'], result['height'])
+                observation_callback(result)
+                reply, data = receive(stream)
+                if reply.get('kind') == 'observation':
+                    raise ValueError('Duplicate early observation')
         if reply.get('protocol') != PROTOCOL:
             raise ValueError('Unexpected inference protocol')
         ready_at = reply.get('next_frame_at')
@@ -219,6 +253,7 @@ class ResidentDetector:
                 raise ValueError('Invalid inference status')
             self.worker_pid=pid
             self.control_max_fps=10 if reply.get('control_max_fps')==10 else 5
+            self.early_observation_supported=reply.get('early_observation_supported') is True
             self.schedule_state=reply.get('schedule') if isinstance(reply.get('schedule'),dict) else {}
             self.worker_error=str(reply['error_reason'])[:250] if reply.get('error_reason') else None
             self.cooperative_prepared = reply.get('prepared') is True
@@ -240,6 +275,12 @@ class ResidentDetector:
         return dict(self.schedule_state) if time.monotonic()-self.last_status<5 else {}
 
     def process(self, frame, session, timestamp):
+        return self._process(frame, session, timestamp)
+
+    def process_early(self, frame, session, timestamp, callback):
+        return self._process(frame, session, timestamp, callback)
+
+    def _process(self, frame, session, timestamp, callback=None):
         import numpy as np
         pixels = frame.to_ndarray(format='bgr24')
         if pixels.dtype != np.uint8 or pixels.ndim != 3 or pixels.shape[2] != 3:
@@ -248,9 +289,14 @@ class ResidentDetector:
         if width * height > MAX_PIXELS:
             raise ValueError('Oversized camera frame')
         try:
-            reply, data = self.request({'action': 'frame', 'width': width, 'height': height,
+            header = {'action': 'frame', 'width': width, 'height': height,
                 'session': session, 'received': timestamp,
-                'control_observation':self.control_observations}, pixels.tobytes())
+                'control_observation':self.control_observations}
+            if callback is not None:
+                header['early_observation'] = True
+                reply, data = self.request(header, pixels.tobytes(), observation_callback=callback)
+            else:
+                reply, data = self.request(header, pixels.tobytes())
         except (OSError, ValueError) as error:
             self.available_cached = False
             raise GpuDeferred('Resident inference connection interrupted') from error
@@ -311,7 +357,7 @@ def serve(root):
                     continue
                 try:
                     header, body = receive(stream)
-                    reply, data = worker.handle(header, body)
+                    reply, data = worker.handle(header, body, lambda result:send(stream, result))
                     send(stream, reply, data)
                 except (OSError, ValueError, GpuDeferred) as error:
                     try: send(stream, {'protocol': PROTOCOL, 'error': str(error)[:300], 'next_frame_at':worker.next_frame})

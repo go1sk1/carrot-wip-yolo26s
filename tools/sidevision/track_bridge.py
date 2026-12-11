@@ -20,10 +20,9 @@ PROTOCOL = 'sidevision-track-session-v2'
 ORIGIN = 'http://192.168.60.1:7000'
 
 
-def pack_packet(record, masks, hashes, simulation):
+def compact_masks(masks, width, height):
   import numpy as np
-  if (masks is None or masks.dtype != np.bool_ or masks.shape != (2, record['height'], record['width'])
-      or type(record.get('source_frame_id')) is not int or type(record.get('source_timestamp_eof_ns')) is not int):
+  if masks is None or masks.dtype != np.bool_ or masks.shape != (2, height, width):
     return None
   # Max-pool thin lane paint; nearest-neighbor sampling can erase whole lines.
   height, width = masks.shape[1:]
@@ -34,10 +33,37 @@ def pack_packet(record, masks, hashes, simulation):
   small = padded.reshape(2, mh, step, mw, step).any(axis=(2, 4))
   layers = {name: base64.b64encode(np.packbits(small[i].ravel(), bitorder='little')).decode('ascii')
             for i, name in enumerate(('road', 'lane'))}
+  return dict(width=mw, height=mh, **layers)
+
+
+def checked_compact_masks(value, width, height):
+  if type(width) is not int or type(height) is not int or not 16 <= width <= 2048 or not 16 <= height <= 1536:
+    raise ValueError('Invalid control image dimensions')
+  step = max(1, (width+159)//160, (height+99)//100)
+  mw, mh = (width+step-1)//step, (height+step-1)//step
+  if (not isinstance(value, dict) or set(value) != {'width', 'height', 'road', 'lane'}
+      or type(value['width']) is not int or type(value['height']) is not int
+      or (value['width'], value['height']) != (mw, mh)):
+    raise ValueError('Invalid compact control mask dimensions')
+  size = (mw*mh+7)//8
+  for name in ('road', 'lane'):
+    data = value[name]
+    if not isinstance(data, str) or len(data) != 4*((size+2)//3) or len(base64.b64decode(data, validate=True)) != size:
+      raise ValueError('Invalid compact control mask payload')
+  return dict(value)
+
+
+def pack_packet(record, masks, hashes, simulation):
+  if type(record.get('source_frame_id')) is not int or type(record.get('source_timestamp_eof_ns')) is not int:
+    return None
+  layers = (checked_compact_masks(record['_compact_control_masks'], record['width'], record['height'])
+            if '_compact_control_masks' in record else compact_masks(masks, record['width'], record['height']))
+  if layers is None:
+    return None
   detections = [{key: d[key] for key in ('track_id', 'class_id', 'confidence', 'box')} for d in record['detections'][:100]]
   return {'schema': SCHEMA, 'simulation': simulation, 'perception_sha256': hashes, 'session': record['session'],
               'source_frame_id': record['source_frame_id'], 'source_timestamp_eof_ns': record['source_timestamp_eof_ns'],
-              'width': record['width'], 'height': record['height'], 'masks': dict(width=mw, height=mh, **layers), 'detections': detections}
+              'width': record['width'], 'height': record['height'], 'masks': layers, 'detections': detections}
 
 
 def identity(paths):
@@ -314,8 +340,13 @@ class TrackBridge:
 
   async def offer(self, record, masks, executor):
     if self.pending_disarm or not self.paired() or not self.remote.get('armed'):
-      return
-    packet = await asyncio.get_running_loop().run_in_executor(executor, pack_packet, record, masks, self.hashes, False)
+      return False
+    # Compact results are already prepared by the resident worker. Scheduling
+    # them on its occupied executor would put JPEG/recording back in the way.
+    if '_compact_control_masks' in record:
+      packet = pack_packet(record, None, self.hashes, False)
+    else:
+      packet = await asyncio.get_running_loop().run_in_executor(executor, pack_packet, record, masks, self.hashes, False)
     if packet is not None and not self.pending_disarm and self.paired() and self.remote.get('armed'):
       timing = dict(record.get('observation_timing') or {})
       received = record.get('received_monotonic_s')
@@ -328,6 +359,8 @@ class TrackBridge:
         self.queue.get_nowait()
         self.queue_dropped += 1
       self.queue.put_nowait(packet)
+      return True
+    return False
 
   async def send(self):
     while True:
