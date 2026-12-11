@@ -202,7 +202,7 @@ class TrialTransportTests(unittest.IsolatedAsyncioTestCase):
         task = self.capture.pending[1]
         await self.started.wait()
         result = await self.capture.evaluate({**self.row, 'route_id': None})
-        await asyncio.sleep(0)
+        await asyncio.wait((task,), timeout=.5)
         self.assertFalse(result['available'])
         self.assertTrue(task.cancelled())
 
@@ -210,6 +210,7 @@ class TrialTransportTests(unittest.IsolatedAsyncioTestCase):
         self.prefetch(session='old')
         task = self.capture.pending[1]
         result = await self.capture.evaluate(self.row)
+        await asyncio.wait((task,), timeout=.5)
         self.assertTrue(result['available'])
         self.assertTrue(task.cancelled())
 
@@ -246,7 +247,9 @@ class TrialTransportTests(unittest.IsolatedAsyncioTestCase):
         await self.started.wait()
         self.prefetch(lambda: 8)
         second = self.capture.pending[1]
-        await asyncio.sleep(0)
+        # Python 3.10 propagates wait_for cancellation over several loop turns.
+        # wait observes completion without cancelling the task on our behalf.
+        await asyncio.wait((first,), timeout=.5)
         self.assertTrue(first.cancelled())
         await self.capture.close()
         self.assertTrue(second.cancelled())
