@@ -82,7 +82,28 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
                 'shadow_decision': {'reason': 'original_model'}, 'message': 'github_pat_abc123'}) for i in range(30)))
         data = json.loads(bundle(self.root, await self.collect(), self.id)); item = data['driving_model_trials']['records'][0]
         self.assertEqual(len(item['observations']), 20); self.assertTrue(item['observations_truncated'])
+        self.assertEqual([r['index'] for r in item['observations']],list(range(10,30)))
         self.assertEqual(item['observations'][0]['latitude'], '[redacted]'); self.assertNotIn('github_pat_', json.dumps(data))
+
+    async def test_large_model_context_keeps_newest_evidence_and_rejection(self):
+        spool=self.root/'candidates';spool.mkdir()
+        for n in range(3):
+            with zipfile.ZipFile(spool/(str(n)+'.zip'),'w') as z:
+                z.writestr('event.json',json.dumps({'frames':40,'files':{'frame'+str(i):'a'*64 for i in range(150)}}))
+                z.writestr('observations.jsonl','\n'.join(json.dumps({'index':i,'source_frame_id':i,
+                    'context':{'roadCameraState':{'value':{'sensor':'ox03c10','timestampEof':123}},
+                               'modelV2':{'value':{'frameId':i,'rawPredictions':[1.]*6000}}},
+                    'trial_capture':{'available':True,'reason':'original_model'}}) for i in range(40)))
+        snapshot={'track':{'last_delivery':{'reason':'invalid_calibration','source_age_ms':183},'rejected':4900}}
+        raw=bundle(self.root,snapshot,self.id);data=json.loads(raw)
+        self.assertLess(len(raw),768*1024)
+        self.assertEqual(data['diagnostics'],snapshot)
+        for item in data['driving_model_trials']['records']:
+            self.assertEqual(len(item['observations']),20)
+            self.assertEqual(item['observations'][-1]['source_frame_id'],39)
+            self.assertEqual(item['observations'][-1]['context']['roadCameraState']['value']['sensor'],'ox03c10')
+            self.assertNotIn('files',item['manifest'])
+            self.assertEqual(item['manifest_file_count'],150)
 
     async def test_routes_reject_cross_origin_and_remove_credential_actions(self):
         app = web.Application(); add_routes(app, self.root, self.collect)

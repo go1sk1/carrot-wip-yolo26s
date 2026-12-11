@@ -8,6 +8,20 @@ from . import native_trt,road
 
 
 class ImagePathTests(unittest.TestCase):
+    def test_letterbox_only_and_zero_area_detections_do_not_reject_whole_frame(self):
+        rows=np.array([[[20,0,80,60,.8,2],[20,580,80,640,.8,2],
+                        [80,200,80,240,.8,2],[90,200,80,240,.8,2],
+                        [20,90,80,140,.8,2],[30,200,90,260,.7,2]]],np.float32)
+        transform=(.5,0,100,1280,880)
+        meta={'names':{'2':'car'},'classes':[2],'conf':.25}
+        detections=native_trt.decode(rows,transform,meta)
+        self.assertEqual(len(detections),2)
+        self.assertEqual(detections[0]['box'],[40.,0.,160.,80.])
+        self.assertEqual(detections[1]['box'],[60.,200.,180.,320.])
+        # A malformed numeric tensor remains a hard error, never silently accepted.
+        rows[0,0,0]=np.nan
+        with self.assertRaisesRegex(ValueError,'Non-finite'):native_trt.decode(rows,transform,meta)
+
     def test_resize_reuse_is_exact_and_separate_for_different_input_shapes(self):
         rng=np.random.default_rng(79)
         for width,height in ((1928,1208),(641,417),(640,640),(73,129)):

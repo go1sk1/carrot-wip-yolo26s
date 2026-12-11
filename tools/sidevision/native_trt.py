@@ -59,6 +59,10 @@ def decode(output, transform, meta):
         box = row[:4].astype(np.float32).copy()
         box[[0, 2]] = np.clip((box[[0, 2]] - left) / ratio, 0, w)
         box[[1, 3]] = np.clip((box[[1, 3]] - top) / ratio, 0, h)
+        # Detections wholly inside letterbox padding have no camera pixels.
+        # A zero-area box must not invalidate the other objects in this frame.
+        if box[0] >= box[2] or box[1] >= box[3]:
+            continue
         label = names[str(cls)] if isinstance(names, dict) else names[cls]
         result.append({'box': [float(v) for v in box], 'confidence': float(row[4]),
                        'class_id': cls, 'label': label})

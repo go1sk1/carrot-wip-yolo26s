@@ -1,5 +1,6 @@
 """Explicit, resumable GitHub diagnostic submission; no inference/control calls."""
 import asyncio
+from collections import deque
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -36,10 +37,43 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2).encode('utf-8')
 
 
+def observation_summary(value):
+    value = redact(value)
+    if not isinstance(value, dict): raise ValueError('Invalid observation')
+    if len(encode(value)) <= 8192: return value
+    result = dict(value)
+    context = result.get('context')
+    if isinstance(context, dict):
+        fields = {'roadCameraState': ('frameId','timestampEof','sensor'),
+                  'liveCalibration': ('calStatus','rpyCalib','height'),
+                  'modelV2': ('frameId','timestampEof')}
+        result['context'] = {k:v for k,v in context.items() if not isinstance(v,(dict,list))}
+        for service, names in fields.items():
+            source = context.get(service)
+            if isinstance(source, dict):
+                result['context'][service] = {k:v for k,v in source.items() if k != 'value'}
+                result['context'][service]['value'] = {k:v for k,v in source.get('value',{}).items() if k in names}
+    omitted = []
+    for key in sorted(result, key=lambda k:len(encode(result[k])), reverse=True):
+        if len(encode(result)) <= 7500: break
+        item = result[key]
+        if isinstance(item, dict):
+            result[key] = {k:v for k,v in item.items() if isinstance(v,(bool,int,float)) or v is None
+                           or isinstance(v,str) and len(v) <= 300}
+        elif isinstance(item, list):
+            result[key] = item[:3]
+        elif isinstance(item, str):
+            result[key] = item[:300]
+        omitted.append(key)
+    result['diagnostic_detail_omitted'] = omitted or ['full source context']
+    if len(encode(result)) > 8192: raise ValueError('Observation summary exceeds limit')
+    return result
+
+
 def trial_records(root):
     """Read bounded metadata/observations, never video, rlog or model binaries."""
     spool = Path(root) / 'candidates'
-    result = {'scope': 'latest 3 completed ZIPs; first 20 observations each; 128 KiB per member',
+    result = {'scope': 'latest 3 completed ZIPs; last 20 observations each; summaries <=8 KiB; scan <=8 MiB per member',
               'records': [], 'omitted': [], 'raw_video_and_rlog_included': False}
     if spool.is_symlink():
         result['omitted'].append('linked recording directory'); return result
@@ -53,14 +87,24 @@ def trial_records(root):
                 if len(archive.infolist()) > 20000: raise ValueError('too many members')
                 info = archive.getinfo('event.json')
                 if info.file_size > 131072: raise ValueError('manifest exceeds limit')
-                item['manifest'] = redact(json.loads(archive.read(info)))
+                manifest_raw = archive.read(info)
+                manifest = json.loads(manifest_raw)
+                members = manifest.pop('files', {})
+                item['manifest'] = redact(manifest)
+                item['manifest_sha256'] = hashlib.sha256(manifest_raw).hexdigest()
+                item['manifest_file_count'] = len(members)
+                info = archive.getinfo('observations.jsonl')
+                if info.file_size > 8*1024*1024: raise ValueError('observations exceed scan limit')
+                rows = deque(maxlen=20)
+                count = 0
                 with archive.open('observations.jsonl') as stream:
-                    data = stream.read(131073)
-                lines = data[:131072].splitlines()
-                if len(data) > 131072: lines = lines[:-1]
-                for line in lines[:20]:
-                    item['observations'].append(redact(json.loads(line)))
-                item['observations_truncated'] = len(data) > 131072 or len(lines) > 20
+                    while line := stream.readline(131073):
+                        if len(line) > 131072: raise ValueError('observation exceeds line limit')
+                        rows.append(observation_summary(json.loads(line)))
+                        count += 1
+                item['observations'] = list(rows)
+                item['observations_total'] = count
+                item['observations_truncated'] = count > len(rows)
         except (OSError, ValueError, KeyError, zipfile.BadZipFile, RuntimeError):
             item['read_error'] = '시험 기록을 읽지 못했거나 크기 제한을 초과했습니다.'
         result['records'].append(item)
@@ -72,12 +116,15 @@ def bundle(root, snapshot, request_id):
               'created_utc': datetime.now(timezone.utc).isoformat(),
               'diagnostics': redact(snapshot), 'driving_model_trials': trial_records(root),
               'redaction': 'credentials and named GPS/device identifiers removed; lists limited to 100 items'}
-    # Keep snapshot and an explicit omission notice if observations are unusually large.
-    if len(encode(result)) > MAX_REPORT:
-        for record in result['driving_model_trials']['records']:
-            record['observations'] = []
-            record['observations_truncated'] = True
-        result['driving_model_trials']['omitted'].append('observations exceeded report size limit')
+    # Preserve the rejection snapshot and newest evidence. Never discard every
+    # observation merely because one old package has large model context.
+    while len(encode(result)) > MAX_REPORT:
+        records = [r for r in result['driving_model_trials']['records'] if len(r['observations']) > 1]
+        if not records: break
+        record = max(records, key=lambda r:len(encode(r['observations'])))
+        record['observations'].pop(0)
+        record['observations_truncated'] = True
+        result['driving_model_trials']['omitted'] = ['older observations omitted to fit report size limit']
     raw = encode(result)
     if len(raw) > MAX_REPORT: raise ValueError('진단 파일 크기 제한을 초과했습니다.')
     return raw

@@ -112,7 +112,18 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(value['rejected'],1)
                     self.assertEqual(value['application']['input']['reason'],'stale_or_future_source')
                     self.assertEqual(value['application']['input']['source_age_ms'],235.5)
+                    self.assertEqual(value['rejection_reasons'],{'stale_or_future_source':1})
+                    self.assertEqual(value['recent_deliveries'][0]['reason'],'stale_or_future_source')
                     self.assertNotIn(CONFIG['token'],json.dumps(value))
+                    for count in range(2,26):
+                        self.bridge.queue.put_nowait({'source_frame_id':count+10,'source_timestamp_eof_ns':12345,'session':'source'})
+                        for _ in range(100):
+                            if self.bridge.rejected==count:break
+                            await asyncio.sleep(.005)
+                    value=self.bridge.status()
+                    self.assertEqual(value['rejection_reasons'],{'stale_or_future_source':25})
+                    self.assertEqual(len(value['recent_deliveries']),20)
+                    self.assertEqual(value['recent_deliveries'][-1]['source_frame_id'],35)
                 finally:
                     task.cancel();await asyncio.gather(task,return_exceptions=True)
             self.bridge.http=None

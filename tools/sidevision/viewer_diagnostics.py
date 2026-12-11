@@ -32,6 +32,27 @@ def finite(value):
     return value if type(value) in (float, int) and math.isfinite(value) else None
 
 
+def resident_runtime(detector):
+    expected = runtime_revision()
+    running = getattr(detector, 'worker_revision', None)
+    pid = getattr(detector, 'worker_pid', None)
+    if not isinstance(running, str) or not running:
+        running = None
+        if type(pid) is int and pid > 0:
+            try:
+                # Older workers lack a version field. Read their loaded directory,
+                # never the selected release pointer or a new module on disk.
+                cwd = Path(os.readlink('/proc/'+str(pid)+'/cwd'))
+                if cwd.parent.name == 'releases' and cwd.parent.parent.name == 'app-updater':
+                    running = cwd.name
+            except OSError:
+                pass
+    pending = bool(running and expected != 'development' and running != expected)
+    return {'running_revision': running, 'expected_revision': expected,
+            'restart_required': pending,
+            'message': '인식 서비스 업데이트 적용 대기 · 정차·주행보조 해제 후 설정의 젯슨 재부팅을 실행하세요.' if pending else ''}
+
+
 def snapshot(observer, clock=time.monotonic):
     now = clock()
     detector = observer.detector
@@ -84,6 +105,7 @@ def snapshot(observer, clock=time.monotonic):
         'cooperative_enabled': cooperative, 'cooperative_prepared': prepared,
         'preparation_error': error, 'scheduler': schedule,
         'resident':{'enabled':resident,'worker_pid':getattr(detector,'worker_pid',None),
+                    **resident_runtime(detector),
                     'error':getattr(detector,'worker_error',None),'control_max_fps':getattr(detector,'control_max_fps',None),
                     'early_observation_supported':getattr(detector,'early_observation_supported',False)},
         'prepare_attempts':getattr(observer,'prepare_attempts',None),

@@ -4,6 +4,7 @@ The signed viewer update never arms vehicle assistance by itself. Restarting
 this observer requires a fresh user arm, while the original GPU schedule stays.
 """
 import asyncio
+from collections import deque
 import base64
 import hashlib
 import json
@@ -136,6 +137,7 @@ class TrackBridge:
     self.pending_disarm, self.command_lock = True, asyncio.Lock()
     self.error, self.sent, self.rejected = '', 0, 0
     self.last_delivery, self.log_errors, self.queue_dropped = None, 0, 0
+    self.delivery_history, self.rejection_reasons = deque(maxlen=20), {}
     self.last_application_key = None
     self.event_lock = asyncio.Lock()
     self.event_path = Path(args.output)/'track-events.jsonl' if getattr(args,'output',None) is not None else None
@@ -407,6 +409,11 @@ class TrackBridge:
       delivery['http_round_trip_ms'] = (time.monotonic()-started)*1000
       delivery['received_monotonic_s'] = time.monotonic()
       self.last_delivery=delivery
+      self.delivery_history.append(dict(delivery))
+      if not delivery['accepted']:
+        reason=delivery['reason']
+        if reason not in self.rejection_reasons and len(self.rejection_reasons)>=32:reason='other'
+        self.rejection_reasons[reason]=self.rejection_reasons.get(reason,0)+1
       await self.record_event('observation_delivery',**delivery)
 
   def status(self):
@@ -431,6 +438,7 @@ class TrackBridge:
       automatic=dict(enabled=self.auto_policy['enabled'],**self.auto_state),
       application=application,
       last_delivery=self.last_delivery,log_errors=self.log_errors,queue_dropped=self.queue_dropped,
+      recent_deliveries=list(self.delivery_history),rejection_reasons=dict(self.rejection_reasons),
       sent=self.sent, rejected=self.rejected)
 
   async def close(self):

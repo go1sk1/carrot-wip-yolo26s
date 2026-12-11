@@ -1,9 +1,9 @@
 import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from aiohttp.test_utils import TestClient, TestServer
-from tools.sidevision.viewer_diagnostics import snapshot
+from tools.sidevision.viewer_diagnostics import snapshot, resident_runtime
 from tools.sidevision.wifi_view import Preview, application
 
 
@@ -22,6 +22,19 @@ def observer(**changes):
 
 
 class DiagnosticsTests(unittest.TestCase):
+    def test_loaded_worker_version_not_selected_pointer_is_reported(self):
+        detector=SimpleNamespace(worker_pid=1572)
+        with patch('tools.sidevision.viewer_diagnostics.runtime_revision',return_value='2026.12.11.13'), \
+             patch('tools.sidevision.viewer_diagnostics.os.readlink',return_value='/run/carrot-data/sidevision-learning/app-updater/releases/2026.12.11.4'):
+            value=resident_runtime(detector)
+            self.assertTrue(value['restart_required'])
+            self.assertEqual(value['running_revision'],'2026.12.11.4')
+            detector.worker_revision='2026.12.11.13'
+            self.assertFalse(resident_runtime(detector)['restart_required'])
+        with patch('tools.sidevision.viewer_diagnostics.os.readlink',side_effect=FileNotFoundError):
+            detector.worker_revision=None
+            self.assertIsNone(resident_runtime(detector)['running_revision'])
+
     def test_completed_then_cooldown_is_distinct_from_preparation(self):
         obj,schedule=observer();schedule.update(enabled=False,timeouts=3,max_wait_ms=12.1)
         result=snapshot(obj,lambda:10.1)
@@ -102,6 +115,19 @@ class DiagnosticsHttpTests(unittest.IsolatedAsyncioTestCase):
         page=await self.client.get('/');html=await page.text()
         self.assertIn('인식 대기 원인 · 진단 정보',html)
         self.assertIn("$('diagnosticText').textContent",html)
+
+    async def test_report_snapshot_includes_actual_rejection_and_counters(self):
+        status={'last_delivery':{'accepted':False,'reason':'invalid_calibration','source_age_ms':183},
+                'sent':12,'rejected':6,'application':{'input':{'reason':'invalid_calibration'}}}
+        bridge=SimpleNamespace(status=lambda:status)
+        # Route registration requires these methods, but a diagnostic GET never calls them.
+        bridge.command=Mock(side_effect=AssertionError('read-only'))
+        with patch('tools.sidevision.track_ui.add_routes'):
+            app=application(Preview(),lambda:{},diagnostics=lambda:{'read_only':True},track_bridge=bridge)
+        async with TestClient(TestServer(app)) as client:
+            value=await (await client.get('/api/diagnostics')).json()
+            self.assertEqual(value['track'],status)
+            bridge.command.assert_not_called()
 
 
 if __name__=='__main__':unittest.main()

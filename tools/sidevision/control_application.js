@@ -4,6 +4,8 @@
  const finite=Number.isFinite,fmt=(v,n=3)=>finite(v)?v.toFixed(n):'확인 대기';
  const signed=(v,n)=>finite(v)?(v>0?'+':'')+v.toFixed(n):'확인 대기';
  const reasons={session_not_armed:'보조 세션 꺼짐',native_control_inactive:'주행보조 비활성',native_longitudinal_unavailable:'콤마 종방향 제어 비활성',source_checks_failed:'차량 신호 확인 대기',driver_override:'운전자 개입',stale_request:'인식 결과 유효시간 경과',native_limits_or_no_increment:'기존 제어 한계 또는 추가 보정 불필요',observing:'보정 조건 대기',no_request:'보정 요청 없음',applied_to_control_target:'제어 목표에 반영',not_configured:'보조 설정 확인 필요',observation_unavailable:'사용 가능한 인식 결과 수신 대기',stale_or_future_source:'촬영 시각 기준 200ms 초과 또는 시각 불일치',source_frame_unavailable:'원본 카메라·모델 프레임 정합 대기',source_timestamp_mismatch:'원본 촬영 시각 불일치',connection_or_timeout:'콤마 연결 또는 응답 지연',observation_rejected:'인식 결과 검증 거절',observation_upload_timeout:'인식 결과 전송 시간 초과',receiving:'인식 결과 수신 정상'};
+ Object.assign(reasons,{calibration_unavailable:'카메라 보정 정보 수신·완료 대기',invalid_calibration:'카메라 보정값 범위 확인 필요',unknown_camera_intrinsics:'카메라 센서 정보 확인 필요',cropped_or_invalid_image:'카메라 원본 영상 비율 불일치',invalid_detection_box:'객체 영역 좌표 검증 거절',invalid_detection:'객체 분류·신뢰도 검증 거절',invalid_detections:'객체 목록 형식 확인 필요',ambiguous_track_identity:'객체 추적 번호 중복·오류',invalid_mask_size:'도로·차선 마스크 크기 불일치',invalid_mask_length:'도로·차선 마스크 데이터 불일치',source_path_unavailable:'원본 주행 경로 확인 대기',invalid_observation_identity:'인식 모델·세션 정보 불일치',invalid_frame_id:'원본 프레임 번호 오류',duplicate_or_reordered_observation:'중복되거나 순서가 지난 인식 결과'});
+ const reasonText=code=>reasons[code]||(typeof code==='string'&&/^[a-z0-9_]{1,80}$/.test(code)?'검증 코드: '+code:'인식 결과 확인 대기');
  function axis(value,name,elapsed){
   const item=value?.[name],s=item?.sample,scope=name==='lateral'?'lateral_target_after_curvature_limit':'longitudinal_target';
   const fresh=item?.fresh===true&&finite(item.age_ms)&&item.age_ms+elapsed<=750&&item.age_ms>=0;
@@ -23,8 +25,8 @@
   const input=value?.input, inputFresh=input?.fresh===true&&finite(input.age_ms)&&input.age_ms+elapsed<=1500;
   result.input='촬영 → 콤마 수신 지연: 측정 대기';
   if(inputFresh){
-   result.input='최근 촬영 → 콤마 수신 '+(finite(input.source_age_ms)?fmt(input.source_age_ms,0)+'ms':'측정 대기')+' · 허용 200ms · '+(reasons[input.reason]||'인식 결과 확인 대기');
-   if(!active&&!requested&&input.accepted===false)result.state=(input.reason==='connection_or_timeout'?'YOLO 입력 응답 지연 · ':'YOLO 입력 거절 · ')+(reasons[input.reason]||'인식 결과 확인 필요');
+   result.input='최근 촬영 → 콤마 수신 '+(finite(input.source_age_ms)?fmt(input.source_age_ms,0)+'ms':'측정 대기')+' · 허용 200ms · '+reasonText(input.reason);
+   if(!active&&!requested&&input.accepted===false)result.state=(input.reason==='connection_or_timeout'?'YOLO 입력 응답 지연 · ':'YOLO 입력 거절 · ')+reasonText(input.reason);
   }else if(!recorded&&input&&!active&&!requested){result.input=reasons[input.reason]||'인식 결과 수신 대기'}
   const summary=[];
   for(const [name,label,unit,n] of [['lateral','조향','1/m',7],['longitudinal','감속','m/s²',3]]){

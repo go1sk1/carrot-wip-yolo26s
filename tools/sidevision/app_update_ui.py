@@ -95,7 +95,7 @@ def add_eligibility_route(app, *, sample=None, clock=time.monotonic):
     app.router.add_get('/api/update/eligibility', eligibility, allow_head=False)
 
 
-def add_routes(app, root):
+def add_routes(app, root, *, diagnostics=None):
     add_eligibility_route(app)
     async def status(request):
         try:
@@ -108,6 +108,13 @@ def add_routes(app, root):
                 result['automatic']={'supported':False,'phase':'manager_pending',
                     'message':'자동 업데이트 관리자 준비 대기 · 정차·주행보조 해제 후 자동 설정합니다.'}
             result['automatic']['enabled']=automatic_enabled(Path(root))
+            if diagnostics is not None:
+                resident = diagnostics().get('resident', {})
+                result['resident'] = resident
+                result['restart_required'] = resident.get('restart_required') is True
+                if result['restart_required']:
+                    result['automatic'] = {**result['automatic'], 'phase':'restart_required',
+                                           'message':resident['message']}
             return web.json_response(result)
         except (OSError, asyncio.TimeoutError, ValueError):
             return web.json_response({'installed': None, 'available': False, 'unavailable': True})

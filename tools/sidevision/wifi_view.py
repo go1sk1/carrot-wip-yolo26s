@@ -234,7 +234,8 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
                 details_cache=await asyncio.shield(details_task)
                 details_at=time.monotonic()
             value={**value,**details_cache,'details_age_ms':round((time.monotonic()-details_at)*1000)}
-        return {**value,'hardware':dict(hardware),'periodic_capture':dict(capture_status)}
+        return {**value,'hardware':dict(hardware),'periodic_capture':dict(capture_status),
+                'track':track_bridge.status() if track_bridge is not None else {'supported':False}}
 
     async def diagnostic_status(request):
         return web.json_response(await collect_diagnostics(), dumps=lambda data: json.dumps(data, ensure_ascii=False, allow_nan=False))
@@ -315,7 +316,7 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
     if installation_root is not None:
         from .app_update_ui import add_routes
         from .mobile_setup_ui import add_routes as add_setup_routes
-        add_routes(app, installation_root)
+        add_routes(app, installation_root, diagnostics=diagnostics)
         add_setup_routes(app, installation_root)
         from .model_ui import add_routes as add_model_routes
         add_model_routes(app, installation_root)
