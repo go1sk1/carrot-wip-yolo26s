@@ -97,5 +97,29 @@ class CommandTests(unittest.TestCase):
             with self.assertRaises(ValueError):ui.fixed_command(Path('/other'),'install')
 
 
+class RequiredManagerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_disabled_future_downloads_do_not_disable_required_manager_upgrade(self):
+        from tools.sidevision import mobile_manager
+        original_sleep=asyncio.sleep
+        called=asyncio.Event()
+        async def sleep(seconds):
+            if seconds==20:return
+            if seconds==30:await asyncio.Future()
+            else:await original_sleep(seconds)
+        async def execute(root,action):
+            self.assertEqual(action,'auto-manager');called.set()
+            return {'complete':True}
+        with patch.object(ui,'public_status',return_value={'complete':True,'manager_update_required':True}), \
+             patch.object(ui,'worker',new=AsyncMock(return_value={'updating':False})), \
+             patch.object(ui,'execute',side_effect=execute),patch.object(ui.asyncio,'sleep',side_effect=sleep), \
+             patch.object(mobile_manager,'automatic_enabled',return_value=False), \
+             patch.object(mobile_manager,'maintenance_sample',return_value='offroad'), \
+             patch.object(mobile_manager,'read_json',side_effect=FileNotFoundError),patch.object(mobile_manager,'durable'):
+            app=web.Application();ui.add_routes(app,ui.ROOT)
+            client=TestClient(TestServer(app));await client.start_server()
+            try:await asyncio.wait_for(called.wait(),1)
+            finally:await client.close()
+
+
 
 if __name__=="__main__":unittest.main()

@@ -177,6 +177,23 @@ class CompletionTests(unittest.TestCase):
         with self.assertRaises(ValueError):model_switch.reboot(self.root,app,{},compatible=Mock())
         self.power.assert_not_called()
 
+    def test_reconnect_health_requires_new_inference_revision_as_well_as_viewer(self):
+        app.durable(self.root/'wifi-view.json',{'port':8787})
+        app.durable(self.root/'resident-inference.json',{'enabled':True})
+        data={'observer_pid':123,'viewer_revision':'v1',
+              'resident':{'enabled':True,'running_revision':'v1','restart_required':False,'error':None}}
+        def ready():
+            with patch.object(app,'command',return_value='123'), patch.object(app,'observer_process',return_value=True), \
+                 patch.object(app.urllib.request,'build_opener') as opener:
+                opener.return_value.open.return_value=io.BytesIO(json.dumps(data).encode())
+                return self._real_ready(self.root,'v1')
+        self.assertTrue(ready())
+        for field,value in (('running_revision','v0'),('running_revision',None),('enabled',False),('restart_required',True),('error','failed')):
+            prior=data['resident'][field];data['resident'][field]=value
+            self.assertFalse(ready());data['resident'][field]=prior
+
+    _real_ready = staticmethod(app.observer_ready)
+
     _real_sample = staticmethod(app.maintenance_sample)
 
 

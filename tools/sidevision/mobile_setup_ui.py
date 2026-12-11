@@ -107,7 +107,7 @@ def add_routes(app, root):
 
     async def automatic_manager():
         nonlocal task,operation
-        from .mobile_manager import automatic_enabled,read_json,maintenance_sample,UpdateBlocked
+        from .mobile_manager import read_json,maintenance_sample,UpdateBlocked
         await asyncio.sleep(20)
         while True:
             try:
