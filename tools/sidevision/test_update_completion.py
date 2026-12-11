@@ -191,6 +191,11 @@ class CompletionTests(unittest.TestCase):
         for field,value in (('running_revision','v0'),('running_revision',None),('enabled',False),('restart_required',True),('error','failed')):
             prior=data['resident'][field];data['resident'][field]=value
             self.assertFalse(ready());data['resident'][field]=prior
+        data['resident'].pop('running_revision');data['resident'].pop('restart_required')
+        with patch.object(app.os,'readlink',return_value=str(app.folder(self.root,'v1'))):
+            self.assertTrue(ready())
+        with patch.object(app.os,'readlink',return_value=str(app.folder(self.root,'v0'))):
+            self.assertFalse(ready())
 
     _real_ready = staticmethod(app.observer_ready)
 

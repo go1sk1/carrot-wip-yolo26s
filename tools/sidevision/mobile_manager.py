@@ -911,8 +911,15 @@ def observer_ready(root, version):
         data = json.loads(raw)
         if (root/'resident-inference.json').is_file():
             resident = data.get('resident', {})
-            if (resident.get('enabled') is not True or resident.get('running_revision') != version
-                    or resident.get('restart_required') is not False or resident.get('error')):
+            running = resident.get('running_revision')
+            if 'running_revision' not in resident:
+                # Older rollback targets lack revision telemetry. Verify the
+                # running service's actual source directory, never the pointer.
+                worker_pid = int(command('systemctl', 'show', 'sidevision-review-inference.service', '-p', 'MainPID', '--value'))
+                if worker_pid > 0 and Path(os.readlink('/proc/'+str(worker_pid)+'/cwd')) == folder(root, version):
+                    running = version
+            if (resident.get('enabled') is not True or running != version
+                    or resident.get('restart_required') is True or resident.get('error')):
                 return False
         return observer_process(data.get('observer_pid'), pid) and data.get('viewer_revision') == version
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
