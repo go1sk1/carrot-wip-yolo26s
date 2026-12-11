@@ -103,10 +103,19 @@ class FrameSync:
         self.rows = OrderedDict()
 
     def add(self, packet, now):
-        if not isinstance(packet, bytes) or len(packet) != 12 or packet[:4] != b'CVF1':
+        if not isinstance(packet, bytes):
             return False
-        _, frame_id, rtp = struct.unpack('>4sII', packet)
-        self.rows[rtp] = (frame_id, now)
+        if len(packet) == 20 and packet[:4] == b'CVF2':
+            _, frame_id, rtp, stamp = struct.unpack('>4sIIQ', packet)
+            if not stamp:
+                return False
+        elif len(packet) == 12 and packet[:4] == b'CVF1':
+            _, frame_id, rtp = struct.unpack('>4sII', packet)
+            previous = self.rows.get(rtp)
+            stamp = previous[2] if previous and previous[0] == frame_id else None
+        else:
+            return False
+        self.rows[rtp] = (frame_id, now, stamp)
         self.rows.move_to_end(rtp)
         while len(self.rows) > 256:
             self.rows.popitem(last=False)
@@ -115,6 +124,10 @@ class FrameSync:
     def frame_id(self, rtp, now):
         row = self.rows.get(rtp)
         return row[0] if row and 0 <= now-row[1] <= 2 else None
+
+    def source_timestamp(self, rtp, now):
+        row = self.rows.get(rtp)
+        return row[2] if row and 0 <= now-row[1] <= 2 else None
 
 
 def rtp_timestamp(receiver, frame):

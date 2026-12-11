@@ -350,15 +350,17 @@ def main():
         def offer_camera_preview(self,frame,received,session):
             self.camera_preview.offer(frame,received,session)
 
+        def control_observations_active(self):
+            return self.track_bridge.status()['armed']
+
+        async def offer_control_observation(self,record,masks):
+            await self.track_bridge.offer(record,masks,self.executor)
+
         async def prepare_preview(self,record,masks):
             from .research_frames import native_view
             track_status = self.track_bridge.status()
             record={**record,'native_comparison':native_view(record),'track_session':track_status,
                     'control_application':track_status['application']}
-            try:
-                await self.track_bridge.offer(record,masks,self.executor)
-            except (OSError,ValueError,TypeError,KeyError):
-                logging.exception('Track observation unavailable; native policy retained')
             if self.cutin.enabled and masks is not None:
                 try:
                     epoch=self.cutin.epoch

@@ -9,6 +9,25 @@ SCHEMA = 'sidevision-control-application-v1'
 MAX_AGE_MS = 750.
 
 
+def input_snapshot(delivery, session_id, now, *, connected, armed):
+    result = {'fresh':False, 'reason':'observation_unavailable' if armed else 'session_not_armed',
+              'source_age_ms':None, 'freshness_limit_ms':200}
+    if not connected:
+        result['reason'] = 'connection_or_timeout'
+        return result
+    if not armed or not session_id or not isinstance(delivery,dict) or delivery.get('session_id') != session_id:
+        return result
+    received = delivery.get('received_monotonic_s')
+    if type(received) not in (int,float) or not math.isfinite(received) or not 0 <= now-received <= 1.5:
+        return result
+    result.update(fresh=True, age_ms=(now-received)*1000, accepted=delivery.get('accepted') is True,
+                  reason=delivery.get('reason','observation_rejected'))
+    age = delivery.get('source_age_ms')
+    if type(age) in (int,float) and math.isfinite(age) and -5000 <= age <= 60000:
+        result['source_age_ms'] = age
+    return result
+
+
 def snapshot(remote, elapsed_s, connected):
     value = remote.get('application')
     if not connected or not isinstance(value, dict) or value.get('schema') != SCHEMA:

@@ -84,7 +84,7 @@ def snapshot(observer, clock=time.monotonic):
         'cooperative_enabled': cooperative, 'cooperative_prepared': prepared,
         'preparation_error': error, 'scheduler': schedule,
         'resident':{'enabled':resident,'worker_pid':getattr(detector,'worker_pid',None),
-                    'error':getattr(detector,'worker_error',None)},
+                    'error':getattr(detector,'worker_error',None),'control_max_fps':getattr(detector,'control_max_fps',None)},
         'prepare_attempts':getattr(observer,'prepare_attempts',None),
         'prepare_last_deferred':getattr(observer,'prepare_last_deferred',None),
         'comma':dict(getattr(observer,'runtime_diagnostics',{})),
