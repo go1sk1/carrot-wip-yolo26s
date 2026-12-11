@@ -29,6 +29,8 @@ class FakeGitHub:
             if self.fail_put_after_commit:
                 self.fail_put_after_commit = False; raise TimeoutError()
             return {'content': value}
+        if method == 'GET' and suffix.startswith('/issues/'):
+            return next(x for x in self.issues if x['number'] == int(suffix.rsplit('/', 1)[-1]))
         if method == 'GET': return self.issues
         self.posts += 1
         if self.reject_post:
@@ -137,6 +139,28 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         path = self.root / 'config.json'
         path.write_text(json.dumps({'repository': 'other/repo', 'token': 'private'})); path.chmod(0o600)
         with self.assertRaises(ValueError): configuration(path)
+
+    async def test_browser_mode_prepares_without_device_token_and_verifies_receipt(self):
+        def absent(): raise FileNotFoundError()
+        self.reports = Reports(self.root, self.collect, absent)
+        state = await self.reports.start(self.id)
+        self.assertTrue(state['browser_upload']); self.assertTrue(state['configured'])
+        p = self.reports.payload()
+        await self.github.request('PUT', '/contents/' + p['path'], {'content': p['content']})
+        self.assertTrue((await self.reports.claim(self.id))['claimed'])
+        self.assertFalse((await self.reports.claim(self.id))['claimed'])
+        await self.github.request('POST', '/issues', {'body': '<!-- sidevision-report:' + self.id + ' -->'})
+        result = await self.reports.finish(self.id, 123, self.github)
+        self.assertEqual(result['state'], 'complete'); self.assertEqual(result['number'], 123)
+
+    async def test_browser_receipt_cannot_claim_unrelated_issue(self):
+        def absent(): raise FileNotFoundError()
+        self.reports = Reports(self.root, self.collect, absent)
+        await self.reports.start(self.id); p = self.reports.payload()
+        await self.github.request('PUT', '/contents/' + p['path'], {'content': p['content']})
+        await self.github.request('POST', '/issues', {'body': 'unrelated'})
+        with self.assertRaises(ValueError): await self.reports.finish(self.id, 123, self.github)
+        self.assertNotEqual(self.reports.status()['state'], 'complete')
 
 
 if __name__ == '__main__': unittest.main()

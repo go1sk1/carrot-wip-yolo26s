@@ -317,6 +317,13 @@ class TrackBridge:
       return
     packet = await asyncio.get_running_loop().run_in_executor(executor, pack_packet, record, masks, self.hashes, False)
     if packet is not None and not self.pending_disarm and self.paired() and self.remote.get('armed'):
+      timing = dict(record.get('observation_timing') or {})
+      received = record.get('received_monotonic_s')
+      if type(received) in (int,float) and 0 <= time.monotonic()-received <= 5:
+        timing['receive_to_enqueue_ms'] = (time.monotonic()-received)*1000
+      packet['observer_timing'] = {key:float(value) for key,value in timing.items()
+        if key in ('frame_queue_ms','detector_round_trip_ms','frame_sync_wait_ms','receive_to_enqueue_ms')
+        and type(value) in (int,float) and 0 <= value <= 5000}
       if self.queue.full():
         self.queue.get_nowait()
         self.queue_dropped += 1
@@ -328,21 +335,40 @@ class TrackBridge:
       if self.pending_disarm or not self.paired() or not self.remote.get('armed'):
         continue
       delivery = dict(source_frame_id=packet['source_frame_id'],source_timestamp_ns=packet['source_timestamp_eof_ns'],
-                      source_session=packet['session'],session_id=self.remote.get('session_id'))
+                      source_session=packet['session'],session_id=self.remote.get('session_id'),
+                      observer_timing=packet.get('observer_timing',{}))
+      started = time.monotonic()
       try:
         async with self.http.post(ORIGIN+'/api/sidevision/track/observation',
             data=json.dumps(packet, allow_nan=False, separators=(',', ':')).encode(), allow_redirects=False,
             headers={'Authorization': 'Bearer '+self.config['token'], 'Content-Type': 'application/json'},
             timeout=aiohttp.ClientTimeout(total=.1)) as response:
-          await response.content.read(1024)
+          raw = bytearray()
+          async for block in response.content.iter_chunked(512):
+            raw.extend(block)
+            if len(raw)>2048:break
+          try:
+            reply = json.loads(raw) if len(raw)<=2048 else {}
+          except (ValueError,UnicodeError):
+            reply = {}
+          if isinstance(reply,dict):
+            reason = reply.get('reason')
+            if isinstance(reason,str) and reason.isascii() and len(reason)<=80 and reason.replace('_','').isalnum():
+              delivery['reason'] = reason
+            age = reply.get('source_age_ms')
+            if type(age) in (int,float) and -5000 <= age <= 60000:
+              delivery['source_age_ms'] = age
           if response.status == 200:
             self.sent += 1
           else:
             self.rejected += 1
           delivery.update(http_status=response.status,accepted=response.status==200)
+          delivery.setdefault('reason','receiving' if response.status==200 else 'observation_rejected')
       except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
         self.rejected += 1
-        delivery.update(accepted=False,error_type='connection_or_timeout')
+        delivery.update(accepted=False,error_type='connection_or_timeout',reason='connection_or_timeout')
+      delivery['http_round_trip_ms'] = (time.monotonic()-started)*1000
+      delivery['received_monotonic_s'] = time.monotonic()
       self.last_delivery=delivery
       await self.record_event('observation_delivery',**delivery)
 
@@ -351,8 +377,10 @@ class TrackBridge:
     age = time.monotonic()-self.remote_at
     armed = paired and not self.pending_disarm and self.remote.get('armed') is True
     manual = armed and self.remote.get('manual_session') is True
-    from .control_application import snapshot
+    from .control_application import input_snapshot, snapshot
     application = snapshot(self.remote,age,bool(self.remote) and age<=1.5)
+    application['input'] = input_snapshot(self.last_delivery,self.remote.get('session_id'),time.monotonic(),
+                                          connected=bool(self.remote) and age<=1.5,armed=armed)
     return dict(supported=self.hashes is not None, paired=paired, armed=armed, manual_session=manual,
       connected=bool(self.remote) and age <= 1.5, error=self.error,
       expires_in_s=None if manual else max(0., self.remote.get('expires_in_s', 0.)-age) if armed else 0.,
@@ -362,6 +390,7 @@ class TrackBridge:
       longitudinal_request=armed and self.remote.get('longitudinal_request') is True,
       session_id=self.remote.get('session_id') if paired else None,
       latest_request=self.remote.get('latest_request') if paired else None,
+      ingress_reason=self.remote.get('reason') if paired else None,
       automatic=dict(enabled=self.auto_policy['enabled'],**self.auto_state),
       application=application,
       last_delivery=self.last_delivery,log_errors=self.log_errors,queue_dropped=self.queue_dropped,

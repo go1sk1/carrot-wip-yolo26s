@@ -109,8 +109,9 @@ class GitHub:
         self.config = config
 
     async def request(self, method, suffix, payload=None):
-        headers = {'Authorization': 'Bearer ' + self.config['token'], 'Accept': 'application/vnd.github+json',
+        headers = {'Accept': 'application/vnd.github+json',
                    'X-GitHub-Api-Version': '2026-03-10', 'User-Agent': 'SideVision-Diagnostics'}
+        if self.config.get('token'): headers['Authorization'] = 'Bearer ' + self.config['token']
         async with ClientSession(timeout=ClientTimeout(total=30)) as session:
             async with session.request(method, 'https://api.github.com/repos/' + REPOSITORY + suffix,
                                        json=payload, headers=headers, allow_redirects=False) as response:
@@ -149,13 +150,14 @@ class Reports:
         value = self.load()
         try: self.config(); configured = True
         except (OSError, ValueError, TypeError): configured = False
-        return {**value, 'configured': configured, 'repository': REPOSITORY,
+        return {**value, 'configured': True, 'browser_upload': not configured, 'repository': REPOSITORY,
                 'busy': self.task is not None and not self.task.done()}
 
     async def start(self, request_id):
         async with self.lock:
             if self.task is not None and not self.task.done(): return self.status()
-            config = self.config()
+            try: config = self.config()
+            except (OSError, ValueError, TypeError): config = None
             for path in (self.directory, *self.directory.parents):
                 if path.is_symlink(): raise ValueError('Linked report directory refused')
             self.directory.mkdir(parents=True, exist_ok=True)
@@ -171,7 +173,41 @@ class Reports:
                 state = {'request_id': request_id, 'state': 'prepared', 'sha256': hashlib.sha256(raw).hexdigest(),
                          'bytes': len(raw), 'created_utc': datetime.now(timezone.utc).isoformat()}
                 self.save(state)
+            if config is None: return self.status()
             self.task = asyncio.create_task(self.submit(state, self.client(config)))
+            return self.status()
+
+    def payload(self):
+        state = self.load()
+        raw = (self.directory / 'report.json').read_bytes()
+        if hashlib.sha256(raw).hexdigest() != state['sha256']: raise ValueError('진단 파일 무결성 확인 실패')
+        return {'request_id': state['request_id'], 'content': base64.b64encode(raw).decode(),
+                'path': 'diagnostic-reports/' + state['created_utc'][:10] + '/' + state['request_id'] + '.json',
+                'git_sha': hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest(),
+                'sha256': state['sha256'], 'issue_attempted': state.get('issue_attempted', False)}
+
+    async def claim(self, request_id):
+        async with self.lock:
+            state = self.load()
+            if state.get('request_id') != request_id or state.get('state') == 'complete': raise ValueError('접수 상태가 변경됐습니다.')
+            if state.get('issue_attempted'): return {'claimed': False}
+            state.update(issue_attempted=True, state='creating_issue'); self.save(state)
+            return {'claimed': True}
+
+    async def finish(self, request_id, number, github=None):
+        async with self.lock:
+            state = self.load()
+            if state.get('request_id') != request_id: raise ValueError('접수 상태가 변경됐습니다.')
+            github = github or GitHub({})
+            issue = await github.request('GET', '/issues/' + str(number))
+            marker = '<!-- sidevision-report:' + request_id + ' -->'
+            payload = self.payload()
+            remote = await github.request('GET', '/contents/' + payload['path'])
+            if issue.get('number') != number or 'pull_request' in issue or marker not in (issue.get('body') or '') or remote.get('sha') != payload['git_sha']:
+                raise ValueError('GitHub 접수·파일 검증 실패')
+            state.update(state='complete', number=number, error=None,
+                         issue_url='https://github.com/' + REPOSITORY + '/issues/' + str(number))
+            self.save(state)
             return self.status()
 
     async def submit(self, state, github):
@@ -252,6 +288,29 @@ def add_routes(app, root, collect):
         raw = await asyncio.to_thread(bundle, root, await collect(), uuid.uuid4().hex)
         return web.Response(body=raw, content_type='application/json',
                             headers={'Content-Disposition': 'attachment; filename="jetson-diagnostics.json"'})
+    async def payload(request):
+        try: return web.json_response(reports.payload())
+        except (OSError, ValueError, KeyError): raise web.HTTPNotFound()
+    async def browser_action(request):
+        if not same_origin(request): raise web.HTTPForbidden()
+        try:
+            data = await request.json()
+            if not isinstance(data, dict) or not isinstance(data.get('request_id'), str) or not ID.fullmatch(data['request_id']):
+                raise ValueError('잘못된 접수 요청')
+            if request.match_info['action'] == 'claim' and set(data) == {'request_id'}:
+                return web.json_response(await reports.claim(data['request_id']))
+            if request.match_info['action'] == 'finish' and set(data) == {'request_id', 'number'} and type(data['number']) is int and data['number'] > 0:
+                return web.json_response(await reports.finish(data['request_id'], data['number']))
+            if request.match_info['action'] == 'reject' and set(data) == {'request_id', 'status'} and data['status'] in (400, 401, 403, 404, 410, 422):
+                async with reports.lock:
+                    state = reports.load()
+                    if state.get('request_id') != data['request_id'] or state.get('state') == 'complete': raise ValueError('접수 상태 변경')
+                    state.update(issue_attempted=False, state='failed', error='GitHub 인증·쓰기 권한을 확인한 뒤 재시도해 주세요.')
+                    reports.save(state)
+                return web.json_response(reports.status())
+            raise ValueError('잘못된 접수 요청')
+        except Exception:
+            return web.json_response({'error': 'GitHub 접수 확인 실패. 같은 접수를 재시도해 주세요.'}, status=409)
     async def cleanup(app):
         if reports.task is not None and not reports.task.done():
             reports.task.cancel(); await asyncio.gather(reports.task, return_exceptions=True)
@@ -260,3 +319,5 @@ def add_routes(app, root, collect):
     app.router.add_post('/api/diagnostic-report', submit)
     app.router.add_get('/api/diagnostic-report/file', download)
     app.router.add_get('/api/diagnostic-report/export', export)
+    app.router.add_get('/api/diagnostic-report/payload', payload)
+    app.router.add_post('/api/diagnostic-report/{action:claim|finish|reject}', browser_action)

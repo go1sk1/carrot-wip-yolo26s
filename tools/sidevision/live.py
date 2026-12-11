@@ -314,10 +314,12 @@ class Observer:
 
     async def consume(self):
         next_at = 0
-        frame_interval = 1/self.args.max_fps if self.args.max_fps > 0 else 0
+        observation_interval = 1/self.args.max_fps if self.args.max_fps > 0 else 0
         loop = asyncio.get_running_loop()
         while not self.stop.is_set():
             await asyncio.sleep(max(0,next_at-time.monotonic()))
+            control_active = self.control_observations_active()
+            frame_interval = .1 if control_active else observation_interval
             try:
                 item = await asyncio.wait_for(self.frame_queue.get(),timeout=.25)
             except asyncio.TimeoutError:
@@ -334,24 +336,27 @@ class Observer:
                 next_at = time.monotonic()+.2
                 continue
             cycle_start = time.monotonic()
+            self.detector.control_observations = control_active
             try:
                 result,jpeg = await loop.run_in_executor(self.executor,self.detector.process,frame,session,received)
             except GpuDeferred as error:
                 self.last_gpu_deferred={'reason':str(error)[:200],'elapsed_s':round(time.monotonic()-self.started,3)}
                 self.counts['gpu_deferred']+=1
-                next_at=cycle_start+frame_interval
+                next_at=max(cycle_start+frame_interval,getattr(self.detector,'next_frame_at',0))
                 continue  # No partial result or empty object annotation is recorded.
             masks = result.pop('_masks', None)
+            inference_done = time.monotonic()
             # Frame-sync messages are sent with the NEXT frame. Never attach the
             # most recent model just because a mapping for this frame is missing.
             until = min(received+.20,time.monotonic()+.08)
             while time.monotonic() < until:
                 fid = self.sync.frame_id(rtp,time.monotonic())
-                if fid is not None and self.history.associated(fid,time.monotonic())['model_frame_id_exact']:
+                source_stamp = getattr(self.sync,'source_timestamp',lambda *_:None)(rtp,time.monotonic())
+                if fid is not None and (source_stamp is not None or self.history.associated(fid,time.monotonic())['model_frame_id_exact']):
                     break
                 await asyncio.sleep(.005)
             now = time.monotonic()
-            next_at = cycle_start+frame_interval
+            next_at = max(cycle_start+frame_interval,getattr(self.detector,'next_frame_at',0))
             if session != self.session_id or now-received > .5:
                 self.counts['stale_dropped'] += 1
                 continue
@@ -359,14 +364,31 @@ class Observer:
                 return
             fid = self.sync.frame_id(rtp,now)
             context = self.history.associated(fid,now)
+            source_stamp = getattr(self.sync,'source_timestamp',lambda *_:None)(rtp,now)
             record = {'type':'frame','index':self.counts['processed'],'session':session,
                       'route_id':self.route_id,
                       'source_segment_index':self.source_segment_index,
                       'received_monotonic_s':received,'received_elapsed_s':received-self.started,
                       'receive_to_result_ms':(now-received)*1000,
                       'source_frame_id':fid,'rtp_timestamp':rtp,
-                      'source_timestamp_eof_ns':context.get('roadCameraState',{}).get('value',{}).get('timestampEof'),
+                      'source_timestamp_eof_ns':source_stamp or context.get('roadCameraState',{}).get('value',{}).get('timestampEof'),
                       'camera_to_result_ms':None,'context':context,**result}
+            record['observation_timing'] = {'frame_queue_ms':max(0.,(cycle_start-received)*1000),
+                'detector_round_trip_ms':(inference_done-cycle_start)*1000,
+                'frame_sync_wait_ms':(now-inference_done)*1000}
+            # The native ingress owns source/model/calibration validation. Its
+            # input must not wait for display-state throttling, HTTP trial
+            # capture, shadow comparison, preview rendering or recording.
+            try:
+                await self.offer_control_observation(record,masks)
+            except (OSError,ValueError,TypeError,KeyError):
+                logging.exception('Track observation unavailable; native policy retained')
+            # Enrich the separate evidence record without delaying the input.
+            while not control_active and time.monotonic() < until and not context['model_frame_id_exact']:
+                await asyncio.sleep(.005)
+                context = self.history.associated(fid,time.monotonic())
+            record['context'] = context
+            record['receive_to_result_ms'] = (time.monotonic()-received)*1000
             record['observer_counters']=dict(self.counts)
             record['preview_time_s'] = (record['index']/self.args.max_fps if self.args.max_fps > 0 else max(0,received-self.started))
             if self.shadow:
@@ -437,6 +459,12 @@ class Observer:
             self.counts['exact_model_matches'] += context['model_frame_id_exact']
             self.processing.append(result['processing_ms'])
             self.local_latency.append(record['receive_to_result_ms'])
+
+    def control_observations_active(self):
+        return False
+
+    async def offer_control_observation(self,record,masks):
+        """Optional early consumer, before any display/evidence work."""
 
     def offer_camera_preview(self,frame,received,session):
         """Optional CPU-only live preview; no camera or GPU ownership changes."""

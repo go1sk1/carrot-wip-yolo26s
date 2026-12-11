@@ -10,7 +10,7 @@
 <header><h1>캐롯젯슨뷰어 · 주행 기록 재생</h1><span class="badge">저장된 영상 · 차량 제어 없음</span><a href="/">실시간 뷰어</a></header>
 <div class="controls"><select id="clips" aria-label="주행 기록 선택"></select><button id="play" disabled>재생</button><button id="prev" disabled>이전 프레임</button><button id="next" disabled>다음 프레임</button><button id="deleteClip" disabled style="border-color:#a35d5d;color:#ffb8b8">선택 기록 삭제</button><select id="speed" aria-label="재생 속도"><option value="1">1배속</option><option value="0.5">0.5배속</option><option value="0.25">0.25배속</option></select></div>
 <p id="status">저장된 기록을 확인하고 있습니다.</p><p id="error" role="alert"></p>
-<section id="appliedPanel" class="appliedPanel" aria-label="기록된 YOLO 제어 목표 반영량"><strong id="appliedState">기록된 실제 반영 데이터 대기</strong><div class="appliedGrid"><div id="appliedLateral">조향: 확인 대기</div><div id="appliedLongitudinal">감속: 확인 대기</div></div><div id="appliedTotals">세션 개입 시간: 확인 대기</div><div id="appliedResponse">실측 차량 반응: 수신 대기</div><small>당시 제어 목표에 반영된 차이입니다. 차량의 실측 반응과 구분합니다.</small></section><div class="panes"><section class="pane"><h2>YOLO 객체 + 주행모델 경로</h2><canvas id="objects" width="526" height="330"></canvas></section><section class="pane"><h2>YOLOP 도로·차선 + 주행모델 경로</h2><canvas id="road" width="526" height="330"></canvas></section></div>
+<section id="appliedPanel" class="appliedPanel" aria-label="기록된 YOLO 제어 목표 반영량"><strong id="appliedState">기록된 실제 반영 데이터 대기</strong><div id="appliedInput">촬영 → 콤마 수신 지연: 측정 대기</div><div class="appliedGrid"><div id="appliedLateral">조향: 확인 대기</div><div id="appliedLongitudinal">감속: 확인 대기</div></div><div id="appliedTotals">세션 개입 시간: 확인 대기</div><div id="appliedResponse">실측 차량 반응: 수신 대기</div><small>당시 제어 목표에 반영된 차이입니다. 차량의 실측 반응과 구분합니다.</small></section><div class="panes"><section class="pane"><h2>YOLO 객체 + 주행모델 경로</h2><canvas id="objects" width="526" height="330"></canvas></section><section class="pane"><h2>YOLOP 도로·차선 + 주행모델 경로</h2><canvas id="road" width="526" height="330"></canvas></section></div>
 <div class="legend"><span class="blue">━ 파랑: 기록된 주행모델 경로</span><span class="green">녹색: 객체 상자·주행 가능 도로</span><span class="yellow">노랑: YOLOP 차선</span></div>
 <input id="position" type="range" min="0" max="0" value="0" aria-label="프레임 위치" disabled>
 <div class="cards"><div class="card"><span class="label">기록된 차량·주행모델</span><div id="native">프레임 선택 대기</div></div><div class="card"><span class="label">YOLO 인식·도로 비교</span><div id="perception">프레임 선택 대기</div></div><div class="card"><span class="label">연구 이벤트·검토 지점</span><div id="events">프레임 선택 대기</div></div></div>
@@ -23,7 +23,7 @@
  'use strict';
  const finite=Number.isFinite,fmt=(v,n=3)=>finite(v)?v.toFixed(n):'확인 대기';
  const signed=(v,n)=>finite(v)?(v>0?'+':'')+v.toFixed(n):'확인 대기';
- const reasons={session_not_armed:'보조 세션 꺼짐',native_control_inactive:'주행보조 비활성',native_longitudinal_unavailable:'콤마 종방향 제어 비활성',source_checks_failed:'차량 신호 확인 대기',driver_override:'운전자 개입',stale_request:'인식 결과 유효시간 경과',native_limits_or_no_increment:'기존 제어 한계 또는 추가 보정 불필요',observing:'보정 조건 대기',no_request:'보정 요청 없음',applied_to_control_target:'제어 목표에 반영'};
+ const reasons={session_not_armed:'보조 세션 꺼짐',native_control_inactive:'주행보조 비활성',native_longitudinal_unavailable:'콤마 종방향 제어 비활성',source_checks_failed:'차량 신호 확인 대기',driver_override:'운전자 개입',stale_request:'인식 결과 유효시간 경과',native_limits_or_no_increment:'기존 제어 한계 또는 추가 보정 불필요',observing:'보정 조건 대기',no_request:'보정 요청 없음',applied_to_control_target:'제어 목표에 반영',not_configured:'보조 설정 확인 필요',observation_unavailable:'사용 가능한 인식 결과 수신 대기',stale_or_future_source:'촬영 시각 기준 200ms 초과 또는 시각 불일치',source_frame_unavailable:'원본 카메라·모델 프레임 정합 대기',source_timestamp_mismatch:'원본 촬영 시각 불일치',connection_or_timeout:'콤마 연결 또는 응답 지연',observation_rejected:'인식 결과 검증 거절',observation_upload_timeout:'인식 결과 전송 시간 초과',receiving:'인식 결과 수신 정상'};
  function axis(value,name,elapsed){
   const item=value?.[name],s=item?.sample,scope=name==='lateral'?'lateral_target_after_curvature_limit':'longitudinal_target';
   const fresh=item?.fresh===true&&finite(item.age_ms)&&item.age_ms+elapsed<=750&&item.age_ms>=0;
@@ -40,6 +40,12 @@
   if(lat.known){const s=lat.sample;result.lateral='조향 Δ '+signed(s.deltaValue,7)+' 1/m · 횡가속도 환산 '+signed(s.lateralAccelerationDelta,3)+' m/s²\n기본 '+signed(s.nativeValue,7)+' → 최종 '+signed(s.finalValue,7)+' 1/m · '+(reasons[s.reason]||s.reason)}
   if(lon.known){const s=lon.sample;result.longitudinal='추가 감속 '+fmt(Math.max(0,-s.deltaValue))+' m/s²\n기본 '+signed(s.nativeValue,3)+' → 최종 '+signed(s.finalValue,3)+' m/s² · '+(reasons[s.reason]||s.reason)}
   if(!active&&!requested&&(lat.known||lon.known))result.state='YOLO 추가 반영 없음 · 최신 제어 목표 확인';
+  const input=value?.input, inputFresh=input?.fresh===true&&finite(input.age_ms)&&input.age_ms+elapsed<=1500;
+  result.input='촬영 → 콤마 수신 지연: 측정 대기';
+  if(inputFresh){
+   result.input='최근 촬영 → 콤마 수신 '+(finite(input.source_age_ms)?fmt(input.source_age_ms,0)+'ms':'측정 대기')+' · 허용 200ms · '+(reasons[input.reason]||'인식 결과 확인 대기');
+   if(!active&&!requested&&input.accepted===false)result.state=(input.reason==='connection_or_timeout'?'YOLO 입력 응답 지연 · ':'YOLO 입력 거절 · ')+(reasons[input.reason]||'인식 결과 확인 필요');
+  }else if(!recorded&&input&&!active&&!requested){result.input=reasons[input.reason]||'인식 결과 수신 대기'}
   const summary=[];
   for(const [name,label,unit,n] of [['lateral','조향','1/m',7],['longitudinal','감속','m/s²',3]]){
    const s=ok?value[name]?.sample:null;
@@ -56,13 +62,12 @@
  }
  function render(value,options={}){
   const v=view(value,options),doc=options.document||root.document;if(!doc)return v;
-  for(const [id,key] of [['appliedState','state'],['appliedLateral','lateral'],['appliedLongitudinal','longitudinal'],['appliedTotals','totals'],['appliedResponse','response']]){const e=doc.getElementById(id);if(e)e.textContent=v[key]}
+  for(const [id,key] of [['appliedState','state'],['appliedInput','input'],['appliedLateral','lateral'],['appliedLongitudinal','longitudinal'],['appliedTotals','totals'],['appliedResponse','response']]){const e=doc.getElementById(id);if(e)e.textContent=v[key]}
   const p=doc.getElementById('appliedPanel');if(p)p.dataset.mode=v.mode;
   return v;
  }
  root.SidevisionApplication={view,render};
 })(globalThis);
-
 /* END CONTROL APPLICATION JS */
 const $=id=>document.getElementById(id);let clip=null,index=0,playing=false,timer=null,generation=0,loadGeneration=0,deleting=false;
 const fmt=(v,n=2)=>Number.isFinite(v)?v.toFixed(n):'미기록';

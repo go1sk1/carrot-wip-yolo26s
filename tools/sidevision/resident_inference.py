@@ -139,7 +139,7 @@ class Worker:
                     pass
             return {'protocol': PROTOCOL, 'prepared': self.detector.cooperative_prepared and not bool(self.failed),
                     'available': ready, 'worker_pid': os.getpid(), 'error_reason':self.failed,
-                    'schedule':schedule}, b''
+                    'schedule':schedule,'control_max_fps':10}, b''
         if header.get('action') != 'frame':
             raise ValueError('Unsupported inference request')
         width, height = header.get('width'), header.get('height')
@@ -153,7 +153,10 @@ class Worker:
         now = self.clock()
         if not ready or not 0 <= now - received <= .25 or now < self.next_frame:
             raise GpuDeferred('Waiting for a fresh frame and a primary GPU window')
-        self.next_frame = now + .2  # Aggregate limit, including multiple clients.
+        # Recording stays at 5 Hz. An active, paired assistance session needs
+        # 10 Hz to replenish a 200 ms camera-time lease after transport/inference.
+        # All inference still passes the unchanged primary-priority GPU scheduler.
+        self.next_frame = now + (.1 if header.get('control_observation') is True else .2)
         try:
             result, jpeg = self.detector.process(Pixels(body, width, height), session, received)
         except GpuDeferred:
@@ -172,7 +175,7 @@ class Worker:
             if masks.shape != (2, height, width):
                 raise ValueError('Unexpected segmentation shape')
             packed = np.packbits(masks.reshape(2, -1), axis=1, bitorder='little').tobytes()
-        return {'protocol': PROTOCOL, 'result': result, 'jpeg_bytes': len(jpeg),
+        return {'protocol': PROTOCOL, 'result': result, 'next_frame_at': self.next_frame, 'jpeg_bytes': len(jpeg),
                 'mask_bytes': len(packed)}, jpeg + packed
 
 
@@ -188,6 +191,9 @@ class ResidentDetector:
         self.schedule_state = {}
         self.worker_error = None
         self.reason = '부팅 시 객체인식 모델 준비를 기다립니다.'
+        self.control_observations = False
+        self.next_frame_at = 0.
+        self.control_max_fps = 5
 
     def request(self, header, body=b''):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
@@ -197,6 +203,10 @@ class ResidentDetector:
             reply, data = receive(stream)
         if reply.get('protocol') != PROTOCOL:
             raise ValueError('Unexpected inference protocol')
+        ready_at = reply.get('next_frame_at')
+        now = time.monotonic()
+        if type(ready_at) in (int,float) and math.isfinite(ready_at) and 0 <= ready_at-now <= 1:
+            self.next_frame_at = ready_at
         if reply.get('error'):
             raise GpuDeferred(str(reply['error'])[:300])
         return reply, data
@@ -208,6 +218,7 @@ class ResidentDetector:
             if type(pid) is not int or pid<=0 or type(reply.get('prepared')) is not bool or type(reply.get('available')) is not bool:
                 raise ValueError('Invalid inference status')
             self.worker_pid=pid
+            self.control_max_fps=10 if reply.get('control_max_fps')==10 else 5
             self.schedule_state=reply.get('schedule') if isinstance(reply.get('schedule'),dict) else {}
             self.worker_error=str(reply['error_reason'])[:250] if reply.get('error_reason') else None
             self.cooperative_prepared = reply.get('prepared') is True
@@ -238,7 +249,8 @@ class ResidentDetector:
             raise ValueError('Oversized camera frame')
         try:
             reply, data = self.request({'action': 'frame', 'width': width, 'height': height,
-                'session': session, 'received': timestamp}, pixels.tobytes())
+                'session': session, 'received': timestamp,
+                'control_observation':self.control_observations}, pixels.tobytes())
         except (OSError, ValueError) as error:
             self.available_cached = False
             raise GpuDeferred('Resident inference connection interrupted') from error
@@ -302,7 +314,7 @@ def serve(root):
                     reply, data = worker.handle(header, body)
                     send(stream, reply, data)
                 except (OSError, ValueError, GpuDeferred) as error:
-                    try: send(stream, {'protocol': PROTOCOL, 'error': str(error)[:300]})
+                    try: send(stream, {'protocol': PROTOCOL, 'error': str(error)[:300], 'next_frame_at':worker.next_frame})
                     except OSError: pass
 
 

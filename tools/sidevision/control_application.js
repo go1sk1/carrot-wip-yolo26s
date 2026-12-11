@@ -3,7 +3,7 @@
  'use strict';
  const finite=Number.isFinite,fmt=(v,n=3)=>finite(v)?v.toFixed(n):'확인 대기';
  const signed=(v,n)=>finite(v)?(v>0?'+':'')+v.toFixed(n):'확인 대기';
- const reasons={session_not_armed:'보조 세션 꺼짐',native_control_inactive:'주행보조 비활성',native_longitudinal_unavailable:'콤마 종방향 제어 비활성',source_checks_failed:'차량 신호 확인 대기',driver_override:'운전자 개입',stale_request:'인식 결과 유효시간 경과',native_limits_or_no_increment:'기존 제어 한계 또는 추가 보정 불필요',observing:'보정 조건 대기',no_request:'보정 요청 없음',applied_to_control_target:'제어 목표에 반영'};
+ const reasons={session_not_armed:'보조 세션 꺼짐',native_control_inactive:'주행보조 비활성',native_longitudinal_unavailable:'콤마 종방향 제어 비활성',source_checks_failed:'차량 신호 확인 대기',driver_override:'운전자 개입',stale_request:'인식 결과 유효시간 경과',native_limits_or_no_increment:'기존 제어 한계 또는 추가 보정 불필요',observing:'보정 조건 대기',no_request:'보정 요청 없음',applied_to_control_target:'제어 목표에 반영',not_configured:'보조 설정 확인 필요',observation_unavailable:'사용 가능한 인식 결과 수신 대기',stale_or_future_source:'촬영 시각 기준 200ms 초과 또는 시각 불일치',source_frame_unavailable:'원본 카메라·모델 프레임 정합 대기',source_timestamp_mismatch:'원본 촬영 시각 불일치',connection_or_timeout:'콤마 연결 또는 응답 지연',observation_rejected:'인식 결과 검증 거절',observation_upload_timeout:'인식 결과 전송 시간 초과',receiving:'인식 결과 수신 정상'};
  function axis(value,name,elapsed){
   const item=value?.[name],s=item?.sample,scope=name==='lateral'?'lateral_target_after_curvature_limit':'longitudinal_target';
   const fresh=item?.fresh===true&&finite(item.age_ms)&&item.age_ms+elapsed<=750&&item.age_ms>=0;
@@ -20,6 +20,12 @@
   if(lat.known){const s=lat.sample;result.lateral='조향 Δ '+signed(s.deltaValue,7)+' 1/m · 횡가속도 환산 '+signed(s.lateralAccelerationDelta,3)+' m/s²\n기본 '+signed(s.nativeValue,7)+' → 최종 '+signed(s.finalValue,7)+' 1/m · '+(reasons[s.reason]||s.reason)}
   if(lon.known){const s=lon.sample;result.longitudinal='추가 감속 '+fmt(Math.max(0,-s.deltaValue))+' m/s²\n기본 '+signed(s.nativeValue,3)+' → 최종 '+signed(s.finalValue,3)+' m/s² · '+(reasons[s.reason]||s.reason)}
   if(!active&&!requested&&(lat.known||lon.known))result.state='YOLO 추가 반영 없음 · 최신 제어 목표 확인';
+  const input=value?.input, inputFresh=input?.fresh===true&&finite(input.age_ms)&&input.age_ms+elapsed<=1500;
+  result.input='촬영 → 콤마 수신 지연: 측정 대기';
+  if(inputFresh){
+   result.input='최근 촬영 → 콤마 수신 '+(finite(input.source_age_ms)?fmt(input.source_age_ms,0)+'ms':'측정 대기')+' · 허용 200ms · '+(reasons[input.reason]||'인식 결과 확인 대기');
+   if(!active&&!requested&&input.accepted===false)result.state=(input.reason==='connection_or_timeout'?'YOLO 입력 응답 지연 · ':'YOLO 입력 거절 · ')+(reasons[input.reason]||'인식 결과 확인 필요');
+  }else if(!recorded&&input&&!active&&!requested){result.input=reasons[input.reason]||'인식 결과 수신 대기'}
   const summary=[];
   for(const [name,label,unit,n] of [['lateral','조향','1/m',7],['longitudinal','감속','m/s²',3]]){
    const s=ok?value[name]?.sample:null;
@@ -36,7 +42,7 @@
  }
  function render(value,options={}){
   const v=view(value,options),doc=options.document||root.document;if(!doc)return v;
-  for(const [id,key] of [['appliedState','state'],['appliedLateral','lateral'],['appliedLongitudinal','longitudinal'],['appliedTotals','totals'],['appliedResponse','response']]){const e=doc.getElementById(id);if(e)e.textContent=v[key]}
+  for(const [id,key] of [['appliedState','state'],['appliedInput','input'],['appliedLateral','lateral'],['appliedLongitudinal','longitudinal'],['appliedTotals','totals'],['appliedResponse','response']]){const e=doc.getElementById(id);if(e)e.textContent=v[key]}
   const p=doc.getElementById('appliedPanel');if(p)p.dataset.mode=v.mode;
   return v;
  }
