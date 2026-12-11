@@ -15,7 +15,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m pip install numpy pytest aiohttp pycapnp ruff
+      - run: >-
+          python -m pip install numpy pytest aiohttp pycapnp ruff
+          aiortc==1.15.0 av==17.1.0 aioice==0.10.2 cryptography==50.0.2 pyopenssl==26.4.0
       - name: Ingress, real cereal, native planner routing and revocation
         run: python -m pytest -c /dev/null --noconftest --rootdir=. -q tools/sidevision_track
       - name: Existing turn and cut-in regressions
@@ -29,6 +31,9 @@ jobs:
           python -m compileall -q openpilot/selfdrive/modeld/sidevision_track tools/sidevision_track \
             openpilot/selfdrive/modeld/modeld.py openpilot/selfdrive/controls/controlsd.py \
             openpilot/selfdrive/controls/lib/longitudinal_planner.py \
-            openpilot/selfdrive/carrot/server/features/sidevision_track.py
+            openpilot/selfdrive/carrot/server/features/sidevision_track.py \
+            openpilot/system/webrtc/device/video.py openpilot/system/webrtc/webrtcd.py
           python -m ruff check openpilot/selfdrive/modeld/sidevision_track tools/sidevision_track \
-            openpilot/selfdrive/carrot/server/features/sidevision_track.py
+            openpilot/selfdrive/carrot/server/features/sidevision_track.py \
+            openpilot/system/webrtc/device/video.py openpilot/system/webrtc/webrtcd.py
+
