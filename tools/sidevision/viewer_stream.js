@@ -1,0 +1,65 @@
+/* Latest-only read-only preview. At most one decode and one pending frame. */
+(function(root){
+ 'use strict';
+ function unpack(buffer){
+  if(!(buffer instanceof ArrayBuffer)||buffer.byteLength<5||buffer.byteLength>2359300)throw Error('Invalid preview packet');
+  const size=new DataView(buffer).getUint32(0);
+  if(size<2||size>262144||size+4>buffer.byteLength)throw Error('Invalid preview header');
+  const value=JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,4,size)));
+  if(value.type!=='frame'||!Number.isInteger(value.sequence)||value.sequence<1||!Number.isFinite(value.sent_ms)||!Number.isFinite(value.age_ms))throw Error('Invalid preview metadata');
+  if(!value.fresh||!value.frame||typeof value.frame.session!=='string'||!Number.isInteger(value.frame.width)||!Number.isInteger(value.frame.height)||value.frame.width<1||value.frame.width>2048||value.frame.height<1||value.frame.height>1536)throw Error('Invalid preview frame');
+  const jpeg=buffer.slice(4+size);
+  if(jpeg.byteLength)value.frame.jpeg_blob=new Blob([jpeg],{type:'image/jpeg'});
+  return value;
+ }
+ function connect(mode,{frame,status=()=>{},fallback,now=()=>performance.now(),isCurrent=()=>true}){
+  if(typeof root.WebSocket!=='function'){fallback();return ()=>{}}
+  const url=new URL('/api/preview-stream?mode='+mode,root.location.href);url.protocol=url.protocol==='https:'?'wss:':'ws:';
+  let socket;
+  try{socket=new root.WebSocket(url)}catch{fallback();return ()=>{}}
+  socket.binaryType='arraybuffer';
+  let stopped=false,finished=false,busy=false,pending=null,offset=null,lastMessage=now(),lastPing=0;
+  const ack=value=>{if(socket.readyState===1)socket.send(JSON.stringify({ack:value.sequence}))};
+  function finish(){if(finished)return;finished=true;pending=null;clearInterval(timer);socket.close();if(!stopped&&isCurrent())fallback()}
+  async function drain(){
+   if(busy)return;busy=true;
+   try{
+    while(pending&&!finished&&isCurrent()){
+     const item=pending;pending=null;
+     try{await frame(item.value,item.arrived,()=>!finished&&isCurrent())}finally{ack(item.value)}
+    }
+   }catch{finish()}finally{busy=false}
+  }
+  function ping(){lastPing=now();socket.send(JSON.stringify({ping:lastPing}))}
+  socket.onopen=ping;
+  socket.onmessage=event=>{
+   if(finished||!isCurrent()){stopped=true;finish();return}
+   const arrived=now();lastMessage=arrived;
+   try{
+    if(typeof event.data==='string'){
+     const value=JSON.parse(event.data);
+     if(value.type==='clock'&&value.echo===lastPing&&Number.isFinite(value.server_ms)){
+      // Upper bound on server-minus-client clock offset: conservative age,
+      // without pretending that camera capture and receipt share a clock.
+      offset=value.server_ms-value.echo;
+     }else if(value.type==='status')status(value);
+     return;
+    }
+    const value=unpack(event.data);
+    if(offset===null){ack(value);return}
+    value.transfer_ms=Math.max(0,arrived+offset-value.sent_ms);
+    value.age_ms=Math.max(0,value.age_ms)+value.transfer_ms;
+    if(pending)ack(pending.value);
+    pending={value,arrived};void drain();
+   }catch{finish()}
+  };
+  socket.onerror=finish;socket.onclose=finish;
+  const timer=setInterval(()=>{
+   if(!isCurrent()){stopped=true;finish();return}
+   if(now()-lastMessage>4000){finish();return}
+   if(socket.readyState===1&&now()-lastPing>=2000)ping();
+  },500);
+  return ()=>{stopped=true;finish()};
+ }
+ root.SidevisionStream={unpack,connect};
+})(globalThis);

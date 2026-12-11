@@ -68,6 +68,20 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 .appliedPanel{flex:none;background:#0c1b24;border:1px solid #365665;border-radius:8px;padding:8px 11px;font:12px/1.5 system-ui,sans-serif;color:#c9dce6;font-variant-numeric:tabular-nums}.appliedPanel strong{color:#a5c8dc;font-size:13px}.appliedPanel[data-mode=applied]{border-color:#69dba4;background:#102c25}.appliedPanel[data-mode=applied] strong{color:#a0ffd1}.appliedPanel[data-mode=requested]{border-color:#d7b66c}.appliedGrid{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;margin:3px 0}.appliedGrid>div{white-space:pre-line;overflow-wrap:anywhere}.appliedPanel small{display:block;color:#8ca9b8;font-size:10px}.appliedPanel #appliedTotals,.appliedPanel #appliedResponse{color:#aac3d2;font-size:11px}.appliedPanel #appliedResponse{display:inline}.appliedPanel #appliedTotals{overflow-wrap:anywhere}@media(max-width:600px){.appliedPanel{font-size:11px;padding:6px 8px}.appliedPanel strong{font-size:12px}.appliedGrid{gap:6px}}@media(max-height:420px){.appliedPanel{padding:4px 8px;font-size:10px;line-height:1.3}.appliedPanel strong{font-size:11px}.appliedPanel #appliedTotals,.appliedPanel #appliedResponse{font-size:10px}.appliedPanel small{font-size:9px}}
 
 /* END CONTROL APPLICATION CSS */
+/* Live text never changes the video geometry, including stale/active transitions. */
+#viewerShell>#appliedPanel{height:150px;min-height:150px;overflow:hidden;contain:layout}
+#viewerShell>#appliedPanel>strong{display:inline-block;max-width:calc(100% - 100px);height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:top}
+#viewerShell .appliedGrid{height:38px;min-height:38px;overflow:hidden;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+#viewerShell .appliedGrid>div{height:38px;white-space:pre;overflow:auto}
+#viewerShell #appliedTotals{height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#viewerShell #appliedResponse{display:block;height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#viewerShell .appliedPanel small{height:28px;overflow:hidden}
+#screen{grid-template-rows:minmax(0,1fr)}.viewPane{min-height:0}
+#viewerShell #statusBar{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:18px 18px;height:44px;min-height:44px;gap:2px 12px;overflow:hidden;font-variant-numeric:tabular-nums}
+#statusBar>span{white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis;min-width:0}
+#statusBar #simulation:empty{display:none}#statusBar #simulation{position:absolute;right:14px;top:60px}
+@media(max-width:600px){#viewerShell>#appliedPanel{height:144px;min-height:144px}#viewerShell #statusBar{grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(4,16px);height:72px;min-height:72px}}
+@media(max-height:420px){#viewerShell>#appliedPanel{height:114px;min-height:114px}#viewerShell>#appliedPanel>strong{height:16px}#viewerShell .appliedGrid,#viewerShell .appliedGrid>div{height:28px;min-height:28px}#viewerShell #appliedTotals,#viewerShell #appliedResponse{height:14px}#viewerShell .appliedPanel small{height:23px}}
 </style></head>
 <body><main id="viewerShell">
 <header id="toolbar"><h1>젯슨 객체인식</h1><nav aria-label="화면 조작"><button id="fullscreen" type="button" aria-pressed="false">전체 화면</button><button id="openSettings" type="button" aria-controls="management" aria-expanded="false">설정<span id="updateNotice" hidden>새 버전</span></button></nav></header>
@@ -145,14 +159,82 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 })(globalThis);
 
 /* END CONTROL APPLICATION JS */
-const UI_VERSION='2026.12.11.4';
+/* BEGIN PREVIEW STREAM JS */
+/* Latest-only read-only preview. At most one decode and one pending frame. */
+(function(root){
+ 'use strict';
+ function unpack(buffer){
+  if(!(buffer instanceof ArrayBuffer)||buffer.byteLength<5||buffer.byteLength>2359300)throw Error('Invalid preview packet');
+  const size=new DataView(buffer).getUint32(0);
+  if(size<2||size>262144||size+4>buffer.byteLength)throw Error('Invalid preview header');
+  const value=JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,4,size)));
+  if(value.type!=='frame'||!Number.isInteger(value.sequence)||value.sequence<1||!Number.isFinite(value.sent_ms)||!Number.isFinite(value.age_ms))throw Error('Invalid preview metadata');
+  if(!value.fresh||!value.frame||typeof value.frame.session!=='string'||!Number.isInteger(value.frame.width)||!Number.isInteger(value.frame.height)||value.frame.width<1||value.frame.width>2048||value.frame.height<1||value.frame.height>1536)throw Error('Invalid preview frame');
+  const jpeg=buffer.slice(4+size);
+  if(jpeg.byteLength)value.frame.jpeg_blob=new Blob([jpeg],{type:'image/jpeg'});
+  return value;
+ }
+ function connect(mode,{frame,status=()=>{},fallback,now=()=>performance.now(),isCurrent=()=>true}){
+  if(typeof root.WebSocket!=='function'){fallback();return ()=>{}}
+  const url=new URL('/api/preview-stream?mode='+mode,root.location.href);url.protocol=url.protocol==='https:'?'wss:':'ws:';
+  let socket;
+  try{socket=new root.WebSocket(url)}catch{fallback();return ()=>{}}
+  socket.binaryType='arraybuffer';
+  let stopped=false,finished=false,busy=false,pending=null,offset=null,lastMessage=now(),lastPing=0;
+  const ack=value=>{if(socket.readyState===1)socket.send(JSON.stringify({ack:value.sequence}))};
+  function finish(){if(finished)return;finished=true;pending=null;clearInterval(timer);socket.close();if(!stopped&&isCurrent())fallback()}
+  async function drain(){
+   if(busy)return;busy=true;
+   try{
+    while(pending&&!finished&&isCurrent()){
+     const item=pending;pending=null;
+     try{await frame(item.value,item.arrived,()=>!finished&&isCurrent())}finally{ack(item.value)}
+    }
+   }catch{finish()}finally{busy=false}
+  }
+  function ping(){lastPing=now();socket.send(JSON.stringify({ping:lastPing}))}
+  socket.onopen=ping;
+  socket.onmessage=event=>{
+   if(finished||!isCurrent()){stopped=true;finish();return}
+   const arrived=now();lastMessage=arrived;
+   try{
+    if(typeof event.data==='string'){
+     const value=JSON.parse(event.data);
+     if(value.type==='clock'&&value.echo===lastPing&&Number.isFinite(value.server_ms)){
+      // Upper bound on server-minus-client clock offset: conservative age,
+      // without pretending that camera capture and receipt share a clock.
+      offset=value.server_ms-value.echo;
+     }else if(value.type==='status')status(value);
+     return;
+    }
+    const value=unpack(event.data);
+    if(offset===null){ack(value);return}
+    value.transfer_ms=Math.max(0,arrived+offset-value.sent_ms);
+    value.age_ms=Math.max(0,value.age_ms)+value.transfer_ms;
+    if(pending)ack(pending.value);
+    pending={value,arrived};void drain();
+   }catch{finish()}
+  };
+  socket.onerror=finish;socket.onclose=finish;
+  const timer=setInterval(()=>{
+   if(!isCurrent()){stopped=true;finish();return}
+   if(now()-lastMessage>4000){finish();return}
+   if(socket.readyState===1&&now()-lastPing>=2000)ping();
+  },500);
+  return ()=>{stopped=true;finish()};
+ }
+ root.SidevisionStream={unpack,connect};
+})(globalThis);
+
+/* END PREVIEW STREAM JS */
+const UI_VERSION='2026.12.11.5';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d'),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('viewerVersion').textContent=UI_VERSION;
 const states={starting:'인식 준비 중',receiving:'객체인식',camera_waiting:'카메라 대기 중',vision_disabled:'Carrot Vision 꺼짐',driving_model_priority:'주행모델 처리 대기 중',connecting:'콤마 영상 연결 중',connection_waiting:'콤마 재연결 중',stream_busy:'콤마 영상 사용 중',stopped:'인식 서비스 종료',failed:'인식 서비스 확인 필요',storage_limit:'기록 저장 공간 확인 필요'};
 let generation=0,deadline=0,hasImage=false,lastFrameKey=null,lastImageAt=null,heldReason='',networkConnected=true,fullWindow=false,reloading=false;
 let recognitionKey=null,recognitionUntil=0,overlayRecord=null,overlayImages={},overlayBusy=false;
 const roadCanvas=$('roadCanvas'),roadCtx=roadCanvas.getContext('2d'),roadOverlay=$('roadOverlay'),roadBoxes=roadOverlay.getContext('2d');
-let renderedAt=[],lastResultMs=null,lastTransferMs=null;
+let renderedAt=[],recognitionAt=[],lastTextAt=0;
 try{sessionStorage.removeItem('jetson-view-code')}catch{}
 if(location.hash)history.replaceState(null,'',location.pathname);
 function renderHardware(h){
@@ -227,7 +309,13 @@ function blank(title,description){
  if(hasImage){renderContinuity();return}
  $('empty').hidden=false;$('emptyTitle').textContent=title;$('emptyDetail').textContent=description;
 }
-function start(){const mine=++generation;poll(mine);pollRecognition(mine)}
+let stopVideo=()=>{},stopRecognition=()=>{};
+function start(){
+ stopVideo();stopRecognition();const mine=++generation;
+ const isCurrent=()=>mine===generation;
+ stopVideo=SidevisionStream.connect('video',{isCurrent,frame:async(data,arrived,current)=>{networkConnected=true;await draw(data,mine,arrived,current)},fallback:()=>poll(mine)});
+ stopRecognition=SidevisionStream.connect('overlays',{isCurrent,frame:(data,arrived,current)=>drawRecognition(data,mine,arrived,current),fallback:()=>pollRecognition(mine)});
+}
 for(const id of ['showRoad','showLane']){
  try{$(id).checked=localStorage.getItem('jetson-'+id)!=='false'}catch{}
  $(id).addEventListener('change',()=>{
@@ -258,7 +346,7 @@ function paintOverlays(){
  paintNativePath(boxes,f,w,h);paintNativePath(roadBoxes,f,w,h);
  overlay.hidden=false;roadOverlay.hidden=false;overlay.style.opacity='1';roadOverlay.style.opacity='1';
 }
-async function drawRecognition(data,mine,arrived){
+async function drawRecognition(data,mine,arrived,current=()=>true){
  if(data.unchanged)return;
  const f=data.frame,age=(data.age_ms??Infinity);
  if(!data.fresh||!f||age>=750)return; // The expiry clock fades only overlays.
@@ -268,26 +356,40 @@ async function drawRecognition(data,mine,arrived){
   const encoded=f.road_layers?.[name];if(!encoded)continue;
   try{const image=new Image();image.src='data:image/png;base64,'+encoded;await image.decode();images[name]=image}catch{}
  }
- if(mine!==generation||performance.now()-arrived+age>=750)return;
+ if(mine!==generation||!current()||performance.now()-arrived+age>=750)return;
  recognitionKey=key;overlayImages=images;overlayRecord={frame:f,arrived,age};recognitionUntil=arrived+Math.max(0,750-age);paintOverlays();
+ const now=performance.now();recognitionAt=recognitionAt.filter(t=>now-t<2000);recognitionAt.push(now);
+ const hz=recognitionAt.length>1?(recognitionAt.length-1)*1000/Math.max(1,now-recognitionAt[0]):0;
  $('objects').replaceChildren(...(f.detections||[]).slice(0,20).map(d=>{const li=document.createElement('li');li.textContent=d.label+' '+Math.round(d.confidence*100)+'%';return li}));
  const native=f.native_comparison,a=native?.native_action;
- $('decision').textContent=(native?.available&&a?(native.driving_model?.name||'주행 모델')+' 원본 가속 '+Number(a.desiredAcceleration).toFixed(2)+'m/s² · 곡률 '+Number(a.desiredCurvature).toFixed(5)+'/m · ':'')+'인식 '+Math.round(f.processing_ms||0)+'ms · 수신→결과 '+Math.round(f.receive_to_result_ms||0)+'ms · 이전 프레임 결과 표시';syncScreenDetails();
+ $('decision').textContent=(native?.available&&a?(native.driving_model?.name||'주행 모델')+' 원본 가속 '+Number(a.desiredAcceleration).toFixed(2)+'m/s² · 곡률 '+Number(a.desiredCurvature).toFixed(5)+'/m · ':'')+'인식 '+Math.round(f.processing_ms||0)+'ms · 수신→결과 '+Math.round(f.receive_to_result_ms||0)+'ms · 인식 갱신 '+hz.toFixed(1)+'Hz · 이전 프레임 결과 표시';syncScreenDetails();
 }
-async function draw(data,mine,arrived){
+async function decodeVideo(f){
+ if(f.jpeg_blob){
+  if(typeof createImageBitmap==='function')return createImageBitmap(f.jpeg_blob);
+  const url=URL.createObjectURL(f.jpeg_blob);
+  try{const image=new Image();image.src=url;await image.decode();return image}finally{URL.revokeObjectURL(url)}
+ }
+ const image=new Image();image.src='data:image/jpeg;base64,'+f.jpeg;await image.decode();return image;
+}
+async function draw(data,mine,arrived,current=()=>true){
  if(data.unchanged){renderContinuity();return}
  const f=data.frame;if(!data.fresh||!f){renderContinuity();return}
  const key=f.session+':'+f.index;if(key===lastFrameKey)return;
- const image=new Image();image.src='data:image/jpeg;base64,'+f.jpeg;await image.decode();if(mine!==generation)return;
+ const image=await decodeVideo(f);if(mine!==generation||!current()){image.close?.();return}
  const width=Math.min(f.width,960),height=Math.round(f.height*width/f.width);
  // Decode once; update both permanent canvases in the same browser task.
  sizeCanvas(canvas,width,height);sizeCanvas(roadCanvas,width,height);
  ctx.drawImage(image,0,0,width,height);roadCtx.drawImage(image,0,0,width,height);
+ image.close?.();
  canvas.hidden=false;roadCanvas.hidden=false;hasImage=true;$('empty').hidden=true;
  lastFrameKey=key;lastImageAt=arrived-Math.max(0,data.age_ms||0);heldReason='';
  const now=performance.now();renderedAt=renderedAt.filter(t=>now-t<2000);renderedAt.push(now);
- $('detail').textContent='영상 준비 '+Math.round(f.receive_to_preview_ms||0)+'ms · 통신 약 '+Math.round(data.transfer_ms||0)+'ms · 촬영→수신 미측정';
- paintOverlays();syncScreenDetails();renderContinuity();
+ if(now-lastTextAt>=250){
+  $('detail').textContent=(Number.isFinite(f.source_fps)?'입력 '+f.source_fps.toFixed(1)+'fps · ':'')+'영상 준비 '+Math.round(f.receive_to_preview_ms||0)+'ms · 통신 약 '+Math.round(data.transfer_ms||0)+'ms · 촬영→수신 미측정';
+  lastTextAt=now;syncScreenDetails();
+ }
+ paintOverlays();renderContinuity();
 }
 
 function renderTrial(t){
@@ -326,6 +428,12 @@ async function pollRecognition(mine){
  }
 }
 setInterval(renderContinuity,100);
+let previewStatusBusy=false;
+async function previewStatus(){
+ if(previewStatusBusy)return;previewStatusBusy=true;
+ try{const r=await fetch('/api/preview-status',{cache:'no-store',signal:AbortSignal.timeout(2500)});if(!r.ok)throw Error();const data=await r.json();renderHardware(data.hardware);renderCommaHardware(data.comma_hardware);renderTrial(data.trial_capture);$('simulation').textContent=data.simulation?'시험 영상':''}catch{renderCommaHardware(null)}finally{previewStatusBusy=false}
+}
+setInterval(previewStatus,2000);void previewStatus();
 
 function nativeFullscreen(){return document.fullscreenElement||document.webkitFullscreenElement}
 function refreshFullscreen(){

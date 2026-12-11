@@ -15,6 +15,7 @@ class Preview:
         self.clock = clock
         self.frame = None
         self.video = None
+        self.video_jpeg = b''
         self.last_requested = 0
         self.published_at = None
         self.changed = asyncio.Event()
@@ -55,7 +56,8 @@ class Preview:
 
     def publish_video(self, record, jpeg):
         if len(jpeg)>2*1024*1024:return
-        self.video={**record,'jpeg':base64.b64encode(jpeg).decode('ascii')}
+        self.video={**record,'jpeg':None}
+        self.video_jpeg=jpeg
         self.video_changed.set();self.video_changed=asyncio.Event()
         self.changed.set();self.changed=asyncio.Event()
 
@@ -77,7 +79,7 @@ class Preview:
             value['recognition']={**recognition,'jpeg':None,'road_layers':None}
         return value
 
-    def snapshot(self, state, mode='live'):
+    def snapshot(self, state, mode='live', *, binary=False):
         now=self.clock()
         def fresh(frame):
             return (state['session'] is not None and frame is not None and frame['session']==state['session']
@@ -88,6 +90,8 @@ class Preview:
         if mode=='overlays' and frame is not None:frame={**frame,'jpeg':None}
         allowed=state['state'] in ('receiving','driving_model_priority','connecting','camera_waiting')
         valid=allowed and fresh(frame)
+        if valid and live and not binary:
+            frame={**frame,'jpeg':base64.b64encode(self.video_jpeg).decode('ascii')}
         return {'state':state['state'],'simulation':state.get('simulation',False),
                 'trial_capture':state.get('trial_capture',{'enabled':False}),
                 'reason':str(state.get('reason',''))[:300],'fresh':bool(valid),
@@ -125,7 +129,7 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
             'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
             'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
             'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; "
-                                      "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                                      "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
                                       "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
         })
         return response
@@ -148,6 +152,16 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
     app = web.Application(middlewares=[headers], client_max_size=4096)
     app.router.add_get('/', page)
     app.router.add_get('/api/frame', snapshot)
+    from .viewer_stream import add_routes as add_stream_routes
+    add_stream_routes(app,preview,status)
+
+    async def preview_status(request):
+        value=dict(status())
+        value.pop('session',None)
+        value['hardware']={**hardware,'age_ms':round((time.monotonic()-hardware['sampled_monotonic_s'])*1000)} if hardware else {}
+        value['comma_hardware']=comma_display(comma_hardware,time.monotonic())
+        return web.json_response(value)
+    app.router.add_get('/api/preview-status',preview_status)
     if cutin is not None:
         from .app_update_ui import same_origin
         async def cutin_status(request):
