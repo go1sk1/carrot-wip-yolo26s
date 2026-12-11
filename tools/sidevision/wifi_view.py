@@ -130,7 +130,7 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
             'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
             'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; "
                                       "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
-                                      "connect-src 'self' https://api.github.com; frame-ancestors 'none'; base-uri 'none'",
+                                      "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
         })
         return response
 
