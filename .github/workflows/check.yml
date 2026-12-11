@@ -25,6 +25,7 @@ jobs:
         run: >-
           python -m unittest
           tools.sidevision.test_wifi_view tools.sidevision.test_preview_latency
+          tools.sidevision.test_github_diagnostics
           tools.sidevision.test_viewer_stream tools.sidevision.test_viewer_video
           tools.sidevision.test_image_path tools.sidevision.test_live_protocol tools.sidevision.test_viewer_diagnostics
           tools.sidevision.test_track_bridge tools.sidevision.test_app_update_ui tools.sidevision.test_app_updater
@@ -34,6 +35,7 @@ jobs:
       - name: Verify browser stream, controls and replay behavior
         run: |
           node tools/sidevision/test_viewer_stream.js
+          node tools/sidevision/test_github_diagnostics.js
           node tools/sidevision/test_viewer_page.js
           node tools/sidevision/test_control_application.js
           node tools/sidevision/test_track_page.js

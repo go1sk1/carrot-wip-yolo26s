@@ -105,7 +105,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 <section class="panel"><label class="option"><input type="checkbox" id="showRoad" checked>도로 영역 표시 · 녹색</label><label class="option"><input type="checkbox" id="showLane" checked>차선 표시 · 노란색</label><label class="option"><input type="checkbox" id="showScreenDetails" checked>왼쪽 인식 상세 표시</label><label class="option"><input type="checkbox" id="cutinEnabled" disabled>끼어들기 관찰 (연구용)</label><p id="cutinStatus" class="note">화면과 로그만 사용하며 주행 제어에는 반영되지 않습니다.</p><label class="option"><input type="checkbox" id="automaticUpdates" checked>인터넷 연결 시 자동 업데이트</label><p id="automaticDetail" role="status">다운로드 후 정차·주행보조 해제 상태에서 자동 적용합니다. 적용할 때 인식 화면이 잠시 재연결됩니다.</p></section>
 <section class="panel" id="recognitionDetails"><strong>인식 상세</strong><p id="detail">영상 대기 중</p><ul id="objects"></ul><div id="decision">결합 판단 비교: 영상 대기 중</div></section>
 <section class="panel" id="storagePolicyPanel"><strong>주행 기록 저장 공간</strong><label class="option"><input type="checkbox" id="deleteAfterUsb" disabled>USB 복사 검증 후 젯슨 원본 삭제</label><label class="option"><input type="checkbox" id="deleteOldest" disabled>여유 공간 부족 시 오래된 완료 기록부터 삭제</label><p id="storagePolicyState" class="note">저장 공간 확인 중</p><p class="note">저장 중인 파일과 실행 모델은 보존합니다. 오래된 기록 자동 정리는 USB 복사 여부와 관계없이 동작하며, USB의 사본은 자동 삭제하지 않습니다.</p></section><section class="panel" id="trialPanel"><strong>주행 모델 시험 기록 · 원본 판단 보존</strong><p id="trialState">기록 상태 확인 중</p><p id="trialCount">영상·로그는 검토 후 학습에 사용합니다.</p><a href="/replay" target="_blank" rel="noopener">저장된 주행 영상·YOLO·모델 경로 비교 재생</a></section>
-<details id="diagnosticPanel" class="panel"><summary>인식 대기 원인 · 진단 정보</summary><pre id="diagnosticText">진단 정보를 확인합니다.</pre><button id="refreshDiagnostic" type="button">진단 새로고침</button><button id="saveDiagnostic" type="button" disabled>진단 파일 저장</button></details>
+<details id="diagnosticPanel" class="panel"><summary>인식 대기 원인 · 진단 정보</summary><pre id="diagnosticText">진단 정보를 확인합니다.</pre><button id="refreshDiagnostic" type="button">진단 새로고침</button><button id="saveDiagnostic" type="button" disabled>진단 파일 저장</button><button id="submitDiagnostic" type="button" disabled>GitHub로 접수</button><p id="reportStatus" role="status" aria-live="polite">접수 설정 확인 중</p><a id="reportIssue" hidden target="_blank" rel="noopener">접수 내용 보기</a> <a id="reportFile" hidden href="/api/diagnostic-report/file" download>전송 진단 파일 저장</a><p class="note">go1sk1/carrot-wip-yolo26s에 진단파일과 이슈를 등록합니다. 저장소의 공개 범위를 따릅니다. 최근 완료 시험 기록 3개의 판단 데이터(각 최대 20프레임)를 포함하며 영상과 원본 rlog는 제외합니다.</p></details>
 <p class="note">파랑 선은 같은 인식 프레임의 주행모델 경로입니다. 녹색 도로·노란 차선은 YOLOP입니다. 동승자 또는 정차 상태에서 확인해 주세요. 프레임이 늦어지면 마지막 영상을 유지하며 오래된 인식 박스는 지웁니다. 화면 버전 <span id="viewerVersion"></span>. 진단 정보는 5분마다 기존 SSD 진단 기록에 전달되며 USB 진단 ZIP에도 포함됩니다.</p>
 </div></section></div>
 </main>
@@ -508,7 +508,36 @@ async function diagnosticStatus(){
 }
 $('diagnosticPanel').addEventListener('toggle',()=>{if($('diagnosticPanel').open)diagnosticStatus()});
 $('refreshDiagnostic').addEventListener('click',diagnosticStatus);
-$('saveDiagnostic').addEventListener('click',()=>{if(!lastDiagnostic)return;const url=URL.createObjectURL(new Blob([JSON.stringify(lastDiagnostic,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='jetson-diagnostics-'+lastDiagnostic.observer_pid+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});
+$('saveDiagnostic').addEventListener('click',()=>{const a=document.createElement('a');a.href='/api/diagnostic-report/export';a.download='jetson-diagnostics.json';a.click()});
+let reportState=null,reportRequestBusy=false,pendingReportId=null;
+function renderReport(d){
+ reportState=d;const busy=d.busy||reportRequestBusy;
+ $('submitDiagnostic').disabled=busy||!d.configured;
+ $('submitDiagnostic').textContent=d.state&&d.state!=='complete'?'기존 접수 재시도':'GitHub로 접수';
+ $('reportFile').hidden=!d.request_id;
+ $('reportIssue').hidden=d.state!=='complete';
+ if(d.state==='complete'){
+  $('reportStatus').textContent='접수 완료 · 접수번호 #'+d.number;
+  $('reportIssue').href='https://github.com/go1sk1/carrot-wip-yolo26s/issues/'+d.number;
+  pendingReportId=null;
+ }else if(busy)$('reportStatus').textContent='진단 파일 업로드·GitHub 접수 처리 중…';
+ else if(!d.configured)$('reportStatus').textContent='GitHub 접수 인증 설정이 필요합니다. 진단 파일 저장은 사용할 수 있습니다.';
+ else $('reportStatus').textContent=d.error||'진단 파일을 바로 GitHub로 보낼 수 있습니다.';
+}
+async function reportStatus(){
+ try{const r=await fetch('/api/diagnostic-report',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(!r.ok)throw Error();renderReport(await r.json())}
+ catch{$('reportStatus').textContent='접수 상태 연결 실패 · 재연결 후 기존 접수를 확인합니다.';$('submitDiagnostic').disabled=true}
+}
+$('submitDiagnostic').addEventListener('click',async()=>{
+ if(reportRequestBusy||!reportState?.configured||reportState.busy)return;
+ const id=reportState.request_id&&reportState.state!=='complete'?reportState.request_id:
+  pendingReportId||(pendingReportId=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''));
+ reportRequestBusy=true;renderReport(reportState);
+ try{const r=await fetch('/api/diagnostic-report',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({request_id:id}),signal:AbortSignal.timeout(20000)});const d=await r.json();if(!r.ok)throw Error(d.error||'접수 요청 실패');renderReport(d)}
+ catch(e){$('reportStatus').textContent=e.message}
+ finally{reportRequestBusy=false;await reportStatus()}
+});
+reportStatus();setInterval(()=>{if($('diagnosticPanel').open||reportState?.busy)reportStatus()},3000);
 let updateVersion=null,updateBusy=false,setupBusy=false,lastSetup=null;
 let lastProgress=null,progressArrived=0,progressConnected=true,rebootPending=null,shutdownPending=null,powerRequestBusy=false;
 let updateActionNotice=null,lastUpdateOperationKey=null;

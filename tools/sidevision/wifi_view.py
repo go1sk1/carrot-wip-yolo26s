@@ -239,6 +239,9 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
     async def diagnostic_status(request):
         return web.json_response(await collect_diagnostics(), dumps=lambda data: json.dumps(data, ensure_ascii=False, allow_nan=False))
     app.router.add_get('/api/diagnostics', diagnostic_status)
+    if installation_root is not None:
+        from .github_diagnostics import add_routes as add_report_routes
+        add_report_routes(app, installation_root, collect_diagnostics)
     async def monitoring_lifecycle(app):
         from .viewer_monitor import HardwareSampler, periodic_snapshots
         sampler = HardwareSampler()
