@@ -113,7 +113,11 @@ class Detector:
             self.brightness = None
         begin = time.monotonic()
         pixels = frame.to_ndarray(format='bgr24')
-        _, transform = prepare(pixels, self.meta['imgsz'], out=self.engine.host_input('images'))
+        # A per-frame cache shares identical detector/road resizes, never pixels
+        # from another frame. Different input shapes retain separate resizes.
+        resize_cache = {}
+        _, transform = prepare(pixels, self.meta['imgsz'], out=self.engine.host_input('images'),
+                               resize_cache=resize_cache)
         before_infer = time.monotonic()
         output = next(iter(self.infer(self.engine,.008).values()))
         inference_ms = (time.monotonic()-before_infer)*1000
@@ -123,7 +127,8 @@ class Detector:
         perception_features = None
         if getattr(self.args, 'road_engine', None):
             from .road import prepare as road_prepare, decode as road_decode
-            _, road_transform = road_prepare(pixels, 'yolop', out=self.road_engine.host_input('images'))
+            _, road_transform = road_prepare(pixels, 'yolop', out=self.road_engine.host_input('images'),
+                                             resize_cache=resize_cache)
             road_outputs = self.infer(self.road_engine,.010)
             masks = road_decode(road_outputs['road'],road_outputs['lane'],road_transform,'yolop')
         tracked = self.tracker.update(filtered, timestamp)
@@ -506,19 +511,29 @@ class Observer:
     async def offer_early_control_observation(self,result,session,rtp,received,cycle_start):
         """Resolve camera identity on the event loop; never guess a source frame."""
         now=time.monotonic()
-        if (self.stop.is_set() or session != self.session_id or not 0 <= now-received <= .5
-                or not self.control_observations_active()):
-            return False
-        fid=self.sync.frame_id(rtp,now)
-        stamp=getattr(self.sync,'source_timestamp',lambda *_:None)(rtp,now)
-        if type(fid) is not int or type(stamp) is not int:
-            return False  # Old peers/missing mapping retain the validated final-result path.
+        sync_started=now
+        until=min(received+.20,now+.020)
+        while True:
+            now=time.monotonic()
+            if (self.stop.is_set() or session != self.session_id or not 0 <= now-received <= .5
+                    or not self.control_observations_active()):
+                return False
+            fid=self.sync.frame_id(rtp,now)
+            stamp=getattr(self.sync,'source_timestamp',lambda *_:None)(rtp,now)
+            if type(fid) is int and type(stamp) is int:
+                break
+            if type(fid) is int or now >= until:
+                return False  # Legacy peers/missing mapping retain final-result validation.
+            # CVF2 describes the previous video frame. Fast inference can beat
+            # that mapping by a few ms; wait briefly without waiting for JPEG.
+            await asyncio.sleep(.001)
         record={**result,'type':'frame','session':session,'received_monotonic_s':received,
                 'source_frame_id':fid,'source_timestamp_eof_ns':stamp,'rtp_timestamp':rtp,
                 'route_id':self.route_id,'source_segment_index':self.source_segment_index,
                 'receive_to_result_ms':(now-received)*1000,
                 'observation_timing':{'frame_queue_ms':max(0.,(cycle_start-received)*1000),
-                    'detector_round_trip_ms':(now-cycle_start)*1000,'frame_sync_wait_ms':0.}}
+                    'detector_round_trip_ms':(sync_started-cycle_start)*1000,
+                    'frame_sync_wait_ms':(now-sync_started)*1000}}
         try:
             return bool(await self.offer_control_observation(record,None))
         except (OSError,ValueError,TypeError,KeyError):

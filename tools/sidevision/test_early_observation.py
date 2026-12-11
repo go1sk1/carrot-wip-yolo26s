@@ -147,6 +147,36 @@ class SocketTests(unittest.TestCase):
 
 
 class ObserverTests(unittest.IsolatedAsyncioTestCase):
+    async def test_early_result_waits_briefly_for_its_own_next_frame_mapping(self):
+        obj=live.Observer.__new__(live.Observer);obj.stop=asyncio.Event();obj.session_id='camera'
+        obj.control_observations_active=lambda:True;obj.sync=live_protocol.FrameSync()
+        obj.route_id=None;obj.source_segment_index=0;offered=[]
+        async def offer(row,masks):offered.append(row);return True
+        obj.offer_control_observation=offer
+        async def mapping():
+            await asyncio.sleep(.004)
+            obj.sync.add(struct.pack('>4sIIQ',b'CVF2',100,100,123456789),time.monotonic())
+        producer=asyncio.create_task(mapping())
+        value,_=result();now=time.monotonic()
+        try:
+            self.assertTrue(await obj.offer_early_control_observation(compact(value),'camera',100,now,now))
+        finally:await producer
+        self.assertEqual(len(offered),1)
+        self.assertEqual(offered[0]['source_frame_id'],100)
+        self.assertEqual(offered[0]['source_timestamp_eof_ns'],123456789)
+        self.assertGreater(offered[0]['observation_timing']['frame_sync_wait_ms'],0)
+
+    async def test_session_change_during_mapping_wait_never_sends_input(self):
+        obj=live.Observer.__new__(live.Observer);obj.stop=asyncio.Event();obj.session_id='camera'
+        obj.control_observations_active=lambda:True;obj.sync=live_protocol.FrameSync()
+        async def reconnect():
+            await asyncio.sleep(.002)
+            obj.session_id='new-camera'
+            obj.sync.add(struct.pack('>4sIIQ',b'CVF2',100,100,123456789),time.monotonic())
+        producer=asyncio.create_task(reconnect());value,_=result();now=time.monotonic()
+        try:self.assertFalse(await obj.offer_early_control_observation(compact(value),'camera',100,now,now))
+        finally:await producer
+
     async def test_early_offer_uses_exact_source_and_does_not_duplicate_final_result(self):
         events=[];offered=[]
         async def prepare(obj,_):

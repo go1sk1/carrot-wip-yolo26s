@@ -20,20 +20,26 @@ from .profile import load_profile, filter_detections
 _PIXELS = np.arange(256, dtype=np.float32) / np.float32(255)
 
 
-def prepare(frame, size, out=None):
+def prepare(frame, size, out=None, resize_cache=None):
+    """Normalize detector input; an optional resize cache belongs to this frame only."""
     h, w = frame.shape[:2]
     ratio = min(size / h, size / w)
     nw, nh = round(w * ratio), round(h * ratio)
     left, top = round((size - nw) / 2 - .1), round((size - nh) / 2 - .1)
-    resized = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    resized = None if resize_cache is None else resize_cache.get((nw, nh))
+    if resized is None:
+        resized = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_LINEAR)
+        if resize_cache is not None:
+            resize_cache[(nw, nh)] = resized
     padded = cv2.copyMakeBorder(resized, top, size-nh-top, left, size-nw-left,
                                cv2.BORDER_CONSTANT, value=(114, 114, 114))
     tensor = np.empty((1, 3, size, size), np.float32) if out is None else out
     if tensor.shape != (1, 3, size, size) or tensor.dtype != np.float32 or not tensor.flags.c_contiguous or not tensor.flags.writeable:
         raise ValueError('Expected writable contiguous float32 detector input')
-    # Fixed uint8 normalization can be looked up exactly, without repeated
-    # floating-point passes. The live caller supplies its pinned input buffer.
-    np.copyto(tensor[0], cv2.LUT(padded, _PIXELS)[:, :, ::-1].transpose(2, 0, 1))
+    # Split bytes first, then normalize directly into each pinned RGB plane.
+    # This avoids an interleaved float image and strided writes to GPU host memory.
+    for channel, destination in zip(reversed(cv2.split(padded)), tensor[0]):
+        cv2.LUT(channel, _PIXELS, dst=destination)
     return tensor, (ratio, left, top, w, h)
 
 

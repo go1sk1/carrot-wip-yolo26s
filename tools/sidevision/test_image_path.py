@@ -1,5 +1,6 @@
 """Recognition-preserving image path regressions for CPU latency changes."""
 import unittest
+from unittest.mock import patch
 import cv2
 import numpy as np
 
@@ -7,6 +8,43 @@ from . import native_trt,road
 
 
 class ImagePathTests(unittest.TestCase):
+    def test_resize_reuse_is_exact_and_separate_for_different_input_shapes(self):
+        rng=np.random.default_rng(79)
+        for width,height in ((1928,1208),(641,417),(640,640),(73,129)):
+            image=rng.integers(0,256,(height,width,3),dtype=np.uint8)
+            expected_detector,expected_transform=native_trt.prepare(image,640)
+            expected_road,expected_road_transform=road.prepare(image,'yolop')
+            with patch.object(cv2,'resize',wraps=cv2.resize) as resize:
+                cache={}
+                detector,transform=native_trt.prepare(image,640,resize_cache=cache)
+                road_input,road_transform=road.prepare(image,'yolop',resize_cache=cache)
+            np.testing.assert_array_equal(detector,expected_detector)
+            np.testing.assert_array_equal(road_input,expected_road)
+            self.assertEqual(transform,expected_transform)
+            self.assertEqual(road_transform,expected_road_transform)
+            self.assertEqual(resize.call_count,len(cache))
+            self.assertEqual(len(cache),1 if (width,height)==(1928,1208) else 2)
+
+    def test_direct_plane_normalization_matches_legacy_full_camera_path(self):
+        rng=np.random.default_rng(61)
+        for width,height in ((1928,1208),(641,417),(73,129)):
+            image=rng.integers(0,256,(height,width,3),dtype=np.uint8)
+            tensor,transform=native_trt.prepare(image,640)
+            ratio,left,top,_,_=transform
+            nw,nh=round(width*ratio),round(height*ratio)
+            resized=cv2.resize(image,(nw,nh),interpolation=cv2.INTER_LINEAR)
+            padded=cv2.copyMakeBorder(resized,top,640-nh-top,left,640-nw-left,
+                cv2.BORDER_CONSTANT,value=(114,114,114))
+            original=cv2.LUT(padded,native_trt._PIXELS)[:,:,::-1].transpose(2,0,1)
+            np.testing.assert_array_equal(tensor[0],original)
+            for model in ('yolop','yolopv2'):
+                tensor,t=road.prepare(image,model)
+                canvas=np.full((t.input_height,t.input_width,3),114,np.uint8)
+                canvas[t.top:t.top+t.resized_height,t.left:t.left+t.resized_width]=cv2.resize(
+                    image,(t.resized_width,t.resized_height),interpolation=cv2.INTER_LINEAR)
+                original=cv2.LUT(canvas,road._NORMALIZED_BGR if model=='yolop' else road._PIXELS)
+                np.testing.assert_array_equal(tensor[0],original[:,:,::-1].transpose(2,0,1))
+
     def test_every_uint8_value_matches_original_normalization_exactly(self):
         channel=np.tile(np.arange(256,dtype=np.uint8),(256,1))
         bgr=np.stack([channel,np.flipud(channel.T),255-channel],axis=-1)
