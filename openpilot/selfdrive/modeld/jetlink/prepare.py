@@ -8,7 +8,36 @@ import tempfile
 import threading
 import time
 
+from openpilot.selfdrive.modeld.jetlink.warp_cache import CACHE_REJECTED, CachedWarpRejected, prepare_cached
+
 PREPARE_TIMEOUT = 60
+
+
+def run_preparation(command, directory, env, output, cancelled, started):
+  for rebuild in (False, True):
+    process = None
+    try:
+      if cancelled.is_set():
+        raise InterruptedError('Jetlink adapter preparation cancelled')
+      if time.monotonic() - started > PREPARE_TIMEOUT:
+        raise TimeoutError('Jetlink adapter preparation timed out')
+      process = subprocess.Popen(command + (['--rebuild'] if rebuild else []),
+                                 cwd=directory, env=env, stdout=output, stderr=subprocess.STDOUT)
+      while process.poll() is None:
+        if cancelled.wait(.05):
+          raise InterruptedError('Jetlink adapter preparation cancelled')
+        if time.monotonic() - started > PREPARE_TIMEOUT:
+          raise TimeoutError('Jetlink adapter preparation timed out')
+      if not process.returncode:
+        return
+      if not rebuild and process.returncode == CACHE_REJECTED:
+        continue
+      output.seek(0)
+      raise RuntimeError('Jetlink adapter preparation failed: ' + output.read().decode(errors='replace')[-2000:])
+    finally:
+      if process is not None and process.poll() is None:
+        process.kill()
+        process.wait()
 
 
 class WarpPreparation:
@@ -31,24 +60,10 @@ class WarpPreparation:
         # This adapter always targets the local QCOM GPU, regardless of any
         # unrelated default-device discovery or optional external model backend.
         env.update(DEV='QCOM', WARP_DEV='QCOM')
-        process = None
-        try:
-          with (Path(directory) / 'prepare.log').open('w+b') as output:
-            process = subprocess.Popen([sys.executable, '-m', __name__, str(width), str(height), str(os.getpid()), str(target)],
-                                       cwd=directory, env=env, stdout=output, stderr=subprocess.STDOUT)
-            while process.poll() is None:
-              if self.cancelled.wait(.05):
-                raise InterruptedError('Jetlink adapter preparation cancelled')
-              if time.monotonic() - started > PREPARE_TIMEOUT:
-                raise TimeoutError('Jetlink adapter preparation timed out')
-            if process.returncode:
-              output.seek(0)
-              raise RuntimeError('Jetlink adapter preparation failed: ' + output.read().decode(errors='replace')[-2000:])
-            self.future.set_result((target.read_bytes(), time.monotonic() - started))
-        finally:
-          if process is not None and process.poll() is None:
-            process.kill()
-            process.wait()
+        with (Path(directory) / 'prepare.log').open('w+b') as output:
+          run_preparation([sys.executable, '-m', __name__, str(width), str(height), str(os.getpid()), str(target)],
+                          directory, env, output, self.cancelled, started)
+        self.future.set_result((target.read_bytes(), time.monotonic() - started))
     except InvalidStateError:
       pass  # Disconnected after preparation finished, before delivery.
     except Exception as exc:
@@ -69,8 +84,13 @@ def main():
   if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
     raise RuntimeError('Jetlink preparation parent unavailable')
   os.nice(19)
-  from openpilot.selfdrive.modeld.jetlink.model import Warp
-  Warp(width, height).save_prepared(Path(sys.argv[4]), width, height)
+  try:
+    result = prepare_cached(width, height, Path(sys.argv[4]), rebuild='--rebuild' in sys.argv[5:])
+    from openpilot.common.swaglog import cloudlog
+    cloudlog.warning('Jetlink camera adapter cache: %s', result)
+  except CachedWarpRejected as exc:
+    print(str(exc), file=sys.stderr, flush=True)
+    raise SystemExit(CACHE_REJECTED) from exc
 
 
 if __name__ == '__main__':
