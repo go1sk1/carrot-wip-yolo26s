@@ -72,7 +72,7 @@ def snapshot(observer, clock=time.monotonic):
         'pipeline':{'receive_to_result':timing_summary(getattr(observer,'local_latency',[])),
                     'perception_processing':timing_summary(getattr(observer,'processing',[])),
                     'camera_preview':dict(getattr(getattr(observer,'camera_preview',None),'metrics',{})),
-                    'last_camera_age_ms':None if observer.last_frame_at is None else round((now-observer.last_frame_at)*1000),
+                    'last_camera_age_ms':None if getattr(observer,'last_frame_at',None) is None else round((now-observer.last_frame_at)*1000),
                     'camera_to_receive_ms':None,'browser_delivery_ms':'reported in viewing browser'},
         'last_connection_error':getattr(observer,'last_connection_error',None),
         'last_gpu_deferred':getattr(observer,'last_gpu_deferred',None),
