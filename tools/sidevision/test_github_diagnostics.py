@@ -92,7 +92,7 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
                 z.writestr('event.json',json.dumps({'frames':40,'files':{'frame'+str(i):'a'*64 for i in range(150)}}))
                 z.writestr('observations.jsonl','\n'.join(json.dumps({'index':i,'source_frame_id':i,
                     'context':{'roadCameraState':{'value':{'sensor':'ox03c10','timestampEof':123}},
-                               'modelV2':{'value':{'frameId':i,'rawPredictions':[1.]*6000}}},
+                               'modelV2':{'value':{'frameId':i,'rawPredictions':[[1.]*50 for _ in range(50)]}}},
                     'trial_capture':{'available':True,'reason':'original_model'}}) for i in range(40)))
         snapshot={'track':{'last_delivery':{'reason':'invalid_calibration','source_age_ms':183},'rejected':4900}}
         raw=bundle(self.root,snapshot,self.id);data=json.loads(raw)
@@ -102,6 +102,8 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(item['observations']),20)
             self.assertEqual(item['observations'][-1]['source_frame_id'],39)
             self.assertEqual(item['observations'][-1]['context']['roadCameraState']['value']['sensor'],'ox03c10')
+            self.assertIn('diagnostic_detail_omitted',item['observations'][-1])
+            self.assertNotIn('rawPredictions',item['observations'][-1]['context']['modelV2']['value'])
             self.assertNotIn('files',item['manifest'])
             self.assertEqual(item['manifest_file_count'],150)
 
