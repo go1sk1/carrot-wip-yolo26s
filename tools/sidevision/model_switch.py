@@ -94,6 +94,9 @@ def reboot(root, manager, expected, *, send=request, compatible=compatibility):
     with manager.update_lock(root):
         if manager.state(root).get('transaction'):
             raise ValueError('앱 업데이트가 끝난 뒤 적용하세요.')
+        completion = manager.state(root).get('completion')
+        if completion and completion.get('stage') != 'complete':
+            raise ValueError('필수 콤마 Git Pull·젯슨 재부팅을 먼저 완료하세요.')
         compatible(root, verify_models=True)
         def sample():
             current = send()

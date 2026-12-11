@@ -112,7 +112,9 @@ def add_routes(app, root):
         while True:
             try:
                 ready=public_status(root)
-                if (automatic_enabled(Path(root)) and ready.get('complete') and not ready.get('reboot_required')
+                # This signed viewer requires its completion manager even when
+                # optional future app downloads have been disabled by the owner.
+                if (ready.get('complete') and not ready.get('reboot_required')
                         and ready.get('manager_update_required') and not (task and not task.done())):
                     try:prior=read_json(Path(root)/'sessions/auto-manager-status.json',65536)
                     except FileNotFoundError:prior={}

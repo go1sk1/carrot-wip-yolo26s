@@ -103,5 +103,15 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  assert.match(e('timing').textContent,/수신 후 약/);assert.doesNotMatch(e('timing').textContent,/Infinity|NaN/);record('display age explicitly starts at Jetson receipt');
  context.frameData=frame(101);context.frameData.frame.receive_to_result_ms=170;context.frameData.transfer_ms=12;context.arrival=clock;
  await run('(async()=>{await draw(frameData,generation,arrival);await drawRecognition(frameData,generation,arrival)})()');assert.match(e('decision').textContent,/수신→결과 170ms/);assert.match(e('detail').textContent,/통신 약 12ms/);assert.match(e('detail').textContent,/촬영→수신 미측정/);record('processing and display transfer are distinguished from camera capture latency');
+ update.completion={stage:'comma_pending',request_id:'chain-a',message:'콤마 Git Pull 확인 중'};
+ update.operation={action:'update',state:'pending_completion',error:'콤마 Git Pull 확인 중'};
+ await run('updateStatus()');assert.equal(e('updateCompletionNotice').hidden,true);assert(e('applyUpdate').disabled);assert(e('rebootDevice').disabled);assert.match(e('updateTitle').textContent,/필수 업데이트/);record('mandatory pull blocks bypass and cannot display completion');
+ update.completion.stage='reboot_notice';await run('updateStatus()');assert.equal(e('updateCompletionNotice').hidden,false);assert.equal(e('completionTitle').textContent,'재부팅합니다.');assert(e('completionClose').hidden);record('before reboot notification has no skip button');
+ offline=true;await run('updateStatus()');assert.equal(e('completionTitle').textContent,'재부팅합니다.');assert.equal(e('updateCompletionNotice').hidden,false);offline=false;record('disconnect retains pending reboot notification');
+ update.completion.stage='waiting';update.completion.message='차량 정차 대기';await run('updateStatus()');assert(e('updateCompletionNotice').hidden);assert(!e('finishUpdate').hidden);record('movement withdraws reboot notice and offers guarded retry');
+ update.completion.stage='verifying_boot';await run('updateStatus()');assert.equal(e('completionTitle').textContent,'재부팅합니다.');assert(e('completionClose').hidden);record('boot verification is not a completion notice');
+ update.completion.stage='complete';update.operation={action:'update',state:'complete',time:200};await run('updateStatus()');assert.equal(e('completionTitle').textContent,'재부팅을 완료했습니다');assert(!e('completionClose').hidden);record('verified completion shows exact requested message');
+ e('completionClose').listeners.click();await run('updateStatus()');assert(e('updateCompletionNotice').hidden);record('acknowledged completion does not reopen on polling');
+ update.completion.request_id='chain-b';await run('updateStatus()');assert(!e('updateCompletionNotice').hidden);record('a later completed update gets its own notification');
  const result={passed:true,checks:checks.length,cases:checks,real_device:false};console.log(result);
 })().catch(error=>{console.error(error);process.exitCode=1});

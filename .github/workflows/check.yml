@@ -28,6 +28,7 @@ jobs:
           tools.sidevision.test_viewer_stream tools.sidevision.test_viewer_video
           tools.sidevision.test_image_path tools.sidevision.test_live_protocol tools.sidevision.test_viewer_diagnostics
           tools.sidevision.test_track_bridge tools.sidevision.test_app_update_ui tools.sidevision.test_app_updater
+          tools.sidevision.test_update_completion tools.sidevision.test_mobile_setup_ui
           tools.sidevision.test_full_recording tools.sidevision.test_research_recording tools.sidevision.test_rlog_capture
           tools.sidevision.test_usb_retention tools.sidevision.test_track_automatic tools.sidevision.test_control_application
           tools.sidevision.test_high_resolution tools.sidevision.test_early_observation tools.sidevision.test_trial_transport tools.sidevision.test_observation_latency tools.sidevision.test_resident_inference tools.sidevision.test_observer_shadow_logging

@@ -40,8 +40,10 @@ CHANNEL_URL = BASE_URL + 'updates/channel.json'
 MAX_BYTES = 8 << 20
 VERSION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 PLATFORM = {'architecture': 'aarch64', 'l4t': '36.4.7', 'python': '3.10'}
-MANAGER_VERSION = '2026.12.05.mobile9'
+MANAGER_VERSION = '2026.12.11.mobile10'
 MAINTENANCE_URL = 'http://192.168.60.1:7000/api/sidevision/maintenance'
+COMPLETION_POLICY = 'comma-pull-jetson-reboot-v1'
+COMMA_UPDATE_URL = 'http://192.168.60.1:7000/api/sidevision/update'
 
 
 class UpdateBlocked(RuntimeError):
@@ -210,7 +212,7 @@ def standalone_sample(root=ROOT):
         raise UpdateBlocked('standalone_probe_failed', '콤마 미연결 상태를 확인하지 못했습니다. 연결 상태와 진단 정보를 확인하세요.') from error
 
 
-def maintenance_sample():
+def maintenance_sample(connected=False):
     nonce = uuid.uuid4().hex
     request = urllib.request.Request(MAINTENANCE_URL + '?nonce=' + nonce, headers={'Cache-Control': 'no-cache'})
     start = time.monotonic()
@@ -220,9 +222,19 @@ def maintenance_sample():
             raw = response.read(16385)
         if len(raw) > 16384 or time.monotonic() - start >= .5:
             raise UpdateBlocked('slow_vehicle_state', '차량 상태 응답이 지연됐습니다. 다시 시도해 주세요.')
-        return maintenance_facts(json.loads(raw), nonce)
+        body = json.loads(raw)
+        mode = maintenance_facts(body, nonce)
+        if connected and mode != 'offroad':
+            car = body['services']['carState']['values']
+            speed = car.get('vEgo')
+            if (type(speed) not in (int, float) or not math.isfinite(speed) or abs(speed) >= .01
+                    or car.get('canValid') is not True or car.get('canTimeout') is not False):
+                raise UpdateBlocked('stationary_unconfirmed', '최신 차량 정차 신호가 필요합니다.')
+        return mode
     except urllib.error.HTTPError as error:
         if error.code == 404:
+            if connected:
+                raise UpdateBlocked('comma_update_required', '콤마를 먼저 Git Pull 후 재시작해 업데이트 연동 기능을 설치하세요.') from error
             # Old comma software retains the previous Offroad-only path. Never
             # interpret an absent API as evidence that the vehicle is parked.
             try:
@@ -231,7 +243,9 @@ def maintenance_sample():
             except Exception:
                 raise UpdateBlocked('comma_update_required', '정차 중 Onroad 업데이트에는 콤마의 유지보수 상태 기능도 필요합니다.') from error
         raise UpdateBlocked('vehicle_api_error', '콤마 상태 확인 기능이 오류를 반환했습니다 (HTTP '+str(error.code)+'). 콤마 sidevision-review를 최신으로 업데이트해 주세요.') from error
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, OSError) as error:
+        if connected:
+            raise UpdateBlocked('vehicle_state_unavailable', '콤마 연결과 정차 상태 확인을 기다립니다.') from error
         return standalone_sample()
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         raise UpdateBlocked('vehicle_state_unavailable', '콤마 차량 상태를 읽을 수 없습니다. USB 연결을 확인하세요.') from error
@@ -731,9 +745,9 @@ def activate(root, version, sequence, restart, check=None, clock=boot_id):
             'restored': before['active'], 'restarted': recovered, 'time': time.time()})
         raise
     after = {**before, 'active': version, 'previous': before['active'],
-             'highest_sequence': max(before['highest_sequence'], sequence)}
+             'highest_sequence': max(before['highest_sequence'], sequence), 'completion': new_completion(version)}
     durable(home(root)/'selection.json', after)
-    durable(home(root)/'last-result.json', {'state': 'complete', 'version': version, 'time': time.time()})
+    durable(home(root)/'last-result.json', {'state': 'pending_completion', 'version': version, 'time': time.time()})
     return after
 
 
@@ -824,7 +838,158 @@ def hold_automatic(root, sequence, version, reason):
     durable(home(root)/'auto-hold.json',{'sequence':sequence,'version':version,'reason':reason,'time':time.time()})
 
 
+def new_completion(version):
+    return {'schema': 1, 'request_id': uuid.uuid4().hex, 'version': version,
+            'stage': 'comma_pending', 'message': '젯슨 업데이트 적용 · 정차 후 콤마 Git Pull 확인 대기',
+            'boot_id': boot_id(), 'time': time.time()}
+
+
+def completion_pending(value):
+    return bool(value.get('completion') and value['completion'].get('stage') != 'complete')
+
+
+def ensure_completion(root):
+    """Bootstrap the signed policy even when an old manager installed this release."""
+    value = state(root)
+    if value.get('transaction') or value.get('completion'):
+        return
+    _, body = verified_folder(root, value['active'])
+    if body.get('completion_policy') == COMPLETION_POLICY:
+        durable(home(root)/'selection.json', {**value, 'completion': new_completion(value['active'])})
+
+
+def comma_update(completion, start=False):
+    nonce = uuid.uuid4().hex
+    payload = canonical({'nonce': nonce, 'request_id': completion['request_id'], 'version': completion['version']}) if start else None
+    request = urllib.request.Request(COMMA_UPDATE_URL + ('' if start else '?nonce='+nonce), data=payload,
+        headers={'Cache-Control': 'no-cache', 'Content-Type': 'application/json'})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        try:
+            response = opener.open(request, timeout=5)
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                raise UpdateBlocked('comma_update_required', '콤마를 먼저 Git Pull 후 재시작해 업데이트 연동 기능을 설치하세요.') from error
+            response = error
+        with response:
+            raw = response.read(16385)
+        if len(raw) > 16384:
+            raise ValueError('Oversized comma receipt')
+        value = json.loads(raw)
+        if not isinstance(value, dict) or value.get('protocol') != 'sidevision-update-v1' or value.get('nonce') != nonce:
+            raise ValueError('Invalid comma response')
+        if value.get('ok') is not True:
+            raise UpdateBlocked('comma_pull_failed', str(value.get('error', '콤마 Git Pull 실패'))[:400])
+        job = value.get('job')
+        if not isinstance(job, dict):
+            raise ValueError('Invalid comma job')
+        return job
+    except (OSError, ValueError, TypeError) as error:
+        raise UpdateBlocked('comma_unavailable', '콤마 Git Pull 결과를 확인하지 못했습니다. 연결 후 재시도합니다.') from error
+
+
+def verified_pull(job, completion):
+    return (job.get('state') == 'complete' and job.get('verified') is True
+        and job.get('request_id') == completion['request_id'] and job.get('version') == completion['version']
+        and isinstance(job.get('head'), str) and re.fullmatch('[0-9a-f]{40,64}', job['head'])
+        and job['head'] == job.get('target') and isinstance(job.get('boot_id'), str) and bool(job['boot_id'])
+        and isinstance(job.get('branch'), str) and bool(job['branch']))
+
+
+def observer_ready(root, version):
+    """Read the new boot's live process and its selected viewer, never a timer alone."""
+    try:
+        port = read_json(root/'wifi-view.json', 4096)['port']
+        if type(port) is not int or not 1024 <= port <= 65535:
+            return False
+        pid = int(command('systemctl', 'show', UNIT, '-p', 'MainPID', '--value'))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        with opener.open('http://127.0.0.1:'+str(port)+'/api/diagnostics', timeout=2) as response:
+            raw = response.read(65537)
+        if len(raw) > 65536:
+            return False
+        data = json.loads(raw)
+        return observer_process(data.get('observer_pid'), pid) and data.get('viewer_revision') == version
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return False
+
+
+def finish_update(root, retry=False):
+    """One durable step per tick. Required completion is independent of auto-update preference."""
+    with update_lock(root):
+        ensure_completion(root)
+        value = state(root)
+        c = value.get('completion')
+        if not c or c['stage'] == 'complete':
+            return c
+        if value.get('transaction') or c['version'] != value['active']:
+            raise UpdateBlocked('update_in_progress', '앱 적용 또는 복구가 끝날 때까지 기다립니다.')
+        c = dict(c)
+        def save(stage, message, **fields):
+            c.update(stage=stage, message=message, time=time.time(), **fields)
+            durable(home(root)/'selection.json', {**state(root), 'completion': c})
+            return dict(c)
+        current_boot = boot_id()
+        if c['stage'] in ('reboot_requested', 'verifying_boot') and c['boot_id'] != current_boot:
+            if not observer_ready(root, c['version']):
+                return save('verifying_boot', '새 부팅의 젯슨뷰어 응답 확인 중', healthy_since=None)
+            if c.get('healthy_boot') != current_boot or c.get('healthy_since') is None:
+                return save('verifying_boot', '새 부팅의 젯슨뷰어 응답 확인 중', healthy_boot=current_boot, healthy_since=time.monotonic())
+            if time.monotonic() - c['healthy_since'] < 2:
+                return c
+            done = save('complete', '재부팅을 완료했습니다', completed_boot_id=current_boot, error=None)
+            durable(home(root)/'last-result.json', {'state':'complete', 'version':c['version'], 'time':time.time()})
+            durable(home(root)/'operation.json', {'action':'update', 'state':'complete', 'time':time.time()})
+            return done
+        if c['stage'] == 'reboot_requested':
+            if time.monotonic() - c.get('requested_monotonic', 0) < 60:
+                return c
+            return save('reboot_failed', '젯슨 재부팅을 확인하지 못했습니다. 정차 후 필수 작업을 다시 시도하세요.')
+        if c['stage'] == 'reboot_failed' and not retry:
+            return c
+        if not retry and c.get('retry_boot') == current_boot and time.monotonic() < c.get('retry_after', 0):
+            return c
+        gate = MaintenanceGate(sample=lambda: maintenance_sample(connected=True))
+        try:
+            gate()
+            job = comma_update(c)
+            if not verified_pull(job, c):
+                if (job.get('request_id') == c['request_id'] and job.get('state') in ('failed', 'interrupted', 'unverified')
+                        and c['stage'] != 'waiting' and not retry):
+                    raise UpdateBlocked('comma_pull_failed', str(job.get('error', '콤마 Git Pull 확인 실패'))[:400])
+                if (job.get('request_id') != c['request_id'] or job.get('version') != c['version']
+                        or job.get('state') != 'running'):
+                    gate()
+                    job = comma_update(c, start=True)
+                if job.get('state') in ('failed', 'interrupted', 'unverified'):
+                    raise UpdateBlocked('comma_pull_failed', str(job.get('error', '콤마 Git Pull 확인 실패'))[:400])
+                return save('comma_pending', '콤마 Git Pull 진행·성공 확인 중', error=None)
+            gate()
+            proof = {key:job[key] for key in ('head', 'target', 'boot_id', 'branch')}
+            if (c['stage'] != 'reboot_notice' or c.get('comma') != proof or c.get('boot_id') != current_boot):
+                return save('reboot_notice', '재부팅합니다.', comma=proof, boot_id=current_boot,
+                            notice_monotonic=time.monotonic(), error=None)
+            if time.monotonic() - c['notice_monotonic'] < 5:
+                return c
+            save('reboot_requested', '재부팅합니다.', requested_monotonic=time.monotonic(), error=None)
+            try:
+                gate()  # Recheck immediately after persistence and before the fixed power action.
+            except UpdateBlocked:
+                save('comma_pending', '정차·주행보조 해제 후 재부팅을 진행합니다.')
+                raise
+            try:
+                subprocess.run(['systemctl', 'reboot'], check=True, timeout=15, capture_output=True)
+            except (OSError, subprocess.SubprocessError):
+                return save('reboot_failed', '젯슨 재부팅 요청이 실패했습니다. 정차 후 필수 작업을 다시 시도하세요.')
+            return c
+        except UpdateBlocked as error:
+            return save('waiting', str(error), error=error.code, retry_boot=current_boot, retry_after=time.monotonic()+30)
+
+
 def auto_tick(root):
+    completion = finish_update(root)
+    if completion and completion['stage'] != 'complete':
+        return auto_record(root, 'completion_pending', completion['message'], completion['version'])
     if not automatic_enabled(root):return auto_record(root,'disabled','자동 업데이트 꺼짐')
     current=state(root)
     if current.get('transaction'):
@@ -895,6 +1060,16 @@ def status(root):
     except FileNotFoundError: pass
     for file, key in [('check.json', 'check'), ('last-result.json', 'last_result'), ('operation.json', 'operation')]:
         if (home(root)/file).exists(): result[key] = read_json(home(root)/file, 65536)
+    result['completion_supported'] = True
+    c = value.get('completion')
+    result['completion'] = c
+    if completion_pending(value):
+        result['last_result'] = {'state':'pending_completion', 'version':c['version']}
+        result['operation'] = {'action':'update', 'state':'pending_completion', 'error':c['message'], 'time':c['time']}
+        result['progress'] = {**(result['progress'] or {}), 'action':'update', 'state':'pending_completion',
+                              'percent':99, 'label':c['message'], 'remaining_s':None, 'estimated_total_s':None}
+    elif c and c['stage'] == 'complete' and result['progress']:
+        result['progress'].update(state='complete', percent=100, label='완료')
     return result
 
 
@@ -912,6 +1087,8 @@ def apply(root, version=None, archive=None, rollback=False, progress=None, autom
         raise ValueError('Unsupported Jetson runtime')
     with update_lock(root):
         require_setup_boot(root)
+        if completion_pending(state(root)):
+            raise UpdateBlocked('completion_required', '콤마 Git Pull과 젯슨 재부팅을 먼저 완료해야 합니다.')
         if not rollback:
             envelope=prepare_update(root,version,progress) if archive is None else read_json(archive)
             if progress:progress.step('verify',force=True)
@@ -1038,7 +1215,7 @@ async def serve(root):
             if action == 'status':
                 result = status(root)
                 result['updating'] = bool(result['updating'] or (task and not task.done()))
-            elif action in ('check', 'update', 'rollback'):
+            elif action in ('check', 'update', 'rollback', 'finish'):
                 version = request.get('version')
                 if action == 'update' and (not isinstance(version, str) or not VERSION.fullmatch(version)): raise ValueError('Invalid version')
                 await launch(action, version if action == 'update' else None); result = {'accepted': True}
@@ -1129,7 +1306,7 @@ def action_error(root, action, error):
 
 
 def main():
-    p = argparse.ArgumentParser(); p.add_argument('action', choices=['install', 'check', 'status', 'update', 'rollback', 'serve', 'ensure-worker', 'run-observer', 'run-inference', 'auto'])
+    p = argparse.ArgumentParser(); p.add_argument('action', choices=['install', 'check', 'status', 'update', 'rollback', 'serve', 'ensure-worker', 'run-observer', 'run-inference', 'auto', 'finish'])
     p.add_argument('--root', type=Path, default=ROOT); p.add_argument('--version'); p.add_argument('--archive', type=Path)
     args = p.parse_args(); root = plain(args.root)
     if args.action == 'run-observer': run_observer(root); return
@@ -1141,6 +1318,7 @@ def main():
         if args.action == 'status': result = status(root)
         elif args.action == 'check': result = check_update(root)
         elif args.action == 'auto': result = auto_tick(root)
+        elif args.action == 'finish': result = finish_update(root, retry=True)
         elif args.action == 'install': result = install(root, Path(__file__), args.archive)
         else:
             progress=Progress(root,args.action)

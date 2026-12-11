@@ -103,6 +103,13 @@ def add_routes(app, root, *, diagnostics=None):
             from .mobile_manager import progress_status
             if 'progress' not in result:result['progress']=progress_status(Path(root))
             result.setdefault('progress_supported',False)
+            result.setdefault('completion_supported',False)
+            if not result['completion_supported']:
+                result['completion']={'stage':'manager_required', 'message':'필수 업데이트 절차를 위한 관리자 설정 중 · 정차 상태를 유지하세요.'}
+                result['operation']={'action':'update','state':'pending_completion'}
+                result['last_result']={'state':'pending_completion'}
+                if result.get('progress',{}):
+                    result['progress'].update(state='pending_completion',percent=99,label='필수 업데이트 관리자 준비 중')
             from .mobile_manager import automatic_enabled
             if 'automatic' not in result:
                 result['automatic']={'supported':False,'phase':'manager_pending',
@@ -131,7 +138,7 @@ def add_routes(app, root, *, diagnostics=None):
                 return web.json_response({'accepted':True,'enabled':data['enabled']})
             except OSError:
                 return web.json_response({'error':'자동 업데이트 설정 저장에 실패했습니다.'},status=503)
-        if not isinstance(data, dict) or data.get('action') not in ('check', 'update', 'rollback') or set(data) - {'action', 'version'}:
+        if not isinstance(data, dict) or data.get('action') not in ('check', 'update', 'rollback', 'finish') or set(data) - {'action', 'version'}:
             return web.json_response({'error': '지원하지 않는 요청입니다.'}, status=400)
         try: return web.json_response(await worker(root, data))
         except (OSError, asyncio.TimeoutError, ValueError) as error:
