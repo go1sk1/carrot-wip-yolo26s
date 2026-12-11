@@ -12,6 +12,16 @@ class Ingress:
     self.config_path, self.runtime = Path(config_path), Path(runtime)
     self.boot_id = boot_id or Path('/proc/sys/kernel/random/boot_id').read_text().strip()
     self.cache, self.last, self.reason = SourceCache(), None, 'session_not_armed'
+    self.last_delivery = None
+
+  def record_delivery(self, packet, now_ns, accepted):
+    packet = packet if isinstance(packet, dict) else {}
+    stamp, fid = packet.get('source_timestamp_eof_ns'), packet.get('source_frame_id')
+    self.last_delivery = {'accepted': accepted, 'reason': self.reason, 'received_ns': now_ns,
+      'source_frame_id': fid if type(fid) is int and 0 <= fid < 2**32 else None,
+      'source_age_ms': (now_ns-stamp)/1e6 if type(stamp) is int and 0 < stamp < 2**64 else None,
+      'freshness_limit_ms': 200}
+    return self.last_delivery
 
   def session(self, now_ns):
     config = configuration(self.config_path)
@@ -54,7 +64,9 @@ class Ingress:
       # Never expose a partial JSON record to the real-time consumer.
       atomic_json(self.runtime/'observation.json', result)
       self.last, self.reason = (key, fid, stamp), 'receiving'
+      self.record_delivery(packet, now_ns, True)
       return result
     except (KeyError, ValueError, TypeError, IndexError, OverflowError) as exc:
       self.invalidate(str(exc)[:100])
+      self.record_delivery(packet, now_ns, False)
       raise ValueError(self.reason) from exc

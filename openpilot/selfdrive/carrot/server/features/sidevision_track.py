@@ -104,11 +104,13 @@ async def observation(request):
     raise web.HTTPBadRequest(text='JSON required')
   ingress = request.app['sidevision_track_ingress']
   token = request.headers.get('Authorization', '').removeprefix('Bearer ')
+  packet, phase = None, 'session_not_armed'
   # Authenticate before accepting an upload or invalidating a good observation.
   try:
     config, _ = ingress.session(clock_ns())
     if not token.isascii() or not hmac.compare_digest(token, config['token']):
       raise web.HTTPForbidden(text='Invalid pairing key')
+    phase = 'invalid_observation_payload'
     async def body():
       raw = bytearray()
       async for block in request.content.iter_chunked(4096):
@@ -117,19 +119,28 @@ async def observation(request):
           raise ValueError('oversized_observation')
       return json.loads(raw)
     packet = await asyncio.wait_for(body(), .1)
+    phase = 'observation_rejected'
     ingress.accept(packet, token, clock_ns())
   except PermissionError:
     raise web.HTTPForbidden(text='Invalid pairing key') from None
-  except (TimeoutError, OSError, ValueError, TypeError, KeyError):
-    ingress.invalidate('observation_rejected')
-    raise web.HTTPBadRequest(text='Observation rejected or session not armed') from None
-  return web.json_response({'accepted': True}, headers={'Cache-Control': 'no-store'})
+  except (TimeoutError, OSError, ValueError, TypeError, KeyError) as error:
+    reason = str(error) if phase == 'observation_rejected' and isinstance(error, ValueError) else phase
+    if isinstance(error, TimeoutError):
+      reason = 'observation_upload_timeout'
+    # Return symbolic diagnostics, never arbitrary exception text or local paths.
+    if not re.fullmatch(r'[a-z][a-z0-9_]{0,79}', reason):
+      reason = phase
+    ingress.invalidate(reason)
+    delivery = ingress.record_delivery(packet, clock_ns(), False)
+    return web.json_response(delivery, status=400, headers={'Cache-Control': 'no-store'})
+  return web.json_response(ingress.last_delivery, headers={'Cache-Control': 'no-store'})
 
 
 async def status(request):
   ingress = request.app['sidevision_track_ingress']
   now_ns = clock_ns()
   result = {'armed': False, 'configured': False, 'control_request': False}
+  result['last_delivery'] = getattr(ingress, 'last_delivery', None)
   result['application'] = (getattr(ingress, 'application', None) or ApplicationCache()).snapshot(now_ns)
   params = request.app.get('params') or getattr(request.app.get('realtime_broker'), 'params', None)
   device = {'is_offroad':params.get_bool('IsOffroad'), 'is_onroad':params.get_bool('IsOnroad')} if params is not None else {}

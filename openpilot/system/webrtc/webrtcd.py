@@ -170,6 +170,7 @@ class StreamSession:
   shared_pub_master = DynamicPubMaster([])
   FRAME_SYNC_PACKET = struct.Struct(">4sII")
   FRAME_SYNC_MAGIC = b"CVF1"
+  FRAME_SOURCE_PACKET = struct.Struct(">4sIIQ")
   FRAME_SYNC_MAX_BUFFERED_BYTES = 4096
 
   def __init__(self, sdp: str, cameras: list[str], incoming_services: list[str], outgoing_services: list[str],
@@ -204,7 +205,7 @@ class StreamSession:
     self.identifier = str(uuid.uuid4())
     self.client_key = client_key
     self.stream = builder.stream()
-    setattr(self.stream, "session_identifier", self.identifier)
+    self.stream.session_identifier = self.identifier
 
     self.incoming_bridge: CerealIncomingMessageProxy | None = None
     self.incoming_bridge_services = incoming_services
@@ -254,7 +255,7 @@ class StreamSession:
         _sync_carrot_vision_active(self.stream_dict)
     except Exception:
       self.logger.exception("Failed removing session from streams in stop()")
-    
+
 
   async def get_answer(self):
     webrtcd_log("info", "Stream session (%s) building answer", self.identifier)
@@ -274,7 +275,7 @@ class StreamSession:
       if sender is not None and hasattr(track, "bind_frame_sync"):
         track.bind_frame_sync(sender, self._send_frame_sync)
 
-  def _send_frame_sync(self, frame_id: int, rtp_timestamp: int) -> None:
+  def _send_frame_sync(self, frame_id: int, rtp_timestamp: int, timestamp_eof_ns: int | None = None) -> None:
     if not self.stream.has_messaging_channel():
       return
     channel = self.stream.get_messaging_channel()
@@ -285,6 +286,13 @@ class StreamSession:
       int(frame_id) & 0xFFFFFFFF,
       int(rtp_timestamp) & 0xFFFFFFFF,
     ))
+    # Keep CVF1 for existing viewers. The paired observer needs the exact
+    # camera timestamp, not the roadCameraState display stream throttled to 4 Hz.
+    # The native ingress independently verifies both against its own camera/model.
+    if type(timestamp_eof_ns) is int and 0 < timestamp_eof_ns < 2**64:
+      channel.send(self.FRAME_SOURCE_PACKET.pack(
+        b"CVF2", int(frame_id) & 0xFFFFFFFF, int(rtp_timestamp) & 0xFFFFFFFF, timestamp_eof_ns,
+      ))
 
   async def message_handler(self, message: bytes):
     assert self.incoming_bridge is not None
@@ -326,7 +334,7 @@ class StreamSession:
           _sync_carrot_vision_active(self.stream_dict)
       except Exception:
         self.logger.exception("Failed removing session from streams")
-      
+
   async def post_run_cleanup(self):
     await self.stream.stop()
     if self.outgoing_bridge is not None:
@@ -503,7 +511,7 @@ def webrtcd_thread(host: str, port: int, debug: bool):
 
   app = web.Application(middlewares=[cors_middleware])
 
-  app['streams'] = dict()
+  app['streams'] = {}
   app['stream_lock'] = asyncio.Lock()
   app['debug'] = debug
   app.on_shutdown.append(on_shutdown)
@@ -511,7 +519,7 @@ def webrtcd_thread(host: str, port: int, debug: bool):
   app.router.add_post("/notify", post_notify)
   app.router.add_get("/schema", get_schema)
   app.router.add_route('OPTIONS', '/{tail:.*}', handle_cors_preflight)
-  
+
   web.run_app(app, host=host, port=port)
 
 

@@ -31,6 +31,7 @@ class LiveStreamVideoStreamTrack(TiciVideoStreamTrack):
     self._frame_sync_sender = None
     self._frame_sync_callback = None
     self._last_source_frame_id = None
+    self._last_source_timestamp_eof_ns = None
     self._last_sync_frame_id = None
 
   def bind_frame_sync(self, sender, callback) -> None:
@@ -57,7 +58,7 @@ class LiveStreamVideoStreamTrack(TiciVideoStreamTrack):
 
     self._last_sync_frame_id = frame_id
     try:
-      callback(int(frame_id), int(rtp_timestamp) & 0xFFFFFFFF)
+      callback(int(frame_id), int(rtp_timestamp) & 0xFFFFFFFF, self._last_source_timestamp_eof_ns)
     except Exception:
       self._logger.exception("failed to publish frame sync (%s frame=%s)", self._source_name, frame_id)
 
@@ -99,6 +100,7 @@ class LiveStreamVideoStreamTrack(TiciVideoStreamTrack):
         self.log_debug("track sending frame %s source frame %s", packet_pts, frame_id)
         self._pts = packet_pts + self._dt * self._clock_rate
         self._last_source_frame_id = frame_id
+        self._last_source_timestamp_eof_ns = int(getattr(evta.idx, 'timestampEof', 0))
 
         return packet
       except asyncio.CancelledError:
