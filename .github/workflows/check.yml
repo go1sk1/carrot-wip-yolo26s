@@ -36,6 +36,7 @@ jobs:
       - name: Verify browser stream, controls and replay behavior
         run: |
           node tools/sidevision/test_github_diagnostics.js
+          node tools/sidevision/server/test_jetson_intake.js
           node tools/sidevision/test_viewer_stream.js
           node tools/sidevision/test_viewer_page.js
           node tools/sidevision/test_control_application.js

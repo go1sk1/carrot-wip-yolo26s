@@ -45,8 +45,7 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id),check=s=>checks.push(
  assert.match(e('trackBadge').textContent,/꺼짐/);check('stop is an explicit fixed command');
  disconnected=true;await run('trackStatus()');assert(e('trackArm').disabled);assert.match(e('trackBadge').textContent,/꺼짐/);check('lost status cannot claim an active session');
  assert.equal(posts.length,3);
- const withoutGithub=html.replace(/async function uploadReportFromBrowser\(\)\{[\s\S]*?\nlet reportState=null/,'let reportState=null');
- assert(!withoutGithub.includes('Bearer '));check('track controls never receive a pairing key or token header');
+ assert(!html.includes('Bearer '));check('browser never receives a pairing key or token header');
  disconnected=false;
  update={installed:version,available:false,last_result:{state:'complete',version,time:200},
   operation:{action:'update',state:'failed',time:100,error_code:'verification_failed',error:'old verification failure'},

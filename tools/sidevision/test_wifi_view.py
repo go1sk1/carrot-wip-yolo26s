@@ -79,11 +79,7 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(page.status, 200)
         self.assertIn('젯슨 객체인식', await page.text())
         self.assertNotIn('id="login"', await page.text())
-        # Camera viewing remains credential-free. Only explicit GitHub submission
-        # has an optional, masked browser-only token input in the settings panel.
-        html = await page.text()
-        self.assertEqual(html.count('type="password"'), 1)
-        self.assertIn('id="reportToken" type="password"', html)
+        self.assertNotIn('type="password"', await page.text())
         self.assertEqual(page.headers['Cache-Control'], 'no-store')
         for value in ('', 'Bearer obsolete-code', 'Bearer 가나다'):
             response = await self.client.get('/api/frame', headers={'Authorization': value})
