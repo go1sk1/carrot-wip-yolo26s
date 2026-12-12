@@ -28,11 +28,17 @@
   result.input='촬영 → 콤마 수신 지연: 측정 대기';
   if(inputFresh){
    const noReply=['connection_or_timeout','response_timeout','stream_disconnected','invalid_receipt','receipt_mismatch'].includes(input.reason);
-   const expired=input.reason==='expired_before_send';
+   const expired=input.reason==='expired_before_send', predicted=input.reason==='predicted_late';
+   const late=input.reason==='stale_or_future_source'&&finite(input.source_age_ms)&&input.source_age_ms>200;
    const link=input.transport==='websocket'?'USB 전용':input.transport==='http'?'HTTP':'';
    const timing=link&&finite(input.round_trip_ms)&&!expired?' · '+link+(noReply?' 대기 ':' 왕복 ')+fmt(input.round_trip_ms,0)+'ms':'';
    result.input=finite(input.source_age_ms)?'촬영 → 콤마 수신 '+fmt(input.source_age_ms,0)+'ms / 허용 200ms'+timing+' · '+reasonText(input.reason):reasonText(input.reason)+timing;
-   if(!active&&!requested&&input.accepted===false)result.state=noReply?'YOLO 입력 응답 미확인':expired?'YOLO 입력 전송 만료':'YOLO 입력 거절 · '+reasonText(input.reason);
+   if(predicted)result.input='촬영 → 콤마 도착 예상 '+(finite(input.estimated_arrival_ms)?fmt(input.estimated_arrival_ms,1)+'ms':'시간 초과')+' / 허용 200ms · 전송 생략';
+   if(!active&&!requested&&input.accepted===false){
+    if(predicted)result.state='YOLO 전송 보류 · 새 프레임 대기';
+    else if(late)result.state='YOLO 입력 시간 초과 · 해당 프레임 폐기';
+    else result.state=noReply?'YOLO 입력 응답 미확인':expired?'YOLO 입력 전송 만료':'YOLO 입력 거절 · '+reasonText(input.reason);
+   }
    if(!active&&!requested&&input.accepted===true&&input.reason==='source_path_waiting')result.state='YOLO 입력 수신 정상 · 원본 전방 경로 대기';
   }else if(!recorded&&input&&!active&&!requested){result.input=reasons[input.reason]||'인식 결과 수신 대기'}
   const summary=[];

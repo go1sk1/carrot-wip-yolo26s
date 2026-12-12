@@ -77,11 +77,12 @@ async def bounded_video_cleanup(tasks, peer, report):
 
 
 class Detector:
-    """All CUDA and image work is owned by one worker thread."""
+    """One CUDA owner. An optional CPU helper only works on the current frame."""
     def __init__(self, args):
         self.args, self.engine, self.session = args, None, None
         self.road_engine = None
         self.road_workspace = {}
+        self.image_helper = None
         self.brightness = None
         self.scheduler = None
         self.cooperative_prepared = False
@@ -124,9 +125,11 @@ class Detector:
         session, brightness = self.session, self.brightness
         tracker = getattr(self, 'tracker', None)
         try:
+            def check_masks(result):
+                if '_compact_control_masks' not in result:
+                    compact_masks(result['_masks'], result['width'], result['height'])
             self._process(Pixels(bytes(1928 * 1208 * 3), 1928, 1208),
-                object(), time.monotonic(), lambda engine, budget: engine.run(),
-                lambda result: compact_masks(result['_masks'], result['width'], result['height']))
+                object(), time.monotonic(), lambda engine, budget: engine.run(), check_masks)
         finally:
             self.session, self.brightness = session, brightness
             if tracker is None:
@@ -142,6 +145,42 @@ class Detector:
 
     def infer(self, engine, budget):
         return self.scheduler.run(engine.run,budget) if self.scheduler else engine.run()
+
+    def _overlap_images(self, pixels, infer):
+        """Overlap CPU normalization and mask restoration with separate GPU leases."""
+        from .native_trt import prepare, decode
+        from .profile import filter_detections
+        from .road import prepare as road_prepare, decode as road_decode
+        from .track_bridge import compact_masks
+        if self.image_helper is None:
+            self.image_helper = ThreadPoolExecutor(max_workers=1, thread_name_prefix='sidevision-image')
+        cache = {}
+        _, road_transform = road_prepare(pixels, 'yolop', out=self.road_engine.host_input('images'),
+                                         resize_cache=cache)
+        # The engines have independent pinned buffers. The helper never touches
+        # a CUDA context. Join it even on deferral before any buffer can be reused.
+        prepared = self.image_helper.submit(prepare, pixels, self.meta['imgsz'],
+                                            out=self.engine.host_input('images'), resize_cache=cache)
+        try:
+            road_outputs = infer(self.road_engine, .010)
+        finally:
+            _, transform = prepared.result()
+
+        def restore():
+            masks = road_decode(road_outputs['road'], road_outputs['lane'], road_transform, 'yolop',
+                                workspace=self.road_workspace)
+            return masks, compact_masks(masks, pixels.shape[1], pixels.shape[0])
+
+        restored = self.image_helper.submit(restore)
+        try:
+            start = time.monotonic()
+            output = next(iter(infer(self.engine, .008).values()))
+            inference_ms = (time.monotonic()-start)*1000
+            raw = decode(output, transform, self.meta)
+            filtered = filter_detections(raw, self.profile['rules'])
+        finally:
+            masks, compact = restored.result()
+        return output, road_outputs, inference_ms, raw, filtered, masks, compact
 
     def process(self, frame, session, timestamp, observation_ready=None):
         if getattr(self.args,'cooperative_schedule',None) and not self.cooperative_prepared:
@@ -160,25 +199,26 @@ class Detector:
             self.brightness = None
         begin = time.monotonic()
         pixels = frame.to_ndarray(format='bgr24')
-        # A per-frame cache shares identical detector/road resizes, never pixels
-        # from another frame. Different input shapes retain separate resizes.
-        resize_cache = {}
-        _, transform = prepare(pixels, self.meta['imgsz'], out=self.engine.host_input('images'),
-                               resize_cache=resize_cache)
-        before_infer = time.monotonic()
-        output = next(iter(infer(self.engine,.008).values()))
-        inference_ms = (time.monotonic()-before_infer)*1000
-        raw = decode(output, transform, self.meta)
-        filtered = filter_detections(raw, self.profile['rules'])
-        masks = None
+        masks = compact = None
         perception_features = None
-        if getattr(self.args, 'road_engine', None):
-            from .road import prepare as road_prepare, decode as road_decode
-            _, road_transform = road_prepare(pixels, 'yolop', out=self.road_engine.host_input('images'),
-                                             resize_cache=resize_cache)
-            road_outputs = infer(self.road_engine,.010)
-            masks = road_decode(road_outputs['road'],road_outputs['lane'],road_transform,'yolop',
-                                workspace=self.road_workspace)
+        if observation_ready is not None and getattr(self.args, 'road_engine', None):
+            output, road_outputs, inference_ms, raw, filtered, masks, compact = self._overlap_images(pixels, infer)
+        else:
+            resize_cache = {}
+            _, transform = prepare(pixels, self.meta['imgsz'], out=self.engine.host_input('images'),
+                                   resize_cache=resize_cache)
+            before_infer = time.monotonic()
+            output = next(iter(infer(self.engine,.008).values()))
+            inference_ms = (time.monotonic()-before_infer)*1000
+            raw = decode(output, transform, self.meta)
+            filtered = filter_detections(raw, self.profile['rules'])
+            if getattr(self.args, 'road_engine', None):
+                from .road import prepare as road_prepare, decode as road_decode
+                _, road_transform = road_prepare(pixels, 'yolop', out=self.road_engine.host_input('images'),
+                                                 resize_cache=resize_cache)
+                road_outputs = infer(self.road_engine,.010)
+                masks = road_decode(road_outputs['road'],road_outputs['lane'],road_transform,'yolop',
+                                    workspace=self.road_workspace)
         tracked = self.tracker.update(filtered, timestamp)
         brightness = float(pixels[::16,::16].mean()/255)
         jump = 1 if self.brightness is None else abs(brightness-self.brightness)
@@ -195,7 +235,7 @@ class Detector:
         observation_elapsed = 0.
         if observation_ready is not None:
             observation_started = time.monotonic()
-            observation_ready(result)
+            observation_ready(result if compact is None else {**result, '_compact_control_masks':compact})
             observation_elapsed = time.monotonic()-observation_started
         # Research features use the same original GPU outputs, but do not need
         # to delay the exact-frame control observation or own its time budget.
@@ -216,6 +256,9 @@ class Detector:
         return result, jpeg.tobytes()
 
     def close(self):
+        if self.image_helper is not None:
+            self.image_helper.shutdown(wait=True)
+            self.image_helper = None
         if self.road_engine is not None:
             self.road_engine.close()
         if self.engine is not None:
@@ -382,15 +425,20 @@ class Observer:
             await asyncio.sleep(max(0,next_at-time.monotonic()))
             control_active = self.control_observations_active()
             frame_interval = .1 if control_active else observation_interval
+            queued = not self.frame_queue.empty()
             try:
-                item = await asyncio.wait_for(self.frame_queue.get(),timeout=.25)
+                item = self.frame_queue.get_nowait() if queued else await asyncio.wait_for(self.frame_queue.get(),timeout=.25)
             except asyncio.TimeoutError:
                 continue
             frame,received,session,rtp = item
             if session != self.session_id or time.monotonic()-received > .25:
                 self.counts['stale_dropped'] += 1
                 continue
-            if control_active and time.monotonic()-received > .020:
+            # Preserve startup and the slower decode path for newly arriving
+            # frames. In steady state a queued frame can miss an entire 50 ms
+            # GPU window even with just 10-20 ms spent waiting for preview.
+            queue_limit = .006 if queued and self.counts.get('processed') else .020
+            if control_active and time.monotonic()-received > queue_limit:
                 # The preview/evidence path can finish between camera frames.
                 # Wait for a newly received frame instead of spending part of
                 # the 200 ms camera-time lease on an already queued image.

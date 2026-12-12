@@ -27,6 +27,28 @@ def observer():
 
 
 class RoadTransportTests(unittest.TestCase):
+    def test_private_scalers_preserve_chroma_and_do_not_change_an_older_frame(self):
+        from av.video.reformatter import VideoReformatter
+        from .resident_inference import ResidentDetector
+        converter = VideoReformatter()
+        detector = ResidentDetector(SimpleNamespace())
+        rng = np.random.default_rng(28)
+        previous = None
+        for i, (w,h) in enumerate([(642,402),(642,402),(672,380),(672,380),(642,402)], 1):
+            packet = struct.pack('>4sIQHH', b'CVN1', i, 1000+i, w, h) + rng.bytes(w*h*3//2)
+            expected, _, _ = road_usb.unpack_road(packet, 0)
+            actual, fid, stamp = road_usb.unpack_road(packet, 0, converter)
+            self.assertEqual((fid,stamp),(i,1000+i))
+            np.testing.assert_array_equal(actual.to_ndarray(),expected.to_ndarray())
+            rgb = detector._pixels(actual)
+            np.testing.assert_array_equal(rgb,expected.to_ndarray(format='bgr24'))
+            if previous is not None:
+                old, saved, colors = previous
+                np.testing.assert_array_equal(old.to_ndarray(),saved)
+                np.testing.assert_array_equal(old.to_ndarray(format='bgr24'),colors)
+            previous = actual,actual.to_ndarray().copy(),rgb
+        self.assertIsNot(converter,detector.converter)
+
     def test_nv12_full_frame_dimensions_and_identity(self):
         for w, h, height in ((642,402,604),(672,380,546)):
             frame, fid, stamp = road_usb.unpack_road(raw(w,h), 0)
@@ -89,7 +111,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
                 raise web.HTTPForbidden()
             ws = web.WebSocketResponse()
             await ws.prepare(request)
-            await ws.send_json({'rtp_sent':0,'encoded_frames':0,'private':key})
+            await ws.send_json({'rtp_sent':0,'encoded_frames':0,'private':key,'error_stage':'packet','error_type':'TypeError'})
             requests.append(await ws.receive_bytes())
             await ws.send_bytes(raw())
             await ws.close()
@@ -101,6 +123,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(feed.receive_usb(http), 2)
         self.assertEqual(requests,[b'next'])
         self.assertEqual(feed.stats['source'],'usb_road')
+        self.assertEqual(feed.stats['sender_at_stall'],dict(rtp_sent=0, encoded_frames=0, error_stage='packet', error_type='TypeError'))
         self.assertNotIn(key,json.dumps(feed.stats))
         obj.offer_camera_preview.assert_called_once()
         frame, now, session, identity = obj.frame_queue.get_nowait()

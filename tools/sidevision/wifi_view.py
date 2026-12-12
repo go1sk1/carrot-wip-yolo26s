@@ -355,7 +355,7 @@ def main():
             self.camera_preview.offer(frame,received,session)
 
         def control_observations_active(self):
-            return self.track_bridge.status()['armed']
+            return self.track_bridge.armed()
 
         async def offer_control_observation(self,record,masks):
             return await self.track_bridge.offer(record,masks,self.executor)

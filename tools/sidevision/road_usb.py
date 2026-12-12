@@ -11,7 +11,7 @@ ROAD_URL = 'ws://192.168.60.1:5001/road-usb'
 HEADER = struct.Struct('>4sIQHH')
 
 
-def unpack_road(packet, previous):
+def unpack_road(packet, previous, converter=None):
     import av
     import numpy as np
     if len(packet) < HEADER.size:
@@ -24,7 +24,8 @@ def unpack_road(packet, previous):
     frame = av.VideoFrame.from_ndarray(pixels, format='nv12')
     # Keep the same coordinate system for tracker boxes and road masks when
     # the feed changes within a session. Only the Jetson performs this resize.
-    frame = frame.reformat(width=964, height=546 if w == 672 else 604, format='yuv420p')
+    opts = dict(width=964, height=546 if w == 672 else 604, format='yuv420p')
+    frame = frame.reformat(**opts) if converter is None else converter.reformat(frame, **opts)
     return frame, fid, stamp
 
 
@@ -68,6 +69,10 @@ class RoadFeed:
         self.publish(frame, now, timestamp)
 
     async def receive_usb(self, http):
+        from av.video.reformatter import VideoReformatter
+        # One scaler per connection, used solely on this event loop. Keep the
+        # NV12 copy: 642-wide chroma rows require the aligned PyAV frame.
+        converter = VideoReformatter()
         self.stats['usb_attempts'] += 1
         self.stats['usb_error'] = None
         async with http.ws_connect(ROAD_URL, headers={'X-Road-Session':self.key},
@@ -76,6 +81,10 @@ class RoadFeed:
             if isinstance(counters, dict):
                 self.stats['sender_at_stall'] = {k:counters.get(k) for k in ('recv_calls','encoded_frames','source_errors','rtp_sent')
                                                 if type(counters.get(k)) is int}
+                for name in ('error_stage', 'error_type'):
+                    value = counters.get(name)
+                    if isinstance(value, str) and re.fullmatch('[a-zA-Z_][a-zA-Z_0-9]{0,47}', value):
+                        self.stats['sender_at_stall'][name] = value
             while self.current() and (self.usb_active or time.monotonic()-self.last_rtp >= 1.):
                 # Exactly one outstanding pull. Discard a late response instead
                 # of giving old pixels a new receive time after a USB pause.
@@ -92,7 +101,7 @@ class RoadFeed:
                 if now-start > .15:
                     self.stats['usb_error'] = 'slow_usb'
                     continue
-                frame, fid, stamp = unpack_road(message.data, self.previous)
+                frame, fid, stamp = unpack_road(message.data, self.previous, converter)
                 self.previous = stamp
                 self.usb_active = True
                 self.stats.update(source='usb_road', usb_frames=self.stats['usb_frames']+1, usb_error=None)

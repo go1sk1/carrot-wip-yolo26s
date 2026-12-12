@@ -20,6 +20,7 @@ SCHEMA = 'sidevision-track-observation-v1'
 PROTOCOL = 'sidevision-track-session-v2'
 ORIGIN = 'http://192.168.60.1:7000'
 OBSERVATION_STREAM = 'sidevision-observation-stream-v1'
+IDLE_PROTOCOL = 'sidevision-idle-v1'
 STREAM_ORIGIN = 'http://192.168.60.1:7018'
 ACK_TIMEOUT_S = .20  # A reply deadline only. The camera timestamp belongs to the comma.
 
@@ -131,6 +132,40 @@ def automatic_policy(path):
     return dict(schema=1,enabled=False,paused_epoch=None)
 
 
+class ArrivalWindow:
+  """Predict arrival from matched USB receipts. Only used to discard late work."""
+  def __init__(self):
+    self.samples = deque(maxlen=8)
+
+  def observe(self, delivery, reply, started, now):
+    # received_ns is the comma's authoritative check time, not the Jetson
+    # clock. Pair it with our *send* time to include forward USB latency.
+    native = reply.get('received_ns')
+    stamp = delivery['source_timestamp_ns']
+    age = delivery.get('source_age_ms')
+    if (delivery['transport'] != 'websocket' or not delivery.get('accepted')
+        or type(native) is not int or not 0 < native < 2**64 or type(stamp) is not int
+        or age is None or not 0 <= native-stamp <= 200_000_000
+        or abs((native-stamp)/1e6-age) > .001 or not 0 <= now-started <= .05
+        or delivery.get('source_wait_ms', 0.) > 2.):
+      return
+    self.samples.append((delivery['session_id'], delivery['source_session'], started, stamp, native))
+
+  def estimate(self, delivery, started):
+    if delivery['transport'] != 'websocket' or type(delivery['source_timestamp_ns']) is not int:
+      return None
+    stamp = delivery['source_timestamp_ns']
+    # Deltas within each device's clock only. Forget old routes, reconnects,
+    # clock jumps and stalls. A single slow exchange cannot gate later frames.
+    ages = sorted((native-stamp)/1e6+(started-sent)*1000
+                  for arm, camera, sent, source, native in self.samples
+                  if (arm, camera) == (delivery['session_id'], delivery['source_session'])
+                  and 0 < started-sent <= 1.5 and 0 < stamp-source <= 1_500_000_000)
+    if len(ages) < 3 or ages[-1]-ages[0] > 30.:
+      return None
+    return min(ages[(len(ages)-1)//2], ages[0]+8.)
+
+
 class TrackBridge:
   def __init__(self, root, args):
     self.root, self.args = Path(root), args
@@ -148,6 +183,8 @@ class TrackBridge:
     self.delivery_history, self.rejection_reasons = deque(maxlen=20), {}
     self.last_application_key = None
     self.stream, self.stream_epoch = None, None
+    self.stream_activity = 0.
+    self.arrivals = ArrivalWindow()
     self.stream_retry_at, self.stream_failures = 0., 0
     self.pending_acks = deque()
     self.ack_ready = asyncio.Event()
@@ -249,9 +286,12 @@ class TrackBridge:
     return (self.config is not None and time.monotonic()-self.remote_at <= 1.5
             and self.remote.get('configured') is True and self.remote.get('config_id') == configuration_id(self.config))
 
+  def armed(self):
+    # The camera and early-result paths need no deep copy of controller telemetry.
+    return not self.pending_disarm and self.paired() and self.remote.get('armed') is True
+
   def stream_session(self):
-    if (not self.pending_disarm and self.paired() and self.remote.get('armed') is True
-        and self.remote.get('observation_stream') == OBSERVATION_STREAM):
+    if self.armed() and self.remote.get('observation_stream') == OBSERVATION_STREAM:
       return self.remote.get('session_id')
     return None
 
@@ -267,14 +307,25 @@ class TrackBridge:
     epoch = self.stream_session()
     if self.stream is not None:
       if epoch and self.stream_epoch == epoch and not self.stream.closed:
-        return
+        ws = self.stream
+        if (ws.protocol != IDLE_PROTOCOL or self.pending_acks
+            or time.monotonic()-self.stream_activity < 1.):
+          return
+        try:
+          await asyncio.wait_for(ws.send_bytes(b'IDLE'), .05)
+          self.stream_activity = time.monotonic()
+          return
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+          self.stream_failures += 1
+          await self.close_stream(ws)
+          return
       await self.close_stream(self.stream)
     if not epoch or time.monotonic() < self.stream_retry_at:
       return
     try:
       ws = await asyncio.wait_for(self.http.ws_connect(STREAM_ORIGIN+'/api/sidevision/track/observations',
           headers={'Authorization': 'Bearer '+self.config['token'], 'X-Sidevision-Session': epoch},
-          compress=0, max_msg_size=2049), .35)
+          compress=0, max_msg_size=2049, protocols=(IDLE_PROTOCOL,)), .35)
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
       self.stream_failures += 1
       self.stream_retry_at = time.monotonic()+2.
@@ -283,6 +334,8 @@ class TrackBridge:
       await self.close_stream(ws)
       return
     self.stream, self.stream_epoch = ws, epoch
+    self.arrivals = ArrivalWindow()
+    self.stream_activity = time.monotonic()
 
   async def monitor(self):
     while True:
@@ -482,6 +535,8 @@ class TrackBridge:
         value = parse(reply.get(key))
         if value is not None:
           delivery[key] = value
+    if not error:
+      self.arrivals.observe(delivery, reply, started, now)
     self.last_delivery = delivery
     self.delivery_history.append(delivery)
     if delivery['accepted']:
@@ -551,6 +606,14 @@ class TrackBridge:
         if type(received) in (int,float) and not 0 <= started-received < .2:
           self.finish_delivery(delivery, started, error='expired_before_send')
           continue
+        estimate = self.arrivals.estimate(delivery, started)
+        if estimate is not None:
+          delivery['estimated_arrival_ms'] = estimate
+          if estimate > 200.:
+            # Never adjust the camera timestamp, send a substitute frame, or
+            # imply success. Record this local skip in the failure history.
+            self.finish_delivery(delivery, started, error='predicted_late')
+            continue
         try:
           raw = json.dumps(packet, allow_nan=False, separators=(',', ':')).encode()
           if ws is None:
@@ -558,6 +621,7 @@ class TrackBridge:
             self.finish_delivery(delivery, started, reply, status)
           else:
             await asyncio.wait_for(ws.send_bytes(raw), .05)
+            self.stream_activity = time.monotonic()
             self.pending_acks.append((ws,delivery,started))
             if len(self.pending_acks) >= 2:
               self.send_slot.clear()

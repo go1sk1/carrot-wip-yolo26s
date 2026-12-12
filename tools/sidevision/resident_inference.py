@@ -166,7 +166,9 @@ class Worker:
         self.next_frame = now + (.1 if header.get('control_observation') is True else .2)
         def observation_ready(result):
             from .track_bridge import compact_masks
-            masks = compact_masks(result.get('_masks'), width, height)
+            masks = result.get('_compact_control_masks')
+            if masks is None:
+                masks = compact_masks(result.get('_masks'), width, height)
             if masks is None:
                 return
             # No JPEG, full-size segmentation transfer or evidence work is
@@ -221,6 +223,7 @@ class ResidentDetector:
         self.next_frame_at = 0.
         self.control_max_fps = 5
         self.early_observation_supported = False
+        self.converter = None
 
     def request(self, header, body=b'', observation_callback=None):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
@@ -290,9 +293,20 @@ class ResidentDetector:
     def process_early(self, frame, session, timestamp, callback):
         return self._process(frame, session, timestamp, callback)
 
+    def _pixels(self, frame):
+        import av
+        if not isinstance(frame, av.VideoFrame):
+            return frame.to_ndarray(format='bgr24')
+        # The viewer has one detector executor. Do not share its conversion
+        # context with preview or USB unpacking on other threads.
+        if self.converter is None:
+            from av.video.reformatter import VideoReformatter
+            self.converter = VideoReformatter()
+        return self.converter.reformat(frame, format='bgr24').to_ndarray()
+
     def _process(self, frame, session, timestamp, callback=None):
         import numpy as np
-        pixels = frame.to_ndarray(format='bgr24')
+        pixels = self._pixels(frame)
         if pixels.dtype != np.uint8 or pixels.ndim != 3 or pixels.shape[2] != 3:
             raise ValueError('Expected a BGR image')
         height, width = pixels.shape[:2]

@@ -226,11 +226,12 @@ class ObserverTests(unittest.IsolatedAsyncioTestCase):
     async def test_queued_old_frame_is_replaced_before_optional_inference(self):
         producer=[]
         async def prepare(obj,_):
+            obj.counts['processed']=1
             obj.shadow=None;obj.control_observations_active=lambda:True
             original=obj.frame_queue.put_nowait
             def offer(item):
                 frame,received,session,rtp=item
-                original((frame,received-.04 if rtp==100 else received,session,rtp))
+                original((frame,received-.015 if rtp==100 else received,session,rtp))
             obj.frame_queue.put_nowait=offer
             async def fresh():
                 await asyncio.sleep(.03)

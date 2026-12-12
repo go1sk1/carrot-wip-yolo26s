@@ -51,6 +51,9 @@ def input_snapshot(delivery, session_id, now, *, connected, armed):
     if transport in ('websocket', 'http') and type(rtt) in (int, float) and 0 <= rtt <= 5000:
         result.update(transport=transport, round_trip_ms=rtt)
     age = delivery.get('source_age_ms')
+    estimate = delivery.get('estimated_arrival_ms')
+    if type(estimate) in (int,float) and 0 <= estimate <= 5000:
+        result['estimated_arrival_ms'] = estimate
     if type(age) in (int,float) and math.isfinite(age) and -5000 <= age <= 60000:
         result['source_age_ms'] = age
     path = source_path_snapshot(delivery.get('source_path'))

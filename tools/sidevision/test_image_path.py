@@ -1,6 +1,7 @@
 """Recognition-preserving image path regressions for CPU latency changes."""
 import unittest
 import sys
+import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 import cv2
@@ -21,6 +22,76 @@ class ImagePreparationTests(unittest.TestCase):
         detector.meta={'imgsz':640,'names':{'2':'car'},'classes':[2],'conf':.25}
         detector.profile={'rules':{'vehicle_duplicate_filter':False}}
         return detector
+
+    def test_overlapped_control_is_identical_to_serial_for_both_camera_layouts(self):
+        from .resident_inference import Pixels
+        from .track_bridge import compact_masks
+        rng=np.random.default_rng(28)
+        parallel,serial=self.detector(),self.detector()
+        for d in (parallel,serial):
+            d.cooperative_prepared=True
+            for engine in (d.engine,d.road_engine):engine.close=lambda:None
+            self.addCleanup(d.close)
+        for h in (546,604,546):
+            outputs={key:rng.random((1,2,416,640),dtype=np.float32) for key in ('road','lane')}
+            parallel.road_engine.run=serial.road_engine.run=lambda outputs=outputs:outputs
+            pixels=Pixels(rng.integers(0,256,(h,964,3),dtype=np.uint8).tobytes(),964,h)
+            expected,jpeg=serial.process(pixels,'camera',123.)
+            delivered=[]
+            actual,image=parallel.process(pixels,'camera',123.,delivered.append)
+            self.assertEqual(len(delivered),1)
+            self.assertEqual(delivered[0]['_compact_control_masks'],compact_masks(expected['_masks'],964,h))
+            self.assertNotIn('_compact_control_masks',actual)
+            self.assertEqual(actual['detections'],expected['detections'])
+            self.assertEqual(actual['raw_detections'],expected['raw_detections'])
+            self.assertEqual(actual['brightness_jump'],expected['brightness_jump'])
+            for name in ('engine','road_engine'):
+                np.testing.assert_array_equal(getattr(parallel,name).host_input('images'),getattr(serial,name).host_input('images'))
+            np.testing.assert_array_equal(actual['_masks'],expected['_masks'])
+            self.assertEqual(jpeg,image)
+
+    def test_cpu_work_overlaps_distinct_gpu_leases_and_joins_on_deferral(self):
+        from .gpu_schedule import GpuDeferred
+        from .resident_inference import Pixels
+        d=self.detector()
+        d.cooperative_prepared=True
+        for engine in (d.engine,d.road_engine):engine.close=lambda:None
+        self.addCleanup(d.close)
+        owner=threading.get_ident()
+        pixels=Pixels(bytes(964*546*3),964,546)
+        for defer in (.010,.008,None):
+            started,release,done=threading.Event(),threading.Event(),threading.Event()
+            leases,delivered=[],[]
+            def wrap(operation):
+                def work(*args,**kwargs):
+                    self.assertNotEqual(threading.get_ident(),owner)
+                    started.set()
+                    self.assertTrue(release.wait(2.))
+                    try:return operation(*args,**kwargs)
+                    finally:done.set()
+                return work
+            def infer(engine,budget):
+                self.assertEqual(threading.get_ident(),owner)
+                self.assertIs(engine,d.engine if budget==.008 else d.road_engine)
+                leases.append(budget)
+                self.assertTrue(started.wait(2.))
+                self.assertFalse(done.is_set())
+                release.set()
+                if budget==defer:raise GpuDeferred('primary')
+                if budget==.010:
+                    self.assertTrue(done.wait(2.))
+                    for event in (started,release,done):event.clear()
+                return engine.run()
+            with patch.object(road,'decode',wrap(road.decode)),patch.object(native_trt,'prepare',wrap(native_trt.prepare)):
+                if defer is None:
+                    d._process(pixels,'camera',123.,infer,delivered.append)
+                    self.assertEqual(len(delivered),1)
+                else:
+                    with self.assertRaises(GpuDeferred):d._process(pixels,'camera',123.,infer,delivered.append)
+                    self.assertEqual(delivered,[])
+                    self.assertIsNone(d.brightness)
+            self.assertTrue(done.is_set())
+            self.assertEqual(leases,[.010] if defer==.010 else [.010,.008])
 
     def test_preparation_warms_full_camera_and_masks_without_camera_state(self):
         from . import track_bridge

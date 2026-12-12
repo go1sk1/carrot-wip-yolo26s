@@ -163,11 +163,17 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   result.input='촬영 → 콤마 수신 지연: 측정 대기';
   if(inputFresh){
    const noReply=['connection_or_timeout','response_timeout','stream_disconnected','invalid_receipt','receipt_mismatch'].includes(input.reason);
-   const expired=input.reason==='expired_before_send';
+   const expired=input.reason==='expired_before_send', predicted=input.reason==='predicted_late';
+   const late=input.reason==='stale_or_future_source'&&finite(input.source_age_ms)&&input.source_age_ms>200;
    const link=input.transport==='websocket'?'USB 전용':input.transport==='http'?'HTTP':'';
    const timing=link&&finite(input.round_trip_ms)&&!expired?' · '+link+(noReply?' 대기 ':' 왕복 ')+fmt(input.round_trip_ms,0)+'ms':'';
    result.input=finite(input.source_age_ms)?'촬영 → 콤마 수신 '+fmt(input.source_age_ms,0)+'ms / 허용 200ms'+timing+' · '+reasonText(input.reason):reasonText(input.reason)+timing;
-   if(!active&&!requested&&input.accepted===false)result.state=noReply?'YOLO 입력 응답 미확인':expired?'YOLO 입력 전송 만료':'YOLO 입력 거절 · '+reasonText(input.reason);
+   if(predicted)result.input='촬영 → 콤마 도착 예상 '+(finite(input.estimated_arrival_ms)?fmt(input.estimated_arrival_ms,1)+'ms':'시간 초과')+' / 허용 200ms · 전송 생략';
+   if(!active&&!requested&&input.accepted===false){
+    if(predicted)result.state='YOLO 전송 보류 · 새 프레임 대기';
+    else if(late)result.state='YOLO 입력 시간 초과 · 해당 프레임 폐기';
+    else result.state=noReply?'YOLO 입력 응답 미확인':expired?'YOLO 입력 전송 만료':'YOLO 입력 거절 · '+reasonText(input.reason);
+   }
    if(!active&&!requested&&input.accepted===true&&input.reason==='source_path_waiting')result.state='YOLO 입력 수신 정상 · 원본 전방 경로 대기';
   }else if(!recorded&&input&&!active&&!requested){result.input=reasons[input.reason]||'인식 결과 수신 대기'}
   const summary=[];
@@ -261,7 +267,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 })(globalThis);
 
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.12.9';
+const UI_VERSION='2026.12.12.10';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d'),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -564,7 +570,7 @@ async function diagnosticStatus(){
    '최근 인식 서비스 기록:',...(d.recent_service_events||[]).slice(-6).map(e=>e.message)].join('\n');
   if(d.resident?.enabled)$('diagnosticText').textContent+='\n모델 서비스: PID '+(d.resident.worker_pid??'?')+' · '+(d.resident.error||d.resident.reason||(d.cooperative_prepared?'모델 준비 완료':'연결 확인 중'));
   if(d.resident?.enabled)$('diagnosticText').textContent+='\n인식 서비스 버전: '+(d.resident.running_revision||'확인 중')+' · '+(d.resident.message||'뷰어 '+d.viewer_revision);
-  if(d.track?.last_delivery)$('diagnosticText').textContent+='\n입력 수신 확인 '+d.track.sent+' · 거절 또는 응답 미확인 '+d.track.rejected+' · 최근 '+d.track.last_delivery.reason;
+  if(d.track?.last_delivery)$('diagnosticText').textContent+='\n입력 수신 확인 '+d.track.sent+' · 실패 합계 '+d.track.rejected+' (도착 시간 초과 예상으로 전송 보류 '+(d.track.rejection_reasons?.predicted_late||0)+' 포함) · 최근 '+d.track.last_delivery.reason;
   if(lastSetup?.error)$('diagnosticText').textContent+='\n최초 설정: '+lastSetup.error+'\n'+(lastSetup.detail||'');
  }catch{$('diagnosticText').textContent='진단 정보 연결 실패. 새로고침해 주세요.'}
 }

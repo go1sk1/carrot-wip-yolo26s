@@ -176,6 +176,35 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
             self.bridge.http=None
 
 
+class ArrivalWindowTests(unittest.TestCase):
+    @staticmethod
+    def row(stamp):
+        return dict(session_id='arm',source_session='camera',source_timestamp_ns=stamp,
+                    source_age_ms=150.,transport='websocket',accepted=True)
+
+    def test_only_coherent_live_receipts_from_same_session_can_predict(self):
+        w=track_bridge.ArrivalWindow()
+        base=129_000_000_000
+        for i in range(3):
+            source=base+150_000_000*i
+            now=10+.15*i
+            row=self.row(source)
+            for change in ({'accepted':False},{'source_wait_ms':20.},{'transport':'http'},{'source_age_ms':130.}):
+                w.observe({**row,**change},{'received_ns':source+150_000_000},now,now+.01)
+            for reply in ({},{'received_ns':True},{'received_ns':source+200_000_001}):
+                w.observe(row,reply,now,now+.01)
+            w.observe(row,{'received_ns':source+150_000_000},now,now+.09)
+            self.assertEqual(len(w.samples),i)
+            w.observe(row,{'received_ns':source+150_000_000},now,now+.01)
+        row=self.row(base+450_000_000)
+        self.assertAlmostEqual(w.estimate(row,10.45),150.)
+        self.assertAlmostEqual(w.estimate(row,10.51),210.)
+        for field in ('source_session','session_id','transport'):
+            self.assertIsNone(w.estimate({**row,field:'other'},10.51))
+        self.assertIsNone(w.estimate(row,12.))
+        self.assertIsNone(w.estimate(self.row(base),10.51))
+
+
 class StreamTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp=bridge_fixtures.BridgeTests.asyncSetUp
     asyncTearDown=bridge_fixtures.BridgeTests.asyncTearDown
@@ -196,7 +225,7 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.002)
         await asyncio.wait_for(wait(), 1.)
 
-    async def connect(self, handler):
+    async def connect(self, handler, protocols=()):
         b=self.bridge
         b.pending_disarm=False
         b.remote.update(armed=True,session_id='arm',observation_stream=track_bridge.OBSERVATION_STREAM)
@@ -205,7 +234,7 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         async def receive(request):
             self.assertEqual(request.headers['Authorization'],'Bearer '+CONFIG['token'])
             self.assertEqual(request.headers['X-Sidevision-Session'],'arm')
-            ws=web.WebSocketResponse(compress=False)
+            ws=web.WebSocketResponse(compress=False,protocols=protocols)
             await ws.prepare(request)
             try:
                 await handler(ws)
@@ -230,6 +259,65 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         await b.prepare_stream()
         self.assertIsNotNone(b.stream)
         b.tasks=[asyncio.create_task(b.send())]
+
+    async def test_negotiated_idle_marker_never_needs_an_ack_or_counts_as_input(self):
+        received=[]
+        async def stream(ws):
+            received.append(await ws.receive_bytes())
+            first=json.loads(await ws.receive_bytes())
+            await ws.send_json(self.receipt(first))
+        await self.connect(stream,protocols=(track_bridge.IDLE_PROTOCOL,))
+        b=self.bridge
+        b.stream_activity-=2.
+        await b.prepare_stream()
+        await self.wait_for(lambda:received)
+        self.assertEqual(received,[b'IDLE'])
+        self.assertEqual((b.sent,b.rejected,len(b.pending_acks)),(0,0,0))
+        b.queue.put_nowait(self.packet(1))
+        await self.wait_for(lambda:b.sent==1)
+        self.assertEqual(b.last_delivery['source_frame_id'],1)
+        self.assertFalse(self.posted)
+
+    async def test_delay_before_jetson_receipt_counts_and_next_fresh_frame_is_sent_once(self):
+        ids=[]
+        async def stream(ws):
+            row=json.loads(await ws.receive_bytes())
+            ids.append(row['source_frame_id'])
+            await ws.send_json(self.receipt(row))
+        await self.connect(stream)
+        b=self.bridge
+        t=time.monotonic()
+        base=129_000_000_000
+        for i in range(3):
+            stamp=base+i*150_000_000
+            when=t-.55+i*.15
+            b.arrivals.observe(ArrivalWindowTests.row(stamp),{'received_ns':stamp+150_000_000},when,when+.01)
+        def offer(fid,stamp):
+            b.queue.put_nowait(dict(self.packet(fid),source_timestamp_eof_ns=stamp,_delivery_context=('arm',t-.105,t)))
+        offer(4,base+450_000_000)
+        await self.wait_for(lambda:b.rejected==1)
+        self.assertEqual(b.rejection_reasons,{'predicted_late':1})
+        status=b.status()['application']['input']
+        self.assertFalse(status['accepted'])
+        self.assertGreater(status['estimated_arrival_ms'],200)
+        self.assertIsNone(status['source_age_ms'])
+        self.assertEqual((b.sent,len(b.pending_acks),len(self.posted)),(0,0,0))
+        offer(5,base+600_000_000)
+        await self.wait_for(lambda:b.sent==1)
+        self.assertEqual(ids,[5])
+        self.assertEqual(b.last_delivery['source_age_ms'],116)
+        self.assertEqual(b.last_failure['source_frame_id'],4)
+
+    async def test_legacy_stream_never_gets_idle_bytes(self):
+        async def stream(ws):
+            await ws.send_json(self.receipt(json.loads(await ws.receive_bytes())))
+        await self.connect(stream)
+        b=self.bridge
+        b.stream_activity-=5.
+        await b.prepare_stream()
+        b.queue.put_nowait(self.packet(1))
+        await self.wait_for(lambda:b.sent==1)
+        self.assertEqual(b.rejected,0)
 
     async def test_slow_first_receipt_does_not_hold_next_frame_or_allow_backlog(self):
         received=[]
