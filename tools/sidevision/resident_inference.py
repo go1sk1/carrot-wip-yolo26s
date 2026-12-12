@@ -175,9 +175,11 @@ class Worker:
             # needed to send the exact same bounded control observation.
             observation = {key:result[key] for key in ('width', 'height', 'detections')}
             observation['_compact_control_masks'] = masks
+            timing = dict(result.get('_input_timing', {}))
+            timing.update(worker_start_ms=(now-received)*1000, worker_elapsed_ms=(self.clock()-now)*1000)
             try:
                 emit({'protocol':PROTOCOL,'kind':'observation','session':session,
-                      'received':received,'result':observation})
+                      'received':received,'result':observation,'timing':timing})
             except OSError:
                 pass  # A disconnected client must not poison resident engines.
         try:
@@ -242,6 +244,11 @@ class ResidentDetector:
                     raise ValueError('Invalid early observation identity')
                 from .track_bridge import checked_compact_masks
                 checked_compact_masks(result.get('_compact_control_masks'), result['width'], result['height'])
+                # Timing is optional metadata, never a source of frame identity.
+                if isinstance(reply.get('timing'),dict):
+                    result['_input_timing'] = {k:round(v,3) for k,v in reply['timing'].items()
+                        if k in ('road_wait_ms','road_run_ms','detector_wait_ms','detector_run_ms',
+                                 'worker_start_ms','worker_elapsed_ms') and type(v) in (int,float) and 0 <= v <= 2000}
                 observation_callback(result)
                 reply, data = receive(stream)
                 if reply.get('kind') == 'observation':

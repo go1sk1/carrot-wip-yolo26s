@@ -103,6 +103,22 @@ def exchange(detector,callback,*,legacy=False,alter=None):
 
 
 class SocketTests(unittest.TestCase):
+    def test_optional_worker_stage_times_are_bounded_and_never_replace_identity(self):
+        def altered(value):
+            return dict(value,timing={**value['timing'],'road_wait_ms':33.5,'detector_run_ms':6.4,
+                        'source_frame_id':99,'road_run_ms':-2,'detector_wait_ms':False})
+        received=[]
+        exchange(SlowPreviewDetector(),received.append,alter=altered)
+        metrics=received[0]['_input_timing']
+        self.assertEqual(set(metrics),{'worker_start_ms','worker_elapsed_ms','road_wait_ms','detector_run_ms'})
+        self.assertEqual(metrics['road_wait_ms'],33.5)
+        self.assertNotIn('source_frame_id',received[0])
+        def old(value):
+            value.pop('timing')
+            return value
+        exchange(SlowPreviewDetector(),received.append,alter=old)
+        self.assertNotIn('_input_timing',received[1])
+
     def test_control_reply_arrives_before_slow_jpeg_and_final_masks_are_retained(self):
         detector=SlowPreviewDetector();received=[]
         def early(value):

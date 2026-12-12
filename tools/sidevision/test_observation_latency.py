@@ -204,6 +204,42 @@ class ArrivalWindowTests(unittest.TestCase):
         self.assertIsNone(w.estimate(row,12.))
         self.assertIsNone(w.estimate(self.row(base),10.51))
 
+    def test_verified_late_feedback_is_bounded_and_expires_without_renewing_any_frame(self):
+        window=track_bridge.ArrivalWindow()
+        base=100_000_000_000
+        for i in range(3):
+            stamp=base+i*100_000_000
+            window.observe(self.row(stamp),dict(received_ns=stamp+150_000_000),10.+i*.1,10.01+i*.1)
+        late=base+300_000_000
+        # The check missed its deadline by 9 ms. Cleanup took another 4 ms.
+        data=dict(self.row(late),accepted=False,source_age_ms=213.,check_age_ms=209.,reason='stale_or_future_source')
+        reply=dict(received_ns=late+213_000_000)
+        next_row=self.row(base+400_000_000)
+        window.observe(data,reply,10.33,10.365)
+        self.assertEqual(len(window.samples),3)
+        data['source_cache']={k:True for k in ('camera_present','camera_valid','model_present','model_valid')}
+        window.observe(dict(data,check_age_ms=204.),reply,10.33,10.365)
+        self.assertEqual(len(window.samples),3)
+        window.observe(data,reply,10.33,10.365)
+        self.assertEqual(len(window.samples),4)
+        self.assertAlmostEqual(window.estimate(next_row,10.44),206.)
+        window.awaiting_feedback=True
+        self.assertAlmostEqual(window.estimate(next_row,10.44),190.)
+        window.observe(next_row,dict(received_ns=base+550_000_000),10.4,10.41)
+        self.assertFalse(window.awaiting_feedback)
+        self.assertAlmostEqual(window.estimate(self.row(base+500_000_000),10.54),206.)
+        self.assertFalse(data['accepted'])
+        self.assertAlmostEqual(window.estimate(self.row(base+1_390_000_000),11.43),190.)
+        self.assertIsNone(window.estimate(next_row,12.5))
+
+    def test_late_report_with_an_inconsistent_check_cannot_suppress_delivery(self):
+        w=track_bridge.ArrivalWindow()
+        for i in range(4):
+            source=1_000_000_000+i*100_000_000
+            row=dict(self.row(source),check_age_ms=205.)
+            w.observe(row,{'received_ns':source+150_000_000},10.,10.001)
+        self.assertFalse(w.samples)
+
 
 class StreamTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp=bridge_fixtures.BridgeTests.asyncSetUp
@@ -413,6 +449,34 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_for(lambda:b.sent==1)
         self.assertEqual(b.stream_failures,0)
         self.assertEqual(self.posted,[])
+        self.assertEqual(b.outcomes,dict(native_rejected=1,accepted=1,local_skipped=0,unconfirmed=0))
+
+    async def test_timing_diagnostics_stay_local_and_keep_rejections_separate(self):
+        seen=[]
+        async def stream(ws):
+            packet=json.loads(await ws.receive_bytes())
+            seen.append(packet)
+            await ws.send_json(dict(self.receipt(packet),accepted=False,reason='stale_or_future_source',
+                                    source_age_ms=209.,ingress_age_ms=187.,check_age_ms=202.))
+        await self.connect(stream)
+        b=self.bridge
+        now=time.monotonic()
+        b.queue.put_nowait(dict(self.packet(1),_delivery_context=('arm',now-.1,now),
+                                observer_timing={'camera_dispatch_ms':50.,'road_wait_ms':27.}))
+        await self.wait_for(lambda:b.rejected==1)
+        self.assertNotIn('observer_timing',seen[0])
+        b.queue.put_nowait(dict(self.packet(2),_delivery_context=('arm',now-.3,now)))
+        await self.wait_for(lambda:b.rejected==2)
+        diag=b.input_diagnostics()
+        self.assertEqual(diag['recent_counts'],dict(native_rejected=1,accepted=0,local_skipped=1,unconfirmed=0))
+        self.assertEqual(diag['stages_ms']['check_age_ms']['maximum'],202.)
+        self.assertEqual(diag['stages_ms']['road_wait_ms']['p95'],27.)
+        failed,skipped=diag['recent_failures']
+        self.assertAlmostEqual(failed['link_and_dispatch_ms']+failed['receive_to_send_ms']+50.,187.,places=2)
+        self.assertNotIn('round_trip_ms',skipped)
+        self.assertNotIn('session_id',json.dumps(diag))
+        self.assertNotIn(CONFIG['token'],json.dumps(diag))
+        self.assertEqual(b.sent,0)
 
     async def test_websocket_redirect_refused_before_any_key_is_forwarded(self):
         followed=[]

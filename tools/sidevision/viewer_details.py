@@ -111,7 +111,29 @@ def recent_events(root,boot_id=None):
     return events[-20:]
 
 
+def update_probe(root):
+    """Report deployment progress without boot IDs, job IDs, commands or credentials."""
+    try:
+        value = json.loads(read_bounded(Path(root)/'app-updater'/'selection.json',65536))
+        if not isinstance(value,dict):return {'available':False}
+        completion = value.get('completion')
+        completion = completion if isinstance(completion,dict) else {}
+        result = {'available':True,'transaction':bool(value.get('transaction')),
+                  'comma_command_acknowledged':bool(completion.get('comma_command'))}
+        for name,item in [('selected',value.get('active')),('completion_version',completion.get('version'))]:
+            if isinstance(item,str) and re.fullmatch(r'[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{1,8}',item):
+                result[name] = item
+        for key in ('stage','error'):
+            code = completion.get(key)
+            if isinstance(code,str) and re.fullmatch('[a-z][a-z_]{0,47}',code):
+                result[key] = code
+        return result
+    except (OSError,ValueError,TypeError,RecursionError):
+        return {'available':False}
+
+
 def collect(observer,root,clock):
     return {'raw_schedule':schedule_probe(getattr(observer.args,'cooperative_schedule',None),
                                          getattr(observer.args,'cooperative_id',None),clock),
-            'service':service_probe(),'memory_events':memory_events(),'recent_service_events':recent_events(root)}
+            'service':service_probe(),'memory_events':memory_events(),'recent_service_events':recent_events(root),
+            'update_progress':update_probe(root)}

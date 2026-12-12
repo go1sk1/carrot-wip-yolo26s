@@ -134,8 +134,11 @@ def automatic_policy(path):
 
 class ArrivalWindow:
   """Predict arrival from matched USB receipts. Only used to discard late work."""
+  RESERVE_MS = 8.
+
   def __init__(self):
     self.samples = deque(maxlen=8)
+    self.awaiting_feedback = False
 
   def observe(self, delivery, reply, started, now):
     # received_ns is the comma's authoritative check time, not the Jetson
@@ -143,13 +146,29 @@ class ArrivalWindow:
     native = reply.get('received_ns')
     stamp = delivery['source_timestamp_ns']
     age = delivery.get('source_age_ms')
-    if (delivery['transport'] != 'websocket' or not delivery.get('accepted')
+    cache = delivery.get('source_cache') or {}
+    late = (delivery.get('accepted') is False and delivery.get('reason') == 'stale_or_future_source'
+            and type(age) in (int,float) and 200 < age <= 250
+            and all(cache.get(k) is True for k in ('camera_present','camera_valid','model_present','model_valid')))
+    if (delivery['transport'] != 'websocket' or not (delivery.get('accepted') or late)
         or type(native) is not int or not 0 < native < 2**64 or type(stamp) is not int
-        or age is None or not 0 <= native-stamp <= 200_000_000
+        or type(age) not in (int,float) or not 0 <= native-stamp <= (250_000_000 if late else 200_000_000)
         or abs((native-stamp)/1e6-age) > .001 or not 0 <= now-started <= .05
         or delivery.get('source_wait_ms', 0.) > 2.):
       return
-    self.samples.append((delivery['session_id'], delivery['source_session'], started, stamp, native))
+    # Newer peers report the actual validation point, before any cleanup.
+    # A late frame contributes delay evidence only, never an accepted input.
+    checked = delivery.get('check_age_ms')
+    if checked is not None:
+      if not 0 <= checked <= age or late != (checked > 200):
+        return
+      native = stamp+round(checked*1e6)
+    # Small deadline misses are already covered by the ordinary reserve.
+    # Do not feed them back as persistent congestion or count cleanup time.
+    if late and (native-stamp)/1e6 <= 200 + self.RESERVE_MS:
+      return
+    self.samples.append((delivery['session_id'], delivery['source_session'], started, stamp, native, late))
+    self.awaiting_feedback = False
 
   def estimate(self, delivery, started):
     if delivery['transport'] != 'websocket' or type(delivery['source_timestamp_ns']) is not int:
@@ -157,13 +176,20 @@ class ArrivalWindow:
     stamp = delivery['source_timestamp_ns']
     # Deltas within each device's clock only. Forget old routes, reconnects,
     # clock jumps and stalls. A single slow exchange cannot gate later frames.
-    ages = sorted((native-stamp)/1e6+(started-sent)*1000
-                  for arm, camera, sent, source, native in self.samples
-                  if (arm, camera) == (delivery['session_id'], delivery['source_session'])
-                  and 0 < started-sent <= 1.5 and 0 < stamp-source <= 1_500_000_000)
+    rows = [((native-stamp)/1e6+(started-sent)*1000, late, started-sent)
+            for arm, camera, sent, source, native, late in self.samples
+            if (arm, camera) == (delivery['session_id'], delivery['source_session'])
+            and 0 < started-sent <= 1.5 and 0 < stamp-source <= 1_500_000_000]
+    ages = sorted(age for age, _, _ in rows)
     if len(ages) < 3 or ages[-1]-ages[0] > 30.:
       return None
-    return min(ages[(len(ages)-1)//2], ages[0]+8.)
+    baseline = min(ages[(len(ages)-1)//2], ages[0]+self.RESERVE_MS)
+    # Only a verified recent miss can raise the reserve. Bound its influence
+    # to 1s and twice the normal allowance above the fastest delivery.
+    if self.awaiting_feedback:
+      return baseline
+    peak = max((age for age, late, elapsed in rows if late and elapsed <= 1.), default=baseline)
+    return max(baseline, min(peak, ages[0]+2*self.RESERVE_MS))
 
 
 class TrackBridge:
@@ -181,6 +207,9 @@ class TrackBridge:
     self.error, self.sent, self.rejected = '', 0, 0
     self.last_delivery, self.log_errors, self.queue_dropped = None, 0, 0
     self.delivery_history, self.rejection_reasons = deque(maxlen=20), {}
+    self.outcomes = dict(accepted=0, native_rejected=0, local_skipped=0, unconfirmed=0)
+    self.timing_history = deque(maxlen=120)
+    self.recent_failures = deque(maxlen=12)
     self.last_application_key = None
     self.stream, self.stream_epoch = None, None
     self.stream_activity = 0.
@@ -468,8 +497,10 @@ class TrackBridge:
       received = record.get('received_monotonic_s')
       if type(received) in (int,float) and 0 <= time.monotonic()-received <= 5:
         timing['receive_to_enqueue_ms'] = (time.monotonic()-received)*1000
-      packet['observer_timing'] = {key:float(value) for key,value in timing.items()
-        if key in ('frame_queue_ms','detector_round_trip_ms','frame_sync_wait_ms','receive_to_enqueue_ms')
+      packet['observer_timing'] = {key:round(value,3) for key,value in timing.items()
+        if key in ('frame_queue_ms','detector_round_trip_ms','frame_sync_wait_ms','receive_to_enqueue_ms',
+                   'worker_start_ms','worker_elapsed_ms','road_wait_ms','road_run_ms','detector_wait_ms','detector_run_ms',
+                   'usb_pull_ms','usb_unpack_ms','camera_pickup_ms','camera_dispatch_ms')
         and type(value) in (int,float) and 0 <= value <= 5000}
       if self.queue.full():
         self.queue.get_nowait()
@@ -530,6 +561,19 @@ class TrackBridge:
         value = reply.get(key)
         if type(value) in (int,float) and 0 <= value <= 5000:
           delivery[key] = value
+      ingress, checked = reply.get('ingress_age_ms'), reply.get('check_age_ms')
+      if (type(ingress) in (int,float) and type(checked) in (int,float) and type(age) in (int,float)
+          and -5000 <= ingress <= checked <= age <= 60000):
+        delivery.update(ingress_age_ms=ingress, check_age_ms=checked)
+        timing = delivery.get('observer_timing', {})
+        dispatch = timing.get('camera_dispatch_ms')
+        local = delivery.get('receive_to_send_ms')
+        if dispatch is not None and local is not None:
+          # Subtract two durations, never absolute times from different boots.
+          # Includes the outward camera and return observation links plus scheduling.
+          residual = ingress-dispatch-local
+          if -.1 <= residual <= 5000:
+            delivery['link_and_dispatch_ms'] = round(max(0.,residual),3)
       from .control_application import source_cache_snapshot, source_path_snapshot
       for key, parse in (('source_path',source_path_snapshot), ('source_cache',source_cache_snapshot)):
         value = parse(reply.get(key))
@@ -537,6 +581,13 @@ class TrackBridge:
           delivery[key] = value
     if not error:
       self.arrivals.observe(delivery, reply, started, now)
+    outcome = ('accepted' if delivery['accepted'] else 'local_skipped' if error in ('expired_before_send','predicted_late')
+               else 'unconfirmed' if error else 'native_rejected')
+    self.outcomes[outcome] += 1
+    delivery['outcome'] = outcome
+    self.timing_history.append(delivery)
+    if outcome != 'accepted':
+      self.recent_failures.append(delivery)
     self.last_delivery = delivery
     self.delivery_history.append(delivery)
     if delivery['accepted']:
@@ -557,6 +608,30 @@ class TrackBridge:
   async def log_deliveries(self):
     while True:
       await self.record_event('observation_delivery', **(await self.delivery_events.get()))
+
+  def input_diagnostics(self):
+    """Bounded snapshot for a report. Never sort timing data on the send path."""
+    def compact(row):
+      fields = ('source_frame_id','outcome','reason','transport','source_age_ms','estimated_arrival_ms',
+                'ingress_age_ms','check_age_ms','link_and_dispatch_ms','receive_to_send_ms',
+                'source_wait_ms','handler_ms','send_queue_ms','round_trip_ms')
+      result = {k:row[k] for k in fields if k in row}
+      result.update(row.get('observer_timing', {}))
+      if 'estimated_arrival_ms' in row and 'source_age_ms' in row:
+        result['estimate_error_ms'] = row.get('check_age_ms',row['source_age_ms'])-row['estimated_arrival_ms']
+      if row['outcome']=='local_skipped':
+        result.pop('round_trip_ms',None)
+      return {k:round(v,3) if type(v) is float else v for k,v in result.items()}
+    rows = [compact(row) for row in self.timing_history]
+    stages = {}
+    for k in sorted({k for row in rows for k in row if k.endswith('_ms')}):
+      values = sorted(row[k] for row in rows if k in row)
+      n = len(values)
+      stages[k] = dict(samples=n, p50=values[(n-1)//2], p95=values[(95*n-1)//100], maximum=values[-1])
+    counts = {k:sum(row['outcome']==k for row in rows) for k in self.outcomes}
+    return dict(schema=1, samples=len(rows), recent_counts=counts, stages_ms=stages,
+                recent_failures=[compact(row) for row in self.recent_failures],
+                event_log_errors=self.log_errors)
 
   async def read_receipts(self):
     # Exactly one reader, in wire order. A slow response need not block the
@@ -600,7 +675,9 @@ class TrackBridge:
           continue
         delivery = dict(source_frame_id=packet['source_frame_id'],source_timestamp_ns=packet['source_timestamp_eof_ns'],
                         source_session=packet['session'],session_id=epoch,transport='websocket' if ws else 'http',
-                        send_queue_ms=(started-queued)*1000,observer_timing=packet.get('observer_timing',{}))
+                        send_queue_ms=(started-queued)*1000,observer_timing=packet.pop('observer_timing',{}))
+        if type(received) in (int,float) and 0 <= started-received <= 5.:
+          delivery['receive_to_send_ms'] = round((started-received)*1000,3)
         # Local time since video receipt is a lower bound, never a substitute
         # for the authoritative camera-to-ingress test on the comma.
         if type(received) in (int,float) and not 0 <= started-received < .2:
@@ -612,6 +689,7 @@ class TrackBridge:
           if estimate > 200.:
             # Never adjust the camera timestamp, send a substitute frame, or
             # imply success. Record this local skip in the failure history.
+            self.arrivals.awaiting_feedback = True
             self.finish_delivery(delivery, started, error='predicted_late')
             continue
         try:
@@ -659,6 +737,9 @@ class TrackBridge:
       application=application,
       transport='websocket' if self.stream and self.stream_epoch == self.stream_session() else 'http',
       stream_failures=self.stream_failures, pending_receipts=len(self.pending_acks), last_failure=self.last_failure,
+      outcomes=dict(self.outcomes),
+      native_timing=self.remote.get('input_timing_version') == 1,
+      idle_supported=bool(self.stream and getattr(self.stream,'protocol',None) == IDLE_PROTOCOL),
       last_delivery=self.last_delivery,log_errors=self.log_errors,queue_dropped=self.queue_dropped,
       recent_deliveries=list(self.delivery_history),rejection_reasons=dict(self.rejection_reasons),
       sent=self.sent, rejected=self.rejected)

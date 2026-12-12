@@ -237,12 +237,15 @@ class EventRecorder:
 
     def observe(self,row,jpeg,masks=None):
         self.poll()
+        # The original masks are stored as separate lossless images. Live
+        # overlay PNGs are redundant and can exceed the JSONL evidence limit.
+        if masks is not None and 'road_layers' in row:
+            row = {k:v for k,v in row.items() if k!='road_layers'}
         row['_record_bytes']=len(json.dumps(row,ensure_ascii=False,allow_nan=False).encode('utf-8'))+256
         if self.record_all:return self.observe_all(row,jpeg,masks)
         t=row['received_monotonic_s']
         if self.ring and (row['session'] != self.ring[-1][0]['session'] or row.get('route_id') != self.ring[-1][0].get('route_id') or not 0<t-self.ring[-1][0]['received_monotonic_s']<=.3):
             self.flush(True); self.ring.clear(); self.rules.reset()
-        row['_record_bytes']=len(json.dumps(row,ensure_ascii=False,allow_nan=False).encode('utf-8'))+256
         sample=(row,jpeg,masks)
         self.ring.append(sample)
         def memory(samples):

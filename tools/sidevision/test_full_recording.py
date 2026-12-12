@@ -55,6 +55,17 @@ class FullRecordingTests(unittest.TestCase):
         self.assertEqual(recorder.state['frames_dropped'],0)
         self.assertTrue(all(r['research_assessment']['human_review_required'] for r in rows))
 
+    def test_recording_uses_lossless_masks_without_duplicate_display_pngs(self):
+        recorder=EventRecorder(self.root/'all',{},reserve_mb=0)
+        recorder.record_all=True
+        row=dict(sample(),road_layers={'display':'x'*160000})
+        recorder.observe(row,self.jpeg,self.masks)
+        recorder.close()
+        _,records,_=read_event(next((self.root/'all').glob('*.zip')))
+        self.assertNotIn('road_layers',records[0])
+        self.assertEqual(len(records[0]['masks']),2)
+        self.assertIn('road_layers',row)
+
     def test_writer_backlog_is_counted_instead_of_claiming_complete_capture(self):
         recorder=EventRecorder(self.root/'backlog',{},reserve_mb=0);recorder.record_all=True
         blocker=Future();recorder.future=blocker

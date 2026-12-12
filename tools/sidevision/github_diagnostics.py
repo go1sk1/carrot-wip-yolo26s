@@ -49,8 +49,14 @@ def encode(value):
 
 
 def observation_summary(value):
-    value = redact(value)
     if not isinstance(value, dict): raise ValueError('Invalid observation')
+    # Never export display images. Older archives also duplicated the full
+    # receipt history and controller telemetry inside every track session.
+    value = {k:v for k,v in value.items() if k not in ('road_layers','jpeg')}
+    if isinstance(value.get('track_session'),dict):
+        value['track_session'] = {k:v for k,v in value['track_session'].items()
+            if k not in ('application','recent_deliveries','input_diagnostics')}
+    value = redact(value)
     if len(encode(value)) <= 8192: return value
     result = dict(value)
     context = result.get('context')
@@ -77,7 +83,11 @@ def observation_summary(value):
             result[key] = item[:300]
         omitted.append(key)
     result['diagnostic_detail_omitted'] = omitted or ['full source context']
-    if len(encode(result)) > 8192: raise ValueError('Observation summary exceeds limit')
+    if len(encode(result)) > 8192:
+        result = {k:v for k,v in value.items() if k in ('index','source_frame_id','processing_ms',
+                  'receive_to_result_ms','source_timestamp_eof_ns','observation_timing','observer_counters')}
+        result['diagnostic_detail_omitted'] = ['oversized observation details']
+        if len(encode(result)) > 8192: raise ValueError('Observation summary exceeds limit')
     return result
 
 
@@ -93,9 +103,11 @@ def trial_records(root):
     result['completed_packages'] = len(paths)
     for path in paths[:3]:
         item = {'file': path.name, 'observations': []}
+        stage = 'open_archive'
         try:
             with zipfile.ZipFile(path) as archive:
                 if len(archive.infolist()) > 20000: raise ValueError('too many members')
+                stage = 'manifest'
                 info = archive.getinfo('event.json')
                 if info.file_size > 131072: raise ValueError('manifest exceeds limit')
                 manifest_raw = archive.read(info)
@@ -104,20 +116,37 @@ def trial_records(root):
                 item['manifest'] = redact(manifest)
                 item['manifest_sha256'] = hashlib.sha256(manifest_raw).hexdigest()
                 item['manifest_file_count'] = len(members)
+                stage = 'observation_member'
                 info = archive.getinfo('observations.jsonl')
+                item['observation_bytes'] = info.file_size
                 if info.file_size > 8*1024*1024: raise ValueError('observations exceed scan limit')
+                stage = 'read_observations'
                 rows = deque(maxlen=20)
                 count = 0
+                skipped = {}
+                # Keep the 8 MiB member cap. An oversized or damaged line in
+                # an older event must not erase all its other valid rows.
+                limit = 512 * 1024
                 with archive.open('observations.jsonl') as stream:
-                    while line := stream.readline(131073):
-                        if len(line) > 131072: raise ValueError('observation exceeds line limit')
-                        rows.append(observation_summary(json.loads(line)))
+                    while line := stream.readline(limit+1):
                         count += 1
+                        if len(line) > limit:
+                            while line and not line.endswith(b'\n'):
+                                line = stream.readline(limit+1)
+                            skipped['line_size'] = skipped.get('line_size',0)+1
+                            continue
+                        try:
+                            rows.append(observation_summary(json.loads(line)))
+                        except (ValueError,TypeError,RecursionError,AttributeError):
+                            skipped['invalid_row'] = skipped.get('invalid_row',0)+1
                 item['observations'] = list(rows)
+                if skipped:item['skipped_observations'] = skipped
                 item['observations_total'] = count
                 item['observations_truncated'] = count > len(rows)
-        except (OSError, ValueError, KeyError, zipfile.BadZipFile, RuntimeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile, RuntimeError) as exc:
             item['read_error'] = '시험 기록을 읽지 못했거나 크기 제한을 초과했습니다.'
+            item['error_stage'] = stage
+            item['error_type'] = type(exc).__name__
         result['records'].append(item)
     return result
 

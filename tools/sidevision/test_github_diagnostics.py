@@ -98,6 +98,30 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r['index'] for r in item['observations']],list(range(10,30)))
         self.assertEqual(item['observations'][0]['latitude'], '[redacted]'); self.assertNotIn('github_pat_', json.dumps(data))
 
+    async def test_old_oversize_or_damaged_line_does_not_hide_later_timing_evidence(self):
+        spool=self.root/'candidates';spool.mkdir()
+        rows=[json.dumps({'index':1,'road_layers':{'image':'x'*145000},'track_session':{'recent_deliveries':[{'x':'private'}]}}),
+              'bad{', 'x'*600000, json.dumps({'index':4,'observation_timing':{'camera_dispatch_ms':32.}})]
+        with zipfile.ZipFile(spool/'a.zip','w') as z:
+            z.writestr('event.json',json.dumps({'frames':4}))
+            z.writestr('observations.jsonl','\n'.join(rows))
+        raw=bundle(self.root,await self.collect(),self.id)
+        item=json.loads(raw)['driving_model_trials']['records'][0]
+        self.assertEqual([r['index'] for r in item['observations']],[1,4])
+        self.assertEqual(item['skipped_observations'],dict(line_size=1,invalid_row=1))
+        self.assertEqual(item['observations'][1]['observation_timing']['camera_dispatch_ms'],32.)
+        self.assertNotIn(b'road_layers',raw)
+        self.assertNotIn(b'private',raw)
+
+    async def test_archive_member_failure_is_classified_without_raw_exception(self):
+        spool=self.root/'candidates';spool.mkdir()
+        with zipfile.ZipFile(spool/'a.zip','w') as z:
+            z.writestr('event.json',json.dumps({'frames':4}))
+        item=json.loads(bundle(self.root,await self.collect(),self.id))['driving_model_trials']['records'][0]
+        self.assertEqual(item['error_stage'],'observation_member')
+        self.assertEqual(item['error_type'],'KeyError')
+        self.assertEqual(item['observations'],[])
+
     async def test_large_model_context_keeps_newest_evidence_and_rejection(self):
         spool=self.root/'candidates';spool.mkdir()
         for n in range(3):

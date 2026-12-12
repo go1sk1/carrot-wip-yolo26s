@@ -13,6 +13,18 @@ from tools.sidevision.wifi_view import application,Preview
 
 
 class ProbeTests(unittest.TestCase):
+    def test_update_probe_keeps_versions_and_stage_without_private_identifiers(self):
+        value={'active':'2026.12.12.11','transaction':None,'completion':{'stage':'waiting','version':'2026.12.12.11',
+               'error':'stationary_required','boot_id':'private','request_id':'private','comma_command':{'data':'private'}}}
+        with patch.object(details,'read_bounded',return_value=json.dumps(value).encode()):
+            result=details.update_probe(Path('/unused'))
+        self.assertEqual(result['selected'],'2026.12.12.11')
+        self.assertEqual(result['stage'],'waiting')
+        self.assertTrue(result['comma_command_acknowledged'])
+        self.assertNotIn('private',json.dumps(result))
+        with patch.object(details,'read_bounded',side_effect=OSError):
+            self.assertFalse(details.update_probe(Path('/unused'))['available'])
+
     def test_schedule_read_does_not_require_initialized_detector(self):
         raw={'schedule_id':'expected','owner_pid':123,'updated':10,'enabled':True,'frames':21}
         with patch.object(details,'read_bounded',return_value=json.dumps(raw).encode()), \

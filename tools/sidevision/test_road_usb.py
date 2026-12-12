@@ -27,6 +27,23 @@ def observer():
 
 
 class RoadTransportTests(unittest.TestCase):
+    def test_only_negotiated_usb_timing_stays_bound_to_its_own_source(self):
+        legacy=raw()
+        current=b'CVN2'+legacy[4:]+struct.pack('>II',45000,46810)
+        metrics={}
+        actual,fid,stamp=road_usb.unpack_road(current,0,timing=metrics)
+        self.assertEqual(metrics,{'camera_pickup_ms':45.,'camera_dispatch_ms':46.81})
+        np.testing.assert_array_equal(actual.to_ndarray(),road_usb.unpack_road(legacy,0)[0].to_ndarray())
+        for packet in (legacy,current[:-1],current[:-8]+struct.pack('>II',300,299),
+                       current[:-8]+struct.pack('>II',1,100001)):
+            with self.assertRaises(ValueError):road_usb.unpack_road(packet,0,timing={})
+        with self.assertRaises(ValueError):road_usb.unpack_road(current,0)
+        sync=FrameSync()
+        key=sync.add_usb(fid,stamp,1.,metrics)
+        self.assertEqual(sync.camera_timing(key,1.5),metrics)
+        self.assertFalse(sync.camera_timing(key,3.1))
+        self.assertFalse(sync.camera_timing(stamp,1.5))
+
     def test_private_scalers_preserve_chroma_and_do_not_change_an_older_frame(self):
         from av.video.reformatter import VideoReformatter
         from .resident_inference import ResidentDetector

@@ -144,7 +144,15 @@ class Detector:
         self.cooperative_prepared=True
 
     def infer(self, engine, budget):
-        return self.scheduler.run(engine.run,budget) if self.scheduler else engine.run()
+        if self.scheduler is None:
+            return engine.run()
+        result = self.scheduler.run(engine.run,budget)
+        records = getattr(self.scheduler, 'records', None)
+        if records:
+            name = 'road' if engine is self.road_engine else 'detector'
+            for field in ('wait_ms','run_ms'):
+                self.frame_timing[name+'_'+field] = records[-1][field]
+        return result
 
     def _overlap_images(self, pixels, infer):
         """Overlap CPU normalization and mask restoration with separate GPU leases."""
@@ -198,6 +206,7 @@ class Detector:
             self.tracker, self.session = Tracker(), session
             self.brightness = None
         begin = time.monotonic()
+        self.frame_timing = {}
         pixels = frame.to_ndarray(format='bgr24')
         masks = compact = None
         perception_features = None
@@ -235,7 +244,8 @@ class Detector:
         observation_elapsed = 0.
         if observation_ready is not None:
             observation_started = time.monotonic()
-            observation_ready(result if compact is None else {**result, '_compact_control_masks':compact})
+            observation_ready(result if compact is None else {**result, '_compact_control_masks':compact,
+                                                              '_input_timing':dict(self.frame_timing)})
             observation_elapsed = time.monotonic()-observation_started
         # Research features use the same original GPU outputs, but do not need
         # to delay the exact-frame control observation or own its time budget.
@@ -514,6 +524,7 @@ class Observer:
                       'source_timestamp_eof_ns':source_stamp or context.get('roadCameraState',{}).get('value',{}).get('timestampEof'),
                       'camera_to_result_ms':None,'context':context,**result}
             record['observation_timing'] = {'frame_queue_ms':max(0.,(cycle_start-received)*1000),
+                **getattr(self.sync, 'camera_timing', lambda *_:{})(rtp, now),
                 'detector_round_trip_ms':(inference_done-cycle_start)*1000,
                 'frame_sync_wait_ms':(now-inference_done)*1000}
             # The native ingress owns source/model/calibration validation. Its
@@ -628,6 +639,8 @@ class Observer:
                 'route_id':self.route_id,'source_segment_index':self.source_segment_index,
                 'receive_to_result_ms':(now-received)*1000,
                 'observation_timing':{'frame_queue_ms':max(0.,(cycle_start-received)*1000),
+                    **getattr(self.sync, 'camera_timing', lambda *_:{})(rtp, now),
+                    **result.get('_input_timing', {}),
                     'detector_round_trip_ms':(sync_started-cycle_start)*1000,
                     'frame_sync_wait_ms':(now-sync_started)*1000}}
         try:

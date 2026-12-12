@@ -234,11 +234,25 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
                 details_cache=await asyncio.shield(details_task)
                 details_at=time.monotonic()
             value={**value,**details_cache,'details_age_ms':round((time.monotonic()-details_at)*1000)}
-        return {**value,'hardware':dict(hardware),'periodic_capture':dict(capture_status),
-                'track':track_bridge.status() if track_bridge is not None else {'supported':False}}
+        track = track_bridge.status() if track_bridge is not None else {'supported':False}
+        if hasattr(track_bridge, 'input_diagnostics'):
+            track['input_diagnostics'] = track_bridge.input_diagnostics()
+        return {**value,'hardware':dict(hardware),'periodic_capture':dict(capture_status),'track':track}
 
     async def diagnostic_status(request):
-        return web.json_response(await collect_diagnostics(), dumps=lambda data: json.dumps(data, ensure_ascii=False, allow_nan=False))
+        data = await collect_diagnostics()
+        # The installed manager limits its health check to 64 KiB. Explicit
+        # reports still collect the full history via collect_diagnostics.
+        def encode():
+            return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(',',':')).encode()
+        raw = encode()
+        if len(raw) > 65536:
+            track = data['track'] = dict(data['track'])
+            track['recent_deliveries'] = track.get('recent_deliveries',[])[-3:]
+            data['recent_service_events'] = data.get('recent_service_events',[])[-3:]
+            data['history_trimmed'] = True
+            raw = encode()
+        return web.Response(body=raw, content_type='application/json')
     app.router.add_get('/api/diagnostics', diagnostic_status)
     if installation_root is not None:
         from .github_diagnostics import add_routes as add_report_routes
@@ -363,7 +377,10 @@ def main():
         async def prepare_preview(self,record,masks):
             from .research_frames import native_view
             track_status = self.track_bridge.status()
-            record={**record,'native_comparison':native_view(record),'track_session':track_status,
+            # Keep the current result and full application once. Repeating the
+            # entire receipt history on every image inflated event archives.
+            summary = {k:v for k,v in track_status.items() if k not in ('application','recent_deliveries','last_failure')}
+            record={**record,'native_comparison':native_view(record),'track_session':summary,
                     'control_application':track_status['application']}
             if self.cutin.enabled and masks is not None:
                 try:

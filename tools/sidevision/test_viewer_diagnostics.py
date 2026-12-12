@@ -141,6 +141,23 @@ class DiagnosticsHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('인식 대기 원인 · 진단 정보',html)
         self.assertIn("$('diagnosticText').textContent",html)
 
+    async def test_bounded_health_reply_keeps_real_version_and_newest_failure(self):
+        status={'recent_deliveries':[{'source_frame_id':i,'data':'x'*3900} for i in range(20)],
+                'last_failure':{'reason':'source_timestamp_mismatch'}}
+        bridge=SimpleNamespace(status=lambda:status,input_diagnostics=lambda:{'samples':120})
+        with patch('tools.sidevision.track_ui.add_routes'):
+            app=application(Preview(),lambda:{},diagnostics=lambda:{'viewer_revision':'v','resident':{'running_revision':'old'}},track_bridge=bridge)
+        async with TestClient(TestServer(app)) as client:
+            body=await (await client.get('/api/diagnostics')).read()
+            self.assertLess(len(body),65536)
+            data=json.loads(body)
+            self.assertTrue(data['history_trimmed'])
+            self.assertEqual(data['resident']['running_revision'],'old')
+            self.assertEqual(data['track']['recent_deliveries'][-1]['source_frame_id'],19)
+            self.assertEqual(data['track']['last_failure']['reason'],'source_timestamp_mismatch')
+            self.assertEqual(data['track']['input_diagnostics']['samples'],120)
+            self.assertEqual(len(status['recent_deliveries']),20)
+
     async def test_report_snapshot_includes_actual_rejection_and_counters(self):
         status={'last_delivery':{'accepted':False,'reason':'invalid_calibration','source_age_ms':183},
                 'sent':12,'rejected':6,'application':{'input':{'reason':'invalid_calibration'}}}

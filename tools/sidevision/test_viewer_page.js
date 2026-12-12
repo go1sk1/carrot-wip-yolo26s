@@ -82,6 +82,8 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
 
  update.progress={...update.progress,state:'complete',percent:100,elapsed_s:12};await run('updateStatus()');clock+=10000;run('renderProgress()');assert.equal(e('updateMeter').value,100);assert.match(e('progressElapsed').textContent,/12초/);record('completed duration does not grow');
  update.progress=null;await run('updateStatus()');assert(e('updateProgress').hidden);record('removed progress record clears old card');
+ update.restart_required=true;await run('updateStatus()');assert.match(e('jetsonHeaderVersion').textContent,/인식 구버전/);assert.match(e('jetsonHeaderVersion').title,/2026.12.11.4/);
+ update.restart_required=false;await run('updateStatus()');assert.doesNotMatch(e('jetsonHeaderVersion').textContent,/구버전/);record('visible runtime mismatch clears only after matching status');
  context.confirm=()=>false;await run("setupAction('reboot')");assert.equal(requests.length,0);record('reboot cancellation sends nothing');
  context.confirm=()=>true;await run("setupAction('reboot')");assert.deepEqual(requests,[{url:'/api/setup',data:{action:'reboot'}}]);assert(storage.has('jetson-reboot'));assert(e('rebootDevice').disabled);record('reboot explicit confirmation and pending state preserved');
  setup.boot_id='boot-b';await run('setupStatus()');assert.match(e('deviceStatus').textContent,/재부팅 완료/);assert(!storage.has('jetson-reboot'));record('reboot completion detected');
