@@ -61,24 +61,27 @@ def planner_setup(model, sm, now, mode):
 
 
 @pytest.mark.parametrize('guidance', ['atc', 'noo', 'atc_noo'])
+@pytest.mark.parametrize('speed', [5., 12.5])
 @pytest.mark.parametrize('mode,mpc,model_accel,expected', [
   ('acc', -1., .5, -1.), ('blended', -1., .5, -1.),
   ('acc', .5, -1.5, .5), ('blended', .5, -1.5, -1.5),
 ])
-def test_guided_steering_preserves_native_longitudinal_selection(track_runtime, guidance, mode, mpc, model_accel, expected):  # noqa: F811
+def test_guided_speed_cap_follows_native_selection_and_preserves_stronger_braking(track_runtime, guidance, speed, mode, mpc, model_accel, expected):  # noqa: F811
   from test_turn_guidance import sample
   for i in range(3):
-    model, sm, now, _ = sample(track_runtime, i, mode=guidance, kind='both', speed=12.5)
-  assert model.sidevisionTrack.lateralActive and not model.sidevisionTrack.longitudinalActive
+    model, sm, now, _ = sample(track_runtime, i, mode=guidance, kind='both', speed=speed)
+  assert model.sidevisionTrack.lateralActive == (speed <= 35./3.6)
+  assert model.sidevisionTrack.longitudinalActive == (speed == 12.5)
   model.action.desiredAcceleration = model_accel
   planner, carrot, ns = planner_setup(model, sm, now, mode)
-  # Feed known targets to the real mode selector. A navigation command alone
-  # cannot force a slowdown when the selected native plan does not request it.
-  ns['get_accel_from_plan'] = lambda *args, **kwargs: (mpc, False, 12.5, 12.5)
+  # The curve request is applied after the native MPC / model selection.
+  ns['get_accel_from_plan'] = lambda *args, **kwargs: (mpc, False, speed, speed)
   ns['update'](planner, sm, carrot)
   report = planner.sidevision_track.application.value
-  assert not report['requested'] and not report['applied']
-  assert report['nativeValue'] == report['finalValue'] == planner.output_a_target == pytest.approx(expected)
+  assert report['nativeValue'] == pytest.approx(expected)
+  assert report['requested'] == (speed == 12.5)
+  assert report['applied'] == (speed == 12.5 and expected > 0)
+  assert report['finalValue'] == planner.output_a_target == pytest.approx(min(expected, -.025) if speed == 12.5 else expected)
 
 
 @pytest.mark.parametrize('mode', ('acc', 'blended'))

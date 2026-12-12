@@ -133,8 +133,8 @@ def road_section(geometry, masks, path, distance, *, allow_unmarked):
   if not paint:
     if not allow_unmarked:
       return None
-    # When there is no paint at all, require two *visible* transitions with
-    # non-road beyond both. A cropped image edge is not a road boundary.
+    # Only a road-to-non-road transition can supply an edge. Neither the
+    # image border nor the last sample in the search window is an edge.
     visible = [(d, masks.at('road', u, v, geometry)) for d, (u, v) in samples
                if 0 <= u < geometry.width and 0 <= v < geometry.height]
     road = [i for i, (_, inside) in enumerate(visible) if inside]
@@ -143,12 +143,21 @@ def road_section(geometry, masks, path, distance, *, allow_unmarked):
     if (visible and len(road) == len(visible) and visible[-1][0]-visible[0][0] > 4.5
         and visible[0][0] <= -1.05 and visible[-1][0] >= 1.05):
       return Section(None, None)
-    if not road or road[0] < 3 or road[-1] >= len(visible)-3 or len(road) != road[-1]-road[0]+1:
+    if not road or len(road) != road[-1]-road[0]+1:
       return None
     a, b = visible[road[0]][0], visible[road[-1]][0]
     if not (a <= -1.15 and b >= 1.15 and 2.7 <= b-a <= 4.5):
       return None
-    return Section(a, b, True)
+    left_visible, right_visible = road[0] >= 3, road[-1] < len(visible)-3
+    if left_visible and right_visible:
+      return Section(a, b, True)
+    # With just one transition, the opposite side must be continuously
+    # drivable through the full search window. Never infer a road center.
+    if left_visible and b == SECTION_OFFSETS[-1]:
+      return Section(a, None, True)
+    if right_visible and a == SECTION_OFFSETS[0]:
+      return Section(None, b, True)
+    return None
 
   if any(abs(d) <= .85 for d in paint):
     return None

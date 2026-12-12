@@ -1,6 +1,6 @@
 """Final planner/controller consumers, before the existing vehicle/Panda limits."""
 from .application import ApplicationMetrics
-from .runtime import MAX_AGE_NS, MAX_DECEL, MAX_LAT_ACCEL, finite
+from .runtime import MAX_AGE_NS, MAX_DECEL, MAX_LAT_ACCEL, curve_acceleration_limit, finite, turn_block_reason, turn_steering_speed_ok
 
 
 def allowed(model, cs, now_ns, *, active, healthy):
@@ -20,10 +20,8 @@ class LateralAssist:
   def apply(self, native, model, cs, now_ns, *, active, healthy, dt):
     track = model.sidevisionTrack
     if (not allowed(model, cs, now_ns, active=active, healthy=healthy) or not track.lateralActive
-        or (track.guidanceExpiryNs and now_ns >= track.guidanceExpiryNs)
-        or str(model.meta.laneChangeState) != 'off'
         or not finite(native) or not finite(model.action.desiredCurvature) or not finite(track.curvatureDelta)
-        or (cs.leftBlinker and native >= 0) or (cs.rightBlinker and native <= 0)
+        or turn_block_reason(model, cs, now_ns, native, steering=True)
         or not 0 < dt <= .1 or native * model.action.desiredCurvature <= 0):
       self.delta = 0.
       return native
@@ -45,11 +43,22 @@ class LongitudinalAssist:
     using = (allowed(model, cs, now_ns, active=active, healthy=healthy) and track.longitudinalActive
              and finite(native) and finite(cs.aEgo) and finite(track.accelerationLimit)
              and -MAX_DECEL <= track.accelerationLimit <= 0 and 0 < dt <= .1)
+    limit = track.accelerationLimit
+    if using and track.curveSpeedActive:
+      # Recheck current speed and guidance. A cut-in has an independent
+      # deadline, and a steering speed cutoff must not cancel curve braking.
+      curvature = model.action.desiredCurvature
+      if track.lateralActive and (not track.steeringSpeedLimited or turn_steering_speed_ok(cs.vEgo)):
+        curvature += track.curvatureDelta
+      current = curve_acceleration_limit(cs.vEgo, curvature)
+      using = current is not None and not turn_block_reason(model, cs, now_ns, curvature, steering=False)
+      if using:
+        limit = max(limit, current)
     result = native
     if using:
       previous = cs.aEgo if self.previous is None else self.previous
       # Never add acceleration or weaken stronger native braking. Bound the
       # added reduction per cycle relative to the actual previous final target.
-      result = min(native, max(track.accelerationLimit, previous-.5*dt))
+      result = min(native, max(limit, previous-.5*dt))
     self.previous = result if finite(result) else None
     return result, using and result < native

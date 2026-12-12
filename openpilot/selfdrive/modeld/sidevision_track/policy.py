@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import math
 
 from .geometry import Geometry, Masks, interpolate
-from .runtime import MAX_AGE_NS, MAX_DECEL, SCHEMA, finite
+from .runtime import MAX_AGE_NS, MAX_DECEL, SCHEMA, curve_acceleration_limit, finite
 from .steering import SteeringEvidence
 
 
@@ -15,6 +15,8 @@ class Decision:
   source_frame_id: int = 0
   source_timestamp_ns: int = 0
   lateral_reason: str = ''
+  steering_speed_limited: bool = False
+  curve_speed_active: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,16 +170,17 @@ class TrackPolicy:
         decision.lateral_reason = 'invalid_visual_path'
       if decision.curvature_delta:
         decision.reason = decision.lateral_reason
-      # Leave ATC/NOO turn speed to the native planner. The existing two-line
-      # curve request is for unguided driving only. Cut-ins remain independent.
-      guidance = context.get('guidance')
-      if (decision.curvature_delta and abs(base) >= .003 and self.steering.estimate.kind == 'lane'
-          and (guidance is None or not guidance.direction)):
-        target_speed = math.sqrt(1. / max(abs(base+decision.curvature_delta), 1e-6))
-        if target_speed < context['speed']:
-          decision.acceleration_limit = max(-MAX_DECEL, min(0., target_speed-context['speed']))
+      decision.steering_speed_limited = self.steering.speed_limited
+      # Guided turns need confirmed geometry, not a nonzero steering correction.
+      # Above the steering ceiling only the native curvature contributes.
+      if context['longitudinal_active'] and abs(base) >= .003 and (decision.curvature_delta or self.steering.guided_turn_confirmed):
+        decision.acceleration_limit = curve_acceleration_limit(context['speed'], base+decision.curvature_delta)
+        decision.curve_speed_active = decision.acceleration_limit is not None
+        if decision.curve_speed_active:
+          decision.reason = 'curve_speed'
       if self.cutin_limit is not None and (decision.acceleration_limit is None or self.cutin_limit < 0):
         decision.acceleration_limit = self.cutin_limit
+        decision.curve_speed_active = False
         decision.reason = 'confirmed_cutin' if self.cutin_limit < 0 else 'cutin_approach'
       if not context['longitudinal_active']:
         decision.acceleration_limit = None

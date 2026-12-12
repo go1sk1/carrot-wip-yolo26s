@@ -66,3 +66,5 @@ class TrackHook:
     track.reason = decision.reason
     track.lateralReason = decision.lateral_reason
     track.guidanceExpiryNs = guidance_expiry
+    track.steeringSpeedLimited = decision.steering_speed_limited
+    track.curveSpeedActive = decision.curve_speed_active

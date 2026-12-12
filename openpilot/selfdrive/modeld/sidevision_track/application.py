@@ -6,7 +6,7 @@ No IO, subscriptions or control decisions run on the control threads here.
 
 import math
 
-from .runtime import MAX_AGE_NS, finite
+from .runtime import MAX_AGE_NS, finite, turn_block_reason
 
 SCHEMA = 'sidevision-control-application-v1'
 FRESH_NS = 750_000_000
@@ -44,6 +44,10 @@ class ApplicationMetrics:
     if not valid:
       delta, equivalent = 0.0, 0.0
     applied = valid and session != '' and abs(delta) > 1e-15
+    turn_reason = ''
+    if requested_active and not applied and (self.axis == 'lateral' or track.curveSpeedActive):
+      curvature = before if self.axis == 'lateral' else model.action.desiredCurvature
+      turn_reason = turn_block_reason(model, cs, now_ns, curvature, steering=self.axis == 'lateral')
     if not valid:
       reason = 'invalid_target_sample'
     elif applied:
@@ -58,11 +62,8 @@ class ApplicationMetrics:
       reason = 'driver_override'
     elif not requested_active:
       reason = request_reason or 'no_request'
-    elif self.axis == 'lateral' and track.guidanceExpiryNs and now_ns >= track.guidanceExpiryNs:
-      reason = 'guidance_expired'
-    elif self.axis == 'lateral' and (str(model.meta.laneChangeState) != 'off' or (cs.leftBlinker and before >= 0)
-                                    or (cs.rightBlinker and before <= 0)):
-      reason = 'maneuver_conflict'
+    elif turn_reason:
+      reason = turn_reason
     elif not (
       track.sourceTimestampNs <= model.timestampEof <= now_ns
       and 0 <= now_ns - track.sourceTimestampNs <= MAX_AGE_NS

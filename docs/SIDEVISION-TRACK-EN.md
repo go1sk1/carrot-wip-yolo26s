@@ -10,7 +10,7 @@ the bridge must retain the installed full-field road stream. Longitudinal reques
 Confirmed inward-moving vehicle detections can request gentle pre-deceleration up to −0.5 m/s² with 0.5 m/s³ added braking slew.
 Stronger native braking wins. YOLOP can refine an existing native bend in ordinary driving, ATC and NOO.
 The controller limits the correction to the smallest of 25% of native curvature, 0.002/m and 0.15 m/s² equivalent lateral
-acceleration. Its existing slew limit remains 0.3 m/s³. In unguided driving, bends with both lane lines can also request a speed cap.
+acceleration. Its existing slew limit remains 0.3 m/s³. Confirmed turns can also request a curvature-based slowdown.
 The assistant does not choose routes, initiate turns/lane changes, request positive acceleration or launch the vehicle.
 Releasing its cap returns acceleration to the native planner.
 
@@ -31,7 +31,7 @@ Conflicting turn directions and lane changes suppress the correction. CD210 alon
 |---|---|---|
 | Two lane lines | Check width, center and drivable interior at three distances along the native path. | 3 |
 | Left or right line alone | Measure the perpendicular gap to the same stripe through the bend. Correct a consistent narrowing or widening. | 4 |
-| Unmarked road | Require a narrow strip with two visible road edges following an ATC or NOO turn. Abstain in open intersections. | 5 |
+| Road edges alone | Require a consistent ATC or NOO turn with visible transitions at five distances. Track gap changes to a single edge or check the width and center between two edges. | 5 |
 
 At a wide intersection, either stripe can guide a left or right turn without an assumed lane width or a synthetic opposite
 line. A constant gap alone cannot establish the lane center and produces no extra steering.
@@ -41,22 +41,35 @@ paint on visibly continuous, wide pavement. If one endpoint falls in a gap, it c
 The same stripe must be visible at both ends of the measured span and at least once in between. Open pavement alone
 cannot supply a correction. Nearby traffic, pedestrians or uncertain projection suppress single-line and road-edge assistance.
 
-**Active ATC and NOO turns have no additional Jetson steering speed cutoff or curve speed target**, including turns with
-both lines visible. Native speed planning, independent cut-in response and speed-dependent steering limits remain in effect.
-Turn assistance requires motion. Unguided single-line assistance retains its existing 35 km/h ceiling.
+Without paint, the observed continuous road span must be 2.7–4.5 m wide and each detected edge must have visible non-road
+surface beyond it. A single edge requires continuous pavement through the opposite end of the sampling window. The camera
+border never counts as an edge. An open intersection without usable boundaries supplies neither correction nor curve braking.
+
+**Jetson steering corrections during ATC and NOO turns require motion at or below 35 km/h.** This applies to both lines,
+one stripe and road edges. Crossing above the threshold clears steering confirmation. Re-entry needs fresh observations
+at or below the threshold. In unguided driving the existing 35 km/h ceiling still applies only to single-line assistance.
+
+**Curve speed is evaluated independently above 35 km/h.** After the turn guidance, native path and visual evidence agree,
+an already centered turn can also request deceleration. Native curvature magnitude must be at least 0.003/m. The speed target
+is the square root of 1 m/s² divided by absolute curvature, including the steering correction only when requested.
+Only speeds above this target can request a slowdown, bounded at 0.5 m/s² with a 0.5 m/s³ slew limit. Stronger native
+braking wins. Expired guidance revokes turn-related corrections and deceleration. Cut-in handling is independent.
 
 The active navigation source's ATC mode determines whether it requests a turn speed. Mode 1 provides steering only,
-mode 2 combines steering and speed control, and mode 3 controls speed only. Stock navigation can have separate ATC settings.
+mode 2 combines steering and speed control, and mode 3 controls speed only. Mode 3 sends no ATC steering intent.
+Ordinary lane keeping and NOO retain their own activation conditions. Stock navigation can have separate ATC settings.
 A NOO turn instruction alone does not guarantee deceleration. Ordinary ACC uses the native speed plan. Blended mode can
-also use model-requested braking. Jetson adds no turn-only braking if neither source requests a slowdown.
+also use model-requested braking. The curve request is applied after mode selection when longitudinal control is active.
 
 Repeated reads of one observation never add evidence. Steering expires 200 ms after capture. Across a polling gap, a fresh
 observation can be compared with measured geometry from the same maneuver only if both capture and receipt intervals remain
 under 200 ms. Guidance also has an independent deadline. High input latency can make assistance intermittent or unavailable.
 
 Inspect `modelV2.sidevisionTrack.lateralReason` for the steering decision. For example, `atc_turn_left_line_assist` identifies
-the visible left stripe during ATC. Check `controlsState.sidevisionApplication.applied` and `deltaValue` to confirm that the
-limited target changed. Update the comma cereal bindings together with its Python code. The Jetson observation format is unchanged.
+the visible left stripe during ATC. The value `turn_steering_speed` indicates that speed suppressed extra steering.
+`modelV2.sidevisionTrack.curveSpeedActive` reports a curve speed request. Check `applied` and `deltaValue` in
+`controlsState.sidevisionApplication` and `longitudinalPlan.sidevisionApplication` to verify that the final targets changed.
+Update the comma cereal bindings together with its Python code. The Jetson observation format is unchanged.
 
 ## Installation and activation
 
