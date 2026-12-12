@@ -16,6 +16,41 @@ from openpilot.selfdrive.modeld.sidevision_track.application import ApplicationC
 from openpilot.selfdrive.modeld.sidevision_track.automatic import AutomaticAdmission
 from openpilot.selfdrive.modeld.sidevision_track.runtime import MAX_BYTES, SourceCache, clock_ns, config_id, configuration, read_json
 from openpilot.selfdrive.modeld.sidevision_track.session import Sessions, authenticate, pairing_facts, stationary_facts
+from openpilot.common.sidevision_sources import SourceReader
+
+
+def poll_sources(ingress):
+  reader = getattr(ingress, 'source_reader', None)
+  if reader is None:
+    return
+  for service, stamp, valid, value in reader.drain(clock_ns()):
+    if service == 'roadCameraState':
+      compact = {'frameId': int(value.frameId), 'timestampEof': int(value.timestampEof), 'sensor': str(value.sensor)}
+    elif service == 'modelV2':
+      compact = {'frameId': int(value.frameId), 'timestampEof': int(value.timestampEof),
+                 'position': {k: list(getattr(value.position, k)) for k in ('x', 'y', 'z')},
+                 'track': value.sidevisionTrack.to_dict()}
+    else:
+      compact = {'calStatus': str(value.calStatus), 'rpyCalib': list(value.rpyCalib), 'height': list(value.height)}
+    ingress.cache.add(service, stamp, valid, compact)
+
+
+async def refresh_sources(ingress, packet):
+  """Drain queued evidence; briefly await this exact model if still publishing."""
+  if getattr(ingress, 'source_reader', None) is None:
+    return
+  fid = packet.get('source_frame_id') if isinstance(packet, dict) else None
+  stamp = packet.get('source_timestamp_eof_ns') if isinstance(packet, dict) else None
+  now = clock_ns()
+  until = min(now + 40_000_000, stamp + 200_000_000) if type(stamp) is int else now
+  while True:
+    poll_sources(ingress)
+    if type(fid) is not int or type(stamp) is not int or stamp > now or clock_ns() >= until:
+      return
+    missing = [rows for rows in (ingress.cache.cameras, ingress.cache.models) if fid not in rows]
+    if not missing or any(rows and next(reversed(rows)) > fid for rows in missing):
+      return  # A skipped source frame is never substituted with a nearby one.
+    await asyncio.sleep(.003)
 
 
 def is_usb_peer(remote, local):
@@ -42,11 +77,13 @@ async def collect(ingress):
             ingress.invalidate('session_not_armed')
       if sm is None:
         from openpilot.cereal import messaging
-        sm = messaging.SubMaster(['roadCameraState', 'modelV2', 'liveCalibration', 'controlsState', 'longitudinalPlan',
+        sm = messaging.SubMaster(['controlsState', 'longitudinalPlan',
                                   'carState', 'carControl', 'selfdriveState'])
         ingress.cache = SourceCache()
+        ingress.source_reader = SourceReader(messaging)
+      poll_sources(ingress)
       sm.update(0)
-      for service in ('roadCameraState', 'modelV2', 'liveCalibration', 'controlsState', 'longitudinalPlan', 'carState', 'carControl', 'selfdriveState'):
+      for service in ('controlsState', 'longitudinalPlan', 'carState', 'carControl', 'selfdriveState'):
         if sm.updated[service]:
           value = sm[service]
           if service in ('carState', 'carControl', 'selfdriveState'):
@@ -65,20 +102,17 @@ async def collect(ingress):
             continue
           elif service in ('carControl', 'selfdriveState'):
             continue
-          elif service == 'roadCameraState':
-            compact = {'frameId': int(value.frameId), 'timestampEof': int(value.timestampEof), 'sensor': str(value.sensor)}
-          elif service == 'modelV2':
-            compact = {'frameId': int(value.frameId), 'timestampEof': int(value.timestampEof),
-                           'position': {k: list(getattr(value.position, k)) for k in ('x', 'y', 'z')},
-                           'track': value.sidevisionTrack.to_dict()}
-          else:
-            compact = {'calStatus': str(value.calStatus), 'rpyCalib': list(value.rpyCalib), 'height': list(value.height)}
-          ingress.cache.add(service, int(sm.logMonoTime[service]), bool(sm.valid[service]), compact)
       await asyncio.sleep(.01)
     except asyncio.CancelledError:
+      if getattr(ingress, 'source_reader', None) is not None:
+        ingress.source_reader.close()
+        ingress.source_reader = None
       raise
     except (OSError, ValueError, TypeError, KeyError, RuntimeError):
       ingress.invalidate('session_or_sources_unavailable')
+      if getattr(ingress, 'source_reader', None) is not None:
+        ingress.source_reader.close()
+        ingress.source_reader = None
       sm = None
       await asyncio.sleep(.25)
 
@@ -120,6 +154,7 @@ async def observation(request):
       return json.loads(raw)
     packet = await asyncio.wait_for(body(), .1)
     phase = 'observation_rejected'
+    await refresh_sources(ingress, packet)
     ingress.accept(packet, token, clock_ns())
   except PermissionError:
     raise web.HTTPForbidden(text='Invalid pairing key') from None

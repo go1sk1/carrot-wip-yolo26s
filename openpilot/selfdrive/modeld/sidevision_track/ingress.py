@@ -20,7 +20,7 @@ class Ingress:
     self.last_delivery = {'accepted': accepted, 'reason': self.reason, 'received_ns': now_ns,
       'source_frame_id': fid if type(fid) is int and 0 <= fid < 2**32 else None,
       'source_age_ms': (now_ns-stamp)/1e6 if type(stamp) is int and 0 < stamp < 2**64 else None,
-      'freshness_limit_ms': 200}
+      'freshness_limit_ms': 200, 'source_cache': self.cache.availability(fid)}
     return self.last_delivery
 
   def session(self, now_ns):

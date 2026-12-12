@@ -155,3 +155,12 @@ class SourceCache:
     path, summary = forward_source_path(model['value'].get('position'))
     return {'timestamp_ns': timestamp, 'calibration': {'rpy': rpy, 'height': heights[0], 'sensor': camera['value']['sensor']},
             'path': path, 'path_ready': summary['ready'], 'source_path': summary}
+
+  def availability(self, fid):
+    result = {}
+    for name, rows in (('camera', self.cameras), ('model', self.models)):
+      row = rows.get(fid) if type(fid) is int else None
+      result[name+'_present'] = row is not None
+      result[name+'_valid'] = row is not None and row['valid'] is True
+      result['latest_'+name+'_frame_id'] = next(reversed(rows), None)
+    return result

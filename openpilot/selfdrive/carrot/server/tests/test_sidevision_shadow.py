@@ -1,8 +1,10 @@
 """Receive-only context regressions, runnable without a vehicle or cereal."""
 import importlib.util
 from pathlib import Path
+import sys
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
 path=Path(__file__).parents[1]/'features/sidevision_shadow.py'
 spec=importlib.util.spec_from_file_location('context_under_test',path)
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)

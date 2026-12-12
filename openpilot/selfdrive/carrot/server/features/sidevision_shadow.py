@@ -10,6 +10,7 @@ import json
 import math
 import time
 import uuid
+from openpilot.common.sidevision_sources import SOURCE_SERVICES, SourceReader
 
 SCHEMA = 'sidevision-shadow-context-v1'
 SERVICES = ('carState', 'roadCameraState', 'liveCalibration', 'modelV2')
@@ -138,32 +139,55 @@ def json_safe(value):
 
 async def collect(app, cache):
   sm = None
+  sources = None
   while True:
     try:
       if time.monotonic()-cache.last_request > 5:
         if sm is not None:
+          sources.close()
+          sources = None
           sm = None;cache.reset()
         await asyncio.sleep(.1);continue
       params = app.get('params')
       if params is None or not params.get_bool('IsOnroad'):
+        if sources is not None:
+          sources.close()
+          sources = None
+          sm = None
         if cache.models:cache.reset()
         cache.error = 'comma_offroad'
         await asyncio.sleep(.1);continue
       route = params.get('CurrentRoute')
       if isinstance(route,bytes):route=route.decode('utf-8',errors='replace')
-      if route != cache.route:cache.reset(route)
+      if route != cache.route:
+        if sources is not None:
+          sources.close()
+          sources = None
+          sm = None
+        cache.reset(route)
       if sm is None:
         from openpilot.cereal import messaging
-        sm = messaging.SubMaster(list(SERVICES+AUXILIARY))
+        sm = messaging.SubMaster(['carState', *AUXILIARY])
+        sources = SourceReader(messaging)
+      for service, stamp, valid, value in sources.drain(time.monotonic_ns()):
+        cache.add(service, stamp, valid, compact(service, value))
       sm.update(0)
       for service in SERVICES+AUXILIARY:
+        if service in SOURCE_SERVICES:
+          continue
         if sm.updated[service]:
           cache.add(service,int(sm.logMonoTime[service]),bool(sm.valid[service]),compact(service,sm[service]))
       cache.polls += 1;cache.error = None
       await asyncio.sleep(.015)
-    except asyncio.CancelledError:raise
+    except asyncio.CancelledError:
+      if sources is not None:
+        sources.close()
+      raise
     except Exception as exc:
       cache.reset();cache.error = type(exc).__name__+': '+str(exc)[:150]
+      if sources is not None:
+        sources.close()
+        sources = None
       sm = None
       await asyncio.sleep(1)
 

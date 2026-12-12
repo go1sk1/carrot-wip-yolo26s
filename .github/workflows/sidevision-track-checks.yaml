@@ -38,11 +38,13 @@ jobs:
       - name: Syntax and focused lint
         run: |
           python -m compileall -q openpilot/selfdrive/modeld/sidevision_track tools/sidevision_track \
+            openpilot/common/sidevision_sources.py \
             openpilot/selfdrive/modeld/modeld.py openpilot/selfdrive/controls/controlsd.py \
             openpilot/selfdrive/controls/lib/longitudinal_planner.py \
             openpilot/selfdrive/carrot/server/features/sidevision_track.py \
             openpilot/system/webrtc/device/video.py openpilot/system/webrtc/webrtcd.py
           python -m ruff check openpilot/selfdrive/modeld/sidevision_track tools/sidevision_track \
+            openpilot/common/sidevision_sources.py \
             openpilot/selfdrive/carrot/server/features/sidevision_track.py \
             openpilot/system/webrtc/device/video.py openpilot/system/webrtc/webrtcd.py
 
