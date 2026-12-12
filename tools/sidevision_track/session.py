@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from openpilot.selfdrive.modeld.sidevision_track.runtime import (
   CONFIG, RUNTIME, armed, atomic_json, clock_ns, config_id, configuration, read_json,
 )
+from openpilot.selfdrive.modeld.sidevision_track.strength import saved_levels
 
 
 def stationary(car_state, selfdrive_state):
@@ -72,8 +73,9 @@ def main():
     config, now_ns = configuration(), clock_ns()
     if not config['enabled']:
       raise ValueError('Track configuration is disabled')
+    strength = saved_levels(CONFIG, config)
     (RUNTIME/'observation.json').unlink(missing_ok=True)
-    atomic_json(RUNTIME/'arm.json', {'schema': 1, 'boot_id': boot_id, 'epoch': uuid.uuid4().hex,
+    atomic_json(RUNTIME/'arm.json', {'schema': 1, 'boot_id': boot_id, 'epoch': uuid.uuid4().hex, 'strength': strength,
       'config_id': config_id(config), 'issued_ns': now_ns,
       'expires_ns': None if args.seconds is None else now_ns+args.seconds*1_000_000_000})
     print('Closed-track assistance started; '+('manual stop for this boot.' if args.seconds is None else f'timer {args.seconds}s.'))

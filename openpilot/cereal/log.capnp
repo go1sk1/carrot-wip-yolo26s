@@ -1111,6 +1111,10 @@ struct ModelDataV2 {
     guidanceExpiryNs @12 :UInt64; # Additional local turn/map deadline. Zero for unguided corrections.
     steeringSpeedLimited @13 :Bool; # Unguided single stripe only. Recheck the speed at the consumer.
     curveSpeedActive @14 :Bool; # Acceleration limit depends on this turn. Independent cut-ins leave it false.
+    # Frozen on arm. -1 weak, 0 original (also legacy logs), +1 strong.
+    steeringStrength @15 :Int8;
+    curveStrength @16 :Int8;
+    cutinStrength @17 :Int8;
   }
 
   lateralPlannerSolutionDEPRECATED @25: Deprecated.LateralPlannerSolution;

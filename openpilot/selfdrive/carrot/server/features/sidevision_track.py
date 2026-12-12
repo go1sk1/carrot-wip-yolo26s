@@ -16,7 +16,8 @@ from openpilot.selfdrive.modeld.sidevision_track.ingress import Ingress
 from openpilot.selfdrive.modeld.sidevision_track.application import ApplicationCache
 from openpilot.selfdrive.modeld.sidevision_track.automatic import AutomaticAdmission
 from openpilot.selfdrive.modeld.sidevision_track.runtime import MAX_BYTES, SourceCache, atomic_json, clock_ns, config_id, configuration, read_json
-from openpilot.selfdrive.modeld.sidevision_track.session import Sessions, authenticate, pairing_facts, stationary_facts
+from openpilot.selfdrive.modeld.sidevision_track.session import Sessions, authenticate, pairing_facts, stationary_facts, strength_facts
+from openpilot.selfdrive.modeld.sidevision_track.strength import DEFAULTS, levels, saved_levels
 from openpilot.common.sidevision_sources import SourceReader
 
 OBSERVATION_STREAM = 'sidevision-observation-stream-v1'
@@ -84,7 +85,7 @@ async def collect(ingress):
           value = sm[service]
           if service in ('carState', 'carControl', 'selfdriveState'):
             from .sidevision_maintenance import FIELDS
-            values = {key:getattr(value,key) for key in FIELDS[service] if key not in ('gearShifter', 'standstill')}
+            values = {key: str(value.gearShifter) if key == 'gearShifter' else getattr(value, key) for key in FIELDS[service]}
             received_ns = clock_ns()-int(max(0.,time.monotonic()-sm.recv_time[service])*1e9)
             ingress.automatic.add(service, sm.logMonoTime[service], received_ns, sm.valid[service], sm.alive[service], values)
           if service in ('controlsState', 'longitudinalPlan'):
@@ -363,9 +364,12 @@ async def status_data(ingress, device, route):
   result['application'] = (getattr(ingress, 'application', None) or ApplicationCache()).snapshot(now_ns)
   epoch = ingress.boot_id+':'+route if isinstance(route,str) and 0<len(route)<=128 else None
   result['automatic_admission'] = (getattr(ingress, 'automatic', None) or AutomaticAdmission()).snapshot(now_ns, device, epoch)
+  strength = result['strength'] = {'version': 1, 'saved': None, 'session': None,
+                                   'editable': result['automatic_admission'].get('strength_ready') is True}
   try:
     config = configuration(ingress.config_path)
     result.update(configured=config['enabled'], config_id=config_id(config))
+    strength['saved'] = saved_levels(ingress.config_path, config)
   except (OSError, ValueError, TypeError):
     pass
   try:
@@ -373,6 +377,7 @@ async def status_data(ingress, device, route):
     result.update(armed=True, manual_session=arm['expires_ns'] is None,
                   expires_in_s=None if arm['expires_ns'] is None else max(0., (arm['expires_ns']-now_ns)/1e9), source_age_ms=None,
                   session_id=arm['epoch'], session_issued_ns=arm['issued_ns'])
+    strength['session'] = levels(arm.get('strength', DEFAULTS))
     try:
       observation = read_json(ingress.runtime/'observation.json')
       result['source_age_ms'] = (now_ns-observation['timestamp_ns'])/1e6
@@ -391,7 +396,7 @@ async def status_data(ingress, device, route):
   return dict(protocol='sidevision-track-session-v2', mode='closed-track-research', reason=ingress.reason, **result)
 
 
-async def parked(request, *, pairing=False):
+async def parked(request, *, pairing=False, strength=False):
   # Use the same serialized broker read as the maintenance endpoint. Do not
   # accept the Jetson/browser's claim that the car is stopped or disengaged.
   from .sidevision_maintenance import poll_snapshot
@@ -408,7 +413,10 @@ async def parked(request, *, pairing=False):
         await task
       finally:
         raise
-  (pairing_facts if pairing else stationary_facts)(facts)
+  if strength:
+    strength_facts(facts)
+  else:
+    (pairing_facts if pairing else stationary_facts)(facts)
 
 
 async def command(request):
@@ -431,20 +439,25 @@ async def command(request):
         not isinstance(packet.get('nonce'), str) or not re.fullmatch('[0-9a-f]{32}', packet['nonce'])):
       raise ValueError('invalid_session_command')
     action = packet.get('action')
-    keys = {'schema', 'nonce', 'action'} | ({'perception_sha256'} if action == 'pair' else {'seconds'} if action == 'arm' else set())
-    if action not in ('pair', 'arm', 'disarm') or set(packet) != keys:
+    extra = {'pair': {'perception_sha256'}, 'arm': {'seconds'}, 'disarm': set(), 'strength': {'expected', 'levels'}}
+    if action not in extra or set(packet) != {'schema', 'nonce', 'action'} | extra[action]:
       raise ValueError('invalid_session_command')
     sessions = Sessions(ingress)
     if action != 'pair':
       authenticate(configuration(ingress.config_path), request.headers.get('Authorization', '').removeprefix('Bearer '))
     if action in ('pair', 'arm'):
       await parked(request, pairing=action == 'pair')
+    elif action == 'strength':
+      await parked(request, strength=True)
     result = {'protocol': 'sidevision-track-session-v2', 'nonce': packet['nonce'], 'ok': True}
     if action == 'pair':
       result['configuration'] = sessions.pair(packet['perception_sha256'])
     elif action == 'arm':
       arm = sessions.arm(request.headers.get('Authorization', '').removeprefix('Bearer '), packet['seconds'], clock_ns())
       result['duration_s'] = None if arm['expires_ns'] is None else (arm['expires_ns']-arm['issued_ns'])/1e9
+    elif action == 'strength':
+      result['saved'] = sessions.set_strength(request.headers.get('Authorization', '').removeprefix('Bearer '),
+                                             packet['expected'], packet['levels'])
     else:
       sessions.disarm()
     return web.json_response(result, headers={'Cache-Control': 'no-store'})
@@ -456,6 +469,9 @@ async def command(request):
       'fresh_vehicle_state_required': '최신 차량 신호를 확인할 수 없습니다. 시동과 콤마 차량 연결을 확인하세요.',
       'stationary_vehicle_required': '차량을 완전히 정차하고 가속페달에서 발을 뗀 뒤 다시 시도하세요.',
       'disengaged_controls_required': '주행보조를 해제한 뒤 다시 시도하세요.',
+      'park_required': 'P단에 놓고 완전히 정차한 뒤 주행보조를 해제해 주세요.',
+      'invalid_strength': '강도 설정을 확인할 수 없습니다. 기본값으로 복원해 주세요.',
+      'strength_changed': '다른 화면에서 강도를 변경했습니다. 최신 설정을 확인해 주세요.',
     }
     code = str(exc) if str(exc) in messages else 'invalid_session_command'
     return web.json_response({'protocol': 'sidevision-track-session-v2', 'ok': False, 'error_code': code,

@@ -4,6 +4,7 @@ import secrets
 import uuid
 
 from .runtime import atomic_json, config_id, configuration, finite, validate_configuration
+from .strength import save_levels, saved_levels
 
 
 def stationary_facts(body):
@@ -34,6 +35,18 @@ def pairing_facts(body):
   stationary_facts(body)
 
 
+def strength_facts(body):
+  device = body.get('device', {})
+  if device.get('is_offroad') is True and device.get('is_onroad') is False:
+    return
+  if device.get('is_offroad') is not False or device.get('is_onroad') is not True:
+    raise ValueError('fresh_vehicle_state_required')
+  stationary_facts(body)
+  car = body['services']['carState']['values']
+  if car.get('gearShifter') != 'park' or car.get('standstill') is not True or car['vEgo'] != 0.:
+    raise ValueError('park_required')
+
+
 def authenticate(config, token):
   if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, config['token']):
     raise PermissionError('invalid_pairing_key')
@@ -54,13 +67,23 @@ class Sessions:
     atomic_json(self.ingress.config_path, config)
     return config
 
+  def set_strength(self, token, expected, proposed):
+    # No edit of the active arm, no implicit re-arm or observer reset.
+    config = configuration(self.ingress.config_path)
+    authenticate(config, token)
+    if not config['enabled']:
+      raise ValueError('invalid_or_disabled_session')
+    return save_levels(self.ingress.config_path, config, expected, proposed)
+
   def arm(self, token, seconds, now_ns):
     config = configuration(self.ingress.config_path)
     authenticate(config, token)
     if (seconds is not None and (type(seconds) is not int or seconds <= 0)) or not config['enabled']:
       raise ValueError('invalid_or_disabled_session')
+    strength = saved_levels(self.ingress.config_path, config)
     self.disarm()
     arm = {'schema': 1, 'boot_id': self.ingress.boot_id, 'epoch': uuid.uuid4().hex, 'config_id': config_id(config),
+           'strength': strength,
            'issued_ns': now_ns, 'expires_ns': None if seconds is None else now_ns+seconds*1_000_000_000}
     atomic_json(self.ingress.runtime/'arm.json', arm)
     return arm

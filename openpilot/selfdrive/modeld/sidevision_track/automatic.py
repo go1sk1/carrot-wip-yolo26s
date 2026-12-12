@@ -1,6 +1,6 @@
 """Read-only automatic-session admission hints; POST checks remain authoritative."""
 
-from .session import pairing_facts, stationary_facts
+from .session import pairing_facts, stationary_facts, strength_facts
 
 
 class AutomaticAdmission:
@@ -25,6 +25,11 @@ class AutomaticAdmission:
       }
     body = {'device': device, 'services': services}
     result = {'pair_ready': False, 'arm_ready': False, 'vehicle_epoch': epoch, 'reason': 'fresh_vehicle_state_required'}
+    try:
+      strength_facts(body)
+      result['strength_ready'] = True
+    except ValueError:
+      result['strength_ready'] = False
     try:
       pairing_facts(body)
       result['pair_ready'] = True

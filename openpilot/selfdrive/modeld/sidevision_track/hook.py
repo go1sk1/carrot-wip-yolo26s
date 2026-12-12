@@ -4,6 +4,7 @@ from pathlib import Path
 from .guidance import resolve_guidance
 from .policy import Decision, TrackPolicy
 from .runtime import CONFIG, RUNTIME, armed, clock_ns, config_id, configuration, read_json
+from .strength import DEFAULTS, levels
 
 
 class TrackHook:
@@ -20,6 +21,7 @@ class TrackHook:
     now_ns = clock_ns() if now_ns is None else now_ns
     decision, expiry, session_id = Decision(reason='not_configured'), 0, ''
     guidance_expiry = 0
+    strength = DEFAULTS
     missing_reason = 'not_configured'
     try:
       if now_ns >= self.next_refresh:
@@ -32,6 +34,7 @@ class TrackHook:
       arm = read_json(self.runtime/'arm.json', 4096)
       if not armed(self.config, arm, now_ns, self.boot_id):
         raise ValueError('session_not_armed')
+      strength = levels(arm.get('strength', DEFAULTS))
       session_id = arm['epoch']
       missing_reason = 'observation_unavailable'
       packet = read_json(self.runtime/'observation.json')
@@ -56,6 +59,7 @@ class TrackHook:
       decision = Decision(reason=missing_reason if isinstance(exc, FileNotFoundError) else str(exc)[:100])
     track = model.sidevisionTrack
     track.sessionId = session_id
+    track.steeringStrength, track.curveStrength, track.cutinStrength = strength['steering'], strength['curve'], strength['cutin']
     track.active = decision.acceleration_limit is not None or decision.curvature_delta != 0.
     track.lateralActive = decision.curvature_delta != 0.
     track.longitudinalActive = decision.acceleration_limit is not None

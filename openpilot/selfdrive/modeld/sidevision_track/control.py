@@ -1,6 +1,7 @@
 """Final planner/controller consumers, before the existing vehicle/Panda limits."""
 from .application import ApplicationMetrics
 from .runtime import MAX_AGE_NS, MAX_DECEL, curvature_delta_limit, curve_acceleration_limit, finite, turn_block_reason, turn_steering_speed_ok
+from .strength import response_scale
 
 
 def allowed(model, cs, now_ns, *, active, healthy):
@@ -29,6 +30,9 @@ class LateralAssist:
     limit = min(curvature_delta_limit(speed, model.action.desiredCurvature), .25*abs(native))
     target = max(-limit, min(limit, track.curvatureDelta))
     step = .3 * dt / speed / speed
+    # Never slow the withdrawal of a correction or change how a reversal is handled.
+    if target * self.delta >= 0 and abs(target) > abs(self.delta):
+      step *= response_scale(getattr(track, 'steeringStrength', 0))
     self.delta = max(-limit, min(limit, max(self.delta-step, min(self.delta+step, target))))
     return native+self.delta
 
@@ -61,6 +65,12 @@ class LongitudinalAssist:
       previous = cs.aEgo if self.previous is None else self.previous
       # Never add acceleration or weaken stronger native braking. Bound the
       # added reduction per cycle relative to the actual previous final target.
-      result = min(native, max(limit, previous-.5*dt))
+      # A projected approach may only trim acceleration at the original rate.
+      level = 0
+      if track.curveSpeedActive:
+        level = getattr(track, 'curveStrength', 0)
+      elif getattr(track, 'reason', '') == 'confirmed_cutin' and limit < 0:
+        level = getattr(track, 'cutinStrength', 0)
+      result = min(native, max(limit, previous-.5*dt*response_scale(level)))
     self.previous = result if finite(result) else None
     return result, using and result < native
