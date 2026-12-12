@@ -225,6 +225,7 @@ async def reject_observation(ingress, token, epoch, packet, reason):
 
 async def ingest(ingress, token, epoch, raw, started):
   packet, waited = None, 0
+  checked = None
   try:
     packet = json.loads(raw)
     before = clock_ns()
@@ -232,6 +233,7 @@ async def ingest(ingress, token, epoch, raw, started):
     with ingress.mailbox_lock:
       now = clock_ns()
       waited = now - before
+      checked = now
       ingress.accept(packet, token, now, expected_epoch=epoch)
       result = ingress.last_delivery
   except PermissionError:
@@ -240,9 +242,14 @@ async def ingest(ingress, token, epoch, raw, started):
     reason = str(error) if isinstance(error, ValueError) else 'observation_rejected'
     result = await reject_observation(ingress, token, epoch, packet, 'invalid_observation_payload' if packet is None else reason)
   stamp = packet.get('source_timestamp_eof_ns') if isinstance(packet, dict) else None
+  # All three times use this device's boot clock. Rejection cleanup can take
+  # several milliseconds and must not be attributed to transport or binding.
+  timing = {}
+  if checked is not None and type(stamp) is int and 0 < stamp < 2**64:
+    timing = {'ingress_age_ms': (started-stamp)/1e6, 'check_age_ms': (checked-stamp)/1e6}
   return {**result, 'session_id': epoch,
           'source_timestamp_ns': stamp if type(stamp) is int and 0 < stamp < 2**64 else None,
-          'source_wait_ms': waited / 1e6, 'handler_ms': (clock_ns() - started) / 1e6}
+          'source_wait_ms': waited / 1e6, 'handler_ms': (clock_ns() - started) / 1e6, **timing}
 
 
 async def observation(request):
@@ -320,6 +327,7 @@ async def status_data(ingress, device, route):
   result = {'armed': False, 'configured': False, 'control_request': False}
   if getattr(ingress, 'usb_listening', False):
     result['observation_stream'] = OBSERVATION_STREAM
+    result['input_timing_version'] = 1
   result['last_delivery'] = getattr(ingress, 'last_delivery', None)
   result['application'] = (getattr(ingress, 'application', None) or ApplicationCache()).snapshot(now_ns)
   epoch = ingress.boot_id+':'+route if isinstance(route,str) and 0<len(route)<=128 else None
