@@ -1,5 +1,99 @@
 # Repository memory
 
+- 2026-12-12: Owner replaces fixed5s route lookahead with speed-gap-dependent
+  response and requests commit/push to carrot-wip. Centre 80m curvature estimates
+  at their middle support point; use original future heading changes to release
+  passed bends. Trimmed first40m retain conservative one-sided estimates. Apply
+  MapTurnSpeedFactor/floor to physical targets before approach planning. Invert
+  d=(u²-target²)/(2a)+u*T, T=clip((vEgo-target)/a,0,2s), lower-bound by target;
+  use every intervening constraint. No camera/bump/CAN policy or MPC changes.
+  Recorded-input replay is not a prediction of changed driving or road validation.
+  Preserve the existing SPI vehicle experiments; no vehicle deployment requested
+  in this turn. Private evidence: new-chat/work/route-speed-20261212.
+
+- 2026-12-11: Owner explicitly approves PR622 removal of freeway/city pre-lane
+  preparation and automatic left ATC admission, including both settings. Keep
+  manual/assistant lane changes, right ATC dashed admission, recent-solid hold,
+  earlier-exit and OEM BSD vetoes. Integrate Mapbox token trimming, empty404,
+  gzip MVT and externalRouteActive gating; valid arrival instructions retain
+  priority over stock TBT even below1m. Add end/stale priority-release checks.
+  Submitted gzip path fails four regressions: truncated/corrupt streams escape
+  OSError handling and decoded/multimember payloads bypass1MiB bound. Use bounded
+  GzipFile reading and normalize decode errors, never caching failed payloads.
+  Related desktop914 checks pass/9 skips, final changed tests100 pass. This is
+  automated validation, not road validation; retain route-speed and SPI work.
+
+- 2026-12-11: Carnival2e2 has Kick enabled but no ECAN0 0x3C1/8; SPAS CRCs
+  are valid, safetyParam188 lacks Kick and no indicator frames are submitted.
+  Inspect93 uploaded segments;25 contain lamps. ECAN0 0x417/8 is independent
+  lever input: byte5 bits2/4 left/right, byte7 bits0/2 detents, CRC8 poly1D
+  init0 xor30.7674 observed frames pass; short releases precede lamp tails,
+  held levers persist, hazards alone stay neutral. Counter repeats while idle.
+  Bind 0x3C1 or0x417 at fingerprint time, prefer3C1, no runtime substitution
+  or model allowlist. Keep SPAS/harness checks, neutral recovery, freshness,
+  exclusive output and driver priority. Alternate lever fields are published
+  only from the verified Kick observer. No new TX address or Panda firmware
+  change.26 monotonic-time-aligned log replays/155094 states recognize12left/
+  16right presses and admit a synthetic tap on latest neutral inputs; not
+  closed-loop or physical lamp validation.1270 desktop checks/2native skips,
+  25Wiki pass; APRK/Panda tests require Linux CI. Private evidence under
+  .analysis/scratch/2026-12-11-carnival-bt. No vehicle changes.
+
+- 2026-12-11: Owner authorizes route-turn algorithm replacement, including
+  acceleration after curve exit. Replace time_wait with distance-domain v²
+  backward braking, retaining separate5s preview and downstream factor/floor.
+  Cache route XY/cumulative distance; sample bounded300..800m with NumPy,
+  display300m. Fix first-long-segment negative interpolation; retain progressive
+  nearest-leg matching. Circumcircle plus legacy conservative curvature bound,
+  absolute heading variation protects U-turns. Relax only concentrated small
+  kinks with160m forward support,10..20deg fade and at most half curvature;
+  sustained arcs/S-bends are not flattened by signed cancellation. Trimming
+  travelled points cannot change the forward-only decision. Short endpoints
+  use supported spans, never extrapolation; passed curves do not hold speed.
+  This supersedes the earlier instruction to retain the old backward profile.
+  Desktop605 and parked C4 604 checks pass; native headless HUD draw excluded,
+  retained in CI. Four recorded routes/1139 windows keep87 sharp-window limits;
+  received sparse gentle kink95->149kph is a calculated candidate, not road
+  ground truth. Native replay is faster, not closed-loop validation. Private
+  evidence: new-chat/work/route-quality-20261211. No production vehicle install.
+
+- 2026-12-11: Owner requests about5s earlier navigation-polyline turn slowing,
+  fixed for now, without a new setting or camera/bump changes. Keep the existing
+  backward speed profile; apply a separate current-speed*5s preview afterwards.
+  Take the minimum over current/intervening points and the interpolated boundary,
+  bounded by available geometry. Long curves cannot consume this extra margin;
+  never advance the release past a current curve or skip an intervening bend.
+  Keep route/source admission, factor/floor and stock CAN curve policies intact.
+  Remove unused camera-CtrlEnd initialization; do not tie route lead to it.
+  Related378 desktop checks pass, including production geometry and unchanged
+  camera/bump curves. Synthetic constant-speed comparison is not road validation.
+  KO/EN guides/catalog/Wiki describe fixed preview and short-route limitations.
+
+- 2026-12-11: Owner1279/1 CAN alert at12:04:58 follows100.150ms in card apply,
+  117.592ms carState and112.034ms sendcan gaps; raw CAN remains live/valid.
+  radarcan's100ms ego-batch timeout explains immediate disable; the blocking
+  subcall is unproven. SPI retry burst starts about2s later. Add bounded wall/CPU
+  phase metrics for card/Kick/Hyundai controller and a separate correlated apply
+  peak, preserving state-tail peak, CPU placement, timeouts and CAN commands.
+  Restore configured camera/bump approach rate and distance for stock/external
+  navigation: remove PR610's2s lead and0.8 rate scale, keep stock support and
+  separate exit-taper lead. Owner settings25kph/5s/1.5m/s2 remain unchanged.
+  Related827 desktop checks and25Wiki checks pass;2 native cases defer to Linux.
+  Source route preview's old3s lookup is commented out; no lead-time setting.
+  Recorded diagnostics/local tests do not prove the100ms cause or road behavior.
+  Private evidence: new-chat/work/drive-20261211. Preserve vehicle SPI experiments.
+
+- 2026-12-10: Owner-authorized parked C4 CPU trials restore selfdrived7->6
+  at unchanged FIFO53. Stable Jetson USB intervals: main-thread runnable wait
+  selfdrived204->83ms/s, DM119->8ms/s; state-loop p99 period22->19ms, model
+  inference41.6->41.5ms. UI tradeoff19.9->18.2Hz in repeated comparison.
+  Actual C4 UI0..3,6 trial showed no useful load-sharing gain; keep UI6 and
+  do not adopt PR621 wholesale. Other placements/clocks/IRQs remain unchanged.
+  UI-only restart inherits the manager's preimported old module; verify live
+  thread masks and restart manager for source changes. No driving validation
+  or C3 measurements. See docs/camera_core5_trial.md and private new-chat/work/
+  coretrial-20261210. Preserve unrelated vehicle SPI experiment files.
+
 - 2026-12-10: Integrate PR620 Tesla Model Y Gen2 receive support, excluding its
   installer remote rewrite. Require Model Y, bus2 0x399/8B, bus0 0x1E5/8B and
   no legacy UI_warning/7B; vehicle body bus needs both 0x3F5/8B and 0x40A/8B.
