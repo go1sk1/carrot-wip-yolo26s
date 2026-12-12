@@ -58,6 +58,21 @@ class ImagePreparationTests(unittest.TestCase):
         self.assertIs(detector.tracker,tracker);self.assertFalse(detector.image_path_prepared)
         self.assertFalse(detector.cooperative_prepared)
 
+    def test_os04c10_stream_preserves_image_and_control_mask_coordinates(self):
+        from .resident_inference import Pixels
+        from .track_bridge import pack_packet
+        detector=self.detector()
+        detector._prepare_image_path();detector.cooperative_prepared=True
+        actual,_=detector.process(Pixels(bytes(964*546*3),964,546),'camera',123.)
+        self.assertEqual((actual['width'],actual['height']),(964,546))
+        self.assertEqual(actual['_masks'].shape,(2,546,964))
+        actual.update(session='os04c10-stream',source_frame_id=1,source_timestamp_eof_ns=123000000000)
+        hashes={'engine':'a'*64,'road_engine':'b'*64,'profile':'c'*64}
+        packet=pack_packet(actual,actual['_masks'],hashes,False)
+        self.assertEqual((packet['width'],packet['height']),(964,546))
+        self.assertEqual((packet['masks']['width'],packet['masks']['height']),(138,78))
+        self.assertEqual(packet['detections'][0]['box'],actual['detections'][0]['box'])
+
     def test_preparation_is_once_and_never_bypasses_live_guard(self):
         from .gpu_schedule import GpuDeferred
         detector=self.detector()
@@ -72,7 +87,7 @@ class ImagePathTests(unittest.TestCase):
         workspace={}
         previous=None
         for model in ('yolop','yolopv2'):
-            for width,height in ((1928,1208),(1928,1208),(641,417),(960,602)):
+            for width,height in ((1928,1208),(1928,1208),(641,417),(960,602),(964,546)):
                 frame=np.zeros((height,width,3),np.uint8)
                 _,transform=road.prepare(frame,model)
                 road_output=rng.random((1,2,416,640),dtype=np.float32)
@@ -108,7 +123,7 @@ class ImagePathTests(unittest.TestCase):
 
     def test_resize_reuse_is_exact_and_separate_for_different_input_shapes(self):
         rng=np.random.default_rng(79)
-        for width,height in ((1928,1208),(641,417),(640,640),(73,129)):
+        for width,height in ((1928,1208),(641,417),(640,640),(73,129),(964,546)):
             image=rng.integers(0,256,(height,width,3),dtype=np.uint8)
             expected_detector,expected_transform=native_trt.prepare(image,640)
             expected_road,expected_road_transform=road.prepare(image,'yolop')
@@ -121,11 +136,11 @@ class ImagePathTests(unittest.TestCase):
             self.assertEqual(transform,expected_transform)
             self.assertEqual(road_transform,expected_road_transform)
             self.assertEqual(resize.call_count,len(cache))
-            self.assertEqual(len(cache),1 if (width,height)==(1928,1208) else 2)
+            self.assertEqual(len(cache),1 if (width,height) in ((1928,1208),(964,546)) else 2)
 
     def test_direct_plane_normalization_matches_legacy_full_camera_path(self):
         rng=np.random.default_rng(61)
-        for width,height in ((1928,1208),(641,417),(73,129)):
+        for width,height in ((1928,1208),(641,417),(73,129),(964,546)):
             image=rng.integers(0,256,(height,width,3),dtype=np.uint8)
             tensor,transform=native_trt.prepare(image,640)
             ratio,left,top,_,_=transform
