@@ -39,6 +39,9 @@ def unpack_road(packet, previous, converter=None, timing=None):
 class RoadFeed:
     """One session owns both transports. Only a newer picture can change the source."""
     USB_TIMEOUT = .125
+    # On active adaptive sessions give USB a full 50 ms period plus
+    # 30 ms jitter, then let the second *newer* synced RTP frame through.
+    CONTROL_USB_TIMEOUT = .080
     USB_FRAME_BUDGET_MS = 135
     RTP_SYNC_TIMEOUT = .120
 
@@ -127,7 +130,10 @@ class RoadFeed:
             return
         if self.stats['source'] == 'webrtc':
             self.stats['usb_returns'] += 1
-        self.usb_until = received + self.USB_TIMEOUT
+        detector = getattr(self.observer,'detector',None)
+        active = (getattr(detector,'control_max_fps',None) == 12
+                  and self.observer.control_observations_active())
+        self.usb_until = received + (self.CONTROL_USB_TIMEOUT if active else self.USB_TIMEOUT)
         self.pending_rtp = None
         self.last_identity = fid, stamp
         self.stats.update(source='usb_road', usb_frames=self.stats['usb_frames']+1, usb_error=None)

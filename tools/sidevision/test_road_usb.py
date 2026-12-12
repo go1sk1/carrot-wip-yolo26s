@@ -108,6 +108,32 @@ class RoadTransportTests(unittest.TestCase):
         self.assertEqual(feed.stats['fallback_count'],0)
         self.assertEqual(feed.stats['usb_frames'],0)
 
+    def test_early_fallback_only_after_negotiated_active_usb_and_exact_newer_identity(self):
+        for fps,active,expected in ((10,True,False),(12,False,False),(12,True,True)):
+            obj = observer()
+            obj.detector = SimpleNamespace(control_max_fps=fps)
+            obj.control_observations_active = lambda:active
+            feed = road_usb.RoadFeed(obj,'viewer','a'*32)
+            feed.offer_usb('first',10,500,10.,None)
+            for key,fid,stamp in [(1,10,500),(2,11,550),(3,12,600)]:
+                obj.sync.add(struct.pack('>4sIIQ',b'CVF2',fid,key,stamp),10.)
+            with patch.object(road_usb.time,'monotonic',return_value=10.079):
+                feed.rtp('early',2)
+            self.assertEqual(obj.frame_queue.get_nowait()[0],'first')
+            with patch.object(road_usb.time,'monotonic',return_value=10.080):
+                feed.rtp('same',1)
+                self.assertTrue(obj.frame_queue.empty())
+                feed.rtp('next',2)
+            self.assertEqual(feed.stats['fallback_count'],int(expected))
+            if expected:
+                self.assertEqual(obj.frame_queue.get_nowait()[0],'next')
+            feed.offer_usb('duplicate',11,550,10.09,None)
+            if expected:
+                self.assertTrue(obj.frame_queue.empty())
+            feed.offer_usb('recovered',12,600,10.14,None)
+            self.assertEqual(obj.frame_queue.get_nowait()[0],'recovered')
+            self.assertEqual(feed.stats['usb_returns'],int(expected))
+
     def test_usb_primary_exact_deadline_in_both_directions(self):
         obj = observer()
         feed = road_usb.RoadFeed(obj,'viewer','a'*32)
