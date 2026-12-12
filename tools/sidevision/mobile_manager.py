@@ -1,7 +1,7 @@
-"""Signed observation-app updates. Verified parked activation; no OS or model writes.
+"""Signed viewer and perception updates with parked activation and model rollback.
 
 The stable copy lives in DATA/app-updater. Only the observer uses a versioned
-source tree; original application sources, models, settings and recordings stay.
+source tree; perception artifacts have separate hashes, staging and rollback.
 """
 import argparse
 import asyncio
@@ -22,6 +22,7 @@ import stat
 import subprocess
 import sys
 import time
+import types
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -37,10 +38,11 @@ LEGACY_BASE_URL = 'https://raw.githubusercontent.com/go1sk1/carrot-jetson-yolo26
 # Only these two pinned origins; legacy signed cached metadata remains usable.
 UPDATE_BASE_URLS = (BASE_URL, TRANSITION_BASE_URL, LEGACY_BASE_URL)
 CHANNEL_URL = BASE_URL + 'updates/channel.json'
+PERCEPTION_CHANNEL_URL = BASE_URL + 'updates/perception-channel.json'
 MAX_BYTES = 8 << 20
 VERSION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 PLATFORM = {'architecture': 'aarch64', 'l4t': '36.4.7', 'python': '3.10'}
-MANAGER_VERSION = '2026.12.13.mobile12'
+MANAGER_VERSION = '2026.12.13.mobile13'
 MAINTENANCE_URL = 'http://192.168.60.1:7000/api/sidevision/maintenance'
 COMPLETION_POLICY = 'comma-pull-request-jetson-reboot-v1'
 LEGACY_COMPLETION_POLICY = 'comma-pull-jetson-reboot-v1'
@@ -472,8 +474,8 @@ def validate_release(envelope, key=PUBLIC_KEY):
         raise ValueError('Invalid application release')
     if type(body.get('sequence')) is not int or body['sequence'] < 1 or body.get('platform') != PLATFORM:
         raise ValueError('Incompatible application release')
-    if body.get('vehicle_control_enabled') is not False or body.get('changes_models') is not False:
-        raise ValueError('Only observation application updates are supported')
+    if body.get('vehicle_control_enabled') is not False or type(body.get('changes_models')) is not bool:
+        raise ValueError('Only observation updates are supported')
     files = body.get('files', {})
     needed = {'tools/__init__.py', 'tools/sidevision/__init__.py', 'tools/sidevision/device_setup.py',
               'tools/sidevision/live.py', 'tools/sidevision/wifi_view.py', 'tools/sidevision/wifi_view.html',
@@ -486,7 +488,30 @@ def validate_release(envelope, key=PUBLIC_KEY):
             raise ValueError('Source checksum/size mismatch')
         if name.endswith('.py'): compile(data, name, 'exec')
         decoded[name] = data
+    if body['changes_models']:
+        if body.get('resident_protocol') != 'sidevision-resident-v1' or body.get('completion_policy') != COMPLETION_POLICY:
+            raise ValueError('Perception updates require resident boot completion')
+        if 'tools/sidevision/perception_benchmark.py' not in decoded:
+            raise ValueError('Perception benchmark is missing')
+        perception_helper(files=decoded).validate_spec(body.get('perception'), checked_url)
+    elif 'perception' in body:
+        raise ValueError('Perception payload must declare changes_models')
     return body, decoded
+
+
+def perception_helper(root=None, files=None):
+    """The manager's sidecar is installed from the same verified signed release."""
+    name = 'tools/sidevision/perception_updates.py'
+    source = files[name] if files is not None else plain(home(root)/'perception_updates.py').read_bytes()
+    module = types.ModuleType('signed_perception_updates')
+    exec(compile(source, name, 'exec'), module.__dict__)
+    return module
+
+
+def recover_perception(root):
+    if (home(root)/'perception-transaction.json').exists():
+        return perception_helper(root).recover(root)
+    return False
 
 
 def checked_url(url):
@@ -774,6 +799,7 @@ def activate(root, version, sequence, restart, check=None, clock=boot_id):
 
 def recover(root):
     value = state(root)
+    recover_perception(root)
     if value.get('transaction'):
         old = value['transaction']['before']; verified_folder(root, old['active'])
         if value['transaction'].get('learning_data_move'):
@@ -783,7 +809,15 @@ def recover(root):
 
 
 def check_update(root):
-    envelope = json.loads(fetch(CHANNEL_URL, 65536)); body = channel(envelope)
+    # Legacy managers keep the code-only gateway. Capable managers also see the
+    # learning feed, so an offline legacy device can always bootstrap first.
+    candidates = [json.loads(fetch(CHANNEL_URL, 65536))]
+    try: candidates.append(json.loads(fetch(PERCEPTION_CHANNEL_URL, 65536)))
+    except (urllib.error.URLError, TimeoutError, OSError):
+        cached = home(root)/'channel.json'
+        if cached.exists(): candidates.append(read_json(cached, 65536))
+    verified = [(channel(item)['release']['sequence'], item) for item in candidates]
+    _, envelope = max(verified, key=lambda item: item[0]); body = channel(envelope)
     if body['release']['sequence'] < state(root)['highest_sequence']: raise ValueError('Older channel metadata rejected')
     durable(home(root)/'channel.json', envelope)
     durable(home(root)/'check.json', {'checked_at': time.time(), 'error': None})
@@ -936,9 +970,37 @@ def observer_ready(root, version):
             if (resident.get('enabled') is not True or running != version
                     or resident.get('restart_required') is True or resident.get('error')):
                 return False
+            perception = root/'models/perception-version.json'
+            if perception.exists() and resident.get('engine_sha256') != read_json(perception)['engine_sha256']:
+                return False
         return observer_process(data.get('observer_pid'), pid) and data.get('viewer_revision') == version
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return False
+
+
+def rollback_failed_perception_boot(root):
+    """One guarded model recovery after a failed new boot; caller holds the lock."""
+    value = state(root); target = value.get('previous')
+    if not target or not (root/'models/perception-version.json').is_file(): return None
+    helper = perception_helper(root)
+    staged = helper.rollback_stage(root, target)
+    if staged is None: return None
+    _, body = verified_folder(root, target)
+    gate = MaintenanceGate(); gate()
+    failed = value['active']
+    try:
+        helper.swap(root, staged, failed, target)
+        result = activate(root, target, body.get('sequence', 0), lambda: None, check=gate)
+        helper.settle(root, True)
+    except BaseException:
+        helper.recover(root)
+        raise
+    result['completion']['message'] = '학습 모델 실행 확인 실패 · 이전 모델 복원 후 재부팅 대기'
+    result['completion']['model_rollback_from'] = failed
+    result['previous'] = None  # Do not offer the failed model as the next recovery target.
+    durable(home(root)/'selection.json', result)
+    hold_automatic(root, value['highest_sequence'], failed, 'perception_boot_failed')
+    return result['completion']
 
 
 def finish_update(root, retry=False):
@@ -959,7 +1021,16 @@ def finish_update(root, retry=False):
         current_boot = boot_id()
         if c['stage'] in ('reboot_requested', 'verifying_boot') and c['boot_id'] != current_boot:
             if not observer_ready(root, c['version']):
-                return save('verifying_boot', '새 부팅의 젯슨뷰어 응답 확인 중', healthy_since=None)
+                started = c.get('verify_started') if c.get('verify_boot') == current_boot else time.monotonic()
+                if time.monotonic()-started >= 90:
+                    try:
+                        restored = rollback_failed_perception_boot(root)
+                        if restored: return restored
+                    except UpdateBlocked as error:
+                        return save('verifying_boot', str(error), healthy_since=None,
+                                    verify_started=started, verify_boot=current_boot)
+                return save('verifying_boot', '새 부팅의 젯슨뷰어·학습 모델 응답 확인 중', healthy_since=None,
+                            verify_started=started, verify_boot=current_boot)
             if c.get('healthy_boot') != current_boot or c.get('healthy_since') is None:
                 return save('verifying_boot', '새 부팅의 젯슨뷰어 응답 확인 중', healthy_boot=current_boot, healthy_since=time.monotonic())
             if time.monotonic() - c['healthy_since'] < 2:
@@ -1130,6 +1201,9 @@ def status(root):
               'standalone_updates_supported': False, 'deferred_install_supported': True,
               'rollback_available': bool(value.get('previous')), 'updating': updater_running(root),
               'progress_supported': True, 'progress': progress_status(root), 'automatic': automatic_status(root)}
+    result['perception_updates_supported'] = (home(root)/'perception_updates.py').is_file()
+    if result['perception_updates_supported']:
+        result['perception'] = perception_helper(root).status(root)
     try:
         body = channel(read_json(home(root)/'channel.json', 65536)); item = body['release']
         if item['sequence'] >= value['highest_sequence']:
@@ -1205,6 +1279,21 @@ def apply(root, version=None, archive=None, rollback=False, progress=None, autom
             if progress:progress.step('stage',force=True)
             body=stage(root,envelope,progress=progress) if progress else stage(root,envelope)
             target=body['version'];sequence=body['sequence']
+        model_api = perception_helper(root) if (home(root)/'perception_updates.py').is_file() else None
+        model_stage = None
+        if rollback and model_api:
+            model_stage = model_api.rollback_stage(root, target)
+        elif body.get('changes_models'):
+            if model_api is None: raise ValueError('Install the perception-capable update manager first')
+            def build_gate():
+                mode = gate()
+                if mode not in ('offroad', 'standalone_usb_disconnected'):
+                    raise UpdateBlocked('model_build_waiting', '학습 모델 엔진 준비는 콤마 Offroad 또는 젯슨 단독 연결 상태에서 진행합니다.')
+                return mode
+            model_gate = build_gate if body['perception']['kind'] == 'detector' else gate
+            model_gate()
+            model_stage = model_api.stage(root, folder(root, target), body['perception'], checked_url,
+                model_gate, (lambda:progress.step('stage')) if progress else None)
         if plain(root/'resident-inference.json').is_file() and body.get('resident_protocol')!='sidevision-resident-v1':
             raise UpdateBlocked('incompatible_previous_version','이전 버전은 새 모델 서비스를 지원하지 않아 복구할 수 없습니다. 현재 버전을 유지합니다.')
         active=subprocess.run(['systemctl','is-active','--quiet',UNIT]).returncode==0
@@ -1216,7 +1305,23 @@ def apply(root, version=None, archive=None, rollback=False, progress=None, autom
         # Consume before activation, so a crash or a rollback cannot rearm it.
         durable(home(root)/'queued-install.json', {})
         if progress:progress.step('activate',force=True)
-        result=activate(root,target,sequence,lambda:restart_check(root,active,gate,progress=progress),check=gate)
+        def restart_with_models():
+            if model_stage and state(root)['active'] != target:
+                model_api.recover(root)
+            return restart_check(root, active, gate, progress=progress)
+        try:
+            if model_stage:
+                gate(); model_api.swap(root, model_stage, state(root)['active'], target)
+                if 'cooperative-config.json' in original['settings']:
+                    original['settings']['cooperative-config.json'] = digest((root/'cooperative-config.json').read_bytes())
+            result=activate(root,target,sequence,restart_with_models,check=gate)
+            if model_stage: model_api.settle(root, True)
+        except BaseException:
+            if model_stage:
+                model_api.recover(root)
+                try: restart_check(root, active, gate)
+                except Exception: pass
+            raise
         if progress:progress.step('finalize',force=True)
         if protected_state(root)!=original:raise RuntimeError('Protected service/settings changed independently; inspect evidence')
         if not rollback:hold_automatic(root,-1,target,'complete')
@@ -1406,9 +1511,13 @@ def action_error(root, action, error):
 
 
 def main():
-    p = argparse.ArgumentParser(); p.add_argument('action', choices=['install', 'check', 'status', 'update', 'rollback', 'serve', 'ensure-worker', 'run-observer', 'run-inference', 'auto', 'finish'])
+    p = argparse.ArgumentParser(); p.add_argument('action', choices=['install', 'check', 'status', 'update', 'rollback', 'serve', 'ensure-worker', 'run-observer', 'run-inference', 'auto', 'finish', 'recover-models'])
     p.add_argument('--root', type=Path, default=ROOT); p.add_argument('--version'); p.add_argument('--archive', type=Path)
     args = p.parse_args(); root = plain(args.root)
+    if args.action == 'recover-models':
+        if os.geteuid() != 0: raise PermissionError('Model recovery requires root')
+        with update_lock(root): recover_perception(root)
+        return
     if args.action == 'run-observer': run_observer(root); return
     if args.action == 'run-inference': run_inference(root); return
     if args.action == 'ensure-worker': ensure_worker(root); return

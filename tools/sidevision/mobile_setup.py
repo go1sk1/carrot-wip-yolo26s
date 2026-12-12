@@ -1,7 +1,7 @@
 """Fixed, signed phone setup and recovery of the inactive R2 preload on DATA.
 
-No arbitrary command/path/URL arguments. No original Jetlink source, firmware,
-OS mount, model, Wi-Fi setting, or vehicle control change. No primary restart.
+No arbitrary command/path/URL arguments. Installs the signed model-update helper;
+this setup step does not replace models or restart the primary service.
 """
 import argparse
 import base64
@@ -31,6 +31,8 @@ PHONE8_MANAGER = 'c116f7689190ab432bbf98ca5fed9078b92a376c0a1efe12a5102add702cd4
 PHONE9_MANAGER = '26e674aba81b83b6b9fa1121d3da7deb35d399769ca3e8fffde71c652a27799b'
 PHONE10_MANAGER = '30dc4164acae3c031ae9bf36ae56d4bc1fea08032ac4b712656533ef74f2515c'
 PHONE11_MANAGER = 'e69ff91d650ec5af64b4c0d8c03b264b17a488fcd64b108d7b33f94e86dae25e'
+PHONE12_MANAGER = 'daf79aa4a8f5405d15046fe98bcfe2aa5208420433039a8c751fa40c1dff749b'
+PRE_MODEL_BOOT = '8fdf3e67453aac75385a2d1bb592960a55cb0c9aa159d0002f7680e5e8a00492'
 OLD_HELPERS={'boot.py':'6e19936a1b16c86ea24687286482fad17ce82e1d6dcdb3431a19dc8a98896507',
              'cooperative.py':'2c7de1e09c41c5c3662fd1923bc5112ab25fa50a6363755dde8d9d44a5a320b2'}
 INFERENCE='sidevision-review-inference.service'
@@ -65,7 +67,7 @@ def verified_source(root=ROOT):
         base64.b64decode(envelope['signature'],validate=True),canonical(body))
     if (body.get('schema')!='sidevision-app-release-v1' or body.get('mobile_setup_schema')!=1 or
             body.get('version')!=source.name or body.get('resident_protocol')!='sidevision-resident-v1' or
-            body.get('vehicle_control_enabled') is not False or body.get('changes_models') is not False):
+            body.get('vehicle_control_enabled') is not False or type(body.get('changes_models')) is not bool):
         raise ValueError('Unsupported signed setup release')
     entry=body['files']['tools/sidevision/mobile_manager.py']
     data=base64.b64decode(entry['data'],validate=True)
@@ -101,8 +103,12 @@ def public_status(root=ROOT):
             result.update(error_code=failure.get('error_code'),error=failure.get('error'),detail=failure.get('detail'))
     except (OSError,ValueError,TypeError):pass
     try:
-        result['manager_update_required']=bool(result['complete'] and
-            digest(plain(root/'app-updater/app_updater.py').read_bytes())!=digest(Path(__file__).with_name('mobile_manager.py').read_bytes()))
+        components={'app-updater/app_updater.py':'mobile_manager.py',
+                    'app-updater/perception_updates.py':'perception_updates.py',
+                    'tools/sidevision/boot.py':'boot.py'}
+        result['manager_update_required']=bool(result['complete'] and any(
+            digest(plain(root/installed).read_bytes())!=digest(Path(__file__).with_name(source).read_bytes())
+            for installed,source in components.items()))
     except OSError:result['manager_update_required']=bool(result['complete'])
     try:
         reboot=read_json(root/'mobile-reboot.json')
@@ -146,6 +152,7 @@ def plan(root,source,files,manager):
         raise ValueError('Existing observer unit differs')
     mapping={
         'app-updater/app_updater.py':files['tools/sidevision/mobile_manager.py'],
+        'app-updater/perception_updates.py':files['tools/sidevision/perception_updates.py'],
         'tools/sidevision/boot.py':files['tools/sidevision/boot.py'],
         'tools/sidevision/cooperative.py':files['tools/sidevision/cooperative.py'],
         'systemd/'+INFERENCE:resident_inference.unit_text(root).encode(),
@@ -154,11 +161,12 @@ def plan(root,source,files,manager):
     for name,new in mapping.items():
         path=plain(root/name)
         if not path.exists():
-            if name in ('resident-inference.json','systemd/'+INFERENCE):continue
+            if name in ('resident-inference.json','systemd/'+INFERENCE,'app-updater/perception_updates.py'):continue
             raise ValueError('Required installed helper is missing')
         old=path.read_bytes()
         if old==new:continue
-        if name=='app-updater/app_updater.py' and digest(old) in (OLD_MANAGER,PARKED_MANAGER,PHONE1_MANAGER,PHONE2_MANAGER,PHONE3_MANAGER,PHONE4_MANAGER,PHONE5_MANAGER,PHONE6_MANAGER,PHONE7_MANAGER,PHONE8_MANAGER,PHONE9_MANAGER,PHONE10_MANAGER,PHONE11_MANAGER):continue
+        if name=='app-updater/app_updater.py' and digest(old) in (OLD_MANAGER,PARKED_MANAGER,PHONE1_MANAGER,PHONE2_MANAGER,PHONE3_MANAGER,PHONE4_MANAGER,PHONE5_MANAGER,PHONE6_MANAGER,PHONE7_MANAGER,PHONE8_MANAGER,PHONE9_MANAGER,PHONE10_MANAGER,PHONE11_MANAGER,PHONE12_MANAGER):continue
+        if name=='tools/sidevision/boot.py' and digest(old.replace(b'\r\n',b'\n'))==PRE_MODEL_BOOT:continue
         if name.startswith('tools/sidevision/') and digest(old.replace(b'\r\n',b'\n'))==OLD_HELPERS.get(path.name):continue
         raise ValueError('An installed helper changed independently: '+name)
     return mapping
@@ -182,8 +190,9 @@ def install(root,source,body,files,manager,progress=None,manager_only=False):
         required = body.get('completion_policy') == manager.COMPLETION_POLICY
         if (not manager.automatic_enabled(root) and not required) or not status['complete'] or status['reboot_required']:
             raise ValueError('Automatic manager upgrade requires completed setup and enabled policy')
+        migration={'app-updater/app_updater.py','app-updater/perception_updates.py','tools/sidevision/boot.py'}
         if any(not plain(root/n).is_file() or plain(root/n).read_bytes()!=v
-               for n,v in mapping.items() if n!='app-updater/app_updater.py'):
+               for n,v in mapping.items() if n not in migration):
             raise ValueError('Automatic upgrade cannot change boot or inference helpers')
     if progress:progress.step('admission',force=True)
     gate=manager.MaintenanceGate();gate()

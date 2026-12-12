@@ -100,6 +100,8 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  update.operation={action:'rollback',state:'failed',time:104,error:'정차 확인 실패'};await run('updateStatus()');assert.match(e('updateActionStatus').textContent,/이전 버전 복구 중단/);record('rollback failures remain visibly distinct');
  await run('updateStatus()');assert.match(e('maintenanceRule').textContent,/설정 업데이트/);record('older stable manager is not falsely labelled with new admission rule');
  update.activation_policy='offroad_or_verified_zero_speed_or_park_disengaged';await run('updateStatus()');assert.match(e('maintenanceRule').textContent,/정차 기준: 속도 0 또는 P단/);record('installed new manager advertises the active rule');
+ update.perception_updates_supported=true;update.perception={version:'learn-1'};await run('updateStatus()');assert.match(e('perceptionUpdateDetail').textContent,/learn-1/);assert.match(e('perceptionUpdateDetail').textContent,/같은 업데이트/);record('perception learning version appears in the existing update panel');
+ update.perception_updates_supported=false;await run('updateStatus()');assert.match(e('perceptionUpdateDetail').textContent,/관리자 설정/);record('legacy manager never claims model update support');
 
  update.deferred_install_supported=true;update.available=true;await run('updateStatus()');
  assert.match(e('applyUpdate').textContent,/수동 업데이트/);assert.match(e('maintenanceRule').textContent,/P단/);

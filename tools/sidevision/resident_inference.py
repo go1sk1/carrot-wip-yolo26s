@@ -233,6 +233,7 @@ class Worker:
                     pass
             return {'protocol': PROTOCOL, 'prepared': self.detector.cooperative_prepared and not bool(self.failed),
                     'available': ready, 'worker_pid': os.getpid(), 'runtime_revision':runtime_revision(__file__), 'error_reason':self.failed,
+                    'engine_sha256':getattr(self.detector,'loaded_engine_sha256',None),
                     'schedule':schedule,'control_max_fps':10,'early_observation_supported':True,
                     'control_prepare_supported':True, 'adaptive_control':ADAPTIVE_CONTROL,
                     'control_cadence':self.cadence.status()}, b''
@@ -342,6 +343,7 @@ class ResidentDetector:
         self.available_cached = False
         self.worker_pid = None
         self.worker_revision = None
+        self.worker_engine_sha256 = None
         self.schedule_state = {}
         self.worker_error = None
         self.reason = '부팅 시 객체인식 모델 준비를 기다립니다.'
@@ -406,6 +408,8 @@ class ResidentDetector:
             self.worker_pid=pid
             revision = reply.get('runtime_revision')
             self.worker_revision = revision if isinstance(revision, str) and len(revision) <= 80 else None
+            engine_hash = reply.get('engine_sha256')
+            self.worker_engine_sha256 = engine_hash if isinstance(engine_hash,str) and len(engine_hash)==64 else None
             self.control_max_fps=10 if reply.get('control_max_fps')==10 else 5
             self.early_observation_supported=reply.get('early_observation_supported') is True
             if (self.control_max_fps == 10 and self.early_observation_supported
@@ -423,7 +427,7 @@ class ResidentDetector:
                 '객체인식 모델 준비 서비스의 상태를 확인해야 합니다.')
         except (OSError, ValueError, GpuDeferred) as error:
             self.cooperative_prepared = self.available_cached = False
-            self.worker_pid=None;self.worker_revision=None;self.schedule_state={}
+            self.worker_pid=None;self.worker_revision=None;self.worker_engine_sha256=None;self.schedule_state={}
             self.reason = '객체인식 준비 서비스에 연결하지 못했습니다: ' + str(error)[:160]
         self.last_status = time.monotonic()
 
@@ -523,6 +527,8 @@ def serve(root):
         listener.bind(str(SOCKET))
         os.chmod(SOCKET, 0o600)
         mode = prepare(detector)
+        from .core import sha256
+        detector.loaded_engine_sha256 = sha256(args.engine)
         worker = Worker(detector, config['identity'])
         listener.listen(2)
         systemd_ready()

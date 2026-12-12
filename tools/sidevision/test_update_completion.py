@@ -200,6 +200,30 @@ class CompletionTests(unittest.TestCase):
         with patch.object(app.os,'readlink',return_value=str(app.folder(self.root,'v0'))):
             self.assertFalse(ready())
 
+    def test_learning_model_completion_requires_loaded_engine_hash(self):
+        app.durable(self.root/'wifi-view.json',{'port':8787})
+        app.durable(self.root/'resident-inference.json',{'enabled':True})
+        (self.root/'models').mkdir()
+        app.durable(self.root/'models/perception-version.json',{'engine_sha256':'a'*64})
+        data={'observer_pid':123,'viewer_revision':'v1','resident':{'enabled':True,
+              'running_revision':'v1','restart_required':False,'error':None,'engine_sha256':'b'*64}}
+        def ready():
+            with patch.object(app,'command',return_value='123'),patch.object(app,'observer_process',return_value=True),\
+                 patch.object(app.urllib.request,'build_opener') as opener:
+                opener.return_value.open.return_value=io.BytesIO(json.dumps(data).encode())
+                return self._real_ready(self.root,'v1')
+        self.assertFalse(ready())
+        data['resident']['engine_sha256']='a'*64
+        self.assertTrue(ready())
+
+    def test_failed_new_boot_attempts_model_restore_after_health_deadline(self):
+        self.tick();self.now+=6;self.tick();self.boot='boot-b';self.healthy.return_value=False
+        with patch.object(app,'rollback_failed_perception_boot',return_value={'stage':'comma_pending','model_rollback_from':'v1'}) as restore:
+            self.tick();self.now+=89;self.tick();restore.assert_not_called()
+            self.now+=1
+            self.assertEqual(self.tick()['model_rollback_from'],'v1')
+            restore.assert_called_once_with(self.root)
+
     _real_ready = staticmethod(app.observer_ready)
 
     _real_sample = staticmethod(app.maintenance_sample)

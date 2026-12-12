@@ -129,6 +129,10 @@ def restore(root=ROOT):
     state=json.loads((root/'install-state.json').read_text())
     if state.get('state')!='complete' or state.get('control_enabled') is not False:
         raise ValueError('Review installation is not ready')
+    # Restore interrupted model swaps before either GPU service reads its pins.
+    if (root/'app-updater/perception-transaction.json').exists():
+        command(root/'venv/bin/python', '-B', root/'app-updater/app_updater.py',
+                'recover-models', '--root', root)
     try:
         from .cooperative import configure_runtime
         if (root/'cooperative-config.json').is_file():configure_runtime(root)
