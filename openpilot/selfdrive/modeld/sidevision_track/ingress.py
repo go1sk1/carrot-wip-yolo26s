@@ -2,6 +2,7 @@
 from contextlib import suppress
 import hmac
 from pathlib import Path
+from threading import RLock
 
 from .geometry import Geometry, Masks
 from .runtime import CONFIG, RUNTIME, SCHEMA, SourceCache, armed, atomic_json, config_id, configuration, read_json
@@ -13,6 +14,9 @@ class Ingress:
     self.boot_id = boot_id or Path('/proc/sys/kernel/random/boot_id').read_text().strip()
     self.cache, self.last, self.reason = SourceCache(), None, 'session_not_armed'
     self.last_delivery = None
+    # Session changes on the UI thread and final mailbox publication must
+    # never interleave. No network or source wait is allowed under this lock.
+    self.mailbox_lock = RLock()
 
   def record_delivery(self, packet, now_ns, accepted):
     packet = packet if isinstance(packet, dict) else {}
@@ -31,14 +35,17 @@ class Ingress:
     return config, arm
 
   def invalidate(self, reason):
-    self.reason = reason
-    with suppress(FileNotFoundError):
-      (self.runtime/'observation.json').unlink()
+    with self.mailbox_lock:
+      self.reason = reason
+      with suppress(FileNotFoundError):
+        (self.runtime/'observation.json').unlink()
 
-  def accept(self, packet, token, now_ns):
+  def accept(self, packet, token, now_ns, *, expected_epoch=None):
     config, arm = self.session(now_ns)
     if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, config['token']):
       raise PermissionError('invalid_pairing_key')
+    if expected_epoch is not None and arm['epoch'] != expected_epoch:
+      raise PermissionError('session_changed')
     try:
       if (not isinstance(packet, dict) or packet.get('schema') != SCHEMA or packet.get('simulation') is not False
           or packet.get('perception_sha256') != config['perception_sha256']

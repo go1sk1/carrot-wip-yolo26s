@@ -1,14 +1,16 @@
 """Private-USB ingress for explicitly armed closed-track assistance sessions."""
 import asyncio
+from concurrent.futures import Future
 from contextlib import suppress
 import hmac
 from ipaddress import IPv4Address
 import json
 import math
 import re
+from threading import Thread
 import time
 
-from aiohttp import web
+from aiohttp import WSMsgType, web
 
 from openpilot.common.sidevision_viewer import USB_NETWORK
 from openpilot.selfdrive.modeld.sidevision_track.ingress import Ingress
@@ -17,6 +19,9 @@ from openpilot.selfdrive.modeld.sidevision_track.automatic import AutomaticAdmis
 from openpilot.selfdrive.modeld.sidevision_track.runtime import MAX_BYTES, SourceCache, clock_ns, config_id, configuration, read_json
 from openpilot.selfdrive.modeld.sidevision_track.session import Sessions, authenticate, pairing_facts, stationary_facts
 from openpilot.common.sidevision_sources import SourceReader
+
+OBSERVATION_STREAM = 'sidevision-observation-stream-v1'
+USB_HOST, USB_PORT = '192.168.60.1', 7018
 
 
 def poll_sources(ingress):
@@ -117,71 +122,209 @@ async def collect(ingress):
       await asyncio.sleep(.25)
 
 
+async def serve_usb(ingress, stop):
+  """Offer only authenticated observations on the cable, only during an arm."""
+  app = web.Application(client_max_size=MAX_BYTES)
+  app['sidevision_track_ingress'] = ingress
+  app.router.add_get('/api/sidevision/track/observations', observation_stream)
+  runner = web.AppRunner(app, access_log=None, shutdown_timeout=.2)
+  await runner.setup()
+  site = None
+  try:
+    while not stop.is_set():
+      try:
+        ingress.session(clock_ns())
+        armed = True
+      except (OSError, TypeError, ValueError):
+        armed = False
+      if armed and site is None:
+        candidate = web.TCPSite(runner, USB_HOST, USB_PORT, backlog=2)
+        try:
+          await candidate.start()
+        except OSError:
+          # USB can appear after Carrot Web. HTTP remains available while
+          # the address is absent or the port is occupied.
+          await candidate.stop()
+        else:
+          site = candidate
+          ingress.usb_listening = True
+      elif not armed and site is not None:
+        ingress.usb_listening = False
+        await site.stop()
+        site = None
+      with suppress(TimeoutError):
+        await asyncio.wait_for(stop.wait(), .5)
+  finally:
+    ingress.usb_listening = False
+    await runner.cleanup()
+
+
+async def input_loop(ingress, ready):
+  # All cereal sockets, source history and incoming frames have one owner.
+  # No Web UI rendering, route queries or recording work runs on this loop.
+  stop = asyncio.Event()
+  ingress.input_loop = asyncio.get_running_loop()
+  collector = asyncio.create_task(collect(ingress))
+  ready.set_result(stop)
+  try:
+    await serve_usb(ingress, stop)
+  finally:
+    collector.cancel()
+    with suppress(asyncio.CancelledError):
+      await collector
+    with ingress.mailbox_lock:
+      ingress.invalidate('web_server_stopped')
+
+
+async def on_input_loop(ingress, operation):
+  loop = getattr(ingress, 'input_loop', None)
+  if loop is None or loop is asyncio.get_running_loop():
+    return await operation
+  if not loop.is_running():
+    operation.close()
+    raise web.HTTPServiceUnavailable(text='Observation worker unavailable')
+  return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(operation, loop))
+
+
 async def lifecycle(app):
   ingress = Ingress()
   ingress.application = ApplicationCache()
   ingress.automatic = AutomaticAdmission()
   app['sidevision_track_ingress'] = ingress
-  task = asyncio.create_task(collect(ingress))
-  yield
-  task.cancel()
-  with suppress(asyncio.CancelledError):
-    await task
-  ingress.invalidate('web_server_stopped')
+  ready = Future()
+  thread = Thread(target=asyncio.run, args=(input_loop(ingress, ready),), name='sidevision-usb', daemon=True)
+  thread.start()
+  stop = await asyncio.wait_for(asyncio.wrap_future(ready), 3.)
+  try:
+    yield
+  finally:
+    if ingress.input_loop.is_running():
+      ingress.input_loop.call_soon_threadsafe(stop.set)
+    await asyncio.to_thread(thread.join, 2.)
 
 
-async def observation(request):
+def observation_peer(request):
   local = request.transport.get_extra_info('sockname') if request.transport else None
   if not is_usb_peer(request.remote, local[0] if local else None):
     raise web.HTTPForbidden(text='Private USB link required')
-  if request.content_type != 'application/json':
-    raise web.HTTPBadRequest(text='JSON required')
   ingress = request.app['sidevision_track_ingress']
   token = request.headers.get('Authorization', '').removeprefix('Bearer ')
-  packet, phase = None, 'session_not_armed'
-  # Authenticate before accepting an upload or invalidating a good observation.
   try:
-    config, _ = ingress.session(clock_ns())
-    if not token.isascii() or not hmac.compare_digest(token, config['token']):
-      raise web.HTTPForbidden(text='Invalid pairing key')
-    phase = 'invalid_observation_payload'
-    async def body():
-      raw = bytearray()
+    config, arm = ingress.session(clock_ns())
+  except (OSError, ValueError, TypeError):
+    raise web.HTTPForbidden(text='Session not armed') from None
+  if not token.isascii() or not hmac.compare_digest(token, config['token']):
+    raise web.HTTPForbidden(text='Invalid pairing key')
+  if request.headers.get('X-Sidevision-Session', arm['epoch']) != arm['epoch']:
+    raise web.HTTPForbidden(text='Session changed')
+  return ingress, token, arm['epoch']
+
+
+async def reject_observation(ingress, token, epoch, packet, reason):
+  # A delayed upload from a previous arm must not clear a new session's mailbox.
+  with ingress.mailbox_lock:
+    config, current = ingress.session(clock_ns())
+    if current['epoch'] != epoch or not hmac.compare_digest(token, config['token']):
+      raise PermissionError('session_changed')
+    if not re.fullmatch(r'[a-z][a-z0-9_]{0,79}', reason):
+      reason = 'observation_rejected'
+    ingress.invalidate(reason)
+    return ingress.record_delivery(packet, clock_ns(), False)
+
+
+async def ingest(ingress, token, epoch, raw, started):
+  packet, waited = None, 0
+  try:
+    packet = json.loads(raw)
+    before = clock_ns()
+    await refresh_sources(ingress, packet)
+    with ingress.mailbox_lock:
+      now = clock_ns()
+      waited = now - before
+      ingress.accept(packet, token, now, expected_epoch=epoch)
+      result = ingress.last_delivery
+  except PermissionError:
+    raise
+  except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
+    reason = str(error) if isinstance(error, ValueError) else 'observation_rejected'
+    result = await reject_observation(ingress, token, epoch, packet, 'invalid_observation_payload' if packet is None else reason)
+  stamp = packet.get('source_timestamp_eof_ns') if isinstance(packet, dict) else None
+  return {**result, 'session_id': epoch,
+          'source_timestamp_ns': stamp if type(stamp) is int and 0 < stamp < 2**64 else None,
+          'source_wait_ms': waited / 1e6, 'handler_ms': (clock_ns() - started) / 1e6}
+
+
+async def observation(request):
+  started = clock_ns()
+  ingress, token, epoch = observation_peer(request)
+  if request.content_type != 'application/json':
+    raise web.HTTPBadRequest(text='JSON required')
+  raw = bytearray()
+  try:
+    # Bound the entire upload, including requests from older HTTP peers.
+    async with asyncio.timeout(.1):
       async for block in request.content.iter_chunked(4096):
         raw.extend(block)
         if len(raw) > MAX_BYTES:
           raise ValueError('oversized_observation')
-      return json.loads(raw)
-    packet = await asyncio.wait_for(body(), .1)
-    phase = 'observation_rejected'
-    await refresh_sources(ingress, packet)
-    ingress.accept(packet, token, clock_ns())
-  except PermissionError:
-    raise web.HTTPForbidden(text='Invalid pairing key') from None
-  except (TimeoutError, OSError, ValueError, TypeError, KeyError) as error:
-    reason = str(error) if phase == 'observation_rejected' and isinstance(error, ValueError) else phase
-    if isinstance(error, TimeoutError):
-      reason = 'observation_upload_timeout'
-    # Return symbolic diagnostics, never arbitrary exception text or local paths.
-    if not re.fullmatch(r'[a-z][a-z0-9_]{0,79}', reason):
-      reason = phase
-    ingress.invalidate(reason)
-    delivery = ingress.record_delivery(packet, clock_ns(), False)
-    return web.json_response(delivery, status=400, headers={'Cache-Control': 'no-store'})
-  return web.json_response(ingress.last_delivery, headers={'Cache-Control': 'no-store'})
+  except (TimeoutError, OSError, ValueError) as error:
+    reason = 'observation_upload_timeout' if isinstance(error, TimeoutError) else 'invalid_observation_payload'
+    try:
+      delivery = await on_input_loop(ingress, reject_observation(ingress, token, epoch, None, reason))
+    except (OSError, ValueError, TypeError):
+      raise web.HTTPForbidden(text='Session changed') from None
+  else:
+    try:
+      delivery = await on_input_loop(ingress, ingest(ingress, token, epoch, raw, started))
+    except (OSError, ValueError, TypeError):
+      raise web.HTTPForbidden(text='Session changed') from None
+  return web.json_response(delivery, status=200 if delivery['accepted'] else 400, headers={'Cache-Control': 'no-store'})
+
+
+async def observation_stream(request):
+  """One serial stream per arm. Commands and status remain separate HTTP requests."""
+  ingress, token, epoch = observation_peer(request)
+  if request.headers.get('X-Sidevision-Session') != epoch:
+    raise web.HTTPForbidden(text='Session required')
+  ws = web.WebSocketResponse(compress=False, max_msg_size=MAX_BYTES+1, receive_timeout=3., timeout=.2)
+  await ws.prepare(request)
+  try:
+    async for message in ws:
+      if message.type != WSMsgType.BINARY or len(message.data) > MAX_BYTES:
+        break
+      started = clock_ns()
+      # Recheck on each message before decoding, and again inside accept after
+      # awaiting the exact source. No new arm can inherit this connection.
+      config, arm = ingress.session(started)
+      if arm['epoch'] != epoch or not hmac.compare_digest(token, config['token']):
+        break
+      delivery = await ingest(ingress, token, epoch, message.data, started)
+      await ws.send_json(delivery)
+  except (OSError, ValueError, TypeError, TimeoutError):
+    pass
+  finally:
+    await ws.close()
+  return ws
 
 
 async def status(request):
   ingress = request.app['sidevision_track_ingress']
-  now_ns = clock_ns()
-  result = {'armed': False, 'configured': False, 'control_request': False}
-  result['last_delivery'] = getattr(ingress, 'last_delivery', None)
-  result['application'] = (getattr(ingress, 'application', None) or ApplicationCache()).snapshot(now_ns)
   params = request.app.get('params') or getattr(request.app.get('realtime_broker'), 'params', None)
   device = {'is_offroad':params.get_bool('IsOffroad'), 'is_onroad':params.get_bool('IsOnroad')} if params is not None else {}
   route = params.get('CurrentRoute') if params is not None and device.get('is_onroad') else None
   if isinstance(route, bytes):
     route = route.decode('utf-8', errors='replace')
+  data = await on_input_loop(ingress, status_data(ingress, device, route))
+  return web.json_response(data, headers={'Cache-Control': 'no-store'})
+
+
+async def status_data(ingress, device, route):
+  now_ns = clock_ns()
+  result = {'armed': False, 'configured': False, 'control_request': False}
+  if getattr(ingress, 'usb_listening', False):
+    result['observation_stream'] = OBSERVATION_STREAM
+  result['last_delivery'] = getattr(ingress, 'last_delivery', None)
+  result['application'] = (getattr(ingress, 'application', None) or ApplicationCache()).snapshot(now_ns)
   epoch = ingress.boot_id+':'+route if isinstance(route,str) and 0<len(route)<=128 else None
   result['automatic_admission'] = (getattr(ingress, 'automatic', None) or AutomaticAdmission()).snapshot(now_ns, device, epoch)
   try:
@@ -209,8 +352,7 @@ async def status(request):
                       longitudinal_request=track.get('longitudinalActive', False), request_reason=track.get('reason', ''))
   except (OSError, ValueError, KeyError, TypeError):
     pass
-  return web.json_response(dict(protocol='sidevision-track-session-v2', mode='closed-track-research', reason=ingress.reason, **result),
-                           headers={'Cache-Control': 'no-store'})
+  return dict(protocol='sidevision-track-session-v2', mode='closed-track-research', reason=ingress.reason, **result)
 
 
 async def parked(request, *, pairing=False):

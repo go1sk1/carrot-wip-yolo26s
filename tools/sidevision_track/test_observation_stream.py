@@ -1,0 +1,187 @@
+"""Exercise USB observation receipts and the actual isolated worker without vehicle access."""
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import socket
+from threading import get_ident
+
+import aiohttp
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+import pytest
+
+from openpilot.selfdrive.modeld.sidevision_track.session import Sessions
+from test_source_history import api
+from test_track import BASE, CONFIG, add_sources, raw_packet
+from test_track import setup as setup
+
+PATH = '/api/sidevision/track/observations'
+
+
+def headers(arm):
+  return {'Authorization': 'Bearer '+CONFIG['token'], 'X-Sidevision-Session': arm['epoch']}
+
+
+def stream_fixture(monkeypatch, ingress):
+  feature = api()
+  monkeypatch.setattr(feature, 'clock_ns', lambda: BASE+100_000_000)
+  app = web.Application()
+  app['sidevision_track_ingress'] = ingress
+  app.router.add_get(PATH, feature.observation_stream)
+  return feature, TestServer(app)
+
+
+def test_stream_authenticates_before_upgrade_and_cannot_revoke_another_arm(setup, monkeypatch):
+  ingress, _, arm = setup
+  feature, server = stream_fixture(monkeypatch, ingress)
+  add_sources(ingress.cache, 1, BASE)
+  ingress.accept(raw_packet(1, BASE), CONFIG['token'], BASE+40_000_000)
+  before = (ingress.runtime/'observation.json').read_bytes()
+
+  async def run():
+    async with TestClient(server) as client:
+      good = headers(arm)
+      for changes in (None, {'Authorization': 'Bearer invalid'}, {'X-Sidevision-Session':'old'}, {}):
+        monkeypatch.setattr(feature, 'is_usb_peer', lambda *_, usb=changes is not None: usb)
+        fields = {**good, **(changes or {})}
+        if changes == {}:
+          fields.pop('X-Sidevision-Session')
+        with pytest.raises(aiohttp.WSServerHandshakeError) as error:
+          await client.ws_connect(PATH, headers=fields)
+        assert error.value.status == 403
+      assert (ingress.runtime/'observation.json').read_bytes() == before
+
+  asyncio.run(run())
+
+
+def test_stream_requires_exact_fresh_frames_and_reports_recovery(setup, monkeypatch):
+  ingress, _, arm = setup
+  feature, server = stream_fixture(monkeypatch, ingress)
+  monkeypatch.setattr(feature, 'is_usb_peer', lambda *_: True)
+  for fid, stamp in ((1,BASE-100_000_001), (2,BASE), (3,BASE+1)):
+    add_sources(ingress.cache, fid, stamp)
+
+  async def run():
+    async with TestClient(server) as client, client.ws_connect(PATH, headers=headers(arm)) as ws:
+      for fid, stamp, reason in [(1, BASE-100_000_001, 'stale_or_future_source'), (2, BASE, 'receiving'),
+                                 (2, BASE, 'duplicate_or_reordered_observation'), (3, BASE, 'source_timestamp_mismatch'),
+                                 (999, BASE, 'source_frame_unavailable'), (3, BASE+1, 'receiving')]:
+        await ws.send_bytes(json.dumps(raw_packet(fid, stamp)).encode())
+        reply = await ws.receive_json()
+        assert reply['source_frame_id'] == fid and reply['source_timestamp_ns'] == stamp
+        assert reply['session_id'] == arm['epoch'] and reply['reason'] == reason
+        assert reply['accepted'] == (reason == 'receiving') == (ingress.runtime/'observation.json').exists()
+        assert 0 <= reply['source_wait_ms'] <= reply['handler_ms']
+        assert CONFIG['token'] not in str(reply)
+      await ws.send_bytes(b'{')
+      assert (await ws.receive_json())['reason'] == 'invalid_observation_payload'
+      assert not (ingress.runtime/'observation.json').exists()
+
+  asyncio.run(run())
+
+
+@pytest.mark.parametrize('during_wait', [False, True])
+def test_rearm_closes_old_stream_without_publishing_or_invalidating_new_frame(setup, monkeypatch, during_wait):
+  ingress, _, arm = setup
+  feature, server = stream_fixture(monkeypatch, ingress)
+  monkeypatch.setattr(feature, 'is_usb_peer', lambda *_: True)
+  add_sources(ingress.cache, 1, BASE)
+  add_sources(ingress.cache, 2, BASE+1)
+  replacement = []
+
+  async def rearm(*_):
+    new = Sessions(ingress).arm(CONFIG['token'], None, BASE+50_000_000)
+    assert new['epoch'] != arm['epoch']
+    ingress.accept(raw_packet(1, BASE), CONFIG['token'], BASE+100_000_000)
+    replacement.append((ingress.runtime/'observation.json').read_bytes())
+
+  async def run():
+    async with TestClient(server) as client, client.ws_connect(PATH, headers=headers(arm)) as ws:
+      if during_wait:
+        monkeypatch.setattr(feature, 'refresh_sources', rearm)
+      else:
+        await rearm()
+      await ws.send_bytes(json.dumps(raw_packet(2, BASE+1)).encode())
+      assert (await ws.receive()).type == aiohttp.WSMsgType.CLOSE
+      assert replacement == [(ingress.runtime/'observation.json').read_bytes()]
+
+  asyncio.run(run())
+
+
+@asynccontextmanager
+async def isolated(feature, ingress, monkeypatch, port):
+  thread_ids = []
+
+  async def sources(owner):
+    thread_ids.append(get_ident())
+    add_sources(owner.cache, 1, BASE)
+    add_sources(owner.cache, 2, BASE+1)
+    await asyncio.Event().wait()
+
+  monkeypatch.setattr(feature, 'USB_HOST', '127.0.0.1')
+  monkeypatch.setattr(feature, 'USB_PORT', port)
+  monkeypatch.setattr(feature, 'clock_ns', lambda: BASE+100_000_000)
+  monkeypatch.setattr(feature, 'is_usb_peer', lambda *_: True)
+  monkeypatch.setattr(feature, 'Ingress', lambda: ingress)
+  monkeypatch.setattr(feature, 'collect', sources)
+  app = web.Application()
+  feature.register(app)
+  async with TestClient(TestServer(app)) as client:
+    for _ in range(100):
+      if thread_ids:
+        break
+      await asyncio.sleep(.005)
+    assert thread_ids and thread_ids[0] != get_ident()
+    yield client
+  assert not ingress.input_loop.is_running()
+  assert not (ingress.runtime/'observation.json').exists()
+
+
+def test_isolated_listener_and_http_share_one_ordered_mailbox(setup, monkeypatch):
+  ingress, _, arm = setup
+  feature = api()
+  assert feature.USB_HOST == '192.168.60.1' and feature.USB_PORT == 7018
+
+  async def run():
+    with socket.socket() as sock:
+      sock.bind(('127.0.0.1', 0))
+      port = sock.getsockname()[1]
+    async with isolated(feature, ingress, monkeypatch, port) as client, aiohttp.ClientSession() as session:
+      for _ in range(100):
+        status = await (await client.get('/api/sidevision/track/status')).json()
+        if status.get('observation_stream') == feature.OBSERVATION_STREAM:
+          break
+        await asyncio.sleep(.01)
+      assert status['observation_stream'] == feature.OBSERVATION_STREAM
+      async with session.ws_connect(f'http://127.0.0.1:{port}'+PATH, headers=headers(arm)) as ws:
+        await ws.send_bytes(json.dumps(raw_packet(1, BASE)).encode())
+        assert (await ws.receive_json())['accepted']
+      for fid, expected in ((1,400), (2,200)):
+        response = await client.post('/api/sidevision/track/observation', headers=headers(arm), json=raw_packet(fid, BASE+fid-1))
+        assert response.status == expected
+      assert (await session.get(f'http://127.0.0.1:{port}/api/sidevision/track/status')).status == 404
+      Sessions(ingress).disarm()
+      for _ in range(120):
+        if not ingress.usb_listening:
+          break
+        await asyncio.sleep(.01)
+      assert not ingress.usb_listening
+
+  asyncio.run(run())
+
+
+def test_occupied_usb_port_keeps_legacy_http_and_does_not_advertise_stream(setup, monkeypatch):
+  ingress, _, arm = setup
+  feature = api()
+
+  async def run():
+    with socket.socket() as sock:
+      sock.bind(('127.0.0.1', 0))
+      sock.listen(1)
+      async with isolated(feature, ingress, monkeypatch, sock.getsockname()[1]) as client:
+        status = await (await client.get('/api/sidevision/track/status')).json()
+        assert status['armed'] and 'observation_stream' not in status
+        response = await client.post('/api/sidevision/track/observation', headers=headers(arm), json=raw_packet(1, BASE))
+        assert (await response.json())['accepted']
+
+  asyncio.run(run())

@@ -44,8 +44,9 @@ class Sessions:
     self.ingress = ingress
 
   def disarm(self):
-    (self.ingress.runtime/'arm.json').unlink(missing_ok=True)
-    self.ingress.invalidate('session_disarmed')
+    with self.ingress.mailbox_lock:
+      (self.ingress.runtime/'arm.json').unlink(missing_ok=True)
+      self.ingress.invalidate('session_disarmed')
 
   def pair(self, hashes):
     config = validate_configuration({'schema': 1, 'enabled': True, 'token': secrets.token_hex(32), 'perception_sha256': hashes})
