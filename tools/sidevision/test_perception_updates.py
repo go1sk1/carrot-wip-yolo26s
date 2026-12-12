@@ -55,6 +55,59 @@ class PerceptionTests(unittest.TestCase):
             'conf':.25,'opset':17,'model_sha256':'d'*64,'onnx_sha256':spec['artifact']['sha256']}
         return spec
 
+    def test_learned_tie_keeps_original_box_score_and_other_classes(self):
+        from .profile import filter_detections, validate_car_truck_tie
+        tie = dict(min_width=144, min_aspect=1.15, max_aspect=1.45, min_car_score=.42, max_gap=.08)
+        self.spec['profile']['rules']['car_truck_tie'] = tie
+        rules = self.spec['profile']['rules']
+        models.validate_spec(self.spec, manager.checked_url)
+        for malformed in (dict(tie, max_gap=float('nan')),dict(tie, min_width=1),
+                          dict(tie, min_aspect=1.4, max_aspect=1.3),dict(tie, extra=True)):
+            with self.assertRaises(ValueError): validate_car_truck_tie(malformed)
+            rules['car_truck_tie'] = malformed
+            with self.assertRaises(ValueError): models.validate_spec(self.spec, manager.checked_url)
+        rules['car_truck_tie'] = tie
+        truck = dict(box=[20,20,180,140], class_id=7, confidence=.5)
+        car = dict(truck, class_id=2, confidence=.45)
+        person = dict(truck, class_id=0)
+        bus = dict(truck, class_id=5, box=[200,20,360,140])
+        chosen = filter_detections([truck,car,person,bus], rules)
+        self.assertEqual(chosen,[car,person,bus])
+        self.assertIs(chosen[0], car)
+        for keep,other in [(truck,dict(car,confidence=.4)),(truck,dict(car,box=[21,20,181,140])),
+                           (dict(truck,confidence=.61),dict(car,confidence=.56)),(truck,dict(car,class_id=5))]:
+            self.assertEqual(filter_detections([keep,other],rules),[keep])
+        nearby = dict(car,box=[80,20,240,140])
+        self.assertEqual(filter_detections([truck,car,nearby],rules),[truck,nearby])
+
+    def test_cumulative_review_fit_refuses_reuse_and_flags_lost_truck(self):
+        from .fit_vehicle_rules import fit
+        box = [20,20,180,140]
+        rows = []
+        for i in range(4):
+            label = (2,7)[i % 2]
+            rows.append(dict(sha='%064x'%i, split='fit' if i<2 else 'check', route=str(i//2), reviewed=True,
+                label=label,box=box,det=[dict(class_id=7,confidence=.5 if label==2 else .9,box=box),
+                                         dict(class_id=2,confidence=.46,box=box)]))
+        baseline = self.profile['rules']
+        self.assertTrue(fit(rows,baseline)['passed'])
+        rows[-1]['det'][0]['confidence'] = .5
+        self.assertFalse(fit(rows,baseline)['passed'])
+        with self.assertRaises(ValueError):fit(rows+rows[:1], baseline)
+        rows[-1]['route']='0'
+        with self.assertRaises(ValueError):fit(rows,baseline)
+
+    def test_rule_stage_preserves_original_cooperative_bytes(self):
+        config = self.root/'cooperative-config.json'
+        raw = json.dumps(self.cooperative, indent=4).encode()
+        config.write_bytes(raw)
+        with patch.object(models.shutil,'disk_usage',return_value=SimpleNamespace(free=4<<30)):
+            stage = models.stage(self.root, self.root, self.spec, manager.checked_url, lambda:None)
+        models.swap(self.root, stage, 'v1', 'v2')
+        self.assertEqual(config.read_bytes(),raw)
+        models.settle(self.root,False)
+        self.assertEqual(config.read_bytes(),raw)
+
     def test_rules_only_retains_both_engines_and_all_other_assets(self):
         staged = self.stage()
         self.assertEqual(models.tree_hashes(self.root/'models'), self.original)
@@ -143,6 +196,10 @@ class PerceptionTests(unittest.TestCase):
         staged = self.stage(); models.swap(self.root,staged,'v1','v2')
         models.durable(self.base/'selection.json',{'active':'v2'});models.settle(self.root,True)
         with self.assertRaises(ValueError):self.stage()
+        self.assertTrue(models.installed(self.root,self.spec))
+        with self.assertRaises(ValueError):models.installed(self.root,dict(self.spec,version='conflict'))
+        (self.root/'models/profile.json').write_bytes(b'{}')
+        with self.assertRaises(ValueError):models.installed(self.root,self.spec)
 
     def test_capable_manager_combines_gateway_and_learning_feeds(self):
         models.durable(self.base/'selection.json',{'active':'v1','highest_sequence':1})

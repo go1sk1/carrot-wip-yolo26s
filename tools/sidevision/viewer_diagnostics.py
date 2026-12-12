@@ -119,6 +119,7 @@ def snapshot(observer, clock=time.monotonic):
         'preparation_error': error, 'scheduler': schedule,
         'resident':{'enabled':resident,'worker_pid':getattr(detector,'worker_pid',None),
                     'engine_sha256':getattr(detector,'worker_engine_sha256',None),
+                    'profile_sha256':getattr(detector,'worker_profile_sha256',None),
                     **resident_runtime(detector),
                     'error':getattr(detector,'worker_error',None),'control_max_fps':getattr(detector,'control_max_fps',None),
                     'control_cadence':getattr(detector,'control_cadence',{}),

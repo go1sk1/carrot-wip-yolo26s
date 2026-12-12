@@ -204,7 +204,7 @@ class CompletionTests(unittest.TestCase):
         app.durable(self.root/'wifi-view.json',{'port':8787})
         app.durable(self.root/'resident-inference.json',{'enabled':True})
         (self.root/'models').mkdir()
-        app.durable(self.root/'models/perception-version.json',{'engine_sha256':'a'*64})
+        app.durable(self.root/'models/perception-version.json',{'engine_sha256':'a'*64,'profile_sha256':'c'*64})
         data={'observer_pid':123,'viewer_revision':'v1','resident':{'enabled':True,
               'running_revision':'v1','restart_required':False,'error':None,'engine_sha256':'b'*64}}
         def ready():
@@ -214,6 +214,10 @@ class CompletionTests(unittest.TestCase):
                 return self._real_ready(self.root,'v1')
         self.assertFalse(ready())
         data['resident']['engine_sha256']='a'*64
+        self.assertFalse(ready())
+        data['resident']['profile_sha256']='d'*64
+        self.assertFalse(ready())
+        data['resident']['profile_sha256']='c'*64
         self.assertTrue(ready())
 
     def test_failed_new_boot_attempts_model_restore_after_health_deadline(self):

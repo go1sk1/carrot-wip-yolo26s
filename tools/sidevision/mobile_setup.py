@@ -193,7 +193,7 @@ def install(root,source,body,files,manager,progress=None,manager_only=False):
         migration={'app-updater/app_updater.py','app-updater/perception_updates.py','tools/sidevision/boot.py'}
         if any(not plain(root/n).is_file() or plain(root/n).read_bytes()!=v
                for n,v in mapping.items() if n not in migration):
-            raise ValueError('Automatic upgrade cannot change boot or inference helpers')
+            raise ValueError('Unexpected inference or cooperative setup change')
     if progress:progress.step('admission',force=True)
     gate=manager.MaintenanceGate();gate()
     with manager.update_lock(root):
@@ -207,7 +207,9 @@ def install(root,source,body,files,manager,progress=None,manager_only=False):
         if any('ro' not in value.split(',') for value in protected['mounts'].values()):raise ValueError('Protected filesystems must stay read-only')
         observer=manager.command('systemctl','show',manager.UNIT,'-p','MainPID','-p','NRestarts','-p','ActiveState')
         before={name:(plain(root/name).read_bytes() if plain(root/name).exists() else None) for name in mapping}
-        reboot_required=any(before[n]!=v for n,v in mapping.items() if n!='app-updater/app_updater.py')
+        # A manager-only migration restarts the worker now. The recovery hook
+        # is read on the next normal boot and needs no separate setup reboot.
+        reboot_required=not manager_only and any(before[n]!=v for n,v in mapping.items() if n!='app-updater/app_updater.py')
         try:
             prior=read_json(root/'mobile-setup.json')
             reboot_required=reboot_required or (prior.get('reboot_required_at_install',True) and prior.get('boot_id')==manager.boot_id())

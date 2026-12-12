@@ -971,8 +971,11 @@ def observer_ready(root, version):
                     or resident.get('restart_required') is True or resident.get('error')):
                 return False
             perception = root/'models/perception-version.json'
-            if perception.exists() and resident.get('engine_sha256') != read_json(perception)['engine_sha256']:
-                return False
+            if perception.exists():
+                expected = read_json(perception)
+                if (resident.get('engine_sha256') != expected['engine_sha256']
+                        or resident.get('profile_sha256') != expected['profile_sha256']):
+                    return False
         return observer_process(data.get('observer_pid'), pid) and data.get('viewer_revision') == version
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return False
@@ -1291,9 +1294,10 @@ def apply(root, version=None, archive=None, rollback=False, progress=None, autom
                     raise UpdateBlocked('model_build_waiting', '학습 모델 엔진 준비는 콤마 Offroad 또는 젯슨 단독 연결 상태에서 진행합니다.')
                 return mode
             model_gate = build_gate if body['perception']['kind'] == 'detector' else gate
-            model_gate()
-            model_stage = model_api.stage(root, folder(root, target), body['perception'], checked_url,
-                model_gate, (lambda:progress.step('stage')) if progress else None)
+            if not model_api.installed(root, body['perception']):
+                model_gate()
+                model_stage = model_api.stage(root, folder(root, target), body['perception'], checked_url,
+                    model_gate, (lambda:progress.step('stage')) if progress else None)
         if plain(root/'resident-inference.json').is_file() and body.get('resident_protocol')!='sidevision-resident-v1':
             raise UpdateBlocked('incompatible_previous_version','이전 버전은 새 모델 서비스를 지원하지 않아 복구할 수 없습니다. 현재 버전을 유지합니다.')
         active=subprocess.run(['systemctl','is-active','--quiet',UNIT]).returncode==0
@@ -1311,9 +1315,11 @@ def apply(root, version=None, archive=None, rollback=False, progress=None, autom
             return restart_check(root, active, gate, progress=progress)
         try:
             if model_stage:
-                gate(); model_api.swap(root, model_stage, state(root)['active'], target)
-                if 'cooperative-config.json' in original['settings']:
-                    original['settings']['cooperative-config.json'] = digest((root/'cooperative-config.json').read_bytes())
+                gate()
+                record = model_api.swap(root, model_stage, state(root)['active'], target)
+                if record['cooperative_after'] is not None and 'cooperative-config.json' in original['settings']:
+                    expected = json.dumps(record['cooperative_after'], sort_keys=True, ensure_ascii=True, allow_nan=False)
+                    original['settings']['cooperative-config.json'] = digest(expected.encode())
             result=activate(root,target,sequence,restart_with_models,check=gate)
             if model_stage: model_api.settle(root, True)
         except BaseException:

@@ -84,7 +84,9 @@ class ProfileTest(unittest.TestCase):
         dataset = {'pairs':[(image,label)], 'source_hashes':{'test'},
                    'document':{'frames':[{'annotation_origin':'user_edited'}]}}
         score = [.7]
+        from .dataset import CLASSES
         class FakeYOLO:
+            names = dict(enumerate(name for key,name in CLASSES.items() if key != 80))
             def __init__(self,path): self.path = Path(path)
             def add_callback(self,*args): pass
             def train(self,**kwargs):

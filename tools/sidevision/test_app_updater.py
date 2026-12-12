@@ -52,7 +52,8 @@ class UpdateTests(unittest.TestCase):
         from . import publish_app, mobile_manager
         source=self.root/'source'
         inputs=dict(self.files)
-        for name in ('resident_inference.py','track_bridge.py','model_switch.py','mobile_manager.py'):
+        for name in ('resident_inference.py','track_bridge.py','model_switch.py','mobile_manager.py',
+                     'perception_updates.py','perception_benchmark.py'):
             inputs['tools/sidevision/'+name]=Path(__file__).with_name(name).read_bytes()
         for name,data in inputs.items():
             p=source/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(data)
@@ -68,6 +69,23 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(body['track_session_protocol'],'sidevision-track-session-v2')
         self.assertEqual(body['related_native_update']['commit'],'a'*40)
         self.assertFalse(body['vehicle_control_enabled'])
+        report = self.root/'test-report.json'
+        report.write_bytes(app.canonical({'passed':True}))
+        spec = dict(schema='sidevision-perception-release-v1',version='learn-1',sequence=1,kind='rules',
+                    profile=dict(schema='sidevision-profile-v1',revision=2,active_model=None,history=[],
+                                 rules=dict(vehicle_duplicate_filter=True, vehicle_duplicate_iou=.8)),
+                    validation=dict(passed=True,report_sha256=app.digest(report.read_bytes()),scope='Fixture'))
+        with patch.object(app,'PUBLIC_KEY',self.public):
+            publish_app.build(source,'2026.12.13.5',74,'test',validation,key,self.root,perception=spec,report=report)
+            report.write_bytes(b'{}')
+            with self.assertRaisesRegex(ValueError,'report'):
+                publish_app.build(source,'2026.12.13.6',75,'test',validation,key,self.root,perception=spec,report=report)
+        for channel,seq in [('channel.json',73),('perception-channel.json',74)]:
+            entry = json.loads((self.root/'updates'/channel).read_bytes())
+            self.assertEqual(mobile_manager.channel(entry,key=self.public)['release']['sequence'],seq)
+        learned=app.decode_release((self.root/'updates/releases/2026.12.13.5.json.gz').read_bytes())
+        with self.assertRaises(ValueError):app.validate_release(learned,key=self.public)
+        self.assertEqual(mobile_manager.validate_release(learned,key=self.public)[0]['perception'],spec)
         del inputs['tools/sidevision/resident_inference.py']
         with self.assertRaisesRegex(ValueError,'resident_protocol'):
             publish_app.compatibility(inputs,validation)

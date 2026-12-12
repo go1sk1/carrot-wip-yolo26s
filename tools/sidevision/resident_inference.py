@@ -3,6 +3,7 @@
 No driving output or service control. Startup ordering must be installed and
 verified separately. Viewer reconnects never initialize CUDA in this module.
 """
+import hashlib
 import json
 import math
 import os
@@ -234,6 +235,7 @@ class Worker:
             return {'protocol': PROTOCOL, 'prepared': self.detector.cooperative_prepared and not bool(self.failed),
                     'available': ready, 'worker_pid': os.getpid(), 'runtime_revision':runtime_revision(__file__), 'error_reason':self.failed,
                     'engine_sha256':getattr(self.detector,'loaded_engine_sha256',None),
+                    'profile_sha256':getattr(self.detector,'loaded_profile_sha256',None),
                     'schedule':schedule,'control_max_fps':10,'early_observation_supported':True,
                     'control_prepare_supported':True, 'adaptive_control':ADAPTIVE_CONTROL,
                     'control_cadence':self.cadence.status()}, b''
@@ -343,7 +345,7 @@ class ResidentDetector:
         self.available_cached = False
         self.worker_pid = None
         self.worker_revision = None
-        self.worker_engine_sha256 = None
+        self.worker_engine_sha256 = self.worker_profile_sha256 = None
         self.schedule_state = {}
         self.worker_error = None
         self.reason = '부팅 시 객체인식 모델 준비를 기다립니다.'
@@ -408,6 +410,8 @@ class ResidentDetector:
             self.worker_pid=pid
             revision = reply.get('runtime_revision')
             self.worker_revision = revision if isinstance(revision, str) and len(revision) <= 80 else None
+            profile_hash = reply.get('profile_sha256')
+            self.worker_profile_sha256 = profile_hash if isinstance(profile_hash,str) and len(profile_hash)==64 else None
             engine_hash = reply.get('engine_sha256')
             self.worker_engine_sha256 = engine_hash if isinstance(engine_hash,str) and len(engine_hash)==64 else None
             self.control_max_fps=10 if reply.get('control_max_fps')==10 else 5
@@ -427,7 +431,7 @@ class ResidentDetector:
                 '객체인식 모델 준비 서비스의 상태를 확인해야 합니다.')
         except (OSError, ValueError, GpuDeferred) as error:
             self.cooperative_prepared = self.available_cached = False
-            self.worker_pid=None;self.worker_revision=None;self.worker_engine_sha256=None;self.schedule_state={}
+            self.worker_pid=None;self.worker_revision=None;self.worker_engine_sha256=None;self.worker_profile_sha256=None;self.schedule_state={}
             self.reason = '객체인식 준비 서비스에 연결하지 못했습니다: ' + str(error)[:160]
         self.last_status = time.monotonic()
 
@@ -513,8 +517,7 @@ def serve(root):
         raise ValueError('Verified cooperative observation configuration required')
     if not json.loads((root/'collection-enabled.json').read_text()).get('enabled'):
         raise ValueError('Collection is disabled by the owner')
-    # Use the existing, hash-pinned engines. Model rollout is a separate task
-    # and its unpublished model_release module is intentionally not included.
+    # Load the active, hash-pinned engines only after boot recovery.
     models = root / 'models'
     args = SimpleNamespace(engine=models/'yolo26s-fp16.plan', metadata=models/'model-meta.json',
         profile=models/'profile.json', road_engine=models/'yolop-fp16.plan',
@@ -529,6 +532,9 @@ def serve(root):
         mode = prepare(detector)
         from .core import sha256
         detector.loaded_engine_sha256 = sha256(args.engine)
+        # Hash the in-memory rules, not a file that may already have been replaced.
+        detector.loaded_profile_sha256 = hashlib.sha256(
+            json.dumps(detector.profile, sort_keys=True, ensure_ascii=True, allow_nan=False).encode()).hexdigest()
         worker = Worker(detector, config['identity'])
         listener.listen(2)
         systemd_ready()

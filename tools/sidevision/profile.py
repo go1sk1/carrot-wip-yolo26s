@@ -27,11 +27,24 @@ def load_profile(path=None):
     if data.get('schema') != 'sidevision-profile-v1':
         raise ValueError('지원하지 않는 인식 규칙 파일입니다.')
     rules = data.get('rules', {})
-    if set(rules) != {'vehicle_duplicate_filter', 'vehicle_duplicate_iou'}:
+    required = {'vehicle_duplicate_filter', 'vehicle_duplicate_iou'}
+    if set(rules) not in (required, required | {'car_truck_tie'}):
         raise ValueError('인식 규칙 구성이 다릅니다. 같은 버전의 적용 코드를 사용하세요.')
     if type(rules['vehicle_duplicate_filter']) is not bool or not isinstance(rules['vehicle_duplicate_iou'], (int, float)) or not .5 <= rules['vehicle_duplicate_iou'] <= 1:
         raise ValueError('중복 검출 규칙 설정이 잘못되었습니다.')
+    if 'car_truck_tie' in rules:
+        validate_car_truck_tie(rules['car_truck_tie'])
     return data
+
+
+def validate_car_truck_tie(policy):
+    limits = {'min_width': (64, 256), 'min_aspect': (1.1, 1.4),
+              'max_aspect': (1.25, 1.6), 'min_car_score': (.35, .55), 'max_gap': (.01, .10)}
+    if (not isinstance(policy, dict) or set(policy) != set(limits)
+            or any(type(policy[k]) not in (int, float) or not lo <= policy[k] <= hi
+                   for k, (lo, hi) in limits.items())
+            or policy['min_aspect'] >= policy['max_aspect']):
+        raise ValueError('Invalid car/truck tie profile')
 
 
 def write_profile(data, path=None):
@@ -92,7 +105,36 @@ def filter_detections(detections, rules):
             rejected.add(index)
         else:
             kept.append(candidate)
-    return [d for i, d in enumerate(detections) if i not in rejected]
+    result = [d for i, d in enumerate(detections) if i not in rejected]
+    if rejected and rules.get('car_truck_tie'):
+        return resolve_vehicle_ties(result, [detections[i] for i in rejected], rules['car_truck_tie'])
+    return result
+
+
+def resolve_vehicle_ties(kept, suppressed, policy):
+    """Select the original car hypothesis only for an isolated dual-label box."""
+    result = list(kept)
+    for index, truck in enumerate(kept):
+        if truck['class_id'] != 7 or truck['confidence'] > .60:
+            continue
+        box = truck['box']
+        width, height = box[2] - box[0], box[3] - box[1]
+        if (width < policy['min_width'] or height <= 0 or min(box[:2]) <= 0
+                or not policy['min_aspect'] <= width/height <= policy['max_aspect']):
+            continue
+        # Same decoder coordinates, never a different vehicle behind or beside it.
+        if any(i != index and item['class_id'] in (2, 5, 7) and iou(box, item['box']) > .25
+               for i, item in enumerate(kept)):
+            continue
+        competing = [item for item in suppressed if item['class_id'] in (2, 5, 7)
+                     and iou(box, item['box']) > .25]
+        if len(competing) != 1 or competing[0]['class_id'] != 2 or competing[0]['box'] != box:
+            continue
+        car = competing[0]
+        if (car['confidence'] >= policy['min_car_score']
+                and 0 < truck['confidence'] - car['confidence'] <= policy['max_gap']):
+            result[index] = car
+    return result
 
 
 def adoption_decision(result):

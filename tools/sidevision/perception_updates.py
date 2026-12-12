@@ -78,11 +78,22 @@ def validate_spec(spec, checked_url):
             or type(profile['revision']) is not int or profile['revision'] < 1 or profile['history'] != []):
         raise ValueError('Only portable inference rules are accepted')
     rules = profile['rules']
-    if (set(rules) != {'vehicle_duplicate_filter', 'vehicle_duplicate_iou'}
+    required = {'vehicle_duplicate_filter', 'vehicle_duplicate_iou'}
+    if (set(rules) not in (required, required | {'car_truck_tie'})
             or type(rules['vehicle_duplicate_filter']) is not bool
             or type(rules['vehicle_duplicate_iou']) not in (int, float)
             or not .5 <= rules['vehicle_duplicate_iou'] <= 1):
         raise ValueError('Invalid inference rules')
+    # The stable updater is independent of the active app's import path.
+    if 'car_truck_tie' in rules:
+        tie = rules['car_truck_tie']
+        limits = {'min_width': (64, 256), 'min_aspect': (1.1, 1.4), 'max_aspect': (1.25, 1.6),
+                  'min_car_score': (.35, .55), 'max_gap': (.01, .10)}
+        if (not isinstance(tie, dict) or set(tie) != set(limits)
+                or any(type(tie[k]) not in (int, float) or not lo <= tie[k] <= hi
+                       for k, (lo, hi) in limits.items())
+                or tie['min_aspect'] >= tie['max_aspect']):
+            raise ValueError('Invalid car/truck tie profile')
     proof = spec.get('validation', {})
     if (set(proof) != {'passed', 'report_sha256', 'scope'} or proof['passed'] is not True
             or not SHA.fullmatch(proof.get('report_sha256', ''))
@@ -184,13 +195,34 @@ def build_and_check(root, source, stage, gate, progress=None):
         raise ValueError('Invalid target-device validation receipt')
 
 
+def installed(root, spec):
+    # A later code release can carry the same cumulative snapshot for users
+    # who skipped the first rollout. Only skip a byte-identical selection.
+    _, current = paths(root)
+    receipt = current/'perception-version.json'
+    if not receipt.exists(): return False
+    record = read(receipt)
+    if record['sequence'] != spec['sequence']: return False
+    expected = hashlib.sha256(json.dumps(spec, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    if (record.get('spec_sha256') != expected or record['engine_sha256'] != sha(current/ENGINE)
+            or record['profile_sha256'] != sha(current/'profile.json')):
+        raise ValueError('Conflicting or changed perception snapshot')
+    return True
+
+
 def stage(root, source, spec, checked_url, gate, progress=None, builder=build_and_check):
     validate_spec(spec, checked_url)
     base, current = paths(root)
     version_file = current/'perception-version.json'
     if version_file.exists() and spec['sequence'] <= read(version_file)['sequence']:
         raise ValueError('Perception sequence must advance; use explicit rollback')
-    if shutil.disk_usage(base).free < 6 << 30: raise ValueError('Model update requires 6 GiB free')
+    # Reserve a snapshot, space for rollback, plus any engine build and download.
+    size = sum(plain(p).stat().st_size for p in current.rglob('*') if p.is_file())
+    required = 2 * size + (256 << 20)
+    if spec['kind'] == 'detector':
+        required += 2 * spec['artifact']['bytes'] + (1 << 30)
+    if shutil.disk_usage(base).free < required:
+        raise ValueError('Insufficient storage for perception update and recovery')
     artifact = downloaded(root, spec, checked_url) if spec['kind'] == 'detector' else None
     gate(); original = tree_hashes(current)
     staging = plain(base/'perception-staging'); staging.mkdir(exist_ok=True)
@@ -206,7 +238,9 @@ def stage(root, source, spec, checked_url, gate, progress=None, builder=build_an
     gate()
     durable(target/'models/perception-version.json', {
         'version':spec['version'], 'sequence':spec['sequence'], 'kind':spec['kind'],
-        'engine_sha256':sha(target/'models'/ENGINE), 'validation':spec['validation']})
+        'engine_sha256':sha(target/'models'/ENGINE), 'profile_sha256':sha(target/'models/profile.json'),
+        'spec_sha256':hashlib.sha256(json.dumps(spec, sort_keys=True, allow_nan=False).encode()).hexdigest(),
+        'validation':spec['validation']})
     durable(target/'receipt.json', {'installed_before':original, 'files':tree_hashes(target/'models')})
     return target
 
@@ -234,6 +268,9 @@ def swap(root, stage, before_app, after_app):
         if before.get('identity') != expected_identity: raise ValueError('Cooperative identity differs')
         after = json.loads(json.dumps(before)); after['models'][ENGINE] = sha(stage/'models'/ENGINE)
         after['identity'] = hashlib.sha256(json.dumps({'sources':after['sources'], 'models':after['models']}, sort_keys=True).encode()).hexdigest()
+        if before == after:
+            # Rule updates never rewrite the user's original configuration bytes.
+            before = after = None
     record = {'schema':1, 'before_app':before_app, 'after_app':after_app,
         'backup':backup.name, 'stage':stage.name, 'cooperative_before':before,
         'cooperative_after':after, 'files_before':receipt['installed_before']}
