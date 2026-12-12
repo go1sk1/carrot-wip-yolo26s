@@ -7,6 +7,7 @@
  Object.assign(reasons,{calibration_unavailable:'카메라 보정 정보 수신·완료 대기',invalid_calibration:'카메라 보정값 범위 확인 필요',unknown_camera_intrinsics:'카메라 센서 정보 확인 필요',cropped_or_invalid_image:'카메라 원본 영상 비율 불일치',invalid_detection_box:'객체 영역 좌표 검증 거절',invalid_detection:'객체 분류·신뢰도 검증 거절',invalid_detections:'객체 목록 형식 확인 필요',ambiguous_track_identity:'객체 추적 번호 중복·오류',invalid_mask_size:'도로·차선 마스크 크기 불일치',invalid_mask_length:'도로·차선 마스크 데이터 불일치',source_path_unavailable:'원본 주행 경로 확인 대기',invalid_observation_identity:'인식 모델·세션 정보 불일치',invalid_frame_id:'원본 프레임 번호 오류',duplicate_or_reordered_observation:'중복되거나 순서가 지난 인식 결과'});
  const reasonText=code=>reasons[code]||(typeof code==='string'&&/^[a-z0-9_]{1,80}$/.test(code)?'검증 코드: '+code:'인식 결과 확인 대기');
  reasons.source_path_waiting='원본 전방 경로 대기';
+ Object.assign(reasons,{response_timeout:'콤마 응답 시간 초과',stream_disconnected:'USB 입력 연결 끊김',expired_before_send:'전송 전 유효시간 경과',invalid_receipt:'응답 형식 오류',receipt_mismatch:'응답 프레임 또는 세션 불일치'});
  function axis(value,name,elapsed){
   const item=value?.[name],s=item?.sample,scope=name==='lateral'?'lateral_target_after_curvature_limit':'longitudinal_target';
   const fresh=item?.fresh===true&&finite(item.age_ms)&&item.age_ms+elapsed<=750&&item.age_ms>=0;
@@ -26,8 +27,12 @@
   const input=value?.input, inputFresh=input?.fresh===true&&finite(input.age_ms)&&input.age_ms+elapsed<=1500;
   result.input='촬영 → 콤마 수신 지연: 측정 대기';
   if(inputFresh){
-   result.input='최근 촬영 → 콤마 수신 '+(finite(input.source_age_ms)?fmt(input.source_age_ms,0)+'ms':'측정 대기')+' · 허용 200ms · '+reasonText(input.reason);
-   if(!active&&!requested&&input.accepted===false)result.state=(input.reason==='connection_or_timeout'?'YOLO 입력 응답 지연 · ':'YOLO 입력 거절 · ')+reasonText(input.reason);
+   const noReply=['connection_or_timeout','response_timeout','stream_disconnected','invalid_receipt','receipt_mismatch'].includes(input.reason);
+   const expired=input.reason==='expired_before_send';
+   const link=input.transport==='websocket'?'USB 전용':input.transport==='http'?'HTTP':'';
+   const timing=link&&finite(input.round_trip_ms)&&!expired?' · '+link+(noReply?' 대기 ':' 왕복 ')+fmt(input.round_trip_ms,0)+'ms':'';
+   result.input=finite(input.source_age_ms)?'촬영 → 콤마 수신 '+fmt(input.source_age_ms,0)+'ms / 허용 200ms'+timing+' · '+reasonText(input.reason):reasonText(input.reason)+timing;
+   if(!active&&!requested&&input.accepted===false)result.state=noReply?'YOLO 입력 응답 미확인':expired?'YOLO 입력 전송 만료':'YOLO 입력 거절 · '+reasonText(input.reason);
    if(!active&&!requested&&input.accepted===true&&input.reason==='source_path_waiting')result.state='YOLO 입력 수신 정상 · 원본 전방 경로 대기';
   }else if(!recorded&&input&&!active&&!requested){result.input=reasons[input.reason]||'인식 결과 수신 대기'}
   const summary=[];

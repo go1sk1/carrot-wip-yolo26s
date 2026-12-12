@@ -47,6 +47,9 @@ def input_snapshot(delivery, session_id, now, *, connected, armed):
         return result
     result.update(fresh=True, age_ms=(now-received)*1000, accepted=delivery.get('accepted') is True,
                   reason=delivery.get('reason','observation_rejected'))
+    transport, rtt = delivery.get('transport'), delivery.get('round_trip_ms')
+    if transport in ('websocket', 'http') and type(rtt) in (int, float) and 0 <= rtt <= 5000:
+        result.update(transport=transport, round_trip_ms=rtt)
     age = delivery.get('source_age_ms')
     if type(age) in (int,float) and math.isfinite(age) and -5000 <= age <= 60000:
         result['source_age_ms'] = age

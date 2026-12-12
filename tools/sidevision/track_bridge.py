@@ -19,6 +19,14 @@ import aiohttp
 SCHEMA = 'sidevision-track-observation-v1'
 PROTOCOL = 'sidevision-track-session-v2'
 ORIGIN = 'http://192.168.60.1:7000'
+OBSERVATION_STREAM = 'sidevision-observation-stream-v1'
+STREAM_ORIGIN = 'http://192.168.60.1:7018'
+ACK_TIMEOUT_S = .20  # A reply deadline only. The camera timestamp belongs to the comma.
+
+
+async def refuse_redirect(_session, _context, _params):
+  # aiohttp follows redirects during a WebSocket upgrade unless interrupted.
+  raise ValueError('트랙 연결 주소가 변경되었습니다.')
 
 
 def compact_masks(masks, width, height):
@@ -139,6 +147,13 @@ class TrackBridge:
     self.last_delivery, self.log_errors, self.queue_dropped = None, 0, 0
     self.delivery_history, self.rejection_reasons = deque(maxlen=20), {}
     self.last_application_key = None
+    self.stream, self.stream_epoch = None, None
+    self.stream_retry_at, self.stream_failures = 0., 0
+    self.pending_acks = deque()
+    self.ack_ready = asyncio.Event()
+    self.send_slot = asyncio.Event()
+    self.send_slot.set()
+    self.last_failure = None
     self.event_lock = asyncio.Lock()
     self.event_path = Path(args.output)/'track-events.jsonl' if getattr(args,'output',None) is not None else None
 
@@ -171,7 +186,9 @@ class TrackBridge:
         pass
       except (OSError, ValueError, TypeError):
         self.config = None
-      self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=.75), trust_env=False)
+      trace = aiohttp.TraceConfig()
+      trace.on_request_redirect.append(refuse_redirect)
+      self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=.75), trust_env=False, trace_configs=[trace])
       self.tasks = [asyncio.create_task(self.monitor()), asyncio.create_task(self.send())]
     except (OSError, ValueError, TypeError) as exc:
       self.error = str(exc)[:180]
@@ -232,6 +249,41 @@ class TrackBridge:
     return (self.config is not None and time.monotonic()-self.remote_at <= 1.5
             and self.remote.get('configured') is True and self.remote.get('config_id') == configuration_id(self.config))
 
+  def stream_session(self):
+    if (not self.pending_disarm and self.paired() and self.remote.get('armed') is True
+        and self.remote.get('observation_stream') == OBSERVATION_STREAM):
+      return self.remote.get('session_id')
+    return None
+
+  async def close_stream(self, ws):
+    if self.stream is ws:
+      self.stream, self.stream_epoch = None, None
+    with suppress(aiohttp.ClientError, asyncio.TimeoutError, OSError):
+      await asyncio.wait_for(ws.close(), .1)
+
+  async def prepare_stream(self):
+    # Negotiate off the frame path. HTTP stays usable during setup and with
+    # older peers. Never resend a packet after a missing acknowledgement.
+    epoch = self.stream_session()
+    if self.stream is not None:
+      if epoch and self.stream_epoch == epoch and not self.stream.closed:
+        return
+      await self.close_stream(self.stream)
+    if not epoch or time.monotonic() < self.stream_retry_at:
+      return
+    try:
+      ws = await asyncio.wait_for(self.http.ws_connect(STREAM_ORIGIN+'/api/sidevision/track/observations',
+          headers={'Authorization': 'Bearer '+self.config['token'], 'X-Sidevision-Session': epoch},
+          compress=0, max_msg_size=2049), .35)
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
+      self.stream_failures += 1
+      self.stream_retry_at = time.monotonic()+2.
+      return
+    if epoch != self.stream_session():
+      await self.close_stream(ws)
+      return
+    self.stream, self.stream_epoch = ws, epoch
+
   async def monitor(self):
     while True:
       try:
@@ -251,11 +303,14 @@ class TrackBridge:
           if not self.paired() or not self.remote.get('armed'):
             self.clear_queue()
         await self.automatic_step()
+        await self.prepare_stream()
       except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
         self.pending_disarm = True
         self.remote = {}
         self.error = '콤마 연결 또는 트랙 API를 확인해 주세요. 당근웹 Git Pull이 필요할 수 있습니다.'
         self.clear_queue()
+        if self.stream is not None:
+          await self.close_stream(self.stream)
       await asyncio.sleep(.5)
 
   async def automatic_step(self):
@@ -347,13 +402,15 @@ class TrackBridge:
   async def offer(self, record, masks, executor):
     if self.pending_disarm or not self.paired() or not self.remote.get('armed'):
       return False
+    epoch = self.remote.get('session_id')
     # Compact results are already prepared by the resident worker. Scheduling
     # them on its occupied executor would put JPEG/recording back in the way.
     if '_compact_control_masks' in record:
       packet = pack_packet(record, None, self.hashes, False)
     else:
       packet = await asyncio.get_running_loop().run_in_executor(executor, pack_packet, record, masks, self.hashes, False)
-    if packet is not None and not self.pending_disarm and self.paired() and self.remote.get('armed'):
+    if (packet is not None and not self.pending_disarm and self.paired() and self.remote.get('armed')
+        and epoch == self.remote.get('session_id')):
       timing = dict(record.get('observation_timing') or {})
       received = record.get('received_monotonic_s')
       if type(received) in (int,float) and 0 <= time.monotonic()-received <= 5:
@@ -364,64 +421,156 @@ class TrackBridge:
       if self.queue.full():
         self.queue.get_nowait()
         self.queue_dropped += 1
+      packet['_delivery_context'] = (epoch, received, time.monotonic())
       self.queue.put_nowait(packet)
       return True
     return False
 
-  async def send(self):
+  async def post_observation(self, raw, epoch):
+    headers = {'Authorization': 'Bearer '+self.config['token'], 'Content-Type': 'application/json'}
+    if epoch:
+      headers['X-Sidevision-Session'] = epoch
+    async with self.http.post(ORIGIN+'/api/sidevision/track/observation', data=raw, allow_redirects=False,
+                              headers=headers, timeout=aiohttp.ClientTimeout(total=.1)) as response:
+      data = bytearray()
+      async for block in response.content.iter_chunked(512):
+        data.extend(block)
+        if len(data) > 2048:
+          raise ValueError('oversized_receipt')
+      return response.status, json.loads(data)
+
+  def finish_delivery(self, delivery, started, reply=None, status=None, error=None):
+    now = time.monotonic()
+    delivery.update(received_monotonic_s=now, round_trip_ms=(now-started)*1000)
+    if delivery['transport'] == 'http':
+      delivery['http_round_trip_ms'] = delivery['round_trip_ms']
+      if status is not None:
+        delivery['http_status'] = status
+    if not isinstance(reply, dict) or type(reply.get('accepted')) is not bool:
+      reply = {}
+      error = error or 'invalid_receipt'
+    if delivery['transport'] == 'websocket' and reply.get('accepted'):
+      age = reply.get('source_age_ms')
+      if type(age) not in (int,float) or not 0 <= age <= 200:
+        error = 'invalid_receipt'
+    if error is None:
+      # A streaming reply must identify the exact frame, timestamp and arm.
+      # HTTP on older peers omitted some of these fields.
+      for key in ('source_frame_id', 'source_timestamp_ns', 'session_id'):
+        if key not in reply and delivery['transport'] == 'http':
+          continue
+        if type(reply.get(key)) is not type(delivery[key]) or reply.get(key) != delivery[key]:
+          error = 'receipt_mismatch'
+          break
+    if error:
+      delivery.update(accepted=False, error_type=error, reason=error)
+    else:
+      accepted = reply['accepted'] and status in (None, 200)
+      delivery.update(accepted=accepted, reason='receiving' if accepted else 'observation_rejected')
+      reason = reply.get('reason')
+      if isinstance(reason,str) and reason.isascii() and len(reason)<=80 and reason.replace('_','').isalnum():
+        delivery['reason'] = reason
+      age = reply.get('source_age_ms')
+      if type(age) in (int,float) and -5000 <= age <= 60000:
+        delivery['source_age_ms'] = age
+      for key in ('handler_ms','source_wait_ms'):
+        value = reply.get(key)
+        if type(value) in (int,float) and 0 <= value <= 5000:
+          delivery[key] = value
+      from .control_application import source_cache_snapshot, source_path_snapshot
+      for key, parse in (('source_path',source_path_snapshot), ('source_cache',source_cache_snapshot)):
+        value = parse(reply.get(key))
+        if value is not None:
+          delivery[key] = value
+    self.last_delivery = delivery
+    self.delivery_history.append(delivery)
+    if delivery['accepted']:
+      self.sent += 1
+    else:
+      self.rejected += 1
+      self.last_failure = delivery
+      reason = delivery['reason']
+      if reason not in self.rejection_reasons and len(self.rejection_reasons)>=32:
+        reason = 'other'
+      self.rejection_reasons[reason] = self.rejection_reasons.get(reason,0)+1
+    try:
+      self.delivery_events.put_nowait(delivery)
+    except asyncio.QueueFull:
+      self.log_errors += 1
+    return error is None
+
+  async def log_deliveries(self):
     while True:
-      packet = await self.queue.get()
-      if self.pending_disarm or not self.paired() or not self.remote.get('armed'):
-        continue
-      delivery = dict(source_frame_id=packet['source_frame_id'],source_timestamp_ns=packet['source_timestamp_eof_ns'],
-                      source_session=packet['session'],session_id=self.remote.get('session_id'),
-                      observer_timing=packet.get('observer_timing',{}))
-      started = time.monotonic()
+      await self.record_event('observation_delivery', **(await self.delivery_events.get()))
+
+  async def read_receipts(self):
+    # Exactly one reader, in wire order. A slow response need not block the
+    # next frame. Keep at most two outstanding and never reuse a failed stream.
+    while True:
+      await self.ack_ready.wait()
+      ws, delivery, started = self.pending_acks[0]
       try:
-        async with self.http.post(ORIGIN+'/api/sidevision/track/observation',
-            data=json.dumps(packet, allow_nan=False, separators=(',', ':')).encode(), allow_redirects=False,
-            headers={'Authorization': 'Bearer '+self.config['token'], 'Content-Type': 'application/json'},
-            timeout=aiohttp.ClientTimeout(total=.1)) as response:
-          raw = bytearray()
-          async for block in response.content.iter_chunked(512):
-            raw.extend(block)
-            if len(raw)>2048:break
-          try:
-            reply = json.loads(raw) if len(raw)<=2048 else {}
-          except (ValueError,UnicodeError):
-            reply = {}
-          if isinstance(reply,dict):
-            reason = reply.get('reason')
-            if isinstance(reason,str) and reason.isascii() and len(reason)<=80 and reason.replace('_','').isalnum():
-              delivery['reason'] = reason
-            age = reply.get('source_age_ms')
-            if type(age) in (int,float) and -5000 <= age <= 60000:
-              delivery['source_age_ms'] = age
-            from .control_application import source_cache_snapshot, source_path_snapshot
-            path = source_path_snapshot(reply.get('source_path'))
-            if path is not None:
-              delivery['source_path'] = path
-            cache = source_cache_snapshot(reply.get('source_cache'))
-            if cache is not None:
-              delivery['source_cache'] = cache
-          if response.status == 200:
-            self.sent += 1
+        left = ACK_TIMEOUT_S-(time.monotonic()-started)
+        message = await asyncio.wait_for(ws.receive(), left)
+        if message.type != aiohttp.WSMsgType.TEXT:
+          raise ConnectionError('stream_closed')
+        valid = self.finish_delivery(delivery, started, json.loads(message.data))
+      except (asyncio.TimeoutError, aiohttp.ClientError, OSError, ValueError, RecursionError) as exc:
+        kind = 'response_timeout' if isinstance(exc,asyncio.TimeoutError) else 'stream_disconnected'
+        valid = self.finish_delivery(delivery, started, error=kind)
+      self.pending_acks.popleft()
+      if not valid:
+        self.stream_failures += 1
+        self.stream_retry_at = time.monotonic()+1.
+        await self.close_stream(ws)
+      if not self.pending_acks:
+        self.ack_ready.clear()
+      self.send_slot.set()
+
+  async def send(self):
+    self.delivery_events = asyncio.Queue(maxsize=32)
+    workers = [asyncio.create_task(self.read_receipts()), asyncio.create_task(self.log_deliveries())]
+    try:
+      while True:
+        await self.send_slot.wait()
+        packet = await self.queue.get()
+        started = time.monotonic()
+        epoch, received, queued = packet.pop('_delivery_context', (self.remote.get('session_id'), None, started))
+        if (self.pending_disarm or not self.paired() or not self.remote.get('armed')
+            or epoch != self.remote.get('session_id')):
+          continue
+        ws = self.stream if epoch and epoch == self.stream_epoch == self.stream_session() else None
+        if self.pending_acks and self.pending_acks[0][0] is not ws:
+          self.queue_dropped += 1
+          continue
+        delivery = dict(source_frame_id=packet['source_frame_id'],source_timestamp_ns=packet['source_timestamp_eof_ns'],
+                        source_session=packet['session'],session_id=epoch,transport='websocket' if ws else 'http',
+                        send_queue_ms=(started-queued)*1000,observer_timing=packet.get('observer_timing',{}))
+        # Local time since video receipt is a lower bound, never a substitute
+        # for the authoritative camera-to-ingress test on the comma.
+        if type(received) in (int,float) and not 0 <= started-received < .2:
+          self.finish_delivery(delivery, started, error='expired_before_send')
+          continue
+        try:
+          raw = json.dumps(packet, allow_nan=False, separators=(',', ':')).encode()
+          if ws is None:
+            status, reply = await self.post_observation(raw, epoch)
+            self.finish_delivery(delivery, started, reply, status)
           else:
-            self.rejected += 1
-          delivery.update(http_status=response.status,accepted=response.status==200)
-          delivery.setdefault('reason','receiving' if response.status==200 else 'observation_rejected')
-      except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
-        self.rejected += 1
-        delivery.update(accepted=False,error_type='connection_or_timeout',reason='connection_or_timeout')
-      delivery['http_round_trip_ms'] = (time.monotonic()-started)*1000
-      delivery['received_monotonic_s'] = time.monotonic()
-      self.last_delivery=delivery
-      self.delivery_history.append(dict(delivery))
-      if not delivery['accepted']:
-        reason=delivery['reason']
-        if reason not in self.rejection_reasons and len(self.rejection_reasons)>=32:reason='other'
-        self.rejection_reasons[reason]=self.rejection_reasons.get(reason,0)+1
-      await self.record_event('observation_delivery',**delivery)
+            await asyncio.wait_for(ws.send_bytes(raw), .05)
+            self.pending_acks.append((ws,delivery,started))
+            if len(self.pending_acks) >= 2:
+              self.send_slot.clear()
+            self.ack_ready.set()
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError, RecursionError) as exc:
+          kind = 'response_timeout' if isinstance(exc,asyncio.TimeoutError) else 'connection_or_timeout'
+          self.finish_delivery(delivery, started, error=kind)
+          if ws is not None:
+            await self.close_stream(ws)
+    finally:
+      for task in workers:
+        task.cancel()
+      await asyncio.gather(*workers, return_exceptions=True)
 
   def status(self):
     paired = self.paired()
@@ -444,6 +593,8 @@ class TrackBridge:
       ingress_reason=self.remote.get('reason') if paired else None,
       automatic=dict(enabled=self.auto_policy['enabled'],**self.auto_state),
       application=application,
+      transport='websocket' if self.stream and self.stream_epoch == self.stream_session() else 'http',
+      stream_failures=self.stream_failures, pending_receipts=len(self.pending_acks), last_failure=self.last_failure,
       last_delivery=self.last_delivery,log_errors=self.log_errors,queue_dropped=self.queue_dropped,
       recent_deliveries=list(self.delivery_history),rejection_reasons=dict(self.rejection_reasons),
       sent=self.sent, rejected=self.rejected)
@@ -454,6 +605,8 @@ class TrackBridge:
     for task in self.tasks:
       task.cancel()
     await asyncio.gather(*self.tasks, return_exceptions=True)
+    if self.stream is not None:
+      await self.close_stream(self.stream)
     if self.http is not None:
       if self.config is not None:
         with suppress(aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):

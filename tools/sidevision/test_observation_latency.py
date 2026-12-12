@@ -176,4 +176,179 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
             self.bridge.http=None
 
 
+class StreamTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp=bridge_fixtures.BridgeTests.asyncSetUp
+    asyncTearDown=bridge_fixtures.BridgeTests.asyncTearDown
+
+    @staticmethod
+    def packet(fid):
+        return {'source_frame_id':fid, 'source_timestamp_eof_ns':10_000+fid, 'session':'camera'}
+
+    @staticmethod
+    def receipt(packet):
+        return {'source_frame_id':packet['source_frame_id'], 'source_timestamp_ns':packet['source_timestamp_eof_ns'],
+                'session_id':'arm', 'accepted':True, 'reason':'receiving', 'source_age_ms':116,
+                'handler_ms':1., 'source_wait_ms':.2}
+
+    async def wait_for(self, condition):
+        async def wait():
+            while not condition():
+                await asyncio.sleep(.002)
+        await asyncio.wait_for(wait(), 1.)
+
+    async def connect(self, handler):
+        b=self.bridge
+        b.pending_disarm=False
+        b.remote.update(armed=True,session_id='arm',observation_stream=track_bridge.OBSERVATION_STREAM)
+        b.remote_at=time.monotonic()
+        self.posted=[]
+        async def receive(request):
+            self.assertEqual(request.headers['Authorization'],'Bearer '+CONFIG['token'])
+            self.assertEqual(request.headers['X-Sidevision-Session'],'arm')
+            ws=web.WebSocketResponse(compress=False)
+            await ws.prepare(request)
+            try:
+                await handler(ws)
+            finally:
+                await ws.close()
+            return ws
+        async def post(request):
+            data=await request.json()
+            self.posted.append(data['source_frame_id'])
+            return web.json_response(self.receipt(data))
+        app=web.Application()
+        app.router.add_get('/api/sidevision/track/observations',receive)
+        app.router.add_post('/api/sidevision/track/observation',post)
+        server=TestServer(app)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        url=str(server.make_url('/')).rstrip('/')
+        override=patch.multiple(track_bridge,ORIGIN=url,STREAM_ORIGIN=url)
+        override.start()
+        self.addCleanup(override.stop)
+        b.http=aiohttp.ClientSession()
+        await b.prepare_stream()
+        self.assertIsNotNone(b.stream)
+        b.tasks=[asyncio.create_task(b.send())]
+
+    async def test_slow_first_receipt_does_not_hold_next_frame_or_allow_backlog(self):
+        received=[]
+        release=asyncio.Event()
+        async def stream(ws):
+            first,second=json.loads(await ws.receive_bytes()),json.loads(await ws.receive_bytes())
+            received.extend([first,second])
+            await release.wait()
+            await ws.send_json(self.receipt(first))
+            await ws.send_json(self.receipt(second))
+            last=json.loads(await ws.receive_bytes())
+            received.append(last)
+            await ws.send_json(self.receipt(last))
+        await self.connect(stream)
+        b=self.bridge
+        b.queue.put_nowait(self.packet(1))
+        await self.wait_for(lambda:len(b.pending_acks)==1)
+        b.queue.put_nowait(self.packet(2))
+        await self.wait_for(lambda:len(received)==2)
+        self.assertEqual(len(b.pending_acks),2)
+        self.assertEqual(b.sent,0)
+        b.queue.put_nowait(self.packet(3))
+        await asyncio.sleep(.11)
+        self.assertEqual(b.queue.qsize(),1)
+        release.set()
+        await self.wait_for(lambda:b.sent==3)
+        self.assertEqual([d['source_frame_id'] for d in b.delivery_history],[1,2,3])
+        status=b.status()
+        self.assertEqual(status['rejected'],0)
+        self.assertEqual(status['application']['input']['transport'],'websocket')
+        self.assertEqual(status['last_delivery']['source_wait_ms'],.2)
+        self.assertEqual(self.posted,[])
+        self.assertNotIn(CONFIG['token'],json.dumps(status))
+
+    async def test_timeouts_use_http_for_next_frame_without_resending_uncertain_input(self):
+        async def stream(ws):
+            json.loads(await ws.receive_bytes())
+            await ws.receive()
+        await self.connect(stream)
+        b=self.bridge
+        b.queue.put_nowait(self.packet(1))
+        await self.wait_for(lambda:b.rejected==1 and b.stream is None)
+        self.assertEqual(b.last_failure['reason'],'response_timeout')
+        b.queue.put_nowait(self.packet(2))
+        await self.wait_for(lambda:b.sent==1)
+        self.assertEqual(self.posted,[2])
+        self.assertEqual(b.last_delivery['transport'],'http')
+        self.assertEqual(b.last_failure['source_frame_id'],1)
+
+    async def test_mismatched_ack_is_not_applied_to_a_new_frame(self):
+        async def stream(ws):
+            item=json.loads(await ws.receive_bytes())
+            await ws.send_json(dict(self.receipt(item),source_frame_id=9))
+        await self.connect(stream)
+        b=self.bridge
+        b.queue.put_nowait(self.packet(1))
+        await self.wait_for(lambda:b.rejected==1)
+        self.assertEqual(b.last_delivery['reason'],'receipt_mismatch')
+        self.assertEqual(b.sent,0)
+        self.assertEqual(self.posted,[])
+
+    async def test_expired_and_old_session_packets_do_not_reach_stream(self):
+        ids=[]
+        async def stream(ws):
+            value=json.loads(await ws.receive_bytes())
+            ids.append(value['source_frame_id'])
+            self.assertNotIn('_delivery_context',value)
+            await ws.send_json(self.receipt(value))
+        await self.connect(stream)
+        b=self.bridge
+        t=time.monotonic()
+        b.queue.put_nowait(dict(self.packet(1),_delivery_context=('old',t,t)))
+        await self.wait_for(b.queue.empty)
+        b.queue.put_nowait(dict(self.packet(2),_delivery_context=('arm',t-.25,t)))
+        await self.wait_for(lambda:b.rejected==1)
+        self.assertEqual(b.last_failure['reason'],'expired_before_send')
+        b.queue.put_nowait(dict(self.packet(3),_delivery_context=('arm',t,t)))
+        await self.wait_for(lambda:b.sent==1)
+        self.assertEqual(ids,[3])
+
+    async def test_native_rejection_keeps_stream_and_reports_actual_camera_age(self):
+        async def stream(ws):
+            item=json.loads(await ws.receive_bytes())
+            await ws.send_json(dict(self.receipt(item),accepted=False,reason='stale_or_future_source',source_age_ms=222))
+            await ws.send_json(self.receipt(json.loads(await ws.receive_bytes())))
+        await self.connect(stream)
+        b=self.bridge
+        b.queue.put_nowait(self.packet(1))
+        await self.wait_for(lambda:b.rejected==1)
+        self.assertEqual(b.last_delivery['source_age_ms'],222)
+        self.assertEqual(b.last_delivery['reason'],'stale_or_future_source')
+        b.queue.put_nowait(self.packet(2))
+        await self.wait_for(lambda:b.sent==1)
+        self.assertEqual(b.stream_failures,0)
+        self.assertEqual(self.posted,[])
+
+    async def test_websocket_redirect_refused_before_any_key_is_forwarded(self):
+        followed=[]
+        async def redirect(_):
+            raise web.HTTPFound('/elsewhere')
+        async def destination(request):
+            followed.append(request.path)
+            raise web.HTTPForbidden()
+        app=web.Application()
+        app.router.add_get('/api/sidevision/track/observations',redirect)
+        app.router.add_get('/elsewhere',destination)
+        b=self.bridge
+        async with TestServer(app) as server:
+            with patch.object(track_bridge,'STREAM_ORIGIN',str(server.make_url('/')).rstrip('/')):
+                with patch.object(b,'monitor',asyncio.Event().wait):
+                    await b.start()
+                    b.config=dict(CONFIG)
+                    b.pending_disarm=False
+                    b.remote.update(armed=True,session_id='arm',observation_stream=track_bridge.OBSERVATION_STREAM)
+                    await b.prepare_stream()
+                    self.assertIsNone(b.stream)
+                    self.assertEqual(b.stream_failures,1)
+                    self.assertEqual(followed,[])
+                    b.config=None
+
+
 if __name__=='__main__':unittest.main()
