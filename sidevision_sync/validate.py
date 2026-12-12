@@ -28,7 +28,7 @@ def main():
     parser.add_argument('--tmp',type=Path,required=True)
     parser.add_argument('--git-fixtures',type=Path,required=True)
     parser.add_argument('--branch',choices=['sidevision-review','cd210-native-research'],default='sidevision-review')
-    parser.add_argument('--suite',choices=['signals','audio','jetlink','sidevision','branch-picker','maintenance-qr','cd210'])
+    parser.add_argument('--suite',choices=['signals','audio','jetlink','sidevision','branch-picker','maintenance-qr','cd210','model-switch','camera-ingress'])
     args=parser.parse_args()
     root=args.repo.resolve();out=args.out.resolve();tmp=args.tmp.resolve()
     out.mkdir(parents=True,exist_ok=True);tmp.mkdir(parents=True,exist_ok=True)
@@ -51,8 +51,12 @@ def main():
       ('maintenance-qr',ordinary+[str(Path(__file__).with_name('candidate_contracts.py').resolve())],24,0),
     ]
     if args.branch == 'cd210-native-research':
-        suites.append(('cd210',ordinary+[str(Path(__file__).with_name('cd210_contracts.py').resolve())],13,0))
-    elif args.suite == 'cd210':
+        suites.extend([
+            ('cd210',ordinary+[str(Path(__file__).with_name('cd210_contracts.py').resolve())],17,0),
+            ('model-switch',ordinary+['tools/jetlink/test_viewer_model_switch.py'],14,0),
+            ('camera-ingress',ordinary+['tools/sidevision_track'],166,0),
+        ])
+    elif args.suite in ('cd210','model-switch','camera-ingress'):
         raise RuntimeError('CD210 contracts require the CD210 target branch')
     results=[]
     for name,command,minimum,allowed_skip in suites:

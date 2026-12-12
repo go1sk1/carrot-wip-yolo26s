@@ -13,6 +13,13 @@ import pytest
 ROOT = Path(os.environ['SIDEVISION_TARGET_ROOT'])
 BASE = '0c8d77d8f23a95750c3063e2db14c6e9ec237c09'
 MODEL_SHA = '9fcb367ed46e9da9fb73dfbd6c9ebf73a7fc6457dd5bafcb15b5fd96e816bbcc'
+REVIEWED_MODELS = {
+    'cd210-research': MODEL_SHA,
+    'n16': '01effc679eb46d6036ce0302673a87fe2dcfcc95a679daeeb929679e53c3647a',
+    'flip-flop': '35976b11be3904eb78e32f7dc55a6abf8e9433ac5aa391a1998f1e9ce001b199',
+    'light-speed': '6274eb4a3f3eb7ad1ab341d222bbba2ba709b06645dbbd15ac4971d6cb22ab21',
+    'light-speed-2': '909a140019050a9d7f00db22dd4f4085928d2af9474a82244672ddab964f95a8',
+}
 
 
 def load(path, name):
@@ -80,26 +87,36 @@ def test_corrupt_research_choice_defaults_to_cd210(catalogs):
 
 def test_retired_choices_are_rejected_including_boot_state(catalogs):
     _,research,store,clock = catalogs
-    for key in ('n16','light-speed','missing'):
+    for key in ('md-v3','missing','../n16'):
         with pytest.raises(ValueError):research.select(key)
         (store/research.BOOT_SELECTION_FILE).write_text(json.dumps({'boot':clock[0],'selected':key}))
         assert research.effective_id() == 'cd210-research'
         assert research.freeze_boot() == 'cd210-research'
 
 
-def test_only_cd210_is_selectable(catalogs):
+def test_only_reviewed_models_are_selectable_and_cd210_remains_default(catalogs):
     _,research,_,_ = catalogs
-    assert list(research.available()) == ['cd210-research']
-    assert all(v['research_excluded'] for k,v in research.catalog().items() if k!='cd210-research')
+    assert set(research.available()) == set(REVIEWED_MODELS)
+    assert {key:research.model_spec(key)['sha256'] for key in research.available()} == REVIEWED_MODELS
+    assert all(v['research_excluded'] or v.get('retired') for k,v in research.catalog().items() if k not in REVIEWED_MODELS)
+    assert research.DEFAULT == research.freeze_boot() == 'cd210-research'
     assert research.selected()['jetson_only'] is True
     assert research.selected()['egpu'] is None
 
 
-def test_selection_does_not_replace_frozen_boot(catalogs):
-    _,research,store,_ = catalogs
+@pytest.mark.parametrize('key', REVIEWED_MODELS)
+def test_selection_does_not_replace_frozen_boot_and_applies_on_next_boot(catalogs,key):
+    original,research,store,clock = catalogs
+    original.select('n16');original.freeze_boot()
+    rollback = {name:(store/name).read_bytes() for name in ('selection.json','boot-selection.json')}
     research.freeze_boot();old=(store/research.BOOT_SELECTION_FILE).read_bytes()
-    research.select('cd210-research')
+    research.select(key)
     assert (store/research.BOOT_SELECTION_FILE).read_bytes() == old
+    assert research.freeze_boot() == research.effective_id() == 'cd210-research'
+    assert research.preferences()['selected'] == key
+    clock[0] = 'next'
+    assert research.freeze_boot() == research.effective_id() == key
+    assert {name:(store/name).read_bytes() for name in rollback} == rollback
 
 
 @pytest.fixture
@@ -116,11 +133,15 @@ def forbidden(*args,**kwargs):
     raise AssertionError('Original model files must not be deleted')
 
 
-def test_original_models_protected_before_any_file_operation(library,catalogs,monkeypatch):
+def test_boot_pending_and_excluded_models_protected_before_file_operations(library,catalogs,monkeypatch):
     _,research,_,_ = catalogs
+    research.freeze_boot()
+    research.select('n16')
     protected=library.protected_ids()
     monkeypatch.setattr(library,'paths',forbidden)
-    for key in research.catalog():
+    expected = {'cd210-research','n16'} | {k for k,v in research.catalog().items() if v.get('research_excluded')}
+    assert protected == expected
+    for key in expected:
         assert key in protected
         with pytest.raises(ValueError,match='protected'):library._remove_cache(key)
 

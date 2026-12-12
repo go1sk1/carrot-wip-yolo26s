@@ -33,7 +33,9 @@ SPARSE = '''/*
 /msgq_repo/
 /rednose_repo/
 /tinygrad_repo/tinygrad/
+/teleoprtc_repo/teleoprtc/
 /tools/jetlink/
+/tools/sidevision_track/
 /tools/signal_validation/
 /tools/native_cpu/
 /third_party/jetlink/
