@@ -101,6 +101,14 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  await run('updateStatus()');assert.match(e('maintenanceRule').textContent,/설정 업데이트/);record('older stable manager is not falsely labelled with new admission rule');
  update.activation_policy='offroad_or_verified_zero_speed_or_park_disengaged';await run('updateStatus()');assert.match(e('maintenanceRule').textContent,/정차 기준: 속도 0 또는 P단/);record('installed new manager advertises the active rule');
 
+ update.deferred_install_supported=true;update.available=true;await run('updateStatus()');
+ assert.match(e('applyUpdate').textContent,/수동 업데이트/);assert.match(e('maintenanceRule').textContent,/P단/);
+ update.queued={manual:true,version:'v2'};update.operation={action:'update',state:'waiting_vehicle',time:105,error:'주차 대기'};
+ await run('updateStatus()');assert.match(e('updateTitle').textContent,/파일 설치 완료.*자동 전환 대기/);
+ assert(e('applyUpdate').hidden);assert.match(e('updateDetail').textContent,/v2/);
+ update.queued={paused:true,manual:false,version:'v2'};await run('updateStatus()');
+ assert(!e('applyUpdate').hidden);assert.match(e('updateTitle').textContent,/일시 정지/);
+ delete update.queued;delete update.deferred_install_supported;record('download, queued, and disabled auto-install are distinct');
  await show(frame(100,10,[{box:[10,20,300,200],label:'car',confidence:.91}]));
  assert.match(e('screenDetail').textContent,/영상 준비/);assert.match(e('screenObjects').textContent,/car 91%/);record('video details mirror the actual fresh frame');
  clock+=800;run('renderContinuity()');assert.match(e('screenDecision').textContent,/인식 결과 대기/);assert.equal(e('screenObjects').textContent,'');record('video detail labels expire with stale boxes');

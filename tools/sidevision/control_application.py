@@ -72,6 +72,15 @@ def snapshot(remote, elapsed_s, connected):
                 'physical_effect_attributed':False}
     result = copy.deepcopy(value)
     result.update(available=True, physical_effect_attributed=False, session_id=remote.get('session_id'), armed=remote.get('armed') is True)
+    # The event may fall between consecutive polls. Age it from the original
+    # comma sample, with no extension for repeated GETs or reconnects.
+    notice = result.pop('notice', None)
+    if (isinstance(notice, dict) and result['armed'] and result['session_id']
+            and notice.get('session_id') == result['session_id'] and isinstance(notice.get('label'), str)
+            and type(notice.get('age_ms')) in (int, float) and 0 <= notice['age_ms'] < 3000 and 0 <= elapsed_s <= 1.5):
+        age = notice['age_ms'] + elapsed_s * 1000
+        if age < 3000:
+            result['notice'] = {**notice, 'age_ms': age}
     for axis in ('lateral','longitudinal'):
         item = result.setdefault(axis, {})
         sample = item.get('sample') or {}

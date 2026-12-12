@@ -40,6 +40,18 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await self.bridge.close()
         self.folder.cleanup()
 
+    async def test_display_only_confirmation_never_arms_or_changes_observation_delivery(self):
+        self.bridge.request = AsyncMock(side_effect=ValueError('old peer'))
+        self.bridge.display_cutin = (time.monotonic(), 123, 456)
+        await self.bridge.send_cutin_display()
+        self.bridge.request.assert_awaited_once_with('/api/sidevision/track/cutin-display',
+            {'frame':123,'stamp':456}, token=CONFIG['token'], timeout=.2)
+        self.bridge.display_cutin = (time.monotonic()-3, 123, 456)
+        await self.bridge.send_cutin_display()
+        self.assertEqual(self.bridge.request.await_count,1)
+        self.assertFalse(self.bridge.armed())
+        self.assertTrue(self.bridge.queue.empty())
+
     async def test_status_and_default_state_never_expose_key_or_arm(self):
         value = self.bridge.status()
         self.assertTrue(value['paired'])

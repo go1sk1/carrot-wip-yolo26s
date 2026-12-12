@@ -40,7 +40,7 @@ CHANNEL_URL = BASE_URL + 'updates/channel.json'
 MAX_BYTES = 8 << 20
 VERSION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 PLATFORM = {'architecture': 'aarch64', 'l4t': '36.4.7', 'python': '3.10'}
-MANAGER_VERSION = '2026.12.11.mobile11'
+MANAGER_VERSION = '2026.12.13.mobile12'
 MAINTENANCE_URL = 'http://192.168.60.1:7000/api/sidevision/maintenance'
 COMPLETION_POLICY = 'comma-pull-request-jetson-reboot-v1'
 LEGACY_COMPLETION_POLICY = 'comma-pull-jetson-reboot-v1'
@@ -252,6 +252,14 @@ def maintenance_sample(connected=False):
         raise UpdateBlocked('vehicle_state_unavailable', '콤마 차량 상태를 읽을 수 없습니다. USB 연결을 확인하세요.') from error
 
 
+def parked_sample():
+    """Unattended work must not begin at a traffic light or on a lost link."""
+    mode = maintenance_sample(connected=True)
+    if mode not in ('offroad', 'parked_gear'):
+        raise UpdateBlocked('stationary_unconfirmed', 'P단 정차와 주행보조 해제를 기다립니다.')
+    return mode
+
+
 class MaintenanceGate:
     def __init__(self, sample=maintenance_sample, clock=time.monotonic, sleep=time.sleep):
         self.sample, self.clock, self.sleep = sample, clock, sleep
@@ -382,7 +390,7 @@ class Progress:
                 'boot_id':self.boot,'pid':self.pid,'process_identity':self.identity}
             durable(home(self.root)/'progress.json',record);self.last_emit=now
 
-    def finish(self, error=None):
+    def finish(self, error=None, waiting=False, installed=False):
         try:
             now=self.clock();record=read_json(home(self.root)/'progress.json',65536)
             if record.get('id')!=self.run_id:raise RuntimeError('Progress belongs to another operation')
@@ -390,8 +398,12 @@ class Progress:
             record.update(state='failed' if error else 'complete',percent=self.percent if error else 100,
                 elapsed_s=round(elapsed,1),remaining_s=None if error else 0,estimated_total_s=None if error else round(elapsed,1),
                 updated_monotonic=now,label='중단됨' if error else '완료',error=str(error)[:400] if error else None)
+            if waiting:
+                record.update(state='waiting_vehicle', percent=85 if installed else 60,
+                              label='새 버전 파일 설치 완료 · 전환 대기' if installed else '다운로드·서명 확인 완료 · 주차 대기',
+                              remaining_s=None, estimated_total_s=None)
             durable(home(self.root)/'progress.json',record)
-            if not error:
+            if not error and not waiting:
                 self.durations[self.phases[self.index][0]]=max(.05,now-self.phase_started)
                 try:
                     try:history=read_json(home(self.root)/'progress-timing.json',65536)
@@ -564,7 +576,13 @@ def verified_folder(root, version, key=PUBLIC_KEY):
     return target, body
 
 
-def stage(root, envelope, key=PUBLIC_KEY, progress=None):
+def check_imports(root, target):
+    subprocess.run([str(root/'venv/bin/python'), '-B', '-c',
+                    'import tools.sidevision.device_setup, tools.sidevision.wifi_view'],
+                   cwd=target, check=True, timeout=30, capture_output=True)
+
+
+def stage(root, envelope, key=PUBLIC_KEY, progress=None, files_only=False):
     body, files = validate_release(envelope, key)
     requirements = 'tools/sidevision/requirements-live.txt'
     def dependencies(data):
@@ -575,6 +593,8 @@ def stage(root, envelope, key=PUBLIC_KEY, progress=None):
     if target.exists():
         if read_json(target / 'release.json') != envelope: raise ValueError('Release version conflict')
         verified_folder(root, body['version'], key)
+        if not files_only:
+            check_imports(root, target)
         if progress:progress.step('stage',1,1,force=True)
         return body
     temporary = plain(home(root) / 'releases' / ('staging-' + uuid.uuid4().hex)); temporary.mkdir()
@@ -582,10 +602,10 @@ def stage(root, envelope, key=PUBLIC_KEY, progress=None):
         path = temporary / n; path.parent.mkdir(parents=True, exist_ok=True); durable(path, data)
         if progress:progress.step('stage',index,len(files)+1)
     durable(temporary / 'release.json', envelope)
-    # A new interpreter checks imports without constructing engines or cameras.
-    subprocess.run([str(root/'venv/bin/python'), '-B', '-c',
-                    'import tools.sidevision.device_setup, tools.sidevision.wifi_view'],
-                   cwd=temporary, check=True, timeout=30, capture_output=True)
+    # A manual install can populate an inactive version directory at any time.
+    # Run new code only on the activation path after maintenance admission.
+    if not files_only:
+        check_imports(root, temporary)
     temporary.rename(target)
     fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
     try: os.fsync(fd)
@@ -794,16 +814,16 @@ def auto_record(root, phase, message, version=None):
 
 def automatic_status(root):
     result={'enabled':automatic_enabled(root),'supported':True,
-            'phase':'waiting','message':'인터넷 연결 시 다운로드, 콤마 미연결 또는 정차·주행보조 해제 확인 후 적용'}
+            'phase':'waiting','message':'인터넷 연결 시 다운로드 · P단 정차와 주행보조 해제 후 자동 설치 및 재부팅'}
     try:result.update(read_json(home(root)/'auto-status.json',65536))
     except FileNotFoundError:pass
     if not result['enabled']:result.update(phase='disabled',message='자동 업데이트 꺼짐')
     return result
 
 
-def cached_update(root, version=None):
+def cached_update(root, version=None, pinned=None):
     try:
-        item=channel(read_json(home(root)/'channel.json',65536))['release']
+        item=channel(pinned if pinned is not None else read_json(home(root)/'channel.json',65536))['release']
         if version is not None and version!=item['version']:return None
         path=plain(home(root)/'pending-release.json.gz')
         with path.open('rb') as stream:raw=stream.read(MAX_BYTES+1)
@@ -956,7 +976,7 @@ def finish_update(root, retry=False):
             return c
         if not retry and c.get('retry_boot') == current_boot and time.monotonic() < c.get('retry_after', 0):
             return c
-        gate = MaintenanceGate(sample=lambda: maintenance_sample(connected=True))
+        gate = MaintenanceGate(sample=parked_sample)
         try:
             gate()
             if not c.get('comma_command'):
@@ -986,10 +1006,90 @@ def finish_update(root, retry=False):
             return save('waiting', str(error), error=error.code, retry_boot=current_boot, retry_after=time.monotonic()+30)
 
 
+def pending_install(root):
+    """One persistent reservation, bound to the signed channel and installed base."""
+    try:
+        queued = read_json(home(root)/'queued-install.json', 131072)
+    except FileNotFoundError:
+        return None
+    if not queued:
+        return None
+    item = channel(queued['channel'])['release']
+    current = state(root)
+    if (queued.get('schema') != 1 or type(queued.get('manual')) is not bool or
+            item['version'] != queued['version'] or item['sequence'] != queued['sequence']):
+        raise ValueError('Invalid queued installation')
+    if (queued['base'] != current['active'] or item['version'] == current['active']
+            or item['sequence'] < current['highest_sequence'] or current.get('transaction')):
+        return None
+    return queued
+
+
+def queue_update(root, version, *, manual, progress=None):
+    # No car-state check, imports, selection changes, service or power actions.
+    with update_lock(root):
+        current = state(root)
+        if current.get('transaction') or completion_pending(current) or version == current['active']:
+            raise UpdateBlocked('update_in_progress', '설치 버전과 진행 중인 작업을 먼저 확인하세요.')
+        prior = pending_install(root)
+        if prior and prior['manual'] and prior['version'] != version:
+            raise UpdateBlocked('already_queued', '먼저 예약한 업데이트가 있습니다.')
+        envelope = prepare_update(root, version, progress)
+        signed_channel = read_json(home(root)/'channel.json', 65536)
+        item = channel(signed_channel)['release']
+        if version != item['version'] or envelope['body']['sequence'] != item['sequence']:
+            raise ValueError('Channel changed during download')
+        if manual:
+            stage(root,envelope,progress=progress,files_only=True)
+            verified_folder(root,version)
+        queued = {'schema':1, 'manual':manual, 'version':version, 'sequence':item['sequence'],
+                  'channel':signed_channel, 'base':current['active'], 'time':time.time()}
+        durable(home(root)/'queued-install.json', queued)
+        return queued
+
+
+def install_when_parked(root, queued):
+    version = queued['version']
+    automatic = not queued['manual']
+    if automatic and not automatic_enabled(root):
+        return auto_record(root, 'disabled', '자동 업데이트 꺼짐 · 다운로드한 버전 유지', version)
+    try:
+        require_setup_boot(root)
+        parked_sample()
+        auto_record(root,'applying','다운로드 완료 · 주차 상태 재확인 후 설치 중',version)
+        progress = Progress(root,'update')
+        try:
+            progress.step('verify',force=True)
+            result = apply(root,version,progress=progress,automatic=automatic,queued=queued)
+            progress.finish()
+        except BaseException as error:
+            progress.finish(error,waiting=isinstance(error,UpdateBlocked))
+            raise
+        return auto_record(root,'completion_pending','설치 완료 · 재부팅 대기',result['active'])
+    except UpdateBlocked as error:
+        if pending_install(root) is not None and error.code != 'incompatible_previous_version':
+            ready = '새 버전 파일 설치 완료' if queued['manual'] else '다운로드 완료'
+            return auto_record(root,'waiting_vehicle',ready+' · P단 정차 및 주행보조 해제 대기',version)
+        failure = error
+    except PermissionError:
+        raise
+    except Exception as error:
+        failure = error
+    action_error(root,'update',failure)
+    hold_automatic(root,queued['sequence'],version,'application_failed')
+    durable(home(root)/'queued-install.json', {})
+    return auto_record(root,'review_required','설치가 중단되었습니다. 상태를 확인하고 다시 시도하세요.',version)
+
+
 def auto_tick(root):
     completion = finish_update(root)
     if completion and completion['stage'] != 'complete':
         return auto_record(root, 'completion_pending', completion['message'], completion['version'])
+    queued = pending_install(root)
+    if queued is not None:
+        # An explicit one-off reservation survives viewer exit, offline operation
+        # and worker restarts without enabling automatic future downloads.
+        return install_when_parked(root, queued)
     if not automatic_enabled(root):return auto_record(root,'disabled','자동 업데이트 꺼짐')
     current=state(root)
     if current.get('transaction'):
@@ -1017,40 +1117,17 @@ def auto_tick(root):
         return auto_record(root,'review_required','실패·복구한 버전의 자동 재설치를 보류합니다. 수동 재시도 또는 다음 버전을 기다립니다.',item['version'])
     auto_record(root,'downloading','업데이트 다운로드·서명 확인 중',item['version'])
     try:
-        prepare_update(root,item['version'])
+        queued = queue_update(root,item['version'],manual=False)
     except (urllib.error.URLError,TimeoutError):
         return auto_record(root,'waiting_internet','다운로드 대기 · 인터넷 연결 후 자동 재시도합니다.',item['version'])
-    attempt_started=False
-    try:
-        require_setup_boot(root)
-        maintenance_sample()  # Cheap preflight, before progress/service work.
-        auto_record(root,'applying','다운로드 완료 · 업데이트 가능 상태 확인 후 적용 중',item['version'])
-        progress=Progress(root,'update')
-        durable(home(root)/'operation.json',{'action':'update','automatic':True,'state':'running','time':time.time()})
-        attempt_started=True
-        try:
-            result=apply(root,item['version'],progress=progress,automatic=True)
-            progress.finish()
-        except BaseException as error:
-            progress.finish(error);raise
-        durable(home(root)/'operation.json',{'action':'update','automatic':True,'state':'complete','time':time.time()})
-        return auto_record(root,'complete','자동 업데이트 완료',result['active'])
-    except UpdateBlocked as error:
-        if attempt_started:action_error(root,'update',error)
-        return auto_record(root,'waiting_vehicle','다운로드 완료 · '+str(error)+' 상태가 확인되면 자동 재시도합니다.',item['version'])
-    except PermissionError:
-        raise
-    except Exception as error:
-        action_error(root,'update',error)
-        hold_automatic(root,item['sequence'],item['version'],'application_failed')
-        return auto_record(root,'review_required','적용 오류로 이 버전의 자동 재시도를 중단했습니다. 기존 버전·진단을 확인하세요.',item['version'])
+    return install_when_parked(root, queued)
 
 
 def status(root):
     value = state(root); active = selected(root)
     result = {'installed': active, 'available': False, 'version': None, 'notes': '',
               'manager_version': MANAGER_VERSION, 'activation_policy': 'offroad_or_verified_zero_speed_or_park_disengaged',
-              'standalone_updates_supported': True,
+              'standalone_updates_supported': False, 'deferred_install_supported': True,
               'rollback_available': bool(value.get('previous')), 'updating': updater_running(root),
               'progress_supported': True, 'progress': progress_status(root), 'automatic': automatic_status(root)}
     try:
@@ -1069,7 +1146,15 @@ def status(root):
         result['operation'] = {'action':'update', 'state':'pending_completion', 'error':c['message'], 'time':c['time']}
         result['progress'] = {**(result['progress'] or {}), 'action':'update', 'state':'pending_completion',
                               'percent':99, 'label':c['message'], 'remaining_s':None, 'estimated_total_s':None}
-    elif c and c['stage'] == 'complete' and result['progress']:
+    elif (queued := pending_install(root)) is not None and not result['updating']:
+        paused = not queued['manual'] and not automatic_enabled(root)
+        message = ('새 버전 파일 설치 완료 · 주차 후 자동으로 전환하고 젯슨을 재부팅합니다.' if queued['manual'] else
+                   '자동 설치 일시 정지 · 자동 업데이트를 켜거나 수동 업데이트를 누르세요.' if paused else
+                   '다운로드·서명 확인 완료 · P단 정차와 주행보조 해제 후 자동 설치하고 젯슨을 재부팅합니다.')
+        result['queued'] = {'version':queued['version'], 'manual':queued['manual'], 'paused':paused}
+        result['operation'] = {'action':'update','state':'waiting_vehicle','error':message,'time':queued['time']}
+        result['progress'] = {'action':'update', 'state':'waiting_vehicle', 'label':message, 'percent':85 if queued['manual'] else 60}
+    elif c and c['stage'] == 'complete' and result['progress'] and result['progress'].get('state') == 'complete':
         result['progress'].update(state='complete', percent=100, label='완료')
     return result
 
@@ -1082,7 +1167,7 @@ def require_setup_boot(root):
             raise UpdateBlocked('setup_reboot_required', '최초 설정을 마치려면 먼저 이 화면에서 젯슨을 재부팅하세요.')
 
 
-def apply(root, version=None, archive=None, rollback=False, progress=None, automatic=False):
+def apply(root, version=None, archive=None, rollback=False, progress=None, automatic=False, queued=None):
     if os.geteuid() != 0: raise PermissionError('관리자 업데이트 서비스가 필요합니다.')
     if os.uname().machine != PLATFORM['architecture'] or '# R36 (release), REVISION: 4.7' not in Path('/etc/nv_tegra_release').read_text():
         raise ValueError('Unsupported Jetson runtime')
@@ -1091,13 +1176,20 @@ def apply(root, version=None, archive=None, rollback=False, progress=None, autom
         if completion_pending(state(root)):
             raise UpdateBlocked('completion_required', '콤마 Git Pull과 젯슨 재부팅을 먼저 완료해야 합니다.')
         if not rollback:
-            envelope=prepare_update(root,version,progress) if archive is None else read_json(archive)
+            if queued is not None:
+                if pending_install(root) != queued or queued['version'] != version:
+                    raise ValueError('Queued update changed')
+                envelope = cached_update(root, version, pinned=queued['channel'])
+                if envelope is None:
+                    raise ValueError('Queued release failed integrity check')
+            else:
+                envelope=prepare_update(root,version,progress) if archive is None else read_json(archive)
             if progress:progress.step('verify',force=True)
             body,_=validate_release(envelope)
             if body['sequence']<state(root)['highest_sequence']:raise ValueError('Use explicit rollback for an older release')
         # Update progress starts with download; rollback retains admission first.
         if progress:progress.step('admission',force=True)
-        admission=MaintenanceGate()
+        admission=MaintenanceGate(sample=parked_sample) if queued is not None else MaintenanceGate()
         if automatic and not automatic_enabled(root):
             raise UpdateBlocked('automatic_disabled','자동 업데이트가 꺼졌습니다.')
         def gate():
@@ -1121,6 +1213,8 @@ def apply(root, version=None, archive=None, rollback=False, progress=None, autom
             raise UpdateBlocked('automatic_disabled','자동 업데이트가 꺼졌습니다.')
         # A crash or failed health check must never create an automatic restart loop.
         hold_automatic(root,max(sequence,state(root)['highest_sequence']),target,'rollback' if rollback else 'activation_started')
+        # Consume before activation, so a crash or a rollback cannot rearm it.
+        durable(home(root)/'queued-install.json', {})
         if progress:progress.step('activate',force=True)
         result=activate(root,target,sequence,lambda:restart_check(root,active,gate,progress=progress),check=gate)
         if progress:progress.step('finalize',force=True)
@@ -1184,12 +1278,14 @@ async def serve(root):
         if not stat.S_ISSOCK(socket.lstat().st_mode): raise ValueError('Unexpected worker socket path')
         socket.unlink()  # A stale socket owned by this singleton service, never a data file.
     task = None
+    automatic_halted = False
     async def launch(action, version=None):
         nonlocal task
         if task and not task.done(): raise RuntimeError('업데이트 작업이 진행 중입니다.')
         command = [str(root/'venv/bin/python'), '-B', str(home(root)/'app_updater.py'), action]
         if version: command += ['--version', version]
         async def job():
+            nonlocal automatic_halted
             log = home(root)/('automatic-latest.log' if action=='auto' else 'job-'+str(time.time_ns())+'.log')
             started = time.time()
             if action!='auto':durable(home(root)/'operation.json', {'action': action, 'state': 'running', 'time': started})
@@ -1206,7 +1302,9 @@ async def serve(root):
                         'error_code': 'worker_interrupted', 'error': '업데이트 작업이 중단됐습니다. 다시 시도해 주세요.',
                         'time': time.time(), 'log': log.name})
             else:
-                durable(home(root)/'operation.json', {'action': action, 'state': 'complete', 'time': time.time()})
+                if action == 'update':
+                    automatic_halted = False
+                durable(home(root)/'operation.json', {'action': action, 'state': 'waiting_vehicle' if action == 'update' else 'complete', 'time': time.time()})
         task = asyncio.create_task(job())
     async def handle(reader, writer):
         try:
@@ -1228,15 +1326,16 @@ async def serve(root):
     server = await asyncio.start_unix_server(handle, path=str(socket), limit=4097)
     os.chown(socket, 0, pwd.getpwnam('jetlink').pw_gid); os.chmod(socket, 0o660)
     async def periodic():
+        nonlocal automatic_halted
         await asyncio.sleep(15)
         while True:
-            if not (task and not task.done()) and not updater_running(root):
+            if not automatic_halted and not (task and not task.done()) and not updater_running(root):
                 await launch('auto')
                 try:await task
                 except Exception:
-                    # Permission/verification/unexpected failures stop this worker's
-                    # automatic loop. Manual diagnosis remains available.
-                    return
+                    # Do not retry a failed automatic operation. A subsequent
+                    # explicit reservation must still be able to finish.
+                    automatic_halted = True
             await asyncio.sleep(15)
     periodic_task = asyncio.create_task(periodic())
     try:
@@ -1321,6 +1420,11 @@ def main():
         elif args.action == 'auto': result = auto_tick(root)
         elif args.action == 'finish': result = finish_update(root, retry=True)
         elif args.action == 'install': result = install(root, Path(__file__), args.archive)
+        elif args.action == 'update' and args.archive is None:
+            progress = Progress(root,'update')
+            queue_update(root,args.version,manual=True,progress=progress)
+            progress.finish(waiting=True, installed=True)
+            result = {'state':'waiting_vehicle','version':args.version}
         else:
             progress=Progress(root,args.action)
             result = apply(root, args.version, args.archive, args.action == 'rollback',progress=progress)

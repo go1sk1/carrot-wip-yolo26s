@@ -235,5 +235,97 @@ class CommandDeliveryTests(unittest.TestCase):
         with self.assertRaises(app.UpdateBlocked):self.deliver(self.c,ok=False)
 
 
+class DeferredInstallTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.home = self.root/'app-updater'
+        self.home.mkdir()
+        (self.root/'sessions').mkdir()
+        app.durable(self.home/'selection.json', {'active':'v1','highest_sequence':1,'completion':{'stage':'complete'}})
+        self.channel = {'release':{'sequence':2, 'version':'v2', 'url':'test', 'bytes':3, 'sha256':app.digest(b'new')}}
+        self.sample = Mock(side_effect=app.UpdateBlocked('vehicle_moving','moving'))
+        self.fetch = Mock(side_effect=lambda url,*a,**kw: b'new' if url == 'test' else app.canonical(self.channel))
+        self.apply = Mock(return_value={'active':'v2'})
+        self.stage = Mock()
+        for context in (
+            patch.object(app, 'maintenance_sample', self.sample),
+            patch.object(app, 'fetch', self.fetch),
+            patch.object(app, 'channel', lambda obj:obj),
+            patch.object(app, 'decode_release', return_value={'body':{'version':'v2','sequence':2}}),
+            patch.object(app, 'validate_release', side_effect=lambda obj:(obj['body'],{})),
+            patch.object(app, 'apply', self.apply),
+            patch.object(app, 'stage', self.stage),
+            patch.object(app, 'verified_folder'),
+        ):
+            context.start(); self.addCleanup(context.stop)
+
+    def test_manual_offline_install_survives_restart_and_auto_preference(self):
+        app.durable(self.root/'sessions/app-auto-policy.json', {'schema':1,'enabled':False})
+        queued = app.queue_update(self.root,'v2',manual=True)
+        self.assertEqual((self.home/'pending-release.json.gz').read_bytes(),b'new')
+        self.sample.assert_not_called()
+        self.stage.assert_called_once()
+        self.assertTrue(self.stage.call_args.kwargs['files_only'])
+        self.assertEqual(app.status(self.root)['progress']['percent'],85)
+        self.fetch.side_effect = AssertionError('No network needed')
+        for code in ('vehicle_moving','assistance_engaged','vehicle_state_unavailable','stale_vehicle_state'):
+            self.sample.side_effect = app.UpdateBlocked(code,code)
+            self.assertEqual(app.auto_tick(self.root)['phase'],'waiting_vehicle')
+            self.assertEqual(app.status(self.root)['operation']['state'],'waiting_vehicle')
+            self.assertTrue(app.status(self.root)['queued']['manual'])
+            self.assertEqual(app.pending_install(self.root),queued)
+        self.sample.side_effect = None
+        self.sample.return_value = 'stationary_speed'
+        self.assertEqual(app.auto_tick(self.root)['phase'],'waiting_vehicle')
+        self.apply.assert_not_called()
+        self.sample.return_value = 'parked_gear'
+        self.assertEqual(app.auto_tick(self.root)['phase'],'completion_pending')
+        self.apply.assert_called_once()
+        self.assertFalse(self.apply.call_args.kwargs['automatic'])
+        self.sample.assert_called_with(connected=True)
+
+    def test_automatic_download_pauses_and_resumes_without_new_download(self):
+        self.assertEqual(app.auto_tick(self.root)['phase'],'waiting_vehicle')
+        self.stage.assert_not_called()
+        self.assertFalse(app.pending_install(self.root)['manual'])
+        self.fetch.side_effect = AssertionError('No repeated download')
+        self.sample.side_effect = None
+        self.sample.return_value = 'offroad'
+        app.durable(self.root/'sessions/app-auto-policy.json', {'schema':1,'enabled':False})
+        self.assertEqual(app.auto_tick(self.root)['phase'],'disabled')
+        self.assertTrue(app.status(self.root)['queued']['paused'])
+        self.apply.assert_not_called()
+        app.durable(self.root/'sessions/app-auto-policy.json', {'schema':1,'enabled':True})
+        self.assertEqual(app.auto_tick(self.root)['phase'],'completion_pending')
+        self.assertTrue(self.apply.call_args.kwargs['automatic'])
+
+    def test_never_reserve_or_install_bad_download(self):
+        self.channel['release']['sha256'] = app.digest(b'bad')
+        with self.assertRaises(ValueError):
+            app.queue_update(self.root,'v2',manual=True)
+        self.assertIsNone(app.pending_install(self.root))
+        self.apply.assert_not_called()
+
+    def test_pinned_cache_detects_tampering_and_wrong_base(self):
+        queued = app.queue_update(self.root,'v2',manual=True)
+        app.durable(self.home/'channel.json',{'release':{'sequence':3,'version':'v3'}})
+        self.assertIsNotNone(app.cached_update(self.root,'v2',pinned=queued['channel']))
+        app.durable(self.home/'pending-release.json.gz',b'bad')
+        self.assertIsNone(app.cached_update(self.root,'v2',pinned=queued['channel']))
+        app.durable(self.home/'selection.json',{'active':'v3','highest_sequence':3})
+        self.assertIsNone(app.pending_install(self.root))
+
+    def test_stop_in_drive_does_not_authorize_reboot_or_git(self):
+        self.sample.side_effect = None
+        self.sample.return_value = 'stationary_speed'
+        app.durable(self.home/'selection.json',{'active':'v1','completion':app.new_completion('v1')})
+        with patch.object(app,'comma_update') as send, patch.object(app.subprocess,'run') as power:
+            self.assertEqual(app.finish_update(self.root)['stage'],'waiting')
+            send.assert_not_called()
+            power.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

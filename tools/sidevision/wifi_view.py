@@ -390,6 +390,9 @@ def main():
                         executor,self.cutin.observe,record,masks,epoch)
                     if item is not None and self.cutin.enabled and epoch==self.cutin.epoch:
                         record={**record,'cutin_observation':item}
+                        if item.get('confirmed_frame') == record.get('index') and item.get('session') == record.get('session'):
+                            self.track_bridge.display_cutin = (item['confirmed_s'],record.get('source_frame_id'),
+                                                              record.get('source_timestamp_eof_ns'))
                 except Exception:
                     self.cutin.set_enabled(False)
                     logging.exception('Lane entry observation disabled; existing viewer continues')

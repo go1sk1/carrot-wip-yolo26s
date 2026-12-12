@@ -33,6 +33,17 @@ def remote():
 
 
 class ApplicationTests(unittest.TestCase):
+    def test_notice_is_aged_from_change_and_never_crosses_sessions(self):
+        value=remote()
+        value['application']['notice']={'session_id':'session-a','label':'YOLO 조향 반영','age_ms':2200}
+        self.assertEqual(snapshot(value,.5,True)['notice']['age_ms'],2700)
+        self.assertNotIn('notice',snapshot(value,.8,True))
+        self.assertNotIn('notice',snapshot(value,0,False))
+        value['session_id']='new'
+        self.assertNotIn('notice',snapshot(value,0,True))
+        value.update(armed=False,session_id='session-a')
+        self.assertNotIn('notice',snapshot(value,0,True))
+
     def test_no_telemetry_is_unknown_and_does_not_invent_zero_intervention(self):
         self.assertFalse(snapshot({},0.,True)['available'])
         value=snapshot(remote(),0.,False)

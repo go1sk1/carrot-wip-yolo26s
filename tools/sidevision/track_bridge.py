@@ -270,6 +270,7 @@ class TrackBridge:
     self.timing_history = deque(maxlen=120)
     self.recent_failures = deque(maxlen=12)
     self.last_application_key = None
+    self.display_cutin = None
     self.stream, self.stream_epoch = None, None
     self.stream_activity = 0.
     self.arrivals = ArrivalWindow()
@@ -425,6 +426,20 @@ class TrackBridge:
     self.arrivals = ArrivalWindow()
     self.stream_activity = time.monotonic()
 
+  async def send_cutin_display(self):
+    # Optional independent observation, isolated from control and its transport.
+    item, self.display_cutin = self.display_cutin, None
+    if item is None or self.args.simulation or not self.paired():
+      return
+    when, frame, stamp = item
+    if type(frame) is not int or type(stamp) is not int or not 0 <= time.monotonic()-when <= 1.2:
+      return
+    try:
+      await self.request('/api/sidevision/track/cutin-display', {'frame':frame, 'stamp':stamp},
+                         token=self.config['token'], timeout=.2)
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
+      pass  # A missing display endpoint must never affect arming or delivery.
+
   async def monitor(self):
     while True:
       try:
@@ -445,6 +460,7 @@ class TrackBridge:
             self.clear_queue()
         await self.automatic_step()
         await self.prepare_stream()
+        await self.send_cutin_display()
       except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
         self.pending_disarm = True
         self.remote = {}

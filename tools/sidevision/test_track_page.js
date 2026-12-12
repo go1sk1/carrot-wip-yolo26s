@@ -41,6 +41,21 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id),check=s=>checks.push(
  check('manual session has no countdown and remains distinct from a correction request');
  track={...track,control_request:true,lateral_request:true,longitudinal_request:true};await run('trackStatus()');
  assert.match(e('trackBadge').textContent,/보정 요청 중/);assert.match(e('trackStatus').textContent,/조향·감속/);check('fresh comma request status labels both axes');
+ run("hasImage=true;networkConnected=true;lastImageAt=100;lastFrameKey='camera:123'");
+ assert(e('targetNotice').hidden);
+ const application={schema:'sidevision-control-application-v1',available:true,armed:true,session_id:'epoch'};
+ track={...track,session_id:'epoch',application};
+ for(const label of ['YOLO 조향·감속 반영','YOLO 조향·가속 반영','YOLO 조향 반영','YOLO 가속 반영','YOLO 감속 반영','YOLO 조향·가속 완화 반영','끼어들기 감지','끼어들기 감속 반영']){
+  application.notice={session_id:'epoch',label,age_ms:2350};await run('trackStatus()');
+  assert.equal(e('targetNotice').textContent,label);assert(e('objectTitle').hidden);
+  assert.equal(e('targetNotice').dataset.kind,label==='끼어들기 감지'?'detection':'applied');
+  run('renderTargetNotice(750)');assert(e('targetNotice').hidden);assert(!e('objectTitle').hidden);
+ }
+ application.notice.session_id='wrong';await run('trackStatus()');assert(e('targetNotice').hidden);
+ run("cutinEnabled=true;recognitionUntil=550;overlayRecord={arrived:100,age:0,frame:{session:'camera',cutin_observation:{session:'camera',confirmed_s:12}}};renderTargetNotice(100)");
+ assert.equal(e('targetNotice').textContent,'끼어들기 감지');
+ run("lastFrameKey='new:1';renderTargetNotice(200)");assert(e('targetNotice').hidden);
+ check('confirmed changes use the object pane only, expire and never cross sessions');
  await run("trackAction('disarm')");assert.deepEqual(posts.at(-1),{url:'/api/track',data:{action:'disarm'}});
  assert.match(e('trackBadge').textContent,/꺼짐/);check('stop is an explicit fixed command');
  disconnected=true;await run('trackStatus()');assert(e('trackArm').disabled);assert.match(e('trackBadge').textContent,/꺼짐/);check('lost status cannot claim an active session');
