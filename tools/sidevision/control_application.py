@@ -9,6 +9,20 @@ SCHEMA = 'sidevision-control-application-v1'
 MAX_AGE_MS = 750.
 
 
+def source_path_snapshot(value):
+    """Bounded native readiness diagnostics; never used to authorize control."""
+    if not isinstance(value, dict) or type(value.get('ready')) is not bool:
+        return None
+    counts = ('input_points', 'forward_points', 'discarded_initial_points')
+    distances = ('first_x_m', 'last_x_m')
+    if (any(type(value.get(k)) is not int or not 0 <= value[k] <= 33 for k in counts)
+        or value['input_points'] != 33 or not 1 <= value['forward_points']
+        or value['forward_points']+value['discarded_initial_points'] > 33
+        or any(type(value.get(k)) not in (int, float) or not math.isfinite(value[k]) or abs(value[k]) > 10000 for k in distances)):
+        return None
+    return {k:value[k] for k in ('ready', *counts, *distances)}
+
+
 def input_snapshot(delivery, session_id, now, *, connected, armed):
     result = {'fresh':False, 'reason':'observation_unavailable' if armed else 'session_not_armed',
               'source_age_ms':None, 'freshness_limit_ms':200}
@@ -25,6 +39,9 @@ def input_snapshot(delivery, session_id, now, *, connected, armed):
     age = delivery.get('source_age_ms')
     if type(age) in (int,float) and math.isfinite(age) and -5000 <= age <= 60000:
         result['source_age_ms'] = age
+    path = source_path_snapshot(delivery.get('source_path'))
+    if path is not None:
+        result['source_path'] = path
     return result
 
 

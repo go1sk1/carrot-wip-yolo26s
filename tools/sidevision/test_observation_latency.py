@@ -19,6 +19,14 @@ from .test_track_bridge import CONFIG
 
 
 class SourceTests(unittest.TestCase):
+    def test_path_readiness_metadata_is_bounded_and_not_a_control_permission(self):
+        path={'ready':False,'input_points':33,'forward_points':1,'discarded_initial_points':0,'first_x_m':0.,'last_x_m':0.}
+        self.assertEqual(control_application.source_path_snapshot(path),path)
+        for bad in (None,{},dict(path,ready=1),dict(path,forward_points=34),dict(path,first_x_m=float('nan')),
+                    dict(path,discarded_initial_points=33),dict(path,input_points=True)):
+            self.assertIsNone(control_application.source_path_snapshot(bad))
+        self.assertNotIn('extra',control_application.source_path_snapshot(dict(path,extra='untrusted')))
+
     def test_source_timestamp_survives_legacy_packet_reordering_and_rtp_wrap(self):
         sync=live_protocol.FrameSync()
         packet=struct.pack('>4sIIQ',b'CVF2',321,0xfffffff0,1234567890)
@@ -90,6 +98,36 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
 class DeliveryTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp=bridge_fixtures.BridgeTests.asyncSetUp
     asyncTearDown=bridge_fixtures.BridgeTests.asyncTearDown
+
+    async def test_received_waiting_path_is_not_counted_as_rejected(self):
+        self.bridge.pending_disarm=False
+        self.bridge.remote.update(armed=True,session_id='a')
+        path={'ready':False,'input_points':33,'forward_points':1,'discarded_initial_points':0,'first_x_m':0.,'last_x_m':0.}
+        async def receive(request):
+            await request.json()
+            return web.json_response({'accepted':True,'reason':'source_path_waiting','source_age_ms':120.,'source_path':path})
+        app=web.Application();app.router.add_post('/api/sidevision/track/observation',receive)
+        async with TestServer(app) as server, aiohttp.ClientSession() as http:
+            self.bridge.http=http
+            with patch.object(track_bridge,'ORIGIN',str(server.make_url('/')).rstrip('/')):
+                task=asyncio.create_task(self.bridge.send())
+                try:
+                    self.bridge.queue.put_nowait({'source_frame_id':10,'source_timestamp_eof_ns':12345,'session':'source'})
+                    for _ in range(100):
+                        if self.bridge.last_delivery:break
+                        await asyncio.sleep(.005)
+                    value=self.bridge.status()
+                    self.assertEqual(value['sent'],1)
+                    self.assertEqual(value['rejected'],0)
+                    self.assertEqual(value['rejection_reasons'],{})
+                    self.assertTrue(value['application']['input']['accepted'])
+                    self.assertEqual(value['application']['input']['reason'],'source_path_waiting')
+                    self.assertEqual(value['application']['input']['source_path'],path)
+                    self.assertEqual(value['recent_deliveries'][-1]['source_path'],path)
+                    self.assertFalse(value['control_request'])
+                finally:
+                    task.cancel();await asyncio.gather(task,return_exceptions=True)
+            self.bridge.http=None
 
     async def test_http_rejection_reason_and_camera_age_reach_the_viewer(self):
         self.bridge.pending_disarm=False
