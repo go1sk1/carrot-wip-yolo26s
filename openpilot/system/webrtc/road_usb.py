@@ -1,0 +1,130 @@
+"""On-demand, read-only road preview for the connected Jetson camera owner."""
+import asyncio
+import hmac
+import struct
+import time
+
+from aiohttp import WSMsgType, web
+
+from openpilot.common.sidevision_viewer import is_usb_peer
+
+HEADER = struct.Struct(">4sIQHH")
+# Integer decimation of the complete NV12 field. Keep Y and interleaved
+# chroma aligned, never include DMA padding, and bound USB traffic to <8 MB/s
+# at the camera's 20 Hz. No additional VIDC session, JPEG or software H.264.
+STEPS = {(1344, 760): 2, (1928, 1208): 3, (2688, 1520): 4}
+
+
+def boot_ns():
+  return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+
+
+def pack_road(frame, frame_id, eof):
+  import numpy as np
+  width, height, stride, offset = frame.width, frame.height, frame.stride, frame.uv_offset
+  step = STEPS.get((width, height))
+  if not step or stride < width or stride % 2 or offset < height * stride:
+    raise ValueError("unsupported_layout")
+  if frame.frame_id != frame_id or eof <= 0 or not 0 <= boot_ns() - eof <= 100_000_000:
+    return None
+  w, h = (width // step) & ~1, (height // step) & ~1
+  # Centre samples in the source grid, including the two spare pixels
+  # when the requested luma dimensions must be rounded down to even.
+  x, y = (width - (w - 1) * step) // 2, (height - (h - 1) * step) // 2
+  raw = frame.data
+  luma = np.ndarray((h, w), dtype=np.uint8, buffer=raw, offset=y * stride + x, strides=(step * stride, step))
+  uv = np.ndarray((h // 2, w // 2), dtype=np.uint16, buffer=raw,
+                  offset=offset + (y // 2) * stride + (x & ~1), strides=(step * stride, 2 * step))
+  packet = HEADER.pack(b"CVN1", frame_id, eof, w, h) + luma.copy().tobytes() + uv.copy().tobytes()
+  # The camera ring may wrap while the copy releases the GIL.
+  if frame.frame_id != frame_id or not 0 <= boot_ns() - eof <= 100_000_000:
+    return None
+  return packet
+
+
+def road_client():
+  from msgq.visionipc import VisionIpcClient, VisionStreamType
+  return VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_ROAD, True)
+
+
+def authorized(streams, session):
+  from openpilot.system.webrtc import webrtcd
+  params = webrtcd._carrot_vision_params
+  return (webrtcd._carrot_vision_mode and params is not None and streams.get(session.identifier) is session
+          and session.uses_road_camera and session.stream.peer_connection.connectionState == "connected"
+          and params.get_bool("IsOnroad") and not params.get_bool("IsOffroad")
+          and params.get_bool("CarrotVisionEnabled") and params.get_bool("CarrotVisionActive"))
+
+
+async def next_frame(client, previous):
+  until = time.monotonic() + 1.
+  while time.monotonic() < until:
+    if not client.is_connected() and not client.connect(False):
+      await asyncio.sleep(.05)
+      continue
+    frame = client.recv(timeout_ms=0)
+    if frame is not None and client.timestamp_eof > previous:
+      packet = pack_road(frame, client.frame_id, client.timestamp_eof)
+      if packet is not None:
+        return packet
+    await asyncio.sleep(.005)
+  raise TimeoutError("no_fresh_road_frame")
+
+
+async def sender_snapshot(owner):
+  # The viewer alone cannot distinguish a silent encoder from lost RTP.
+  # Record just the road track counters at the instant recovery starts.
+  values = {"rtp_sent": None}
+  for track in owner._video_tracks:
+    if track._source_name == "livestreamRoadEncodeData":
+      values.update(recv_calls=track.recv_calls, encoded_frames=track.encoded_frames, source_errors=track.source_errors)
+  try:
+    reports = await asyncio.wait_for(owner.stream.peer_connection.getStats(), .15)
+    values["rtp_sent"] = sum(r.packetsSent for r in reports.values() if r.type == "outbound-rtp" and r.kind == "video")
+  except Exception:
+    pass  # Diagnostic failure must not disable recovery.
+  return values
+
+
+async def road_usb(request: web.Request):
+  local = request.transport.get_extra_info("sockname") if request.transport else None
+  key = request.headers.get("X-Road-Session", "")
+  if ("Origin" in request.headers or not is_usb_peer(request.remote, local[0] if local else None)
+      or len(key) != 32 or not key.isascii()):
+    raise web.HTTPForbidden()
+  streams = request.app["streams"]
+  owner = next((s for s in streams.values() if hmac.compare_digest(key, getattr(s, "road_usb_key", ""))), None)
+  if owner is None or not authorized(streams, owner):
+    raise web.HTTPForbidden()
+  if getattr(owner, "road_usb_open", False):
+    raise web.HTTPConflict()
+
+  owner.road_usb_open = True
+  ws = web.WebSocketResponse(max_msg_size=32, compress=False)
+  try:
+    counters = await sender_snapshot(owner)
+    await ws.prepare(request)
+    await ws.send_json(counters)
+    client = road_client()
+    previous = 0
+    # One request per frame. A slow receiver cannot build a send queue.
+    while True:
+      msg = await ws.receive(timeout=2.)
+      if msg.type != WSMsgType.BINARY or msg.data != b"next" or not authorized(streams, owner):
+        break
+      try:
+        packet = await next_frame(client, previous)
+      except (TimeoutError, ValueError) as exc:
+        await ws.send_str("camera_timeout" if isinstance(exc, TimeoutError) else "camera_layout")
+        break
+      if not authorized(streams, owner):
+        break
+      previous = client.timestamp_eof
+      await asyncio.wait_for(ws.send_bytes(packet), .15)
+  except (TimeoutError, ConnectionError):
+    pass
+  finally:
+    owner.road_usb_open = False
+    if ws.prepared:
+      await ws.close()
+  return ws

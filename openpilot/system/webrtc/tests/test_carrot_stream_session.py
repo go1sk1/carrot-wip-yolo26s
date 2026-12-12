@@ -60,6 +60,7 @@ class TestCarrotStreamSession:
   def _stream_session(mocker, identifier: str):
     session = mocker.Mock()
     session.identifier = identifier
+    session._carrot_disconnected_monotonic = None
     session.uses_road_camera = True
     session.get_answer = mocker.AsyncMock(return_value=SimpleNamespace(sdp="answer", type="answer"))
     session.stop = mocker.AsyncMock()
@@ -89,6 +90,23 @@ class TestCarrotStreamSession:
     session._carrot_cleanup_complete = False
     session.stream_dict = {identifier: session}
     return session
+
+  @pytest.mark.parametrize("changes", [
+    {}, {"road_usb": None}, {"takeover": True}, {"client_id": "browser"}, {"device_id": "other"},
+    {"carrot_state": False}, {"bridge_services_in": ["carState"]}, {"cameras": ["driver"]},
+  ])
+  def test_road_usb_requires_an_opted_in_jetson_road_session(self, mocker, changes):
+    request = self._stream_request(mocker, {}, client_id="sidevision-observer", device_id="sidevision-jetson")
+    request.json.return_value.update({"road_usb": "nv12-v1", "carrot_state": True, **changes})
+    owner = self._stream_session(mocker, "test")
+    mocker.patch.object(carrot_session, "CarrotStreamSession", return_value=owner)
+    response = self.loop.run_until_complete(carrot_session.get_stream(request))
+    result = json.loads(response.text)
+    if changes:
+      assert result == {"sdp": "answer", "type": "answer"}
+    else:
+      assert len(result["road_usb"]) == 32
+      assert result["road_usb"] == owner.road_usb_key
 
   def test_rejects_foreign_road_session_without_takeover(self, mocker):
     owner = self._stream_session(mocker, "owner")

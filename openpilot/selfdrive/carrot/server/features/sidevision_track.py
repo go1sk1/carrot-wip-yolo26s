@@ -3,7 +3,6 @@ import asyncio
 from concurrent.futures import Future
 from contextlib import suppress
 import hmac
-from ipaddress import IPv4Address
 import json
 import math
 import re
@@ -12,7 +11,7 @@ import time
 
 from aiohttp import WSMsgType, web
 
-from openpilot.common.sidevision_viewer import USB_NETWORK
+from openpilot.common.sidevision_viewer import is_usb_peer
 from openpilot.selfdrive.modeld.sidevision_track.ingress import Ingress
 from openpilot.selfdrive.modeld.sidevision_track.application import ApplicationCache
 from openpilot.selfdrive.modeld.sidevision_track.automatic import AutomaticAdmission
@@ -56,15 +55,6 @@ async def refresh_sources(ingress, packet):
     if not missing or any(rows and next(reversed(rows)) > fid for rows in missing):
       return  # A skipped source frame is never substituted with a nearby one.
     await asyncio.sleep(.003)
-
-
-def is_usb_peer(remote, local):
-  try:
-    address = IPv4Address(remote)
-    return local == '192.168.60.1' and address in USB_NETWORK and address not in (
-      USB_NETWORK.network_address, USB_NETWORK.broadcast_address, IPv4Address('192.168.60.1'))
-  except (ValueError, TypeError):
-    return False
 
 
 async def collect(ingress):

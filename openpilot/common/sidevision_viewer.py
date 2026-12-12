@@ -9,6 +9,15 @@ USB_NETWORK = IPv4Network("192.168.60.0/24")
 LOCAL_NETWORKS = tuple(IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"))
 
 
+def is_usb_peer(remote, local):
+  try:
+    address = IPv4Address(remote)
+    return local == '192.168.60.1' and address in USB_NETWORK and address not in (
+      USB_NETWORK.network_address, USB_NETWORK.broadcast_address, IPv4Address('192.168.60.1'))
+  except (ValueError, TypeError):
+    return False
+
+
 def wifi_address(value):
   if not isinstance(value, str) or len(value) > 15:
     raise ValueError("Invalid Wi-Fi address")

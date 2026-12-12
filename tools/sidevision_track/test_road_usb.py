@@ -1,0 +1,120 @@
+"""Simulated padded NV12 buffers and real loopback WebSocket, without vehicle I/O."""
+import asyncio
+from types import SimpleNamespace
+
+import aiohttp
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+import numpy as np
+import pytest
+
+from openpilot.system.webrtc import road_usb as road
+
+
+def camera(width=1344, height=760):
+  stride, offset = width+64, (width+64)*(height+8)
+  buf = np.full((height*3//2+8, stride), 255, np.uint8)
+  buf[:height, :width] = 90
+  buf[:16, :16] = 16
+  buf[height-16:height, width-16:width] = 235
+  buf[height+8:, 0:width:2] = 70
+  buf[height+8:, 1:width:2] = 110
+  return SimpleNamespace(frame_id=7, width=width, height=height, stride=stride, uv_offset=offset, data=buf)
+
+
+@pytest.mark.parametrize("source,target", [
+  ((1928, 1208), (642, 402)), ((1344, 760), (672, 380)), ((2688, 1520), (672, 380)),
+])
+def test_usb_layout_identity_and_chroma(source, target):
+  frame = camera(*source)
+  now = road.boot_ns()
+  buf = road.pack_road(frame, 7, now)
+  assert road.HEADER.unpack_from(buf) == (b"CVN1", 7, now, *target)
+  area = target[0]*target[1]
+  assert len(buf) == road.HEADER.size + area*3//2 < 400000
+  pixels = buf[road.HEADER.size:]
+  assert (pixels[0], pixels[area-1]) == (16, 235)
+  assert 255 not in pixels
+  assert pixels[area:] == bytes([70, 110])*(area//4)
+
+
+def test_rejects_stale_recycled_and_unknown_buffers(monkeypatch):
+  now = 20_000_000_000
+  monkeypatch.setattr(road, 'boot_ns', lambda: now)
+  frame = camera()
+  for fid, stamp in [(7, 0), (7, now+1), (7, now-100_000_001), (6, now)]:
+    assert road.pack_road(frame, fid, stamp) is None
+  frame.width = 760
+  with pytest.raises(ValueError):
+    road.pack_road(frame, 7, now)
+  frame = camera()
+  frame.uv_offset = frame.width
+  with pytest.raises(ValueError):
+    road.pack_road(frame, 7, now)
+  ids = iter((7, 8))
+  class Recycling:
+    @property
+    def frame_id(self):
+      return next(ids)
+  changed = Recycling()
+  changed.__dict__.update(vars(camera()))
+  assert road.pack_road(changed, 7, now) is None
+
+
+def test_single_connected_road_owner_and_live_switches(monkeypatch):
+  from openpilot.system import webrtc
+  state = {"IsOnroad": True, "IsOffroad": False, "CarrotVisionEnabled": True, "CarrotVisionActive": True}
+  server = SimpleNamespace(_carrot_vision_params=SimpleNamespace(get_bool=state.get), _carrot_vision_mode=True)
+  monkeypatch.setattr(webrtc, 'webrtcd', server, raising=False)
+  async def stats():
+    return {}
+  peer = SimpleNamespace(connectionState='connected', getStats=stats)
+  owner = SimpleNamespace(identifier='id', road_usb_key='a'*32, uses_road_camera=True, _video_tracks=[],
+                          stream=SimpleNamespace(peer_connection=peer))
+  streams = {'id': owner}
+  assert road.authorized(streams, owner)
+  for field in state:
+    state[field] = not state[field]
+    assert not road.authorized(streams, owner)
+    state[field] = not state[field]
+  peer.connectionState = 'failed'
+  assert not road.authorized(streams, owner)
+  peer.connectionState = 'connected'
+  assert not road.authorized({'id': object()}, owner)
+  assert road.is_usb_peer('192.168.60.2', '192.168.60.1')
+  assert not road.is_usb_peer('192.168.55.2', '192.168.60.1')
+  assert not road.is_usb_peer('192.168.60.2', '127.0.0.1')
+  app = web.Application()
+  app['streams'] = streams
+  app.router.add_get('/road-usb', road.road_usb)
+  frame = camera()
+  client = SimpleNamespace(is_connected=lambda: True, frame_id=7, timestamp_eof=0)
+  def recv(timeout_ms):
+    assert timeout_ms == 0
+    client.timestamp_eof = road.boot_ns()
+    return frame
+  client.recv = recv
+  monkeypatch.setattr(road, 'road_client', lambda: client)
+
+  async def run():
+    async with TestClient(TestServer(app)) as http:
+      key = {'X-Road-Session': owner.road_usb_key}
+      async def refused(headers, status=403):
+        with pytest.raises(aiohttp.WSServerHandshakeError) as error:
+          await http.ws_connect('/road-usb', headers=headers)
+        assert error.value.status == status
+      await refused(key)
+      monkeypatch.setattr(road, 'is_usb_peer', lambda *_: True)
+      await refused({})
+      await refused({'X-Road-Session': 'x'*32})
+      await refused({**key, 'Origin': 'https://example.org'})
+      async with http.ws_connect('/road-usb', headers=key) as ws:
+        assert (await ws.receive_json()) == {'rtp_sent': 0}
+        await refused(key, 409)
+        await ws.send_bytes(b'next')
+        assert road.HEADER.unpack_from(await ws.receive_bytes())[1] == 7
+        state['CarrotVisionEnabled'] = False
+        await ws.send_bytes(b'next')
+        assert (await ws.receive(timeout=1.)).type == aiohttp.WSMsgType.CLOSE
+      assert not owner.road_usb_open
+  asyncio.run(run())

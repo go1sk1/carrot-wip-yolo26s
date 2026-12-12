@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -310,8 +311,13 @@ async def get_stream(request: web.Request):
 
     webrtcd.webrtcd_log("info", "Created Carrot Vision session %s active_sessions=%d",
                         session.identifier, len(stream_dict))
-    return web.json_response({"sdp": answer.sdp, "type": answer.type},
-                             headers={"Access-Control-Allow-Origin": "*"})
+    result = {"sdp": answer.sdp, "type": answer.type}
+    if (raw_body.get("road_usb") == "nv12-v1" and body.cameras == ["road"] and body.carrot_state
+        and body.client_id == "sidevision-observer" and device_id == "sidevision-jetson" and not body.takeover
+        and not body.bridge_services_in and not body.bridge_services_out and not debug_mode):
+      session.road_usb_key = secrets.token_hex(16)
+      result["road_usb"] = session.road_usb_key
+    return web.json_response(result, headers={"Access-Control-Allow-Origin": "*"})
 
 
 async def on_shutdown(app: web.Application):
