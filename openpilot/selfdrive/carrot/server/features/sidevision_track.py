@@ -20,6 +20,7 @@ from openpilot.selfdrive.modeld.sidevision_track.session import Sessions, authen
 from openpilot.common.sidevision_sources import SourceReader
 
 OBSERVATION_STREAM = 'sidevision-observation-stream-v1'
+IDLE_PROTOCOL = 'sidevision-idle-v1'
 USB_HOST, USB_PORT = '192.168.60.1', 7018
 
 
@@ -276,7 +277,8 @@ async def observation_stream(request):
   ingress, token, epoch = observation_peer(request)
   if request.headers.get('X-Sidevision-Session') != epoch:
     raise web.HTTPForbidden(text='Session required')
-  ws = web.WebSocketResponse(compress=False, max_msg_size=MAX_BYTES+1, receive_timeout=3., timeout=.2)
+  ws = web.WebSocketResponse(compress=False, max_msg_size=MAX_BYTES+1, receive_timeout=3., timeout=.2,
+                             protocols=(IDLE_PROTOCOL,))
   await ws.prepare(request)
   try:
     async for message in ws:
@@ -288,6 +290,11 @@ async def observation_stream(request):
       config, arm = ingress.session(started)
       if arm['epoch'] != epoch or not hmac.compare_digest(token, config['token']):
         break
+      # During primary-model startup the GPU may remain unavailable for many
+      # seconds. A negotiated idle marker is never an observation or an ACK.
+      # Retain the receive timeout for abandoned connections and legacy peers.
+      if ws.ws_protocol == IDLE_PROTOCOL and message.data == b'IDLE':
+        continue
       delivery = await ingest(ingress, token, epoch, message.data, started)
       await ws.send_json(delivery)
   except (OSError, ValueError, TypeError, TimeoutError):

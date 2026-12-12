@@ -54,6 +54,38 @@ def test_stream_authenticates_before_upgrade_and_cannot_revoke_another_arm(setup
   asyncio.run(run())
 
 
+def test_idle_marker_needs_negotiation_and_live_arm_and_cannot_refresh_mailbox(setup, monkeypatch):
+  ingress, _, arm = setup
+  feature, server = stream_fixture(monkeypatch, ingress)
+  monkeypatch.setattr(feature, 'is_usb_peer', lambda *_: True)
+  add_sources(ingress.cache, 1, BASE)
+  add_sources(ingress.cache, 2, BASE+1)
+
+  async def run():
+    async with TestClient(server) as client:
+      async with client.ws_connect(PATH, headers=headers(arm)) as old:
+        await old.send_bytes(b'IDLE')
+        assert (await old.receive_json())['reason'] == 'invalid_observation_payload'
+      async with client.ws_connect(PATH, headers=headers(arm), protocols=(feature.IDLE_PROTOCOL,)) as ws:
+        assert ws.protocol == feature.IDLE_PROTOCOL
+        await ws.send_bytes(json.dumps(raw_packet(1, BASE)).encode())
+        assert (await ws.receive_json())['accepted']
+        prior = ingress.last_delivery
+        before = (ingress.runtime/'observation.json').read_bytes()
+        for _ in range(4):
+          await ws.send_bytes(b'IDLE')
+          await asyncio.sleep(.8)
+        assert ingress.last_delivery is prior and (ingress.runtime/'observation.json').read_bytes() == before
+        await ws.send_bytes(json.dumps(raw_packet(2, BASE+1)).encode())
+        reply = await ws.receive_json()
+        assert reply['accepted'] and reply['source_frame_id'] == 2
+        Sessions(ingress).arm(CONFIG['token'], None, BASE+50_000_000)
+        await ws.send_bytes(b'IDLE')
+        assert (await ws.receive()).type == aiohttp.WSMsgType.CLOSE
+
+  asyncio.run(run())
+
+
 def test_stream_requires_exact_fresh_frames_and_reports_recovery(setup, monkeypatch):
   ingress, _, arm = setup
   feature, server = stream_fixture(monkeypatch, ingress)

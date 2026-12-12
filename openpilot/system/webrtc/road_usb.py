@@ -78,6 +78,8 @@ async def sender_snapshot(owner):
   for track in owner._video_tracks:
     if track._source_name == "livestreamRoadEncodeData":
       values.update(recv_calls=track.recv_calls, encoded_frames=track.encoded_frames, source_errors=track.source_errors)
+      if getattr(track, "last_source_error", None):
+        values["error_stage"], values["error_type"] = track.last_source_error
   try:
     reports = await asyncio.wait_for(owner.stream.peer_connection.getStats(), .15)
     values["rtp_sent"] = sum(r.packetsSent for r in reports.values() if r.type == "outbound-rtp" and r.kind == "video")

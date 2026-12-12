@@ -53,6 +53,25 @@ def camera_runtime(monkeypatch):
   return queue, server
 
 
+def test_packet_builder_uses_public_timebase_and_bounds_repeated_error_logs(camera_runtime, monkeypatch):
+  video = sys.modules['openpilot.system.webrtc.device.video']
+  track = video.LiveStreamVideoStreamTrack('road', use_source_frame_timestamps=True)
+  for name in ('_time_base', '_clock_rate', '_dt'):
+    track.__dict__.pop(name, None)
+  data = SimpleNamespace(idx=SimpleNamespace(frameId=13123, timestampEof=234567890),
+                         header=memoryview(b'header'), data=memoryview(b'payload'))
+  msg = SimpleNamespace(which=lambda: 'livestreamRoadEncodeData', livestreamRoadEncodeData=data)
+  rows = iter([object(), object(), object(), msg])
+  errors = []
+  monkeypatch.setattr(video.messaging, 'recv_one_or_none', lambda _: next(rows))
+  monkeypatch.setattr(video.cloudlog, 'exception', lambda *args: errors.append(args))
+  packet = asyncio.run(track.recv())
+  assert packet.pts == 13123 * 4500 and packet.time_base == Fraction(1, 90000)
+  assert track._last_source_timestamp_eof_ns == 234567890 and bytes(packet) == b'headerpayload'
+  assert (track.source_errors, track.encoded_frames, len(errors)) == (3, 1, 1)
+  assert track.last_source_error == ('source', 'AttributeError')
+
+
 def test_encoder_activation_recovers_cleared_parameter_and_failed_write(camera_runtime):
   _, server = camera_runtime
   state = {'active': False, 'fail': True}

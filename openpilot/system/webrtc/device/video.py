@@ -1,7 +1,9 @@
 import asyncio
+import logging
 import time
 
 import av
+from aiortc.mediastreams import VIDEO_CLOCK_RATE, VIDEO_TIME_BASE
 from teleoprtc.tracks import TiciVideoStreamTrack
 
 from openpilot.cereal import messaging
@@ -22,6 +24,10 @@ class LiveStreamVideoStreamTrack(TiciVideoStreamTrack):
     dt = DT_DMON if camera_type == "driver" else DT_MDL
     super().__init__(camera_type, dt)
 
+    self._media_step = round(dt * VIDEO_CLOCK_RATE)
+    self._logger = logging.getLogger("WebRTCStream")
+    self._error_log_at = 0.
+    self.last_source_error = None
     self._source_name = self.camera_to_sock_mapping[camera_type]
     self._sock = messaging.sub_sock(self._source_name, conflate=True)
     self._pts = 0
@@ -68,6 +74,7 @@ class LiveStreamVideoStreamTrack(TiciVideoStreamTrack):
     self._publish_completed_frame_sync()
     waited = 0
     while True:
+      stage = "receive"
       try:
         msg = messaging.recv_one_or_none(self._sock)
         if msg is None:
@@ -91,27 +98,35 @@ class LiveStreamVideoStreamTrack(TiciVideoStreamTrack):
             cloudlog.info("[webrtcd-video] %s frame recv recovered after %.2fs (pts=%s)", self._source_name, elapsed, self._pts)
           self._timeout_started_at = None
         waited = 0
+        stage = "source"
         evta = getattr(msg, msg.which())
-
-        packet = av.Packet(evta.header + evta.data)
-        packet.time_base = self._time_base
         frame_id = int(evta.idx.frameId)
-        packet_pts = int(frame_id * self._dt * self._clock_rate) if self._use_source_frame_timestamps else self._pts
+        stamp = int(getattr(evta.idx, 'timestampEof', 0))
+        stage = "packet"
+        packet = av.Packet(bytes(evta.header) + bytes(evta.data))
+        # Avoid private track attributes and floating point PTS across installed
+        # teleoprtc/PyAV versions. The camera ID is still the original source ID.
+        stage = "timestamp"
+        packet.time_base = VIDEO_TIME_BASE
+        packet_pts = frame_id * self._media_step if self._use_source_frame_timestamps else self._pts
         packet.pts = packet_pts
 
-        self.log_debug("track sending frame %s source frame %s", packet_pts, frame_id)
-        self._pts = packet_pts + self._dt * self._clock_rate
+        self._pts = packet_pts + self._media_step
         self._last_source_frame_id = frame_id
-        self._last_source_timestamp_eof_ns = int(getattr(evta.idx, 'timestampEof', 0))
+        self._last_source_timestamp_eof_ns = stamp
         self.encoded_frames += 1
 
         return packet
       except asyncio.CancelledError:
         raise
-      except Exception:
+      except Exception as exc:
         self.source_errors += 1
-        self._logger.exception("failed to build outgoing video packet (%s pts=%s)", self._source_name, self._pts)
-        cloudlog.exception("[webrtcd-video] failed to build outgoing video packet (%s pts=%s)", self._source_name, self._pts)
+        self.last_source_error = (stage, type(exc).__name__[:48])
+        # Repeated failures must not log two tracebacks per camera frame while
+        # the USB path is providing the live feed.
+        if time.monotonic() >= self._error_log_at:
+          self._error_log_at = time.monotonic() + 5.
+          cloudlog.exception("[webrtcd-video] %s failed (%s pts=%s errors=%d)", stage, self._source_name, self._pts, self.source_errors)
         await asyncio.sleep(0.01)
 
   def close_sock(self):
