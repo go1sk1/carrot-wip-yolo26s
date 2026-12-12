@@ -1,0 +1,1449 @@
+{
+  "created_utc": "2026-12-12T10:56:26.794736+00:00",
+  "diagnostics": {
+    "comma": {
+      "carrot_vision_active": true,
+      "carrot_vision_enabled": 1,
+      "checked_at": 103.812529777,
+      "driving_model": "[redacted]",
+      "is_offroad": false,
+      "is_onroad": true,
+      "link_active": true,
+      "link_fresh": true,
+      "link_state": "ready",
+      "model_effective": "n16",
+      "model_ok": true,
+      "model_selected": "n16",
+      "model_update_error": null,
+      "offroad_for_s": null,
+      "offroad_observations": 0,
+      "vipc_streams": [
+        0,
+        1,
+        2
+      ],
+      "webrtcd_port_open": true
+    },
+    "cooperative_enabled": true,
+    "cooperative_prepared": true,
+    "counts": {
+      "control_queue_dropped": 119,
+      "gpu_deferred": 130,
+      "processed": 193,
+      "received": 1063,
+      "reconnections": 2,
+      "recording_errors": null,
+      "stale_dropped": 0,
+      "stream_requests": 3
+    },
+    "details_age_ms": 0,
+    "hardware": {
+      "cpu_percent": 21.5,
+      "gpu_percent": 26.0,
+      "gpu_source": "/sys/devices/platform/17000000.gpu/load",
+      "ram_percent": 33.5,
+      "ram_total_bytes": 7990013952,
+      "ram_used_bytes": 2675826688,
+      "sampled_monotonic_s": 103.469070438,
+      "temperature_basis": "maximum CPU/GPU/SoC junction zone",
+      "temperature_c": 45.9
+    },
+    "last_connection_error": {
+      "elapsed_s": 30.446,
+      "reason": "",
+      "type": "TimeoutError"
+    },
+    "last_gpu_deferred": {
+      "elapsed_s": 50.059,
+      "reason": "객체인식 모델 준비 완료. 주행모델 연결 또는 GPU 처리 여유를 기다립니다.",
+      "stage": "admission"
+    },
+    "memory_events": {
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0
+    },
+    "message": "객체인식 영상을 수신하고 있습니다.",
+    "observer_pid": 1546,
+    "periodic_capture": {
+      "error": null,
+      "interval_s": 300,
+      "last_saved_utc_s": 1756221800.6526647,
+      "snapshot_sha256": "6ef9f06def43c02ad68e6b8e92d5970ec080a8c9972578a7ad915933a357acf6",
+      "state": "submitted_to_diagnostic_collector"
+    },
+    "pipeline": {
+      "browser_delivery_ms": "reported in viewing browser",
+      "camera_preview": {
+        "encode_ms": 6.2,
+        "encoded": 880,
+        "encoded_fps": 20.1,
+        "errors": 0,
+        "receive_to_preview_ms": 9.4,
+        "received": 881,
+        "received_fps": 20.1,
+        "replaced": 0
+      },
+      "camera_to_receive_ms": null,
+      "last_camera_age_ms": 7,
+      "perception_processing": {
+        "median_ms": 102.27125299999784,
+        "p95_ms": 109.50939920000167,
+        "samples": 193
+      },
+      "receive_to_result": {
+        "median_ms": 125.93792200000564,
+        "p95_ms": 135.71327680000135,
+        "samples": 193
+      }
+    },
+    "preparation_error": null,
+    "prepare_attempts": 0,
+    "prepare_last_deferred": null,
+    "raw_schedule": {
+      "age_ms": 22,
+      "enabled": true,
+      "file_state": "readable",
+      "frames": 642,
+      "identity_matches": true,
+      "lock_exists": true,
+      "owner_alive": true
+    },
+    "read_only": true,
+    "recent_service_events": [],
+    "recent_transitions": [
+      {
+        "elapsed_s": 2.036,
+        "reason": "",
+        "state": "connecting"
+      },
+      {
+        "elapsed_s": 3.016,
+        "reason": "",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 9.033,
+        "reason": "",
+        "state": "connection_waiting"
+      },
+      {
+        "elapsed_s": 12.129,
+        "reason": "",
+        "state": "connecting"
+      },
+      {
+        "elapsed_s": 12.188,
+        "reason": "",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 13.528,
+        "reason": "객체인식 모델 준비 완료. 주행모델 연결 또는 GPU 처리 여유를 기다립니다.",
+        "state": "driving_model_priority"
+      },
+      {
+        "elapsed_s": 25.726,
+        "reason": "Video is stale; previous detections invalidated",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 30.446,
+        "reason": "",
+        "state": "connection_waiting"
+      },
+      {
+        "elapsed_s": 33.597,
+        "reason": "",
+        "state": "connecting"
+      },
+      {
+        "elapsed_s": 33.666,
+        "reason": "",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 34.789,
+        "reason": "객체인식 모델 준비 완료. 주행모델 연결 또는 GPU 처리 여유를 기다립니다.",
+        "state": "driving_model_priority"
+      },
+      {
+        "elapsed_s": 50.384,
+        "reason": "",
+        "state": "receiving"
+      }
+    ],
+    "resident": {
+      "control_max_fps": 10,
+      "early_observation_supported": true,
+      "enabled": true,
+      "error": null,
+      "expected_revision": "2026.12.12.9",
+      "message": "",
+      "restart_required": false,
+      "running_revision": "2026.12.12.9",
+      "worker_pid": 1461
+    },
+    "scheduler": {
+      "age_ms": 1146,
+      "busy": false,
+      "enabled": true,
+      "frames": 620,
+      "last_wait_ms": 0.20616300000142473,
+      "max_wait_ms": 0.6514960000032488,
+      "present": true,
+      "timeouts": 0
+    },
+    "schema": "sidevision-viewer-diagnostics-v1",
+    "service": {
+      "ActiveState": "active",
+      "ExecMainCode": "0",
+      "ExecMainStatus": "0",
+      "MainPID": "1544",
+      "MemoryCurrent": "226410496",
+      "MemoryHigh": "805306368",
+      "MemoryMax": "1258291200",
+      "NRestarts": "0",
+      "Result": "success",
+      "SubState": "running",
+      "available": true
+    },
+    "state": "receiving",
+    "track": {
+      "application": {
+        "armed": true,
+        "available": true,
+        "input": {
+          "accepted": true,
+          "age_ms": 16.377652999992165,
+          "fresh": true,
+          "freshness_limit_ms": 200,
+          "reason": "source_path_waiting",
+          "round_trip_ms": 31.51852800000654,
+          "source_age_ms": 143.61068,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1564,
+            "latest_model_frame_id": 1563,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 5.0902366638183594e-05,
+            "ready": false
+          },
+          "transport": "websocket"
+        },
+        "lateral": {
+          "age_ms": 367.92922800000724,
+          "fresh": true,
+          "published_mono_ns": 130526728541,
+          "sample": {
+            "applied": false,
+            "appliedSampleCount": 0,
+            "appliedSeconds": 0.0,
+            "decisionMonoTime": 130491744328,
+            "deltaValue": 0.0,
+            "finalValue": -0.0017142356511256976,
+            "formatVersion": 1,
+            "lateralAccelerationDelta": 0.0,
+            "modelFrameId": 1556,
+            "modelTimestampNs": 130419979328,
+            "nativeControlActive": false,
+            "nativeValue": -0.0017142356511256976,
+            "observedSeconds": 47.77983787600019,
+            "peakAbsDelta": 0.0,
+            "reason": "native_control_inactive",
+            "requestReason": "driver_or_vehicle_gate",
+            "requested": false,
+            "requestedValue": 0.0,
+            "sampleCount": 4779,
+            "sampleMonoTime": 130525830655,
+            "scope": "lateral_target_after_curvature_limit",
+            "sessionId": "231e9022f9a2414cbc1a0b0516b965b4",
+            "sourceFrameId": 0,
+            "sourceHealthy": true,
+            "sourceTimestampNs": 0,
+            "speedMps": 0.0,
+            "summarySessionId": "231e9022f9a2414cbc1a0b0516b965b4",
+            "valid": true
+          }
+        },
+        "longitudinal": {
+          "age_ms": 394.70345000000725,
+          "fresh": true,
+          "published_mono_ns": 130499217109,
+          "sample": {
+            "applied": false,
+            "appliedSampleCount": 0,
+            "appliedSeconds": 0.0,
+            "decisionMonoTime": 130491744328,
+            "deltaValue": 0.0,
+            "finalValue": 1.898708402508956e-05,
+            "formatVersion": 1,
+            "lateralAccelerationDelta": 0.0,
+            "modelFrameId": 1556,
+            "modelTimestampNs": 130419979328,
+            "nativeControlActive": false,
+            "nativeValue": 1.898708402508956e-05,
+            "observedSeconds": 47.75671073699994,
+            "peakAbsDelta": 0.0,
+            "reason": "native_control_inactive",
+            "requestReason": "driver_or_vehicle_gate",
+            "requested": false,
+            "requestedValue": 0.0,
+            "sampleCount": 957,
+            "sampleMonoTime": 130499056433,
+            "scope": "longitudinal_target",
+            "sessionId": "231e9022f9a2414cbc1a0b0516b965b4",
+            "sourceFrameId": 0,
+            "sourceHealthy": true,
+            "sourceTimestampNs": 0,
+            "speedMps": 0.0,
+            "summarySessionId": "231e9022f9a2414cbc1a0b0516b965b4",
+            "valid": true
+          }
+        },
+        "physical_effect_attributed": false,
+        "schema": "sidevision-control-application-v1",
+        "scope": "control_targets",
+        "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+        "vehicle": {
+          "aEgo": 0.0,
+          "age_ms": 372.85262900000725,
+          "fresh": true,
+          "mono_ns": 130520907254,
+          "steeringAngleDeg": 3.200000047683716,
+          "vEgo": 0.0,
+          "valid": true
+        }
+      },
+      "armed": true,
+      "automatic": {
+        "enabled": true,
+        "error": "",
+        "phase": "active"
+      },
+      "connected": true,
+      "control_request": false,
+      "error": "",
+      "expires_in_s": null,
+      "ingress_reason": "source_path_waiting",
+      "last_delivery": {
+        "accepted": true,
+        "handler_ms": 16.360833,
+        "observer_timing": {
+          "detector_round_trip_ms": 75.67240500000594,
+          "frame_queue_ms": 3.5569110000039927,
+          "frame_sync_wait_ms": 0.002304999995317303,
+          "receive_to_enqueue_ms": 79.76625800000647
+        },
+        "reason": "source_path_waiting",
+        "received_monotonic_s": 105.073446895,
+        "round_trip_ms": 31.51852800000654,
+        "send_queue_ms": 0.06109299999934592,
+        "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+        "source_age_ms": 143.61068,
+        "source_cache": {
+          "camera_present": true,
+          "camera_valid": true,
+          "latest_camera_frame_id": 1564,
+          "latest_model_frame_id": 1563,
+          "model_present": true,
+          "model_valid": true
+        },
+        "source_frame_id": 1562,
+        "source_path": {
+          "discarded_initial_points": 0,
+          "first_x_m": -0.0,
+          "forward_points": 2,
+          "input_points": 33,
+          "last_x_m": 5.0902366638183594e-05,
+          "ready": false
+        },
+        "source_session": "e177d187d3314cf588410e7c408eaf78",
+        "source_timestamp_ns": 130720945557,
+        "source_wait_ms": 0.099863,
+        "transport": "websocket"
+      },
+      "last_failure": {
+        "accepted": false,
+        "handler_ms": 4.786017,
+        "observer_timing": {
+          "detector_round_trip_ms": 109.32133599999361,
+          "frame_queue_ms": 3.2838830000088137,
+          "frame_sync_wait_ms": 0.0027520000003278255,
+          "receive_to_enqueue_ms": 113.18325600001344
+        },
+        "reason": "stale_or_future_source",
+        "received_monotonic_s": 104.163748381,
+        "round_trip_ms": 23.273252999999272,
+        "send_queue_ms": 0.0601010000025326,
+        "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+        "source_age_ms": 202.170236,
+        "source_cache": {
+          "camera_present": true,
+          "camera_valid": true,
+          "latest_camera_frame_id": 1546,
+          "latest_model_frame_id": 1545,
+          "model_present": true,
+          "model_valid": true
+        },
+        "source_frame_id": 1543,
+        "source_session": "e177d187d3314cf588410e7c408eaf78",
+        "source_timestamp_ns": 129769958887,
+        "source_wait_ms": 0.262983,
+        "transport": "websocket"
+      },
+      "lateral_request": false,
+      "latest_request": {
+        "model_frame_id": 1556,
+        "model_timestamp_ns": 130419979328,
+        "published_mono_ns": 130488310286,
+        "request": {
+          "accelerationLimit": 0.0,
+          "active": false,
+          "curvatureDelta": 0.0,
+          "decisionMonoTime": 130491744328,
+          "lateralActive": false,
+          "longitudinalActive": false,
+          "reason": "driver_or_vehicle_gate",
+          "sessionId": "231e9022f9a2414cbc1a0b0516b965b4",
+          "sourceFrameId": 0,
+          "sourceTimestampNs": 0,
+          "validUntilNs": 130419126893
+        }
+      },
+      "log_errors": 0,
+      "longitudinal_request": false,
+      "manual_session": true,
+      "paired": true,
+      "pending_receipts": 0,
+      "queue_dropped": 0,
+      "recent_deliveries": [
+        {
+          "accepted": true,
+          "handler_ms": 7.073031,
+          "observer_timing": {
+            "detector_round_trip_ms": 104.06891499999915,
+            "frame_queue_ms": 19.385814000003165,
+            "frame_sync_wait_ms": 0.002527999996004837,
+            "receive_to_enqueue_ms": 124.04406999999651
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 102.062673627,
+          "round_trip_ms": 18.536509999989903,
+          "send_queue_ms": 0.14583900001241545,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 196.947451,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1504,
+            "latest_model_frame_id": 1503,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1501,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 4.202127456665039e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 127670002439,
+          "source_wait_ms": 1.192514,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 14.011374,
+          "observer_timing": {
+            "detector_round_trip_ms": 104.69323499999916,
+            "frame_queue_ms": 3.0863359999955264,
+            "frame_sync_wait_ms": 0.002080000001569715,
+            "receive_to_enqueue_ms": 108.33646100000749
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 102.26297807,
+          "round_trip_ms": 23.079125000009526,
+          "send_queue_ms": 0.0604539999926601,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 198.209938,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1508,
+            "latest_model_frame_id": 1507,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1505,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 7.522106170654297e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 127869942267,
+          "source_wait_ms": 0.309674,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 11.961354,
+          "observer_timing": {
+            "detector_round_trip_ms": 108.15227999999877,
+            "frame_queue_ms": 14.198205000013786,
+            "frame_sync_wait_ms": 0.00265599999238475,
+            "receive_to_enqueue_ms": 122.89402600001154
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 102.414236186,
+          "round_trip_ms": 19.376983999990216,
+          "send_queue_ms": 0.06826300000284391,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 192.849895,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1511,
+            "latest_model_frame_id": 1510,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1508,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 5.310773849487305e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 128019932034,
+          "source_wait_ms": 0.284064,
+          "transport": "websocket"
+        },
+        {
+          "accepted": false,
+          "handler_ms": 4.13637,
+          "observer_timing": {
+            "detector_round_trip_ms": 108.51523300000565,
+            "frame_queue_ms": 13.26951199999371,
+            "frame_sync_wait_ms": 0.002143999992654244,
+            "receive_to_enqueue_ms": 122.32911799999613
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 102.566274266,
+          "round_trip_ms": 20.683222999991813,
+          "send_queue_ms": 0.0636540000016339,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 204.040016,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1514,
+            "latest_model_frame_id": 1513,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1511,
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 128169826264,
+          "source_wait_ms": 0.160619,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 4.092688,
+          "observer_timing": {
+            "detector_round_trip_ms": 69.61824300000785,
+            "frame_queue_ms": 3.0259569999913083,
+            "frame_sync_wait_ms": 0.001695999998219122,
+            "receive_to_enqueue_ms": 73.09390799998994
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 102.706135324,
+          "round_trip_ms": 13.007725999997888,
+          "send_queue_ms": 0.05546100000231036,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 140.501668,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1517,
+            "latest_model_frame_id": 1516,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1515,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 5.53131103515625e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 128369780533,
+          "source_wait_ms": 0.104077,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 7.421121,
+          "observer_timing": {
+            "detector_round_trip_ms": 107.11445699999445,
+            "frame_queue_ms": 18.65349000000549,
+            "frame_sync_wait_ms": 0.002527999996004837,
+            "receive_to_enqueue_ms": 126.3619570000003
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 102.859646251,
+          "round_trip_ms": 14.940968999994197,
+          "send_queue_ms": 0.14091000001315024,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 192.17831,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1520,
+            "latest_model_frame_id": 1519,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1517,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 7.081031799316406e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 128469722236,
+          "source_wait_ms": 0.117353,
+          "transport": "websocket"
+        },
+        {
+          "accepted": false,
+          "handler_ms": 8.731065,
+          "observer_timing": {
+            "detector_round_trip_ms": 106.08056499999918,
+            "frame_queue_ms": 15.123259999995753,
+            "frame_sync_wait_ms": 0.0020159999962743314,
+            "receive_to_enqueue_ms": 121.71721800000057
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 103.013310953,
+          "round_trip_ms": 19.930893999998034,
+          "send_queue_ms": 0.059012999997776205,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 202.385039,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1523,
+            "latest_model_frame_id": 1522,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1520,
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 128619706484,
+          "source_wait_ms": 0.249181,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 6.537794,
+          "observer_timing": {
+            "detector_round_trip_ms": 107.47138799999334,
+            "frame_queue_ms": 17.74076200000252,
+            "frame_sync_wait_ms": 0.002175999995301936,
+            "receive_to_enqueue_ms": 125.93970799998999
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 103.16018226,
+          "round_trip_ms": 15.62814000000401,
+          "send_queue_ms": 0.12493999999207972,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 195.684855,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1526,
+            "latest_model_frame_id": 1525,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1523,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 8.630752563476562e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 128770618418,
+          "source_wait_ms": 2.839495,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 18.612702,
+          "observer_timing": {
+            "detector_round_trip_ms": 116.36913700000662,
+            "frame_queue_ms": 4.125775999995085,
+            "frame_sync_wait_ms": 0.002175999995301936,
+            "receive_to_enqueue_ms": 121.0340020000018
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 103.36964613,
+          "round_trip_ms": 25.036166000006688,
+          "send_queue_ms": 0.061477000002696514,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 191.241409,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1530,
+            "latest_model_frame_id": 1529,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1527,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 5.751848220825195e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 128969578148,
+          "source_wait_ms": 0.075182,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 8.413265,
+          "observer_timing": {
+            "detector_round_trip_ms": 104.6729130000017,
+            "frame_queue_ms": 13.565425999999547,
+            "frame_sync_wait_ms": 0.0023360000085403954,
+            "receive_to_enqueue_ms": 118.84463400001266
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 103.50937116,
+          "round_trip_ms": 14.617618000002608,
+          "send_queue_ms": 0.062244999995186845,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 191.528443,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1533,
+            "latest_model_frame_id": 1532,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1530,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 7.081031799316406e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 129119489818,
+          "source_wait_ms": 0.064978,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 9.778892,
+          "observer_timing": {
+            "detector_round_trip_ms": 71.99352500001055,
+            "frame_queue_ms": 3.2459910000000036,
+            "frame_sync_wait_ms": 0.002559999998652529,
+            "receive_to_enqueue_ms": 75.79537499999844
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 103.664245952,
+          "round_trip_ms": 19.17780799999491,
+          "send_queue_ms": 0.06269400000746828,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 145.435444,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1536,
+            "latest_model_frame_id": 1535,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1534,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 2.658367156982422e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 129319434406,
+          "source_wait_ms": 0.071382,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 3.199998,
+          "observer_timing": {
+            "detector_round_trip_ms": 102.20398500000272,
+            "frame_queue_ms": 11.113586999996983,
+            "frame_sync_wait_ms": 0.002271999989034157,
+            "receive_to_enqueue_ms": 113.89020000000016
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 103.806712192,
+          "round_trip_ms": 13.533391000009942,
+          "send_queue_ms": 0.05910999999514388,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 193.742496,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1539,
+            "latest_model_frame_id": 1538,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1536,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 8.410215377807617e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 129419384921,
+          "source_wait_ms": 0.069351,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 15.671405,
+          "observer_timing": {
+            "detector_round_trip_ms": 107.16277200000945,
+            "frame_queue_ms": 14.971602000002804,
+            "frame_sync_wait_ms": 0.0023039999916818488,
+            "receive_to_enqueue_ms": 122.65573300000199
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 103.962105911,
+          "round_trip_ms": 19.042307999995955,
+          "send_queue_ms": 0.14468499999509277,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 185.745599,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1542,
+            "latest_model_frame_id": 1541,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1539,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 6.860494613647461e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 129570095189,
+          "source_wait_ms": 0.069195,
+          "transport": "websocket"
+        },
+        {
+          "accepted": false,
+          "handler_ms": 4.786017,
+          "observer_timing": {
+            "detector_round_trip_ms": 109.32133599999361,
+            "frame_queue_ms": 3.2838830000088137,
+            "frame_sync_wait_ms": 0.0027520000003278255,
+            "receive_to_enqueue_ms": 113.18325600001344
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 104.163748381,
+          "round_trip_ms": 23.273252999999272,
+          "send_queue_ms": 0.0601010000025326,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 202.170236,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1546,
+            "latest_model_frame_id": 1545,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1543,
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 129769958887,
+          "source_wait_ms": 0.262983,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 5.877102,
+          "observer_timing": {
+            "detector_round_trip_ms": 111.59863099999257,
+            "frame_queue_ms": 18.083372999996072,
+            "frame_sync_wait_ms": 0.0023680000111880872,
+            "receive_to_enqueue_ms": 130.2207089999996
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 104.305355088,
+          "round_trip_ms": 10.172991000004572,
+          "send_queue_ms": 0.09716099999934613,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 189.424912,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1549,
+            "latest_model_frame_id": 1548,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1546,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 5.0902366638183594e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 129919224963,
+          "source_wait_ms": 0.093978,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 4.783863,
+          "observer_timing": {
+            "detector_round_trip_ms": 101.88369700000521,
+            "frame_queue_ms": 19.048248000004264,
+            "frame_sync_wait_ms": 0.002271999989034157,
+            "receive_to_enqueue_ms": 121.49477700000944
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 104.450803492,
+          "round_trip_ms": 10.891169000004197,
+          "send_queue_ms": 0.06061300000226311,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 185.942658,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1552,
+            "latest_model_frame_id": 1551,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1549,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 1.990795135498047e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 130069523550,
+          "source_wait_ms": 0.253355,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 8.060455,
+          "observer_timing": {
+            "detector_round_trip_ms": 115.26826200000073,
+            "frame_queue_ms": 18.926925999991795,
+            "frame_sync_wait_ms": 0.0027530000039632796,
+            "receive_to_enqueue_ms": 134.7276500000021
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 104.616777102,
+          "round_trip_ms": 19.077178000003414,
+          "send_queue_ms": 0.05594099999939317,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 198.817753,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1555,
+            "latest_model_frame_id": 1554,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1552,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 5.751848220825195e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 130219126893,
+          "source_wait_ms": 0.074195,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 15.264783,
+          "observer_timing": {
+            "detector_round_trip_ms": 97.30458599999281,
+            "frame_queue_ms": 15.957264999997278,
+            "frame_sync_wait_ms": 0.002080000001569715,
+            "receive_to_enqueue_ms": 113.79770499999609
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 104.758348664,
+          "round_trip_ms": 20.22169299999632,
+          "send_queue_ms": 0.060228999998912514,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 181.004579,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1558,
+            "latest_model_frame_id": 1557,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1555,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 6.198883056640625e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 130371762381,
+          "source_wait_ms": 0.253407,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 4.366968,
+          "observer_timing": {
+            "detector_round_trip_ms": 103.87465099999815,
+            "frame_queue_ms": 18.75759899999707,
+            "frame_sync_wait_ms": 0.002112000004217407,
+            "receive_to_enqueue_ms": 123.29569800000684
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 104.906091599,
+          "round_trip_ms": 11.461105000009297,
+          "send_queue_ms": 0.15809399999966445,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 190.665609,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1561,
+            "latest_model_frame_id": 1560,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1558,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 5.751848220825195e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 130520750252,
+          "source_wait_ms": 0.072737,
+          "transport": "websocket"
+        },
+        {
+          "accepted": true,
+          "handler_ms": 16.360833,
+          "observer_timing": {
+            "detector_round_trip_ms": 75.67240500000594,
+            "frame_queue_ms": 3.5569110000039927,
+            "frame_sync_wait_ms": 0.002304999995317303,
+            "receive_to_enqueue_ms": 79.76625800000647
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 105.073446895,
+          "round_trip_ms": 31.51852800000654,
+          "send_queue_ms": 0.06109299999934592,
+          "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+          "source_age_ms": 143.61068,
+          "source_cache": {
+            "camera_present": true,
+            "camera_valid": true,
+            "latest_camera_frame_id": 1564,
+            "latest_model_frame_id": 1563,
+            "model_present": true,
+            "model_valid": true
+          },
+          "source_frame_id": 1562,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 5.0902366638183594e-05,
+            "ready": false
+          },
+          "source_session": "e177d187d3314cf588410e7c408eaf78",
+          "source_timestamp_ns": 130720945557,
+          "source_wait_ms": 0.099863,
+          "transport": "websocket"
+        }
+      ],
+      "rejected": 18,
+      "rejection_reasons": {
+        "connection_or_timeout": 1,
+        "stale_or_future_source": 17
+      },
+      "sent": 176,
+      "session_id": "231e9022f9a2414cbc1a0b0516b965b4",
+      "source_age_ms": 324.482937,
+      "stream_failures": 0,
+      "supported": true,
+      "transport": "websocket"
+    },
+    "trial_capture": {
+      "enabled": false,
+      "reason": null
+    },
+    "uptime_s": 80.1,
+    "video_connection": {
+      "boundary_frames": 0,
+      "checked_at": 103.786834703,
+      "connection": "connected",
+      "frame_delivery": "rtp_frame_end",
+      "ice": "completed",
+      "marker_frames": 0,
+      "packets_lost": 0,
+      "packets_received": 0,
+      "road": {
+        "rtp_frames": 0,
+        "sender_at_stall": {
+          "encoded_frames": 0,
+          "recv_calls": 1,
+          "rtp_sent": 0,
+          "source_errors": 16
+        },
+        "source": "usb_road",
+        "usb_attempts": 1,
+        "usb_error": null,
+        "usb_frames": 892,
+        "usb_supported": true
+      }
+    },
+    "viewer_revision": "2026.12.12.9",
+    "wait_code": "receiving"
+  },
+  "driving_model_trials": {
+    "completed_packages": 55,
+    "omitted": [],
+    "raw_video_and_rlog_included": false,
+    "records": [
+      {
+        "file": "20261212T022741-86fde5f056604020aa3ad9ea05f15781.zip",
+        "manifest": {
+          "confirmed_false_positive": false,
+          "control_enabled": false,
+          "created_utc": "2026-12-12T02:27:42.081250+00:00",
+          "frames": 50,
+          "human_review_required": true,
+          "log_kind": "received compact-state JSONL, not a complete rlog",
+          "perception": {
+            "camera": "road",
+            "created_utc": "2025-08-26T15:23:20.276334+00:00",
+            "endpoint": "http://192.168.60.1:7000",
+            "engine_sha256": "f212e559e77425b249dc67038d6b032343ecc179094eaf49eed6329d106f8193",
+            "gpu_policy": "cooperative-primary-priority",
+            "max_fps": 0.0,
+            "metadata_sha256": "e6b0215a451bd59f46d8c39aecd36b2247d7b2d70023ccf8f4ab26f577f0f09c",
+            "observation_only": true,
+            "observer_source_sha256": "8000932193e2c39379561be8f7928efd305afc9abebc826ffa2bf5bf45610f75",
+            "profile_sha256": "e903a3a0246a67e53be2abfa0a11746fc3caddc26c0820da3f2669a69b4bd947",
+            "protocol_source_sha256": "139e065aaaf8e523670811ca9f82a12d82a93731ec954aeaa072c9a859fe342b",
+            "research_capture_schema": "sidevision-frozen-perception-164-v1",
+            "research_sampling": "Normal reference every 5 minutes and driver-input context; not automatic error labels",
+            "review_rules_sha256": "eb085a5fbac57194b9b37624f53e8ca477ea0b9b0a39a402ecb8952499a2fb2a",
+            "road_engine_sha256": "0507faa5f9edc8c6a90488f1fd52c94ff72dac886870c4de130cb68f9df7434b",
+            "runtime_versions": {
+              "aiohttp": "3.13.2",
+              "aiortc": "1.15.0",
+              "av": "17.0.0",
+              "cryptography": "46.0.7",
+              "pyopenssl": "25.3.0"
+            },
+            "schema": "sidevision-live-v1",
+            "simulation": false,
+            "state_note": "compact state omits cereal valid/alive/logMonoTime; display evidence only",
+            "timing_note": "receive-to-result is Jetson local time; not camera-to-result latency"
+          },
+          "reasons": [
+            {
+              "code": "brief_object_flash",
+              "time_s": 1168.365650392
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1168.566380899
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1169.00203213
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1169.209472695
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1170.208820715
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1170.410218082
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1170.610566318
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1171.237734965
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1171.410248195
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1171.863056367
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1172.26661251
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1172.466849334
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1172.866109979
+            }
+          ],
+          "recording_mode": "events",
+          "route_id": "0000008e--2a74926a56",
+          "sample_kind": "review_candidate",
+          "schema": "sidevision-review-event-v1",
+          "session": "ea426d939a4a4b41a314a1cdef56db4c",
+          "source_segments": [
+            18,
+            19
+          ],
+          "truncated_post_roll": false
+        },
+        "manifest_file_count": 151,
+        "manifest_sha256": "717b142749a4ec7f7199c60887026a5eda503ccae7927acd293e9526c5ca1766",
+        "observations": [],
+        "read_error": "시험 기록을 읽지 못했거나 크기 제한을 초과했습니다."
+      },
+      {
+        "file": "20261212T022716-5360c2b12f9d45e389c649256fb1699b.zip",
+        "manifest": {
+          "confirmed_false_positive": false,
+          "control_enabled": false,
+          "created_utc": "2026-12-12T02:27:16.934675+00:00",
+          "frames": 50,
+          "human_review_required": true,
+          "log_kind": "received compact-state JSONL, not a complete rlog",
+          "perception": {
+            "camera": "road",
+            "created_utc": "2025-08-26T15:23:20.276334+00:00",
+            "endpoint": "http://192.168.60.1:7000",
+            "engine_sha256": "f212e559e77425b249dc67038d6b032343ecc179094eaf49eed6329d106f8193",
+            "gpu_policy": "cooperative-primary-priority",
+            "max_fps": 0.0,
+            "metadata_sha256": "e6b0215a451bd59f46d8c39aecd36b2247d7b2d70023ccf8f4ab26f577f0f09c",
+            "observation_only": true,
+            "observer_source_sha256": "8000932193e2c39379561be8f7928efd305afc9abebc826ffa2bf5bf45610f75",
+            "profile_sha256": "e903a3a0246a67e53be2abfa0a11746fc3caddc26c0820da3f2669a69b4bd947",
+            "protocol_source_sha256": "139e065aaaf8e523670811ca9f82a12d82a93731ec954aeaa072c9a859fe342b",
+            "research_capture_schema": "sidevision-frozen-perception-164-v1",
+            "research_sampling": "Normal reference every 5 minutes and driver-input context; not automatic error labels",
+            "review_rules_sha256": "eb085a5fbac57194b9b37624f53e8ca477ea0b9b0a39a402ecb8952499a2fb2a",
+            "road_engine_sha256": "0507faa5f9edc8c6a90488f1fd52c94ff72dac886870c4de130cb68f9df7434b",
+            "runtime_versions": {
+              "aiohttp": "3.13.2",
+              "aiortc": "1.15.0",
+              "av": "17.0.0",
+              "cryptography": "46.0.7",
+              "pyopenssl": "25.3.0"
+            },
+            "schema": "sidevision-live-v1",
+            "simulation": false,
+            "state_note": "compact state omits cereal valid/alive/logMonoTime; display evidence only",
+            "timing_note": "receive-to-result is Jetson local time; not camera-to-result latency"
+          },
+          "reasons": [
+            {
+              "code": "brief_object_flash",
+              "time_s": 1143.208776178
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1144.264985734
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1146.070804262
+            },
+            {
+              "code": "vehicle_class_duplicate",
+              "time_s": 1146.467032182
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1146.660021548
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1147.31571153
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1147.907848578
+            }
+          ],
+          "recording_mode": "events",
+          "route_id": "0000008e--2a74926a56",
+          "sample_kind": "review_candidate",
+          "schema": "sidevision-review-event-v1",
+          "session": "ea426d939a4a4b41a314a1cdef56db4c",
+          "source_segments": [
+            18
+          ],
+          "truncated_post_roll": false
+        },
+        "manifest_file_count": 151,
+        "manifest_sha256": "50ac61cd5f785ce6b2080e536d259351ed376b781c035f5648014e4413e70091",
+        "observations": [],
+        "read_error": "시험 기록을 읽지 못했거나 크기 제한을 초과했습니다."
+      },
+      {
+        "file": "20261212T022650-8fae8a8d2d3d4cdf9ec604546af4271f.zip",
+        "manifest": {
+          "confirmed_false_positive": false,
+          "control_enabled": false,
+          "created_utc": "2026-12-12T02:26:51.237267+00:00",
+          "frames": 50,
+          "human_review_required": true,
+          "log_kind": "received compact-state JSONL, not a complete rlog",
+          "perception": {
+            "camera": "road",
+            "created_utc": "2025-08-26T15:23:20.276334+00:00",
+            "endpoint": "http://192.168.60.1:7000",
+            "engine_sha256": "f212e559e77425b249dc67038d6b032343ecc179094eaf49eed6329d106f8193",
+            "gpu_policy": "cooperative-primary-priority",
+            "max_fps": 0.0,
+            "metadata_sha256": "e6b0215a451bd59f46d8c39aecd36b2247d7b2d70023ccf8f4ab26f577f0f09c",
+            "observation_only": true,
+            "observer_source_sha256": "8000932193e2c39379561be8f7928efd305afc9abebc826ffa2bf5bf45610f75",
+            "profile_sha256": "e903a3a0246a67e53be2abfa0a11746fc3caddc26c0820da3f2669a69b4bd947",
+            "protocol_source_sha256": "139e065aaaf8e523670811ca9f82a12d82a93731ec954aeaa072c9a859fe342b",
+            "research_capture_schema": "sidevision-frozen-perception-164-v1",
+            "research_sampling": "Normal reference every 5 minutes and driver-input context; not automatic error labels",
+            "review_rules_sha256": "eb085a5fbac57194b9b37624f53e8ca477ea0b9b0a39a402ecb8952499a2fb2a",
+            "road_engine_sha256": "0507faa5f9edc8c6a90488f1fd52c94ff72dac886870c4de130cb68f9df7434b",
+            "runtime_versions": {
+              "aiohttp": "3.13.2",
+              "aiortc": "1.15.0",
+              "av": "17.0.0",
+              "cryptography": "46.0.7",
+              "pyopenssl": "25.3.0"
+            },
+            "schema": "sidevision-live-v1",
+            "simulation": false,
+            "state_note": "compact state omits cereal valid/alive/logMonoTime; display evidence only",
+            "timing_note": "receive-to-result is Jetson local time; not camera-to-result latency"
+          },
+          "reasons": [
+            {
+              "code": "brief_object_flash",
+              "time_s": 1117.511329771
+            }
+          ],
+          "recording_mode": "events",
+          "route_id": "0000008e--2a74926a56",
+          "sample_kind": "review_candidate",
+          "schema": "sidevision-review-event-v1",
+          "session": "ea426d939a4a4b41a314a1cdef56db4c",
+          "source_segments": [
+            18
+          ],
+          "truncated_post_roll": false
+        },
+        "manifest_file_count": 151,
+        "manifest_sha256": "5020df5c008a3721c5081faa184c1dcfe477c4d849285761a4ca292adf2faef7",
+        "observations": [],
+        "read_error": "시험 기록을 읽지 못했거나 크기 제한을 초과했습니다."
+      }
+    ],
+    "scope": "latest 3 completed ZIPs; last 20 observations each; summaries <=8 KiB; scan <=8 MiB per member"
+  },
+  "redaction": "credentials and named GPS/device identifiers removed; lists limited to 100 items",
+  "request_id": "8b3b5e15bb221f0df1fca1c3093fd38f",
+  "schema": "sidevision-github-diagnostics-v1"
+}
