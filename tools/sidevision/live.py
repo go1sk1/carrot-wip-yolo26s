@@ -643,6 +643,10 @@ class Observer:
         if not isinstance(diagnostic_link,dict):diagnostic_link={}
         library = model.get('library', {}) if isinstance(model, dict) else {}
         self.runtime_diagnostics['driving_model'] = {key: library.get(key) for key in ('selected', 'effective')} if isinstance(library, dict) else {}
+        update_error = diagnostic_link.get('update_error')
+        self.runtime_diagnostics['model_update_error'] = (update_error if diagnostic_link.get('state') == 'updating'
+            and diagnostic_link.get('fresh') is True and update_error in (
+                'release_identity', 'selection_rejected', 'engine_probe', 'checksum', 'storage_full', 'local_identity', 'unknown') else None)
         self.runtime_diagnostics.update(model_ok=model.get('ok') if isinstance(model,dict) and type(model.get('ok')) is bool else None,
             link_state=str(diagnostic_link.get('state'))[:40],
             link_fresh=diagnostic_link.get('fresh') if type(diagnostic_link.get('fresh')) is bool else None,

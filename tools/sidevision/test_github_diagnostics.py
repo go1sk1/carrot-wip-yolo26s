@@ -23,6 +23,19 @@ class FakeIntake:
 
 
 class ReportTests(unittest.IsolatedAsyncioTestCase):
+    def test_model_diagnosis_preserves_only_reviewed_ids_and_keeps_vin_redaction(self):
+        with tempfile.TemporaryDirectory() as temp:
+            sample={'comma':{'driving_model':{'effective':'n16','selected':'cd210-research','vin':'private'},
+                             'model_update_error':'release_identity','vehicleVin':'private'}}
+            raw=bundle(Path(temp),sample,'e'*32)
+            result=json.loads(raw)['diagnostics']['comma']
+            self.assertEqual(result['model_effective'],'n16')
+            self.assertEqual(result['model_selected'],'cd210-research')
+            self.assertEqual(result['model_update_error'],'release_identity')
+            self.assertNotIn(b'private',raw)
+            sample['comma']['driving_model']['effective']='private'
+            self.assertNotIn(b'private',bundle(Path(temp),sample,'f'*32))
+
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.root = Path(self.tmp.name); self.client = FakeIntake()
         async def collect(): return {'wait_code': 'gpu_window_wait', 'trial_capture': {'enabled': True}, 'token': 'private'}

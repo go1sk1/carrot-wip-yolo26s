@@ -4,14 +4,58 @@ from pathlib import Path
 import time
 from aiohttp import web
 from . import model_switch as bridge
+from . import model_recovery
 from .app_update_ui import same_origin, worker
-from .mobile_setup_ui import execute
+from .mobile_setup_ui import RETRYABLE, SetupFailure, execute
+
+RECOVERY_POLL_S = 10
 
 
 def add_routes(app, root):
     task = None
     operation = None
     lock = asyncio.Lock()
+
+    async def recover_preload():
+        # Also cover a previous failed switch and changes made from Carrot Web.
+        # No UI poll triggers a write. The signed helper independently checks
+        # the local gate, pinned archive, USB selection and fresh vehicle facts.
+        nonlocal operation
+        while model_recovery.unmarked(bridge.HOST):
+            await asyncio.sleep(RECOVERY_POLL_S)
+            try:
+                current = await asyncio.to_thread(bridge.request)
+                if current['effective'] != model_recovery.KEY:
+                    return
+                if current.get('eligible') is not True or not model_recovery.failed_selection(current):
+                    continue
+                async with lock:
+                    if task and not task.done():
+                        continue
+                    await execute(root, 'model-recover')
+                    if not model_recovery.unmarked(bridge.HOST):
+                        operation = {'state': 'recovering', 'model': model_recovery.KEY}
+                        return
+            except (OSError, ValueError, KeyError, TypeError, TimeoutError):
+                continue
+            except RuntimeError as error:
+                operation = {'state': 'failed', 'error': str(error), 'recovery': True}
+                if isinstance(error, SetupFailure) and error.code not in RETRYABLE:
+                    return
+                await asyncio.sleep(30)
+
+    async def recovery_lifetime(app):
+        recovery = asyncio.create_task(recover_preload())
+        try:
+            yield
+        finally:
+            recovery.cancel()
+            try:
+                await recovery
+            except asyncio.CancelledError:
+                pass
+
+    app.cleanup_ctx.append(recovery_lifetime)
 
     async def status(request):
         try:

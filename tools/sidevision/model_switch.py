@@ -97,13 +97,17 @@ def reboot(root, manager, expected, *, send=request, compatible=compatibility):
         completion = manager.state(root).get('completion')
         if completion and completion.get('stage') != 'complete':
             raise ValueError('필수 콤마 Git Pull·젯슨 재부팅을 먼저 완료하세요.')
-        compatible(root, verify_models=True)
+        runtime = compatible(root, verify_models=True)
         def sample():
             current = send()
             require_expected(current, expected)
             return current.get('vehicle_mode')
         gate = manager.MaintenanceGate(sample=sample)
         gate()  # Three seconds of continuously confirmed stop and disengagement.
+        from . import model_recovery
+        if (expected['selected'] == model_recovery.KEY and runtime
+                and runtime['runtime_model'] != model_recovery.KEY and model_recovery.unmarked(HOST)):
+            model_recovery.before_reboot(gate)
         record = {'state': 'requesting', 'model': expected['selected'], 'comma_boot_id': expected['boot_id'],
                   'boot_id': manager.boot_id(), 'time': time.time()}
         manager.durable(root/'model-reboot.json', record)

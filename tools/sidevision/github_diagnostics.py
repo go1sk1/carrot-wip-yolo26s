@@ -22,6 +22,17 @@ ID = re.compile(r'[a-f0-9]{32}')
 
 def redact(value):
     value = clean(value)
+    # "driving_model" contains "vin". Keep the VIN filter intact, and export
+    # only the two reviewed, public catalog IDs under independent field names.
+    if isinstance(value, dict) and isinstance(value.get('comma'), dict):
+        from .driving_models import MODELS
+        comma = value['comma']
+        model = comma.get('driving_model')
+        if isinstance(model, dict):
+            for field in ('selected', 'effective'):
+                key = model.get(field)
+                if isinstance(key, str) and key in MODELS:
+                    comma['model_' + field] = key
     def visit(v):
         if isinstance(v, dict):
             return {k: '[redacted]' if re.search(r'latitude|longitude|gps|device.?id|dongle.?id|vin|ssid|serial', k, re.I)

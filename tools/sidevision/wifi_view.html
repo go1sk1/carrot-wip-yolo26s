@@ -261,7 +261,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 })(globalThis);
 
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.12.7';
+const UI_VERSION='2026.12.12.8';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d'),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -737,10 +737,13 @@ async function drivingModelStatus(forceSelection=false){
   $('drivingModelStatus').textContent=(ready?'실행 중: ':'이번 부팅 선택: ')+name(d.effective)+' · 다음 부팅: '+name(d.selected)+
    (ready?' · 주행 모델 준비 완료':' · '+(d.jetlink?.reason||'호스트·엔진 준비 상태 확인 중'))+
    (d.eligible?'': ' · '+(d.reason||'정차·주행보조 해제 후 변경 가능'));
-  if(d.operation?.state==='failed')$('drivingModelAction').textContent=d.operation.error;
+  if(d.operation?.state==='failed'&&(!ready||!d.operation.recovery))$('drivingModelAction').textContent=d.operation.error;
+  else if(!ready&&d.operation?.state==='recovering'&&d.effective===d.operation.model&&d.jetlink?.state==='updating')$('drivingModelAction').textContent='기존 설치본을 백업했습니다. 서명된 설치 파일로 자동 재시도합니다. 인터넷과 전원을 유지하세요.';
+  else if(!ready&&d.jetlink?.update_error==='release_identity'&&d.effective==='n16'&&d.selected===d.effective)$('drivingModelAction').textContent='정차·주행보조 해제 후 출고 시 설치된 N16의 복구 조건을 확인합니다. 인터넷과 전원을 유지하세요.';
   else if(d.busy)$('drivingModelAction').textContent='정차 상태 재확인 후 콤마·젯슨을 재부팅합니다. 연결이 잠시 끊길 수 있습니다.';
   else if(d.last_reboot?.state==='jetson_reboot_failed'&&d.last_reboot.boot_id===d.jetson_boot_id)$('drivingModelAction').textContent='콤마 재부팅 요청 후 젯슨 재부팅에 실패했습니다. 정차 상태에서 젯슨을 재부팅하세요.';
   else if(ready&&d.last_reboot?.model===d.effective&&d.selected===d.effective&&d.jetson_boot_id&&d.last_reboot.boot_id!==d.jetson_boot_id&&d.last_reboot.comma_boot_id!==d.boot_id)$('drivingModelAction').textContent='양쪽 재부팅과 선택 모델 준비를 확인했습니다. 트랙 보조는 직접 다시 시작하세요.';
+  else if(d.operation?.state==='recovering'&&d.effective===d.selected)$('drivingModelAction').textContent=ready?'선택 모델 준비를 확인했습니다.':'호스트와 모델의 실행 상태를 확인하고 있습니다.';
  }catch(error){if(revision!==modelStatusRevision||modelRequestBusy)return;drivingModel=null;$('drivingModelStatus').textContent=error.message+' · 연결 전에는 변경할 수 없습니다.'}
  renderModelButtons();
 }
@@ -748,14 +751,15 @@ async function drivingModelAction(action){
  renderModelButtons();if((action==='select'?$('saveDrivingModel'):$('applyDrivingModel')).disabled)return;
  const model=$('drivingModelSelect').value,snapshot=drivingModel;
  if(action==='reboot'&&!confirm('선택한 주행 모델을 적용하고 콤마·젯슨을 재부팅할까요? 완전 정차·주행보조 해제 상태를 다시 확인합니다.'))return;
+ let actionError='';
  modelRequestBusy=true;++modelStatusRevision;renderModelButtons();
  try{
   const r=await fetch('/api/driving-model',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,model,boot_id:snapshot.boot_id,selected:snapshot.selected}),signal:AbortSignal.timeout(10000)});
   const d=await r.json();if(!r.ok||d.error)throw Error(d.error||'모델 변경 실패');
   if(action==='select'&&(d.selected!==model||d.boot_id!==snapshot.boot_id))throw Error('요청한 모델의 저장 완료를 확인하지 못했습니다.');
   $('drivingModelAction').textContent=action==='select'?'선택을 저장했습니다. 현재 모델은 재부팅 전까지 유지됩니다.':'정차 상태를 확인하고 있습니다. 재부팅 후 연결·모델 준비 상태를 다시 확인하세요.';
- }catch(error){$('drivingModelAction').textContent=error.message+' · 상태를 다시 확인한 후 재시도하세요.'}
- finally{modelRequestBusy=false;await drivingModelStatus(true)}
+ }catch(error){actionError=error.message+' · 상태를 다시 확인한 후 재시도하세요.'}
+ finally{modelRequestBusy=false;await drivingModelStatus(true);if(actionError)$('drivingModelAction').textContent=actionError}
 }
 $('drivingModelSelect').addEventListener('change',renderModelButtons);
 $('saveDrivingModel').addEventListener('click',()=>drivingModelAction('select'));

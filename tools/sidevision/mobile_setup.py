@@ -1,4 +1,4 @@
-"""Fixed, signed, owner-requested phone setup. Writes only this app's DATA files.
+"""Fixed, signed phone setup and recovery of the inactive R2 preload on DATA.
 
 No arbitrary command/path/URL arguments. No original Jetlink source, firmware,
 OS mount, model, Wi-Fi setting, or vehicle control change. No primary restart.
@@ -280,7 +280,7 @@ def shutdown(root,manager):
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('action',choices=('install','reboot','shutdown','check','auto-manager','model-reboot'))
+    parser=argparse.ArgumentParser();parser.add_argument('action',choices=('install','reboot','shutdown','check','auto-manager','model-reboot','model-recover'))
     args=parser.parse_args()
     if os.geteuid()!=0:raise PermissionError('This fixed action needs the installed owner sudo authorization')
     def interrupted(*_):raise KeyboardInterrupt('Setup service was interrupted')
@@ -297,6 +297,9 @@ def main():
             progress=manager.Progress(ROOT,'setup')
             result=install(ROOT,source,body,files,manager,progress=progress,manager_only=args.action=='auto-manager')
             progress.finish()
+        elif args.action=='model-recover':
+            from .model_recovery import recover
+            result={'preload_saved':recover(ROOT,manager)}
         elif args.action=='model-reboot':
             from .model_switch import reboot as model_reboot
             raw=sys.stdin.buffer.read(2049)
@@ -310,6 +313,7 @@ def main():
             try:progress.finish(error)
             except (OSError,ValueError,RuntimeError):pass
         if manager is not None and isinstance(error,manager.UpdateBlocked):code,message=error.code,str(error)
+        elif args.action=='model-recover':code,message='model_recovery_failed','젯슨의 기존 설치본을 보존했습니다. 정차 후 주행 모델을 다시 적용하세요.'
         elif args.action=='model-reboot':code,message='model_reboot_failed',str(error)[:400]
         elif args.action=='reboot':code,message='reboot_failed','젯슨 재부팅 요청을 완료하지 못했습니다. 상태를 확인한 뒤 다시 시도하세요.'
         elif args.action=='shutdown':code,message='shutdown_failed','젯슨 종료 요청을 완료하지 못했습니다. 상태를 확인한 뒤 다시 시도하세요.'
@@ -317,7 +321,9 @@ def main():
         if code=='comma_update_required':message='콤마의 sidevision-review도 최신으로 업데이트한 뒤 다시 누르세요. 지금은 실제 Offroad 대기 화면에서도 설정할 수 있습니다.'
         record={'state':'failed','error_code':code,'error':message,'detail':type(error).__name__+': '+str(error)[:400],'time':time.time()}
         if manager is not None:
-            if args.action=='model-reboot':
+            if args.action=='model-recover':
+                manager.durable(ROOT/'model-recovery-error.json',{**record,'boot_id':manager.boot_id()})
+            elif args.action=='model-reboot':
                 manager.durable(ROOT/'model-reboot-error.json',{**record,'boot_id':manager.boot_id()})
             elif args.action=='shutdown':
                 manager.durable(ROOT/'mobile-shutdown.json',{**record,'boot_id':manager.boot_id()})

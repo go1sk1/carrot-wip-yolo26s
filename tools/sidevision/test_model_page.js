@@ -50,6 +50,10 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id);
  offline=false;model={...model,busy:false,boot_id:'comma-b',jetson_boot_id:'jetson-b',effective:'n16',compatibility:{runtime_model:'n16'},
   last_reboot:{model:'n16',state:'comma_reboot_requested',boot_id:'jetson-a',comma_boot_id:'comma-a'}};
  await run('drivingModelStatus()');assert.match(e('drivingModelAction').textContent,/양쪽 재부팅과 선택 모델 준비/);checks.push('completion requires changed boot identities and ready inference');
+ model.jetlink={active:false,fresh:true,state:'updating',reason:'Jetson 설치본 불일치',update_error:'release_identity'};
+ await run('drivingModelStatus()');assert.match(e('drivingModelAction').textContent,/정차.*복구/);
+ model.operation={state:'recovering',model:'n16'};await run('drivingModelStatus()');assert.match(e('drivingModelAction').textContent,/백업.*재시도/);
+ assert.doesNotMatch(e('drivingModelStatus').textContent,/준비 완료/);checks.push('failed preload and recovery never claim active inference');
  model.jetlink={active:false,fresh:false,state:'loading',reason:'엔진 준비 중'};await run('drivingModelStatus()');assert.match(e('drivingModelStatus').textContent,/이번 부팅 선택: N16.*엔진 준비 중/);checks.push('engine preparation is separate from running state');
  fail=true;e('drivingModelSelect').value='flip-flop';e('drivingModelSelect').listeners.change();await run("drivingModelAction('select')");assert.equal(e('drivingModelSelect').value,'n16');assert.match(e('drivingModelAction').textContent,/주행보조 해제 필요/);checks.push('failed save restores the actual persisted selection');
  console.log(JSON.stringify({passed:true,cases:checks.length,checks,real_device:false}));
