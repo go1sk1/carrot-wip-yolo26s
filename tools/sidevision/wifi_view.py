@@ -376,6 +376,7 @@ def main():
 
         async def prepare_preview(self,record,masks):
             from .research_frames import native_view
+            executor = self.output_executor or self.executor
             track_status = self.track_bridge.status()
             # Keep the current result and full application once. Repeating the
             # entire receipt history on every image inflated event archives.
@@ -386,7 +387,7 @@ def main():
                 try:
                     epoch=self.cutin.epoch
                     item=await asyncio.get_running_loop().run_in_executor(
-                        self.executor,self.cutin.observe,record,masks,epoch)
+                        executor,self.cutin.observe,record,masks,epoch)
                     if item is not None and self.cutin.enabled and epoch==self.cutin.epoch:
                         record={**record,'cutin_observation':item}
                 except Exception:
@@ -395,7 +396,7 @@ def main():
             if time.monotonic()-self.wifi_preview.last_requested>3:return record
             from .viewer_video import encode_masks
             try:
-                layers=await asyncio.get_running_loop().run_in_executor(self.executor,encode_masks,masks)
+                layers=await asyncio.get_running_loop().run_in_executor(executor,encode_masks,masks)
                 return {**record,'road_layers':layers}
             except Exception as error:
                 return {**record,'road_layers_error':str(error)[:160]}

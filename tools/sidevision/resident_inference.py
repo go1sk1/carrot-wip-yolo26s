@@ -22,6 +22,9 @@ MAX_PIXELS = 2048 * 1536
 MAX_BODY = MAX_PIXELS * 3
 MAX_JSON = 256 * 1024
 PROTOCOL = 'sidevision-resident-v1'
+# A fresh camera frame can be converted and transferred before admission.
+# This is a bound on IPC lead time, not a change to the GPU rate limit.
+CONTROL_PREPARE_S = .012
 
 
 def receive_exact(stream, size):
@@ -114,8 +117,9 @@ class Pixels:
 
 
 class Worker:
-    def __init__(self, detector, identity, clock=time.monotonic):
+    def __init__(self, detector, identity, clock=time.monotonic, sleep=time.sleep):
         self.detector, self.identity, self.clock = detector, identity, clock
+        self.sleep = sleep
         self.next_frame = 0
         self.failed = None
 
@@ -146,7 +150,8 @@ class Worker:
                     pass
             return {'protocol': PROTOCOL, 'prepared': self.detector.cooperative_prepared and not bool(self.failed),
                     'available': ready, 'worker_pid': os.getpid(), 'runtime_revision':runtime_revision(__file__), 'error_reason':self.failed,
-                    'schedule':schedule,'control_max_fps':10,'early_observation_supported':True}, b''
+                    'schedule':schedule,'control_max_fps':10,'early_observation_supported':True,
+                    'control_prepare_supported':True}, b''
         if header.get('action') != 'frame':
             raise ValueError('Unsupported inference request')
         width, height = header.get('width'), header.get('height')
@@ -158,6 +163,16 @@ class Worker:
                 or type(received) not in (int, float) or not math.isfinite(received)):
             raise ValueError('Invalid observation frame')
         now = self.clock()
+        prepare = (emit is not None and header.get('control_observation') is True
+                   and header.get('early_observation') is True and header.get('control_prepare') is True)
+        arrived = now
+        if (ready and prepare and 0 < self.next_frame-now <= CONTROL_PREPARE_S
+                and 0 <= now-received and self.next_frame-received <= .25):
+            # No GPU lock is held here. A wakeup can be late or the primary
+            # can become unavailable, so repeat all admission checks below.
+            self.sleep(self.next_frame-now)
+            ready = self.ready()
+            now = self.clock()
         if not ready or not 0 <= now - received <= .25 or now < self.next_frame:
             raise GpuDeferred('Waiting for a fresh frame and a primary GPU window')
         # Recording stays at 5 Hz. An active, paired assistance session needs
@@ -177,6 +192,8 @@ class Worker:
             observation['_compact_control_masks'] = masks
             timing = dict(result.get('_input_timing', {}))
             timing.update(worker_start_ms=(now-received)*1000, worker_elapsed_ms=(self.clock()-now)*1000)
+            if prepare:
+                timing['worker_cadence_wait_ms'] = (now-arrived)*1000
             try:
                 emit({'protocol':PROTOCOL,'kind':'observation','session':session,
                       'received':received,'result':observation,'timing':timing})
@@ -225,6 +242,7 @@ class ResidentDetector:
         self.next_frame_at = 0.
         self.control_max_fps = 5
         self.early_observation_supported = False
+        self.control_prepare_s = 0.
         self.converter = None
 
     def request(self, header, body=b'', observation_callback=None):
@@ -248,7 +266,8 @@ class ResidentDetector:
                 if isinstance(reply.get('timing'),dict):
                     result['_input_timing'] = {k:round(v,3) for k,v in reply['timing'].items()
                         if k in ('road_wait_ms','road_run_ms','detector_wait_ms','detector_run_ms',
-                                 'worker_start_ms','worker_elapsed_ms') and type(v) in (int,float) and 0 <= v <= 2000}
+                                 'worker_start_ms','worker_elapsed_ms','worker_cadence_wait_ms')
+                        and type(v) in (int,float) and 0 <= v <= 2000}
                 observation_callback(result)
                 reply, data = receive(stream)
                 if reply.get('kind') == 'observation':
@@ -264,6 +283,7 @@ class ResidentDetector:
         return reply, data
 
     def refresh(self):
+        self.control_prepare_s = 0.
         try:
             reply, _ = self.request({'action': 'status'})
             pid=reply.get('worker_pid')
@@ -274,6 +294,9 @@ class ResidentDetector:
             self.worker_revision = revision if isinstance(revision, str) and len(revision) <= 80 else None
             self.control_max_fps=10 if reply.get('control_max_fps')==10 else 5
             self.early_observation_supported=reply.get('early_observation_supported') is True
+            if (self.control_max_fps == 10 and self.early_observation_supported
+                    and reply.get('control_prepare_supported') is True):
+                self.control_prepare_s = CONTROL_PREPARE_S
             self.schedule_state=reply.get('schedule') if isinstance(reply.get('schedule'),dict) else {}
             self.worker_error=str(reply['error_reason'])[:250] if reply.get('error_reason') else None
             self.cooperative_prepared = reply.get('prepared') is True
@@ -326,6 +349,8 @@ class ResidentDetector:
                 'control_observation':self.control_observations}
             if callback is not None:
                 header['early_observation'] = True
+                if self.control_observations and self.control_prepare_s:
+                    header['control_prepare'] = True
                 reply, data = self.request(header, body, observation_callback=callback)
             else:
                 reply, data = self.request(header, body)

@@ -3,6 +3,8 @@
 Scoped to the observer's pinned aiortc receiver. Sequence gaps still wait for
 retransmission; markerless streams keep upstream timestamp-boundary behavior.
 """
+from collections import OrderedDict
+import time
 
 
 def install_frame_end_receiver(receiver):
@@ -20,6 +22,15 @@ def install_frame_end_receiver(receiver):
     class FrameEndBuffer(JitterBuffer):
         marker_frames = 0
         boundary_frames = 0
+
+        def add(self, packet):
+            pli, frame = super().add(packet)
+            if frame is not None:
+                # Save the original RTP key before aiortc maps it to local PTS.
+                # This is receive-side telemetry only, never a camera clock.
+                self.completed[frame.timestamp] = time.monotonic()
+                if len(self.completed)>64:self.completed.popitem(last=False)
+            return pli, frame
 
         def _remove_frame(self, sequence_number):
             packets = []
@@ -46,5 +57,6 @@ def install_frame_end_receiver(receiver):
             return frame
 
     buffer = FrameEndBuffer(original.capacity, is_video=True)
+    buffer.completed = OrderedDict()
     setattr(receiver, name, buffer)
     return buffer

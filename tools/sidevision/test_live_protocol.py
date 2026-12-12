@@ -7,6 +7,17 @@ from .live_protocol import FrameSync, StateHistory, decode_compact, rtp_timestam
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_decode_telemetry_waits_for_its_mapping_and_expires(self):
+        sync=FrameSync()
+        sync.note_decode(5,10.,10.014)
+        self.assertEqual(sync.camera_timing(5,10.015),{})
+        sync.add(struct.pack('>4sIIQ',b'CVF2',45,5,123),10.02)
+        self.assertAlmostEqual(sync.camera_timing(5,10.03)['rtp_complete_to_receive_ms'],14.)
+        self.assertFalse(sync.camera_timing(sync.add_usb(46,5,10.03),10.04))
+        self.assertFalse(sync.camera_timing(5,13.))
+        for i in range(200):sync.note_decode(i,14.,14.02)
+        self.assertEqual(len(sync.decoded),64)
+
     def test_exact_rtp_mapping_and_expiry(self):
         sync=FrameSync()
         self.assertFalse(sync.add(b'bad',1))

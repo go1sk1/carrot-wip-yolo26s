@@ -177,6 +177,35 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ArrivalWindowTests(unittest.TestCase):
+    def test_video_age_requires_matched_recent_checks_not_local_inference_load(self):
+        stamp=500_000_000_000
+        flags=dict(camera_present=True,camera_valid=True,model_present=True,model_valid=True)
+        ack=dict(session_id='arm',source_session='cam',transport='websocket',accepted=True,
+                 source_timestamp_ns=stamp,received_monotonic_s=70.,round_trip_ms=20.,
+                 receive_to_send_ms=30.,check_age_ms=180.,source_cache=flags)
+        self.assertEqual(track_bridge.camera_age_floor(ack,[ack]),130.)
+        self.assertEqual(track_bridge.camera_age_floor(dict(ack,receive_to_send_ms=110.),[ack]),50.)
+        later=dict(ack,received_monotonic_s=70.2,round_trip_ms=0.,source_timestamp_ns=stamp+180_000_000,
+                   accepted=False,reason='predicted_late')
+        self.assertEqual(track_bridge.camera_age_floor(later,[ack,later]),170.)
+        for changes in (dict(session_id='previous'),dict(source_session='other'),dict(transport='http'),
+                        dict(source_cache={}),dict(check_age_ms=None),dict(round_trip_ms=77),
+                        dict(received_monotonic_s=30.),dict(source_timestamp_ns=stamp+200_000_000)):
+            self.assertIsNone(track_bridge.camera_age_floor(later,[dict(ack,**changes),later]))
+
+    def test_video_probe_needs_two_fresh_slow_frames_and_a_miss_on_the_current_arm(self):
+        a=dict(session_id='arm',source_session='cam',received_monotonic_s=9.8,
+               video_age_floor_ms=150,source_timestamp_ns=123,outcome='accepted',reason='receiving')
+        b=dict(a,source_timestamp_ns=456,received_monotonic_s=9.98,outcome='local_skipped',reason='predicted_late')
+        bridge=SimpleNamespace(stream_session=lambda:'arm',delivery_history=[a,b])
+        check=lambda:track_bridge.TrackBridge.slow_video_session(bridge,'cam',10.)
+        self.assertEqual(check(),'arm')
+        for change in [dict(source_timestamp_ns=123),dict(video_age_floor_ms=114),dict(source_session='previous'),
+                       dict(session_id='previous'),dict(received_monotonic_s=8.),dict(outcome='unconfirmed'),
+                       dict(reason='receiving',outcome='accepted')]:
+            bridge.delivery_history=[a,dict(b,**change)]
+            self.assertIsNone(check())
+
     @staticmethod
     def row(stamp):
         return dict(session_id='arm',source_session='camera',source_timestamp_ns=stamp,

@@ -83,6 +83,24 @@ class FullRecordingTests(unittest.TestCase):
         self.assertEqual(recorder.state['state'],'storage_limit')
         self.assertEqual(recorder.state['frames_dropped'],1)
 
+    def test_reclaim_retries_do_not_rescan_archives_or_hide_storage_pressure(self):
+        spool=self.root/'busy';spool.mkdir()
+        recorder=EventRecorder(spool,{},reserve_mb=0);recorder.record_all=True
+        usage=SimpleNamespace(free=0)
+        with patch('tools.sidevision.storage_policy.configuration',return_value={'delete_oldest':True,'reserve_mb':1024}), \
+             patch('tools.sidevision.learning_events.shutil.disk_usage',return_value=usage), \
+             patch.object(Path,'glob',side_effect=AssertionError('continuous quota scan')):
+            for i in range(115):recorder.observe(sample(i),self.jpeg,self.masks)
+            self.assertIsNone(recorder.future)
+            self.assertEqual(recorder.state['state'],'storage_reclaim_pending')
+            self.assertEqual(recorder.state['frames_dropped'],5)
+            usage.free=2*1024**3
+            recorder.observe(sample(115),self.jpeg,self.masks)
+            recorder.close()
+        self.assertEqual(recorder.state['frames_saved'],111)
+        self.assertEqual(recorder.state['frames_dropped'],5)
+        self.assertEqual(len(list(spool.glob('*.zip'))),2)
+
     def test_projection_requires_exact_frame_and_reports_review_cues_without_truth_labels(self):
         row=sample();view=native_view(row)
         self.assertTrue(view['available']);self.assertTrue(view['path_pixels'])

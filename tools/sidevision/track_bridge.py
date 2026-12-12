@@ -132,6 +132,32 @@ def automatic_policy(path):
     return dict(schema=1,enabled=False,paused_epoch=None)
 
 
+def input_cadence(history):
+  """Rates on the camera clock, restricted to one contiguous camera/arm pair."""
+  frames = {}
+  epoch = None
+  for row in reversed(history):
+    pair = (row.get('source_session'), row.get('session_id'))
+    stamp = row.get('source_timestamp_ns')
+    if not all(pair) or type(stamp) is not int or stamp <= 0 or (epoch and pair != epoch):
+      break
+    epoch = pair
+    # A local skip can finish before an outstanding websocket receipt.
+    # Count each camera timestamp once, regardless of receipt order.
+    frames[stamp] = frames.get(stamp,False) or row['outcome']=='accepted'
+  if len(frames) < 2:
+    return {'samples':len(frames)}
+  stamps = sorted(frames)
+  accepted = [stamp for stamp in stamps if frames[stamp]]
+  seconds = (stamps[-1]-stamps[0])/1e9
+  # Both rates cover (first,last], including trailing failures in the divisor.
+  return dict(samples=len(stamps), span_ms=round(seconds*1000,3),
+              offered_hz=round((len(stamps)-1)/seconds,3),
+              accepted_hz=round(sum(frames[t] for t in stamps[1:])/seconds,3),
+              max_accepted_gap_ms=round(max(b-a for a,b in zip(accepted,accepted[1:]))/1e6,3)
+                                  if len(accepted)>1 else None)
+
+
 class ArrivalWindow:
   """Predict arrival from matched USB receipts. Only used to discard late work."""
   RESERVE_MS = 8.
@@ -192,6 +218,39 @@ class ArrivalWindow:
     return max(baseline, min(peak, ages[0]+2*self.RESERVE_MS))
 
 
+def camera_age_floor(row, history):
+  """Conservative camera age at video receipt, for transport selection only.
+
+  Native checks happened *before* their local acknowledgements. Translate
+  matched bounds using short differences within each clock, never their
+  absolute origins. A local skip can use prior checks but cannot anchor one.
+  """
+  stamp = row.get('source_timestamp_ns')
+  local = row.get('receive_to_send_ms')
+  if (row.get('transport') != 'websocket' or type(stamp) is not int or stamp<=0
+      or type(local) not in (int,float) or not 0 <= local < 200
+      or not row.get('session_id') or not row.get('source_session')):
+    return None
+  received = row['received_monotonic_s'] - (row['round_trip_ms']+local)/1000
+  lower = None
+  for ack in reversed(history):
+    if (ack.get('session_id')!=row['session_id'] or ack.get('source_session')!=row['source_session']
+        or ack.get('transport')!='websocket' or not (ack.get('accepted') or ack.get('reason')=='stale_or_future_source')):
+      continue
+    checked=ack.get('check_age_ms')
+    cache=ack.get('source_cache') or {}
+    if (type(checked) not in (int,float) or not 0<=checked<=500
+        or type(ack.get('source_timestamp_ns')) is not int or not 0<=ack['round_trip_ms']<=50
+        or not all(cache.get(k) is True for k in ('camera_present','camera_valid','model_present','model_valid'))):
+      continue
+    elapsed=(received-ack['received_monotonic_s'])*1000
+    delta=(stamp-ack['source_timestamp_ns'])/1e6
+    if not -250<=elapsed<=1500 or not 0<=delta<=1500:continue
+    age=checked+elapsed-delta
+    if 0<=age<=500:lower=max(lower or 0.,age)
+  return round(lower,3) if lower is not None else None
+
+
 class TrackBridge:
   def __init__(self, root, args):
     self.root, self.args = Path(root), args
@@ -209,6 +268,7 @@ class TrackBridge:
     self.delivery_history, self.rejection_reasons = deque(maxlen=20), {}
     self.outcomes = dict(accepted=0, native_rejected=0, local_skipped=0, unconfirmed=0)
     self.timing_history = deque(maxlen=120)
+    self.lag_hint = asyncio.Event()
     self.recent_failures = deque(maxlen=12)
     self.last_application_key = None
     self.stream, self.stream_epoch = None, None
@@ -322,6 +382,23 @@ class TrackBridge:
   def stream_session(self):
     if self.armed() and self.remote.get('observation_stream') == OBSERVATION_STREAM:
       return self.remote.get('session_id')
+    return None
+
+  def slow_video_session(self, camera, now):
+    # Two different late images, including an actual miss or a local skip.
+    # Never switch on GPU contention, a single slow reply or a prior session.
+    epoch=self.stream_session()
+    if not epoch or len(self.delivery_history)<2:return None
+    a,b=self.delivery_history[-2],self.delivery_history[-1]
+    for row in (a,b):
+      if (row.get('source_session')!=camera or row.get('session_id')!=epoch
+          or not 0<=now-row['received_monotonic_s']<=.65
+          or row.get('video_age_floor_ms',0)<115
+          or row.get('outcome') not in ('accepted','local_skipped','native_rejected')):
+        return None
+    if (a['source_timestamp_ns']<b['source_timestamp_ns']
+        and any(r.get('reason') in ('predicted_late','stale_or_future_source') for r in (a,b))):
+      return epoch
     return None
 
   async def close_stream(self, ws):
@@ -499,8 +576,9 @@ class TrackBridge:
         timing['receive_to_enqueue_ms'] = (time.monotonic()-received)*1000
       packet['observer_timing'] = {key:round(value,3) for key,value in timing.items()
         if key in ('frame_queue_ms','detector_round_trip_ms','frame_sync_wait_ms','receive_to_enqueue_ms',
+                   'worker_cadence_wait_ms',
                    'worker_start_ms','worker_elapsed_ms','road_wait_ms','road_run_ms','detector_wait_ms','detector_run_ms',
-                   'usb_pull_ms','usb_unpack_ms','camera_pickup_ms','camera_dispatch_ms')
+                   'usb_pull_ms','usb_unpack_ms','camera_pickup_ms','camera_dispatch_ms','rtp_complete_to_receive_ms')
         and type(value) in (int,float) and 0 <= value <= 5000}
       if self.queue.full():
         self.queue.get_nowait()
@@ -585,11 +663,16 @@ class TrackBridge:
                else 'unconfirmed' if error else 'native_rejected')
     self.outcomes[outcome] += 1
     delivery['outcome'] = outcome
+    if outcome!='unconfirmed':
+      age_floor = camera_age_floor(delivery, (*self.delivery_history,delivery))
+      if age_floor is not None:delivery['video_age_floor_ms']=age_floor
     self.timing_history.append(delivery)
     if outcome != 'accepted':
       self.recent_failures.append(delivery)
     self.last_delivery = delivery
     self.delivery_history.append(delivery)
+    if delivery.get('video_age_floor_ms',0)>=115:
+      self.lag_hint.set()
     if delivery['accepted']:
       self.sent += 1
     else:
@@ -613,7 +696,7 @@ class TrackBridge:
     """Bounded snapshot for a report. Never sort timing data on the send path."""
     def compact(row):
       fields = ('source_frame_id','outcome','reason','transport','source_age_ms','estimated_arrival_ms',
-                'ingress_age_ms','check_age_ms','link_and_dispatch_ms','receive_to_send_ms',
+                'ingress_age_ms','check_age_ms','link_and_dispatch_ms','receive_to_send_ms','video_age_floor_ms',
                 'source_wait_ms','handler_ms','send_queue_ms','round_trip_ms')
       result = {k:row[k] for k in fields if k in row}
       result.update(row.get('observer_timing', {}))
@@ -630,6 +713,7 @@ class TrackBridge:
       stages[k] = dict(samples=n, p50=values[(n-1)//2], p95=values[(95*n-1)//100], maximum=values[-1])
     counts = {k:sum(row['outcome']==k for row in rows) for k in self.outcomes}
     return dict(schema=1, samples=len(rows), recent_counts=counts, stages_ms=stages,
+                camera_cadence=input_cadence(self.timing_history),
                 recent_failures=[compact(row) for row in self.recent_failures],
                 event_log_errors=self.log_errors)
 

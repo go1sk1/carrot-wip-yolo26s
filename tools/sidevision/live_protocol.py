@@ -101,6 +101,12 @@ def decode_compact(data):
 class FrameSync:
     def __init__(self):
         self.rows = OrderedDict()
+        self.decoded = OrderedDict()
+
+    def note_decode(self, rtp, complete, received):
+        if type(rtp) is int and complete is not None and 0<=received-complete<=2:
+            self.decoded[rtp]=(received,(received-complete)*1000)
+            if len(self.decoded)>64:self.decoded.popitem(last=False)
 
     def add(self, packet, now):
         if not isinstance(packet, bytes):
@@ -141,7 +147,12 @@ class FrameSync:
 
     def camera_timing(self, rtp, now):
         row = self.rows.get(rtp)
-        return dict(row[3]) if row and row[3] and 0 <= now-row[1] <= 2 else {}
+        if not row or not 0<=now-row[1]<=2:return {}
+        timing=dict(row[3] or {})
+        decode=self.decoded.get(rtp)
+        if decode and 0<=now-decode[0]<=2:
+            timing['rtp_complete_to_receive_ms']=decode[1]
+        return timing
 
 
 def rtp_timestamp(receiver, frame):

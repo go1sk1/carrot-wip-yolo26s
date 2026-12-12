@@ -34,6 +34,44 @@ class WindowTests(unittest.TestCase):
 
 @unittest.skipIf(os.name=='nt','POSIX file locking is verified on Jetson')
 class RestartTests(unittest.TestCase):
+    def test_notifications_do_not_grant_gpu_access_and_polling_remains_available(self):
+        import time
+        from .gpu_schedule import PrimarySchedule,OptionalSchedule,GpuDeferred
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as tmp:
+            primary=PrimarySchedule(tmp)
+            try:
+                for use_notifications in (True,False):
+                    schedule=OptionalSchedule(tmp)
+                    try:
+                        if not use_notifications and schedule.notification is not None:
+                            os.close(schedule.notification)
+                            schedule.notification=None
+                        primary.publish(True,time.monotonic())
+                        with self.assertRaises(GpuDeferred):
+                            schedule.run(lambda:self.fail('busy primary'),.008,timeout=.015)
+                        primary.window.deadline=lambda now:now+.040
+                        primary.publish(False,time.monotonic())
+                        with patch.object(schedule,'snapshot',side_effect=[{},schedule.read_state(),schedule.read_state()]):
+                            self.assertEqual(schedule.run(lambda:123,.010),123)
+                    finally:schedule.close()
+            finally:os.close(primary.lock)
+
+    def test_recheck_charges_state_read_time_to_the_current_gpu_window(self):
+        from .gpu_schedule import PrimarySchedule,OptionalSchedule,GpuDeferred
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as tmp:
+            now=[10.]
+            primary=PrimarySchedule(tmp,lambda:now[0]);optional=OptionalSchedule(tmp,lambda:now[0])
+            def slow_snapshot():
+                now[0]+=.005
+                return {'schema':1,'enabled':True,'busy':False,'updated':10.,'deadline':10.019}
+            try:
+                with patch.object(optional,'snapshot',side_effect=slow_snapshot),self.assertRaises(GpuDeferred):
+                    optional.run(lambda:self.fail('window closed while reading'),.010,timeout=.010)
+            finally:
+                optional.close();os.close(primary.lock)
+
     def test_wedged_optional_lock_is_bounded_and_logged(self):
         import fcntl,time
         from .gpu_schedule import PrimarySchedule

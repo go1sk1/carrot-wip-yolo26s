@@ -120,7 +120,8 @@ def snapshot(observer, clock=time.monotonic):
         'resident':{'enabled':resident,'worker_pid':getattr(detector,'worker_pid',None),
                     **resident_runtime(detector),
                     'error':getattr(detector,'worker_error',None),'control_max_fps':getattr(detector,'control_max_fps',None),
-                    'early_observation_supported':getattr(detector,'early_observation_supported',False)},
+                    'early_observation_supported':getattr(detector,'early_observation_supported',False),
+                    'control_prepare_ms':getattr(detector,'control_prepare_s',0.)*1000},
         'prepare_attempts':getattr(observer,'prepare_attempts',None),
         'prepare_last_deferred':getattr(observer,'prepare_last_deferred',None),
         'comma':dict(getattr(observer,'runtime_diagnostics',{})),
@@ -128,5 +129,5 @@ def snapshot(observer, clock=time.monotonic):
                         {'enabled':False,'reason':getattr(observer,'trial_error',None)},
         'counts': {key: finite(observer.counts.get(key)) for key in
             ('received', 'processed', 'gpu_deferred', 'stale_dropped', 'control_queue_dropped',
-             'stream_requests', 'reconnections', 'recording_errors')},
+             'stream_requests', 'reconnections', 'recording_errors','queue_dropped','output_waited')},
     }

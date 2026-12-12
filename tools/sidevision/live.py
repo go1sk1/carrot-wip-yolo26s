@@ -428,11 +428,68 @@ class Observer:
         return self.gpu_admission.blocked_reason()
 
     async def consume(self):
+        self.output_task = self.output_executor = None
+        if getattr(self.args,'resident_socket',None) and self.recorder:
+            self.output_executor = ThreadPoolExecutor(max_workers=1,thread_name_prefix='sidevision-evidence')
+        try:
+            await self._consume_frames()
+        finally:
+            try:
+                await self._drain_output()
+            finally:
+                if self.output_executor is not None:
+                    self.output_executor.shutdown(wait=True)
+
+    async def _drain_output(self):
+        if self.output_task is not None:
+            task, self.output_task = self.output_task, None
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                # Finish a submitted record before closing its spool/executor.
+                await task
+                raise
+
+    async def _publish_result(self,record,jpeg,masks):
+        try:
+            prepare_preview=getattr(self,'prepare_preview',None)
+            if record['session'] == self.session_id:
+                preview_record=await prepare_preview(record,masks) if prepare_preview else record
+                if record['session'] == self.session_id:
+                    self.publish_preview(preview_record, jpeg)
+            else:
+                preview_record = record
+            record=preview_record
+        except Exception:
+            logging.exception('Preview publication failed')
+        if self.recorder:
+            try:
+                record['review_reasons'] = await asyncio.get_running_loop().run_in_executor(
+                    self.output_executor or self.executor,self.recorder.observe,record.copy(),jpeg,masks)
+            except Exception as error:
+                # Optional evidence storage must not terminate the viewer.
+                self.recorder.state.update(state='write_failed',error=str(error)[:200],
+                    skipped=self.recorder.state.get('skipped',0)+1)
+                self.counts['recording_errors'] = self.counts.get('recording_errors',0)+1
+                record['review_reasons'] = []
+                if time.monotonic() >= getattr(self,'recording_log_at',0):
+                    logging.exception('Review recording unavailable; preview continues')
+                    self.recording_log_at = time.monotonic()+5
+        else:
+            record['jpeg_offset'],record['jpeg_length'] = self.preview.tell(),len(jpeg)
+            self.preview.write(jpeg)
+            self.preview.flush()
+            self.disk_bytes += len(jpeg)
+            self.write(record)
+
+    async def _consume_frames(self):
         next_at = 0
         observation_interval = 1/self.args.max_fps if self.args.max_fps > 0 else 0
         loop = asyncio.get_running_loop()
         while not self.stop.is_set():
             await asyncio.sleep(max(0,next_at-time.monotonic()))
+            if self.stop.is_set():
+                break
             control_active = self.control_observations_active()
             frame_interval = .1 if control_active else observation_interval
             queued = not self.frame_queue.empty()
@@ -505,6 +562,10 @@ class Observer:
                 await asyncio.sleep(.005)
             now = time.monotonic()
             next_at = max(cycle_start+frame_interval,getattr(self.detector,'next_frame_at',0))
+            if process_early is not None:
+                # Only a negotiated resident can accept the next BGR transfer
+                # early. It still enforces 100 ms between actual worker starts.
+                next_at -= getattr(self.detector,'control_prepare_s',0.)
             if session != self.session_id or now-received > .5:
                 if trial:trial.cancel_prefetch()
                 self.counts['stale_dropped'] += 1
@@ -578,34 +639,17 @@ class Observer:
                     continue
             self.last_result_at = now
             self.transition('receiving')
-            try:
-                prepare_preview=getattr(self,'prepare_preview',None)
-                preview_record=await prepare_preview(record,masks) if prepare_preview else record
-                self.publish_preview(preview_record, jpeg)
-                record=preview_record
-            except Exception:
-                logging.exception('Preview publication failed')
-            if self.recorder:
-                try:
-                    # Same serial executor: HTTP reception stays responsive during recording.
-                    record['review_reasons'] = await loop.run_in_executor(
-                        self.executor,self.recorder.observe,record.copy(),jpeg,masks)
-                except Exception as error:
-                    # Optional evidence storage must not terminate the viewer.
-                    self.recorder.state.update(state='write_failed',error=str(error)[:200],
-                        skipped=self.recorder.state.get('skipped',0)+1)
-                    self.counts['recording_errors'] = self.counts.get('recording_errors',0)+1
-                    record['review_reasons'] = []
-                    if time.monotonic() >= getattr(self,'recording_log_at',0):
-                        logging.exception('Review recording unavailable; preview continues')
-                        self.recording_log_at = time.monotonic()+5
+            # The next control observation has already been submitted. Only
+            # now wait for earlier evidence, keeping a single ordered output
+            # in flight even when storage is slower than the camera.
+            if self.output_task is not None:
+                if not self.output_task.done():
+                    self.counts['output_waited'] = self.counts.get('output_waited',0)+1
+                await self._drain_output()
+            if control_active and self.output_executor is not None:
+                self.output_task = asyncio.create_task(self._publish_result(record,jpeg,masks))
             else:
-                record['jpeg_offset'],record['jpeg_length'] = self.preview.tell(),len(jpeg)
-                self.preview.write(jpeg)
-                self.preview.flush()
-                self.disk_bytes += len(jpeg)
-            if not self.recorder:
-                self.write(record)
+                await self._publish_result(record,jpeg,masks)
             self.counts['processed'] += 1
             self.counts['mapped_frames'] += fid is not None
             self.counts['exact_model_matches'] += context['model_frame_id_exact']
@@ -793,16 +837,23 @@ class Observer:
         tasks = []
         transceiver = pc.addTransceiver('video',direction='recvonly')
         from .webrtc_latency import install_frame_end_receiver
-        install_frame_end_receiver(transceiver.receiver)
+        frame_buffer = install_frame_end_receiver(transceiver.receiver)
         channel = pc.createDataChannel('data',ordered=False,maxRetransmits=0)
-        channel.on('message',lambda packet:self.sync.add(packet,time.monotonic()) if self.session_id == session else None)
+        feed = None
+        @channel.on('message')
+        def sync_message(packet):
+            if self.session_id == session and self.sync.add(packet,time.monotonic()) and feed is not None:
+                feed.resolve_pending()
         codecs = [c for c in transceiver.receiver.getCapabilities('video').codecs if c.mimeType.lower() == 'video/h264']
         transceiver.setCodecPreferences(codecs)
 
         async def drain(track):
             while session == self.session_id and not self.stop.is_set():
                 frame = await track.recv()
-                feed.rtp(frame,rtp_timestamp(transceiver.receiver,frame))
+                if session != self.session_id:return
+                key = rtp_timestamp(transceiver.receiver,frame)
+                self.sync.note_decode(key,frame_buffer.completed.pop(key,None),time.monotonic())
+                feed.rtp(frame,key)
 
         @pc.on('track')
         def on_track(track):

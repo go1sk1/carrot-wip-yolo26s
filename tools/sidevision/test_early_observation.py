@@ -163,6 +163,66 @@ class SocketTests(unittest.TestCase):
 
 
 class ObserverTests(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_evidence_does_not_block_next_offer_and_drains_in_order(self):
+        events, offered, saved = [], [], []
+        release = threading.Event()
+        recording = threading.Event()
+        def observe(row,jpeg,masks):
+            if not saved:
+                recording.set()
+                events.append('recording')
+                if not release.wait(2):
+                    events.append('timed_out')
+            saved.append((row['index'],row['source_frame_id']))
+            return []
+        async def prepare(obj,_):
+            obj.args.resident_socket = 'fixture'
+            obj.shadow = None
+            obj.recorder = SimpleNamespace(observe=observe,state={})
+            obj.control_observations_active = lambda:True
+            async def offer(row,masks):
+                offered.append(row['source_frame_id'])
+                if len(offered)==2:
+                    events.append('second_offer')
+                    release.set()
+                return True
+            obj.offer_control_observation = offer
+            # This feed produces its next image when the consumer is ready.
+            async def next_frame():
+                await asyncio.to_thread(recording.wait,1)
+                return object(),time.monotonic(),obj.session_id,101
+            obj.frame_queue.get = next_frame
+            def publish(row,jpeg):
+                if row['source_frame_id']==101:
+                    obj.stop.set()
+            obj.publish_preview = publish
+        try:
+            obj,_,_,_=await consume_frames(live.Observer.consume,on_ready=prepare)
+        finally:
+            release.set()
+        self.assertEqual(events,['recording','second_offer'])
+        self.assertEqual(offered,[100,101])
+        self.assertEqual(saved,[(0,100),(1,101)])
+        self.assertEqual(obj.counts['processed'],2)
+        self.assertIsNone(obj.output_task)
+
+    async def test_reconnect_during_preview_preserves_old_record_without_showing_it(self):
+        saved=[]
+        async def prepare(obj,_):
+            obj.args.resident_socket = 'fixture'
+            obj.shadow = None
+            obj.control_observations_active = lambda:True
+            obj.recorder = SimpleNamespace(state={},observe=lambda row,*_:saved.append(row['session']))
+            async def preview(row,masks):
+                obj.session_id = 'new-camera'
+                obj.stop.set()
+                return row
+            obj.prepare_preview = preview
+        obj,shown,_,_=await consume_frames(live.Observer.consume,on_ready=prepare)
+        self.assertEqual(shown,[])
+        self.assertEqual(saved,['synthetic-session'])
+        self.assertEqual(obj.counts['processed'],1)
+
     async def test_early_result_waits_briefly_for_its_own_next_frame_mapping(self):
         obj=live.Observer.__new__(live.Observer);obj.stop=asyncio.Event();obj.session_id='camera'
         obj.control_observations_active=lambda:True;obj.sync=live_protocol.FrameSync()
@@ -265,6 +325,21 @@ class ObserverTests(unittest.IsolatedAsyncioTestCase):
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp=bridge_fixtures.BridgeTests.asyncSetUp
     asyncTearDown=bridge_fixtures.BridgeTests.asyncTearDown
+
+    async def test_cadence_uses_unique_camera_times_and_counts_rejections_in_span(self):
+        def frame(t,outcome='accepted',session='camera',arm='arm'):
+            return dict(source_timestamp_ns=t*1_000_000,source_session=session,session_id=arm,outcome=outcome)
+        history = self.bridge.timing_history
+        history.extend([frame(10,session='other'),frame(20,arm='other'),frame(100),
+                        frame(300,'local_skipped'),frame(200),frame(200,'native_rejected'),
+                        frame(400),frame(500,'unconfirmed')])
+        cadence = self.bridge.input_diagnostics()['camera_cadence']
+        self.assertEqual(cadence,dict(samples=5,span_ms=400.,offered_hz=10.,
+                                      accepted_hz=5.,max_accepted_gap_ms=200.))
+        history.append(frame(600,session='new'))
+        self.assertEqual(track_bridge.input_cadence(history),{'samples':1})
+        history.append({'outcome':'unconfirmed'})
+        self.assertEqual(track_bridge.input_cadence(history),{'samples':0})
 
     async def test_prepared_packet_does_not_wait_for_busy_image_executor(self):
         self.bridge.pending_disarm=False;self.bridge.remote.update(armed=True,session_id='a')

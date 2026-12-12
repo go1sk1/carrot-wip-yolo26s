@@ -187,19 +187,24 @@ class EventRecorder:
             if self.future is not None:
                 self.state['skipped']+=1;return
             used=0
-            for p in self.spool.glob('*.zip'):
-                try:used+=p.stat().st_size
-                except FileNotFoundError:pass  # A verified USB transfer retired it.
+            # Continuous mode uses the disk reserve, never the event quota.
+            # Scanning every archived ZIP here blocks the inference executor
+            # on each retry while the storage worker is reclaiming space.
+            if not self.record_all:
+                for p in self.spool.glob('*.zip'):
+                    try:used+=p.stat().st_size
+                    except FileNotFoundError:pass  # A verified USB transfer retired it.
             estimated=sum(len(s[1])+s[0]['width']*s[0]['height']*2+s[0].get('_record_bytes',8192) for s in samples)
             from .storage_policy import configuration
             storage_policy=configuration(self.spool)
-            if storage_policy['delete_oldest'] and shutil.disk_usage(self.spool).free-estimated < storage_policy['reserve_mb']*1024**2:
+            free=shutil.disk_usage(self.spool).free
+            if storage_policy['delete_oldest'] and free-estimated < storage_policy['reserve_mb']*1024**2:
                 # Reclaim runs off the inference executor, using the archive lock.
                 self.pending=samples
                 self.state.update(state='storage_reclaim_pending')
                 return
             reserve_mb=storage_policy['reserve_mb'] if storage_policy['delete_oldest'] else self.reserve_mb
-            if (not self.record_all and used+estimated > self.max_mb*1024**2) or shutil.disk_usage(self.spool).free-estimated < reserve_mb*1024**2:
+            if (not self.record_all and used+estimated > self.max_mb*1024**2) or free-estimated < reserve_mb*1024**2:
                 self.state.update(state='storage_limit',skipped=self.state['skipped']+1,
                                   frames_dropped=self.state['frames_dropped']+len(samples));return
             path=self.spool/(datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')+'-'+uuid.uuid4().hex+'.zip')
@@ -213,13 +218,13 @@ class EventRecorder:
         if self.pending and identity!=self.full_identity:
             self.flush(True)
             if self.pending:
-                self.state.update(state='writer_backlog',frames_dropped=self.state['frames_dropped']+1)
+                self.note_backlog()
                 return []
         if self.pending and len(self.pending)>=40:self.flush()
         if self.pending:
             used=sum(len(s[1])+(s[2].nbytes if s[2] is not None else 0)+s[0].get('_record_bytes',8192) for s in self.pending)
             if len(self.pending)>=110 or used>120*1024**2:
-                self.state.update(state='writer_backlog',frames_dropped=self.state['frames_dropped']+1)
+                self.note_backlog()
                 return []
         self.full_identity=identity
         if self.pending is None:
@@ -234,6 +239,13 @@ class EventRecorder:
         self.pending.append((row,jpeg,masks));self.state['frames_accepted']+=1
         if len(self.pending)>=40:self.flush()
         return reasons
+
+    def note_backlog(self):
+        # A full in-memory batch can be waiting for disk space even when
+        # there is no active ZIP writer. Retain the actual blocking reason.
+        if self.future is not None or self.state['state']!='storage_reclaim_pending':
+            self.state['state']='writer_backlog'
+        self.state['frames_dropped']+=1
 
     def observe(self,row,jpeg,masks=None):
         self.poll()

@@ -122,6 +122,7 @@ class RealVideoTests(unittest.IsolatedAsyncioTestCase):
                 timestamps.append(rtp_timestamp(transceiver.receiver, decoded))
             self.assertEqual([(b-a) % 2**32 for a,b in zip(timestamps,timestamps[1:])], [4500]*3)
             self.assertEqual(q.marker_frames, 4)
+            self.assertEqual(list(q.completed), timestamps)
         finally:
             await left.close()
             await right.close()

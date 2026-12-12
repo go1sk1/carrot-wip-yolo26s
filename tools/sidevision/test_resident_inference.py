@@ -79,6 +79,83 @@ def header(now=10):return {'protocol':resident.PROTOCOL,'identity':'models','act
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux abstract UNIX socket integration runs on Jetson')
 class WorkerTests(unittest.TestCase):
+    def test_negotiated_preparation_waits_for_exact_admission_without_drift(self):
+        now = [10.]
+        starts, waits = [], []
+        def sleep(seconds):
+            waits.append(seconds)
+            now[0] += seconds
+        detector = FakeDetector()
+        def process(frame,session,received,observation_ready):
+            starts.append(now[0])
+            result,jpeg = FakeDetector.process(detector,frame,session,received)
+            observation_ready(result)
+            return result,jpeg
+        detector.process = process
+        worker = resident.Worker(detector,'models',lambda:now[0],sleep)
+        viewer = resident.ResidentDetector(SimpleNamespace())
+        def request(h,body=b'',observation_callback=None):
+            return worker.handle(dict(protocol=resident.PROTOCOL,identity='models',**h),body,
+                                 lambda reply:observation_callback(reply['timing']))
+        viewer.request = request
+        viewer.refresh()
+        self.assertEqual(viewer.control_prepare_s,.012)
+        viewer.control_observations = True
+        timing = []
+        for i,delay in enumerate((.007,.003,.005,.002)):
+            stamp = 10+i*.1
+            now[0] = stamp+delay
+            viewer.process_early(resident.Pixels(bytes(768),16,16),'s1',stamp,timing.append)
+        self.assertEqual(len(waits),3)
+        for i,start in enumerate(starts):
+            self.assertAlmostEqual(start,10.007+i*.1)
+        self.assertAlmostEqual(timing[-1]['worker_cadence_wait_ms'],5.)
+        self.assertAlmostEqual(timing[-1]['worker_start_ms'],7.)
+
+    def test_no_early_admission_for_legacy_inactive_stale_or_far_early_frames(self):
+        detector = FakeDetector()
+        sleep = Mock()
+        worker = resident.Worker(detector,'models',lambda:10.,sleep)
+        frame = dict(header(),control_observation=True,early_observation=True,control_prepare=True)
+        for change in ({'control_prepare':False},{'control_prepare':1},{'control_observation':False},
+                       {'early_observation':False},{'received':9.751},{'received':10.001}):
+            worker.next_frame = 10.008
+            with self.assertRaises(resident.GpuDeferred):
+                worker.handle({**frame,**change},bytes(768),Mock())
+        worker.next_frame = 10.013
+        with self.assertRaises(resident.GpuDeferred):
+            worker.handle(frame,bytes(768),Mock())
+        sleep.assert_not_called()
+        self.assertEqual(detector.calls,0)
+
+    def test_preparation_rechecks_clock_age_and_primary_before_inference(self):
+        for wakeup,available in ((10.001,True),(10.254,True),(10.009,False)):
+            detector = FakeDetector()
+            now = [10.]
+            def sleep(seconds):
+                now[0] = wakeup
+                detector.scheduler.available = lambda:available
+            worker = resident.Worker(detector,'models',lambda:now[0],sleep)
+            worker.next_frame = 10.008
+            frame = dict(header(),control_observation=True,early_observation=True,control_prepare=True)
+            with self.assertRaises(resident.GpuDeferred):
+                worker.handle(frame,bytes(768),Mock())
+            self.assertEqual(detector.calls,0)
+            self.assertEqual(worker.next_frame,10.008)
+
+    def test_legacy_or_unavailable_status_cannot_enable_early_transfer(self):
+        viewer = resident.ResidentDetector(SimpleNamespace())
+        status = dict(prepared=True,available=True,worker_pid=1,control_max_fps=10,early_observation_supported=True)
+        for change in ({},{'control_prepare_supported':1},{'control_prepare_supported':True,'control_max_fps':5},
+                       {'control_prepare_supported':True,'early_observation_supported':False}):
+            viewer.request = Mock(return_value=({**status,**change},b''))
+            viewer.refresh()
+            self.assertEqual(viewer.control_prepare_s,0.)
+        viewer.control_prepare_s = .012
+        viewer.request = Mock(side_effect=OSError())
+        viewer.refresh()
+        self.assertEqual(viewer.control_prepare_s,0.)
+
     def test_stale_future_busy_or_unprepared_never_infer(self):
         detector=FakeDetector();worker=resident.Worker(detector,'models',lambda:10)
         for stamp in (9,11):

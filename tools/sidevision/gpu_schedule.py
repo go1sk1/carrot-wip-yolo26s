@@ -9,6 +9,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import select
 import time
 import uuid
 
@@ -112,6 +113,24 @@ class PrimarySchedule:
                 logging.getLogger('carrot.sidevision.gpu').warning('early primary GPU request waited %.2f ms; observation paused for 1 s',self.last_wait*1000)
 
 
+def _window_notifications(directory):
+    """Wake the optional worker on atomic state replacement on Linux."""
+    import ctypes
+    fd = -1
+    try:
+        libc = ctypes.CDLL(None)
+        fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if fd >= 0:
+            # The primary publishes its state via os.replace in this directory.
+            if libc.inotify_add_watch(fd, os.fsencode(directory), 0x80) >= 0:  # IN_MOVED_TO
+                return fd
+            os.close(fd)
+    except (AttributeError, OSError):
+        if fd >= 0:
+            os.close(fd)
+    return None
+
+
 class OptionalSchedule:
     def __init__(self, directory, clock=time.monotonic, identity='offroad-test'):
         import fcntl
@@ -122,6 +141,22 @@ class OptionalSchedule:
         self.lock=os.open(self.directory/'sidevision-priority.lock',os.O_RDWR|os.O_NOFOLLOW)
         self.state=self.directory/'sidevision-window.json'
         self.records=deque(maxlen=4096)
+        self.notification=_window_notifications(self.directory)
+
+    def _wait_for_state(self, remaining):
+        # A notification is only a wakeup. Always recheck the owner's state,
+        # identity, lock and remaining budget. Keep a bounded fallback for a
+        # replaced runtime directory or an unavailable notification API.
+        if remaining<=0:return
+        if self.notification is not None:
+            try:
+                if select.select([self.notification],[],[],min(.005,remaining))[0]:
+                    os.read(self.notification,4096)
+                return
+            except (OSError,ValueError):
+                os.close(self.notification)
+                self.notification=None
+        time.sleep(min(.001,remaining))
 
     def read_state(self):
         try:
@@ -141,6 +176,9 @@ class OptionalSchedule:
             try:fresh=os.open(self.directory/'sidevision-priority.lock',os.O_RDWR|os.O_NOFOLLOW)
             except OSError:return {}
             os.close(self.lock);self.lock=fresh
+            if self.notification is not None:
+                os.close(self.notification)
+                self.notification=_window_notifications(self.directory)
             return {}
         return value
 
@@ -169,7 +207,7 @@ class OptionalSchedule:
         start=self.clock()
         while self.clock()-start < timeout:
             if not admissible(self.snapshot(),self.clock(),budget):
-                time.sleep(.001)
+                self._wait_for_state(timeout-(self.clock()-start))
                 continue
             try:self.fcntl.flock(self.lock,self.fcntl.LOCK_EX|self.fcntl.LOCK_NB)
             except BlockingIOError:
@@ -177,10 +215,10 @@ class OptionalSchedule:
                 continue
             held=self.lock
             try:
-                now=self.clock()
                 # Primary publishes busy before requesting this lock.
                 current=self.snapshot()
-                if self.lock!=held or not admissible(current,now,budget):continue
+                now=self.clock()
+                if self.lock!=held or now-start>=timeout or not admissible(current,now,budget):continue
                 result=operation()
                 self.records.append({'wait_ms':(now-start)*1000,'run_ms':(self.clock()-now)*1000})
                 return result
@@ -189,4 +227,7 @@ class OptionalSchedule:
         raise GpuDeferred('No primary idle window before the optional frame deadline')
 
     def close(self):
+        if self.notification is not None:
+            os.close(self.notification)
+            self.notification=None
         os.close(self.lock)

@@ -117,6 +117,106 @@ class RoadTransportTests(unittest.TestCase):
 
 
 class ReceiverTests(unittest.IsolatedAsyncioTestCase):
+    async def test_lag_probe_rechecks_arm_between_paced_requests(self):
+        obj=observer()
+        obj.track_bridge=SimpleNamespace(stream_session=lambda:'epoch')
+        feed=road_usb.RoadFeed(obj,'viewer','a'*32)
+        obj.sync.add(struct.pack('>4sIIQ',b'CVF2',10,1,500_000_000),time.monotonic())
+        feed.rtp('first',1)
+        requests=[]
+        class Camera:
+            def ws_connect(self,*args,**kwargs):return self
+            async def __aenter__(self):return self
+            async def __aexit__(self,*args):pass
+            async def receive_json(self,**kwargs):return {'timing':'usb-age-v1'}
+            async def send_bytes(self,value):requests.append(value)
+            async def receive(self,**kwargs):
+                body=road_usb.HEADER.pack(b'CVN2',13,650_000_000,672,380)
+                body+=raw()[road_usb.HEADER.size:]+road_usb.TIMING.pack(20_000,21_000)
+                return SimpleNamespace(type=aiohttp.WSMsgType.BINARY,data=body)
+        async def disarm(seconds):
+            self.assertGreater(seconds,0.)
+            self.assertLessEqual(seconds,.1)
+            obj.track_bridge.stream_session=lambda:None
+        with patch.object(road_usb.asyncio,'sleep',side_effect=disarm) as gap:
+            await feed.receive_usb(Camera(),'epoch')
+        gap.assert_awaited_once()
+        self.assertEqual(requests,[b'next'])
+        self.assertEqual(feed.stats['lag_usb_frames'],1)
+
+    async def test_lag_probe_is_bounded_and_cannot_regress_the_camera_or_repeat_a_frame(self):
+        for case in ('good','old','missing_sync','changed_arm','untimed','slow','caught_up','limit','one_slow','two_slow'):
+            with self.subTest(case=case):
+                obj=observer()
+                bridge=SimpleNamespace(stream_session=lambda:'epoch',slow_video_session=lambda *_:'epoch')
+                obj.track_bridge=bridge
+                feed=road_usb.RoadFeed(obj,'viewer','a'*32)
+                def mapped(key,fid):
+                    obj.sync.add(struct.pack('>4sIIQ',b'CVF2',fid,key,fid*50_000_000),time.monotonic())
+                if case!='missing_sync':mapped(1,10)
+                feed.rtp('original',1)
+                self.assertEqual(feed.probe_session(time.monotonic()),'epoch')
+                class Fake:
+                    requests=0
+                    def ws_connect(self,*args,**kwargs):return self
+                    async def __aenter__(self):return self
+                    async def __aexit__(self,*args):pass
+                    async def receive_json(self,**kwargs):return {} if case=='untimed' else {'timing':'usb-age-v1'}
+                    async def send_bytes(self,value):
+                        assert value==b'next'
+                        self.requests+=1
+                    async def receive(self,**kwargs):
+                        if case=='changed_arm':bridge.stream_session=lambda:'other'
+                        slow=(case=='slow' or (case=='one_slow' and self.requests==2)
+                              or (case=='two_slow' and self.requests>=2))
+                        if slow:await asyncio.sleep(.02)
+                        if self.requests==2 and case=='caught_up':
+                            mapped(2,17)
+                            feed.rtp('caught up',2)
+                        if self.requests>1 and case not in ('caught_up','limit','one_slow','two_slow'):
+                            return SimpleNamespace(type=aiohttp.WSMsgType.TEXT,data='camera_timeout')
+                        fid=9 if case=='old' else 12+self.requests
+                        delay=99_000 if slow else 21_000
+                        body=road_usb.HEADER.pack(b'CVN2',fid,50_000_000*fid,672,380)
+                        body+=raw()[road_usb.HEADER.size:]+road_usb.TIMING.pack(20_000,delay)
+                        return SimpleNamespace(type=aiohttp.WSMsgType.BINARY,data=body)
+                http=Fake()
+                await feed.receive_usb(http,'epoch')
+                if case=='one_slow':
+                    self.assertEqual(http.requests,20)
+                    self.assertEqual(feed.stats['lag_usb_frames'],19)
+                    self.assertEqual(feed.stats['lag_usb_slow'],1)
+                    self.assertNotIn(('usb',14*50_000_000),obj.sync.rows)
+                elif case=='two_slow':
+                    self.assertEqual(http.requests,3)
+                    self.assertEqual(feed.stats['lag_usb_frames'],1)
+                    self.assertEqual(feed.stats['lag_usb_slow'],2)
+                elif case=='limit':
+                    self.assertEqual(http.requests,20)
+                    self.assertEqual(feed.stats['lag_usb_frames'],20)
+                elif case=='caught_up':
+                    self.assertEqual(feed.stats['lag_usb_frames'],1)
+                    self.assertEqual(obj.frame_queue.get_nowait()[0],'caught up')
+                elif case=='good':
+                    identity=obj.frame_queue.get_nowait()[-1]
+                    self.assertEqual(obj.sync.frame_id(identity,time.monotonic()),13)
+                    obj.last_frame_at=time.monotonic()-1.1
+                    self.assertTrue(feed.stalled(time.monotonic()))
+                    for key,fid in ((2,12),(3,13)):
+                        mapped(key,fid)
+                        feed.rtp('late',key)
+                        self.assertTrue(obj.frame_queue.empty())
+                    feed.rtp('fresh',4)
+                    self.assertTrue(obj.frame_queue.empty())
+                    original_time=feed.last_rtp
+                    mapped(4,14)
+                    feed.resolve_pending()
+                    self.assertEqual(obj.frame_queue.get_nowait(),('fresh',original_time,'viewer',4))
+                    self.assertEqual(feed.stats['source'],'webrtc')
+                else:
+                    self.assertEqual(feed.stats['lag_usb_frames'],0)
+                    self.assertEqual(obj.frame_queue.get_nowait()[0],'original')
+
     async def test_only_one_pull_and_preview_does_not_require_inference(self):
         key = 'c'*32
         obj = observer()
