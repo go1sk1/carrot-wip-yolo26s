@@ -104,12 +104,35 @@ def test_stream_requires_exact_fresh_frames_and_reports_recovery(setup, monkeypa
         assert reply['session_id'] == arm['epoch'] and reply['reason'] == reason
         assert reply['accepted'] == (reason == 'receiving') == (ingress.runtime/'observation.json').exists()
         assert 0 <= reply['source_wait_ms'] <= reply['handler_ms']
+        assert reply['ingress_age_ms'] == reply['check_age_ms'] == (BASE+100_000_000-stamp)/1e6
         assert CONFIG['token'] not in str(reply)
       await ws.send_bytes(b'{')
-      assert (await ws.receive_json())['reason'] == 'invalid_observation_payload'
+      bad = await ws.receive_json()
+      assert bad['reason'] == 'invalid_observation_payload'
+      assert 'ingress_age_ms' not in bad and 'check_age_ms' not in bad
       assert not (ingress.runtime/'observation.json').exists()
 
   asyncio.run(run())
+
+
+def test_age_at_arrival_and_actual_validation_are_independent_of_reject_cleanup(setup, monkeypatch):
+  ingress, _, arm = setup
+  feature = api()
+  now = [BASE+186_000_000]
+  monkeypatch.setattr(feature, 'clock_ns', lambda: now[0])
+  add_sources(ingress.cache, 1, BASE)
+  async def delayed(*args):
+    now[0] += 16_000_000
+  monkeypatch.setattr(feature, 'refresh_sources', delayed)
+  original = feature.reject_observation
+  async def cleanup(*args):
+    now[0] += 7_000_000
+    return await original(*args)
+  monkeypatch.setattr(feature, 'reject_observation', cleanup)
+  reply = asyncio.run(feature.ingest(ingress, CONFIG['token'], arm['epoch'], json.dumps(raw_packet(1, BASE)), now[0]))
+  assert reply['accepted'] is False and reply['reason'] == 'stale_or_future_source'
+  assert (reply['ingress_age_ms'], reply['check_age_ms'], reply['source_age_ms']) == (186., 202., 209.)
+  assert not (ingress.runtime/'observation.json').exists()
 
 
 @pytest.mark.parametrize('during_wait', [False, True])

@@ -9,6 +9,7 @@ from aiohttp import WSMsgType, web
 from openpilot.common.sidevision_viewer import is_usb_peer
 
 HEADER = struct.Struct(">4sIQHH")
+TIMING = struct.Struct(">II")  # camera age in us at pickup and just before send
 # Integer decimation of the complete NV12 field. Keep Y and interleaved
 # chroma aligned, never include DMA padding, and bound USB traffic to <8 MB/s
 # at the camera's 20 Hz. No additional VIDC session, JPEG or software H.264.
@@ -19,13 +20,14 @@ def boot_ns():
   return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
 
 
-def pack_road(frame, frame_id, eof):
+def pack_road(frame, frame_id, eof, *, timed=False):
   import numpy as np
   width, height, stride, offset = frame.width, frame.height, frame.stride, frame.uv_offset
   step = STEPS.get((width, height))
   if not step or stride < width or stride % 2 or offset < height * stride:
     raise ValueError("unsupported_layout")
-  if frame.frame_id != frame_id or eof <= 0 or not 0 <= boot_ns() - eof <= 100_000_000:
+  pickup_age = boot_ns() - eof
+  if frame.frame_id != frame_id or eof <= 0 or not 0 <= pickup_age <= 100_000_000:
     return None
   w, h = (width // step) & ~1, (height // step) & ~1
   # Centre samples in the source grid, including the two spare pixels
@@ -35,7 +37,14 @@ def pack_road(frame, frame_id, eof):
   luma = np.ndarray((h, w), dtype=np.uint8, buffer=raw, offset=y * stride + x, strides=(step * stride, step))
   uv = np.ndarray((h // 2, w // 2), dtype=np.uint16, buffer=raw,
                   offset=offset + (y // 2) * stride + (x & ~1), strides=(step * stride, 2 * step))
-  packet = HEADER.pack(b"CVN1", frame_id, eof, w, h) + luma.copy().tobytes() + uv.copy().tobytes()
+  # Gather directly into the outgoing packet. Do not allocate intermediate
+  # contiguous Y/UV arrays or concatenate several full images on the event loop.
+  packet = bytearray(HEADER.size + w*h*3//2 + (TIMING.size if timed else 0))
+  HEADER.pack_into(packet, 0, b"CVN2" if timed else b"CVN1", frame_id, eof, w, h)
+  np.ndarray(luma.shape, dtype=luma.dtype, buffer=packet, offset=HEADER.size)[:] = luma
+  np.ndarray(uv.shape, dtype=uv.dtype, buffer=packet, offset=HEADER.size + w*h)[:] = uv
+  if timed:
+    TIMING.pack_into(packet, -TIMING.size, pickup_age // 1000, 0)
   # The camera ring may wrap while the copy releases the GIL.
   if frame.frame_id != frame_id or not 0 <= boot_ns() - eof <= 100_000_000:
     return None
@@ -56,7 +65,7 @@ def authorized(streams, session):
           and params.get_bool("CarrotVisionEnabled") and params.get_bool("CarrotVisionActive"))
 
 
-async def next_frame(client, previous):
+async def next_frame(client, previous, *, timed=False):
   until = time.monotonic() + 1.
   while time.monotonic() < until:
     if not client.is_connected() and not client.connect(False):
@@ -64,10 +73,12 @@ async def next_frame(client, previous):
       continue
     frame = client.recv(timeout_ms=0)
     if frame is not None and client.timestamp_eof > previous:
-      packet = pack_road(frame, client.frame_id, client.timestamp_eof)
+      packet = pack_road(frame, client.frame_id, client.timestamp_eof, timed=timed)
       if packet is not None:
         return packet
-    await asyncio.sleep(.005)
+    # Avoid spinning or blocking the WebRTC event loop while waiting for the
+    # next 20 Hz camera frame. Poll more closely only near the expected frame.
+    await asyncio.sleep(.002 if previous and boot_ns() - previous >= 45_000_000 else .005)
   raise TimeoutError("no_fresh_road_frame")
 
 
@@ -105,6 +116,9 @@ async def road_usb(request: web.Request):
   ws = web.WebSocketResponse(max_msg_size=32, compress=False)
   try:
     counters = await sender_snapshot(owner)
+    timed = request.headers.get("X-Road-Timing") == "usb-age-v1"
+    if timed:
+      counters["timing"] = "usb-age-v1"
     await ws.prepare(request)
     await ws.send_json(counters)
     client = road_client()
@@ -115,13 +129,19 @@ async def road_usb(request: web.Request):
       if msg.type != WSMsgType.BINARY or msg.data != b"next" or not authorized(streams, owner):
         break
       try:
-        packet = await next_frame(client, previous)
+        packet = await next_frame(client, previous, timed=timed)
       except (TimeoutError, ValueError) as exc:
         await ws.send_str("camera_timeout" if isinstance(exc, TimeoutError) else "camera_layout")
         break
       if not authorized(streams, owner):
         break
       previous = client.timestamp_eof
+      if timed:
+        age = boot_ns() - previous
+        if not 0 <= age <= 100_000_000:
+          await ws.send_str("camera_timeout")
+          break
+        struct.pack_into(">I", packet, -4, age // 1000)
       await asyncio.wait_for(ws.send_bytes(packet), .15)
   except (TimeoutError, ConnectionError):
     pass

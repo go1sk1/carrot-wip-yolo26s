@@ -36,6 +36,23 @@ def test_usb_layout_identity_and_chroma(source, target):
   assert (pixels[0], pixels[area-1]) == (16, 235)
   assert 255 not in pixels
   assert pixels[area:] == bytes([70, 110])*(area//4)
+  timed = road.pack_road(frame, 7, now, timed=True)
+  assert road.HEADER.unpack_from(timed) == (b"CVN2", 7, now, *target)
+  assert timed[road.HEADER.size:-road.TIMING.size] == pixels
+  assert len(timed) < 400000
+
+
+@pytest.mark.parametrize("size", [(1344, 760), (1928, 1208), (2688, 1520)])
+def test_single_buffer_preserves_every_sample_and_discards_padding(size):
+  frame = camera(*size)
+  frame.data[:] = np.random.default_rng(29).integers(0, 256, frame.data.shape, np.uint8)
+  packet = road.pack_road(frame, 7, road.boot_ns())
+  _, _, _, w, h = road.HEADER.unpack_from(packet)
+  step = road.STEPS[size]
+  x, y = (frame.width-(w-1)*step)//2, (frame.height-(h-1)*step)//2
+  luma = frame.data[y:y+h*step:step, x:x+w*step:step]
+  uv = frame.data[frame.height+8:].view(np.uint16)[y//2:y//2+h//2*step:step, x//2:x//2+w//2*step:step]
+  assert packet[road.HEADER.size:] == luma.tobytes()+uv.tobytes()
 
 
 def test_rejects_stale_recycled_and_unknown_buffers(monkeypatch):
@@ -117,4 +134,12 @@ def test_single_connected_road_owner_and_live_switches(monkeypatch):
         await ws.send_bytes(b'next')
         assert (await ws.receive(timeout=1.)).type == aiohttp.WSMsgType.CLOSE
       assert not owner.road_usb_open
+      state["CarrotVisionEnabled"] = True
+      async with http.ws_connect('/road-usb', headers={**key, 'X-Road-Timing': 'usb-age-v1'}) as ws:
+        assert (await ws.receive_json())['timing'] == 'usb-age-v1'
+        await ws.send_bytes(b'next')
+        buf = await ws.receive_bytes()
+        assert road.HEADER.unpack_from(buf) == (b'CVN2', 7, client.timestamp_eof, 672, 380)
+        pickup, dispatch = road.TIMING.unpack_from(buf, -road.TIMING.size)
+        assert 0 <= pickup <= dispatch <= 100_000
   asyncio.run(run())
