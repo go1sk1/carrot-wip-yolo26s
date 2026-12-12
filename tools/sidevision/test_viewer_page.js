@@ -33,6 +33,10 @@ function frame(index,age=20,detections=[{box:[10,20,300,200],label:'car',confide
 }
 async function show(data){context.frameData=data;context.arrival=clock;await run('(async()=>{await draw(frameData,generation,arrival);await drawRecognition(frameData,generation,arrival)})()')}
 (async()=>{
+ assert.equal(e('jetsonHeaderVersion').textContent,'젯슨 v'+version);
+ await run('updateStatus()');assert.equal(e('updateTitle').textContent,'최신 버전입니다');
+ update.check.error='업데이트 서버 응답 시간 초과';await run('updateStatus()');assert.notEqual(e('updateTitle').textContent,'최신 버전입니다');assert.match(e('updateDetail').textContent,/응답 시간 초과/);
+ update.check.error=null;record('installed header version and verified latest status distinguish check errors');
  context.navigator={userAgent:'Android CarrotWeb/1'};
  e('openCarrotWeb').onclick();assert.equal(context.location.href,'/__carrot_web_open');
  context.location.href='http://127.0.0.1:18878/';context.navigator.userAgent='old app';
@@ -73,7 +77,7 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  clock+=4000;run('renderProgress()');assert.match(e('progressElapsed').textContent,/9초/);assert.match(e('progressRemaining').textContent,/6초/);record('progress and times preserved');
  offline=true;await run('updateStatus()');assert.match(e('progressNote').textContent,/재연결/);assert.equal(e('updateMeter').value,42);offline=false;record('disconnected progress never advances percent');
  update.progress={...update.progress,action:'setup',state:'failed',label:'중단됨',percent:20,error:'차량 상태 확인 실패',remaining_s:null};await run('updateStatus()');
- assert.equal(e('updateMeter').value,20);assert.match(e('progressLabel').textContent,/관리자 설정/);assert.equal(e('progressTotal').textContent,'');assert.equal(e('updateTitle').textContent,'최신 프로그램 사용 중');record('failed manager setup separated from installed app state');
+ assert.equal(e('updateMeter').value,20);assert.match(e('progressLabel').textContent,/관리자 설정/);assert.equal(e('progressTotal').textContent,'');assert.equal(e('updateTitle').textContent,'최신 버전입니다');record('failed manager setup separated from installed app state');
  update.restart_required=true;update.resident={running_revision:'2026.12.11.4',message:'정차·주행보조 해제 후 젯슨 재부팅'};await run('updateStatus()');assert.match(e('updateTitle').textContent,/인식 서비스 적용 대기/);assert(!e('updateNotice').hidden);assert.match(e('updateDetail').textContent,/2026.12.11.4/);assert.match(e('updateDetail').textContent,/재부팅/);update.restart_required=false;record('latest selected version does not hide old resident runtime');
 
  update.progress={...update.progress,state:'complete',percent:100,elapsed_s:12};await run('updateStatus()');clock+=10000;run('renderProgress()');assert.equal(e('updateMeter').value,100);assert.match(e('progressElapsed').textContent,/12초/);record('completed duration does not grow');
