@@ -3,6 +3,7 @@ import asyncio
 from fractions import Fraction
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import av
 import numpy as np
@@ -75,6 +76,7 @@ class FrameEndTests(unittest.TestCase):
 
 
 class RealVideoTests(unittest.IsolatedAsyncioTestCase):
+    @patch('aioice.ice.get_host_addresses', lambda **_: ['127.0.0.1'])
     async def test_real_h264_frame_decodes_without_another_frame_being_sent(self):
         class Camera(MediaStreamTrack):
             kind = 'video'
