@@ -33,6 +33,12 @@ function frame(index,age=20,detections=[{box:[10,20,300,200],label:'car',confide
 }
 async function show(data){context.frameData=data;context.arrival=clock;await run('(async()=>{await draw(frameData,generation,arrival);await drawRecognition(frameData,generation,arrival)})()')}
 (async()=>{
+ context.navigator={userAgent:'Android CarrotWeb/1'};
+ e('openCarrotWeb').onclick();assert.equal(context.location.href,'/__carrot_web_open');
+ context.location.href='http://127.0.0.1:18878/';context.navigator.userAgent='old app';
+ e('openCarrotWeb').onclick();assert.equal(context.location.href,'http://127.0.0.1:18878/');
+ assert(e('carrotWebHint').textContent.includes('0.1.11'));
+ assert(html.indexOf('id="carrotWebPanel"')<html.indexOf('id="updates"'));record('Carrot Web top button and native capability gate');
  await run('setupStatus()');assert.equal(requests.length,0);assert.equal(redirects.length,0);record('read-only page startup');
  assert.equal(e('canvas').hidden,true);record('initial waiting before any frame');
  await show(frame(1));assert.equal(e('canvas').hidden,false);assert.equal(e('overlay').hidden,false);assert.equal(e('empty').hidden,true);
