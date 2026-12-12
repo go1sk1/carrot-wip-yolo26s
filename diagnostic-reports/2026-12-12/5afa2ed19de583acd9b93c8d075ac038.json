@@ -1,0 +1,1793 @@
+{
+  "created_utc": "2026-12-12T05:25:12.348762+00:00",
+  "diagnostics": {
+    "comma": {
+      "carrot_vision_active": true,
+      "carrot_vision_enabled": 1,
+      "checked_at": 353.782478353,
+      "driving_model": "[redacted]",
+      "is_offroad": false,
+      "is_onroad": true,
+      "link_active": true,
+      "link_fresh": true,
+      "link_state": "ready",
+      "model_ok": true,
+      "offroad_for_s": null,
+      "offroad_observations": 0,
+      "vipc_streams": [
+        0,
+        1,
+        2
+      ],
+      "webrtcd_port_open": true
+    },
+    "cooperative_enabled": true,
+    "cooperative_prepared": true,
+    "counts": {
+      "control_queue_dropped": 1392,
+      "gpu_deferred": 105,
+      "processed": 2052,
+      "received": 6289,
+      "reconnections": 1,
+      "recording_errors": null,
+      "stale_dropped": 0,
+      "stream_requests": 2
+    },
+    "details_age_ms": 0,
+    "hardware": {
+      "cpu_percent": 23.3,
+      "gpu_percent": 23.9,
+      "gpu_source": "/sys/devices/platform/17000000.gpu/load",
+      "ram_percent": 27.9,
+      "ram_total_bytes": 7989989376,
+      "ram_used_bytes": 2229452800,
+      "sampled_monotonic_s": 353.575808406,
+      "temperature_basis": "maximum CPU/GPU/SoC junction zone",
+      "temperature_c": 52.5
+    },
+    "last_connection_error": {
+      "elapsed_s": 27.717,
+      "reason": "",
+      "type": "TimeoutError"
+    },
+    "last_gpu_deferred": {
+      "elapsed_s": 288.702,
+      "reason": "객체인식 모델 준비 완료. 주행모델 연결 또는 GPU 처리 여유를 기다립니다.",
+      "stage": "admission"
+    },
+    "memory_events": {
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0
+    },
+    "message": "객체인식 영상을 수신하고 있습니다.",
+    "observer_pid": 1593,
+    "periodic_capture": {
+      "error": null,
+      "interval_s": 300,
+      "last_saved_utc_s": 1797053080.608638,
+      "snapshot_sha256": "c73e7c44499edf9181d302fa9b863061e1b01906677f21449c2d33891240825f",
+      "state": "submitted_to_diagnostic_collector"
+    },
+    "pipeline": {
+      "browser_delivery_ms": "reported in viewing browser",
+      "camera_preview": {
+        "encode_ms": 9.7,
+        "encoded": 3945,
+        "encoded_fps": 19.0,
+        "errors": 0,
+        "receive_to_preview_ms": 12.1,
+        "received": 4114,
+        "received_fps": 20.1,
+        "replaced": 169
+      },
+      "camera_to_receive_ms": null,
+      "last_camera_age_ms": 166,
+      "perception_processing": {
+        "median_ms": 49.056028499990134,
+        "p95_ms": 71.97724160001754,
+        "samples": 2052
+      },
+      "receive_to_result": {
+        "median_ms": 75.75962300001038,
+        "p95_ms": 124.00297455002087,
+        "samples": 2052
+      }
+    },
+    "preparation_error": null,
+    "prepare_attempts": 0,
+    "prepare_last_deferred": null,
+    "raw_schedule": {
+      "age_ms": 22,
+      "enabled": true,
+      "file_state": "readable",
+      "frames": 6017,
+      "identity_matches": true,
+      "lock_exists": true,
+      "owner_alive": true
+    },
+    "read_only": true,
+    "recent_service_events": [
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 50, \"skipped\": 0, \"frames_saved\": 2000, \"frames_accepted\": 2031, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052503-8527b474b69d4b398dfe0596fbee6c7d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:09.236069+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 50, \"skipped\": 0, \"frames_saved\": 2000, \"frames_accepted\": 2032, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052503-8527b474b69d4b398dfe0596fbee6c7d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:09.260677+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 50, \"skipped\": 0, \"frames_saved\": 2000, \"frames_accepted\": 2033, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052503-8527b474b69d4b398dfe0596fbee6c7d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:09.265443+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 50, \"skipped\": 0, \"frames_saved\": 2000, \"frames_accepted\": 2034, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052503-8527b474b69d4b398dfe0596fbee6c7d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:09.534668+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 50, \"skipped\": 0, \"frames_saved\": 2000, \"frames_accepted\": 2035, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052503-8527b474b69d4b398dfe0596fbee6c7d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:09.834195+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 50, \"skipped\": 0, \"frames_saved\": 2000, \"frames_accepted\": 2036, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052503-8527b474b69d4b398dfe0596fbee6c7d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:09.839500+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 50, \"skipped\": 0, \"frames_saved\": 2000, \"frames_accepted\": 2037, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052503-8527b474b69d4b398dfe0596fbee6c7d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:09.844714+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 50, \"skipped\": 0, \"frames_saved\": 2000, \"frames_accepted\": 2038, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052503-8527b474b69d4b398dfe0596fbee6c7d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:10.146715+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 50, \"skipped\": 0, \"frames_saved\": 2000, \"frames_accepted\": 2039, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052503-8527b474b69d4b398dfe0596fbee6c7d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:10.152313+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 50, \"skipped\": 0, \"frames_saved\": 2000, \"frames_accepted\": 2040, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052503-8527b474b69d4b398dfe0596fbee6c7d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:10.534696+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 51, \"skipped\": 0, \"frames_saved\": 2040, \"frames_accepted\": 2041, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052510-96888160dd30411e8dbf54a2e15d630d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:11.022253+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"comma_performance\", \"schema\": 1, \"comma_cpu_per_core_percent\": [94, 91, 98, 88, 65, 77, 89, 37], \"comma_cpu_mean_percent\": 79.88, \"comma_cpu_peak_core_percent\": 98, \"comma_cpu_temp_c\": [64.0, 61.4, 63.4, 64.7, 64.3, 64.7, 62.7, 61.4], \"comma_gpu_temp_c\": [51.9, 53.8], \"comma_max_temp_c\": 64.98, \"comma_memory_percent\": 78, \"comma_disk_free_percent\": 30.05, \"comma_gpu_percent\": 4, \"comma_fan_target_percent\": 30, \"comma_thermal_state\": \"green\", \"jetson_inference_active\": false}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:11.055740+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 51, \"skipped\": 0, \"frames_saved\": 2040, \"frames_accepted\": 2042, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052510-96888160dd30411e8dbf54a2e15d630d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:11.060466+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 51, \"skipped\": 0, \"frames_saved\": 2040, \"frames_accepted\": 2043, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052510-96888160dd30411e8dbf54a2e15d630d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:11.284821+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 51, \"skipped\": 0, \"frames_saved\": 2040, \"frames_accepted\": 2044, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052510-96888160dd30411e8dbf54a2e15d630d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:11.290559+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 51, \"skipped\": 0, \"frames_saved\": 2040, \"frames_accepted\": 2045, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052510-96888160dd30411e8dbf54a2e15d630d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:11.730262+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 51, \"skipped\": 0, \"frames_saved\": 2040, \"frames_accepted\": 2046, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052510-96888160dd30411e8dbf54a2e15d630d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:11.735524+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 51, \"skipped\": 0, \"frames_saved\": 2040, \"frames_accepted\": 2047, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052510-96888160dd30411e8dbf54a2e15d630d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:11.740353+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 51, \"skipped\": 0, \"frames_saved\": 2040, \"frames_accepted\": 2048, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052510-96888160dd30411e8dbf54a2e15d630d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:11.744892+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 51, \"skipped\": 0, \"frames_saved\": 2040, \"frames_accepted\": 2049, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T052510-96888160dd30411e8dbf54a2e15d630d.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T05:25:12.034649+00:00"
+      }
+    ],
+    "recent_transitions": [
+      {
+        "elapsed_s": 11.957,
+        "reason": "객체인식 모델 준비 완료. 주행모델 연결 또는 GPU 처리 여유를 기다립니다.",
+        "state": "driving_model_priority"
+      },
+      {
+        "elapsed_s": 27.717,
+        "reason": "",
+        "state": "connection_waiting"
+      },
+      {
+        "elapsed_s": 30.837,
+        "reason": "",
+        "state": "connecting"
+      },
+      {
+        "elapsed_s": 31.784,
+        "reason": "",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 32.162,
+        "reason": "객체인식 모델 준비 완료. 주행모델 연결 또는 GPU 처리 여유를 기다립니다.",
+        "state": "driving_model_priority"
+      },
+      {
+        "elapsed_s": 34.041,
+        "reason": "",
+        "state": "receiving"
+      },
+      {
+        "elapsed_s": 77.691,
+        "reason": "Video is stale; previous detections invalidated",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 77.919,
+        "reason": "",
+        "state": "receiving"
+      },
+      {
+        "elapsed_s": 258.372,
+        "reason": "Video is stale; previous detections invalidated",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 258.667,
+        "reason": "",
+        "state": "receiving"
+      },
+      {
+        "elapsed_s": 286.614,
+        "reason": "객체인식 모델 준비 완료. 주행모델 연결 또는 GPU 처리 여유를 기다립니다.",
+        "state": "driving_model_priority"
+      },
+      {
+        "elapsed_s": 289.006,
+        "reason": "",
+        "state": "receiving"
+      }
+    ],
+    "resident": {
+      "control_max_fps": 10,
+      "early_observation_supported": true,
+      "enabled": true,
+      "error": null,
+      "expected_revision": "2026.12.12.5",
+      "message": "",
+      "restart_required": false,
+      "running_revision": "2026.12.12.5",
+      "worker_pid": 1463
+    },
+    "scheduler": {
+      "age_ms": 1327,
+      "busy": false,
+      "enabled": true,
+      "frames": 5991,
+      "last_wait_ms": 0.18066299998054092,
+      "max_wait_ms": 3.7269019999826014,
+      "present": true,
+      "timeouts": 0
+    },
+    "schema": "sidevision-viewer-diagnostics-v1",
+    "service": {
+      "ActiveState": "active",
+      "ExecMainCode": "0",
+      "ExecMainStatus": "0",
+      "MainPID": "1585",
+      "MemoryCurrent": "697470976",
+      "MemoryHigh": "805306368",
+      "MemoryMax": "1258291200",
+      "NRestarts": "0",
+      "Result": "success",
+      "SubState": "running",
+      "available": true
+    },
+    "state": "receiving",
+    "track": {
+      "application": {
+        "armed": true,
+        "available": true,
+        "input": {
+          "accepted": false,
+          "age_ms": 129.34506300001658,
+          "fresh": true,
+          "freshness_limit_ms": 200,
+          "reason": "stale_or_future_source",
+          "source_age_ms": 246.80928
+        },
+        "lateral": {
+          "age_ms": 79.22911699998983,
+          "fresh": true,
+          "published_mono_ns": 655032747927,
+          "sample": {
+            "applied": false,
+            "appliedSampleCount": 0,
+            "appliedSeconds": 0.0,
+            "decisionMonoTime": 654982645968,
+            "deltaValue": 0.0,
+            "finalValue": -0.00020457562805043953,
+            "formatVersion": 1,
+            "lateralAccelerationDelta": 0.0,
+            "modelFrameId": 12015,
+            "modelTimestampNs": 654938366088,
+            "nativeControlActive": false,
+            "nativeValue": -0.00020457562805043953,
+            "observedSeconds": 302.29328197700096,
+            "peakAbsDelta": 0.0,
+            "reason": "native_control_inactive",
+            "requestReason": "observation_unavailable",
+            "requested": false,
+            "requestedValue": 0.0,
+            "sampleCount": 30232,
+            "sampleMonoTime": 655031867681,
+            "scope": "lateral_target_after_curvature_limit",
+            "sessionId": "31098cf957314a47ad250f318641345a",
+            "sourceFrameId": 0,
+            "sourceHealthy": true,
+            "sourceTimestampNs": 0,
+            "speedMps": 0.0,
+            "summarySessionId": "31098cf957314a47ad250f318641345a",
+            "valid": true
+          }
+        },
+        "longitudinal": {
+          "age_ms": 70.84351799998984,
+          "fresh": true,
+          "published_mono_ns": 655040413192,
+          "sample": {
+            "applied": false,
+            "appliedSampleCount": 0,
+            "appliedSeconds": 0.0,
+            "decisionMonoTime": 655033819912,
+            "deltaValue": 0.0,
+            "finalValue": 1.2612376159447887e-05,
+            "formatVersion": 1,
+            "lateralAccelerationDelta": 0.0,
+            "modelFrameId": 12016,
+            "modelTimestampNs": 654989084621,
+            "nativeControlActive": false,
+            "nativeValue": 1.2612376159447887e-05,
+            "observedSeconds": 301.91779775099883,
+            "peakAbsDelta": 0.0,
+            "reason": "native_control_inactive",
+            "requestReason": "observation_unavailable",
+            "requested": false,
+            "requestedValue": 0.0,
+            "sampleCount": 6034,
+            "sampleMonoTime": 655040253280,
+            "scope": "longitudinal_target",
+            "sessionId": "31098cf957314a47ad250f318641345a",
+            "sourceFrameId": 0,
+            "sourceHealthy": true,
+            "sourceTimestampNs": 0,
+            "speedMps": 0.0,
+            "summarySessionId": "31098cf957314a47ad250f318641345a",
+            "valid": true
+          }
+        },
+        "physical_effect_attributed": false,
+        "schema": "sidevision-control-application-v1",
+        "scope": "control_targets",
+        "session_id": "31098cf957314a47ad250f318641345a",
+        "vehicle": {
+          "aEgo": 0.0,
+          "age_ms": 69.60203599998984,
+          "fresh": true,
+          "mono_ns": 655041494762,
+          "steeringAngleDeg": 2.700000047683716,
+          "vEgo": 0.0,
+          "valid": true
+        }
+      },
+      "armed": true,
+      "automatic": {
+        "enabled": true,
+        "error": "",
+        "phase": "active"
+      },
+      "connected": true,
+      "control_request": false,
+      "error": "",
+      "expires_in_s": null,
+      "ingress_reason": "stale_or_future_source",
+      "last_delivery": {
+        "accepted": false,
+        "http_round_trip_ms": 28.58618799996293,
+        "http_status": 400,
+        "observer_timing": {
+          "detector_round_trip_ms": 47.3895360000256,
+          "frame_queue_ms": 0.29749499998388274,
+          "frame_sync_wait_ms": 0.0017919999777404882,
+          "receive_to_enqueue_ms": 48.13810699999976
+        },
+        "reason": "stale_or_future_source",
+        "received_monotonic_s": 355.166570253,
+        "session_id": "31098cf957314a47ad250f318641345a",
+        "source_age_ms": 246.80928,
+        "source_frame_id": 12011,
+        "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+        "source_timestamp_ns": 654738312567
+      },
+      "lateral_request": false,
+      "latest_request": {
+        "model_frame_id": 12016,
+        "model_timestamp_ns": 654989084621,
+        "published_mono_ns": 655030059162,
+        "request": {
+          "accelerationLimit": 0.0,
+          "active": false,
+          "curvatureDelta": 0.0,
+          "decisionMonoTime": 655033819912,
+          "lateralActive": false,
+          "longitudinalActive": false,
+          "reason": "observation_unavailable",
+          "sessionId": "31098cf957314a47ad250f318641345a",
+          "sourceFrameId": 0,
+          "sourceTimestampNs": 0,
+          "validUntilNs": 0
+        }
+      },
+      "log_errors": 0,
+      "longitudinal_request": false,
+      "manual_session": true,
+      "paired": true,
+      "queue_dropped": 0,
+      "recent_deliveries": [
+        {
+          "accepted": false,
+          "http_round_trip_ms": 27.2969800000169,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 60.83748300000025,
+            "frame_queue_ms": 0.8738749999679385,
+            "frame_sync_wait_ms": 0.0017920000345839071,
+            "receive_to_enqueue_ms": 62.19112200000154
+          },
+          "reason": "source_frame_unavailable",
+          "received_monotonic_s": 352.000573152,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 231.358658,
+          "source_frame_id": 11948,
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 651587931826
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 18.9370520000125,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 63.728685999990375,
+            "frame_queue_ms": 0.2883770000039476,
+            "frame_sync_wait_ms": 0.0017920000345839071,
+            "receive_to_enqueue_ms": 64.45691100003614
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 352.150064469,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 267.387776,
+          "source_frame_id": 11950,
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 651695314999
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 14.16018399999075,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 58.27420000002803,
+            "frame_queue_ms": 0.288024999974823,
+            "frame_sync_wait_ms": 0.001696999959222012,
+            "receive_to_enqueue_ms": 59.022366999954556
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 352.28542041,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 215.505824,
+          "source_frame_id": 11954,
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 651888608450
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 31.645138999977007,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 58.836005999978624,
+            "frame_queue_ms": 2.2074340000131087,
+            "frame_sync_wait_ms": 0.001633000010770047,
+            "receive_to_enqueue_ms": 61.47224500000448
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 352.44498428,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 273.196585,
+          "source_frame_id": 11956,
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 651987982555
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 60.06896299999198,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 44.02010000001155,
+            "frame_queue_ms": 1.2164080000047761,
+            "frame_sync_wait_ms": 0.0022080000121604826,
+            "receive_to_enqueue_ms": 45.77235300001803
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 352.64071856,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 221.756014,
+          "source_frame_id": 11961,
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 652238019082
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 25.06861099999469,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 69.02728400001479,
+            "frame_queue_ms": 0.8475259999727314,
+            "frame_sync_wait_ms": 0.002144000006865099,
+            "receive_to_enqueue_ms": 70.34721200000149
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 352.763055086,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 190.510485,
+          "source_frame_id": 11964,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 6.685279367957264e-05,
+            "ready": false
+          },
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 652388583889
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 26.507999999978438,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 34.06054200002018,
+            "frame_queue_ms": 0.31103999998549625,
+            "frame_sync_wait_ms": 0.00217699999893739,
+            "receive_to_enqueue_ms": 34.881756000004316
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 352.903542885,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 176.717576,
+          "source_frame_id": 11967,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 6.711175956297666e-05,
+            "ready": false
+          },
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 652538058059
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 32.810062999999445,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 77.8378850000081,
+            "frame_queue_ms": 0.27720399998543144,
+            "frame_sync_wait_ms": 0.002144000006865099,
+            "receive_to_enqueue_ms": 78.6403680000376
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 353.064550768,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 186.773172,
+          "source_frame_id": 11970,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 7.790686504449695e-05,
+            "ready": false
+          },
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 652689341848
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 38.000791000001755,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 87.96908899995515,
+            "frame_queue_ms": 14.229923000016242,
+            "frame_sync_wait_ms": 0.0023370000121758494,
+            "receive_to_enqueue_ms": 102.68184699998528
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 353.252666343,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 233.238977,
+          "source_frame_id": 11973,
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 652838093443
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 31.05577000002313,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 176.66003099998306,
+            "frame_queue_ms": 0.8908300000030067,
+            "frame_sync_wait_ms": 0.0026569999818093493,
+            "receive_to_enqueue_ms": 178.04483499998014
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 353.580369791,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 402.256037,
+          "source_frame_id": 11976,
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 652988166761
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 31.38838299997815,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 33.86868800004095,
+            "frame_queue_ms": 8.27339399995708,
+            "frame_sync_wait_ms": 0.0014399999486158777,
+            "receive_to_enqueue_ms": 42.586151999955746
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 353.704860823,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 235.531244,
+          "source_frame_id": 11982,
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 653288151864
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 29.325419999963742,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 60.86261600000853,
+            "frame_queue_ms": 3.4946929999932763,
+            "frame_sync_wait_ms": 0.0020170000425423495,
+            "receive_to_enqueue_ms": 64.87247400002616
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 353.945095494,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 223.90675,
+          "source_frame_id": 11987,
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 653538160971
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 21.755617999986043,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 79.50985800005128,
+            "frame_queue_ms": 0.3040269999701195,
+            "frame_sync_wait_ms": 0.00166499995657432,
+            "receive_to_enqueue_ms": 80.31323400001611
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 354.144274984,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 221.1665,
+          "source_frame_id": 11991,
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 653738184550
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 31.36152599995512,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 33.41068299999961,
+            "frame_queue_ms": 0.5234520000385601,
+            "frame_sync_wait_ms": 0.0016319999645020289,
+            "receive_to_enqueue_ms": 34.382397000001674
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 354.266140757,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 192.272219,
+          "source_frame_id": 11994,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 5.167846757103689e-05,
+            "ready": false
+          },
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 653889372678
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 28.387198000018543,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 49.30957499999522,
+            "frame_queue_ms": 2.936909000027299,
+            "frame_sync_wait_ms": 0.001855999983035872,
+            "receive_to_enqueue_ms": 52.72765099999788
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 354.401322891,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 231.716091,
+          "source_frame_id": 11996,
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 653988221339
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 25.52560800000947,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 32.57798599997841,
+            "frame_queue_ms": 0.2827400000455782,
+            "frame_sync_wait_ms": 0.0022080000121604826,
+            "receive_to_enqueue_ms": 33.389012000043294
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 354.497881041,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 174.702485,
+          "source_frame_id": 11999,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 1,
+            "input_points": 33,
+            "last_x_m": -0.0,
+            "ready": false
+          },
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 654138237376
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 19.609503999959088,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 62.886781999964114,
+            "frame_queue_ms": 1.194053000006079,
+            "frame_sync_wait_ms": 0.002241000004232774,
+            "receive_to_enqueue_ms": 64.53466699997534
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 354.652248681,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 175.859532,
+          "source_frame_id": 12002,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 2.3380691345664673e-05,
+            "ready": false
+          },
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 654291827116
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 34.02347399998007,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 38.511534000008396,
+            "frame_queue_ms": 0.2859730000182026,
+            "frame_sync_wait_ms": 0.0020809999909943144,
+            "receive_to_enqueue_ms": 39.319519000002856
+          },
+          "reason": "source_path_waiting",
+          "received_monotonic_s": 354.772281874,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 199.939054,
+          "source_frame_id": 12004,
+          "source_path": {
+            "discarded_initial_points": 0,
+            "first_x_m": -0.0,
+            "forward_points": 2,
+            "input_points": 33,
+            "last_x_m": 5.554070412472356e-07,
+            "ready": false
+          },
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 654388267976
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 26.710303000015756,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 47.41051100000959,
+            "frame_queue_ms": 3.112801999975545,
+            "frame_sync_wait_ms": 0.001665000013417739,
+            "receive_to_enqueue_ms": 50.97400799996876
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 354.960577429,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 290.865177,
+          "source_frame_id": 12006,
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 654488279466
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 28.58618799996293,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 47.3895360000256,
+            "frame_queue_ms": 0.29749499998388274,
+            "frame_sync_wait_ms": 0.0017919999777404882,
+            "receive_to_enqueue_ms": 48.13810699999976
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 355.166570253,
+          "session_id": "31098cf957314a47ad250f318641345a",
+          "source_age_ms": 246.80928,
+          "source_frame_id": 12011,
+          "source_session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_timestamp_ns": 654738312567
+        }
+      ],
+      "rejected": 925,
+      "rejection_reasons": {
+        "connection_or_timeout": 41,
+        "source_frame_unavailable": 302,
+        "stale_or_future_source": 582
+      },
+      "sent": 1127,
+      "session_id": "31098cf957314a47ad250f318641345a",
+      "source_age_ms": null,
+      "supported": true
+    },
+    "trial_capture": {
+      "capture_mode": "continuous",
+      "correction_applied": null,
+      "counts": {
+        "TimeoutError": 124,
+        "context_exact_frame_unavailable": 319,
+        "context_preceding_context_unavailable": 1,
+        "context_stale_or_future_context": 10,
+        "exact_cd210_observation": 1598
+      },
+      "driving_model": "[redacted]",
+      "enabled": true,
+      "frames_with_exact_context": 1598,
+      "last_reason": "exact_cd210_observation",
+      "mode": "driving-model-observation",
+      "model_selection_confirmed": true,
+      "normal_period_s": 180,
+      "requires_human_review": true,
+      "schema": "sidevision-driving-model-trial-v2",
+      "vehicle_control_enabled": false
+    },
+    "uptime_s": 333.2,
+    "video_connection": {
+      "checked_at": 353.761604012,
+      "connection": "connected",
+      "ice": "completed",
+      "packets_lost": 0,
+      "packets_received": 23536
+    },
+    "viewer_revision": "2026.12.12.5",
+    "wait_code": "receiving"
+  },
+  "driving_model_trials": {
+    "completed_packages": 693,
+    "omitted": [],
+    "raw_video_and_rlog_included": false,
+    "records": [
+      {
+        "file": "20261212T052510-96888160dd30411e8dbf54a2e15d630d.zip",
+        "manifest": {
+          "confirmed_false_positive": false,
+          "control_enabled": false,
+          "created_utc": "2026-12-12T05:25:10.637025+00:00",
+          "frames": 40,
+          "human_review_required": true,
+          "log_kind": "received compact-state JSONL, not a complete rlog",
+          "perception": {
+            "camera": "road",
+            "created_utc": "2026-12-12T05:19:39.117536+00:00",
+            "endpoint": "http://192.168.60.1:7000",
+            "engine_sha256": "076b5f75417c13e61439cc04a2e3aa36055ecbda966c863703bdc8cfd7f9704d",
+            "gpu_policy": "cooperative-primary-priority",
+            "max_fps": 0.0,
+            "metadata_sha256": "e6b0215a451bd59f46d8c39aecd36b2247d7b2d70023ccf8f4ab26f577f0f09c",
+            "observation_only": true,
+            "observer_source_sha256": "a2cf386ccf7c04aad86b95024e3e727a342cee09e448716b5691b561bfb01e00",
+            "profile_sha256": "e903a3a0246a67e53be2abfa0a11746fc3caddc26c0820da3f2669a69b4bd947",
+            "protocol_source_sha256": "139e065aaaf8e523670811ca9f82a12d82a93731ec954aeaa072c9a859fe342b",
+            "recording_mode": "continuous",
+            "research_capture_schema": "sidevision-frozen-perception-164-v1",
+            "research_period_s": 180,
+            "research_sampling": "All produced inference frames, with original detections, masks and exact native context when available",
+            "review_rules_sha256": "eb085a5fbac57194b9b37624f53e8ca477ea0b9b0a39a402ecb8952499a2fb2a",
+            "road_engine_sha256": "8409e5d993f41ea85abc704a21fb7f3970186b5033b36decea95ba4376b47244",
+            "runtime_versions": {
+              "aiohttp": "3.13.2",
+              "aiortc": "1.15.0",
+              "av": "17.0.0",
+              "cryptography": "46.0.7",
+              "pyopenssl": "25.3.0"
+            },
+            "schema": "sidevision-live-v1",
+            "simulation": false,
+            "state_note": "compact state omits cereal valid/alive/logMonoTime; display evidence only",
+            "timing_note": "receive-to-result is Jetson local time; not camera-to-result latency",
+            "trial_capture": {
+              "capture_mode": "continuous",
+              "correction_applied": null,
+              "counts": {},
+              "driving_model": "[redacted]",
+              "enabled": true,
+              "frames_with_exact_context": 0,
+              "last_reason": "camera_waiting",
+              "mode": "driving-model-observation",
+              "model_selection_confirmed": false,
+              "normal_period_s": 180,
+              "requires_human_review": true,
+              "schema": "sidevision-driving-model-trial-v2",
+              "vehicle_control_enabled": false
+            }
+          },
+          "reasons": [
+            {
+              "code": "research_continuous",
+              "time_s": 346.891030961
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 347.072358146
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 347.381899705
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 347.507556099
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 347.698384219
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 347.841567529
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 347.953538777
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 348.056246236
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 348.212234
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 348.320697449
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 348.448290383
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 348.573547469
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 348.693935804
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 348.806828595
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 348.964609423
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 349.114613889
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 349.275913811
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 349.275913811
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 349.436918982
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 349.436918982
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 349.556165009
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 349.697381331
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 349.852405448
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 350.006992209
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 350.281007819
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 350.411015671
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 350.411015671
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 350.632266585
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 350.824410293
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 350.959473322
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 351.085717341
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 351.085717341
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 351.31207297
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 351.31207297
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 351.493774974
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 351.628438921
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 351.763284461
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 351.910972952
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 351.910972952
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 352.066523197
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 352.066523197
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 352.212139813
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 352.351772563
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 352.534726285
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 352.665373955
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 352.842042983
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 352.952980525
+            }
+          ],
+          "recording_mode": "continuous",
+          "route_id": "000003ad--a131b45b3e",
+          "sample_kind": "review_candidate",
+          "schema": "sidevision-review-event-v1",
+          "session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_segments": [
+            9
+          ],
+          "truncated_post_roll": false
+        },
+        "manifest_file_count": 121,
+        "manifest_sha256": "d82eee3452654e564bfc47a74242f52e8c7568f87d65b69d7edb9f8e056b91ed",
+        "observations": [],
+        "read_error": "시험 기록을 읽지 못했거나 크기 제한을 초과했습니다."
+      },
+      {
+        "file": "20261212T052503-8527b474b69d4b398dfe0596fbee6c7d.zip",
+        "manifest": {
+          "confirmed_false_positive": false,
+          "control_enabled": false,
+          "created_utc": "2026-12-12T05:25:04.416514+00:00",
+          "frames": 40,
+          "human_review_required": true,
+          "log_kind": "received compact-state JSONL, not a complete rlog",
+          "perception": {
+            "camera": "road",
+            "created_utc": "2026-12-12T05:19:39.117536+00:00",
+            "endpoint": "http://192.168.60.1:7000",
+            "engine_sha256": "076b5f75417c13e61439cc04a2e3aa36055ecbda966c863703bdc8cfd7f9704d",
+            "gpu_policy": "cooperative-primary-priority",
+            "max_fps": 0.0,
+            "metadata_sha256": "e6b0215a451bd59f46d8c39aecd36b2247d7b2d70023ccf8f4ab26f577f0f09c",
+            "observation_only": true,
+            "observer_source_sha256": "a2cf386ccf7c04aad86b95024e3e727a342cee09e448716b5691b561bfb01e00",
+            "profile_sha256": "e903a3a0246a67e53be2abfa0a11746fc3caddc26c0820da3f2669a69b4bd947",
+            "protocol_source_sha256": "139e065aaaf8e523670811ca9f82a12d82a93731ec954aeaa072c9a859fe342b",
+            "recording_mode": "continuous",
+            "research_capture_schema": "sidevision-frozen-perception-164-v1",
+            "research_period_s": 180,
+            "research_sampling": "All produced inference frames, with original detections, masks and exact native context when available",
+            "review_rules_sha256": "eb085a5fbac57194b9b37624f53e8ca477ea0b9b0a39a402ecb8952499a2fb2a",
+            "road_engine_sha256": "8409e5d993f41ea85abc704a21fb7f3970186b5033b36decea95ba4376b47244",
+            "runtime_versions": {
+              "aiohttp": "3.13.2",
+              "aiortc": "1.15.0",
+              "av": "17.0.0",
+              "cryptography": "46.0.7",
+              "pyopenssl": "25.3.0"
+            },
+            "schema": "sidevision-live-v1",
+            "simulation": false,
+            "state_note": "compact state omits cereal valid/alive/logMonoTime; display evidence only",
+            "timing_note": "receive-to-result is Jetson local time; not camera-to-result latency",
+            "trial_capture": {
+              "capture_mode": "continuous",
+              "correction_applied": null,
+              "counts": {},
+              "driving_model": "[redacted]",
+              "enabled": true,
+              "frames_with_exact_context": 0,
+              "last_reason": "camera_waiting",
+              "mode": "driving-model-observation",
+              "model_selection_confirmed": false,
+              "normal_period_s": 180,
+              "requires_human_review": true,
+              "schema": "sidevision-driving-model-trial-v2",
+              "vehicle_control_enabled": false
+            }
+          },
+          "reasons": [
+            {
+              "code": "research_continuous",
+              "time_s": 340.69870423
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 340.867616348
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 341.144191323
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 341.144191323
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 341.298851643
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 341.298851643
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 341.444622381
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 341.59690471
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 341.705046386
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 341.871984292
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 341.871984292
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 342.005919801
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 342.005919801
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 342.158050985
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 342.30968909
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 342.30968909
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 342.510653896
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 342.510653896
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 342.660996606
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 342.660996606
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 342.819532605
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 342.970013445
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 342.970013445
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 343.197062856
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 343.197062856
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 343.327470679
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 343.547401238
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 343.547401238
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 343.719241743
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 343.848415324
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 344.010892545
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 344.010892545
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 344.154506067
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 344.291545014
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 344.40652506
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 344.541035358
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 344.541035358
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 344.667619908
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 344.667619908
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 344.822184388
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 344.957481911
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 345.13056637
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 345.307865588
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 345.307865588
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 345.465810046
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 345.602567579
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 345.602567579
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 345.743406449
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 345.845292127
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 345.845292127
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 345.981041857
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 345.981041857
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 346.093355257
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 346.207697163
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 346.357322773
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 346.539815638
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 346.710837864
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 346.710837864
+            }
+          ],
+          "recording_mode": "continuous",
+          "route_id": "000003ad--a131b45b3e",
+          "sample_kind": "review_candidate",
+          "schema": "sidevision-review-event-v1",
+          "session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_segments": [
+            9
+          ],
+          "truncated_post_roll": false
+        },
+        "manifest_file_count": 121,
+        "manifest_sha256": "a50675f437d3c3dced7f774cf434258b29917aa85e438311a123b4a9f2b029b3",
+        "observations": [],
+        "read_error": "시험 기록을 읽지 못했거나 크기 제한을 초과했습니다."
+      },
+      {
+        "file": "20261212T052457-1ebc31ddfde642169ac10b269915bd43.zip",
+        "manifest": {
+          "confirmed_false_positive": false,
+          "control_enabled": false,
+          "created_utc": "2026-12-12T05:24:58.202078+00:00",
+          "frames": 40,
+          "human_review_required": true,
+          "log_kind": "received compact-state JSONL, not a complete rlog",
+          "perception": {
+            "camera": "road",
+            "created_utc": "2026-12-12T05:19:39.117536+00:00",
+            "endpoint": "http://192.168.60.1:7000",
+            "engine_sha256": "076b5f75417c13e61439cc04a2e3aa36055ecbda966c863703bdc8cfd7f9704d",
+            "gpu_policy": "cooperative-primary-priority",
+            "max_fps": 0.0,
+            "metadata_sha256": "e6b0215a451bd59f46d8c39aecd36b2247d7b2d70023ccf8f4ab26f577f0f09c",
+            "observation_only": true,
+            "observer_source_sha256": "a2cf386ccf7c04aad86b95024e3e727a342cee09e448716b5691b561bfb01e00",
+            "profile_sha256": "e903a3a0246a67e53be2abfa0a11746fc3caddc26c0820da3f2669a69b4bd947",
+            "protocol_source_sha256": "139e065aaaf8e523670811ca9f82a12d82a93731ec954aeaa072c9a859fe342b",
+            "recording_mode": "continuous",
+            "research_capture_schema": "sidevision-frozen-perception-164-v1",
+            "research_period_s": 180,
+            "research_sampling": "All produced inference frames, with original detections, masks and exact native context when available",
+            "review_rules_sha256": "eb085a5fbac57194b9b37624f53e8ca477ea0b9b0a39a402ecb8952499a2fb2a",
+            "road_engine_sha256": "8409e5d993f41ea85abc704a21fb7f3970186b5033b36decea95ba4376b47244",
+            "runtime_versions": {
+              "aiohttp": "3.13.2",
+              "aiortc": "1.15.0",
+              "av": "17.0.0",
+              "cryptography": "46.0.7",
+              "pyopenssl": "25.3.0"
+            },
+            "schema": "sidevision-live-v1",
+            "simulation": false,
+            "state_note": "compact state omits cereal valid/alive/logMonoTime; display evidence only",
+            "timing_note": "receive-to-result is Jetson local time; not camera-to-result latency",
+            "trial_capture": {
+              "capture_mode": "continuous",
+              "correction_applied": null,
+              "counts": {},
+              "driving_model": "[redacted]",
+              "enabled": true,
+              "frames_with_exact_context": 0,
+              "last_reason": "camera_waiting",
+              "mode": "driving-model-observation",
+              "model_selection_confirmed": false,
+              "normal_period_s": 180,
+              "requires_human_review": true,
+              "schema": "sidevision-driving-model-trial-v2",
+              "vehicle_control_enabled": false
+            }
+          },
+          "reasons": [
+            {
+              "code": "research_continuous",
+              "time_s": 334.211072127
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 334.211072127
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 334.335103334
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 334.45625619
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 334.788314384
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 334.898555539
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 335.052846859
+            },
+            {
+              "code": "repeated_class_flip",
+              "time_s": 335.052846859
+            },
+            {
+              "code": "vehicle_class_duplicate",
+              "time_s": 335.052846859
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 335.195106309
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 335.352855293
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 335.352855293
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 335.519995415
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 335.634988399
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 335.634988399
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 335.755132941
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 335.755132941
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 336.002806081
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 336.002806081
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 336.291301715
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 336.291301715
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 336.404591088
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 336.548686665
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 336.663725862
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 336.663725862
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 336.789679282
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 336.789679282
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 336.900243381
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 336.900243381
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 337.064291359
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 337.216846439
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 337.216846439
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 337.466784534
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 337.466784534
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 337.602931385
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 337.781843879
+            },
+            {
+              "code": "repeated_class_flip",
+              "time_s": 337.781843879
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 337.941163633
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 338.107653788
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 338.107653788
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 338.372415904
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 338.574783638
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 338.687977709
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 338.832431909
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 338.981364826
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 338.981364826
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 339.200821842
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 339.40999265
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 339.610646622
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 339.774424742
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 339.774424742
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 339.928886317
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 340.050675446
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 340.19882234
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 340.339178697
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 340.433925909
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 340.583654855
+            }
+          ],
+          "recording_mode": "continuous",
+          "route_id": "000003ad--a131b45b3e",
+          "sample_kind": "review_candidate",
+          "schema": "sidevision-review-event-v1",
+          "session": "a4bbb19cc64c4536809d1713f15dc667",
+          "source_segments": [
+            9
+          ],
+          "truncated_post_roll": false
+        },
+        "manifest_file_count": 121,
+        "manifest_sha256": "6150b174461cd092ffb3612d65e6a4a109d14f41720d76d0874d3544006ff62e",
+        "observations": [],
+        "read_error": "시험 기록을 읽지 못했거나 크기 제한을 초과했습니다."
+      }
+    ],
+    "scope": "latest 3 completed ZIPs; last 20 observations each; summaries <=8 KiB; scan <=8 MiB per member"
+  },
+  "redaction": "credentials and named GPS/device identifiers removed; lists limited to 100 items",
+  "request_id": "5afa2ed19de583acd9b93c8d075ac038",
+  "schema": "sidevision-github-diagnostics-v1"
+}
