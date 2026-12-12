@@ -48,6 +48,30 @@ class UpdateTests(unittest.TestCase):
         with patch.object(app,'MAX_BYTES',100):
             with self.assertRaises(ValueError):app.decode_release(gzip.compress(b' '*101))
 
+    def test_published_resident_release_retains_all_paired_contracts(self):
+        from . import publish_app, mobile_manager
+        source=self.root/'source'
+        inputs=dict(self.files)
+        for name in ('resident_inference.py','track_bridge.py','model_switch.py','mobile_manager.py'):
+            inputs['tools/sidevision/'+name]=Path(__file__).with_name(name).read_bytes()
+        for name,data in inputs.items():
+            p=source/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(data)
+        key=self.root/'test.pem'
+        key.write_bytes(self.key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+        validation=dict(tests_passed=True,files={k:app.digest(v) for k,v in inputs.items()},native_commit='a'*40)
+        with patch.object(app,'PUBLIC_KEY',self.public):
+            publish_app.build(source,'2026.12.13.4',73,'test',validation,key,self.root)
+        envelope=app.decode_release((self.root/'updates/releases/2026.12.13.4.json.gz').read_bytes())
+        body,_=mobile_manager.validate_release(envelope,key=self.public)
+        self.assertEqual(body['resident_protocol'],'sidevision-resident-v1')
+        self.assertEqual(body['completion_policy'],mobile_manager.COMPLETION_POLICY)
+        self.assertEqual(body['track_session_protocol'],'sidevision-track-session-v2')
+        self.assertEqual(body['related_native_update']['commit'],'a'*40)
+        self.assertFalse(body['vehicle_control_enabled'])
+        del inputs['tools/sidevision/resident_inference.py']
+        with self.assertRaisesRegex(ValueError,'resident_protocol'):
+            publish_app.compatibility(inputs,validation)
+
     def test_rejects_unsafe_or_non_application_files(self):
         for name in ['../outside.py','/absolute.py','tools/sidevision/../boot.py','tools/jetlink/server.py',
                      'tools/sidevision/settings.json','tools/sidevision/model.onnx','tools/sidevision//a.py']:
