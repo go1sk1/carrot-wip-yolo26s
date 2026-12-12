@@ -1,4 +1,8 @@
 #include "system/loggerd/encoder/encoder.h"
+#include "system/loggerd/encoder/stream_size.h"
+
+#include <cstring>
+#include <tuple>
 
 VideoEncoder::VideoEncoder(const EncoderInfo &encoder_info, int in_width, int in_height)
     : encoder_info(encoder_info), in_width(in_width), in_height(in_height) {
@@ -10,6 +14,10 @@ VideoEncoder::VideoEncoder(const EncoderInfo &encoder_info, int in_width, int in
   out_height = encoder_settings.frame_height > 0
                  ? encoder_settings.frame_height
                  : (encoder_info.frame_height > 0 ? encoder_info.frame_height : in_height);
+
+  if (strcmp(encoder_info.publish_name, "livestreamRoadEncodeData") == 0) {
+    std::tie(out_width, out_height) = road_stream_size(in_width, in_height);
+  }
 
   pm.reset(new PubMaster(std::vector{encoder_info.publish_name}));
 }
