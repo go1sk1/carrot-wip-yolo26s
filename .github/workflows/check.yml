@@ -18,7 +18,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: python -m pip install aiohttp==3.13.2 numpy==2.2.6 opencv-python-headless==4.12.0.88 pillow cryptography av==17.0.0 aiortc==1.15.0
+      # Keep DTLS dependencies aligned with tools/sidevision/requirements-live.txt.
+      - run: python -m pip install aiohttp==3.13.2 numpy==2.2.6 opencv-python-headless==4.12.0.88 pillow cryptography==46.0.7 pyopenssl==25.3.0 av==17.0.0 aiortc==1.15.0
       - run: sudo apt-get update -qq && sudo apt-get install -y psmisc
       - run: mkdir -p "$SIDEVISION_TEST_ROOT"
       - name: Verify preview, recording, updates and native-facing API compatibility
