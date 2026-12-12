@@ -77,6 +77,90 @@ class FakeDetector:
 def header(now=10):return {'protocol':resident.PROTOCOL,'identity':'models','action':'frame','width':16,'height':16,'session':'s1','received':now}
 
 
+class CadenceTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 10.
+        self.state = dict(enabled=True,last_wait_ms=.4,timeouts=0)
+        self.schedule = SimpleNamespace(read_state=self.read)
+        self.cadence = resident.ControlCadence()
+
+    def read(self):
+        # Publication can race the status query. Read the clock afterwards.
+        self.now += .00001
+        return dict(updated=self.now,**self.state)
+
+    def step(self, start, elapsed=.031, pressure=None, offset=0.):
+        self.now = start + elapsed
+        return self.cadence.next_at(start,start-offset,lambda:self.now,self.schedule,'s1',pressure)
+
+    def test_rolling_limit_survives_jitter_and_recovery(self):
+        start, starts = 10., []
+        for i in range(600):
+            starts.append(start)
+            due = self.step(start,pressure='input_gap' if i%137==136 else None)
+            start = due + (0,.001,.009,.044,.003)[i%5]
+        for n,limit in ((1,.050),(2,.150),(3,.250),(12,1.)):
+            self.assertGreaterEqual(min(b-a for a,b in zip(starts,starts[n:])),limit-1e-9)
+        self.assertGreater(sum(b-a < .060 for a,b in zip(starts,starts[1:])),50)
+
+    def test_late_start_preserves_next_camera_opportunity(self):
+        # Replay the 1144,1146,1147 -> 1150 miss. A 20 ms offset originated
+        # two starts before the bonus frame. Frame 1149 arrives at +250 ms.
+        for start in (9.7,9.8,9.9,10.020):
+            self.step(start)
+        old_deadline = 10.020+.25
+        self.assertGreater(old_deadline-resident.CONTROL_PREPARE_S-10.250,.006)
+        self.assertLessEqual(old_deadline-resident.ADAPTIVE_PREPARE_S,10.250)
+        # At 1146 the pending 1147 launch is 70 ms after receipt. Keep
+        # 1148 and 1150, then allow 1151 once the old offset has expired.
+        self.assertAlmostEqual(self.step(10.106,offset=.006),10.200)
+        self.assertAlmostEqual(self.step(10.205,offset=.005),10.300)
+        self.assertAlmostEqual(self.step(10.305,offset=.005),10.356)
+
+    def test_extra_slot_requires_room_for_jitter(self):
+        for offset,expected in ((.013,.063),(.015,.100)):
+            self.cadence = resident.ControlCadence()
+            self.step(10.)
+            self.step(10.1)
+            self.assertAlmostEqual(self.step(10.2+offset,offset=offset),10.2+expected)
+
+    def test_pressure_recovers_only_after_ten_healthy_frames(self):
+        for start in (10.,10.1,10.2):
+            due = self.step(start)
+        self.assertEqual(self.cadence.status()['limit_fps'],12)
+        for reason in ('primary_wait','primary_timeout','primary_unavailable',
+                       'input_gap','input_delay','input_rejected','gpu_deferred'):
+            self.state.update(last_wait_ms=2. if reason=='primary_wait' else 0.,
+                              enabled=reason!='primary_unavailable')
+            if reason=='primary_timeout':
+                self.state['timeouts'] += 1
+            start = due
+            due = self.step(start,pressure=None if reason.startswith('primary') else reason)
+            self.assertAlmostEqual(due,start+.1)
+            self.assertEqual(self.cadence.reason,reason)
+            self.state.update(enabled=True,last_wait_ms=.1)
+            for _ in range(9):
+                start = due
+                due = self.step(start)
+                self.assertAlmostEqual(due,start+.1)
+            self.assertEqual(self.cadence.status()['limit_fps'],10)
+            start = due
+            due = self.step(start)
+            self.assertAlmostEqual(due,start+.05)
+        self.assertEqual(self.cadence.backoffs,7)
+
+    def test_busy_worker_and_stale_schedule_never_grant_extra_starts(self):
+        for i in range(12):
+            start = 10+i*.1
+            self.assertAlmostEqual(self.step(start,elapsed=.070),start+.1)
+        self.assertEqual(self.cadence.reason,'worker_busy')
+        for state in ({},dict(self.state,updated=8.),dict(self.state,updated=15.),
+                      dict(self.state,updated=11.22,last_wait_ms=float('nan'))):
+            self.schedule.read_state = lambda:state
+            self.assertAlmostEqual(self.step(11.2),11.3)
+            self.assertEqual(self.cadence.reason,'primary_unavailable')
+
+
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux abstract UNIX socket integration runs on Jetson')
 class WorkerTests(unittest.TestCase):
     def test_negotiated_preparation_waits_for_exact_admission_without_drift(self):
@@ -99,7 +183,8 @@ class WorkerTests(unittest.TestCase):
                                  lambda reply:observation_callback(reply['timing']))
         viewer.request = request
         viewer.refresh()
-        self.assertEqual(viewer.control_prepare_s,.012)
+        self.assertEqual(viewer.control_prepare_s,.020)
+        self.assertEqual(viewer.control_max_fps,12)
         viewer.control_observations = True
         timing = []
         for i,delay in enumerate((.007,.003,.005,.002)):
@@ -155,6 +240,66 @@ class WorkerTests(unittest.TestCase):
         viewer.request = Mock(side_effect=OSError())
         viewer.refresh()
         self.assertEqual(viewer.control_prepare_s,0.)
+        self.assertEqual(viewer.control_max_fps,5)
+
+    def test_version_mismatch_preserves_legacy_preparation_and_rate(self):
+        viewer = resident.ResidentDetector(SimpleNamespace())
+        status = dict(prepared=True,available=True,worker_pid=1,control_max_fps=10,
+                      early_observation_supported=True,control_prepare_supported=True)
+        for version in (None,1,True,'bounded-12-v2'):
+            viewer.request = Mock(return_value=(dict(status,adaptive_control=version),b''))
+            viewer.refresh()
+            self.assertEqual((viewer.control_max_fps,viewer.control_prepare_s),(10,.012))
+
+    def test_bonus_not_shared_across_sessions_legacy_requests_or_recording(self):
+        for changes in ({'session':'s2'},{'control_observation':False},{'control_prepare':1},
+                        {'adaptive_control':None},{'control_pressure':'input_gap'}):
+            now = [10.]
+            detector = FakeDetector()
+            detector.scheduler.read_state = lambda:dict(updated=now[0],enabled=True,last_wait_ms=0.,timeouts=0)
+            detector.process = Mock(return_value=({},b'jpeg'))
+            worker = resident.Worker(detector,'models',lambda:now[0])
+            def request(**change):
+                frame = dict(header(now[0]),control_observation=True,early_observation=True,
+                             control_prepare=True,adaptive_control=resident.ADAPTIVE_CONTROL)
+                return worker.handle({**frame,**change},bytes(768),Mock())
+            for _ in range(3):
+                start = now[0]
+                request()
+                now[0] = worker.next_frame
+            self.assertAlmostEqual(now[0]-start,.05)
+            with self.assertRaises(resident.GpuDeferred):
+                request(**changes)
+            self.assertAlmostEqual(worker.next_frame-start,.1)
+            self.assertEqual(detector.process.call_count,3)
+            now[0] = worker.next_frame
+            request(**changes)
+            self.assertAlmostEqual(worker.next_frame-now[0],.2 if changes.get('control_observation') is False else .1)
+
+    def test_closed_primary_cancels_bonus_and_reconnect_does_not_reset_hold(self):
+        now = [10.]
+        detector = FakeDetector()
+        detector.scheduler.read_state = lambda:dict(updated=now[0],enabled=True,last_wait_ms=0.,timeouts=0)
+        detector.process = Mock(return_value=({},b'jpeg'))
+        worker = resident.Worker(detector,'models',lambda:now[0])
+        def request(session):
+            frame = dict(header(now[0]),session=session,control_observation=True,early_observation=True,
+                         control_prepare=True,adaptive_control=resident.ADAPTIVE_CONTROL)
+            return worker.handle(frame,bytes(768),Mock())
+        for _ in range(3):
+            request('s1')
+            now[0] = worker.next_frame
+        detector.scheduler.available = lambda:False
+        with self.assertRaises(resident.GpuDeferred):
+            request('s1')
+        self.assertAlmostEqual(worker.next_frame-now[0],.1)
+        self.assertEqual(worker.cadence.reason,'gpu_deferred')
+        self.assertEqual(worker.cadence.backoffs,1)
+        detector.scheduler.available = lambda:True
+        now[0] += 1.
+        request('s2')
+        self.assertEqual(worker.cadence.remaining,9)
+        self.assertAlmostEqual(worker.next_frame-now[0],.1)
 
     def test_stale_future_busy_or_unprepared_never_infer(self):
         detector=FakeDetector();worker=resident.Worker(detector,'models',lambda:10)

@@ -268,6 +268,8 @@ class TrackBridge:
     self.delivery_history, self.rejection_reasons = deque(maxlen=20), {}
     self.outcomes = dict(accepted=0, native_rejected=0, local_skipped=0, unconfirmed=0)
     self.timing_history = deque(maxlen=120)
+    self.last_accepted = None
+    self.cadence_pressure = None
     self.recent_failures = deque(maxlen=12)
     self.last_application_key = None
     self.display_cutin = None
@@ -661,6 +663,7 @@ class TrackBridge:
                else 'unconfirmed' if error else 'native_rejected')
     self.outcomes[outcome] += 1
     delivery['outcome'] = outcome
+    self.observe_cadence(delivery)
     if outcome!='unconfirmed':
       age_floor = camera_age_floor(delivery, (*self.delivery_history,delivery))
       if age_floor is not None:delivery['video_age_floor_ms']=age_floor
@@ -684,6 +687,39 @@ class TrackBridge:
       self.log_errors += 1
     return error is None
 
+  def observe_cadence(self, delivery):
+    # The source stamp and its age are both measured on the comma. Receipt
+    # scheduling and return-link jitter must not affect the measured gap.
+    pair = (delivery.get('source_session'), delivery.get('session_id'))
+    stamp, age = delivery.get('source_timestamp_ns'), delivery.get('source_age_ms')
+    if not all(pair):
+      self.last_accepted = None
+      return
+    if delivery['outcome'] != 'accepted':
+      self.cadence_pressure = (pair, 'input_rejected')
+      return
+    if type(stamp) is not int or stamp <= 0 or type(age) not in (int,float) or not 0 <= age <= 200:
+      self.last_accepted = None
+      return
+    if self.last_accepted is not None:
+      old_pair, old_stamp, old_age = self.last_accepted
+      if pair == old_pair and stamp > old_stamp:
+        gap = (stamp-old_stamp)/1e6 + age-old_age
+        if gap > 0:
+          delivery['receive_gap_ms'] = round(gap,3)
+          if gap >= 150:
+            self.cadence_pressure = (pair, 'input_gap')
+    self.last_accepted = pair, stamp, age
+    # Reserve one 50 ms camera period before the 200 ms expiry.
+    if age >= 150:
+      self.cadence_pressure = (pair, 'input_delay')
+
+  def take_cadence_pressure(self, session):
+    event, self.cadence_pressure = self.cadence_pressure, None
+    if event and event[0] == (session, self.remote.get('session_id')):
+      return event[1]
+    return None
+
   async def log_deliveries(self):
     while True:
       await self.record_event('observation_delivery', **(await self.delivery_events.get()))
@@ -693,7 +729,7 @@ class TrackBridge:
     def compact(row):
       fields = ('source_frame_id','outcome','reason','transport','source_age_ms','estimated_arrival_ms',
                 'ingress_age_ms','check_age_ms','link_and_dispatch_ms','receive_to_send_ms','video_age_floor_ms',
-                'source_wait_ms','handler_ms','send_queue_ms','round_trip_ms')
+                'source_wait_ms','handler_ms','send_queue_ms','round_trip_ms','receive_gap_ms')
       result = {k:row[k] for k in fields if k in row}
       result.update(row.get('observer_timing', {}))
       if 'estimated_arrival_ms' in row and 'source_age_ms' in row:

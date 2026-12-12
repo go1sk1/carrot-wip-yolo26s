@@ -341,6 +341,31 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         history.append({'outcome':'unconfirmed'})
         self.assertEqual(track_bridge.input_cadence(history),{'samples':0})
 
+    async def test_receipt_gaps_use_comma_time_and_do_not_cross_sessions(self):
+        bridge = self.bridge
+        bridge.remote.update(session_id='arm')
+        def receipt(t,age,outcome='accepted',camera='camera'):
+            row = dict(source_timestamp_ns=t*1_000_000,source_session=camera,session_id='arm',
+                       outcome=outcome,source_age_ms=age)
+            bridge.observe_cadence(row)
+            bridge.timing_history.append(row)
+            return row
+        receipt(100,86.5)
+        receipt(150,0,'local_skipped')
+        self.assertEqual(bridge.take_cadence_pressure('camera'),'input_rejected')
+        row = receipt(248,104.1)
+        self.assertEqual(row['receive_gap_ms'],165.6)
+        self.assertEqual(bridge.input_diagnostics()['stages_ms']['receive_gap_ms']['maximum'],165.6)
+        self.assertEqual(bridge.take_cadence_pressure('camera'),'input_gap')
+        self.assertIsNone(bridge.take_cadence_pressure('camera'))
+        self.assertNotIn('receive_gap_ms',receipt(410,112.,camera='next'))
+        self.assertIsNone(bridge.take_cadence_pressure('next'))
+        receipt(510,150.,camera='next')
+        self.assertEqual(bridge.take_cadence_pressure('next'),'input_delay')
+        receipt(610,160.,camera='next')
+        bridge.remote.update(session_id='rearmed')
+        self.assertIsNone(bridge.take_cadence_pressure('next'))
+
     async def test_prepared_packet_does_not_wait_for_busy_image_executor(self):
         self.bridge.pending_disarm=False;self.bridge.remote.update(armed=True,session_id='a')
         value,_=result();row={**compact(value),'session':'camera','source_frame_id':100,'source_timestamp_eof_ns':123}

@@ -25,6 +25,87 @@ PROTOCOL = 'sidevision-resident-v1'
 # A fresh camera frame can be converted and transferred before admission.
 # This is a bound on IPC lead time, not a change to the GPU rate limit.
 CONTROL_PREPARE_S = .012
+# v1 readers still see the 10 Hz contract. Only a matching frame request
+# opts in to bounded extra starts and the longer preparation window.
+ADAPTIVE_CONTROL = 'bounded-12-v1'
+ADAPTIVE_PREPARE_S = .020
+# Reserve the viewer's 6 ms queue tolerance for camera/IPC jitter.
+EXTRA_FRAME_WINDOW_S = .050 + ADAPTIVE_PREPARE_S - .006
+
+
+class ControlCadence:
+    """Worker-owned limits. Never grant GPU access or retain image data."""
+    def __init__(self):
+        self.timeouts = None
+        self.backoffs = 0
+        self.remaining = 0
+        self.reset()
+
+    def reset(self):
+        self.previous = self.older = -1.
+        self.session = None
+        self.slow = 0
+        # A reconnect cannot clear an active pressure hold.
+        if self.remaining < 3:
+            self.remaining = 3
+            self.reason = 'warmup'
+
+    def status(self):
+        return dict(limit_fps=10 if self.remaining else 12, reason=self.reason,
+                    recovery_frames=self.remaining, backoffs=self.backoffs)
+
+    def backoff(self, reason):
+        if not self.remaining:
+            self.backoffs += 1
+        self.slow = 0
+        self.remaining = 10
+        self.reason = reason
+
+    def primary_pressure(self, scheduler, clock):
+        try:
+            state = scheduler.read_state()
+            now = clock()  # The primary can publish while we read.
+            wait, timeouts = state['last_wait_ms'], state['timeouts']
+            if (type(state['updated']) not in (int,float) or not 0 <= now-state['updated'] < .15
+                    or type(wait) not in (int,float) or not 0 <= wait < math.inf
+                    or type(timeouts) is not int or timeouts < 0):
+                return 'primary_unavailable'
+        except (AttributeError, KeyError, TypeError, ValueError, OSError):
+            return 'primary_unavailable'
+        previous, self.timeouts = self.timeouts, timeouts
+        if previous is not None and timeouts != previous:
+            return 'primary_timeout'
+        if wait >= 2.:
+            return 'primary_wait'
+        if state.get('enabled') is not True:
+            return 'primary_unavailable'
+        return None
+
+    def next_at(self, start, received, clock, scheduler, session, pressure):
+        # Three consecutive slow jobs cannot use a 50 ms opportunity.
+        # A single slow job is normal when sharing the GPU with the primary.
+        self.slow = self.slow + 1 if clock()-start >= .055 else 0
+        reason = self.primary_pressure(scheduler, clock) or pressure
+        if reason or self.slow >= 3:
+            self.backoff(reason or 'worker_busy')
+        elif self.remaining:
+            self.remaining -= 1
+            if not self.remaining:
+                self.reason = 'adaptive'
+        # Any one/two/three start intervals must span >=50/150/250 ms.
+        # Thus any half-open second contains at most twelve starts, including
+        # across idle periods. A missed frame never creates catch-up credit.
+        due = max(start+.05, self.previous+.15, self.older+.25)
+        self.older, self.previous = self.previous, start
+        self.session = session
+        if self.remaining:
+            return start+.1
+        # A late start can propagate through the next two deadlines. If the
+        # extra camera frame would use up our lead, prefer the second fresh
+        # frame to a 50 ms burst followed by a missed 100 ms opportunity.
+        if due-received > EXTRA_FRAME_WINDOW_S:
+            due = max(due, received+.1)
+        return due
 
 
 def receive_exact(stream, size):
@@ -121,6 +202,7 @@ class Worker:
         self.detector, self.identity, self.clock = detector, identity, clock
         self.sleep = sleep
         self.next_frame = 0
+        self.cadence = ControlCadence()
         self.failed = None
 
     def ready(self):
@@ -151,7 +233,8 @@ class Worker:
             return {'protocol': PROTOCOL, 'prepared': self.detector.cooperative_prepared and not bool(self.failed),
                     'available': ready, 'worker_pid': os.getpid(), 'runtime_revision':runtime_revision(__file__), 'error_reason':self.failed,
                     'schedule':schedule,'control_max_fps':10,'early_observation_supported':True,
-                    'control_prepare_supported':True}, b''
+                    'control_prepare_supported':True, 'adaptive_control':ADAPTIVE_CONTROL,
+                    'control_cadence':self.cadence.status()}, b''
         if header.get('action') != 'frame':
             raise ValueError('Unsupported inference request')
         width, height = header.get('width'), header.get('height')
@@ -165,8 +248,21 @@ class Worker:
         now = self.clock()
         prepare = (emit is not None and header.get('control_observation') is True
                    and header.get('early_observation') is True and header.get('control_prepare') is True)
+        adaptive = prepare and header.get('adaptive_control') == ADAPTIVE_CONTROL
+        lead = ADAPTIVE_PREPARE_S if adaptive else CONTROL_PREPARE_S
+        pressure = header.get('control_pressure')
+        if pressure not in ('input_delay','input_gap','input_rejected','gpu_deferred'):
+            pressure = None
+        if self.cadence.session is not None and (
+                not adaptive or session != self.cadence.session or now-self.cadence.previous > .25):
+            # Do not transfer a 50 ms opportunity between sessions or clients.
+            self.next_frame = max(self.next_frame, self.cadence.previous+.1)
+            self.cadence.reset()
+        if adaptive and pressure:
+            self.cadence.backoff(pressure)
+            self.next_frame = max(self.next_frame, self.cadence.previous+.1)
         arrived = now
-        if (ready and prepare and 0 < self.next_frame-now <= CONTROL_PREPARE_S
+        if (ready and prepare and 0 < self.next_frame-now <= lead
                 and 0 <= now-received and self.next_frame-received <= .25):
             # No GPU lock is held here. A wakeup can be late or the primary
             # can become unavailable, so repeat all admission checks below.
@@ -174,10 +270,12 @@ class Worker:
             ready = self.ready()
             now = self.clock()
         if not ready or not 0 <= now - received <= .25 or now < self.next_frame:
+            if adaptive and not ready:
+                self.cadence.backoff('gpu_deferred')
+                # A closed primary window must not lead to retries at 20 Hz.
+                self.next_frame = max(self.next_frame, now+.1)
             raise GpuDeferred('Waiting for a fresh frame and a primary GPU window')
-        # Recording stays at 5 Hz. An active, paired assistance session needs
-        # 10 Hz to replenish a 200 ms camera-time lease after transport/inference.
-        # All inference still passes the unchanged primary-priority GPU scheduler.
+        # Recording stays at 5 Hz. Default to 10 Hz even if inference fails.
         self.next_frame = now + (.1 if header.get('control_observation') is True else .2)
         def observation_ready(result):
             from .track_bridge import compact_masks
@@ -206,6 +304,8 @@ class Worker:
             else:
                 result, jpeg = self.detector.process(Pixels(body, width, height), session, received)
         except GpuDeferred:
+            if adaptive:
+                self.cadence.backoff('gpu_deferred')
             raise
         except Exception as error:
             # Keep the worker alive to report the real failure. Never attempt a
@@ -221,7 +321,10 @@ class Worker:
             if masks.shape != (2, height, width):
                 raise ValueError('Unexpected segmentation shape')
             packed = np.packbits(masks.reshape(2, -1), axis=1, bitorder='little').tobytes()
-        return {'protocol': PROTOCOL, 'result': result, 'next_frame_at': self.next_frame, 'jpeg_bytes': len(jpeg),
+        if adaptive:
+            self.next_frame = self.cadence.next_at(now, received, self.clock, self.detector.scheduler, session, pressure)
+        return {'protocol': PROTOCOL, 'result': result, 'next_frame_at': self.next_frame,
+                'control_cadence':self.cadence.status(), 'jpeg_bytes': len(jpeg),
                 'mask_bytes': len(packed)}, jpeg + packed
 
 
@@ -241,6 +344,8 @@ class ResidentDetector:
         self.control_observations = False
         self.next_frame_at = 0.
         self.control_max_fps = 5
+        self.control_cadence = {}
+        self.control_pressure = None
         self.early_observation_supported = False
         self.control_prepare_s = 0.
         self.converter = None
@@ -274,6 +379,8 @@ class ResidentDetector:
                     raise ValueError('Duplicate early observation')
         if reply.get('protocol') != PROTOCOL:
             raise ValueError('Unexpected inference protocol')
+        if isinstance(reply.get('control_cadence'),dict):
+            self.control_cadence = reply['control_cadence']
         ready_at = reply.get('next_frame_at')
         now = time.monotonic()
         if type(ready_at) in (int,float) and math.isfinite(ready_at) and 0 <= ready_at-now <= 1:
@@ -284,6 +391,9 @@ class ResidentDetector:
 
     def refresh(self):
         self.control_prepare_s = 0.
+        self.control_max_fps = 5
+        self.control_cadence = {}
+        self.early_observation_supported = False
         try:
             reply, _ = self.request({'action': 'status'})
             pid=reply.get('worker_pid')
@@ -297,6 +407,9 @@ class ResidentDetector:
             if (self.control_max_fps == 10 and self.early_observation_supported
                     and reply.get('control_prepare_supported') is True):
                 self.control_prepare_s = CONTROL_PREPARE_S
+                if reply.get('adaptive_control') == ADAPTIVE_CONTROL:
+                    self.control_max_fps = 12
+                    self.control_prepare_s = ADAPTIVE_PREPARE_S
             self.schedule_state=reply.get('schedule') if isinstance(reply.get('schedule'),dict) else {}
             self.worker_error=str(reply['error_reason'])[:250] if reply.get('error_reason') else None
             self.cooperative_prepared = reply.get('prepared') is True
@@ -351,6 +464,11 @@ class ResidentDetector:
                 header['early_observation'] = True
                 if self.control_observations and self.control_prepare_s:
                     header['control_prepare'] = True
+                    if self.control_max_fps == 12:
+                        header['adaptive_control'] = ADAPTIVE_CONTROL
+                        if self.control_pressure:
+                            header['control_pressure'] = self.control_pressure
+                        self.control_pressure = None
                 reply, data = self.request(header, body, observation_callback=callback)
             else:
                 reply, data = self.request(header, body)
@@ -417,7 +535,8 @@ def serve(root):
                     reply, data = worker.handle(header, body, lambda result:send(stream, result))
                     send(stream, reply, data)
                 except (OSError, ValueError, GpuDeferred) as error:
-                    try: send(stream, {'protocol': PROTOCOL, 'error': str(error)[:300], 'next_frame_at':worker.next_frame})
+                    try: send(stream, {'protocol': PROTOCOL, 'error': str(error)[:300], 'next_frame_at':worker.next_frame,
+                                       'control_cadence':worker.cadence.status()})
                     except OSError: pass
 
 

@@ -120,6 +120,7 @@ def snapshot(observer, clock=time.monotonic):
         'resident':{'enabled':resident,'worker_pid':getattr(detector,'worker_pid',None),
                     **resident_runtime(detector),
                     'error':getattr(detector,'worker_error',None),'control_max_fps':getattr(detector,'control_max_fps',None),
+                    'control_cadence':getattr(detector,'control_cadence',{}),
                     'early_observation_supported':getattr(detector,'early_observation_supported',False),
                     'control_prepare_ms':getattr(detector,'control_prepare_s',0.)*1000},
         'prepare_attempts':getattr(observer,'prepare_attempts',None),

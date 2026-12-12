@@ -490,8 +490,6 @@ class Observer:
             await asyncio.sleep(max(0,next_at-time.monotonic()))
             if self.stop.is_set():
                 break
-            control_active = self.control_observations_active()
-            frame_interval = .1 if control_active else observation_interval
             queued = not self.frame_queue.empty()
             try:
                 item = self.frame_queue.get_nowait() if queued else await asyncio.wait_for(self.frame_queue.get(),timeout=.25)
@@ -501,6 +499,11 @@ class Observer:
             if session != self.session_id or time.monotonic()-received > .25:
                 self.counts['stale_dropped'] += 1
                 continue
+            control_active = self.control_observations_active()
+            adaptive = control_active and getattr(self.detector,'control_max_fps',None) == 12
+            # Only the negotiated resident can grant the next 50 ms slot.
+            # Its next_frame_at also enforces the rolling and recovery limits.
+            frame_interval = (.05 if adaptive else .1) if control_active else observation_interval
             # Preserve startup and the slower decode path for newly arriving
             # frames. In steady state a queued frame can miss an entire 50 ms
             # GPU window even with just 10-20 ms spent waiting for preview.
@@ -512,6 +515,8 @@ class Observer:
                 self.counts['control_queue_dropped'] = self.counts.get('control_queue_dropped',0)+1
                 continue
             if not self.gpu_allowed():
+                if adaptive:
+                    self.detector.control_pressure = 'gpu_deferred'
                 self.last_gpu_deferred={'reason':self.gpu_reason(),'elapsed_s':round(time.monotonic()-self.started,3),'stage':'admission'}
                 self.counts['gpu_deferred'] += 1
                 self.last_result_at = None
@@ -520,6 +525,10 @@ class Observer:
                 continue
             cycle_start = time.monotonic()
             self.detector.control_observations = control_active
+            if adaptive and getattr(self,'track_bridge',None) is not None:
+                pressure = self.track_bridge.take_cadence_pressure(session)
+                if pressure:
+                    self.detector.control_pressure = pressure
             trial=getattr(self,'trial',None)
             if trial:
                 trial.prefetch(session,lambda:self.sync.frame_id(rtp,time.monotonic()),received+.20)
@@ -545,6 +554,9 @@ class Observer:
                 self.last_gpu_deferred={'reason':str(error)[:200],'elapsed_s':round(time.monotonic()-self.started,3)}
                 self.counts['gpu_deferred']+=1
                 next_at=max(cycle_start+frame_interval,getattr(self.detector,'next_frame_at',0))
+                if adaptive:
+                    self.detector.control_pressure = 'gpu_deferred'
+                    next_at -= self.detector.control_prepare_s
                 continue  # No partial result or empty object annotation is recorded.
             finally:
                 early['valid']=False
@@ -563,8 +575,8 @@ class Observer:
             now = time.monotonic()
             next_at = max(cycle_start+frame_interval,getattr(self.detector,'next_frame_at',0))
             if process_early is not None:
-                # Only a negotiated resident can accept the next BGR transfer
-                # early. It still enforces 100 ms between actual worker starts.
+                # Wake before the deadline so conversion and IPC overlap the
+                # wait. Never relax the 6 ms queued-frame check above.
                 next_at -= getattr(self.detector,'control_prepare_s',0.)
             if session != self.session_id or now-received > .5:
                 if trial:trial.cancel_prefetch()
