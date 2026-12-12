@@ -75,6 +75,18 @@ class DiagnosticsTests(unittest.TestCase):
         obj,schedule=observer(state='camera_waiting');schedule['enabled']=False
         self.assertEqual(snapshot(obj,lambda:10.1)['wait_code'],'camera_waiting')
 
+    def test_connected_no_video_distinguishes_legacy_native_from_camera_timeout(self):
+        road = {'usb_supported':False}
+        obj,_ = observer(state='camera_waiting',runtime_diagnostics={'is_onroad':True},
+                         video_diagnostics={'connection':'connected','road':road})
+        self.assertEqual(snapshot(obj,lambda:10.1)['wait_code'],'camera_update_needed')
+        road.update(usb_supported=True,usb_attempts=1)
+        self.assertEqual(snapshot(obj,lambda:10.1)['wait_code'],'camera_recovery')
+        road['usb_error']='camera_timeout'
+        self.assertEqual(snapshot(obj,lambda:10.1)['wait_code'],'camera_source_missing')
+        obj.runtime_diagnostics['is_onroad']=False
+        self.assertEqual(snapshot(obj,lambda:10.1)['wait_code'],'camera_waiting')
+
     def test_receiving_does_not_claim_error_from_instantaneous_busy_flag(self):
         obj,schedule=observer(state='receiving');schedule['busy']=True
         self.assertEqual(snapshot(obj,lambda:10.1)['wait_code'],'receiving')

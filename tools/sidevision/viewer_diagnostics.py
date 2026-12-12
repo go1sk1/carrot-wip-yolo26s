@@ -17,6 +17,10 @@ MESSAGES = {
     'primary_cooldown': '주행모델 응답 지연으로 객체인식이 잠시 쉬고 있습니다.',
     'gpu_window_wait': '주행모델 처리 사이에 객체인식이 실행될 시간을 기다립니다.',
     'camera_waiting': '카메라 영상을 기다립니다. 콤마 Offroad 대기 화면에서는 영상이 나오지 않습니다.',
+    'camera_update_needed': '콤마 영상이 들어오지 않습니다. 주차 후 콤마 업데이트와 재시작을 확인해 주세요.',
+    'camera_recovery': '기본 영상이 멈춰 USB로 도로 카메라 영상을 요청하고 있습니다.',
+    'camera_source_missing': '콤마 도로 카메라에서 새 원본 프레임을 받지 못했습니다.',
+    'camera_usb_error': 'USB 카메라 복구에 실패했습니다. 진단 정보에서 연결 상태를 확인해 주세요.',
 }
 
 
@@ -79,6 +83,14 @@ def snapshot(observer, clock=time.monotonic):
         **{key: finite(raw.get(key)) for key in ('frames', 'last_wait_ms', 'max_wait_ms', 'timeouts')},
     }
     code = state
+    video = getattr(observer, 'video_diagnostics', {})
+    road = video.get('road') or {}
+    if (state == 'camera_waiting' and video.get('connection') == 'connected' and road
+            and getattr(observer, 'runtime_diagnostics', {}).get('is_onroad') in (True, 1)):
+        if not road.get('usb_supported'): code = 'camera_update_needed'
+        elif road.get('usb_error') == 'camera_timeout': code = 'camera_source_missing'
+        elif road.get('usb_error'): code = 'camera_usb_error'
+        elif road.get('usb_attempts'): code = 'camera_recovery'
     if state == 'driving_model_priority':
         if not cooperative: code = 'cooperative_not_configured'
         elif error: code = 'preparation_failed'

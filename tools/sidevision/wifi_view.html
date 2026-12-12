@@ -261,7 +261,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 })(globalThis);
 
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.12.8';
+const UI_VERSION='2026.12.12.9';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d'),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -521,7 +521,22 @@ async function diagnosticStatus(){
   lastDiagnostic=d;$('saveDiagnostic').disabled=false;
   const yes=v=>v===true||v===1?'예':v===false||v===0?'아니오':'확인 불가',r=d.raw_schedule||{},dev=d.comma||{},svc=d.service||{},mem=d.memory_events||{};
   const mib=v=>v!=null&&Number.isFinite(Number(v))?Math.round(Number(v)/1048576)+' MiB':'확인 불가';
+  const video=d.video_connection||{},road=video.road||{},sender=road.sender_at_stall||{};
+  const feed={webrtc:'WebRTC',usb_road:'USB 도로 카메라',waiting:'수신 대기'}[road.source]||'확인 중';
+  let cameraNote='';
+  if(road.usb_attempts && !road.rtp_frames){
+   if(sender.recv_calls===0)cameraNote='콤마에서 영상 요청을 시작하지 못했습니다.';
+   else if(sender.source_errors>0 && sender.encoded_frames===0)cameraNote='콤마에서 H.264 영상을 읽는 중 오류가 발생했습니다.';
+   else if(sender.encoded_frames===0)cameraNote='콤마 영상 송신기에 H.264 프레임이 도착하지 않았습니다.';
+   else if(sender.rtp_sent===0)cameraNote='콤마에서 H.264 프레임을 받았지만 RTP를 보내지 못했습니다.';
+   else if(sender.rtp_sent>0 && video.packets_received===0 && !video.stats_unavailable)cameraNote='콤마에서 RTP를 보냈지만 젯슨 수신량이 0입니다.';
+   else if(video.packets_received>0)cameraNote='젯슨에 영상 패킷이 도착했지만 표시할 프레임이 없습니다.';
+  }
   $('diagnosticText').textContent=[d.message||states[d.state]||'진단 상태 확인 중',
+   '영상 경로 '+feed+' · RTP 수신 '+(video.packets_received??'?')+'개 · USB 수신 '+(road.usb_frames??0)+'프레임',
+   ...(cameraNote?[cameraNote]:[]),
+   'USB 복구 지원 '+yes(road.usb_supported)+' · 시도 '+(road.usb_attempts??0)+'회 · 오류 '+(road.usb_error||'없음'),
+   '복구 시작 시 콤마 인코딩 '+(sender.encoded_frames??'?')+'프레임 · RTP 송신 '+(sender.rtp_sent??'?')+'개',
    '진단 버전: '+(d.viewer_revision||'?'),'대기 코드: '+(d.wait_code||'?'),
    '인식 서비스: PID '+d.observer_pid+' · 실행 '+d.uptime_s+'초',
    'GPU 공동 사용 설정: '+yes(d.cooperative_enabled),'모델 준비 완료: '+yes(d.cooperative_prepared),

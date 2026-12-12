@@ -126,5 +126,15 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  update.completion.stage='complete';update.operation={action:'update',state:'complete',time:200};await run('updateStatus()');assert.equal(e('completionTitle').textContent,'재부팅을 완료했습니다');assert(!e('completionClose').hidden);record('verified completion shows exact requested message');
  e('completionClose').listeners.click();await run('updateStatus()');assert(e('updateCompletionNotice').hidden);record('acknowledged completion does not reopen on polling');
  update.completion.request_id='chain-b';await run('updateStatus()');assert(!e('updateCompletionNotice').hidden);record('a later completed update gets its own notification');
+ update.video_connection={packets_received:0,road:{usb_supported:true,source:'usb_road',usb_frames:52,usb_attempts:1,
+   rtp_frames:0,sender_at_stall:{recv_calls:1,encoded_frames:0,rtp_sent:0}}};
+ await run('diagnosticStatus()');assert.match(e('diagnosticText').textContent,/USB 도로 카메라/);
+ assert.match(e('diagnosticText').textContent,/USB 수신 52프레임/);
+ assert.match(e('diagnosticText').textContent,/송신기에 H.264 프레임이 도착하지/);
+ Object.assign(update.video_connection.road.sender_at_stall,{encoded_frames:4,rtp_sent:10});
+ await run('diagnosticStatus()');assert.match(e('diagnosticText').textContent,/젯슨 수신량이 0/);
+ update.video_connection.packets_received=10;
+ await run('diagnosticStatus()');assert.match(e('diagnosticText').textContent,/표시할 프레임이 없/);
+ record('recovery path distinguishes missing encoder data, missing RTP and undecoded video');
  const result={passed:true,checks:checks.length,cases:checks,real_device:false};console.log(result);
 })().catch(error=>{console.error(error);process.exitCode=1});

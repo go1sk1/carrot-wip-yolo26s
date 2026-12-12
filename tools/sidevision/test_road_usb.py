@@ -1,0 +1,108 @@
+"""Jetson fallback admission, exact associations and recovery hysteresis."""
+import asyncio
+import json
+import struct
+from types import SimpleNamespace
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+import aiohttp
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+import numpy as np
+
+from . import road_usb
+from .live_protocol import FrameSync
+
+
+def raw(w=672, h=380, stamp=9876543210):
+    return struct.pack('>4sIQHH', b'CVN1', 1520, stamp, w, h)+bytes([92])*(w*h)+bytes([128])*(w*h//2)
+
+
+def observer():
+    return SimpleNamespace(session_id='viewer', stop=asyncio.Event(), sync=FrameSync(),
+        args=SimpleNamespace(endpoint=road_usb.ORIGIN), offer_camera_preview=Mock(),
+        frame_queue=asyncio.Queue(1), counts={'received':0,'queue_dropped':0})
+
+
+class RoadTransportTests(unittest.TestCase):
+    def test_nv12_full_frame_dimensions_and_identity(self):
+        for w, h, height in ((642,402,604),(672,380,546)):
+            frame, fid, stamp = road_usb.unpack_road(raw(w,h), 0)
+            self.assertEqual((fid,stamp), (1520,9876543210))
+            image = frame.to_ndarray(format='bgr24')
+            self.assertEqual(image.shape, (height,964,3))
+            self.assertLess(abs(float(np.mean(image))-88.), 4.)
+
+    def test_rejects_repeat_truncation_and_invalid_header(self):
+        packet = raw()
+        for data in [b'',packet[:15],packet[:-1],packet+b'x',b'CVF2'+packet[4:],raw(640,480),raw(stamp=0)]:
+            with self.assertRaises(ValueError):
+                road_usb.unpack_road(data, 0)
+        with self.assertRaises(ValueError):
+            road_usb.unpack_road(packet, 9876543210)
+
+    def test_usb_frame_key_cannot_collide_with_late_rtp_mapping(self):
+        sync = FrameSync()
+        key = sync.add_usb(456, 123, 10.)
+        sync.add(struct.pack('>4sIIQ',b'CVF2',789,123,456), 10.1)
+        self.assertEqual(sync.frame_id(123,10.2),789)
+        self.assertEqual(sync.frame_id(key,10.2),456)
+        self.assertEqual(sync.source_timestamp(key,10.2),123)
+        self.assertIsNone(sync.frame_id(key,12.01))
+
+    def test_no_recovery_off_usb_or_without_negotiated_key(self):
+        obj=observer()
+        for key in [None,'','q'*32,'a'*31,True]:
+            self.assertIsNone(road_usb.RoadFeed(obj,'viewer',key).key)
+        obj.args.endpoint='http://example.org:7000'
+        self.assertIsNone(road_usb.RoadFeed(obj,'viewer','a'*32).key)
+
+    def test_late_rtp_isolated_until_stable_and_old_session_cannot_publish(self):
+        obj = observer()
+        feed = road_usb.RoadFeed(obj,'viewer','a'*32)
+        feed.usb_active = True
+        feed.last_rtp = time.monotonic()-2
+        feed.rtp('late',1)
+        self.assertTrue(feed.usb_active)
+        self.assertTrue(obj.frame_queue.empty())
+        for n in range(2,8):
+            feed.rtp('rtp',n)
+        self.assertFalse(feed.usb_active)
+        self.assertEqual(obj.frame_queue.get_nowait()[-1],7)
+        self.assertEqual(obj.counts['queue_dropped'],1)
+        obj.session_id = None
+        feed.rtp('old',8)
+        self.assertTrue(obj.frame_queue.empty())
+
+
+class ReceiverTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_one_pull_and_preview_does_not_require_inference(self):
+        key = 'c'*32
+        obj = observer()
+        feed = road_usb.RoadFeed(obj,'viewer',key)
+        feed.last_rtp = time.monotonic()-2
+        requests = []
+        async def handler(request):
+            if request.headers.get('X-Road-Session') != key:
+                raise web.HTTPForbidden()
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            await ws.send_json({'rtp_sent':0,'encoded_frames':0,'private':key})
+            requests.append(await ws.receive_bytes())
+            await ws.send_bytes(raw())
+            await ws.close()
+            return ws
+        app = web.Application()
+        app.router.add_get('/road-usb',handler)
+        async with TestServer(app) as server, aiohttp.ClientSession() as http:
+            with patch.object(road_usb,'ROAD_URL',str(server.make_url('/road-usb')).replace('http:','ws:')):
+                await asyncio.wait_for(feed.receive_usb(http), 2)
+        self.assertEqual(requests,[b'next'])
+        self.assertEqual(feed.stats['source'],'usb_road')
+        self.assertNotIn(key,json.dumps(feed.stats))
+        obj.offer_camera_preview.assert_called_once()
+        frame, now, session, identity = obj.frame_queue.get_nowait()
+        self.assertEqual((session, frame.width, obj.sync.frame_id(identity,now)),('viewer',964,1520))
+        self.assertEqual(obj.sync.source_timestamp(identity,now),9876543210)

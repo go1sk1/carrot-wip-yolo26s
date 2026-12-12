@@ -26,7 +26,7 @@ jobs:
         run: >-
           python -m unittest
           tools.sidevision.test_github_diagnostics tools.sidevision.test_wifi_view tools.sidevision.test_preview_latency
-          tools.sidevision.test_viewer_stream tools.sidevision.test_viewer_video
+          tools.sidevision.test_viewer_stream tools.sidevision.test_viewer_video tools.sidevision.test_road_usb
           tools.sidevision.test_image_path tools.sidevision.test_live_protocol tools.sidevision.test_viewer_diagnostics tools.sidevision.test_webrtc_latency
           tools.sidevision.test_track_bridge tools.sidevision.test_app_update_ui tools.sidevision.test_app_updater
           tools.sidevision.test_update_completion tools.sidevision.test_mobile_setup_ui

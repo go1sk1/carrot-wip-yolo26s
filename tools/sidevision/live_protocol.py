@@ -115,11 +115,21 @@ class FrameSync:
             stamp = previous[2] if previous and previous[0] == frame_id else None
         else:
             return False
+        self._remember(rtp, frame_id, now, stamp)
+        return True
+
+    def add_usb(self, frame_id, stamp, now):
+        # USB has no RTP timestamp. A distinct key prevents a delayed CVF1/2
+        # on the still-connected data channel from changing this association.
+        key = ('usb', stamp)
+        self._remember(key, frame_id, now, stamp)
+        return key
+
+    def _remember(self, rtp, frame_id, now, stamp):
         self.rows[rtp] = (frame_id, now, stamp)
         self.rows.move_to_end(rtp)
         while len(self.rows) > 256:
             self.rows.popitem(last=False)
-        return True
 
     def frame_id(self, rtp, now):
         row = self.rows.get(rtp)

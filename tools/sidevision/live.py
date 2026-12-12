@@ -462,7 +462,7 @@ class Observer:
                       'source_segment_index':self.source_segment_index,
                       'received_monotonic_s':received,'received_elapsed_s':received-self.started,
                       'receive_to_result_ms':(now-received)*1000,
-                      'source_frame_id':fid,'rtp_timestamp':rtp,
+                      'source_frame_id':fid,'rtp_timestamp':rtp if type(rtp) is int else None,
                       'source_timestamp_eof_ns':source_stamp or context.get('roadCameraState',{}).get('value',{}).get('timestampEof'),
                       'camera_to_result_ms':None,'context':context,**result}
             record['observation_timing'] = {'frame_queue_ms':max(0.,(cycle_start-received)*1000),
@@ -576,7 +576,7 @@ class Observer:
             # that mapping by a few ms; wait briefly without waiting for JPEG.
             await asyncio.sleep(.001)
         record={**result,'type':'frame','session':session,'received_monotonic_s':received,
-                'source_frame_id':fid,'source_timestamp_eof_ns':stamp,'rtp_timestamp':rtp,
+                'source_frame_id':fid,'source_timestamp_eof_ns':stamp,'rtp_timestamp':rtp if type(rtp) is int else None,
                 'route_id':self.route_id,'source_segment_index':self.source_segment_index,
                 'receive_to_result_ms':(now-received)*1000,
                 'observation_timing':{'frame_queue_ms':max(0.,(cycle_start-received)*1000),
@@ -716,6 +716,7 @@ class Observer:
             await asyncio.sleep(1)
 
     async def connection(self, http):
+        from . import road_usb
         import aiortc
         from aiortc import RTCPeerConnection, RTCConfiguration, RTCSessionDescription, RTCBundlePolicy
         if aiortc.__version__ != '1.15.0':
@@ -740,15 +741,7 @@ class Observer:
         async def drain(track):
             while session == self.session_id and not self.stop.is_set():
                 frame = await track.recv()
-                now = time.monotonic()
-                timestamp = rtp_timestamp(transceiver.receiver,frame)
-                self.last_frame_at = now
-                self.offer_camera_preview(frame,now,session)
-                self.counts['received'] += 1
-                if self.frame_queue.full():
-                    self.frame_queue.get_nowait()
-                    self.counts['queue_dropped'] += 1
-                self.frame_queue.put_nowait((frame,now,session,timestamp))
+                feed.rtp(frame,rtp_timestamp(transceiver.receiver,frame))
 
         @pc.on('track')
         def on_track(track):
@@ -763,6 +756,8 @@ class Observer:
                     'bridge_services_in':[],'bridge_services_out':[],
                     'client_id':'sidevision-observer','device_id':'sidevision-jetson',
                     'tab_id':'observer','attempt_id':session,'takeover':False,'carrot_state':True}
+            if self.args.endpoint == road_usb.ORIGIN:
+                body['road_usb'] = 'nv12-v1'
             self.counts['stream_requests'] += 1
             async with http.post(self.args.endpoint+'/stream',json=body,
                                  timeout=aiohttp.ClientTimeout(total=15)) as response:
@@ -771,8 +766,12 @@ class Observer:
                     return
                 response.raise_for_status()
                 answer = await response.json()
+            feed = road_usb.RoadFeed(self,session,answer.get('road_usb'))
+            self.video_diagnostics['road'] = feed.stats
             await pc.setRemoteDescription(RTCSessionDescription(sdp=answer['sdp'],type=answer.get('type','answer')))
             tasks.append(asyncio.create_task(self.metadata(http,session)))
+            if feed.key:
+                tasks.append(asyncio.create_task(feed.recover(http,pc)))
             self.transition('camera_waiting')
             connected_at = time.monotonic()
             runtime_at = connected_at+2
@@ -800,7 +799,7 @@ class Observer:
                         self.write({'type':'camera_stalled','age_s':now-self.last_frame_at,'elapsed_s':now-self.started})
                         raise TimeoutError('Camera stalled')
                 if now >= runtime_at:
-                    self.video_diagnostics = await video_connection_snapshot(pc)
+                    self.video_diagnostics = {**await video_connection_snapshot(pc), 'road':feed.stats}
                     onroad,enabled = await asyncio.wait_for(self.runtime(http),timeout=8)
                     runtime_at = now+2
                     if not onroad or not enabled:
