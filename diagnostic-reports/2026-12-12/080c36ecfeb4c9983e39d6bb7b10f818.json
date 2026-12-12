@@ -1,0 +1,1605 @@
+{
+  "created_utc": "2026-12-12T03:51:41.809714+00:00",
+  "diagnostics": {
+    "comma": {
+      "carrot_vision_active": true,
+      "carrot_vision_enabled": 1,
+      "checked_at": 140.560682688,
+      "driving_model": "[redacted]",
+      "is_offroad": false,
+      "is_onroad": true,
+      "link_active": true,
+      "link_fresh": true,
+      "link_state": "ready",
+      "model_ok": true,
+      "offroad_for_s": null,
+      "offroad_observations": 0,
+      "vipc_streams": [
+        0,
+        1,
+        2
+      ],
+      "webrtcd_port_open": true
+    },
+    "cooperative_enabled": true,
+    "cooperative_prepared": true,
+    "counts": {
+      "control_queue_dropped": 119,
+      "gpu_deferred": 64,
+      "processed": 440,
+      "received": 1827,
+      "reconnections": 1,
+      "recording_errors": null,
+      "stale_dropped": 0,
+      "stream_requests": 2
+    },
+    "details_age_ms": 0,
+    "hardware": {
+      "cpu_percent": 25.1,
+      "gpu_percent": 23.9,
+      "gpu_source": "/sys/devices/platform/17000000.gpu/load",
+      "ram_percent": 26.9,
+      "ram_total_bytes": 7989989376,
+      "ram_used_bytes": 2150080512,
+      "sampled_monotonic_s": 139.545749685,
+      "temperature_basis": "maximum CPU/GPU/SoC junction zone",
+      "temperature_c": 52.1
+    },
+    "last_connection_error": {
+      "elapsed_s": 29.75,
+      "reason": "",
+      "type": "TimeoutError"
+    },
+    "last_gpu_deferred": {
+      "elapsed_s": 83.718,
+      "reason": "객체인식 모델 준비 완료. 주행모델 연결 또는 GPU 처리 여유를 기다립니다.",
+      "stage": "admission"
+    },
+    "memory_events": {
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0
+    },
+    "message": "객체인식 영상을 수신하고 있습니다.",
+    "observer_pid": 1593,
+    "periodic_capture": {
+      "error": null,
+      "interval_s": 300,
+      "last_saved_utc_s": 1797047384.1163673,
+      "snapshot_sha256": "245273fa2f17aeff7ec083f080829de25bec478d59866c82a8f63c5682866c4b",
+      "state": "submitted_to_diagnostic_collector"
+    },
+    "pipeline": {
+      "browser_delivery_ms": "reported in viewing browser",
+      "camera_preview": {
+        "encode_ms": 6.4,
+        "encoded": 1181,
+        "encoded_fps": 19.9,
+        "errors": 0,
+        "receive_to_preview_ms": 6.6,
+        "received": 1189,
+        "received_fps": 19.9,
+        "replaced": 7
+      },
+      "camera_to_receive_ms": null,
+      "last_camera_age_ms": 4,
+      "perception_processing": {
+        "median_ms": 50.17419449999494,
+        "p95_ms": 91.49212544999864,
+        "samples": 440
+      },
+      "receive_to_result": {
+        "median_ms": 87.08095999999443,
+        "p95_ms": 189.34356950000006,
+        "samples": 440
+      }
+    },
+    "preparation_error": null,
+    "prepare_attempts": 0,
+    "prepare_last_deferred": null,
+    "raw_schedule": {
+      "age_ms": 14,
+      "enabled": true,
+      "file_state": "readable",
+      "frames": 1652,
+      "identity_matches": true,
+      "lock_exists": true,
+      "owner_alive": true
+    },
+    "read_only": true,
+    "recent_service_events": [
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 418, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:39.331772+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 419, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:39.338499+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 420, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:39.344088+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 421, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:39.666162+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 422, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:39.672481+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 423, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:40.045261+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 424, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:40.076239+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 425, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:40.387316+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 426, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:40.392446+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 427, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:40.397250+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 428, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:40.401724+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 429, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:40.666100+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 430, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:40.939159+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 431, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:40.944495+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 432, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:40.949494+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 433, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:41.250777+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 434, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:41.256412+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 435, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:41.261320+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 436, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:41.511984+00:00"
+      },
+      {
+        "message": "{\"sidevision_event\": \"status_changed\", \"component\": \"recorder-status.json\", \"status\": {\"state\": \"ready\", \"saved\": 10, \"skipped\": 0, \"frames_saved\": 400, \"frames_accepted\": 437, \"frames_dropped\": 0, \"capture_mode\": \"continuous\", \"last_archive\": \"/run/carrot-data/sidevision-learning/candidates/20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip\"}}",
+        "pid": "1593",
+        "utc": "2026-12-12T03:51:41.530796+00:00"
+      }
+    ],
+    "recent_transitions": [
+      {
+        "elapsed_s": 15.168,
+        "reason": "",
+        "state": "connecting"
+      },
+      {
+        "elapsed_s": 15.402,
+        "reason": "",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 17.027,
+        "reason": "객체인식 모델 준비 완료. 주행모델 연결 또는 GPU 처리 여유를 기다립니다.",
+        "state": "driving_model_priority"
+      },
+      {
+        "elapsed_s": 24.524,
+        "reason": "Video is stale; previous detections invalidated",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 27.649,
+        "reason": "객체인식 모델 준비 완료. 주행모델 연결 또는 GPU 처리 여유를 기다립니다.",
+        "state": "driving_model_priority"
+      },
+      {
+        "elapsed_s": 29.75,
+        "reason": "",
+        "state": "connection_waiting"
+      },
+      {
+        "elapsed_s": 36.146,
+        "reason": "",
+        "state": "connecting"
+      },
+      {
+        "elapsed_s": 36.393,
+        "reason": "",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 37.023,
+        "reason": "객체인식 모델 준비 완료. 주행모델 연결 또는 GPU 처리 여유를 기다립니다.",
+        "state": "driving_model_priority"
+      },
+      {
+        "elapsed_s": 38.74,
+        "reason": "",
+        "state": "receiving"
+      },
+      {
+        "elapsed_s": 81.902,
+        "reason": "객체인식 모델 준비 완료. 주행모델 연결 또는 GPU 처리 여유를 기다립니다.",
+        "state": "driving_model_priority"
+      },
+      {
+        "elapsed_s": 83.966,
+        "reason": "",
+        "state": "receiving"
+      }
+    ],
+    "resident": {
+      "control_max_fps": 10,
+      "early_observation_supported": true,
+      "enabled": true,
+      "error": null,
+      "expected_revision": "2026.12.12.3",
+      "message": "",
+      "restart_required": false,
+      "running_revision": "2026.12.12.3",
+      "worker_pid": 1419
+    },
+    "scheduler": {
+      "age_ms": 666,
+      "busy": false,
+      "enabled": true,
+      "frames": 1639,
+      "last_wait_ms": 0.326909000023079,
+      "max_wait_ms": 2.656514999998194,
+      "present": true,
+      "timeouts": 0
+    },
+    "schema": "sidevision-viewer-diagnostics-v1",
+    "service": {
+      "ActiveState": "active",
+      "ExecMainCode": "0",
+      "ExecMainStatus": "0",
+      "MainPID": "1551",
+      "MemoryCurrent": "380620800",
+      "MemoryHigh": "805306368",
+      "MemoryMax": "1258291200",
+      "NRestarts": "0",
+      "Result": "success",
+      "SubState": "running",
+      "available": true
+    },
+    "state": "receiving",
+    "track": {
+      "application": {
+        "armed": true,
+        "available": true,
+        "input": {
+          "accepted": true,
+          "age_ms": 83.72267999999394,
+          "fresh": true,
+          "freshness_limit_ms": 200,
+          "reason": "receiving",
+          "source_age_ms": 176.203769
+        },
+        "lateral": {
+          "age_ms": 100.89557900001303,
+          "fresh": true,
+          "published_mono_ns": 462311011569,
+          "sample": {
+            "applied": false,
+            "appliedSampleCount": 0,
+            "appliedSeconds": 0.0,
+            "decisionMonoTime": 462281917920,
+            "deltaValue": 0.0,
+            "finalValue": -0.00044272376919054064,
+            "formatVersion": 1,
+            "lateralAccelerationDelta": 0.0,
+            "modelFrameId": 7134,
+            "modelTimestampNs": 462251002076,
+            "nativeControlActive": false,
+            "nativeValue": -0.00044272376919054064,
+            "observedSeconds": 25.377087755999977,
+            "peakAbsDelta": 0.0,
+            "reason": "native_control_inactive",
+            "requestReason": "driver_or_vehicle_gate",
+            "requested": false,
+            "requestedValue": 0.0,
+            "sampleCount": 2539,
+            "sampleMonoTime": 462310126493,
+            "scope": "lateral_target_after_curvature_limit",
+            "sessionId": "3bd6810c84384a33ac82c9521a763646",
+            "sourceFrameId": 0,
+            "sourceHealthy": true,
+            "sourceTimestampNs": 0,
+            "speedMps": -0.0,
+            "summarySessionId": "3bd6810c84384a33ac82c9521a763646",
+            "valid": true
+          }
+        },
+        "longitudinal": {
+          "age_ms": 118.66793300001302,
+          "fresh": true,
+          "published_mono_ns": 462292519247,
+          "sample": {
+            "applied": false,
+            "appliedSampleCount": 0,
+            "appliedSeconds": 0.0,
+            "decisionMonoTime": 462281917920,
+            "deltaValue": 0.0,
+            "finalValue": 1.0037684724212418e-05,
+            "formatVersion": 1,
+            "lateralAccelerationDelta": 0.0,
+            "modelFrameId": 7134,
+            "modelTimestampNs": 462251002076,
+            "nativeControlActive": false,
+            "nativeValue": 1.0037684724212418e-05,
+            "observedSeconds": 25.31598789799997,
+            "peakAbsDelta": 0.0,
+            "reason": "native_control_inactive",
+            "requestReason": "driver_or_vehicle_gate",
+            "requested": false,
+            "requestedValue": 0.0,
+            "sampleCount": 507,
+            "sampleMonoTime": 462292354139,
+            "scope": "longitudinal_target",
+            "sessionId": "3bd6810c84384a33ac82c9521a763646",
+            "sourceFrameId": 0,
+            "sourceHealthy": true,
+            "sourceTimestampNs": 0,
+            "speedMps": -0.0,
+            "summarySessionId": "3bd6810c84384a33ac82c9521a763646",
+            "valid": true
+          }
+        },
+        "physical_effect_attributed": false,
+        "schema": "sidevision-control-application-v1",
+        "scope": "control_targets",
+        "session_id": "3bd6810c84384a33ac82c9521a763646",
+        "vehicle": {
+          "aEgo": -0.0,
+          "age_ms": 91.42428200001304,
+          "fresh": true,
+          "mono_ns": 462319597790,
+          "steeringAngleDeg": 2.799999952316284,
+          "vEgo": -0.0,
+          "valid": true
+        }
+      },
+      "armed": true,
+      "automatic": {
+        "enabled": true,
+        "error": "",
+        "phase": "active"
+      },
+      "connected": true,
+      "control_request": false,
+      "error": "",
+      "expires_in_s": null,
+      "ingress_reason": "receiving",
+      "last_delivery": {
+        "accepted": true,
+        "http_round_trip_ms": 28.922187999995685,
+        "http_status": 200,
+        "observer_timing": {
+          "detector_round_trip_ms": 54.38528799999176,
+          "frame_queue_ms": 11.81921400001329,
+          "frame_sync_wait_ms": 0.0019519999909789476,
+          "receive_to_enqueue_ms": 66.67500700001483
+        },
+        "reason": "receiving",
+        "received_monotonic_s": 141.234922503,
+        "session_id": "3bd6810c84384a33ac82c9521a763646",
+        "source_age_ms": 176.203769,
+        "source_frame_id": 7132,
+        "source_session": "86a5df87b27041e88e61320ee49afc2e",
+        "source_timestamp_ns": 462150996725
+      },
+      "lateral_request": false,
+      "latest_request": {
+        "model_frame_id": 7134,
+        "model_timestamp_ns": 462251002076,
+        "published_mono_ns": 462278040993,
+        "request": {
+          "accelerationLimit": 0.0,
+          "active": false,
+          "curvatureDelta": 0.0,
+          "decisionMonoTime": 462281917920,
+          "lateralActive": false,
+          "longitudinalActive": false,
+          "reason": "driver_or_vehicle_gate",
+          "sessionId": "3bd6810c84384a33ac82c9521a763646",
+          "sourceFrameId": 0,
+          "sourceTimestampNs": 0,
+          "validUntilNs": 462251002312
+        }
+      },
+      "log_errors": 0,
+      "longitudinal_request": false,
+      "manual_session": true,
+      "paired": true,
+      "queue_dropped": 0,
+      "recent_deliveries": [
+        {
+          "accepted": false,
+          "http_round_trip_ms": 13.016815999975506,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 33.073408999996445,
+            "frame_queue_ms": 0.32503299999575574,
+            "frame_sync_wait_ms": 0.0025600000128633837,
+            "receive_to_enqueue_ms": 33.908517000014626
+          },
+          "reason": "source_frame_unavailable",
+          "received_monotonic_s": 138.721880672,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 117.327731,
+          "source_frame_id": 7083,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 459700882823
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 13.862915999993675,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 62.368688999981714,
+            "frame_queue_ms": 1.6091589999973621,
+            "frame_sync_wait_ms": 0.002112000004217407,
+            "receive_to_enqueue_ms": 64.49116400000321
+          },
+          "reason": "source_path_unavailable",
+          "received_monotonic_s": 138.928589014,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 170.243918,
+          "source_frame_id": 7086,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 459850890319
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 43.64601000000334,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 40.94382300002053,
+            "frame_queue_ms": 0.30414299999392824,
+            "frame_sync_wait_ms": 0.0024320000022726163,
+            "receive_to_enqueue_ms": 41.772801000007576
+          },
+          "reason": "source_path_unavailable",
+          "received_monotonic_s": 139.059975658,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 154.546472,
+          "source_frame_id": 7089,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 460000891826
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 14.770098000013832,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 62.241783999979816,
+            "frame_queue_ms": 0.28676800002358505,
+            "frame_sync_wait_ms": 0.002464000004920308,
+            "receive_to_enqueue_ms": 63.05793100000301
+          },
+          "reason": "source_frame_unavailable",
+          "received_monotonic_s": 139.170971618,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 165.932189,
+          "source_frame_id": 7091,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 460100893681
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 29.591648999996778,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 73.44308599999749,
+            "frame_queue_ms": 0.31057499998610183,
+            "frame_sync_wait_ms": 0.0017600000035145058,
+            "receive_to_enqueue_ms": 74.2213480000089
+          },
+          "reason": "source_path_unavailable",
+          "received_monotonic_s": 139.328317311,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 173.037741,
+          "source_frame_id": 7094,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 460250902740
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 28.636458000022458,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 92.92297300001451,
+            "frame_queue_ms": 1.2950329999910082,
+            "frame_sync_wait_ms": 0.002174999991666482,
+            "receive_to_enqueue_ms": 94.67775600001005
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 139.534744191,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 218.764007,
+          "source_frame_id": 7097,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 460400966436
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 26.449413999984017,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 50.63173899998219,
+            "frame_queue_ms": 16.914518000021417,
+            "frame_sync_wait_ms": 0.002144000006865099,
+            "receive_to_enqueue_ms": 68.02646100001652
+          },
+          "reason": "receiving",
+          "received_monotonic_s": 139.640805581,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 181.94406,
+          "source_frame_id": 7100,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 460550918566
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 57.14773099998638,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 67.45123999999691,
+            "frame_queue_ms": 0.2975950000063676,
+            "frame_sync_wait_ms": 0.00217699999893739,
+            "receive_to_enqueue_ms": 68.24600100000566
+          },
+          "reason": "stale_or_future_source",
+          "received_monotonic_s": 139.811567718,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 203.869972,
+          "source_frame_id": 7103,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 460700922654
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 37.0365019999781,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 48.611679999993385,
+            "frame_queue_ms": 12.612554000014597,
+            "frame_sync_wait_ms": 0.002144000006865099,
+            "receive_to_enqueue_ms": 61.70776600001204
+          },
+          "reason": "receiving",
+          "received_monotonic_s": 139.892131303,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 178.112307,
+          "source_frame_id": 7105,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 460800943653
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 54.945703000015556,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 33.68003200000658,
+            "frame_queue_ms": 0.34771200000704994,
+            "frame_sync_wait_ms": 0.002271999989034157,
+            "receive_to_enqueue_ms": 34.476777999998376
+          },
+          "reason": "receiving",
+          "received_monotonic_s": 140.021274948,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 160.312353,
+          "source_frame_id": 7108,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 460950936141
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 25.60440800002084,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 66.55179699998826,
+            "frame_queue_ms": 0.3112290000046869,
+            "frame_sync_wait_ms": 0.002625000007583367,
+            "receive_to_enqueue_ms": 67.36726500000145
+          },
+          "reason": "receiving",
+          "received_monotonic_s": 140.182806955,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 174.946858,
+          "source_frame_id": 7111,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 461100972849
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 32.66006600000537,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 42.17249499998843,
+            "frame_queue_ms": 0.27016900000376154,
+            "frame_sync_wait_ms": 0.0024320000022726163,
+            "receive_to_enqueue_ms": 42.93922200000111
+          },
+          "reason": "receiving",
+          "received_monotonic_s": 140.300451013,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 142.410782,
+          "source_frame_id": 7114,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 461250962264
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 33.94309600000156,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 74.16417900000738,
+            "frame_queue_ms": 0.2855299999851013,
+            "frame_sync_wait_ms": 0.00265599999238475,
+            "receive_to_enqueue_ms": 74.9976639999943
+          },
+          "reason": "receiving",
+          "received_monotonic_s": 140.439642144,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 178.12512,
+          "source_frame_id": 7116,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 461350954461
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 36.41675800000144,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 48.57445999999754,
+            "frame_queue_ms": 12.040278000000626,
+            "frame_sync_wait_ms": 0.001952000019400657,
+            "receive_to_enqueue_ms": 61.07798100001105
+          },
+          "reason": "receiving",
+          "received_monotonic_s": 140.542788604,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 184.969636,
+          "source_frame_id": 7118,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 461450962231
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 60.84467100001234,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 34.00068200002693,
+            "frame_queue_ms": 0.3193559999772333,
+            "frame_sync_wait_ms": 0.002431999973850907,
+            "receive_to_enqueue_ms": 34.772750000001906
+          },
+          "reason": "receiving",
+          "received_monotonic_s": 140.6705115,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 161.961611,
+          "source_frame_id": 7121,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 461600984512
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 50.456558999997014,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 38.526806999982455,
+            "frame_queue_ms": 1.0030319999998483,
+            "frame_sync_wait_ms": 0.0023050000095281575,
+            "receive_to_enqueue_ms": 39.98360699998216
+          },
+          "reason": "source_frame_unavailable",
+          "received_monotonic_s": 140.773481502,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 168.544605,
+          "source_frame_id": 7123,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 461700974025
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 44.03417099999274,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 55.773314000020946,
+            "frame_queue_ms": 1.476833999987548,
+            "frame_sync_wait_ms": 0.002080000001569715,
+            "receive_to_enqueue_ms": 57.74951899999792
+          },
+          "reason": "receiving",
+          "received_monotonic_s": 140.890524868,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 181.932934,
+          "source_frame_id": 7125,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 461800979272
+        },
+        {
+          "accepted": false,
+          "http_round_trip_ms": 30.344488999986652,
+          "http_status": 400,
+          "observer_timing": {
+            "detector_round_trip_ms": 62.332257999997864,
+            "frame_queue_ms": 1.980398000000605,
+            "frame_sync_wait_ms": 0.002687999995032442,
+            "receive_to_enqueue_ms": 64.80377100001533
+          },
+          "reason": "source_frame_unavailable",
+          "received_monotonic_s": 140.996344561,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 191.382615,
+          "source_frame_id": 7127,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 461900985353
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 34.146199000019806,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 61.48107900000355,
+            "frame_queue_ms": 0.28895299999476265,
+            "frame_sync_wait_ms": 0.002112000004217407,
+            "receive_to_enqueue_ms": 62.234521000021914
+          },
+          "reason": "receiving",
+          "received_monotonic_s": 141.133475291,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 172.086887,
+          "source_frame_id": 7130,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 462051002312
+        },
+        {
+          "accepted": true,
+          "http_round_trip_ms": 28.922187999995685,
+          "http_status": 200,
+          "observer_timing": {
+            "detector_round_trip_ms": 54.38528799999176,
+            "frame_queue_ms": 11.81921400001329,
+            "frame_sync_wait_ms": 0.0019519999909789476,
+            "receive_to_enqueue_ms": 66.67500700001483
+          },
+          "reason": "receiving",
+          "received_monotonic_s": 141.234922503,
+          "session_id": "3bd6810c84384a33ac82c9521a763646",
+          "source_age_ms": 176.203769,
+          "source_frame_id": 7132,
+          "source_session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_timestamp_ns": 462150996725
+        }
+      ],
+      "rejected": 134,
+      "rejection_reasons": {
+        "connection_or_timeout": 3,
+        "source_frame_unavailable": 21,
+        "source_path_unavailable": 93,
+        "stale_or_future_source": 17
+      },
+      "sent": 51,
+      "session_id": "3bd6810c84384a33ac82c9521a763646",
+      "source_age_ms": 180.903167,
+      "supported": true
+    },
+    "trial_capture": {
+      "capture_mode": "continuous",
+      "correction_applied": null,
+      "counts": {
+        "TimeoutError": 6,
+        "context_exact_frame_unavailable": 42,
+        "context_stale_or_future_context": 6,
+        "exact_cd210_observation": 386
+      },
+      "driving_model": "[redacted]",
+      "enabled": true,
+      "frames_with_exact_context": 386,
+      "last_reason": "context_exact_frame_unavailable",
+      "mode": "driving-model-observation",
+      "model_selection_confirmed": true,
+      "normal_period_s": 180,
+      "requires_human_review": true,
+      "schema": "sidevision-driving-model-trial-v2",
+      "vehicle_control_enabled": false
+    },
+    "uptime_s": 119.2,
+    "video_connection": {
+      "checked_at": 140.508040736,
+      "connection": "connected",
+      "ice": "completed",
+      "packets_lost": 0,
+      "packets_received": 8119
+    },
+    "viewer_revision": "2026.12.12.3",
+    "wait_code": "receiving"
+  },
+  "driving_model_trials": {
+    "completed_packages": 569,
+    "omitted": [],
+    "raw_video_and_rlog_included": false,
+    "records": [
+      {
+        "file": "20261212T035136-e8a2037d23cd43e886b032074bcc5de2.zip",
+        "manifest": {
+          "confirmed_false_positive": false,
+          "control_enabled": false,
+          "created_utc": "2026-12-12T03:51:36.770854+00:00",
+          "frames": 40,
+          "human_review_required": true,
+          "log_kind": "received compact-state JSONL, not a complete rlog",
+          "perception": {
+            "camera": "road",
+            "created_utc": "2026-12-12T03:49:42.597843+00:00",
+            "endpoint": "http://192.168.60.1:7000",
+            "engine_sha256": "076b5f75417c13e61439cc04a2e3aa36055ecbda966c863703bdc8cfd7f9704d",
+            "gpu_policy": "cooperative-primary-priority",
+            "max_fps": 0.0,
+            "metadata_sha256": "e6b0215a451bd59f46d8c39aecd36b2247d7b2d70023ccf8f4ab26f577f0f09c",
+            "observation_only": true,
+            "observer_source_sha256": "a2cf386ccf7c04aad86b95024e3e727a342cee09e448716b5691b561bfb01e00",
+            "profile_sha256": "e903a3a0246a67e53be2abfa0a11746fc3caddc26c0820da3f2669a69b4bd947",
+            "protocol_source_sha256": "139e065aaaf8e523670811ca9f82a12d82a93731ec954aeaa072c9a859fe342b",
+            "recording_mode": "continuous",
+            "research_capture_schema": "sidevision-frozen-perception-164-v1",
+            "research_period_s": 180,
+            "research_sampling": "All produced inference frames, with original detections, masks and exact native context when available",
+            "review_rules_sha256": "eb085a5fbac57194b9b37624f53e8ca477ea0b9b0a39a402ecb8952499a2fb2a",
+            "road_engine_sha256": "8409e5d993f41ea85abc704a21fb7f3970186b5033b36decea95ba4376b47244",
+            "runtime_versions": {
+              "aiohttp": "3.13.2",
+              "aiortc": "1.15.0",
+              "av": "17.0.0",
+              "cryptography": "46.0.7",
+              "pyopenssl": "25.3.0"
+            },
+            "schema": "sidevision-live-v1",
+            "simulation": false,
+            "state_note": "compact state omits cereal valid/alive/logMonoTime; display evidence only",
+            "timing_note": "receive-to-result is Jetson local time; not camera-to-result latency",
+            "trial_capture": {
+              "capture_mode": "continuous",
+              "correction_applied": null,
+              "counts": {},
+              "driving_model": "[redacted]",
+              "enabled": true,
+              "frames_with_exact_context": 0,
+              "last_reason": "camera_waiting",
+              "mode": "driving-model-observation",
+              "model_selection_confirmed": false,
+              "normal_period_s": 180,
+              "requires_human_review": true,
+              "schema": "sidevision-driving-model-trial-v2",
+              "vehicle_control_enabled": false
+            }
+          },
+          "reasons": [
+            {
+              "code": "research_continuous",
+              "time_s": 130.380867561
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 130.489783178
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 130.489783178
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 130.87799581
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 130.985384511
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 131.175480097
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 131.313236378
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 131.430481781
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 131.558484268
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 131.685573749
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 131.794664331
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 131.927714119
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 132.035863366
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 132.189862544
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 132.326005821
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 132.429317905
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 132.541094445
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 132.693788375
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 132.8599487
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 132.976859094
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 133.147097251
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 133.338658708
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 133.434744484
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 133.588165105
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 133.726092717
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 133.835058489
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 133.97645339
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 134.092338414
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 134.22894091
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 134.324877619
+            },
+            {
+              "code": "vehicle_class_duplicate",
+              "time_s": 134.324877619
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 134.486535564
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 134.486535564
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 134.64085214
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 134.739983238
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 134.885294971
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 135.031518219
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 135.134723252
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 135.251511267
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 135.390819289
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 135.497738476
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 135.641539305
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 135.741715255
+            }
+          ],
+          "recording_mode": "continuous",
+          "route_id": "000003ab--572a943b42",
+          "sample_kind": "review_candidate",
+          "schema": "sidevision-review-event-v1",
+          "session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_segments": [
+            5
+          ],
+          "truncated_post_roll": false
+        },
+        "manifest_file_count": 121,
+        "manifest_sha256": "3e9f5319edad3e880d13be890515e02c55089c139360d74e665359d73ceba970",
+        "observations": [],
+        "read_error": "시험 기록을 읽지 못했거나 크기 제한을 초과했습니다."
+      },
+      {
+        "file": "20261212T035130-883fe72efdc64a9ca7946e5f4fc1dbc5.zip",
+        "manifest": {
+          "confirmed_false_positive": false,
+          "control_enabled": false,
+          "created_utc": "2026-12-12T03:51:31.275788+00:00",
+          "frames": 40,
+          "human_review_required": true,
+          "log_kind": "received compact-state JSONL, not a complete rlog",
+          "perception": {
+            "camera": "road",
+            "created_utc": "2026-12-12T03:49:42.597843+00:00",
+            "endpoint": "http://192.168.60.1:7000",
+            "engine_sha256": "076b5f75417c13e61439cc04a2e3aa36055ecbda966c863703bdc8cfd7f9704d",
+            "gpu_policy": "cooperative-primary-priority",
+            "max_fps": 0.0,
+            "metadata_sha256": "e6b0215a451bd59f46d8c39aecd36b2247d7b2d70023ccf8f4ab26f577f0f09c",
+            "observation_only": true,
+            "observer_source_sha256": "a2cf386ccf7c04aad86b95024e3e727a342cee09e448716b5691b561bfb01e00",
+            "profile_sha256": "e903a3a0246a67e53be2abfa0a11746fc3caddc26c0820da3f2669a69b4bd947",
+            "protocol_source_sha256": "139e065aaaf8e523670811ca9f82a12d82a93731ec954aeaa072c9a859fe342b",
+            "recording_mode": "continuous",
+            "research_capture_schema": "sidevision-frozen-perception-164-v1",
+            "research_period_s": 180,
+            "research_sampling": "All produced inference frames, with original detections, masks and exact native context when available",
+            "review_rules_sha256": "eb085a5fbac57194b9b37624f53e8ca477ea0b9b0a39a402ecb8952499a2fb2a",
+            "road_engine_sha256": "8409e5d993f41ea85abc704a21fb7f3970186b5033b36decea95ba4376b47244",
+            "runtime_versions": {
+              "aiohttp": "3.13.2",
+              "aiortc": "1.15.0",
+              "av": "17.0.0",
+              "cryptography": "46.0.7",
+              "pyopenssl": "25.3.0"
+            },
+            "schema": "sidevision-live-v1",
+            "simulation": false,
+            "state_note": "compact state omits cereal valid/alive/logMonoTime; display evidence only",
+            "timing_note": "receive-to-result is Jetson local time; not camera-to-result latency",
+            "trial_capture": {
+              "capture_mode": "continuous",
+              "correction_applied": null,
+              "counts": {},
+              "driving_model": "[redacted]",
+              "enabled": true,
+              "frames_with_exact_context": 0,
+              "last_reason": "camera_waiting",
+              "mode": "driving-model-observation",
+              "model_selection_confirmed": false,
+              "normal_period_s": 180,
+              "requires_human_review": true,
+              "schema": "sidevision-driving-model-trial-v2",
+              "vehicle_control_enabled": false
+            }
+          },
+          "reasons": [
+            {
+              "code": "research_continuous",
+              "time_s": 124.950625397
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 125.08490459
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 125.442232743
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 125.562601813
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 125.751702654
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 125.8908595
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 126.0336906
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 126.187532173
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 126.326144168
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 126.450867529
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 126.598294632
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 126.725680388
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 126.823449633
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 126.979813999
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 127.089544469
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 127.238811178
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 127.383618734
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 127.535195675
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 127.535195675
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 127.653187807
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 127.653187807
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 127.775708787
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 127.882483204
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 127.977838419
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 128.102492858
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 128.102492858
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 128.212746289
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 128.32648059
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 128.42704831
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 128.528760943
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 128.651579628
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 128.782551805
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 128.881628358
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 129.033787896
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 129.141114445
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 129.141114445
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 129.285634818
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 129.382646832
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 129.594370642
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 129.735161436
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 129.735161436
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 129.889239148
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 129.982384235
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 130.091902653
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 130.231604349
+            }
+          ],
+          "recording_mode": "continuous",
+          "route_id": "000003ab--572a943b42",
+          "sample_kind": "review_candidate",
+          "schema": "sidevision-review-event-v1",
+          "session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_segments": [
+            5
+          ],
+          "truncated_post_roll": false
+        },
+        "manifest_file_count": 121,
+        "manifest_sha256": "50398f4b4ceb312264e6b734056b47545e6129ca4516f043e422095f1ffd13c2",
+        "observations": [],
+        "read_error": "시험 기록을 읽지 못했거나 크기 제한을 초과했습니다."
+      },
+      {
+        "file": "20261212T035125-c286a0a7978b4b50b2b425ba2629ae82.zip",
+        "manifest": {
+          "confirmed_false_positive": false,
+          "control_enabled": false,
+          "created_utc": "2026-12-12T03:51:25.834918+00:00",
+          "frames": 40,
+          "human_review_required": true,
+          "log_kind": "received compact-state JSONL, not a complete rlog",
+          "perception": {
+            "camera": "road",
+            "created_utc": "2026-12-12T03:49:42.597843+00:00",
+            "endpoint": "http://192.168.60.1:7000",
+            "engine_sha256": "076b5f75417c13e61439cc04a2e3aa36055ecbda966c863703bdc8cfd7f9704d",
+            "gpu_policy": "cooperative-primary-priority",
+            "max_fps": 0.0,
+            "metadata_sha256": "e6b0215a451bd59f46d8c39aecd36b2247d7b2d70023ccf8f4ab26f577f0f09c",
+            "observation_only": true,
+            "observer_source_sha256": "a2cf386ccf7c04aad86b95024e3e727a342cee09e448716b5691b561bfb01e00",
+            "profile_sha256": "e903a3a0246a67e53be2abfa0a11746fc3caddc26c0820da3f2669a69b4bd947",
+            "protocol_source_sha256": "139e065aaaf8e523670811ca9f82a12d82a93731ec954aeaa072c9a859fe342b",
+            "recording_mode": "continuous",
+            "research_capture_schema": "sidevision-frozen-perception-164-v1",
+            "research_period_s": 180,
+            "research_sampling": "All produced inference frames, with original detections, masks and exact native context when available",
+            "review_rules_sha256": "eb085a5fbac57194b9b37624f53e8ca477ea0b9b0a39a402ecb8952499a2fb2a",
+            "road_engine_sha256": "8409e5d993f41ea85abc704a21fb7f3970186b5033b36decea95ba4376b47244",
+            "runtime_versions": {
+              "aiohttp": "3.13.2",
+              "aiortc": "1.15.0",
+              "av": "17.0.0",
+              "cryptography": "46.0.7",
+              "pyopenssl": "25.3.0"
+            },
+            "schema": "sidevision-live-v1",
+            "simulation": false,
+            "state_note": "compact state omits cereal valid/alive/logMonoTime; display evidence only",
+            "timing_note": "receive-to-result is Jetson local time; not camera-to-result latency",
+            "trial_capture": {
+              "capture_mode": "continuous",
+              "correction_applied": null,
+              "counts": {},
+              "driving_model": "[redacted]",
+              "enabled": true,
+              "frames_with_exact_context": 0,
+              "last_reason": "camera_waiting",
+              "mode": "driving-model-observation",
+              "model_selection_confirmed": false,
+              "normal_period_s": 180,
+              "requires_human_review": true,
+              "schema": "sidevision-driving-model-trial-v2",
+              "vehicle_control_enabled": false
+            }
+          },
+          "reasons": [
+            {
+              "code": "research_continuous",
+              "time_s": 119.435214528
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 119.53759813
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 119.82425535
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 119.982136183
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 120.094408591
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 120.245974295
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 120.429300553
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 120.530625518
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 120.691871508
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 120.82871043
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 120.927692337
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 121.079486671
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 121.188285096
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 121.344677926
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 121.477984272
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 121.642953398
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 121.779830495
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 121.901291204
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 122.040060997
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 122.155201276
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 122.280269376
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 122.280269376
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 122.385907398
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 122.486681436
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 122.590740833
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 122.746742006
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 122.835993784
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 122.977249429
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 123.088844341
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 123.200469458
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 123.344675502
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 123.534098161
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 123.709952668
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 123.841467949
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 123.977820253
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 124.079657446
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 124.185395743
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 124.304576917
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 124.491742994
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 124.642831004
+            },
+            {
+              "code": "research_continuous",
+              "time_s": 124.791333441
+            }
+          ],
+          "recording_mode": "continuous",
+          "route_id": "000003ab--572a943b42",
+          "sample_kind": "review_candidate",
+          "schema": "sidevision-review-event-v1",
+          "session": "86a5df87b27041e88e61320ee49afc2e",
+          "source_segments": [
+            5
+          ],
+          "truncated_post_roll": false
+        },
+        "manifest_file_count": 121,
+        "manifest_sha256": "e357b25956221fe23b480e51d6d5c87ba556916d57b1a91f80d89b94a5a30296",
+        "observations": [],
+        "read_error": "시험 기록을 읽지 못했거나 크기 제한을 초과했습니다."
+      }
+    ],
+    "scope": "latest 3 completed ZIPs; last 20 observations each; summaries <=8 KiB; scan <=8 MiB per member"
+  },
+  "redaction": "credentials and named GPS/device identifiers removed; lists limited to 100 items",
+  "request_id": "080c36ecfeb4c9983e39d6bb7b10f818",
+  "schema": "sidevision-github-diagnostics-v1"
+}
