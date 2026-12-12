@@ -45,11 +45,13 @@ Without paint, the observed continuous road span must be 2.7–4.5 m wide and ea
 surface beyond it. A single edge requires continuous pavement through the opposite end of the sampling window. The camera
 border never counts as an edge. An open intersection without usable boundaries supplies neither correction nor curve braking.
 
-**Jetson steering corrections during ATC and NOO turns require motion at or below 35 km/h.** This applies to both lines,
-one stripe and road edges. Crossing above the threshold clears steering confirmation. Re-entry needs fresh observations
-at or below the threshold. In unguided driving the existing 35 km/h ceiling still applies only to single-line assistance.
+**During ATC and NOO turns, steering corrections and curve deceleration can operate together above 35 km/h.**
+The current turn instruction, native path and visual evidence must agree. Crossing 35 km/h preserves confirmation for
+two lines, a single stripe and road edges. The lateral acceleration bound reduces the permitted curvature correction as
+speed increases. Standstill or expired guidance revokes turn assistance. Unguided single-line steering retains its
+35 km/h ceiling.
 
-**Curve speed is evaluated independently above 35 km/h.** After the turn guidance, native path and visual evidence agree,
+**Curve speed is evaluated independently.** After the turn guidance, native path and visual evidence agree,
 an already centered turn can also request deceleration. Native curvature magnitude must be at least 0.003/m. The speed target
 is the square root of 1 m/s² divided by absolute curvature, including the steering correction only when requested.
 Only speeds above this target can request a slowdown, bounded at 0.5 m/s² with a 0.5 m/s³ slew limit. Stronger native

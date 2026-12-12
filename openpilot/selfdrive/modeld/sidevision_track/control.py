@@ -1,6 +1,6 @@
 """Final planner/controller consumers, before the existing vehicle/Panda limits."""
 from .application import ApplicationMetrics
-from .runtime import MAX_AGE_NS, MAX_DECEL, MAX_LAT_ACCEL, curve_acceleration_limit, finite, turn_block_reason, turn_steering_speed_ok
+from .runtime import MAX_AGE_NS, MAX_DECEL, curvature_delta_limit, curve_acceleration_limit, finite, turn_block_reason, turn_steering_speed_ok
 
 
 def allowed(model, cs, now_ns, *, active, healthy):
@@ -26,7 +26,7 @@ class LateralAssist:
       self.delta = 0.
       return native
     speed = max(2.5, cs.vEgo)
-    limit = min(.002, MAX_LAT_ACCEL/speed/speed, .25*abs(native), .25*abs(model.action.desiredCurvature))
+    limit = min(curvature_delta_limit(speed, model.action.desiredCurvature), .25*abs(native))
     target = max(-limit, min(limit, track.curvatureDelta))
     step = .3 * dt / speed / speed
     self.delta = max(-limit, min(limit, max(self.delta-step, min(self.delta+step, target))))
@@ -45,13 +45,15 @@ class LongitudinalAssist:
              and -MAX_DECEL <= track.accelerationLimit <= 0 and 0 < dt <= .1)
     limit = track.accelerationLimit
     if using and track.curveSpeedActive:
-      # Recheck current speed and guidance. A cut-in has an independent
-      # deadline, and a steering speed cutoff must not cancel curve braking.
+      # Speed may have changed after inference. Apply the same curvature
+      # envelope to the speed calculation without increasing the request.
       curvature = model.action.desiredCurvature
       if track.lateralActive and (not track.steeringSpeedLimited or turn_steering_speed_ok(cs.vEgo)):
-        curvature += track.curvatureDelta
+        bound = curvature_delta_limit(cs.vEgo, curvature)
+        curvature += max(-bound, min(bound, track.curvatureDelta))
       current = curve_acceleration_limit(cs.vEgo, curvature)
-      using = current is not None and not turn_block_reason(model, cs, now_ns, curvature, steering=False)
+      using = (current is not None and finite(track.curvatureDelta)
+               and not turn_block_reason(model, cs, now_ns, curvature, steering=False))
       if using:
         limit = max(limit, current)
     result = native

@@ -16,7 +16,7 @@ MAX_AGE_NS = 200_000_000
 MAX_DECEL = .5
 MAX_LAT_ACCEL = .15
 # Compare against the same Float32 representation as carState.vEgo, including exactly 35 km/h.
-TURN_STEERING_MAX_SPEED = struct.unpack('<f', struct.pack('<f', 35 / 3.6))[0]
+UNGUIDED_LINE_MAX_SPEED = struct.unpack('<f', struct.pack('<f', 35 / 3.6))[0]
 MIN_GROUND_DISTANCE_M = 3.
 
 
@@ -87,7 +87,14 @@ def finite(value):
 
 
 def turn_steering_speed_ok(speed):
-  return 0. < speed <= TURN_STEERING_MAX_SPEED
+  """Only applies to a single line without validated turn guidance."""
+  return 0. < speed <= UNGUIDED_LINE_MAX_SPEED
+
+
+def curvature_delta_limit(speed, curvature):
+  """Bound added curvature by the same lateral acceleration at any speed."""
+  speed = max(2.5, speed)
+  return min(.002, MAX_LAT_ACCEL/speed/speed, .25*abs(curvature))
 
 
 def curve_acceleration_limit(speed, curvature):
@@ -101,7 +108,8 @@ def curve_acceleration_limit(speed, curvature):
 def turn_block_reason(model, cs, now_ns, curvature, *, steering):
   """Recheck the turn when consuming steering or its associated curve speed request."""
   track = model.sidevisionTrack
-  if steering and track.steeringSpeedLimited and not turn_steering_speed_ok(cs.vEgo):
+  if steering and ((track.steeringSpeedLimited and not turn_steering_speed_ok(cs.vEgo)) or
+                   (track.guidanceExpiryNs and cs.vEgo <= 0.)):
     return 'turn_steering_speed'
   if track.guidanceExpiryNs and now_ns >= track.guidanceExpiryNs:
     return 'guidance_expired'

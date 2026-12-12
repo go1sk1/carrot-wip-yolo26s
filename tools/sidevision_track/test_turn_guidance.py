@@ -252,15 +252,13 @@ def test_interrupts_cancel_without_carrying_evidence_to_recovery(setup, mode, fa
 def test_wide_guided_turn_uses_only_visible_stripe(setup, mode, sign, side, kph, curve):
   for i in range(4):
     model, sm, now, _ = sample(setup, i, mode=mode, sign=sign, kind='wide_'+side, speed=kph/3.6, curve=sign*curve)
-    assert model.sidevisionTrack.lateralActive == (i == 3 and kph <= 35.), model.sidevisionTrack.lateralReason
+    assert model.sidevisionTrack.lateralActive == (i == 3), model.sidevisionTrack.lateralReason
     assert model.sidevisionTrack.curveSpeedActive == (i == 3 and kph >= 35.)
   result = final_target(model, sm, now)
   if kph > 35.:
-    assert not result['applied'] and result['requestReason'] == 'turn_steering_speed'
-    assert model.sidevisionTrack.curvatureDelta == 0.
+    assert abs(model.sidevisionTrack.curvatureDelta) * (kph/3.6)**2 <= .150001
     value, used = LongitudinalAssist().apply(1., model, sm['carState'], now, active=True, healthy=True, dt=.05)
     assert used and value < 0.
-    return
   assert result['requestReason'] == f'{mode}_turn_{side}_line_assist'
   assert result['applied'] and sign*result['deltaValue'] > 0.
   assert abs(result['deltaValue'])*(kph/3.6)**2 <= .003001
@@ -287,13 +285,10 @@ def test_confirmed_road_edges_inform_speed_without_paint(setup, mode, sign, kind
   for i in range(5):
     model, sm, now, _ = sample(setup, i, mode=mode, sign=sign, kind=kind, speed=kph/3.6)
     track = model.sidevisionTrack
-    assert track.lateralActive == (i == 4 and kph <= 35.), track.lateralReason
+    assert track.lateralActive == (i == 4), track.lateralReason
     assert track.curveSpeedActive == (i == 4 and kph >= 35.), track.lateralReason
-  if kph <= 35.:
-    assert track.lateralReason == f'{mode}_turn_{kind}_assist'
-    assert sign*final_target(model, sm, now)['deltaValue'] > 0.
-  else:
-    assert not final_target(model, sm, now)['applied']
+  assert track.lateralReason == f'{mode}_turn_{kind}_assist'
+  assert sign*final_target(model, sm, now)['deltaValue'] > 0.
   value, used = LongitudinalAssist().apply(1., model, sm['carState'], now, active=True, healthy=True, dt=.05)
   assert used == (kph >= 35.)
   assert value == pytest.approx(-.025 if used else 1.)
@@ -305,8 +300,10 @@ def test_curve_speed_requires_fresh_guidance_and_current_motion(setup, kind, fra
   for i in range(frames):
     model, sm, now, _ = sample(setup, i, mode=mode, kind=kind, speed=12.5, fault=fault)
   cs, t = sm['carState'], model.sidevisionTrack
-  assert t.curveSpeedActive and t.longitudinalActive and not t.lateralActive
+  assert t.curveSpeedActive and t.longitudinalActive and t.lateralActive
   assert now < t.guidanceExpiryNs < t.validUntilNs
+  assert final_target(model, sm, now)['applied']
+  assert not final_target(model, sm, t.guidanceExpiryNs)['applied']
   control = LongitudinalAssist()
   assert control.apply(1., model, cs, now, active=True, healthy=True, dt=.05)[1]
   assert control.apply(1., model, cs, t.guidanceExpiryNs, active=True, healthy=True, dt=.05) == (1., False)
@@ -339,12 +336,12 @@ def test_two_line_turn_uses_corrected_curvature_for_deceleration(setup, mode, si
       assert not model.sidevisionTrack.longitudinalActive
   for tick in (now, now+10_000_000):
     setup[1].update(model, sm, True, tick, **opts)
-    assert final_target(model, sm, tick)['applied'] == (mode == 'native' or speed <= 35./3.6)
+    assert final_target(model, sm, tick)['applied']
     track = model.sidevisionTrack
     target = abs(model.action.desiredCurvature + track.curvatureDelta)**-.5
     assert track.longitudinalActive == (speed > target)
     assert track.curveSpeedActive == track.longitudinalActive
-    assert track.steeringSpeedLimited == (mode != 'native')
+    assert not track.steeringSpeedLimited
     if speed == 9.1:
       assert target < speed < abs(model.action.desiredCurvature)**-.5
     assert track.accelerationLimit == pytest.approx(max(-.5, min(0., target-speed)), abs=1e-6)
@@ -360,7 +357,7 @@ def test_two_line_turn_uses_corrected_curvature_for_deceleration(setup, mode, si
 def test_guided_turn_keeps_confirmed_cutin_independent_of_curve_speed(setup, mode):
   for i in range(3):
     model, sm, now, _ = sample(setup, i, mode=mode, kind='both', speed=12.5, curve=-.009, y=1.95-.22*i)
-  assert not final_target(model, sm, now)['applied']
+  assert final_target(model, sm, now)['applied']
   assert model.sidevisionTrack.reason == 'confirmed_cutin'
   assert not model.sidevisionTrack.curveSpeedActive
   value, used = LongitudinalAssist().apply(1., model, sm['carState'], now, active=True, healthy=True, dt=.05)
@@ -370,30 +367,67 @@ def test_guided_turn_keeps_confirmed_cutin_independent_of_curve_speed(setup, mod
 @pytest.mark.parametrize('mode', ['atc', 'noo', 'atc_noo'])
 @pytest.mark.parametrize('kind,frames', [('both', 3), ('left', 4), ('right', 4), ('wide_left', 4), ('wide_right', 4),
                                          ('left_edge', 5), ('unmarked', 5)])
-def test_guided_steering_drops_above_35_and_requires_fresh_evidence(setup, mode, kind, frames):
+def test_guided_steering_and_curve_speed_continue_across_35(setup, mode, kind, frames):
   speed = 35./3.6
   above = float(np.nextafter(np.float32(speed), np.float32(np.inf)))
   for i in range(frames):
     model, sm, now, opts = sample(setup, i, kind=kind, mode=mode, speed=speed)
   assert final_target(model, sm, now)['applied']
-  assert model.sidevisionTrack.steeringSpeedLimited and model.sidevisionTrack.curveSpeedActive
+  assert not model.sidevisionTrack.steeringSpeedLimited and model.sidevisionTrack.curveSpeedActive
   # The car can cross the speed boundary between inference and control.
   sm['carState'].vEgo = above
   with log.ModelDataV2.from_bytes(model.to_bytes()) as decoded:
     report = final_target(decoded, sm, now+5_000_000)
-    assert not report['applied'] and report['reason'] == 'turn_steering_speed'
+    assert report['applied'] and report['deltaValue'] < 0.
     assert LongitudinalAssist().apply(1., decoded, sm['carState'], now+5_000_000, active=True, healthy=True, dt=.05)[1]
   setup[1].update(model, sm, True, now+10_000_000, **opts)
-  assert not model.sidevisionTrack.lateralActive and model.sidevisionTrack.curveSpeedActive
-  sm['carState'].vEgo = speed
-  setup[1].update(model, sm, True, now+20_000_000, **opts)
-  assert not model.sidevisionTrack.lateralActive and model.sidevisionTrack.curveSpeedActive
-  for i in range(frames):
-    model, sm, now, _ = sample(setup, frames+i, kind=kind, mode=mode, speed=speed)
-    assert model.sidevisionTrack.lateralActive == (i == frames-1)
-  model, sm, now, _ = sample(setup, 2*frames, kind=kind, mode=mode, speed=above)
-  assert not model.sidevisionTrack.lateralActive and model.sidevisionTrack.lateralReason == 'turn_steering_speed'
-  assert model.sidevisionTrack.curveSpeedActive
+  assert model.sidevisionTrack.lateralActive and model.sidevisionTrack.curveSpeedActive
+  for i, kph in enumerate((36., 39., 45., 40., 36., 35., 34.), frames):
+    model, sm, now, _ = sample(setup, i, kind=kind, mode=mode, speed=kph/3.6)
+    track = model.sidevisionTrack
+    assert track.lateralActive and track.curveSpeedActive
+    assert abs(track.curvatureDelta)*sm['carState'].vEgo**2 <= .150001
+    assert final_target(model, sm, now)['deltaValue'] < 0.
+    assert LongitudinalAssist().apply(1., model, sm['carState'], now, active=True, healthy=True, dt=.05)[1]
+
+
+@pytest.mark.parametrize('mode', ['atc', 'noo', 'atc_noo'])
+@pytest.mark.parametrize('sign', [-1, 1])
+def test_guided_outputs_recheck_speed_at_control_and_stop_on_intervention(setup, mode, sign):
+  for i in range(3):
+    model, sm, now, _ = sample(setup, i, mode=mode, kind='both', speed=12.5, sign=sign)
+  track, cs = model.sidevisionTrack, sm['carState']
+  assert track.lateralActive and track.curveSpeedActive
+  base = model.action.desiredCurvature
+  # Check the same request at successively higher consumer speeds. The speed
+  # envelope must shrink even before modeld publishes another observation.
+  for speed in (12.5, 15., 18.):
+    cs.vEgo = speed
+    assist = LateralAssist()
+    assist.delta = track.curvatureDelta
+    value = assist.apply(base, model, cs, now, active=True, healthy=True, dt=.01)
+    assert 0. < sign*(value-base)*speed**2 <= .150001
+    assert abs(value-base) <= .25*abs(base)
+    assert LongitudinalAssist().apply(0., model, cs, now, active=True, healthy=True, dt=.05)[1]
+  for field, value in [('vEgo', 0.), ('steeringPressed', True), ('brakePressed', True), ('gasPressed', True)]:
+    changed = vehicle(12.5)
+    setattr(changed, field, value)
+    assert assist.apply(base, model, changed, now, active=True, healthy=True, dt=.01) == base
+    assert assist.delta == 0.
+    assert LongitudinalAssist().apply(0., model, changed, now, active=True, healthy=True, dt=.05) == (0., False)
+
+
+def test_unguided_single_stripe_keeps_speed_cutoff_and_rearms_on_fresh_frames(setup):
+  for i in range(4):
+    model, sm, now, opts = sample(setup, i, mode='native', kind='left', speed=5.)
+  assert final_target(model, sm, now)['applied'] and model.sidevisionTrack.steeringSpeedLimited
+  sm['carState'].vEgo = 12.5
+  assert final_target(model, sm, now+5_000_000)['reason'] == 'turn_steering_speed'
+  setup[1].update(model, sm, True, now+10_000_000, **opts)
+  assert not model.sidevisionTrack.active
+  for i in range(4, 8):
+    model, sm, now, _ = sample(setup, i, mode='native', kind='left', speed=5.)
+    assert model.sidevisionTrack.lateralActive == (i == 7)
 
 
 @pytest.mark.parametrize('kind', ['open', 'wide_fragment', 'wide_switch', 'wide_island', 'wide_crosswalk',
@@ -405,14 +439,15 @@ def test_open_intersection_requires_consistent_paint(setup, kind, speed):
     assert not model.sidevisionTrack.active
 
 
+@pytest.mark.parametrize('speed', [9.6, 12.5])
 @pytest.mark.parametrize('fault', ['driver', 'change', 'blinker', 'conflict', 'map', 'pedestrian', 'car'])
 @pytest.mark.parametrize('kind', ['wide_left', 'left_edge'])
-def test_interruption_stops_single_boundary_steering_and_speed_requests(setup, fault, kind):
+def test_interruption_stops_single_boundary_steering_and_speed_requests(setup, fault, kind, speed):
   for i in range(5):
-    model, sm, now, _ = sample(setup, i, kind=kind, mode='atc_noo', speed=9.6)
+    model, sm, now, _ = sample(setup, i, kind=kind, mode='atc_noo', speed=speed)
   assert final_target(model, sm, now)['applied']
   assert model.sidevisionTrack.curveSpeedActive
-  model, sm, now, _ = sample(setup, 5, kind=kind, mode='atc_noo', speed=9.6,
+  model, sm, now, _ = sample(setup, 5, kind=kind, mode='atc_noo', speed=speed,
                               fault=fault, y=0. if fault in ('pedestrian', 'car') else None)
   assert not final_target(model, sm, now)['applied']
   assert not model.sidevisionTrack.curveSpeedActive
@@ -428,10 +463,10 @@ def test_ordinary_driving_does_not_use_guided_speed_fallback(setup, kind):
 
 @pytest.mark.parametrize('kind', ['both', 'wide_left', 'left_edge', 'unmarked'])
 @pytest.mark.parametrize('fault', ['current', 'source', 'conflict', 'map', 'driver'])
-def test_braking_only_request_clears_when_the_turn_is_no_longer_confirmed(setup, kind, fault):
+def test_turn_corrections_clear_when_the_turn_is_no_longer_confirmed(setup, kind, fault):
   for i in range(5):
     model, _, _, _ = sample(setup, i, mode='atc_noo', kind=kind, speed=12.5)
-  assert model.sidevisionTrack.curveSpeedActive and not model.sidevisionTrack.lateralActive
+  assert model.sidevisionTrack.curveSpeedActive and model.sidevisionTrack.lateralActive
   model, sm, now, _ = sample(setup, 5, mode='atc_noo', kind=kind, speed=12.5, fault=fault)
   assert not model.sidevisionTrack.active and not model.sidevisionTrack.curveSpeedActive
   assert LongitudinalAssist().apply(1., model, sm['carState'], now, active=True, healthy=True, dt=.05) == (1., False)
@@ -537,7 +572,7 @@ def test_poll_gap_is_never_a_new_visual_observation(setup, interrupt, speed):
     model, sm, now, opts = sample(setup, n, interval_ms=150, age_ms=190 if i == 3 and interrupt == 'receipt' else 130,
                                  mode='atc_noo', speed=speed, route=55 if i == 3 and interrupt == 'route' else 44)
     if i == 3:
-      assert model.sidevisionTrack.lateralActive == (interrupt == 'none' and speed*3.6 <= 35.)
+      assert model.sidevisionTrack.lateralActive == (interrupt == 'none')
       over_target = speed**2 * abs(model.action.desiredCurvature + model.sidevisionTrack.curvatureDelta) > 1.
       assert model.sidevisionTrack.curveSpeedActive == (interrupt == 'none' and over_target)
       break

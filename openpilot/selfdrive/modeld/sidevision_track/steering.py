@@ -5,7 +5,7 @@ from statistics import median
 
 from .geometry import interpolate, road_section
 from .guidance import Guidance
-from .runtime import MAX_LAT_ACCEL, forward_source_path, turn_steering_speed_ok
+from .runtime import curvature_delta_limit, forward_source_path, turn_steering_speed_ok
 
 # Never manufacture a turn on a straight native command. Allow shallower bends
 # than the original turn-only policy, under the same final consumer limits.
@@ -172,7 +172,6 @@ class SteeringEvidence:
 
   def reset(self, reason='observing'):
     self.measurements.clear()
-    self.steering_frames = 0
     self.speed_limited = self.guided_turn_confirmed = False
     self.key, self.estimate, self.reason = None, None, reason
 
@@ -186,10 +185,9 @@ class SteeringEvidence:
     # Only consecutive measured geometry can be compared on the next frame.
     self.estimate = None
     self.guided_turn_confirmed = False
-    if not turn_steering_speed_ok(context['speed']):
-      self.steering_frames = 0
     guidance = context.get('guidance', Guidance())
     if (self.key != (guidance, context['curvature'] > 0) or not context['lateral_active'] or context['lane_change']
+        or (self.speed_limited and not turn_steering_speed_ok(context['speed']))
         or not MIN_CURVATURE <= abs(context['curvature']) <= MAX_CURVATURE or context['speed'] <= 0.
         or (guidance.direction and context['curvature']*guidance.direction < .003)):
       self.reset()
@@ -221,9 +219,7 @@ class SteeringEvidence:
                 and estimate.offset*last.offset >= 0.)
       if not stable:
         self.measurements.clear()
-        self.steering_frames = 0
       self.measurements.append(estimate)
-      self.steering_frames = min(self.steering_frames+1, len(self.measurements))
       self.estimate = estimate
       self.reason = 'confirming_visual_path'
     estimate = self.estimate
@@ -243,13 +239,13 @@ class SteeringEvidence:
       return 0., self.reason
     required = 5 if unmarked else 4 if single else 3
     self.guided_turn_confirmed = bool(guidance.direction) and self.count >= required
-    self.speed_limited = bool(guidance.direction) or single or unmarked
+    # An inferred path sign alone cannot lift the unguided single-line cap.
+    # A validated ATC/NOO turn keeps its evidence across speed changes.
+    self.speed_limited = single and not guidance.direction
     if self.speed_limited and not turn_steering_speed_ok(speed):
-      # Visual confirmation can still inform curve speed. Steering must
-      # requalify on distinct frames at or below the cutoff after a crossing.
-      self.steering_frames = 0
-      return 0., 'turn_steering_speed'
-    if self.steering_frames < required:
+      self.reset('turn_steering_speed')
+      return 0., self.reason
+    if self.count < required:
       return 0., self.reason
     offsets = [e.offset for e in list(self.measurements)[-required:]]
     # One sample pitch of apparent gap change can be raster quantization.
@@ -260,7 +256,7 @@ class SteeringEvidence:
     # Two-sided corrections can soften an excessive turn as well as tighten it.
     # No source can reverse the selected native turn, even on a sign conflict.
     gain = .15 if unmarked else .20 if single else .35 if direction else .25
-    limit = min(.002, MAX_LAT_ACCEL / max(2.5, speed)**2, .25 * abs(base))
+    limit = curvature_delta_limit(speed, base)
     delta = gain * 2 * max(-.35, min(.35, estimate.offset)) / estimate.lookahead**2
     mode = 'noo' if guidance.mode == 'noo_straight' else guidance.mode
     category = {'left': 'left_line', 'right': 'right_line', 'road': 'unmarked'}.get(estimate.kind, estimate.kind)

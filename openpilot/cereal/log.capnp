@@ -1104,7 +1104,7 @@ struct ModelDataV2 {
     sessionId @10 :Text; # Explicit boot-bound arm epoch; empty outside an armed session.
     lateralReason @11 :Text; # Preserve the steering decision even when a simultaneous cut-in owns reason.
     guidanceExpiryNs @12 :UInt64; # Additional local turn/map deadline. Zero for unguided corrections.
-    steeringSpeedLimited @13 :Bool; # Guided turn or single stripe. Applies to steering only.
+    steeringSpeedLimited @13 :Bool; # Unguided single stripe only. Recheck the speed at the consumer.
     curveSpeedActive @14 :Bool; # Acceleration limit depends on this turn. Independent cut-ins leave it false.
   }
 

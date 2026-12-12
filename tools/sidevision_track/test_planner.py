@@ -70,7 +70,7 @@ def test_guided_speed_cap_follows_native_selection_and_preserves_stronger_brakin
   from test_turn_guidance import sample
   for i in range(3):
     model, sm, now, _ = sample(track_runtime, i, mode=guidance, kind='both', speed=speed)
-  assert model.sidevisionTrack.lateralActive == (speed <= 35./3.6)
+  assert model.sidevisionTrack.lateralActive
   assert model.sidevisionTrack.longitudinalActive == (speed == 12.5)
   model.action.desiredAcceleration = model_accel
   planner, carrot, ns = planner_setup(model, sm, now, mode)
