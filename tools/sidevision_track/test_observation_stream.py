@@ -31,6 +31,37 @@ def stream_fixture(monkeypatch, ingress):
   return feature, TestServer(app)
 
 
+def test_detect_only_uses_paired_fresh_camera_without_control_mailbox(setup, monkeypatch):
+  from openpilot.selfdrive.modeld.sidevision_track.notice import CutinDisplay, HOLD_NS
+  ingress, _, arm = setup
+  feature, server = stream_fixture(monkeypatch, ingress)
+  path = '/api/sidevision/track/cutin-display'
+  server.app.router.add_post(path, feature.cutin_display)
+  add_sources(ingress.cache, 1, BASE)
+  marker = ingress.runtime/'display-cutin.json'
+  (ingress.runtime/'arm.json').unlink()
+
+  async def run():
+    async with TestClient(server) as client:
+      packet = {'frame': 1, 'stamp': BASE}
+      monkeypatch.setattr(feature, 'is_usb_peer', lambda *_: False)
+      assert (await client.post(path, headers=headers(arm), json=packet)).status == 403
+      monkeypatch.setattr(feature, 'is_usb_peer', lambda *_: True)
+      assert (await client.post(path, json=packet)).status == 403
+      for invalid in ({'frame': 2}, {'stamp': BASE-1}, {'acceleration': -.5}):
+        assert (await client.post(path, headers=headers(arm), json={**packet, **invalid})).status == 400
+      assert not marker.exists()
+      assert (await client.post(path, headers=headers(arm), json=packet)).status == 200
+      assert not (ingress.runtime/'observation.json').exists() and not (ingress.runtime/'arm.json').exists()
+      reader = CutinDisplay(marker)
+      assert reader.detected(BASE+100_000_000)
+      assert not reader.detected(BASE+HOLD_NS)
+      monkeypatch.setattr(feature, 'clock_ns', lambda: BASE+HOLD_NS)
+      assert (await client.post(path, headers=headers(arm), json=packet)).status == 400
+
+  asyncio.run(run())
+
+
 def test_stream_authenticates_before_upgrade_and_cannot_revoke_another_arm(setup, monkeypatch):
   ingress, _, arm = setup
   feature, server = stream_fixture(monkeypatch, ingress)

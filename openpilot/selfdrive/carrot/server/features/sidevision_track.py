@@ -15,7 +15,7 @@ from openpilot.common.sidevision_viewer import is_usb_peer
 from openpilot.selfdrive.modeld.sidevision_track.ingress import Ingress
 from openpilot.selfdrive.modeld.sidevision_track.application import ApplicationCache
 from openpilot.selfdrive.modeld.sidevision_track.automatic import AutomaticAdmission
-from openpilot.selfdrive.modeld.sidevision_track.runtime import MAX_BYTES, SourceCache, clock_ns, config_id, configuration, read_json
+from openpilot.selfdrive.modeld.sidevision_track.runtime import MAX_BYTES, SourceCache, atomic_json, clock_ns, config_id, configuration, read_json
 from openpilot.selfdrive.modeld.sidevision_track.session import Sessions, authenticate, pairing_facts, stationary_facts
 from openpilot.common.sidevision_sources import SourceReader
 
@@ -311,6 +311,37 @@ async def observation_stream(request):
   return ws
 
 
+async def cutin_camera_match(ingress, frame, stamp):
+  row = ingress.cache.cameras.get(frame)
+  return (row and row['valid'] and row['value']['timestampEof'] == stamp
+          and 0 < stamp <= row['mono_ns'] and 0 <= clock_ns() - stamp <= 1_500_000_000)
+
+
+async def cutin_display(request):
+  """Paired, display-only observation. Never arm, write or clear the control mailbox."""
+  local = request.transport.get_extra_info('sockname') if request.transport else None
+  if not is_usb_peer(request.remote, local[0] if local else None) or request.headers.get('Origin'):
+    raise web.HTTPForbidden()
+  ingress = request.app['sidevision_track_ingress']
+  try:
+    authenticate(configuration(ingress.config_path), request.headers.get('Authorization', '').removeprefix('Bearer '))
+  except (ValueError, TypeError, OSError):
+    raise web.HTTPForbidden() from None
+  if request.content_type != 'application/json' or not 0 < (request.content_length or 0) <= 256:
+    raise web.HTTPBadRequest()
+  try:
+    body = json.loads(await asyncio.wait_for(request.content.readexactly(request.content_length), .4))
+    if not isinstance(body, dict) or set(body) != {'frame', 'stamp'}:
+      raise ValueError
+    frame, stamp = body['frame'], body['stamp']
+    if type(frame) is not int or type(stamp) is not int or not await on_input_loop(ingress, cutin_camera_match(ingress, frame, stamp)):
+      raise ValueError
+  except (ValueError, TimeoutError, asyncio.IncompleteReadError):
+    raise web.HTTPBadRequest() from None
+  atomic_json(ingress.runtime/'display-cutin.json', stamp)
+  return web.json_response({'protocol': 'sidevision-track-session-v2'})
+
+
 async def status(request):
   ingress = request.app['sidevision_track_ingress']
   params = request.app.get('params') or getattr(request.app.get('realtime_broker'), 'params', None)
@@ -435,5 +466,6 @@ async def command(request):
 def register(app):
   app.cleanup_ctx.append(lifecycle)
   app.router.add_post('/api/sidevision/track/observation', observation)
+  app.router.add_post('/api/sidevision/track/cutin-display', cutin_display)
   app.router.add_get('/api/sidevision/track/status', status)
   app.router.add_post('/api/sidevision/track/session', command)

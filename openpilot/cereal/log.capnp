@@ -885,6 +885,11 @@ struct SidevisionApplication {
   peakAbsDelta @25 :Float64;
   nativeControlActive @26 :Bool;
   sourceHealthy @27 :Bool;
+  # Session-scoped display history. These never extend a request's validity.
+  lastAppliedMonoTime @28 :UInt64;
+  lastAppliedSourceNs @29 :UInt64;
+  lastAppliedKind @30 :Text;
+  lastCutinMonoTime @31 :UInt64;
 }
 
 struct ControlsState @0x97ff69c53601abf1 {

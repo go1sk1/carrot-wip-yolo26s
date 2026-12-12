@@ -1,0 +1,74 @@
+"""Read-only recent target changes shared by the onroad HUD and USB viewer."""
+
+from .runtime import RUNTIME, read_json
+
+HOLD_NS = 3_000_000_000
+FRESH_NS = 750_000_000
+LONG_LABELS = {'accelerate': '가속', 'brake': '감속', 'ease_accel': '가속 완화', 'ease_brake': '감속 완화'}
+
+
+def _live(sample, now, scope):
+  return (sample is not None and getattr(sample, 'formatVersion', 0) == 1 and getattr(sample, 'scope', '') == scope
+          and sample.valid and sample.sessionId and sample.sessionId == sample.summarySessionId
+          and 0 <= now - sample.sampleMonoTime <= FRESH_NS)
+
+
+def _event(sample, field, now):
+  stamp = getattr(sample, field, 0)
+  return stamp if 0 < stamp <= sample.sampleMonoTime and now - stamp < HOLD_NS else 0
+
+
+def target_notice(now, lateral, longitudinal):
+  """Use source identity, never a common display window, to join two axes."""
+  lat = lateral if _live(lateral, now, 'lateral_target_after_curvature_limit') else None
+  lon = longitudinal if _live(longitudinal, now, 'longitudinal_target') else None
+  if lat is None and lon is None:
+    return None
+  if lat is not None and lon is not None and lat.sessionId != lon.sessionId:
+    return None
+  session = lat.sessionId if lat is not None else lon.sessionId
+  steer = _event(lat, 'lastAppliedMonoTime', now) if getattr(lat, 'lastAppliedKind', '') == 'steer' else 0
+  kind = getattr(lon, 'lastAppliedKind', '')
+  speed = _event(lon, 'lastAppliedMonoTime', now) if kind in LONG_LABELS or kind == 'cutin_brake' else 0
+  detection = _event(lon, 'lastCutinMonoTime', now) if lon is not None else 0
+  stamp = max(steer, speed)
+  together = (steer and speed and lat.lastAppliedSourceNs == lon.lastAppliedSourceNs
+              and 0 < lat.lastAppliedSourceNs <= min(steer, speed))
+  if speed and kind == 'cutin_brake' and (together or speed >= steer):
+    label = '끼어들기 감속 반영'
+  elif detection > stamp:
+    label, stamp = '끼어들기 감지', detection
+  elif together:
+    label = 'YOLO 조향·' + LONG_LABELS[kind] + ' 반영'
+  elif steer and steer >= speed:
+    label = 'YOLO 조향 반영'
+  elif speed:
+    label = 'YOLO ' + LONG_LABELS[kind] + ' 반영'
+  else:
+    return None
+  return {'session_id': session, 'label': label, 'age_ms': (now - stamp) / 1e6}
+
+
+class CutinDisplay:
+  """Bounded UI polling for the optional independent Jetson observation."""
+
+  def __init__(self, path=RUNTIME/'display-cutin.json'):
+    self.path, self.next_read, self.stamp = path, 0, 0
+
+  def detected(self, now):
+    if now >= self.next_read:
+      self.next_read = now + 200_000_000
+      try:
+        self.stamp = read_json(self.path, 32)
+      except (ValueError, OSError):
+        self.stamp = 0
+    return type(self.stamp) is int and 0 < self.stamp <= now < self.stamp + HOLD_NS
+
+
+def hud_notice(sm, now):
+  def sample(name):
+    if sm.valid[name] and sm.alive[name] and 0 <= now - sm.logMonoTime[name] <= FRESH_NS:
+      return sm[name].sidevisionApplication
+    return None
+
+  return target_notice(now, sample('controlsState'), sample('longitudinalPlan'))
