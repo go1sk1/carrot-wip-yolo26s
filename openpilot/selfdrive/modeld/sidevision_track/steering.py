@@ -11,7 +11,13 @@ from .runtime import MAX_LAT_ACCEL, forward_source_path
 # than the original turn-only policy, under the same final consumer limits.
 MIN_CURVATURE = .0005
 MAX_CURVATURE = .12
-LIMITED_VIEW_MAX_SPEED = 35 / 3.6
+UNGUIDED_SINGLE_MAX_SPEED = 35 / 3.6
+
+
+def _limited_view_allowed(speed, turn_direction):
+  # Only the local ATC/NOO resolver can supply a nonzero guided direction.
+  # A direction inferred later from the native path is never an authorization.
+  return speed > 0. and (turn_direction != 0 or speed <= UNGUIDED_SINGLE_MAX_SPEED)
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +27,7 @@ class Estimate:
   lookahead: float
   near_gap: float = 0.
   source_y: float = 0.
+  stripe_distances: tuple[float, float, float] | None = None
 
 
 def _follows_turn(path, distances, direction, offsets=(0., 0., 0.)):
@@ -36,7 +43,7 @@ def _turn_in_view(estimate, context, direction):
   if position is None:
     return False
   current, summary = forward_source_path({k: list(getattr(position, k)) for k in ('x', 'y', 'z')})
-  return (summary['ready'] and _follows_turn(current, _distances(estimate.lookahead), direction)
+  return (summary['ready'] and _follows_turn(current, estimate.stripe_distances or _distances(estimate.lookahead), direction)
           and abs(interpolate(current, estimate.lookahead)[0] - estimate.source_y) < .5)
 
 
@@ -63,10 +70,52 @@ def _traffic_near_path(detections, geometry, path, lookahead):
   return False
 
 
+def _single_stripe(geometry, masks, path, sections, side, lookahead, source_y, context, direction):
+  # Sample the same stripe at tenths of the preview distance. At most one
+  # extra slice may bracket a dashed gap at the edge of the original span.
+  points = {8: sections[0], 10: sections[1], 12: sections[2]}
+  extra = [9, 11]
+  if points[8].open_pavement:
+    extra.append(7)
+  elif points[12].open_pavement:
+    extra.append(13)
+  for i in extra:
+    x = lookahead * (i / 10)
+    if not path['x'][0] <= x <= path['x'][-1]:
+      return None, 'short_visual_path'
+    points[i] = road_section(geometry, masks, path, x, allow_unmarked=bool(direction))
+
+  if any(s is None or s.unmarked or (not s.open_pavement and getattr(s, side) is None) for s in points.values()):
+    return None, 'inconsistent_line_side'
+  visible = [(i, getattr(s, side)) for i, s in sorted(points.items()) if not s.open_pavement]
+  if len(visible) < 3 or len(points)-len(visible) > 2 or visible[0][0] != min(points) or visible[-1][0] != max(points):
+    return None, 'visual_boundaries_missing'
+  (start, near), *interior, (end, far) = visible
+  slope = (far-near)/(end-start)
+  # Projection quantizes thin stripes differently across rows. Check all
+  # actual measurements against the slope, without filling in missing paint.
+  if abs(far-near) > .5 or any(abs(d-(near+(i-start)*slope)) > .18 for i, d in interior):
+    return None, 'inconsistent_line_shape'
+  if len(visible) == len(points):
+    center, middle = 10, median(d for _, d in interior)
+  else:
+    center, middle = min(interior, key=lambda item: abs(2*item[0]-start-end))
+  if abs(middle-(near+(center-start)*slope)) > .12:
+    return None, 'inconsistent_line_shape'
+  direction = direction or (1 if context['curvature'] > 0 else -1)
+  distances = tuple(lookahead * (i / 10) for i in (start, center, end))
+  if not (_follows_turn(path, distances, direction) and
+          _follows_turn(path, distances, direction, (0., middle-near, far-near))):
+    return None, 'visual_turn_mismatch'
+  # Normalize to the usual 0.8 to 1.2 span. Looking farther must not
+  # increase gain when a gap straddles the last sample.
+  return Estimate(side, 4*slope, lookahead, near, source_y, distances), ''
+
+
 def _measure(geometry, masks, packet, context, direction):
   path, speed = packet['path'], context['speed']
   # Shorten the preview on tight arcs so the inside stripe stays in view.
-  # Aim at most half a radian into the bend, while keeping the near slice
+  # Aim at most half a radian into the bend, while keeping the main near slice
   # above 6 m. A clipped line must still fail the camera visibility check.
   lookahead = max(8., min(12. if direction else 16., 4. + speed * 1.2, .5 / abs(context['curvature'])))
   distances = _distances(lookahead)
@@ -75,47 +124,33 @@ def _measure(geometry, masks, packet, context, direction):
   if direction and not _follows_turn(path, distances, direction):
     return None, 'source_turn_mismatch'
   source_y = interpolate(path, lookahead)[0]
-  allow_road = bool(direction and speed <= LIMITED_VIEW_MAX_SPEED)
+  allow_road = bool(direction)
   sections = [road_section(geometry, masks, path, x, allow_unmarked=allow_road) for x in distances]
   if any(s is None for s in sections):
     return None, 'visual_boundaries_missing'
   unmarked = all(s.unmarked for s in sections)
   if any(s.unmarked for s in sections) and not unmarked:
     return None, 'ambiguous_visual_path'
-  left = all(s.left is not None for s in sections)
-  right = all(s.right is not None for s in sections)
+  # Open pavement never supplies a direction, width or center.
+  if sections[0].open_pavement and sections[-1].open_pavement:
+    return None, 'visual_boundaries_missing'
+  left = all(s.left is not None or s.open_pavement for s in sections)
+  right = all(s.right is not None or s.open_pavement for s in sections)
   if not left and not right:
     return None, 'inconsistent_line_side'
   single = left != right
+  if not single and any(s.open_pavement for s in sections):
+    return None, 'ambiguous_visual_path'
   if single or unmarked:
-    if not 0 < speed <= LIMITED_VIEW_MAX_SPEED:
+    if not _limited_view_allowed(speed, direction):
       return None, 'limited_view_speed'
     # A detection can veto weak geometry. It never chooses a steering direction.
     if _traffic_near_path(packet['detections'], geometry, path, lookahead):
       return None, 'limited_view_traffic'
 
   if single:
-    # Follow the SAME stripe from near to far, even if the other stripe
-    # disappears halfway. A signed gap change is measurable without a lane
-    # width. A parallel line alone supplies no evidence of a centering error.
     side = 'left' if left else 'right'
-    near, middle, far = (getattr(s, side) for s in sections)
-    drift = far-near
-    # Max-pooling and perspective quantize a thin stripe differently across
-    # rows. Check two intermediate samples before accepting its fitted shape.
-    inner = [road_section(geometry, masks, path, lookahead*f, allow_unmarked=False) for f in (.9, 1.1)]
-    if any(s is None or getattr(s, side) is None for s in inner):
-      return None, 'inconsistent_line_side'
-    interior = (getattr(inner[0], side), middle, getattr(inner[1], side))
-    middle = median(interior)
-    if (abs(drift) > .5 or abs(middle-(near+far)/2) > .12
-        or any(abs(d-(near+i*drift/4)) > .18 for i, d in enumerate(interior, 1))):
-      return None, 'inconsistent_line_shape'
-    direction = direction or (1 if context['curvature'] > 0 else -1)
-    if not (_follows_turn(path, distances, direction) and
-            _follows_turn(path, distances, direction, (0., middle-near, drift))):
-      return None, 'visual_turn_mismatch'
-    return Estimate(side, drift, lookahead, near, source_y), ''
+    return _single_stripe(geometry, masks, path, sections, side, lookahead, source_y, context, direction)
 
   offsets = [(s.left+s.right)/2 for s in sections]
   widths = [s.right-s.left for s in sections]
@@ -154,7 +189,7 @@ class SteeringEvidence:
     self.estimate = None
     guidance = context.get('guidance', Guidance())
     if (self.key != (guidance, context['curvature'] > 0) or not context['lateral_active'] or context['lane_change']
-        or (self.measurements and self.measurements[-1].kind != 'lane' and context['speed'] > LIMITED_VIEW_MAX_SPEED)
+        or (self.measurements and self.measurements[-1].kind != 'lane' and not _limited_view_allowed(context['speed'], guidance.direction))
         or not MIN_CURVATURE <= abs(context['curvature']) <= MAX_CURVATURE or context['speed'] <= 0.
         or (guidance.direction and context['curvature']*guidance.direction < .003)):
       self.reset()
@@ -199,7 +234,7 @@ class SteeringEvidence:
     if single and not direction:
       direction = 1 if base > 0 else -1
     # Recheck current motion on repeated model ticks without counting them as camera evidence.
-    if ((single or unmarked) and not 0 < speed <= LIMITED_VIEW_MAX_SPEED) or (direction and not _turn_in_view(estimate, context, direction)):
+    if ((single or unmarked) and not _limited_view_allowed(speed, guidance.direction)) or (direction and not _turn_in_view(estimate, context, direction)):
       self.reset('current_turn_mismatch')
       return 0., self.reason
     required = 5 if unmarked else 4 if single else 3

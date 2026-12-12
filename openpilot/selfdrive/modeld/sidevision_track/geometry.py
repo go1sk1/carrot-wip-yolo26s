@@ -107,6 +107,10 @@ class Section(NamedTuple):
   right: float | None
   unmarked: bool = False
 
+  @property
+  def open_pavement(self):
+    return self.left is None and self.right is None
+
 
 def road_section(geometry, masks, path, distance, *, allow_unmarked):
   """Resolve visible paint first. Never treat an ambiguous marking as a road edge."""
@@ -134,6 +138,11 @@ def road_section(geometry, masks, path, distance, *, allow_unmarked):
     visible = [(d, masks.at('road', u, v, geometry)) for d, (u, v) in samples
                if 0 <= u < geometry.width and 0 <= v < geometry.height]
     road = [i for i, (_, inside) in enumerate(visible) if inside]
+    # A gap in dashed paint on fully visible pavement is different from a
+    # missing surface or ambiguous marking. It supplies no boundary or offset.
+    if (visible and len(road) == len(visible) and visible[-1][0]-visible[0][0] > 4.5
+        and visible[0][0] <= -1.05 and visible[-1][0] >= 1.05):
+      return Section(None, None)
     if not road or road[0] < 3 or road[-1] >= len(visible)-3 or len(road) != road[-1]-road[0]+1:
       return None
     a, b = visible[road[0]][0], visible[road[-1]][0]

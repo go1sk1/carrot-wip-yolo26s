@@ -10,7 +10,7 @@ the bridge must retain the installed full-field road stream. Longitudinal reques
 Confirmed inward-moving vehicle detections can request gentle pre-deceleration up to −0.5 m/s² with 0.5 m/s³ added braking slew.
 Stronger native braking wins. YOLOP can refine an existing native bend in ordinary driving, ATC and NOO.
 The controller limits the correction to the smallest of 25% of native curvature, 0.002/m and 0.15 m/s² equivalent lateral
-acceleration. Its existing slew limit remains 0.3 m/s³. Turns with both lane lines can also request a speed cap.
+acceleration. Its existing slew limit remains 0.3 m/s³. In unguided driving, bends with both lane lines can also request a speed cap.
 The assistant does not choose routes, initiate turns/lane changes, request positive acceleration or launch the vehicle.
 Releasing its cap returns acceleration to the native planner.
 
@@ -30,12 +30,25 @@ Conflicting turn directions and lane changes suppress the correction. CD210 alon
 | Visual evidence | Check | Consecutive observations |
 |---|---|---|
 | Two lane lines | Check width, center and drivable interior at three distances along the native path. | 3 |
-| Left or right line alone | Measure the perpendicular gap to that same stripe at five points through the bend. Correct a consistent narrowing or widening. | 4 |
+| Left or right line alone | Measure the perpendicular gap to the same stripe through the bend. Correct a consistent narrowing or widening. | 4 |
 | Unmarked road | Require a narrow strip with two visible road edges following an ATC or NOO turn. Abstain in open intersections. | 5 |
 
-A single stripe can guide a turn without assigning a width to the unseen part of the lane. A constant gap alone cannot establish
-the lane center and produces no extra steering. Single-line and unmarked corrections require movement at up to 35 km/h and
-stop for nearby detected traffic, pedestrians or uncertain projection.
+At a wide intersection, either stripe can guide a left or right turn without an assumed lane width or a synthetic opposite
+line. A constant gap alone cannot establish the lane center and produces no extra steering.
+
+The single-line check normally samples five points. During an ATC or NOO turn it can tolerate up to two gaps in dashed
+paint on visibly continuous, wide pavement. If one endpoint falls in a gap, it checks one additional point beyond that end.
+The same stripe must be visible at both ends of the measured span and at least once in between. Open pavement alone
+cannot supply a correction. Nearby traffic, pedestrians or uncertain projection suppress single-line and road-edge assistance.
+
+**Active ATC and NOO turns have no additional Jetson steering speed cutoff or curve speed target**, including turns with
+both lines visible. Native speed planning, independent cut-in response and speed-dependent steering limits remain in effect.
+Turn assistance requires motion. Unguided single-line assistance retains its existing 35 km/h ceiling.
+
+The active navigation source's ATC mode determines whether it requests a turn speed. Mode 1 provides steering only,
+mode 2 combines steering and speed control, and mode 3 controls speed only. Stock navigation can have separate ATC settings.
+A NOO turn instruction alone does not guarantee deceleration. Ordinary ACC uses the native speed plan. Blended mode can
+also use model-requested braking. Jetson adds no turn-only braking if neither source requests a slowdown.
 
 Repeated reads of one observation never add evidence. Steering expires 200 ms after capture. Across a polling gap, a fresh
 observation can be compared with measured geometry from the same maneuver only if both capture and receipt intervals remain

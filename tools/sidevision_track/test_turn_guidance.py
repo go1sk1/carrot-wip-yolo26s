@@ -42,6 +42,20 @@ def scene(kind, curve, sensor, drift, frame, stamp):
         road |= x > 11.
       if kind == 'blocked':
         road &= np.abs(x-10.) > .6
+  elif kind.startswith('wide_'):
+    # Full-width pavement without observable road edges. Only one guidance
+    # stripe is painted, with a break in the middle of the intersection.
+    left, right = np.abs(line+1.65) < .07, np.abs(line-1.65) < .07
+    gap = {'wide_near': 8., 'wide_middle': 10.2}.get(kind, 11.)
+    paint = (right if kind == 'wide_right' else left) & (np.abs(x-gap) > .9)
+    if kind == 'wide_switch':
+      paint = (left & (x < 10.1)) | (right & (x > 11.9))
+    if kind == 'wide_island':
+      road &= np.abs(x-11.) > .7
+    if kind == 'wide_fragment':
+      paint &= x < 10.1
+    if kind == 'wide_crosswalk':
+      paint |= np.abs(x-11.) < .35
   elif kind in ('left', 'right', 'partial', 'swap', 'extra', 'crosswalk', 'dark'):
     left, right = np.abs(line+1.65) < .07, np.abs(line-1.65) < .07
     paint = right if kind == 'right' else left
@@ -223,6 +237,102 @@ def test_interrupts_cancel_without_carrying_evidence_to_recovery(setup, mode, fa
     assert model.sidevisionTrack.lateralActive == (i == 8)
 
 
+@pytest.mark.parametrize('mode', ['atc', 'noo', 'atc_noo'])
+@pytest.mark.parametrize('sign', [-1, 1])
+@pytest.mark.parametrize('side', ['left', 'right'])
+@pytest.mark.parametrize('kph,curve', [(18., .012), (45., .012), (60., .008)])
+def test_wide_guided_turn_uses_only_visible_stripe(setup, mode, sign, side, kph, curve):
+  for i in range(4):
+    model, sm, now, _ = sample(setup, i, mode=mode, sign=sign, kind='wide_'+side, speed=kph/3.6, curve=sign*curve)
+    assert model.sidevisionTrack.lateralActive == (i == 3), model.sidevisionTrack.lateralReason
+    assert not model.sidevisionTrack.longitudinalActive
+  result = final_target(model, sm, now)
+  assert result['requestReason'] == f'{mode}_turn_{side}_line_assist'
+  assert result['applied'] and sign*result['deltaValue'] > 0.
+  assert abs(result['deltaValue'])*(kph/3.6)**2 <= .003001
+
+
+def test_dashed_guide_remains_measured_as_gap_moves_through_preview(setup):
+  bounds = [(8., 13.), (8., 12.), (7., 12.), (8., 12.)]
+  for i, kind in enumerate(('wide_left', 'wide_middle', 'wide_near', 'left')):
+    model, sm, now, _ = sample(setup, i, kind=kind)
+    estimate = setup[1].policy.steering.estimate
+    assert estimate.kind == 'left'
+    assert estimate.stripe_distances[::2] == pytest.approx(bounds[i])
+    assert model.sidevisionTrack.lateralActive == (i == 3)
+  assert final_target(model, sm, now)['applied']
+  model, sm, now, _ = sample(setup, 4, kind='open')
+  assert not final_target(model, sm, now)['applied']
+  assert setup[1].policy.corridor_count == 0
+
+
+@pytest.mark.parametrize('mode', ['native', 'atc', 'noo', 'atc_noo'])
+@pytest.mark.parametrize('sign', [-1, 1])
+def test_guided_turn_does_not_set_a_curve_speed_target(setup, mode, sign):
+  # This curve would trigger the existing unguided two-line speed request.
+  for i in range(3):
+    model, sm, now, opts = sample(setup, i, mode=mode, sign=sign, kind='both', speed=12.5)
+  for tick in (now, now+10_000_000):
+    setup[1].update(model, sm, True, tick, **opts)
+    assert final_target(model, sm, tick)['applied']
+    assert model.sidevisionTrack.longitudinalActive == (mode == 'native')
+    value, used = LongitudinalAssist().apply(1., model, sm['carState'], tick, active=True, healthy=True, dt=.05)
+    assert used == (mode == 'native')
+    if used:
+      assert value < 0.
+    else:
+      assert value == 1.
+
+
+@pytest.mark.parametrize('mode', ['atc', 'noo', 'atc_noo'])
+def test_guided_turn_keeps_confirmed_cutin_independent_of_curve_speed(setup, mode):
+  for i in range(3):
+    model, sm, now, _ = sample(setup, i, mode=mode, kind='both', speed=12.5, curve=-.009, y=1.95-.22*i)
+  assert final_target(model, sm, now)['applied']
+  assert model.sidevisionTrack.reason == 'confirmed_cutin'
+  value, used = LongitudinalAssist().apply(1., model, sm['carState'], now, active=True, healthy=True, dt=.05)
+  assert used and value < 0.
+
+
+@pytest.mark.parametrize('mode', ['atc', 'noo', 'atc_noo'])
+@pytest.mark.parametrize('kind', ['left', 'right', 'unmarked'])
+def test_guided_turn_crosses_former_speed_threshold_without_rearming(setup, mode, kind):
+  for i, kph in enumerate((32., 34., 35., 36., 38., 45.)):
+    model, sm, now, opts = sample(setup, i, kind=kind, mode=mode, speed=kph/3.6)
+    expected = i >= (4 if kind == 'unmarked' else 3)
+    assert model.sidevisionTrack.lateralActive == expected, model.sidevisionTrack.lateralReason
+    assert not model.sidevisionTrack.longitudinalActive
+    setup[1].update(model, sm, True, now+10_000_000, **opts)
+    assert model.sidevisionTrack.lateralActive == expected
+  assert final_target(model, sm, now+10_000_000)['applied']
+  assert abs(model.sidevisionTrack.curvatureDelta)*sm['carState'].vEgo**2 <= .150001
+
+
+@pytest.mark.parametrize('kind', ['open', 'wide_fragment', 'wide_switch', 'wide_island', 'wide_crosswalk'])
+@pytest.mark.parametrize('speed', [5., 12.5])
+def test_open_intersection_requires_consistent_paint(setup, kind, speed):
+  for i in range(6):
+    model, _, _, _ = sample(setup, i, mode='atc_noo', kind=kind, speed=speed)
+    assert not model.sidevisionTrack.lateralActive
+
+
+@pytest.mark.parametrize('fault', ['driver', 'change', 'blinker', 'conflict', 'map', 'pedestrian', 'car'])
+def test_interruption_stops_active_single_line_guidance_at_speed(setup, fault):
+  for i in range(4):
+    model, sm, now, _ = sample(setup, i, kind='wide_left', mode='atc_noo', speed=12.5)
+  assert final_target(model, sm, now)['applied']
+  model, sm, now, _ = sample(setup, 4, kind='wide_left', mode='atc_noo', speed=12.5,
+                              fault=fault, y=0. if fault in ('pedestrian', 'car') else None)
+  assert not final_target(model, sm, now)['applied']
+  assert setup[1].policy.corridor_count == 0
+
+
+def test_ordinary_single_line_keeps_previous_speed_policy(setup):
+  for i in range(5):
+    model, _, _, _ = sample(setup, i, mode='native', kind='left', speed=12.)
+    assert not model.sidevisionTrack.lateralActive
+
+
 @pytest.mark.parametrize('kind', ['open', 'split', 'blocked', 'swap', 'extra', 'crosswalk', 'dark'])
 def test_ambiguous_surface_or_unreliable_paint_cannot_authorize_a_turn(setup, kind):
   for i in range(6):
@@ -231,9 +341,9 @@ def test_ambiguous_surface_or_unreliable_paint_cannot_authorize_a_turn(setup, ki
 
 
 @pytest.mark.parametrize('kind', ['left', 'unmarked'])
-@pytest.mark.parametrize('fault', ['pedestrian', 'car', 'speed', 'stationary'])
-def test_weak_evidence_suppressed_for_traffic_or_speed(setup, kind, fault):
-  speed = {'speed': 12., 'stationary': 0.}.get(fault, 5.)
+@pytest.mark.parametrize('fault', ['pedestrian', 'car', 'stationary'])
+def test_weak_evidence_suppressed_for_traffic_or_standstill(setup, kind, fault):
+  speed = 0. if fault == 'stationary' else 5.
   for i in range(6):
     model, _, _, _ = sample(setup, i, kind=kind, fault=fault, speed=speed,
                              y=0. if fault in ('pedestrian', 'car') else None)
@@ -315,12 +425,13 @@ def test_row_projection_matches_full_calibrated_projection(sensor):
 
 
 @pytest.mark.parametrize('interrupt', ['none', 'driver', 'desire', 'change', 'route', 'gap', 'receipt'])
-def test_poll_gap_is_never_a_new_visual_observation(setup, interrupt):
+@pytest.mark.parametrize('speed', [5., 12.5])
+def test_poll_gap_is_never_a_new_visual_observation(setup, interrupt, speed):
   # 20 Hz model polls, 6.7 Hz camera deliveries, 130 ms processing latency.
   for i in range(4):
     n = i+1 if i == 3 and interrupt == 'gap' else i
     model, sm, now, opts = sample(setup, n, interval_ms=150, age_ms=190 if i == 3 and interrupt == 'receipt' else 130,
-                                 mode='atc_noo', route=55 if i == 3 and interrupt == 'route' else 44)
+                                 mode='atc_noo', speed=speed, route=55 if i == 3 and interrupt == 'route' else 44)
     if i == 3:
       assert model.sidevisionTrack.lateralActive == (interrupt == 'none')
       break

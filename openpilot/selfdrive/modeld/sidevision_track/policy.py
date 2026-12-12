@@ -168,8 +168,11 @@ class TrackPolicy:
         decision.lateral_reason = 'invalid_visual_path'
       if decision.curvature_delta:
         decision.reason = decision.lateral_reason
-      # New shallow-bend and unmarked steering modes do not authorize extra braking.
-      if decision.curvature_delta and abs(base) >= .003 and self.steering.estimate.kind == 'lane':
+      # Leave ATC/NOO turn speed to the native planner. The existing two-line
+      # curve request is for unguided driving only. Cut-ins remain independent.
+      guidance = context.get('guidance')
+      if (decision.curvature_delta and abs(base) >= .003 and self.steering.estimate.kind == 'lane'
+          and (guidance is None or not guidance.direction)):
         target_speed = math.sqrt(1. / max(abs(base+decision.curvature_delta), 1e-6))
         if target_speed < context['speed']:
           decision.acceleration_limit = max(-MAX_DECEL, min(0., target_speed-context['speed']))

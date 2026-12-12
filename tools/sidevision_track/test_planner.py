@@ -31,15 +31,10 @@ def planner_functions(now):
   return namespace
 
 
-@pytest.mark.parametrize('mode', ('acc', 'blended'))
-@pytest.mark.parametrize('stronger_braking', (False, True))
-def test_real_mode_pipeline_cannot_erase_yolo_cap_or_weaken_native_braking(track_runtime, mode, stronger_braking):  # noqa: F811 -- shared pytest fixture
-  for i in range(4):
-    model, sm, now, _ = cycle(track_runtime, i, object_y=2.5-i*.2)
-  assert model.sidevisionTrack.longitudinalActive
+def planner_setup(model, sm, now, mode):
   sm['modelV2'] = model
   cs = sm['carState']
-  cs.vCruise, cs.vCluRatio = 18., 1.
+  cs.vCruise, cs.vCluRatio = cs.vEgo*3.6, 1.
   sm['selfdriveState'].experimentalMode = mode == 'blended'
   sm['selfdriveState'].personality = 1
   sm['carControl'].orientationNED = []
@@ -52,11 +47,48 @@ def test_real_mode_pipeline_cannot_erase_yolo_cap_or_weaken_native_braking(track
     output_should_stop=False, lead_preview=0., tesla_traffic_decision=None,
     sidevision_track=LongitudinalAssist(), coasting_target=0.,
     coasting=SimpleNamespace(reset=lambda: None), params=SimpleNamespace(get_float=lambda *args: 0.),
-    v_desired_filter=SimpleNamespace(x=5., update=lambda value: value),
+    v_desired_filter=SimpleNamespace(x=cs.vEgo, update=lambda value: value),
     parse_model=lambda *args: (0., 0., 0., 0., 1.), update_lead_tracks=lambda *args: (0, 0),
-    mpc=SimpleNamespace(source='cruise', v_solution=np.full(33, 5.), a_solution=np.zeros(33), j_solution=np.zeros(32),
+    mpc=SimpleNamespace(source='cruise', v_solution=np.full(33, cs.vEgo), a_solution=np.zeros(33), j_solution=np.zeros(32),
       crash_cnt=0, set_accel_limits=lambda *args: None, set_cur_state=lambda *args: None, update=lambda *args, **kwargs: None))
   planner.apply_sidevision_track = MethodType(ns['apply_sidevision_track'], planner)
+  planner.update_coasting = lambda *args: None
+  planner.apply_signal_stop_prepare = lambda *args: None
+  planner.apply_signal_start_guard = lambda *args: None
+  carrot = SimpleNamespace(update=lambda *args: cs.vCruise, mode=mode, soft_hold_active=False, get_carrot_accel=lambda *args: 2.,
+    leadAccelResponse=0, lane_change_active=False, jerk_factor=1., aChangeCostStarting=1., myDrivingMode=1)
+  return planner, carrot, ns
+
+
+@pytest.mark.parametrize('guidance', ['atc', 'noo', 'atc_noo'])
+@pytest.mark.parametrize('mode,mpc,model_accel,expected', [
+  ('acc', -1., .5, -1.), ('blended', -1., .5, -1.),
+  ('acc', .5, -1.5, .5), ('blended', .5, -1.5, -1.5),
+])
+def test_guided_steering_preserves_native_longitudinal_selection(track_runtime, guidance, mode, mpc, model_accel, expected):  # noqa: F811
+  from test_turn_guidance import sample
+  for i in range(3):
+    model, sm, now, _ = sample(track_runtime, i, mode=guidance, kind='both', speed=12.5)
+  assert model.sidevisionTrack.lateralActive and not model.sidevisionTrack.longitudinalActive
+  model.action.desiredAcceleration = model_accel
+  planner, carrot, ns = planner_setup(model, sm, now, mode)
+  # Feed known targets to the real mode selector. A navigation command alone
+  # cannot force a slowdown when the selected native plan does not request it.
+  ns['get_accel_from_plan'] = lambda *args, **kwargs: (mpc, False, 12.5, 12.5)
+  ns['update'](planner, sm, carrot)
+  report = planner.sidevision_track.application.value
+  assert not report['requested'] and not report['applied']
+  assert report['nativeValue'] == report['finalValue'] == planner.output_a_target == pytest.approx(expected)
+
+
+@pytest.mark.parametrize('mode', ('acc', 'blended'))
+@pytest.mark.parametrize('stronger_braking', (False, True))
+def test_real_mode_pipeline_cannot_erase_yolo_cap_or_weaken_native_braking(track_runtime, mode, stronger_braking):  # noqa: F811 -- shared pytest fixture
+  for i in range(4):
+    model, sm, now, _ = cycle(track_runtime, i, object_y=2.5-i*.2)
+  assert model.sidevisionTrack.longitudinalActive
+  cs = sm['carState']
+  planner, carrot, ns = planner_setup(model, sm, now, mode)
 
   def coasting(*args):
     planner.coasting_target = 1.
@@ -68,10 +100,7 @@ def test_real_mode_pipeline_cannot_erase_yolo_cap_or_weaken_native_braking(track
       planner.output_should_stop = True
 
   planner.update_coasting = coasting
-  planner.apply_signal_stop_prepare = lambda *args: None
   planner.apply_signal_start_guard = signal_guard
-  carrot = SimpleNamespace(update=lambda *args: 18., mode=mode, soft_hold_active=False, get_carrot_accel=lambda *args: 2.,
-    leadAccelResponse=0, lane_change_active=False, jerk_factor=1., aChangeCostStarting=1., myDrivingMode=1)
   ns['update'](planner, sm, carrot)
   assert planner.output_a_target == pytest.approx(-3. if stronger_braking else -.025)
   if stronger_braking:
