@@ -1,0 +1,601 @@
+{
+  "created_utc": "2026-12-12T06:32:27.310481+00:00",
+  "diagnostics": {
+    "comma": {
+      "carrot_vision_active": true,
+      "carrot_vision_enabled": 1,
+      "checked_at": 264.092344795,
+      "driving_model": "[redacted]",
+      "is_offroad": false,
+      "is_onroad": true,
+      "link_active": false,
+      "link_fresh": true,
+      "link_state": "updating",
+      "model_ok": true,
+      "offroad_for_s": null,
+      "offroad_observations": 0,
+      "vipc_streams": [
+        0,
+        1,
+        2
+      ],
+      "webrtcd_port_open": true
+    },
+    "cooperative_enabled": true,
+    "cooperative_prepared": true,
+    "counts": {
+      "control_queue_dropped": null,
+      "gpu_deferred": 0,
+      "processed": 0,
+      "received": 0,
+      "reconnections": 20,
+      "recording_errors": null,
+      "stale_dropped": 0,
+      "stream_requests": 21
+    },
+    "details_age_ms": 0,
+    "hardware": {
+      "cpu_percent": 2.3,
+      "gpu_percent": 0.0,
+      "gpu_source": "/sys/devices/platform/17000000.gpu/load",
+      "ram_percent": 24.5,
+      "ram_total_bytes": 7990009856,
+      "ram_used_bytes": 1956532224,
+      "sampled_monotonic_s": 264.506492369,
+      "temperature_basis": "maximum CPU/GPU/SoC junction zone",
+      "temperature_c": 42.9
+    },
+    "last_connection_error": {
+      "elapsed_s": 242.357,
+      "reason": "No camera frames after negotiation",
+      "type": "TimeoutError"
+    },
+    "last_gpu_deferred": null,
+    "memory_events": {
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0
+    },
+    "message": "No camera frames after negotiation",
+    "observer_pid": 1496,
+    "periodic_capture": {
+      "error": null,
+      "interval_s": 300,
+      "last_saved_utc_s": 1756221800.5836427,
+      "snapshot_sha256": "1f235ed2b804aee2ba4fc69e7d0635e9ea2979a336cf1844de1ac26d67c6e0f0",
+      "state": "submitted_to_diagnostic_collector"
+    },
+    "pipeline": {
+      "browser_delivery_ms": "reported in viewing browser",
+      "camera_preview": {
+        "encode_ms": null,
+        "encoded": 0,
+        "errors": 0,
+        "receive_to_preview_ms": null,
+        "received": 0,
+        "replaced": 0
+      },
+      "camera_to_receive_ms": null,
+      "last_camera_age_ms": null,
+      "perception_processing": {
+        "median_ms": null,
+        "p95_ms": null,
+        "samples": 0
+      },
+      "receive_to_result": {
+        "median_ms": null,
+        "p95_ms": null,
+        "samples": 0
+      }
+    },
+    "preparation_error": null,
+    "prepare_attempts": 0,
+    "prepare_last_deferred": null,
+    "raw_schedule": {
+      "age_ms": 241541,
+      "enabled": true,
+      "file_state": "readable",
+      "frames": 0,
+      "identity_matches": true,
+      "lock_exists": true,
+      "owner_alive": true
+    },
+    "read_only": true,
+    "recent_service_events": [],
+    "recent_transitions": [
+      {
+        "elapsed_s": 200.401,
+        "reason": "",
+        "state": "connecting"
+      },
+      {
+        "elapsed_s": 200.492,
+        "reason": "",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 208.515,
+        "reason": "No camera frames after negotiation",
+        "state": "connection_waiting"
+      },
+      {
+        "elapsed_s": 211.703,
+        "reason": "",
+        "state": "connecting"
+      },
+      {
+        "elapsed_s": 211.792,
+        "reason": "",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 219.829,
+        "reason": "No camera frames after negotiation",
+        "state": "connection_waiting"
+      },
+      {
+        "elapsed_s": 222.977,
+        "reason": "",
+        "state": "connecting"
+      },
+      {
+        "elapsed_s": 223.078,
+        "reason": "",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 231.152,
+        "reason": "No camera frames after negotiation",
+        "state": "connection_waiting"
+      },
+      {
+        "elapsed_s": 234.264,
+        "reason": "",
+        "state": "connecting"
+      },
+      {
+        "elapsed_s": 234.329,
+        "reason": "",
+        "state": "camera_waiting"
+      },
+      {
+        "elapsed_s": 242.357,
+        "reason": "No camera frames after negotiation",
+        "state": "connection_waiting"
+      }
+    ],
+    "resident": {
+      "control_max_fps": 10,
+      "early_observation_supported": true,
+      "enabled": true,
+      "error": null,
+      "expected_revision": "2026.12.12.6",
+      "message": "",
+      "restart_required": false,
+      "running_revision": "2026.12.12.6",
+      "worker_pid": 1443
+    },
+    "scheduler": {
+      "age_ms": 241541,
+      "busy": false,
+      "enabled": true,
+      "frames": 0,
+      "last_wait_ms": 0,
+      "max_wait_ms": 0,
+      "present": true,
+      "timeouts": 0
+    },
+    "schema": "sidevision-viewer-diagnostics-v1",
+    "service": {
+      "ActiveState": "active",
+      "ExecMainCode": "0",
+      "ExecMainStatus": "0",
+      "MainPID": "1494",
+      "MemoryCurrent": "167071744",
+      "MemoryHigh": "805306368",
+      "MemoryMax": "1258291200",
+      "NRestarts": "0",
+      "Result": "success",
+      "SubState": "running",
+      "available": true
+    },
+    "state": "connection_waiting",
+    "track": {
+      "application": {
+        "armed": false,
+        "available": true,
+        "input": {
+          "fresh": false,
+          "freshness_limit_ms": 200,
+          "reason": "session_not_armed",
+          "source_age_ms": null
+        },
+        "lateral": {
+          "age_ms": 168.49532400000953,
+          "fresh": true,
+          "published_mono_ns": 291930947867,
+          "sample": {
+            "applied": false,
+            "appliedSampleCount": 0,
+            "appliedSeconds": 0.0,
+            "decisionMonoTime": 291890538812,
+            "deltaValue": 0.0,
+            "finalValue": 0.0013390543643215722,
+            "formatVersion": 1,
+            "lateralAccelerationDelta": 0.0,
+            "modelFrameId": 4712,
+            "modelTimestampNs": 291830623540,
+            "nativeControlActive": true,
+            "nativeValue": 0.0013390543643215722,
+            "observedSeconds": 0.0,
+            "peakAbsDelta": 0.0,
+            "reason": "session_not_armed",
+            "requestReason": "session_not_armed",
+            "requested": false,
+            "requestedValue": 0.0,
+            "sampleCount": 0,
+            "sampleMonoTime": 291929585092,
+            "scope": "lateral_target_after_curvature_limit",
+            "sessionId": "",
+            "sourceFrameId": 0,
+            "sourceHealthy": true,
+            "sourceTimestampNs": 0,
+            "speedMps": 4.4669365882873535,
+            "summarySessionId": "",
+            "valid": true
+          }
+        },
+        "longitudinal": {
+          "age_ms": 202.24033900000956,
+          "fresh": true,
+          "published_mono_ns": 291895995067,
+          "sample": {
+            "applied": false,
+            "appliedSampleCount": 0,
+            "appliedSeconds": 0.0,
+            "decisionMonoTime": 291890538812,
+            "deltaValue": 0.0,
+            "finalValue": 0.13891392445857065,
+            "formatVersion": 1,
+            "lateralAccelerationDelta": 0.0,
+            "modelFrameId": 4712,
+            "modelTimestampNs": 291830623540,
+            "nativeControlActive": false,
+            "nativeValue": 0.13891392445857065,
+            "observedSeconds": 0.0,
+            "peakAbsDelta": 0.0,
+            "reason": "session_not_armed",
+            "requestReason": "session_not_armed",
+            "requested": false,
+            "requestedValue": 0.0,
+            "sampleCount": 0,
+            "sampleMonoTime": 291895840077,
+            "scope": "longitudinal_target",
+            "sessionId": "",
+            "sourceFrameId": 0,
+            "sourceHealthy": true,
+            "sourceTimestampNs": 0,
+            "speedMps": 4.470071315765381,
+            "summarySessionId": "",
+            "valid": true
+          }
+        },
+        "physical_effect_attributed": false,
+        "schema": "sidevision-control-application-v1",
+        "scope": "control_targets",
+        "session_id": null,
+        "vehicle": {
+          "aEgo": -0.23732607066631317,
+          "age_ms": 165.09002800000954,
+          "fresh": true,
+          "mono_ns": 291932990388,
+          "steeringAngleDeg": -0.10000000149011612,
+          "vEgo": 4.464097023010254,
+          "valid": true
+        }
+      },
+      "armed": false,
+      "automatic": {
+        "enabled": true,
+        "error": "",
+        "phase": "waiting_stationary_disengaged"
+      },
+      "connected": true,
+      "control_request": false,
+      "error": "",
+      "expires_in_s": 0.0,
+      "ingress_reason": "session_not_armed",
+      "last_delivery": null,
+      "lateral_request": false,
+      "latest_request": null,
+      "log_errors": 0,
+      "longitudinal_request": false,
+      "manual_session": false,
+      "paired": true,
+      "queue_dropped": 0,
+      "recent_deliveries": [],
+      "rejected": 0,
+      "rejection_reasons": {},
+      "sent": 0,
+      "session_id": null,
+      "source_age_ms": null,
+      "supported": true
+    },
+    "trial_capture": {
+      "enabled": false,
+      "reason": null
+    },
+    "uptime_s": 242.6,
+    "video_connection": {
+      "boundary_frames": 0,
+      "checked_at": 264.066648424,
+      "connection": "connected",
+      "frame_delivery": "rtp_frame_end",
+      "ice": "completed",
+      "marker_frames": 0,
+      "packets_lost": 0,
+      "packets_received": 0
+    },
+    "viewer_revision": "2026.12.12.6",
+    "wait_code": "connection_waiting"
+  },
+  "driving_model_trials": {
+    "completed_packages": 55,
+    "omitted": [],
+    "raw_video_and_rlog_included": false,
+    "records": [
+      {
+        "file": "20261212T022741-86fde5f056604020aa3ad9ea05f15781.zip",
+        "manifest": {
+          "confirmed_false_positive": false,
+          "control_enabled": false,
+          "created_utc": "2026-12-12T02:27:42.081250+00:00",
+          "frames": 50,
+          "human_review_required": true,
+          "log_kind": "received compact-state JSONL, not a complete rlog",
+          "perception": {
+            "camera": "road",
+            "created_utc": "2025-08-26T15:23:20.276334+00:00",
+            "endpoint": "http://192.168.60.1:7000",
+            "engine_sha256": "f212e559e77425b249dc67038d6b032343ecc179094eaf49eed6329d106f8193",
+            "gpu_policy": "cooperative-primary-priority",
+            "max_fps": 0.0,
+            "metadata_sha256": "e6b0215a451bd59f46d8c39aecd36b2247d7b2d70023ccf8f4ab26f577f0f09c",
+            "observation_only": true,
+            "observer_source_sha256": "8000932193e2c39379561be8f7928efd305afc9abebc826ffa2bf5bf45610f75",
+            "profile_sha256": "e903a3a0246a67e53be2abfa0a11746fc3caddc26c0820da3f2669a69b4bd947",
+            "protocol_source_sha256": "139e065aaaf8e523670811ca9f82a12d82a93731ec954aeaa072c9a859fe342b",
+            "research_capture_schema": "sidevision-frozen-perception-164-v1",
+            "research_sampling": "Normal reference every 5 minutes and driver-input context; not automatic error labels",
+            "review_rules_sha256": "eb085a5fbac57194b9b37624f53e8ca477ea0b9b0a39a402ecb8952499a2fb2a",
+            "road_engine_sha256": "0507faa5f9edc8c6a90488f1fd52c94ff72dac886870c4de130cb68f9df7434b",
+            "runtime_versions": {
+              "aiohttp": "3.13.2",
+              "aiortc": "1.15.0",
+              "av": "17.0.0",
+              "cryptography": "46.0.7",
+              "pyopenssl": "25.3.0"
+            },
+            "schema": "sidevision-live-v1",
+            "simulation": false,
+            "state_note": "compact state omits cereal valid/alive/logMonoTime; display evidence only",
+            "timing_note": "receive-to-result is Jetson local time; not camera-to-result latency"
+          },
+          "reasons": [
+            {
+              "code": "brief_object_flash",
+              "time_s": 1168.365650392
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1168.566380899
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1169.00203213
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1169.209472695
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1170.208820715
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1170.410218082
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1170.610566318
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1171.237734965
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1171.410248195
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1171.863056367
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1172.26661251
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1172.466849334
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1172.866109979
+            }
+          ],
+          "recording_mode": "events",
+          "route_id": "0000008e--2a74926a56",
+          "sample_kind": "review_candidate",
+          "schema": "sidevision-review-event-v1",
+          "session": "ea426d939a4a4b41a314a1cdef56db4c",
+          "source_segments": [
+            18,
+            19
+          ],
+          "truncated_post_roll": false
+        },
+        "manifest_file_count": 151,
+        "manifest_sha256": "717b142749a4ec7f7199c60887026a5eda503ccae7927acd293e9526c5ca1766",
+        "observations": [],
+        "read_error": "시험 기록을 읽지 못했거나 크기 제한을 초과했습니다."
+      },
+      {
+        "file": "20261212T022716-5360c2b12f9d45e389c649256fb1699b.zip",
+        "manifest": {
+          "confirmed_false_positive": false,
+          "control_enabled": false,
+          "created_utc": "2026-12-12T02:27:16.934675+00:00",
+          "frames": 50,
+          "human_review_required": true,
+          "log_kind": "received compact-state JSONL, not a complete rlog",
+          "perception": {
+            "camera": "road",
+            "created_utc": "2025-08-26T15:23:20.276334+00:00",
+            "endpoint": "http://192.168.60.1:7000",
+            "engine_sha256": "f212e559e77425b249dc67038d6b032343ecc179094eaf49eed6329d106f8193",
+            "gpu_policy": "cooperative-primary-priority",
+            "max_fps": 0.0,
+            "metadata_sha256": "e6b0215a451bd59f46d8c39aecd36b2247d7b2d70023ccf8f4ab26f577f0f09c",
+            "observation_only": true,
+            "observer_source_sha256": "8000932193e2c39379561be8f7928efd305afc9abebc826ffa2bf5bf45610f75",
+            "profile_sha256": "e903a3a0246a67e53be2abfa0a11746fc3caddc26c0820da3f2669a69b4bd947",
+            "protocol_source_sha256": "139e065aaaf8e523670811ca9f82a12d82a93731ec954aeaa072c9a859fe342b",
+            "research_capture_schema": "sidevision-frozen-perception-164-v1",
+            "research_sampling": "Normal reference every 5 minutes and driver-input context; not automatic error labels",
+            "review_rules_sha256": "eb085a5fbac57194b9b37624f53e8ca477ea0b9b0a39a402ecb8952499a2fb2a",
+            "road_engine_sha256": "0507faa5f9edc8c6a90488f1fd52c94ff72dac886870c4de130cb68f9df7434b",
+            "runtime_versions": {
+              "aiohttp": "3.13.2",
+              "aiortc": "1.15.0",
+              "av": "17.0.0",
+              "cryptography": "46.0.7",
+              "pyopenssl": "25.3.0"
+            },
+            "schema": "sidevision-live-v1",
+            "simulation": false,
+            "state_note": "compact state omits cereal valid/alive/logMonoTime; display evidence only",
+            "timing_note": "receive-to-result is Jetson local time; not camera-to-result latency"
+          },
+          "reasons": [
+            {
+              "code": "brief_object_flash",
+              "time_s": 1143.208776178
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1144.264985734
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1146.070804262
+            },
+            {
+              "code": "vehicle_class_duplicate",
+              "time_s": 1146.467032182
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1146.660021548
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1147.31571153
+            },
+            {
+              "code": "brief_object_flash",
+              "time_s": 1147.907848578
+            }
+          ],
+          "recording_mode": "events",
+          "route_id": "0000008e--2a74926a56",
+          "sample_kind": "review_candidate",
+          "schema": "sidevision-review-event-v1",
+          "session": "ea426d939a4a4b41a314a1cdef56db4c",
+          "source_segments": [
+            18
+          ],
+          "truncated_post_roll": false
+        },
+        "manifest_file_count": 151,
+        "manifest_sha256": "50ac61cd5f785ce6b2080e536d259351ed376b781c035f5648014e4413e70091",
+        "observations": [],
+        "read_error": "시험 기록을 읽지 못했거나 크기 제한을 초과했습니다."
+      },
+      {
+        "file": "20261212T022650-8fae8a8d2d3d4cdf9ec604546af4271f.zip",
+        "manifest": {
+          "confirmed_false_positive": false,
+          "control_enabled": false,
+          "created_utc": "2026-12-12T02:26:51.237267+00:00",
+          "frames": 50,
+          "human_review_required": true,
+          "log_kind": "received compact-state JSONL, not a complete rlog",
+          "perception": {
+            "camera": "road",
+            "created_utc": "2025-08-26T15:23:20.276334+00:00",
+            "endpoint": "http://192.168.60.1:7000",
+            "engine_sha256": "f212e559e77425b249dc67038d6b032343ecc179094eaf49eed6329d106f8193",
+            "gpu_policy": "cooperative-primary-priority",
+            "max_fps": 0.0,
+            "metadata_sha256": "e6b0215a451bd59f46d8c39aecd36b2247d7b2d70023ccf8f4ab26f577f0f09c",
+            "observation_only": true,
+            "observer_source_sha256": "8000932193e2c39379561be8f7928efd305afc9abebc826ffa2bf5bf45610f75",
+            "profile_sha256": "e903a3a0246a67e53be2abfa0a11746fc3caddc26c0820da3f2669a69b4bd947",
+            "protocol_source_sha256": "139e065aaaf8e523670811ca9f82a12d82a93731ec954aeaa072c9a859fe342b",
+            "research_capture_schema": "sidevision-frozen-perception-164-v1",
+            "research_sampling": "Normal reference every 5 minutes and driver-input context; not automatic error labels",
+            "review_rules_sha256": "eb085a5fbac57194b9b37624f53e8ca477ea0b9b0a39a402ecb8952499a2fb2a",
+            "road_engine_sha256": "0507faa5f9edc8c6a90488f1fd52c94ff72dac886870c4de130cb68f9df7434b",
+            "runtime_versions": {
+              "aiohttp": "3.13.2",
+              "aiortc": "1.15.0",
+              "av": "17.0.0",
+              "cryptography": "46.0.7",
+              "pyopenssl": "25.3.0"
+            },
+            "schema": "sidevision-live-v1",
+            "simulation": false,
+            "state_note": "compact state omits cereal valid/alive/logMonoTime; display evidence only",
+            "timing_note": "receive-to-result is Jetson local time; not camera-to-result latency"
+          },
+          "reasons": [
+            {
+              "code": "brief_object_flash",
+              "time_s": 1117.511329771
+            }
+          ],
+          "recording_mode": "events",
+          "route_id": "0000008e--2a74926a56",
+          "sample_kind": "review_candidate",
+          "schema": "sidevision-review-event-v1",
+          "session": "ea426d939a4a4b41a314a1cdef56db4c",
+          "source_segments": [
+            18
+          ],
+          "truncated_post_roll": false
+        },
+        "manifest_file_count": 151,
+        "manifest_sha256": "5020df5c008a3721c5081faa184c1dcfe477c4d849285761a4ca292adf2faef7",
+        "observations": [],
+        "read_error": "시험 기록을 읽지 못했거나 크기 제한을 초과했습니다."
+      }
+    ],
+    "scope": "latest 3 completed ZIPs; last 20 observations each; summaries <=8 KiB; scan <=8 MiB per member"
+  },
+  "redaction": "credentials and named GPS/device identifiers removed; lists limited to 100 items",
+  "request_id": "0e0fdfe0569652befe4d0f7ddbd1d702",
+  "schema": "sidevision-github-diagnostics-v1"
+}
