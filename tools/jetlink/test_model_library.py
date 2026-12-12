@@ -19,14 +19,14 @@ def store(monkeypatch, tmp_path):
 
 
 def test_selection_waits_for_real_reboot_and_recovers_corrupt_settings(store, monkeypatch):
-  assert C.freeze_boot() == 'n16'
+  assert C.freeze_boot() == 'cd210-research'
   C.select('flip-flop')
   assert C.preferences()['selected'] == 'flip-flop'
-  assert C.freeze_boot() == C.effective_id() == 'n16'
+  assert C.freeze_boot() == C.effective_id() == 'cd210-research'
   monkeypatch.setattr(C, 'boot_id', lambda: 'boot-two')
   assert C.freeze_boot() == C.effective_id() == 'flip-flop'
-  (store / 'selection.json').write_text('{invalid')
-  assert C.preferences()['selected'] == 'n16'
+  (store / C.PREFERENCE_FILE).write_text('{invalid')
+  assert C.preferences()['selected'] == 'cd210-research'
   assert C.effective_id() == 'flip-flop'
 
 
@@ -34,11 +34,11 @@ def test_selection_waits_for_real_reboot_and_recovers_corrupt_settings(store, mo
 def test_only_reviewed_models_selectable(store, key):
   with pytest.raises(ValueError):
     C.select(key)
-  assert not (store / 'selection.json').exists()
+  assert not (store / C.PREFERENCE_FILE).exists()
 
 
 def test_official_inputs_and_retired_legacy_alias():
-  assert set(C.available()) == {'n16', 'flip-flop', 'light-speed', 'light-speed-2'}
+  assert set(C.available()) == {'cd210-research', 'n16', 'flip-flop', 'light-speed', 'light-speed-2'}
   assert C.catalog()['md-v3']['retired']
   assert C.noo('n16')
   assert not C.noo('md-v3') and not C.noo('flip-flop') and not C.noo('light-speed') and not C.noo('light-speed-2')
@@ -51,10 +51,13 @@ def test_official_inputs_and_retired_legacy_alias():
   for key in C.catalog():
     spec = ModelSpec.from_dict(C.model_spec(key))
     assert validate_model_spec(spec) is spec
-    assert model_name(spec) == ('N16 Nav (96244b1f)' if key == 'n16' else 'Light speed 2 (ea2f516f)' if key == 'light-speed-2' else 'Light speed (f22b8b34)' if key == 'light-speed' else 'Flip Flop (1365126a)')
+    names = {'n16': 'N16 Nav (96244b1f)', 'light-speed-2': 'Light speed 2 (ea2f516f)',
+             'light-speed': 'Light speed (f22b8b34)', 'cd210-research': 'CD210 · Jetson research (6a7d09ad)'}
+    assert model_name(spec) == names.get(key, 'Flip Flop (1365126a)')
   from openpilot.selfdrive.modeld.generic_model_runtime import model_metadata
 
-  for key, fixture in [('md-v3', 'md_v3_metadata.json'), ('flip-flop', 'flip_flop_metadata.json'), ('light-speed', 'light_speed_metadata.json'), ('light-speed-2', 'light_speed_2_metadata.json')]:
+  for key, fixture in [('md-v3', 'md_v3_metadata.json'), ('flip-flop', 'flip_flop_metadata.json'),
+                       ('light-speed', 'light_speed_metadata.json'), ('light-speed-2', 'light_speed_2_metadata.json')]:
     raw = json.loads((C.ROOT / 'openpilot/selfdrive/modeld/tests/fixtures' / fixture).read_text())
     checkpoint, slices, states, count = model_metadata(raw)
     expected = C.model_spec(key)
@@ -64,7 +67,26 @@ def test_official_inputs_and_retired_legacy_alias():
     assert 'nav_map' not in raw['input_specs']
 
 
-def test_delete_protects_boot_pending_and_active_but_removes_unused(store):
+@pytest.fixture
+def removable_alias(monkeypatch):
+  # Simulate a normal curated retirement. The real MD v3 is always retained
+  # for rollback in this branch, even when its eGPU artifact is unused.
+  models = C.catalog()
+  models['md-v3'].pop('research_excluded')
+  monkeypatch.setattr(C, 'catalog', lambda: models)
+
+
+def test_research_rollback_and_shared_onnx_are_never_deleted(store):
+  C.freeze_boot()
+  C.select('flip-flop')
+  with pytest.raises(ValueError, match='protected'):
+    library._remove_cache('md-v3')
+  assert library.reconcile_retired(SimpleNamespace(get_bool=lambda key: key == 'IsOffroad')) == []
+  assert not (store / C.DELETE_QUEUE_FILE).exists()
+
+
+def test_delete_protects_boot_pending_and_active_but_removes_unused(store, removable_alias):
+  C.select('n16')
   C.freeze_boot()
   C.select('flip-flop')
   for key in ('n16', 'flip-flop'):
@@ -81,7 +103,7 @@ def test_delete_protects_boot_pending_and_active_but_removes_unused(store):
   assert not any(path.exists() for path in files)
   assert other.read_text() == 'keep'
   assert 'hidden' not in C.preferences()
-  assert C.read_json(store / 'jetson-delete.json')['models'] == ['md-v3']
+  assert C.read_json(store / C.DELETE_QUEUE_FILE)['models'] == ['md-v3']
   assert 'md-v3' not in C.available()
   C.atomic_json(store / 'state.json', {'active': C.catalog()['md-v3']['egpu']})
   with pytest.raises(ValueError):
@@ -106,12 +128,14 @@ def test_host_deletes_only_unused_identity_and_rejects_inflight(store):
 
   cache = EngineCache(store, SimpleNamespace(tag=lambda: 'test', suffix='.plan'))
   n16, md = C.model_spec('n16')['sha256'], C.model_spec('md-v3')['sha256']
-  for sha in (n16, md):
+  unused = C.model_spec('light-speed')['sha256']
+  for sha in (n16, md, unused):
     for path in (cache.model_path(sha), cache.entry(sha).path, cache.entry(sha).meta_path):
       path.write_bytes(b'123')
   host = SimpleNamespace(lock=threading.Lock(), cache=cache, job=None, loaded=SimpleNamespace(sha256=n16))
-  result = wire.host_request(host, {'delete': [n16, md]}, C.ROOT)
-  assert result['deleted'] == [md] and result['models'][n16] == 9 and result['models'][md] == 0
+  result = wire.host_request(host, {'delete': [n16, md, unused]}, C.ROOT)
+  assert result['deleted'] == [unused] and result['models'][unused] == 0
+  assert result['models'][n16] == result['models'][md] == 9
   with pytest.raises(ValueError):
     wire.host_request(host, {'delete': ['../unknown']}, C.ROOT)
   host.job = SimpleNamespace(state='building')
@@ -127,11 +151,11 @@ def test_client_does_no_io_onroad_or_with_old_peer(store, monkeypatch):
   client = object()  # Any attempted I/O would fail.
   wire.Client({wire.CAPABILITY: True}).idle(client, params)
   wire.Client({}).idle(client, SimpleNamespace(get_bool=lambda key: key == 'IsOffroad'))
-  assert not (store / 'jetson-library.json').exists()
+  assert not (store / C.HOST_INVENTORY_FILE).exists()
 
 
 def test_jetson_inventory_is_not_presented_as_live_after_reboot(store):
-  C.atomic_json(store / 'jetson-library.json', {'boot': 'old', 'updated': 100, 'models': {}})
+  C.atomic_json(store / C.HOST_INVENTORY_FILE, {'boot': 'old', 'updated': 100, 'models': {}})
   result = library.status()
   assert not result['jetson_inventory_fresh']
   assert all(row['jetson_bytes'] is None for row in result['models'])
@@ -139,13 +163,13 @@ def test_jetson_inventory_is_not_presented_as_live_after_reboot(store):
 
 @pytest.mark.parametrize('value', [{'selected': [], 'hidden': [{}]}, {'selected': None}, {'selected': 'gone'}])
 def test_bad_preferences_never_select_unreviewed_model(store, value):
-  C.atomic_json(store / 'selection.json', value)
-  C.atomic_json(store / 'boot-selection.json', dict(value, boot=C.boot_id()))
-  assert C.preferences()['selected'] == 'n16'
-  assert C.freeze_boot() == C.effective_id() == 'n16'
+  C.atomic_json(store / C.PREFERENCE_FILE, value)
+  C.atomic_json(store / C.BOOT_SELECTION_FILE, dict(value, boot=C.boot_id()))
+  assert C.preferences()['selected'] == 'cd210-research'
+  assert C.freeze_boot() == C.effective_id() == 'cd210-research'
 
 
-def test_alias_delete_keeps_shared_selected_jetson_model(store):
+def test_alias_delete_keeps_shared_selected_jetson_model(store, removable_alias):
   C.freeze_boot()
   C.select('flip-flop')
   library._remove_cache('md-v3')
@@ -157,15 +181,19 @@ def test_alias_delete_keeps_shared_selected_jetson_model(store):
   )
   wire.Client({wire.CAPABILITY: True})._exchange(client)
   assert sent[0][2] == {'delete': []}
-  assert C.read_json(store / 'jetson-delete.json')['models'] == []
+  assert C.read_json(store / C.DELETE_QUEUE_FILE)['models'] == []
 
 
 def test_catalog_releases_are_signed_and_match_exact_onnx_contracts():
   from update_host import validate_manifest, verify_signature
   for key, entry in C.catalog().items():
     release = json.loads((C.DIRECTORY / entry['jetson_release']).read_text())
-    validate_manifest(release)
-    verify_signature(release)
+    if key == 'cd210-research':
+      from local_release import validate_selection
+      assert validate_selection(release)['profile'] == 'cd210-fp32-boundaries-v1'
+    else:
+      validate_manifest(release)
+      verify_signature(release)
     assert release['model']['sha256'] == C.model_spec(key)['sha256']
     assert release['model']['size'] == C.model_spec(key)['nbytes']
 
@@ -199,23 +227,22 @@ def retire(monkeypatch, *keys):
   monkeypatch.setattr(C, 'catalog', lambda: models)
 
 
-def test_retirement_preserves_running_boot_and_falls_back_next_boot(store, monkeypatch):
-  C.atomic_json(store / 'selection.json', {'selected': 'md-v3'})
-  C.atomic_json(store / 'boot-selection.json', {'selected': 'md-v3', 'boot': C.boot_id()})
-  retire(monkeypatch, 'md-v3')
-  assert C.effective_id() == C.freeze_boot() == 'md-v3'
-  assert C.preferences()['selected'] == 'n16'
+def test_retired_alias_in_boot_files_cannot_override_reviewed_default(store, monkeypatch):
+  C.atomic_json(store / C.PREFERENCE_FILE, {'selected': 'md-v3'})
+  C.atomic_json(store / C.BOOT_SELECTION_FILE, {'selected': 'md-v3', 'boot': C.boot_id()})
+  assert C.effective_id() == C.freeze_boot() == 'cd210-research'
+  assert C.preferences()['selected'] == 'cd210-research'
   assert 'md-v3' not in C.available()
   with pytest.raises(ValueError):
     C.select('md-v3')
   offroad = SimpleNamespace(get_bool=lambda key: key == 'IsOffroad')
   assert library.reconcile_retired(offroad) == []
   monkeypatch.setattr(C, 'boot_id', lambda: 'next-boot')
-  assert C.freeze_boot() == 'n16'
-  assert library.reconcile_retired(offroad) == ['md-v3']
+  assert C.freeze_boot() == 'cd210-research'
+  assert library.reconcile_retired(offroad) == []
 
 
-def test_curated_retirement_only_deletes_offroad_after_active_transition(store, monkeypatch):
+def test_curated_retirement_only_deletes_offroad_after_active_transition(store, monkeypatch, removable_alias):
   C.freeze_boot()
   retire(monkeypatch, 'md-v3')
   target = library.paths('md-v3')[0]
@@ -230,16 +257,16 @@ def test_curated_retirement_only_deletes_offroad_after_active_transition(store, 
   C.atomic_json(store / 'state.json', {'active': C.catalog()['n16']['egpu']})
   assert library.reconcile_retired(offroad) == ['md-v3']
   assert not target.exists() and keep.read_text() == 'keep'
-  assert C.read_json(store / 'jetson-delete.json')['models'] == ['md-v3']
+  assert C.read_json(store / C.DELETE_QUEUE_FILE)['models'] == ['md-v3']
   assert 'md-v3' not in {m['id'] for m in library.status()['models']}
 
 
 def test_hidden_preferences_migrate_to_full_curated_list(store):
-  C.atomic_json(store / 'selection.json', {'selected': 'n16', 'hidden': ['md-v3', 'flip-flop']})
+  C.atomic_json(store / C.PREFERENCE_FILE, {'selected': 'n16', 'hidden': ['md-v3', 'flip-flop']})
   assert {m['id'] for m in library.status()['models']} == set(C.available())
 
 
-def test_retired_alias_never_deletes_available_flip_onnx(store, monkeypatch):
+def test_retired_alias_never_deletes_available_flip_onnx(store, monkeypatch, removable_alias):
   C.freeze_boot()
   C.select('flip-flop')
   retire(monkeypatch, 'md-v3')
@@ -250,9 +277,9 @@ def test_retired_alias_never_deletes_available_flip_onnx(store, monkeypatch):
                            _expect=lambda *args: SimpleNamespace(payload=json.dumps(reply).encode()))
   wire.Client({wire.CAPABILITY: True})._exchange(client)
   assert sent[-1][2] == {'delete': []}
-  assert C.read_json(store / 'jetson-delete.json')['models'] == []
+  assert C.read_json(store / C.DELETE_QUEUE_FILE)['models'] == []
   C.select('n16')
   reply['deleted'] = []
   wire.Client({wire.CAPABILITY: True})._exchange(client)
   assert sent[-1][2] == {'delete': []}
-  assert C.read_json(store / 'jetson-delete.json')['models'] == []
+  assert C.read_json(store / C.DELETE_QUEUE_FILE)['models'] == []

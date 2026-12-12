@@ -12,6 +12,25 @@ MODEL_STATUS = Path('/dev/shm/carrot-jetlink-model.json')
 HOST_LABELS = {'jetson': 'jetSON', 'mac': 'MAC'}
 
 
+def update_failure(value):
+  # Only publish stable codes. Updater exception strings may contain paths,
+  # private network data, or text received from a peer.
+  if not isinstance(value, dict) or value.get('state') != 'failed':
+    return None
+  detail = value.get('error')
+  if not isinstance(detail, str):
+    return 'unknown'
+  if detail.startswith('[Errno 28]'):
+    return 'storage_full'
+  return {
+    'Existing release has a different identity': 'release_identity',
+    'Selected release verification failed': 'selection_rejected',
+    'Candidate validation failed; previous release retained': 'engine_probe',
+    'Update checksum/length mismatch': 'checksum',
+    'Existing local release has a different identity': 'local_identity',
+  }.get(detail, 'unknown')
+
+
 def update_badge(value):
   if not isinstance(value, dict):
     value = {}
@@ -25,7 +44,15 @@ def update_badge(value):
   if state == 'verifying':
     return 'Jetson 업데이트 검증·적용 중', 'loading'
   if state == 'failed':
-    return 'Jetson 업데이트 실패 · 재시도 대기', 'error'
+    message = {
+      'release_identity': 'Jetson 설치본 불일치 · 재시도 대기',
+      'selection_rejected': 'Jetson 모델 선택 검증 실패',
+      'engine_probe': 'Jetson 모델 실행 검사 실패',
+      'checksum': 'Jetson 다운로드 검증 실패',
+      'storage_full': 'Jetson 저장 공간 부족',
+      'local_identity': 'Jetson 로컬 설치본 불일치',
+    }.get(update_failure(value), 'Jetson 업데이트 실패 · 재시도 대기')
+    return message, 'error'
   return 'Jetson 업데이트 확인 중', 'loading'
 
 
@@ -118,8 +145,10 @@ def diagnostics():
   if link.get('state') == 'loading' and preparation.get('stage') in ('waiting', 'resident-wait'):
     result['reason'] = (result['reason'] + ' · ' + str(preparation.get('message') or '')[:160]).rstrip(' ·')
   if link.get('state') == 'updating' and result['label'] == 'jetSON':
-    text, style = update_badge(link.get('host_update') or {})
-    result.update(severity='error' if style == 'error' else 'warning', reason=text, fresh=True, active=False)
+    update = link.get('host_update')
+    text, style = update_badge(update)
+    result.update(severity='error' if style == 'error' else 'warning', reason=text, fresh=True, active=False,
+                  update_error=update_failure(update))
     return result
   model_error = str(model.get('error') or '')[:240] if not model.get('active') else ''
   if model_error:

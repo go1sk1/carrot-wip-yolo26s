@@ -12,7 +12,7 @@ import re
 import shutil
 import subprocess
 
-from finalize_sd_image import extract_bundle, write
+from finalize_sd_image import extract_image_release, write
 
 
 def digest(path):
@@ -49,7 +49,7 @@ def refresh(root, setup, bundle):
   releases = runtime/'releases'
   staging = releases/'refresh-staging'
   staging.mkdir()
-  extract_bundle(bundle, staging)
+  extract_image_release(bundle, staging)
   commit = (staging/'SOURCE_COMMIT').read_text().strip()
   if not re.fullmatch('[0-9a-f]{40}', commit):
     raise ValueError('Invalid bundle source commit')

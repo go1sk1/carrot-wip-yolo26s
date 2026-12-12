@@ -157,6 +157,27 @@ def test_vehicle_pumps_updates_before_engine_and_ignores_non_gate_peers(tmp_path
   assert calls == ['manifest', 'wifi'] * 4
 
 
+@pytest.mark.parametrize(('error', 'code', 'label'), [
+  ('Existing release has a different identity', 'release_identity', '설치본 불일치'),
+  ('Candidate validation failed; previous release retained', 'engine_probe', '실행 검사'),
+  ('[Errno 28] No space left on device: /private/path', 'storage_full', '저장 공간'),
+  ('untrusted /private/path', 'unknown', '재시도 대기'),
+])
+def test_boot_failure_is_classified_without_exposing_host_data(tmp_path, monkeypatch, error, code, label):
+  from openpilot.common import jetlink_status as status
+  path = tmp_path / 'link'
+  monkeypatch.setattr(status, 'LINK_STATUS', path)
+  monkeypatch.setattr(status, 'MODEL_STATUS', tmp_path / 'model')
+  monkeypatch.setattr(status.time, 'monotonic', lambda: 10.)
+  path.write_text(json.dumps({'updated': 10., 'state': 'updating', 'peer': {'carrot_host': 'jetson'},
+                              'host_update': {'state': 'failed', 'error': error}}))
+  value = status.diagnostics()
+  assert value['fresh'] and not value['active'] and value['update_error'] == code
+  assert label in value['reason'] and '/private/' not in str(value)
+  assert status.badge() == (value['reason'], 'error')
+  assert status.update_failure({'state': 'downloading', 'error': error}) is None
+
+
 def test_device_badge_describes_update_and_expires(tmp_path, monkeypatch):
   from openpilot.common import jetlink_status as status
   path = tmp_path / 'link'

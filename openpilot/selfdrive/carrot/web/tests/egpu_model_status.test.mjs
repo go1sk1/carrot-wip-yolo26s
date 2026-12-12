@@ -5,6 +5,21 @@ import vm from "node:vm";
 
 import { CarrotEgpuModel } from "../src/features/tools/egpu_model.js";
 
+test("a fresh Jetson boot gate reports its actual status without an IP or temperature diagnosis", (t) => {
+  const previous = globalThis.document;
+  t.after(() => { globalThis.document = previous; });
+  const elements = new Map();
+  globalThis.document = { getElementById(id) {
+    if (!elements.has(id)) elements.set(id, { dataset: {}, style: {}, classList: { remove() {} } });
+    return elements.get(id);
+  } };
+  for (const [severity, reason] of [["error", "Jetson 설치본 불일치"], ["warning", "Jetson 업데이트 다운로드 중"]]) {
+    CarrotEgpuModel.render({ available: false, jetlink: { label: "jetSON", state: "updating", fresh: true, severity, reason } });
+    assert.equal(elements.get("egpuModelState").textContent, reason);
+    assert.equal(elements.get("jetlinkHealth").textContent, reason);
+  }
+});
+
 for (const language of ["ko", "en"]) {
   test(`blocked GPU shows cause, next-boot recovery and gated action (${language})`, (t) => {
     const savedDocument = globalThis.document;

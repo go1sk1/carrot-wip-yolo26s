@@ -67,6 +67,18 @@ def extract_bundle(bundle, target):
     source.extractall(target)
 
 
+def extract_image_release(bundle, target):
+  # Match the signed updater's receipt format. Without this, returning to
+  # the factory model after a different boot looks like a release collision.
+  extract_bundle(bundle, target)
+  checksum = hashlib.sha256()
+  with bundle.open('rb') as stream:
+    for block in iter(lambda: stream.read(4 << 20), b''):
+      checksum.update(block)
+  with (target / '.bundle-sha256').open('x') as marker:
+    marker.write(checksum.hexdigest())
+
+
 def enable(root, name, body):
   write(root, '/etc/systemd/system/' + name, body)
   link = root/'etc/systemd/system/multi-user.target.wants'/name
@@ -166,7 +178,7 @@ def provision(root, setup, bundle, stage):
   if temporary.exists():
     shutil.rmtree(temporary)
   temporary.mkdir()
-  extract_bundle(bundle, temporary)
+  extract_image_release(bundle, temporary)
   commit = (temporary/'SOURCE_COMMIT').read_text().strip()
   if not re.fullmatch('[0-9a-f]{40}', commit):
     raise ValueError('Invalid committed source identity')
