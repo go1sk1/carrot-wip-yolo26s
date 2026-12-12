@@ -208,6 +208,7 @@ async def stream_session_cleanup_context(app: web.Application):
       try:
         async with app["stream_lock"]:
           await prune_ended_stream_sessions(app["streams"])
+          webrtcd._sync_carrot_vision_active(app["streams"])
       except asyncio.CancelledError:
         raise
       except Exception:

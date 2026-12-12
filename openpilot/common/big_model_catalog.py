@@ -22,17 +22,28 @@ HOST_INVENTORY_FILE = 'cd210-research-host-inventory.json'
 
 
 _LOCK = threading.RLock()
+_LOCK_OWNER = threading.local()
 
 
 @contextmanager
 def library_lock():
   with _LOCK:
+    # flock belongs to an open file description, not the Python thread. Opening
+    # the lock file again inside select_guarded -> select deadlocks on Linux,
+    # even though RLock permits that same thread to enter twice.
+    if getattr(_LOCK_OWNER, 'held', False):
+      yield
+      return
     storage().mkdir(parents=True, exist_ok=True)
     with (storage() / '.library.lock').open('a') as f:
       if os.name != 'nt':
         import fcntl
         fcntl.flock(f, fcntl.LOCK_EX)
-      yield
+      _LOCK_OWNER.held = True
+      try:
+        yield
+      finally:
+        _LOCK_OWNER.held = False
 
 
 def synchronized(fn):
@@ -78,6 +89,14 @@ def atomic_json(path, value):
       f.flush()
       os.fsync(f.fileno())
     os.replace(name, path)
+    # A successful save must survive the explicit device reboot, including the
+    # directory entry created by replace().
+    if os.name != 'nt':
+      directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+      try:
+        os.fsync(directory)
+      finally:
+        os.close(directory)
   finally:
     if os.path.exists(name):
       os.unlink(name)

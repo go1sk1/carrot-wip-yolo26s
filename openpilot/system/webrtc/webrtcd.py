@@ -38,12 +38,15 @@ def _set_carrot_vision_active(active: bool) -> None:
   if not _carrot_vision_mode or _carrot_vision_params is None:
     return
   active = bool(active)
-  if _carrot_vision_active == active:
-    return
-  _carrot_vision_active = active
   try:
+    # Offroad/manager transitions can clear this runtime Param. A cached True
+    # alone must not leave the encoder idle while a session is still present.
+    if _carrot_vision_active == active and _carrot_vision_params.get_bool(CARROT_VISION_ACTIVE_PARAM) == active:
+      return
     _carrot_vision_params.put_bool_nonblocking(CARROT_VISION_ACTIVE_PARAM, active)
+    _carrot_vision_active = active
   except Exception:
+    _carrot_vision_active = None
     cloudlog.exception("[webrtcd] failed updating %s=%s", CARROT_VISION_ACTIVE_PARAM, active)
 
 
@@ -176,13 +179,17 @@ class StreamSession:
   def __init__(self, sdp: str, cameras: list[str], incoming_services: list[str], outgoing_services: list[str],
                debug_mode: bool = False, client_key: str = "", carrot_state: bool = False):
     from aiortc.mediastreams import VideoStreamTrack
+    from aiortc import RTCConfiguration
     from openpilot.system.webrtc.device.video import LiveStreamVideoStreamTrack
     from teleoprtc import WebRTCAnswerBuilder
     from teleoprtc.info import parse_info_from_offer
 
     self.logger = logging.getLogger("webrtcd")
     config = parse_info_from_offer(sdp)
-    builder = WebRTCAnswerBuilder(sdp)
+    # Carrot Vision peers connect over local USB/Wi-Fi. Default public STUN
+    # gathering takes five seconds without Internet, racing the HTTP proxy and
+    # abandoning otherwise usable local camera sessions.
+    builder = WebRTCAnswerBuilder(sdp, configuration=RTCConfiguration(iceServers=[])) if _carrot_vision_mode else WebRTCAnswerBuilder(sdp)
 
     self._video_tracks = []
     self.carrot_state = _carrot_vision_mode and bool(carrot_state)

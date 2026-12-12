@@ -12,7 +12,8 @@ from types import SimpleNamespace
 
 import av
 import numpy as np
-from aiortc import RTCConfiguration, RTCPeerConnection, RTCRtpSender
+import pytest
+from aiortc import RTCBundlePolicy, RTCConfiguration, RTCPeerConnection, RTCRtpSender
 
 from openpilot.cereal import log
 
@@ -25,7 +26,8 @@ def load_module(name, path, monkeypatch):
   return module
 
 
-def test_encoded_source_timestamp_matches_decoded_frame_over_real_webrtc(monkeypatch):
+@pytest.fixture
+def camera_runtime(monkeypatch):
   root = Path(__file__).resolve().parents[2]
   monkeypatch.syspath_prepend(str(root / 'teleoprtc_repo'))
   monkeypatch.setattr('aioice.ice.get_host_addresses', lambda **_: ['127.0.0.1'])
@@ -45,36 +47,69 @@ def test_encoded_source_timestamp_matches_decoded_frame_over_real_webrtc(monkeyp
   monkeypatch.setattr(sys.modules['openpilot.cereal'], 'messaging', messaging, raising=False)
   monkeypatch.setitem(sys.modules, 'openpilot.common.realtime', SimpleNamespace(DT_MDL=0.05, DT_DMON=0.1))
   monkeypatch.setitem(sys.modules, 'openpilot.common.swaglog', SimpleNamespace(cloudlog=logging.getLogger('frame-test')))
-  video = load_module('frame_test_video', root / 'openpilot/system/webrtc/device/video.py', monkeypatch)
+  load_module('openpilot.system.webrtc.device.video', root / 'openpilot/system/webrtc/device/video.py', monkeypatch)
   server = load_module('frame_test_server', root / 'openpilot/system/webrtc/webrtcd.py', monkeypatch)
+  server._carrot_vision_mode = True
+  return queue, server
+
+
+def test_encoder_activation_recovers_cleared_parameter_and_failed_write(camera_runtime):
+  _, server = camera_runtime
+  state = {'active': False, 'fail': True}
+
+  def put(_name, value):
+    if state['fail']:
+      state['fail'] = False
+      raise OSError('temporary Params failure')
+    state['active'] = value
+
+  server._carrot_vision_params = SimpleNamespace(get_bool=lambda _: state['active'], put_bool_nonblocking=put)
+  sessions = {'viewer': SimpleNamespace(uses_road_camera=True)}
+  server._sync_carrot_vision_active(sessions)
+  assert server._carrot_vision_active is None
+  server._sync_carrot_vision_active(sessions)
+  assert state['active']
+  state['active'] = False  # manager clears runtime Params during restart
+  server._sync_carrot_vision_active(sessions)
+  assert state['active']
+  server._sync_carrot_vision_active({})
+  assert state['active'] is False
+
+
+@pytest.mark.parametrize('size', [(964, 546), (964, 604)])
+def test_encoded_source_timestamp_matches_decoded_frame_over_real_webrtc(camera_runtime, size):
+  queue, server = camera_runtime
 
   async def run():
-    left, right = (RTCPeerConnection(RTCConfiguration(iceServers=[])) for _ in range(2))
-    channel = left.createDataChannel('sync')
+    right = RTCPeerConnection(RTCConfiguration(iceServers=[], bundlePolicy=RTCBundlePolicy.MAX_BUNDLE))
+    transceiver = right.addTransceiver('video', direction='recvonly')
+    transceiver.setCodecPreferences([c for c in RTCRtpSender.getCapabilities('video').codecs if c.mimeType == 'video/H264'])
+    channel = right.createDataChannel('data', ordered=False, maxRetransmits=0)
     legacy, sources, decoded = {}, {}, []
 
-    @right.on('datachannel')
-    def data_channel(received):
-      @received.on('message')
-      def message(raw):
-        if raw[:4] == b'CVF1':
-          _, fid, rtp = struct.unpack('>4sII', raw)
-          legacy[rtp] = fid
-        elif raw[:4] == b'CVF2':
-          _, fid, rtp, stamp = struct.unpack('>4sIIQ', raw)
-          sources[rtp] = (fid, stamp)
+    @channel.on('message')
+    def message(raw):
+      if raw[:4] == b'CVF1':
+        _, fid, rtp = struct.unpack('>4sII', raw)
+        legacy[rtp] = fid
+      elif raw[:4] == b'CVF2':
+        _, fid, rtp, stamp = struct.unpack('>4sIIQ', raw)
+        sources[rtp] = (fid, stamp)
 
-    track = video.LiveStreamVideoStreamTrack('road', use_source_frame_timestamps=True)
-    sender = left.addTrack(track)
-    for transceiver in left.getTransceivers():
-      transceiver.setCodecPreferences([c for c in RTCRtpSender.getCapabilities('video').codecs if c.mimeType == 'video/H264'])
-    session = server.StreamSession.__new__(server.StreamSession)
-    session.stream = SimpleNamespace(has_messaging_channel=lambda: True, get_messaging_channel=lambda: channel)
-    track.bind_frame_sync(sender, session._send_frame_sync)
-    await left.setLocalDescription(await left.createOffer())
-    await right.setRemoteDescription(left.localDescription)
-    await right.setLocalDescription(await right.createAnswer())
-    await left.setRemoteDescription(right.localDescription)
+    await right.setLocalDescription(await right.createOffer())
+    session = server.StreamSession(right.localDescription.sdp, ['road'], [], [], carrot_state=True)
+    left = session.stream.peer_connection
+    track = session._video_tracks[0]
+    try:
+      # Exercise the actual answer builder: an offline STUN lookup used to take
+      # five seconds, competing with the five-second HTTP proxy deadline.
+      answer = await asyncio.wait_for(session.get_answer(), 2)
+      await right.setRemoteDescription(answer)
+    except BaseException:
+      await left.close()
+      await right.close()
+      track.close_sock()
+      raise
     for _ in range(200):
       if left.connectionState == 'connected' and channel.readyState == 'open':
         break
@@ -87,13 +122,14 @@ def test_encoded_source_timestamp_matches_decoded_frame_over_real_webrtc(monkeyp
       raise AssertionError(states)
     receiver = right.getTransceivers()[0].receiver
     codec = av.CodecContext.create('libx264', 'w')
-    codec.width, codec.height, codec.pix_fmt, codec.time_base = 64, 48, 'yuv420p', Fraction(1, 20)
+    width, height = size
+    codec.width, codec.height, codec.pix_fmt, codec.time_base = width, height, 'yuv420p', Fraction(1, 20)
     codec.options = {'preset': 'ultrafast', 'tune': 'zerolatency', 'crf': '0'}
     capture_times = {}
 
     async def camera():
       for i in range(28):
-        frame = av.VideoFrame.from_ndarray(np.full((48, 64, 3), 40 + i * 7, np.uint8), format='bgr24')
+        frame = av.VideoFrame.from_ndarray(np.full((height, width, 3), 40 + i * 7, np.uint8), format='bgr24')
         frame.pts, frame.time_base = i, Fraction(1, 20)
         encoded = b''.join(bytes(p) for p in codec.encode(frame))
         event = log.Event.new_message()
@@ -108,6 +144,7 @@ def test_encoded_source_timestamp_matches_decoded_frame_over_real_webrtc(monkeyp
     try:
       while len(decoded) < 12:
         frame = await asyncio.wait_for(receiver.track.recv(), 3)
+        assert (frame.width, frame.height) == size
         origin = receiver._RTCRtpReceiver__timestamp_mapper._origin
         rtp = (int(frame.pts * frame.time_base * 90000) + origin) & 0xFFFFFFFF
         for _ in range(20):

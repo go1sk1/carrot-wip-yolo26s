@@ -3,8 +3,9 @@ import asyncio
 import copy
 import importlib.util
 import json
-from pathlib import Path
+import os
 import sys
+import subprocess
 import tempfile
 import time
 from types import ModuleType, SimpleNamespace
@@ -61,6 +62,42 @@ class GateTests(unittest.TestCase):
 
 
 class CatalogTests(unittest.TestCase):
+  def test_nested_guarded_save_exits_and_survives_fresh_process_boot(self):
+    with tempfile.TemporaryDirectory() as temp:
+      env = {**os.environ, 'CARROT_BIG_MODEL_DIR': temp}
+      program = '''from openpilot.common import big_model_catalog as c
+c.boot_id = lambda: 'boot-a'
+assert c.freeze_boot() == 'cd210-research'
+with c.library_lock():
+  c.select('n16')
+assert c.preferences()['selected'] == 'n16'
+assert c.effective_id() == 'cd210-research'
+'''
+      # A subprocess timeout catches a kernel flock deadlock; an asyncio
+      # timeout cannot interrupt a synchronous lock in its own event loop.
+      subprocess.run([sys.executable, '-c', program], cwd=C.ROOT, env=env, check=True, timeout=10)
+      subprocess.run([sys.executable, '-c', '''from openpilot.common import big_model_catalog as c
+c.boot_id = lambda: 'boot-b'
+assert c.freeze_boot() == c.effective_id() == 'n16'
+'''], cwd=C.ROOT, env=env, check=True, timeout=10)
+
+  @unittest.skipIf(os.name == 'nt', 'Linux device file locks')
+  def test_nested_lock_keeps_other_processes_excluded_and_releases_after_error(self):
+    with tempfile.TemporaryDirectory() as temp, patch.dict('os.environ', CARROT_BIG_MODEL_DIR=temp):
+      probe = '''import fcntl,sys
+from openpilot.common import big_model_catalog as c
+with (c.storage()/'.library.lock').open('a') as f:
+  try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+  except BlockingIOError: sys.exit(23)
+'''
+      with self.assertRaisesRegex(ValueError, 'release'):
+        with C.library_lock():
+          with C.library_lock():
+            pass
+          self.assertEqual(subprocess.run([sys.executable, '-c', probe], cwd=C.ROOT, timeout=5).returncode, 23)
+          raise ValueError('release')
+      self.assertEqual(subprocess.run([sys.executable, '-c', probe], cwd=C.ROOT, timeout=5).returncode, 0)
+
   def test_all_models_keep_cd210_default_and_only_change_on_new_boot(self):
     with tempfile.TemporaryDirectory() as temp, patch.dict('os.environ', CARROT_BIG_MODEL_DIR=temp), patch.object(C, 'boot_id', return_value='boot-a') as boot:
       self.assertEqual(C.freeze_boot(), 'cd210-research')
@@ -135,6 +172,17 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
     self.assertEqual((await self.post('reboot')).status, 409)
     self.assertEqual((await self.post(model='flip-flop')).status, 409)
     self.assertEqual(C.preferences()['selected'], 'n16'); self.assertEqual(self.writes, [])
+
+  async def test_http_saved_choice_is_loaded_on_next_boot_for_every_model(self):
+    for key in C.available():
+      response = await self.post(model=key)
+      self.assertEqual(response.status, 200)
+      self.assertEqual((await response.json())['selected'], key)
+      with patch.object(C, 'boot_id', return_value='next-'+key):
+        self.assertEqual(C.freeze_boot(), key)
+        result = await (await self.client.get('/api/sidevision/model?nonce='+'b'*32)).json()
+        self.assertEqual(result['selected'], key)
+        self.assertEqual(result['effective'], key)
 
   async def test_changed_boot_selection_and_bad_schema_are_rejected(self):
     for changes in ({'boot_id': 'old'}, {'selected': 'old'}, {'schema': True}, {'model': 'md-v3'}, {'nonce': 'bad'}, {'force': True}):
