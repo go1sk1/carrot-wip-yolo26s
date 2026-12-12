@@ -1,5 +1,11 @@
-Android viewer 0.1.10 in-app update for installed 0.1.9 (versionCode 10).
-Certificate SHA256: c4d51c757562a088b90ae2626bf3d2cb62e2ffa92b92c84a6e55a973dad784dc
-The original 0.1.8 used a different certificate and cannot upgrade in place to this release; signature verification remains enforced.
-0.1.10 uses android-viewer-updates-v2 for subsequent updates.
-If 0.1.9 cannot reach the update server through its bound Jetson Wi-Fi, close the app, use an Internet-capable Wi-Fi or mobile connection, and retry, or install the published APK directly over 0.1.9.
+# 캐롯젯슨뷰어 0.1.12
+
+설치된 앱 버전을 연결 전 화면, 상단 캐롯젯슨뷰어 옆, 설정의 안드로이드 앱 업데이트에 표시합니다. 젯슨 프로그램 2026.12.12.4는 상단에 젯슨 버전도 표시합니다.
+
+업데이트 확인이 성공하고 설치 버전이 최신이면 **최신 버전입니다.**와 현재 앱 버전을 안내합니다. 실제 통신 실패는 DNS·시간초과·보안 연결 등의 원인과 함께 안내하며 최신 버전으로 오인하지 않습니다.
+
+[APK 설치](CarrotJetsonViewer-0.1.12.apk) · [소스](JetsonViewer-0.1.12-source.zip)
+
+0.1.9~0.1.11과 같은 서명입니다. 기존 앱을 삭제하지 않고 덮어 설치하세요. 앱 내부 업데이트 확인에 실패하면 위 APK를 직접 내려받아 설치할 수 있습니다. 당근웹 자동 검색과 업데이트 전용 인터넷 경로는 유지합니다.
+
+검증: 실제 서명 APK를 Android 15 에뮬레이터에서 0.1.11 위에 설치, 작은 화면의 앱·젯슨 버전 표시, 최신·이전·새 버전 안내, 실제 GitHub HTTPS 업데이트 목록 조회, 통신 실패 구분을 확인했습니다. 웹 회귀 9개 모듈을 통과했습니다. 실제 휴대폰·젯슨 원격 확인은 수행하지 못했습니다.
