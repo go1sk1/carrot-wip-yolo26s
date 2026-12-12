@@ -397,10 +397,13 @@ class TrackBridge:
             age = reply.get('source_age_ms')
             if type(age) in (int,float) and -5000 <= age <= 60000:
               delivery['source_age_ms'] = age
-            from .control_application import source_path_snapshot
+            from .control_application import source_cache_snapshot, source_path_snapshot
             path = source_path_snapshot(reply.get('source_path'))
             if path is not None:
               delivery['source_path'] = path
+            cache = source_cache_snapshot(reply.get('source_cache'))
+            if cache is not None:
+              delivery['source_cache'] = cache
           if response.status == 200:
             self.sent += 1
           else:

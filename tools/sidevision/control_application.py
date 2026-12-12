@@ -9,6 +9,17 @@ SCHEMA = 'sidevision-control-application-v1'
 MAX_AGE_MS = 750.
 
 
+def source_cache_snapshot(value):
+    if not isinstance(value, dict):
+        return None
+    flags = ('camera_present', 'camera_valid', 'model_present', 'model_valid')
+    ids = ('latest_camera_frame_id', 'latest_model_frame_id')
+    if (any(type(value.get(k)) is not bool for k in flags)
+        or any(value.get(k) is not None and (type(value[k]) is not int or not 0 <= value[k] < 2**32) for k in ids)):
+        return None
+    return {k:value.get(k) for k in (*flags, *ids)}
+
+
 def source_path_snapshot(value):
     """Bounded native readiness diagnostics; never used to authorize control."""
     if not isinstance(value, dict) or type(value.get('ready')) is not bool:
@@ -42,6 +53,9 @@ def input_snapshot(delivery, session_id, now, *, connected, armed):
     path = source_path_snapshot(delivery.get('source_path'))
     if path is not None:
         result['source_path'] = path
+    cache = source_cache_snapshot(delivery.get('source_cache'))
+    if cache is not None:
+        result['source_cache'] = cache
     return result
 
 

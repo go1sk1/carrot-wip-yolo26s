@@ -19,6 +19,15 @@ from .test_track_bridge import CONFIG
 
 
 class SourceTests(unittest.TestCase):
+    def test_native_cache_diagnostics_do_not_accept_unbounded_or_false_typed_fields(self):
+        value = {'camera_present':True,'camera_valid':True,'model_present':False,'model_valid':False,
+                 'latest_camera_frame_id':123,'latest_model_frame_id':122}
+        self.assertEqual(control_application.source_cache_snapshot(value),value)
+        for bad in (None,{},dict(value,camera_valid=1),dict(value,latest_model_frame_id=2**32),
+                    dict(value,latest_camera_frame_id=True)):
+            self.assertIsNone(control_application.source_cache_snapshot(bad))
+        self.assertNotIn('untrusted', control_application.source_cache_snapshot(dict(value,untrusted='x')))
+
     def test_path_readiness_metadata_is_bounded_and_not_a_control_permission(self):
         path={'ready':False,'input_points':33,'forward_points':1,'discarded_initial_points':0,'first_x_m':0.,'last_x_m':0.}
         self.assertEqual(control_application.source_path_snapshot(path),path)

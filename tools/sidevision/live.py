@@ -45,6 +45,11 @@ async def video_connection_snapshot(peer):
                 result['packets_lost'] += report.packetsLost
     except (OSError, ValueError, TimeoutError):
         result['stats_unavailable'] = True
+    for receiver in getattr(peer, 'getReceivers', lambda:[])():
+        buffer = getattr(receiver, '_RTCRtpReceiver__jitter_buffer', None)
+        if hasattr(buffer, 'marker_frames'):
+            result.update(frame_delivery='rtp_frame_end', marker_frames=buffer.marker_frames,
+                          boundary_frames=buffer.boundary_frames)
     return result
 
 
@@ -721,6 +726,8 @@ class Observer:
         self.last_frame_at,self.last_result_at = None,None
         tasks = []
         transceiver = pc.addTransceiver('video',direction='recvonly')
+        from .webrtc_latency import install_frame_end_receiver
+        install_frame_end_receiver(transceiver.receiver)
         channel = pc.createDataChannel('data',ordered=False,maxRetransmits=0)
         channel.on('message',lambda packet:self.sync.add(packet,time.monotonic()) if self.session_id == session else None)
         codecs = [c for c in transceiver.receiver.getCapabilities('video').codecs if c.mimeType.lower() == 'video/h264']
