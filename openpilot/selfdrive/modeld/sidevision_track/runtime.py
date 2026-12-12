@@ -14,6 +14,7 @@ MAX_BYTES = 32768
 MAX_AGE_NS = 200_000_000
 MAX_DECEL = .5
 MAX_LAT_ACCEL = .15
+MIN_GROUND_DISTANCE_M = 3.
 
 
 def clock_ns():
@@ -82,6 +83,35 @@ def finite(value):
   return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def forward_source_path(position):
+  """Keep measured coordinates on the first usable forward branch; never invent a path."""
+  if (not isinstance(position, dict) or any(not isinstance(position.get(k), list) or len(position[k]) != 33
+      or any(not finite(v) for v in position[k]) for k in ('x', 'y', 'z'))):
+    raise ValueError('source_path_unavailable')
+  xs, start = position['x'], 0
+
+  def forward_end(first):
+    return next((i+1 for i in range(first, len(xs)-1) if xs[i+1] <= xs[i]), len(xs))
+
+  end = forward_end(start)
+  # Standstill predictions can jitter around zero before their usable horizon.
+  # Projection only uses distances >= 3 m. Keep the actual pair bracketing that
+  # boundary and its increasing suffix, but never cross an earlier real turn.
+  if end < len(xs) and max(xs[:end]) < MIN_GROUND_DISTANCE_M:
+    entry = next((i for i, x in enumerate(xs) if x >= MIN_GROUND_DISTANCE_M), None)
+    if entry is not None and all(abs(x) < MIN_GROUND_DISTANCE_M for x in xs[:entry]):
+      start = max(0, entry-1)
+      end = forward_end(start)
+  count = end-start
+  ready = count >= 4 and xs[end-1] >= MIN_GROUND_DISTANCE_M
+  summary = {'ready': ready, 'input_points': len(xs), 'forward_points': count,
+             'discarded_initial_points': start, 'first_x_m': xs[start], 'last_x_m': xs[end-1]}
+  # An empty path also prevents older modeld consumers from using a waiting
+  # observation during a staggered service restart.
+  path = {k: position[k][start:end] if ready else [] for k in ('x', 'y', 'z')}
+  return path, summary
+
+
 class SourceCache:
   """Authority for frame identity and calibration comes from local cereal, not Jetson."""
   def __init__(self):
@@ -122,13 +152,6 @@ class SourceCache:
     if (not isinstance(rpy, list) or len(rpy) != 3 or any(not finite(v) or abs(v) > .3 for v in rpy)
         or not isinstance(heights, list) or len(heights) != 1 or not finite(heights[0]) or not .5 <= heights[0] <= 2.5):
       raise ValueError('invalid_calibration')
-    path = model['value']['position']
-    if any(len(path[k]) != 33 or any(not finite(v) for v in path[k]) for k in ('x', 'y', 'z')):
-      raise ValueError('source_path_unavailable')
-    # A native 90-degree turn can turn back in x late in its ten-second horizon.
-    # Keep its forward prefix rather than repairing/extrapolating the trajectory.
-    end = next((i+1 for i, (a, b) in enumerate(zip(path['x'], path['x'][1:], strict=False)) if b <= a), 33)
-    if end < 4:
-      raise ValueError('source_path_unavailable')
-    path = {k: path[k][:end] for k in ('x', 'y', 'z')}
-    return {'timestamp_ns': timestamp, 'calibration': {'rpy': rpy, 'height': heights[0], 'sensor': camera['value']['sensor']}, 'path': path}
+    path, summary = forward_source_path(model['value'].get('position'))
+    return {'timestamp_ns': timestamp, 'calibration': {'rpy': rpy, 'height': heights[0], 'sensor': camera['value']['sensor']},
+            'path': path, 'path_ready': summary['ready'], 'source_path': summary}

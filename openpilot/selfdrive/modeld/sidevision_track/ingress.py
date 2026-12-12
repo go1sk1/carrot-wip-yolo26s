@@ -47,14 +47,9 @@ class Ingress:
       bound = self.cache.bind(packet, now_ns)
       geometry = Geometry(bound['calibration'], packet['width'], packet['height'])
       Masks(packet['masks'])
-      detections = packet['detections']
-      if not isinstance(detections, list) or len(detections) > 100:
-        raise ValueError('invalid_detections')
       # Validate all numeric/box/track fields before making a new mailbox visible.
-      from openpilot.selfdrive.modeld.sidevision_track.policy import TrackPolicy
-      checker = TrackPolicy()
-      checked = {**packet, **bound}
-      checker.observe_objects(checked, geometry, Masks(packet['masks']), {'speed': 1., 'curvature': 0.})
+      from openpilot.selfdrive.modeld.sidevision_track.policy import validate_detections
+      validate_detections(packet['detections'], geometry)
       key = (arm['epoch'], packet['session'])
       fid, stamp = packet['source_frame_id'], bound['timestamp_ns']
       if self.last and self.last[0] == key and (fid <= self.last[1] or stamp <= self.last[2]):
@@ -63,8 +58,10 @@ class Ingress:
       result.update(bound, received_ns=now_ns, epoch=arm['epoch'], config_id=config_id(config))
       # Never expose a partial JSON record to the real-time consumer.
       atomic_json(self.runtime/'observation.json', result)
-      self.last, self.reason = (key, fid, stamp), 'receiving'
+      self.last = (key, fid, stamp)
+      self.reason = 'receiving' if bound['path_ready'] else 'source_path_waiting'
       self.record_delivery(packet, now_ns, True)
+      self.last_delivery['source_path'] = dict(bound['source_path'])
       return result
     except (KeyError, ValueError, TypeError, IndexError, OverflowError) as exc:
       self.invalidate(str(exc)[:100])

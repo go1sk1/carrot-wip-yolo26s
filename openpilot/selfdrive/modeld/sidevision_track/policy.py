@@ -15,6 +15,25 @@ class Decision:
   source_timestamp_ns: int = 0
 
 
+def validate_detections(detections, geometry):
+  """Validate the image observation independently of native path readiness."""
+  if not isinstance(detections, list) or len(detections) > 100:
+    raise ValueError('invalid_detections')
+  seen = set()
+  for detection in detections:
+    tid, box = detection['track_id'], detection['box']
+    if type(tid) is not int or tid < 0 or tid in seen:
+      raise ValueError('ambiguous_track_identity')
+    seen.add(tid)
+    if (type(detection['class_id']) is not int or not finite(detection['confidence'])
+        or not 0 <= detection['confidence'] <= 1 or len(box) != 4 or any(not finite(v) for v in box)):
+      raise ValueError('invalid_detection')
+    x1, y1, x2, y2 = box
+    if not 0 <= x1 < x2 <= geometry.width or not 0 <= y1 < y2 <= geometry.height:
+      raise ValueError('invalid_detection_box')
+  return detections
+
+
 class TrackPolicy:
   def __init__(self):
     self.reset()
@@ -40,6 +59,9 @@ class TrackPolicy:
           or not stamp <= context['model_timestamp_ns'] <= now_ns
           or not 0 <= now_ns-packet['received_ns'] <= MAX_AGE_NS):
         raise ValueError('stale_or_future_observation')
+      if packet.get('path_ready', True) is not True:
+        self.reset()
+        return Decision(reason='source_path_waiting', source_frame_id=fid, source_timestamp_ns=stamp)
       identity = (packet['epoch'], packet['session'])
       if identity != self.identity:
         self.reset()
@@ -88,22 +110,12 @@ class TrackPolicy:
       return reject(str(exc)[:100] or 'malformed_observation')
 
   def observe_objects(self, packet, geometry, masks, context):
-    detections = packet['detections']
-    if not isinstance(detections, list) or len(detections) > 100:
-      raise ValueError('invalid_detections')
+    detections = validate_detections(packet['detections'], geometry)
     stamp, path = packet['timestamp_ns'], packet['path']
-    tracks, threat, seen = {}, False, set()
+    tracks, threat = {}, False
     for detection in detections:
       tid, box = detection['track_id'], detection['box']
-      if type(tid) is not int or tid < 0 or tid in seen:
-        raise ValueError('ambiguous_track_identity')
-      seen.add(tid)
-      if (type(detection['class_id']) is not int or not finite(detection['confidence'])
-          or not 0 <= detection['confidence'] <= 1 or len(box) != 4 or any(not finite(v) for v in box)):
-        raise ValueError('invalid_detection')
       x1, y1, x2, y2 = box
-      if not 0 <= x1 < x2 <= geometry.width or not 0 <= y1 < y2 <= geometry.height:
-        raise ValueError('invalid_detection_box')
       if detection['class_id'] not in (2, 3, 5, 7) or detection['confidence'] < .6:
         continue
       if x1 < 2 or x2 > geometry.width-2 or y2 > geometry.height-2 or x2-x1 < 8 or y2-y1 < 8:

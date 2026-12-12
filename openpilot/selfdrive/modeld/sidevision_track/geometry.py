@@ -3,7 +3,7 @@ import base64
 import bisect
 import math
 
-from .runtime import finite
+from .runtime import MIN_GROUND_DISTANCE_M, finite
 
 # Same road-camera intrinsics as common.transformations.camera.DEVICE_CAMERAS.
 # No device/vehicle allowlist. Reject unknown intrinsics instead of guessing them.
@@ -57,7 +57,7 @@ class Geometry:
     for _ in range(3):
       scale = (z - origin[2]) / direction[2]
       x, y = (origin[i] + scale * direction[i] for i in range(2))
-      if not 3 <= x <= 45 or abs(y) > 8:
+      if not MIN_GROUND_DISTANCE_M <= x <= 45 or abs(y) > 8:
         raise ValueError('unreliable_ground_intersection')
       _, z = interpolate(path, x)
     return x, y
