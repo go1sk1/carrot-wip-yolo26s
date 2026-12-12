@@ -1,7 +1,7 @@
 import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from aiohttp.test_utils import TestClient, TestServer
 from tools.sidevision.viewer_diagnostics import snapshot, resident_runtime
 from tools.sidevision.wifi_view import Preview, application
@@ -91,6 +91,19 @@ class DiagnosticsTests(unittest.TestCase):
 
 
 class DiagnosticsHttpTests(unittest.IsolatedAsyncioTestCase):
+    async def test_camera_wait_reports_packets_without_private_peer_details(self):
+        from tools.sidevision.live import video_connection_snapshot
+        peer=SimpleNamespace(connectionState='connected',iceConnectionState='completed',getStats=AsyncMock(return_value={
+            'video':SimpleNamespace(type='inbound-rtp',kind='video',packetsReceived=123,packetsLost=4,remoteAddress='private'),
+            'audio':SimpleNamespace(type='inbound-rtp',kind='audio',packetsReceived=99,packetsLost=0)}))
+        self.obj.video_diagnostics=await video_connection_snapshot(peer)
+        result=snapshot(self.obj,lambda:10.1)['video_connection']
+        self.assertEqual(result['packets_received'],123)
+        self.assertEqual(result['packets_lost'],4)
+        self.assertNotIn('private',json.dumps(result))
+        peer.getStats.side_effect=TimeoutError
+        self.assertTrue((await video_connection_snapshot(peer))['stats_unavailable'])
+
     async def asyncSetUp(self):
         self.obj,_=observer()
         self.client=TestClient(TestServer(application(Preview(),

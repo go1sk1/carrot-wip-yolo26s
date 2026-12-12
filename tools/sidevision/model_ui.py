@@ -62,8 +62,10 @@ def add_routes(app, root):
                 current = await asyncio.to_thread(bridge.request)
                 bridge.require_expected(current, expected)
                 if data['action'] == 'select':
-                    await asyncio.to_thread(bridge.request, 'select', expected, data['model'])
-                    return web.json_response({'ok': True})
+                    saved = await asyncio.to_thread(bridge.request, 'select', expected, data['model'])
+                    return web.json_response({'ok': True, 'boot_id': saved['boot_id'],
+                                              'selected': saved['selected'], 'effective': saved['effective']},
+                                             headers={'Cache-Control': 'no-store'})
                 if data['model'] != data['selected']:
                     raise ValueError('먼저 모델을 선택해 저장하세요.')
                 operation = {'state': 'running', 'model': data['model'], 'time': time.time()}

@@ -33,6 +33,21 @@ class VideoCleanupError(RuntimeError):
     pass
 
 
+async def video_connection_snapshot(peer):
+    """Counters only: no SDP, peer addresses, certificates or stream content."""
+    result = {'connection': peer.connectionState, 'ice': peer.iceConnectionState,
+              'checked_at': time.monotonic(), 'packets_received': 0, 'packets_lost': 0}
+    try:
+        reports = await asyncio.wait_for(peer.getStats(), timeout=.25)
+        for report in reports.values():
+            if report.type == 'inbound-rtp' and report.kind == 'video':
+                result['packets_received'] += report.packetsReceived
+                result['packets_lost'] += report.packetsLost
+    except (OSError, ValueError, TimeoutError):
+        result['stats_unavailable'] = True
+    return result
+
+
 async def bounded_video_cleanup(tasks, peer, report):
     """A dead peer must not retain the camera connection loop indefinitely."""
     report('video_cleanup_receivers')
@@ -586,7 +601,9 @@ class Observer:
         device = data.get('device',{})
         self.runtime_diagnostics = {'checked_at':time.monotonic(),
             **{k:device.get(k) if type(device.get(k)) in (bool,int) and device.get(k) in (0,1) else None
-               for k in ('is_onroad','is_offroad','carrot_vision_enabled')}}
+               for k in ('is_onroad','is_offroad','carrot_vision_enabled','carrot_vision_active')},
+            'webrtcd_port_open': data.get('webrtcd_port_open'),
+            'vipc_streams': data.get('vipc_streams')}
         # Never set CarrotVisionEnabled here. The device owner's switch wins.
         self.gpu_admission.update(None)
         model=None
@@ -619,6 +636,8 @@ class Observer:
         self.offroad_observations += int(offroad)
         diagnostic_link = model.get('jetlink',{}) if isinstance(model,dict) else {}
         if not isinstance(diagnostic_link,dict):diagnostic_link={}
+        library = model.get('library', {}) if isinstance(model, dict) else {}
+        self.runtime_diagnostics['driving_model'] = {key: library.get(key) for key in ('selected', 'effective')} if isinstance(library, dict) else {}
         self.runtime_diagnostics.update(model_ok=model.get('ok') if isinstance(model,dict) and type(model.get('ok')) is bool else None,
             link_state=str(diagnostic_link.get('state'))[:40],
             link_fresh=diagnostic_link.get('fresh') if type(diagnostic_link.get('fresh')) is bool else None,
@@ -695,6 +714,7 @@ class Observer:
         from .webrtc_rate_guard import install_rate_guard
         install_rate_guard()
         pc = RTCPeerConnection(RTCConfiguration(iceServers=[],bundlePolicy=RTCBundlePolicy.MAX_BUNDLE))
+        self.video_diagnostics = {'connection': 'new', 'ice': 'new', 'packets_received': 0, 'packets_lost': 0}
         session = uuid.uuid4().hex
         self.session_id = session
         self.history,self.sync = StateHistory(),FrameSync()
@@ -769,6 +789,7 @@ class Observer:
                         self.write({'type':'camera_stalled','age_s':now-self.last_frame_at,'elapsed_s':now-self.started})
                         raise TimeoutError('Camera stalled')
                 if now >= runtime_at:
+                    self.video_diagnostics = await video_connection_snapshot(pc)
                     onroad,enabled = await asyncio.wait_for(self.runtime(http),timeout=8)
                     runtime_at = now+2
                     if not onroad or not enabled:

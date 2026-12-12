@@ -110,6 +110,7 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
         self.current=status();self.calls=[]
         def send(action=None,expected=None,model=None):
             if action:self.calls.append((action,model))
+            if action=='select':self.current['selected']=model
             return copy.deepcopy(self.current)
         self.execute=AsyncMock()
         self.patches=[patch.object(model_ui.bridge,'request',side_effect=send),patch.object(model_ui.bridge,'compatibility',return_value={}),
@@ -127,7 +128,9 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
     async def test_status_is_read_only_selection_requires_expected_and_eligible(self):
         self.assertEqual((await self.client.get('/api/driving-model')).status,200)
         self.assertEqual(self.calls,[]);self.execute.assert_not_awaited()
-        self.assertEqual((await self.post()).status,200)
+        response=await self.post()
+        self.assertEqual(response.status,200)
+        self.assertEqual(await response.json(),{'ok':True,'boot_id':'boot-a','selected':'flip-flop','effective':'cd210-research'})
         self.assertEqual(self.calls,[('select','flip-flop')])
         self.current['eligible']=False
         self.assertEqual((await self.post()).status,409)

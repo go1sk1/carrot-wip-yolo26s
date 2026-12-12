@@ -96,6 +96,7 @@ def snapshot(observer, clock=time.monotonic):
                     'last_camera_age_ms':None if getattr(observer,'last_frame_at',None) is None else round((now-observer.last_frame_at)*1000),
                     'camera_to_receive_ms':None,'browser_delivery_ms':'reported in viewing browser'},
         'last_connection_error':getattr(observer,'last_connection_error',None),
+        'video_connection':dict(getattr(observer,'video_diagnostics',{})),
         'last_gpu_deferred':getattr(observer,'last_gpu_deferred',None),
         'recent_transitions':list(getattr(observer,'transition_history',[])),
         'schema': SCHEMA, 'read_only': True, 'viewer_revision': runtime_revision(),
