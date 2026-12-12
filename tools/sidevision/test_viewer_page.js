@@ -138,5 +138,16 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  update.video_connection.packets_received=10;
  await run('diagnosticStatus()');assert.match(e('diagnosticText').textContent,/표시할 프레임이 없/);
  record('recovery path distinguishes missing encoder data, missing RTP and undecoded video');
+ const road=update.video_connection.road;
+ Object.assign(road,{primary:'usb_road',source:'usb_road',sender_at_connect:{encoded_frames:0},usb_returns:1,fallback_count:2});
+ await run('diagnosticStatus()');
+ assert.match(e('diagnosticText').textContent,/USB 도로 카메라 \(기본\)/);
+ assert.match(e('diagnosticText').textContent,/예비 전환 2회 · USB 복귀 1회/);
+ assert.match(e('diagnosticText').textContent,/예비 영상이 아직/);
+ road.source='webrtc';road.rtp_frames=20;
+ await run('diagnosticStatus()');
+ assert.match(e('diagnosticText').textContent,/WebRTC \(예비\)/);
+ assert(!e('diagnosticText').textContent.includes('예비 영상이 아직'));
+ record('USB primary, WebRTC standby and return counters');
  const result={passed:true,checks:checks.length,cases:checks,real_device:false};console.log(result);
 })().catch(error=>{console.error(error);process.exitCode=1});

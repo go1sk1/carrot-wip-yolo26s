@@ -193,19 +193,6 @@ class ArrivalWindowTests(unittest.TestCase):
                         dict(received_monotonic_s=30.),dict(source_timestamp_ns=stamp+200_000_000)):
             self.assertIsNone(track_bridge.camera_age_floor(later,[dict(ack,**changes),later]))
 
-    def test_video_probe_needs_two_fresh_slow_frames_and_a_miss_on_the_current_arm(self):
-        a=dict(session_id='arm',source_session='cam',received_monotonic_s=9.8,
-               video_age_floor_ms=150,source_timestamp_ns=123,outcome='accepted',reason='receiving')
-        b=dict(a,source_timestamp_ns=456,received_monotonic_s=9.98,outcome='local_skipped',reason='predicted_late')
-        bridge=SimpleNamespace(stream_session=lambda:'arm',delivery_history=[a,b])
-        check=lambda:track_bridge.TrackBridge.slow_video_session(bridge,'cam',10.)
-        self.assertEqual(check(),'arm')
-        for change in [dict(source_timestamp_ns=123),dict(video_age_floor_ms=114),dict(source_session='previous'),
-                       dict(session_id='previous'),dict(received_monotonic_s=8.),dict(outcome='unconfirmed'),
-                       dict(reason='receiving',outcome='accepted')]:
-            bridge.delivery_history=[a,dict(b,**change)]
-            self.assertIsNone(check())
-
     @staticmethod
     def row(stamp):
         return dict(session_id='arm',source_session='camera',source_timestamp_ns=stamp,

@@ -268,7 +268,6 @@ class TrackBridge:
     self.delivery_history, self.rejection_reasons = deque(maxlen=20), {}
     self.outcomes = dict(accepted=0, native_rejected=0, local_skipped=0, unconfirmed=0)
     self.timing_history = deque(maxlen=120)
-    self.lag_hint = asyncio.Event()
     self.recent_failures = deque(maxlen=12)
     self.last_application_key = None
     self.stream, self.stream_epoch = None, None
@@ -382,23 +381,6 @@ class TrackBridge:
   def stream_session(self):
     if self.armed() and self.remote.get('observation_stream') == OBSERVATION_STREAM:
       return self.remote.get('session_id')
-    return None
-
-  def slow_video_session(self, camera, now):
-    # Two different late images, including an actual miss or a local skip.
-    # Never switch on GPU contention, a single slow reply or a prior session.
-    epoch=self.stream_session()
-    if not epoch or len(self.delivery_history)<2:return None
-    a,b=self.delivery_history[-2],self.delivery_history[-1]
-    for row in (a,b):
-      if (row.get('source_session')!=camera or row.get('session_id')!=epoch
-          or not 0<=now-row['received_monotonic_s']<=.65
-          or row.get('video_age_floor_ms',0)<115
-          or row.get('outcome') not in ('accepted','local_skipped','native_rejected')):
-        return None
-    if (a['source_timestamp_ns']<b['source_timestamp_ns']
-        and any(r.get('reason') in ('predicted_late','stale_or_future_source') for r in (a,b))):
-      return epoch
     return None
 
   async def close_stream(self, ws):
@@ -671,8 +653,6 @@ class TrackBridge:
       self.recent_failures.append(delivery)
     self.last_delivery = delivery
     self.delivery_history.append(delivery)
-    if delivery.get('video_age_floor_ms',0)>=115:
-      self.lag_hint.set()
     if delivery['accepted']:
       self.sent += 1
     else:
