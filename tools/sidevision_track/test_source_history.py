@@ -68,7 +68,7 @@ def test_burst_preserves_every_original_pair_and_timestamp(setup, monkeypatch):
     ingress.accept(raw_packet(3, BASE+100_000_000), CONFIG['token'], BASE+301_000_000)
 
 
-def test_reader_bounds_each_drain_and_discards_old_or_future_publications():
+def test_reader_bounds_each_drain_and_discards_old_publications():
   messages = Messages()
   reader = SourceReader(messages)
   for fid in range(150):
@@ -77,7 +77,9 @@ def test_reader_bounds_each_drain_and_discards_old_or_future_publications():
   assert len(first) == 2*reader.MAX_BATCH
   assert len(messages.queues['modelV2']) == 150-reader.MAX_BATCH
   assert not list(reader.drain(BASE+3_000_000_000))
-  assert not list(reader.drain(BASE-1))
+  # The producer may publish after the collector samples its clock. Those
+  # fresh publications must survive, even though this batch began earlier.
+  assert len(list(reader.drain(BASE-1))) == 2*(150-2*reader.MAX_BATCH)
   reader.close()
   assert set(messages.closed) == set(SOURCE_SERVICES)
 

@@ -17,8 +17,10 @@ class SourceReader:
         message = self.messaging.recv_one_or_none(socket)
         if message is None:
           break
-        # Bound work even after a long stall; stale data cannot renew a lease.
-        if 0 <= now_ns - message.logMonoTime <= self.MAX_HISTORY_NS:
+        # A producer can publish after this drain's initial clock sample.
+        # Keep those new messages; ingress still checks the actual capture
+        # timestamp. Old publications cannot renew a source lease.
+        if now_ns - message.logMonoTime <= self.MAX_HISTORY_NS:
           yield service, int(message.logMonoTime), bool(message.valid), getattr(message, service)
 
   def close(self):
