@@ -81,10 +81,11 @@ class ControlCadence:
             return 'primary_unavailable'
         return None
 
-    def next_at(self, start, received, clock, scheduler, session, pressure):
-        # Three consecutive slow jobs cannot use a 50 ms opportunity.
-        # A single slow job is normal when sharing the GPU with the primary.
-        self.slow = self.slow + 1 if clock()-start >= .055 else 0
+    def next_at(self, start, received, clock, scheduler, session, pressure, observed=None):
+        # Use time to the control result. Slow preview JPEG or evidence packing
+        # must not put a healthy GPU into a ten-frame recovery sequence.
+        elapsed = (observed if observed is not None else clock()) - start
+        self.slow = self.slow + 1 if elapsed >= .055 else 0
         reason = self.primary_pressure(scheduler, clock) or pressure
         if reason or self.slow >= 3:
             self.backoff(reason or 'worker_busy')
@@ -277,7 +278,9 @@ class Worker:
             raise GpuDeferred('Waiting for a fresh frame and a primary GPU window')
         # Recording stays at 5 Hz. Default to 10 Hz even if inference fails.
         self.next_frame = now + (.1 if header.get('control_observation') is True else .2)
+        observed = None
         def observation_ready(result):
+            nonlocal observed
             from .track_bridge import compact_masks
             masks = result.get('_compact_control_masks')
             if masks is None:
@@ -289,7 +292,8 @@ class Worker:
             observation = {key:result[key] for key in ('width', 'height', 'detections')}
             observation['_compact_control_masks'] = masks
             timing = dict(result.get('_input_timing', {}))
-            timing.update(worker_start_ms=(now-received)*1000, worker_elapsed_ms=(self.clock()-now)*1000)
+            observed = self.clock()
+            timing.update(worker_start_ms=(now-received)*1000, worker_elapsed_ms=(observed-now)*1000)
             if prepare:
                 timing['worker_cadence_wait_ms'] = (now-arrived)*1000
             try:
@@ -322,7 +326,7 @@ class Worker:
                 raise ValueError('Unexpected segmentation shape')
             packed = np.packbits(masks.reshape(2, -1), axis=1, bitorder='little').tobytes()
         if adaptive:
-            self.next_frame = self.cadence.next_at(now, received, self.clock, self.detector.scheduler, session, pressure)
+            self.next_frame = self.cadence.next_at(now, received, self.clock, self.detector.scheduler, session, pressure, observed)
         return {'protocol': PROTOCOL, 'result': result, 'next_frame_at': self.next_frame,
                 'control_cadence':self.cadence.status(), 'jpeg_bytes': len(jpeg),
                 'mask_bytes': len(packed)}, jpeg + packed

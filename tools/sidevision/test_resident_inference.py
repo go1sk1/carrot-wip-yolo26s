@@ -301,6 +301,29 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(worker.cadence.remaining,9)
         self.assertAlmostEqual(worker.next_frame-now[0],.1)
 
+    def test_jpeg_tail_does_not_trigger_false_gpu_recovery(self):
+        now = [10.]
+        detector = FakeDetector()
+        detector.scheduler.read_state = lambda:dict(updated=now[0],enabled=True,last_wait_ms=0.,timeouts=0)
+        delays = iter((.053,.064,.059,.026,.060,.060,.060))
+        def process(frame,session,received,observation_ready):
+            value,jpeg = FakeDetector.process(detector,frame,session,received)
+            now[0] += next(delays)
+            observation_ready(value)
+            now[0] += .008
+            return value,jpeg
+        detector.process = process
+        worker = resident.Worker(detector,'models',lambda:now[0])
+        for i in range(7):
+            now[0] = 10.+i*.11
+            frame = dict(header(now[0]),control_observation=True,early_observation=True,
+                         control_prepare=True,adaptive_control=resident.ADAPTIVE_CONTROL)
+            worker.handle(frame,bytes(768),Mock())
+            if i == 2:
+                self.assertEqual(worker.cadence.reason,'adaptive')
+        self.assertEqual(worker.cadence.reason,'worker_busy')
+        self.assertEqual(worker.cadence.backoffs,1)
+
     def test_stale_future_busy_or_unprepared_never_infer(self):
         detector=FakeDetector();worker=resident.Worker(detector,'models',lambda:10)
         for stamp in (9,11):
