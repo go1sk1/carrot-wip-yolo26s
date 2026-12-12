@@ -2,8 +2,9 @@
 from dataclasses import dataclass
 import math
 
-from .geometry import Geometry, Masks, interpolate, lane_center
-from .runtime import MAX_AGE_NS, MAX_DECEL, MAX_LAT_ACCEL, SCHEMA, finite
+from .geometry import Geometry, Masks, interpolate
+from .runtime import MAX_AGE_NS, MAX_DECEL, SCHEMA, finite
+from .steering import SteeringEvidence
 
 
 @dataclass
@@ -13,6 +14,7 @@ class Decision:
   curvature_delta: float = 0.
   source_frame_id: int = 0
   source_timestamp_ns: int = 0
+  lateral_reason: str = ''
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,12 +91,17 @@ def validate_detections(detections, geometry):
 
 class TrackPolicy:
   def __init__(self):
+    self.steering = SteeringEvidence()
     self.reset()
+
+  @property
+  def corridor_count(self):
+    return self.steering.count
 
   def reset(self):
     self.identity, self.last_key, self.last_received = None, None, None
-    self.tracks, self.corridor_count = {}, 0
-    self.cutin_limit, self.corridor = None, None
+    self.steering.reset()
+    self.tracks, self.cutin_limit = {}, None
 
   def update(self, packet, context, now_ns):
     def reject(reason):
@@ -124,50 +131,45 @@ class TrackPolicy:
       if now_ns-stamp >= MAX_AGE_NS:
         # modeld polls faster than the detector. Reading the same expired
         # mailbox must revoke the output, but is not a new failed detection.
-        # Only the measured positions can bridge a poll gap. Neither the
-        # braking hold nor steering confirmation can survive a lost lease.
+        # Keep measured geometry only. Neither a braking hold nor a steering
+        # request is valid across the gap. Both require a new timely frame.
         if (identity == self.identity and key == self.last_key and received == self.last_received
             and now_ns-stamp < 2*MAX_AGE_NS):
           if self.cutin_limit is not None or any(t.crossing_until for t in self.tracks.values()):
             self.tracks = {tid: VehicleTrack(t.last, t.previous) for tid, t in self.tracks.items()}
           self.cutin_limit = None
-          if now_ns-stamp > MAX_AGE_NS:
-            self.corridor_count, self.corridor = 0, None
+          self.steering.expire(context)
           return reject('stale_or_future_observation')
         raise ValueError('stale_or_future_observation')
       if identity != self.identity:
         self.reset()
         self.identity = identity
+      observation = None
       if key != self.last_key:
         if self.last_key and (fid <= self.last_key[0] or stamp <= self.last_key[1]):
           raise ValueError('reordered_observation')
         if self.last_key and stamp-self.last_key[1] >= MAX_AGE_NS:
           self.reset()
           self.identity = identity
+        if self.last_received is not None and not 0 < received-self.last_received < MAX_AGE_NS:
+          self.steering.reset()
         geometry = Geometry(packet['calibration'], packet['width'], packet['height'])
-        masks, path = Masks(packet['masks']), packet['path']
-        lookahead = max(6., min(16., 4. + context['speed'] * 1.2))
-        # A short native path can cover a nearby vehicle but not the lane
-        # lookahead. Never extend the path or synthesize lane boundaries.
-        corridor = lane_center(geometry, masks, path, lookahead) if path['x'][0] <= lookahead <= path['x'][-1] else None
-        stable = (corridor is not None and self.corridor is not None and abs(corridor-self.corridor) < .2)
-        self.corridor_count = self.corridor_count+1 if stable else 1 if corridor is not None else 0
-        self.corridor = corridor
+        masks = Masks(packet['masks'])
+        observation = geometry, masks, packet
         detections = validate_detections(packet['detections'], geometry)
         if watch_vehicles:
           self.cutin_limit = self.observe_objects(packet, geometry, masks, detections, context['speed'])
         self.last_key, self.last_received = key, received
       decision = Decision(reason='observing', source_frame_id=fid, source_timestamp_ns=stamp)
-      # Only refine an existing native-model turn, without initiating a turn,
-      # selecting a route, changing lanes or reversing the native turn direction.
-      if (context['lateral_active'] and not context['lane_change'] and .003 <= abs(base) <= .12
-          and self.corridor_count >= 3 and self.corridor is not None):
-        lookahead = max(6., min(16., 4. + context['speed'] * 1.2))
-        speed = max(2.5, context['speed'])
-        limit = min(.002, MAX_LAT_ACCEL / speed / speed, .25 * abs(base))
-        delta = .25 * 2 * max(-.35, min(.35, self.corridor)) / lookahead**2
-        decision.curvature_delta = max(-limit, min(limit, delta))
-        decision.reason = 'native_turn_lane_assist'
+      try:
+        decision.curvature_delta, decision.lateral_reason = self.steering.update(context, observation=observation)
+      except (AttributeError, KeyError, ValueError, TypeError, IndexError, OverflowError, ZeroDivisionError):
+        self.steering.reset('invalid_visual_path')
+        decision.lateral_reason = 'invalid_visual_path'
+      if decision.curvature_delta:
+        decision.reason = decision.lateral_reason
+      # New shallow-bend and unmarked steering modes do not authorize extra braking.
+      if decision.curvature_delta and abs(base) >= .003 and self.steering.estimate.kind == 'lane':
         target_speed = math.sqrt(1. / max(abs(base+decision.curvature_delta), 1e-6))
         if target_speed < context['speed']:
           decision.acceleration_limit = max(-MAX_DECEL, min(0., target_speed-context['speed']))

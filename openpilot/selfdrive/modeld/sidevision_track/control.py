@@ -20,7 +20,10 @@ class LateralAssist:
   def apply(self, native, model, cs, now_ns, *, active, healthy, dt):
     track = model.sidevisionTrack
     if (not allowed(model, cs, now_ns, active=active, healthy=healthy) or not track.lateralActive
+        or (track.guidanceExpiryNs and now_ns >= track.guidanceExpiryNs)
+        or str(model.meta.laneChangeState) != 'off'
         or not finite(native) or not finite(model.action.desiredCurvature) or not finite(track.curvatureDelta)
+        or (cs.leftBlinker and native >= 0) or (cs.rightBlinker and native <= 0)
         or not 0 < dt <= .1 or native * model.action.desiredCurvature <= 0):
       self.delta = 0.
       return native

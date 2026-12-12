@@ -1,6 +1,7 @@
 """modeld-local consumer. No network, GPU work, engagements or CAN writes."""
 from pathlib import Path
 
+from .guidance import resolve_guidance
 from .policy import Decision, TrackPolicy
 from .runtime import CONFIG, RUNTIME, armed, clock_ns, config_id, configuration, read_json
 
@@ -15,9 +16,10 @@ class TrackHook:
     self.policy = TrackPolicy()
     self.config, self.next_refresh = None, 0
 
-  def update(self, model, sm, model_valid, now_ns=None):
+  def update(self, model, sm, model_valid, now_ns=None, *, runner=None, inputs=None, map_input=None, atc_active=False):
     now_ns = clock_ns() if now_ns is None else now_ns
     decision, expiry, session_id = Decision(reason='not_configured'), 0, ''
+    guidance_expiry = 0
     missing_reason = 'not_configured'
     try:
       if now_ns >= self.next_refresh:
@@ -42,10 +44,13 @@ class TrackHook:
       healthy = (model_valid and str(sm['liveCalibration'].calStatus) == 'calibrated'
                  and all(sm.valid[k] and sm.alive[k] and 0 <= now_ns-sm.logMonoTime[k] < 300_000_000 for k in services))
       cs, cc = sm['carState'], sm['carControl']
+      guidance = resolve_guidance(sm, model.meta, now_ns, runner=runner, inputs=inputs, map_input=map_input, atc_active=atc_active)
       decision = self.policy.update(packet, {'valid': healthy, 'engaged': sm['selfdriveState'].active,
+        'guidance': guidance, 'position': model.position,
         'override': cs.gasPressed or cs.brakePressed or cs.steeringPressed, 'speed': cs.vEgo, 'gear': str(cs.gearShifter),
         'lateral_active': cc.latActive, 'longitudinal_active': cc.longActive, 'curvature': model.action.desiredCurvature,
         'lane_change': str(model.meta.laneChangeState) != 'off', 'model_timestamp_ns': model.timestampEof}, now_ns)
+      guidance_expiry = guidance.expires_ns or 0
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
       self.policy.reset()
       decision = Decision(reason=missing_reason if isinstance(exc, FileNotFoundError) else str(exc)[:100])
@@ -59,3 +64,5 @@ class TrackHook:
     track.sourceFrameId, track.sourceTimestampNs = decision.source_frame_id, decision.source_timestamp_ns
     track.decisionMonoTime, track.validUntilNs = now_ns, expiry
     track.reason = decision.reason
+    track.lateralReason = decision.lateral_reason
+    track.guidanceExpiryNs = guidance_expiry

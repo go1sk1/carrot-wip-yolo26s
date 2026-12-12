@@ -2,6 +2,7 @@
 import base64
 import bisect
 import math
+from typing import NamedTuple
 
 from .runtime import MIN_GROUND_DISTANCE_M, finite
 
@@ -45,6 +46,18 @@ class Geometry:
     return ((self.focal * right / forward + self.sw / 2) * self.width / self.sw,
             (self.focal * down / forward + self.sh / 2) * self.height / self.sh)
 
+  def cross_section(self, x, y, z, normal):
+    # Rotate the origin and transverse unit vector once per slice.
+    r = self.rotation
+    fx, fy, fz = (row[0]*x + row[1]*y + row[2]*z for row in r)
+    fz += self.camera_height
+    dx, dy, dz = (row[0]*normal[0] + row[1]*normal[1] + row[2]*normal[2] for row in r)
+    if fx-2.8*abs(dx) <= .1:
+      raise ValueError('behind_camera')
+    sx, sy = self.focal*self.width/self.sw, self.focal*self.height/self.sh
+    cx, cy = self.width/2, self.height/2
+    return [(d, (cx + sx*(fy+dy*d)/(fx+dx*d), cy + sy*(fz+dz*d)/(fx+dx*d))) for d in SECTION_OFFSETS]
+
   def ground(self, u, v, path):
     ray = (1., (u * self.sw / self.width - self.sw / 2) / self.focal,
            (v * self.sh / self.height - self.sh / 2) / self.focal)
@@ -78,27 +91,79 @@ class Masks:
     x, y = int(u * self.width / geometry.width), int(v * self.height / geometry.height)
     # A three-pixel horizontal neighborhood retains thin lane paint after sampling.
     data = self.road if layer == 'road' else self.lane
-    return any(data[(y*self.width+i)//8] & (1 << ((y*self.width+i) % 8))
-               for i in range(max(0, x-1), min(self.width, x+2)))
+    bit = y*self.width+x
+    for i in range(bit-(x > 0), bit+1+(x+1 < self.width)):
+      if data[i//8] & (1 << (i % 8)):
+        return True
+    return False
 
 
-def lane_center(geometry, masks, path, distance):
+SECTION_OFFSETS = tuple(i*.1 for i in range(-28, 29))
+
+
+class Section(NamedTuple):
+  # Signed offsets from the native path. Positive is right.
+  left: float | None
+  right: float | None
+  unmarked: bool = False
+
+
+def road_section(geometry, masks, path, distance, *, allow_unmarked):
+  """Resolve visible paint first. Never treat an ambiguous marking as a road edge."""
   y, z = interpolate(path, distance)
-  # Work on the component surrounding the native path; never choose another branch.
-  samples = [(i * .1, geometry.project(distance, y+i*.1, z)) for i in range(-25, 26)]
-  if not masks.at('road', *geometry.project(distance, y, z), geometry):
+  # Constant-x slices artificially widen a concentric lane through a bend.
+  # Measure signed gaps on the local normal to the stamped native trajectory.
+  span = min(1.5, distance-path['x'][0], path['x'][-1]-distance)
+  if span < .5:
     return None
-  left = [d for d, pixel in samples if d < -.6 and masks.at('lane', *pixel, geometry)]
-  right = [d for d, pixel in samples if d > .6 and masks.at('lane', *pixel, geometry)]
-  if not left or not right:
+  y0, z0 = interpolate(path, distance-span)
+  y1, z1 = interpolate(path, distance+span)
+  heading = math.atan2(y1-y0, 2*span)
+  nx, ny = -math.sin(heading), math.cos(heading)
+  if 2.8*abs(nx) > min(distance-path['x'][0], path['x'][-1]-distance):
     return None
-  a, b = max(left), min(right)
-  if not 2.5 <= b-a <= 4.5:
+  samples = geometry.cross_section(distance, y, z, (nx, ny, nx*(z1-z0)/(2*span)))
+  if not masks.at('road', *samples[len(samples)//2][1], geometry):
     return None
-  interior = [pixel for d, pixel in samples if a+.25 <= d <= b-.25]
+  paint = [d for d, pixel in samples if masks.at('lane', *pixel, geometry)]
+  if not paint:
+    if not allow_unmarked:
+      return None
+    # When there is no paint at all, require two *visible* transitions with
+    # non-road beyond both. A cropped image edge is not a road boundary.
+    visible = [(d, masks.at('road', u, v, geometry)) for d, (u, v) in samples
+               if 0 <= u < geometry.width and 0 <= v < geometry.height]
+    road = [i for i, (_, inside) in enumerate(visible) if inside]
+    if not road or road[0] < 3 or road[-1] >= len(visible)-3 or len(road) != road[-1]-road[0]+1:
+      return None
+    a, b = visible[road[0]][0], visible[road[-1]][0]
+    if not (a <= -1.15 and b >= 1.15 and 2.7 <= b-a <= 4.5):
+      return None
+    return Section(a, b, True)
+
+  if any(abs(d) <= .85 for d in paint):
+    return None
+  sides = ([d for d in paint if d < 0], [d for d in paint if d > 0])
+  # Reject extra stripes, crosswalk bars and truncated/blended paint clusters.
+  for points in sides:
+    if not points:
+      continue
+    if points[-1]-points[0] > .7 or any(b-a > .15 for a, b in zip(points, points[1:], strict=False)):
+      return None
+    outer = points[0] if points[0] < 0 else points[-1]
+    u, v = samples[SECTION_OFFSETS.index(outer)][1]
+    if min(u, geometry.width-u) < geometry.width/masks.width or min(v, geometry.height-v) < geometry.height/masks.height:
+      return None
+  left, right = ((side[0]+side[-1])/2 if side else None for side in sides)
+  if left is not None and right is not None and not 2.5 <= right-left <= 4.5:
+    return None
+  if any(p is not None and not 1.05 <= abs(p) <= 2.45 for p in (left, right)):
+    return None
+  # Check the actual path and the space up to the observed stripe(s). The
+  # other side needs drivable surface, never a fabricated second boundary.
+  start = left+.25 if left is not None else -.95
+  end = right-.25 if right is not None else .95
+  interior = [pixel for d, pixel in samples if start <= d <= end]
   if not interior or sum(masks.at('road', *pixel, geometry) for pixel in interior) / len(interior) < .9:
     return None
-  # A third line inside this corridor makes its lane identity ambiguous.
-  if any(masks.at('lane', *pixel, geometry) for d, pixel in samples if a+.4 < d < b-.4):
-    return None
-  return (a+b) / 2
+  return Section(left, right)

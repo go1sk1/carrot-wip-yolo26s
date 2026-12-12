@@ -8,18 +8,42 @@ unknown intrinsics or a mismatched sensor aspect ratio cancel assistance. Same-a
 the bridge must retain the installed full-field road stream. Longitudinal requests require existing openpilot longitudinal control.
 
 Confirmed inward-moving vehicle detections can request gentle pre-deceleration up to −0.5 m/s² with 0.5 m/s³ added braking slew.
-Stronger native braking wins. YOLOP can refine an already existing native turn after three distinct, consistent observations of both
-lane boundaries and the drivable interior. Curvature correction is bounded by 25% of native curvature, 0.002/m and 0.15 m/s²
-added lateral acceleration; its slew is bounded by 0.3 m/s³. A turn-speed ceiling can also request deceleration.
+Stronger native braking wins. YOLOP can refine an existing native bend in ordinary driving, ATC and NOO.
+The controller limits the correction to the smallest of 25% of native curvature, 0.002/m and 0.15 m/s² equivalent lateral
+acceleration. Its existing slew limit remains 0.3 m/s³. Turns with both lane lines can also request a speed cap.
 The assistant does not choose routes, initiate turns/lane changes, request positive acceleration or launch the vehicle.
 Releasing its cap returns acceleration to the native planner.
 
-There is no separate minimum/maximum speed gate or default session timer. Stationary input is supported. Driver pedal/steering input,
+There is no default session timer. Stationary input is supported. Driver pedal/steering input,
 disengagement, invalid calibration/messages, observations older than 200 ms and USB loss remove the correction. Start a session while
 stopped and disengaged; it lasts until manual stop. With the optional viewer 2026.12.11.2 automatic policy, USB loss/restart first disarms; a new session requires freshly verified stationary, disengaged vehicle signals. It is bound to this boot
 and the exact engine/profile identities. Session lifetime is independent of recording duration. Native vehicle conditions and speed-scaled correction bounds still apply.
 The ground-plane estimate is a weak monocular cue, not depth ground truth. These software bounds are not validated physical
 vehicle limits or closed-loop driving evidence. Grade, occlusion and perception errors still require separate track evaluation.
+
+## Steering through intersections
+
+Ordinary driving includes shallow bends with two visible lines. ATC requires a current turn within 20 m and a matching
+turn desire. NOO checks the actual map, route identity and current maneuver supplied to a navigation-capable model.
+Conflicting turn directions and lane changes suppress the correction. CD210 alone does not gain navigation inputs.
+
+| Visual evidence | Check | Consecutive observations |
+|---|---|---|
+| Two lane lines | Check width, center and drivable interior at three distances along the native path. | 3 |
+| Left or right line alone | Measure the perpendicular gap to that same stripe at five points through the bend. Correct a consistent narrowing or widening. | 4 |
+| Unmarked road | Require a narrow strip with two visible road edges following an ATC or NOO turn. Abstain in open intersections. | 5 |
+
+A single stripe can guide a turn without assigning a width to the unseen part of the lane. A constant gap alone cannot establish
+the lane center and produces no extra steering. Single-line and unmarked corrections require movement at up to 35 km/h and
+stop for nearby detected traffic, pedestrians or uncertain projection.
+
+Repeated reads of one observation never add evidence. Steering expires 200 ms after capture. Across a polling gap, a fresh
+observation can be compared with measured geometry from the same maneuver only if both capture and receipt intervals remain
+under 200 ms. Guidance also has an independent deadline. High input latency can make assistance intermittent or unavailable.
+
+Inspect `modelV2.sidevisionTrack.lateralReason` for the steering decision. For example, `atc_turn_left_line_assist` identifies
+the visible left stripe during ATC. Check `controlsState.sidevisionApplication.applied` and `deltaValue` to confirm that the
+limited target changed. Update the comma cereal bindings together with its Python code. The Jetson observation format is unchanged.
 
 ## Installation and activation
 

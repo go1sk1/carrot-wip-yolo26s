@@ -1,0 +1,404 @@
+"""Synthetic calibrated road scenes through the actual mailbox, hook and clipped control target."""
+from types import SimpleNamespace as NS
+
+import numpy as np
+import pytest
+
+from test_application import lateral_pipeline
+from test_track import BASE, CONFIG, HASHES, Subscriber, add_sources, jetson, native_model, raw_packet, source_path, vehicle
+from test_track import setup as setup
+from openpilot.cereal import log
+from openpilot.selfdrive.modeld.sidevision_track.control import LateralAssist, LongitudinalAssist
+from openpilot.selfdrive.modeld.sidevision_track.geometry import CAMERAS, Geometry
+from openpilot.selfdrive.navigation.map_client import MapInput
+
+
+def scene(kind, curve, sensor, drift, frame, stamp):
+  # Project analytic ground curves into sensor pixels, before the production
+  # Jetson downsampling/packing. A single stripe has no matching road edges.
+  sw, sh, focal = CAMERAS[sensor]
+  w, h = (472, 267) if sensor == 'os04c10' else (526, 330)
+  rows, cols = np.indices((h, w))
+  x = (focal*h/sh*1.2) / np.maximum(rows-h/2, 1)
+  y = (cols-w/2)*x/(focal*w/sw)
+  path = curve*x*x/2
+  valid = (rows > h/2) & (x >= 3) & (x <= 45)
+  road = valid.copy()
+  # The near-to-far stripe gap changes with the slope of the visible paint.
+  line = y - path - drift*(x-10.)/4
+  paint = np.zeros_like(valid)
+  if kind == 'arc':
+    sign, radius = np.sign(curve), 1./abs(curve)
+    angle = np.arctan2(x, radius-sign*y)
+    stripe_radius = radius-1.65-drift*(angle-.5)
+    paint = np.abs(np.hypot(x, radius-sign*y)-stripe_radius) < .07
+  elif kind in ('both', 'unmarked', 'split', 'blocked'):
+    line = y - path - drift
+    if kind == 'both':
+      paint = np.abs(np.abs(line)-1.8) < .08
+    else:
+      road &= np.abs(line) < 1.65
+      if kind == 'split':
+        road |= x > 11.
+      if kind == 'blocked':
+        road &= np.abs(x-10.) > .6
+  elif kind in ('left', 'right', 'partial', 'swap', 'extra', 'crosswalk', 'dark'):
+    left, right = np.abs(line+1.65) < .07, np.abs(line-1.65) < .07
+    paint = right if kind == 'right' else left
+    if kind == 'partial':
+      paint |= right & (x < 9.)
+    if kind == 'swap':
+      paint = (left & (x < 9.)) | (right & (x >= 9.))
+    if kind == 'extra':
+      paint |= np.abs(line+1.) < .07
+    if kind == 'crosswalk':
+      paint |= np.abs(x-10.) < .4
+    if kind == 'dark':
+      road[:] = False
+  masks = np.stack((road, valid & paint))
+  packet = {'session': 'test', 'source_frame_id': frame, 'source_timestamp_eof_ns': stamp, 'width': w, 'height': h, 'detections': []}
+  return jetson.pack_packet(packet, masks, HASHES, False)
+
+
+def sample(setup, i, *, sign=-1, mode='atc', kind='left', drift=None, curve=None, sensor='ox03c10',
+           route=44, speed=5., fault='', y=None, interval_ms=70, age_ms=100):
+  ingress, hook, _ = setup
+  curve = sign*.012 if curve is None else curve
+  stamp, fid = BASE + i*interval_ms*1_000_000, 100+i
+  now = stamp + age_ms*1_000_000
+  add_sources(ingress.cache, fid, stamp, curvature=-curve if fault == 'source' else curve, sensor=sensor)
+  if kind == 'arc':
+    # A 90-degree corner, followed by a decreasing x horizon. Only the
+    # first forward part may supply a local tangent to this observation.
+    a = np.arange(33)*1.5*abs(curve)
+    arc = {'x': (np.sin(a)/abs(curve)).tolist(), 'y': ((1.-np.cos(a))/curve).tolist(), 'z': [0.]*33}
+    ingress.cache.models[fid]['value']['position'] = arc
+  packet = scene(kind, curve, sensor, sign*.2 if drift is None else drift, fid, stamp)
+  if y is not None:
+    packet['detections'] = raw_packet(fid, stamp, curvature=curve, object_y=y, sensor=sensor)['detections']
+    if fault == 'pedestrian':
+      packet['detections'][0]['class_id'] = 0
+  ingress.accept(packet, CONFIG['token'], now)
+  model = native_model(stamp+50_000_000, curve)
+  if kind == 'arc':
+    model.position = arc
+  sm = Subscriber(stamp+50_000_000, vehicle(speed))
+  sm['modelV2'] = model
+  opts = {}
+  direction = 'left' if sign < 0 else 'right'
+  if 'atc' in mode:
+    model.meta.desire = 'turnLeft' if sign < 0 else 'turnRight'
+    sm['carrotMan'] = NS(atcType='turn '+direction, xTurnInfo=1 if sign < 0 else 2, xDistToTurn=5.)
+    sm.valid['carrotMan'] = sm.alive['carrotMan'] = True
+    sm.logMonoTime['carrotMan'] = now-50_000_000
+    opts['atc_active'] = fault != 'cancel'
+    if fault == 'stale':
+      sm.logMonoTime['carrotMan'] = now-350_000_000
+    if fault == 'near_expiry':
+      sm.logMonoTime['carrotMan'] = now-330_000_000
+    if fault == 'desire':
+      model.meta.desire = 'none'
+    if fault == 'fork':
+      sm['carrotMan'].atcType = 'fork left'
+    if fault == 'far':
+      sm['carrotMan'].xDistToTurn = 55
+  if 'noo' in mode:
+    import time
+    mono = time.monotonic()
+    if fault == 'conflict':
+      direction = 'right' if sign < 0 else 'left'
+    step = NS(type='turn', modifier=direction, distance=5.)
+    sm['navRoute'] = NS(carrotRouteId=route, carrotRouteSource='carrot_navi')
+    sm['navInstructionCarrot'] = NS(carrotRouteId=route, allManeuvers=[step])
+    sm.recv_time = {'navRoute': mono-.05, 'navInstructionCarrot': mono-.05}
+    sm.valid.update(navRoute=True, navInstructionCarrot=True)
+    runner = NS(views={'nav_map': None, 'navigation': None}, active=True)
+    nav = MapInput()
+    nav.client = NS(is_connected=lambda: True, recv=lambda _: None)
+    nav.image = np.ones((256, 256), np.uint8)
+    nav.image_time, nav.route_time = mono-.1, route
+    inputs = nav.update(runner, sm, speed)
+    assert inputs['navigation'][15 if direction == 'left' else 10] == 1
+    opts.update(runner=runner, inputs=inputs, map_input=nav)
+    if fault == 'map':
+      nav.image_time = mono-1.
+    if fault == 'route':
+      sm['navInstructionCarrot'].carrotRouteId += 1
+    if fault == 'missing':
+      opts['inputs'] = {}
+    if fault == 'fallback':
+      runner.active = False
+    if fault == 'invalid_command':
+      inputs['navigation'][-1] = np.nan
+    if fault == 'multiple':
+      inputs['navigation'][8] = 1
+    if fault == 'later':
+      step.modifier = 'straight'
+    if fault == 'straight':
+      step.modifier = 'straight'
+      inputs['navigation'][:] = 0.
+      inputs['navigation'][8] = 1.
+    if fault == 'map_expiring':
+      nav.image_time = mono-.45
+  if fault == 'current':
+    model.position = source_path(-curve)
+  if fault == 'shift':
+    model.position = source_path(3*curve)
+  if fault == 'driver':
+    sm['carState'].steeringPressed = True
+  if fault == 'blinker':
+    sm['carState'].rightBlinker = sign < 0
+    sm['carState'].leftBlinker = sign > 0
+  if fault == 'change':
+    model.meta.laneChangeState = 'laneChangeStarting'
+  before = (model.action.to_dict(), model.position.to_dict(), model.meta.to_dict())
+  hook.update(model, sm, True, now, **opts)
+  assert (model.action.to_dict(), model.position.to_dict(), model.meta.to_dict()) == before
+  return model, sm, now, opts
+
+
+def final_target(model, sm, now):
+  base = model.action.desiredCurvature
+  holder = NS(sidevision_track=LateralAssist(), desired_curvature=base, sm=sm)
+  code, ns = lateral_pipeline()
+  ns.update(self=holder, model_v2=model, CS=sm['carState'], CC=sm['carControl'], lp=NS(roll=0.),
+            new_desired_curvature=base, track_clock_ns=lambda: now)
+  exec(code, ns)
+  return holder.sidevision_track.application.value
+
+
+@pytest.mark.parametrize('mode', ['native', 'atc', 'noo', 'atc_noo'])
+@pytest.mark.parametrize('sign', [-1, 1])
+@pytest.mark.parametrize('kind,frames', [('both', 3), ('left', 4), ('right', 4), ('partial', 4), ('unmarked', 5)])
+def test_visual_turn_changes_post_limit_target(setup, mode, sign, kind, frames):
+  for i in range(frames):
+    model, sm, now, _ = sample(setup, i, mode=mode, sign=sign, kind=kind)
+    track = model.sidevisionTrack
+    expected = i == frames-1 and not (mode == 'native' and kind == 'unmarked')
+    assert track.lateralActive == expected, (track.lateralReason, setup[1].policy.steering.estimate)
+  with log.ModelDataV2.from_bytes(model.to_bytes()) as decoded:
+    report = final_target(decoded, sm, now)
+    assert report['applied'] == expected
+    if expected:
+      assert report['requestReason'].startswith(mode+'_turn_')
+      assert sign*report['deltaValue'] > 0.
+      assert abs(report['deltaValue'])*sm['carState'].vEgo**2 <= .0030001
+      assert not track.longitudinalActive
+
+
+@pytest.mark.parametrize('sensor', CAMERAS)
+@pytest.mark.parametrize('sign,kind', [(-1, 'left'), (1, 'right')])
+def test_inside_stripe_without_opposite_paint_or_road_edges(setup, sign, kind, sensor):
+  for i in range(4):
+    model, sm, now, _ = sample(setup, i, sensor=sensor, sign=sign, kind=kind)
+  assert model.sidevisionTrack.lateralReason == f'atc_turn_{kind}_line_assist'
+  assert sign*final_target(model, sm, now)['deltaValue'] > 0.
+
+
+@pytest.mark.parametrize('mode', ['native', 'noo'])
+def test_shallow_bend_and_true_straight(setup, mode):
+  for i in range(4):
+    model, sm, now, _ = sample(setup, i, kind='both', mode=mode, curve=-.001)
+  # A near NOO turn without an established turn must not promote a shallow bend.
+  assert final_target(model, sm, now)['applied'] == (mode == 'native')
+  for i in range(4, 8):
+    model, sm, now, _ = sample(setup, i, kind='both', mode=mode, curve=0.)
+  assert not model.sidevisionTrack.active
+
+
+@pytest.mark.parametrize('mode,fault', [
+  ('atc', 'driver'), ('atc', 'blinker'), ('atc', 'cancel'), ('atc', 'desire'), ('atc', 'fork'),
+  ('atc', 'stale'), ('atc', 'far'), ('atc', 'change'), ('atc', 'source'), ('atc', 'current'), ('atc', 'shift'),
+  ('atc_noo', 'conflict'), ('noo', 'map'), ('noo', 'route'), ('noo', 'invalid_command'),
+  ('noo', 'multiple'), ('noo', 'later'), ('noo', 'missing'), ('noo', 'fallback'), ('atc_noo', 'straight'),
+])
+def test_interrupts_cancel_without_carrying_evidence_to_recovery(setup, mode, fault):
+  for i in range(4):
+    model, sm, now, _ = sample(setup, i, mode=mode)
+  assert final_target(model, sm, now)['applied']
+  model, sm, now, _ = sample(setup, 4, mode=mode, fault=fault)
+  assert not final_target(model, sm, now)['applied']
+  for i in range(5, 9):
+    model, _, _, _ = sample(setup, i, mode=mode)
+    assert model.sidevisionTrack.lateralActive == (i == 8)
+
+
+@pytest.mark.parametrize('kind', ['open', 'split', 'blocked', 'swap', 'extra', 'crosswalk', 'dark'])
+def test_ambiguous_surface_or_unreliable_paint_cannot_authorize_a_turn(setup, kind):
+  for i in range(6):
+    model, _, _, _ = sample(setup, i, kind=kind)
+    assert not model.sidevisionTrack.lateralActive
+
+
+@pytest.mark.parametrize('kind', ['left', 'unmarked'])
+@pytest.mark.parametrize('fault', ['pedestrian', 'car', 'speed', 'stationary'])
+def test_weak_evidence_suppressed_for_traffic_or_speed(setup, kind, fault):
+  speed = {'speed': 12., 'stationary': 0.}.get(fault, 5.)
+  for i in range(6):
+    model, _, _, _ = sample(setup, i, kind=kind, fault=fault, speed=speed,
+                             y=0. if fault in ('pedestrian', 'car') else None)
+    assert not model.sidevisionTrack.lateralActive
+
+
+@pytest.mark.parametrize('kind', ['left', 'right'])
+def test_parallel_single_stripe_has_no_assumed_lane_width(setup, kind):
+  for i in range(6):
+    model, _, _, _ = sample(setup, i, kind=kind, drift=0.)
+    assert not model.sidevisionTrack.lateralActive
+
+
+def test_no_old_evidence_on_route_or_visible_side_change_or_duplicates(setup):
+  for i in range(4):
+    model, sm, now, opts = sample(setup, i, mode='noo')
+  assert model.sidevisionTrack.lateralActive
+  model, sm, now, opts = sample(setup, 4, mode='noo', route=45)
+  for _ in range(10):
+    setup[1].update(model, sm, True, now, **opts)
+    assert not model.sidevisionTrack.lateralActive
+  assert setup[1].policy.corridor_count == 1
+  for i in range(5, 9):
+    model, sm, now, opts = sample(setup, i, mode='noo', route=45, kind='right')
+    assert model.sidevisionTrack.lateralActive == (i == 8)
+  # Fresh model tick with the same stamped packet, after changing lanes.
+  model.meta.laneChangeState = 'preLaneChange'
+  setup[1].update(model, sm, True, now, **opts)
+  assert not model.sidevisionTrack.lateralActive
+  assert setup[1].policy.corridor_count == 0
+
+
+def test_turn_map_or_guide_expiry_never_extends_an_observation_or_erases_a_cutin(setup):
+  for i in range(3):
+    model, sm, now, _ = sample(setup, i, kind='both', y=1.95-.22*i, fault='near_expiry')
+  track = model.sidevisionTrack
+  assert track.lateralActive and track.longitudinalActive and track.reason == 'confirmed_cutin'
+  assert track.guidanceExpiryNs == now+20_000_000 < track.validUntilNs
+  report = final_target(model, sm, now)
+  assert report['requestReason'] == 'atc_turn_lane_assist' and report['applied']
+  expired = final_target(model, sm, track.guidanceExpiryNs)
+  assert not expired['applied'] and expired['reason'] == 'guidance_expired'
+  controller = LongitudinalAssist()
+  result, used = controller.apply(1., model, sm['carState'], track.guidanceExpiryNs, active=True, healthy=True, dt=.05)
+  assert used and result < 0.
+  assert not controller.apply(1., model, sm['carState'], track.validUntilNs, active=True, healthy=True, dt=.05)[1]
+
+
+def test_lane_correction_cannot_continue_on_a_lost_camera_lease(setup):
+  for i in range(4):
+    model, sm, now, opts = sample(setup, i)
+  assert model.sidevisionTrack.lateralActive
+  expired = model.sidevisionTrack.validUntilNs
+  assert not final_target(model, sm, expired)['applied']
+  setup[1].update(model, sm, True, expired, **opts)
+  assert not model.sidevisionTrack.lateralActive
+  assert setup[1].policy.corridor_count == 0
+
+
+@pytest.mark.parametrize('sign', [-1, 1])
+def test_native_direction_mismatch_and_offset_that_softens_a_turn(setup, sign):
+  for i in range(4):
+    model, sm, now, _ = sample(setup, i, sign=sign, curve=-sign*.012)
+    assert not model.sidevisionTrack.lateralActive
+  for i in range(4, 8):
+    model, sm, now, _ = sample(setup, i, sign=sign, kind='both', drift=-sign*.20)
+  report = final_target(model, sm, now)
+  assert report['applied'] and 0 < report['finalValue']*sign < report['nativeValue']*sign
+
+
+@pytest.mark.parametrize('sensor', CAMERAS)
+def test_row_projection_matches_full_calibrated_projection(sensor):
+  size = (472, 267) if sensor == 'os04c10' else (526, 330)
+  for rpy in ([0., 0., 0.], [.055, -.02, .07], [-.02, .1, -.05]):
+    geometry = Geometry({'rpy': rpy, 'height': 1.2, 'sensor': sensor}, *size)
+    for normal in [(0., 1., 0.), (-.6, .8, .04), (.6, .8, -.04)]:
+      for d, pixel in geometry.cross_section(11., -.5, .05, normal):
+        assert pixel == pytest.approx(geometry.project(11.+d*normal[0], -.5+d*normal[1], .05+d*normal[2]))
+
+
+@pytest.mark.parametrize('interrupt', ['none', 'driver', 'desire', 'change', 'route', 'gap', 'receipt'])
+def test_poll_gap_is_never_a_new_visual_observation(setup, interrupt):
+  # 20 Hz model polls, 6.7 Hz camera deliveries, 130 ms processing latency.
+  for i in range(4):
+    n = i+1 if i == 3 and interrupt == 'gap' else i
+    model, sm, now, opts = sample(setup, n, interval_ms=150, age_ms=190 if i == 3 and interrupt == 'receipt' else 130,
+                                 mode='atc_noo', route=55 if i == 3 and interrupt == 'route' else 44)
+    if i == 3:
+      assert model.sidevisionTrack.lateralActive == (interrupt == 'none')
+      break
+    assert not model.sidevisionTrack.lateralActive
+    setup[1].update(model, sm, True, now+50_000_000, **opts)
+    assert not model.sidevisionTrack.lateralActive
+    if i == 2:
+      if interrupt == 'driver':
+        sm['carState'].steeringPressed = True
+      if interrupt == 'desire':
+        model.meta.desire = 'none'
+      if interrupt == 'change':
+        model.meta.laneChangeState = 'preLaneChange'
+    setup[1].update(model, sm, True, now+100_000_000, **opts)
+    assert not model.sidevisionTrack.active
+    assert not setup[1].policy.corridor_count
+
+
+@pytest.mark.parametrize('fault', ['missing', 'map', 'fallback', 'later', 'straight'])
+def test_missing_or_conflicting_noo_guidance_cannot_reenter_as_basic_turn(setup, fault):
+  for i in range(5):
+    model, sm, now, _ = sample(setup, i, mode='noo', fault=fault)
+    assert not final_target(model, sm, now)['applied']
+
+
+def test_noo_map_deadline_rechecked_at_final_consumer(setup):
+  for i in range(4):
+    model, sm, now, _ = sample(setup, i, mode='noo', fault='map_expiring')
+  assert final_target(model, sm, now)['applied']
+  t = model.sidevisionTrack
+  assert now < t.guidanceExpiryNs < t.validUntilNs
+  assert final_target(model, sm, t.guidanceExpiryNs)['reason'] == 'guidance_expired'
+
+
+def test_side_object_well_clear_of_projected_turn_is_not_a_direction_hint(setup):
+  for i in range(4):
+    model, sm, now, _ = sample(setup, i, y=2.75)
+  assert model.sidevisionTrack.lateralReason == 'atc_turn_left_line_assist'
+  assert final_target(model, sm, now)['deltaValue'] < 0
+
+
+@pytest.mark.parametrize('sign', [-1, 1])
+@pytest.mark.parametrize('radius', [18., 20., 22., 25.])
+@pytest.mark.parametrize('drift', [-1., 0., 1.])
+def test_turn_arc_tracks_only_an_actual_change_of_perpendicular_gap(setup, sign, radius, drift):
+  for i in range(4):
+    model, sm, now, _ = sample(setup, i, kind='arc', sign=sign, sensor='os04c10', curve=sign/radius, drift=drift)
+  report = final_target(model, sm, now)
+  if drift == 0.:
+    assert not report['applied'] and report['requestReason'] == 'visual_path_centered'
+  else:
+    assert report['applied'] and sign*drift*report['deltaValue'] > 0.
+  assert report['finalValue']*sign > 0.
+
+
+@pytest.mark.parametrize('change', ['driver', 'opposite', 'hazards', 'lane_change'])
+def test_final_controller_rechecks_intervention_after_last_visual_update(setup, change):
+  for i in range(4):
+    model, sm, now, _ = sample(setup, i)
+  cs = sm['carState']
+  assist = LateralAssist()
+  assert assist.apply(-.012, model, cs, now, active=True, healthy=True, dt=.01) < -.012
+  if change == 'driver':
+    cs.steeringPressed = True
+  if change in ('opposite', 'hazards'):
+    cs.rightBlinker = True
+    cs.leftBlinker = change == 'hazards'
+  if change == 'lane_change':
+    model.meta.laneChangeState = 'preLaneChange'
+  assert assist.apply(-.012, model, cs, now+10_000_000, active=True, healthy=True, dt=.01) == -.012
+  assert assist.delta == 0.
+  report = final_target(model, sm, now+10_000_000)
+  assert report['reason'] == ('driver_override' if change == 'driver' else 'maneuver_conflict')
+
+
+@pytest.mark.parametrize('sign', [-1, 1])
+def test_inside_stripe_leaving_the_field_of_view_abstains(setup, sign):
+  for i in range(5):
+    model, sm, now, _ = sample(setup, i, kind='arc', sign=sign, sensor='os04c10', curve=sign/13., drift=-1.)
+    assert not model.sidevisionTrack.lateralActive
+  assert not final_target(model, sm, now)['applied']

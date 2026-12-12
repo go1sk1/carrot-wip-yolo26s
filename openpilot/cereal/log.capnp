@@ -1102,6 +1102,8 @@ struct ModelDataV2 {
     validUntilNs @8 :UInt64;
     reason @9 :Text;
     sessionId @10 :Text; # Explicit boot-bound arm epoch; empty outside an armed session.
+    lateralReason @11 :Text; # Preserve the steering decision even when a simultaneous cut-in owns reason.
+    guidanceExpiryNs @12 :UInt64; # Additional local turn/map deadline. Zero for unguided corrections.
   }
 
   lateralPlannerSolutionDEPRECATED @25: Deprecated.LateralPlannerSolution;

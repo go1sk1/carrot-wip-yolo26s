@@ -22,6 +22,7 @@ class ApplicationMetrics:
 
   def capture(self, model, cs, now_ns, *, before, after, requested_active, requested_value, active, healthy, dt, unavailable_reason='native_control_inactive'):
     track = model.sidevisionTrack
+    request_reason = (str(track.lateralReason) if self.axis == 'lateral' else '') or str(track.reason)
     session = str(track.sessionId)
     if session and session != self.summary_session:
       self.summary_session = session
@@ -56,7 +57,12 @@ class ApplicationMetrics:
     elif cs.gasPressed or cs.brakePressed or cs.steeringPressed:
       reason = 'driver_override'
     elif not requested_active:
-      reason = str(track.reason) or 'no_request'
+      reason = request_reason or 'no_request'
+    elif self.axis == 'lateral' and track.guidanceExpiryNs and now_ns >= track.guidanceExpiryNs:
+      reason = 'guidance_expired'
+    elif self.axis == 'lateral' and (str(model.meta.laneChangeState) != 'off' or (cs.leftBlinker and before >= 0)
+                                    or (cs.rightBlinker and before <= 0)):
+      reason = 'maneuver_conflict'
     elif not (
       track.sourceTimestampNs <= model.timestampEof <= now_ns
       and 0 <= now_ns - track.sourceTimestampNs <= MAX_AGE_NS
@@ -90,7 +96,7 @@ class ApplicationMetrics:
       'deltaValue': delta,
       'applied': bool(applied),
       'reason': reason,
-      'requestReason': str(track.reason),
+      'requestReason': request_reason,
       'speedMps': speed,
       'lateralAccelerationDelta': equivalent,
       'sampleCount': self.count,
