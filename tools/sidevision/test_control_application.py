@@ -76,6 +76,19 @@ class ApplicationTests(unittest.TestCase):
             self.assertEqual(rows[0]['scope'],'lateral_target_after_curvature_limit')
             self.assertNotIn('token',data)
 
+    def test_strength_csv_keeps_saved_and_session_separate_and_legacy_unknown_blank(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p=Path(folder)/'track-events.jsonl'
+            app=snapshot(remote(),0.,True)
+            levels=dict(saved=dict(steering=1,curve=-1,cutin=0),session=dict(steering=0,curve=0,cutin=0))
+            app['longitudinal']['sample']['sessionId']='earlier'
+            p.write_text(json.dumps(dict(kind='control_application',application=app,strength=levels))+'\n')
+            rows=list(csv.DictReader(io.StringIO(b''.join(csv_blocks(p)).decode('utf-8-sig'))))
+            self.assertEqual((rows[0]['saved_steering'],rows[0]['saved_curve'],rows[0]['session_steering']),('강','약','기본'))
+            self.assertEqual(rows[1]['session_steering'],'')
+            p.write_text(json.dumps(dict(kind='control_application',application=app))+'\n')
+            self.assertNotIn('기본',b''.join(csv_blocks(p)).decode('utf-8-sig'))
+
     def test_download_is_read_only_and_ignores_path_parameters(self):
         async def run():
             with tempfile.TemporaryDirectory() as folder:

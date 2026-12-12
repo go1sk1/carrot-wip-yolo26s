@@ -103,7 +103,8 @@ def csv_blocks(path):
              'sourceTimestampNs','requested','requestedValue','valid','nativeValue','finalValue','deltaValue',
              'applied','reason','requestReason','speedMps','lateralAccelerationDelta','observedSeconds',
              'appliedSeconds','peakAbsDelta','sampleCount','appliedSampleCount','fresh_at_receipt')
-    output=io.StringIO();writer=csv.writer(output);writer.writerow(columns)
+    strength_columns = [group+'_'+axis for group in ('saved','session') for axis in ('steering','curve','cutin')]
+    output=io.StringIO();writer=csv.writer(output);writer.writerow([*columns,*strength_columns])
     yield b'\xef\xbb\xbf'+output.getvalue().encode('utf-8');output.seek(0);output.truncate(0)
     previous={}
     paths=sorted(path.parent.glob('track-events.*.jsonl'))+[path]
@@ -125,7 +126,16 @@ def csv_blocks(path):
                     sample=item.get('sample') or {};stamp=sample.get('sampleMonoTime')
                     if sample.get('formatVersion')!=1 or type(stamp) is not int or stamp==previous.get(axis):continue
                     previous[axis]=stamp
-                    writer.writerow([axis,sample.get('scope'),*[sample.get(key) for key in columns[2:-1]],item.get('fresh') is True])
+                    strength = row.get('strength') or {}
+                    same_session = bool(sample.get('sessionId')) and sample.get('sessionId') == value.get('session_id')
+                    fields = []
+                    for group in ('saved','session'):
+                        levels = strength.get(group) if isinstance(strength,dict) and (group=='saved' or same_session) else None
+                        for key in ('steering','curve','cutin'):
+                            level = levels.get(key) if isinstance(levels,dict) else None
+                            fields.append({-1:'약',0:'기본',1:'강'}.get(level) if type(level) is int else None)
+                    writer.writerow([axis,sample.get('scope'),*[sample.get(key) for key in columns[2:-1]],
+                                     item.get('fresh') is True,*fields])
                 if output.tell()>=64*1024:
                     yield output.getvalue().encode('utf-8');output.seek(0);output.truncate(0)
 

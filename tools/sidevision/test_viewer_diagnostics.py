@@ -158,6 +158,27 @@ class DiagnosticsHttpTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data['track']['input_diagnostics']['samples'],120)
             self.assertEqual(len(status['recent_deliveries']),20)
 
+    async def test_current_strength_and_history_survive_report_export_without_binding(self):
+        from .github_diagnostics import bundle, observation_summary
+        import tempfile
+        basic=dict(steering=0,curve=0,cutin=0)
+        choice=dict(basic,steering=1,curve=-1)
+        status=dict(saved=choice,session=basic,binding='not-for-logs',editable=True)
+        event=dict(event='saved',saved=choice,session=basic)
+        bridge=SimpleNamespace(status=lambda:dict(strength=status),strength_diagnostics=lambda:dict(history=[event]))
+        with patch('tools.sidevision.track_ui.add_routes'):
+            app=application(Preview(),lambda:{},diagnostics=lambda:{},track_bridge=bridge)
+        async with TestClient(TestServer(app)) as client:
+            snap=await (await client.get('/api/diagnostics')).json()
+            with tempfile.TemporaryDirectory() as folder:
+                raw=bundle(folder,snap,'b'*32)
+            self.assertNotIn(b'not-for-logs',raw)
+            self.assertEqual(json.loads(raw)['diagnostics']['track']['strength'],
+                             dict(history=[event],confirmed=True,saved=choice,session=basic))
+        large=observation_summary(dict(track_session=dict(strength=status,other='x'*9600),index=1))
+        self.assertEqual(large['track_strength'],dict(saved=choice,session=basic))
+        self.assertNotIn('not-for-logs',str(large))
+
     async def test_report_snapshot_includes_actual_rejection_and_counters(self):
         status={'last_delivery':{'accepted':False,'reason':'invalid_calibration','source_age_ms':183},
                 'sent':12,'rejected':6,'application':{'input':{'reason':'invalid_calibration'}}}

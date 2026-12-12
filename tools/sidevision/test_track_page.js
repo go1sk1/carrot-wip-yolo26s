@@ -4,7 +4,7 @@ const elements=new Map(),posts=[],storage=new Map(),checks=[];
 for(const [,id] of html.matchAll(/id="([^"]+)"/g)){
  const paint={clearRect(){},drawImage(){},strokeRect(){},save(){},restore(){},scale(){},fillRect(){},fillText(){},measureText(){return{width:8}}};
  elements.set(id,{id,hidden:true,disabled:false,checked:false,textContent:'',dataset:{},style:{},listeners:{},
-  classList:{toggle(){},contains(){return false}},addEventListener(k,f){this.listeners[k]=f},setAttribute(){},getContext(){return paint},
+  classList:{toggle(){},contains(){return false}},addEventListener(k,f){this.listeners[k]=f},setAttribute(key,v){this[key]=v},getContext(){return paint},
   replaceChildren(){},focus(){},querySelectorAll(){return[]},getClientRects(){return[{}]}});
 }
 let disconnected=false;
@@ -24,6 +24,7 @@ const ctx={document:{getElementById:id=>{assert(elements.has(id),id);return elem
    if(data.action==='pair')track={...track,paired:true,armed:false};
    if(data.action==='arm')track={...track,armed:true,manual_session:true,expires_in_s:null};
    if(data.action==='disarm')track={...track,armed:false,control_request:false};
+   if(data.action==='strength')track={...track,strength:{...track.strength,saved:data.levels}};
   }
   const data=url==='/api/track'?track:url==='/api/update'?update:url==='/api/cutin-observer'?{enabled:false}:{};
   return{ok:true,json:async()=>({...data})};
@@ -62,6 +63,29 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id),check=s=>checks.push(
  assert.equal(posts.length,3);
  assert(!html.includes('Bearer '));check('browser never receives a pairing key or token header');
  disconnected=false;
+ const basic={steering:0,curve:0,cutin:0},choice={steering:1,curve:-1,cutin:0},binding='1'.repeat(16);
+ track={...track,armed:true,strength:{saved:basic,session:basic,binding,editable:true}};
+ await run('trackStatus()');
+ const press=async id=>await e(id).listeners.click();
+ assert(e('strengthSave').disabled);assert.equal(e('strength-cutin-1')['aria-pressed'],'true');
+ await press('strength-steering-2');await press('strength-curve-0');await run('trackStatus()');
+ assert.equal(e('strength-steering-2')['aria-pressed'],'true');assert.equal(e('strength-cutin-1')['aria-pressed'],'true');
+ assert.equal(posts.length,3);assert(!e('strengthSave').disabled);
+ await press('strengthSave');
+ assert.deepEqual(posts.at(-1).data,{action:'strength',binding,expected:basic,levels:choice});
+ assert.match(e('strengthStored').textContent,/조향 강.*커브 감속 약/);
+ assert.match(e('strengthSession').textContent,/조향 기본.*커브 감속 기본/);
+ assert(e('strengthSave').disabled);check('independent strength values survive refresh and saved levels do not relabel the active session');
+ track.strength={...track.strength,session:choice,editable:false};await run('trackStatus()');
+ assert.match(e('strengthSession').textContent,/조향 강/);
+ assert(e('strength-cutin-0').disabled&&e('strengthReset').disabled);
+ await press('strength-cutin-0');await press('strengthSave');assert.equal(posts.length,4);
+ track.strength.editable=true;await run('trackStatus()');await press('strengthReset');assert.equal(posts.length,4);
+ await press('strengthSave');assert.deepEqual(posts.at(-1).data.levels,basic);
+ await press('strength-cutin-2');track.strength.saved=choice;await run('trackStatus()');
+ assert(e('strengthSave').disabled);assert.match(e('strengthFeedback').textContent,/최신값/);
+ track.strength=null;await run('trackStatus()');assert(e('strength-steering-2').disabled);
+ check('verified parked edit, explicit restore, conflict refresh and legacy peer lock');
  update={installed:version,available:false,last_result:{state:'complete',version,time:200},
   operation:{action:'update',state:'failed',time:100,error_code:'verification_failed',error:'old verification failure'},
   check:{checked_at:100,error:'old verification failure'}};

@@ -40,6 +40,63 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await self.bridge.close()
         self.folder.cleanup()
 
+    async def test_strength_end_to_end_readback_history_and_session_without_rearming(self):
+        b=self.bridge
+        basic=dict(steering=0,curve=0,cutin=0)
+        choice=dict(steering=1,curve=-1,cutin=0)
+        b.pending_disarm=False
+        b.event_path=self.root/'track-events.jsonl'
+        self.assertIsNone(b.status()['strength'])
+        b.remote.update(armed=True,session_id='first',session_issued_ns=71,
+                        strength=dict(version=1,editable=True,saved=basic,session=basic))
+        state=b.status()['strength']
+        b.remote_command=AsyncMock(return_value={'saved':choice})
+        response=dict(b.remote,strength=dict(b.remote['strength'],saved=choice))
+        b.request=AsyncMock(return_value=response)
+        with patch('tools.sidevision.diagnostics.emit') as emit:
+            result=await b.set_strength(state['binding'],basic,choice)
+            self.assertEqual(result['strength']['saved'],choice)
+            self.assertEqual(result['strength']['session'],basic)
+            b.remote_command.assert_awaited_once_with('strength',expected=basic,levels=choice)
+            await b.observe_strength()
+            b.remote=dict(response,session_id='second',session_issued_ns=82,
+                          strength=dict(response['strength'],session=choice))
+            await b.observe_strength()
+            self.assertEqual(emit.call_count,2)
+        events=b.strength_diagnostics()['history']
+        self.assertEqual([e['event'] for e in events],['saved','session_start'])
+        self.assertEqual(events[-1]['session'],choice)
+        self.assertEqual(events[-1]['session_issued_ns'],82)
+        self.assertEqual(len(b.event_path.read_text().splitlines()),2)
+        self.assertNotIn(state['binding'],b.strength_path.read_text())
+        restarted=bridge.TrackBridge(self.root,self.args)
+        self.assertIsNone(restarted.strength_status())
+        self.assertEqual(restarted.strength_diagnostics()['history'],events)
+        self.assertFalse(restarted.armed())
+
+    async def test_strength_fail_closed_and_never_uses_local_cache_as_authority(self):
+        b=self.bridge
+        b.pending_disarm=False
+        basic=dict(steering=0,curve=0,cutin=0)
+        choice=dict(basic,cutin=1)
+        b.remote.update(strength=dict(version=1,editable=False,saved=basic,session=None))
+        binding=b.strength_status()['binding']
+        b.remote_command=AsyncMock(return_value={'saved':choice})
+        with self.assertRaises(ValueError):await b.set_strength(binding,basic,choice)
+        b.remote['strength']['editable']=True
+        for invalid in (dict(basic,steering=True),{},dict(basic,cutin=2),dict(basic,curve=-1.),dict(choice,token='bad')):
+            with self.assertRaises(ValueError):await b.set_strength(binding,basic,invalid)
+        with self.assertRaises(ValueError):await b.set_strength('old',basic,choice)
+        with self.assertRaises(ValueError):await b.set_strength(binding,choice,basic)
+        with self.assertRaises(ValueError):await b.set_strength(binding,None,choice)
+        b.remote_at=time.monotonic()-2
+        with self.assertRaises(ValueError):await b.set_strength(binding,basic,choice)
+        b.remote_command.assert_not_awaited()
+        b.remote_at=time.monotonic()
+        b.request=AsyncMock(return_value=b.remote)
+        with self.assertRaises(ValueError):await b.set_strength(binding,basic,choice)
+        self.assertEqual(b.strength_diagnostics()['history'],[])
+
     async def test_display_only_confirmation_never_arms_or_changes_observation_delivery(self):
         self.bridge.request = AsyncMock(side_effect=ValueError('old peer'))
         self.bridge.display_cutin = (time.monotonic(), 123, 456)
@@ -252,6 +309,18 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
         for data in ({'action':'exec'}, {'action':'arm','seconds':3600}, {'action':'pair','token':'injected'}):
             response = await self.client.post('/api/track', json=data, headers={'Origin':self.origin})
             self.assertEqual(response.status, 400)
+        self.backend.command.assert_not_awaited()
+
+    async def test_strength_route_needs_exact_keys_and_same_origin(self):
+        basic=dict(steering=0,curve=0,cutin=0)
+        payload=dict(action='strength',binding='a'*16,expected=basic,levels=dict(basic,steering=1))
+        self.backend.set_strength=AsyncMock(return_value={'strength':{'saved':payload['levels']}})
+        send=lambda p,origin:self.client.post('/api/track',json=p,headers={'Origin':origin})
+        self.assertEqual((await send(payload,'http://other.invalid')).status,403)
+        self.assertEqual((await send(dict(payload,enabled=True),self.origin)).status,400)
+        self.backend.set_strength.assert_not_awaited()
+        self.assertEqual((await send(payload,self.origin)).status,200)
+        self.backend.set_strength.assert_awaited_once_with(payload['binding'],basic,payload['levels'])
         self.backend.command.assert_not_awaited()
 
     async def test_explicit_buttons_map_to_fixed_commands(self):

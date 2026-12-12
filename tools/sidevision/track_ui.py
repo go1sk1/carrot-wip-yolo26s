@@ -37,6 +37,9 @@ def add_routes(app, bridge):
       if request.content_length is None or request.content_length > 256:
         raise ValueError('요청 크기가 올바르지 않습니다.')
       data = await asyncio.wait_for(request.json(), .5)
+      if isinstance(data, dict) and set(data) == {'action', 'binding', 'expected', 'levels'} and data.get('action') == 'strength':
+        result = await asyncio.wait_for(bridge.set_strength(data['binding'], data['expected'], data['levels']), 5.)
+        return web.json_response(result, headers={'Cache-Control': 'no-store'})
       if isinstance(data,dict) and set(data)=={'action','enabled'} and data.get('action')=='automatic' and type(data['enabled']) is bool:
         return web.json_response(await bridge.set_automatic(data['enabled']),headers={'Cache-Control':'no-store'})
       if not isinstance(data, dict) or set(data) != {'action'} or data['action'] not in ('pair', 'arm', 'disarm'):

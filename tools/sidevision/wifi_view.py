@@ -235,6 +235,10 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
                 details_at=time.monotonic()
             value={**value,**details_cache,'details_age_ms':round((time.monotonic()-details_at)*1000)}
         track = track_bridge.status() if track_bridge is not None else {'supported':False}
+        if hasattr(track_bridge, 'strength_diagnostics'):
+            strength = track.get('strength') or {}
+            track['strength'] = {**track_bridge.strength_diagnostics(), 'confirmed':bool(strength),
+                                 'saved':strength.get('saved'), 'session':strength.get('session')}
         if hasattr(track_bridge, 'input_diagnostics'):
             track['input_diagnostics'] = track_bridge.input_diagnostics()
         return {**value,'hardware':dict(hardware),'periodic_capture':dict(capture_status),'track':track}
@@ -381,6 +385,8 @@ def main():
             # Keep the current result and full application once. Repeating the
             # entire receipt history on every image inflated event archives.
             summary = {k:v for k,v in track_status.items() if k not in ('application','recent_deliveries','last_failure')}
+            if summary.get('strength'):
+                summary['strength'] = {k:summary['strength'].get(k) for k in ('saved','session')}
             record={**record,'native_comparison':native_view(record),'track_session':summary,
                     'control_application':track_status['application']}
             if self.cutin.enabled and masks is not None:

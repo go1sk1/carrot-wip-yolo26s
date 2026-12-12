@@ -99,6 +99,29 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 #targetNotice{position:absolute;inset:7px 8px auto auto;z-index:3;max-width:calc(100% - 16px);border:1.5px solid currentColor;border-radius:15px;background:#032f26f5;color:#76ffc3;padding:6px 12px;box-shadow:0 2px 9px #0007;font-weight:750;font-size:clamp(12px,4.55cqw,23px);line-height:1.3;text-align:center;word-break:keep-all;pointer-events:none}
 #targetNotice[data-kind="detection"]{color:#ffd87d;background:#322005f5}
 @container (max-width:250px){#targetNotice{inset:4px 4px auto auto;max-width:calc(100% - 8px);font-size:clamp(10px,5cqw,12px);padding:4px 6px;border-radius:10px}}
+#strengthPanel{container-type:inline-size;word-break:keep-all}
+#strengthPanel header,.strengthRow{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#strengthPanel header{flex-wrap:wrap}
+#strengthBadge{background:#203340;color:#c0d6e4;padding:5px 9px;border-radius:7px;font-size:13px}
+#strengthBadge[data-state="edit"]{background:#133d35;color:#98ebc5}
+#strengthPanel p{margin:10px 0;font-size:14px;text-wrap:pretty}
+#strengthSession,#strengthStored{text-wrap:balance!important}
+#strengthPanel .strengthRow{border-top:1px solid #304450;padding:13px 0}
+.strengthRow b{font-size:16px;font-weight:600}
+.strengthRow small{display:block;margin-top:4px;color:#abc1cc;font-size:13px;line-height:1.45}
+.strengthLevels{flex:0 0 41%;min-width:182px;display:grid;grid-template-columns:repeat(3,1fr);gap:3px;background:#192e3b;border-radius:10px;padding:3px}
+#strengthPanel button{margin:0;min-width:0;padding:9px 5px;cursor:pointer}
+#strengthPanel button:disabled{cursor:default}
+#strengthPanel .strengthLevels button{border:none;background:transparent;font-size:15px;color:#bfced8}
+#strengthPanel .strengthLevels button[aria-pressed="true"],#strengthPanel #strengthSave{background:#91e2c1;color:#092d22;font-weight:650}
+#strengthPanel .strengthLevels button[aria-pressed="true"]:disabled{opacity:.84}
+#strengthPanel .strengthActions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:8px}
+#strengthStored{border-top:1px solid #304450;padding-top:11px;color:#a5ead0}
+#strengthFeedback{color:#f5d293}
+#strengthFeedback:empty{display:none}
+#strengthPanel .note{color:#a9c0cd;font-size:13px;margin-bottom:0}
+@container (max-width:455px){.strengthRow{flex-direction:column;align-items:stretch;gap:7px}.strengthLevels{flex:auto;width:100%;min-width:0}
+ #strengthPanel .strengthRow{padding:10px 0}#strengthPanel p{margin:8px 0}}
 </style></head>
 <body><main id="viewerShell">
 <header id="toolbar"><h1>캐롯젯슨뷰어 <small id="jetsonHeaderVersion" title="현재 실행 중인 젯슨 프로그램"></small></h1><nav aria-label="화면 조작"><button id="fullscreen" type="button" aria-pressed="false">전체 화면</button><button id="openSettings" type="button" aria-controls="management" aria-expanded="false">설정<span id="updateNotice" hidden>새 버전</span></button></nav></header>
@@ -116,6 +139,42 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 <section id="updateProgress" class="panel" hidden aria-live="polite"><strong id="progressLabel">작업 준비 중</strong><span id="progressPercent"></span><progress id="updateMeter" max="100" value="0" aria-label="전체 작업 진행률"></progress><div id="updateTimes"><span id="progressElapsed"></span><span id="progressTotal"></span><span id="progressRemaining"></span></div><p id="progressNote"></p></section>
 <section id="drivingModelPanel" class="panel" aria-label="주행 모델"><strong>주행 모델 · YOLO 결합</strong><p id="drivingModelStatus" role="status">콤마 연결 상태 확인 중</p><label for="drivingModelSelect">다음 부팅에 사용할 모델</label> <select id="drivingModelSelect" disabled aria-describedby="drivingModelRule"></select><button id="saveDrivingModel" type="button" disabled>모델 선택 저장</button><button id="applyDrivingModel" type="button" disabled>적용하고 콤마·젯슨 재부팅</button><p id="drivingModelAction" role="status"></p><p id="drivingModelRule" class="note">완전히 정차하고 주행보조를 해제한 상태에서 변경할 수 있습니다. CD210 원본과 YOLO26s·YOLOP는 보존합니다. 처음 선택하는 모델은 인터넷 연결과 다운로드·엔진 준비 시간이 필요합니다. NOO 경로 입력은 N16 Nav에서 지원합니다. YOLO는 주행 모델 추론을 우선하며 GPU 여유가 부족하면 인식 빈도를 낮춥니다. 재부팅 후 트랙 보조는 자동 시작 설정과 차량 상태를 확인합니다.</p></section>
 <section id="trackPanel" class="panel" aria-label="트랙 주행 보조"><strong>트랙 주행 보조</strong><p id="trackStatus" role="status">콤마 연결 상태 확인 중</p><label class="option"><input type="checkbox" id="trackAutomatic" disabled>자동 연결·트랙 세션 시작</label><p id="trackAutoStatus" role="status" class="note">자동 연결·시작 설정 확인 중</p><p class="note">선택한 주행 모델을 기본으로 끼어들기 감속·회전 조향을 보조합니다. 별도의 속도 상한·10분 타이머 없이 수동 종료까지 사용합니다. 통행을 차단한 트랙에서 정차·주행보조 해제 후 시작하세요.</p><button id="trackPair" type="button" disabled>콤마 연결</button><button id="trackArm" type="button" disabled>트랙 보조 시작</button><button id="trackStop" type="button" disabled>트랙 보조 종료</button><p id="trackAction" role="status"></p><p class="note">콤마 연결은 Offroad에서도 가능합니다. 보조 시작에는 시동이 켜진 차량 신호가 필요합니다. 자동 시작 설정 시에는 차량의 정차·주행보조 해제를 다시 확인한 후 세션을 시작합니다. 수동 종료하면 같은 주행 세션에서는 자동 재시작하지 않습니다. 보조 세션 시간은 녹화 시간과 별개이며, 보정 요청 표시는 실제 액추에이터 작동 확인과 구분됩니다.</p></section>
+<section id="strengthPanel" class="panel" aria-label="YOLO 개입 강도">
+ <header><strong>YOLO 개입 강도</strong><span id="strengthBadge">콤마 확인 중</span></header>
+ <p id="strengthSession">트랙 보조 상태 확인 중</p>
+ <div class="strengthRow">
+  <div><b>커브 조향</b><small>커브에서 경로를 보정하는 속도</small></div>
+  <div role="group" aria-label="커브 조향 강도" class="strengthLevels">
+   <button id="strength-steering-0" type="button" aria-pressed="false" disabled>약</button>
+   <button id="strength-steering-1" type="button" aria-pressed="false" disabled>기본</button>
+   <button id="strength-steering-2" type="button" aria-pressed="false" disabled>강</button>
+  </div>
+ </div>
+ <div class="strengthRow">
+  <div><b>커브 감속</b><small>커브에서 가속도 목표를 낮추는 속도</small></div>
+  <div role="group" aria-label="커브 감속 강도" class="strengthLevels">
+   <button id="strength-curve-0" type="button" aria-pressed="false" disabled>약</button>
+   <button id="strength-curve-1" type="button" aria-pressed="false" disabled>기본</button>
+   <button id="strength-curve-2" type="button" aria-pressed="false" disabled>강</button>
+  </div>
+ </div>
+ <div class="strengthRow">
+  <div><b>끼어들기 감속</b><small>끼어들기 확정 후 감속을 더하는 속도</small></div>
+  <div role="group" aria-label="끼어들기 감속 강도" class="strengthLevels">
+   <button id="strength-cutin-0" type="button" aria-pressed="false" disabled>약</button>
+   <button id="strength-cutin-1" type="button" aria-pressed="false" disabled>기본</button>
+   <button id="strength-cutin-2" type="button" aria-pressed="false" disabled>강</button>
+  </div>
+ </div>
+ <p id="strengthStored">저장값 확인 중</p>
+ <p id="strengthFeedback" role="status"></p>
+ <div class="strengthActions">
+  <button id="strengthReset" type="button" disabled>기본값 복원</button>
+  <button id="strengthSave" type="button" disabled>설정 저장</button>
+ </div>
+ <p class="note">보정 속도는 약 90% · 기본 100% · 강 110%입니다. 최대 보정량과 감지 조건은 같습니다. 통행을 차단한 트랙에서만 사용하세요.</p>
+ <p class="note">오프로드 또는 P단 정차·주행보조 해제 후 저장할 수 있습니다. 저장한 값은 다음 트랙 보조 시작부터 적용됩니다.</p>
+</section>
 <section id="setupPanel" class="panel" aria-label="관리자 설정" hidden><strong id="setupTitle">휴대폰 최초 설정</strong><p id="setupDetail" role="status"></p><button id="installSetup" type="button">최초 설정 설치</button></section>
 <section id="networkPanel" class="panel" aria-label="접속 주소 전환"><strong>접속 주소 전환</strong><p id="networkStatus" role="status">현재 주소를 확인합니다.</p><button id="useVpn" type="button" disabled aria-pressed="false">Tailscale VPN으로 접속</button><span id="vpnAddress" class="address">주소 확인 중</span><button id="useWifi" type="button" disabled aria-pressed="false">핫스팟 · Wi-Fi로 접속</button><span id="wifiAddress" class="address">주소 확인 중</span><p class="note">핫스팟은 젯슨과 같은 Wi-Fi에서, VPN은 Tailscale에 연결된 기기에서 열립니다. 버튼은 화면의 접속 주소만 바꿉니다.</p></section>
 <section class="panel" aria-label="핫스팟 자동 찾기 테스트"><strong>핫스팟 자동 찾기 테스트</strong><p class="note">핫스팟을 켠 폰에서 테스트를 시작한 다음 90초 안에 앱에서 젯슨 찾기를 누르세요.</p><button id="hotspotFindTest" type="button">90초 테스트 시작</button><p id="hotspotFindState" role="status" aria-live="polite">준비됐어요. 핫스팟을 켠 휴대폰에서 이 화면을 젯슨의 핫스팟 주소로 열어 주세요.</p></section>
@@ -271,7 +330,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 })(globalThis);
 
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.13.2';
+const UI_VERSION='2026.12.13.3';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d'),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -611,6 +670,13 @@ async function diagnosticStatus(){
   if(d.resident?.enabled)$('diagnosticText').textContent+='\n모델 서비스: PID '+(d.resident.worker_pid??'?')+' · '+(d.resident.error||d.resident.reason||(d.cooperative_prepared?'모델 준비 완료':'연결 확인 중'));
   if(d.resident?.enabled)$('diagnosticText').textContent+='\n인식 서비스 버전: '+(d.resident.running_revision||'확인 중')+' · '+(d.resident.message||'뷰어 '+d.viewer_revision);
   const track=d.track,counts=track?.outcomes,trace=track?.input_diagnostics;
+  const strength=track?.strength,last=strength?.history?.at(-1);
+  if(strength){
+   const saved=validStrength(strength.saved)?strengthText(strength.saved):'확인 불가';
+   const session=validStrength(strength.session)?strengthText(strength.session):strength.confirmed&&!track.armed?'보조 대기':'확인 불가';
+   $('diagnosticText').textContent+='\nYOLO 저장 강도 · '+saved+'\n현재 세션 강도 · '+session;
+   if(last&&validStrength(last.saved))$('diagnosticText').textContent+='\n최근 강도 기록 · '+new Date(last.unix_ms).toLocaleString('ko-KR')+' · '+strengthText(last.saved);
+  }
   if(counts)$('diagnosticText').textContent+='\nYOLO 수신 '+counts.accepted+' · 콤마 거절 '+counts.native_rejected+' · 전송 전 보류 '+counts.local_skipped+' · 응답 미확인 '+counts.unconfirmed;
   if(track?.last_delivery)$('diagnosticText').textContent+='\n최근 입력 '+track.last_delivery.reason+' · 콤마 단계별 시간 '+(track.native_timing?'지원':'미확인')+' · 연결 유지 '+(track.idle_supported?'지원':'미확인');
   if(trace?.samples){
@@ -958,7 +1024,73 @@ async function switchNetwork(kind){
 $('useVpn').addEventListener('click',()=>switchNetwork('vpn'));$('useWifi').addEventListener('click',()=>switchNetwork('wifi'));
 setInterval(networkStatus,10000);networkStatus();
 
+const strengthAxes=['steering','curve','cutin'],strengthLabels=['약','기본','강'];
+const baseStrength=()=>({steering:0,curve:0,cutin:0});
+const validStrength=v=>v&&strengthAxes.every(k=>[-1,0,1].includes(v[k]));
+const sameStrength=(a,b)=>a===b||Boolean(a&&b&&strengthAxes.every(k=>a[k]===b[k]));
+const strengthText=v=>['조향','커브 감속','끼어들기 감속'].map((label,i)=>label+' '+strengthLabels[v[strengthAxes[i]]+1]).join(' · ');
+let strengthDraft=null,strengthBinding='',strengthOriginal=null,strengthSaving=false,strengthMessage='',strengthSaved=null;
+function strengthState(){
+ const d=trackData,s=d?.strength;
+ return d?.connected&&d.paired&&s?.binding&&performance.now()-trackReceivedAt<1500&&
+  (s.saved===null||validStrength(s.saved))?s:null;
+}
+function renderStrength(){
+ const d=trackData||{},s=strengthState();
+ if(s&&strengthSaved&&!sameStrength(strengthSaved,s.saved)){strengthMessage='';strengthSaved=null}
+ if(s&&!strengthSaving&&(strengthBinding!==s.binding||(strengthDraft&&!sameStrength(strengthOriginal,s.saved)))){
+  strengthMessage=strengthDraft?'콤마 설정이 바뀌어 최신값을 불러왔습니다.':'';
+  strengthDraft=null;strengthBinding=s.binding;
+ }
+ const choice=s&&(strengthDraft||s.saved),ready=Boolean(s?.editable),locked=!ready||trackBusy;
+ const changed=Boolean(s&&strengthDraft&&!sameStrength(strengthDraft,s.saved));
+ const invalid=s&&s.saved===null,inUse=s&&d.armed&&validStrength(s.session);
+ const pending=inUse&&s.saved&&!sameStrength(s.saved,s.session);
+ const badge=$('strengthBadge');
+ badge.dataset.state=ready?'edit':'locked';
+ badge.textContent=!s?'확인 대기':strengthSaving?'저장 중':!ready?'편집 잠금':changed?'저장 전':pending?'다음 시작 시 적용':'설정 가능';
+ $('strengthSession').textContent=!s?(!d.connected?'콤마 연결 확인 중':!d.paired?'먼저 콤마를 연결해 주세요.':!d.strength?'콤마의 강도 설정 지원 버전이 필요합니다.':'콤마 상태 확인 중'):
+  inUse?'현재 세션 · '+strengthText(s.session):d.armed?'현재 세션 강도 확인 중':'트랙 보조 대기 · 다음 시작부터 적용';
+ $('strengthStored').textContent=!s?'저장값 확인 대기':invalid?'저장값 오류 · 기본값 복원 후 저장해 주세요.':'콤마 저장값 · '+strengthText(s.saved);
+ $('strengthFeedback').textContent=!s?'':strengthSaving?'콤마에서 설정 확인 중…':strengthMessage||
+  (pending?'현재 세션은 그대로 유지됩니다. 다음 트랙 보조 시작 시 저장값을 사용합니다.':'');
+ strengthAxes.forEach(k=>strengthLabels.forEach((_,i)=>{
+  const b=$('strength-'+k+'-'+i);
+  b.setAttribute('aria-pressed',String(choice?.[k]===i-1));b.disabled=Boolean(locked||invalid);
+ }));
+ $('strengthReset').disabled=locked||sameStrength(choice,baseStrength());
+ $('strengthSave').disabled=locked||!changed;
+}
+function chooseStrength(axis,level){
+ const s=strengthState();
+ if(!s?.editable||trackBusy||(!s.saved&&axis))return;
+ if(!strengthDraft)strengthOriginal=s.saved;
+ const proposed=axis?{...(strengthDraft||s.saved),[axis]:level}:baseStrength();
+ strengthDraft=sameStrength(s.saved,proposed)?null:proposed;
+ strengthMessage=strengthDraft?'선택한 값을 적용하려면 설정 저장을 누르세요.':'';
+ renderStrength();
+}
+strengthAxes.forEach(k=>strengthLabels.forEach((_,i)=>{
+ $('strength-'+k+'-'+i).addEventListener('click',()=>chooseStrength(k,i-1));
+}));
+$('strengthReset').addEventListener('click',()=>chooseStrength(null,0));
+$('strengthSave').addEventListener('click',async()=>{
+ if(trackBusy||!strengthDraft||!strengthState()?.editable)return;
+ const packet={action:'strength',binding:strengthBinding,expected:strengthOriginal,levels:strengthDraft};
+ strengthSaving=trackBusy=true;renderTrack();
+ try{
+  if(trackPolling)await trackPolling;
+  const r=await fetch('/api/track',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(packet),signal:AbortSignal.timeout(6000)});
+  const data=await r.json();
+  if(!r.ok||!data.paired||!data.connected||data.strength?.binding!==packet.binding||!sameStrength(data.strength.saved,packet.levels))
+   throw Error(data.error||'강도 저장을 확인할 수 없습니다.');
+  trackData=data;trackReceivedAt=performance.now();strengthDraft=null;
+  strengthSaved=data.strength.saved;strengthMessage='콤마 저장 완료';
+ }catch(e){strengthMessage='저장 확인 실패 · '+e.message}
+ finally{strengthSaving=trackBusy=false;renderTrack()}
+});
 function renderTrack(){
+ renderStrength();
  renderTargetNotice(performance.now());
  const d=trackData||{},armed=d.armed===true,requested=armed&&d.control_request===true;
  const auto=d.automatic||{},autoLabels={active:'자동 연결·시작 사용 중 · 보조 세션 열림',paused:'수동 종료: 이번 주행 세션 자동 시작 일시중지 · 시작 버튼으로 재개',pairing:'콤마 자동 연결 중',starting:'정차·주행보조 해제 확인 후 세션 시작 중',native_update_required:'자동 시작을 위해 콤마 업데이트가 필요합니다.',waiting_connection:'자동 연결 대기',waiting_stationary_disengaged:'자동 연결·시작 사용 중 · 차량 시동·정차·주행보조 해제 확인 대기'};
@@ -979,6 +1111,7 @@ function renderTrack(){
  }else $('trackStatus').textContent=auto.enabled?'콤마 연결 완료 · 정차·주행보조 해제 확인 후 자동 시작 대기':'콤마 연결 완료 · 시동을 켜고 정차·주행보조 해제 후 트랙 보조 시작을 누르세요.';
 }
 async function trackStatus(){
+ if(strengthSaving)return;
  if(trackPolling)return await trackPolling;
  trackPolling=(async()=>{try{const sent=performance.now(),r=await fetch('/api/track',{cache:'no-store',signal:AbortSignal.timeout(2500)});if(!r.ok)throw Error();trackData=await r.json();trackReceivedAt=sent}
  catch{trackData=null}finally{trackPolling=null}renderTrack()})();

@@ -95,6 +95,28 @@ def configuration_id(config):
   return hashlib.sha256(json.dumps(config, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def strength_levels(value):
+  return (isinstance(value, dict) and value.keys() == {'steering', 'curve', 'cutin'}
+          and all(type(v) is int and v in (-1, 0, 1) for v in value.values()))
+
+
+def strength_history(path):
+  """Only these bounded, non-identifying records may be included in a report."""
+  from .app_updater import read_json
+  try:
+    entries = read_json(path, 8192)
+    if not isinstance(entries, list):
+      return []
+    return [row for row in entries[-8:] if isinstance(row, dict)
+            and row.keys() == {'event', 'unix_ms', 'session_issued_ns', 'saved', 'session'}
+            and row['event'] in ('observed', 'saved', 'changed', 'session_start', 'session_end')
+            and type(row['unix_ms']) is int and 0 < row['unix_ms'] < 10**15
+            and (row['session_issued_ns'] is None or (type(row['session_issued_ns']) is int and 0 <= row['session_issued_ns'] < 2**63))
+            and all(row[key] is None or strength_levels(row[key]) for key in ('saved', 'session'))]
+  except (OSError, ValueError, TypeError):
+    return []
+
+
 def validate_configuration(value, hashes):
   if (not isinstance(value, dict) or set(value) != {'schema', 'enabled', 'token', 'perception_sha256'}
       or value['schema'] != 1 or value['enabled'] is not True or value['perception_sha256'] != hashes
@@ -256,6 +278,9 @@ class TrackBridge:
     self.root, self.args = Path(root), args
     self.path = self.root/'sessions/track-bridge.json'
     self.auto_path = self.root/'sessions/track-automatic.json'
+    self.strength_path = self.root/'sessions/track-strength-history.json'
+    self.strength_events = deque(strength_history(self.strength_path), maxlen=8)
+    self.last_strength = None
     self.auto_policy = automatic_policy(self.auto_path)
     self.auto_state = dict(phase='waiting',error='')
     self.auto_next = 0.
@@ -345,6 +370,9 @@ class TrackBridge:
           'fresh_vehicle_state_required': '최신 차량 신호를 확인할 수 없습니다. 시동과 콤마 차량 연결을 확인하세요.',
           'stationary_vehicle_required': '차량을 완전히 정차하고 가속페달에서 발을 뗀 뒤 다시 시도하세요.',
           'disengaged_controls_required': '주행보조를 해제한 뒤 다시 시도하세요.',
+          'park_required': 'P단에 놓고 완전히 정차한 뒤 주행보조를 해제해 주세요.',
+          'strength_changed': '다른 화면에서 강도가 변경됐습니다. 최신 설정을 확인해 주세요.',
+          'invalid_strength': '강도를 읽을 수 없습니다. 기본값을 복원한 뒤 저장해 주세요.',
         }
         code = failure.get('error_code') if isinstance(failure, dict) else None
         fallback = ('페어링 정보가 맞지 않습니다. 콤마 연결을 다시 진행하세요.' if response.status == 403 else
@@ -380,6 +408,69 @@ class TrackBridge:
   def armed(self):
     # The camera and early-result paths need no deep copy of controller telemetry.
     return not self.pending_disarm and self.paired() and self.remote.get('armed') is True
+
+  def strength_status(self):
+    data = self.remote.get('strength')
+    if (not self.paired() or not isinstance(data, dict) or type(data.get('version')) is not int or data['version'] != 1
+        or 'saved' not in data or (data['saved'] is not None and not strength_levels(data['saved']))):
+      return None
+    session = data.get('session') if self.armed() else None
+    return dict(saved=data['saved'], session=session if strength_levels(session) else None,
+                binding=self.remote['config_id'][:16], editable=data.get('editable') is True and not self.pending_disarm)
+
+  async def set_strength(self, binding, expected, levels):
+    if (not strength_levels(levels) or (expected is not None and not strength_levels(expected))
+        or (expected is None and any(levels.values()))):
+      raise ValueError('강도는 세 항목 모두 약·기본·강 중에서 선택해 주세요.')
+    async with self.command_lock:
+      state = self.strength_status()
+      if not state or not state['editable']:
+        raise ValueError('콤마 연결 후 P단 정차와 주행보조 해제 또는 오프로드 상태를 확인해 주세요.')
+      if state['binding'] != binding or state['saved'] != expected:
+        raise ValueError('연결 또는 강도가 변경됐습니다. 최신 설정을 확인해 주세요.')
+      # The comma revalidates vehicle state and the previous values before writing.
+      result = await self.remote_command('strength', expected=expected, levels=levels)
+      if not strength_levels(result.get('saved')) or result['saved'] != levels:
+        raise ValueError('콤마의 강도 저장 응답을 확인할 수 없습니다.')
+      self.remote = await self.request('/api/sidevision/track/status')
+      self.remote_at, self.error = time.monotonic(), ''
+      confirmed = self.strength_status()
+      if not confirmed or confirmed['binding'] != binding or confirmed['saved'] != levels:
+        raise ValueError('저장한 강도와 콤마 상태가 일치하지 않습니다. 다시 확인해 주세요.')
+      await self.observe_strength(saved=True)
+      return self.status()
+
+  def strength_diagnostics(self):
+    # A cached event is historical evidence only. It never controls a future arm.
+    return dict(schema='sidevision-strength-v1', labels={'-1':'약', '0':'기본', '1':'강'},
+                response_percent={'-1':90, '0':100, '1':110}, history=list(self.strength_events))
+
+  async def observe_strength(self, *, saved=False):
+    state = self.strength_status()
+    if state is None:
+      return
+    session = self.remote.get('session_id') if self.armed() else None
+    issued = self.remote.get('session_issued_ns') if session else None
+    key = (state['binding'], session, state['saved'], state['session'])
+    previous = self.last_strength
+    if not saved and key == previous:
+      return
+    self.last_strength = key
+    event = 'saved' if saved else 'observed' if not previous or previous[0] != key[0] else 'changed'
+    if not saved and session and (not previous or previous[1] != session):
+      event = 'session_start'
+    elif not saved and previous and previous[1] and not session:
+      event = 'session_end'
+    row = dict(event=event, unix_ms=time.time_ns()//1_000_000, saved=state['saved'], session=state['session'],
+               session_issued_ns=issued if type(issued) is int and 0 <= issued < 2**63 else None)
+    self.strength_events.append(row)
+    await self.record_event('strength', session_id=session, **row)
+    try:
+      from .diagnostics import emit
+      await asyncio.to_thread(save_configuration, self.strength_path, list(self.strength_events))
+      emit('track_strength', **{k:v for k,v in row.items() if k != 'event'}, change=event)
+    except (OSError, ValueError):
+      self.log_errors += 1
 
   def stream_session(self):
     if self.armed() and self.remote.get('observation_stream') == OBSERVATION_STREAM:
@@ -452,12 +543,16 @@ class TrackBridge:
             self.pending_disarm = False
           self.remote = await self.request('/api/sidevision/track/status')
           self.remote_at, self.error = time.monotonic(), ''
-          application = self.status()['application']
+          await self.observe_strength()
+          status = self.status()
+          application = status['application']
           key = tuple((application.get(axis,{}).get('sample') or {}).get('sampleMonoTime') for axis in ('lateral','longitudinal'))
           state = (application.get('available'), *(application.get(axis,{}).get('fresh',False) for axis in ('lateral','longitudinal')), *key)
           if state != self.last_application_key:
             self.last_application_key = state
-            await self.record_event('control_application', application=application)
+            strength = status.get('strength') or {}
+            await self.record_event('control_application', application=application,
+                                    strength={k:strength.get(k) for k in ('saved', 'session')})
           if not self.paired() or not self.remote.get('armed'):
             self.clear_queue()
         await self.automatic_step()
@@ -556,6 +651,7 @@ class TrackBridge:
       self.remote = await self.request('/api/sidevision/track/status')
       self.remote_at, self.error = time.monotonic(), ''
       self.clear_queue()
+      await self.observe_strength()
     return self.status()
 
   async def offer(self, record, masks, executor):
@@ -850,6 +946,7 @@ class TrackBridge:
       latest_request=self.remote.get('latest_request') if paired else None,
       ingress_reason=self.remote.get('reason') if paired else None,
       automatic=dict(enabled=self.auto_policy['enabled'],**self.auto_state),
+      strength=self.strength_status(),
       application=application,
       transport='websocket' if self.stream and self.stream_epoch == self.stream_session() else 'http',
       stream_failures=self.stream_failures, pending_receipts=len(self.pending_acks), last_failure=self.last_failure,

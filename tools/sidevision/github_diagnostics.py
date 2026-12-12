@@ -56,6 +56,10 @@ def observation_summary(value):
     if isinstance(value.get('track_session'),dict):
         value['track_session'] = {k:v for k,v in value['track_session'].items()
             if k not in ('application','recent_deliveries','input_diagnostics')}
+        strength = value['track_session'].pop('strength',None)
+        if isinstance(strength,dict):
+            from .track_bridge import strength_levels
+            value['track_strength'] = {k:strength[k] for k in ('saved','session') if strength_levels(strength.get(k))}
     value = redact(value)
     if len(encode(value)) <= 8192: return value
     result = dict(value)
@@ -85,7 +89,7 @@ def observation_summary(value):
     result['diagnostic_detail_omitted'] = omitted or ['full source context']
     if len(encode(result)) > 8192:
         result = {k:v for k,v in value.items() if k in ('index','source_frame_id','processing_ms',
-                  'receive_to_result_ms','source_timestamp_eof_ns','observation_timing','observer_counters')}
+                  'receive_to_result_ms','source_timestamp_eof_ns','observation_timing','observer_counters','track_strength')}
         result['diagnostic_detail_omitted'] = ['oversized observation details']
         if len(encode(result)) > 8192: raise ValueError('Observation summary exceeds limit')
     return result
