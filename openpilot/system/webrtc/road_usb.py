@@ -69,12 +69,17 @@ def authorized(streams, session):
 # A paced 10 Hz pull can repeatedly pick up the older of two 20 Hz
 # exposures. Only a negotiated pull may pass over one buffered frame.
 BUFFERED_AGE_NS = 40_000_000
+# The new peer also requests a fresh sample after an unpaced pull.
+# Reserve more of the existing 200 ms for transport and two GPU windows.
+LATEST_AGE_NS = 30_000_000
 REPLACEMENT_WAIT_S = .050
 
 
-async def next_frame(client, previous, *, timed=False, fresh=False):
+async def next_frame(client, previous, *, timed=False, fresh=False, latest=False):
   until = time.monotonic() + 1.
-  first = fresh and timed and previous > 0
+  latest = latest and timed and previous > 0
+  first = (fresh or latest) and timed and previous > 0
+  threshold = LATEST_AGE_NS if latest else BUFFERED_AGE_NS
   replacing = False
   while time.monotonic() < until:
     if not client.is_connected() and not client.connect(False):
@@ -86,7 +91,7 @@ async def next_frame(client, previous, *, timed=False, fresh=False):
     frame = client.recv(timeout_ms=0)
     if frame is not None and client.timestamp_eof > previous:
       stamp = client.timestamp_eof
-      if first and BUFFERED_AGE_NS <= boot_ns() - stamp <= 100_000_000:
+      if first and threshold <= boot_ns() - stamp <= 100_000_000:
         # Do not copy, cache or re-stamp the old DMA buffer. If the next
         # exposure stalls, release this pull and let the client back off.
         previous = stamp
@@ -96,7 +101,11 @@ async def next_frame(client, previous, *, timed=False, fresh=False):
         packet = pack_road(frame, client.frame_id, stamp, timed=timed)
         if packet is not None:
           return packet
-    first = False
+      first = False
+    elif not latest:
+      # A v1 peer only requested replacement of an immediately buffered
+      # picture. For v2 an empty poll is not an exposure.
+      first = False
     # Avoid spinning or blocking the WebRTC event loop while waiting for the
     # next 20 Hz camera frame. Poll more closely only near the expected frame.
     await asyncio.sleep(.002 if previous and boot_ns() - previous >= 45_000_000 else .005)
@@ -148,6 +157,9 @@ async def road_usb(request: web.Request):
     fresh_pull = service_time and request.headers.get("X-Road-Fresh") == "one-v1"
     if fresh_pull:
       counters["fresh_pull"] = "one-v1"
+    latest_pull = fresh_pull and request.headers.get("X-Road-Latest") == "one-v2"
+    if latest_pull:
+      counters["latest_pull"] = "one-v2"
     await ws.prepare(request)
     await ws.send_json(counters)
     client = road_client()
@@ -157,10 +169,11 @@ async def road_usb(request: web.Request):
       msg = await ws.receive(timeout=2.)
       requested = boot_ns()
       fresh = fresh_pull and msg.data == b"fresh"
-      if msg.type != WSMsgType.BINARY or (msg.data != b"next" and not fresh) or not authorized(streams, owner):
+      latest = latest_pull and msg.data == b"latest"
+      if msg.type != WSMsgType.BINARY or (msg.data != b"next" and not fresh and not latest) or not authorized(streams, owner):
         break
       try:
-        packet = await next_frame(client, previous, timed=timed, fresh=fresh)
+        packet = await next_frame(client, previous, timed=timed, fresh=fresh, latest=latest)
       except (TimeoutError, ValueError) as exc:
         await ws.send_str("camera_timeout" if isinstance(exc, TimeoutError) else "camera_layout")
         break

@@ -255,3 +255,73 @@ def test_fresh_pull_protocol_requires_opt_in_and_checks_owner_again(monkeypatch)
         assert (await ws.receive(timeout=1.)).type == aiohttp.WSMsgType.CLOSE
 
   asyncio.run(run())
+
+
+@pytest.mark.parametrize('first_poll', [True, False])
+@pytest.mark.parametrize('age,expected', [(21, 7), (29, 7), (30, 8), (39, 8), (67, 8)])
+def test_latest_request_checks_the_first_real_exposure(monkeypatch, first_poll, age, expected):
+  now = 40_000_000_000
+  frame = camera()
+  source = SimpleNamespace(is_connected=lambda: True)
+  frames = iter(([None] if not first_poll else []) + [7, None, 8, 9])
+  def recv(timeout_ms):
+    assert timeout_ms == 0
+    fid = next(frames)
+    if fid is None:
+      return None
+    frame.frame_id = source.frame_id = fid
+    source.timestamp_eof = now - age*1_000_000 if fid == 7 else now - 21_000_000
+    frame.data[0:16, 0:16] = fid
+    return frame
+  async def delay(seconds):
+    nonlocal now
+    now += 25_000_000
+  source.recv = recv
+  monkeypatch.setattr(road, 'boot_ns', lambda: now)
+  monkeypatch.setattr(road.asyncio, 'sleep', delay)
+  packet = asyncio.run(road.next_frame(source, now-150_000_000, timed=True, latest=True))
+  assert road.HEADER.unpack_from(packet)[1:3] == (expected, source.timestamp_eof)
+  assert packet[road.HEADER.size] == expected
+  assert road.TIMING.unpack_from(packet, -road.TIMING.size)[0] == (now-source.timestamp_eof)//1000
+
+
+def test_latest_usb_negotiation_and_single_replacement(monkeypatch):
+  source = SimpleNamespace(is_connected=lambda: True)
+  frame = camera()
+  sequence = iter([(7, 20), (8, 36), (9, 32), (10, 52)])
+  def recv(timeout_ms):
+    sample = next(sequence, None)
+    if sample is None:
+      return None
+    fid, age = sample
+    source.frame_id = frame.frame_id = fid
+    source.timestamp_eof = road.boot_ns() - age*1_000_000
+    return frame
+  source.recv = recv
+  owner = SimpleNamespace(road_usb_key='e'*32, _video_tracks=[])
+  monkeypatch.setattr(road, 'authorized', lambda streams, item: streams.get('id') is item)
+  monkeypatch.setattr(road, 'road_client', lambda: source)
+  monkeypatch.setattr(road, 'is_usb_peer', lambda *_: True)
+  app = web.Application()
+  app['streams'] = {'id': owner}
+  app.router.add_get('/road-usb', road.road_usb)
+  headers = {'X-Road-Session': owner.road_usb_key, 'X-Road-Timing': 'usb-age-v1', 'X-Road-Service-Time': '1', 'X-Road-Fresh': 'one-v1'}
+
+  async def run():
+    async with TestClient(TestServer(app)) as http:
+      async with http.ws_connect('/road-usb', headers=headers) as ws:
+        assert 'latest_pull' not in await ws.receive_json()
+        await ws.send_bytes(b'latest')
+        assert (await ws.receive(timeout=1.)).type == aiohttp.WSMsgType.CLOSE
+      async with http.ws_connect('/road-usb', headers={**headers, 'X-Road-Latest': 'one-v2'}) as ws:
+        assert (await ws.receive_json())['latest_pull'] == 'one-v2'
+        await ws.send_bytes(b'next')
+        assert road.HEADER.unpack_from(await ws.receive_bytes())[1] == 7
+        await asyncio.sleep(.065)
+        await ws.send_bytes(b'latest')
+        packet = await ws.receive_bytes()
+        assert road.HEADER.unpack_from(packet)[:3] == (b'CVN3', 9, source.timestamp_eof)
+        await asyncio.sleep(.065)
+        await ws.send_bytes(b'latest')
+        assert await ws.receive_str(timeout=1.) == 'fresh_miss'
+  asyncio.run(run())
