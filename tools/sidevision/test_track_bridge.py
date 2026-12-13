@@ -97,6 +97,46 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):await b.set_strength(binding,basic,choice)
         self.assertEqual(b.strength_diagnostics()['history'],[])
 
+    async def test_cutin_bypasses_slow_monitor_retries_only_marker_and_logs_receipt(self):
+        b = self.bridge
+        b.event_path = self.root/'track-events.jsonl'
+        b.request = AsyncMock(side_effect=[asyncio.TimeoutError(), {'protocol':bridge.PROTOCOL}])
+        task = asyncio.create_task(b.display_worker())
+        try:
+            b.offer_cutin_display(time.monotonic(), 3900, 249701423793)
+            async def recorded():
+                while not b.event_path.exists() or not b.event_path.stat().st_size:
+                    await asyncio.sleep(.005)
+            await asyncio.wait_for(recorded(), 1)
+            row = json.loads(b.event_path.read_text())
+            self.assertEqual((row['kind'],row['result'],row['frame'],row['attempts']),
+                             ('cutin_display','accepted',3900,2))
+            self.assertEqual(b.request.await_args_list[0], b.request.await_args_list[1])
+            self.assertEqual(b.request.await_args.args, ('/api/sidevision/track/cutin-display',
+                                                       {'frame':3900,'stamp':249701423793}))
+            self.assertTrue(b.queue.empty())
+            self.assertFalse(b.armed())
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_cutin_never_retries_superseded_stale_or_unpaired_confirmation(self):
+        b = self.bridge
+        async def replace(*args, **kwargs):
+            b.offer_cutin_display(time.monotonic(), 2, 102)
+            raise asyncio.TimeoutError
+        b.request = AsyncMock(side_effect=replace)
+        b.offer_cutin_display(time.monotonic(), 1, 101)
+        await b.send_cutin_display()
+        self.assertEqual(b.display_result['result'], 'unconfirmed')
+        self.assertEqual(b.display_cutin[1:], (2, 102))
+        b.config = None
+        await b.send_cutin_display()
+        b.offer_cutin_display(time.monotonic()-3, 3, 103)
+        await b.send_cutin_display()
+        self.assertEqual(b.request.await_count, 1)
+        self.assertTrue(b.queue.empty())
+
     async def test_display_only_confirmation_never_arms_or_changes_observation_delivery(self):
         self.bridge.request = AsyncMock(side_effect=ValueError('old peer'))
         self.bridge.display_cutin = (time.monotonic(), 123, 456)

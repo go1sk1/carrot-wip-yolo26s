@@ -70,6 +70,7 @@ class RoadFeed:
                           usb_supported=bool(self.key), usb_attempts=0, usb_frames=0,
                           usb_error=None, rtp_frames=0, usb_slow=0, usb_behind=0,
                           rtp_behind=0, fallback_count=0, usb_returns=0,
+                          rtp_preview_only=0, preview_duplicates=0,
                           usb_budget_recovered=0, usb_invalid_timing=0,
                           usb_fresh_supported=False, usb_fresh_pulls=0, usb_fresh_misses=0,
                           usb_latest_supported=False, usb_latest_pulls=0,
@@ -78,6 +79,7 @@ class RoadFeed:
                           usb_phase_adjustments=0)
         self.usb_until = time.monotonic() + self.USB_TIMEOUT
         self.last_identity = None
+        self.preview_identity = None
         self.reserved_identity = None
         self.pending_rtp = None
         self.previous = 0
@@ -169,10 +171,21 @@ class RoadFeed:
     def current(self):
         return self.session == self.observer.session_id and not self.observer.stop.is_set()
 
+    def preview(self, frame, received, camera):
+        # The same exposure can arrive on either transport first. A picture
+        # used only by the display must never change USB/GPU admission.
+        previous = self.preview_identity
+        if camera is not None and previous is not None and (camera[0] <= previous[0] or camera[1] <= previous[1]):
+            self.stats['preview_duplicates'] += 1
+            return False
+        self.preview_identity = camera
+        self.observer.offer_camera_preview(frame, received, self.session)
+        return True
+
     def publish(self, frame, now, identity):
         obj = self.observer
         obj.last_frame_at = now
-        obj.offer_camera_preview(frame, now, self.session)
+        self.preview(frame, now, self.last_identity)
         obj.counts['received'] += 1
         # Standby RTP must not undo the yield by scheduling extra GPU work.
         # The preview remains live and every candidate keeps its own identity.
@@ -208,9 +221,10 @@ class RoadFeed:
             # Preserve the original preview for non-USB peers and older senders.
             self.stats['source'] = 'webrtc'
             self.publish(frame, now, timestamp)
-        elif now >= self.usb_until:
-            # The WebRTC data channel may deliver the identity after the image.
-            # Hold at most one frame and never refresh its real receipt time.
+        else:
+            # A warm decoded picture can fill USB pacing gaps on the CPU
+            # preview. Wait for its exact mapping, retaining just the newest.
+            # The original receipt time determines eligibility for fallback.
             self.pending_rtp = (frame, now, timestamp)
             self.resolve_pending()
 
@@ -219,7 +233,7 @@ class RoadFeed:
             return
         frame, received, key = self.pending_rtp
         now = time.monotonic()
-        if now - received > self.RTP_SYNC_TIMEOUT or now < self.usb_until:
+        if not 0 <= now - received <= self.RTP_SYNC_TIMEOUT:
             self.pending_rtp = None
             return
         sync = self.observer.sync
@@ -227,6 +241,10 @@ class RoadFeed:
         if stamp is None or fid is None:
             return
         self.pending_rtp = None
+        if received < self.usb_until:
+            if self.preview(frame, received, (fid, stamp)):
+                self.stats['rtp_preview_only'] += 1
+            return
         if not self.newer(fid, stamp):
             self.stats['rtp_behind'] += 1
             return

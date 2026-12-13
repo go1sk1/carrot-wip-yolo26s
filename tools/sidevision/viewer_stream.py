@@ -15,6 +15,7 @@ class VideoWindow:
     def __init__(self):
         self.limit = WINDOW
         self.fast = 0
+        self.stable = 0
 
     def acknowledge(self, elapsed):
         # A slow ACK includes decoding. Keep sending the newest frame, leaving
@@ -22,9 +23,13 @@ class VideoWindow:
         if elapsed >= .20:
             self.limit = min(self.limit, 1 if elapsed >= .35 else 2)
         self.fast = self.fast + 1 if elapsed < .12 else 0
-        if self.fast >= 3:
+        # A mobile link can recover to a steady 120-180 ms round trip
+        # without ever producing three sub-120 ms ACKs. Probe one extra
+        # slot after a longer stable run instead of staying at one forever.
+        self.stable = self.stable + 1 if elapsed < .18 else 0
+        if self.fast >= 3 or self.stable >= 8:
             self.limit = min(WINDOW, self.limit + 1)
-            self.fast = 0
+            self.fast = self.stable = 0
 
 
 def packet(value, jpeg):
@@ -34,7 +39,7 @@ def packet(value, jpeg):
     return struct.pack('!I', len(header)) + header + jpeg
 
 
-def add_routes(app, preview, status):
+def add_routes(app, preview, status, *, display_status=None):
     clients = set()
 
     async def stream(request):
@@ -42,6 +47,7 @@ def add_routes(app, preview, status):
         if mode not in ('video', 'overlays'):
             raise web.HTTPBadRequest()
         display = request.query.get('view') == 'display'
+        read_state = display_status if display and display_status else status
         origin = request.headers.get('Origin')
         if origin is not None and origin != request.scheme + '://' + request.host:
             raise web.HTTPForbidden()
@@ -97,7 +103,7 @@ def add_routes(app, preview, status):
                         pass
                     continue
                 changed = preview.video_changed if mode == 'video' else preview.result_changed
-                value = preview.snapshot(status(), mode, binary=True, display=display)
+                value = preview.snapshot(read_state(), mode, binary=True, display=display)
                 frame = value['frame']
                 fresh_key = (frame['session'], frame['index']) if frame else None
                 if fresh_key is not None and fresh_key != key:

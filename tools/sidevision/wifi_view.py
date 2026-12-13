@@ -142,7 +142,7 @@ def comma_display(sample, now):
 
 
 def application(preview, status, installation_root=None, *, comma_endpoint=None, viewer_port=8787, diagnostics=None,
-                diagnostic_details=None, track_bridge=None, cutin=None):
+                diagnostic_details=None, track_bridge=None, cutin=None, display_status=None):
     html = Path(__file__).with_suffix('.html').read_text(encoding='utf-8')
 
     @web.middleware
@@ -170,7 +170,8 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
         after = request.query.get('after', '')[:160]
         mode = request.query.get('mode', 'live')
         display = request.query.get('view') == 'display' and mode in ('video', 'overlays')
-        args = (status, after, mode, request.query.get('seen','')[:160])
+        read_state = display_status if display and display_status else status
+        args = (read_state, after, mode, request.query.get('seen','')[:160])
         if display:
             value = await preview.next_snapshot(*args, display=True)
             return web.json_response(value, dumps=lambda data: json.dumps(data, allow_nan=False, separators=(',', ':')))
@@ -184,7 +185,7 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
     app.router.add_get('/', page)
     app.router.add_get('/api/frame', snapshot)
     from .viewer_stream import add_routes as add_stream_routes
-    add_stream_routes(app,preview,status)
+    add_stream_routes(app,preview,status,display_status=display_status)
 
     async def preview_status(request):
         value=dict(status())
@@ -270,6 +271,8 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
             strength = track.get('strength') or {}
             track['strength'] = {**track_bridge.strength_diagnostics(), 'confirmed':bool(strength),
                                  'saved':strength.get('saved'), 'session':strength.get('session')}
+        if getattr(track_bridge, 'display_result', None):
+            track['last_cutin_display'] = track_bridge.display_result
         if hasattr(track_bridge, 'input_diagnostics'):
             track['input_diagnostics'] = track_bridge.input_diagnostics()
         now = time.monotonic()
@@ -455,8 +458,8 @@ def main():
                     if item is not None and self.cutin.enabled and epoch==self.cutin.epoch:
                         record={**record,'cutin_observation':item}
                         if item.get('confirmed_frame') == record.get('index') and item.get('session') == record.get('session'):
-                            self.track_bridge.display_cutin = (item['confirmed_s'],record.get('source_frame_id'),
-                                                              record.get('source_timestamp_eof_ns'))
+                            self.track_bridge.offer_cutin_display(item['confirmed_s'], record.get('source_frame_id'),
+                                                                  record.get('source_timestamp_eof_ns'))
                 except Exception:
                     self.cutin.set_enabled(False)
                     logging.exception('Lane entry observation disabled; existing viewer continues')
@@ -481,14 +484,18 @@ def main():
                 from .viewer_details import collect as diagnostic_collect
                 diagnostics = lambda: diagnostic_snapshot(self)
                 diagnostic_details = lambda: diagnostic_collect(self,settings_root(self.args),time.monotonic)
-                status = lambda: {'state': self.state, 'session': self.session_id,
-                                  'simulation': self.args.simulation, 'reason': diagnostics()['message'],
+                # The full diagnostics sort the entire drive's latency history.
+                # Video and overlay packets only need a live session and state.
+                def display_status():
+                    return {'state': self.state, 'session': self.session_id, 'simulation': self.args.simulation}
+                status = lambda: {**display_status(), 'reason': diagnostics()['message'],
                                   'trial_capture': {**(self.trial.status() if self.trial else {'enabled':False,'reason':self.trial_error}),
                                     'recorder':{k:v for k,v in (self.recorder.state if self.recorder else {}).items() if k in
                                       ('state','saved','skipped','error','frames_saved','frames_accepted','frames_dropped','capture_mode')}}}
                 runner = web.AppRunner(application(self.wifi_preview, status, settings_root(self.args),
                                        comma_endpoint=self.args.endpoint, viewer_port=config['port'], diagnostics=diagnostics,
-                                       diagnostic_details=diagnostic_details, track_bridge=self.track_bridge, cutin=self.cutin),
+                                       diagnostic_details=diagnostic_details, track_bridge=self.track_bridge, cutin=self.cutin,
+                                       display_status=display_status),
                                        access_log=None, shutdown_timeout=2)
                 await runner.setup()
                 await web.TCPSite(runner, '0.0.0.0', config['port']).start()

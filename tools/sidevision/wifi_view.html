@@ -97,9 +97,10 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 #toolbar h1 small{font:normal 11px/1.4 system-ui,sans-serif;color:#abc3d0;white-space:nowrap}
 #toolbar nav{flex:none}@media(max-width:480px){#toolbar{justify-content:space-between;flex-wrap:wrap}#toolbar h1{margin:0}}
 #objectPane{container-type:inline-size}
-#targetNotice{position:absolute;inset:7px 8px auto auto;z-index:3;max-width:calc(100% - 16px);border:1.5px solid currentColor;border-radius:15px;background:#032f26f5;color:#76ffc3;padding:6px 12px;box-shadow:0 2px 9px #0007;font-weight:750;font-size:clamp(12px,4.55cqw,23px);line-height:1.3;text-align:center;word-break:keep-all;pointer-events:none}
-#targetNotice[data-kind="detection"]{color:#ffd87d;background:#322005f5}
-@container (max-width:250px){#targetNotice{inset:4px 4px auto auto;max-width:calc(100% - 8px);font-size:clamp(10px,5cqw,12px);padding:4px 6px;border-radius:10px}}
+#targetNotices{position:absolute;inset:7px 8px auto auto;z-index:3;max-width:calc(100% - 16px);display:flex;align-items:flex-end;flex-direction:column;gap:4px;pointer-events:none}
+#targetNotices strong{max-width:100%;border:1.5px solid currentColor;border-radius:15px;background:#032f26f5;color:#76ffc3;padding:6px 12px;box-shadow:0 2px 9px #0007;font-weight:750;font-size:inherit;line-height:1.3;text-align:center;word-break:keep-all;pointer-events:none}
+#targetNotices [data-kind="detection"]{color:#ffd87d;background:#322005f5}
+@container (max-width:250px){#targetNotices strong{padding:4px 6px;border-radius:10px}}
 #strengthPanel{container-type:inline-size;word-break:keep-all}
 #strengthPanel header,.strengthRow{display:flex;align-items:center;justify-content:space-between;gap:10px}
 #strengthPanel header{flex-wrap:wrap}
@@ -129,7 +130,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 <section id="appliedPanel" class="appliedPanel" aria-label="YOLO 실제 제어 목표 반영량"><strong id="appliedState">YOLO 실제 반영 데이터 대기</strong> <a href="/api/track/applications.csv" download style="float:right;color:#9edff5;font-size:11px">개입 기록 CSV</a><div id="appliedInput">촬영 → 콤마 수신 지연: 측정 대기</div><div class="appliedGrid"><div id="appliedLateral">조향: 확인 대기</div><div id="appliedLongitudinal">감속: 확인 대기</div></div><div id="appliedTotals">세션 개입 시간: 확인 대기</div><div id="appliedResponse">실측 차량 반응: 수신 대기</div><small>보정 전후 제어 목표의 차이입니다. 실측 차량 반응에는 기존 모델과 운전자·차량의 영향도 포함됩니다.</small></section>
 <section id="screen" aria-label="좌우 실시간 인식 영상">
 <div id="screenDetails" aria-label="영상 인식 상세"><strong id="trackBadge">인식 상세 · 트랙 보조 꺼짐</strong><span id="screenDetail">영상 대기 중</span><span id="screenObjects"></span><span id="screenDecision">새 결과 대기 중</span></div>
-<div class="viewPane" id="objectPane"><strong id="objectTitle" class="paneTitle">객체인식</strong><canvas id="canvas" hidden></canvas><canvas id="overlay" hidden></canvas><strong id="targetNotice" role="status" aria-live="polite" hidden></strong>
+<div class="viewPane" id="objectPane"><strong id="objectTitle" class="paneTitle">객체인식</strong><canvas id="canvas" hidden></canvas><canvas id="overlay" hidden></canvas><div id="targetNotices" role="status" aria-live="polite"><strong id="targetNotice" hidden></strong><strong id="cutinNotice" data-kind="detection" hidden>끼어들기 감지</strong></div>
 </div>
 <div class="viewPane" id="roadPane"><strong class="paneTitle">도로 · 차선인식</strong><canvas id="roadCanvas" hidden></canvas><canvas id="roadOverlay" hidden></canvas><span id="overlayAge">인식 결과 대기</span></div>
 <div id="empty"><strong id="emptyTitle">젯슨 연결 중</strong><span id="emptyDetail">카메라 영상을 기다리고 있습니다.</span></div><div id="holdNotice" role="status" hidden></div></section>
@@ -374,7 +375,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 })(globalThis);
 
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.13.26';
+const UI_VERSION='2026.12.13.28';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d'),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -441,7 +442,7 @@ const targetLabels=new Set(['끼어들기 감지','끼어들기 감속 반영','
 let detectedKey='',detectedUntil=0,noticeAspect=0;
 function placeTargetNotice(){
  // Anchor to the contained camera image even if the pane has black bars.
- const pane=$('objectPane'),badge=$('targetNotice'),w=pane.clientWidth,h=pane.clientHeight;
+ const pane=$('objectPane'),badge=$('targetNotices'),w=pane.clientWidth,h=pane.clientHeight;
  if(!w||!h||!canvas.width||!canvas.height)return;
  noticeAspect=canvas.width/canvas.height;
  const iw=Math.min(w,h*noticeAspect),ih=Math.min(h,w/noticeAspect),pad=iw<=250?4:8;
@@ -453,18 +454,28 @@ if(typeof ResizeObserver!=='undefined')new ResizeObserver(placeTargetNotice).obs
 function renderTargetNotice(now){
  const app=trackData?.application,n=app?.notice,elapsed=now-trackReceivedAt;
  const live=hasImage&&networkConnected&&now-lastImageAt<1500;
- const current=live&&trackData?.connected===true&&trackData.armed===true&&app?.available===true&&app.armed===true&&
+ const valid=live&&trackData?.connected===true&&!trackData.session_held&&trackData.armed===true&&app?.available===true&&app.armed===true&&
    app.schema==='sidevision-control-application-v1'&&app.session_id&&app.session_id===trackData.session_id&&
    n?.session_id===app.session_id&&targetLabels.has(n.label)&&Number.isFinite(n.age_ms)&&n.age_ms>=0&&
-   elapsed>=0&&elapsed<=1500&&n.age_ms+elapsed<3000;
+   elapsed>=0&&elapsed<=1500;
+ const current=valid&&n.age_ms+elapsed<3000;
+ const nativeDetection=valid&&n.label.startsWith('YOLO ')&&Number.isFinite(n.cutin_age_ms)&&
+   n.cutin_age_ms>=0&&n.cutin_age_ms+elapsed<3000;
  const observation=overlayRecord?.frame?.cutin_observation;
  if(live&&cutinEnabled&&observation&&recognitionUntil>now&&overlayRecord.frame.session===observation.session&&
     lastFrameKey?.startsWith(observation.session+':')&&Number.isFinite(observation.confirmed_s)){
   const key=observation.session+':'+observation.confirmed_s;
-  if(key!==detectedKey){detectedKey=key;detectedUntil=overlayRecord.arrived-overlayRecord.age+3000}
+  // A confirmation is repeated on later overlay frames. Its first appearance
+  // after a dropped packet must not grant another three seconds.
+  const lag=(overlayRecord.frame.received??observation.confirmed_s)-observation.confirmed_s;
+  if(key!==detectedKey&&lag>=0&&lag<=1.2){
+   detectedKey=key;detectedUntil=overlayRecord.arrived-overlayRecord.age+3000-lag*1000;
+  }
  }
  if(!live||!cutinEnabled||!detectedKey.startsWith(lastFrameKey?.split(':')[0]+':'))detectedUntil=0;
- const text=current?n.label:now<detectedUntil?'끼어들기 감지':'',badge=$('targetNotice');
+ const detected=nativeDetection||now<detectedUntil;
+ const text=current?n.label:detected?'끼어들기 감지':'',badge=$('targetNotice');
+ $('cutinNotice').hidden=!(detected&&text.startsWith('YOLO '));
  if(text&&(badge.hidden||noticeAspect!==canvas.width/canvas.height))placeTargetNotice();
  if(badge.textContent!==text)badge.textContent=text;
  badge.dataset.kind=text==='끼어들기 감지'?'detection':'applied';
@@ -698,6 +709,7 @@ async function diagnosticStatus(){
   $('diagnosticText').textContent=[d.message||states[d.state]||'진단 상태 확인 중',
    '영상 경로 '+feed+mode+' · RTP 수신 '+(video.packets_received??'?')+'개 · USB 수신 '+(road.usb_frames??0)+'프레임',
    ...(cameraNote?[cameraNote]:[]),
+   '미리보기 '+(d.pipeline?.camera_preview?.encoded_fps??'?')+'fps · 화면 전용 RTP '+(road.rtp_preview_only??0)+'개 · 중복·이전 영상 제외 '+(road.preview_duplicates??0)+'개',
    ...(usbFirst?['USB 기본 · WebRTC 예비 · 예비 전환 '+(road.fallback_count??0)+'회 · USB 복귀 '+(road.usb_returns??0)+'회',
      '지연된 USB 영상 '+(road.usb_slow??0)+'개 · 이전 영상 제외 '+((road.usb_behind??0)+(road.rtp_behind??0))+'개']:[]),
    'USB 영상 지원 '+yes(road.usb_supported)+' · 시도 '+(road.usb_attempts??0)+'회 · 오류 '+(road.usb_error||'없음'),
@@ -731,6 +743,11 @@ async function diagnosticStatus(){
   if(d.resident?.enabled)$('diagnosticText').textContent+='\n모델 서비스: PID '+(d.resident.worker_pid??'?')+' · '+(d.resident.error||d.resident.reason||(d.cooperative_prepared?'모델 준비 완료':'연결 확인 중'));
   if(d.resident?.enabled)$('diagnosticText').textContent+='\n인식 서비스 버전: '+(d.resident.running_revision||'확인 중')+' · '+(d.resident.message||'뷰어 '+d.viewer_revision);
   const track=d.track,counts=track?.outcomes,trace=track?.input_diagnostics;
+  const marker=track?.last_cutin_display;
+  if(marker){
+   const result={accepted:'콤마 수신 확인',unconfirmed:'응답 확인 불가',unpaired:'연결 대기',rejected:'수신 거절'};
+   $('diagnosticText').textContent+='\n최근 끼어들기 표시 요청 #'+marker.frame+' · '+(result[marker.result]||'확인 중')+' · '+marker.attempts+'회 · '+marker.delay_ms+'ms';
+  }
   const strength=track?.strength,last=strength?.history?.at(-1);
   if(strength){
    const saved=validStrength(strength.saved)?strengthText(strength.saved):'확인 불가';

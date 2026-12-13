@@ -44,6 +44,16 @@ class ApplicationTests(unittest.TestCase):
         value.update(armed=False,session_id='session-a')
         self.assertNotIn('notice',snapshot(value,0,True))
 
+    def test_separate_expiration_for_overlapping_detection_and_applied_change(self):
+        value=remote()
+        event=value['application']['notice']=dict(session_id='session-a',label='YOLO 조향 반영',age_ms=2800,cutin_age_ms=200)
+        self.assertEqual(snapshot(value,.1,True)['notice']['cutin_age_ms'],300)
+        self.assertEqual(snapshot(value,.3,True)['notice'],dict(session_id='session-a',label='끼어들기 감지',age_ms=500))
+        event.update(age_ms=100,cutin_age_ms=2900)
+        self.assertEqual(snapshot(value,.1,True)['notice'],dict(session_id='session-a',label='YOLO 조향 반영',age_ms=200))
+        event['session_id']='other'
+        self.assertNotIn('notice',snapshot(value,0,True))
+
     def test_no_telemetry_is_unknown_and_does_not_invent_zero_intervention(self):
         self.assertFalse(snapshot({},0.,True)['available'])
         value=snapshot(remote(),0.,False)

@@ -18,6 +18,19 @@ def unpack(raw):
 
 
 class WindowTests(unittest.TestCase):
+    def test_recover_after_spike_on_a_stable_longer_round_trip(self):
+        window = VideoWindow()
+        window.acknowledge(.4)
+        for limit in (1, 2):
+            for _ in range(7):
+                window.acknowledge(.15)
+                self.assertEqual(window.limit, limit)
+            window.acknowledge(.15)
+            self.assertEqual(window.limit, limit + 1)
+        for _ in range(20):
+            window.acknowledge(.36)
+        self.assertEqual(window.limit, 1)
+
     def test_congestion_limits_only_the_slow_display_and_recovers_gradually(self):
         slow, other = VideoWindow(), VideoWindow()
         for seconds, expected in ((.093, 3), (.214, 2), (.341, 2), (.391, 1), (.247, 1), (.09, 1), (.08, 1),

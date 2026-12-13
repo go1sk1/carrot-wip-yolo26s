@@ -64,6 +64,17 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id),check=s=>checks.push(
  application.notice.session_id='wrong';await run('trackStatus()');assert(e('targetNotice').hidden);
  run("cutinEnabled=true;recognitionUntil=550;overlayRecord={arrived:100,age:0,frame:{session:'camera',cutin_observation:{session:'camera',confirmed_s:12}}};renderTargetNotice(100)");
  assert.equal(e('targetNotice').textContent,'끼어들기 감지');
+ application.notice={session_id:'epoch',label:'YOLO 조향 반영',age_ms:150};
+ await run('trackStatus()');assert.equal(e('targetNotice').textContent,'YOLO 조향 반영');assert(!e('cutinNotice').hidden);
+ application.notice.label='끼어들기 감속 반영';await run('trackStatus()');assert(e('cutinNotice').hidden);
+ run("cutinEnabled=false;overlayRecord=null");
+ application.notice={session_id:'epoch',label:'YOLO 조향 반영',age_ms:2500,cutin_age_ms:20};
+ await run('trackStatus()');assert(!e('cutinNotice').hidden);
+ run('renderTargetNotice(601)');assert.equal(e('targetNotice').textContent,'끼어들기 감지');assert(e('cutinNotice').hidden);
+ application.notice=null;await run('trackStatus()');
+ run("cutinEnabled=true;recognitionUntil=550;overlayRecord={arrived:100,age:20,frame:{received:15,session:'camera',cutin_observation:{session:'camera',confirmed_s:14}}};renderTargetNotice(100)");
+ assert.equal(run('detectedUntil'),2080);assert(!e('targetNotice').hidden);
+ check('independent detections and actual changes stay visible together without renewing delayed confirmations');
  run("lastFrameKey='new:1';renderTargetNotice(200)");assert(e('targetNotice').hidden);
  check('confirmed changes use the object pane only, expire and never cross sessions');
  await run("trackAction('disarm')");assert.deepEqual(posts.at(-1),{url:'/api/track',data:{action:'disarm'}});

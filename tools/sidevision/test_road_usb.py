@@ -231,6 +231,50 @@ class RoadTransportTests(unittest.TestCase):
         self.assertEqual(feed.stats['fallback_count'],0)
         self.assertEqual(feed.stats['usb_frames'],0)
 
+    def test_paced_usb_gets_full_rate_preview_without_extra_inference_or_usb_pulls(self):
+        # Same 20 Hz camera on both paths. Model pressure intentionally
+        # admits USB at 10 or 5 Hz. Neither policy should freeze the display.
+        for stride in (2, 4):
+            obj = observer()
+            feed = road_usb.RoadFeed(obj, 'viewer', 'a'*32)
+            queued = []
+            for n in range(40):
+                at = 10. + .05*n
+                if n % stride == 0:
+                    feed.offer_usb(('usb', n), n, 100+n, at, None)
+                    feed.usb_until = at + stride*.05 + .02
+                obj.sync.add(struct.pack('>4sIIQ', b'CVF2', n, n, 100+n), at)
+                with patch.object(road_usb.time, 'monotonic', return_value=at+.005):
+                    feed.rtp(('rtp', n), n)
+                if not obj.frame_queue.empty():
+                    queued.append(obj.frame_queue.get_nowait()[0])
+            self.assertEqual([c.args[0][1] for c in obj.offer_camera_preview.call_args_list], list(range(40)))
+            self.assertEqual(queued, [('usb', i) for i in range(0, 40, stride)])
+            self.assertEqual(obj.counts, dict(received=len(queued), queue_dropped=0))
+            self.assertEqual(feed.stats['rtp_preview_only'], 40-len(queued))
+            self.assertEqual(feed.stats['fallback_count'], 0)
+
+    def test_preview_cannot_steal_an_exposure_or_promote_late_metadata(self):
+        obj = observer()
+        feed = road_usb.RoadFeed(obj, 'viewer', 'a'*32)
+        feed.offer_usb('first', 10, 500, 10., None)
+        obj.frame_queue.get_nowait()
+        with patch.object(road_usb.time, 'monotonic', return_value=10.10):
+            feed.rtp('warm', 77)
+        self.assertEqual(obj.offer_camera_preview.call_count, 1)
+        obj.sync.add(struct.pack('>4sIIQ', b'CVF2', 12, 77, 600), 10.14)
+        with patch.object(road_usb.time, 'monotonic', return_value=10.14):
+            feed.resolve_pending()
+        obj.offer_camera_preview.assert_called_with('warm', 10.10, 'viewer')
+        self.assertTrue(obj.frame_queue.empty())
+        self.assertEqual(feed.last_identity, (10, 500))
+        self.assertEqual(obj.last_frame_at, 10.)
+        self.assertEqual(feed.stats['source'], 'usb_road')
+        for fid, stamp in ((11, 550), (12, 600), (13, 650)):
+            feed.offer_usb(fid, fid, stamp, 10.15, None)
+            self.assertEqual(obj.frame_queue.get_nowait()[0], fid)
+        self.assertEqual([c.args[0] for c in obj.offer_camera_preview.call_args_list], ['first', 'warm', 13])
+
     def test_early_fallback_only_after_negotiated_active_usb_and_exact_newer_identity(self):
         for fps,active,expected in ((10,True,False),(12,False,False),(12,True,True)):
             obj = observer()

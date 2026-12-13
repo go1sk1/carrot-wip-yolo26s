@@ -114,6 +114,28 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(expired['frame'])
         self.assertFalse(expired['fresh'])
 
+    async def test_stream_and_http_display_skip_drive_history_but_keep_session_checks(self):
+        calls = []
+        state = dict(state='receiving', session='one', simulation=False)
+        def full():
+            calls.append(1)
+            return dict(state, reason='complete diagnostics')
+        self.preview.publish_video(dict(session='one', index=1, received=10., width=100, height=60), b'video')
+        app = application(self.preview, full, display_status=lambda: dict(state))
+        async with TestClient(TestServer(app)) as client:
+            for mode in ('overlays', 'video'):
+                query = '?view=display&mode='+mode
+                self.assertTrue((await (await client.get('/api/frame'+query)).json())['fresh'])
+                async with client.ws_connect('/api/preview-stream'+query) as ws:
+                    await ws.send_json({'ping':1})
+                    self.assertEqual((await ws.receive_json())['type'], 'clock')
+                    self.assertTrue(await ws.receive_bytes(timeout=1))
+            state['session'] = 'two'
+            self.assertFalse((await (await client.get('/api/frame'+query)).json())['fresh'])
+            self.assertEqual(calls, [])
+            self.assertEqual((await (await client.get('/api/preview-status')).json())['reason'], 'complete diagnostics')
+            self.assertEqual(calls, [1])
+
     async def test_multiple_clients_read_same_frame(self):
         for _ in range(3):
             response = await self.client.get('/api/frame')

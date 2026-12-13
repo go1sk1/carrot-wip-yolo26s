@@ -85,8 +85,17 @@ def snapshot(remote, elapsed_s, connected):
             and notice.get('session_id') == result['session_id'] and isinstance(notice.get('label'), str)
             and type(notice.get('age_ms')) in (int, float) and 0 <= notice['age_ms'] < 3000 and 0 <= elapsed_s <= 1.5):
         age = notice['age_ms'] + elapsed_s * 1000
+        detection = notice.get('cutin_age_ms')
+        if type(detection) in (int, float) and 0 <= detection < 3000 and notice['label'].startswith('YOLO '):
+            detection += elapsed_s * 1000
+        else:
+            detection = 3000
         if age < 3000:
-            result['notice'] = {**notice, 'age_ms': age}
+            result['notice'] = dict(session_id=result['session_id'], label=notice['label'], age_ms=age)
+            if detection < 3000:
+                result['notice']['cutin_age_ms'] = detection
+        elif detection < 3000:
+            result['notice'] = dict(session_id=result['session_id'], label='끼어들기 감지', age_ms=detection)
     for axis in ('lateral','longitudinal'):
         item = result.setdefault(axis, {})
         sample = item.get('sample') or {}

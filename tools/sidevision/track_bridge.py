@@ -492,6 +492,8 @@ class TrackBridge:
     self.recent_failures = deque(maxlen=12)
     self.last_application_key = None
     self.display_cutin = None
+    self.display_ready = asyncio.Event()
+    self.display_result = None
     self.stream, self.stream_epoch = None, None
     self.stream_activity = 0.
     self.arrivals = ArrivalWindow()
@@ -536,7 +538,8 @@ class TrackBridge:
       trace = aiohttp.TraceConfig()
       trace.on_request_redirect.append(refuse_redirect)
       self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=.75), trust_env=False, trace_configs=[trace])
-      self.tasks = [asyncio.create_task(self.monitor()), asyncio.create_task(self.send())]
+      self.tasks = [asyncio.create_task(self.monitor()), asyncio.create_task(self.send()),
+                    asyncio.create_task(self.display_worker())]
     except (OSError, ValueError, TypeError) as exc:
       self.error = str(exc)[:180]
 
@@ -713,19 +716,47 @@ class TrackBridge:
     self.arrivals = ArrivalWindow()
     self.stream_activity = time.monotonic()
 
+  def offer_cutin_display(self, when, frame, stamp):
+    # One pending confirmation, separate from the observation mailbox.
+    self.display_cutin = (when, frame, stamp)
+    self.display_ready.set()
+
+  async def display_worker(self):
+    while True:
+      await self.display_ready.wait()
+      self.display_ready.clear()
+      await self.send_cutin_display()
+
   async def send_cutin_display(self):
-    # Optional independent observation, isolated from control and its transport.
     item, self.display_cutin = self.display_cutin, None
-    if item is None or self.args.simulation or not self.paired():
+    if item is None or self.args.simulation:
       return
     when, frame, stamp = item
     if type(frame) is not int or type(stamp) is not int or not 0 <= time.monotonic()-when <= 1.2:
       return
-    try:
-      await self.request('/api/sidevision/track/cutin-display', {'frame':frame, 'stamp':stamp},
-                         token=self.config['token'], timeout=.2)
-    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
-      pass  # A missing display endpoint must never affect arming or delivery.
+    # A delayed status poll must not consume the HUD's visibility window.
+    # Only the display POST can retry, always with the same camera timestamp.
+    config = self.config
+    attempts, result = 0, 'unpaired'
+    while attempts < 2 and config is self.config and self.paired() and self.display_cutin is None:
+      if not 0 <= time.monotonic()-when <= 1.2:
+        break
+      attempts += 1
+      try:
+        await self.request('/api/sidevision/track/cutin-display', {'frame':frame, 'stamp':stamp},
+                           token=config['token'], timeout=.2)
+        result = 'accepted'
+        break
+      except ValueError:
+        result = 'rejected'
+        break
+      except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+        result = 'unconfirmed'
+        if attempts == 1:
+          await asyncio.sleep(.05)
+    self.display_result = dict(frame=frame, stamp=stamp, attempts=attempts, result=result,
+                               delay_ms=round((time.monotonic()-when)*1000, 1))
+    await self.record_event('cutin_display', **self.display_result)
 
   def log_comma(self, error=None):
     try:
@@ -838,7 +869,6 @@ class TrackBridge:
         if current:
           await self.automatic_step()
           await self.prepare_stream()
-          await self.send_cutin_display()
       except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as error:
         self.log_comma(error)
         self.held_session, self.pending_disarm = None, True
