@@ -9,6 +9,18 @@ v=view(null);assert(!v.active);assert.match(v.totals,/확인 대기/);check('mis
 let d=data();d.lateral.sample.applied=false;d.lateral.sample.finalValue=d.lateral.sample.nativeValue;d.lateral.sample.deltaValue=0;d.longitudinal.sample.applied=false;d.longitudinal.sample.finalValue=d.longitudinal.sample.nativeValue;d.longitudinal.sample.deltaValue=0;
 v=view(d);assert(!v.active);assert.equal(v.mode,'requested');assert.match(v.longitudinal,/추가 감속 0.000/);check('a requested correction with no consumer delta stays inactive');
 d=data();d.lateral.sample.deltaValue=.03;d.longitudinal.fresh=false;v=view(d);assert(!v.active);assert.match(v.lateral,/확인 대기/);check('inconsistent target arithmetic is rejected');
+const off=data();off.armed=false;off.input={reason:'session_not_armed',fresh:false};
+for(const axis of ['lateral','longitudinal'])Object.assign(off[axis].sample,{applied:false,requested:false,reason:'session_not_armed',deltaValue:0,finalValue:off[axis].sample.nativeValue});
+const fresh=view(off),delayed=view(off,{elapsed_ms:800});
+assert.match(fresh.state,/트랙 보조 꺼짐/);assert.equal(fresh.state,delayed.state);assert.equal(fresh.totals,delayed.totals);
+assert.match(fresh.response,/조향각/);assert.match(delayed.response,/수신 대기/);
+assert.match(delayed.lateral,/확인 대기/);assert.match(delayed.longitudinal,/확인 대기/);assert(!delayed.active);
+assert.doesNotMatch(view(off,{elapsed_ms:1600}).state,/꺼짐/);
+assert.doesNotMatch(view({...off,available:false}).state,/꺼짐/);
+assert.doesNotMatch(view({...off,input:{reason:'status_timeout'}}).state,/꺼짐/);
+assert.doesNotMatch(view(off,{recorded:true}).state,/꺼짐/);
+assert.doesNotMatch(view({...off,armed:true}).state,/꺼짐/);
+check('explicitly off heading survives telemetry jitter without retaining readings, crossing sessions or altering replay');
 v=view(null,{recorded:true});assert.match(v.state,/수치가 없는 과거 기록/);check('historical observation clips do not invent control application');
 v=view(data(),{recorded:true,elapsed_ms:999999});assert(v.active);assert.match(v.state,/기록 시점/);check('recorded values use recorded freshness, not the playback wall clock');
 d=data();for(const axis of ['lateral','longitudinal']){d[axis].sample.applied=false;d[axis].sample.requested=false;d[axis].sample.finalValue=d[axis].sample.nativeValue;d[axis].sample.deltaValue=0;d[axis].sample.reason='observation_unavailable'}

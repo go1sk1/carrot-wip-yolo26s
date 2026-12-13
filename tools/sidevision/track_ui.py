@@ -1,5 +1,6 @@
 """Same-origin viewer controls; pairing keys stay in the Jetson process/files."""
 import asyncio
+import time
 
 from aiohttp import ClientError, web
 
@@ -28,7 +29,16 @@ def add_routes(app, bridge):
     return response
 
   async def status(request):
-    return web.json_response(bridge.status(), headers={'Cache-Control': 'no-store'})
+    sampled = time.monotonic() * 1000
+    value = bridge.status()
+    if request.headers.get('X-Viewer-Display') == '1':
+      # The live panel never consumes the diagnostics/receipt history.
+      fields = ('supported', 'connected', 'paired', 'armed', 'manual_session', 'session_held',
+                'session_id', 'expires_in_s', 'error', 'automatic', 'strength', 'control_request',
+                'lateral_request', 'longitudinal_request', 'application')
+      value = {k: value[k] for k in fields if k in value}
+      value['sampled_ms'] = sampled
+    return web.json_response(value, headers={'Cache-Control': 'no-store'})
 
   async def command(request):
     if not same_origin(request):

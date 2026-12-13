@@ -90,6 +90,30 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await response.json())['fresh'])
         self.assertNotIn('Access-Control-Allow-Origin', response.headers)
 
+    async def test_compact_http_fallback_keeps_frame_identity_and_uses_snapshot_time(self):
+        self.preview.publish_video({'session':'one', 'index':'video-4', 'received':9.8,
+                                    'width':96, 'height':54, 'source_fps':15}, b'frame')
+        for mode in ('video', 'overlays'):
+            reply = await self.client.get('/api/frame?view=display&mode='+mode)
+            value = await reply.json()
+            self.assertEqual(value['sampled_ms'], 10000)
+            self.assertNotIn('hardware', value)
+            self.assertNotIn('trial_capture', value)
+            self.assertEqual(value['frame']['session'], 'one')
+            if mode == 'video':
+                self.assertEqual(value['frame']['jpeg'], 'ZnJhbWU=')
+                self.assertEqual(value['age_ms'], 200)
+            else:
+                self.assertNotIn('jpeg', value['frame'])
+                self.assertEqual(value['frame']['detections'][0]['label'], 'car')
+        full = await (await self.client.get('/api/frame?mode=overlays')).json()
+        self.assertIn('hardware', full)
+        self.assertIn('control_application', full['frame'])
+        self.preview.clock = lambda: 11.
+        expired = await (await self.client.get('/api/frame?view=display&mode=overlays')).json()
+        self.assertIsNone(expired['frame'])
+        self.assertFalse(expired['fresh'])
+
     async def test_multiple_clients_read_same_frame(self):
         for _ in range(3):
             response = await self.client.get('/api/frame')

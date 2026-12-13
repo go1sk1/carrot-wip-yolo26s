@@ -12,13 +12,38 @@
   if(jpeg.byteLength)value.frame.jpeg_blob=new Blob([jpeg],{type:'image/jpeg'});
   return value;
  }
+ // Each reply bounds server time minus client time from above. A single
+ // queued outbound ping must not inflate every subsequent frame's age.
+ function transferClock(){
+  let samples=[];
+  const upper=(s,t)=>s.offset+Math.ceil((t-s.at)/1000); // allow drift between probes
+  function observe(start,arrival,server){
+   if(!Number.isFinite(server)||arrival<start)return;
+   samples=samples.filter(s=>arrival>=s.at&&arrival-s.at<=6000&&upper(s,arrival)>=server-arrival);
+   samples.push({at:arrival,offset:server-start});
+   if(samples.length>8)samples.shift();
+  }
+  function delay(stamp,arrival){
+   const recent=samples.filter(s=>arrival>=s.at&&arrival-s.at<=6000);
+   if(!recent.length||!Number.isFinite(stamp))return null;
+   const ms=arrival+Math.min(...recent.map(s=>upper(s,arrival)))-stamp;
+   return ms>=0?ms:null;
+  }
+  function http(data,start,arrival){
+   const wait=Math.min(arrival-start,Math.max(0,data.server_wait_ms||0));
+   observe(start+wait,arrival,data.sampled_ms);
+   return delay(data.sampled_ms,arrival)??(arrival-start-wait);
+  }
+  return {observe,delay,http};
+ }
  function connect(mode,{frame,status=()=>{},fallback,now=()=>performance.now(),isCurrent=()=>true}){
   if(typeof root.WebSocket!=='function'){fallback();return ()=>{}}
-  const url=new URL('/api/preview-stream?mode='+mode,root.location.href);url.protocol=url.protocol==='https:'?'wss:':'ws:';
+  const url=new URL('/api/preview-stream?mode='+mode+'&view=display',root.location.href);url.protocol=url.protocol==='https:'?'wss:':'ws:';
   let socket;
   try{socket=new root.WebSocket(url)}catch{fallback();return ()=>{}}
   socket.binaryType='arraybuffer';
-  let stopped=false,finished=false,busy=false,pending=null,offset=null,lastMessage=now(),lastPing=0;
+  const clock=transferClock();
+  let stopped=false,finished=false,busy=false,pending=null,lastMessage=now(),lastPing=0;
   const ack=value=>{if(socket.readyState===1)socket.send(JSON.stringify({ack:value.sequence}))};
   function finish(){if(finished)return;finished=true;pending=null;clearInterval(timer);socket.close();if(!stopped&&isCurrent())fallback()}
   async function drain(){
@@ -39,15 +64,13 @@
     if(typeof event.data==='string'){
      const value=JSON.parse(event.data);
      if(value.type==='clock'&&value.echo===lastPing&&Number.isFinite(value.server_ms)){
-      // Upper bound on server-minus-client clock offset: conservative age,
-      // without pretending that camera capture and receipt share a clock.
-      offset=value.server_ms-value.echo;
+      clock.observe(value.echo,arrived,value.server_ms);
      }else if(value.type==='status')status(value);
      return;
     }
     const value=unpack(event.data);
-    if(offset===null){ack(value);return}
-    value.transfer_ms=Math.max(0,arrived+offset-value.sent_ms);
+    value.transfer_ms=clock.delay(value.sent_ms,arrived);
+    if(value.transfer_ms===null){ack(value);return}
     value.age_ms=Math.max(0,value.age_ms)+value.transfer_ms;
     if(pending)ack(pending.value);
     pending={value,arrived};void drain();
@@ -61,5 +84,5 @@
   },500);
   return ()=>{stopped=true;finish()};
  }
- root.SidevisionStream={unpack,connect};
+ root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);

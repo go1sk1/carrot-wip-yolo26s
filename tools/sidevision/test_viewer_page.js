@@ -125,6 +125,24 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  assert.match(e('timing').textContent,/수신 후 약/);assert.doesNotMatch(e('timing').textContent,/Infinity|NaN/);record('display age explicitly starts at Jetson receipt');
  context.frameData=frame(101);context.frameData.frame.receive_to_result_ms=170;context.frameData.transfer_ms=12;context.arrival=clock;
  await run('(async()=>{await draw(frameData,generation,arrival);await drawRecognition(frameData,generation,arrival)})()');assert.match(e('decision').textContent,/수신→결과 170ms/);assert.match(e('detail').textContent,/통신 약 12ms/);assert.match(e('detail').textContent,/촬영→수신 미측정/);record('processing and display transfer are distinguished from camera capture latency');
+ const overlayStrokes=e('overlay').getContext().strokes;
+ for(let n=0;n<5;n++){
+  clock+=60;context.frameData=frame('video-'+n,20);context.arrival=clock;
+  await run('draw(frameData,generation,arrival)');
+ }
+ assert.equal(e('overlay').getContext().strokes,overlayStrokes);
+ assert.match(e('screenObjects').textContent,/car 90%/);
+ record('faster video does not repaint or clear unchanged recognition layers');
+ const next=frame('video-6');next.frame.session='new-camera';context.frameData=next;
+ await run('draw(frameData,generation,arrival)');
+ assert.equal(e('screenObjects').textContent,'');assert.equal(e('overlay').style.opacity,'0');
+ context.frameData=frame(120);await run('drawRecognition(frameData,generation,arrival)');
+ assert.equal(e('screenObjects').textContent,'');assert.equal(run('overlayRecord'),null);
+ const late=frame(121,620);late.frame.session='new-camera';context.frameData=late;context.arrival=clock;
+ await run('drawRecognition(frameData,generation,arrival)');assert.match(e('screenObjects').textContent,/car 90%/);
+ clock+=130;run('renderContinuity()');assert.equal(e('screenObjects').textContent,'');
+ assert.equal(e('canvas').hidden,false);assert.equal(e('overlay').style.opacity,'0');
+ record('session changes discard delayed detections and display expires at 750ms from receipt, not decode');
  update.completion={stage:'manager_required',message:'관리자 준비 필요 · USB 연결 확인 대기'};update.available=true;
  update.operation={action:'update',state:'pending_completion',error:update.completion.message};
  await run('updateStatus()');assert(!e('applyUpdate').disabled);assert.match(e('updateTitle').textContent,/관리자 준비 필요/);assert.match(e('updateActionStatus').textContent,/USB 연결 확인/);record('old manager hold shows the cause and allows a corrective app update');

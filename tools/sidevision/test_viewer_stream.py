@@ -8,13 +8,23 @@ from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 
 from .test_wifi_view import frame
-from .viewer_stream import WINDOW, add_routes
+from .viewer_stream import WINDOW, VideoWindow, add_routes
 from .wifi_view import Preview
 
 
 def unpack(raw):
     size = struct.unpack('!I', raw[:4])[0]
     return json.loads(raw[4:4+size]), raw[4+size:]
+
+
+class WindowTests(unittest.TestCase):
+    def test_congestion_limits_only_the_slow_display_and_recovers_gradually(self):
+        slow, other = VideoWindow(), VideoWindow()
+        for seconds, expected in ((.093, 3), (.214, 2), (.341, 2), (.391, 1), (.247, 1), (.09, 1), (.08, 1),
+                                  (.11, 2), (.08, 2), (.13, 2), (.07, 2), (.06, 2), (.08, 3), (.05, 3)):
+            slow.acknowledge(seconds)
+            self.assertEqual(slow.limit, expected)
+            self.assertEqual(other.limit, WINDOW)
 
 
 class StreamTests(unittest.IsolatedAsyncioTestCase):
@@ -76,6 +86,30 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         value, jpeg = await self.next_frame(ws)
         self.assertEqual(value['frame']['index'], 29)
         self.assertEqual(jpeg, b'jpeg-29')
+        await ws.close()
+
+    async def test_display_sends_only_overlays_without_losing_live_data_or_changing_the_record(self):
+        record = frame(received=time.monotonic())
+        record.update(native_comparison={'available': True, 'path_pixels': [[2, 3]], 'published_track_request': {'x': 1},
+                                         'native_action': {'desiredAcceleration': -.4}, 'driving_model': {'name': 'CD210'}},
+                      cutin_observation={'session': 'one'}, road_layers={'lane': 'png'},
+                      control_application={'diagnostics': 'x' * 50000}, shadow_decision={'debug': 'y' * 50000})
+        self.preview.publish(record, b'full')
+        ws = await self.connect('overlays&view=display')
+        value, jpeg = await self.next_frame(ws)
+        self.assertEqual(jpeg, b'')
+        self.assertNotIn('trial_capture', value)
+        self.assertNotIn('sampled_ms', value)
+        self.assertLessEqual(value['sent_ms'], self.preview.clock()*1000)
+        self.assertLess(len(json.dumps(value)), 2000)
+        shown = value['frame']
+        for k in ('detections', 'road_layers', 'cutin_observation', 'processing_ms', 'receive_to_result_ms'):
+            self.assertEqual(shown[k], record[k])
+        for k in ('available', 'path_pixels', 'native_action', 'driving_model'):
+            self.assertEqual(shown['native_comparison'][k], record['native_comparison'][k])
+        self.assertNotIn('published_track_request', shown['native_comparison'])
+        for k in ('control_application', 'native_comparison', 'shadow_decision'):
+            self.assertEqual(self.preview.frame[k], record[k])
         await ws.close()
 
     async def test_overlay_has_no_jpeg_and_keeps_frame_identity(self):

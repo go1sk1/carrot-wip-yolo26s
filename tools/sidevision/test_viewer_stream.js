@@ -29,9 +29,27 @@ async function main(){
  assert.deepEqual(drawn.map(v=>v.sequence),[1]);assert(socket.sent.some(v=>v.ack===2));checks.push('slow decode keeps only newest pending frame and acknowledges replaced image');
  unblock();await tick();assert.deepEqual(drawn.map(v=>v.sequence),[1,3]);assert(socket.sent.some(v=>v.ack===1));assert(socket.sent.some(v=>v.ack===3));checks.push('decode order stays monotonic with a bounded queue');
  assert.equal(drawn[0].age_ms,10);clock=1120;socket.onmessage({data:packet(4,5050)});await tick();
- assert.equal(drawn.at(-1).transfer_ms,70);assert.equal(drawn.at(-1).age_ms,80);
- clock=1920;socket.onmessage({data:packet(5,5050)});await tick();assert.equal(drawn.at(-1).age_ms,880);
+ assert.equal(drawn.at(-1).transfer_ms,71);assert.equal(drawn.at(-1).age_ms,81); // includes 1 ms drift guard
+ clock=1920;socket.onmessage({data:packet(5,5050)});await tick();assert.equal(drawn.at(-1).age_ms,881);
  checks.push('different browser/server clocks count delayed delivery and preserve 750ms overlay expiry');
+ // A later sync spends 300ms on the outbound leg. A subsequent frame
+ // spends 91ms in transit, not 391ms. A real 391ms delay must still count.
+ clock=3000;timer();assert.equal(socket.sent.at(-1).ping,3000);
+ clock=3350;socket.onmessage({data:JSON.stringify({type:'clock',echo:3000,server_ms:7300})});
+ clock=3450;socket.onmessage({data:packet(6,7359)});await tick();
+ assert.equal(drawn.at(-1).transfer_ms,94);
+ clock=3900;socket.onmessage({data:packet(7,7509)});await tick();assert.equal(drawn.at(-1).transfer_ms,394);
+ clock=9500;socket.onmessage({data:packet(8,13480)});await tick();
+ assert.equal(drawn.at(-1).sequence,7);assert(socket.sent.some(v=>v.ack===8));
+ checks.push('a slow clock ping cannot add its delay to later frames, real delays count and old clocks expire');
+ const estimate=context.SidevisionStream.transferClock();
+ assert.equal(estimate.http({sampled_ms:5020},1000,1040),40);
+ assert.equal(estimate.http({sampled_ms:5560},1250,1650),111);
+ assert.equal(estimate.http({sampled_ms:5710},1700,2110),410);
+ assert.equal(estimate.http({sampled_ms:20400,server_wait_ms:200},2200,2450),50);
+ assert.equal(estimate.http({server_wait_ms:200},2550,2850),100);
+ assert.equal(estimate.http({sampled_ms:10},11000,11400),400);
+ checks.push('HTTP bounds include inbound and parse time, subtract only server waits and reset across clock jumps');
  stop();assert.equal(fallbacks,0);assert.equal(current[0](),false);checks.push('intentional generation stop never starts fallback and invalidates pending drawing');
  context.SidevisionStream.connect('video',{frame:async()=>{},fallback:()=>fallbacks++});socket.onopen();socket.onerror();socket.onclose();assert.equal(fallbacks,1);checks.push('network failure starts HTTP fallback once');
  context.SidevisionStream.connect('video',{frame:async()=>{},fallback:()=>fallbacks++});clock+=5000;timer();assert.equal(fallbacks,2);checks.push('silent stream timeout falls back without freezing UI');

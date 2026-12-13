@@ -61,16 +61,19 @@ class Preview:
         self.video_changed.set();self.video_changed=asyncio.Event()
         self.changed.set();self.changed=asyncio.Event()
 
-    async def next_snapshot(self, status, after, mode='live', seen=None):
+    async def next_snapshot(self, status, after, mode='live', seen=None, *, display=False):
         self.last_requested=time.monotonic()
         started=time.monotonic();changed=self.result_changed if mode=='overlays' else self.video_changed if mode=='video' else self.changed
-        value=self.snapshot(status(),mode)
+        # Only the frame identity is needed before the wait. Avoid a second
+        # base64 conversion of the video on every fallback HTTP request.
+        value=self.snapshot(status(),mode,binary=True)
         frame=value['frame']
         if after and frame and after==str(frame['session'])+':'+str(frame['index']):
             try:await asyncio.wait_for(changed.wait(),.25)
             except asyncio.TimeoutError:pass
-        value=self.snapshot(status(),mode)
-        value['server_wait_ms']=(time.monotonic()-started)*1000
+        waited=(time.monotonic()-started)*1000
+        value=self.snapshot(status(),mode,display=display)
+        value['server_wait_ms']=waited
         frame=value['frame']
         if frame and after==str(frame['session'])+':'+str(frame['index']):
             value['unchanged']=True;value['frame']=None
@@ -79,7 +82,7 @@ class Preview:
             value['recognition']={**recognition,'jpeg':None,'road_layers':None}
         return value
 
-    def snapshot(self, state, mode='live', *, binary=False):
+    def snapshot(self, state, mode='live', *, binary=False, display=False):
         now=self.clock()
         def fresh(frame):
             return (state['session'] is not None and frame is not None and frame['session']==state['session']
@@ -92,6 +95,19 @@ class Preview:
         valid=allowed and fresh(frame)
         if valid and live and not binary:
             frame={**frame,'jpeg':base64.b64encode(self.video_jpeg).decode('ascii')}
+        if display and mode in ('video', 'overlays'):
+            # Only the live viewer opts in. Full API results and recordings
+            # retain the model context, telemetry and trial diagnostics.
+            if valid and mode == 'overlays':
+                fields = ('session', 'index', 'width', 'height', 'received', 'detections', 'road_layers',
+                          'processing_ms', 'receive_to_result_ms', 'source_frame_id', 'cutin_observation')
+                frame = {k: frame[k] for k in fields}
+                native = recognition.get('native_comparison') or {}
+                frame['native_comparison'] = {k: native[k] for k in
+                    ('available', 'path_pixels', 'native_action', 'driving_model') if k in native}
+            return {'state':state['state'], 'fresh':bool(valid), 'sampled_ms':now*1000,
+                    'age_ms':round((now-frame['received'])*1000) if valid else None,
+                    'frame':frame if valid else None, 'simulation':state.get('simulation',False)}
         return {'state':state['state'],'simulation':state.get('simulation',False),
                 'trial_capture':state.get('trial_capture',{'enabled':False}),
                 'reason':str(state.get('reason',''))[:300],'fresh':bool(valid),
@@ -150,7 +166,13 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
 
     async def snapshot(request):
         after = request.query.get('after', '')[:160]
-        value = await preview.next_snapshot(status, after, request.query.get('mode','live'),request.query.get('seen','')[:160])
+        mode = request.query.get('mode', 'live')
+        display = request.query.get('view') == 'display' and mode in ('video', 'overlays')
+        args = (status, after, mode, request.query.get('seen','')[:160])
+        if display:
+            value = await preview.next_snapshot(*args, display=True)
+            return web.json_response(value, dumps=lambda data: json.dumps(data, allow_nan=False, separators=(',', ':')))
+        value = await preview.next_snapshot(*args)
         value['hardware'] = {**hardware,'age_ms':round((time.monotonic()-hardware['sampled_monotonic_s'])*1000)} if hardware else {}
         value['comma_hardware'] = comma_display(comma_hardware, time.monotonic())
         return web.json_response(value,

@@ -49,7 +49,14 @@
     summary.push(label+' '+fmt(s.appliedSeconds,2)+'초 / '+fmt(s.observedSeconds,2)+'초 ('+fmt(percent,1)+'%) · 최대 Δ '+fmt(s.peakAbsDelta,n)+' '+unit);
    }
   }
-  if(summary.length)result.totals=(lat.known||lon.known?'세션 개입 · ':'마지막 수신 요약 · ')+summary.join(' | ');
+  // The explicit session state is independent of the 750 ms lifetime of
+  // measured values. Never imply a lost connection or revive a stale axis.
+  const off=!recorded&&ok&&value.armed===false&&input?.reason==='session_not_armed'&&elapsed<=1500&&!active&&!requested;
+  if(off){
+   result.state='YOLO 트랙 보조 꺼짐';
+   result.input=lat.known||lon.known?'콤마 제어 목표 수신 중':'콤마 제어 목표 갱신 대기';
+  }
+  if(summary.length)result.totals=(!off&&(lat.known||lon.known)?'세션 개입 · ':'마지막 수신 요약 · ')+summary.join(' | ');
   const v=ok?value.vehicle:null;
   if(v?.fresh===true&&finite(v.age_ms)&&v.age_ms+elapsed<=750&&finite(v.steeringAngleDeg)&&finite(v.aEgo))result.response='실측 조향각 '+signed(v.steeringAngleDeg,1)+'° · 가속도 '+signed(v.aEgo,3)+' m/s²';
   if(recorded){result.state='기록 시점 · '+(value?result.state:'실제 반영 수치가 없는 과거 기록');result.mode=active?'applied':'recorded'}
@@ -57,8 +64,8 @@
  }
  function render(value,options={}){
   const v=view(value,options),doc=options.document||root.document;if(!doc)return v;
-  for(const [id,key] of [['appliedState','state'],['appliedInput','input'],['appliedLateral','lateral'],['appliedLongitudinal','longitudinal'],['appliedTotals','totals'],['appliedResponse','response']]){const e=doc.getElementById(id);if(e)e.textContent=v[key]}
-  const p=doc.getElementById('appliedPanel');if(p)p.dataset.mode=v.mode;
+  for(const [id,key] of [['appliedState','state'],['appliedInput','input'],['appliedLateral','lateral'],['appliedLongitudinal','longitudinal'],['appliedTotals','totals'],['appliedResponse','response']]){const e=doc.getElementById(id);if(e&&e.textContent!==v[key])e.textContent=v[key]}
+  const p=doc.getElementById('appliedPanel');if(p&&p.dataset.mode!==v.mode)p.dataset.mode=v.mode;
   return v;
  }
  root.SidevisionApplication={view,render};

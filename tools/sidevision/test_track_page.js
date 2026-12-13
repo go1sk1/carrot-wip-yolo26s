@@ -68,7 +68,8 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id),check=s=>checks.push(
  check('confirmed changes use the object pane only, expire and never cross sessions');
  await run("trackAction('disarm')");assert.deepEqual(posts.at(-1),{url:'/api/track',data:{action:'disarm'}});
  assert.match(e('trackBadge').textContent,/꺼짐/);check('stop is an explicit fixed command');
- disconnected=true;await run('trackStatus()');assert(e('trackArm').disabled);assert.match(e('trackBadge').textContent,/꺼짐/);check('lost status cannot claim an active session');
+ disconnected=true;await run('trackStatus()');assert(e('trackArm').disabled);assert.match(e('trackBadge').textContent,/연결 확인 중/);
+ assert.doesNotMatch(e('trackBadge').textContent,/꺼짐|보조 세션|반영 중/);check('lost status cannot confirm a session is on or off');
  assert.equal(posts.length,3);
  assert(!html.includes('Bearer '));check('browser never receives a pairing key or token header');
  disconnected=false;

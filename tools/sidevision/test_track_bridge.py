@@ -454,6 +454,19 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await response.json())['armed'])
         self.backend.command.assert_not_awaited()
 
+    async def test_display_status_omits_history_and_preserves_controls(self):
+        current = dict(armed=False, paired=True, connected=True, session_held=True, supported=True,
+                       manual_session=True, session_id='a', expires_in_s=None, control_request=False,
+                       lateral_request=False, longitudinal_request=False, automatic={'phase':'status_timeout'},
+                       error='', application={'available':False}, strength={'editable':False})
+        full = dict(current, recent_deliveries=[{'extra':'x'*10000}], outcomes={'count':30})
+        self.backend.status = lambda: full
+        result = await (await self.client.get('/api/track', headers={'X-Viewer-Display':'1'})).json()
+        self.assertGreater(result.pop('sampled_ms'), 0)
+        self.assertEqual(result, current)
+        self.assertEqual(await (await self.client.get('/api/track')).json(), full)
+        self.backend.command.assert_not_awaited()
+
     async def test_cross_origin_or_unbounded_actions_rejected(self):
         for headers in ({}, {'Origin':'http://evil.invalid'}):
             response = await self.client.post('/api/track', json={'action':'arm'}, headers=headers)
