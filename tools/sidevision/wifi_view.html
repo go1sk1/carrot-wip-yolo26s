@@ -455,7 +455,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.13.36';
+const UI_VERSION='2026.12.14.2';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -547,8 +547,9 @@ function clearDetections(){
 let cutinEnabled=false,trackData=null,trackBusy=false,trackReceivedAt=0,trackPolling=null;
 const trackClock=SidevisionStream.transferClock();
 let readingTimer;
-const targetLabels=new Set(['끼어들기 감지','끼어들기 감속 반영','YOLO 조향 반영',
+const targetLabels=new Set(['끼어들기 감지','끼어들기 감속','커브 가속 완화','YOLO 조향·커브 가속 완화','YOLO 조향 반영',
  ...['가속','감속','가속 완화','감속 완화'].flatMap(t=>['YOLO '+t+' 반영','YOLO 조향·'+t+' 반영'])]);
+const separateDetection=label=>label==='커브 가속 완화'||label.startsWith('YOLO ');
 let detectedKey='',detectedUntil=0,noticeAspect=0;
 function placeTargetNotice(){
  // Anchor to the contained camera image even if the pane has black bars.
@@ -572,7 +573,7 @@ function renderTargetNotice(now){
    n?.session_id===app.session_id&&targetLabels.has(n.label)&&Number.isFinite(n.age_ms)&&n.age_ms>=0&&
    elapsed>=0&&elapsed<=1500;
  const current=valid&&n.age_ms+elapsed<3000;
- const nativeDetection=valid&&n.label.startsWith('YOLO ')&&Number.isFinite(n.cutin_age_ms)&&
+ const nativeDetection=valid&&separateDetection(n.label)&&Number.isFinite(n.cutin_age_ms)&&
    n.cutin_age_ms>=0&&n.cutin_age_ms+elapsed<3000;
  const observation=overlayRecord?.frame?.cutin_observation;
  if(live&&cutinEnabled&&observation&&recognitionUntil>now&&overlayRecord.frame.session===observation.session&&
@@ -588,7 +589,7 @@ function renderTargetNotice(now){
  if(!live||!cutinEnabled||!detectedKey.startsWith(lastFrameKey?.split(':')[0]+':'))detectedUntil=0;
  const detected=nativeDetection||now<detectedUntil;
  const text=current?n.label:detected?'끼어들기 감지':'',badge=$('targetNotice');
- const hideCutin=!(detected&&text.startsWith('YOLO '));
+ const hideCutin=!(detected&&separateDetection(text));
  if($('cutinNotice').hidden!==hideCutin)$('cutinNotice').hidden=hideCutin;
  if(text&&(badge.hidden||noticeAspect!==canvas.width/canvas.height))placeTargetNotice();
  if(badge.textContent!==text)badge.textContent=text;

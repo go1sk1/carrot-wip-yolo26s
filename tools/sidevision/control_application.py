@@ -71,6 +71,19 @@ def input_snapshot(delivery, session_id, now, *, connected, armed):
     return result
 
 
+def _notice_label(notice):
+    # Pair the cause with the applied event. Neither a later request nor a
+    # simultaneous lane-entry badge identifies why acceleration was reduced.
+    label, display = notice['label'], notice.get('display_label')
+    if label == '끼어들기 감속 반영':
+        return '끼어들기 감속'
+    if label == 'YOLO 가속 완화 반영' and display in ('커브 가속 완화', '끼어들기 감속'):
+        return display
+    if label == 'YOLO 조향·가속 완화 반영' and display in ('YOLO 조향·커브 가속 완화', '끼어들기 감속'):
+        return display
+    return label
+
+
 def snapshot(remote, elapsed_s, connected):
     value = remote.get('application')
     if not connected or not isinstance(value, dict) or value.get('schema') != SCHEMA:
@@ -85,13 +98,14 @@ def snapshot(remote, elapsed_s, connected):
             and notice.get('session_id') == result['session_id'] and isinstance(notice.get('label'), str)
             and type(notice.get('age_ms')) in (int, float) and 0 <= notice['age_ms'] < 3000 and 0 <= elapsed_s <= 1.5):
         age = notice['age_ms'] + elapsed_s * 1000
+        label = _notice_label(notice)
         detection = notice.get('cutin_age_ms')
-        if type(detection) in (int, float) and 0 <= detection < 3000 and notice['label'].startswith('YOLO '):
+        if type(detection) in (int, float) and 0 <= detection < 3000 and label.startswith(('YOLO ', '커브 ')):
             detection += elapsed_s * 1000
         else:
             detection = 3000
         if age < 3000:
-            result['notice'] = dict(session_id=result['session_id'], label=notice['label'], age_ms=age)
+            result['notice'] = dict(session_id=result['session_id'], label=label, age_ms=age)
             if detection < 3000:
                 result['notice']['cutin_age_ms'] = detection
         elif detection < 3000:

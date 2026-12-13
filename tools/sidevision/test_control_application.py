@@ -54,6 +54,33 @@ class ApplicationTests(unittest.TestCase):
         event['session_id']='other'
         self.assertNotIn('notice',snapshot(value,0,True))
 
+    def test_applied_label_keeps_the_original_event_cause_and_legacy_fallback(self):
+        value=remote()
+        for old,new,expected in (
+                ('YOLO 가속 완화 반영','커브 가속 완화','커브 가속 완화'),
+                ('YOLO 가속 완화 반영','끼어들기 감속','끼어들기 감속'),
+                ('YOLO 조향·가속 완화 반영','YOLO 조향·커브 가속 완화','YOLO 조향·커브 가속 완화'),
+                ('YOLO 조향·가속 완화 반영','끼어들기 감속','끼어들기 감속'),
+                ('끼어들기 감속 반영',None,'끼어들기 감속'),
+                ('YOLO 가속 완화 반영',None,'YOLO 가속 완화 반영'),
+                ('끼어들기 감지','끼어들기 감속','끼어들기 감지'),
+                ('YOLO 조향 반영','끼어들기 감속','YOLO 조향 반영')):
+            event=dict(session_id='session-a',label=old,age_ms=200,cutin_age_ms=50)
+            if new is not None:
+                event['display_label']=new
+            value['application']['notice']=event
+            notice=snapshot(value,.1,True)['notice']
+            self.assertEqual(notice['label'],expected)
+            self.assertEqual('cutin_age_ms' in notice,expected.startswith(('커브 ', 'YOLO ')))
+            self.assertEqual(notice['age_ms'],300)
+            self.assertEqual(event['label'],old)
+
+    def test_curve_expiry_can_leave_a_newer_detection_only(self):
+        value=remote()
+        value['application']['notice']=dict(session_id='session-a',label='YOLO 가속 완화 반영',
+            display_label='커브 가속 완화',age_ms=2900,cutin_age_ms=250)
+        self.assertEqual(snapshot(value,.2,True)['notice'],dict(session_id='session-a',label='끼어들기 감지',age_ms=450))
+
     def test_no_telemetry_is_unknown_and_does_not_invent_zero_intervention(self):
         self.assertFalse(snapshot({},0.,True)['available'])
         value=snapshot(remote(),0.,False)

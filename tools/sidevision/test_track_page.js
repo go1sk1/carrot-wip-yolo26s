@@ -77,7 +77,7 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id),check=s=>checks.push(
  assert(e('targetNotice').hidden);
  const application={schema:'sidevision-control-application-v1',available:true,armed:true,session_id:'epoch'};
  track={...track,session_id:'epoch',application};
- for(const label of ['YOLO 조향·감속 반영','YOLO 조향·가속 반영','YOLO 조향 반영','YOLO 가속 반영','YOLO 감속 반영','YOLO 조향·가속 완화 반영','끼어들기 감지','끼어들기 감속 반영']){
+ for(const label of ['YOLO 조향·감속 반영','YOLO 조향·가속 반영','YOLO 조향 반영','YOLO 가속 반영','YOLO 감속 반영','YOLO 조향·가속 완화 반영','끼어들기 감지','끼어들기 감속','커브 가속 완화','YOLO 조향·커브 가속 완화']){
   application.notice={session_id:'epoch',label,age_ms:2350};await run('trackStatus()');
   assert.equal(e('targetNotice').textContent,label);assert(e('objectTitle').hidden);
   assert.equal(e('targetNotice').dataset.kind,label==='끼어들기 감지'?'detection':'applied');
@@ -88,9 +88,13 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id),check=s=>checks.push(
  assert.equal(e('targetNotice').textContent,'끼어들기 감지');
  application.notice={session_id:'epoch',label:'YOLO 조향 반영',age_ms:150};
  await run('trackStatus()');assert.equal(e('targetNotice').textContent,'YOLO 조향 반영');assert(!e('cutinNotice').hidden);
- application.notice.label='끼어들기 감속 반영';await run('trackStatus()');assert(e('cutinNotice').hidden);
+ application.notice.label='커브 가속 완화';await run('trackStatus()');
+ assert.equal(e('targetNotice').textContent,'커브 가속 완화');assert(!e('cutinNotice').hidden);
+ application.notice.label='끼어들기 감속';await run('trackStatus()');
+ assert.equal(e('targetNotice').textContent,'끼어들기 감속');assert(e('cutinNotice').hidden);
+ check('cut-in slowing replaces a duplicate detection while curve easing remains independent');
  run("cutinEnabled=false;overlayRecord=null");
- application.notice={session_id:'epoch',label:'YOLO 조향 반영',age_ms:2500,cutin_age_ms:20};
+ application.notice={session_id:'epoch',label:'커브 가속 완화',age_ms:2500,cutin_age_ms:20};
  await run('trackStatus()');assert(!e('cutinNotice').hidden);
  run('renderTargetNotice(601)');assert.equal(e('targetNotice').textContent,'끼어들기 감지');assert(e('cutinNotice').hidden);
  application.notice=null;await run('trackStatus()');
