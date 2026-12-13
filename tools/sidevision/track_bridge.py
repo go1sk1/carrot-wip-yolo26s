@@ -1100,6 +1100,34 @@ class TrackBridge:
       floor = max(floor, matched or 0.)
     return floor
 
+  def replacement_sample(self, session, fid, stamp, received, age_floor):
+    """Decide when to prefer a genuinely newer exposure, never grant GPU time."""
+    arm = self.remote.get('session_id')
+    if (not arm or not session or type(fid) is not int or type(stamp) is not int or stamp <= 0
+        or type(age_floor) not in (int, float) or not 0 <= age_floor < 200):
+      return None
+    # Estimate both jobs plus the longer of their two waits. This reacts to
+    # the current model's actual gaps, not to a static list of model names.
+    costs = []
+    for row in reversed(self.delivery_history):
+      if (row.get('session_id'), row.get('source_session')) != (arm, session):
+        break
+      prior = row.get('source_timestamp_ns')
+      if type(prior) is not int or not 0 < stamp-prior <= 1_500_000_000:
+        break
+      timing = row.get('observer_timing') or {}
+      values = [timing.get(k) for k in ('road_run_ms','detector_run_ms','road_wait_ms','detector_wait_ms')]
+      if all(type(v) in (int, float) and 0 <= v < 200 for v in values):
+        costs.append(values[0]+values[1]+max(values[2:]))
+        if len(costs) == 5:
+          break
+    if len(costs) < 3:
+      return None
+    # Leave one 20 Hz camera period for delivery and the next model read.
+    cost = sorted(costs)[(len(costs)-1)//2]
+    replace_at = received + max(0., 150.-age_floor-cost)/1000
+    return session, received, arm, fid, stamp, replace_at
+
   def observe_cadence(self, delivery):
     # The source stamp and its age are both measured on the comma. Receipt
     # scheduling and return-link jitter must not affect the measured gap.

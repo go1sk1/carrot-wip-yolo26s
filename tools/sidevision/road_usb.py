@@ -185,6 +185,16 @@ class RoadFeed:
             obj.frame_queue.get_nowait()
             obj.counts['queue_dropped'] += 1
         obj.frame_queue.put_nowait((frame, now, self.session, identity))
+        # Never cancel for preview-only, unmatched RTP or an old camera arm.
+        detector = getattr(obj, 'detector', None)
+        if (getattr(detector, 'pending_frame', None) is not None and self.current()
+                and isinstance(identity, tuple) and identity[0] == 'usb' and self.adaptive_active()):
+            stamp = obj.sync.source_timestamp(identity, now)
+            fid = obj.sync.frame_id(identity, now)
+            arm = obj.track_bridge.remote.get('session_id')
+            if (identity == ('usb', stamp) and 'usb_service_ms' in obj.sync.camera_timing(identity, now)
+                    and 0 <= time.monotonic()-now <= .006):
+                detector.offer_newer(self.session, arm, fid, stamp, now)
 
     def newer(self, fid, stamp):
         return self.last_identity is None or (fid > self.last_identity[0] and stamp > self.last_identity[1])

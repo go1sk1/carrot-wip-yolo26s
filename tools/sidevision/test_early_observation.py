@@ -378,4 +378,135 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             finally:release.set();busy.result(timeout=1)
 
 
+
+class FreshExposureTests(unittest.TestCase):
+    def sample(self, wait=40., **changes):
+        rows = [dict(session_id='arm', source_session='s', source_timestamp_ns=n*100_000_000,
+                     observer_timing=dict(road_run_ms=8.,detector_run_ms=7.,road_wait_ms=4.,detector_wait_ms=wait))
+                for n in range(1,6)]
+        rows[-1].update(changes)
+        bridge = SimpleNamespace(remote={'session_id':'arm'}, delivery_history=rows)
+        return track_bridge.TrackBridge.replacement_sample(bridge,'s',6,600_000_000,10.,75.)
+
+    def test_wait_estimate_tracks_current_schedule_without_mixing_sessions(self):
+        self.assertAlmostEqual(self.sample()[-1],10.020)
+        self.assertAlmostEqual(self.sample(wait=5.)[-1],10.055)
+        for change in (dict(source_session='previous'),dict(session_id='previous'),
+                       dict(source_timestamp_ns=600_000_000),dict(source_timestamp_ns=-2_000_000_000)):
+            self.assertIsNone(self.sample(**change))
+
+    def test_new_image_requires_newer_frame_and_stamp_and_same_arm(self):
+        proxy = resident.ResidentDetector(SimpleNamespace())
+        from unittest.mock import Mock
+        stream = Mock()
+        proxy.pending_frame = stream,self.sample()
+        for session, arm, fid, stamp, now in (('s','arm',6,650,10.05),('s','arm',7,600,10.05),
+                 ('other','arm',7,650,10.05),('s','new',7,650,10.05),('s','arm',7,650,10.010),
+                 ('s','arm',7,650,10.21),('s','arm',7,901,10.05)):
+            self.assertFalse(proxy.offer_newer(session,arm,fid,stamp*1_000_000,now))
+        stream.shutdown.assert_not_called()
+        self.assertTrue(proxy.offer_newer('s','arm',7,650_000_000,10.05))
+        stream.shutdown.assert_called_once_with(socket.SHUT_WR)
+
+    def test_only_an_enqueued_exact_usb_frame_can_signal(self):
+        from .road_usb import RoadFeed, ORIGIN
+        from unittest.mock import Mock
+        detector=SimpleNamespace(control_max_fps=12,pending_frame=object(),offer_newer=Mock())
+        obj=SimpleNamespace(session_id='s',stop=asyncio.Event(),sync=live_protocol.FrameSync(),
+            detector=detector,track_bridge=SimpleNamespace(remote={'session_id':'arm'}),
+            args=SimpleNamespace(endpoint=ORIGIN),counts={'received':0,'queue_dropped':0},
+            frame_queue=asyncio.Queue(1),offer_camera_preview=Mock(),control_observations_active=lambda:True)
+        feed=RoadFeed(obj,'s','a'*32)
+        feed.publish(object(),time.monotonic(),42)
+        feed.publish(object(),time.monotonic(),obj.sync.add_usb(5,500_000_000,time.monotonic()))
+        detector.offer_newer.assert_not_called()
+        now=time.monotonic()
+        timing=dict(usb_pull_ms=30.,usb_service_ms=3.,usb_unpack_ms=1.,camera_dispatch_ms=32.)
+        with patch('tools.sidevision.road_usb.time.monotonic',return_value=now):
+            feed.offer_usb(object(),7,650_000_000,now,timing)
+        detector.offer_newer.assert_called_once_with('s','arm',7,650_000_000,now)
+        self.assertEqual(obj.frame_queue.get_nowait()[1:],(now,'s',('usb',650_000_000)))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'),'Linux worker')
+    def test_socket_cancellation_is_bounded_and_never_splits_an_engine_pair(self):
+        import tempfile,os
+        from .gpu_schedule import PrimarySchedule, OptionalSchedule, FrameSuperseded
+        with tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as root:
+            clock=[10.]
+            primary=PrimarySchedule(root,lambda:clock[0])
+            schedule=OptionalSchedule(root,lambda:clock[0])
+            self.addCleanup(os.close,primary.lock)
+            self.addCleanup(schedule.close)
+            primary.window.deadline=lambda t:t+.040
+            detector=FakeDetector()
+            detector.scheduler=schedule
+            worker=resident.Worker(detector,'id',lambda:clock[0])
+            calls=[]
+            proxy=resident.ResidentDetector(SimpleNamespace(resident_socket='unused',cooperative_id='id'))
+            proxy.control_observations=True
+            proxy.replace_supported=True
+            proxy.control_max_fps=12
+            proxy.control_prepare_s=.020
+            def attempt(phase, when):
+                clock[0]=when
+                left,right=socket.socketpair()
+                signal=threading.Event()
+                done=threading.Event()
+                class Pair(ConnectedSocket):
+                    def shutdown(self,how):
+                        self.stream.shutdown(how)
+                def job(label):
+                    calls.append((when,label))
+                    if phase=='after' and label=='road':
+                        signal.set()
+                        self.assertTrue(done.wait(1))
+                    return {}
+                def process(frame,session,received,observation_ready):
+                    if phase=='waiting':
+                        self.assertIsNotNone(schedule.pending_input)
+                        signal.set()
+                    schedule.run_first(lambda:job('road'),.010,(lambda:job('object'),.008,lambda:True))
+                    self.assertIsNone(schedule.pending_input)
+                    schedule.run(lambda:job('object'),.008)
+                    return result(16,16)
+                detector.process=process
+                primary.publish(phase=='waiting',when)
+                def serve():
+                    with right:
+                        request,body=resident.receive(right)
+                        self.assertEqual(request['replace_waiting'],resident.REPLACE_WAITING)
+                        reply,data=worker.handle(request,body,lambda msg:resident.send(right,msg),input_stream=right)
+                        resident.send(right,reply,data)
+                proxy.replace_sample=('s',when,'arm',6,600_000_000,when)
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    server=pool.submit(serve)
+                    with patch.object(resident.socket,'socket',return_value=Pair(left)):
+                        future=pool.submit(proxy.process_early,resident.Pixels(bytes(16*16*3),16,16),'s',when,
+                                           lambda _:self.fail('no early result expected'))
+                        if phase!='retry':
+                            self.assertTrue(signal.wait(1))
+                            self.assertTrue(proxy.offer_newer('s','arm',7,650_000_000,when+.05))
+                            done.set()
+                        server.result(2)
+                        if phase=='waiting':
+                            with self.assertRaises(FrameSuperseded):future.result(2)
+                        else:
+                            self.assertEqual(future.result(2)[1],b'jpeg-bytes')
+                self.assertIsNone(schedule.pending_input)
+                self.assertIsNone(schedule.frame_deadline)
+                self.assertIsNone(proxy.pending_frame)
+            worker.next_frame=9.98
+            attempt('waiting',10.)
+            self.assertEqual(calls,[])
+            self.assertEqual(worker.next_frame,9.98)
+            self.assertEqual(worker.cadence.previous,-1.)
+            attempt('retry',10.05)
+            self.assertEqual(worker.last_swap,10.)
+            self.assertGreaterEqual(worker.next_frame,10.15)
+            attempt('after',10.30)
+            self.assertEqual(calls,[(10.05,'road'),(10.05,'object'),(10.30,'road'),(10.30,'object')])
+            self.assertEqual(worker.last_swap,10.)
+            self.assertIsNone(worker.failed)
+
+
 if __name__=='__main__':unittest.main()

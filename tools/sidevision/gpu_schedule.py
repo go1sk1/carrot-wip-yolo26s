@@ -18,6 +18,10 @@ class GpuDeferred(RuntimeError):
     pass
 
 
+class FrameSuperseded(GpuDeferred):
+    """A newer camera exposure was queued before either engine started."""
+
+
 class FrameWindow:
     def __init__(self, margin=.004):
         self.margin=margin
@@ -142,6 +146,7 @@ class OptionalSchedule:
         self.state=self.directory/'sidevision-window.json'
         self.records=deque(maxlen=4096)
         self.frame_deadline=None
+        self.pending_input=None
         self.notification=_window_notifications(self.directory)
 
     def _wait_for_state(self, remaining):
@@ -149,14 +154,23 @@ class OptionalSchedule:
         # identity, lock and remaining budget. Keep a bounded fallback for a
         # replaced runtime directory or an unavailable notification API.
         if remaining<=0:return
-        if self.notification is not None:
+        fds = [fd for fd in (self.notification, self.pending_input) if fd is not None]
+        if fds:
             try:
-                if select.select([self.notification],[],[],min(.005,remaining))[0]:
+                delay = .005 if self.notification is not None else .001
+                ready = select.select(fds, [], [], min(delay, remaining))[0]
+                if self.pending_input is not None and self.pending_input in ready:
+                    # SHUT_WR on this individual request is a cancellation
+                    # hint only. No new frame bytes are accepted on this socket.
+                    raise FrameSuperseded('Newer camera frame ready before first GPU job')
+                if self.notification in ready:
                     os.read(self.notification,4096)
                 return
             except (OSError,ValueError):
-                os.close(self.notification)
-                self.notification=None
+                if self.notification is not None:
+                    os.close(self.notification)
+                    self.notification=None
+                self.pending_input=None
         time.sleep(min(.001,remaining))
 
     def read_state(self):
@@ -245,6 +259,9 @@ class OptionalSchedule:
                 current=self.snapshot()
                 now=self.clock()
                 if self.lock!=held or now>=until or not admissible(current,now,cost):continue
+                # From this point the pair owns one immutable exposure.
+                # Never interrupt between road and detector, in either order.
+                self.pending_input=None
                 result=job()
                 self.records.append({'wait_ms':(now-start)*1000,'run_ms':(self.clock()-now)*1000})
                 return shorter,result

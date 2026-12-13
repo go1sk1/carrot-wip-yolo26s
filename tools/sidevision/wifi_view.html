@@ -374,7 +374,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 })(globalThis);
 
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.13.22';
+const UI_VERSION='2026.12.13.24';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d'),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -711,6 +711,7 @@ async function diagnosticStatus(){
    '주행 처리 수: '+(s.frames??'?')+' · GPU 대기 초과: '+(s.timeouts??'?'),
    '주행 GPU 대기: 최근 '+(s.last_wait_ms??'?')+' / 최대 '+(s.max_wait_ms??'?')+' ms',
    '영상 수신: '+(c.received??'?')+' · 인식 완료: '+(c.processed??'?'),
+   'GPU 계산 전 최신 영상 교체 '+(c.replaced_before_gpu??0)+'회',
    'GPU 양보: '+(c.gpu_deferred??'?')+' · 재연결: '+(c.reconnections??'?'),
    '준비 시도: '+(d.prepare_attempts??'?')+'회 · Offroad 확인: '+(dev.offroad_observations??'?')+'회',
    '준비 보류: '+(d.prepare_last_deferred?d.prepare_last_deferred.kind+' · '+d.prepare_last_deferred.reason:'없음'),

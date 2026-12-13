@@ -137,6 +137,6 @@ def snapshot(observer, clock=time.monotonic):
         'trial_capture':observer.trial.status() if getattr(observer,'trial',None) else
                         {'enabled':False,'reason':getattr(observer,'trial_error',None)},
         'counts': {key: finite(observer.counts.get(key)) for key in
-            ('received', 'processed', 'gpu_deferred', 'stale_dropped', 'control_queue_dropped',
+            ('received', 'processed', 'gpu_deferred', 'stale_dropped', 'control_queue_dropped', 'replaced_before_gpu',
              'stream_requests', 'reconnections', 'recording_errors','queue_dropped','output_waited','evidence_stale')},
     }

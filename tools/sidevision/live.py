@@ -20,7 +20,7 @@ import aiohttp
 from .core import sha256, timing_summary
 from .live_protocol import FrameSync, SERVICES, StateHistory, decode_compact, rtp_timestamp
 from .gpu_admission import GpuAdmission
-from .gpu_schedule import GpuDeferred, OptionalSchedule
+from .gpu_schedule import FrameSuperseded, GpuDeferred, OptionalSchedule
 
 
 def atomic_json(path, value):
@@ -563,7 +563,14 @@ class Observer:
                 if age_floor is not None:
                     stamp = self.sync.source_timestamp(rtp,cycle_start)
                     timing = self.sync.camera_timing(rtp,cycle_start)
-                    self.detector.frame_age_sample = (session,received,age_floor(session,stamp,received,timing))
+                    age = age_floor(session,stamp,received,timing)
+                    self.detector.frame_age_sample = (session,received,age)
+                    if getattr(self.detector, 'replace_supported', False):
+                        self.detector.replace_sample = None
+                        if rtp == ('usb',stamp) and 'usb_service_ms' in timing:
+                            fid = self.sync.frame_id(rtp,cycle_start)
+                            self.detector.replace_sample = self.track_bridge.replacement_sample(
+                                session,fid,stamp,received,age)
                 pressure = self.track_bridge.take_cadence_pressure(session)
                 if pressure:
                     self.detector.control_pressure = pressure
@@ -587,6 +594,12 @@ class Observer:
                     result,jpeg = await loop.run_in_executor(self.executor,self.detector.process,frame,session,received)
                 if early['future'] is not None:
                     early_sent = bool(await asyncio.wrap_future(early['future']))
+            except FrameSuperseded:
+                # No CUDA work started and no result is published. Go through
+                # ordinary session, queue age, cadence and lock checks again.
+                if trial:trial.cancel_prefetch()
+                self.counts['replaced_before_gpu'] = self.counts.get('replaced_before_gpu',0)+1
+                continue
             except GpuDeferred as error:
                 if trial:trial.cancel_prefetch()
                 self.last_gpu_deferred={'reason':str(error)[:200],'elapsed_s':round(time.monotonic()-self.started,3)}

@@ -14,7 +14,7 @@ import subprocess
 import time
 from types import SimpleNamespace
 
-from .gpu_schedule import GpuDeferred, OptionalSchedule
+from .gpu_schedule import FrameSuperseded, GpuDeferred, OptionalSchedule
 
 UNIT = 'sidevision-review-inference.service'
 PRIMARY = 'carrot-jetlink.service'
@@ -29,6 +29,7 @@ CONTROL_PREPARE_S = .012
 # v1 readers still see the 10 Hz contract. Only a matching frame request
 # opts in to bounded extra starts and the longer preparation window.
 ADAPTIVE_CONTROL = 'bounded-12-v1'
+REPLACE_WAITING = 'before-first-v1'
 ADAPTIVE_PREPARE_S = .020
 # Reserve the viewer's 6 ms queue tolerance for camera/IPC jitter.
 EXTRA_FRAME_WINDOW_S = .050 + ADAPTIVE_PREPARE_S - .006
@@ -206,6 +207,7 @@ class Worker:
         self.next_frame = 0
         self.cadence = ControlCadence()
         self.failed = None
+        self.last_swap = -math.inf
 
     def ready(self):
         if self.failed:
@@ -218,7 +220,7 @@ class Worker:
         except (OSError, ValueError):
             return False
 
-    def handle(self, header, body, emit=None):
+    def handle(self, header, body, emit=None, *, input_stream=None):
         if header.get('protocol') != PROTOCOL or header.get('identity') != self.identity:
             raise ValueError('Inference protocol/model identity mismatch')
         ready = self.ready()
@@ -238,6 +240,7 @@ class Worker:
                     'profile_sha256':getattr(self.detector,'loaded_profile_sha256',None),
                     'schedule':schedule,'control_max_fps':10,'early_observation_supported':True,
                     'control_prepare_supported':True, 'adaptive_control':ADAPTIVE_CONTROL,
+                    'replace_waiting':REPLACE_WAITING,
                     'control_cadence':self.cadence.status()}, b''
         if header.get('action') != 'frame':
             raise ValueError('Unsupported inference request')
@@ -279,6 +282,7 @@ class Worker:
                 # A closed primary window must not lead to retries at 20 Hz.
                 self.next_frame = max(self.next_frame, now+.1)
             raise GpuDeferred('Waiting for a fresh frame and a primary GPU window')
+        due_before_attempt = self.next_frame
         # Recording stays at 5 Hz. Default to 10 Hz even if inference fails.
         self.next_frame = now + (.1 if header.get('control_observation') is True else .2)
         observed = None
@@ -314,12 +318,23 @@ class Worker:
             age = header.get('frame_age_floor_ms')
             age = age if type(age) in (float,int) and 0 <= age <= 500 else 0.
             schedule.frame_deadline = received + (200.-age)/1000.
+            # A cancellation costs CPU but never earns a GPU start. Bound
+            # retries across clients and keep the previous admission deadline.
+            if (adaptive and input_stream is not None and header.get('replace_waiting') == REPLACE_WAITING
+                    and now-self.last_swap >= .2):
+                schedule.pending_input = input_stream
         try:
             if emit is not None and header.get('early_observation') is True:
                 result, jpeg = self.detector.process(Pixels(body, width, height), session, received,
                                                     observation_ready=observation_ready)
             else:
                 result, jpeg = self.detector.process(Pixels(body, width, height), session, received)
+        except FrameSuperseded:
+            if not bounded or schedule.pending_input is None or observed is not None:
+                raise
+            self.last_swap = self.clock()
+            self.next_frame = due_before_attempt
+            return {'protocol':PROTOCOL, 'kind':'superseded', 'session':session, 'received':received}, b''
         except GpuDeferred:
             if adaptive:
                 self.cadence.backoff('gpu_deferred')
@@ -333,6 +348,7 @@ class Worker:
         finally:
             if bounded:
                 schedule.frame_deadline = None
+                schedule.pending_input = None
         result = dict(result)
         masks = result.pop('_masks', None)
         packed = b''
@@ -368,16 +384,55 @@ class ResidentDetector:
         self.control_cadence = {}
         self.control_pressure = None
         self.frame_age_sample = None
+        self.replace_supported = False
+        self.replace_sample = self.pending_frame = None
         self.early_observation_supported = False
         self.control_prepare_s = 0.
         self.converter = None
+
+    def offer_newer(self, session, arm, fid, stamp, received):
+        # Called by the event loop after the newer frame is in its one-item
+        # queue. The socket belongs to exactly one inference request.
+        pending = self.pending_frame
+        if pending is None:
+            return False
+        stream, sample = pending
+        old_session, start, old_arm, old_fid, old_stamp, replace_at = sample
+        if (not arm or (old_session, old_arm) != (session, arm)
+                or type(fid) is not int or type(stamp) is not int or fid <= old_fid
+                or not 0 < stamp-old_stamp <= 250_000_000
+                or not start < received <= start+.20 or received < replace_at):
+            return False
+        try:
+            # Keep reading. If an engine has started, its complete original
+            # result wins. Closing the write side cannot modify that result.
+            stream.shutdown(socket.SHUT_WR)
+            return True
+        except OSError:
+            return False  # This exact request already finished.
 
     def request(self, header, body=b'', observation_callback=None):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
             stream.settimeout(1)
             stream.connect(str(self.args.resident_socket))
+            sample = self.replace_sample if observation_callback is not None else None
+            replacing = (self.replace_supported and header.get('adaptive_control') == ADAPTIVE_CONTROL
+                         and sample and sample[:2] == (header.get('session'), header.get('received')))
+            if replacing:
+                header = {**header, 'replace_waiting':REPLACE_WAITING}
             send(stream, {'protocol': PROTOCOL, 'identity': self.args.cooperative_id, **header}, body)
-            reply, data = receive(stream)
+            if replacing:
+                self.pending_frame = stream, sample
+            try:
+                reply, data = receive(stream)
+            finally:
+                if replacing:
+                    self.pending_frame = None
+            if reply.get('kind') == 'superseded':
+                if (not replacing or reply.get('protocol') != PROTOCOL or data
+                        or (reply.get('session'),reply.get('received')) != sample[:2]):
+                    raise ValueError('Mismatched replacement receipt')
+                raise FrameSuperseded('Replaced before first GPU job')
             if reply.get('kind') == 'observation':
                 result = reply.get('result')
                 if (observation_callback is None or header.get('early_observation') is not True
@@ -412,6 +467,7 @@ class ResidentDetector:
         return reply, data
 
     def refresh(self):
+        self.replace_supported = False
         self.control_prepare_s = 0.
         self.control_max_fps = 5
         self.control_cadence = {}
@@ -436,6 +492,7 @@ class ResidentDetector:
                 if reply.get('adaptive_control') == ADAPTIVE_CONTROL:
                     self.control_max_fps = 12
                     self.control_prepare_s = ADAPTIVE_PREPARE_S
+                    self.replace_supported = reply.get('replace_waiting') == REPLACE_WAITING
             self.schedule_state=reply.get('schedule') if isinstance(reply.get('schedule'),dict) else {}
             self.worker_error=str(reply['error_reason'])[:250] if reply.get('error_reason') else None
             self.cooperative_prepared = reply.get('prepared') is True
@@ -565,7 +622,7 @@ def serve(root):
                     continue
                 try:
                     header, body = receive(stream)
-                    reply, data = worker.handle(header, body, lambda result:send(stream, result))
+                    reply, data = worker.handle(header, body, lambda result:send(stream, result), input_stream=stream)
                     send(stream, reply, data)
                 except (OSError, ValueError, GpuDeferred) as error:
                     try: send(stream, {'protocol': PROTOCOL, 'error': str(error)[:300], 'next_frame_at':worker.next_frame,
