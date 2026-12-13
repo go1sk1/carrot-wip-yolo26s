@@ -258,7 +258,7 @@ def test_fresh_pull_protocol_requires_opt_in_and_checks_owner_again(monkeypatch)
 
 
 @pytest.mark.parametrize('first_poll', [True, False])
-@pytest.mark.parametrize('age,expected', [(21, 7), (29, 7), (30, 8), (39, 8), (67, 8)])
+@pytest.mark.parametrize('age,expected', [(21, 7), (29, 7), (30, 7), (34, 7), (35, 8), (39, 8), (67, 8)])
 def test_latest_request_checks_the_first_real_exposure(monkeypatch, first_poll, age, expected):
   now = 40_000_000_000
   frame = camera()

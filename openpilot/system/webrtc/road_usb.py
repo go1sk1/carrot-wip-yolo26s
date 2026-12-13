@@ -70,8 +70,9 @@ def authorized(streams, session):
 # exposures. Only a negotiated pull may pass over one buffered frame.
 BUFFERED_AGE_NS = 40_000_000
 # The new peer also requests a fresh sample after an unpaced pull.
-# Reserve more of the existing 200 ms for transport and two GPU windows.
-LATEST_AGE_NS = 30_000_000
+# A camera that exposes every 50 ms and publishes at +32 ms may need
+# another 2 ms poll. Keep a 30-34 ms sample instead of missing the pull.
+LATEST_AGE_NS = 35_000_000
 REPLACEMENT_WAIT_S = .050
 
 
