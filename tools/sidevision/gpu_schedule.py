@@ -141,6 +141,7 @@ class OptionalSchedule:
         self.lock=os.open(self.directory/'sidevision-priority.lock',os.O_RDWR|os.O_NOFOLLOW)
         self.state=self.directory/'sidevision-window.json'
         self.records=deque(maxlen=4096)
+        self.frame_deadline=None
         self.notification=_window_notifications(self.directory)
 
     def _wait_for_state(self, remaining):
@@ -209,33 +210,41 @@ class OptionalSchedule:
     def run_first(self, operation, budget, alternate, timeout=.15):
         """Pick one prepared job, never share a lease between engines."""
         start=self.clock()
-        while self.clock()-start < timeout:
+        # Both engines must finish on the same image. The second request
+        # gets the remaining camera time, never another full frame lease.
+        # Independently acquire and recheck the primary lock for each job.
+        until=start+timeout
+        if self.frame_deadline is not None:
+            reserve=budget+(alternate[1] if alternate else 0.)
+            until=min(until,self.frame_deadline-reserve)
+        while self.clock()<until:
             state=self.snapshot()
             now=self.clock()
+            if now>=until:break
             shorter=False
             if not admissible(state,now,budget):
                 if not alternate or not admissible(state,now,alternate[1]):
-                    self._wait_for_state(timeout-(self.clock()-start))
+                    self._wait_for_state(until-self.clock())
                     continue
                 if not alternate[2]():
                     # A CPU helper may still be writing the detector input.
                     # Never join that future under the primary lock.
-                    self._wait_for_state(min(.0005, timeout-(self.clock()-start)))
+                    self._wait_for_state(min(.0005, until-self.clock()))
                     continue
                 shorter=True
             job,cost = alternate[:2] if shorter else (operation,budget)
-            if not admissible(state,self.clock(),cost):
+            if self.clock()>=until or not admissible(state,self.clock(),cost):
                 continue
             try:self.fcntl.flock(self.lock,self.fcntl.LOCK_EX|self.fcntl.LOCK_NB)
             except BlockingIOError:
-                time.sleep(.001)
+                time.sleep(max(0.,min(.001,until-self.clock())))
                 continue
             held=self.lock
             try:
                 # Primary publishes busy before requesting this lock.
                 current=self.snapshot()
                 now=self.clock()
-                if self.lock!=held or now-start>=timeout or not admissible(current,now,cost):continue
+                if self.lock!=held or now>=until or not admissible(current,now,cost):continue
                 result=job()
                 self.records.append({'wait_ms':(now-start)*1000,'run_ms':(self.clock()-now)*1000})
                 return shorter,result

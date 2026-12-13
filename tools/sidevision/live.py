@@ -557,6 +557,13 @@ class Observer:
             cycle_start = time.monotonic()
             self.detector.control_observations = control_active
             if adaptive and getattr(self,'track_bridge',None) is not None:
+                # The identity and both timestamps belong to the dequeued
+                # frame, even if a newer image arrives during inference.
+                age_floor = getattr(self.track_bridge,'frame_age_floor',None)
+                if age_floor is not None:
+                    stamp = self.sync.source_timestamp(rtp,cycle_start)
+                    timing = self.sync.camera_timing(rtp,cycle_start)
+                    self.detector.frame_age_sample = (session,received,age_floor(session,stamp,received,timing))
                 pressure = self.track_bridge.take_cadence_pressure(session)
                 if pressure:
                     self.detector.control_pressure = pressure
@@ -976,7 +983,7 @@ class Observer:
                         self.transition('camera_waiting','Comma offroad or Carrot Vision disabled')
                         return
                     # GPU admission gates inference only. Keep camera/metadata
-                    # connected while optional perception yields to CD210.
+                    # connected while optional perception yields to the primary model.
         finally:
             self.session_id = None
             self.last_result_at = None

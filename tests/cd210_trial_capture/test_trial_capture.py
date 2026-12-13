@@ -3,7 +3,6 @@
 All inputs are synthetic, all disk writes are under the owned temporary root.
 No camera, CAN, device service or inference engine is invoked by this suite.
 """
-import ast
 import asyncio
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -11,7 +10,6 @@ import copy
 import hashlib
 import io
 import json
-import logging
 import os
 from pathlib import Path
 import sys
@@ -83,8 +81,15 @@ class ContractTests(unittest.TestCase):
                       CONFIG|{'normal_period_s':59},CONFIG|{'normal_period_s':float('nan')}):
             (root/'research-trial.json').write_text(json.dumps(value))
             with self.subTest(value=value),self.assertRaises(ValueError):tc.configuration(root)
-    def test_only_pinned_active_cd210_identity_matches(self):
+    def test_only_pinned_active_model_identity_matches(self):
         self.assertTrue(tc.selection(model()))
+        from tools.sidevision.driving_models import MODELS
+        for key, (_, digest, _) in MODELS.items():
+            active = model()
+            active['library'] = {'effective':key,'models':[{'id':key,'jetson_sha256':digest}]}
+            self.assertEqual(tc.selected_model(active)['id'],key)
+            active['library']['models'][0]['jetson_sha256'] = '0'*64
+            self.assertIsNone(tc.selected_model(active))
         cases=[None,[],{},model()|{'library':None},model()|{'jetlink':None}]
         for mutation in ('inactive','stale','N16','wrong_hash','duplicate','bad_list'):
             m=model()
@@ -151,7 +156,7 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('source_context',tc.compact(value));self.assertIsNone(value['camera_to_result_ms'])
     async def test_model_check_expires_without_request(self):
         self.now+=3.01;value=await self.trial.evaluate(fixture()[0])
-        self.assertEqual(value['reason'],'cd210_active_selection_unconfirmed');self.assertEqual(self.requests,[])
+        self.assertEqual(value['reason'],'driving_model_active_selection_unconfirmed');self.assertEqual(self.requests,[])
     async def test_wrong_frame_route_timestamp_epoch_and_validity(self):
         for change in ({'frame_id':99},{'route_id':'other'},{'timestamp_ns':0},{'epoch':None},
                        {'source_now_ns':20_000_000_000},{'source_valid':{}},{'available':False}):
@@ -248,11 +253,7 @@ class ArchiveTests(unittest.TestCase):
 
 class ConsumeTests(unittest.IsolatedAsyncioTestCase):
     async def test_actual_consume_survives_context_and_disk_failure(self):
-        tree=ast.parse((SOURCE/'tools/sidevision/live.py').read_text(encoding='utf-8'))
-        observer=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Observer')
-        consume=next(n for n in observer.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='consume')
-        scope={'asyncio':asyncio,'time':time,'logging':logging,'GpuDeferred':type('GpuDeferred',(Exception,),{})}
-        exec(compile(ast.Module(body=[consume],type_ignores=[]),'actual-live-consume','exec'),scope)
+        from tools.sidevision.live import Observer
         seen=[];counts=Counter();stop=asyncio.Event();queue=asyncio.Queue(maxsize=1)
         def process(frame,session,received):
             return dict(width=160,height=96,detections=[],processing_ms=1.,_masks=None),b'jpeg'
@@ -263,15 +264,16 @@ class ConsumeTests(unittest.IsolatedAsyncioTestCase):
             if len(seen)==3:stop.set()
             else:queue.put_nowait((None,time.monotonic(),'s',len(seen)))
         with ThreadPoolExecutor(max_workers=1) as executor:
-            obj=SimpleNamespace(stop=stop,frame_queue=queue,session_id='s',counts=counts,
+            obj=Observer.__new__(Observer)
+            obj.__dict__.update(stop=stop,frame_queue=queue,session_id='s',counts=counts,
                 args=SimpleNamespace(max_fps=100),executor=executor,detector=SimpleNamespace(process=process),
                 gpu_allowed=lambda:True,gpu_reason=lambda:'',sync=SimpleNamespace(frame_id=lambda *a:1),
                 history=SimpleNamespace(associated=lambda *a:{'model_frame_id_exact':True}),limits_ok=lambda:True,
                 route_id='r',source_segment_index=1,started=time.monotonic(),shadow=None,shadow_error=None,
-                trial=SimpleNamespace(evaluate=evaluate),recorder=SimpleNamespace(observe=observe,state={'skipped':0}),
+                trial=SimpleNamespace(evaluate=evaluate,prefetch=lambda *a:None,cancel_prefetch=lambda:None),recorder=SimpleNamespace(observe=observe,state={'skipped':0}),
                 processing=[],local_latency=[],transition=lambda *a:None,publish_preview=publish)
             queue.put_nowait((None,time.monotonic(),'s',0))
-            with self.assertLogs(level='ERROR') as logs:await asyncio.wait_for(scope['consume'](obj),2)
+            with self.assertLogs(level='ERROR') as logs:await asyncio.wait_for(obj.consume(),2)
         self.assertEqual(counts['processed'],3);self.assertEqual(counts['recording_errors'],3)
         self.assertEqual(obj.recorder.state['state'],'write_failed');self.assertEqual(len(logs.output),1)
         self.assertTrue(all(x['trial_capture']['reason']=='context_http_503' for x in seen))

@@ -245,7 +245,7 @@ class ArrivalWindow:
 
 
 def camera_age_floor(row, history):
-  """Conservative camera age at video receipt, for transport selection only.
+  """Lower bound on camera age. Can shorten optional work, never grant it.
 
   Native checks happened *before* their local acknowledgements. Translate
   matched bounds using short differences within each clock, never their
@@ -258,9 +258,13 @@ def camera_age_floor(row, history):
       or not row.get('session_id') or not row.get('source_session')):
     return None
   received = row['received_monotonic_s'] - (row['round_trip_ms']+local)/1000
+  return _matched_camera_age(row['session_id'], row['source_session'], stamp, received, history)
+
+
+def _matched_camera_age(epoch, session, stamp, received, history):
   lower = None
   for ack in reversed(history):
-    if (ack.get('session_id')!=row['session_id'] or ack.get('source_session')!=row['source_session']
+    if (ack.get('session_id')!=epoch or ack.get('source_session')!=session
         or ack.get('transport')!='websocket' or not (ack.get('accepted') or ack.get('reason')=='stale_or_future_source')):
       continue
     checked=ack.get('check_age_ms')
@@ -1036,6 +1040,10 @@ class TrackBridge:
       if (type(ingress) in (int,float) and type(checked) in (int,float) and type(age) in (int,float)
           and -5000 <= ingress <= checked <= age <= 60000):
         delivery.update(ingress_age_ms=ingress, check_age_ms=checked)
+        published = reply.get('published_age_ms')
+        if accepted and type(published) in (int,float) and 0 <= checked <= published < 200:
+          delivery['published_age_ms'] = published
+          delivery['remaining_at_publish_ms'] = round(200-published,3)
         timing = delivery.get('observer_timing', {})
         dispatch = timing.get('camera_dispatch_ms')
         local = delivery.get('receive_to_send_ms')
@@ -1080,6 +1088,18 @@ class TrackBridge:
       self.log_errors += 1
     return error is None
 
+  def frame_age_floor(self, session, stamp, received, timing):
+    # Camera EOF->dispatch is a duration on the comma. A recent ACK in
+    # this same arm and camera can tighten the lower bound at USB receipt.
+    # No estimate of future link latency is used to discard GPU work.
+    dispatch = timing.get('camera_dispatch_ms')
+    floor = dispatch if type(dispatch) in (int,float) and 0 <= dispatch <= 100 else 0.
+    epoch = self.remote.get('session_id')
+    if epoch and session and type(stamp) is int and stamp > 0:
+      matched = _matched_camera_age(epoch, session, stamp, received, self.delivery_history)
+      floor = max(floor, matched or 0.)
+    return floor
+
   def observe_cadence(self, delivery):
     # The source stamp and its age are both measured on the comma. Receipt
     # scheduling and return-link jitter must not affect the measured gap.
@@ -1117,10 +1137,34 @@ class TrackBridge:
     while True:
       await self.record_event('observation_delivery', **(await self.delivery_events.get()))
 
+  def cd210_comparison(self):
+    """Report only. Do not mix cameras/arms, infer safety or grant GPU time."""
+    selected = []
+    current = self.remote.get('session_id')
+    for row in reversed(self.timing_history):
+      if (not current or row.get('session_id') != current or not row.get('source_session')
+          or (selected and row['source_session'] != selected[0]['source_session'])):
+        break
+      selected.append(row)
+    ages = sorted(row['check_age_ms'] for row in selected if 'check_age_ms' in row)
+    # JS-38 was one CD210 recording, not a guarantee for a different drive.
+    result = dict(reference='JS-38', reference_model='cd210-research', reference_samples=120,
+                  reference_accepted=116, reference_check_p50_ms=134.416,
+                  samples=len(selected), checked=len(ages),
+                  accepted=sum(r['outcome']=='accepted' for r in selected),
+                  under_one_model_period_left=sum(150 < age < 200 for age in ages))
+    if ages:
+      result['check_p50_ms'] = round(ages[(len(ages)-1)//2],3)
+      result['check_delta_ms'] = round(result['check_p50_ms']-result['reference_check_p50_ms'],3)
+    if len(selected) == result['reference_samples']:
+      result['accepted_delta'] = result['accepted']-result['reference_accepted']
+    return result
+
   def input_diagnostics(self):
     """Bounded snapshot for a report. Never sort timing data on the send path."""
     def compact(row):
       fields = ('source_frame_id','outcome','reason','transport','source_age_ms','estimated_arrival_ms',
+                'published_age_ms','remaining_at_publish_ms',
                 'ingress_age_ms','check_age_ms','link_and_dispatch_ms','receive_to_send_ms','video_age_floor_ms',
                 'source_wait_ms','handler_ms','send_queue_ms','round_trip_ms','receive_gap_ms')
       result = {k:row[k] for k in fields if k in row}
@@ -1138,7 +1182,7 @@ class TrackBridge:
       stages[k] = dict(samples=n, p50=values[(n-1)//2], p95=values[(95*n-1)//100], maximum=values[-1])
     counts = {k:sum(row['outcome']==k for row in rows) for k in self.outcomes}
     return dict(schema=1, samples=len(rows), recent_counts=counts, stages_ms=stages,
-                camera_cadence=input_cadence(self.timing_history),
+                camera_cadence=input_cadence(self.timing_history), cd210_comparison=self.cd210_comparison(),
                 recent_failures=[compact(row) for row in self.recent_failures],
                 event_log_errors=self.log_errors)
 

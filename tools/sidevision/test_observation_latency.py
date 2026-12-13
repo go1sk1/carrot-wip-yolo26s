@@ -480,6 +480,22 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.posted,[])
         self.assertEqual(b.outcomes,dict(native_rejected=1,accepted=1,local_skipped=0,unconfirmed=0))
 
+    async def test_receipts_keep_publication_separate_from_validation_and_ignore_bad_timings(self):
+        async def stream(ws):
+            for age in (136., None, 100., 200., True):
+                packet=json.loads(await ws.receive_bytes())
+                await ws.send_json(dict(self.receipt(packet), ingress_age_ms=110., check_age_ms=116.,published_age_ms=age))
+        await self.connect(stream)
+        b=self.bridge
+        for fid in range(1,6):
+            now=time.monotonic()
+            b.queue.put_nowait(dict(self.packet(fid),_delivery_context=('arm',now-.04,now)))
+            await self.wait_for(lambda:b.sent==fid)
+        diag=b.input_diagnostics()['stages_ms']
+        self.assertEqual(diag['published_age_ms']['samples'],1)
+        self.assertEqual(diag['remaining_at_publish_ms']['p50'],64.)
+        self.assertEqual(diag['check_age_ms']['samples'],5)
+
     async def test_timing_diagnostics_stay_local_and_keep_rejections_separate(self):
         seen=[]
         async def stream(ws):

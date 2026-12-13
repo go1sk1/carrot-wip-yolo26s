@@ -49,7 +49,13 @@ const run=s=>vm.runInContext(s,context),e=id=>elements.get(id),check=name=>check
  run('renderTrial({enabled:true,model_selection_confirmed:false,last_reason:"camera_waiting"})');assert.match(e('trialState').textContent,/대기/);assert.doesNotMatch(e('trialState').textContent,/기록 중/);check('offroad waiting never claims recording');
  run('renderTrial({enabled:true,model_selection_confirmed:true,last_reason:"exact_cd210_observation",frames_with_exact_context:42,recorder:{saved:2,state:"ready"}})');assert.match(e('trialState').textContent,/시험 기록 중/);assert.match(e('trialCount').textContent,/42.*저장 2건/);check('baseline control and actual saved count are distinct');
  run('renderTrial({enabled:true,model_selection_confirmed:true,last_reason:"context_stale_or_future",recorder:{saved:0,state:"write_failed"}})');assert.match(e('trialState').textContent,/context_stale_or_future/);assert.match(e('trialCount').textContent,/write_failed/);check('context and write failures remain visible');
- assert.match(html,/<section[^>]*id="trialPanel"[^>]*height:10rem;overflow:auto/);check('trial text changes stay in bounded region');
+ for(const name of ['N16 Nav','Flip Flop','Light speed','Light speed 2']){
+  run(`renderTrial({enabled:true,model_selection_confirmed:true,driving_model:{name:"${name}"},last_reason:"exact_driving_model_observation",frames_with_exact_context:10})`);
+  assert(e('trialState').textContent.includes(name));assert.match(e('trialState').textContent,/시험 기록 중/);
+ }check('exact observations identify each active driving model');
+ assert.match(html,/\.sheetContent\{[^}]*overflow:auto/);
+ assert.match(html,/<div class="sheetContent">[\s\S]*?<section[^>]*id="trialPanel"/);
+ assert.match(html,/\.panel p\{[^}]*overflow-wrap:anywhere/);check('model diagnostics wrap inside the scrollable settings sheet');
  const beforeNav=navigations.length;run("checkPageVersion('2026.12.04.20')");assert.equal(navigations.length,beforeNav+1);
  context.location.href=navigations.pop();run('reloading=false');run("checkPageVersion('2026.12.04.20')");assert.equal(navigations.length,beforeNav);check('reused UI version reloads once without loop');
  const result={passed:true,cases:checks.length,checks,real_power_actions:0};if(fs.existsSync(path.join(root,'verification')))fs.writeFileSync(path.join(root,'verification/page-tests.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));

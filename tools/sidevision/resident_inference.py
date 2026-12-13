@@ -304,6 +304,16 @@ class Worker:
                       'received':received,'result':observation,'timing':timing})
             except OSError:
                 pass  # A disconnected client must not poison resident engines.
+        # This worker owns the optional schedule. Accept only a duration
+        # from the viewer on this Jetson. Missing metadata still caps the
+        # two stages together at 200 ms from local video receipt.
+        schedule = self.detector.scheduler
+        bounded = (emit is not None and header.get('control_observation') is True
+                   and header.get('early_observation') is True and isinstance(schedule, OptionalSchedule))
+        if bounded:
+            age = header.get('frame_age_floor_ms')
+            age = age if type(age) in (float,int) and 0 <= age <= 500 else 0.
+            schedule.frame_deadline = received + (200.-age)/1000.
         try:
             if emit is not None and header.get('early_observation') is True:
                 result, jpeg = self.detector.process(Pixels(body, width, height), session, received,
@@ -320,6 +330,9 @@ class Worker:
             self.failed = type(error).__name__ + ': ' + str(error)[:200]
             print(json.dumps({'resident_inference_failed':self.failed}),flush=True)
             raise GpuDeferred('객체인식 실행 오류: '+self.failed) from error
+        finally:
+            if bounded:
+                schedule.frame_deadline = None
         result = dict(result)
         masks = result.pop('_masks', None)
         packed = b''
@@ -354,6 +367,7 @@ class ResidentDetector:
         self.control_max_fps = 5
         self.control_cadence = {}
         self.control_pressure = None
+        self.frame_age_sample = None
         self.early_observation_supported = False
         self.control_prepare_s = 0.
         self.converter = None
@@ -478,6 +492,9 @@ class ResidentDetector:
                     header['control_prepare'] = True
                     if self.control_max_fps == 12:
                         header['adaptive_control'] = ADAPTIVE_CONTROL
+                        sample, self.frame_age_sample = self.frame_age_sample, None
+                        if sample and sample[:2] == (session,timestamp):
+                            header['frame_age_floor_ms'] = sample[2]
                         if self.control_pressure:
                             header['control_pressure'] = self.control_pressure
                         self.control_pressure = None
