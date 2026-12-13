@@ -35,6 +35,24 @@ PHONE12_MANAGER = 'daf79aa4a8f5405d15046fe98bcfe2aa5208420433039a8c751fa40c1dff7
 PRE_MODEL_BOOT = '8fdf3e67453aac75385a2d1bb592960a55cb0c9aa159d0002f7680e5e8a00492'
 OLD_HELPERS={'boot.py':'6e19936a1b16c86ea24687286482fad17ce82e1d6dcdb3431a19dc8a98896507',
              'cooperative.py':'2c7de1e09c41c5c3662fd1923bc5112ab25fa50a6363755dde8d9d44a5a320b2'}
+# These two DATA files are used by the opt-in bootstrap, outside the
+# versioned observer. Only migrate known, previously shipped copies. Install
+# the backward-compatible scheduler before its caller, restore in reverse.
+GPU_HELPERS = {
+    'tools/sidevision/gpu_schedule.py': frozenset((
+        '820a7e201a3d9a0efe9ed33e4f96e4591bc6af28c3edb54afeae01aa2e6212c0',
+        'ea2b638249c1a3d6265b6274729606c330e16c21b50b37e323b496fe74d324c2',
+        'f7e2e2d5e5db134ea370dcb53a3ca43511acec405de6287aeea2a8bed10ab21f',
+        'ba745277de3e2ecf8bbfcc789158062180abb452a11e01b2f13e38cd533ae71f',
+        '887b55f9370185c894d374d700ad0b7bb19d8879c17f989fad4e30517981fea2',
+        '49de7e3965bf68e5edcbdfd5ea2f3f5ab6ef83aabc985e03d54dd17bcd6674e3',
+        '7546071995e2dbc473ce35d9bde1a2e856aad3d0b53893f20b590c0bdf73522e',
+    )),
+    'tools/sidevision/cooperative_host.py': frozenset((
+        '8c01e2f32e36a27a6019b5e7c11ede94b87b71906cbca5f694ee89e3064dbe98',
+        '60d5d5a27f14a0ae093b546857a77821708dbe30c14d25686570c8aa0537362d',
+    )),
+}
 INFERENCE='sidevision-review-inference.service'
 MAX_RELEASE=8<<20
 
@@ -105,7 +123,8 @@ def public_status(root=ROOT):
     try:
         components={'app-updater/app_updater.py':'mobile_manager.py',
                     'app-updater/perception_updates.py':'perception_updates.py',
-                    'tools/sidevision/boot.py':'boot.py'}
+                    'tools/sidevision/boot.py':'boot.py',
+                    **{path:Path(path).name for path in GPU_HELPERS}}
         result['manager_update_required']=bool(result['complete'] and any(
             digest(plain(root/installed).read_bytes())!=digest(Path(__file__).with_name(source).read_bytes())
             for installed,source in components.items()))
@@ -155,6 +174,7 @@ def plan(root,source,files,manager):
         'app-updater/perception_updates.py':files['tools/sidevision/perception_updates.py'],
         'tools/sidevision/boot.py':files['tools/sidevision/boot.py'],
         'tools/sidevision/cooperative.py':files['tools/sidevision/cooperative.py'],
+        **{path:files[path] for path in GPU_HELPERS},
         'systemd/'+INFERENCE:resident_inference.unit_text(root).encode(),
         'resident-inference.json':canonical({'schema':1,'enabled':True}),
     }
@@ -165,6 +185,7 @@ def plan(root,source,files,manager):
             raise ValueError('Required installed helper is missing')
         old=path.read_bytes()
         if old==new:continue
+        if name in GPU_HELPERS and digest(old.replace(b'\r\n',b'\n')) in GPU_HELPERS[name]:continue
         if name=='app-updater/app_updater.py' and digest(old) in (OLD_MANAGER,PARKED_MANAGER,PHONE1_MANAGER,PHONE2_MANAGER,PHONE3_MANAGER,PHONE4_MANAGER,PHONE5_MANAGER,PHONE6_MANAGER,PHONE7_MANAGER,PHONE8_MANAGER,PHONE9_MANAGER,PHONE10_MANAGER,PHONE11_MANAGER,PHONE12_MANAGER):continue
         if name=='tools/sidevision/boot.py' and digest(old.replace(b'\r\n',b'\n'))==PRE_MODEL_BOOT:continue
         if name.startswith('tools/sidevision/') and digest(old.replace(b'\r\n',b'\n'))==OLD_HELPERS.get(path.name):continue
@@ -190,14 +211,16 @@ def install(root,source,body,files,manager,progress=None,manager_only=False):
         required = body.get('completion_policy') == manager.COMPLETION_POLICY
         if (not manager.automatic_enabled(root) and not required) or not status['complete'] or status['reboot_required']:
             raise ValueError('Automatic manager upgrade requires completed setup and enabled policy')
-        migration={'app-updater/app_updater.py','app-updater/perception_updates.py','tools/sidevision/boot.py'}
+        migration={'app-updater/app_updater.py','app-updater/perception_updates.py','tools/sidevision/boot.py',*GPU_HELPERS}
         if any(not plain(root/n).is_file() or plain(root/n).read_bytes()!=v
                for n,v in mapping.items() if n not in migration):
             raise ValueError('Unexpected inference or cooperative setup change')
     if progress:progress.step('admission',force=True)
     gate=manager.MaintenanceGate();gate()
     with manager.update_lock(root):
-        if manager.state(root).get('transaction'):raise RuntimeError('Application update is still running')
+        selected=manager.state(root)
+        if selected.get('transaction') or selected.get('active') != body['version']:
+            raise RuntimeError('Active application changed during setup')
         if (root/'mobile-setup.json').exists():
             prior=read_json(root/'mobile-setup.json')
             if (prior.get('state')=='complete' and prior.get('installed_hashes')=={n:digest(v) for n,v in mapping.items()}
@@ -207,9 +230,17 @@ def install(root,source,body,files,manager,progress=None,manager_only=False):
         if any('ro' not in value.split(',') for value in protected['mounts'].values()):raise ValueError('Protected filesystems must stay read-only')
         observer=manager.command('systemctl','show',manager.UNIT,'-p','MainPID','-p','NRestarts','-p','ActiveState')
         before={name:(plain(root/name).read_bytes() if plain(root/name).exists() else None) for name in mapping}
-        # A manager-only migration restarts the worker now. The recovery hook
-        # is read on the next normal boot and needs no separate setup reboot.
-        reboot_required=not manager_only and any(before[n]!=v for n,v in mapping.items() if n!='app-updater/app_updater.py')
+        # The plan was checked before taking the update lock. Recheck fixed
+        # helper bytes against the allowlist inside it before any backup/write.
+        for name,known in GPU_HELPERS.items():
+            old=before[name]
+            if old!=mapping[name] and (old is None or digest(old.replace(b'\r\n',b'\n')) not in known):
+                raise ValueError('Unrecognized installed GPU helper: '+name)
+        # The host is never hot-patched. A normal update reboot activates the
+        # helper pair. If it already happened, keep the reboot notice visible.
+        changed={n for n,v in mapping.items() if before[n]!=v}
+        gpu_changed=bool(changed.intersection(GPU_HELPERS))
+        reboot_required=gpu_changed or (not manager_only and bool(changed-{'app-updater/app_updater.py'}))
         try:
             prior=read_json(root/'mobile-setup.json')
             reboot_required=reboot_required or (prior.get('reboot_required_at_install',True) and prior.get('boot_id')==manager.boot_id())
@@ -224,7 +255,9 @@ def install(root,source,body,files,manager,progress=None,manager_only=False):
         else:manager.durable(backup/'before.json',snapshot)
         gate();written={};stopped=False
         try:
-            manager.command('systemctl','stop',manager.WORKER);stopped=True
+            # A helper-only update needs no service interruption.
+            if changed.difference(GPU_HELPERS):
+                manager.command('systemctl','stop',manager.WORKER);stopped=True
             if progress:progress.step('install',force=True)
             # Only DATA helper files and our own new service. The primary and
             # observer remain running. Boot registration itself is unchanged.
@@ -233,11 +266,13 @@ def install(root,source,body,files,manager,progress=None,manager_only=False):
                 path=plain(root/name)
                 current=path.read_bytes() if path.exists() else None
                 if current!=before[name]:raise RuntimeError('File changed during setup')
-                if current!=new:manager.durable(path,new);written[name]=new
+                if current!=new:
+                    manager.durable(path,new);written[name]=new
+                    if plain(path).read_bytes()!=new:raise RuntimeError('Setup file verification failed')
                 if progress:progress.step('install',index,len(mapping))
             if progress:progress.step('service',force=True)
             manager.ensure_completion(root)
-            manager.command('systemctl','start',manager.WORKER)
+            if stopped:manager.command('systemctl','start',manager.WORKER)
             until=time.monotonic()+10
             while True:
                 try:
@@ -271,7 +306,7 @@ def reboot(root,manager):
         record={'state':'requested','boot_id':manager.boot_id(),'time':time.time()}
         manager.durable(root/'mobile-reboot.json',record)
         try:manager.command('systemctl','reboot')
-        except Exception as error:
+        except Exception:
             manager.durable(root/'mobile-reboot.json',{**record,'state':'failed','error':'젯슨 재부팅 요청에 실패했습니다.'})
             raise
     return {'reboot_requested':True}

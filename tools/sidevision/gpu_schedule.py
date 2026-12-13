@@ -74,18 +74,23 @@ class PrimarySchedule:
         self.last_wait=0
         self.max_wait=0
         self.timeouts=0
+        self.handoffs = self.stream_deferrals = self.handoff_errors = 0
+        self.last_reply_overlap_ms = None
+        self._stream_ready = None
         self.held=False
         self.reply_started=None
         self.reply_ms=None
         self.opened=None
         self.publish(False,clock())
 
-    def publish(self, busy, now):
+    def publish(self, busy, now, *, allow_window=True):
         value={'schema':1,'owner_pid':os.getpid(),'busy':busy,'enabled':now>=self.cooldown,
                'schedule_id':self.identity,'generation':self.generation,'lock_identity':self.lock_identity,
-               'updated':now,'deadline':now if busy else self.window.deadline(now),
+               'updated':now,'deadline':now if busy or not allow_window else self.window.deadline(now),
                'frames':self.count,'last_wait_ms':self.last_wait*1000,
-               'max_wait_ms':self.max_wait*1000,'timeouts':self.timeouts}
+               'max_wait_ms':self.max_wait*1000,'timeouts':self.timeouts,
+               'handoffs':self.handoffs, 'stream_deferrals':self.stream_deferrals,
+               'handoff_errors':self.handoff_errors, 'last_reply_overlap_ms':self.last_reply_overlap_ms}
         if not busy:
             value['reply_pending'] = self.reply_started is not None
             if self.opened is not None:
@@ -94,25 +99,50 @@ class PrimarySchedule:
                 value['reply_ms'] = self.reply_ms
         pending=self.state.with_suffix('.pending')
         fd=os.open(pending,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600)
-        try:os.write(fd,json.dumps(value,allow_nan=False).encode())
+        try:
+            data = json.dumps(value,allow_nan=False).encode()
+            if os.write(fd, data) != len(data):
+                raise OSError('Incomplete GPU schedule publication')
         finally:os.close(fd)
         os.replace(pending,self.state)
+
+    def _ready(self):
+        try:
+            return self._stream_ready() is True
+        except Exception:
+            # An optional probe cannot replace a driving result/exception.
+            self.handoff_errors += 1
+            self.cooldown = self.clock() + 1
+            return False
 
     def begin_reply(self):
         # Publish the SAME cutoff early, never add response time to it.
         # A slow or failed USB send must not authorize a cold engine load.
         now = self.clock()
-        if not self.held or now < self.cooldown or now + .008 > self.window.deadline(now):
+        if not self.held or self._stream_ready is None or self._validated:
+            return
+        self._validated = True
+        if now < self.cooldown or now + .008 > self.window.deadline(now):
+            return
+        if not self._ready():
+            self.stream_deferrals += 1
+            return
+        now = self.clock()
+        if now + .008 > self.window.deadline(now):
             return
         try:
             self.fcntl.flock(self.lock, self.fcntl.LOCK_UN)
             self.held = False
             self.opened = self.reply_started = now
             self.publish(False, now)
+            self.handoffs += 1
+            self._published = self.clock()
         except OSError:
+            self.opened = self.reply_started = None
+            self.handoff_errors += 1
             self.cooldown = now + 60
 
-    def run(self, operation):
+    def run(self, operation, *, stream_ready=None):
         start=self.clock()
         self.reply_ms = self.opened = None
         self.window.start(start)
@@ -135,18 +165,31 @@ class PrimarySchedule:
             # An unexpectedly early frame closes the optional window for a while.
             self.cooldown=self.clock()+1
         self.held = held
+        self._stream_ready = stream_ready
+        self._validated = False
+        completed = False
         try:
-            return operation()
+            result = operation()
+            completed = True
+            return result
         finally:
             if self.held:
                 self.fcntl.flock(self.lock,self.fcntl.LOCK_UN)
                 self.held = False
             finished = self.clock()
+            allow = completed
             if self.reply_started is not None:
                 self.reply_ms = (finished-self.reply_started)*1000
+                self.last_reply_overlap_ms = (finished-self._published)*1000
                 self.reply_started = None
+            elif stream_ready is not None:
+                # If the first query was pending, check once after USB. Never
+                # spin. Failed output checks or ongoing copies close this gap.
+                allow = (completed and self._validated and finished >= self.cooldown
+                         and finished + .008 <= self.window.deadline(finished) and self._ready())
+            self._stream_ready = None
             self.count+=1
-            try:self.publish(False,finished)
+            try:self.publish(False,self.clock(),allow_window=allow)
             except OSError:self.cooldown=self.clock()+60
             # After the primary reply: the existing bounded SSD journal and USB
             # diagnostic exporter retain scheduling faults across reboots.

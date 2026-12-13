@@ -80,7 +80,8 @@ def snapshot(observer, clock=time.monotonic):
         'present': bool(raw), 'age_ms': None if age is None else round(age * 1000),
         'enabled': raw.get('enabled') if type(raw.get('enabled')) is bool else None,
         'busy': raw.get('busy') if type(raw.get('busy')) is bool else None,
-        **{key: finite(raw.get(key)) for key in ('frames', 'last_wait_ms', 'max_wait_ms', 'timeouts')},
+        **{key: finite(raw.get(key)) for key in ('frames', 'last_wait_ms', 'max_wait_ms', 'timeouts',
+            'handoffs', 'stream_deferrals', 'handoff_errors', 'last_reply_overlap_ms')},
     }
     code = state
     video = getattr(observer, 'video_diagnostics', {})

@@ -126,7 +126,8 @@ class ReadyWindowTests(unittest.TestCase):
         return now, primary, optional
 
     def test_only_matching_verified_response_hands_off_gpu_before_send(self):
-        from .cooperative_host import install_schedule
+        from .cooperative_host import install_schedule, MODELS
+        from unittest.mock import patch
         from .gpu_schedule import GpuDeferred
         from types import SimpleNamespace
         import threading
@@ -159,7 +160,9 @@ class ReadyWindowTests(unittest.TestCase):
                     return 123
             install_schedule(Session, protocol, primary, verified)
             obj = Session()
-            self.assertEqual(obj._infer(None, SimpleNamespace(seq=7)),123)
+            loaded = SimpleNamespace(engine=object(),sha256=next(iter(MODELS)))
+            with patch('tools.sidevision.cooperative_host.stream_probe', return_value=lambda:True):
+                self.assertEqual(obj._infer(loaded, SimpleNamespace(seq=7)),123)
             self.assertEqual([e[-1] for e in events[:-1]],[True]*6)
             self.assertEqual(events[-1], (2,7,original,8,not verified))
             self.assertEqual(len(opt.records),2 if verified else 0)
@@ -190,7 +193,7 @@ class ReadyWindowTests(unittest.TestCase):
                     opt.prepare_idle(lambda:self.fail('USB reply still pending'))
                 raise ConnectionError('send failed')
             with self.assertRaises(ConnectionError):
-                primary.run(operation)
+                primary.run(operation, stream_ready=lambda:True)
             self.assertFalse(primary.held)
             self.assertFalse(opt.snapshot()['reply_pending'])
             self.assertEqual(primary.count,1)
@@ -295,6 +298,97 @@ class ReadyWindowTests(unittest.TestCase):
             with patch.object(opt, 'snapshot', side_effect=snapshot), self.assertRaises(GpuDeferred):
                 opt.run_first(fail,.010,(fail,.008,ready),timeout=.010)
             self.assertFalse(opt.records)
+
+
+@unittest.skipIf(os.name == 'nt', 'Requires POSIX file locking')
+class ReplyOverlapTests(unittest.TestCase):
+    def setUp(self):
+        from .gpu_schedule import PrimarySchedule, OptionalSchedule
+        tmp = tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT'])
+        self.addCleanup(tmp.cleanup)
+        self.now = 0.
+        self.primary = PrimarySchedule(tmp.name, lambda: self.now)
+        self.addCleanup(os.close, self.primary.lock)
+        self.observer = OptionalSchedule(tmp.name, lambda: self.now)
+        self.addCleanup(self.observer.close)
+        for i in range(8):
+            self.primary.window.start(.05 * i)
+        self.now = .400
+
+    def test_pending_copy_retains_lock_until_reply_and_rechecks(self):
+        statuses = iter([False, True])
+        def original():
+            self.now += .029
+            self.primary.begin_reply()
+            self.assertTrue(self.observer.snapshot()['busy'])
+            self.now += .003
+        self.primary.run(original, stream_ready=lambda:next(statuses))
+        state = self.observer.snapshot()
+        self.assertEqual((state['handoffs'], state['stream_deferrals']), (0, 1))
+        self.assertAlmostEqual(state['updated'], .432)
+        self.assertTrue(admissible(state, self.now, .010))
+
+    def test_unfinished_copy_invalid_output_or_probe_failure_never_grants(self):
+        def raised():
+            raise RuntimeError('CUDA query failed')
+        for ready, valid in ((lambda:False, True), (lambda:True, False), (raised, True)):
+            self.primary.cooldown = 0
+            def original():
+                if valid:
+                    self.primary.begin_reply()
+                self.assertTrue(self.observer.snapshot()['busy'])
+                return 'original result'
+            self.assertEqual(self.primary.run(original, stream_ready=ready), 'original result')
+            self.assertFalse(admissible(self.observer.snapshot(), self.now, .008))
+            self.now += .05
+        self.assertEqual(self.primary.handoff_errors, 1)
+        self.assertEqual(self.primary.handoffs, 0)
+
+    def test_cooldown_small_gap_and_warmup_keep_full_lock(self):
+        for reason in ('cooldown', 'late', 'warmup'):
+            if reason == 'cooldown':
+                self.primary.cooldown = self.now + .2
+            if reason == 'warmup':
+                self.primary.window.intervals.clear()
+            def original():
+                if reason == 'late':
+                    self.now += .0381
+                self.primary.begin_reply()
+                self.assertTrue(self.observer.snapshot()['busy'])
+            self.primary.run(original, stream_ready=lambda:self.fail('No budget to use a CUDA query'))
+            self.assertEqual(self.primary.handoff_errors, 0)
+            self.primary.cooldown = 0
+            self.now = .45 if reason == 'cooldown' else .50
+        self.assertEqual(self.primary.handoffs, 0)
+
+    def test_failed_handoff_publication_preserves_primary_and_closes_observer(self):
+        from unittest.mock import patch
+        publish = self.primary.publish
+        attempts = []
+        def flaky(busy, now, **kwargs):
+            attempts.append(busy)
+            if len(attempts) == 2:
+                raise OSError('schedule unavailable')
+            publish(busy, now, **kwargs)
+        with patch.object(self.primary, 'publish', side_effect=flaky):
+            self.assertEqual(self.primary.run(lambda:self.primary.begin_reply() or 3, stream_ready=lambda:True), 3)
+        self.assertEqual((self.primary.count, self.primary.handoffs, self.primary.handoff_errors), (1,0,1))
+        self.assertFalse(self.observer.snapshot()['enabled'])
+
+    def test_first_deadline_is_not_renewed_and_an_early_primary_still_wins(self):
+        from .gpu_schedule import GpuDeferred
+        def original():
+            self.now += .030
+            self.primary.begin_reply()
+            self.observer.run(lambda:None,.010)
+            self.now += .00821
+        self.primary.run(original, stream_ready=lambda:True)
+        self.observer._wait_for_state = lambda dt:setattr(self, 'now', self.now + dt)
+        with self.assertRaises(GpuDeferred):
+            self.observer.run(lambda:self.fail('only 7.79 ms left'), .008, timeout=.001)
+        self.now = .440
+        self.primary.run(lambda:self.assertTrue(self.observer.snapshot()['busy']))
+        self.assertAlmostEqual(self.observer.snapshot()['deadline'], .476)
 
 
 if __name__=='__main__':unittest.main()

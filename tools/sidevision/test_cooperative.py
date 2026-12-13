@@ -34,10 +34,10 @@ class CooperativeConfigurationTests(unittest.TestCase):
         import importlib.util,sys
         from types import SimpleNamespace
         from unittest.mock import patch
+        from .gpu_schedule import GpuDeferred
         stubs={} if importlib.util.find_spec('aiohttp') else {'aiohttp':SimpleNamespace()}
         with patch.dict(sys.modules,stubs):
             from .live import Detector
-        from .gpu_schedule import GpuDeferred
         detector=Detector(SimpleNamespace(cooperative_schedule=Path('/run/example')))
         with self.assertRaises(GpuDeferred):detector.process(object(),'test',0)
         self.assertIsNone(detector.engine)
@@ -48,6 +48,69 @@ class CooperativeConfigurationTests(unittest.TestCase):
         self.assertIn('Before=carrot-jetlink.service',text)
         self.assertNotIn('network-online.target',text)
         self.assertNotIn('Before=carrot-jetlink.service',bootstrap_text())
+
+
+class BootHandoffTests(unittest.TestCase):
+    def test_only_reviewed_models_and_matching_boot_and_active_files(self):
+        from . import cooperative_host as hook, driving_models
+        from unittest.mock import patch
+        self.assertEqual(hook.SOURCES, driving_models.SOURCES)
+        self.assertEqual(hook.MODELS, {m[1] for m in driving_models.MODELS.values()})
+        with tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as tmp:
+            root = Path(tmp)
+            state = root/'app-updater/selection.json'
+            version = '2026.12.14.9'
+            active = root/'app-updater/releases'/version
+            for base in (root, active):
+                (base/'tools/sidevision').mkdir(parents=True)
+                for name in ('gpu_schedule.py','cooperative_host.py'):
+                    (base/'tools/sidevision'/name).write_text(name)
+            runtime = root/'backend'
+            (runtime/hook.TRT).mkdir(parents=True)
+            for name in hook.BACKEND:
+                (runtime/hook.TRT/name).write_text(name)
+            def supports():
+                return hook.handoff_supported(root, runtime, {'sources':hook.SOURCES}, digest)
+            with patch.object(hook, 'BACKEND', {n:digest(runtime/hook.TRT/n) for n in hook.BACKEND}):
+                self.assertFalse(supports())
+                for value in ({'active':version,'transaction':{'before':{}}}, {'active':'../a'},
+                              {'active':'2026.12.14.8'}, {}, []):
+                    state.write_text(json.dumps(value))
+                    self.assertFalse(supports())
+                state.write_text(json.dumps({'active':version}))
+                self.assertTrue(supports())
+                old = active/'tools/sidevision/gpu_schedule.py'
+                old.write_text('rollback')
+                self.assertFalse(supports())
+                old.write_text('gpu_schedule.py')
+                (runtime/hook.TRT/'engine.py').write_text('unknown')
+                self.assertFalse(supports())
+
+    def test_query_is_nonblocking_and_checks_the_correct_stream(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from .cooperative_host import stream_probe
+        class Engine:
+            stream = 23
+            device_state = object()
+        runtime = SimpleNamespace(cudaStreamQuery=Mock(side_effect=[(34,), (0,), (5,)]),
+                                  cudaError_t=SimpleNamespace(cudaErrorNotReady=34))
+        def check(result):
+            if result != (0,):
+                raise ValueError('CUDA fault')
+        trt = SimpleNamespace(TrtEngine=Engine, cudart=SimpleNamespace(_rt=runtime, check=check))
+        with patch.dict(sys.modules, {'jetlink.server.backends.trt.engine':trt}):
+            engine = Engine()
+            ready = stream_probe(engine)
+            self.assertFalse(ready())
+            self.assertTrue(ready())
+            with self.assertRaisesRegex(ValueError,'CUDA fault'):
+                ready()
+            engine.device_state = None
+            self.assertTrue(stream_probe(engine)())
+            self.assertEqual(runtime.cudaStreamQuery.call_count, 3)
+            runtime.cudaStreamQuery.assert_called_with(23)
 
 
 if __name__=='__main__':unittest.main()

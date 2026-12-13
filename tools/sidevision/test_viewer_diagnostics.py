@@ -103,6 +103,15 @@ class DiagnosticsTests(unittest.TestCase):
         obj,schedule=observer(state='receiving');schedule['busy']=True
         self.assertEqual(snapshot(obj,lambda:10.1)['wait_code'],'receiving')
 
+    def test_handoff_counters_are_read_only_and_missing_on_older_hosts(self):
+        obj, state = observer()
+        self.assertIsNone(snapshot(obj,lambda:10.)['scheduler']['handoffs'])
+        measured = dict(handoffs=42,stream_deferrals=3,handoff_errors=1,last_reply_overlap_ms=1.37)
+        state.update(measured)
+        result=snapshot(obj,lambda:10.)['scheduler']
+        self.assertEqual({k:result[k] for k in measured},measured)
+        self.assertNotIn('private_field',result)
+
     def test_output_whitelist_and_nonfinite_values(self):
         obj,schedule=observer();schedule['last_wait_ms']=float('nan')
         obj.counts['received']=float('inf');obj.preparation_error='x'*999

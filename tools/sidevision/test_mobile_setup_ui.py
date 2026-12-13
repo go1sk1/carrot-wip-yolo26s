@@ -1,6 +1,4 @@
 import asyncio
-import io
-import json
 from pathlib import Path
 import sys
 import unittest
@@ -149,6 +147,70 @@ class RequiredManagerTests(unittest.IsolatedAsyncioTestCase):
             try:await asyncio.wait_for(called.wait(),1)
             finally:await client.close()
 
+
+
+
+
+@unittest.skipIf(sys.platform != 'linux', 'Linux DATA helper migration')
+class BootHelperMigrationTests(unittest.TestCase):
+    def test_boot_helpers_change_only_under_the_existing_gate_and_restore_on_failure(self):
+        import tempfile
+        from types import SimpleNamespace
+        from . import mobile_setup as setup, mobile_manager as manager
+        from contextlib import nullcontext
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'app-updater').mkdir()
+            (root/'tools/sidevision').mkdir(parents=True)
+            body = {'version':'2026.12.14.9', 'completion_policy':manager.COMPLETION_POLICY}
+            current = {'active':body['version']}
+            manager.durable(root/'mobile-setup.json', {'state':'complete', 'boot_id':'old-boot'})
+            before = {name:b'prior' for name in setup.GPU_HELPERS}
+            for name,data in before.items():
+                (root/name).write_bytes(data)
+            files = {name:b'new' for name in before}
+            api = SimpleNamespace(
+                automatic_enabled=lambda root:False, COMPLETION_POLICY=manager.COMPLETION_POLICY,
+                MaintenanceGate=lambda:Mock(), update_lock=lambda root:nullcontext(),
+                state=lambda root:current, protected_state=lambda root:{'mounts':{'/':'ro'}},
+                command=Mock(return_value='running'), UNIT=manager.UNIT,
+                durable=manager.durable, boot_id=manager.boot_id, ensure_completion=Mock(),
+                MANAGER_VERSION=manager.MANAGER_VERSION)
+            def install():
+                return setup.install(root, root, body, files, api, manager_only=True)
+            with patch.object(setup,'plan',return_value=files), patch.object(setup,'worker_status') as status, \
+                    patch.object(setup,'GPU_HELPERS',{n:{setup.digest(v)} for n,v in before.items()}):
+                current['transaction'] = {'boot_id':'interrupted'}
+                with self.assertRaisesRegex(RuntimeError,'changed during setup'):
+                    install()
+                current.pop('transaction')
+                helper = root/next(iter(before))
+                helper.write_bytes(b'independent edit')
+                with self.assertRaisesRegex(ValueError,'Unrecognized installed GPU helper'):
+                    install()
+                self.assertEqual(helper.read_bytes(), b'independent edit')
+                helper.write_bytes(b'prior')
+                status.side_effect = RuntimeError('injected health failure')
+                with self.assertRaisesRegex(RuntimeError,'injected health failure'):
+                    install()
+                self.assertEqual({k:(root/k).read_bytes() for k in files}, before)
+                status.side_effect = None
+                status.return_value = {'manager_version':manager.MANAGER_VERSION}
+                receipt=install()
+                self.assertTrue(receipt['reboot_required_at_install'])
+                self.assertFalse(receipt['primary_restarted'] or receipt['observer_restarted'])
+                self.assertTrue(all(call.args[1]=='show' for call in api.command.call_args_list))
+                self.assertEqual({k:(root/k).read_bytes() for k in files}, files)
+
+    def test_released_predecessors_are_known_and_other_helpers_are_not(self):
+        from . import mobile_setup as setup, mobile_manager as manager
+        root = Path(__file__).resolve().parents[2]
+        for version in ('2026.12.14.7','2026.12.14.8','2026.12.14.9','2026.12.14.10'):
+            data = (root/'updates/releases'/(version+'.json.gz')).read_bytes()
+            _,files = manager.validate_release(manager.decode_release(data))
+            for path,known in setup.GPU_HELPERS.items():
+                self.assertIn(setup.digest(files[path].replace(b'\r\n',b'\n')), known)
+                self.assertNotIn(setup.digest(files[path]+b'# modified'), known)
 
 
 if __name__=="__main__":unittest.main()

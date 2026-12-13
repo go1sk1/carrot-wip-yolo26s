@@ -247,7 +247,8 @@ class Worker:
                 try:
                     raw = self.detector.scheduler.read_state()
                     schedule = {key:raw.get(key) for key in ('updated','enabled','busy','frames','last_wait_ms',
-                                'max_wait_ms','timeouts','owner_pid','schedule_id')}
+                                'max_wait_ms','timeouts','owner_pid','schedule_id',
+                                'handoffs','stream_deferrals','handoff_errors','last_reply_overlap_ms')}
                 except (OSError,ValueError,TypeError,AttributeError):
                     pass
             return {'protocol': PROTOCOL, 'prepared': self.detector.cooperative_prepared and not bool(self.failed),
