@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from test_track import BASE, native_model, vehicle
+from test_track import BASE, Subscriber, native_model, vehicle
 
 from openpilot.cereal import log
 from openpilot.selfdrive.modeld.sidevision_track.application import ApplicationCache, ApplicationMetrics
@@ -116,7 +116,7 @@ def test_real_lateral_consumer_logs_post_limit_delta_without_changing_control(sp
     assisted = reference.apply(native, model, cs, now, active=True, healthy=True, dt=0.01)
     expected = ns['clip_curvature'](speed, previous, assisted, 0.0)[0]
     baseline = ns['clip_curvature'](speed, previous, native, 0.0)[0]
-    holder = SimpleNamespace(sidevision_track=tested, desired_curvature=previous, sm=SimpleNamespace(all_checks=lambda _: True))
+    holder = SimpleNamespace(sidevision_track=tested, desired_curvature=previous, sm=Subscriber(BASE, cs))
     ns.update(
       self=holder,
       model_v2=model,
@@ -135,12 +135,22 @@ def test_real_lateral_consumer_logs_post_limit_delta_without_changing_control(sp
     previous = expected
 
 
+def test_gas_is_only_a_longitudinal_override_in_target_telemetry():
+  model, cs = inputs()
+  cs.gasPressed = True
+  for axis, expected in [('lateral', 'native_limits_or_no_increment'), ('longitudinal', 'driver_override')]:
+    metrics = ApplicationMetrics(axis)
+    capture(metrics, model, cs, BASE+100_000_000, after=.01)
+    assert metrics.value['reason'] == expected
+    assert not metrics.value['applied']
+
+
 def test_native_limit_can_erase_a_request_and_is_not_counted_as_intervention():
   model, cs = inputs()
   code, ns = lateral_pipeline()
   assist = LateralAssist()
   ns.update(
-    self=SimpleNamespace(sidevision_track=assist, desired_curvature=-0.05, sm=SimpleNamespace(all_checks=lambda _: True)),
+    self=SimpleNamespace(sidevision_track=assist, desired_curvature=-0.05, sm=Subscriber(BASE, cs)),
     model_v2=model,
     CS=cs,
     CC=SimpleNamespace(latActive=True),
@@ -282,7 +292,7 @@ def test_cache_refuses_missing_old_invalid_and_stale_messages():
   assert not cache.snapshot(BASE + 100_000_000)['lateral']['fresh']
 
 
-def test_existing_control_outputs_are_identical_to_parent_across_gates():
+def test_fresh_frames_match_baseline_with_pedal_only_on_speed_axis():
   source = subprocess.check_output(['git', 'show', 'HEAD:openpilot/selfdrive/modeld/sidevision_track/control.py'], cwd=ROOT, text=True)
   ns = {'__name__': 'baseline_control', '__package__': 'openpilot.selfdrive.modeld.sidevision_track'}
   exec(compile(source, 'baseline_control.py', 'exec'), ns)
@@ -291,12 +301,25 @@ def test_existing_control_outputs_are_identical_to_parent_across_gates():
   old_lat, lat = ns['LateralAssist'](), LateralAssist()
   old_lon, lon = ns['LongitudinalAssist'](), LongitudinalAssist()
   for i in range(150):
+    # Advance both clocks. A speed request on a frame older than a pedal
+    # press is intentionally ineligible and tested separately on release.
+    stamp = BASE + i * 500_000_000
+    model.timestampEof = stamp + 50_000_000
+    track = model.sidevisionTrack
+    track.sourceTimestampNs = stamp
+    track.decisionMonoTime = stamp + 50_000_000
+    track.validUntilNs = stamp + 200_000_000
     cs.vEgo = float(rng.uniform(0, 55))
-    cs.gasPressed = i % 7 == 0
     cs.brakePressed = i % 11 == 0
     cs.steeringPressed = i % 13 == 0
-    now = BASE + int(rng.uniform(0, 0.4) * 1e9)
+    now = stamp + int(rng.uniform(0, 0.4) * 1e9)
     native = float(rng.uniform(-0.03, 0.03))
     kwargs = {'active': i % 3 != 0, 'healthy': i % 5 != 0, 'dt': 0.01}
-    assert lat.apply(native, model, cs, now, **kwargs) == old_lat.apply(native, model, cs, now, **kwargs)
-    assert lon.apply(native, model, cs, now, **kwargs) == old_lon.apply(native, model, cs, now, **kwargs)
+    cs.gasPressed = False
+    reference = old_lat.apply(native, model, cs, now, **kwargs)
+    cs.gasPressed = i % 7 == 0
+    assert lat.apply(native, model, cs, now, **kwargs) == reference
+    speed_result = lon.apply(native, model, cs, now, **kwargs)
+    assert speed_result == old_lon.apply(native, model, cs, now, **kwargs)
+    if cs.gasPressed:
+      assert speed_result == (native, False)

@@ -154,7 +154,7 @@ def test_longitudinal_cap_is_jerk_limited_and_cannot_add_acceleration(setup):
 
 
 @pytest.mark.parametrize('kind', ('gasPressed', 'brakePressed', 'steeringPressed', 'park', 'reverse', 'speed', 'inactive', 'unhealthy', 'expired', 'future'))
-def test_consumers_revoke_immediately(setup, kind):
+def test_consumers_recheck_each_axis_immediately(setup, kind):
   for i in range(4):
     model, sm, now, _ = cycle(setup, i, curvature=.01)
   model.sidevisionTrack.longitudinalActive = True
@@ -174,7 +174,8 @@ def test_consumers_revoke_immediately(setup, kind):
     now += MAX_AGE_NS
   else:
     model.sidevisionTrack.decisionMonoTime = now+1
-  assert LateralAssist().apply(.01, model, cs, now, active=active, healthy=healthy, dt=.01) == .01
+  lateral = LateralAssist().apply(.01, model, cs, now, active=active, healthy=healthy, dt=.01)
+  assert (lateral > .01 if kind == 'gasPressed' else lateral == .01)
   assert LongitudinalAssist().apply(1., model, cs, now, active=active, healthy=healthy, dt=.05) == (1., False)
 
 

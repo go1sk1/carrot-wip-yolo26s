@@ -233,13 +233,15 @@ class Controls:
     native_target_curvature = new_desired_curvature
     track_now = track_clock_ns()
     track_healthy = self.sm.all_checks(['modelV2', 'carState', 'selfdriveState'])
+    # AlwaysLateral can remain on after disengagement. Recheck before using a pending model request.
+    track_lat_active = CC.latActive and self.sm['selfdriveState'].active
     new_desired_curvature = self.sidevision_track.apply(new_desired_curvature, model_v2, CS, track_now,
-      active=CC.latActive, healthy=track_healthy, dt=DT_CTRL)
+      active=track_lat_active, healthy=track_healthy, dt=DT_CTRL)
     native_limited_curvature, _ = clip_curvature(CS.vEgo, self.desired_curvature, native_target_curvature, lp.roll)
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
     self.sidevision_track.application.capture(model_v2, CS, track_now, before=native_limited_curvature, after=self.desired_curvature,
       requested_active=model_v2.sidevisionTrack.lateralActive, requested_value=model_v2.sidevisionTrack.curvatureDelta,
-      active=CC.latActive, healthy=track_healthy, dt=DT_CTRL)
+      active=track_lat_active, healthy=track_healthy, dt=DT_CTRL)
 
     actuators.curvature = float(self.desired_curvature)
 

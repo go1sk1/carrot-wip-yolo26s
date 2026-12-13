@@ -1,12 +1,12 @@
 """Final planner/controller consumers, before the existing vehicle/Panda limits."""
 from .application import ApplicationMetrics
-from .runtime import MAX_AGE_NS, MAX_DECEL, curvature_delta_limit, curve_acceleration_limit, finite, turn_block_reason, turn_steering_speed_ok
+from .runtime import MAX_AGE_NS, MAX_DECEL, curvature_delta_limit, curve_acceleration_limit, driver_override, finite, turn_block_reason, turn_steering_speed_ok
 from .strength import response_scale
 
 
-def allowed(model, cs, now_ns, *, active, healthy):
+def allowed(model, cs, now_ns, *, steering, active, healthy):
   track = model.sidevisionTrack
-  return (active and healthy and track.active and not cs.gasPressed and not cs.brakePressed and not cs.steeringPressed
+  return (active and healthy and track.active and not driver_override(cs, steering=steering)
           and str(cs.gearShifter) in ('drive', 'low', 'sport', 'eco') and finite(cs.vEgo) and cs.vEgo >= 0.
           and track.sourceTimestampNs <= model.timestampEof <= now_ns
           and 0 <= now_ns-track.sourceTimestampNs <= MAX_AGE_NS
@@ -20,7 +20,7 @@ class LateralAssist:
 
   def apply(self, native, model, cs, now_ns, *, active, healthy, dt):
     track = model.sidevisionTrack
-    if (not allowed(model, cs, now_ns, active=active, healthy=healthy) or not track.lateralActive
+    if (not allowed(model, cs, now_ns, steering=True, active=active, healthy=healthy) or not track.lateralActive
         or not finite(native) or not finite(model.action.desiredCurvature) or not finite(track.curvatureDelta)
         or turn_block_reason(model, cs, now_ns, native, steering=True)
         or not 0 < dt <= .1 or native * model.action.desiredCurvature <= 0):
@@ -40,11 +40,16 @@ class LateralAssist:
 class LongitudinalAssist:
   def __init__(self):
     self.previous = None
+    self.last_gas_ns = 0
     self.application = ApplicationMetrics('longitudinal')
 
   def apply(self, native, model, cs, now_ns, *, active, healthy, dt):
     track = model.sidevisionTrack
-    using = (allowed(model, cs, now_ns, active=active, healthy=healthy) and track.longitudinalActive
+    if cs.gasPressed:
+      self.last_gas_ns = now_ns
+    # A brief pedal press may fit between model cycles. Never resume braking from the old frame.
+    using = (allowed(model, cs, now_ns, steering=False, active=active, healthy=healthy)
+             and track.longitudinalActive and track.sourceTimestampNs > self.last_gas_ns
              and finite(native) and finite(cs.aEgo) and finite(track.accelerationLimit)
              and -MAX_DECEL <= track.accelerationLimit <= 0 and 0 < dt <= .1)
     limit = track.accelerationLimit

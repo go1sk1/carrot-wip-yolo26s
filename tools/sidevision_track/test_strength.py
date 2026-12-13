@@ -178,7 +178,11 @@ def test_expiry_override_and_hard_caps_survive_strength(level):
   assert lon.apply(-1., model, cs, now, **ARGS, dt=.05) == (-1., False)
   for override in ('brakePressed', 'gasPressed', 'steeringPressed'):
     setattr(cs, override, True)
-    assert lat.apply(.01, model, cs, now, **ARGS, dt=.01) == .01 and lat.delta == 0.
+    value = lat.apply(.01, model, cs, now, **ARGS, dt=.01)
+    if override == 'gasPressed':
+      assert 0. < value-.01 <= .00101
+    else:
+      assert value == .01 and lat.delta == 0.
     assert lon.apply(.2, model, cs, now, **ARGS, dt=.05) == (.2, False)
     setattr(cs, override, False)
   assert lat.apply(.01, model, cs, BASE+MAX_AGE_NS, **ARGS, dt=.01) == .01

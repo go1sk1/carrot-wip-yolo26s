@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from test_application import lateral_pipeline
+from test_cutin import consume, planner
 from test_track import BASE, CONFIG, HASHES, Subscriber, add_sources, jetson, native_model, raw_packet, source_path, vehicle
 from test_track import setup as setup
 from openpilot.cereal import log
@@ -83,7 +84,7 @@ def scene(kind, curve, sensor, drift, frame, stamp):
 
 
 def sample(setup, i, *, sign=-1, mode='atc', kind='left', drift=None, curve=None, sensor='ox03c10',
-           route=44, speed=5., fault='', y=None, interval_ms=70, age_ms=100):
+           route=44, speed=5., fault='', y=None, interval_ms=70, age_ms=100, gas=False, long_active=True):
   ingress, hook, _ = setup
   curve = sign*.012 if curve is None else curve
   stamp, fid = BASE + i*interval_ms*1_000_000, 100+i
@@ -106,6 +107,8 @@ def sample(setup, i, *, sign=-1, mode='atc', kind='left', drift=None, curve=None
     model.position = arc
   sm = Subscriber(stamp+50_000_000, vehicle(speed))
   sm['modelV2'] = model
+  sm['carState'].gasPressed = gas
+  sm['carControl'].longActive = long_active
   opts = {}
   direction = 'left' if sign < 0 else 'right'
   if 'atc' in mode:
@@ -412,9 +415,74 @@ def test_guided_outputs_recheck_speed_at_control_and_stop_on_intervention(setup,
   for field, value in [('vEgo', 0.), ('steeringPressed', True), ('brakePressed', True), ('gasPressed', True)]:
     changed = vehicle(12.5)
     setattr(changed, field, value)
-    assert assist.apply(base, model, changed, now, active=True, healthy=True, dt=.01) == base
-    assert assist.delta == 0.
+    value = assist.apply(base, model, changed, now, active=True, healthy=True, dt=.01)
+    if field == 'gasPressed':
+      assert 0. < sign*(value-base)*changed.vEgo**2 <= .150001
+    else:
+      assert value == base and assist.delta == 0.
     assert LongitudinalAssist().apply(0., model, changed, now, active=True, healthy=True, dt=.05) == (0., False)
+
+
+@pytest.mark.parametrize('mode', ['native', 'atc', 'noo', 'atc_noo'])
+@pytest.mark.parametrize('sign', [-1, 1])
+@pytest.mark.parametrize('long_active', [False, True])
+def test_gas_keeps_visual_steering_across_frames_and_blocks_curve_speed(setup, mode, sign, long_active):
+  # The pedal and carControl may arrive in either order. Exercise both.
+  for i in range(4):
+    model, sm, now, _ = sample(setup, i, mode=mode, sign=sign, kind='both', speed=12.5, gas=True, long_active=long_active)
+    track = model.sidevisionTrack
+    assert track.lateralActive == (i >= 2)
+    assert not track.longitudinalActive and not track.curveSpeedActive and track.accelerationLimit == 0.
+  report = final_target(model, sm, now)
+  assert report['applied'] and sign*report['deltaValue'] > 0.
+  assert report['requestReason'].startswith(mode+'_turn_')
+  assert not final_target(model, sm, track.validUntilNs)['applied']
+
+
+@pytest.mark.parametrize('sign', [-1, 1])
+def test_atc_gas_transition_preserves_evidence_but_never_reuses_a_braking_frame(setup, sign):
+  p = planner()
+  for i in range(3):
+    model, sm, now, _ = sample(setup, i, kind='both', sign=sign, speed=12.5)
+  assert final_target(model, sm, now)['applied'] and consume(p, sm, now, .2)['applied']
+  # Pedal down and up between model messages. The old curve cap stays retired.
+  sm['carState'].gasPressed = True
+  assert final_target(model, sm, now+1)['applied']
+  stopped = consume(p, sm, now+1, .2)
+  assert not stopped['applied'] and stopped['reason'] == 'driver_override' and p.output_a_target == .2
+  sm['carState'].gasPressed = False
+  assert not consume(p, sm, now+2, .2)['applied']
+  # A sustained press must not restart the three-image steering confirmation.
+  for i in (3, 4):
+    model, sm, now, _ = sample(setup, i, kind='both', sign=sign, speed=12.5, gas=True, long_active=False)
+    assert final_target(model, sm, now)['applied']
+    assert not model.sidevisionTrack.longitudinalActive and not consume(p, sm, now, .2)['applied']
+  model, sm, now, _ = sample(setup, 5, kind='both', sign=sign, speed=12.5)
+  assert final_target(model, sm, now)['applied'] and not consume(p, sm, now, .2)['applied']
+  model, sm, now, _ = sample(setup, 6, kind='both', sign=sign, speed=12.5)
+  assert final_target(model, sm, now)['applied'] and consume(p, sm, now, .2)['applied']
+
+
+@pytest.mark.parametrize('sign', [-1, 1])
+@pytest.mark.parametrize('guard', ['steeringPressed', 'brakePressed', 'disengage', 'lat_inactive', 'invalid'])
+def test_gas_does_not_keep_steering_through_a_veto(setup, sign, guard):
+  for i in range(3):
+    model, sm, now, opts = sample(setup, i, sign=sign, kind='both', speed=12.5)
+  assert final_target(model, sm, now)['applied']
+  sm['carState'].gasPressed = True
+  if guard == 'disengage':
+    # AlwaysLateral may leave the underlying steering controller on.
+    sm['selfdriveState'].active = False
+  elif guard == 'lat_inactive':
+    sm['carControl'].latActive = False
+  elif guard == 'invalid':
+    sm.valid['carState'] = False
+  else:
+    setattr(sm['carState'], guard, True)
+  # Veto the already published request before the next model cycle.
+  assert not final_target(model, sm, now+1)['applied']
+  setup[1].update(model, sm, True, now+2, **opts)
+  assert not model.sidevisionTrack.active and setup[1].policy.corridor_count == 0
 
 
 def test_unguided_single_stripe_keeps_speed_cutoff_and_rearms_on_fresh_frames(setup):

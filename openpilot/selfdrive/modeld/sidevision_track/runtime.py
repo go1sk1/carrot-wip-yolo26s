@@ -87,6 +87,11 @@ def finite(value):
   return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def driver_override(cs, *, steering):
+  """The accelerator overrides speed only. Braking or steering revokes both assists."""
+  return cs.brakePressed or cs.steeringPressed or (not steering and cs.gasPressed)
+
+
 def turn_steering_speed_ok(speed):
   """Only applies to a single line without validated turn guidance."""
   return 0. < speed <= UNGUIDED_LINE_MAX_SPEED

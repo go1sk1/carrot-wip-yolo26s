@@ -21,6 +21,9 @@ from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
 from openpilot.selfdrive.controls.lib.steer_ratio import resolve_vehicle_model_steer_ratio
 from openpilot.selfdrive.controls.tests.test_lateral_readiness import Messages
+from openpilot.selfdrive.modeld.sidevision_track.control import LateralAssist
+
+TRACK_NOW = 1_000_000_000
 
 
 def control_fixture():
@@ -37,7 +40,7 @@ def control_fixture():
         'clip_curvature': clip_curvature, 'get_lag_adjusted_curvature': get_lag_adjusted_curvature,
         'laneless_curvature_smooth_tau': laneless_curvature_smooth_tau,
         'resolve_vehicle_model_steer_ratio': resolve_vehicle_model_steer_ratio,
-        'lateral_vehicle_parameters': lateral_vehicle_parameters,
+        'lateral_vehicle_parameters': lateral_vehicle_parameters, 'track_clock_ns': lambda: TRACK_NOW,
         'set_lane_change_blinkers': set_lane_change_blinkers,
         'inhibit_faulted_controls': inhibit_faulted_controls,
         'cloudlog': NS(error=lambda msg: pytest.fail(msg))}
@@ -65,7 +68,10 @@ def control_fixture():
   settings = {'AlwaysLateral': True, 'SteerRatioRate': 88, 'CustomSR': 0, 'LatSmoothSec': 13}
   params = NS(get_float=lambda k: float(settings.get(k, 0)), get_int=lambda k: int(settings.get(k, 0)),
               get_bool=lambda k: bool(settings.get(k, False)))
-  control = NS(CP=cp, CI=ci, sm=sm, params=params, VM=VehicleModel(cp), LaC=LatControlTorque(cp, ci),
+  with pytest.MonkeyPatch.context() as patch:
+    patch.setattr('openpilot.selfdrive.controls.lib.latcontrol_torque.Params', lambda: params)
+    lac = LatControlTorque(cp, ci)
+  control = NS(CP=cp, CI=ci, sm=sm, params=params, VM=VehicleModel(cp), LaC=lac, sidevision_track=LateralAssist(),
                LoC=NS(reset=lambda: None, update=lambda *args: (0.0, 0.0, 0.0), long_control_state='off'),
                carrot_controls=NS(lat_suspend_control=lambda cs, active: active), is_vw_meb=False,
                desired_curvature=0.0, lateral_startup=LateralStartupGate(), lateral_started=False,
@@ -121,6 +127,32 @@ def test_full_control_loop_waits_only_for_first_readiness(enabled):
   cc, _ = step()
   assert cc.latActive and control.lateral_startup.ready
   assert cc.actuators.curvature > 0.005  # no new measured-curvature reset on reengagement
+
+
+@pytest.mark.parametrize('sign', [-1, 1])
+def test_gas_keeps_only_engaged_sidevision_steering_with_always_lateral(sign):
+  control, step = control_fixture()
+  sm = control.sm
+  sm['selfdriveState'].active = sm['selfdriveState'].enabled = True
+  step()
+  sm['carState'].gasPressed = True
+  sm['onroadEvents'] = [log.OnroadEvent.new_message(name='gasPressedOverride', overrideLongitudinal=True)]
+  model = sm['modelV2']
+  model.timestampEof = TRACK_NOW-50_000_000
+  model.action.desiredCurvature = control.desired_curvature = sign*.005
+  model.sidevisionTrack = {
+    'active': True, 'lateralActive': True, 'sessionId': 'gas-test', 'curvatureDelta': sign*.0002,
+    'sourceTimestampNs': TRACK_NOW-100_000_000, 'decisionMonoTime': TRACK_NOW-1, 'validUntilNs': TRACK_NOW+100_000_000,
+  }
+  cc, _ = step()
+  applied = control.sidevision_track.application.value
+  assert cc.latActive and not cc.longActive
+  assert applied['applied'] and sign*applied['deltaValue'] > 0.
+  assert cc.actuators.curvature == pytest.approx(applied['finalValue'])
+  sm['selfdriveState'].active = sm['selfdriveState'].enabled = False
+  cc, _ = step()
+  assert cc.latActive and not control.sidevision_track.application.value['applied']
+  assert control.sidevision_track.delta == 0.
 
 
 def test_normal_torque_reset_preserves_existing_integral_and_nn_history():

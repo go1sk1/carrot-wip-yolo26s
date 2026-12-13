@@ -78,7 +78,7 @@ def test_source_lease_requires_continuous_supply_without_relaxing_deadline(setup
 
 
 @pytest.mark.parametrize('field,reason', [
-  ('disabled', 'selfdrive_inactive'), ('override', 'driver_override'), ('park', 'gear_not_forward'),
+  ('disabled', 'selfdrive_inactive'), ('brakePressed', 'driver_override'), ('steeringPressed', 'driver_override'), ('park', 'gear_not_forward'),
   ('unhealthy', 'model_or_source_invalid'), ('invalid_speed', 'invalid_vehicle_speed'),
 ])
 def test_accepted_input_distinguishes_why_model_cannot_request(setup, field, reason):
@@ -89,8 +89,8 @@ def test_accepted_input_distinguishes_why_model_cannot_request(setup, field, rea
   model, sm = native_model(BASE + 50_000_000, .01), Subscriber(BASE)
   if field == 'disabled':
     sm['selfdriveState'].active = False
-  elif field == 'override':
-    sm['carState'].gasPressed = True
+  elif field in ('brakePressed', 'steeringPressed'):
+    setattr(sm['carState'], field, True)
   elif field == 'park':
     sm['carState'].gearShifter = 'park'
   elif field == 'unhealthy':

@@ -10,7 +10,7 @@ from collections import deque
 from types import SimpleNamespace
 
 from .notice import FRESH_NS, target_notice
-from .runtime import MAX_AGE_NS, finite, turn_block_reason
+from .runtime import MAX_AGE_NS, driver_override, finite, turn_block_reason
 
 SCHEMA = 'sidevision-control-application-v1'
 
@@ -61,7 +61,7 @@ class ApplicationMetrics:
       reason = unavailable_reason
     elif not healthy:
       reason = 'source_checks_failed'
-    elif cs.gasPressed or cs.brakePressed or cs.steeringPressed:
+    elif driver_override(cs, steering=self.axis == 'lateral'):
       reason = 'driver_override'
     elif not requested_active:
       reason = request_reason or 'no_request'

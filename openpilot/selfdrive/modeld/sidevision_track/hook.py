@@ -3,7 +3,7 @@ from pathlib import Path
 
 from .guidance import resolve_guidance
 from .policy import Decision, TrackPolicy
-from .runtime import CONFIG, RUNTIME, armed, clock_ns, config_id, configuration, read_json
+from .runtime import CONFIG, RUNTIME, armed, clock_ns, config_id, configuration, driver_override, read_json
 from .strength import DEFAULTS, levels
 
 
@@ -50,8 +50,10 @@ class TrackHook:
       guidance = resolve_guidance(sm, model.meta, now_ns, runner=runner, inputs=inputs, map_input=map_input, atc_active=atc_active)
       decision = self.policy.update(packet, {'valid': healthy, 'engaged': sm['selfdriveState'].active,
         'guidance': guidance, 'position': model.position,
-        'override': cs.gasPressed or cs.brakePressed or cs.steeringPressed, 'speed': cs.vEgo, 'gear': str(cs.gearShifter),
-        'lateral_active': cc.latActive, 'longitudinal_active': cc.longActive, 'curvature': model.action.desiredCurvature,
+        'override': driver_override(cs, steering=True), 'speed': cs.vEgo, 'gear': str(cs.gearShifter),
+        'lateral_active': cc.latActive, 'curvature': model.action.desiredCurvature,
+        # carControl can lag the pedal. Drop cut-in history and curve speed without losing the visual path.
+        'longitudinal_active': cc.longActive and not driver_override(cs, steering=False),
         'lane_change': str(model.meta.laneChangeState) != 'off', 'model_timestamp_ns': model.timestampEof}, now_ns)
       guidance_expiry = guidance.expires_ns or 0
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
