@@ -38,6 +38,8 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         import time
         log = CommaLog()
         now = time.monotonic()
+        log.cores.add(dict(device_mono_ns=910, comma_cpu_per_core_percent=[89, 100, 97, 78],
+                           comma_cpu_temp_c=[55, 56], location='private content'), now-1.)
         common = dict(fresh=True,valid=True,age_ms=10)
         remote = dict(comma_status=dict(
             selfdrive=dict(common,state='softDisabling',alert_type='commIssue/softDisable',
@@ -48,7 +50,10 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
             odometry=dict(common,frame_id=300),
             recent_events=[dict(mono_ns=968,age_ms=42,codes=['commIssue/softDisable',
                                   'locationdTemporaryError/softDisable','private content'])],
-            recent_pose_faults=[dict(source='odometry',valid=False,age_ms=50,frame_id=299,mono_ns=900),
+            recent_can_faults=[dict(source='radarState',valid=False,age_ms=70,radar_can_error=True,
+                                    mono_ns=888,extra='private content')],
+            recent_pose_faults=[dict(source='odometry',valid=False,age_ms=50,frame_id=299,mono_ns=900,
+                                     model_ms=34,previous_model_ms=55,model_drop_percent=.49,other='private content'),
                                 dict(source='pose',valid=True,age_ms=45,inputs_ok=False,mono_ns=950)],
             recent_handoffs=[dict(age_ms=30,critical=True,disabled=True,alert_type='controlsMismatch/immediateDisable')]))
         log.update(remote, now-1)
@@ -71,6 +76,11 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(status['pose']['fresh'])
         self.assertEqual(status['odometry']['frame_id'],300)
         self.assertEqual(status['recent_pose_faults'][0]['frame_id'],299)
+        self.assertEqual(status['recent_pose_faults'][0]['previous_model_ms'],55)
+        self.assertTrue(status['recent_can_faults'][0]['radar_can_error'])
+        cpu = json.loads(raw)['diagnostics']['comma']['cpu_cores']
+        self.assertEqual(cpu['recent'][0]['usage_percent'],[89, 100, 97, 78])
+        self.assertEqual(cpu['fault_windows'][0]['samples'][0]['cpu_temp_c'],[55,56])
         self.assertEqual(status['recent_events'][0]['codes'],['commIssue/softDisable','locationdTemporaryError/softDisable'])
         self.assertFalse(status['recent_changes'][0]['recent_pose_faults']['inputs_ok'])
         self.assertEqual(status['events']['codes'],['canError/immediateDisable'])

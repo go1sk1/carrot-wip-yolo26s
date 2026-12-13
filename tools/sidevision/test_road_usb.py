@@ -44,6 +44,48 @@ class RoadTransportTests(unittest.TestCase):
         self.assertEqual(feed.pull_delay(11.1,11.12),0)
         self.assertEqual(obj.counts['received'],0)
 
+    def test_primary_pressure_precedes_frame_loss_and_fault_age_is_not_renewed(self):
+        from .track_bridge import CommaLog
+        obj = observer()
+        log = CommaLog()
+        obj.track_bridge = SimpleNamespace(comma_log=log)
+        feed = road_usb.RoadFeed(obj,'viewer','a'*32)
+        log.cores.add(dict(device_mono_ns=200, comma_cpu_per_core_percent=[100,98,100,100,83,44,88,47]),10.)
+        self.assertAlmostEqual(feed.pull_delay(10.,10.04),.16)
+        self.assertEqual(feed.stats['priority_reason'],'comma_cpu')
+        self.assertEqual(feed.pull_delay(12.,12.04),0.)
+        for field, row in [('recent_pose_faults',dict(source='odometry',valid=False,frame_id=52811)),
+                           ('recent_can_faults',dict(source='radarState',radar_can_error=True)),
+                           ('recent_events',dict(codes=['canError/immediateDisable']))]:
+            log.update(dict(comma_status={field:[dict(row,age_ms=34000)]}),20.)
+            self.assertAlmostEqual(feed.pull_delay(20.,20.04),.16)
+            self.assertEqual(feed.stats['priority_reason'],field)
+            self.assertEqual(feed.pull_delay(21.,21.04),0.)
+        log.update(dict(comma_status=dict(recent_events=[dict(age_ms=30,codes=['buttonCancel/userDisable'])])),24.)
+        self.assertEqual(feed.pull_delay(24.,24.04),0.)
+        self.assertFalse(obj.counts['received'])
+
+    def test_model_stress_and_standby_do_not_reuse_frames(self):
+        obj = observer()
+        feed = road_usb.RoadFeed(obj,'viewer','a'*32)
+        for field, value in [('frameAge',1),('frameDropPerc',.495)]:
+            obj.history = StateHistory()
+            obj.history.update('modelV2',1,{field:value},10.)
+            self.assertAlmostEqual(feed.pull_delay(10.,10.06),.14)
+            self.assertEqual(feed.pull_delay(10.5,10.56),0.)
+        obj.history = StateHistory()
+        obj.history.update('modelV2',1,dict(modelExecutionTime=.051),10.)
+        obj.history.update('modelV2',2,dict(modelExecutionTime=.056),10.1)
+        self.assertAlmostEqual(feed.pull_delay(10.1,10.16),.14)
+        self.assertEqual(feed.stats['priority_reason'],'model_overruns')
+        feed.publish('a',10.11,111)
+        feed.publish('b',10.16,112)
+        self.assertEqual(obj.frame_queue.get_nowait(),('a',10.11,'viewer',111))
+        feed.publish('c',10.31,115)
+        self.assertEqual(obj.frame_queue.get_nowait(),('c',10.31,'viewer',115))
+        self.assertEqual(obj.offer_camera_preview.call_count,3)
+        self.assertEqual(feed.stats['priority_preview_only'],1)
+
     def test_server_time_is_negotiated_and_the_camera_identity_is_unchanged(self):
         legacy = raw()
         packet = b'CVN3' + legacy[4:] + struct.pack('>III', 57000, 62000, 45000)
@@ -324,7 +366,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
-    async def exchange(self, *, active=True, busy=True, support=True, service=True, missed=False, fps=12):
+    async def exchange(self, *, active=True, busy=True, support=True, service=True, missed=False, fps=12, late=False):
         obj = observer()
         obj.detector = SimpleNamespace(control_max_fps=fps)
         obj.control_observations_active = lambda: active
@@ -359,7 +401,8 @@ class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
                 fid = 1300 + len(sent)*2
                 frames.append(fid)
                 buf = raw()[road_usb.HEADER.size:]
-                trailer = struct.pack('>III', 26000, 28000, 20000) if service else struct.pack('>II', 26000, 28000)
+                pick = 42000 if late else 26000
+                trailer = struct.pack('>III', pick, pick + 2000, 20000) if service else struct.pack('>II', 26000, 28000)
                 data = road_usb.HEADER.pack(b'CVN3' if service else b'CVN2', fid, fid*50000000, 672, 380) + buf + trailer
                 return SimpleNamespace(type=aiohttp.WSMsgType.BINARY, data=data)
 
@@ -386,6 +429,14 @@ class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent, [b'next', b'fresh', b'fresh', b'fresh'])
         self.assertEqual(stats['usb_fresh_pulls'], 3)
         self.assertEqual(stats['model_busy_pulls'], 3)
+
+    async def test_legacy_late_phase_only_delays_upcoming_paced_pulls(self):
+        for support, busy, expected in [(False,True,3), (True,True,0), (False,False,0)]:
+            sent, stats = await self.exchange(support=support, busy=busy, late=True)
+            self.assertEqual(stats['usb_phase_adjustments'],expected)
+            self.assertEqual(stats['model_yield_ms'],(120 if busy else 0)+expected*12)
+            if not support:
+                self.assertEqual(sent, [b'next']*4)
 
     async def test_missing_replacement_cools_down_without_replay_or_reconnect(self):
         sent, stats = await self.exchange(missed=True)

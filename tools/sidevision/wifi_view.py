@@ -162,6 +162,8 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
 
     hardware = {}
     comma_hardware = {}
+    from .comma_performance import CoreHistory
+    cores = getattr(getattr(track_bridge, 'comma_log', None), 'cores', None) or CoreHistory()
     capture_status = {'state':'waiting','interval_s':300}
 
     async def snapshot(request):
@@ -275,6 +277,7 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
         comma['hardware'] = comma_display(comma_hardware, now)
         if hasattr(track_bridge, 'comma_log'):
             comma['status'] = track_bridge.comma_log.snapshot(now)
+        comma['cpu_cores'] = cores.snapshot(now, comma.get('status') or {})
         value = {**value, 'comma':comma}
         if storage_cache:
             # Report space and lock pressure without paths or error text.
@@ -304,6 +307,12 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
             track.pop('input_diagnostics',None)
             data['recent_service_events'] = []
             raw = encode()
+        if len(raw) > 65536:
+            # Keep the newest CPU sample on the bounded health endpoint.
+            # Explicit and periodic diagnostics retain the event windows.
+            cpu = data['comma']['cpu_cores']
+            cpu.update(recent=cpu['recent'][-1:], fault_windows=[], history_trimmed=True)
+            raw = encode()
         return web.Response(body=raw, content_type='application/json')
     app.router.add_get('/api/diagnostics', diagnostic_status)
     if installation_root is not None:
@@ -332,7 +341,7 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
                     process = await asyncio.create_subprocess_exec(
                         '/opt/carrot-jetlink/venv/bin/python', '-I', '-B',
                         str(Path(__file__).with_name('comma_performance.py')),
-                        '--interval', '2',
+                        '--interval', '0.5',
                         stdin=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
                         stdout=asyncio.subprocess.PIPE, limit=4096)
                     last_log = -10.0
@@ -342,6 +351,7 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
                             continue
                         now = time.monotonic()
                         comma_hardware.update(row=row, received=now)
+                        cores.add(row, now)
                         if now - last_log >= 10:
                             print(json.dumps(row, allow_nan=False, separators=(',', ':')), flush=True)
                             last_log = now

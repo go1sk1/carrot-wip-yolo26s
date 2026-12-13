@@ -85,3 +85,37 @@ def test_decode_via_deployed_cereal_when_fixture_available():
     evt = log.Event.new_message(logMonoTime=8, valid=False)
     evt.init("deviceState")
     assert m.decode_event(log.Event, evt.to_bytes()) is None
+
+
+def test_core_history_joins_real_source_clocks_and_keeps_missing_samples_explicit():
+    history = m.CoreHistory()
+    fault = 2800 * 10**9
+    for n in (-5, -4, -3, 1, 2, 4, 5):
+        history.add(dict(device_mono_ns=fault+n*500_000_000,
+                         comma_cpu_per_core_percent=[100, 98, 100, 100, 83, 44, 88, 47],
+                         comma_cpu_temp_c=[49, 350, 'bad'], network_address='private'), 300.+n/2)
+    status = dict(recent_pose_faults=[dict(source='odometry', mono_ns=fault, age_ms=35000)],
+                  recent_events=[dict(mono_ns=fault+20_000_000, age_ms=34980, codes=['locationdTemporaryError/softDisable'])])
+    result = history.snapshot(335., status)
+    assert not result['recent'] and not result['fresh'] and not history.overloaded(335.)
+    window, = result['fault_windows']
+    assert window['codes'] == ['locationdTemporaryError/softDisable']
+    assert [r['offset_ms'] for r in window['samples']] == [-2520, -2020, -1520, 480, 980, 1980, 2480]
+    assert window['gaps_ms'] == [[-1520, 480]]
+    assert window['samples'][0]['cpu_temp_c'] == [49, None, None]
+    assert 'private' not in json.dumps(result)
+    assert m.CoreHistory().snapshot(335., status)['fault_windows'][0]['gaps_ms'] == [[-3000, 3000]]
+
+
+def test_cpu_pressure_needs_fresh_complete_core_data_and_expires_across_boot():
+    history = m.CoreHistory()
+    for n, cpu in enumerate(([100, 98, 100, 90, 90, 80, 80, 60], [100, 100, 100, 100, 0, 0, 0, 0],
+                             [100, 100, 100, 100, True, 100, 100, 100], [100, 98, 100, 100, 83, 44, 88, 47])):
+        sample = dict(device_mono_ns=100+n, comma_cpu_per_core_percent=cpu)
+        history.add(sample, 10+n)
+        assert history.overloaded(10+n) is (n == 3)
+    history.add(sample, 15.)
+    assert not history.overloaded(15.)
+    history.add(dict(device_mono_ns=10, comma_cpu_per_core_percent=[31, 32]), 17.)
+    assert len(history.rows) == 1 and not history.overloaded(17.)
+    assert not history.snapshot(17., {'recent_pose_faults':[dict(mono_ns=10, age_ms=90000)]})['fault_windows'][0]['samples']

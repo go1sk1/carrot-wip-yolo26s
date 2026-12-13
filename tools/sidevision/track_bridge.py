@@ -282,9 +282,11 @@ class CommaLog:
   CODE = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,63}/[A-Za-z]{1,32}')
   SERVICES = ('selfdrive', 'events', 'can', 'odometry', 'pose')
   POSE_FLAGS = ('inputs_ok','sensors_ok','posenet_ok')
-  HISTORIES = ('recent_handoffs','recent_pose_faults','recent_events')
+  HISTORIES = ('recent_handoffs','recent_pose_faults','recent_events','recent_can_faults')
 
   def __init__(self):
+    from .comma_performance import CoreHistory
+    self.cores = CoreHistory()
     self.last = None
     self.sample = {}
     self.link = None
@@ -330,6 +332,22 @@ class CommaLog:
         codes = [c for c in row['codes'][:4] if isinstance(c,str) and cls.CODE.fullmatch(c)]
         if codes:
           events.append(dict(age_ms=round(age,1),codes=codes))
+          if type(row.get('mono_ns')) is int and 0 < row['mono_ns'] < 2**64:
+            events[-1]['mono_ns'] = row['mono_ns']
+    rows = value.get('recent_can_faults')
+    if isinstance(rows,list):
+      can = result['recent_can_faults'] = []
+      for row in rows[-8:]:
+        if not isinstance(row,dict) or row.get('source') not in ('carState','radarState'):
+          continue
+        age = row.get('age_ms')
+        if type(age) not in (float,int) or not 0 <= age <= 600000:
+          continue
+        item = dict(source=row['source'], age_ms=round(age,1), valid=row.get('valid') is True)
+        item.update({k:row[k] for k in ('can_valid','timeout','radar_can_error') if type(row.get(k)) is bool})
+        if type(row.get('mono_ns')) is int and 0 < row['mono_ns'] < 2**64:
+          item['mono_ns'] = row['mono_ns']
+        can.append(item)
     rows = value.get('recent_pose_faults')
     if isinstance(rows,list):
       faults = result['recent_pose_faults'] = []
@@ -343,6 +361,18 @@ class CommaLog:
         item.update({k:row[k] for k in cls.POSE_FLAGS if type(row.get(k)) is bool})
         if type(row.get('frame_id')) is int and 0 <= row['frame_id'] < 2**32:
           item['frame_id'] = row['frame_id']
+        if type(row.get('mono_ns')) is int and 0 < row['mono_ns'] < 2**64:
+          item['mono_ns'] = row['mono_ns']
+        if row['source'] == 'odometry':
+          for name, bound in (('model_ms',5000), ('previous_model_ms',5000), ('model_drop_percent',100),
+                              ('model_eof_interval_ms',500)):
+            if type(row.get(name)) in (float,int) and 0 <= row[name] <= bound:
+              item[name] = row[name]
+          for name in ('model_frame_age','previous_model_frame_id'):
+            if type(row.get(name)) is int and 0 <= row[name] < 2**32:
+              item[name] = row[name]
+          if type(row.get('model_valid')) is bool:
+            item['model_valid'] = row['model_valid']
         faults.append(item)
     rows = value.get('recent_handoffs')
     if isinstance(rows,list):
@@ -383,7 +413,7 @@ class CommaLog:
         if rows and raw_rows and isinstance(raw_rows[-1],dict):
           stamp = raw_rows[-1].get('mono_ns')
           if type(stamp) is int and 0 < stamp < 2**64:
-            row[key] = dict(mono_ns=stamp, **{k:v for k,v in rows[-1].items() if k!='age_ms'})
+            row[key] = dict(mono_ns=stamp, **{k:v for k,v in rows[-1].items() if k not in ('age_ms','mono_ns')})
     if not link:
       row['error'] = type(error).__name__
     if row == self.signature:

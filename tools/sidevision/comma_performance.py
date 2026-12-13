@@ -6,6 +6,7 @@ runtime. No network, USB IO, actuation, raw capture, or Sidevision GPU access.
 import argparse
 import base64
 import binascii
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,76 @@ def values(seq, lower, upper):
     if len(seq) > 32:
         return []
     return [number(v, lower, upper) for v in seq]
+
+
+class CoreHistory:
+    """Bounded HUD deviceState samples on the comma clock, never the Jetson clock."""
+    def __init__(self):
+        self.rows = deque(maxlen=1220)  # 10 min at 2 Hz, plus the pre-event window
+
+    def add(self, row, now):
+        stamp = row.get('device_mono_ns')
+        cpu = row.get('comma_cpu_per_core_percent')
+        if (type(stamp) is not int or not 0 < stamp < 2**64 or not isinstance(cpu, list)
+                or not 1 <= len(cpu) <= 32):
+            return
+        if self.rows:
+            previous = self.rows[-1][1]['mono_ns']
+            if stamp == previous:
+                return  # Polling a duplicate must not renew freshness.
+            if stamp < previous:
+                self.rows.clear()  # Different boot or peer
+        usage = values(cpu, 0, 100)
+        temps = row.get('comma_cpu_temp_c')
+        sample = dict(mono_ns=stamp, usage_percent=usage,
+                      cpu_temp_c=values(temps, 1, 160) if isinstance(temps, list) else [])
+        self.rows.append((now, sample))
+
+    def overloaded(self, now):
+        if not self.rows or not 0 <= now - self.rows[-1][0] <= 1.5:
+            return False
+        cores = self.rows[-1][1]['usage_percent']
+        return (None not in cores and sum(cores) >= 75 * len(cores)
+                and sum(x >= 95 for x in cores) >= 4)
+
+    def snapshot(self, now, status):
+        recent = [dict(sample, received_age_ms=round((now-at)*1000))
+                  for at, sample in reversed(self.rows) if 0 <= now-at <= 10]
+        result = dict(source='deviceState', clock='comma_monotonic_ns', core_index_base=0,
+                      target_interval_ms=500, fresh=bool(recent and recent[0]['received_age_ms'] <= 1500),
+                      recent=recent[::-1], fault_windows=[])
+        # Align by the two original logMonoTime values. Nearby flags can
+        # describe one event. Never interpolate a missing CPU sample.
+        anchors = []
+        for key in ('recent_pose_faults', 'recent_can_faults', 'recent_events'):
+            for item in status.get(key, []):
+                if type(item.get('mono_ns')) is int:
+                    anchors.append(item)
+        windows = result['fault_windows']
+        for item in sorted(anchors, key=lambda x: x['mono_ns'], reverse=True):
+            stamp = item['mono_ns']
+            if windows and windows[-1]['mono_ns'] - stamp < 500_000_000:
+                continue
+            rows = []
+            for at, sample in reversed(self.rows):
+                delta = (sample['mono_ns'] - stamp) / 1e6
+                if delta < -3000:
+                    break
+                # Also reject mismatched boots after a reconnect.
+                if delta <= 3000 and abs((now-at)*1000 + delta - item['age_ms']) <= 4000:
+                    rows.append(dict(sample, offset_ms=round(delta, 2)))
+            rows.reverse()
+            gaps = []
+            last = -3000
+            for offset in [r['offset_ms'] for r in rows] + [3000]:
+                if offset - last > 1000:
+                    gaps.append([last, offset])
+                last = offset
+            windows.append(dict(mono_ns=stamp, age_ms=item['age_ms'], source=item.get('source', 'onroadEvents'),
+                                codes=item.get('codes', []), samples=rows, gaps_ms=gaps))
+            if len(windows) == 5:
+                break
+        return result
 
 
 def decode_event(event, raw):
@@ -123,7 +194,7 @@ def collect(once=False, interval=10):
             result = None
         if result is not None and result[0] != last:
             last, metrics = result
-            print(json.dumps({'sidevision_event': 'comma_performance', 'schema': 1, **metrics},
+            print(json.dumps({'sidevision_event': 'comma_performance', 'schema': 1, 'device_mono_ns': last, **metrics},
                              allow_nan=False, separators=(',', ':')), flush=True)
         if once:
             return
@@ -133,6 +204,6 @@ def collect(once=False, interval=10):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--once', action='store_true')
-    parser.add_argument('--interval', type=int, choices=(2, 10), default=10)
+    parser.add_argument('--interval', type=float, choices=(.5, 2, 10), default=10)
     args = parser.parse_args()
     collect(args.once, args.interval)

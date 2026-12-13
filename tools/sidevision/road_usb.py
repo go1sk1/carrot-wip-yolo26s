@@ -55,6 +55,12 @@ class RoadFeed:
     # inferences. Only the optional raw picture requests are paced.
     BUSY_PULL_INTERVAL = .100
     BUSY_HOLD = .500
+    # The 10 Hz tier still requests ~3.8 MB/s while the primary is late.
+    # Leave more room during sustained pressure and through a repeated
+    # JS-41 burst. No camera time, validity bit or control lease is changed.
+    PRIORITY_INTERVAL = .200
+    FAULT_HOLD = 35.
+    FAULT_CODES = ('commIssue/', 'commIssueAvgFreq/', 'locationdTemporaryError/', 'canError/', 'canBusMissing/')
 
     def __init__(self, observer, session, key):
         self.observer, self.session = observer, session
@@ -66,32 +72,72 @@ class RoadFeed:
                           rtp_behind=0, fallback_count=0, usb_returns=0,
                           usb_budget_recovered=0, usb_invalid_timing=0,
                           usb_fresh_supported=False, usb_fresh_pulls=0, usb_fresh_misses=0,
-                          model_busy_pulls=0, model_yield_ms=0)
+                          model_busy_pulls=0, model_yield_ms=0, priority_pulls=0,
+                          priority_reason=None, priority_last_reason=None, priority_preview_only=0,
+                          usb_phase_adjustments=0)
         self.usb_until = time.monotonic() + self.USB_TIMEOUT
         self.last_identity = None
         self.pending_rtp = None
         self.previous = 0
+        self.last_candidate = None
 
-    def pull_delay(self, started, now):
-        remaining = self.BUSY_PULL_INTERVAL - (now - started)
-        if not 0 < remaining <= self.BUSY_PULL_INTERVAL:
-            return 0.
+    def priority_reason(self, now):
+        log = getattr(getattr(self.observer, 'track_bridge', None), 'comma_log', None)
+        if log is not None:
+            last = getattr(log, 'last', None)
+            if last is not None and 0 <= now - last <= self.FAULT_HOLD:
+                # Native ages already include time up to the last poll.
+                # A cached fault cannot keep renewing its own hold.
+                limit = (self.FAULT_HOLD - (now - last)) * 1000
+                for key in ('recent_can_faults', 'recent_pose_faults', 'recent_events'):
+                    for fault in reversed(log.sample.get(key, ())):
+                        if fault['age_ms'] > limit:
+                            continue
+                        if key == 'recent_events' and not any(c.startswith(self.FAULT_CODES) for c in fault['codes']):
+                            continue
+                        return key
+            cores = getattr(log, 'cores', None)
+            if cores is not None and cores.overloaded(now):
+                return 'comma_cpu'
+
         history = getattr(self.observer, 'history', None)
         rows = getattr(history, 'rows', {}).get('modelV2', ())
-        near = None
+        near, busy, overruns = None, False, 0
         for received, model in reversed(rows):
             if now - received > self.BUSY_HOLD:
                 break
+            if received > now:
+                continue
+            # Use publisher-reported drop and lag, never infer a camera drop
+            # from the deliberately decimated metadata stream.
+            drop, age = model.get('frameDropPerc'), model.get('frameAge')
+            if type(drop) in (float, int) and .2 <= drop <= 100:
+                return 'model_drop'
+            if type(age) is int and 1 <= age < 2**31:
+                return 'model_lag'
             duration = model.get('modelExecutionTime')
-            if received > now or type(duration) not in (float, int) or not 0 < duration <= 5:
+            if type(duration) not in (float, int) or not 0 < duration <= 5:
                 continue
             if duration >= .050:
-                return remaining
+                overruns += 1
+                if overruns >= 2:
+                    return 'model_overruns'
+                busy = True
             if duration >= .040:
                 if near is not None and near - received <= .150:
-                    return remaining
+                    busy = True
                 near = received
-        return 0.
+        return 'busy' if busy else None
+
+    def pull_delay(self, started, now):
+        reason = self.priority_reason(now)
+        self.stats['priority_reason'] = reason
+        if not reason or now < started:
+            return 0.
+        if reason == 'busy':
+            return max(0., self.BUSY_PULL_INTERVAL - (now - started))
+        self.stats['priority_last_reason'] = reason
+        return max(0., self.PRIORITY_INTERVAL - (now - started))
 
     def adaptive_active(self):
         detector = getattr(self.observer, 'detector', None)
@@ -106,6 +152,13 @@ class RoadFeed:
         obj.last_frame_at = now
         obj.offer_camera_preview(frame, now, self.session)
         obj.counts['received'] += 1
+        # Standby RTP must not undo the yield by scheduling extra GPU work.
+        # The preview remains live and every candidate keeps its own identity.
+        if (self.last_candidate is not None and now - self.last_candidate < self.PRIORITY_INTERVAL - .020
+                and self.priority_reason(now) not in (None, 'busy')):
+            self.stats['priority_preview_only'] += 1
+            return
+        self.last_candidate = now
         if obj.frame_queue.full():
             obj.frame_queue.get_nowait()
             obj.counts['queue_dropped'] += 1
@@ -215,6 +268,7 @@ class RoadFeed:
                 self.stats['sender_at_connect'] = snapshot
             previous_start = None
             fresh_after = 0.
+            phase_adjust = False
             while self.current():
                 # One outstanding request. The independent RTP drain can take
                 # over even while this socket is waiting for its first reply.
@@ -223,14 +277,26 @@ class RoadFeed:
                 if previous_start is not None:
                     delay = self.pull_delay(previous_start, time.monotonic())
                     if delay:
+                        if self.stats['priority_reason'] not in (None, 'busy'):
+                            self.stats['priority_pulls'] += 1
+                            if self.stats['source'] == 'usb_road':
+                                # Intentional silence is not a USB outage.
+                                self.usb_until = max(self.usb_until, time.monotonic() + delay)
+                        # A legacy sender cannot replace a buffered frame.
+                        # Step off a late 20 Hz phase once, before requesting
+                        # the next picture, never by waiting on received data.
+                        if phase_adjust:
+                            delay += .012
+                            self.stats['usb_phase_adjustments'] += 1
                         self.stats['model_busy_pulls'] += 1
                         self.stats['model_yield_ms'] += round(delay*1000)
                         await asyncio.sleep(delay)
                         if not self.current():
                             return
+                phase_adjust = False
                 start = time.monotonic()
                 previous_start = start
-                # Pacing at half the camera rate can lock onto an old frame.
+                # Pacing at a divisor of the camera rate can lock onto an old frame.
                 # Keep the same request rate and only opt in on a busy cycle.
                 fresh = fresh_pull and delay > 0 and start >= fresh_after and self.adaptive_active()
                 if fresh:
@@ -259,6 +325,7 @@ class RoadFeed:
                 self.previous = stamp
                 if timed:
                     timing.update(usb_pull_ms=(now-start)*1000, usb_unpack_ms=(time.monotonic()-now)*1000)
+                    phase_adjust = not fresh_pull and timing['camera_pickup_ms'] >= 40.
                 self.offer_usb(frame, fid, stamp, now, timing)
 
     async def recover(self, http, pc):
