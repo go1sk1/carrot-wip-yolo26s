@@ -5,7 +5,7 @@ from pathlib import Path
 from threading import RLock
 
 from .geometry import Geometry, Masks
-from .runtime import CONFIG, MAX_AGE_NS, RUNTIME, SCHEMA, SourceCache, armed, atomic_json, config_id, configuration, read_json
+from .runtime import CONFIG, MAX_AGE_NS, RUNTIME, SCHEMA, SourceCache, armed, atomic_json, configuration, read_json
 
 
 class Ingress:
@@ -67,7 +67,7 @@ class Ingress:
       if self.last and self.last[0] == key and (fid <= self.last[1] or stamp <= self.last[2]):
         raise ValueError('duplicate_or_reordered_observation')
       result = {k: packet[k] for k in ('schema', 'simulation', 'session', 'source_frame_id', 'width', 'height', 'masks', 'detections')}
-      result.update(bound, received_ns=now_ns, epoch=arm['epoch'], config_id=config_id(config))
+      result.update(bound, received_ns=now_ns, epoch=arm['epoch'], config_id=arm['config_id'])
       if arm['epoch'] != self.timing_epoch:
         self.timing_epoch = arm['epoch']
         self.timing = {'published': 0, 'less_than_50ms_left': 0, 'less_than_10ms_left': 0, 'expired_before_publish': 0,

@@ -3,7 +3,7 @@ from pathlib import Path
 
 from .guidance import resolve_guidance
 from .policy import Decision, TrackPolicy
-from .runtime import CONFIG, RUNTIME, SteeringSample, armed, brake_steering_available, clock_ns, config_id, configuration, driver_override, read_json
+from .runtime import CONFIG, RUNTIME, SteeringSample, armed, brake_steering_available, clock_ns, configuration, driver_override, read_json
 from .strength import DEFAULTS, levels
 
 
@@ -39,7 +39,7 @@ class TrackHook:
       session_id = arm['epoch']
       missing_reason = 'observation_unavailable'
       packet = read_json(self.runtime/'observation.json')
-      if packet['epoch'] != arm['epoch'] or packet['config_id'] != config_id(self.config):
+      if packet['epoch'] != arm['epoch'] or packet['config_id'] != arm['config_id']:
         raise ValueError('session_identity_mismatch')
       expiry = packet['timestamp_ns']+200_000_000
       if arm['expires_ns'] is not None:

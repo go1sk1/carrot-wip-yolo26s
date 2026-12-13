@@ -457,6 +457,7 @@ def main(demo=False):
         params.put_bool_nonblocking("UsbGpuHardwareSeen", True)
       params.put_bool_nonblocking("UsbGpuCompiled", usbgpu_compiled_path() is not None)
 
+    camera_receive_start = time.monotonic()
     frames = camera_gap.receive(vipc_client_main, vipc_client_extra if use_extra_client else None)
     if frames is None:
       cloudlog.debug("camera pair unavailable or out of sync")
@@ -559,6 +560,7 @@ def main(demo=False):
     inference_cpu_ms = (time.thread_time() - inference_cpu_start) * 1000
     model_execution_time = mt2 - mt1
     inference_backend, inference_usbgpu = type(model).__name__, model.usbgpu
+    sidevision_ms = 0.
 
     if model_output is not None:
       if sidevision_replay is not None:
@@ -670,9 +672,11 @@ def main(demo=False):
       drivingdata_send.drivingModelData.modelExecutionTime = mt3 - mt1
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
+      sidevision_start = time.perf_counter()
       sidevision_track.update(modelv2_send.modelV2, sm, modelv2_send.valid, runner=model, inputs=inputs,
                               map_input=nav_input, atc_active=DH.atc_active == 1,
                               always_lateral=sm['carState'].brakePressed and sm['carControl'].latActive and params.get_bool("AlwaysLateral"))
+      sidevision_ms = (time.perf_counter() - sidevision_start) * 1000
       # Slow PC inference can exceed locationd's rewind window. The simulator
       # pose represents current simulated motion, so timestamp it at publish.
       pose_timestamp_eof = time.monotonic_ns() if SIMULATION else meta_main.timestamp_eof
@@ -712,7 +716,9 @@ def main(demo=False):
           egpu_recovery.task.cancel.set()
         egpu_recovery = None
     camera_gap.record(meta_main.frame_id, vipc_dropped_frames, inference_backend,
+                      before_receive=(camera_receive_start - loop_start) * 1000,
                       camera_wait=(camera_ready - loop_start) * 1000,
+                      camera_age_at_run=camera_age_at_run_ms, sidevision=sidevision_ms,
                       before_inference=(inference_started - camera_ready) * 1000,
                       inference=model_execution_time * 1000,
                       postprocess=(time.perf_counter() - mt2) * 1000,

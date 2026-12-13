@@ -1,7 +1,10 @@
 """CPU regressions for the two read-only diagnostics paths."""
 import asyncio
 import importlib.util
+import json
 from pathlib import Path
+
+import pytest
 
 from test_track import setup as setup
 
@@ -89,3 +92,29 @@ def test_status_has_current_camera_clock_and_original_session(setup, monkeypatch
   status = asyncio.run(api.status_data(ingress, {'is_offroad': False, 'is_onroad': True}, 'route-a'))
   assert status['armed'] and status['session_id'] == arm['epoch']
   assert status['status_mono_ns'] == arm['issued_ns'] + 100_000_000
+
+
+def test_shadow_context_avoids_recopying_finite_arrays_and_stays_strict(monkeypatch):
+  api = feature('sidevision_shadow')
+  original = api.json_safe
+  calls = []
+
+  def safe(value):
+    calls.append(value)
+    return original(value)
+
+  monkeypatch.setattr(api, 'json_safe', safe)
+  value = reader('modelV2', position={'x': [0.0, 0.125, 0.5]})
+  model = api.compact('modelV2', value)
+  aux = {'value': {'a': 0.5}}
+  sample = {'available': True, 'state': {'model': model, 'car': {'vEgo': 10.}}, 'native_telemetry': {'controlsState': aux}}
+  assert json.loads(api.encode_context(sample)) == sample
+  assert not calls
+  model['position']['x'] += [float('nan'), float('inf'), -float('inf')]
+  aux['value']['a'] = float('nan')
+  result = json.loads(api.encode_context(sample))
+  assert result['state']['model']['position']['x'] == [0., .125, .5, None, None, None]
+  assert result['native_telemetry']['controlsState']['value']['a'] is None and calls
+  sample['state']['car']['vEgo'] = float('nan')
+  with pytest.raises(ValueError):
+    api.encode_context(sample)

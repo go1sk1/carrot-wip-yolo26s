@@ -250,7 +250,8 @@ class ApplicationCache:
       self.health.pop('selfdrive', None)
       return
     enabled = bool(state.enabled)
-    critical = str(state.alertStatus) == 'critical'
+    status = str(state.alertStatus)
+    critical = status == 'critical'
     soft = str(state.state) == 'softDisabling'
     code = str(state.alertType)
     # Never export free-form HUD text, which can contain private information.
@@ -261,10 +262,15 @@ class ApplicationCache:
       return
     self._previous_state = (mono, enabled, critical, soft, code)
     self.health['selfdrive'] = {'mono_ns': int(mono), 'valid': True, 'enabled': enabled, 'active': bool(state.active),
-                                'state': str(state.state), 'alert_status': str(state.alertStatus), 'alert_type': code}
+                                'state': str(state.state), 'alert_status': status, 'alert_type': code}
     continuous = previous is not None and mono - previous[0] <= 500_000_000
     disabled = continuous and previous[1] and not enabled
-    if not disabled and not ((critical or soft) and (not continuous or previous[2:] != (critical, soft, code))):
+    # A brief fault can recover before this subscriber sees softDisabling.
+    # Keep the displayed prompt once, without inventing a state transition.
+    prompt = status == 'userPrompt' and code.endswith('/softDisable')
+    new_prompt = prompt and (not continuous or previous[4] != code)
+    new_handoff = (critical or soft) and (not continuous or previous[2:] != (critical, soft, code))
+    if not (disabled or new_prompt or new_handoff):
       return
     self.handoffs.append({'mono_ns': int(mono), 'enabled': enabled, 'disabled': disabled,
                           'critical': critical, 'soft_disabling': soft, 'alert_type': code})

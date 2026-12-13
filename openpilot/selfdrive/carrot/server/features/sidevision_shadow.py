@@ -138,13 +138,13 @@ def compact(service, value):
   if service == 'liveCalibration':
     return {'calStatus':str(value.calStatus),'rpyCalib':list(value.rpyCalib),'height':list(value.height)}
   if service in AUXILIARY:
-    return json_safe(value.to_dict())
+    return value.to_dict()
   result = {'frameId':int(value.frameId),'timestampEof':int(value.timestampEof),'action':value.action.to_dict()}
   result.update({k:getattr(value,k).to_dict() for k in GROUPS})
   for name in ('sidevisionTrack', 'leadsV3', 'laneLines', 'roadEdges', 'laneLineProbs', 'roadEdgeStds', 'meta'):
     item = getattr(value, name)
     result[name] = item.to_dict() if hasattr(item, 'to_dict') else [v.to_dict() if hasattr(v, 'to_dict') else v for v in item]
-  return json_safe(result)
+  return result
 
 
 def json_safe(value):
@@ -152,6 +152,22 @@ def json_safe(value):
   if isinstance(value, dict): return {k:json_safe(v) for k,v in value.items()}
   if isinstance(value, (tuple, list)): return [json_safe(v) for v in value]
   return value
+
+
+def encode_context(value):
+  # The optional recorder shares a Python process with the observation
+  # listener. Avoid a second recursive traversal of every finite telemetry
+  # array. Preserve null for non-finite sensor values and strict JSON.
+  try:
+    return json.dumps(value, allow_nan=False, separators=(',', ':'))
+  except ValueError:
+    # As before, only the model and auxiliary telemetry allow nulls.
+    # A non-finite ego state must still fail the request.
+    if not value.get('available'):
+      raise
+    state = dict(value['state'], model=json_safe(value['state']['model']))
+    telemetry = {key: dict(row, value=json_safe(row['value'])) for key, row in value['native_telemetry'].items()}
+    return json.dumps(dict(value, state=state, native_telemetry=telemetry), allow_nan=False, separators=(',', ':'))
 
 
 async def collect(app, cache):
@@ -225,7 +241,7 @@ async def context(request):
     fid = int(request.query.get('frame_id','-1'))
     if not -1 <= fid <= 0xffffffff:raise ValueError('invalid_frame_id')
     result = cache.snapshot(fid,time.monotonic_ns())
-    return web.json_response(result,dumps=lambda d:json.dumps(d,allow_nan=False,separators=(',', ':')),headers={'Cache-Control':'no-store'})
+    return web.json_response(result,dumps=encode_context,headers={'Cache-Control':'no-store'})
   except (ValueError,TypeError,KeyError) as exc:
     return web.json_response({'schema':SCHEMA,'available':False,'reason':str(exc)[:150]},status=400)
 

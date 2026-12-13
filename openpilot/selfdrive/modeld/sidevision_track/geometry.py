@@ -86,12 +86,20 @@ class Masks:
       raise ValueError('invalid_mask_length')
 
   def at(self, layer, u, v, geometry):
-    if not finite(u) or not finite(v) or not 0 <= u < geometry.width or not 0 <= v < geometry.height:
+    # Projected floats are already checked for NaN and infinities by the
+    # ordered bounds below. Keep the strict numeric check for other callers.
+    if (type(u) is not float or type(v) is not float) and not (finite(u) and finite(v)):
+      return False
+    if not (0 <= u < geometry.width and 0 <= v < geometry.height):
       return False
     x, y = int(u * self.width / geometry.width), int(v * self.height / geometry.height)
-    # A three-pixel horizontal neighborhood retains thin lane paint after sampling.
     data = self.road if layer == 'road' else self.lane
     bit = y*self.width+x
+    # Most horizontal neighborhoods fit in one byte. Never count a bit on
+    # the adjacent row, even when the mask width is not byte aligned.
+    shift = bit % 8
+    if 0 < shift < 7 and 0 < x < self.width - 1:
+      return bool(data[bit//8] & (7 << (shift-1)))
     for i in range(bit-(x > 0), bit+1+(x+1 < self.width)):
       if data[i//8] & (1 << (i % 8)):
         return True

@@ -1,18 +1,21 @@
 """Small local files shared by the web ingress, modeld and the track-session CLI."""
 from collections import OrderedDict
 from dataclasses import dataclass
+import errno
 import hashlib
 import json
 import math
 import os
 import re
 from pathlib import Path
+import stat
 import struct
 import time
 
 CONFIG = Path('/data/sidevision-track/config.json')
 RUNTIME = Path('/dev/shm/sidevision-track')
 SCHEMA = 'sidevision-track-observation-v1'
+HEX_256 = re.compile(r'[0-9a-f]{64}')
 MAX_BYTES = 32768
 MAX_AGE_NS = 200_000_000
 MAX_DECEL = .5
@@ -29,25 +32,58 @@ def clock_ns():
 
 
 def read_json(path, limit=MAX_BYTES):
-  path = Path(path)
-  if path.is_symlink():
-    raise ValueError('symlink_refused')
-  with path.open('rb') as stream:
-    data = stream.read(limit + 1)
-  if len(data) > limit:
-    raise ValueError('oversized_file')
+  # modeld reads the current arm and observation on every tick. Read each
+  # immutable, atomically replaced file from one descriptor, with no path
+  # pre-check or buffered stream setup. Never cache across revocation.
+  if hasattr(os, 'O_NOFOLLOW'):
+    try:
+      fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+      if exc.errno == errno.ELOOP:
+        raise ValueError('symlink_refused') from exc
+      raise
+    try:
+      info = os.fstat(fd)
+      if not stat.S_ISREG(info.st_mode):
+        raise ValueError('not_regular_file')
+      if info.st_size > limit:
+        raise ValueError('oversized_file')
+      data = os.read(fd, info.st_size + 1)
+      if len(data) != info.st_size:
+        raise ValueError('incomplete_snapshot')
+    finally:
+      os.close(fd)
+  else:
+    path = Path(path)
+    if path.is_symlink():
+      raise ValueError('symlink_refused')
+    with path.open('rb') as stream:
+      data = stream.read(limit + 1)
+    if len(data) > limit:
+      raise ValueError('oversized_file')
   return json.loads(data)
 
 
 def atomic_json(path, value, *, before_replace=None):
   path = Path(path)
-  path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
   temporary = path.with_suffix('.pending')
-  data = json.dumps(value, allow_nan=False, separators=(',', ':'))
+  data = json.dumps(value, allow_nan=False, separators=(',', ':')).encode()
   try:
-    with temporary.open('w', encoding='utf-8') as stream:
-      os.chmod(temporary, 0o600)
-      stream.write(data)
+    if before_replace is not None and hasattr(os, 'O_NOFOLLOW'):
+      # Only the locked live mailbox supplies a publication deadline. Its
+      # parent already holds arm.json. Exclusive creation sets permissions at
+      # open, avoids a second lookup and fails closed on a stale staging file.
+      fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+      try:
+        if os.write(fd, data) != len(data):
+          raise OSError('short_observation_write')
+      finally:
+        os.close(fd)
+    else:
+      path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+      with temporary.open('wb') as stream:
+        os.chmod(temporary, 0o600)
+        stream.write(data)
     if before_replace is not None:
       before_replace()
     temporary.replace(path)
@@ -65,11 +101,11 @@ def validate_configuration(value):
     raise ValueError('invalid_configuration')
   token = value.get('token')
   hashes = value.get('perception_sha256')
-  if not isinstance(token, str) or len(token) != 64 or any(c not in '0123456789abcdef' for c in token):
+  if not isinstance(token, str) or not HEX_256.fullmatch(token):
     raise ValueError('invalid_pairing_key')
   if not isinstance(hashes, dict) or set(hashes) != {'engine', 'road_engine', 'profile'}:
     raise ValueError('invalid_perception_identity')
-  if any(not isinstance(v, str) or len(v) != 64 or any(c not in '0123456789abcdef' for c in v) for v in hashes.values()):
+  if any(not isinstance(v, str) or not HEX_256.fullmatch(v) for v in hashes.values()):
     raise ValueError('invalid_perception_identity')
   return value
 
