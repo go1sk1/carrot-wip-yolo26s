@@ -67,7 +67,7 @@ class RoadFeed:
         self.key = key if (observer.args.endpoint == ORIGIN and isinstance(key, str)
                            and re.fullmatch('[a-f0-9]{32}', key)) else None
         self.stats = dict(source='waiting', primary='usb_road' if self.key else 'webrtc',
-                          usb_supported=bool(self.key), usb_attempts=0, usb_frames=0,
+                          usb_supported=bool(self.key), usb_attempts=0, usb_frames=0, usb_requests=0, usb_responses=0,
                           usb_error=None, rtp_frames=0, usb_slow=0, usb_behind=0,
                           rtp_behind=0, fallback_count=0, usb_returns=0,
                           rtp_preview_only=0, preview_duplicates=0,
@@ -185,6 +185,8 @@ class RoadFeed:
     def publish(self, frame, now, identity):
         obj = self.observer
         obj.last_frame_at = now
+        if self.last_identity is not None:
+            self.stats['last_frame_id'] = self.last_identity[0]
         self.preview(frame, now, self.last_identity)
         obj.counts['received'] += 1
         # Standby RTP must not undo the yield by scheduling extra GPU work.
@@ -366,8 +368,10 @@ class RoadFeed:
                         self.stats['usb_latest_pulls'] += 1
                         self.reserve_exposure(start)
                 request = b'latest' if latest_pull else b'fresh'
+                self.stats['usb_requests'] += 1
                 await ws.send_bytes(request if fresh else b'next')
                 message = await ws.receive(timeout=1.5)
+                self.stats['usb_responses'] += 1
                 now = time.monotonic()
                 if not self.current():
                     return

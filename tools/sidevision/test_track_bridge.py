@@ -40,6 +40,86 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await self.bridge.close()
         self.folder.cleanup()
 
+    async def test_receipt_outage_during_hold_and_recovery_without_detections(self):
+        b = self.bridge
+        b.pending_disarm = False
+        b.remote.update(armed=True,session_id='arm')
+        b.remote_at = 10.
+        obs = SimpleNamespace(counts=dict(received=5,processed=3,gpu_deferred=2,private='hidden'),
+            video_diagnostics={'road':dict(source='usb_road',usb_requests=12,usb_responses=11,
+                       last_frame_id=39387,priority_reason='model_lag',untrusted='hidden')})
+        gaps = b.gaps
+        self.assertIsNone(gaps.sample(b,obs,10.))
+        gaps.accepted('arm',10.1,39387)
+        self.assertIsNone(gaps.sample(b,obs,10.2))
+        self.assertIsNone(gaps.sample(b,obs,10.59))
+        sample = gaps.sample(b,obs,10.75)
+        self.assertEqual((sample['gap_ms'],sample['gpu_deferred'],sample['last_frame_id']), (650.,2,39387))
+        self.assertEqual(sample['usb_requests']-sample['usb_responses'],1)
+        self.assertEqual(sample['priority'],'model_lag')
+        self.assertIsNone(gaps.sample(b,obs,11.))
+        b.held_session = bridge.SessionBinding('redacted','arm',1,'private')
+        b.stop_input()
+        self.assertTrue(gaps.sample(b,obs,11.8)['held'])
+        b.held_session = None
+        b.remote.update(armed=True,session_id='arm')
+        gaps.accepted('arm',13.45,39454)
+        gaps.accepted('arm',13.49,39456)
+        event = gaps.sample(b,obs,13.5)
+        self.assertEqual((event['phase'],event['gap_ms'],event['ack_frame']),('resumed',3350.,39454))
+        b.event_path = self.root/'track-events.jsonl'
+        await b.record_event('observation_gap', **event)
+        self.assertEqual(json.loads(b.event_path.read_text())['gap_ms'],3350.)
+        self.assertEqual(len(b.input_diagnostics()['receipt_gaps']),3)
+        self.assertNotIn('hidden',json.dumps(b.input_diagnostics()))
+        for n in range(1,16):
+            gaps.sample(b,obs,14.+n)
+        self.assertEqual(len(gaps.history),8)
+        b.remote['session_id'] = 'different'
+        self.assertIsNone(gaps.sample(b,obs,35.))
+        self.assertEqual(len(gaps.history),0)
+        self.assertNotIn('ack_frame',gaps.sample(b,obs,36.))
+        b.pending_disarm = True
+        self.assertIsNone(gaps.sample(b,obs,38.))
+        self.assertIsNone(gaps.epoch)
+
+    async def test_only_bounded_native_telemetry_survives(self):
+        b = self.bridge
+        b.remote['application'] = dict(observation_supply=dict(checks=70,expired=66,consecutive=66,
+            longest=66,longest_span_ms=3237.962,unavailable=False,identity='private'))
+        data = b.input_diagnostics()['observation_supply']
+        self.assertNotIn('identity',data)
+        self.assertNotIn('unavailable',data)
+        self.assertEqual(data['longest_span_ms'],3237.962)
+        sample = bridge.CommaLog.clean(dict(recent_can_faults=[dict(source='radarState',age_ms=3.,
+            previous_sample_ms=52.,last_healthy_ms=54.,peer_healthy_ms=-1,untrusted='private')]))['recent_can_faults'][0]
+        self.assertEqual((sample['previous_sample_ms'],sample['last_healthy_ms']),(52.,54.))
+        self.assertNotIn('untrusted',sample)
+        self.assertNotIn('peer_healthy_ms',sample)
+
+    async def test_only_recent_same_session_slowness_prefers_queued_newer_frame_once(self):
+        b = self.bridge
+        b.remote.update(session_id='arm')
+        def sample():
+            return b.replacement_sample('s',6,600_000_000,10.,75.)[-1]
+        for i in range(1,6):
+            b.delivery_history.append(dict(session_id='arm',source_session='s',source_timestamp_ns=i*100_000_000,
+                received_monotonic_s=9.4+i*.1, transport='websocket', outcome='accepted', published_age_ms=182.,
+                commit_return_age_ms=183., ingress_age_ms=175., link_and_dispatch_ms=64.,
+                observer_timing=dict(road_run_ms=8.,detector_run_ms=7.,road_wait_ms=3.,detector_wait_ms=10.,
+                                     usb_pull_ms=32.,usb_service_ms=12.)))
+        self.assertAlmostEqual(sample(),10.030)
+        self.assertAlmostEqual(sample(),10.050)
+        for field, bad in [('published_age_ms',120.),('outcome','native_rejected'),('commit_return_age_ms',200.),
+                           ('received_monotonic_s',8.),('transport','http'),('link_and_dispatch_ms',float('nan'))]:
+            b.last_adjusted_receipt = None
+            row = b.delivery_history[-2]
+            before, row[field] = row[field], bad
+            self.assertAlmostEqual(sample(),10.050)
+            row[field] = before
+        b.delivery_history[-1]['session_id'] = 'changed'
+        self.assertIsNone(b.replacement_sample('s',6,600_000_000,10.,75.))
+
     async def test_strength_end_to_end_readback_history_and_session_without_rearming(self):
         b=self.bridge
         basic=dict(steering=0,curve=0,cutin=0)

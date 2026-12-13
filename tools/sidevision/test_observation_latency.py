@@ -480,6 +480,26 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.posted,[])
         self.assertEqual(b.outcomes,dict(native_rejected=1,accepted=1,local_skipped=0,unconfirmed=0))
 
+    async def test_stage_timing_is_bound_to_ack_and_commit_delay_is_separate(self):
+        async def stream(ws):
+            for value in (166., False, 5001.):
+                packet = json.loads(await ws.receive_bytes())
+                await ws.send_json(dict(self.receipt(packet), ingress_age_ms=110., check_age_ms=116.,
+                    published_age_ms=149.,commit_return_age_ms=value,stage_ms=28.,validation_ms=5.,
+                    refresh_ms=2.,mailbox_wait_ms=-2.,decode_dispatch_ms=4.))
+        await self.connect(stream)
+        b = self.bridge
+        for fid in range(1,4):
+            b.queue.put_nowait(self.packet(fid))
+            await self.wait_for(lambda:b.sent==fid)
+        stages=b.input_diagnostics()['stages_ms']
+        self.assertEqual(stages['commit_return_ms']['p50'],17.)
+        self.assertEqual(stages['commit_return_ms']['samples'],1)
+        self.assertEqual(stages['validation_ms']['samples'],3)
+        self.assertEqual(stages['stage_ms']['p95'],28.)
+        self.assertNotIn('mailbox_wait_ms',stages)
+        self.assertEqual(b.gaps.ack[2],3)
+
     async def test_receipts_keep_publication_separate_from_validation_and_ignore_bad_timings(self):
         async def stream(ws):
             for age in (136., None, 100., 200., True):

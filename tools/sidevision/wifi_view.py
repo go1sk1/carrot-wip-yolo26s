@@ -429,6 +429,7 @@ def main():
             self.cutin=CutInObserver(Path(settings_root(args))/'sessions'/'cutin-observations.jsonl')
             from .track_bridge import TrackBridge
             self.track_bridge = TrackBridge(settings_root(args), args)
+            self.track_bridge.observer = self
 
         def offer_camera_preview(self,frame,received,session):
             self.camera_preview.offer(frame,received,session)

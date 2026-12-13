@@ -351,6 +351,10 @@ class CommaLog:
         item.update({k:row[k] for k in ('can_valid','timeout','radar_can_error') if type(row.get(k)) is bool})
         if type(row.get('mono_ns')) is int and 0 < row['mono_ns'] < 2**64:
           item['mono_ns'] = row['mono_ns']
+        for field in ('previous_sample_ms','last_healthy_ms','peer_healthy_ms'):
+          v = row.get(field)
+          if type(v) in (float,int) and 0 <= v <= 10000:
+            item[field] = round(v,2)
         can.append(item)
     rows = value.get('recent_pose_faults')
     if isinstance(rows,list):
@@ -462,6 +466,106 @@ class SessionBinding(NamedTuple):
   vehicle_epoch: str
 
 
+class ReceiptGaps:
+  """Observe ACK outages off the send path, including when no GPU result exists."""
+  def __init__(self):
+    self.history = deque(maxlen=8)
+    self.epoch = self.ack = self.start = self.reported = self.recovery = None
+
+  def accepted(self, epoch, now, frame):
+    # Save the first recovery before a burst of other ACKs can overwrite it.
+    # Only scalar assignments run on the receipt path.
+    if self.epoch == epoch and self.start is not None and now >= self.start:
+      if now-self.start >= .5 and self.recovery is None:
+        self.recovery = now-self.start, frame
+      self.start, self.reported = now, None
+    self.ack = epoch, now, frame
+
+  def sample(self, bridge, observer, now):
+    hold = bridge.held_session
+    epoch = hold.session_id if hold else bridge.remote.get('session_id') if bridge.remote.get('armed') is True else None
+    if bridge.pending_disarm or not epoch:
+      self.epoch = self.ack = self.start = self.reported = self.recovery = None
+      return None
+    if epoch != self.epoch:
+      self.epoch, self.start, self.reported, self.recovery = epoch, now, None, None
+      self.history.clear()
+    ack = self.ack
+    # End-to-end receipt gaps use Jetson time alone. These may include a
+    # delayed ACK. Comma consumption and camera-time gaps are separate facts.
+    resumed = self.recovery is not None
+    if resumed:
+      elapsed, frame = self.recovery
+      self.recovery = None
+    else:
+      elapsed = now-self.start
+      if elapsed < .5 or (self.reported is not None and now-self.reported < 1.):
+        return None
+      self.reported = now
+      frame = ack[2] if ack and ack[0] == epoch else None
+    row = dict(phase='resumed' if resumed else 'waiting', gap_ms=round(1000*elapsed,1),
+               held=bool(hold), poll_age_ms=round(1000*max(0.,now-bridge.remote_at),1),
+               pending=len(bridge.pending_acks), queued=bridge.queue.qsize(), accepted=bridge.sent,
+               rejected=bridge.rejected, queue_dropped=bridge.queue_dropped, stream_failures=bridge.stream_failures,
+               websocket=bridge.stream is not None)
+    if frame is not None:
+      row['ack_frame'] = frame
+    counts = getattr(observer,'counts',{})
+    road = (getattr(observer,'video_diagnostics',None) or {}).get('road',{})
+    for source, fields in ((counts, ('received','processed','queue_dropped','stale_dropped','control_queue_dropped',
+                                     'gpu_deferred','replaced_before_gpu','connected_sessions')),
+                           (road, ('usb_requests','usb_responses','usb_frames','last_frame_id','usb_slow','usb_fresh_misses',
+                                   'model_busy_pulls','model_yield_ms','priority_pulls','priority_preview_only','fallback_count'))):
+      for key in fields:
+        val = source.get(key)
+        if type(val) is int and 0 <= val < 2**53:
+          row['camera_queue_dropped' if key == 'queue_dropped' else key] = val
+    if road.get('source') in ('usb_road','webrtc','waiting'):
+      row['camera'] = road['source']
+    if road.get('priority_reason') in ('busy','model_lag','model_drop','model_overruns','comma_cpu',
+                                       'recent_can_faults','recent_events','recent_pose_faults'):
+      row['priority'] = road['priority_reason']
+    self.history.append(row)
+    return row
+
+  async def run(self, bridge, observer):
+    while True:
+      await asyncio.sleep(.25)
+      try:
+        event = self.sample(bridge,observer,time.monotonic())
+        if event is not None:
+          await bridge.record_event('observation_gap', **event)
+      except (OSError,TypeError,KeyError,ValueError,AttributeError):
+        bridge.log_errors += 1
+
+
+def return_allowance(rows, received):
+  """Bound preference for an available newer frame. Never grant or drop work."""
+  # Three *consecutive* same-session confirmed late commits. Reserve at most
+  # 20 ms extra for the return/commit stages, never add USB pickup twice.
+  costs = []
+  for row in rows:
+    timing = row.get('observer_timing') or {}
+    local = row.get('received_monotonic_s')
+    if (row.get('outcome') != 'accepted' or row.get('transport') != 'websocket'
+        or type(local) not in (float,int) or not 0 <= received-local < .75):
+      return 0.
+    values = (row.get('commit_return_age_ms'), row.get('published_age_ms'), row.get('ingress_age_ms'),
+              row.get('link_and_dispatch_ms'), timing.get('usb_pull_ms'), timing.get('usb_service_ms'))
+    if not all(type(x) in (int,float) and 0 <= x < 200 for x in values):
+      return 0.
+    done, approved, ingress, residual, pull, service = values
+    if not (ingress <= approved <= done and approved > 150 and service <= pull):
+      return 0.
+    # Subtract all USB pull time outside the server from the two-way
+    # residual. This conservative estimate only influences pre-GPU replacement.
+    tail = max(0., residual-(pull-service)) + (approved-ingress)
+    costs.append(min(20., approved-150., tail))
+    if len(costs) == 3:
+      return sorted(costs)[1]
+  return 0.
+
+
 class TrackBridge:
   def __init__(self, root, args):
     self.root, self.args = Path(root), args
@@ -504,6 +608,9 @@ class TrackBridge:
     self.send_slot.set()
     self.last_failure = None
     self.event_lock = asyncio.Lock()
+    self.gaps = ReceiptGaps()
+    self.observer = None
+    self.last_adjusted_receipt = None
     self.event_path = Path(args.output)/'track-events.jsonl' if getattr(args,'output',None) is not None else None
 
   async def record_event(self, kind, **fields):
@@ -540,6 +647,8 @@ class TrackBridge:
       self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=.75), trust_env=False, trace_configs=[trace])
       self.tasks = [asyncio.create_task(self.monitor()), asyncio.create_task(self.send()),
                     asyncio.create_task(self.display_worker())]
+      if self.observer is not None:
+        self.tasks.append(asyncio.create_task(self.gaps.run(self,self.observer)))
     except (OSError, ValueError, TypeError) as exc:
       self.error = str(exc)[:180]
 
@@ -1062,7 +1171,7 @@ class TrackBridge:
       age = reply.get('source_age_ms')
       if type(age) in (int,float) and -5000 <= age <= 60000:
         delivery['source_age_ms'] = age
-      for key in ('handler_ms','source_wait_ms'):
+      for key in ('handler_ms','source_wait_ms','decode_dispatch_ms','refresh_ms','mailbox_wait_ms','stage_ms','validation_ms'):
         value = reply.get(key)
         if type(value) in (int,float) and 0 <= value <= 5000:
           delivery[key] = value
@@ -1074,6 +1183,10 @@ class TrackBridge:
         if accepted and type(published) in (int,float) and 0 <= checked <= published < 200:
           delivery['published_age_ms'] = published
           delivery['remaining_at_publish_ms'] = round(200-published,3)
+          done = reply.get('commit_return_age_ms')
+          if type(done) in (int,float) and published <= done <= 5000:
+            delivery['commit_return_age_ms'] = done
+            delivery['commit_return_ms'] = round(done-published,3)
         timing = delivery.get('observer_timing', {})
         dispatch = timing.get('camera_dispatch_ms')
         local = delivery.get('receive_to_send_ms')
@@ -1105,6 +1218,8 @@ class TrackBridge:
     self.delivery_history.append(delivery)
     if delivery['accepted']:
       self.sent += 1
+      if delivery.get('session_id') == self.remote.get('session_id') and type(delivery.get('source_frame_id')) is int:
+        self.gaps.accepted(delivery['session_id'], now, delivery['source_frame_id'])
     else:
       self.rejected += 1
       self.last_failure = delivery
@@ -1138,13 +1253,15 @@ class TrackBridge:
       return None
     # Estimate both jobs plus the longer of their two waits. This reacts to
     # the current model's actual gaps, not to a static list of model names.
-    costs = []
+    costs, recent = [], []
     for row in reversed(self.delivery_history):
       if (row.get('session_id'), row.get('source_session')) != (arm, session):
         break
       prior = row.get('source_timestamp_ns')
       if type(prior) is not int or not 0 < stamp-prior <= 1_500_000_000:
         break
+      if len(recent) < 3:
+        recent.append(row)
       timing = row.get('observer_timing') or {}
       values = [timing.get(k) for k in ('road_run_ms','detector_run_ms','road_wait_ms','detector_wait_ms')]
       if all(type(v) in (int, float) and 0 <= v < 200 for v in values):
@@ -1155,7 +1272,16 @@ class TrackBridge:
       return None
     # Leave one 20 Hz camera period for delivery and the next model read.
     cost = sorted(costs)[(len(costs)-1)//2]
-    replace_at = received + max(0., 150.-age_floor-cost)/1000
+    delay = max(0., 150.-age_floor-cost)
+    # Without another verified receipt, fall back to the original policy.
+    # No consecutive tightening during a GPU outage, reconnect or saturation.
+    key = (arm,session,recent[0]['source_timestamp_ns'])
+    if delay > 0 and getattr(self,'last_adjusted_receipt',None) != key:
+      extra = return_allowance(recent,received)
+      if extra > 0:
+        self.last_adjusted_receipt = key
+        delay = max(0., delay-extra)
+    replace_at = received + delay/1000
     return session, received, arm, fid, stamp, replace_at
 
   def observe_cadence(self, delivery):
@@ -1222,7 +1348,8 @@ class TrackBridge:
     """Bounded snapshot for a report. Never sort timing data on the send path."""
     def compact(row):
       fields = ('source_frame_id','outcome','reason','transport','source_age_ms','estimated_arrival_ms',
-                'published_age_ms','remaining_at_publish_ms',
+                'published_age_ms','remaining_at_publish_ms','commit_return_age_ms','commit_return_ms',
+                'decode_dispatch_ms','refresh_ms','mailbox_wait_ms','validation_ms','stage_ms',
                 'ingress_age_ms','check_age_ms','link_and_dispatch_ms','receive_to_send_ms','video_age_floor_ms',
                 'source_wait_ms','handler_ms','send_queue_ms','round_trip_ms','receive_gap_ms')
       result = {k:row[k] for k in fields if k in row}
@@ -1239,7 +1366,16 @@ class TrackBridge:
       n = len(values)
       stages[k] = dict(samples=n, p50=values[(n-1)//2], p95=values[(95*n-1)//100], maximum=values[-1])
     counts = {k:sum(row['outcome']==k for row in rows) for k in self.outcomes}
+    application = self.remote.get('application')
+    raw = application.get('observation_supply') if isinstance(application,dict) else None
+    supply = {}
+    if isinstance(raw,dict):
+      for field in ('checks','expired','unavailable','consecutive','longest','longest_span_ms'):
+        value = raw.get(field)
+        if type(value) in (int,float) and 0 <= value < 2**53:
+          supply[field] = value
     return dict(schema=1, samples=len(rows), recent_counts=counts, stages_ms=stages,
+                receipt_gaps=list(self.gaps.history), observation_supply=supply,
                 camera_cadence=input_cadence(self.timing_history), cd210_comparison=self.cd210_comparison(),
                 recent_failures=[compact(row) for row in self.recent_failures],
                 event_log_errors=self.log_errors)
