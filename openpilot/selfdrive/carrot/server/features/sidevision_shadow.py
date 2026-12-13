@@ -37,8 +37,21 @@ class ContextCache:
     self.route = route
     self.epoch = uuid.uuid4().hex
 
-  def add(self, service, mono, valid, value):
+  def capture(self, service, mono, valid, reader):
+    # SubMaster supplies immutable readers backed by the original event. Keep
+    # only bounded references on this loop. Most packets are never requested.
+    if service == 'modelV2':
+      index = {'frameId': int(reader.frameId), 'timestampEof': int(reader.timestampEof)}
+      self.add(service, mono, valid, index, reader=reader)
+    elif service in AUXILIARY:
+      self.add(service, mono, valid, None, reader=reader)
+    else:
+      self.add(service, mono, valid, compact(service, reader))
+
+  def add(self, service, mono, valid, value, *, reader=None):
     item = {'mono':int(mono), 'valid':bool(valid), 'value':value}
+    if reader is not None:
+      item['reader'] = reader
     if service in self.telemetry:target = self.telemetry[service]
     elif service == 'carState':target = self.cars
     elif service == 'liveCalibration':target = self.calibration
@@ -85,9 +98,12 @@ class ContextCache:
     if (len(rpy)!=3 or len(heights)!=1 or not all(math.isfinite(x) and abs(x)<.3 for x in rpy)
         or not math.isfinite(heights[0]) or not .5<=heights[0]<=2.5):
       return {**result,'reason':'invalid_calibration'}
-    model = {k:m['value'][k] for k in (*GROUPS,'action')}
-    model.update({k:m['value'][k] for k in ('sidevisionTrack', 'leadsV3', 'laneLines', 'roadEdges',
-                                          'laneLineProbs', 'roadEdgeStds', 'meta') if k in m['value']})
+    # Resolve only the exact, validated frame and the selected preceding
+    # samples. Never use the latest model as a replacement for a missing one.
+    selected = compact('modelV2', m['reader']) if 'reader' in m else m['value']
+    model = {k:selected[k] for k in (*GROUPS,'action')}
+    model.update({k:selected[k] for k in ('sidevisionTrack', 'leadsV3', 'laneLines', 'roadEdges',
+                                         'laneLineProbs', 'roadEdgeStds', 'meta') if k in selected})
     model.update(mono=m['mono'],timestamp=timestamp)
     result.update(available=True,reason='exact_frame',timestamp_ns=timestamp,
       source_frame_age_ms=(now_ns-timestamp)/1e6,
@@ -103,7 +119,8 @@ class ContextCache:
       if item is not None:
         result['native_telemetry'][name] = {
           'mono_ns':item['mono'], 'valid':item['valid'], 'age_ms':(now_ns-item['mono'])/1e6,
-          'offset_from_camera_ms':(item['mono']-timestamp)/1e6, 'value':item['value'],
+          'offset_from_camera_ms':(item['mono']-timestamp)/1e6,
+          'value':compact(name, item['reader']) if 'reader' in item else item['value'],
           'alignment':'latest published sample at capture; full-rate chronology remains in original rlog',
         }
     return result
@@ -170,13 +187,13 @@ async def collect(app, cache):
         sm = messaging.SubMaster(['carState', *AUXILIARY])
         sources = SourceReader(messaging)
       for service, stamp, valid, value in sources.drain(time.monotonic_ns()):
-        cache.add(service, stamp, valid, compact(service, value))
+        cache.capture(service, stamp, valid, value)
       sm.update(0)
       for service in SERVICES+AUXILIARY:
         if service in SOURCE_SERVICES:
           continue
         if sm.updated[service]:
-          cache.add(service,int(sm.logMonoTime[service]),bool(sm.valid[service]),compact(service,sm[service]))
+          cache.capture(service, sm.logMonoTime[service], sm.valid[service], sm[service])
       cache.polls += 1;cache.error = None
       await asyncio.sleep(.015)
     except asyncio.CancelledError:
@@ -208,7 +225,7 @@ async def context(request):
     fid = int(request.query.get('frame_id','-1'))
     if not -1 <= fid <= 0xffffffff:raise ValueError('invalid_frame_id')
     result = cache.snapshot(fid,time.monotonic_ns())
-    return web.json_response(result,dumps=lambda d:json.dumps(d,allow_nan=False),headers={'Cache-Control':'no-store'})
+    return web.json_response(result,dumps=lambda d:json.dumps(d,allow_nan=False,separators=(',', ':')),headers={'Cache-Control':'no-store'})
   except (ValueError,TypeError,KeyError) as exc:
     return web.json_response({'schema':SCHEMA,'available':False,'reason':str(exc)[:150]},status=400)
 

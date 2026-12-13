@@ -245,6 +245,10 @@ class ApplicationCache:
     result = {'schema': SCHEMA, 'scope': 'control_targets', 'physical_effect_attributed': False}
     for axis in ('lateral', 'longitudinal'):
       mono, valid, value = self.samples.get(axis, (0, False, {}))
+      # The collector and status_data share a single loop. Serialize only
+      # the newest immutable cereal reader at poll time, not every control tick.
+      if not isinstance(value, dict):
+        value = value.to_dict()
       stamp = value.get('sampleMonoTime', 0)
       fresh = valid and value.get('formatVersion') == 1 and value.get('valid') is True and 0 < stamp <= mono <= now_ns and now_ns - stamp <= FRESH_NS
       result[axis] = {

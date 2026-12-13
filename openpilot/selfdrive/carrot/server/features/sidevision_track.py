@@ -96,7 +96,7 @@ async def collect(ingress):
             ingress.automatic.add(service, sm.logMonoTime[service], received_ns, sm.valid[service], sm.alive[service], values)
           if service in ('controlsState', 'longitudinalPlan'):
             ingress.application.add('lateral' if service == 'controlsState' else 'longitudinal',
-                                    sm.logMonoTime[service], sm.valid[service], value.sidevisionApplication.to_dict())
+                                    sm.logMonoTime[service], sm.valid[service], value.sidevisionApplication)
             continue
           elif service == 'carState':
             values = {key:float(getattr(value,key)) for key in ('vEgo', 'aEgo', 'steeringAngleDeg')}
@@ -380,7 +380,9 @@ def status_bytes(data):
 
 async def status_data(ingress, device, route):
   now_ns = clock_ns()
-  result = {'armed': False, 'configured': False, 'control_request': False}
+  # Same boot clock as camera EOF. Only a lower bound for post-outage
+  # observations, never a substitute for the ingress freshness checks.
+  result = {'armed': False, 'configured': False, 'control_request': False, 'status_mono_ns': now_ns}
   if getattr(ingress, 'usb_listening', False):
     result['observation_stream'] = OBSERVATION_STREAM
     result['input_timing_version'] = 1
