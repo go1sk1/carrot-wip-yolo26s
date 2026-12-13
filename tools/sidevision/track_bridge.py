@@ -353,11 +353,29 @@ class CommaLog:
         item.update({k:row[k] for k in ('can_valid','timeout','radar_can_error') if type(row.get(k)) is bool})
         if type(row.get('mono_ns')) is int and 0 < row['mono_ns'] < 2**64:
           item['mono_ns'] = row['mono_ns']
-        for field in ('previous_sample_ms','last_healthy_ms','peer_healthy_ms'):
+        for field in ('previous_sample_ms','last_healthy_ms','peer_healthy_ms','radar_car_age_ms','radar_model_age_ms'):
           v = row.get(field)
           if type(v) in (float,int) and 0 <= v <= 10000:
             item[field] = round(v,2)
         can.append(item)
+    rows = value.get('recent_lane_changes')
+    if isinstance(rows,list):
+      lanes = result['recent_lane_changes'] = []
+      for row in rows[-12:]:
+        if not isinstance(row,dict):
+          lanes.clear()
+          continue
+        start, stamp, age = row.get('start_ns'), row.get('mono_ns'), row.get('age_ms')
+        phase, direction, atc = row.get('phase'), row.get('direction'), row.get('atc')
+        if (type(start) is not int or type(stamp) is not int or not 0 < start <= stamp < 2**64
+            or type(age) not in (float,int) or not 0 <= age <= 600000 or type(atc) is not bool
+            or phase not in ('preLaneChange','laneChangeStarting','laneChangeFinishing','off','unknown')
+            or direction not in ('left','right','none') or (lanes and start <= lanes[-1]['mono_ns'])
+            or (atc and (direction == 'none' or phase not in ('laneChangeStarting','laneChangeFinishing')))):
+          # Never let a malformed final row revive an earlier active maneuver.
+          lanes.clear()
+          continue
+        lanes.append(dict(phase=phase,direction=direction,atc=atc,start_ns=start,mono_ns=stamp,age_ms=round(age,1)))
     rows = value.get('recent_pose_faults')
     if isinstance(rows,list):
       faults = result['recent_pose_faults'] = []
@@ -395,6 +413,8 @@ class CommaLog:
           continue
         item = {flag:row.get(flag) is True for flag in ('enabled','disabled','critical','soft_disabling')}
         item['age_ms'] = round(age,1)
+        if type(row.get('mono_ns')) is int and 0 < row['mono_ns'] < 2**64:
+          item['mono_ns'] = row['mono_ns']
         if cls.CODE.fullmatch(str(row.get('alert_type'))):
           item['alert_type'] = row['alert_type']
         history.append(item)
@@ -455,7 +475,8 @@ class CommaLog:
                              fresh=live and src['valid'] and src['fresh'] and elapsed <= (2500 if key=='events' else 750))
       if self.sample.get('history_trimmed'):
         result['history_trimmed'] = True
-      for key in self.HISTORIES:
+      # Keep moving phase timestamps out of the alert-change signature.
+      for key in (*self.HISTORIES, 'recent_lane_changes'):
         result[key] = [dict(row,age_ms=round(row['age_ms']+age,1))
                        for row in self.sample.get(key,[]) if row['age_ms']+age<=600000]
     return result
@@ -524,7 +545,7 @@ class ReceiptGaps:
           row['camera_queue_dropped' if key == 'queue_dropped' else key] = val
     if road.get('source') in ('usb_road','webrtc','waiting'):
       row['camera'] = road['source']
-    if road.get('priority_reason') in ('busy','model_lag','model_drop','model_overruns','comma_cpu',
+    if road.get('priority_reason') in ('busy','model_lag','model_drop','model_overruns','comma_cpu','atc_lane_change','atc_lane_pressure',
                                        'recent_can_faults','recent_events','recent_pose_faults'):
       row['priority'] = road['priority_reason']
     self.history.append(row)

@@ -90,6 +90,34 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(log.snapshot(now)['selfdrive']['fresh'])
         self.assertNotIn('selfdrive',log.snapshot(now+601))
 
+    def test_lane_history_and_radar_input_ages_reach_report_without_text_or_synthetic_atc(self):
+        from .track_bridge import CommaLog
+        log = CommaLog()
+        lane = dict(phase='laneChangeStarting',direction='right',atc=True,start_ns=500,mono_ns=800,
+                    age_ms=50,route='private content')
+        rows = [lane,dict(lane,phase='off',atc=False,direction='none',start_ns=900,mono_ns=900,age_ms=45)]
+        can = dict(source='radarState',age_ms=30,mono_ns=950,valid=False,radar_can_error=True,
+                   radar_car_age_ms=113.42,radar_model_age_ms=4.91,private='private content')
+        passed = dict(age_ms=20,mono_ns=960,alert_type='canError/immediateDisable',disabled=True)
+        raw = dict(comma_status=dict(recent_lane_changes=rows,recent_can_faults=[can],recent_handoffs=[passed]))
+        log.update(raw,10.)
+        log.update({},10.1,TimeoutError())
+        with tempfile.TemporaryDirectory() as folder:
+            data = bundle(Path(folder),dict(comma=dict(status=log.snapshot(10.5))),'c'*32)
+        self.assertNotIn(b'private content',data)
+        status = json.loads(data)['diagnostics']['comma']['status']
+        self.assertEqual([row['atc'] for row in status['recent_lane_changes']],[True,False])
+        self.assertEqual(status['recent_lane_changes'][0]['age_ms'],550.)
+        self.assertEqual(status['recent_handoffs'][0]['mono_ns'],960)
+        fault, = status['recent_can_faults']
+        self.assertEqual((fault['radar_car_age_ms'],fault['radar_model_age_ms']),(113.42,4.91))
+        self.assertFalse(log.snapshot(611.).get('recent_lane_changes'))
+        invalid = dict(can,radar_car_age_ms=True,radar_model_age_ms=-1)
+        clean = log.clean(dict(recent_can_faults=[invalid],recent_lane_changes=[dict(lane,atc=1)]))
+        self.assertNotIn('radar_car_age_ms',clean['recent_can_faults'][0])
+        self.assertNotIn('radar_model_age_ms',clean['recent_can_faults'][0])
+        self.assertFalse(clean.get('recent_lane_changes'))
+
     def test_older_comma_without_health_fields_still_reports_its_link(self):
         from .track_bridge import CommaLog
         log = CommaLog()

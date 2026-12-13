@@ -59,6 +59,7 @@ class RoadFeed:
     # Leave more room during sustained pressure and through a repeated
     # JS-41 burst. No camera time, validity bit or control lease is changed.
     PRIORITY_INTERVAL = .200
+    ATC_PRESSURE_INTERVAL = .300
     FAULT_HOLD = 35.
     FAULT_CODES = ('commIssue/', 'commIssueAvgFreq/', 'locationdTemporaryError/', 'canError/', 'canBusMissing/')
 
@@ -87,6 +88,16 @@ class RoadFeed:
 
     def priority_reason(self, now):
         log = getattr(getattr(self.observer, 'track_bridge', None), 'comma_log', None)
+        reason = self._pressure(now, log)
+        # Only an executing ATC lane change reported by the model, never a
+        # navigation cue, an ordinary blinker or a stale/disconnected poll.
+        if log is not None and getattr(log, 'link', False) and log.last is not None:
+            rows = log.sample.get('recent_lane_changes')
+            if rows and rows[-1]['atc'] and 0 <= now-log.last and rows[-1]['age_ms'] + (now-log.last)*1000 <= 750:
+                return 'atc_lane_pressure' if reason not in (None, 'busy') else 'atc_lane_change'
+        return reason
+
+    def _pressure(self, now, log):
         if log is not None:
             last = getattr(log, 'last', None)
             if last is not None and 0 <= now - last <= self.FAULT_HOLD:
@@ -152,7 +163,10 @@ class RoadFeed:
         if reason == 'busy':
             return max(0., self.BUSY_PULL_INTERVAL - (now - started))
         self.stats['priority_last_reason'] = reason
-        return max(0., self.PRIORITY_INTERVAL - (now - started))
+        return max(0., self._priority_interval(reason) - (now - started))
+
+    def _priority_interval(self, reason):
+        return self.ATC_PRESSURE_INTERVAL if reason == 'atc_lane_pressure' else self.PRIORITY_INTERVAL
 
     def reserve_exposure(self, request_time):
         # When the server is deliberately replacing a picture, an older
@@ -191,10 +205,11 @@ class RoadFeed:
         obj.counts['received'] += 1
         # Standby RTP must not undo the yield by scheduling extra GPU work.
         # The preview remains live and every candidate keeps its own identity.
-        if (self.last_candidate is not None and now - self.last_candidate < self.PRIORITY_INTERVAL - .020
-                and self.priority_reason(now) not in (None, 'busy')):
-            self.stats['priority_preview_only'] += 1
-            return
+        if self.last_candidate is not None and now - self.last_candidate < self.ATC_PRESSURE_INTERVAL - .020:
+            reason = self.priority_reason(now)
+            if reason not in (None, 'busy') and now - self.last_candidate < self._priority_interval(reason) - .020:
+                self.stats['priority_preview_only'] += 1
+                return
         self.last_candidate = now
         if obj.frame_queue.full():
             obj.frame_queue.get_nowait()

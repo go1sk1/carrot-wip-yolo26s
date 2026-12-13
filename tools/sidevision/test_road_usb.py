@@ -100,6 +100,41 @@ class RoadTransportTests(unittest.TestCase):
         self.assertEqual(feed.pull_delay(24.,24.04),0.)
         self.assertFalse(obj.counts['received'])
 
+    def test_only_confirmed_live_atc_changes_pace_optional_capture(self):
+        from .track_bridge import CommaLog
+        obj = observer()
+        log = CommaLog()
+        obj.track_bridge = SimpleNamespace(comma_log=log)
+        feed = road_usb.RoadFeed(obj, 'viewer', 'a'*32)
+        def update(now, **changes):
+            row = dict(start_ns=200,mono_ns=240,age_ms=30,phase='laneChangeStarting',direction='right',atc=True)
+            row.update(changes)
+            log.update({'comma_status':{'recent_lane_changes':[row]}},now)
+        for change in (dict(atc=False), dict(atc=1), dict(phase='preLaneChange'), dict(direction='none'),
+                       dict(phase='off'), dict(start_ns=241), dict(age_ms=-1), dict(phase='unknown')):
+            update(10.,**change)
+            self.assertEqual(feed.pull_delay(10.,10.04),0.)
+        update(11.)
+        self.assertAlmostEqual(feed.pull_delay(11.,11.04),.16)
+        self.assertEqual(feed.stats['priority_reason'],'atc_lane_change')
+        # Stale, disconnected and replaced states never extend the pacing.
+        self.assertEqual(feed.pull_delay(11.7,11.73),0.)
+        update(12.)
+        log.update({},12.01,TimeoutError())
+        self.assertEqual(feed.pull_delay(12.,12.04),0.)
+        update(13.,direction='left',phase='laneChangeFinishing')
+        log.cores.add(dict(device_mono_ns=700,comma_cpu_per_core_percent=[98,100,100,100,85,52,89,42]),13.)
+        self.assertAlmostEqual(feed.pull_delay(13.,13.04),.26)
+        self.assertEqual(feed.stats['priority_reason'],'atc_lane_pressure')
+        feed.publish('a',13.05,1)
+        feed.publish('b',13.26,2)
+        self.assertEqual(obj.frame_queue.get_nowait(),('a',13.05,'viewer',1))
+        self.assertEqual(obj.offer_camera_preview.call_count,2)
+        update(13.27,phase='off',atc=False,direction='none')
+        self.assertAlmostEqual(feed.pull_delay(13.27,13.31),.16)
+        self.assertEqual(feed.stats['priority_reason'],'comma_cpu')
+        self.assertEqual(feed.pull_delay(15.,15.04),0.)
+
     def test_model_stress_and_standby_do_not_reuse_frames(self):
         obj = observer()
         feed = road_usb.RoadFeed(obj,'viewer','a'*32)
