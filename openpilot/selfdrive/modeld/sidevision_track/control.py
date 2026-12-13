@@ -1,12 +1,13 @@
 """Final planner/controller consumers, before the existing vehicle/Panda limits."""
 from .application import ApplicationMetrics
-from .runtime import MAX_AGE_NS, MAX_DECEL, curvature_delta_limit, curve_acceleration_limit, driver_override, finite, turn_block_reason, turn_steering_speed_ok
+from .runtime import (MAX_AGE_NS, MAX_DECEL, SteeringSample, brake_steering_available, curvature_delta_limit,
+                      curve_acceleration_limit, driver_override, finite, turn_block_reason, turn_steering_speed_ok)
 from .strength import response_scale
 
 
-def allowed(model, cs, now_ns, *, steering, active, healthy):
+def allowed(model, cs, now_ns, *, steering, active, healthy, brake_lateral=False):
   track = model.sidevisionTrack
-  return (active and healthy and track.active and not driver_override(cs, steering=steering)
+  return (active and healthy and track.active and not driver_override(cs, steering=steering, brake_lateral=brake_lateral)
           and str(cs.gearShifter) in ('drive', 'low', 'sport', 'eco') and finite(cs.vEgo) and cs.vEgo >= 0.
           and track.sourceTimestampNs <= model.timestampEof <= now_ns
           and 0 <= now_ns-track.sourceTimestampNs <= MAX_AGE_NS
@@ -17,10 +18,37 @@ class LateralAssist:
   def __init__(self):
     self.delta = 0.
     self.application = ApplicationMetrics('lateral')
+    self.previous_steering = None
 
-  def apply(self, native, model, cs, now_ns, *, active, healthy, dt):
+  def brake_continuation(self, sm, cs, model, now_ns):
+    # Called only while the vehicle's independent lateral controller remains active.
+    last = self.previous_steering
     track = model.sidevisionTrack
-    if (not allowed(model, cs, now_ns, steering=True, active=active, healthy=healthy) or not track.lateralActive
+    if not (last and brake_steering_available(cs) and last.current(track.sessionId, now_ns, model.action.desiredCurvature)
+            and last.delta * track.curvatureDelta > 0. and sm.all_checks(['onroadEvents'])):
+      return False
+    pedal = False
+    for event in sm['onroadEvents']:
+      if event.immediateDisable or event.softDisable or event.overrideLateral:
+        return False
+      if str(event.name) == 'pedalPressed':
+        pedal = event.userDisable
+      elif event.userDisable or event.noEntry:
+        return False
+    return pedal or sm['selfdriveState'].active
+
+  def remember_target(self, model, now_ns, before, after):
+    # Only actual post-limit changes may continue. No readback from diagnostics.
+    self.previous_steering = None
+    delta = after - before
+    track = model.sidevisionTrack
+    if self.delta * delta > 0. and abs(delta) > 1e-15 and track.sessionId:
+      expiry = min(track.validUntilNs, track.guidanceExpiryNs or track.validUntilNs)
+      self.previous_steering = SteeringSample(track.sessionId, now_ns, expiry, before, delta)
+
+  def apply(self, native, model, cs, now_ns, *, active, healthy, dt, brake_lateral=False):
+    track = model.sidevisionTrack
+    if (not allowed(model, cs, now_ns, steering=True, active=active, healthy=healthy, brake_lateral=brake_lateral) or not track.lateralActive
         or not finite(native) or not finite(model.action.desiredCurvature) or not finite(track.curvatureDelta)
         or turn_block_reason(model, cs, now_ns, native, steering=True)
         or not 0 < dt <= .1 or native * model.action.desiredCurvature <= 0):
@@ -28,6 +56,12 @@ class LateralAssist:
       return native
     speed = max(2.5, cs.vEgo)
     limit = min(curvature_delta_limit(speed, model.action.desiredCurvature), .25*abs(native))
+    if cs.brakePressed:
+      last = self.previous_steering
+      if not (last and last.current(track.sessionId, now_ns, native) and last.delta * track.curvatureDelta > 0.):
+        self.delta = 0.
+        return native
+      limit = min(limit, abs(last.delta))
     target = max(-limit, min(limit, track.curvatureDelta))
     step = .3 * dt / speed / speed
     # Never slow the withdrawal of a correction or change how a reversal is handled.
@@ -40,16 +74,16 @@ class LateralAssist:
 class LongitudinalAssist:
   def __init__(self):
     self.previous = None
-    self.last_gas_ns = 0
+    self.last_override_ns = 0
     self.application = ApplicationMetrics('longitudinal')
 
   def apply(self, native, model, cs, now_ns, *, active, healthy, dt):
     track = model.sidevisionTrack
-    if cs.gasPressed:
-      self.last_gas_ns = now_ns
-    # A brief pedal press may fit between model cycles. Never resume braking from the old frame.
+    if driver_override(cs, steering=False):
+      self.last_override_ns = now_ns
+    # Never resume a speed correction from a pre-intervention frame.
     using = (allowed(model, cs, now_ns, steering=False, active=active, healthy=healthy)
-             and track.longitudinalActive and track.sourceTimestampNs > self.last_gas_ns
+             and track.longitudinalActive and track.sourceTimestampNs > self.last_override_ns
              and finite(native) and finite(cs.aEgo) and finite(track.accelerationLimit)
              and -MAX_DECEL <= track.accelerationLimit <= 0 and 0 < dt <= .1)
     limit = track.accelerationLimit

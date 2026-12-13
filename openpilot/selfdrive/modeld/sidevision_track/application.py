@@ -23,7 +23,8 @@ class ApplicationMetrics:
     self.count = self.active_count = 0
     self.value = {}
 
-  def capture(self, model, cs, now_ns, *, before, after, requested_active, requested_value, active, healthy, dt, unavailable_reason='native_control_inactive'):
+  def capture(self, model, cs, now_ns, *, before, after, requested_active, requested_value, active, healthy, dt,
+              unavailable_reason='native_control_inactive', brake_lateral=False):
     track = model.sidevisionTrack
     request_reason = (str(track.lateralReason) if self.axis == 'lateral' else '') or str(track.reason)
     session = str(track.sessionId)
@@ -61,7 +62,7 @@ class ApplicationMetrics:
       reason = unavailable_reason
     elif not healthy:
       reason = 'source_checks_failed'
-    elif driver_override(cs, steering=self.axis == 'lateral'):
+    elif driver_override(cs, steering=self.axis == 'lateral', brake_lateral=brake_lateral):
       reason = 'driver_override'
     elif not requested_active:
       reason = request_reason or 'no_request'

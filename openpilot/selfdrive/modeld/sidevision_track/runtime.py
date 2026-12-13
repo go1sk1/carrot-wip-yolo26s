@@ -1,5 +1,6 @@
 """Small local files shared by the web ingress, modeld and the track-session CLI."""
 from collections import OrderedDict
+from dataclasses import dataclass
 import hashlib
 import json
 import math
@@ -87,9 +88,31 @@ def finite(value):
   return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def driver_override(cs, *, steering):
-  """The accelerator overrides speed only. Braking or steering revokes both assists."""
-  return cs.brakePressed or cs.steeringPressed or (not steering and cs.gasPressed)
+@dataclass(frozen=True, slots=True)
+class SteeringSample:
+  session: str
+  mono_ns: int
+  expiry_ns: int
+  curvature: float
+  delta: float
+
+  def current(self, session, now_ns, curvature):
+    return (self.session == session and self.mono_ns <= now_ns < self.expiry_ns
+            and self.curvature * curvature > 0.)
+
+
+def brake_steering_available(cs):
+  """Vehicle eligibility only. Both consumers also need independent lateral authority and continuity."""
+  return (cs.brakePressed and not cs.gasPressed and not cs.steeringPressed and cs.latEnabled
+          and cs.canValid and not cs.canTimeout and not cs.vehicleSensorsInvalid
+          and not cs.standstill and finite(cs.vEgo) and cs.vEgo > 0. and str(cs.gearShifter) == 'drive'
+          and not (cs.parkingBrake or cs.brakeHoldActive or cs.cruiseCancelState or cs.stockAeb or cs.espActive
+                   or cs.steerFaultTemporary or cs.steerFaultPermanent or cs.invalidLkasSetting or cs.lowSpeedAlert))
+
+
+def driver_override(cs, *, steering, brake_lateral=False):
+  return (cs.steeringPressed or (cs.gasPressed and not steering)
+          or (cs.brakePressed and not (steering and brake_lateral and brake_steering_available(cs))))
 
 
 def turn_steering_speed_ok(speed):

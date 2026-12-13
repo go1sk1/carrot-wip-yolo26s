@@ -84,7 +84,7 @@ def scene(kind, curve, sensor, drift, frame, stamp):
 
 
 def sample(setup, i, *, sign=-1, mode='atc', kind='left', drift=None, curve=None, sensor='ox03c10',
-           route=44, speed=5., fault='', y=None, interval_ms=70, age_ms=100, gas=False, long_active=True):
+           route=44, speed=5., fault='', y=None, interval_ms=70, age_ms=100, gas=False, long_active=True, braking=False):
   ingress, hook, _ = setup
   curve = sign*.012 if curve is None else curve
   stamp, fid = BASE + i*interval_ms*1_000_000, 100+i
@@ -110,6 +110,12 @@ def sample(setup, i, *, sign=-1, mode='atc', kind='left', drift=None, curve=None
   sm['carState'].gasPressed = gas
   sm['carControl'].longActive = long_active
   opts = {}
+  if braking:
+    cs = sm['carState']
+    cs.brakePressed = cs.latEnabled = cs.canValid = True
+    sm['selfdriveState'].active = sm['selfdriveState'].enabled = False
+    sm['onroadEvents'] = [log.OnroadEvent.new_message(name='pedalPressed', userDisable=True, noEntry=True)]
+    opts['always_lateral'] = True
   direction = 'left' if sign < 0 else 'right'
   if 'atc' in mode:
     model.meta.desire = 'turnLeft' if sign < 0 else 'turnRight'

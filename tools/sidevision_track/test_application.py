@@ -96,6 +96,7 @@ def lateral_pipeline():
     'MAX_LATERAL_ACCEL_NO_ROLL': 3.0,
     'MAX_LATERAL_ACCEL_NO_ROLL_LOW_SPEED': 4.5,
     'DT_CTRL': 0.01,
+    'lateral_enabled': False,
   }
   exec(compile(ast.Module(body=nodes, type_ignores=[]), str(helper), 'exec'), ns)
   return compile(ast.Module(body=method.body[first : last + 1], type_ignores=[]), str(file), 'exec'), ns

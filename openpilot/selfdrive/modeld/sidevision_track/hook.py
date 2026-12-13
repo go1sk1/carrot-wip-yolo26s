@@ -3,7 +3,7 @@ from pathlib import Path
 
 from .guidance import resolve_guidance
 from .policy import Decision, TrackPolicy
-from .runtime import CONFIG, RUNTIME, armed, clock_ns, config_id, configuration, driver_override, read_json
+from .runtime import CONFIG, RUNTIME, SteeringSample, armed, brake_steering_available, clock_ns, config_id, configuration, driver_override, read_json
 from .strength import DEFAULTS, levels
 
 
@@ -15,9 +15,10 @@ class TrackHook:
     except OSError:
       self.boot_id = ''
     self.policy = TrackPolicy()
+    self.previous_steering = None
     self.config, self.next_refresh = None, 0
 
-  def update(self, model, sm, model_valid, now_ns=None, *, runner=None, inputs=None, map_input=None, atc_active=False):
+  def update(self, model, sm, model_valid, now_ns=None, *, runner=None, inputs=None, map_input=None, atc_active=False, always_lateral=False):
     now_ns = clock_ns() if now_ns is None else now_ns
     decision, expiry, session_id = Decision(reason='not_configured'), 0, ''
     guidance_expiry = 0
@@ -48,17 +49,30 @@ class TrackHook:
                  and all(sm.valid[k] and sm.alive[k] and 0 <= now_ns-sm.logMonoTime[k] < 300_000_000 for k in services))
       cs, cc = sm['carState'], sm['carControl']
       guidance = resolve_guidance(sm, model.meta, now_ns, runner=runner, inputs=inputs, map_input=map_input, atc_active=atc_active)
-      decision = self.policy.update(packet, {'valid': healthy, 'engaged': sm['selfdriveState'].active,
+      # The brake cannot start an assist or borrow another session's steering.
+      previous = self.previous_steering
+      brake_lateral = (always_lateral and cc.latActive and brake_steering_available(cs)
+                       and previous is not None and previous.current(session_id, now_ns, model.action.desiredCurvature))
+      decision = self.policy.update(packet, {'valid': healthy, 'engaged': sm['selfdriveState'].active or brake_lateral,
         'guidance': guidance, 'position': model.position,
-        'override': driver_override(cs, steering=True), 'speed': cs.vEgo, 'gear': str(cs.gearShifter),
+        'override': driver_override(cs, steering=True, brake_lateral=brake_lateral), 'speed': cs.vEgo, 'gear': str(cs.gearShifter),
         'lateral_active': cc.latActive, 'curvature': model.action.desiredCurvature,
         # carControl can lag the pedal. Drop cut-in history and curve speed without losing the visual path.
         'longitudinal_active': cc.longActive and not driver_override(cs, steering=False),
         'lane_change': str(model.meta.laneChangeState) != 'off', 'model_timestamp_ns': model.timestampEof}, now_ns)
+      if brake_lateral and decision.curvature_delta:
+        if decision.curvature_delta * previous.delta <= 0.:
+          decision = Decision(reason='driver_override')
+        elif abs(decision.curvature_delta) > abs(previous.delta):
+          decision.curvature_delta = previous.delta
       guidance_expiry = guidance.expires_ns or 0
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
       self.policy.reset()
       decision = Decision(reason=missing_reason if isinstance(exc, FileNotFoundError) else str(exc)[:100])
+    self.previous_steering = None
+    if decision.curvature_delta:
+      self.previous_steering = SteeringSample(session_id, now_ns, min(expiry, guidance_expiry or expiry),
+                                              model.action.desiredCurvature, decision.curvature_delta)
     track = model.sidevisionTrack
     track.sessionId = session_id
     track.steeringStrength, track.curveStrength, track.cutinStrength = strength['steering'], strength['curve'], strength['cutin']

@@ -155,6 +155,87 @@ def test_gas_keeps_only_engaged_sidevision_steering_with_always_lateral(sign):
   assert control.sidevision_track.delta == 0.
 
 
+@pytest.mark.parametrize('sign', [-1, 1])
+@pytest.mark.parametrize('stop', ['none', 'hand', 'stale_events', 'fault', 'cancel', 'hold', 'esp', 'stopped',
+                                  'no_authority', 'opposite', 'session', 'expired', 'release', 'no_pedal_event', 'both_pedals',
+                                  'pcm', 'soft', 'override', 'aeb', 'no_can', 'sensor', 'no_lateral'])
+def test_brake_can_only_continue_an_existing_bounded_lateral_target(sign, stop):
+  control, step = control_fixture()
+  sm = control.sm
+  sm['selfdriveState'].active = sm['selfdriveState'].enabled = True
+  step()
+  model = sm['modelV2']
+  cs = sm['carState']
+  model.timestampEof = TRACK_NOW-50_000_000
+  model.action.desiredCurvature = control.desired_curvature = sign*.005
+  model.sidevisionTrack = {
+    'active': True, 'lateralActive': True, 'sessionId': 'session-a', 'curvatureDelta': sign*.0002,
+    'sourceTimestampNs': TRACK_NOW-100_000_000, 'decisionMonoTime': TRACK_NOW-1, 'validUntilNs': TRACK_NOW+100_000_000,
+  }
+  step()
+  before = control.sidevision_track.application.value
+  assert before['applied'] and sign*before['deltaValue'] > 0.
+  cs.brakePressed = True
+  sm['selfdriveState'].active = sm['selfdriveState'].enabled = False
+  sm['onroadEvents'] = [log.OnroadEvent.new_message(name='pedalPressed', userDisable=True, noEntry=True)]
+  model.sidevisionTrack.curvatureDelta *= 2.
+  if stop == 'hand':
+    cs.steeringPressed = True
+  elif stop == 'stale_events':
+    sm.alive['onroadEvents'] = False
+  elif stop == 'fault':
+    sm['onroadEvents'].append(log.OnroadEvent.new_message(name='canError', immediateDisable=True))
+  elif stop == 'pcm':
+    sm['onroadEvents'].append(log.OnroadEvent.new_message(name='pcmDisable', userDisable=True))
+  elif stop == 'soft':
+    sm['onroadEvents'].append(log.OnroadEvent.new_message(name='overheat', softDisable=True))
+  elif stop == 'override':
+    sm['onroadEvents'].append(log.OnroadEvent.new_message(name='steerOverride', overrideLateral=True))
+  elif stop == 'aeb':
+    cs.stockAeb = True
+  elif stop == 'no_can':
+    cs.canValid = False
+  elif stop == 'sensor':
+    cs.vehicleSensorsInvalid = True
+  elif stop == 'no_lateral':
+    cs.latEnabled = False
+  elif stop == 'cancel':
+    cs.cruiseCancelState = True
+  elif stop == 'hold':
+    cs.brakeHoldActive = True
+  elif stop == 'esp':
+    cs.espActive = True
+  elif stop == 'stopped':
+    cs.standstill = True
+  elif stop == 'no_authority':
+    control.params.get_bool = lambda _: False
+  elif stop == 'opposite':
+    model.sidevisionTrack.curvatureDelta *= -1.
+  elif stop == 'session':
+    model.sidevisionTrack.sessionId = 'new-session'
+  elif stop == 'expired':
+    model.sidevisionTrack.validUntilNs = TRACK_NOW
+  elif stop == 'release':
+    cs.brakePressed = False
+  elif stop == 'no_pedal_event':
+    sm['onroadEvents'] = []
+  elif stop == 'both_pedals':
+    cs.gasPressed = True
+  cc, _ = step()
+  after = control.sidevision_track.application.value
+  assert not cc.enabled and not cc.longActive
+  if stop == 'none':
+    assert cc.latActive and after['applied']
+    assert 0. < sign*after['deltaValue'] <= abs(before['deltaValue'])+1e-12
+    cs.steeringPressed = True
+    step()
+    cs.steeringPressed = False
+    step()
+    assert not control.sidevision_track.application.value['applied']
+  else:
+    assert not after['applied'] and control.sidevision_track.delta == 0.
+
+
 def test_normal_torque_reset_preserves_existing_integral_and_nn_history():
   control, _ = control_fixture()
   from collections import deque

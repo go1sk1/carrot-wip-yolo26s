@@ -22,6 +22,7 @@ from openpilot.selfdrive.controls.lib.desire_lib.constants import (
 )
 from openpilot.selfdrive.controls.lib.desire_lib.side_state import SideState
 from openpilot.selfdrive.controls.lib.desire_lib.atc_gap import target_front_clear
+from openpilot.selfdrive.controls.lib.desire_lib.atc_turn import AtcTurnExit
 from openpilot.selfdrive.controls.lib.desire_lib.maneuver_classifier import classify_maneuver_type
 from openpilot.selfdrive.controls.lib.desire_lib.lever import LEVER_REQUEST_WAIT_S, LaneCrossing, LeverForcedTurn, LeverRequestWait, lever_maneuver
 
@@ -86,6 +87,7 @@ class DesireHelper:
     self.turn_desire_state = False
     self.desire_disable_count = 0
     self.turn_disable_count = 0
+    self.atc_turn_exit = AtcTurnExit()
 
     # per-side states
     self.left = SideState("left")
@@ -199,15 +201,10 @@ class DesireHelper:
 
   def _check_desire_state(self, modeldata, carstate, maneuver_type):
     desire_state = modeldata.meta.desireState
-    orientation_rate = abs(modeldata.orientationRate.z[5])
-    orientation_rate_future = abs(modeldata.orientationRate.z[15])
-
     self.turn_desire_state = (desire_state[1] + desire_state[2]) > 0.1
-
-    if maneuver_type == "turn" and abs(carstate.steeringAngleDeg) > 80 and orientation_rate_future < orientation_rate:
-      self.turn_disable_count = int(10.0 / DT_MDL)
-    else:
-      self.turn_disable_count = max(0, self.turn_disable_count - 1)
+    yaw = modeldata.orientationRate.z
+    self.turn_disable_count = self.atc_turn_exit.remaining(
+      self.turn_disable_count, maneuver_type == "turn", carstate.steeringAngleDeg, yaw[5], yaw[15])
 
   # ─────────────────────────────────────────────
   # blinkers/ATC (원본 로직 유지, side 계산은 별개)
@@ -613,9 +610,6 @@ class DesireHelper:
       self.next_lane_change = False
       self.desireLog = "TRAILER:MANEUVER_BLOCKED"
 
-    # desire state from model
-    self._check_desire_state(modeldata, carstate, self.maneuver_type)
-
     # blinkers
     driver_input_valid = not self.kick_supported or indicator_valid and carstate.canValid
     driver_st, driver_changed, driver_enabled = self._update_driver_blinker(carstate, valid=driver_input_valid)
@@ -623,6 +617,16 @@ class DesireHelper:
     stalk_press = (physical_stalk_press if self.kick_supported and getattr(carstate, 'turnSignalDriverValid', False)
                    else self.boundary_indicator.filter_lamp(physical_stalk_press))
     lever = getattr(carstate, "blinkerLever", 0)
+
+    # Check the current driver's input before using the last cycle's ATC ownership.
+    signal_id = self.auto_signal_request_id if self.tesla_auto_signals and self.auto_turn_journey.direction else 0
+    self.atc_turn_exit.observe(carstate, carrotMan, signal_id,
+      atc_valid and lateral_active and self.maneuver_type == "turn" and self.atc_active == 1 and self.atc_type == carrotMan.atcType
+      and (self.turn_direction != TurnDirection.none or self.turn_disable_count > 0) and not self.lever_turn
+      and self.lane_change_state == LaneChangeState.off and not (driver_st or driver_changed or physical_stalk_press or lever)
+      and not self.carrot_lane_change_count and not self._auto_app_direction and not self.desire_disable_count)
+    self._check_desire_state(modeldata, carstate, self.maneuver_type)
+
     forced_turn = self.lever_forced_turn.update(lever, getattr(carstate, "blinkerLamp", 0))
     if self.lever_wait.update(self.laneChangeLeverWait, stalk_press, lever, driver_st, self.lane_change_state,
                               self.laneChangeDelay):
