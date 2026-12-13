@@ -8,8 +8,7 @@ from openpilot.selfdrive.carrot.deceleration_source import (
   external_navigation_connected,
   format_vehicle_navi_junction,
 )
-from openpilot.selfdrive.modeld.sidevision_track.notice import CutinDisplay, hud_notice
-from openpilot.selfdrive.modeld.sidevision_track.runtime import clock_ns
+from openpilot.selfdrive.ui.onroad.sidevision_hud import SidevisionHud
 from openpilot.selfdrive.ui.onroad.exp_button import ExpButton
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.hardware.usbgpu import usbgpu_badge_state
@@ -184,7 +183,7 @@ class HudRenderer(Widget):
     self._font_bold = gui_app.font(FontWeight.BOLD)
     self._font_medium = gui_app.font(FontWeight.MEDIUM)
     self._font_display = gui_app.font(FontWeight.DISPLAY)
-    self._cutin_display = CutinDisplay()
+    self._sidevision = SidevisionHud()
 
     self._exp_button = ExpButton(UI_CONFIG.button_size, UI_CONFIG.wheel_icon_size)
 
@@ -319,31 +318,13 @@ class HudRenderer(Widget):
     button_x = rect.x + rect.width - UI_CONFIG.border_size - UI_CONFIG.button_size
     button_y = rect.y + UI_CONFIG.border_size
     self._exp_button.render(rl.Rectangle(button_x, button_y, UI_CONFIG.button_size, UI_CONFIG.button_size))
-    self._draw_yolo_notice(rect, button_x)
     self._draw_cruise_speed_animation(rect)
     from openpilot.common.indicator_display import draw as draw_indicator
     badge_width = min(500, rect.width * .62)
     draw_indicator(rect.x + (rect.width-badge_width)/2, rect.y+rect.height*.16,
                    badge_width, self._font_display, 26 if rect.width > 1200 else 19)
 
-  def _draw_yolo_notice(self, rect: rl.Rectangle, button_x: float) -> None:
-    now = clock_ns()
-    notice = hud_notice(ui_state.sm, now)
-    if notice is None and not self._cutin_display.detected(now):
-      return
-    # Right aligned below the link badge, clear of the mode button. The alert
-    # layer renders after the HUD and retains priority over this notification.
-    text = notice['label'] if notice else '끼어들기 감지'
-    detection = text == '끼어들기 감지'
-    accent = rl.Color(255, 216, 125, 255) if detection else rl.Color(118, 255, 195, 255)
-    fill = rl.Color(50, 32, 5, 244) if detection else rl.Color(3, 47, 38, 244)
-    size = 40 if rect.width > 1200 else 30
-    extent = measure_text_cached(self._font_display, text, size)
-    width = extent.x + 40
-    badge = rl.Rectangle(button_x - 24 - width, rect.y + 100, width, extent.y + 24)
-    rl.draw_rectangle_rounded(badge, .55, 8, fill)
-    rl.draw_rectangle_rounded_lines_ex(badge, .55, 8, 3, accent)
-    rl.draw_text_ex(self._font_display, text, rl.Vector2(badge.x + 20, badge.y + 12), size, 0, accent)
+    self._sidevision.draw(ui_state.sm, rect, self._font_display, button_x - 24)
 
   def _paint(self, rect: rl.Rectangle) -> None:
 

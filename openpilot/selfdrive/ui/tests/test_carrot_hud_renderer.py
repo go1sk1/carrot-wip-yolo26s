@@ -604,6 +604,7 @@ def test_render_keeps_sampling_and_interactions_live(hud_module, monkeypatch, re
   calls = []
 
   renderer._exp_button = SimpleNamespace(render=lambda rect: calls.append("button"))
+  renderer._sidevision = SimpleNamespace(draw=lambda *args: calls.append("sidevision"))
   renderer._plot_renderer = SimpleNamespace(
     update=lambda mode: calls.append(("sample", mode)),
     paint=lambda rect, font: calls.append("plot"),
@@ -624,7 +625,7 @@ def test_render_keeps_sampling_and_interactions_live(hud_module, monkeypatch, re
     "date",
     "tpms",
     "egpu",
-  ]) + ["button", "animation"]
+  ]) + ["button", "animation", "sidevision"]
 
 
 def test_vehicle_navigation_profile_does_not_force_speed_with_cruise_off(hud_module):

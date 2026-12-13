@@ -1,5 +1,6 @@
 """A short target change remains visible across polls, not across sessions."""
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +9,7 @@ from test_application import BASE, capture, inputs
 from openpilot.cereal import log
 from openpilot.selfdrive.modeld.sidevision_track.application import ApplicationCache, ApplicationMetrics
 from openpilot.selfdrive.modeld.sidevision_track.notice import HOLD_NS, hud_notice, target_notice
+from openpilot.selfdrive.ui.onroad import sidevision_hud
 
 NOW = BASE + 100_000_000
 
@@ -74,3 +76,52 @@ def test_expiry_and_session_identity():
   assert target_notice(NOW+20_000_000, None, SimpleNamespace(**lon.value)) is None
   assert lon.value['lastAppliedMonoTime'] == 0
   assert target_notice(NOW, SimpleNamespace(formatVersion=1), None) is None
+
+
+def test_detection_and_steering_have_independent_expiry():
+  model, cs = inputs()
+  lat, lon = ApplicationMetrics('lateral'), ApplicationMetrics('longitudinal')
+  capture(lon, model, cs, NOW, -.3, -.3)
+  capture(lat, model, cs, NOW)
+  notice = target_notice(NOW, SimpleNamespace(**lat.value), SimpleNamespace(**lon.value))
+  assert notice['label'] == 'YOLO 조향 반영'
+  assert notice['cutin_age_ms'] == 50
+  for later, expected in [(NOW + HOLD_NS - 51_000_000, True), (NOW + HOLD_NS - 50_000_000, False)]:
+    for metrics in (lat, lon):
+      metrics.capture(model, cs, later, before=.5, after=.5, requested_active=False, requested_value=0.,
+                      active=True, healthy=True, dt=.01)
+    notice = target_notice(later, SimpleNamespace(**lat.value), SimpleNamespace(**lon.value))
+    assert notice['label'] == 'YOLO 조향 반영'
+    assert ('cutin_age_ms' in notice) is expected
+
+
+@pytest.mark.parametrize('width,height,compact', [(2100, 1020, False), (1400, 900, False), (760, 480, True), (470, 400, True)])
+def test_render_both_labels_with_live_file_on_both_layouts(tmp_path, monkeypatch, width, height, compact):
+  hud = sidevision_hud.SidevisionHud()
+  marker = hud.cutin.path = tmp_path/'display-cutin.json'
+  marker.write_text(str(NOW))
+  monkeypatch.setattr(sidevision_hud, 'clock_ns', lambda: NOW)
+  notice = {'label': 'YOLO 조향·가속 완화 반영'}
+  monkeypatch.setattr(sidevision_hud, 'hud_notice', lambda *_: notice)
+  boxes, labels = [], []
+  def rectangle(x, y, w, h):
+    return SimpleNamespace(x=x, y=y, width=w, height=h)
+  def measure(_font, text, size):
+    return SimpleNamespace(x=len(text)*size*1.2, y=size*1.2)
+  rl = SimpleNamespace(Rectangle=rectangle, Vector2=lambda x, y: (x, y), Color=lambda *rgba: rgba,
+                       draw_rectangle_rounded=lambda box, *_: boxes.append(box),
+                       draw_rectangle_rounded_lines_ex=lambda *_: None,
+                       draw_text_ex=lambda _, text, pos, size, spacing, color: labels.append((text, color)))
+  monkeypatch.setitem(sys.modules, 'pyray', rl)
+  monkeypatch.setitem(sys.modules, 'openpilot.system.ui.lib.text_measure', SimpleNamespace(measure_text_cached=measure))
+  right = width - (24 if compact else 246)
+  hud.draw(None, rectangle(0, 0, width, height), None, right, compact=compact)
+  assert [s for s, _ in labels] == [notice['label'], '끼어들기 감지']
+  assert labels[0][1] != labels[1][1]
+  assert all(0 <= b.x and b.x + b.width <= right + .001 and b.y + b.height <= height for b in boxes)
+  assert boxes[0].y + boxes[0].height < boxes[1].y
+  notice = {'label': '끼어들기 감속 반영'}
+  assert hud.labels(None, NOW) == ('끼어들기 감속 반영',)
+  notice = None
+  assert hud.labels(None, NOW) == ('끼어들기 감지',)
+  assert hud.labels(None, NOW + HOLD_NS) == ()

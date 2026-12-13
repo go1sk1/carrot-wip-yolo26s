@@ -36,7 +36,7 @@ def target_notice(now, lateral, longitudinal):
               and 0 < lat.lastAppliedSourceNs <= min(steer, speed))
   if speed and kind == 'cutin_brake' and (together or speed >= steer):
     label = '끼어들기 감속 반영'
-  elif detection > stamp:
+  elif detection and not stamp:
     label, stamp = '끼어들기 감지', detection
   elif together:
     label = 'YOLO 조향·' + LONG_LABELS[kind] + ' 반영'
@@ -46,7 +46,12 @@ def target_notice(now, lateral, longitudinal):
     label = 'YOLO ' + LONG_LABELS[kind] + ' 반영'
   else:
     return None
-  return {'session_id': session, 'label': label, 'age_ms': (now - stamp) / 1e6}
+  notice = {'session_id': session, 'label': label, 'age_ms': (now - stamp) / 1e6}
+  # Independent lifetimes: steering can keep changing throughout a cut-in.
+  # Never turn a simultaneous detection into evidence of applied braking.
+  if detection and label.startswith('YOLO '):
+    notice['cutin_age_ms'] = (now - detection) / 1e6
+  return notice
 
 
 class CutinDisplay:
@@ -57,7 +62,7 @@ class CutinDisplay:
 
   def detected(self, now):
     if now >= self.next_read:
-      self.next_read = now + 200_000_000
+      self.next_read = now + 100_000_000
       try:
         self.stamp = read_json(self.path, 32)
       except (ValueError, OSError):
