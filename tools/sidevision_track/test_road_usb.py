@@ -325,3 +325,37 @@ def test_latest_usb_negotiation_and_single_replacement(monkeypatch):
         await ws.send_bytes(b'latest')
         assert await ws.receive_str(timeout=1.) == 'fresh_miss'
   asyncio.run(run())
+
+
+@pytest.mark.parametrize('size', list(road.STEPS))
+def test_service_packet_never_resizes_and_keeps_original_exposure(monkeypatch, size):
+  frame = camera(*size)
+  now = 3_000_000_000
+  monkeypatch.setattr(road, 'boot_ns', lambda: now)
+  legacy = road.pack_road(frame, 7, now-25_000_000, timed=True)
+  service = road.pack_road(frame, 7, now-25_000_000, timed=True, service_time=True)
+  assert len(service) == len(legacy)+4
+  assert service[:4] == b'CVN3' and service[4:-4] == legacy[4:]
+  with memoryview(service) as view:
+    road.finish_timing(service, 29_000_000, 6_000_000)
+    assert struct.unpack_from('>III', view, -12) == (25_000, 29_000, 6_000)
+    assert view[4:-12] == legacy[4:-8]
+  road.finish_timing(legacy, 28_000_000, None)
+  assert struct.unpack_from('>II', legacy, -8) == (25_000, 28_000)
+
+
+def test_negotiated_poll_skips_only_early_empty_wakeups():
+  # One ordinary 20 Hz camera cycle. Wake in time for the previous 45 ms
+  # fine-poll boundary without depending on the clocks of the USB peer.
+  def polls(latest):
+    age_ns, ticks = 0, []
+    while age_ns < 50_000_000:
+      ticks.append(age_ns)
+      age_ns += round(road.poll_interval(age_ns, latest)*1e9)
+    return ticks
+  old, new = polls(False), polls(True)
+  assert len(new) < len(old)
+  assert 40_000_000 in new
+  assert [n for n in new if n>=40_000_000] == [n for n in old if n>=40_000_000]
+  for age in (-1, 40_000_000, 44_000_000, 45_000_000, 100_000_000):
+    assert road.poll_interval(age, True) == road.poll_interval(age, False)

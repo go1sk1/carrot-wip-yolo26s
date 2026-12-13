@@ -21,7 +21,7 @@ def boot_ns():
   return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
 
 
-def pack_road(frame, frame_id, eof, *, timed=False):
+def pack_road(frame, frame_id, eof, *, timed=False, service_time=False):
   import numpy as np
   width, height, stride, offset = frame.width, frame.height, frame.stride, frame.uv_offset
   step = STEPS.get((width, height))
@@ -40,12 +40,17 @@ def pack_road(frame, frame_id, eof, *, timed=False):
                   offset=offset + (y // 2) * stride + (x & ~1), strides=(step * stride, 2 * step))
   # Gather directly into the outgoing packet. Do not allocate intermediate
   # contiguous Y/UV arrays or concatenate several full images on the event loop.
-  packet = bytearray(HEADER.size + w*h*3//2 + (TIMING.size if timed else 0))
-  HEADER.pack_into(packet, 0, b"CVN2" if timed else b"CVN1", frame_id, eof, w, h)
+  # Reserve the service-time trailer before filling the image. Extending a
+  # full packet at dispatch can move the entire NV12 payload on the event loop.
+  service_time = timed and service_time
+  tail = (TIMING.size if timed else 0) + (SERVICE_TIME.size if service_time else 0)
+  packet = bytearray(HEADER.size + w*h*3//2 + tail)
+  marker = b"CVN3" if service_time else b"CVN2" if timed else b"CVN1"
+  HEADER.pack_into(packet, 0, marker, frame_id, eof, w, h)
   np.ndarray(luma.shape, dtype=luma.dtype, buffer=packet, offset=HEADER.size)[:] = luma
   np.ndarray(uv.shape, dtype=uv.dtype, buffer=packet, offset=HEADER.size + w*h)[:] = uv
   if timed:
-    TIMING.pack_into(packet, -TIMING.size, pickup_age // 1000, 0)
+    TIMING.pack_into(packet, -tail, pickup_age // 1000, 0)
   # The camera ring may wrap while the copy releases the GIL.
   if frame.frame_id != frame_id or not 0 <= boot_ns() - eof <= 100_000_000:
     return None
@@ -76,7 +81,25 @@ LATEST_AGE_NS = 35_000_000
 REPLACEMENT_WAIT_S = .050
 
 
-async def next_frame(client, previous, *, timed=False, fresh=False, latest=False):
+def finish_timing(packet, age, service):
+  # Only dispatcher-owned durations are filled here. Leave the source
+  # timestamp and the age measured at camera pickup untouched.
+  if service is None:
+    struct.pack_into(">I", packet, -4, age // 1000)
+  else:
+    struct.pack_into(">II", packet, -8, age // 1000, service // 1000)
+
+
+def poll_interval(age_ns, latest):
+  # The negotiated camera runs at 20 Hz. After an empty poll, coalesce
+  # wakeups well before the next exposure. Keep the fine polling boundary
+  # and cap the wait independently of the duration of a stalled camera.
+  if latest and 0 <= age_ns < 40_000_000:
+    return min(.015, max(.005, (40_000_000 - age_ns) / 1e9))
+  return .002 if age_ns >= 45_000_000 else .005
+
+
+async def next_frame(client, previous, *, timed=False, fresh=False, latest=False, service_time=False):
   until = time.monotonic() + 1.
   latest = latest and timed and previous > 0
   first = (fresh or latest) and timed and previous > 0
@@ -99,7 +122,7 @@ async def next_frame(client, previous, *, timed=False, fresh=False, latest=False
         replacing = True
         until = time.monotonic() + REPLACEMENT_WAIT_S
       else:
-        packet = pack_road(frame, client.frame_id, stamp, timed=timed)
+        packet = pack_road(frame, client.frame_id, stamp, timed=timed, service_time=service_time)
         if packet is not None:
           return packet
       first = False
@@ -109,7 +132,7 @@ async def next_frame(client, previous, *, timed=False, fresh=False, latest=False
       first = False
     # Avoid spinning or blocking the WebRTC event loop while waiting for the
     # next 20 Hz camera frame. Poll more closely only near the expected frame.
-    await asyncio.sleep(.002 if previous and boot_ns() - previous >= 45_000_000 else .005)
+    await asyncio.sleep(poll_interval(boot_ns() - previous, latest) if previous else .005)
   if replacing:
     return None
   raise TimeoutError("no_fresh_road_frame")
@@ -174,7 +197,7 @@ async def road_usb(request: web.Request):
       if msg.type != WSMsgType.BINARY or (msg.data != b"next" and not fresh and not latest) or not authorized(streams, owner):
         break
       try:
-        packet = await next_frame(client, previous, timed=timed, fresh=fresh, latest=latest)
+        packet = await next_frame(client, previous, timed=timed, fresh=fresh, latest=latest, service_time=service_time)
       except (TimeoutError, ValueError) as exc:
         await ws.send_str("camera_timeout" if isinstance(exc, TimeoutError) else "camera_layout")
         break
@@ -190,15 +213,11 @@ async def road_usb(request: web.Request):
         if not 0 <= age <= 100_000_000:
           await ws.send_str("camera_timeout")
           break
-        struct.pack_into(">I", packet, -4, age // 1000)
-        if service_time:
-          # The client can subtract this duration from its measured round trip
-          # without synchronizing clocks or changing the source timestamp.
-          if not 0 <= dispatch - requested <= 1_500_000_000:
-            await ws.send_str("camera_timeout")
-            break
-          packet[:4] = b"CVN3"
-          packet.extend(SERVICE_TIME.pack((dispatch - requested) // 1000))
+        service = dispatch - requested if service_time else None
+        if service is not None and not 0 <= service <= 1_500_000_000:
+          await ws.send_str("camera_timeout")
+          break
+        finish_timing(packet, age, service)
       await asyncio.wait_for(ws.send_bytes(packet), .15)
   except (TimeoutError, ConnectionError):
     pass
