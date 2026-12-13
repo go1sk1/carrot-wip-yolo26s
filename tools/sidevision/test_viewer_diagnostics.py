@@ -22,6 +22,18 @@ def observer(**changes):
 
 
 class DiagnosticsTests(unittest.TestCase):
+    def test_camera_counts_and_reclaim_survive_without_archives_and_do_not_cross_sessions(self):
+        counts=dict(session='s',frames=12,objects=30,vehicles=17,with_objects=8,last_frame_id=34)
+        state=dict(state='storage_reclaim_pending',frames_saved=0,frames_dropped=4,
+                   required_bytes=100,free_bytes=80,reserve_bytes=50,last_archive='private path')
+        obj,_=observer(session_id='s',detection_counts=counts,recorder=SimpleNamespace(state=state))
+        result=snapshot(obj,lambda:10.)
+        self.assertEqual(result['camera_detections'],counts)
+        self.assertEqual(result['recording']['frames_dropped'],4)
+        self.assertNotIn('last_archive',result['recording'])
+        obj.session_id='other'
+        self.assertIsNone(snapshot(obj,lambda:10.)['camera_detections'])
+
     def test_loaded_worker_version_not_selected_pointer_is_reported(self):
         detector=SimpleNamespace(worker_pid=1572)
         with patch('tools.sidevision.viewer_diagnostics.runtime_revision',return_value='2026.12.11.13'), \

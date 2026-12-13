@@ -210,12 +210,12 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
     async def trial_status(request):
         return web.json_response(status().get('trial_capture',{'enabled':False}),headers={'Cache-Control':'no-store'})
     app.router.add_get('/api/trial',trial_status)
+    storage_cache={}
     if installation_root is not None:
         from .replay_ui import add_routes as add_replay_routes
         add_replay_routes(app,Path(installation_root)/'candidates')
         from .storage_policy import maintain, status as storage_status
         spool=Path(installation_root)/'candidates'
-        storage_cache={}
         async def storage_lifecycle(app):
             async def monitor_storage():
                 while True:
@@ -276,6 +276,12 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
         if hasattr(track_bridge, 'comma_log'):
             comma['status'] = track_bridge.comma_log.snapshot(now)
         value = {**value, 'comma':comma}
+        if storage_cache:
+            # Report space and lock pressure without paths or error text.
+            value['recording_storage'] = dict(free_bytes=storage_cache.get('free_bytes'),
+                low_space=storage_cache.get('low_space'), waiting=bool(storage_cache.get('waiting')),
+                maintenance_error=bool(storage_cache.get('error')),
+                last_action=(storage_cache.get('notice') or {}).get('reason'))
         return {**value,'hardware':dict(hardware),'periodic_capture':dict(capture_status),'track':track}
 
     async def diagnostic_status(request):

@@ -194,22 +194,42 @@ class EventRecorder:
                 for p in self.spool.glob('*.zip'):
                     try:used+=p.stat().st_size
                     except FileNotFoundError:pass  # A verified USB transfer retired it.
-            estimated=sum(len(s[1])+s[0]['width']*s[0]['height']*2+s[0].get('_record_bytes',8192) for s in samples)
+            sizes=[len(s[1])+s[0]['width']*s[0]['height']*2+s[0].get('_record_bytes',8192) for s in samples]
+            estimated=sum(sizes)
+            reasons=list(self.reasons)
             from .storage_policy import configuration
             storage_policy=configuration(self.spool)
             free=shutil.disk_usage(self.spool).free
-            if storage_policy['delete_oldest'] and free-estimated < storage_policy['reserve_mb']*1024**2:
-                # Reclaim runs off the inference executor, using the archive lock.
-                self.pending=samples
-                self.state.update(state='storage_reclaim_pending')
-                return
             reserve_mb=storage_policy['reserve_mb'] if storage_policy['delete_oldest'] else self.reserve_mb
+            budget=free-reserve_mb*1024**2
+            if storage_policy['delete_oldest'] and estimated>budget:
+                # Never lower the reserve. After a partial reclaim, save the
+                # oldest complete frames that fit, keeping the rest ordered.
+                fit=0
+                if self.record_all:
+                    for size in sizes:
+                        if size>budget:break
+                        budget-=size
+                        fit+=1
+                if not fit:
+                    self.pending=samples
+                    self.state.update(state='storage_reclaim_pending',waiting_frames=len(samples),
+                                      required_bytes=estimated,free_bytes=free,reserve_bytes=reserve_mb*1024**2)
+                    return
+                samples,self.pending=samples[:fit],samples[fit:]
+                estimated=sum(sizes[:fit])
+                boundary=self.pending[0][0]['received_monotonic_s']
+                reasons=[r for r in self.reasons if r['time_s']<boundary]
+                self.reasons=[r for r in self.reasons if r['time_s']>=boundary]
+            for key in ('waiting_frames','required_bytes','free_bytes','reserve_bytes'):
+                self.state.pop(key,None)
             if (not self.record_all and used+estimated > self.max_mb*1024**2) or free-estimated < reserve_mb*1024**2:
                 self.state.update(state='storage_limit',skipped=self.state['skipped']+1,
                                   frames_dropped=self.state['frames_dropped']+len(samples));return
             path=self.spool/(datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')+'-'+uuid.uuid4().hex+'.zip')
             self.future_frames=len(samples)
-            self.future=self.worker.submit(event_archive,path,samples,dict(self.meta),list(self.reasons),truncated)
+            self.future=self.worker.submit(event_archive,path,samples,dict(self.meta),reasons,truncated)
+            if self.state['state']=='storage_reclaim_pending':self.state['state']='writing'
 
     def observe_all(self,row,jpeg,masks):
         self.state['capture_mode']='continuous'
@@ -276,11 +296,23 @@ class EventRecorder:
         return reasons
 
     def close(self):
-        if self.record_all and self.future is not None:
-            try:self.future.result()
-            except Exception:pass
-            self.poll()
-        self.poll();self.flush(True);self.worker.shutdown(wait=True);self.poll()
+        if self.record_all:
+            # A resumed writer may have split a backlog into several ZIPs.
+            # Stop on no progress and account for every remaining frame.
+            while self.pending or self.future is not None:
+                if self.future is not None:
+                    try:self.future.result()
+                    except Exception:pass
+                    self.poll()
+                self.flush(True)
+                if self.pending and self.future is None:
+                    self.state.update(state='storage_limit',skipped=self.state['skipped']+1,
+                                      frames_dropped=self.state['frames_dropped']+len(self.pending))
+                    self.pending=None
+                    self.state['waiting_frames']=0
+        else:
+            self.poll();self.flush(True)
+        self.worker.shutdown(wait=True);self.poll()
 
 
 def read_event(path):

@@ -450,6 +450,16 @@ class Observer:
                 await task
                 raise
 
+    async def _publish_trial(self,record,jpeg,masks,evaluation):
+        # This task owns at most one frame. The next control input can run
+        # while we wait for this optional HTTP reply, but cannot overtake
+        # this record in the archive. Never attach it to another session.
+        record['trial_capture'] = await evaluation
+        if time.monotonic()-record['received_monotonic_s'] > .5:
+            self.counts['evidence_stale'] = self.counts.get('evidence_stale',0)+1
+            return
+        await self._publish_result(record,jpeg,masks)
+
     async def _publish_result(self,record,jpeg,masks):
         try:
             prepare_preview=getattr(self,'prepare_preview',None)
@@ -531,7 +541,7 @@ class Observer:
                     self.detector.control_pressure = pressure
             trial=getattr(self,'trial',None)
             if trial:
-                trial.prefetch(session,lambda:self.sync.frame_id(rtp,time.monotonic()),received+.20)
+                trial.prefetch(session,lambda source=rtp:self.sync.frame_id(source,time.monotonic()),received+.20)
             early = {'future':None,'valid':True}
             def observation_ready(value, *, state=early, source_session=session, source_rtp=rtp,
                                   source_received=received, inference_start=cycle_start):
@@ -607,6 +617,17 @@ class Observer:
                 if not early_sent:await self.offer_control_observation(record,masks)
             except (OSError,ValueError,TypeError,KeyError):
                 logging.exception('Track observation unavailable; native policy retained')
+            # Camera-session counts remain available even when no ZIP can be
+            # saved. Count detections, never infer tracking or control success.
+            detected = record.get('detections') or ()
+            stats = getattr(self,'detection_counts',None)
+            if not stats or stats['session'] != session:
+                self.detection_counts = stats = dict(session=session,frames=0,with_objects=0,objects=0,vehicles=0)
+            stats['frames'] += 1
+            stats['with_objects'] += bool(detected)
+            stats['objects'] += len(detected)
+            stats['vehicles'] += sum(d.get('class_id') in (2,3,5,7) for d in detected if isinstance(d,dict))
+            stats['last_frame_id'] = fid
             # Enrich the separate evidence record without delaying the input.
             while not control_active and time.monotonic() < until and not context['model_frame_id_exact']:
                 await asyncio.sleep(.005)
@@ -642,8 +663,9 @@ class Observer:
             elif self.shadow_error:
                 record['shadow_decision'] = {'available':False,'vehicle_control_enabled':False,
                                             'reason':self.shadow_error}
-            if getattr(self,'trial',None):
-                record['trial_capture'] = await self.trial.evaluate(record)
+            background_trial = trial and control_active and self.output_executor is not None
+            if trial and not background_trial:
+                record['trial_capture'] = await trial.evaluate(record)
                 now = time.monotonic()
                 record['receive_to_result_ms'] = (now-received)*1000
                 if session != self.session_id or now-received > .5:
@@ -658,7 +680,10 @@ class Observer:
                 if not self.output_task.done():
                     self.counts['output_waited'] = self.counts.get('output_waited',0)+1
                 await self._drain_output()
-            if control_active and self.output_executor is not None:
+            if background_trial:
+                evaluation = trial.evaluate(record)
+                self.output_task = asyncio.create_task(self._publish_trial(record,jpeg,masks,evaluation))
+            elif control_active and self.output_executor is not None:
                 self.output_task = asyncio.create_task(self._publish_result(record,jpeg,masks))
             else:
                 await self._publish_result(record,jpeg,masks)

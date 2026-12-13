@@ -132,11 +132,13 @@ class TrialCapture:
                 raw.extend(block)
                 if len(raw)>128*1024:raise ValueError('context_too_large')
             return json.loads(raw)
-    async def evaluate(self,row):
-        began=self.clock()
-        selected=self.driving_model
-        pending=self.pending
-        self.pending=None
+    def evaluate(self,row):
+        # Transfer this exact request before the next prefetch replaces it.
+        # Only the ordered evidence task awaits it in the active resident path.
+        pending,self.pending=self.pending,None
+        return self._evaluate(row,pending,self.driving_model,self.clock())
+
+    async def _evaluate(self,row,pending,selected,began):
         result={'schema':SCHEMA,'vehicle_control_enabled':False,'mode':'cd210-observation',
                 'available':False,'confirmed_false_positive':False,'human_review_required':True,
                 'correction_applied':None,'control_application_verified':False,'correction_evaluation':'original_rlog_required',

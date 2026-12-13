@@ -37,6 +37,17 @@ d.input={...d.input,accepted:true,reason:'receiving',source_age_ms:102,round_tri
 v=view(d);assert.match(v.input,/수신 102ms/);assert.match(v.input,/USB 전용 왕복 2ms/);assert.match(v.input,/허용 200ms/);check('separate camera and transport timing');
 v=view(d,{elapsed_ms:1600});assert.doesNotMatch(v.input,/245ms/);assert.doesNotMatch(v.state,/입력 거절/);check('expired transport diagnostics do not imply a current rejection');
 d=data();d.input={fresh:true,age_ms:10,accepted:true,reason:'receiving',source_age_ms:120};v=view(d);assert(v.active);assert.match(v.input,/120ms/);check('input receipt is distinct from confirmed controller contribution');
+const waiting=data();waiting.armed=true;waiting.session_id='a';waiting.input={fresh:true,age_ms:10,accepted:true,reason:'receiving',source_age_ms:130};
+for(const axis of ['lateral','longitudinal'])Object.assign(waiting[axis].sample,{applied:false,requested:false,reason:'native_control_inactive',requestReason:'selfdrive_inactive',deltaValue:0,finalValue:waiting[axis].sample.nativeValue});
+assert.equal(view(waiting).state,'YOLO 보정 대기 · 주행보조 꺼짐');
+assert.match(view(waiting).input,/수신 정상/);assert(!view(waiting).active);
+assert.doesNotMatch(view(waiting,{elapsed_ms:800}).state,/주행보조 꺼짐/);
+assert.doesNotMatch(view({...waiting,session_id:'new'}).state,/주행보조 꺼짐/);
+waiting.lateral.sample.requestReason='driver_override';
+assert.doesNotMatch(view(waiting).state,/주행보조 꺼짐/);
+waiting.longitudinal.sample.requestReason='driver_override';
+assert.equal(view(waiting).state,'YOLO 보정 대기 · 운전자 개입');
+check('fresh matching controller samples distinguish model gates from USB acceptance');
 const html=fs.readFileSync(path.join(__dirname,'wifi_view.html'),'utf8');assert(html.includes('id="appliedPanel"'));assert(html.includes('/api/track/applications.csv'));assert(html.includes('제어 목표 보정 반영 중'));assert(!fs.readFileSync(path.join(__dirname,'control_application.js'),'utf8').includes('fetch('));check('visible panel and CSV link have no command client');
 for(const name of ['wifi_view.html','replay.html']){const page=fs.readFileSync(path.join(__dirname,name),'utf8');const embedded=page.split('/* BEGIN CONTROL APPLICATION JS */')[1].split('/* END CONTROL APPLICATION JS */')[0].trim();assert.equal(embedded,fs.readFileSync(path.join(__dirname,'control_application.js'),'utf8').trim())}check('both shipped signed HTML pages contain the tested display helper');
 assert(!/id="trialPanel"[^>]*overflow:auto/.test(html));assert(html.includes('id="storageNotice"'));assert(fs.readFileSync(path.join(__dirname,'replay.html'),'utf8').includes('id="deleteClip"'));check('record panel expands and storage notice/deletion controls are present');

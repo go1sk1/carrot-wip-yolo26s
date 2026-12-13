@@ -23,6 +23,14 @@ class FakeIntake:
 
 
 class ReportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_archives_are_matched_against_live_camera_not_the_track_epoch(self):
+        with tempfile.TemporaryDirectory() as root:
+            records=[{'manifest':{'session':s}} for s in ('current','earlier')]+[{'read_error':'bad ZIP'}]
+            with patch('tools.sidevision.github_diagnostics.trial_records',return_value={'records': records}):
+                status={'camera_detections':{'session':'current'}, 'track':{'session_id':'earlier'}}
+                doc=json.loads(bundle(root,status,'a'*32))
+            self.assertEqual([r['current_camera_session'] for r in doc['driving_model_trials']['records']],[True,False,False])
+
     async def test_comma_faults_survive_disconnect_and_report_without_hud_text(self):
         from .track_bridge import CommaLog
         from .wifi_view import application, Preview

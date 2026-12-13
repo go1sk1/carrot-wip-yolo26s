@@ -69,15 +69,19 @@ def needed_cache(spool, segment, retiring_event):
     skipped_retiring=False
     for event in Path(spool).glob('*.zip'):
         if event.is_symlink():return True
-        if sha256(event)==retiring_event and not skipped_retiring:
-            skipped_retiring=True;continue
         try:
             from .rlog_capture import event_manifest
+            # Most archives are unrelated. Read the tiny manifest first,
+            # then hash only a potential owner of this exact log segment.
             meta=event_manifest(event)
-        except Exception:return True  # Unknown input cannot authorize cache deletion.
-        neighbors=0 if meta.get('recording_mode')=='continuous' else 1
-        if meta.get('route_id')==route and any(abs(number-i)<=neighbors for i in meta.get('source_segments',[])):
+            neighbors=0 if meta.get('recording_mode')=='continuous' else 1
+            if meta.get('route_id')!=route or not any(abs(number-i)<=neighbors for i in meta.get('source_segments',[])):
+                continue
+            if not skipped_retiring and sha256(event)==retiring_event:
+                skipped_retiring=True
+                continue
             return True
+        except Exception:return True  # Unknown input cannot authorize cache deletion.
     return False
 
 

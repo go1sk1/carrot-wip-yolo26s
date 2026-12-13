@@ -3,6 +3,7 @@ import json
 import re
 import shutil
 import time
+import zipfile
 from pathlib import Path
 
 from .rlog_capture import event_manifest, read_bundle
@@ -151,6 +152,10 @@ def maintain(spool,needed=0):
                 result=(_delete_locked(spool,event.name,reason='low_space_oldest_first') if event.suffix=='.zip'
                         else delete_journal(spool,event))
                 released+=result['released_bytes'];deleted+=1
+            except (zipfile.BadZipFile,KeyError,TypeError,AttributeError):
+                # An unrelated or interrupted archive cannot authorize
+                # deletion, and must not block every subsequent candidate.
+                waiting.append('검증할 수 없는 기록은 보존했습니다.')
             except (OSError,ValueError,RuntimeError) as error:waiting.append(str(error)[:180])
     update_notice(spool,'low_space_cleanup' if deleted else 'low_space_blocked',released,deleted)
     return status(spool,waiting=waiting[0] if waiting else '')

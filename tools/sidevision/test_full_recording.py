@@ -101,6 +101,42 @@ class FullRecordingTests(unittest.TestCase):
         self.assertEqual(recorder.state['frames_dropped'],5)
         self.assertEqual(len(list(spool.glob('*.zip'))),2)
 
+    def test_partial_space_recovery_preserves_frame_order_and_reason_ownership(self):
+        spool=self.root/'partial'
+        recorder=EventRecorder(spool,{});recorder.record_all=True
+        reserve=1024*1024**2
+        usage=SimpleNamespace(free=reserve)
+        with patch('tools.sidevision.storage_policy.configuration',return_value={'delete_oldest':True,'reserve_mb':1024}), \
+             patch('tools.sidevision.learning_events.shutil.disk_usage',return_value=usage):
+            for i in range(70):recorder.observe(sample(i),self.jpeg,self.masks)
+            self.assertEqual(recorder.state['state'],'storage_reclaim_pending')
+            self.assertIsNone(recorder.future)
+            usage.free=reserve+15*1024**2
+            recorder.observe(sample(70),self.jpeg,self.masks)
+            self.assertIsNotNone(recorder.future)
+            self.assertLess(recorder.future_frames,70)
+            self.assertTrue(recorder.pending)
+            recorder.close()
+        rows=[]
+        for file in spool.glob('*.zip'):
+            meta,records,_=read_event(file)
+            self.assertEqual([r['received_monotonic_s'] for r in records],
+                             [r['time_s'] for r in meta['reasons'] if r['code']=='research_continuous'])
+            rows.extend(records)
+        self.assertEqual(sorted(r['index'] for r in rows),list(range(71)))
+        self.assertEqual(recorder.state['frames_saved'],71)
+        self.assertEqual(recorder.state['frames_dropped'],0)
+
+    def test_shutdown_during_reclaim_reports_the_unsaved_tail(self):
+        recorder=EventRecorder(self.root/'tail',{});recorder.record_all=True
+        with patch('tools.sidevision.storage_policy.configuration',return_value={'delete_oldest':True,'reserve_mb':1024}), \
+             patch('tools.sidevision.learning_events.shutil.disk_usage',return_value=SimpleNamespace(free=0)):
+            for i in range(9):recorder.observe(sample(i),self.jpeg,self.masks)
+            recorder.close()
+        self.assertEqual(recorder.state['frames_saved'],0)
+        self.assertEqual(recorder.state['frames_dropped'],9)
+        self.assertEqual(recorder.state['state'],'storage_limit')
+
     def test_projection_requires_exact_frame_and_reports_review_cues_without_truth_labels(self):
         row=sample();view=native_view(row)
         self.assertTrue(view['available']);self.assertTrue(view['path_pixels'])

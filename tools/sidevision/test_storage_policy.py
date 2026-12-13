@@ -88,6 +88,33 @@ class StoragePolicyTests(unittest.TestCase):
         copied=list(self.usb.glob('sidevision-control-*.jsonl'));self.assertEqual(len(copied),1)
         self.assertEqual(copied[0].read_text(),'{"test":1}\n')
 
+    def test_unreadable_first_archive_is_preserved_without_blocking_cleanup(self):
+        bad=self.spool/'broken.zip';bad.write_bytes(b'not a recording')
+        os.utime(bad,(1,1))
+        reserve=4096*1024**2
+        disk=lambda _: SimpleNamespace(free=reserve-1 if self.event.exists() else reserve+256*1024**2,total=16*1024**3)
+        with patch.object(storage.shutil,'disk_usage',side_effect=disk):
+            result=storage.maintain(self.spool)
+        self.assertFalse(self.event.exists())
+        self.assertEqual(bad.read_bytes(),b'not a recording')
+        self.assertEqual(result['notice']['deleted_records'],1)
+
+    def test_reference_scan_only_hashes_possible_shared_segments(self):
+        from . import usb_retention
+        original=usb_retention.sha256(self.event)
+        _,rows,data=read_event(self.event)
+        for i in range(16):
+            event_archive(self.spool/f'other-{i}.zip',
+                          [(dict(r,source_segment_index=100+i),data[r['image']],None) for r in rows],{},[])
+        with patch.object(usb_retention,'sha256',wraps=usb_retention.sha256) as hashed:
+            self.assertFalse(usb_retention.needed_cache(self.spool,'00000001--abc--7',original))
+            self.assertEqual(hashed.call_count,1)
+        duplicate=self.spool/'duplicate.zip'
+        duplicate.write_bytes(self.event.read_bytes())
+        self.assertTrue(usb_retention.needed_cache(self.spool,'00000001--abc--7',original))
+        duplicate.write_bytes(b'unrecognized')
+        self.assertTrue(usb_retention.needed_cache(self.spool,'00000001--abc--7',original))
+
     def test_replay_delete_requires_same_origin_and_exact_selected_file(self):
         import asyncio
         async def run():

@@ -160,6 +160,10 @@ def bundle(root, snapshot, request_id):
               'created_utc': datetime.now(timezone.utc).isoformat(),
               'diagnostics': redact(snapshot), 'driving_model_trials': trial_records(root),
               'redaction': 'credentials and named GPS/device identifiers removed; lists limited to 100 items'}
+    current = (snapshot.get('camera_detections') or {}).get('session')
+    if current:
+        for item in result['driving_model_trials']['records']:
+            item['current_camera_session'] = (item.get('manifest') or {}).get('session') == current
     # Preserve the rejection snapshot and newest evidence. Never discard every
     # observation merely because one old package has large model context.
     while len(encode(result)) > MAX_REPORT:

@@ -299,3 +299,61 @@ class RouteRefreshTests(unittest.IsolatedAsyncioTestCase):
     async def test_offroad_refresh_does_not_retain_previous_route(self):
         observer = await self.run_refresh({'schema': 'sidevision-review-status-v1', 'is_onroad': False})
         self.assertEqual((observer.route_id, observer.source_segment_index), (None, None))
+
+
+class TrialSchedulingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_next_control_offer_is_independent_of_the_previous_trial_join(self):
+        from .test_observer_shadow_logging import consume_frames
+        from unittest.mock import patch
+        first, release = asyncio.Event(), asyncio.Event()
+        calls, saved, offered = [], [], []
+        capture = TrialCapture({}, 'unused')
+        capture.update_selection(selection())
+        packet, row = fixture()
+
+        async def lookup(fid):
+            calls.append(fid)
+            if fid == 100:
+                first.set()
+                await release.wait()
+            result = copy.deepcopy(packet)
+            stamp = 1_000_000_000 + (fid-100)*100_000_000
+            result.update(frame_id=fid, timestamp_ns=stamp, source_now_ns=stamp+100_000_000)
+            result['state'].update(frame_id=fid, timestamp=stamp)
+            result['state']['model']['timestamp'] = stamp
+            return result
+        capture.request_context = lookup
+
+        async def prepare(obj, _):
+            obj.args.resident_socket = 'test'
+            obj.shadow, obj.trial = None, capture
+            obj.control_observations_active = lambda: True
+            obj.session_id, obj.route_id = 's', 'route-a'
+            obj.sync.source_timestamp = lambda fid, now: 1_000_000_000 + (fid-100)*100_000_000
+            obj.detector.process = lambda *_: ({'processing_ms': 1., 'perception_features':row['perception_features']}, b'img')
+            obj.recorder = SimpleNamespace(observe=lambda r, *_: saved.append(r), state={})
+            obj.publish_preview = lambda *_: None
+            async def offer(record, masks):
+                offered.append(record['source_frame_id'])
+                if len(offered) == 2:
+                    release.set()
+                    obj.stop.set()
+            obj.offer_control_observation = offer
+            async def next_frame():
+                await first.wait()
+                return object(), time.monotonic(), 's', 101
+            obj.frame_queue.get = next_frame
+
+        # Turn the short production deadline into a synchronization barrier:
+        # only the second control offer can complete the first context query.
+        with patch('tools.sidevision.trial_capture.JOIN_TIMEOUT_S', .4):
+            obj, _, _, _ = await consume_frames(Observer.consume, on_ready=prepare)
+        self.assertEqual(offered, [100, 101])
+        self.assertEqual(calls, offered)
+        self.assertEqual([r['trial_capture']['available'] for r in saved], [True, True])
+        self.assertEqual([r['trial_capture']['source_frame_id'] for r in saved], offered)
+        self.assertEqual([r['index'] for r in saved], [0, 1])
+        self.assertIsNone(capture.pending)
+        self.assertIsNone(obj.output_task)
+        self.assertEqual(obj.detection_counts['frames'], 2)
+        self.assertEqual(obj.detection_counts['last_frame_id'], 101)
