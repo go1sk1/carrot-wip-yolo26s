@@ -13,7 +13,7 @@ from aiohttp.test_utils import TestServer
 import numpy as np
 
 from . import road_usb
-from .live_protocol import FrameSync
+from .live_protocol import FrameSync, StateHistory
 
 
 def raw(w=672, h=380, stamp=9876543210):
@@ -27,6 +27,52 @@ def observer():
 
 
 class RoadTransportTests(unittest.TestCase):
+    def test_only_bursts_or_overruns_slow_optional_pulls_before_capture(self):
+        obj = observer()
+        feed = road_usb.RoadFeed(obj, 'viewer', 'a'*32)
+        self.assertEqual(feed.pull_delay(10.,10.045),0)
+        obj.history = StateHistory()
+        for seq, seconds in enumerate([.022,.040,float('nan')]):
+            obj.history.update('modelV2',seq,dict(modelExecutionTime=seconds),9.9+seq*.05)
+        self.assertEqual(feed.pull_delay(10.,10.045),0)
+        obj.history.update('modelV2',3,dict(modelExecutionTime=.042),10.02)
+        self.assertAlmostEqual(feed.pull_delay(10.,10.045),.055)
+        self.assertEqual(feed.pull_delay(10.,10.11),0)
+        self.assertEqual(feed.pull_delay(10.55,10.6),0)
+        obj.history.update('modelV2',4,dict(modelExecutionTime=.051),10.61)
+        self.assertAlmostEqual(feed.pull_delay(10.6,10.65),.05)
+        self.assertEqual(feed.pull_delay(11.1,11.12),0)
+        self.assertEqual(obj.counts['received'],0)
+
+    def test_server_time_is_negotiated_and_the_camera_identity_is_unchanged(self):
+        legacy = raw()
+        packet = b'CVN3' + legacy[4:] + struct.pack('>III', 57000, 62000, 45000)
+        info = {}
+        frame, fid, stamp = road_usb.unpack_road(packet, 0, timing=info, service_time=True)
+        self.assertEqual(info, dict(camera_pickup_ms=57., camera_dispatch_ms=62., usb_service_ms=45.))
+        self.assertEqual((fid, stamp), (1520, 9876543210))
+        np.testing.assert_array_equal(road_usb.unpack_road(legacy, 0)[0].to_ndarray(), frame.to_ndarray())
+        for data, negotiated in [(packet, False), (legacy, True), (packet[:-4], True),
+                                 (packet[:-4]+struct.pack('>I', 1500001), True)]:
+            with self.assertRaises(ValueError):
+                road_usb.unpack_road(data, 0, timing={}, service_time=negotiated)
+
+    def test_usb_budget_charges_server_work_once_and_still_rejects_slow_wire(self):
+        obj = observer()
+        feed = road_usb.RoadFeed(obj, 'viewer', 'a'*32)
+        metrics = dict(camera_dispatch_ms=62., usb_pull_ms=88., usb_unpack_ms=1.)
+        feed.offer_usb('old peer', 20, 991, 1., metrics)
+        feed.offer_usb('invalid', 21, 992, 1.01, {**metrics, 'usb_service_ms':89.})
+        feed.offer_usb('late', 22, 993, 1.02, {**metrics, 'usb_service_ms':15.9})
+        self.assertEqual(feed.stats['usb_slow'], 2)
+        self.assertEqual(feed.stats['usb_invalid_timing'], 1)
+        self.assertTrue(obj.frame_queue.empty())
+        feed.offer_usb('fresh', 23, 994, 1.03, {**metrics, 'usb_service_ms':45.})
+        feed.offer_usb('replay', 23, 994, 1.04, {**metrics, 'usb_service_ms':45.})
+        frame, received, _, key = obj.frame_queue.get_nowait()
+        self.assertEqual((frame, received, obj.sync.source_timestamp(key, 1.05)), ('fresh', 1.03, 994))
+        self.assertEqual(feed.stats['usb_budget_recovered'], 1)
+
     def test_only_negotiated_usb_timing_stays_bound_to_its_own_source(self):
         legacy=raw()
         current=b'CVN2'+legacy[4:]+struct.pack('>II',45000,46810)

@@ -107,8 +107,8 @@ def comma_display(sample, now):
     if received is None or not 0 <= now - received <= 7:
         return {}
     row = sample['row']
-    from .comma_performance import number
-    return {
+    from .comma_performance import STATE, number
+    result = {
         'age_ms': round((now - received) * 1000),
         'temperature_c': number(row.get('comma_max_temp_c'), 1, 160),
         'cpu_percent': number(row.get('comma_cpu_mean_percent'), 0, 100),
@@ -116,6 +116,13 @@ def comma_display(sample, now):
         'gpu_percent': number(row.get('comma_gpu_percent'), 0, 100),
         'ram_percent': number(row.get('comma_memory_percent'), 0, 100),
     }
+    if row.get('comma_thermal_state') in STATE:
+        result['thermal_state'] = row['comma_thermal_state']
+    for field in ('fan_target_percent', 'disk_free_percent'):
+        value = number(row.get('comma_'+field), 0, 100)
+        if value is not None:
+            result[field] = value
+    return result
 
 
 def application(preview, status, installation_root=None, *, comma_endpoint=None, viewer_port=8787, diagnostics=None,
@@ -241,6 +248,12 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
                                  'saved':strength.get('saved'), 'session':strength.get('session')}
         if hasattr(track_bridge, 'input_diagnostics'):
             track['input_diagnostics'] = track_bridge.input_diagnostics()
+        now = time.monotonic()
+        comma = dict(value.get('comma') or {})
+        comma['hardware'] = comma_display(comma_hardware, now)
+        if hasattr(track_bridge, 'comma_log'):
+            comma['status'] = track_bridge.comma_log.snapshot(now)
+        value = {**value, 'comma':comma}
         return {**value,'hardware':dict(hardware),'periodic_capture':dict(capture_status),'track':track}
 
     async def diagnostic_status(request):
@@ -255,6 +268,13 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
             track['recent_deliveries'] = track.get('recent_deliveries',[])[-3:]
             data['recent_service_events'] = data.get('recent_service_events',[])[-3:]
             data['history_trimmed'] = True
+            raw = encode()
+        if len(raw) > 65536:
+            # Keep the current comma state and fault codes in the health API.
+            # The explicit GitHub and SSD reports keep all bounded histories.
+            track.pop('recent_deliveries',None)
+            track.pop('input_diagnostics',None)
+            data['recent_service_events'] = []
             raw = encode()
         return web.Response(body=raw, content_type='application/json')
     app.router.add_get('/api/diagnostics', diagnostic_status)

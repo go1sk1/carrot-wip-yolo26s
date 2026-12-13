@@ -23,6 +23,65 @@ class FakeIntake:
 
 
 class ReportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_comma_faults_survive_disconnect_and_report_without_hud_text(self):
+        from .track_bridge import CommaLog
+        from .wifi_view import application, Preview
+        from types import SimpleNamespace
+        import time
+        log = CommaLog()
+        now = time.monotonic()
+        common = dict(fresh=True,valid=True,age_ms=10)
+        remote = dict(comma_status=dict(
+            selfdrive=dict(common,state='softDisabling',alert_type='commIssue/softDisable',
+                           alert_status='critical',active=True,enabled=True,alertText2='private content'),
+            events=dict(common,codes=['canError/immediateDisable','private content']),
+            can=dict(common,can_valid=False,timeout=True),
+            pose=dict(common,inputs_ok=True,sensors_ok=True,posenet_ok=True,position='private content'),
+            odometry=dict(common,frame_id=300),
+            recent_events=[dict(mono_ns=968,age_ms=42,codes=['commIssue/softDisable',
+                                  'locationdTemporaryError/softDisable','private content'])],
+            recent_pose_faults=[dict(source='odometry',valid=False,age_ms=50,frame_id=299,mono_ns=900),
+                                dict(source='pose',valid=True,age_ms=45,inputs_ok=False,mono_ns=950)],
+            recent_handoffs=[dict(age_ms=30,critical=True,disabled=True,alert_type='controlsMismatch/immediateDisable')]))
+        log.update(remote, now-1)
+        self.assertIsNone(log.update(remote,now-.8))
+        log.update({},now-.5,TimeoutError('private content'))
+        track = SimpleNamespace(status=lambda:dict(supported=True),comma_log=log)
+        app = application(Preview(),lambda:{},diagnostics=lambda:dict(comma=dict(is_onroad=True)),track_bridge=track)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get('/api/diagnostics')
+            self.assertEqual(response.status,200)
+            sample = await response.json()
+            self.assertTrue(sample['comma']['is_onroad'])
+            with tempfile.TemporaryDirectory() as temp:
+                raw = bundle(Path(temp), sample, 'b'*32)
+        self.assertNotIn(b'private content',raw)
+        status = json.loads(raw)['diagnostics']['comma']['status']
+        self.assertFalse(status['connected'] or status['selfdrive']['fresh'])
+        self.assertTrue(status['can']['timeout'])
+        self.assertTrue(status['pose']['inputs_ok'])
+        self.assertFalse(status['pose']['fresh'])
+        self.assertEqual(status['odometry']['frame_id'],300)
+        self.assertEqual(status['recent_pose_faults'][0]['frame_id'],299)
+        self.assertEqual(status['recent_events'][0]['codes'],['commIssue/softDisable','locationdTemporaryError/softDisable'])
+        self.assertFalse(status['recent_changes'][0]['recent_pose_faults']['inputs_ok'])
+        self.assertEqual(status['events']['codes'],['canError/immediateDisable'])
+        self.assertEqual(status['recent_handoffs'][0]['alert_type'],'controlsMismatch/immediateDisable')
+        self.assertEqual(status['recent_changes'][-1]['error'],'TimeoutError')
+        self.assertEqual(log.update(remote,now)['outage_ms'],500)
+        self.assertTrue(log.snapshot(now)['selfdrive']['fresh'])
+        self.assertNotIn('selfdrive',log.snapshot(now+601))
+
+    def test_older_comma_without_health_fields_still_reports_its_link(self):
+        from .track_bridge import CommaLog
+        log = CommaLog()
+        for i in range(18):
+            log.update({},i,TimeoutError() if i % 2 == 0 else None)
+        self.assertTrue(log.snapshot(17)['connected'])
+        self.assertNotIn('selfdrive',log.snapshot(17))
+        self.assertEqual(len(log.snapshot(17)['recent_changes']),12)
+        self.assertFalse(log.snapshot(19)['connected'])
+
     def test_model_diagnosis_preserves_only_reviewed_ids_and_keeps_vin_redaction(self):
         with tempfile.TemporaryDirectory() as temp:
             sample={'comma':{'driving_model':{'effective':'n16','selected':'cd210-research','vin':'private'},

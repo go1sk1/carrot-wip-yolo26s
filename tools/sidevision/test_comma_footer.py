@@ -19,6 +19,10 @@ def test_comma_footer_api_allowlist_and_expiry():
                    'cpu_peak_percent': 94, 'gpu_percent': 0, 'ram_percent': 46}
     assert wifi_view.comma_display(sample, 12) == {}
     assert wifi_view.comma_display(sample, 4) == {}
+    sample['row'].update(comma_thermal_state='yellow', comma_fan_target_percent=56, comma_disk_free_percent=31)
+    assert wifi_view.comma_display(sample, 5) == dict(row, thermal_state='yellow', fan_target_percent=56, disk_free_percent=31)
+    sample['row'].update(comma_thermal_state='private', comma_fan_target_percent=150, comma_disk_free_percent=-1)
+    assert wifi_view.comma_display(sample, 5) == row
 
 
 def test_viewer_starts_one_worker_and_exposes_live_fields(tmp_path):

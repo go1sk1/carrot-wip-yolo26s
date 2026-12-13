@@ -10,23 +10,30 @@ ORIGIN = 'http://192.168.60.1:7000'
 ROAD_URL = 'ws://192.168.60.1:5001/road-usb'
 HEADER = struct.Struct('>4sIQHH')
 TIMING = struct.Struct('>II')
+SERVICE_TIMING = struct.Struct('>III')
 
 
-def unpack_road(packet, previous, converter=None, timing=None):
+def unpack_road(packet, previous, converter=None, timing=None, *, service_time=False):
     import av
     import numpy as np
     if len(packet) < HEADER.size:
         raise ValueError('short_packet')
     magic, fid, stamp, w, h = HEADER.unpack_from(packet)
     timed = timing is not None
-    if (magic != (b'CVN2' if timed else b'CVN1') or (w, h) not in ((672, 380), (642, 402))
-            or len(packet) != HEADER.size + w*h*3//2 + (TIMING.size if timed else 0) or stamp <= previous):
+    trailer = SERVICE_TIMING if service_time else TIMING
+    expected = b'CVN3' if service_time else b'CVN2' if timed else b'CVN1'
+    if ((service_time and not timed) or magic != expected or (w, h) not in ((672, 380), (642, 402))
+            or len(packet) != HEADER.size + w*h*3//2 + (trailer.size if timed else 0) or stamp <= previous):
         raise ValueError('invalid_packet')
     if timed:
-        pickup, dispatch = TIMING.unpack_from(packet, -TIMING.size)
+        pickup, dispatch, *service = trailer.unpack_from(packet, -trailer.size)
         if not 0 <= pickup <= dispatch <= 100000:
             raise ValueError('invalid_camera_timing')
         timing.update(camera_pickup_ms=pickup/1000, camera_dispatch_ms=dispatch/1000)
+        if service:
+            if service[0] > 1_500_000:
+                raise ValueError('invalid_service_time')
+            timing['usb_service_ms'] = service[0]/1000
     pixels = np.frombuffer(packet, dtype=np.uint8, offset=HEADER.size, count=w*h*3//2).reshape(h*3//2, w)
     frame = av.VideoFrame.from_ndarray(pixels, format='nv12')
     # Keep the same coordinate system for tracker boxes and road masks when
@@ -44,6 +51,10 @@ class RoadFeed:
     CONTROL_USB_TIMEOUT = .080
     USB_FRAME_BUDGET_MS = 135
     RTP_SYNC_TIMEOUT = .120
+    # Leave bandwidth for the 20 Hz driving model during a burst of long
+    # inferences. Only the optional raw picture requests are paced.
+    BUSY_PULL_INTERVAL = .100
+    BUSY_HOLD = .500
 
     def __init__(self, observer, session, key):
         self.observer, self.session = observer, session
@@ -52,11 +63,34 @@ class RoadFeed:
         self.stats = dict(source='waiting', primary='usb_road' if self.key else 'webrtc',
                           usb_supported=bool(self.key), usb_attempts=0, usb_frames=0,
                           usb_error=None, rtp_frames=0, usb_slow=0, usb_behind=0,
-                          rtp_behind=0, fallback_count=0, usb_returns=0)
+                          rtp_behind=0, fallback_count=0, usb_returns=0,
+                          usb_budget_recovered=0, usb_invalid_timing=0,
+                          model_busy_pulls=0, model_yield_ms=0)
         self.usb_until = time.monotonic() + self.USB_TIMEOUT
         self.last_identity = None
         self.pending_rtp = None
         self.previous = 0
+
+    def pull_delay(self, started, now):
+        remaining = self.BUSY_PULL_INTERVAL - (now - started)
+        if not 0 < remaining <= self.BUSY_PULL_INTERVAL:
+            return 0.
+        history = getattr(self.observer, 'history', None)
+        rows = getattr(history, 'rows', {}).get('modelV2', ())
+        near = None
+        for received, model in reversed(rows):
+            if now - received > self.BUSY_HOLD:
+                break
+            duration = model.get('modelExecutionTime')
+            if received > now or type(duration) not in (float, int) or not 0 < duration <= 5:
+                continue
+            if duration >= .050:
+                return remaining
+            if duration >= .040:
+                if near is not None and near - received <= .150:
+                    return remaining
+                near = received
+        return 0.
 
     def current(self):
         return self.session == self.observer.session_id and not self.observer.stop.is_set()
@@ -114,11 +148,21 @@ class RoadFeed:
     def offer_usb(self, frame, fid, stamp, received, timing):
         if not self.current() or not self.key:
             return
-        if timing and (timing['camera_dispatch_ms'] + timing['usb_pull_ms'] +
-                       timing['usb_unpack_ms'] > self.USB_FRAME_BUDGET_MS):
-            self.stats['usb_slow'] += 1
-            self.stats['usb_error'] = 'slow_usb'
-            return
+        if timing:
+            # The camera age at dispatch already includes all processing since
+            # exposure. The pull also covers waiting for that exposure. Charge
+            # both network directions, but count the server interval only once.
+            pull = timing['usb_pull_ms']
+            service = timing.get('usb_service_ms', 0.)
+            if not 0 <= service <= pull:
+                self.stats['usb_invalid_timing'] += 1
+                self.stats['usb_error'] = 'invalid_service_time'
+                return
+            upper = timing['camera_dispatch_ms'] + pull + timing['usb_unpack_ms']
+            if upper - service > self.USB_FRAME_BUDGET_MS:
+                self.stats['usb_slow'] += 1
+                self.stats['usb_error'] = 'slow_usb'
+                return
         if not self.newer(fid, stamp):
             self.stats['usb_behind'] += 1
             # After an outage RTP can consistently arrive a few ms earlier.
@@ -136,6 +180,8 @@ class RoadFeed:
         self.usb_until = received + (self.CONTROL_USB_TIMEOUT if active else self.USB_TIMEOUT)
         self.pending_rtp = None
         self.last_identity = fid, stamp
+        if timing and upper > self.USB_FRAME_BUDGET_MS:
+            self.stats['usb_budget_recovered'] += 1
         self.stats.update(source='usb_road', usb_frames=self.stats['usb_frames']+1, usb_error=None)
         identity = self.observer.sync.add_usb(fid, stamp, received, timing)
         self.publish(frame, received, identity)
@@ -146,11 +192,14 @@ class RoadFeed:
         from av.video.reformatter import VideoReformatter
         converter = VideoReformatter()
         self.stats['usb_attempts'] += 1
-        async with http.ws_connect(ROAD_URL, headers={'X-Road-Session':self.key, 'X-Road-Timing':'usb-age-v1'},
+        async with http.ws_connect(ROAD_URL, headers={'X-Road-Session':self.key, 'X-Road-Timing':'usb-age-v1',
+                                                       'X-Road-Service-Time':'1'},
                                    compress=0, max_msg_size=400000) as ws:
             counters = await ws.receive_json(timeout=1.)
             timed = isinstance(counters, dict) and counters.get('timing') == 'usb-age-v1'
             self.stats['usb_timing'] = timed
+            service_time = timed and counters.get('service_time') == 'us-v1'
+            self.stats['usb_service_timing'] = service_time
             if isinstance(counters, dict):
                 snapshot = {k:counters.get(k) for k in ('recv_calls','encoded_frames','source_errors','rtp_sent')
                             if type(counters.get(k)) is int}
@@ -159,10 +208,21 @@ class RoadFeed:
                     if isinstance(value, str) and re.fullmatch('[a-zA-Z_][a-zA-Z_0-9]{0,47}', value):
                         snapshot[name] = value
                 self.stats['sender_at_connect'] = snapshot
+            previous_start = None
             while self.current():
                 # One outstanding request. The independent RTP drain can take
                 # over even while this socket is waiting for its first reply.
+                # Wait *before* asking for a fresh frame, never after capture.
+                if previous_start is not None:
+                    delay = self.pull_delay(previous_start, time.monotonic())
+                    if delay:
+                        self.stats['model_busy_pulls'] += 1
+                        self.stats['model_yield_ms'] += round(delay*1000)
+                        await asyncio.sleep(delay)
+                        if not self.current():
+                            return
                 start = time.monotonic()
+                previous_start = start
                 await ws.send_bytes(b'next')
                 message = await ws.receive(timeout=1.5)
                 now = time.monotonic()
@@ -177,7 +237,7 @@ class RoadFeed:
                     self.stats['usb_error'] = 'slow_usb'
                     continue
                 timing = {} if timed else None
-                frame, fid, stamp = unpack_road(message.data, self.previous, converter, timing)
+                frame, fid, stamp = unpack_road(message.data, self.previous, converter, timing, service_time=service_time)
                 self.previous = stamp
                 if timed:
                     timing.update(usb_pull_ms=(now-start)*1000, usb_unpack_ms=(time.monotonic()-now)*1000)

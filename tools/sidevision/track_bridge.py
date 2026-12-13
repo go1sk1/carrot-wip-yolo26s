@@ -9,6 +9,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import time
 from contextlib import suppress
@@ -273,6 +274,150 @@ def camera_age_floor(row, history):
   return round(lower,3) if lower is not None else None
 
 
+class CommaLog:
+  """Read-only status history. No raw HUD text, credentials or vehicle identifiers."""
+  CODE = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,63}/[A-Za-z]{1,32}')
+  SERVICES = ('selfdrive', 'events', 'can', 'odometry', 'pose')
+  POSE_FLAGS = ('inputs_ok','sensors_ok','posenet_ok')
+  HISTORIES = ('recent_handoffs','recent_pose_faults','recent_events')
+
+  def __init__(self):
+    self.last = None
+    self.sample = {}
+    self.link = None
+    self.down = None
+    self.changes = deque(maxlen=12)
+    self.signature = None
+
+  @classmethod
+  def clean(cls, value):
+    result = {}
+    for key in cls.SERVICES:
+      src = value.get(key)
+      if not isinstance(src, dict):
+        continue
+      age = src.get('age_ms')
+      if type(age) not in (float, int) or not 0 <= age <= 10000:
+        continue
+      part = result[key] = dict(age_ms=age, fresh=src.get('fresh') is True, valid=src.get('valid') is True)
+      if key == 'odometry' and type(src.get('frame_id')) is int and 0 <= src['frame_id'] < 2**32:
+        part['frame_id'] = src['frame_id']
+      for flag in ('enabled','active','can_valid','timeout',*cls.POSE_FLAGS):
+        if type(src.get(flag)) is bool:
+          part[flag] = src[flag]
+      for name, allowed in (('state', ('enabled','disabled','preEnabled','softDisabling','overriding')),
+                            ('alert_status', ('normal','userPrompt','critical'))):
+        if src.get(name) in allowed:
+          part[name] = src[name]
+      if cls.CODE.fullmatch(str(src.get('alert_type'))):
+        part['alert_type'] = src['alert_type']
+      if isinstance(src.get('codes'),list):
+        part['codes'] = [code for code in src['codes'][:8] if isinstance(code,str) and cls.CODE.fullmatch(code)]
+    if value.get('history_trimmed') is True:
+      result['history_trimmed'] = True
+    rows = value.get('recent_events')
+    if isinstance(rows,list):
+      events = result['recent_events'] = []
+      for row in rows[-12:]:
+        if not isinstance(row,dict) or not isinstance(row.get('codes'),list):
+          continue
+        age = row.get('age_ms')
+        if type(age) not in (float,int) or not 0 <= age <= 600000:
+          continue
+        codes = [c for c in row['codes'][:4] if isinstance(c,str) and cls.CODE.fullmatch(c)]
+        if codes:
+          events.append(dict(age_ms=round(age,1),codes=codes))
+    rows = value.get('recent_pose_faults')
+    if isinstance(rows,list):
+      faults = result['recent_pose_faults'] = []
+      for row in rows[-8:]:
+        if not isinstance(row,dict) or row.get('source') not in ('odometry','pose'):
+          continue
+        age = row.get('age_ms')
+        if type(age) not in (float,int) or not 0 <= age <= 600000:
+          continue
+        item = dict(source=row['source'], age_ms=round(age,1), valid=row.get('valid') is True)
+        item.update({k:row[k] for k in cls.POSE_FLAGS if type(row.get(k)) is bool})
+        if type(row.get('frame_id')) is int and 0 <= row['frame_id'] < 2**32:
+          item['frame_id'] = row['frame_id']
+        faults.append(item)
+    rows = value.get('recent_handoffs')
+    if isinstance(rows,list):
+      history = result['recent_handoffs'] = []
+      for row in rows[-8:]:
+        if not isinstance(row,dict):
+          continue
+        age = row.get('age_ms')
+        if type(age) not in (float,int) or not 0 <= age <= 600000:
+          continue
+        item = {flag:row.get(flag) is True for flag in ('enabled','disabled','critical','soft_disabling')}
+        item['age_ms'] = round(age,1)
+        if cls.CODE.fullmatch(str(row.get('alert_type'))):
+          item['alert_type'] = row['alert_type']
+        history.append(item)
+    return result
+
+  def update(self, remote, now, error=None):
+    link = error is None
+    if link:
+      raw = remote.get('comma_status')
+      self.sample = self.clean(raw) if isinstance(raw,dict) else {}
+      self.last = now
+    state = self.sample.get('selfdrive',{}) if link else {}
+    can = self.sample.get('can',{}) if link else {}
+    codes = self.sample.get('events',{}).get('codes',[]) if link else []
+    row = dict(connected=link, codes=codes, **{k:state[k] for k in ('state','enabled','active','alert_type','alert_status') if k in state})
+    row.update({k:can[k] for k in ('can_valid','timeout') if k in can})
+    if link:
+      row.update({k+'_fresh':self.sample[k]['fresh'] for k in self.SERVICES if k in self.sample})
+      pose = self.sample.get('pose',{})
+      row.update({k:pose[k] for k in self.POSE_FLAGS if k in pose})
+      # Use the source clock only for deduplication. Keep a short warning
+      # even if the current state was already healthy by the next poll.
+      for key in self.HISTORIES:
+        rows = self.sample.get(key)
+        raw_rows = raw.get(key) if isinstance(raw,dict) else None
+        if rows and raw_rows and isinstance(raw_rows[-1],dict):
+          stamp = raw_rows[-1].get('mono_ns')
+          if type(stamp) is int and 0 < stamp < 2**64:
+            row[key] = dict(mono_ns=stamp, **{k:v for k,v in rows[-1].items() if k!='age_ms'})
+    if not link:
+      row['error'] = type(error).__name__
+    if row == self.signature:
+      return None
+    self.signature = dict(row)
+    if not link and self.down is None:
+      self.down = now
+    if link and self.down is not None:
+      row['outage_ms'] = round(max(0, now-self.down)*1000)
+      self.down = None
+    self.link = link
+    row['utc_s'] = round(time.time(),3)
+    self.changes.append(row)
+    return row
+
+  def snapshot(self, now):
+    age = max(0.,now-self.last)*1000 if self.last is not None else None
+    live = bool(self.link and age is not None and age <= 1500)
+    result = dict(connected=live, last_poll_age_ms=round(age) if age is not None else None,
+                  recent_changes=list(self.changes))
+    if self.down is not None:
+      result['outage_ms'] = round(max(0,now-self.down)*1000)
+    if age is not None and age <= 600000:
+      for key in self.SERVICES:
+        if key in self.sample:
+          src = self.sample[key]
+          elapsed = round(age+src['age_ms'],1)
+          result[key] = dict(src,age_ms=elapsed,
+                             fresh=live and src['valid'] and src['fresh'] and elapsed <= (2500 if key=='events' else 750))
+      if self.sample.get('history_trimmed'):
+        result['history_trimmed'] = True
+      for key in self.HISTORIES:
+        result[key] = [dict(row,age_ms=round(row['age_ms']+age,1))
+                       for row in self.sample.get(key,[]) if row['age_ms']+age<=600000]
+    return result
+
+
 class TrackBridge:
   def __init__(self, root, args):
     self.root, self.args = Path(root), args
@@ -287,6 +432,7 @@ class TrackBridge:
     self.hashes, self.config, self.http = None, None, None
     self.tasks, self.queue = [], asyncio.Queue(maxsize=1)
     self.remote, self.remote_at = {}, 0.
+    self.comma_log = CommaLog()
     self.pending_disarm, self.command_lock = True, asyncio.Lock()
     self.error, self.sent, self.rejected = '', 0, 0
     self.last_delivery, self.log_errors, self.queue_dropped = None, 0, 0
@@ -533,6 +679,15 @@ class TrackBridge:
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
       pass  # A missing display endpoint must never affect arming or delivery.
 
+  def log_comma(self, error=None):
+    try:
+      change = self.comma_log.update(self.remote,time.monotonic(),error)
+      if change is not None:
+        from .diagnostics import emit
+        emit('comma_status', **change)
+    except Exception:
+      self.log_errors += 1  # A diagnostic fault cannot tear down the observation stream.
+
   async def monitor(self):
     while True:
       try:
@@ -543,6 +698,7 @@ class TrackBridge:
             self.pending_disarm = False
           self.remote = await self.request('/api/sidevision/track/status')
           self.remote_at, self.error = time.monotonic(), ''
+          self.log_comma()
           await self.observe_strength()
           status = self.status()
           application = status['application']
@@ -558,7 +714,8 @@ class TrackBridge:
         await self.automatic_step()
         await self.prepare_stream()
         await self.send_cutin_display()
-      except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
+      except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as error:
+        self.log_comma(error)
         self.pending_disarm = True
         self.remote = {}
         self.error = '콤마 연결 또는 트랙 API를 확인해 주세요. 당근웹 Git Pull이 필요할 수 있습니다.'
@@ -674,7 +831,7 @@ class TrackBridge:
         if key in ('frame_queue_ms','detector_round_trip_ms','frame_sync_wait_ms','receive_to_enqueue_ms',
                    'worker_cadence_wait_ms',
                    'worker_start_ms','worker_elapsed_ms','road_wait_ms','road_run_ms','detector_wait_ms','detector_run_ms',
-                   'usb_pull_ms','usb_unpack_ms','camera_pickup_ms','camera_dispatch_ms','rtp_complete_to_receive_ms')
+                   'usb_pull_ms','usb_unpack_ms','usb_service_ms','camera_pickup_ms','camera_dispatch_ms','rtp_complete_to_receive_ms')
         and type(value) in (int,float) and 0 <= value <= 5000}
       if self.queue.full():
         self.queue.get_nowait()
