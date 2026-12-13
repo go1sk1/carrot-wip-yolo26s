@@ -143,6 +143,47 @@ class SteeringSample:
             and self.curvature * curvature > 0.)
 
 
+# carState and selfdriveState run at 100 Hz, calibration at 4 Hz. Events
+# publish on change plus a 1 Hz heartbeat. Never infer an empty event list.
+_STANDALONE_INPUTS = (('carState', 100_000_000), ('selfdriveState', 100_000_000), ('liveCalibration', 300_000_000),
+                      ('livePose', MAX_AGE_NS), ('driverMonitoringState', MAX_AGE_NS), ('onroadEvents', 1_500_000_000))
+
+
+def standalone_lateral_allowed(sm, cs, cc, now_ns):
+  """Check the existing lateral controller independently at decision and consumption."""
+  sd = sm['selfdriveState']
+  if (not cc.latActive or cc.enabled or cc.longActive or sd.active or sd.enabled or str(sd.state) != 'disabled'
+      or str(sd.alertStatus) != 'normal' or not cs.latEnabled or cs.cruiseState.enabled or str(cs.gearShifter) != 'drive' or cs.standstill
+      or not finite(cs.vEgo) or cs.vEgo <= 0. or not cs.canValid or cs.canTimeout or cs.vehicleSensorsInvalid
+      or cs.steerFaultTemporary or cs.steerFaultPermanent or cs.invalidLkasSetting or cs.lowSpeedAlert
+      or cs.accFaulted or cs.stockSccFault or cs.stockAeb or cs.espActive or cs.espDisabled
+      or cs.brakePressed or cs.regenBraking or cs.brakeHoldActive or cs.parkingBrake or cs.steeringPressed
+      or cs.doorOpen or cs.seatbeltUnlatched):
+    return False
+  for service, limit in _STANDALONE_INPUTS:
+    stamp = sm.logMonoTime[service]
+    if not (sm.valid[service] and sm.alive[service] and stamp > 0 and 0 <= now_ns-stamp < limit):
+      return False
+  pose, dm = sm['livePose'], sm['driverMonitoringState']
+  if (str(sm['liveCalibration'].calStatus) != 'calibrated' or not (pose.inputsOK and pose.sensorsOK and pose.posenetOK)
+      or dm.lockout or dm.alwaysOnLockout or dm.noResponseForceDecel or str(dm.alertLevel) != 'none'):
+    return False
+  # cruiseCancelState stays latched after ACC cancellation even when the
+  # independent lateral controller stays on. Honor the actual cancel event.
+  if any(str(button.type) == 'cancel' for button in cs.buttonEvents):
+    return False
+  for event in sm['onroadEvents']:
+    if event.immediateDisable or event.softDisable or event.overrideLateral or event.preEnable:
+      return False
+    # With cruise MAIN off, wrongCarMode inhibits cruise. It cannot grant
+    # lateral authority or excuse any other simultaneous inhibit.
+    if str(event.name) == 'wrongCarMode' and not cs.cruiseState.available:
+      continue
+    if event.userDisable or event.noEntry or str(event.name) in ('buttonCancel', 'pandaCanFault', 'stockSccFault'):
+      return False
+  return True
+
+
 def brake_steering_available(cs):
   """Vehicle eligibility only. Both consumers also need independent lateral authority and continuity."""
   return (cs.brakePressed and not cs.gasPressed and not cs.steeringPressed and cs.latEnabled

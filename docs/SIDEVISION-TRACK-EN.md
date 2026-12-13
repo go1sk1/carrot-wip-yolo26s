@@ -14,8 +14,16 @@ acceleration. Its existing slew limit remains 0.3 m/s³. Confirmed turns can als
 The assistant does not choose routes, initiate turns/lane changes, request positive acceleration or launch the vehicle.
 Releasing its cap returns acceleration to the native planner.
 
-There is no default session timer. Stationary input is supported. Driver pedal/steering input,
-disengagement, invalid calibration/messages, observations older than 200 ms and USB loss remove the correction. Start a session while
+With cruise off, an armed session can refine a bend while the vehicle is moving in Drive and
+`AlwaysLateral`, `carState.latEnabled` and `carControl.latActive` are all on. Cruise MAIN may be off
+with `wrongCarMode` as the only inhibit. After cruise cancellation, the model must confirm the path again
+while native steering remains active. This mode cannot request curve or cut-in deceleration. Steering input,
+braking, standstill, lateral disengagement, vehicle faults and driver monitoring alerts block the correction.
+As in normal operation, accelerator input blocks speed assistance only. Inspect `modelV2.sidevisionTrack.standaloneLateral`
+for the mode and `controlsState.sidevisionApplication.applied` and `deltaValue` for a change to the steering target.
+
+There is no default session timer. Stationary observations are supported. Loss of the corresponding control authority,
+invalid calibration or messages, observations reaching 200 ms and USB loss remove the correction. Start a session while
 stopped and disengaged; it lasts until manual stop. With the optional viewer 2026.12.11.2 automatic policy, USB loss/restart first disarms; a new session requires freshly verified stationary, disengaged vehicle signals. It is bound to this boot
 and the exact engine/profile identities. Session lifetime is independent of recording duration. Native vehicle conditions and speed-scaled correction bounds still apply.
 The ground-plane estimate is a weak monocular cue, not depth ground truth. These software bounds are not validated physical

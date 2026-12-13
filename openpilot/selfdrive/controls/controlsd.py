@@ -234,9 +234,14 @@ class Controls:
     track_now = track_clock_ns()
     track_healthy = self.sm.all_checks(['modelV2', 'carState', 'selfdriveState'])
     # Never engage steering here. The native, independently enabled controller must already own it.
-    brake_lateral = (CS.brakePressed and CC.latActive and lateral_enabled and track_healthy
-                     and self.sidevision_track.brake_continuation(self.sm, CS, model_v2, track_now))
-    track_lat_active = CC.latActive and (self.sm['selfdriveState'].active or brake_lateral)
+    if model_v2.sidevisionTrack.standaloneLateral:
+      brake_lateral = False
+      track_lat_active = self.sidevision_track.standalone_active(self.sm, CS, CC, model_v2, track_now,
+                                                                enabled=lateral_enabled, healthy=track_healthy)
+    else:
+      brake_lateral = (CS.brakePressed and CC.latActive and lateral_enabled and track_healthy
+                       and self.sidevision_track.brake_continuation(self.sm, CS, model_v2, track_now))
+      track_lat_active = CC.latActive and (self.sm['selfdriveState'].active or brake_lateral)
     new_desired_curvature = self.sidevision_track.apply(new_desired_curvature, model_v2, CS, track_now,
       active=track_lat_active, healthy=track_healthy, dt=DT_CTRL, brake_lateral=brake_lateral)
     native_limited_curvature, _ = clip_curvature(CS.vEgo, self.desired_curvature, native_target_curvature, lp.roll)

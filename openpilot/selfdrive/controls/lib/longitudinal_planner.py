@@ -433,8 +433,10 @@ class LongitudinalPlanner:
     native = self.output_a_target
     track_now = track_clock_ns()
     track_healthy = sm.all_checks(['modelV2', 'carState', 'carControl', 'selfdriveState', 'controlsState'])
+    track_active = (not reset_state and self.CP.openpilotLongitudinalControl and sm['selfdriveState'].active
+                    and sm['carControl'].longActive and not sm['modelV2'].sidevisionTrack.standaloneLateral)
     self.output_a_target, applied = self.sidevision_track.apply(native, sm['modelV2'], sm['carState'], track_now,
-      active=not reset_state and self.CP.openpilotLongitudinalControl and sm['carControl'].longActive,
+      active=track_active,
       healthy=track_healthy, dt=self.dt)
     if applied:
       self.coasting_target = 0.
@@ -444,7 +446,7 @@ class LongitudinalPlanner:
       self.output_j_target_now = min(self.output_j_target_now, (self.output_a_target-native)/self.dt)
     self.sidevision_track.application.capture(sm['modelV2'], sm['carState'], track_now, before=native, after=self.output_a_target,
       requested_active=sm['modelV2'].sidevisionTrack.longitudinalActive, requested_value=sm['modelV2'].sidevisionTrack.accelerationLimit,
-      active=not reset_state and self.CP.openpilotLongitudinalControl and sm['carControl'].longActive, healthy=track_healthy,
+      active=track_active, healthy=track_healthy,
       dt=self.dt, unavailable_reason='native_longitudinal_unavailable' if not self.CP.openpilotLongitudinalControl else 'native_control_inactive')
 
   def apply_signal_stop_prepare(self, sm, carrot, reset_state, now=None):

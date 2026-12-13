@@ -384,7 +384,8 @@ def main(demo=False):
   # messaging
   pm = PubMaster(["modelV2", "drivingModelData", "cameraOdometry"])
   sm = SubMaster(["deviceState", "carState", "roadCameraState", "liveCalibration", "driverMonitoringState", "carControl",
-                  "selfdriveState", "livePose", "liveDelay", "carrotMan", "radarState", "navInstructionCarrot", "navRoute"])
+                  "selfdriveState", "livePose", "liveDelay", "carrotMan", "radarState", "navInstructionCarrot", "navRoute",
+                  "onroadEvents"])
 
   publish_state = PublishState()
   params = Params()
@@ -675,7 +676,8 @@ def main(demo=False):
       sidevision_start = time.perf_counter()
       sidevision_track.update(modelv2_send.modelV2, sm, modelv2_send.valid, runner=model, inputs=inputs,
                               map_input=nav_input, atc_active=DH.atc_active == 1,
-                              always_lateral=sm['carState'].brakePressed and sm['carControl'].latActive and params.get_bool("AlwaysLateral"))
+                              always_lateral=(sm['carControl'].latActive and (not sm['selfdriveState'].active or sm['carState'].brakePressed)
+                                              and params.get_bool("AlwaysLateral")))
       sidevision_ms = (time.perf_counter() - sidevision_start) * 1000
       # Slow PC inference can exceed locationd's rewind window. The simulator
       # pose represents current simulated motion, so timestamp it at publish.

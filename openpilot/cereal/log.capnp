@@ -1115,6 +1115,7 @@ struct ModelDataV2 {
     steeringStrength @15 :Int8;
     curveStrength @16 :Int8;
     cutinStrength @17 :Int8;
+    standaloneLateral @18 :Bool; # Steering-only decision. Recheck native lateral authority before use.
   }
 
   lateralPlannerSolutionDEPRECATED @25: Deprecated.LateralPlannerSolution;

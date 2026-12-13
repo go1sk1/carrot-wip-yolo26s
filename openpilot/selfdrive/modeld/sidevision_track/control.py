@@ -1,7 +1,7 @@
 """Final planner/controller consumers, before the existing vehicle/Panda limits."""
 from .application import ApplicationMetrics
 from .runtime import (MAX_AGE_NS, MAX_DECEL, SteeringSample, brake_steering_available, curvature_delta_limit,
-                      curve_acceleration_limit, driver_override, finite, turn_block_reason, turn_steering_speed_ok)
+                      curve_acceleration_limit, driver_override, finite, standalone_lateral_allowed, turn_block_reason, turn_steering_speed_ok)
 from .strength import response_scale
 
 
@@ -18,7 +18,15 @@ class LateralAssist:
   def __init__(self):
     self.delta = 0.
     self.application = ApplicationMetrics('lateral')
+    self.standalone_veto_ns = 0
     self.previous_steering = None
+
+  def standalone_active(self, sm, cs, cc, model, now_ns, *, enabled, healthy):
+    # Reject an old request even if a short override ends between model cycles.
+    if not (enabled and healthy and standalone_lateral_allowed(sm, cs, cc, now_ns)):
+      self.standalone_veto_ns = now_ns
+      return False
+    return model.sidevisionTrack.sourceTimestampNs > self.standalone_veto_ns
 
   def brake_continuation(self, sm, cs, model, now_ns):
     # Called only while the vehicle's independent lateral controller remains active.
@@ -42,7 +50,7 @@ class LateralAssist:
     self.previous_steering = None
     delta = after - before
     track = model.sidevisionTrack
-    if self.delta * delta > 0. and abs(delta) > 1e-15 and track.sessionId:
+    if not track.standaloneLateral and self.delta * delta > 0. and abs(delta) > 1e-15 and track.sessionId:
       expiry = min(track.validUntilNs, track.guidanceExpiryNs or track.validUntilNs)
       self.previous_steering = SteeringSample(track.sessionId, now_ns, expiry, before, delta)
 
