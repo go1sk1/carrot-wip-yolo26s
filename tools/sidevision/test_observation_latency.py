@@ -480,6 +480,25 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.posted,[])
         self.assertEqual(b.outcomes,dict(native_rejected=1,accepted=1,local_skipped=0,unconfirmed=0))
 
+    async def test_expiry_phase_is_bound_to_native_rejection_and_never_changes_result(self):
+        async def stream(ws):
+            for age, phase in [(200.1, 'commit'), (199., 'observation'), (210., 'commit'), (201., 'invalid')]:
+                item = json.loads(await ws.receive_bytes())
+                await ws.send_json(dict(self.receipt(item), accepted=False, reason='stale_or_future_source',
+                    ingress_age_ms=192.991, check_age_ms=199.02, expired_age_ms=age,
+                    expired_phase=phase, source_age_ms=207.999))
+        await self.connect(stream)
+        b = self.bridge
+        for fid in range(1,5):
+            b.queue.put_nowait(self.packet(fid))
+            await self.wait_for(lambda:b.rejected==fid)
+        failures = b.input_diagnostics()['recent_failures']
+        self.assertEqual(failures[0]['expired_phase'],'commit')
+        self.assertEqual(failures[0]['check_to_expiry_ms'],1.08)
+        self.assertEqual(failures[0]['rejection_cleanup_ms'],7.899)
+        self.assertTrue(all('expired_phase' not in f for f in failures[1:]))
+        self.assertEqual(b.sent,0)
+
     async def test_stage_timing_is_bound_to_ack_and_commit_delay_is_separate(self):
         async def stream(ws):
             for value in (166., False, 5001.):

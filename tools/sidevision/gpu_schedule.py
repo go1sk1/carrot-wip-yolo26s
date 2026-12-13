@@ -14,6 +14,13 @@ import time
 import uuid
 
 
+# Bounded numeric diagnostics shared by the worker and viewer. These values
+# never participate in the permission checks for a GPU job.
+GPU_FIELDS = ('wait_ms', 'run_ms', 'window_ms', 'first_busy', 'first_window_ms',
+              'in_reply', 'grant_lag_ms', 'reply_ms')
+GPU_TIMINGS = tuple(engine+'_'+field for engine in ('road', 'detector') for field in GPU_FIELDS)
+
+
 class GpuDeferred(RuntimeError):
     pass
 
@@ -67,6 +74,10 @@ class PrimarySchedule:
         self.last_wait=0
         self.max_wait=0
         self.timeouts=0
+        self.held=False
+        self.reply_started=None
+        self.reply_ms=None
+        self.opened=None
         self.publish(False,clock())
 
     def publish(self, busy, now):
@@ -75,14 +86,35 @@ class PrimarySchedule:
                'updated':now,'deadline':now if busy else self.window.deadline(now),
                'frames':self.count,'last_wait_ms':self.last_wait*1000,
                'max_wait_ms':self.max_wait*1000,'timeouts':self.timeouts}
+        if not busy:
+            value['reply_pending'] = self.reply_started is not None
+            if self.opened is not None:
+                value['opened'] = self.opened
+            if self.reply_ms is not None:
+                value['reply_ms'] = self.reply_ms
         pending=self.state.with_suffix('.pending')
         fd=os.open(pending,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600)
         try:os.write(fd,json.dumps(value,allow_nan=False).encode())
         finally:os.close(fd)
         os.replace(pending,self.state)
 
+    def begin_reply(self):
+        # Publish the SAME cutoff early, never add response time to it.
+        # A slow or failed USB send must not authorize a cold engine load.
+        now = self.clock()
+        if not self.held or now < self.cooldown or now + .008 > self.window.deadline(now):
+            return
+        try:
+            self.fcntl.flock(self.lock, self.fcntl.LOCK_UN)
+            self.held = False
+            self.opened = self.reply_started = now
+            self.publish(False, now)
+        except OSError:
+            self.cooldown = now + 60
+
     def run(self, operation):
         start=self.clock()
+        self.reply_ms = self.opened = None
         self.window.start(start)
         try:self.publish(True,start)
         except OSError:self.cooldown=start+60
@@ -102,12 +134,19 @@ class PrimarySchedule:
         elif self.last_wait > .002:
             # An unexpectedly early frame closes the optional window for a while.
             self.cooldown=self.clock()+1
+        self.held = held
         try:
             return operation()
         finally:
-            if held:self.fcntl.flock(self.lock,self.fcntl.LOCK_UN)
+            if self.held:
+                self.fcntl.flock(self.lock,self.fcntl.LOCK_UN)
+                self.held = False
+            finished = self.clock()
+            if self.reply_started is not None:
+                self.reply_ms = (finished-self.reply_started)*1000
+                self.reply_started = None
             self.count+=1
-            try:self.publish(False,self.clock())
+            try:self.publish(False,finished)
             except OSError:self.cooldown=self.clock()+60
             # After the primary reply: the existing bounded SSD journal and USB
             # diagnostic exporter retain scheduling faults across reboots.
@@ -213,23 +252,24 @@ class OptionalSchedule:
     def prepare_idle(self, operation):
         """Caller must freshly confirm offroad; never cold-load during driving."""
         state=self.snapshot()
-        if not state or state.get('busy') is not False or self.clock()-state['updated']<.5:
+        if not state or state.get('busy') is not False or state.get('reply_pending') or self.clock()-state['updated']<.5:
             raise GpuDeferred('Primary has not been idle for preparation')
         try:self.fcntl.flock(self.lock,self.fcntl.LOCK_EX|self.fcntl.LOCK_NB)
         except BlockingIOError:raise GpuDeferred('Primary owns GPU during preparation')
         held=self.lock
         try:
             current=self.snapshot()
-            if self.lock!=held or current.get('generation')!=state.get('generation') or current.get('busy') is not False:
+            if (self.lock!=held or current.get('generation')!=state.get('generation')
+                    or current.get('busy') is not False or current.get('reply_pending')):
                 raise GpuDeferred('Primary changed during preparation')
             return operation()
         finally:
             if self.lock==held:self.fcntl.flock(held,self.fcntl.LOCK_UN)
 
-    def run(self, operation, budget, timeout=.15):
-        return self.run_first(operation, budget, None, timeout=timeout)[1]
+    def run(self, operation, budget, timeout=.15, *, on_wait=None):
+        return self.run_first(operation, budget, None, timeout=timeout, on_wait=on_wait)[1]
 
-    def run_first(self, operation, budget, alternate, timeout=.15):
+    def run_first(self, operation, budget, alternate, timeout=.15, *, on_wait=None):
         """Pick one prepared job, never share a lease between engines."""
         start=self.clock()
         # Both engines must finish on the same image. The second request
@@ -239,13 +279,26 @@ class OptionalSchedule:
         if self.frame_deadline is not None:
             reserve=budget+(alternate[1] if alternate else 0.)
             until=min(until,self.frame_deadline-reserve)
+        initial = None
         while self.clock()<until:
+            # On a retry start any deferred CPU work outside the priority lock.
+            if initial is not None and on_wait is not None:
+                on_wait()
+                on_wait = None
             state=self.snapshot()
             now=self.clock()
             if now>=until:break
+            if initial is None:
+                initial = {}
+                if state.get('enabled') is True and type(state.get('busy')) is bool:
+                    initial['first_busy'] = int(state['busy'])
+                    if not state['busy'] and type(state.get('deadline')) in (int,float):
+                        initial['first_window_ms'] = max(0., (state['deadline']-now)*1000)
             shorter=False
             if not admissible(state,now,budget):
                 if not alternate or not admissible(state,now,alternate[1]):
+                    if on_wait is not None:
+                        continue
                     self._wait_for_state(until-self.clock())
                     continue
                 if not alternate[2]():
@@ -280,8 +333,17 @@ class OptionalSchedule:
                 # Never interrupt between road and detector, in either order.
                 self.pending_input=None
                 result=job()
-                self.records.append({'wait_ms':(now-start)*1000,'run_ms':(self.clock()-now)*1000,
-                                     'window_ms':(current['deadline']-now)*1000})
+                elapsed = self.clock()-now
+                record = dict(initial, wait_ms=(now-start)*1000, run_ms=elapsed*1000,
+                              window_ms=(current['deadline']-now)*1000)
+                if type(current.get('reply_pending')) is bool:
+                    record['in_reply'] = int(current['reply_pending'])
+                opened = current.get('opened', current['updated'])
+                if type(opened) in (int,float) and 0 <= now-opened < .1:
+                    record['grant_lag_ms'] = (now-opened)*1000
+                if type(current.get('reply_ms')) in (int,float) and 0 <= current['reply_ms'] < 1000:
+                    record['reply_ms'] = current['reply_ms']
+                self.records.append(record)
                 return shorter,result
             finally:
                 if self.lock==held:self.fcntl.flock(held,self.fcntl.LOCK_UN)

@@ -18,6 +18,8 @@ from typing import NamedTuple
 
 import aiohttp
 
+from .gpu_schedule import GPU_TIMINGS
+
 SCHEMA = 'sidevision-track-observation-v1'
 PROTOCOL = 'sidevision-track-session-v2'
 ORIGIN = 'http://192.168.60.1:7000'
@@ -1141,9 +1143,9 @@ class TrackBridge:
       if type(received) in (int,float) and 0 <= time.monotonic()-received <= 5:
         timing['receive_to_enqueue_ms'] = (time.monotonic()-received)*1000
       packet['observer_timing'] = {key:round(value,3) for key,value in timing.items()
-        if key in ('frame_queue_ms','detector_round_trip_ms','frame_sync_wait_ms','receive_to_enqueue_ms',
-                   'worker_cadence_wait_ms','worker_overlap_ms','parallel_prepare_ms','road_window_ms','detector_window_ms','detector_first',
-                   'worker_start_ms','worker_elapsed_ms','road_wait_ms','road_run_ms','detector_wait_ms','detector_run_ms',
+        if key in GPU_TIMINGS + ('frame_queue_ms','detector_round_trip_ms','frame_sync_wait_ms','receive_to_enqueue_ms',
+                   'worker_cadence_wait_ms','worker_overlap_ms','parallel_prepare_ms','detector_first',
+                   'worker_start_ms','worker_elapsed_ms',
                    'usb_pull_ms','usb_unpack_ms','usb_service_ms','camera_pickup_ms','camera_dispatch_ms','rtp_complete_to_receive_ms')
         and type(value) in (int,float) and 0 <= value <= 5000}
       if self.queue.full():
@@ -1209,6 +1211,12 @@ class TrackBridge:
       if (type(ingress) in (int,float) and type(checked) in (int,float) and type(age) in (int,float)
           and -5000 <= ingress <= checked <= age <= 60000):
         delivery.update(ingress_age_ms=ingress, check_age_ms=checked)
+        phase, expired = reply.get('expired_phase'), reply.get('expired_age_ms')
+        if (not accepted and delivery['reason']=='stale_or_future_source' and 0 <= checked < 200
+            and phase in ('validation','observation','commit') and type(expired) in (int,float)
+            and 200 <= expired <= age):
+          delivery.update(expired_phase=phase, expired_age_ms=expired,
+                          check_to_expiry_ms=round(expired-checked,3), rejection_cleanup_ms=round(age-expired,3))
         published = reply.get('published_age_ms')
         if accepted and type(published) in (int,float) and 0 <= checked <= published < 200:
           delivery['published_age_ms'] = published
@@ -1380,6 +1388,7 @@ class TrackBridge:
       fields = ('source_frame_id','outcome','reason','transport','source_age_ms','estimated_arrival_ms',
                 'published_age_ms','remaining_at_publish_ms','commit_return_age_ms','commit_return_ms',
                 'decode_dispatch_ms','refresh_ms','mailbox_wait_ms','validation_ms','stage_ms',
+                'expired_phase','expired_age_ms','check_to_expiry_ms','rejection_cleanup_ms',
                 'ingress_age_ms','check_age_ms','link_and_dispatch_ms','receive_to_send_ms','video_age_floor_ms',
                 'source_wait_ms','handler_ms','send_queue_ms','round_trip_ms','receive_gap_ms')
       result = {k:row[k] for k in fields if k in row}

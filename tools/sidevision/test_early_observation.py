@@ -106,11 +106,13 @@ class SocketTests(unittest.TestCase):
     def test_optional_worker_stage_times_are_bounded_and_never_replace_identity(self):
         def altered(value):
             return dict(value,timing={**value['timing'],'road_wait_ms':33.5,'detector_run_ms':6.4,
+                        'road_in_reply':1,'detector_first_window_ms':6.3,'road_first_busy':0,
                         'source_frame_id':99,'road_run_ms':-2,'detector_wait_ms':False})
         received=[]
         exchange(SlowPreviewDetector(),received.append,alter=altered)
         metrics=received[0]['_input_timing']
-        self.assertEqual(set(metrics),{'worker_start_ms','worker_elapsed_ms','road_wait_ms','detector_run_ms'})
+        self.assertEqual(set(metrics),{'worker_start_ms','worker_elapsed_ms','road_wait_ms','detector_run_ms',
+                                       'road_in_reply','detector_first_window_ms','road_first_busy'})
         self.assertEqual(metrics['road_wait_ms'],33.5)
         self.assertNotIn('source_frame_id',received[0])
         def old(value):

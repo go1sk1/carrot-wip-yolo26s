@@ -19,7 +19,7 @@ import aiohttp
 from .core import sha256, timing_summary
 from .live_protocol import FrameSync, SERVICES, StateHistory, decode_compact, rtp_timestamp
 from .gpu_admission import GpuAdmission
-from .gpu_schedule import FrameSuperseded, GpuDeferred, OptionalSchedule
+from .gpu_schedule import FrameSuperseded, GpuDeferred, OptionalSchedule, GPU_FIELDS
 
 
 def atomic_json(path, value):
@@ -153,7 +153,7 @@ class Detector:
         records = getattr(self.scheduler, 'records', None)
         if records:
             name = 'road' if engine is self.road_engine else 'detector'
-            for field in ('wait_ms','run_ms','window_ms'):
+            for field in GPU_FIELDS:
                 if field in records[-1]:
                     self.frame_timing[name+'_'+field] = records[-1][field]
 
@@ -231,16 +231,36 @@ class Detector:
                                 workspace=self.road_workspace)
             return masks, compact_masks(masks, pixels.shape[1], pixels.shape[0])
 
-        restored = self.image_helper.submit(restore)
+        restored = None
+        def restore_async():
+            nonlocal restored
+            restored = self.image_helper.submit(restore)
+
+        # In a marginal gap do the second locked check before waking another
+        # CPU thread. If it fails, hide mask restoration inside the wait as
+        # usual. Both inputs are ready and neither engine can reuse a lease.
+        slack = self.frame_timing.get('road_window_ms', 0.) - self.frame_timing.get('road_run_ms', 0.)
+        tight = (not detector_first and 8. <= slack < 9. and
+                 isinstance(self.scheduler, OptionalSchedule) and infer == self.infer)
+        if not tight:
+            restore_async()
         try:
             if not detector_first:
                 start = time.monotonic()
-                output = next(iter(infer(self.engine, .008).values()))
+                if tight:
+                    detected = self.scheduler.run(self.engine.run, .008, on_wait=restore_async)
+                    self._record_gpu_time(self.engine)
+                    if restored is None:
+                        restore_async()
+                else:
+                    detected = infer(self.engine, .008)
+                output = next(iter(detected.values()))
                 inference_ms = (time.monotonic()-start)*1000
             raw = decode(output, transform, self.meta)
             filtered = filter_detections(raw, self.profile['rules'])
         finally:
-            masks, compact = restored.result()
+            if restored is not None:
+                masks, compact = restored.result()
         return output, road_outputs, inference_ms, raw, filtered, masks, compact
 
     def process(self, frame, session, timestamp, observation_ready=None, *, prepared_road=None, parallel_prepare=False):

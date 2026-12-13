@@ -238,6 +238,59 @@ class ImagePreparationTests(unittest.TestCase):
                 self.assertEqual(worker.long_gpu_wait,('s1',10.))
                 self.assertIsNone(obj.scheduler.frame_deadline)
 
+    @unittest.skipIf(sys.platform == 'win32', 'POSIX scheduler')
+    def test_tight_second_grant_precedes_mask_submit_and_rechecks_both_jobs(self):
+        import os
+        import tempfile
+        from .gpu_schedule import PrimarySchedule, OptionalSchedule
+        from .resident_inference import Pixels
+        # JS-53 frame 21915 had only 8.318 ms left before handoff.
+        for preempt in (False, True):
+            with self.subTest(preempt=preempt), tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as folder:
+                now = [10.]
+                primary = PrimarySchedule(folder,lambda:now[0])
+                self.addCleanup(os.close,primary.lock)
+                d = self.detector()
+                d.cooperative_prepared = True
+                d.scheduler = OptionalSchedule(folder,lambda:now[0])
+                d.engine.close = d.road_engine.close = lambda:None
+                self.addCleanup(d.close)
+                calls = []
+                primary.window.deadline = lambda t:t+.016604
+                primary.publish(False, now[0])
+                def wait(left):
+                    self.assertTrue(preempt)
+                    now[0] += .040
+                    primary.publish(False, now[0])
+                d.scheduler._wait_for_state = wait
+                from concurrent.futures import ThreadPoolExecutor
+                d.image_helper = ThreadPoolExecutor(max_workers=1)
+                run_road, run_detector, submit = d.road_engine.run, d.engine.run, d.image_helper.submit
+                def first():
+                    calls.append('road')
+                    now[0] += .008286
+                    if preempt:
+                        primary.publish(True, now[0])
+                    return run_road()
+                def second():
+                    calls.append('detector')
+                    now[0] += .006694
+                    return run_detector()
+                def queue(fn,*args,**kwargs):
+                    if fn.__name__ == 'restore':
+                        calls.append('restore')
+                        now[0] += .0005
+                    return submit(fn,*args,**kwargs)
+                d.road_engine.run, d.engine.run, d.image_helper.submit = first, second, queue
+                early = []
+                d.process(Pixels(bytes(964*546*3),964,546),'camera',10.,early.append)
+                self.assertEqual(calls,['road','restore','detector'] if preempt else ['road','detector','restore'])
+                self.assertEqual(len(d.scheduler.records),2)
+                metrics = early[0]['_input_timing']
+                self.assertEqual(metrics['detector_first_busy'],int(preempt))
+                self.assertAlmostEqual(metrics['detector_wait_ms'],40.5 if preempt else 0.)
+                self.assertEqual(len(early),1)
+
     def test_shared_rgb_planes_cover_all_padding_after_camera_changes(self):
         rng = np.random.default_rng(51)
         detector = np.full((1,3,640,640),np.nan,np.float32)

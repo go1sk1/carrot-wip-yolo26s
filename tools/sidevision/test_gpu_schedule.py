@@ -73,7 +73,7 @@ class RestartTests(unittest.TestCase):
                 optional.close();os.close(primary.lock)
 
     def test_wedged_optional_lock_is_bounded_and_logged(self):
-        import fcntl,time
+        import fcntl
         from .gpu_schedule import PrimarySchedule
         with tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT'],prefix='gpu-timeout-') as tmp:
             primary=PrimarySchedule(tmp)
@@ -124,6 +124,102 @@ class ReadyWindowTests(unittest.TestCase):
         optional = OptionalSchedule(tmp.name, lambda:now[0])
         self.addCleanup(optional.close)
         return now, primary, optional
+
+    def test_only_matching_verified_response_hands_off_gpu_before_send(self):
+        from .cooperative_host import install_schedule
+        from .gpu_schedule import GpuDeferred
+        from types import SimpleNamespace
+        import threading
+        protocol = SimpleNamespace(Msg=SimpleNamespace(INFER_RESP=2), Status=SimpleNamespace(OK=0),
+                                   unpack_infer_resp=lambda header:(42,header[0]))
+        for verified in (True, False):
+            now, primary, opt = self.make()
+            primary.window.deadline = lambda t:max(t,10.046)
+            original = (bytes([0]), b'data')
+            events = []
+            class Session:
+                def _infer(self, loaded, msg):
+                    now[0] += .028
+                    for kind, seq, parts in ((1,7,original),(2,8,original),(2,7,(b'\0',)),(2,7,(b'\4', b'data')),
+                                             (2,7,(b'', b'data'))):
+                        self._send(kind,seq,parts)
+                    thread = threading.Thread(target=self._send,args=(2,7,original))
+                    thread.start()
+                    thread.join()
+                    return self._send(2,msg.seq,original,flags=8)
+
+                def _send(self, kind, seq, parts=(), flags=0):
+                    state = opt.snapshot()
+                    events.append((kind,seq,parts,flags,state['busy']))
+                    if flags and verified:
+                        def work(ms):
+                            now[0] += ms/1000
+                        opt.run(lambda:work(8.22),.010)
+                        opt.run(lambda:work(6.69),.008)
+                    return 123
+            install_schedule(Session, protocol, primary, verified)
+            obj = Session()
+            self.assertEqual(obj._infer(None, SimpleNamespace(seq=7)),123)
+            self.assertEqual([e[-1] for e in events[:-1]],[True]*6)
+            self.assertEqual(events[-1], (2,7,original,8,not verified))
+            self.assertEqual(len(opt.records),2 if verified else 0)
+            if verified:
+                self.assertEqual([row['in_reply'] for row in opt.records],[1,1])
+                self.assertAlmostEqual(opt.snapshot()['reply_ms'],14.91)
+                self.assertAlmostEqual(opt.snapshot()['deadline'],10.046)
+                self.assertFalse(opt.snapshot()['reply_pending'])
+                now[0] = 10.043
+                opt._wait_for_state = lambda left:now.__setitem__(0,now[0]+.1)
+                with self.assertRaises(GpuDeferred):
+                    opt.run(lambda:self.fail('must not extend the original deadline'),.008)
+            self.assertEqual(primary.count,1)
+            self.assertEqual(primary.timeouts,0)
+            self.assertFalse(primary.held)
+
+    def test_early_release_preserves_cooldown_and_offroad_preparation_barrier(self):
+        from .gpu_schedule import GpuDeferred
+        for gap, cooldown, pending in ((.007,0,False),(.019,11.,False),(.019,0,True)):
+            now, primary, opt = self.make()
+            primary.window.deadline = lambda t:t+gap
+            primary.cooldown = cooldown
+            def operation():
+                primary.begin_reply()
+                self.assertEqual(opt.snapshot()['busy'],not pending)
+                now[0] += .6
+                with self.assertRaises(GpuDeferred):
+                    opt.prepare_idle(lambda:self.fail('USB reply still pending'))
+                raise ConnectionError('send failed')
+            with self.assertRaises(ConnectionError):
+                primary.run(operation)
+            self.assertFalse(primary.held)
+            self.assertFalse(opt.snapshot()['reply_pending'])
+            self.assertEqual(primary.count,1)
+
+    def test_tight_handoff_rechecks_primary_and_runs_cpu_once_outside_lock(self):
+        import fcntl
+        from unittest.mock import patch
+        now, primary, opt = self.make()
+        primary.window.deadline = lambda t:t+.0085
+        primary.publish(False, now[0])
+        calls = []
+        def cpu():
+            fcntl.flock(primary.lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            fcntl.flock(primary.lock,fcntl.LOCK_UN)
+            calls.append('cpu')
+        def wait(left):
+            now[0] += .040
+            primary.publish(False, now[0])
+        opt._wait_for_state = wait
+        state = opt.snapshot()
+        busy = dict(state,busy=True)
+        fresh = dict(state,updated=10.04,deadline=10.049)
+        with patch.object(opt,'snapshot',side_effect=[state,busy,busy,fresh,fresh]):
+            opt.run(lambda:calls.append('gpu'),.008,on_wait=cpu)
+        self.assertEqual(calls,['cpu','gpu'])
+        self.assertAlmostEqual(opt.records[-1]['wait_ms'],40.)
+        self.assertEqual(opt.records[-1]['first_busy'],0)
+        opt.run(lambda:calls.append('gpu'),.008,on_wait=cpu)
+        self.assertEqual(calls,['cpu','gpu','gpu'])
 
     def test_ready_detector_uses_only_a_window_that_fits_its_full_budget(self):
         from .gpu_schedule import GpuDeferred

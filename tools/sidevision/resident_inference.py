@@ -16,7 +16,7 @@ import subprocess
 import time
 from types import SimpleNamespace
 
-from .gpu_schedule import FrameSuperseded, GpuDeferred, OptionalSchedule
+from .gpu_schedule import FrameSuperseded, GpuDeferred, OptionalSchedule, GPU_TIMINGS
 
 UNIT = 'sidevision-review-inference.service'
 PRIMARY = 'carrot-jetlink.service'
@@ -489,8 +489,8 @@ class ResidentDetector:
                 # Timing is optional metadata, never a source of frame identity.
                 if isinstance(reply.get('timing'),dict):
                     result['_input_timing'] = {k:round(v,3) for k,v in reply['timing'].items()
-                        if k in ('road_wait_ms','road_run_ms','detector_wait_ms','detector_run_ms',
-                                 'worker_start_ms','worker_elapsed_ms','worker_cadence_wait_ms','worker_overlap_ms','parallel_prepare_ms','road_window_ms','detector_window_ms','detector_first')
+                        if k in GPU_TIMINGS + ('worker_start_ms','worker_elapsed_ms','worker_cadence_wait_ms',
+                                               'worker_overlap_ms','parallel_prepare_ms','detector_first')
                         and type(v) in (int,float) and 0 <= v <= 2000}
                 observation_callback(result)
                 reply, data = receive(stream)
