@@ -136,7 +136,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 <section id="appliedPanel" class="appliedPanel" aria-label="YOLO 실제 제어 목표 반영량"><strong id="appliedState">YOLO 실제 반영 데이터 대기</strong> <a href="/api/track/applications.csv" download style="float:right;color:#9edff5;font-size:11px">개입 기록 CSV</a><div id="appliedInput">촬영 → 콤마 수신 지연: 측정 대기</div><div class="appliedGrid"><div id="appliedLateral">조향: 확인 대기</div><div id="appliedLongitudinal">감속: 확인 대기</div></div><div id="appliedTotals">세션 개입 시간: 확인 대기</div><div id="appliedResponse">실측 차량 반응: 수신 대기</div><small>보정 전후 제어 목표의 차이입니다. 실측 차량 반응에는 기존 모델과 운전자·차량의 영향도 포함됩니다.</small></section>
 <section id="screen" aria-label="좌우 실시간 인식 영상">
 <div id="screenDetails" aria-label="영상 인식 상세"><strong id="trackBadge">인식 상세 · 트랙 보조 꺼짐</strong><span id="screenDetail">영상 대기 중</span><span id="screenObjects"></span><span id="screenDecision">새 결과 대기 중</span></div>
-<div class="viewPane" id="objectPane"><strong id="objectTitle" class="paneTitle">객체인식</strong><canvas id="canvas" hidden></canvas><canvas id="overlay" hidden></canvas><div id="targetNotices" role="status" aria-live="polite"><strong id="targetNotice" hidden></strong><strong id="cutinNotice" data-kind="detection" hidden>끼어들기 감지</strong></div>
+<div class="viewPane" id="objectPane"><strong id="objectTitle" class="paneTitle">객체인식</strong><canvas id="canvas" hidden></canvas><canvas id="overlay" hidden></canvas><div id="targetNotices" role="status" aria-live="polite"><strong id="targetNotice" hidden></strong><strong id="speedNotice" hidden></strong><strong id="cutinNotice" data-kind="detection" hidden>끼어들기 감지</strong></div>
 </div>
 <div class="viewPane" id="roadPane"><strong class="paneTitle">도로 · 차선인식</strong><canvas id="roadCanvas" hidden></canvas><canvas id="roadOverlay" hidden></canvas><span id="overlayAge">인식 결과 대기</span></div>
 <div id="empty"><strong id="emptyTitle">젯슨 연결 중</strong><span id="emptyDetail">카메라 영상을 기다리고 있습니다.</span></div><div id="holdNotice" role="status" hidden></div></section>
@@ -337,6 +337,10 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   if(summary.length)result.totals=(!off&&(lat.known||lon.known)?'세션 개입 · ':'마지막 수신 요약 · ')+summary.join(' | ');
   const v=ok?value.vehicle:null;
   if(v?.fresh===true&&finite(v.age_ms)&&v.age_ms+elapsed<=750&&finite(v.steeringAngleDeg)&&finite(v.aEgo))result.response='실측 조향각 '+signed(v.steeringAngleDeg,1)+'° · 가속도 '+signed(v.aEgo,3)+' m/s²';
+  const notice=ok&&value.armed&&value.session_id&&elapsed<=1500?value.notice:null;
+  if(notice&&notice.session_id===value.session_id&&['좌회전 보정','우회전 보정'].includes(notice.label)&&
+     finite(notice.age_ms)&&notice.age_ms>=0&&notice.age_ms+elapsed<3000)
+    result.lateral=notice.label+' · '+result.lateral;
   if(recorded){result.state='기록 시점 · '+(value?result.state:'실제 반영 수치가 없는 과거 기록');result.mode=active?'applied':'recorded'}
   return result;
  }
@@ -466,7 +470,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.14.6';
+const UI_VERSION='2026.12.14.8';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -558,9 +562,11 @@ function clearDetections(){
 let cutinEnabled=false,trackData=null,trackBusy=false,trackReceivedAt=0,trackPolling=null;
 const trackClock=SidevisionStream.transferClock();
 let readingTimer;
-const targetLabels=new Set(['끼어들기 감지','끼어들기 감속','커브 가속 완화','YOLO 조향·커브 가속 완화','YOLO 조향 반영',
+const turnLabels=new Set(['좌회전 보정','우회전 보정']);
+const speedLabels=new Set(['끼어들기 감속','커브 가속 완화','YOLO 가속 반영','YOLO 감속 반영','YOLO 가속 완화 반영','YOLO 감속 완화 반영']);
+const targetLabels=new Set([...turnLabels,'끼어들기 감지','끼어들기 감속','커브 가속 완화','YOLO 조향·커브 가속 완화','YOLO 조향 반영',
  ...['가속','감속','가속 완화','감속 완화'].flatMap(t=>['YOLO '+t+' 반영','YOLO 조향·'+t+' 반영'])]);
-const separateDetection=label=>label==='커브 가속 완화'||label.startsWith('YOLO ');
+const separateDetection=label=>turnLabels.has(label)||label==='커브 가속 완화'||label.startsWith('YOLO ');
 let detectedKey='',detectedUntil=0,noticeAspect=0;
 function placeTargetNotice(){
  // Anchor to the contained camera image even if the pane has black bars.
@@ -599,8 +605,13 @@ function renderTargetNotice(now){
  }
  if(!live||!cutinEnabled||!detectedKey.startsWith(lastFrameKey?.split(':')[0]+':'))detectedUntil=0;
  const detected=nativeDetection||now<detectedUntil;
- const text=current?n.label:detected?'끼어들기 감지':'',badge=$('targetNotice');
- const hideCutin=!(detected&&separateDetection(text));
+ const speed=valid&&turnLabels.has(n.label)&&speedLabels.has(n.speed_label)&&Number.isFinite(n.speed_age_ms)&&
+   n.speed_age_ms>=0&&n.speed_age_ms+elapsed<3000?n.speed_label:'';
+ const text=current?n.label:speed||(detected?'끼어들기 감지':''),badge=$('targetNotice');
+ const extra=$('speedNotice'),secondary=current?speed:'';
+ if(extra.textContent!==secondary)extra.textContent=secondary;
+ if(extra.hidden!==!secondary)extra.hidden=!secondary;
+ const hideCutin=!(detected&&separateDetection(text)&&secondary!=='끼어들기 감속');
  if($('cutinNotice').hidden!==hideCutin)$('cutinNotice').hidden=hideCutin;
  if(text&&(badge.hidden||noticeAspect!==canvas.width/canvas.height))placeTargetNotice();
  if(badge.textContent!==text)badge.textContent=text;

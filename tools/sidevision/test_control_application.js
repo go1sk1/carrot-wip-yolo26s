@@ -3,6 +3,14 @@ const ctx={};vm.createContext(ctx);vm.runInContext(fs.readFileSync(path.join(__d
 const view=ctx.SidevisionApplication.view,checks=[];const check=s=>checks.push(s);
 const sample=axis=>({formatVersion:1,scope:axis==='lateral'?'lateral_target_after_curvature_limit':'longitudinal_target',valid:true,applied:true,requested:true,nativeValue:axis==='lateral'?.01:.2,finalValue:axis==='lateral'?.0101:-.1,deltaValue:axis==='lateral'?.0001:-.3,lateralAccelerationDelta:.04,reason:'applied_to_control_target',sessionId:'a',summarySessionId:'a',observedSeconds:10,appliedSeconds:2,peakAbsDelta:axis==='lateral'?.0001:.3});
 const data=()=>({schema:'sidevision-control-application-v1',available:true,lateral:{fresh:true,age_ms:10,sample:sample('lateral')},longitudinal:{fresh:true,age_ms:10,sample:sample('longitudinal')},vehicle:{fresh:true,age_ms:10,steeringAngleDeg:2,aEgo:-.2}});
+for(const label of ['좌회전 보정','우회전 보정']){
+ const app={...data(),armed:true,session_id:'s',notice:{label,age_ms:2300,session_id:'s'}};
+ assert(view(app,{recorded:true}).lateral.startsWith(label));
+ assert(view(app).lateral.startsWith(label));
+ assert(!view(app,{elapsed_ms:700}).lateral.includes(label));
+ app.notice.session_id='previous';assert(!view(app).lateral.includes(label));
+}
+check('only applied turn notices in the same session label live and recorded steering');
 let v=view(data());assert(v.active);assert.match(v.lateral,/0.0001000/);assert.match(v.longitudinal,/추가 감속 0.300/);assert.match(v.totals,/20.0%/);assert.match(v.response,/2.0°/);check('confirmed target delta, timing, maxima and measured vehicle response');
 v=view(data(),{elapsed_ms:800});assert(!v.active);assert.match(v.lateral,/확인 대기/);assert.doesNotMatch(v.lateral,/Δ 0/);check('stale display never pretends zero or active intervention');
 v=view(null);assert(!v.active);assert.match(v.totals,/확인 대기/);check('missing telemetry is unknown');

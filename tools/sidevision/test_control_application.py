@@ -81,6 +81,35 @@ class ApplicationTests(unittest.TestCase):
             display_label='커브 가속 완화',age_ms=2900,cutin_age_ms=250)
         self.assertEqual(snapshot(value,.2,True)['notice'],dict(session_id='session-a',label='끼어들기 감지',age_ms=450))
 
+    def test_turn_and_slowing_notices_keep_independent_deadlines(self):
+        value=remote()
+        n=value['application']['notice']=dict(session_id='session-a',label='YOLO 조향·가속 완화 반영',
+            display_label='YOLO 조향·커브 가속 완화',age_ms=210,turn_age_ms=2750,speed_label='커브 가속 완화',
+            speed_age_ms=210,cutin_age_ms=25)
+        for direction in ('좌회전 보정','우회전 보정'):
+            n['turn_label']=direction
+            self.assertEqual(snapshot(value,.1,True)['notice'],dict(session_id='session-a',label=direction,
+                age_ms=2850,speed_label='커브 가속 완화',speed_age_ms=310,cutin_age_ms=125))
+            self.assertEqual(snapshot(value,.25,True)['notice'],dict(session_id='session-a',label='커브 가속 완화',
+                age_ms=460,cutin_age_ms=275))
+        n.update(turn_age_ms=210,speed_age_ms=2750,speed_label='끼어들기 감속')
+        self.assertNotIn('speed_label',snapshot(value,.25,True)['notice'])
+        self.assertEqual(snapshot(value,.25,True)['notice']['label'],'우회전 보정')
+        n.update(turn_label='bad',turn_age_ms=True)
+        self.assertEqual(snapshot(value,.1,True)['notice']['label'],'YOLO 조향·커브 가속 완화')
+
+    def test_turn_only_and_cut_in_compatibility(self):
+        value=remote()
+        n=value['application']['notice']=dict(session_id='session-a',label='YOLO 조향 반영',age_ms=2800,
+            turn_age_ms=2800,turn_label='좌회전 보정')
+        self.assertEqual(snapshot(value,.1,True)['notice'],dict(session_id='session-a',label='좌회전 보정',age_ms=2900))
+        self.assertNotIn('notice',snapshot(value,.2,True))
+        n.update(label='끼어들기 감속 반영',speed_label='끼어들기 감속',age_ms=0,speed_age_ms=0)
+        self.assertEqual(snapshot(value,.1,True)['notice']['speed_label'],'끼어들기 감속')
+        self.assertEqual(snapshot(value,.2,True)['notice']['label'],'끼어들기 감속')
+        n['session_id']='other'
+        self.assertNotIn('notice',snapshot(value,0.,True))
+
     def test_no_telemetry_is_unknown_and_does_not_invent_zero_intervention(self):
         self.assertFalse(snapshot({},0.,True)['available'])
         value=snapshot(remote(),0.,False)

@@ -145,6 +145,10 @@
   if(summary.length)result.totals=(!off&&(lat.known||lon.known)?'세션 개입 · ':'마지막 수신 요약 · ')+summary.join(' | ');
   const v=ok?value.vehicle:null;
   if(v?.fresh===true&&finite(v.age_ms)&&v.age_ms+elapsed<=750&&finite(v.steeringAngleDeg)&&finite(v.aEgo))result.response='실측 조향각 '+signed(v.steeringAngleDeg,1)+'° · 가속도 '+signed(v.aEgo,3)+' m/s²';
+  const notice=ok&&value.armed&&value.session_id&&elapsed<=1500?value.notice:null;
+  if(notice&&notice.session_id===value.session_id&&['좌회전 보정','우회전 보정'].includes(notice.label)&&
+     finite(notice.age_ms)&&notice.age_ms>=0&&notice.age_ms+elapsed<3000)
+    result.lateral=notice.label+' · '+result.lateral;
   if(recorded){result.state='기록 시점 · '+(value?result.state:'실제 반영 수치가 없는 과거 기록');result.mode=active?'applied':'recorded'}
   return result;
  }

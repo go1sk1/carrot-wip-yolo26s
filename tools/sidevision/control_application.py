@@ -84,6 +84,41 @@ def _notice_label(notice):
     return label
 
 
+TURN_LABELS = ('좌회전 보정', '우회전 보정')
+SPEED_LABELS = ('끼어들기 감속', '커브 가속 완화', 'YOLO 가속 반영', 'YOLO 감속 반영', 'YOLO 가속 완화 반영', 'YOLO 감속 완화 반영')
+
+
+def _applied_badges(notice, elapsed_s):
+    # The native side retains a compatible combined label for old viewers.
+    # Direction belongs to the applied maneuver, never the sign of a new delta.
+    label = _notice_label(notice)
+    age = notice['age_ms'] + elapsed_s * 1000
+    result = {}
+    turn, turn_age = notice.get('turn_label'), notice.get('turn_age_ms')
+    speed, speed_age = notice.get('speed_label'), notice.get('speed_age_ms')
+    if (turn in TURN_LABELS and type(turn_age) in (int, float) and 0 <= turn_age < 3000
+            and (label.startswith('YOLO 조향') or label in SPEED_LABELS)):
+        label, age = turn, turn_age + elapsed_s * 1000
+        if speed in SPEED_LABELS and type(speed_age) in (int, float) and 0 <= speed_age < 3000:
+            speed_age += elapsed_s * 1000
+            if age >= 3000:
+                label, age = speed, speed_age
+            elif speed_age < 3000:
+                result.update(speed_label=speed, speed_age_ms=speed_age)
+    detection = notice.get('cutin_age_ms')
+    if (type(detection) in (int, float) and 0 <= detection < 3000
+            and (label in TURN_LABELS or label.startswith(('YOLO ', '커브 ')))):
+        detection += elapsed_s * 1000
+        if detection < 3000:
+            if age >= 3000:
+                label, age = '끼어들기 감지', detection
+            else:
+                result['cutin_age_ms'] = detection
+    if age < 3000:
+        return dict(result, session_id=notice['session_id'], label=label, age_ms=age)
+    return None
+
+
 def snapshot(remote, elapsed_s, connected):
     value = remote.get('application')
     if not connected or not isinstance(value, dict) or value.get('schema') != SCHEMA:
@@ -97,19 +132,9 @@ def snapshot(remote, elapsed_s, connected):
     if (isinstance(notice, dict) and result['armed'] and result['session_id']
             and notice.get('session_id') == result['session_id'] and isinstance(notice.get('label'), str)
             and type(notice.get('age_ms')) in (int, float) and 0 <= notice['age_ms'] < 3000 and 0 <= elapsed_s <= 1.5):
-        age = notice['age_ms'] + elapsed_s * 1000
-        label = _notice_label(notice)
-        detection = notice.get('cutin_age_ms')
-        if type(detection) in (int, float) and 0 <= detection < 3000 and label.startswith(('YOLO ', '커브 ')):
-            detection += elapsed_s * 1000
-        else:
-            detection = 3000
-        if age < 3000:
-            result['notice'] = dict(session_id=result['session_id'], label=label, age_ms=age)
-            if detection < 3000:
-                result['notice']['cutin_age_ms'] = detection
-        elif detection < 3000:
-            result['notice'] = dict(session_id=result['session_id'], label='끼어들기 감지', age_ms=detection)
+        badges = _applied_badges(notice, elapsed_s)
+        if badges:
+            result['notice'] = badges
     for axis in ('lateral','longitudinal'):
         item = result.setdefault(axis, {})
         sample = item.get('sample') or {}
