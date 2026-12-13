@@ -15,10 +15,12 @@ class SidevisionHud:
     detected = self.cutin.detected(now)
     if notice is None:
       return (DETECTION,) if detected else ()
-    text = notice['label']
-    if text not in (DETECTION, '끼어들기 감속') and (detected or 'cutin_age_ms' in notice):
-      return (text, DETECTION)
-    return (text,)
+    labels = (notice['label'],)
+    if 'speed_label' in notice:
+      labels += (notice['speed_label'],)
+    if DETECTION not in labels and '끼어들기 감속' not in labels and (detected or 'cutin_age_ms' in notice):
+      labels += (DETECTION,)
+    return labels
 
   def draw(self, sm, rect, font, right, *, compact=False):
     labels = self.labels(sm, clock_ns())

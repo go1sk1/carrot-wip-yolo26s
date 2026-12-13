@@ -2,6 +2,7 @@
 
 from .runtime import RUNTIME, read_json
 
+TURN_LABELS = {-1: '좌회전 보정', 1: '우회전 보정'}
 HOLD_NS = 3_000_000_000
 FRESH_NS = 750_000_000
 LONG_LABELS = {'accelerate': '가속', 'brake': '감속', 'ease_accel': '가속 완화', 'ease_brake': '감속 완화'}
@@ -59,6 +60,22 @@ def target_notice(now, lateral, longitudinal, *, for_viewer=False):
   # Never turn a simultaneous detection into evidence of applied braking.
   if detection and label not in ('끼어들기 감지', '끼어들기 감속'):
     notice['cutin_age_ms'] = (now - detection) / 1e6
+  turn = TURN_LABELS.get(getattr(lat, 'lastAppliedTurnDirection', 0)) if steer else None
+  if turn:
+    # Each badge ages from its own applied event. Preserve the old combined
+    # label over USB for viewers that predate directional turn notices.
+    if for_viewer:
+      notice.update(turn_label=turn, turn_age_ms=(now - steer) / 1e6)
+    else:
+      notice.update(label=turn, age_ms=(now - steer) / 1e6)
+    if speed:
+      if kind in ('cutin_brake', 'cutin_ease_accel'):
+        speed_label = '끼어들기 감속'
+      elif kind == 'curve_ease_accel':
+        speed_label = '커브 가속 완화'
+      else:
+        speed_label = 'YOLO ' + LONG_LABELS[kind] + ' 반영'
+      notice.update(speed_label=speed_label, speed_age_ms=(now - speed) / 1e6)
   # Older USB viewers whitelist the original labels and ignore extra fields.
   if for_viewer and legacy:
     notice.update(label=legacy, display_label=label)

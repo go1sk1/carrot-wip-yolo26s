@@ -26,7 +26,7 @@ class TrackHook:
     live_clock = now_ns is None
     now_ns = clock_ns() if live_clock else now_ns
     decision, expiry, session_id = Decision(reason='not_configured'), 0, ''
-    guidance_expiry = 0
+    guidance_expiry = display_direction = 0
     driver_direction = driver_press = 0
     standalone = False
     strength = DEFAULTS
@@ -85,6 +85,8 @@ class TrackHook:
         elif abs(decision.curvature_delta) > abs(previous.delta):
           decision.curvature_delta = previous.delta
       guidance_expiry = guidance.expires_ns or 0
+      # The correction itself can *reduce* the turn. Its sign is not the maneuver.
+      display_direction = guidance.direction
       if guidance.mode == 'driver':
         driver_direction, driver_press = guidance.direction, guidance.driver_press
       # A confirmation is state too. Discard it on replacement or revocation,
@@ -135,6 +137,7 @@ class TrackHook:
     track.driverTurnCandidateDelta = driver_candidate
     track.driverTurnCandidateReason = candidate_reason
     track.driverTurnSuppressed = suppressed
+    track.displayTurnDirection = display_direction if track.lateralActive else 0
     track.driverTurnDirection = driver_direction if track.lateralActive else 0
     track.driverTurnPress = driver_press if track.lateralActive else 0
     track.steeringSpeedLimited = decision.steering_speed_limited

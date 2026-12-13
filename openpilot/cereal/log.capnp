@@ -890,6 +890,7 @@ struct SidevisionApplication {
   lastAppliedSourceNs @29 :UInt64;
   lastAppliedKind @30 :Text;
   lastCutinMonoTime @31 :UInt64;
+  lastAppliedTurnDirection @32 :Int8; # Display only, tied to the last changed lateral target.
 }
 
 struct ControlsState @0x97ff69c53601abf1 {
@@ -1121,6 +1122,7 @@ struct ModelDataV2 {
     driverTurnCandidateDelta @21 :Float32; # 1/m before the checkbox and consumer limits. Telemetry only.
     driverTurnSuppressed @22 :Bool; # Confirmed candidate withheld by the driver-turn setting.
     driverTurnCandidateReason @23 :Text; # Boundary evidence for a confirmed candidate, including suppressed ones.
+    displayTurnDirection @24 :Int8; # Confirmed maneuver, -1 left, +1 right. Never used by control.
   }
 
   lateralPlannerSolutionDEPRECATED @25: Deprecated.LateralPlannerSolution;

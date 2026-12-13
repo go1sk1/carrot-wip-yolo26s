@@ -87,10 +87,13 @@ class ApplicationMetrics:
     history = previous if session and session == previous.get('sessionId') else {}
     changed = applied and requested_active and active and healthy
     kind = history.get('lastAppliedKind', '')
+    turn = history.get('lastAppliedTurnDirection', 0)
     cutin = self.axis == 'longitudinal' and request_reason == 'confirmed_cutin'
     if changed:
       if self.axis == 'lateral':
         kind = 'steer'
+        # Save with the post-limit pulse. A later request may describe a new turn.
+        turn = getattr(track, 'displayTurnDirection', 0)
       elif delta > 0:
         kind = 'accelerate' if after > 0 else 'ease_brake'
       elif after >= 0:
@@ -138,6 +141,7 @@ class ApplicationMetrics:
       'lastAppliedMonoTime': now_ns if changed else history.get('lastAppliedMonoTime', 0),
       'lastAppliedSourceNs': int(track.sourceTimestampNs) if changed else history.get('lastAppliedSourceNs', 0),
       'lastAppliedKind': kind,
+      'lastAppliedTurnDirection': turn,
       'lastCutinMonoTime': int(track.decisionMonoTime) if detected else history.get('lastCutinMonoTime', 0),
     }
 
