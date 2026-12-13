@@ -216,13 +216,13 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
     if installation_root is not None:
         from .replay_ui import add_routes as add_replay_routes
         add_replay_routes(app,Path(installation_root)/'candidates')
-        from .storage_policy import maintain, status as storage_status
+        from .storage_policy import WRITE_HEADROOM, maintain, status as storage_status
         spool=Path(installation_root)/'candidates'
         async def storage_lifecycle(app):
             async def monitor_storage():
                 while True:
                     try:
-                        value=await asyncio.to_thread(maintain,spool,256*1024**2)
+                        value=await asyncio.to_thread(maintain,spool,WRITE_HEADROOM)
                         storage_cache.clear();storage_cache.update(value)
                     except Exception as error:
                         storage_cache.update(error=str(error)[:180])
@@ -284,7 +284,7 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
             value['recording_storage'] = dict(free_bytes=storage_cache.get('free_bytes'),
                 low_space=storage_cache.get('low_space'), waiting=bool(storage_cache.get('waiting')),
                 maintenance_error=bool(storage_cache.get('error')),
-                last_action=(storage_cache.get('notice') or {}).get('reason'))
+                last_action=(storage_cache.get('last_action') or {}).get('reason'))
         return {**value,'hardware':dict(hardware),'periodic_capture':dict(capture_status),'track':track}
 
     async def diagnostic_status(request):

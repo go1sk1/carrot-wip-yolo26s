@@ -1,6 +1,6 @@
 """Delete local candidates only after the complete USB pair is durable/verified.
 
-The caller holds the exclusive spool lock. Durable per-event records allow an
+USB verification holds only the event lease. Durable per-event records allow an
 interrupted deletion to resume. Original comma logs and USB files are untouched.
 """
 import json
@@ -15,7 +15,7 @@ import time
 from .core import sha256
 from .learning_events import read_event
 from .rlog_capture import read_bundle
-from .spool_lock import event_lock
+from .spool_lock import event_lock, spool_lock
 
 
 def identity(path, root):
@@ -97,6 +97,14 @@ def _resume_leased(record, record_path, spool, mount):
     if record['schema']=='sidevision-usb-retirement-v2':
         continuous_pair(mount,record['event_sha256'],record['logs_sha256s'])
     else:usb_pair(mount,record['event_sha256'],record['logs_sha256'])
+    # Never hold the archive lock while reading or flushing the USB volume.
+    # Serialize just local changes and reference checks with FIFO/manual deletion.
+    with spool_lock(spool,exclusive=True) as locked:
+        if not locked:raise RuntimeError('다른 기록 정리 작업이 끝나면 다시 확인합니다.')
+        return _retire_local(record,record_path,spool)
+
+
+def _retire_local(record,record_path,spool):
     deleted=0;released=0;deferred=[]
     for item in record['files']:
         relative=Path(item['path'])
@@ -146,9 +154,9 @@ def continuous_pair(mount,event_hash,logs_hashes):
     return meta,bundles
 
 
-def retire_continuous(event,spool,mount,record_path):
+def _retire_continuous_leased(event,spool,mount,record_path,event_hash):
     from .rlog_capture import event_manifest
-    meta=event_manifest(event);event_hash=sha256(event)
+    meta=event_manifest(event)
     logs=[Path(spool)/'rlogs'/f"{meta['route_id']}--{i}.zip" for i in meta.get('source_segments',[])]
     if not logs or any(not p.is_file() for p in logs):raise ValueError('원본 rlog 구간의 USB 복사를 기다립니다.')
     hashes=[sha256(p) for p in logs];_,bundles=continuous_pair(mount,event_hash,hashes)
@@ -164,7 +172,7 @@ def retire_continuous(event,spool,mount,record_path):
     record=dict(schema='sidevision-usb-retirement-v2',usb_verified=True,state='retiring',event_sha256=event_hash,
                 logs_sha256s=hashes,usb_root=str(mount),files=files,deleted=[],deleted_bytes=0,created_utc_s=time.time())
     save(record_path,record)
-    return resume(record,record_path,spool,mount)
+    return _resume_leased(record,record_path,spool,mount)
 
 
 def retire_verified(spool, mount):
@@ -186,28 +194,31 @@ def retire_verified(spool, mount):
                 if not configuration(spool)['delete_after_usb']:continue
             event_hash=sha256(event);record_path=records/(event_hash+'.json')
             if record_path.exists():continue
-            if continuous:
-                n,b=retire_continuous(event,spool,mount,record_path);deleted+=n;released+=b
-                continue
-            logs=spool/'rlogs'/(event_hash+'.zip')
-            if not logs.is_file():
-                waiting.append({'event':event.name,'reason':'원본 rlog 복사가 완료될 때까지 젯슨에 보관합니다.'});continue
-            logs_hash=sha256(logs);metadata=usb_pair(mount,event_hash,logs_hash)
-            cache=[]
-            for name,info in metadata['files'].items():
-                parts=Path(name).parts;path=spool/'rlog-cache'/parts[1]/parts[2]
-                if path.exists():
-                    item=identity(path,spool)
-                    if item['sha256']!=info['sha256']:raise ValueError('Cached original log changed')
-                    cache.append(item)
-            # Event is removed last. The durable record prevents its rlog worker
-            # from reconstructing an archive after an interrupted retirement.
-            record={'schema':'sidevision-usb-retirement-v1','usb_verified':True,'state':'retiring',
-                    'event_sha256':event_hash,'logs_sha256':logs_hash,'usb_root':str(mount),
-                    'before_free_bytes':shutil.disk_usage(spool).free,'files':cache+[identity(logs,spool),identity(event,spool)],
-                    'deleted':[],'deleted_bytes':0,'created_utc_s':time.time()}
-            save(record_path,record)
-            n,b=resume(record,record_path,spool,mount);deleted+=n;released+=b
+            with event_lock(spool,event_hash,exclusive=True) as locked:
+                if not locked:raise RuntimeError('복사 중인 기록은 보존합니다.')
+                if not event.is_file() or sha256(event)!=event_hash:continue
+                if continuous:
+                    n,b=_retire_continuous_leased(event,spool,mount,record_path,event_hash);deleted+=n;released+=b
+                    continue
+                logs=spool/'rlogs'/(event_hash+'.zip')
+                if not logs.is_file():
+                    waiting.append({'event':event.name,'reason':'원본 rlog 복사가 완료될 때까지 젯슨에 보관합니다.'});continue
+                logs_hash=sha256(logs);metadata=usb_pair(mount,event_hash,logs_hash)
+                cache=[]
+                for name,info in metadata['files'].items():
+                    parts=Path(name).parts;path=spool/'rlog-cache'/parts[1]/parts[2]
+                    if path.exists():
+                        item=identity(path,spool)
+                        if item['sha256']!=info['sha256']:raise ValueError('Cached original log changed')
+                        cache.append(item)
+                # Event is removed last. The durable record prevents its rlog worker
+                # from reconstructing an archive after an interrupted retirement.
+                record={'schema':'sidevision-usb-retirement-v1','usb_verified':True,'state':'retiring',
+                        'event_sha256':event_hash,'logs_sha256':logs_hash,'usb_root':str(mount),
+                        'before_free_bytes':shutil.disk_usage(spool).free,'files':cache+[identity(logs,spool),identity(event,spool)],
+                        'deleted':[],'deleted_bytes':0,'created_utc_s':time.time()}
+                save(record_path,record)
+                n,b=_resume_leased(record,record_path,spool,mount);deleted+=n;released+=b
         except Exception as e:waiting.append({'event':event.name,'reason':str(e)[:200]})
     if deleted:
         from .storage_policy import update_notice

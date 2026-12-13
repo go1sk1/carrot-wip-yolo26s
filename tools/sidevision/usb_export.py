@@ -11,8 +11,8 @@ import time
 
 from .core import immutable_digest as sha256
 from .learning_events import read_event, write_json
-from .rlog_capture import packages, validate_package
-from .spool_lock import spool_lock
+from .rlog_capture import copying_packages, validate_package
+from .spool_lock import source_lock, transfer_lock
 from .diagnostics import export_snapshot
 
 _diagnostic_exports={}
@@ -90,7 +90,7 @@ def safe_directory(root, parts):
 
 
 def export_to(spool, mount, device_id='jetson'):
-    with spool_lock(spool,exclusive=True) as locked:
+    with transfer_lock(spool,exclusive=True) as locked:
         if not locked:return {'copied':0,'destination':str(mount),'state':'waiting','reason':'로그 또는 Drive 작업이 끝나면 다시 시도합니다.'}
         return _export_locked(spool,mount,device_id)
 
@@ -99,57 +99,61 @@ def _export_locked(spool, mount, device_id='jetson'):
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',device_id):raise ValueError('Invalid device label')
     destination=safe_directory(mount,[])
     completed=0
-    for source in packages(spool):
-        if source.is_symlink():continue
-        digest=sha256(source)
-        kind='rlogs' if source.parent.name=='rlogs' else 'event'
-        # User requested the volume root, without a Sidevision subdirectory.
-        target=destination/(f'sidevision-{kind}-{digest}.zip')
-        if target.is_symlink():raise ValueError('USB target is a symlink')
-        if target.exists():
-            if sha256(target)==digest:continue
-            raise ValueError('USB에 같은 이름의 손상된 파일이 있습니다. 기존 파일은 보존합니다.')
-        package=validate_package(source)
-        # Every supported package is <=512 MiB; explicitly guard FAT32's limit.
-        if source.stat().st_size >= 4*1024**3:raise ValueError('FAT32 single-file limit exceeded')
-        if shutil.disk_usage(destination).free < source.stat().st_size+64*1024**2:
-            raise OSError('USB 여유 공간이 부족합니다.')
-        temporary=target.with_suffix('.copying')
-        # Interrupted copies stay on USB for inspection. Use a unique retry path.
-        if temporary.exists() or temporary.is_symlink():temporary=destination/(target.stem+f'.{time.time_ns()}.copying')
-        with source.open('rb') as src, temporary.open('xb') as dst:
-            shutil.copyfileobj(src,dst,1024*1024);dst.flush();os.fsync(dst.fileno())
-        if sha256(temporary)!=digest:raise ValueError('USB 복사 후 SHA256 불일치')
-        temporary.rename(target)
-        # Exclusive creation never follows a USB-supplied symlink or overwrites
-        # another user's file (this service may mount storage as root).
-        receipt=target.with_suffix('.verified.json')
-        if not receipt.exists() and not receipt.is_symlink():
-            with receipt.open('x',encoding='utf-8') as out:
-                json.dump({'source_sha256':digest,'bytes':target.stat().st_size,
-                    'copied_utc_s':time.time(),'schema':package['schema'],
-                    'log_kind':package.get('log_kind','received candidate frames')},out)
-                out.flush();os.fsync(out.fileno())
-        completed+=1
+    with copying_packages(spool) as sources:
+        for source in sources:
+            digest=sha256(source)
+            kind='rlogs' if source.parent.name=='rlogs' else 'event'
+            # User requested the volume root, without a Sidevision subdirectory.
+            target=destination/(f'sidevision-{kind}-{digest}.zip')
+            if target.is_symlink():raise ValueError('USB target is a symlink')
+            if target.exists():
+                if sha256(target)==digest:continue
+                raise ValueError('USB에 같은 이름의 손상된 파일이 있습니다. 기존 파일은 보존합니다.')
+            package=validate_package(source)
+            # Every supported package is <=512 MiB; explicitly guard FAT32's limit.
+            if source.stat().st_size >= 4*1024**3:raise ValueError('FAT32 single-file limit exceeded')
+            if shutil.disk_usage(destination).free < source.stat().st_size+64*1024**2:
+                raise OSError('USB 여유 공간이 부족합니다.')
+            temporary=target.with_suffix('.copying')
+            # Interrupted copies stay on USB for inspection. Use a unique retry path.
+            if temporary.exists() or temporary.is_symlink():temporary=destination/(target.stem+f'.{time.time_ns()}.copying')
+            with source.open('rb') as src, temporary.open('xb') as dst:
+                shutil.copyfileobj(src,dst,1024*1024);dst.flush();os.fsync(dst.fileno())
+            if sha256(temporary)!=digest:raise ValueError('USB 복사 후 SHA256 불일치')
+            temporary.rename(target)
+            # Exclusive creation never follows a USB-supplied symlink or overwrites
+            # another user's file (this service may mount storage as root).
+            receipt=target.with_suffix('.verified.json')
+            if not receipt.exists() and not receipt.is_symlink():
+                with receipt.open('x',encoding='utf-8') as out:
+                    json.dump({'source_sha256':digest,'bytes':target.stat().st_size,
+                        'copied_utc_s':time.time(),'schema':package['schema'],
+                        'log_kind':package.get('log_kind','received candidate frames')},out)
+                    out.flush();os.fsync(out.fileno())
+            completed+=1
     from .usb_retention import retire_verified
     retirement=retire_verified(spool,destination)
-    from .storage_policy import closed_journals, configuration, delete_journal
+    from .storage_policy import closed_journals, configuration, delete_journal_leased
     journal_files=journal_bytes=0
     for source in closed_journals(spool):
-        digest=sha256(source);target=destination/f'sidevision-control-{digest}.jsonl'
-        if source.is_symlink() or target.is_symlink():raise ValueError('Linked control journal refused')
-        if not target.exists():
-            if shutil.disk_usage(destination).free<source.stat().st_size+64*1024**2:raise OSError('USB 여유 공간이 부족합니다.')
-            temp=destination/(target.name+f'.{time.time_ns()}.copying')
-            with source.open('rb') as src,temp.open('xb') as dst:
-                shutil.copyfileobj(src,dst,1024*1024);dst.flush();os.fsync(dst.fileno())
-            if sha256(temp)!=digest:raise ValueError('Control journal USB checksum mismatch')
-            temp.rename(target);completed+=1
-        if sha256(target)!=digest:raise ValueError('USB control journal changed; local retained')
-        if configuration(spool)['delete_after_usb']:
-            from .usb_retention import sync_usb
-            sync_usb(destination)
-            result=delete_journal(spool,source,digest);journal_files+=1;journal_bytes+=result['released_bytes']
+        # Keep the same lease through verification and optional local removal.
+        with source_lock(spool,source,exclusive=True) as locked:
+            if not locked or not source.is_file():continue
+            if source.is_symlink():raise ValueError('Linked control journal refused')
+            digest=sha256(source);target=destination/f'sidevision-control-{digest}.jsonl'
+            if source.is_symlink() or target.is_symlink():raise ValueError('Linked control journal refused')
+            if not target.exists():
+                if shutil.disk_usage(destination).free<source.stat().st_size+64*1024**2:raise OSError('USB 여유 공간이 부족합니다.')
+                temp=destination/(target.name+f'.{time.time_ns()}.copying')
+                with source.open('rb') as src,temp.open('xb') as dst:
+                    shutil.copyfileobj(src,dst,1024*1024);dst.flush();os.fsync(dst.fileno())
+                if sha256(temp)!=digest:raise ValueError('Control journal USB checksum mismatch')
+                temp.rename(target);completed+=1
+            if sha256(target)!=digest:raise ValueError('USB control journal changed; local retained')
+            if configuration(spool)['delete_after_usb']:
+                from .usb_retention import sync_usb
+                sync_usb(destination)
+                result=delete_journal_leased(spool,source,digest);journal_files+=1;journal_bytes+=result['released_bytes']
     retirement['deleted_local_files']=retirement.get('deleted_local_files',0)+journal_files
     retirement['deleted_local_bytes']=retirement.get('deleted_local_bytes',0)+journal_bytes
     return {'copied':completed,'destination':str(destination),**retirement}

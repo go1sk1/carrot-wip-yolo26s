@@ -10,8 +10,8 @@ import time
 
 from .core import immutable_digest as sha256
 from .learning_events import read_event, write_json
-from .rlog_capture import packages, validate_package
-from .spool_lock import spool_lock
+from .rlog_capture import copying_packages, validate_package
+from .spool_lock import transfer_lock
 
 DEFAULT_FOLDER_ID = ''  # User-specific identifiers belong in private config.
 
@@ -49,19 +49,20 @@ class DriveQueue:
         return {'sha256':digest,'bytes':source.stat().st_size,'remote':target,'verified_md5':md5,'uploaded_utc_s':time.time()}
 
     def drain(self, spool):
-        with spool_lock(spool) as locked:
+        with transfer_lock(spool) as locked:
             if not locked:return 0
             return self._drain_locked(spool)
 
     def _drain_locked(self, spool):
         spool=Path(spool);receipts=spool/'upload-receipts'/self.folder;receipts.mkdir(parents=True,exist_ok=True)
         count=0
-        for source in packages(spool):
-            digest=sha256(source);receipt=receipts/(digest+'.json')
-            if receipt.is_file(): continue
-            validate_package(source)
-            result=self.upload(source)
-            write_json(receipt,result);count+=1
+        with copying_packages(spool) as sources:
+            for source in sources:
+                digest=sha256(source);receipt=receipts/(digest+'.json')
+                if receipt.is_file(): continue
+                validate_package(source)
+                result=self.upload(source)
+                write_json(receipt,result);count+=1
         return count
 
     def download(self, inbox):

@@ -10,10 +10,11 @@ import time
 import urllib.parse
 import urllib.request
 import zipfile
+from contextlib import closing
 from functools import lru_cache
 from .core import immutable_digest as sha256
 from .learning_events import read_event, write_json
-from .spool_lock import event_lock
+from .spool_lock import copying, event_lock
 
 SCHEMA='sidevision-rlogs-v1'
 MAX_BYTES=512*1024**2
@@ -58,9 +59,34 @@ def validate_package(path):
     return read_event(path)[0]
 
 
-def packages(spool):
-    spool=Path(spool)
-    return sorted(spool.glob('*.zip'))+sorted((spool/'rlogs').glob('*.zip'))
+def copying_packages(spool):
+    """Release the current record even if a transfer fails or stops early."""
+    return closing(_leased_packages(Path(spool)))
+
+
+def _leased_packages(spool):
+    # Keep each event leased through verification of all its ready supplements.
+    # Only use paths from the on-disk snapshot, never paths supplied by metadata.
+    logs={p.name:p for p in sorted((spool/'rlogs').glob('*.zip'))}
+    for event in sorted(spool.glob('*.zip')):
+        with copying(spool,event) as ready:
+            if not ready:continue
+            yield event
+            if not logs:continue
+            meta=event_manifest(event)
+            if meta.get('recording_mode')=='continuous':
+                linked=[f"{meta.get('route_id')}--{i}.zip" for i in meta.get('source_segments',[])]
+            else:
+                linked=[sha256(event)+'.zip']
+            for name in linked:
+                path=logs.pop(name,None)
+                if path is None:continue  # Already copied for another event.
+                with copying(spool,path) as locked:
+                    if locked:yield path
+    # Retain support for standalone supplements and interrupted exports.
+    for path in logs.values():
+        with copying(spool,path) as locked:
+            if locked:yield path
 
 
 def bundle(event, logs, destination):
@@ -163,8 +189,8 @@ def capture(event, spool, endpoint, _segment=None):
 
 
 def scan(spool, endpoint):
-    from .storage_policy import maintain
-    maintain(spool,256*1024**2)
+    from .storage_policy import WRITE_HEADROOM, maintain
+    maintain(spool,WRITE_HEADROOM)
     return _scan_locked(spool,endpoint)
 
 
