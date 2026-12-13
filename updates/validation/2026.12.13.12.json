@@ -1,0 +1,62 @@
+{
+  "schema": "sidevision-perception-evaluation-v1",
+  "passed": true,
+  "kind": "rules",
+  "version": "vehicle-20261213.1",
+  "profile_sha256": "ca970e110f1b736e0450b98102a7ecc029fb278261be4ca26072521708810e86",
+  "change": "Isolated, identical car and truck boxes with close scores. Retain the original car score and coordinates.",
+  "scope": "AI visual review of selected difficult targets. Different routes for calibration and checks. Adjacent frames may repeat vehicles. Examples inspected during refinement. Not a blind test or a fleet accuracy estimate.",
+  "rules": {
+    "vehicle_duplicate_filter": true,
+    "vehicle_duplicate_iou": 0.8,
+    "car_truck_tie": {
+      "min_width": 144,
+      "min_aspect": 1.15,
+      "max_aspect": 1.45,
+      "min_car_score": 0.42,
+      "max_gap": 0.08
+    }
+  },
+  "fit": {
+    "targets": 131,
+    "before": 32,
+    "after": 44,
+    "corrected": 12,
+    "regressed": 0,
+    "trucks": 32,
+    "retained_trucks": 32
+  },
+  "check": {
+    "targets": 108,
+    "before": 40,
+    "after": 43,
+    "corrected": 3,
+    "regressed": 0,
+    "trucks": 39,
+    "retained_trucks": 39
+  },
+  "replay": {
+    "unique_frames": 49985,
+    "source_detections": 232414,
+    "kept_boxes": 218505,
+    "changed_class_selections": 74,
+    "added_boxes": 0,
+    "removed_boxes": 0,
+    "moved_boxes": 0
+  },
+  "front_video": {
+    "usable_clips": 20,
+    "decoded_frames": 23866,
+    "matched_event_frames": 5133,
+    "matched_changes": 7
+  },
+  "excluded_detector": {
+    "included": false,
+    "reason": "Worse truck recognition on a separate PC comparison subset",
+    "truck_examples": 43,
+    "baseline_trucks_correct": 40,
+    "candidate_trucks_correct": 33
+  },
+  "neural_weights_changed": false,
+  "vehicle_control_enabled": false
+}
