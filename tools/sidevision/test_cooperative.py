@@ -69,8 +69,10 @@ class BootHandoffTests(unittest.TestCase):
             (runtime/hook.TRT).mkdir(parents=True)
             for name in hook.BACKEND:
                 (runtime/hook.TRT/name).write_text(name)
+            def status():
+                return hook.handoff_status(root, runtime, {'sources':hook.SOURCES}, digest)
             def supports():
-                return hook.handoff_supported(root, runtime, {'sources':hook.SOURCES}, digest)
+                return status()[1]=='verified'
             with patch.object(hook, 'BACKEND', {n:digest(runtime/hook.TRT/n) for n in hook.BACKEND}):
                 self.assertFalse(supports())
                 for value in ({'active':version,'transaction':{'before':{}}}, {'active':'../a'},
@@ -78,13 +80,15 @@ class BootHandoffTests(unittest.TestCase):
                     state.write_text(json.dumps(value))
                     self.assertFalse(supports())
                 state.write_text(json.dumps({'active':version}))
-                self.assertTrue(supports())
+                self.assertEqual(status(),(version,'verified'))
                 old = active/'tools/sidevision/gpu_schedule.py'
                 old.write_text('rollback')
-                self.assertFalse(supports())
+                self.assertEqual(status(),(None,'helper_mismatch'))
                 old.write_text('gpu_schedule.py')
                 (runtime/hook.TRT/'engine.py').write_text('unknown')
-                self.assertFalse(supports())
+                self.assertEqual(status(),(version,'backend_mismatch'))
+                with patch.object(Path,'read_bytes',side_effect=[state.read_bytes(),b'{}']):
+                    self.assertEqual(status(),(None,'selection_unavailable'))
 
     def test_query_is_nonblocking_and_checks_the_correct_stream(self):
         import sys

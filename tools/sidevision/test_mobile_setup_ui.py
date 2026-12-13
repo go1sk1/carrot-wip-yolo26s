@@ -96,6 +96,48 @@ class CommandTests(unittest.TestCase):
 
 
 class RequiredManagerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_gpu_migration_waits_for_activation_and_retries_busy_setup_before_normal_reboot(self):
+        from tools.sidevision import mobile_manager
+        for rebooting in (False, True):
+            original_sleep = asyncio.sleep
+            pauses, notes = [], []
+            settled = asyncio.Event()
+            async def sleep(seconds):
+                if seconds == 2:
+                    pauses.append(seconds)
+                    await original_sleep(0)
+                elif seconds == 30:
+                    settled.set()
+                    await asyncio.Future()
+                else:
+                    await original_sleep(seconds)
+            completion = {'stage':'reboot_requested' if rebooting else 'comma_pending'}
+            busy = {'updating':True}
+            idle = {'updating':False,'completion':completion}
+            ready = dict(complete=True, manager_update_required=True, gpu_update_required=True)
+            start = AsyncMock(side_effect=[ui.SetupFailure('busy','update_in_progress'), {'complete':True}])
+            with patch.object(ui,'public_status',return_value=ready), \
+                    patch.object(ui,'worker',new=AsyncMock(side_effect=[busy, idle, idle])), \
+                    patch.object(ui,'execute',new=start),patch.object(ui.asyncio,'sleep',side_effect=sleep), \
+                    patch.object(mobile_manager,'maintenance_sample',return_value='offroad') as gate, \
+                    patch.object(mobile_manager,'read_json',side_effect=FileNotFoundError), \
+                    patch.object(mobile_manager,'durable',side_effect=lambda path,value:notes.append(value)):
+                app=web.Application()
+                ui.add_routes(app,ui.ROOT)
+                client=TestClient(TestServer(app))
+                await client.start_server()
+                try:
+                    await asyncio.wait_for(settled.wait(),1)
+                finally:
+                    await client.close()
+            self.assertEqual(pauses,[2,2] if rebooting else [2,2,2])
+            self.assertEqual(start.await_count,0 if rebooting else 2)
+            self.assertEqual(gate.call_count,start.await_count)
+            if not rebooting:
+                self.assertFalse(any(note['hold'] for note in notes))
+                self.assertEqual(notes[-1]['phase'],'complete')
+                start.assert_awaited_with(ui.ROOT,'auto-manager')
+
     async def test_temporary_disconnected_video_state_retries_manager_install(self):
         from tools.sidevision import mobile_manager
         original_sleep=asyncio.sleep; pauses=0; notes=[]; called=asyncio.Event()
@@ -180,6 +222,15 @@ class BootHelperMigrationTests(unittest.TestCase):
                 return setup.install(root, root, body, files, api, manager_only=True)
             with patch.object(setup,'plan',return_value=files), patch.object(setup,'worker_status') as status, \
                     patch.object(setup,'GPU_HELPERS',{n:{setup.digest(v)} for n,v in before.items()}):
+                self.assertTrue(setup.public_status(root)['gpu_update_required'])
+                with patch.object(api,'update_lock',side_effect=BlockingIOError):
+                    with self.assertRaises(setup.SetupBusy):
+                        install()
+                current['completion']={'stage':'reboot_requested','boot_id':manager.boot_id()}
+                with self.assertRaises(setup.SetupBusy):
+                    install()
+                self.assertFalse((root/'installation').exists())
+                current.pop('completion')
                 current['transaction'] = {'boot_id':'interrupted'}
                 with self.assertRaisesRegex(RuntimeError,'changed during setup'):
                     install()
@@ -198,6 +249,7 @@ class BootHelperMigrationTests(unittest.TestCase):
                 status.return_value = {'manager_version':manager.MANAGER_VERSION}
                 receipt=install()
                 self.assertTrue(receipt['reboot_required_at_install'])
+                self.assertTrue(setup.public_status(root)['gpu_changed'])
                 self.assertFalse(receipt['primary_restarted'] or receipt['observer_restarted'])
                 self.assertTrue(all(call.args[1]=='show' for call in api.command.call_args_list))
                 self.assertEqual({k:(root/k).read_bytes() for k in files}, files)
@@ -205,7 +257,8 @@ class BootHelperMigrationTests(unittest.TestCase):
     def test_released_predecessors_are_known_and_other_helpers_are_not(self):
         from . import mobile_setup as setup, mobile_manager as manager
         root = Path(__file__).resolve().parents[2]
-        for version in ('2026.12.14.7','2026.12.14.8','2026.12.14.9','2026.12.14.10'):
+        for version in ('2026.12.14.7','2026.12.14.8','2026.12.14.9','2026.12.14.10',
+                        '2026.12.14.11','2026.12.14.12'):
             data = (root/'updates/releases'/(version+'.json.gz')).read_bytes()
             _,files = manager.validate_release(manager.decode_release(data))
             for path,known in setup.GPU_HELPERS.items():

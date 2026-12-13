@@ -74,6 +74,8 @@ class PrimarySchedule:
         self.last_wait=0
         self.max_wait=0
         self.timeouts=0
+        self.host_revision = self.handoff_status = None
+        self.probe_frames = 0
         self.handoffs = self.stream_deferrals = self.handoff_errors = 0
         self.last_reply_overlap_ms = None
         self._stream_ready = None
@@ -89,7 +91,8 @@ class PrimarySchedule:
                'updated':now,'deadline':now if busy or not allow_window else self.window.deadline(now),
                'frames':self.count,'last_wait_ms':self.last_wait*1000,
                'max_wait_ms':self.max_wait*1000,'timeouts':self.timeouts,
-               'handoffs':self.handoffs, 'stream_deferrals':self.stream_deferrals,
+               'host_revision':self.host_revision, 'handoff_status':self.handoff_status,
+               'probe_frames':self.probe_frames, 'handoffs':self.handoffs, 'stream_deferrals':self.stream_deferrals,
                'handoff_errors':self.handoff_errors, 'last_reply_overlap_ms':self.last_reply_overlap_ms}
         if not busy:
             value['reply_pending'] = self.reply_started is not None
@@ -188,6 +191,8 @@ class PrimarySchedule:
                 allow = (completed and self._validated and finished >= self.cooldown
                          and finished + .008 <= self.window.deadline(finished) and self._ready())
             self._stream_ready = None
+            if stream_ready is not None:
+                self.probe_frames += 1
             self.count+=1
             try:self.publish(False,self.clock(),allow_window=allow)
             except OSError:self.cooldown=self.clock()+60

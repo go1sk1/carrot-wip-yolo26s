@@ -470,7 +470,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.14.12';
+const UI_VERSION='2026.12.14.14';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -853,6 +853,7 @@ async function diagnosticStatus(){
   if(!response.ok)throw Error();const d=await response.json(),s=d.scheduler||{},c=d.counts||{};
   lastDiagnostic=d;$('saveDiagnostic').disabled=false;
   const yes=v=>v===true||v===1?'예':v===false||v===0?'아니오':'확인 불가',r=d.raw_schedule||{},dev=d.comma||{},svc=d.service||{},mem=d.memory_events||{};
+  const handoff={verified:'파일 확인 완료',runtime_mismatch:'주행 서버 불일치',backend_mismatch:'GPU 엔진 불일치',helper_mismatch:'설치 파일 불일치',selection_unavailable:'부팅 버전 미확인'}[s.handoff_status]||'확인 불가';
   const mib=v=>v!=null&&Number.isFinite(Number(v))?Math.round(Number(v)/1048576)+' MiB':'확인 불가';
   const video=d.video_connection||{},road=video.road||{},sender=road.sender_at_connect||road.sender_at_stall||{};
   const feed={webrtc:'WebRTC',usb_road:'USB 도로 카메라',waiting:'수신 대기'}[road.source]||'확인 중';
@@ -883,6 +884,8 @@ async function diagnosticStatus(){
    '준비 오류: '+(d.preparation_error||'없음'),
    'GPU 시간표 읽기: '+yes(s.present),'GPU 관측 허용: '+yes(s.enabled),
    'GPU 정보 경과: '+(s.age_ms??'?')+' ms',
+   '주행 서버 GPU 스케줄러 '+(s.host_revision||'버전 미확인')+' · '+handoff,
+   '조기 반환 대상 '+(s.probe_frames??'?')+'프레임 · 조기 반환 '+(s.handoffs??'?')+'회 · 복사 대기 '+(s.stream_deferrals??'?')+'회 · 오류 '+(s.handoff_errors??'?')+'회',
    '주행 처리 수: '+(s.frames??'?')+' · GPU 대기 초과: '+(s.timeouts??'?'),
    '주행 GPU 대기: 최근 '+(s.last_wait_ms??'?')+' / 최대 '+(s.max_wait_ms??'?')+' ms',
    '영상 수신: '+(c.received??'?')+' · 인식 완료: '+(c.processed??'?'),
@@ -1171,7 +1174,9 @@ async function setupStatus(){
   $('setupTitle').textContent=setupBusy?'설정 처리 중':d.reboot_required?'설치 완료 · 젯슨 재부팅 필요':d.manager_update_required?'업데이트 관리자 설정':'휴대폰 최초 설정';
   $('setupDetail').textContent=setupBusy?'설정 중입니다. 젯슨 전원을 유지해 주세요.':
    d.operation?.state==='failed'?d.operation.error:d.error||
-   (d.reboot_required?'아래 젯슨 재부팅 버튼을 눌러 최초 설정을 마치세요. 재연결을 자동으로 확인합니다.':d.manager_update_required?
+   (d.reboot_required&&d.gpu_changed?'주행 서버의 GPU 설정은 재부팅 후 적용됩니다. 업데이트가 끝난 뒤에도 이 안내가 남으면 주차 후 주행보조를 해제하고 젯슨을 재부팅하세요.':
+   d.reboot_required?'아래 젯슨 재부팅 버튼을 눌러 최초 설정을 마치세요. 재연결을 자동으로 확인합니다.':
+   d.gpu_update_required?'주차하고 주행보조를 해제하면 GPU 설정 파일을 확인합니다. 보류되면 설정 업데이트로 재시도하세요.':d.manager_update_required?
    '정차·주행보조 해제 상태에서 자동 업데이트 관리자를 준비합니다. 보류되면 설정 업데이트로 재시도할 수 있습니다. 기존 최초 설정을 마쳤다면 재부팅할 필요는 없습니다.':
    'PC 없이 업데이트 관리와 부팅 시 모델 준비를 설정합니다. 최초 한 번 설치 후 젯슨 재부팅이 필요합니다. 주차·주행보조 해제 상태에서 진행하세요.');
   $('installSetup').hidden=d.complete&&!d.manager_update_required;$('installSetup').textContent=d.manager_update_required?'설정 업데이트':'최초 설정 설치';

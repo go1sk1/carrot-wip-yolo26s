@@ -158,6 +158,8 @@ class ReadyWindowTests(unittest.TestCase):
                         opt.run(lambda:work(8.22),.010)
                         opt.run(lambda:work(6.69),.008)
                     return 123
+            primary.host_revision = '2026.12.14.14'
+            primary.handoff_status = 'verified' if verified else 'backend_mismatch'
             install_schedule(Session, protocol, primary, verified)
             obj = Session()
             loaded = SimpleNamespace(engine=object(),sha256=next(iter(MODELS)))
@@ -166,6 +168,10 @@ class ReadyWindowTests(unittest.TestCase):
             self.assertEqual([e[-1] for e in events[:-1]],[True]*6)
             self.assertEqual(events[-1], (2,7,original,8,not verified))
             self.assertEqual(len(opt.records),2 if verified else 0)
+            self.assertEqual(opt.snapshot()['host_revision'],primary.host_revision)
+            self.assertEqual(opt.snapshot()['handoff_status'],primary.handoff_status)
+            self.assertEqual(opt.snapshot()['probe_frames'],int(verified))
+            self.assertEqual(opt.snapshot()['handoffs'],int(verified))
             if verified:
                 self.assertEqual([row['in_reply'] for row in opt.records],[1,1])
                 self.assertAlmostEqual(opt.snapshot()['reply_ms'],14.91)

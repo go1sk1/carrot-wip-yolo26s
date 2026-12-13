@@ -5,6 +5,7 @@ this setup step does not replace models or restart the primary service.
 """
 import argparse
 import base64
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -40,6 +41,7 @@ OLD_HELPERS={'boot.py':'6e19936a1b16c86ea24687286482fad17ce82e1d6dcdb3431a19dc8a
 # the backward-compatible scheduler before its caller, restore in reverse.
 GPU_HELPERS = {
     'tools/sidevision/gpu_schedule.py': frozenset((
+        'bc6a9157b5628c4513d3d3458a1f0fe009cdf3828fd6694a2df57434e27d37ed',
         '820a7e201a3d9a0efe9ed33e4f96e4591bc6af28c3edb54afeae01aa2e6212c0',
         'ea2b638249c1a3d6265b6274729606c330e16c21b50b37e323b496fe74d324c2',
         'f7e2e2d5e5db134ea370dcb53a3ca43511acec405de6287aeea2a8bed10ab21f',
@@ -49,6 +51,7 @@ GPU_HELPERS = {
         '7546071995e2dbc473ce35d9bde1a2e856aad3d0b53893f20b590c0bdf73522e',
     )),
     'tools/sidevision/cooperative_host.py': frozenset((
+        'ecd8740efed120c4120ee202c50ce84cb778c40885281c330946a0e6fe42caca',
         '8c01e2f32e36a27a6019b5e7c11ede94b87b71906cbca5f694ee89e3064dbe98',
         '60d5d5a27f14a0ae093b546857a77821708dbe30c14d25686570c8aa0537362d',
     )),
@@ -75,6 +78,10 @@ def read_json(path,limit=65536):
     return json.loads(raw)
 
 
+class SetupBusy(RuntimeError):
+    pass
+
+
 def verified_source(root=ROOT):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     source=plain(Path(__file__).absolute().parents[2])
@@ -97,8 +104,10 @@ def verified_source(root=ROOT):
     for name,expected in files.items():
         if plain(source/name).read_bytes()!=expected:raise ValueError('Installed signed source changed')
     selected=manager.state(root)
-    if selected.get('active')!=source.name or selected.get('transaction'):
+    if selected.get('active')!=source.name:
         raise ValueError('Wait for the application update to finish before setup')
+    if selected.get('transaction'):
+        raise SetupBusy('Application activation in progress')
     return source,body,files,manager
 
 
@@ -111,7 +120,7 @@ def public_status(root=ROOT):
     try:
         receipt=read_json(root/'mobile-setup.json')
         if receipt.get('state')=='complete':
-            result.update(complete=True,version=receipt.get('version'),
+            result.update(complete=True,version=receipt.get('version'),gpu_changed=receipt.get('gpu_changed') is True,
                 reboot_required=bool(current_boot and receipt.get('reboot_required_at_install',True) and receipt.get('boot_id')==current_boot))
     except FileNotFoundError:pass
     except (OSError,ValueError,TypeError):result['error']='설치 상태를 읽을 수 없습니다.'
@@ -123,12 +132,15 @@ def public_status(root=ROOT):
     try:
         components={'app-updater/app_updater.py':'mobile_manager.py',
                     'app-updater/perception_updates.py':'perception_updates.py',
-                    'tools/sidevision/boot.py':'boot.py',
-                    **{path:Path(path).name for path in GPU_HELPERS}}
-        result['manager_update_required']=bool(result['complete'] and any(
-            digest(plain(root/installed).read_bytes())!=digest(Path(__file__).with_name(source).read_bytes())
-            for installed,source in components.items()))
-    except OSError:result['manager_update_required']=bool(result['complete'])
+                    'tools/sidevision/boot.py':'boot.py'}
+        def differs(installed, source):
+            return digest(plain(root/installed).read_bytes()) != digest(Path(__file__).with_name(source).read_bytes())
+        result['gpu_update_required'] = result['complete'] and any(
+            differs(path, Path(path).name) for path in GPU_HELPERS)
+        result['manager_update_required'] = result['gpu_update_required'] or (
+            result['complete'] and any(differs(path, name) for path,name in components.items()))
+    except (OSError,ValueError):
+        result['manager_update_required']=bool(result['complete'])
     try:
         reboot=read_json(root/'mobile-reboot.json')
         result['reboot']={'state':'complete' if current_boot and reboot.get('boot_id')!=current_boot else reboot.get('state'),
@@ -217,10 +229,20 @@ def install(root,source,body,files,manager,progress=None,manager_only=False):
             raise ValueError('Unexpected inference or cooperative setup change')
     if progress:progress.step('admission',force=True)
     gate=manager.MaintenanceGate();gate()
-    with manager.update_lock(root):
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(manager.update_lock(root))
+        except BlockingIOError as error:
+            # Retry only lock contention before any writes, never an I/O
+            # error during installation, health checks or rollback.
+            raise SetupBusy('Application update lock is held') from error
         selected=manager.state(root)
-        if selected.get('transaction') or selected.get('active') != body['version']:
+        if selected.get('active') != body['version']:
             raise RuntimeError('Active application changed during setup')
+        completion = selected.get('completion') or {}
+        if selected.get('transaction') or (completion.get('stage') == 'reboot_requested'
+                and completion.get('boot_id') == manager.boot_id()):
+            raise SetupBusy('Active application changed during setup')
         if (root/'mobile-setup.json').exists():
             prior=read_json(root/'mobile-setup.json')
             if (prior.get('state')=='complete' and prior.get('installed_hashes')=={n:digest(v) for n,v in mapping.items()}
@@ -285,7 +307,7 @@ def install(root,source,body,files,manager,progress=None,manager_only=False):
             gate()
             if progress:progress.step('finalize',force=True)
             receipt={'state':'complete','version':body['version'],'manager_version':manager.MANAGER_VERSION,
-                'boot_id':manager.boot_id(),'reboot_required_at_install':bool(reboot_required),'primary_restarted':False,
+                'boot_id':manager.boot_id(),'reboot_required_at_install':bool(reboot_required),'gpu_changed':gpu_changed,'primary_restarted':False,
                 'observer_restarted':False,'root_or_efi_modified':False,'time':time.time(),
                 'installed_hashes':{n:digest(v) for n,v in mapping.items()}}
             manager.durable(root/'mobile-setup.json',receipt)
@@ -359,7 +381,8 @@ def main():
         if progress:
             try:progress.finish(error)
             except (OSError,ValueError,RuntimeError):pass
-        if manager is not None and isinstance(error,manager.UpdateBlocked):code,message=error.code,str(error)
+        if isinstance(error,SetupBusy):code,message='update_in_progress','앱 전환이 끝나면 설정을 다시 확인합니다.'
+        elif manager is not None and isinstance(error,manager.UpdateBlocked):code,message=error.code,str(error)
         elif args.action=='model-recover':code,message='model_recovery_failed','젯슨의 기존 설치본을 보존했습니다. 정차 후 주행 모델을 다시 적용하세요.'
         elif args.action=='model-reboot':code,message='model_reboot_failed',str(error)[:400]
         elif args.action=='reboot':code,message='reboot_failed','젯슨 재부팅 요청을 완료하지 못했습니다. 상태를 확인한 뒤 다시 시도하세요.'
@@ -367,7 +390,7 @@ def main():
         else:code,message='setup_failed','설정을 완료하지 못했습니다. 기존 파일을 보존했습니다. 진단 기록을 확인해 주세요.'
         if code=='comma_update_required':message='콤마의 sidevision-review도 최신으로 업데이트한 뒤 다시 누르세요. 지금은 실제 Offroad 대기 화면에서도 설정할 수 있습니다.'
         record={'state':'failed','error_code':code,'error':message,'detail':type(error).__name__+': '+str(error)[:400],'time':time.time()}
-        if manager is not None:
+        if manager is not None and code!='update_in_progress':
             if args.action=='model-recover':
                 manager.durable(ROOT/'model-recovery-error.json',{**record,'boot_id':manager.boot_id()})
             elif args.action=='model-reboot':

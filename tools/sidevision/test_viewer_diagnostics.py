@@ -106,7 +106,12 @@ class DiagnosticsTests(unittest.TestCase):
     def test_handoff_counters_are_read_only_and_missing_on_older_hosts(self):
         obj, state = observer()
         self.assertIsNone(snapshot(obj,lambda:10.)['scheduler']['handoffs'])
-        measured = dict(handoffs=42,stream_deferrals=3,handoff_errors=1,last_reply_overlap_ms=1.37)
+        state.update(host_revision='../../other',handoff_status='arbitrary')
+        invalid = snapshot(obj,lambda:10.)['scheduler']
+        self.assertIsNone(invalid['host_revision'])
+        self.assertIsNone(invalid['handoff_status'])
+        measured = dict(handoffs=42,stream_deferrals=3,handoff_errors=1,last_reply_overlap_ms=1.37,
+                        host_revision='2026.12.14.14',handoff_status='verified',probe_frames=55)
         state.update(measured)
         result=snapshot(obj,lambda:10.)['scheduler']
         self.assertEqual({k:result[k] for k in measured},measured)

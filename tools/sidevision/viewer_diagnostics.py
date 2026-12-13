@@ -1,6 +1,7 @@
 """Read-only, bounded viewer diagnostics. No GPU calls or service mutations."""
 import math
 import os
+import re
 import time
 from pathlib import Path
 
@@ -76,12 +77,19 @@ def snapshot(observer, clock=time.monotonic):
             pass
     updated = finite(raw.get('updated'))
     age = None if updated is None else finite(now - updated)
+    host = raw.get('host_revision')
+    if not isinstance(host,str) or not re.fullmatch(r'[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{1,6}',host):
+        host = None
+    handoff = raw.get('handoff_status')
+    if handoff not in ('verified','backend_mismatch','runtime_mismatch','helper_mismatch','selection_unavailable'):
+        handoff = None
     schedule = {
+        'host_revision': host, 'handoff_status': handoff,
         'present': bool(raw), 'age_ms': None if age is None else round(age * 1000),
         'enabled': raw.get('enabled') if type(raw.get('enabled')) is bool else None,
         'busy': raw.get('busy') if type(raw.get('busy')) is bool else None,
         **{key: finite(raw.get(key)) for key in ('frames', 'last_wait_ms', 'max_wait_ms', 'timeouts',
-            'handoffs', 'stream_deferrals', 'handoff_errors', 'last_reply_overlap_ms')},
+            'probe_frames', 'handoffs', 'stream_deferrals', 'handoff_errors', 'last_reply_overlap_ms')},
     }
     code = state
     video = getattr(observer, 'video_diagnostics', {})

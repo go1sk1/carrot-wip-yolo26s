@@ -14,7 +14,7 @@ class SetupFailure(RuntimeError):
         super().__init__(message);self.code=code
 
 
-RETRYABLE={'stale_vehicle_state','vehicle_moving','accelerator_pressed','stationary_unconfirmed',
+RETRYABLE={'update_in_progress','stale_vehicle_state','vehicle_moving','accelerator_pressed','stationary_unconfirmed',
            'assistance_engaged','vehicle_state_unavailable','slow_vehicle_state','vehicle_api_error',
            'comma_update_required','unknown_vehicle_mode','comma_link_present','standalone_network_unknown',
            'standalone_gpu_unknown','primary_gpu_active','standalone_video_unknown',
@@ -110,7 +110,16 @@ def add_routes(app, root):
     async def automatic_manager():
         nonlocal task,operation
         from .mobile_manager import read_json,maintenance_sample,UpdateBlocked
-        await asyncio.sleep(20)
+        # The active viewer can start before its activation transaction
+        # closes. For new GPU helpers, look for the first idle interval
+        # ahead of the regular reboot, without delaying that reboot.
+        quick = 0
+        try:
+            if public_status(root).get('gpu_update_required'):
+                quick = 12
+        except (OSError,ValueError):
+            pass
+        await asyncio.sleep(2 if quick else 20)
         while True:
             try:
                 ready=public_status(root)
@@ -122,7 +131,12 @@ def add_routes(app, root):
                     except FileNotFoundError:prior={}
                     if prior.get('hold') and prior.get('version')==Path(__file__).absolute().parents[2].name:return
                     current=await worker(root,{'action':'status'})
-                    if not current.get('updating') and not (task and not task.done()):
+                    rebooting = (current.get('completion') or {}).get('stage') == 'reboot_requested'
+                    if quick and current.get('updating') and not rebooting:
+                        quick -= 1
+                        await asyncio.sleep(2)
+                        continue
+                    if not rebooting and not current.get('updating') and not (task and not task.done()):
                         await asyncio.to_thread(maintenance_sample)
                         # No await between rechecking the shared slot and claiming it.
                         if task and not task.done():continue
@@ -139,6 +153,10 @@ def add_routes(app, root):
                 auto_note('waiting_vehicle' if retry else 'review_required',str(error),hold=not retry,error_code=error.code)
                 operation={'action':'auto-manager','state':'failed','error':str(error),'time':time.time()}
                 if not retry:return
+                if quick and error.code=='update_in_progress':
+                    quick -= 1
+                    await asyncio.sleep(2)
+                    continue
             except (OSError,ValueError,RuntimeError,asyncio.TimeoutError) as error:
                 # Permission denial stops this exact action, including after a restart.
                 auto_note('review_required',str(error),hold=True)

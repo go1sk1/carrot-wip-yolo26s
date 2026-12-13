@@ -30,18 +30,19 @@ BACKEND = {
 }
 
 
-def handoff_supported(addon, root, config, digest):
+def handoff_status(addon, root, config, digest):
     """A rollback or partially installed helper pair keeps the original policy."""
     if config.get('sources') != SOURCES:
-        return False
+        return None, 'runtime_mismatch'
     try:
         selection = addon/'app-updater/selection.json'
         if selection.is_symlink() or not selection.is_file() or selection.stat().st_size > 65536:
-            return False
-        state = json.loads(selection.read_bytes())
+            return None, 'selection_unavailable'
+        selected = selection.read_bytes()
+        state = json.loads(selected)
         version = state['active']
-        if state.get('transaction') or not re.fullmatch(r'[0-9]+(?:\.[0-9]+){3}', version):
-            return False
+        if state.get('transaction') or not re.fullmatch(r'[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{1,6}', version):
+            return None, 'selection_unavailable'
         # Compare bytes only. Never import code or accept launch paths from
         # mutable updater state, and never change the original runtime pins.
         for name in ('cooperative_host.py', 'gpu_schedule.py'):
@@ -49,10 +50,18 @@ def handoff_supported(addon, root, config, digest):
             active = addon/'app-updater/releases'/version/relative
             if (active.is_symlink() or not active.is_file() or active.stat().st_size > 256 * 1024
                     or digest(active) != digest(addon/relative)):
-                return False
-        return all(digest(root/TRT/name) == expected for name, expected in BACKEND.items())
+                return None, 'helper_mismatch'
+        # Attribute a version only to a pair with matching bytes at boot.
+        # Never report a version just because an update was selected later.
+        if selected != selection.read_bytes():
+            return None, 'selection_unavailable'
     except (OSError, ValueError, TypeError, KeyError):
-        return False
+        return None, 'selection_unavailable'
+    try:
+        supported = all(digest(root/TRT/name) == expected for name, expected in BACKEND.items())
+    except (OSError, ValueError):
+        supported = False
+    return version, 'verified' if supported else 'backend_mismatch'
 
 
 def stream_probe(engine):
@@ -136,7 +145,8 @@ def main():
         from jetlink.server.session import Session
         schedule=PrimarySchedule('/run/carrot-jetlink',identity=config['identity'])
         from jetlink import protocol
-        install_schedule(Session, protocol, schedule, handoff_supported(addon, root, config, digest))
+        schedule.host_revision, schedule.handoff_status = handoff_status(addon, root, config, digest)
+        install_schedule(Session, protocol, schedule, schedule.handoff_status == 'verified')
     except Exception as error:
         print('Sidevision scheduling unavailable; starting original server: '+str(error),flush=True)
         os.execv(sys.executable,[sys.executable,str(server),*sys.argv[1:]])
