@@ -3,12 +3,13 @@ import json
 import struct
 import time
 import unittest
+from unittest.mock import patch
 
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 
 from .test_wifi_view import frame
-from .viewer_stream import WINDOW, VideoWindow, add_routes
+from .viewer_stream import MAX_VIDEO_WINDOW, WINDOW, VideoWindow, add_routes, valid_feedback
 from .wifi_view import Preview
 
 
@@ -18,6 +19,56 @@ def unpack(raw):
 
 
 class WindowTests(unittest.TestCase):
+    def test_delayed_feedback_can_sustain_the_camera_without_queuing_forever(self):
+        w = VideoWindow()
+        for i, limit in enumerate([3, 4, 4, 5, 5, 6, 6, 6]):
+            w.acknowledge(.25 + .01 * (i % 2), [3, 12])
+            self.assertEqual(w.limit, limit)
+        self.assertEqual(w.limit, MAX_VIDEO_WINDOW)
+        w.acknowledge(.15)
+        self.assertEqual(w.limit, WINDOW)
+        for _ in range(12):
+            w.acknowledge(.31, [0, 5])
+        self.assertEqual(w.limit, MAX_VIDEO_WINDOW)
+        for _ in range(12):
+            w.acknowledge(.08, [0, 5])
+        self.assertEqual(w.limit, WINDOW)
+
+    def test_growth_decode_pressure_hold_and_recovery(self):
+        w = VideoWindow()
+        with patch.object(time, 'monotonic', return_value=1.) as clock:
+            for _ in range(10):
+                w.acknowledge(.24, [1, 9])
+            w.acknowledge(.21, [65, 8])
+            self.assertEqual(w.limit, 2)
+            w.acknowledge(.3, [240, 9])
+            self.assertEqual(w.limit, 1)
+            clock.return_value = 1.59
+            for _ in range(20):
+                w.acknowledge(.25, [1, 9])
+            self.assertEqual(w.limit, 1)
+            clock.return_value = 1.61
+            for _ in range(12):
+                w.acknowledge(.25, [1, 9])
+            self.assertEqual(w.limit, MAX_VIDEO_WINDOW)
+            w.acknowledge(.39, [0, 8])
+            self.assertEqual(w.limit, WINDOW)
+            w.acknowledge(.13, [2, 126])
+            self.assertEqual(w.limit, 2)
+            w.acknowledge(.51, [0, 3])
+            self.assertEqual(w.limit, 1)
+
+    def test_feedback_is_tightly_bounded_and_delivery_is_per_session(self):
+        for invalid in [True, 0, [], {}, [0], [0, 0, 0], ['3', 2], [0, False],
+                        [-1, 5], [1, 60000], [1, float('nan')], [float('inf'), 2]]:
+            self.assertFalse(valid_feedback(invalid))
+        self.assertTrue(valid_feedback([0, 1.5]))
+        window = VideoWindow()
+        self.assertIsNone(window.delivery('one', 1)['sent_fps'])
+        self.assertEqual(window.delivery('one', 1.05)['sent_fps'], 20.)
+        self.assertIsNone(window.delivery('two', 1.1)['sent_fps'])
+        self.assertIsNone(window.delivery('two', 3.2)['sent_fps'])
+
     def test_recover_after_spike_on_a_stable_longer_round_trip(self):
         window = VideoWindow()
         window.acknowledge(.4)
@@ -143,6 +194,39 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(value['type'], 'status')
         self.assertFalse(value['fresh'])
         await ws.close()
+
+    async def test_only_display_video_advertises_and_accepts_feedback(self):
+        self.publish(1)
+        for mode, enabled in [('video&view=display', True), ('video', False), ('overlays&view=display', False)]:
+            ws = await self.client.ws_connect('/api/preview-stream?mode=' + mode)
+            await ws.send_json({'ping': 1})
+            self.assertEqual((await ws.receive_json(timeout=1)).get('video_feedback'), 1 if enabled else None)
+            if mode.startswith('video'):
+                value, _ = await self.next_frame(ws)
+                self.assertEqual('delivery' in value, enabled)
+                await ws.send_json({'ack': value['sequence'], 'fb': [0, 8]})
+                if enabled:
+                    self.publish(2)
+                    value, _ = await self.next_frame(ws)
+                    self.assertEqual(value['delivery']['window'], WINDOW)
+                    self.assertGreater(value['delivery']['sent_fps'], 0)
+                    await ws.send_json({'ack': value['sequence']})  # Legacy page
+                    self.publish(3)
+                    await self.next_frame(ws)
+                    await ws.send_json({'ack': value['sequence'], 'fb': [0, 8]})  # Duplicate
+                while (message := await ws.receive(timeout=1)).type == WSMsgType.TEXT:
+                    pass
+                self.assertIn(message.type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
+            await ws.close()
+
+    async def test_bad_feedback_cannot_free_a_slot(self):
+        self.publish(1)
+        ws = await self.connect('video&view=display')
+        value, _ = await self.next_frame(ws)
+        await ws.send_json({'ack': value['sequence'], 'fb': [True, 1]})
+        while (message := await ws.receive(timeout=1)).type == WSMsgType.TEXT:
+            pass
+        self.assertIn(message.type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
 
     async def test_invalid_ack_cannot_expand_window(self):
         ws = await self.connect()

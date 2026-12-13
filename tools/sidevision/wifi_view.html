@@ -28,8 +28,8 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 #diagnosticPanel summary{cursor:pointer;min-height:30px}#diagnosticPanel pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.6}.note{font-size:12px;color:#819ba9;line-height:1.5}
 @media(max-width:480px){h1{font-size:16px}#toolbar button{padding:8px 10px;font-size:14px}#toolbar nav{gap:5px}#statusBar{gap:9px;font-size:12px}#management{padding:4px}.sheetContent{padding:10px}}
 @media(max-height:420px){#viewerShell{padding:4px;gap:3px}#toolbar{min-height:38px}#toolbar button{min-height:38px;padding:6px 10px}h1{font-size:16px}#statusBar{min-height:20px;font-size:12px}}
-#recognitionDetails{height:260px;display:grid;grid-template-rows:28px 46px 72px minmax(0,1fr);gap:6px;overflow:hidden;contain:layout}
-#recognitionDetails #detail{margin:0;overflow:auto;line-height:1.4;font-variant-numeric:tabular-nums}
+#recognitionDetails{height:318px;display:grid;grid-template-rows:28px 46px 52px 72px minmax(0,1fr);gap:6px;overflow:hidden;contain:layout}
+#recognitionDetails #delivery,#recognitionDetails #detail{margin:0;overflow:auto;line-height:1.4;font-variant-numeric:tabular-nums}
 #recognitionDetails #objects{margin:0;overflow:auto;align-content:flex-start;align-items:flex-start}
 #recognitionDetails #decision{overflow:auto;min-height:0}.sheetContent{overflow-anchor:none}
 #screenDetails{position:absolute;top:10px;left:10px;width:min(340px,calc(100% - 20px));height:146px;display:grid;grid-template-rows:22px 34px 34px minmax(0,1fr);gap:3px;padding:10px 12px;background:#091720db;border:1px solid #4d6d7d;border-radius:9px;pointer-events:none;overflow:hidden;font-size:12px;line-height:1.4;color:#d6e8ef;font-variant-numeric:tabular-nums}
@@ -182,7 +182,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 <section class="panel" aria-label="핫스팟 자동 찾기 테스트"><strong>핫스팟 자동 찾기 테스트</strong><p class="note">핫스팟을 켠 폰에서 테스트를 시작한 다음 90초 안에 앱에서 젯슨 찾기를 누르세요.</p><button id="hotspotFindTest" type="button">90초 테스트 시작</button><p id="hotspotFindState" role="status" aria-live="polite">준비됐어요. 핫스팟을 켠 휴대폰에서 이 화면을 젯슨의 핫스팟 주소로 열어 주세요.</p></section>
 <section id="deviceActions" class="panel" aria-label="젯슨 관리"><button id="rebootDevice" type="button" disabled>젯슨 재부팅</button><button id="shutdownDevice" type="button" disabled>젯슨 종료</button><p id="deviceStatus" role="status">정차·주행보조 해제 상태에서 요청할 수 있습니다.</p><p class="note">종료하면 영상과 원격 접속이 끊깁니다. 다시 켜려면 기기에서 전원을 켜야 합니다.</p></section>
 <section class="panel"><label class="option"><input type="checkbox" id="showRoad" checked>도로 영역 표시 · 녹색</label><label class="option"><input type="checkbox" id="showLane" checked>차선 표시 · 노란색</label><label class="option"><input type="checkbox" id="showScreenDetails" checked>왼쪽 인식 상세 표시</label><label class="option"><input type="checkbox" id="cutinEnabled" disabled>끼어들기 관찰 (연구용)</label><p id="cutinStatus" class="note">화면과 로그만 사용하며 주행 제어에는 반영되지 않습니다.</p><label class="option"><input type="checkbox" id="automaticUpdates" checked>인터넷 연결 시 자동 업데이트</label><p id="automaticDetail" role="status">다운로드 후 정차·주행보조 해제 상태에서 자동 적용합니다. 적용할 때 인식 화면이 잠시 재연결됩니다.</p></section>
-<section class="panel" id="recognitionDetails"><strong>인식 상세</strong><p id="detail">영상 대기 중</p><ul id="objects"></ul><div id="decision">결합 판단 비교: 영상 대기 중</div></section>
+<section class="panel" id="recognitionDetails"><strong>인식 상세</strong><p id="detail">영상 대기 중</p><p id="delivery">영상 수신 대기 중</p><ul id="objects"></ul><div id="decision">결합 판단 비교: 영상 대기 중</div></section>
 <section class="panel" id="storagePolicyPanel"><strong>주행 기록 저장 공간</strong><label class="option"><input type="checkbox" id="deleteAfterUsb" disabled>USB 복사 검증 후 젯슨 원본 삭제</label><label class="option"><input type="checkbox" id="deleteOldest" disabled>여유 공간 부족 시 오래된 완료 기록부터 삭제</label><p id="storagePolicyState" class="note">저장 공간 확인 중</p><p class="note">저장·복사 중인 기록은 건너뛰고 오래된 완료 기록부터 정리합니다. 실행 모델은 보존합니다. 오래된 기록 자동 정리는 USB 복사 여부와 관계없이 동작하며, USB의 사본은 자동 삭제하지 않습니다.</p></section><section class="panel" id="trialPanel"><strong>주행 모델 시험 기록 · 원본 판단 보존</strong><p id="trialState">기록 상태 확인 중</p><p id="trialCount">영상·로그는 검토 후 학습에 사용합니다.</p><a href="/replay" target="_blank" rel="noopener">저장된 주행 영상·YOLO·모델 경로 비교 재생</a></section>
 <details id="diagnosticPanel" class="panel"><summary>인식 대기 원인 · 진단 정보</summary><pre id="diagnosticText">진단 정보를 확인합니다.</pre><button id="refreshDiagnostic" type="button">진단 새로고침</button><button id="saveDiagnostic" type="button" disabled>진단 파일 저장</button></details>
 <p class="note">파랑 선은 같은 인식 프레임의 주행모델 경로입니다. 녹색 도로·노란 차선은 YOLOP입니다. 동승자 또는 정차 상태에서 확인해 주세요. 프레임이 늦어지면 마지막 영상을 유지하며 오래된 인식 박스는 지웁니다. 화면 버전 <span id="viewerVersion"></span>. 진단 정보는 5분마다 기존 SSD 진단 기록에 전달되며 USB 진단 ZIP에도 포함됩니다.</p>
@@ -295,7 +295,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   const value=JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,4,size)));
   if(value.type!=='frame'||!Number.isInteger(value.sequence)||value.sequence<1||!Number.isFinite(value.sent_ms)||!Number.isFinite(value.age_ms))throw Error('Invalid preview metadata');
   if(!value.fresh||!value.frame||typeof value.frame.session!=='string'||!Number.isInteger(value.frame.width)||!Number.isInteger(value.frame.height)||value.frame.width<1||value.frame.width>2048||value.frame.height<1||value.frame.height>1536)throw Error('Invalid preview frame');
-  const jpeg=buffer.slice(4+size);
+  const jpeg=new Uint8Array(buffer,4+size);
   if(jpeg.byteLength)value.frame.jpeg_blob=new Blob([jpeg],{type:'image/jpeg'});
   return value;
  }
@@ -323,7 +323,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   }
   return {observe,delay,http};
  }
- function connect(mode,{frame,status=()=>{},fallback,now=()=>performance.now(),isCurrent=()=>true}){
+ function connect(mode,{frame,receive=()=>{},status=()=>{},fallback,now=()=>performance.now(),isCurrent=()=>true}){
   if(typeof root.WebSocket!=='function'){fallback();return ()=>{}}
   const url=new URL('/api/preview-stream?mode='+mode+'&view=display',root.location.href);url.protocol=url.protocol==='https:'?'wss:':'ws:';
   let socket;
@@ -331,14 +331,34 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   socket.binaryType='arraybuffer';
   const clock=transferClock();
   let stopped=false,finished=false,busy=false,pending=null,lastMessage=now(),lastPing=0;
-  const ack=value=>{if(socket.readyState===1)socket.send(JSON.stringify({ack:value.sequence}))};
+  let feedback=false,session=null,floor=Infinity,floorAt=0;
+  function ack(item){
+   if(finished||socket.readyState!==1)return;
+   const reply={ack:item.value.sequence};
+   if(feedback&&Number.isFinite(item.extra)){
+    const bound=ms=>Math.min(59999,Math.max(0,Math.round(ms)));
+    reply.fb=[bound(item.extra),bound(now()-item.arrived)];
+   }
+   socket.send(JSON.stringify(reply));
+  }
+  function excess(value,arrived){
+   // Differences cancel the two monotonic clocks' unrelated origins. Allow
+   // slow drift, but never interpret a late return ACK as a queued JPEG.
+   const offset=arrived-value.sent_ms;
+   if(session!==value.frame.session||arrived-floorAt>4000){
+    session=value.frame.session;floor=offset;
+   }
+   floor=Math.min(offset,floor+Math.max(0,arrived-floorAt)*.001);
+   floorAt=arrived;
+   return offset-floor;
+  }
   function finish(){if(finished)return;finished=true;pending=null;clearInterval(timer);socket.close();if(!stopped&&isCurrent())fallback()}
   async function drain(){
    if(busy)return;busy=true;
    try{
     while(pending&&!finished&&isCurrent()){
      const item=pending;pending=null;
-     try{await frame(item.value,item.arrived,()=>!finished&&isCurrent())}finally{ack(item.value)}
+     try{await frame(item.value,item.arrived,()=>!finished&&isCurrent())}finally{ack(item)}
     }
    }catch{finish()}finally{busy=false}
   }
@@ -351,16 +371,18 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
     if(typeof event.data==='string'){
      const value=JSON.parse(event.data);
      if(value.type==='clock'&&value.echo===lastPing&&Number.isFinite(value.server_ms)){
+      feedback=mode==='video'&&value.video_feedback===1;
       clock.observe(value.echo,arrived,value.server_ms);
      }else if(value.type==='status')status(value);
      return;
     }
     const value=unpack(event.data);
     value.transfer_ms=clock.delay(value.sent_ms,arrived);
-    if(value.transfer_ms===null){ack(value);return}
+    if(value.transfer_ms===null){ack({value});return}
     value.age_ms=Math.max(0,value.age_ms)+value.transfer_ms;
-    if(pending)ack(pending.value);
-    pending={value,arrived};void drain();
+    receive(value,arrived,Boolean(pending));
+    if(pending)ack(pending);
+    pending={value,arrived,extra:feedback?excess(value,arrived):null};void drain();
    }catch{finish()}
   };
   socket.onerror=finish;socket.onclose=finish;
@@ -373,10 +395,9 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  }
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
-
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.13.30';
-const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d'),overlay=$('overlay'),boxes=overlay.getContext('2d');
+const UI_VERSION='2026.12.13.32';
+const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
  location.href='/__carrot_web_open';
@@ -392,8 +413,38 @@ if(typeof MutationObserver!=='undefined'){
 const states={starting:'인식 준비 중',receiving:'객체인식',camera_waiting:'카메라 대기 중',vision_disabled:'Carrot Vision 꺼짐',driving_model_priority:'주행모델 처리 대기 중',connecting:'콤마 영상 연결 중',connection_waiting:'콤마 재연결 중',stream_busy:'콤마 영상 사용 중',stopped:'인식 서비스 종료',failed:'인식 서비스 확인 필요',storage_limit:'기록 저장 공간 확인 필요'};
 let generation=0,hasImage=false,lastFrameKey=null,lastImageAt=null,heldReason='',networkConnected=true,fullWindow=false,reloading=false;
 let recognitionKey=null,recognitionUntil=0,overlayRecord=null,overlayImages={},recognitionTimer;
-const roadCanvas=$('roadCanvas'),roadCtx=roadCanvas.getContext('2d'),roadOverlay=$('roadOverlay'),roadBoxes=roadOverlay.getContext('2d');
+const roadCanvas=$('roadCanvas'),roadCtx=roadCanvas.getContext('2d',{alpha:false}),roadOverlay=$('roadOverlay'),roadBoxes=roadOverlay.getContext('2d');
 let renderedAt=[],recognitionAt=[],lastTextAt=0;
+let receivedAt=[],deliverySession=null,replaced=0,screenVideoDetail='';
+let paneWidth=0,paneHeight=0,slowFrames=0,fastFrames=0,economy=false;
+function rate(times,now){
+ const recent=times.filter(t=>now-t<2000);
+ const span=recent[recent.length-1]-recent[0];
+ return span>0?(recent.length-1)*1000/span:0;
+}
+function receiveVideo(data,arrived,skipped){
+ const session=data.frame.session;
+ if(session!==deliverySession){
+  deliverySession=session;receivedAt=[];replaced=0;
+  slowFrames=fastFrames=0;economy=false;
+ }else if(skipped)replaced++;
+ receivedAt=receivedAt.filter(t=>arrived-t<2000);
+ receivedAt.push(arrived);
+}
+function videoWidth(f){
+ // The two equal panes use object-fit:contain. ResizeObserver keeps layout
+ // reads off the frame path, including in a projected Android WebView.
+ const native=Math.min(f.width,960);
+ const visible=Math.min(paneWidth,paneHeight*f.width/f.height);
+ const pixels=visible>0?Math.ceil(visible*(globalThis.devicePixelRatio||1)/32)*32:native;
+ return Math.min(native,Math.max(480,economy?Math.min(640,pixels):pixels));
+}
+function renderCost(ms){
+ slowFrames=ms>=45?slowFrames+1:0;
+ fastFrames=ms<25?fastFrames+1:0;
+ if(slowFrames>=4)economy=true;
+ if(fastFrames>=100)economy=false;
+}
 try{sessionStorage.removeItem('jetson-view-code')}catch{}
 if(location.hash)history.replaceState(null,'',location.pathname);
 function renderHardware(h){
@@ -417,7 +468,7 @@ function setText(id,value){
  const node=$(id);if(node.textContent!==value)node.textContent=value;
 }
 function syncScreenDetails(){
- setText('screenDetail',$('detail').textContent);
+ setText('screenDetail',screenVideoDetail||$('detail').textContent);
  setText('screenObjects',[...$('objects').children].slice(0,6).map(e=>e.textContent).join(' · '));
  setText('screenDecision',$('decision').textContent);
 }
@@ -450,7 +501,10 @@ function placeTargetNotice(){
  badge.style.maxWidth=Math.max(0,iw-pad*2)+'px';
  badge.style.fontSize=Math.max(10,Math.min(23,iw*.046))+'px';
 }
-if(typeof ResizeObserver!=='undefined')new ResizeObserver(placeTargetNotice).observe($('objectPane'));
+if(typeof ResizeObserver!=='undefined')new ResizeObserver(([entry])=>{
+ paneWidth=entry.contentRect.width;paneHeight=entry.contentRect.height;
+ placeTargetNotice();
+}).observe($('objectPane'));
 function renderTargetNotice(now){
  const app=trackData?.application,n=app?.notice,elapsed=now-trackReceivedAt;
  const live=hasImage&&networkConnected&&now-lastImageAt<1500;
@@ -475,11 +529,14 @@ function renderTargetNotice(now){
  if(!live||!cutinEnabled||!detectedKey.startsWith(lastFrameKey?.split(':')[0]+':'))detectedUntil=0;
  const detected=nativeDetection||now<detectedUntil;
  const text=current?n.label:detected?'끼어들기 감지':'',badge=$('targetNotice');
- $('cutinNotice').hidden=!(detected&&text.startsWith('YOLO '));
+ const hideCutin=!(detected&&text.startsWith('YOLO '));
+ if($('cutinNotice').hidden!==hideCutin)$('cutinNotice').hidden=hideCutin;
  if(text&&(badge.hidden||noticeAspect!==canvas.width/canvas.height))placeTargetNotice();
  if(badge.textContent!==text)badge.textContent=text;
- badge.dataset.kind=text==='끼어들기 감지'?'detection':'applied';
- badge.hidden=!text;$('objectTitle').hidden=Boolean(text);
+ const kind=text==='끼어들기 감지'?'detection':'applied';
+ if(badge.dataset.kind!==kind)badge.dataset.kind=kind;
+ if(badge.hidden!==!text)badge.hidden=!text;
+ if($('objectTitle').hidden!==Boolean(text))$('objectTitle').hidden=Boolean(text);
 }
 async function cutinRequest(value){
  const input=$('cutinEnabled');
@@ -499,14 +556,19 @@ function renderContinuity(){
  const now=performance.now();
  if(recognitionUntil&&now>=recognitionUntil)clearDetections();
  renderTargetNotice(now);
- $('overlayAge').textContent=overlayRecord?'이전 프레임 인식 · '+Math.max(0,Math.round(now-overlayRecord.arrived+overlayRecord.age))+'ms 전':'인식 결과 대기 · 영상 유지';
+ setText('overlayAge',overlayRecord?'이전 프레임 인식 · '+Math.max(0,Math.round(now-overlayRecord.arrived+overlayRecord.age))+'ms 전':'인식 결과 대기 · 영상 유지');
  if(!hasImage)return;
  const age=Math.max(0,now-lastImageAt),delayed=!networkConnected||age>=1500;
- $('holdNotice').hidden=!delayed;
- $('holdNotice').textContent=!networkConnected?'영상 재연결 중 · 마지막 영상 유지':'카메라 입력 대기 · 마지막 영상 유지';
- $('state').textContent=delayed?'영상 대기':'실시간 영상';$('state').dataset.mode=delayed?'waiting':'receiving';
- const recent=renderedAt.filter(t=>now-t<2000),fps=recent.length>1?(recent.length-1)*1000/Math.max(1,recent[recent.length-1]-recent[0]):0;
- $('timing').textContent=delayed?'마지막 영상 '+Math.floor(age/1000)+'초 전':'영상 '+fps.toFixed(1)+'fps · 수신 후 약 '+Math.round(age)+'ms';
+ if($('holdNotice').hidden===delayed)$('holdNotice').hidden=!delayed;
+ if(delayed){
+  setText('holdNotice',!networkConnected?'영상 재연결 중 · 마지막 영상 유지':'카메라 입력 대기 · 마지막 영상 유지');
+  screenVideoDetail='영상 수신 대기 중';
+  setText('screenDetail',screenVideoDetail);setText('delivery',screenVideoDetail);
+ }
+ setText('state',delayed?'영상 대기':'실시간 영상');
+ const mode=delayed?'waiting':'receiving';
+ if($('state').dataset.mode!==mode)$('state').dataset.mode=mode;
+ setText('timing',delayed?'마지막 영상 '+Math.floor(age/1000)+'초 전':'영상 '+rate(renderedAt,now).toFixed(1)+'fps · 수신 후 약 '+Math.round(age)+'ms');
 }
 function blank(title,description){
  heldReason=description||title;
@@ -517,7 +579,8 @@ let stopVideo=()=>{},stopRecognition=()=>{};
 function start(){
  stopVideo();stopRecognition();const mine=++generation;
  const isCurrent=()=>mine===generation;
- stopVideo=SidevisionStream.connect('video',{isCurrent,frame:async(data,arrived,current)=>{networkConnected=true;await draw(data,mine,arrived,current)},fallback:()=>poll(mine)});
+ deliverySession=null;renderedAt=[];lastTextAt=0;
+ stopVideo=SidevisionStream.connect('video',{isCurrent,receive:receiveVideo,frame:async(data,arrived,current)=>{networkConnected=true;await draw(data,mine,arrived,current)},fallback:()=>poll(mine)});
  stopRecognition=SidevisionStream.connect('overlays',{isCurrent,frame:(data,arrived,current)=>drawRecognition(data,mine,arrived,current),fallback:()=>pollRecognition(mine)});
 }
 for(const id of ['showRoad','showLane']){
@@ -567,12 +630,18 @@ async function drawRecognition(data,mine,arrived,current=()=>true){
  paintOverlays();
  const now=performance.now();recognitionAt=recognitionAt.filter(t=>now-t<2000);recognitionAt.push(now);
  const hz=recognitionAt.length>1?(recognitionAt.length-1)*1000/Math.max(1,now-recognitionAt[0]):0;
- $('objects').replaceChildren(...(f.detections||[]).slice(0,20).map(d=>{const li=document.createElement('li');li.textContent=d.label+' '+Math.round(d.confidence*100)+'%';return li}));
+ const labels=(f.detections||[]).slice(0,20).map(d=>d.label+' '+Math.round(d.confidence*100)+'%');
+ const list=$('objects');
+ if(list.children.length!==labels.length||labels.some((label,i)=>label!==list.children[i].textContent)){
+  list.replaceChildren(...labels.map(label=>{const li=document.createElement('li');li.textContent=label;return li}));
+ }
  const native=f.native_comparison,a=native?.native_action;
  $('decision').textContent=(native?.available&&a?(native.driving_model?.name||'주행 모델')+' 원본 가속 '+Number(a.desiredAcceleration).toFixed(2)+'m/s² · 곡률 '+Number(a.desiredCurvature).toFixed(5)+'/m · ':'')+'인식 '+Math.round(f.processing_ms||0)+'ms · 수신→결과 '+Math.round(f.receive_to_result_ms||0)+'ms · 인식 갱신 '+hz.toFixed(1)+'Hz · 이전 프레임 결과 표시';syncScreenDetails();
 }
 async function decodeVideo(f){
  if(f.jpeg_blob){
+  // Scale on the two canvas draws. Resizing the bitmap here can allocate
+  // another surface and made JPEG decode slower in the browser replay.
   if(typeof createImageBitmap==='function')return createImageBitmap(f.jpeg_blob);
   const url=URL.createObjectURL(f.jpeg_blob);
   try{const image=new Image();image.src=url;await image.decode();return image}finally{URL.revokeObjectURL(url)}
@@ -583,26 +652,37 @@ async function draw(data,mine,arrived,current=()=>true){
  if(data.unchanged){renderContinuity();return}
  const f=data.frame;if(!data.fresh||!f){renderContinuity();return}
  const key=f.session+':'+f.index;if(key===lastFrameKey)return;
- const image=await decodeVideo(f);if(mine!==generation||!current()){image.close?.();return}
- const width=Math.min(f.width,960),height=Math.round(f.height*width/f.width);
+ const width=videoWidth(f),height=Math.max(1,Math.round(f.height*width/f.width));
+ const start=performance.now(),image=await decodeVideo(f),decoded=performance.now();
+ if(mine!==generation||!current()){image.close?.();return}
  const resized=!hasImage||canvas.width!==width||canvas.height!==height;
  if(lastFrameKey&&!lastFrameKey.startsWith(f.session+':')){
   clearDetections();recognitionKey=null;recognitionAt=[];renderedAt=[];lastTextAt=0;
  }
  // Decode once; update both permanent canvases in the same browser task.
- sizeCanvas(canvas,width,height);sizeCanvas(roadCanvas,width,height);
- ctx.drawImage(image,0,0,width,height);roadCtx.drawImage(image,0,0,width,height);
- image.close?.();
- canvas.hidden=false;roadCanvas.hidden=false;hasImage=true;$('empty').hidden=true;
+ try{
+  sizeCanvas(canvas,width,height);sizeCanvas(roadCanvas,width,height);
+  ctx.drawImage(image,0,0,width,height);roadCtx.drawImage(image,0,0,width,height);
+ }finally{image.close?.()}
+ if(!hasImage){
+  canvas.hidden=false;roadCanvas.hidden=false;hasImage=true;$('empty').hidden=true;
+ }
  lastFrameKey=key;lastImageAt=arrived-Math.max(0,data.age_ms||0);heldReason='';
  const now=performance.now();renderedAt=renderedAt.filter(t=>now-t<2000);renderedAt.push(now);
- if(now-lastTextAt>=250){
-  $('detail').textContent=(Number.isFinite(f.source_fps)?'입력 '+f.source_fps.toFixed(1)+'fps · ':'')+'영상 준비 '+Math.round(f.receive_to_preview_ms||0)+'ms · 통신 약 '+Math.round(data.transfer_ms||0)+'ms · 촬영→수신 미측정';
-  lastTextAt=now;setText('screenDetail',$('detail').textContent);
+ renderCost(now-start);
+ const resume=resized||!$('holdNotice').hidden||!lastTextAt;
+ if(resume||now-lastTextAt>=250){
+  const fps=n=>Number.isFinite(n)?n.toFixed(1):'--';
+  const speed='전송 '+fps(data.delivery?.sent_fps)+' · 뷰어 수신 '+fps(rate(receivedAt,now))+' · 표시 '+fps(rate(renderedAt,now))+'fps';
+  setText('detail',(Number.isFinite(f.source_fps)?'입력 '+fps(f.source_fps)+'fps · ':'')+'영상 준비 '+Math.round(f.receive_to_preview_ms||0)+'ms · 통신 약 '+Math.round(data.transfer_ms||0)+'ms · 촬영→수신 미측정');
+  setText('delivery','준비 '+fps(f.preview_fps)+' · '+speed+' · 디코딩 '+Math.round(decoded-start)+'ms · 그리기 '+Math.round(now-decoded)+'ms · '+width+'×'+height+' · 전송 한도 '+(data.delivery?.window??'--')+'장 · 대기 중 교체 '+replaced+'장');
+  screenVideoDetail=data.delivery?'입력 '+fps(f.source_fps)+'fps · 영상 준비 '+Math.round(f.receive_to_preview_ms||0)+'ms · 전송 '+fps(data.delivery.sent_fps)+'fps · 뷰어 수신 '+fps(rate(receivedAt,now))+'fps':'';
+  lastTextAt=now;setText('screenDetail',screenVideoDetail||$('detail').textContent);
  }
- // Both overlays have their own canvases and update on new inference only.
+ // The 100 ms status timer handles steady playback. Immediately update
+ // first paint, recovery and resize without rewriting the DOM each frame.
  if(resized)paintOverlays();
- renderContinuity();
+ if(resume||(recognitionUntil&&now>=recognitionUntil))renderContinuity();
 }
 
 function renderTrial(t){
@@ -621,6 +701,7 @@ async function poll(mine){
    const data=await response.json(),arrived=performance.now();if(mine!==generation)return;
    networkConnected=true; // Hardware and trial status have their own request.
    data.transfer_ms=clock.http(data,started,arrived);data.age_ms=(data.age_ms??0)+data.transfer_ms;
+   if(data.fresh&&data.frame&&!data.unchanged)receiveVideo(data,arrived,false);
    await draw(data,mine,arrived);
    retry=!data.fresh;
   }catch(error){if(mine===generation){networkConnected=false;renderCommaHardware(null);blank('영상 재연결 중','마지막 영상을 유지합니다.')}retry=true}

@@ -1,12 +1,18 @@
 """Read-only, latest-frame preview transport with a bounded per-viewer window."""
 import asyncio
 import json
+import math
+import statistics
 import struct
 import time
+
+from collections import deque
 
 from aiohttp import WSMsgType, web
 
 WINDOW = 3
+MAX_VIDEO_WINDOW = 6
+FRAME_INTERVAL = .05  # 20 Hz camera
 MAX_CLIENTS = 6
 
 
@@ -16,8 +22,31 @@ class VideoWindow:
         self.limit = WINDOW
         self.fast = 0
         self.stable = 0
+        self.samples = deque(maxlen=5)
+        self.step = 0
+        self.hold_until = 0.
+        self.sent = deque(maxlen=64)
+        self.session = None
 
-    def acknowledge(self, elapsed):
+    def delivery(self, session, now):
+        if session != self.session:
+            self.sent.clear()
+            self.session = session
+        while self.sent and now - self.sent[0] > 2:
+            self.sent.popleft()
+        self.sent.append(now)
+        span = now - self.sent[0]
+        return {'window': self.limit, 'sent_fps': round((len(self.sent) - 1) / span, 1) if span > 0 else None}
+
+    def acknowledge(self, elapsed, feedback=None):
+        if feedback is not None:
+            self._adjust(elapsed, *feedback)
+            return
+        # Old pages and expired client clocks cannot distinguish a slow link
+        # from a busy decoder. Never use additional slots without feedback.
+        self.limit = min(self.limit, WINDOW)
+        self.samples.clear()
+        self.step = 0
         # A slow ACK includes decoding. Keep sending the newest frame, leaving
         # capacity for recognition and status instead of queuing old images.
         if elapsed >= .20:
@@ -30,6 +59,36 @@ class VideoWindow:
         if self.fast >= 3 or self.stable >= 8:
             self.limit = min(WINDOW, self.limit + 1)
             self.fast = self.stable = 0
+
+    def _adjust(self, elapsed, extra_ms, work_ms):
+        # A stable return delay consumes slots, but does not imply a backlog.
+        # Only probe up on sustained ACKs. Back off immediately on queue growth
+        # or slow rendering, even if the round trip looks fast.
+        now = time.monotonic()
+        self.samples.append(elapsed)
+        self.fast = self.stable = 0
+        if elapsed >= .5 or extra_ms >= 220:
+            self.limit, hold = 1, .6
+        elif extra_ms >= 65 or work_ms >= 90:
+            self.limit, hold = min(self.limit, 2), .6
+        elif elapsed >= .35:
+            self.limit, hold = min(self.limit, WINDOW), .25
+        else:
+            if now >= self.hold_until:
+                self.step += 1
+                if self.step >= 2:
+                    slots = math.ceil((statistics.median(self.samples) + .018) / FRAME_INTERVAL)
+                    goal = min(MAX_VIDEO_WINDOW, max(WINDOW, slots))
+                    self.limit += int(goal > self.limit) - int(goal < self.limit)
+                    self.step = 0
+            return
+        self.step = 0
+        self.hold_until = max(self.hold_until, now + hold)
+
+
+def valid_feedback(value):
+    return (isinstance(value, list) and len(value) == 2
+            and all(type(n) in (int, float) and 0 <= n < 60000 for n in value))
 
 
 def packet(value, jpeg):
@@ -69,12 +128,17 @@ def add_routes(app, preview, status, *, display_status=None):
                     if not isinstance(value, dict):
                         break
                     if set(value) == {'ping'} and type(value['ping']) in (int, float) and 0 <= value['ping'] < 1e15:
-                        await ws.send_json({'type': 'clock', 'echo': value['ping'], 'server_ms': preview.clock() * 1000})
+                        reply = {'type': 'clock', 'echo': value['ping'], 'server_ms': preview.clock() * 1000}
+                        if window:
+                            reply['video_feedback'] = 1
+                        await ws.send_json(reply)
                         ready.set()
-                    elif set(value) == {'ack'} and type(value['ack']) is int and value['ack'] in pending:
+                    elif (type(value.get('ack')) is int and value['ack'] in pending
+                          and (set(value) == {'ack'} or
+                               (window and set(value) == {'ack', 'fb'} and valid_feedback(value['fb'])))):
                         sent = pending.pop(value['ack'])
                         if window:
-                            window.acknowledge(time.monotonic() - sent)
+                            window.acknowledge(time.monotonic() - sent, value.get('fb'))
                         acked.set()
                     else:
                         break
@@ -111,6 +175,8 @@ def add_routes(app, preview, status, *, display_status=None):
                     stamp = value.pop('sampled_ms') if display else preview.clock() * 1000
                     value.update(type='frame', sequence=sequence, sent_ms=stamp)
                     jpeg = preview.video_jpeg if mode == 'video' else b''
+                    if window:
+                        value['delivery'] = window.delivery(frame['session'], now)
                     pending[sequence] = now
                     await asyncio.wait_for(ws.send_bytes(packet(value, jpeg)), 1)
                     key = fresh_key

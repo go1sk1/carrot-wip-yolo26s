@@ -51,6 +51,28 @@ async function main(){
  assert.equal(estimate.http({sampled_ms:10},11000,11400),400);
  checks.push('HTTP bounds include inbound and parse time, subtract only server waits and reset across clock jumps');
  stop();assert.equal(fallbacks,0);assert.equal(current[0](),false);checks.push('intentional generation stop never starts fallback and invalidates pending drawing');
+ assert(socket.sent.every(msg=>!('fb' in msg)));
+ const arrivals=[];
+ clock=11000;
+ const close=context.SidevisionStream.connect('video',{
+  receive:(v,at,dropped)=>arrivals.push([v.sequence,at,dropped]),
+  frame:async v=>{if(v.sequence===1)await new Promise(r=>unblock=r)},fallback:()=>fallbacks++});
+ socket.onopen();clock+=10;
+ socket.onmessage({data:JSON.stringify({type:'clock',echo:11000,server_ms:15000,video_feedback:1})});
+ socket.onmessage({data:packet(1,15000)});
+ clock+=50;socket.onmessage({data:packet(2,15030)});
+ clock+=50;socket.onmessage({data:packet(3,15090)});
+ assert.deepEqual(arrivals,[[1,11010,false],[2,11060,false],[3,11110,true]]);
+ assert.deepEqual(socket.sent.at(-1),{ack:2,fb:[20,50]});
+ clock+=25;unblock();await tick();
+ assert.deepEqual(socket.sent.slice(-2),[{ack:1,fb:[0,125]},{ack:3,fb:[10,25]}]);
+ checks.push('negotiated video ACKs distinguish path growth, replacements and phone work using independent clocks');
+ close();
+ const stopOverlays=context.SidevisionStream.connect('overlays',{frame:async()=>{},fallback:()=>fallbacks++});
+ socket.onopen();socket.onmessage({data:JSON.stringify({type:'clock',echo:clock,server_ms:clock,video_feedback:1})});
+ socket.onmessage({data:packet(1,clock)});await tick();
+ assert.deepEqual(socket.sent.at(-1),{ack:1});stopOverlays();
+ checks.push('old server and recognition channel retain simple acknowledgements');
  context.SidevisionStream.connect('video',{frame:async()=>{},fallback:()=>fallbacks++});socket.onopen();socket.onerror();socket.onclose();assert.equal(fallbacks,1);checks.push('network failure starts HTTP fallback once');
  context.SidevisionStream.connect('video',{frame:async()=>{},fallback:()=>fallbacks++});clock+=5000;timer();assert.equal(fallbacks,2);checks.push('silent stream timeout falls back without freezing UI');
  delete context.WebSocket;context.SidevisionStream.connect('video',{frame:async()=>{},fallback:()=>fallbacks++});assert.equal(fallbacks,3);checks.push('older browser keeps HTTP compatibility');

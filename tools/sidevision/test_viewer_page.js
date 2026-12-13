@@ -196,5 +196,25 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  assert.match(e('diagnosticText').textContent,/WebRTC \(예비\)/);
  assert(!e('diagnosticText').textContent.includes('예비 영상이 아직'));
  record('USB primary, WebRTC standby and return counters');
+ run('paneWidth=300;paneHeight=210;globalThis.devicePixelRatio=1.5');
+ const stamp=frame(991);stamp.delivery={sent_fps:19.8,window:6};
+ stamp.frame.source_fps=20;stamp.frame.preview_fps=20;
+ context.sample=stamp;clock+=400;
+ run('receiveVideo(sample,performance.now()-50,false);receiveVideo(sample,performance.now(),true)');
+ await show(stamp);
+ for(const id of ['canvas','roadCanvas','overlay','roadOverlay']){
+  assert.equal(e(id).width,480);assert.equal(e(id).height,270);
+ }
+ assert.match(e('screenDetail').textContent,/입력 20.0fps.*전송 19.8fps.*뷰어 수신 20.0fps/);
+ assert.match(e('delivery').textContent,/디코딩.*그리기.*480×270.*6장.*교체 1장/);
+ record('two fitted panes and overlays align with separate input, send, receive, replace and draw diagnostics');
+ run('paneWidth=900;paneHeight=800');
+ await show(frame(992));assert.equal(e('canvas').width,960);
+ run('for(let i=0;i<4;i++)renderCost(50)');
+ await show(frame(993));assert.equal(e('canvas').width,640);assert.equal(e('roadOverlay').width,640);
+ run('for(let i=0;i<100;i++)renderCost(15)');
+ await show(frame(994));assert.equal(e('canvas').width,960);
+ clock+=1600;run('renderContinuity()');assert.equal(e('delivery').textContent,'영상 수신 대기 중');
+ record('sustained viewer load reduces work, recovery restores native detail and stale statistics expire');
  const result={passed:true,checks:checks.length,cases:checks,real_device:false};console.log(result);
 })().catch(error=>{console.error(error);process.exitCode=1});
