@@ -4,7 +4,7 @@ from pathlib import Path
 from .guidance import resolve_guidance
 from .policy import Decision, TrackPolicy
 from .runtime import (CONFIG, MAX_AGE_NS, RUNTIME, SteeringSample, armed, brake_steering_available, clock_ns, configuration, driver_override,
-                      read_json, read_observation, standalone_lateral_allowed)
+                      driver_turn_enabled, read_json, read_observation, standalone_lateral_allowed)
 from .strength import DEFAULTS, levels
 
 
@@ -17,6 +17,7 @@ class TrackHook:
       self.boot_id = ''
     self.policy = TrackPolicy()
     self.standalone = False
+    self.driver_turn_on = None
     self.previous_steering = None
     self.config, self.next_refresh = None, 0
     self.observation = None
@@ -54,6 +55,12 @@ class TrackHook:
                  and all(sm.valid[k] and sm.alive[k] and 0 <= now_ns-sm.logMonoTime[k] < 300_000_000 for k in services))
       cs, cc = sm['carState'], sm['carControl']
       guidance = resolve_guidance(sm, model.meta, now_ns, runner=runner, inputs=inputs, map_input=map_input, atc_active=atc_active)
+      if guidance.mode == 'driver':
+        enabled = driver_turn_enabled(self.config_path)
+        if enabled != self.driver_turn_on:
+          # Do not transfer a disabled run's visual streak to an enabled request.
+          self.policy.steering.reset()
+          self.driver_turn_on = enabled
       standalone = (always_lateral and healthy and not sm['selfdriveState'].active and not cs.brakePressed
                     and 0 < sm.logMonoTime['carControl'] <= now_ns < sm.logMonoTime['carControl']+100_000_000
                     and standalone_lateral_allowed(sm, cs, cc, now_ns))
@@ -86,6 +93,9 @@ class TrackHook:
         if (read_json(self.runtime/'arm.json', 4096) != arm
             or read_json(self.runtime/'commit.json', 512) != commit):
           raise ValueError('observation_changed')
+        if driver_direction and decision.curvature_delta and self.driver_turn_on and not driver_turn_enabled(self.config_path):
+          self.driver_turn_on = False
+          self.policy.steering.reset()
         finished = clock_ns() if live_clock else now_ns
         if not now_ns <= finished < expiry or (guidance_expiry and finished >= guidance_expiry):
           raise ValueError('stale_or_future_observation')
@@ -93,6 +103,16 @@ class TrackHook:
       self.observation = None
       self.policy.reset()
       decision = Decision(reason=missing_reason if isinstance(exc, FileNotFoundError) else str(exc)[:100])
+    # This diagnostic never enters either controller. Preserve an independent
+    # cut-in decision and leave native, ATC and navigation guidance untouched.
+    driver_candidate = decision.curvature_delta if driver_direction else 0.
+    candidate_reason = decision.lateral_reason if driver_candidate else ''
+    suppressed = bool(driver_candidate) and not self.driver_turn_on
+    if suppressed:
+      decision.curvature_delta = 0.
+      decision.lateral_reason = 'driver_turn_disabled'
+      if decision.acceleration_limit is None:
+        decision.reason = decision.lateral_reason
     self.standalone = standalone
     self.previous_steering = None
     if decision.curvature_delta and not standalone and not driver_direction:
@@ -112,6 +132,9 @@ class TrackHook:
     track.reason = decision.reason
     track.lateralReason = decision.lateral_reason
     track.guidanceExpiryNs = guidance_expiry
+    track.driverTurnCandidateDelta = driver_candidate
+    track.driverTurnCandidateReason = candidate_reason
+    track.driverTurnSuppressed = suppressed
     track.driverTurnDirection = driver_direction if track.lateralActive else 0
     track.driverTurnPress = driver_press if track.lateralActive else 0
     track.steeringSpeedLimited = decision.steering_speed_limited

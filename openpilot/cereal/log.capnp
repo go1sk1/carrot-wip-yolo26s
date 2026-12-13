@@ -1118,6 +1118,9 @@ struct ModelDataV2 {
     standaloneLateral @18 :Bool; # Steering-only decision. Recheck native lateral authority before use.
     driverTurnDirection @19 :Int8; # -1 left, +1 right. Zero for all other steering sources.
     driverTurnPress @20 :UInt8; # Counter of the physical press, rechecked before use.
+    driverTurnCandidateDelta @21 :Float32; # 1/m before the checkbox and consumer limits. Telemetry only.
+    driverTurnSuppressed @22 :Bool; # Confirmed candidate withheld by the driver-turn setting.
+    driverTurnCandidateReason @23 :Text; # Boundary evidence for a confirmed candidate, including suppressed ones.
   }
 
   lateralPlannerSolutionDEPRECATED @25: Deprecated.LateralPlannerSolution;

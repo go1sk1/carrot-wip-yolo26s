@@ -15,7 +15,8 @@ from openpilot.common.sidevision_viewer import is_usb_peer
 from openpilot.selfdrive.modeld.sidevision_track.ingress import Ingress
 from openpilot.selfdrive.modeld.sidevision_track.application import ApplicationCache
 from openpilot.selfdrive.modeld.sidevision_track.automatic import AutomaticAdmission
-from openpilot.selfdrive.modeld.sidevision_track.runtime import MAX_BYTES, SourceCache, atomic_json, clock_ns, config_id, configuration, read_observation
+from openpilot.selfdrive.modeld.sidevision_track.runtime import (MAX_BYTES, SourceCache, atomic_json, clock_ns, config_id, configuration,
+                                                                driver_turn_enabled, read_observation)
 from openpilot.selfdrive.modeld.sidevision_track.session import Sessions, authenticate, pairing_facts, stationary_facts, strength_facts
 from openpilot.selfdrive.modeld.sidevision_track.strength import DEFAULTS, levels, saved_levels
 from openpilot.common.sidevision_sources import SourceReader, TelemetryReader
@@ -429,6 +430,8 @@ async def status_data(ingress, device, route):
   try:
     config = configuration(ingress.config_path)
     result.update(configured=config['enabled'], config_id=config_id(config))
+    result['driver_turn'] = {'version': 1, 'enabled': driver_turn_enabled(ingress.config_path),
+                             'editable': strength['editable']}
     strength['saved'] = saved_levels(ingress.config_path, config)
   except (OSError, ValueError, TypeError):
     pass
@@ -506,7 +509,8 @@ async def command(request):
         not isinstance(packet.get('nonce'), str) or not re.fullmatch('[0-9a-f]{32}', packet['nonce'])):
       raise ValueError('invalid_session_command')
     action = packet.get('action')
-    extra = {'pair': {'perception_sha256'}, 'arm': {'seconds'}, 'disarm': set(), 'strength': {'expected', 'levels'}}
+    extra = {'pair': {'perception_sha256'}, 'arm': {'seconds'}, 'disarm': set(),
+             'strength': {'expected', 'levels'}, 'driver_turn': {'expected', 'enabled'}}
     if action not in extra or set(packet) != {'schema', 'nonce', 'action'} | extra[action]:
       raise ValueError('invalid_session_command')
     sessions = Sessions(ingress)
@@ -514,7 +518,7 @@ async def command(request):
       authenticate(configuration(ingress.config_path), request.headers.get('Authorization', '').removeprefix('Bearer '))
     if action in ('pair', 'arm'):
       await parked(request, pairing=action == 'pair')
-    elif action == 'strength':
+    elif action in ('strength', 'driver_turn'):
       await parked(request, strength=True)
     result = {'protocol': 'sidevision-track-session-v2', 'nonce': packet['nonce'], 'ok': True}
     if action == 'pair':
@@ -522,6 +526,9 @@ async def command(request):
     elif action == 'arm':
       arm = sessions.arm(request.headers.get('Authorization', '').removeprefix('Bearer '), packet['seconds'], clock_ns())
       result['duration_s'] = None if arm['expires_ns'] is None else (arm['expires_ns']-arm['issued_ns'])/1e9
+    elif action == 'driver_turn':
+      result['enabled'] = sessions.set_driver_turn(request.headers.get('Authorization', '').removeprefix('Bearer '),
+                                                   packet['expected'], packet['enabled'])
     elif action == 'strength':
       result['saved'] = sessions.set_strength(request.headers.get('Authorization', '').removeprefix('Bearer '),
                                              packet['expected'], packet['levels'])
@@ -537,6 +544,8 @@ async def command(request):
       'stationary_vehicle_required': '차량을 완전히 정차하고 가속페달에서 발을 뗀 뒤 다시 시도하세요.',
       'disengaged_controls_required': '주행보조를 해제한 뒤 다시 시도하세요.',
       'park_required': 'P단에 놓고 완전히 정차한 뒤 주행보조를 해제해 주세요.',
+      'invalid_driver_turn': '사거리 회전 보정 설정을 확인해 주세요.',
+      'driver_turn_changed': '다른 화면에서 사거리 회전 보정을 변경했습니다. 최신 설정을 확인해 주세요.',
       'invalid_strength': '강도 설정을 확인할 수 없습니다. 기본값으로 복원해 주세요.',
       'strength_changed': '다른 화면에서 강도를 변경했습니다. 최신 설정을 확인해 주세요.',
     }

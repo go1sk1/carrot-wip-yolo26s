@@ -232,6 +232,18 @@ def turn_steering_speed_ok(speed):
   return 0. < speed <= UNGUIDED_LINE_MAX_SPEED
 
 
+def driver_turn_enabled(config_path):
+  """Device preference, independent of pairing, session and the three strength levels."""
+  try:
+    value = read_json(config_path.with_name('driver-turn.json'), 256)
+  except FileNotFoundError:
+    return True  # No user choice yet. Preserve the original driver-turn policy.
+  except (OSError, ValueError, RecursionError):
+    return False
+  return (isinstance(value, dict) and value.keys() == {'schema', 'enabled'}
+          and type(value['schema']) is int and value['schema'] == 1 and value['enabled'] is True)
+
+
 def driver_turn_press(cs, direction):
   """A lamp or a one-touch pulse cannot substitute for a held physical lever."""
   if (direction not in (-1, 1) or not cs.turnSignalDriverValid or cs.blinkerLever != 2 or cs.autoTurnSignalDirection
@@ -272,6 +284,8 @@ def turn_block_reason(model, cs, now_ns, curvature, *, steering):
     return 'turn_steering_speed'
   if track.guidanceExpiryNs and now_ns >= track.guidanceExpiryNs:
     return 'guidance_expired'
+  if steering and getattr(track, 'driverTurnSuppressed', False):
+    return 'driver_turn_disabled'
   direction = getattr(track, 'driverTurnDirection', 0)
   if direction and (not steering or not track.guidanceExpiryNs or curvature * direction <= 0.
                     or not driver_turn_angle(cs, direction) or driver_turn_press(cs, direction) != track.driverTurnPress):

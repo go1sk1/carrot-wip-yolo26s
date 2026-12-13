@@ -3,7 +3,7 @@ import hmac
 import secrets
 import uuid
 
-from .runtime import atomic_json, config_id, configuration, finite, validate_configuration
+from .runtime import atomic_json, config_id, configuration, driver_turn_enabled, finite, validate_configuration
 from .strength import save_levels, saved_levels
 
 
@@ -66,6 +66,20 @@ class Sessions:
     self.disarm()
     atomic_json(self.ingress.config_path, config)
     return config
+
+  def set_driver_turn(self, token, expected, enabled):
+    if type(expected) is not bool or type(enabled) is not bool or enabled == expected:
+      raise ValueError('invalid_driver_turn')
+    with self.ingress.mailbox_lock:
+      path = self.ingress.config_path
+      config = configuration(path)
+      authenticate(config, token)
+      if not config['enabled']:
+        raise ValueError('invalid_or_disabled_session')
+      if driver_turn_enabled(path) != expected:
+        raise ValueError('driver_turn_changed')
+      atomic_json(path.with_name('driver-turn.json'), {'schema': 1, 'enabled': enabled})
+      return enabled
 
   def set_strength(self, token, expected, proposed):
     # No edit of the active arm, no implicit re-arm or observer reset.
