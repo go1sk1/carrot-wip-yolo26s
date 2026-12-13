@@ -40,6 +40,15 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id),check=s=>checks.push(
  assert.match(e('trackBadge').textContent,/보조 세션/);assert.doesNotMatch(e('trackBadge').textContent,/보정 요청 중/);
  assert.match(e('trackStatus').textContent,/수동 종료까지.*요청 대기/);assert.doesNotMatch(e('trackStatus').textContent,/초 남음/);
  check('manual session has no countdown and remains distinct from a correction request');
+ const running=track;
+ track={...track,session_held:true,connected:false,armed:false,paired:false,automatic:{enabled:true,phase:'status_timeout'}};
+ await run('trackStatus()');
+ assert.match(e('trackBadge').textContent,/보정 일시중지/);assert.doesNotMatch(e('trackBadge').textContent,/꺼짐|반영 중/);
+ assert.match(e('trackStatus').textContent,/세션 유지 대기/);assert.match(e('trackAutoStatus').textContent,/같은 세션/);
+ assert(!e('trackStop').disabled);assert(e('trackArm').disabled&&e('trackPair').disabled);
+ assert(e('targetNotice').hidden);assert.equal(posts.length,2);
+ track=running;await run('trackStatus()');assert.match(e('trackStatus').textContent,/수동 종료까지/);
+ check('a held session never claims correction and remains stoppable without an automatic POST');
  track={...track,control_request:true,lateral_request:true,longitudinal_request:true};await run('trackStatus()');
  assert.match(e('trackBadge').textContent,/보정 요청 중/);assert.match(e('trackStatus').textContent,/조향·감속/);check('fresh comma request status labels both axes');
  run("hasImage=true;networkConnected=true;lastImageAt=100;lastFrameKey='camera:123'");

@@ -268,6 +268,158 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    def active_session(self):
+        b = self.bridge
+        b.pending_disarm = False
+        b.remote = dict(protocol=bridge.PROTOCOL, configured=True, config_id=bridge.configuration_id(CONFIG),
+                        session_id='a'*32, armed=True, session_issued_ns=12, manual_session=True, expires_in_s=None,
+                        status_mono_ns=100, automatic_admission=dict(vehicle_epoch='boot:route', arm_ready=False))
+        b.remote_at = time.monotonic()
+        b.auto_policy = dict(schema=1, enabled=True, paused_epoch=None)
+        b.remote_command = AsyncMock()
+        return dict(b.remote)
+
+    async def test_real_slow_status_holds_but_never_forwards_or_rearms(self):
+        import aiohttp
+        state = self.active_session()
+        b = self.bridge
+        calls = []
+        async def status(request):
+            calls.append(request.method)
+            if len(calls) == 1:
+                await asyncio.sleep(.85)
+            return web.json_response(dict(state, status_mono_ns=201))
+        app = web.Application()
+        app.router.add_get('/api/sidevision/track/status', status)
+        b.queue.put_nowait({'old': True})
+        b.last_delivery = {'accepted': True}
+        stream = SimpleNamespace(close=AsyncMock())
+        b.stream = stream
+        async with TestServer(app) as server, aiohttp.ClientSession() as http:
+            b.http = http
+            with patch.object(bridge, 'ORIGIN', str(server.make_url('/')).rstrip('/')):
+                self.assertFalse(await b.poll_status())
+                snapshot = b.status()
+                self.assertTrue(snapshot['session_held'])
+                self.assertFalse(snapshot['armed'] or b.armed() or snapshot['control_request'])
+                self.assertEqual(snapshot['automatic']['phase'], 'status_timeout')
+                self.assertFalse(snapshot['application']['input']['fresh'])
+                self.assertTrue(b.queue.empty())
+                stream.close.assert_awaited_once()
+                self.assertIsNone(b.last_delivery)
+                self.assertFalse(await b.offer({}, None, None))
+                self.assertTrue(await b.poll_status())
+                await b.automatic_step()
+                self.assertTrue(b.armed())
+                self.assertEqual(b.status()['recoveries'], 1)
+                self.assertEqual(calls, ['GET', 'GET'])
+                b.remote_command.assert_not_awaited()
+                self.assertFalse(b.pending_disarm)
+                self.assertEqual(b.status()['session_id'], state['session_id'])
+                floor = b.recovery_floor[1]
+                masks = np.ones((2, 32, 32), dtype=np.bool_)
+                frame = dict(session='cam', detections=[], width=32, height=32, source_frame_id=1,
+                             _compact_control_masks=bridge.compact_masks(masks,32,32))
+                for received, stamp in [(None,202),(floor,202),(time.monotonic(),201)]:
+                    row = dict(frame, received_monotonic_s=received, source_timestamp_eof_ns=stamp)
+                    self.assertFalse(await b.offer(row,None,None))
+                row = dict(frame, received_monotonic_s=time.monotonic(), source_timestamp_eof_ns=202)
+                self.assertTrue(await b.offer(row,None,None))
+                self.assertEqual(b.queue.get_nowait()['source_timestamp_eof_ns'], 202)
+            b.http = None
+
+    async def test_short_gaps_use_original_deadline_and_legacy_peer_drains_frames(self):
+        b = self.bridge
+        for gap in (2.064, 2.310, 4.795, 2.079, 5.99):
+            state = self.active_session()
+            del state['status_mono_ns'], b.remote['status_mono_ns']
+            b.request = AsyncMock(side_effect=[asyncio.TimeoutError(), asyncio.TimeoutError(), state])
+            b.remote_at = time.monotonic() - gap
+            original = b.remote_at
+            for _ in range(2):
+                self.assertFalse(await b.poll_status())
+                self.assertEqual(original, b.remote_at)
+                self.assertFalse(b.pending_disarm or b.armed())
+            self.assertTrue(await b.poll_status())
+            self.assertFalse(b.new_input(time.monotonic(), 300))
+            self.assertTrue(b.armed())
+            b.remote_command.assert_not_awaited()
+
+    async def test_timeout_limit_retries_stop_before_accepting_status(self):
+        state = self.active_session()
+        b = self.bridge
+        b.request = AsyncMock(side_effect=[asyncio.TimeoutError(), dict(state, armed=False)])
+        self.assertFalse(await b.poll_status())
+        b.remote_at = time.monotonic()-bridge.SESSION_HOLD_S
+        b.remote_command = AsyncMock(side_effect=[asyncio.TimeoutError(), {}])
+        with self.assertRaises(asyncio.TimeoutError):
+            await b.poll_status()
+        self.assertTrue(b.pending_disarm)
+        self.assertFalse(b.armed() or b.status()['session_held'])
+        self.assertTrue(await b.poll_status())
+        self.assertEqual([c.args for c in b.remote_command.await_args_list], [('disarm',), ('disarm',)])
+        self.assertFalse(b.armed())
+        self.assertEqual(b.recovery_count, 0)
+
+    async def test_changed_session_or_invalid_response_never_resumes(self):
+        b = self.bridge
+        for update in [dict(session_id='b'*32), dict(session_issued_ns=13), dict(config_id='wrong'),
+                       dict(automatic_admission={'vehicle_epoch':'newboot:route'}), dict(armed=False),
+                       dict(manual_session=False), dict(status_mono_ns=-1), dict(status_mono_ns=100),
+                       dict(status_mono_ns=99), dict(status_mono_ns=None), dict(configured=False),
+                       dict(automatic_admission=None), dict(expires_in_s=2)]:
+            state = dict(self.active_session(), status_mono_ns=120)
+            b.request = AsyncMock(side_effect=[asyncio.TimeoutError(), dict(state, **update)])
+            self.assertFalse(await b.poll_status())
+            task = asyncio.create_task(b.monitor())
+            try:
+                await asyncio.sleep(.02)
+                self.assertTrue(b.pending_disarm, update)
+                self.assertFalse(b.armed() or b.status()['session_held'])
+                self.assertEqual(b.recovery_count, 0)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def test_stop_during_hold_latches_route_even_when_stop_ack_is_lost(self):
+        b = self.bridge
+        state = self.active_session()
+        b.http = SimpleNamespace(close=AsyncMock())
+        b.request = AsyncMock(side_effect=[asyncio.TimeoutError(), dict(state, armed=False)])
+        self.assertFalse(await b.poll_status())
+        for action in ('arm','pair'):
+            with self.assertRaises(ValueError):
+                await b.command(action)
+        b.remote_command = AsyncMock(side_effect=[asyncio.TimeoutError(), {}])
+        with self.assertRaises(asyncio.TimeoutError):
+            await b.command('disarm')
+        self.assertEqual(b.auto_policy['paused_epoch'], 'boot:route')
+        self.assertTrue(b.pending_disarm)
+        self.assertFalse(b.status()['session_held'])
+        self.assertTrue(await b.poll_status())
+        b.remote['automatic_admission']['arm_ready'] = True
+        await b.automatic_step()
+        self.assertEqual([c.args for c in b.remote_command.await_args_list], [('disarm',), ('disarm',)])
+        self.assertFalse(b.armed())
+        b.http = None
+
+    async def test_ineligible_timeout_and_transport_errors_are_not_holds(self):
+        b = self.bridge
+        for error, update in [(OSError('cable'),{}), (ValueError('protocol'),{}),
+                              (asyncio.TimeoutError(),dict(armed=False)), (asyncio.TimeoutError(),dict(session_id=None)),
+                              (asyncio.TimeoutError(),dict(manual_session=False,expires_in_s=15))]:
+            self.active_session()
+            b.remote.update(update)
+            b.request = AsyncMock(side_effect=error)
+            task = asyncio.create_task(b.monitor())
+            try:
+                await asyncio.sleep(.02)
+                self.assertTrue(b.pending_disarm)
+                self.assertFalse(b.armed() or b.status()['session_held'])
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
     async def test_vehicle_error_is_specific_and_does_not_echo_untrusted_error_text(self):
         async def rejected(request):
             return web.json_response(dict(error_code='vehicle_ignition_required', error='secret-not-for-ui'), status=400)

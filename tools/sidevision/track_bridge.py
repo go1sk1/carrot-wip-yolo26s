@@ -14,6 +14,7 @@ import secrets
 import time
 from contextlib import suppress
 from pathlib import Path
+from typing import NamedTuple
 
 import aiohttp
 
@@ -23,6 +24,8 @@ ORIGIN = 'http://192.168.60.1:7000'
 OBSERVATION_STREAM = 'sidevision-observation-stream-v1'
 IDLE_PROTOCOL = 'sidevision-idle-v1'
 STREAM_ORIGIN = 'http://192.168.60.1:7018'
+# Time since the last successful status response, never a frame lifetime.
+SESSION_HOLD_S = 6.
 ACK_TIMEOUT_S = .20  # A reply deadline only. The camera timestamp belongs to the comma.
 
 
@@ -418,6 +421,13 @@ class CommaLog:
     return result
 
 
+class SessionBinding(NamedTuple):
+  config_id: str
+  session_id: str
+  issued_ns: int
+  vehicle_epoch: str
+
+
 class TrackBridge:
   def __init__(self, root, args):
     self.root, self.args = Path(root), args
@@ -432,6 +442,10 @@ class TrackBridge:
     self.hashes, self.config, self.http = None, None, None
     self.tasks, self.queue = [], asyncio.Queue(maxsize=1)
     self.remote, self.remote_at = {}, 0.
+    self.held_session = None
+    self.recovery_floor = None
+    self.recovery_count = 0
+    self.last_status_ns = None
     self.comma_log = CommaLog()
     self.pending_disarm, self.command_lock = True, asyncio.Lock()
     self.error, self.sent, self.rejected = '', 0, 0
@@ -688,41 +702,132 @@ class TrackBridge:
     except Exception:
       self.log_errors += 1  # A diagnostic fault cannot tear down the observation stream.
 
+  def session_binding(self, data):
+    # Never reconstruct authority from a timeout, an expired countdown, a
+    # different boot/route, or the observer's persisted pairing alone.
+    epoch, issued = data.get('session_id'), data.get('session_issued_ns')
+    admission = data.get('automatic_admission')
+    route = admission.get('vehicle_epoch') if isinstance(admission, dict) else None
+    if (self.config is None or data.get('configured') is not True
+        or data.get('config_id') != configuration_id(self.config)
+        or data.get('armed') is not True or data.get('manual_session') is not True
+        or 'expires_in_s' not in data or data['expires_in_s'] is not None
+        or not isinstance(epoch, str) or not re.fullmatch('[a-f0-9]{32}', epoch)
+        or type(issued) is not int or not 0 < issued < 2**63
+        or not isinstance(route, str) or not 0 < len(route) <= 256):
+      return None
+    return SessionBinding(data['config_id'], epoch, issued, route)
+
+  def stop_input(self):
+    # A hold carries identity only. Nothing from it is usable by armed(),
+    # strength, auto-admission, the sender or the control activity display.
+    self.remote = {}
+    self.clear_queue()
+    self.display_cutin = None
+    self.arrivals = ArrivalWindow()
+    self.last_delivery = None
+    self.cadence_pressure = None
+
+  async def poll_status(self):
+    # Called with command_lock. Only a timeout of this read-only GET qualifies.
+    # A failed stop, restart, malformed response or link loss still disarms.
+    deadline = self.remote_at + SESSION_HOLD_S
+    if (self.held_session or self.remote.get('armed')) and time.monotonic() >= deadline:
+      self.held_session, self.pending_disarm = None, True
+    if self.pending_disarm and self.config is not None:
+      await self.remote_command('disarm')
+      self.pending_disarm = False
+      self.remote = {}
+    try:
+      if self.held_session:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+          raise asyncio.TimeoutError
+        data = await self.request('/api/sidevision/track/status', timeout=min(.75, remaining))
+      else:
+        data = await self.request('/api/sidevision/track/status')
+    except asyncio.TimeoutError as error:
+      binding = self.held_session or self.session_binding(self.remote)
+      if not binding or self.pending_disarm or not 0 <= time.monotonic()-self.remote_at < SESSION_HOLD_S:
+        raise
+      first = self.held_session is None
+      if first:
+        self.last_status_ns = self.remote.get('status_mono_ns')
+      self.held_session = binding
+      self.log_comma(error)
+      self.stop_input()
+      self.error = ''
+      if self.stream is not None:
+        await self.close_stream(self.stream)
+      if first:
+        await self.record_event('session_hold', reason='status_timeout')
+      return False
+    now = time.monotonic()
+    if self.held_session:
+      gap = now-self.remote_at
+      if not 0 <= gap < SESSION_HOLD_S or self.session_binding(data) != self.held_session:
+        raise ValueError('session_revalidation_failed')
+      # Compare only timestamps from the same clock. Legacy comma versions
+      # need a full native input lifetime to drain pre-recovery camera frames.
+      stamp = data.get('status_mono_ns')
+      if 'status_mono_ns' in data or self.last_status_ns is not None:
+        if (type(stamp) is not int or type(self.last_status_ns) is not int
+            or not self.held_session.issued_ns <= self.last_status_ns < stamp < 2**63):
+          raise ValueError('invalid_recovery_clock')
+      self.recovery_floor = (data['session_id'], now if stamp else now+.2, stamp or 0)
+      self.stop_input()
+      self.held_session = None
+      self.recovery_count += 1
+      await self.record_event('session_resumed', gap_ms=round(gap*1000))
+    elif self.remote.get('armed') and now >= deadline:
+      raise ValueError('status_deadline_exceeded')
+    elif self.recovery_floor and data.get('session_id') != self.recovery_floor[0]:
+      self.recovery_floor = None
+    self.remote, self.remote_at, self.error = data, now, ''
+    self.log_comma()
+    return True
+
+  def new_input(self, received, stamp):
+    if self.recovery_floor is None:
+      return True
+    epoch, local_floor, camera_floor = self.recovery_floor
+    return (self.remote.get('session_id') == epoch and type(received) in (int,float)
+            and local_floor < received <= time.monotonic() and type(stamp) is int and stamp > camera_floor)
+
   async def monitor(self):
     while True:
       try:
         async with self.command_lock:
-          if self.pending_disarm and self.config is not None:
-            # Never silently resume an old arm after app update/restart.
-            await self.remote_command('disarm')
-            self.pending_disarm = False
-          self.remote = await self.request('/api/sidevision/track/status')
-          self.remote_at, self.error = time.monotonic(), ''
-          self.log_comma()
-          await self.observe_strength()
-          status = self.status()
-          application = status['application']
-          key = tuple((application.get(axis,{}).get('sample') or {}).get('sampleMonoTime') for axis in ('lateral','longitudinal'))
-          state = (application.get('available'), *(application.get(axis,{}).get('fresh',False) for axis in ('lateral','longitudinal')), *key)
-          if state != self.last_application_key:
-            self.last_application_key = state
-            strength = status.get('strength') or {}
-            await self.record_event('control_application', application=application,
-                                    strength={k:strength.get(k) for k in ('saved', 'session')})
-          if not self.paired() or not self.remote.get('armed'):
-            self.clear_queue()
-        await self.automatic_step()
-        await self.prepare_stream()
-        await self.send_cutin_display()
+          current = await self.poll_status()
+          if current:
+            await self.process_status()
+        if current:
+          await self.automatic_step()
+          await self.prepare_stream()
+          await self.send_cutin_display()
       except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as error:
         self.log_comma(error)
-        self.pending_disarm = True
-        self.remote = {}
+        self.held_session, self.pending_disarm = None, True
+        self.stop_input()
         self.error = '콤마 연결 또는 트랙 API를 확인해 주세요. 당근웹 Git Pull이 필요할 수 있습니다.'
-        self.clear_queue()
         if self.stream is not None:
           await self.close_stream(self.stream)
-      await asyncio.sleep(.5)
+      delay = max(0., min(.5, self.remote_at + SESSION_HOLD_S - time.monotonic())) if self.held_session else .5
+      await asyncio.sleep(delay)
+
+  async def process_status(self):
+    await self.observe_strength()
+    status = self.status()
+    application = status['application']
+    key = tuple((application.get(axis,{}).get('sample') or {}).get('sampleMonoTime') for axis in ('lateral','longitudinal'))
+    state = (application.get('available'), *(application.get(axis,{}).get('fresh',False) for axis in ('lateral','longitudinal')), *key)
+    if state != self.last_application_key:
+      self.last_application_key = state
+      strength = status.get('strength') or {}
+      await self.record_event('control_application', application=application,
+                              strength={k:strength.get(k) for k in ('saved', 'session')})
+    if not self.paired() or not self.remote.get('armed'):
+      self.clear_queue()
 
   async def automatic_step(self):
     if not self.auto_policy['enabled'] or self.http is None or self.hashes is None:
@@ -770,6 +875,8 @@ class TrackBridge:
     if self.http is None or self.hashes is None:
       raise ValueError(self.error or '트랙 보조 연결이 준비되지 않았습니다.')
     async with self.command_lock:
+      if self.held_session and action != 'disarm':
+        raise ValueError('통신 복구 중입니다. 보조 세션 확인을 기다려 주세요.')
       if automatic:
         admission=self.remote.get('automatic_admission') or {}
         if (not self.auto_policy['enabled'] or self.auto_policy.get('paused_epoch')
@@ -794,11 +901,13 @@ class TrackBridge:
           self.auto_policy['paused_epoch']=None
           await asyncio.to_thread(save_configuration,self.auto_path,self.auto_policy)
       elif action == 'disarm':
+        held_route = self.held_session.vehicle_epoch if self.held_session else None
+        self.held_session = None
         self.pending_disarm = True
         self.remote['armed'] = False
         self.clear_queue()
         if self.auto_policy['enabled']:
-          self.auto_policy['paused_epoch']=(self.remote.get('automatic_admission') or {}).get('vehicle_epoch') or '@until_next_vehicle_session'
+          self.auto_policy['paused_epoch']=held_route or (self.remote.get('automatic_admission') or {}).get('vehicle_epoch') or '@until_next_vehicle_session'
           await asyncio.to_thread(save_configuration,self.auto_path,self.auto_policy)
         if self.config is not None:
           await self.remote_command('disarm')
@@ -821,7 +930,8 @@ class TrackBridge:
       packet = pack_packet(record, None, self.hashes, False)
     else:
       packet = await asyncio.get_running_loop().run_in_executor(executor, pack_packet, record, masks, self.hashes, False)
-    if (packet is not None and not self.pending_disarm and self.paired() and self.remote.get('armed')
+    if (packet is not None and self.new_input(record.get('received_monotonic_s'), packet.get('source_timestamp_eof_ns'))
+        and not self.pending_disarm and self.paired() and self.remote.get('armed')
         and epoch == self.remote.get('session_id')):
       timing = dict(record.get('observation_timing') or {})
       received = record.get('received_monotonic_s')
@@ -1036,7 +1146,8 @@ class TrackBridge:
         started = time.monotonic()
         epoch, received, queued = packet.pop('_delivery_context', (self.remote.get('session_id'), None, started))
         if (self.pending_disarm or not self.paired() or not self.remote.get('armed')
-            or epoch != self.remote.get('session_id')):
+            or epoch != self.remote.get('session_id')
+            or not self.new_input(received, packet.get('source_timestamp_eof_ns'))):
           continue
         ws = self.stream if epoch and epoch == self.stream_epoch == self.stream_session() else None
         if self.pending_acks and self.pending_acks[0][0] is not ws:
@@ -1087,12 +1198,21 @@ class TrackBridge:
     paired = self.paired()
     age = time.monotonic()-self.remote_at
     armed = paired and not self.pending_disarm and self.remote.get('armed') is True
+    held = self.held_session is not None and not self.pending_disarm and 0 <= age < SESSION_HOLD_S
     manual = armed and self.remote.get('manual_session') is True
     from .control_application import input_snapshot, snapshot
     application = snapshot(self.remote,age,bool(self.remote) and age<=1.5)
     application['input'] = input_snapshot(self.last_delivery,self.remote.get('session_id'),time.monotonic(),
                                           connected=bool(self.remote) and age<=1.5,armed=armed)
+    automatic = self.auto_state
+    if held:
+      application['input']['reason'] = 'status_timeout'
+      automatic = dict(phase='status_timeout', error='')
+    elif not armed and automatic.get('phase') == 'active':
+      automatic = dict(phase='waiting_connection', error='')
     return dict(supported=self.hashes is not None, paired=paired, armed=armed, manual_session=manual,
+      session_held=held, hold_remaining_ms=round(1000*(SESSION_HOLD_S-age)) if held else 0,
+      recoveries=self.recovery_count,
       connected=bool(self.remote) and age <= 1.5, error=self.error,
       expires_in_s=None if manual else max(0., self.remote.get('expires_in_s', 0.)-age) if armed else 0.,
       source_age_ms=self.remote.get('source_age_ms') if armed else None,
@@ -1102,7 +1222,7 @@ class TrackBridge:
       session_id=self.remote.get('session_id') if paired else None,
       latest_request=self.remote.get('latest_request') if paired else None,
       ingress_reason=self.remote.get('reason') if paired else None,
-      automatic=dict(enabled=self.auto_policy['enabled'],**self.auto_state),
+      automatic=dict(enabled=self.auto_policy['enabled'], **automatic),
       strength=self.strength_status(),
       application=application,
       transport='websocket' if self.stream and self.stream_epoch == self.stream_session() else 'http',
@@ -1115,6 +1235,7 @@ class TrackBridge:
       sent=self.sent, rejected=self.rejected)
 
   async def close(self):
+    self.held_session = None
     self.pending_disarm = True
     self.clear_queue()
     for task in self.tasks:
