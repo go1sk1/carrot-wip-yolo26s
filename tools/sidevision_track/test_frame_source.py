@@ -266,3 +266,35 @@ def test_encoded_source_timestamp_matches_decoded_frame_over_real_webrtc(camera_
         raise outcome
 
   asyncio.run(run())
+
+
+@pytest.mark.parametrize('counter', [False, True])
+def test_standby_never_maps_unsent_frames_to_last_rtp_timestamp(camera_runtime, counter):
+  queue, _ = camera_runtime
+  video = sys.modules['openpilot.system.webrtc.device.video']
+  track = video.LiveStreamVideoStreamTrack('road', use_source_frame_timestamps=True)
+  sender = SimpleNamespace(_RTCRtpSender__rtp_timestamp=0)
+  if counter:
+    sender._RTCRtpSender__packet_count = 0
+  rows = []
+  track.bind_frame_sync(sender, lambda *row: rows.append(row))
+  async def step(fid):
+    data = SimpleNamespace(idx=SimpleNamespace(frameId=fid, timestampEof=1000+fid), header=b'h', data=b'payload')
+    queue.append(SimpleNamespace(which=lambda: 'livestreamRoadEncodeData', livestreamRoadEncodeData=data))
+    await track.recv()
+  asyncio.run(step(1))
+  asyncio.run(step(2))
+  assert not rows
+  if counter:
+    sender._RTCRtpSender__packet_count = 3  # zero is a legal RTP timestamp
+  else:
+    sender._RTCRtpSender__rtp_timestamp = 11
+  asyncio.run(step(3))
+  asyncio.run(step(4))
+  assert rows == [(2, 0 if counter else 11, 1002)]
+  sender._RTCRtpSender__rtp_timestamp = 17
+  if counter:
+    sender._RTCRtpSender__packet_count += 1
+  asyncio.run(step(5))
+  assert rows[-1] == (4, 17, 1004) and len(rows) == 2
+  track.stop()

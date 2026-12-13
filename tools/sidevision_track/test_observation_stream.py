@@ -271,3 +271,57 @@ def test_occupied_usb_port_keeps_legacy_http_and_does_not_advertise_stream(setup
         assert (await response.json())['accepted']
 
   asyncio.run(run())
+
+
+@pytest.mark.parametrize('publish_age,accepted', [(149, True), (190, True), (199, True), (200, False), (221, False)])
+def test_mailbox_checks_age_after_writing_before_rename(setup, monkeypatch, publish_age, accepted):
+  ingress, _, arm = setup
+  feature = api()
+  add_sources(ingress.cache, 1, BASE)
+  path = ingress.runtime/'observation.json'
+  pending = path.with_suffix('.pending')
+  now = [BASE+133_000_000]
+  def clock():
+    if pending.exists() and pending.stat().st_size:
+      now[0] = BASE+publish_age*1_000_000
+    return now[0]
+  monkeypatch.setattr(feature, 'clock_ns', clock)
+  reply = asyncio.run(feature.ingest(ingress, CONFIG['token'], arm['epoch'], json.dumps(raw_packet(1, BASE)), now[0]))
+  assert reply['accepted'] is accepted and reply['check_age_ms'] == 133
+  assert path.exists() is accepted and not pending.exists()
+  assert (ingress.last is not None) is accepted
+  if accepted:
+    assert reply['published_age_ms'] == publish_age
+  else:
+    assert reply['reason'] == 'stale_or_future_source' and 'published_age_ms' not in reply
+  timing = asyncio.run(feature.status_data(ingress, {}, None))['application']['delivery_timing']
+  assert timing['published'] == int(accepted)
+  assert timing['expired_before_publish'] == int(not accepted)
+  assert timing['less_than_50ms_left'] == int(accepted and publish_age > 150)
+  assert timing['less_than_10ms_left'] == int(accepted and publish_age > 190)
+  assert not ingress.delivery_timing('new-epoch')
+
+
+def test_session_expiry_during_validation_cannot_publish(setup):
+  ingress, _, arm = setup
+  add_sources(ingress.cache, 1, BASE)
+  from openpilot.selfdrive.modeld.sidevision_track.runtime import atomic_json
+  arm['expires_ns'] = BASE+150_000_000
+  atomic_json(ingress.runtime/'arm.json', arm)
+  with pytest.raises(ValueError, match='session_not_armed'):
+    ingress.accept(raw_packet(1, BASE), CONFIG['token'], BASE+100_000_000, clock=lambda:arm['expires_ns'])
+  assert not (ingress.runtime/'observation.json').exists()
+  assert not (ingress.runtime/'observation.pending').exists()
+
+
+def test_expiry_during_atomic_rename_revokes_without_success_receipt(setup, monkeypatch):
+  ingress, _, arm = setup
+  feature = api()
+  add_sources(ingress.cache, 1, BASE)
+  path = ingress.runtime/'observation.json'
+  monkeypatch.setattr(feature, 'clock_ns', lambda: BASE+(200_000_000 if path.exists() else 190_000_000))
+  raw = json.dumps(raw_packet(1, BASE))
+  reply = asyncio.run(feature.ingest(ingress, CONFIG['token'], arm['epoch'], raw, BASE+190_000_000))
+  assert reply['accepted'] is False and reply['reason'] == 'stale_or_future_source'
+  assert not path.exists() and ingress.last is None
+  assert ingress.delivery_timing(arm['epoch'])['expired_at_publish'] == 1

@@ -39,6 +39,7 @@ class LiveStreamVideoStreamTrack(TiciVideoStreamTrack):
     self._last_source_frame_id = None
     self._last_source_timestamp_eof_ns = None
     self._last_sync_frame_id = None
+    self._before_packets = self._before_timestamp = None
     self.recv_calls = self.encoded_frames = self.source_errors = 0
     self._bad_packets = 0
 
@@ -57,11 +58,17 @@ class LiveStreamVideoStreamTrack(TiciVideoStreamTrack):
     if sender is None or callback is None:
       return
 
-    # aiortc updates this after every encoded frame is fully sent. recv() for
-    # the next frame is therefore the first public-track point where the RTP
-    # timestamp and source frame ID are guaranteed to describe the same frame.
+    # A muted/empty encoder can consume frames without sending RTP. Only
+    # bind the previous frame when aiortc actually sent packets for it.
+    # Some older senders expose only the timestamp. A real zero is valid.
     rtp_timestamp = getattr(sender, "_RTCRtpSender__rtp_timestamp", None)
+    packets = getattr(sender, "_RTCRtpSender__packet_count", None)
     if rtp_timestamp is None:
+      return
+    if self._before_packets is not None and packets is not None:
+      if packets == self._before_packets:
+        return
+    elif rtp_timestamp == self._before_timestamp:
       return
 
     self._last_sync_frame_id = frame_id
@@ -119,6 +126,9 @@ class LiveStreamVideoStreamTrack(TiciVideoStreamTrack):
         self._pts = packet_pts + self._media_step
         self._last_source_frame_id = frame_id
         self._last_source_timestamp_eof_ns = stamp
+        if self._frame_sync_sender is not None:
+          self._before_packets = getattr(self._frame_sync_sender, "_RTCRtpSender__packet_count", None)
+          self._before_timestamp = getattr(self._frame_sync_sender, "_RTCRtpSender__rtp_timestamp", None)
         self.encoded_frames += 1
         self._bad_packets = 0
 

@@ -39,15 +39,21 @@ def read_json(path, limit=MAX_BYTES):
   return json.loads(data)
 
 
-def atomic_json(path, value):
+def atomic_json(path, value, *, before_replace=None):
   path = Path(path)
   path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
   temporary = path.with_suffix('.pending')
   data = json.dumps(value, allow_nan=False, separators=(',', ':'))
-  with temporary.open('w', encoding='utf-8') as stream:
-    os.chmod(temporary, 0o600)
-    stream.write(data)
-  temporary.replace(path)
+  try:
+    with temporary.open('w', encoding='utf-8') as stream:
+      os.chmod(temporary, 0o600)
+      stream.write(data)
+    if before_replace is not None:
+      before_replace()
+    temporary.replace(path)
+  except Exception:
+    temporary.unlink(missing_ok=True)
+    raise
 
 
 def configuration(path=CONFIG):
@@ -249,7 +255,7 @@ class SourceCache:
     if (type(packet.get('source_timestamp_eof_ns')) is not int or packet['source_timestamp_eof_ns'] != timestamp
         or model['value']['timestampEof'] != timestamp):
       raise ValueError('source_timestamp_mismatch')
-    if not 0 <= now_ns - timestamp <= MAX_AGE_NS:
+    if not 0 <= now_ns - timestamp < MAX_AGE_NS:
       raise ValueError('stale_or_future_source')
     calibration = next((c for c in reversed(self.calibration) if c['mono_ns'] <= timestamp), None)
     if (not calibration or not calibration['valid'] or timestamp - calibration['mono_ns'] > 1_000_000_000

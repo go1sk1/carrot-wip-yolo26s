@@ -246,7 +246,7 @@ async def ingest(ingress, token, epoch, raw, started):
       now = clock_ns()
       waited = now - before
       checked = now
-      ingress.accept(packet, token, now, expected_epoch=epoch)
+      ingress.accept(packet, token, now, expected_epoch=epoch, clock=clock_ns)
       result = ingress.last_delivery
   except PermissionError:
     raise
@@ -418,6 +418,9 @@ async def status_data(ingress, device, route):
       result['source_age_ms'] = (now_ns-observation['timestamp_ns'])/1e6
     except (OSError, ValueError, KeyError, TypeError):
       pass
+    timing = ingress.delivery_timing(arm['epoch'])
+    if timing:
+      result['application']['delivery_timing'] = timing
     summary = ingress.cache.decision_summary(arm['epoch'])
     if summary:
       result['application']['model_decisions'] = summary
