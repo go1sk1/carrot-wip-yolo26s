@@ -6,6 +6,7 @@ const data=()=>({schema:'sidevision-control-application-v1',available:true,later
 let v=view(data());assert(v.active);assert.match(v.lateral,/0.0001000/);assert.match(v.longitudinal,/추가 감속 0.300/);assert.match(v.totals,/20.0%/);assert.match(v.response,/2.0°/);check('confirmed target delta, timing, maxima and measured vehicle response');
 v=view(data(),{elapsed_ms:800});assert(!v.active);assert.match(v.lateral,/확인 대기/);assert.doesNotMatch(v.lateral,/Δ 0/);check('stale display never pretends zero or active intervention');
 v=view(null);assert(!v.active);assert.match(v.totals,/확인 대기/);check('missing telemetry is unknown');
+v=view({...data(),armed:false});assert(!v.active);assert.equal(v.mode,'waiting');assert.match(v.lateral,/확인 대기/);assert.match(v.response,/2.0°/);check('an unarmed snapshot cannot reuse active targets but still shows fresh vehicle data');
 let d=data();d.lateral.sample.applied=false;d.lateral.sample.finalValue=d.lateral.sample.nativeValue;d.lateral.sample.deltaValue=0;d.longitudinal.sample.applied=false;d.longitudinal.sample.finalValue=d.longitudinal.sample.nativeValue;d.longitudinal.sample.deltaValue=0;
 v=view(d);assert(!v.active);assert.equal(v.mode,'requested');assert.match(v.longitudinal,/추가 감속 0.000/);check('a requested correction with no consumer delta stays inactive');
 d=data();d.lateral.sample.deltaValue=.03;d.longitudinal.fresh=false;v=view(d);assert(!v.active);assert.match(v.lateral,/확인 대기/);check('inconsistent target arithmetic is rejected');
