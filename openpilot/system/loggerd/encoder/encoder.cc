@@ -24,7 +24,12 @@ VideoEncoder::VideoEncoder(const EncoderInfo &encoder_info, int in_width, int in
 
 void VideoEncoder::publisher_publish(int segment_num, uint32_t idx, VisionIpcBufExtra &extra,
                                      unsigned int flags, kj::ArrayPtr<capnp::byte> header, kj::ArrayPtr<capnp::byte> dat) {
-  MessageBuilder msg;
+  const bool road_stream = strcmp(encoder_info.publish_name, "livestreamRoadEncodeData") == 0;
+  // Keep the owned H.264 data, header and event metadata together, including
+  // keyframes larger than the default first segment. Allow for word padding.
+  const unsigned int words = road_stream ? 64 + (dat.size() + header.size()) / sizeof(capnp::word)
+                                         : capnp::SUGGESTED_FIRST_SEGMENT_WORDS;
+  MessageBuilder msg(words);
   auto event = msg.initEvent(true);
   auto edat = (event.*(encoder_info.init_encode_data_func))();
   auto edata = edat.initIdx();
@@ -40,7 +45,14 @@ void VideoEncoder::publisher_publish(int segment_num, uint32_t idx, VisionIpcBuf
   edata.setSegmentId(idx);
   edata.setFlags(flags);
   edata.setLen(dat.size());
-  edat.adoptData(msg.getOrphanage().referenceExternalData(dat));
+  if (road_stream) {
+    // Give the standby road stream an owned byte list. In particular, do not
+    // expose an external V4L2 segment through a double-far Data pointer to
+    // the Python reader. Other encoders retain their zero-copy path.
+    edat.setData(dat);
+  } else {
+    edat.adoptData(msg.getOrphanage().referenceExternalData(dat));
+  }
   edat.setWidth(out_width);
   edat.setHeight(out_height);
   if (flags & V4L2_BUF_FLAG_KEYFRAME) edat.setHeader(header);

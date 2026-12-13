@@ -5,6 +5,8 @@ No IO, subscriptions or control decisions run on the control threads here.
 """
 
 import math
+import re
+from collections import deque
 from types import SimpleNamespace
 
 from .notice import FRESH_NS, target_notice
@@ -138,9 +140,106 @@ class ApplicationCache:
   def __init__(self):
     self.samples = {}
     self.vehicle = None
+    self.handoffs = deque(maxlen=8)
+    self.pose_faults = deque(maxlen=8)
+    self.event_faults = deque(maxlen=12)
+    self._previous_state = None
+    self.health = {}
+
+  def observe_health(self, service, mono, valid, value):
+    """Optional telemetry only, never used for eligibility or control decisions."""
+    if service == 'selfdriveState':
+      self.observe_selfdrive(mono, valid, value)
+    elif service == 'carState':
+      self.health['can'] = dict(mono_ns=int(mono), valid=bool(valid),
+                                can_valid=bool(value.canValid), timeout=bool(value.canTimeout))
+    elif service in ('cameraOdometry', 'livePose'):
+      # A bad estimate can recover before the next status poll. Keep the
+      # observed flags, without attributing missing subscriber frames to a camera.
+      name = 'odometry' if service == 'cameraOdometry' else 'pose'
+      previous = self.health.get(name)
+      if not mono or (previous and mono <= previous['mono_ns']):
+        return
+      sample = dict(mono_ns=int(mono), valid=bool(valid))
+      if name == 'odometry':
+        sample.update(frame_id=int(value.frameId))
+      else:
+        sample.update(inputs_ok=bool(value.inputsOK), sensors_ok=bool(value.sensorsOK),
+                      posenet_ok=bool(value.posenetOK))
+      self.health[name] = sample
+      flags = ('valid', 'inputs_ok', 'sensors_ok', 'posenet_ok')
+      if not all(sample.get(k, True) for k in flags) and (
+          not previous or any(previous.get(k) != sample.get(k) for k in flags) or mono - previous['mono_ns'] > 500_000_000):
+        self.pose_faults.append(dict(source=name, **sample))
+    elif service == 'onroadEvents':
+      # Only schema enum names, never raw vehicle identifiers or HUD text.
+      codes = []
+      for item in value:
+        for flag in ('immediateDisable', 'softDisable', 'userDisable', 'noEntry', 'warning', 'permanent'):
+          if getattr(item, flag):
+            codes.append(f'{item.name}/{flag}')
+            break
+        if len(codes) >= 8:
+          break
+      # Several events can coincide while the display shows only one alert.
+      previous = self.health.get('events')
+      if previous and mono <= previous['mono_ns']:
+        return
+      self.health['events'] = dict(mono_ns=int(mono), valid=bool(valid), codes=codes)
+      faults = [c for c in codes if c.endswith(('/immediateDisable', '/softDisable', '/userDisable'))
+                or c.startswith(('driverDistracted', 'driverUnresponsive'))]
+      if valid and faults and (not previous or not previous['valid'] or previous['codes'] != codes):
+        self.event_faults.append(dict(mono_ns=int(mono), codes=faults[:4]))
+
+  def observe_selfdrive(self, mono, valid, state):
+    """Keep the actual alert code, independently of optional camera receipts."""
+    if not valid or not mono:
+      self._previous_state = None
+      self.health.pop('selfdrive', None)
+      return
+    enabled = bool(state.enabled)
+    critical = str(state.alertStatus) == 'critical'
+    soft = str(state.state) == 'softDisabling'
+    code = str(state.alertType)
+    # Never export free-form HUD text, which can contain private information.
+    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}/[A-Za-z]{1,32}', code):
+      code = ''
+    previous = self._previous_state
+    if previous and mono <= previous[0]:
+      return
+    self._previous_state = (mono, enabled, critical, soft, code)
+    self.health['selfdrive'] = dict(mono_ns=int(mono), valid=True, enabled=enabled, active=bool(state.active),
+                                    state=str(state.state), alert_status=str(state.alertStatus), alert_type=code)
+    continuous = previous is not None and mono - previous[0] <= 500_000_000
+    disabled = continuous and previous[1] and not enabled
+    if not disabled and not ((critical or soft) and (not continuous or previous[2:] != (critical, soft, code))):
+      return
+    self.handoffs.append(dict(mono_ns=int(mono), enabled=enabled, disabled=disabled,
+                              critical=critical, soft_disabling=soft, alert_type=code))
 
   def add(self, axis, mono, valid, value):
     self.samples[axis] = (int(mono), bool(valid), value)
+
+  def health_snapshot(self, now_ns):
+    result = {}
+    for key, item in self.health.items():
+      elapsed = now_ns - item['mono_ns']
+      if 0 <= elapsed <= 10_000_000_000:
+        limit = 2_500_000_000 if key == 'events' else FRESH_NS
+        result[key] = dict(item, age_ms=round(elapsed/1e6, 1), fresh=item['valid'] and elapsed <= limit)
+    history = [dict(item, age_ms=(now_ns-item['mono_ns'])/1e6) for item in self.handoffs
+               if 0 <= now_ns-item['mono_ns'] <= 600_000_000_000]
+    if history:
+      result['recent_handoffs'] = history
+    faults = [dict(item, age_ms=round((now_ns-item['mono_ns'])/1e6, 1)) for item in self.pose_faults
+              if 0 <= now_ns-item['mono_ns'] <= 600_000_000_000]
+    if faults:
+      result['recent_pose_faults'] = faults
+    events = [dict(item, age_ms=round((now_ns-item['mono_ns'])/1e6, 1)) for item in self.event_faults
+              if 0 <= now_ns-item['mono_ns'] <= 600_000_000_000]
+    if events:
+      result['recent_events'] = events
+    return result
 
   def snapshot(self, now_ns):
     result = {'schema': SCHEMA, 'scope': 'control_targets', 'physical_effect_attributed': False}

@@ -62,6 +62,8 @@ async def refresh_sources(ingress, packet):
 async def collect(ingress):
   sm = None
   next_session_check = 0
+  health_services = ('carState', 'selfdriveState', 'onroadEvents', 'cameraOdometry', 'livePose')
+  services = ('controlsState', 'longitudinalPlan', 'carControl', *health_services)
   while True:
     try:
       now = clock_ns()
@@ -74,15 +76,19 @@ async def collect(ingress):
             ingress.invalidate('session_not_armed')
       if sm is None:
         from openpilot.cereal import messaging
-        sm = messaging.SubMaster(['controlsState', 'longitudinalPlan',
-                                  'carState', 'carControl', 'selfdriveState'])
+        sm = messaging.SubMaster(list(services))
         ingress.cache = SourceCache()
         ingress.source_reader = SourceReader(messaging)
       poll_sources(ingress)
       sm.update(0)
-      for service in ('controlsState', 'longitudinalPlan', 'carState', 'carControl', 'selfdriveState'):
+      for service in services:
         if sm.updated[service]:
           value = sm[service]
+          if service in health_services:
+            try:
+              ingress.application.observe_health(service, sm.logMonoTime[service], sm.valid[service], value)
+            except Exception:
+              pass  # Optional telemetry must never reset the live source cache.
           if service in ('carState', 'carControl', 'selfdriveState'):
             from .sidevision_maintenance import FIELDS
             values = {key: str(value.gearShifter) if key == 'gearShifter' else getattr(value, key) for key in FIELDS[service]}
@@ -96,8 +102,6 @@ async def collect(ingress):
             values = {key:float(getattr(value,key)) for key in ('vEgo', 'aEgo', 'steeringAngleDeg')}
             ingress.application.vehicle = {'mono_ns':int(sm.logMonoTime[service]), 'valid':bool(sm.valid[service]),
               **{key:v if math.isfinite(v) else None for key,v in values.items()}}
-            continue
-          elif service in ('carControl', 'selfdriveState'):
             continue
       await asyncio.sleep(.01)
     except asyncio.CancelledError:
@@ -351,7 +355,27 @@ async def status(request):
   if isinstance(route, bytes):
     route = route.decode('utf-8', errors='replace')
   data = await on_input_loop(ingress, status_data(ingress, device, route))
-  return web.json_response(data, headers={'Cache-Control': 'no-store'})
+  return web.Response(body=status_bytes(data), content_type='application/json', headers={'Cache-Control': 'no-store'})
+
+
+def status_bytes(data):
+  # Existing viewers enforce 16 KiB. Trim optional history before it can
+  # interfere with the session status and the active observation transport.
+  data = dict(data)
+  health = data.get('comma_status')
+  if health:
+    data['comma_status'] = health = dict(health)
+  raw = json.dumps(data, separators=(',', ':')).encode()
+  if len(raw) > 16384 and health:
+    for key in ('recent_pose_faults', 'recent_events', 'recent_handoffs'):
+      if key in health:
+        health[key] = health[key][-2:]
+    health['history_trimmed'] = True
+    raw = json.dumps(data, separators=(',', ':')).encode()
+    if len(raw) > 16384:
+      del data['comma_status']
+      raw = json.dumps(data, separators=(',', ':')).encode()
+  return raw
 
 
 async def status_data(ingress, device, route):
@@ -362,6 +386,8 @@ async def status_data(ingress, device, route):
     result['input_timing_version'] = 1
   result['last_delivery'] = getattr(ingress, 'last_delivery', None)
   result['application'] = (getattr(ingress, 'application', None) or ApplicationCache()).snapshot(now_ns)
+  if isinstance(getattr(ingress, 'application', None), ApplicationCache):
+    result['comma_status'] = ingress.application.health_snapshot(now_ns)
   epoch = ingress.boot_id+':'+route if isinstance(route,str) and 0<len(route)<=128 else None
   result['automatic_admission'] = (getattr(ingress, 'automatic', None) or AutomaticAdmission()).snapshot(now_ns, device, epoch)
   strength = result['strength'] = {'version': 1, 'saved': None, 'session': None,

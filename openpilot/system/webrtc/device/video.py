@@ -40,6 +40,7 @@ class LiveStreamVideoStreamTrack(TiciVideoStreamTrack):
     self._last_source_timestamp_eof_ns = None
     self._last_sync_frame_id = None
     self.recv_calls = self.encoded_frames = self.source_errors = 0
+    self._bad_packets = 0
 
   def bind_frame_sync(self, sender, callback) -> None:
     """Publish the RTP timestamp for a source frame after aiortc sent it."""
@@ -102,8 +103,12 @@ class LiveStreamVideoStreamTrack(TiciVideoStreamTrack):
         evta = getattr(msg, msg.which())
         frame_id = int(evta.idx.frameId)
         stamp = int(getattr(evta.idx, 'timestampEof', 0))
+        stage = "packet_header"
+        header = bytes(evta.header)
+        stage = "packet_data"
+        payload = bytes(evta.data)
         stage = "packet"
-        packet = av.Packet(bytes(evta.header) + bytes(evta.data))
+        packet = av.Packet(header + payload)
         # Avoid private track attributes and floating point PTS across installed
         # teleoprtc/PyAV versions. The camera ID is still the original source ID.
         stage = "timestamp"
@@ -115,6 +120,7 @@ class LiveStreamVideoStreamTrack(TiciVideoStreamTrack):
         self._last_source_frame_id = frame_id
         self._last_source_timestamp_eof_ns = stamp
         self.encoded_frames += 1
+        self._bad_packets = 0
 
         return packet
       except asyncio.CancelledError:
@@ -127,7 +133,11 @@ class LiveStreamVideoStreamTrack(TiciVideoStreamTrack):
         if time.monotonic() >= self._error_log_at:
           self._error_log_at = time.monotonic() + 5.
           cloudlog.exception("[webrtcd-video] %s failed (%s pts=%s errors=%d)", stage, self._source_name, self._pts, self.source_errors)
-        await asyncio.sleep(0.01)
+        # A broken standby stream must not spend every camera period decoding
+        # unreadable packets. The conflated socket resumes with the latest one.
+        if self._use_source_frame_timestamps and stage in ("packet_header", "packet_data"):
+          self._bad_packets += 1
+        await asyncio.sleep(.2 if self._bad_packets >= 4 else .01)
 
   def close_sock(self):
     if not self._sock_closed and self._sock is not None:

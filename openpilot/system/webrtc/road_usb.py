@@ -10,6 +10,7 @@ from openpilot.common.sidevision_viewer import is_usb_peer
 
 HEADER = struct.Struct(">4sIQHH")
 TIMING = struct.Struct(">II")  # camera age in us at pickup and just before send
+SERVICE_TIME = struct.Struct(">I")  # time inside this pull, including the wait for a new exposure
 # Integer decimation of the complete NV12 field. Keep Y and interleaved
 # chroma aligned, never include DMA padding, and bound USB traffic to <8 MB/s
 # at the camera's 20 Hz. No additional VIDC session, JPEG or software H.264.
@@ -117,8 +118,11 @@ async def road_usb(request: web.Request):
   try:
     counters = await sender_snapshot(owner)
     timed = request.headers.get("X-Road-Timing") == "usb-age-v1"
+    service_time = timed and request.headers.get("X-Road-Service-Time") == "1"
     if timed:
       counters["timing"] = "usb-age-v1"
+    if service_time:
+      counters["service_time"] = "us-v1"
     await ws.prepare(request)
     await ws.send_json(counters)
     client = road_client()
@@ -126,6 +130,7 @@ async def road_usb(request: web.Request):
     # One request per frame. A slow receiver cannot build a send queue.
     while True:
       msg = await ws.receive(timeout=2.)
+      requested = boot_ns()
       if msg.type != WSMsgType.BINARY or msg.data != b"next" or not authorized(streams, owner):
         break
       try:
@@ -137,11 +142,20 @@ async def road_usb(request: web.Request):
         break
       previous = client.timestamp_eof
       if timed:
-        age = boot_ns() - previous
+        dispatch = boot_ns()
+        age = dispatch - previous
         if not 0 <= age <= 100_000_000:
           await ws.send_str("camera_timeout")
           break
         struct.pack_into(">I", packet, -4, age // 1000)
+        if service_time:
+          # The client can subtract this duration from its measured round trip
+          # without synchronizing clocks or changing the source timestamp.
+          if not 0 <= dispatch - requested <= 1_500_000_000:
+            await ws.send_str("camera_timeout")
+            break
+          packet[:4] = b"CVN3"
+          packet.extend(SERVICE_TIME.pack((dispatch - requested) // 1000))
       await asyncio.wait_for(ws.send_bytes(packet), .15)
   except (TimeoutError, ConnectionError):
     pass

@@ -1,5 +1,6 @@
 """Simulated padded NV12 buffers and real loopback WebSocket, without vehicle I/O."""
 import asyncio
+import struct
 from types import SimpleNamespace
 
 import aiohttp
@@ -142,4 +143,15 @@ def test_single_connected_road_owner_and_live_switches(monkeypatch):
         assert road.HEADER.unpack_from(buf) == (b'CVN2', 7, client.timestamp_eof, 672, 380)
         pickup, dispatch = road.TIMING.unpack_from(buf, -road.TIMING.size)
         assert 0 <= pickup <= dispatch <= 100_000
+      async with http.ws_connect('/road-usb', headers={**key, 'X-Road-Timing': 'usb-age-v1',
+                                                       'X-Road-Service-Time': '1'}) as ws:
+        assert (await ws.receive_json())['service_time'] == 'us-v1'
+        start = road.boot_ns()
+        await ws.send_bytes(b'next')
+        timed = await ws.receive_bytes()
+        elapsed = road.boot_ns() - start
+        assert road.HEADER.unpack_from(timed) == (b'CVN3', 7, client.timestamp_eof, 672, 380)
+        assert timed[road.HEADER.size:-12] == buf[road.HEADER.size:-8]
+        pickup, dispatch, service = struct.unpack_from('>III', timed, -12)
+        assert 0 <= pickup <= dispatch <= service <= elapsed // 1000
   asyncio.run(run())

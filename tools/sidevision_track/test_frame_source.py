@@ -6,7 +6,9 @@ from fractions import Fraction
 import importlib.util
 import logging
 from pathlib import Path
+import shutil
 import struct
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -53,6 +55,38 @@ def camera_runtime(monkeypatch):
   return queue, server
 
 
+def test_standby_skips_backlog_before_encoding_and_resumes_at_camera_rate(tmp_path):
+  compiler = shutil.which('c++')
+  if not compiler:
+    pytest.skip('C++ compiler needed for encoder pacing test')
+  include = Path(__file__).resolve().parents[2] / 'openpilot/system/loggerd/encoder'
+  binary = tmp_path / 'stream_pacing'
+  program = """
+    #include <cassert>
+    #include "stream_pacing.h"
+    int main() {
+      RoadStreamPacer p;
+      assert(p.accept(99, 1, 100000001, 0, true));
+      assert(p.accept(100, 1, 2, 1, true));
+      assert(!p.accept(101, 1, 2, 2, true));
+      assert(p.accept(102, 1, 2, 2, true));
+      assert(!p.accept(103, 1, 2, 3, true));
+      assert(p.accept(104, 1, 2, 4, true));
+      assert(p.accept(105, 1, 2, 0, true));
+      assert(!p.accept(106, 1, 2, 0, false));
+      assert(!p.accept(107, 1, 100000002, 0, true));
+      assert(!p.accept(108, 3, 2, 0, true));
+      assert(p.accept(109, 2, 3, 2, true));
+      assert(p.accept(UINT32_MAX, 3, 4, 2, true));
+      assert(!p.accept(0, 4, 5, 2, true));
+      assert(p.accept(1, 5, 6, 2, true));
+    }
+  """
+  subprocess.run([compiler, '-std=c++17', '-I', str(include), '-x', 'c++', '-', '-o', str(binary)],
+                 input=program, text=True, check=True)
+  subprocess.run([str(binary)], check=True)
+
+
 def test_packet_builder_uses_public_timebase_and_bounds_repeated_error_logs(camera_runtime, monkeypatch):
   video = sys.modules['openpilot.system.webrtc.device.video']
   track = video.LiveStreamVideoStreamTrack('road', use_source_frame_timestamps=True)
@@ -70,6 +104,50 @@ def test_packet_builder_uses_public_timebase_and_bounds_repeated_error_logs(came
   assert track._last_source_timestamp_eof_ns == 234567890 and bytes(packet) == b'headerpayload'
   assert (track.source_errors, track.encoded_frames, len(errors)) == (3, 1, 1)
   assert track.last_source_error == ('source', 'AttributeError')
+
+
+@pytest.mark.parametrize('size', [1901, 8179, 120001])
+def test_serialized_road_packet_survives_single_segment_read(camera_runtime, monkeypatch, size):
+  video = sys.modules['openpilot.system.webrtc.device.video']
+  track = video.LiveStreamVideoStreamTrack('road', use_source_frame_timestamps=True)
+  event = log.Event.new_message(num_first_segment_words=64 + (size + 5)//8)
+  encoded = event.init('livestreamRoadEncodeData')
+  encoded.idx.frameId, encoded.idx.timestampEof = 218, 100200300
+  encoded.header, encoded.data = b'start', bytes(range(256)) * (size//256) + bytes(range(size%256))
+  packet = event.to_bytes()
+  assert struct.unpack_from('<I', packet)[0] == 0
+  with log.Event.from_bytes(packet) as decoded:
+    monkeypatch.setattr(video.messaging, 'recv_one_or_none', lambda _: decoded)
+    received = asyncio.run(asyncio.wait_for(track.recv(), 1))
+  assert bytes(received) == b'start' + bytes(encoded.data)
+  assert track._last_source_frame_id == 218 and track._last_source_timestamp_eof_ns == 100200300
+
+
+def test_bad_standby_data_backs_off_and_resumes_only_on_a_real_packet(camera_runtime, monkeypatch):
+  video = sys.modules['openpilot.system.webrtc.device.video']
+  track = video.LiveStreamVideoStreamTrack('road', use_source_frame_timestamps=True)
+  delays = []
+
+  class Broken:
+    idx = SimpleNamespace(frameId=77, timestampEof=10000)
+    header = b''
+
+    @property
+    def data(self):
+      raise ValueError('unreadable packet data')
+
+  async def sleep(delay):
+    delays.append(delay)
+
+  good = SimpleNamespace(idx=SimpleNamespace(frameId=83, timestampEof=30000), header=b'h', data=b'video')
+  rows = iter([Broken()]*5 + [good])
+  monkeypatch.setattr(video.messaging, 'recv_one_or_none', lambda _: SimpleNamespace(which=lambda: 'road', road=next(rows)))
+  monkeypatch.setattr(video.asyncio, 'sleep', sleep)
+  packet = asyncio.run(track.recv())
+  assert delays == [.01, .01, .01, .2, .2]
+  assert bytes(packet) == b'hvideo' and track._last_source_frame_id == 83
+  assert track.last_source_error == ('packet_data', 'ValueError')
+  assert track._bad_packets == 0 and track.encoded_frames == 1
 
 
 def test_encoder_activation_recovers_cleared_parameter_and_failed_write(camera_runtime):

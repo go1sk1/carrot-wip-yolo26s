@@ -179,6 +179,94 @@ def test_actual_publishers_persist_values_and_identity_in_rlog_event(service):
     assert value['sourceFrameId'] == 9 and value['sessionId'] == 'session-a'
 
 
+def test_simultaneous_errors_preserved_across_polls_and_status_stays_bounded():
+  import importlib.util
+  import json
+  spec = importlib.util.spec_from_file_location('health_api', ROOT/'openpilot/selfdrive/carrot/server/features/sidevision_track.py')
+  api = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(api)
+
+  cache = ApplicationCache()
+  errors = [log.OnroadEvent.new_message(name=name, softDisable=True, noEntry=True)
+            for name in ('commIssue', 'locationdTemporaryError')]
+  cache.observe_health('onroadEvents', 100, True, errors)
+  cache.observe_health('onroadEvents', 120, True, errors)
+  cache.observe_health('onroadEvents', 130, True, [])
+  status = cache.health_snapshot(150)
+  assert status['events']['codes'] == []
+  fault, = status['recent_events']
+  assert fault['codes'] == ['commIssue/softDisable', 'locationdTemporaryError/softDisable']
+  assert 'recent_events' not in cache.health_snapshot(600_000_000_300)
+  status['recent_events'] = [fault]*12
+  packet = dict(armed=True, previous='a'*15500, comma_status=status)
+  raw = api.status_bytes(packet)
+  assert len(raw) <= 16384 and json.loads(raw)['comma_status']['history_trimmed']
+  assert len(status['recent_events']) == 12
+  packet['previous'] = 'a'*16300
+  assert json.loads(api.status_bytes(packet)) == dict(armed=True, previous=packet['previous'])
+
+
+def test_pose_error_survives_recovery_without_polluting_control_samples():
+  cache = ApplicationCache()
+  before = cache.snapshot(300)
+  odom = log.CameraOdometry.new_message(frameId=123)
+  pose = log.LivePose.new_message(inputsOK=False, sensorsOK=True, posenetOK=True)
+  cache.observe_health('cameraOdometry', 100, False, odom)
+  cache.observe_health('livePose', 101, True, pose)
+  cache.observe_health('livePose', 102, True, pose)
+  pose.inputsOK = True
+  odom.frameId = 124
+  cache.observe_health('cameraOdometry', 200, True, odom)
+  cache.observe_health('livePose', 201, True, pose)
+  health = cache.health_snapshot(300)
+  assert health['pose']['inputs_ok'] and health['odometry']['valid']
+  odom_error, pose_error = health['recent_pose_faults']
+  assert odom_error['frame_id'] == 123 and not odom_error['valid']
+  assert not pose_error['inputs_ok'] and pose_error['sensors_ok'] and pose_error['posenet_ok']
+  assert 'recent_pose_faults' not in cache.health_snapshot(600_000_000_300)
+  assert before == cache.snapshot(300)
+
+
+def test_handoff_codes_are_bounded_and_separate_from_camera_outcomes():
+  cache = ApplicationCache()
+  state = log.SelfdriveState.new_message(enabled=True, state='enabled')
+  cache.observe_selfdrive(10, True, state)
+  state.alertType = 'commIssue/softDisable'
+  state.alertStatus = 'critical'
+  state.state = 'softDisabling'
+  cache.observe_selfdrive(20, True, state)
+  cache.observe_selfdrive(30, True, state)
+  state.enabled = False
+  state.state = 'disabled'
+  cache.observe_selfdrive(40, True, state)
+  rows = cache.health_snapshot(50)['recent_handoffs']
+  assert [r['mono_ns'] for r in rows] == [20, 40]
+  assert rows[0]['alert_type'] == 'commIssue/softDisable' and rows[0]['soft_disabling'] and rows[1]['disabled']
+  state.alertType = 'not an alert code'
+  cache.observe_selfdrive(60, True, state)
+  assert cache.health_snapshot(100)['recent_handoffs'][-1]['alert_type'] == ''
+  assert 'recent_handoffs' not in cache.health_snapshot(600_000_000_100)
+  for i in range(20):
+    state.enabled = i % 2 == 0
+    cache.observe_selfdrive(100+i, True, state)
+  assert len(cache.health_snapshot(200)['recent_handoffs']) == 8
+
+
+def test_can_and_onroad_event_status_expires_without_affecting_control_snapshot():
+  cache = ApplicationCache()
+  orig = cache.snapshot(100)
+  event = log.OnroadEvent.new_message(name='canError', immediateDisable=True, noEntry=True)
+  cache.observe_health('onroadEvents', 50, True, [event])
+  cache.observe_health('carState', 60, False, SimpleNamespace(canValid=False, canTimeout=True))
+  report = cache.health_snapshot(100)
+  assert report['events']['codes'] == ['canError/immediateDisable'] and report['events']['fresh']
+  assert not report['can']['fresh'] and report['can']['timeout']
+  assert not cache.health_snapshot(3_000_000_000)['events']['fresh']
+  assert set(cache.health_snapshot(11_000_000_000)) == {'recent_events'}
+  assert cache.health_snapshot(601_000_000_000) == {}
+  assert cache.snapshot(100) == orig
+
+
 def test_cache_refuses_missing_old_invalid_and_stale_messages():
   model, cs = inputs()
   metrics = ApplicationMetrics('lateral')
