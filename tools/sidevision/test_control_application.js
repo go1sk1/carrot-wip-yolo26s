@@ -42,7 +42,7 @@ d=data();d.input={fresh:true,age_ms:10,accepted:true,reason:'receiving',source_a
 const waiting=data();waiting.armed=true;waiting.session_id='a';waiting.input={fresh:true,age_ms:10,accepted:true,reason:'receiving',source_age_ms:130};
 for(const axis of ['lateral','longitudinal'])Object.assign(waiting[axis].sample,{applied:false,requested:false,reason:'native_control_inactive',requestReason:'selfdrive_inactive',deltaValue:0,finalValue:waiting[axis].sample.nativeValue});
 assert.equal(view(waiting).state,'YOLO 보정 대기 · 주행보조 꺼짐');
-assert.match(view(waiting).input,/수신 정상/);assert(!view(waiting).active);
+assert.match(view(waiting).input,/수락/);assert(!view(waiting).active);
 assert.doesNotMatch(view(waiting,{elapsed_ms:800}).state,/주행보조 꺼짐/);
 assert.doesNotMatch(view({...waiting,session_id:'new'}).state,/주행보조 꺼짐/);
 waiting.lateral.sample.requestReason='driver_override';
@@ -50,6 +50,44 @@ assert.doesNotMatch(view(waiting).state,/주행보조 꺼짐/);
 waiting.longitudinal.sample.requestReason='driver_override';
 assert.equal(view(waiting).state,'YOLO 보정 대기 · 운전자 개입');
 check('fresh matching controller samples distinguish model gates from USB acceptance');
+const parked=data();
+parked.armed=true;parked.session_id='a';
+for(const axis of ['lateral','longitudinal'])Object.assign(parked[axis].sample,{applied:false,requested:false,reason:'native_control_inactive',requestReason:'selfdrive_inactive',deltaValue:0,finalValue:parked[axis].sample.nativeValue});
+const okInput={fresh:true,age_ms:12,accepted:true,reason:'source_path_waiting',source_age_ms:190.41,ingress_age_ms:182.02,check_age_ms:190.41,
+ recent:{accepted:19,late:1,rejected:0,skipped:0,unconfirmed:0}};
+const lateInput={...okInput,accepted:false,reason:'stale_or_future_source',source_age_ms:203.645,ingress_age_ms:191.758,check_age_ms:197.827};
+for(const [input,label] of [[okInput,/전방 경로 대기/],[lateInput,/검사 후.*폐기/],
+ [{...lateInput,check_age_ms:200.655},/검사 시.*폐기/],[{...lateInput,ingress_age_ms:200,check_age_ms:200},/도착 시.*폐기/]]){
+ const r=view({...parked,input});
+ assert.equal(r.state,'YOLO 보정 대기 · 주행보조 꺼짐');assert.equal(r.active,false);
+ assert.match(r.input,/최근 20.*수락 19.*지연 1/);assert.match(r.input,label);
+ assert.doesNotMatch(r.input,/수신 정상|시각 불일치|203.6ms/);
+ assert.equal(r.inputWarning,!input.accepted);
+}
+check('one delayed exposure cannot overwrite the inactive controller state or be mistaken for lost USB');
+for(const reason of ['response_timeout','invalid_detection_box','predicted_late','new_native_reason']){
+ const input={fresh:true,age_ms:10,accepted:false,reason};
+ const r=view({...parked,input});
+ assert.equal(r.state,'YOLO 보정 대기 · 주행보조 꺼짐');
+ assert.match(r.input,/응답 시간 초과|거절|전송 생략/);assert(r.inputWarning);
+}
+const live={...parked,input:okInput};
+for(const [reason,label] of [['visual_path_centered',/조향 불필요/],['stale_or_future_observation',/인식 유효시간/],['observation_unavailable',/인식 결과 수신 대기/]]){
+ for(const key of ['lateral','longitudinal'])Object.assign(live[key].sample,{reason,requestReason:reason});
+ assert.match(view(live).state,label);assert(!view(live).active);
+}
+for(const key of ['lateral','longitudinal'])Object.assign(live[key].sample,{requested:true,reason:'stale_request'});
+assert.match(view(live).state,/요청.*유효시간 경과/);assert(!view(live).active);
+for(const key of ['lateral','longitudinal'])Object.assign(live[key].sample,{requested:false,reason:'no_request',requestReason:'no_request'});
+assert.equal(view(live).state,'YOLO 기본 목표 유지 · 보정 요청 없음');
+assert.equal(view({...live,input:lateInput}).state,view(live).state);
+assert.match(view({...live,input:lateInput}).input,/^검사 후.*폐기/);
+assert.doesNotMatch(view(live,{elapsed_ms:1500}).input,/수락|지연 1|전방 경로 대기|수신 정상/);
+assert.doesNotMatch(view({...live,input:{...okInput,reason:'receiving'}},{elapsed_ms:1500}).input,/수신 정상/);
+assert.doesNotMatch(view({...live,input:{...okInput,age_ms:-1}}).input,/최근 20/);
+assert.match(view({...live,lateral:null,longitudinal:null,input:lateInput},{recorded:true}).state,/기록 시점.*거절/);
+assert(view({...data(),armed:true,session_id:'a',input:lateInput}).active);
+check('controller reasons, real failures, stale telemetry and historical playback are distinct');
 const html=fs.readFileSync(path.join(__dirname,'wifi_view.html'),'utf8');assert(html.includes('id="appliedPanel"'));assert(html.includes('/api/track/applications.csv'));assert(html.includes('제어 목표 보정 반영 중'));assert(!fs.readFileSync(path.join(__dirname,'control_application.js'),'utf8').includes('fetch('));check('visible panel and CSV link have no command client');
 for(const name of ['wifi_view.html','replay.html']){const page=fs.readFileSync(path.join(__dirname,name),'utf8');const embedded=page.split('/* BEGIN CONTROL APPLICATION JS */')[1].split('/* END CONTROL APPLICATION JS */')[0].trim();assert.equal(embedded,fs.readFileSync(path.join(__dirname,'control_application.js'),'utf8').trim())}check('both shipped signed HTML pages contain the tested display helper');
 assert(!/id="trialPanel"[^>]*overflow:auto/.test(html));assert(html.includes('id="storageNotice"'));assert(fs.readFileSync(path.join(__dirname,'replay.html'),'utf8').includes('id="deleteClip"'));check('record panel expands and storage notice/deletion controls are present');

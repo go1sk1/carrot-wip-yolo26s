@@ -108,6 +108,148 @@ class ImagePreparationTests(unittest.TestCase):
                 for field in ('_compact_control_masks','detections','raw_detections'):
                     self.assertEqual(expected[0][field],observed[0][field])
 
+    @unittest.skipIf(sys.platform == 'win32', 'POSIX scheduler')
+    def test_early_road_preparation_overlaps_only_the_cadence_wait(self):
+        import os
+        import tempfile
+        from .gpu_schedule import PrimarySchedule, OptionalSchedule, GpuDeferred
+        from .resident_inference import Worker, ADAPTIVE_CONTROL
+        from .test_resident_inference import header
+        # Camera receipt at t=0, cadence opens at 10 ms. The first gap is
+        # just long enough with CPU preparation already complete.
+        for height, delay, available in ((546,.004,True),(604,.012,True),(546,.004,False)):
+            with self.subTest(height=height, delay=delay, available=available), \
+                    tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as tmp:
+                now, prep, runs, delivered = [10.], [], [], []
+                primary = PrimarySchedule(tmp,lambda:now[0],identity='models')
+                self.addCleanup(os.close,primary.lock)
+                primary.window.deadline = lambda t:10.021
+                primary.publish(False, now[0])
+                detector = self.detector()
+                detector.cooperative_prepared = True
+                detector.scheduler = OptionalSchedule(tmp,lambda:now[0],identity='models')
+                self.addCleanup(detector.close)
+                def advance(dt):
+                    now[0] += dt
+                    if now[0] >= 10.05:
+                        primary.window.deadline = lambda t:10.09
+                        primary.publish(False,now[0])
+                detector.scheduler._wait_for_state = lambda remaining:advance(min(.001,remaining))
+                prepare = road.prepare
+                def cpu(*args,**kw):
+                    prep.append(now[0])
+                    now[0] += delay
+                    return prepare(*args,**kw)
+                def job(name,original):
+                    runs.append((name,now[0]))
+                    now[0] += .008
+                    return original()
+                for name,engine in [('road',detector.road_engine),('vehicle',detector.engine)]:
+                    engine.close = lambda:None
+                    engine.run = lambda name=name,op=engine.run:job(name,op)
+                def sleep(duration):
+                    self.assertGreater(duration,0)
+                    advance(duration)
+                    if not available:
+                        primary.cooldown=20.
+                        primary.publish(True,now[0])
+                worker = Worker(detector,'models',lambda:now[0],sleep)
+                worker.next_frame = 10.01
+                worker.long_detector_wait = ('s1',9.9)
+                request = dict(header(),width=964,height=height,control_observation=True,early_observation=True,
+                               control_prepare=True,adaptive_control=ADAPTIVE_CONTROL,frame_age_floor_ms=60.)
+                raw = np.random.default_rng(49).integers(0,256,(height,964,3),dtype=np.uint8)
+                expected,_ = prepare(raw,'yolop')
+                with patch.object(road,'prepare',side_effect=cpu):
+                    if not available:
+                        with self.assertRaises(GpuDeferred):
+                            worker.handle(request,raw.tobytes(),delivered.append)
+                        self.assertEqual((runs,delivered),([],[]))
+                        self.assertIsNone(detector.session)
+                    else:
+                        worker.handle(request,raw.tobytes(),delivered.append)
+                        self.assertEqual(len(runs),2)
+                        self.assertGreaterEqual(min(t for _,t in runs),max(10.01,10.+delay))
+                        self.assertEqual(len(delivered),1)
+                        self.assertAlmostEqual(delivered[0]['timing']['worker_overlap_ms'],min(delay,.01)*1000)
+                        if delay < .01:
+                            self.assertEqual(runs[0],('road',10.01))
+                        self.assertEqual(len(detector.scheduler.records),2)
+                self.assertEqual(prep,[10.])
+                np.testing.assert_array_equal(expected,detector.road_engine.host_input('images'))
+                self.assertIsNone(detector.scheduler.frame_deadline)
+
+    def test_parallel_cpu_inputs_are_identical_and_join_even_if_road_preparation_fails(self):
+        from .resident_inference import Pixels
+        from concurrent.futures import ThreadPoolExecutor
+        rng = np.random.default_rng(49)
+        ref, d = self.detector(), self.detector()
+        for detector in (ref,d):
+            detector.cooperative_prepared = True
+            detector.engine.close = detector.road_engine.close = lambda:None
+            self.addCleanup(detector.close)
+        for h in (546,604,546):
+            pixels = Pixels(rng.integers(0,256,(h,964,3),dtype=np.uint8).tobytes(),964,h)
+            before, after = [], []
+            _, jpeg = ref.process(pixels,'cam',10.,before.append)
+            with patch.object(cv2,'resize',wraps=cv2.resize) as resize:
+                _, actual = d.process(pixels,'cam',10.,after.append,parallel_prepare=True)
+            self.assertEqual(jpeg,actual)
+            self.assertEqual(sum(call.args[0].shape == (h,964,3) and call.args[1][0] == 640 for call in resize.call_args_list),1)
+            self.assertIn('parallel_prepare_ms',after[0]['_input_timing'])
+            self.assertEqual(before[0]['_compact_control_masks'],after[0]['_compact_control_masks'])
+            self.assertEqual(before[0]['detections'],after[0]['detections'])
+            for name in ('engine','road_engine'):
+                np.testing.assert_array_equal(getattr(d,name).host_input('images'),getattr(ref,name).host_input('images'))
+        class Helper(ThreadPoolExecutor):
+            def submit(self,*args,**kwargs):
+                self.pending = super().submit(*args,**kwargs)
+                return self.pending
+        d.image_helper.shutdown()
+        d.image_helper = Helper(max_workers=1)
+        prepare = road.prepare
+        def fail(*args,**kwargs):
+            prepare(*args,**kwargs)
+            raise ValueError('road normalization')
+        with patch.object(road,'prepare',side_effect=fail):
+            with self.assertRaisesRegex(ValueError,'road normalization'):
+                d.process(pixels,'cam',11.,after.append,parallel_prepare=True)
+        self.assertTrue(d.image_helper.pending.done())
+        self.assertEqual(len(after),1)
+
+    @unittest.skipIf(sys.platform == 'win32', 'POSIX scheduler')
+    def test_short_and_long_waits_use_measured_feedback_on_the_same_camera_only(self):
+        import os
+        import tempfile
+        from .gpu_schedule import PrimarySchedule, OptionalSchedule
+        from .resident_inference import Worker, ADAPTIVE_CONTROL
+        from .test_resident_inference import header, FakeDetector
+        with tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as tmp:
+            now = [10.]
+            primary = PrimarySchedule(tmp,lambda:now[0],identity='models')
+            self.addCleanup(os.close, primary.lock)
+            d = FakeDetector()
+            d.scheduler = OptionalSchedule(tmp,lambda:now[0],identity='models')
+            self.addCleanup(d.scheduler.close)
+            d.prepare_control_road = lambda frame:self.fail('no idle time to prepare')
+            worker = Worker(d,'models',lambda:now[0])
+            feedback = []
+            def process(frame,session,received,observation_ready,**kw):
+                feedback.append(kw.get('parallel_prepare',False))
+                result,jpeg = FakeDetector.process(d,frame,session,received)
+                result['_input_timing'] = {'detector_wait_ms':wait}
+                observation_ready(result)
+                return result,jpeg
+            d.process = process
+            for dt,camera,wait in ((0,'s',.315),(.11,'s',38.692),(.11,'s',30.),(.11,'new',39.),
+                                   (.30,'new',30.),(.11,'new',29.99),(.11,'new',float('nan'))):
+                now[0] += dt
+                primary.publish(False,now[0])
+                worker.handle(dict(header(now[0]),session=camera,control_observation=True,early_observation=True,
+                                   control_prepare=True,adaptive_control=ADAPTIVE_CONTROL),bytes(768),lambda row:None)
+            self.assertEqual(feedback,[False,False,True,False,False,True,False])
+            self.assertIsNone(worker.long_detector_wait)
+
     def test_cpu_work_overlaps_distinct_gpu_leases_and_joins_on_deferral(self):
         from .gpu_schedule import GpuDeferred
         from .resident_inference import Pixels

@@ -7,6 +7,34 @@ from aiohttp import ClientError, web
 from .app_update_ui import same_origin
 
 
+def recent_inputs(status, now):
+  """Summarize only this arm and camera, without sending history to the page."""
+  app = status.get('application') or {}
+  arm = status.get('session_id')
+  if (not arm or status.get('connected') is not True or status.get('armed') is not True
+      or status.get('session_held') or app.get('session_id') != arm or app.get('armed') is not True
+      or app.get('available') is not True or (app.get('input') or {}).get('fresh') is not True):
+    return None
+  rows = status.get('recent_deliveries') or []
+  camera = rows[-1].get('source_session') if rows else None
+  counts = dict(accepted=0, late=0, rejected=0, skipped=0, unconfirmed=0)
+  for row in reversed(rows[-20:]):
+    at = row.get('received_monotonic_s')
+    if (not camera or (row.get('session_id'), row.get('source_session')) != (arm, camera)
+        or type(at) not in (int,float) or not 0 <= now-at <= 5):
+      break
+    outcome = row.get('outcome')
+    if outcome == 'native_rejected':
+      age = row.get('source_age_ms')
+      late = row.get('reason') == 'stale_or_future_source' and type(age) in (int,float) and 200 <= age <= 60000
+      counts['late' if late else 'rejected'] += 1
+    elif outcome in ('accepted','unconfirmed','local_skipped'):
+      counts['skipped' if outcome == 'local_skipped' else outcome] += 1
+    else:
+      break
+  return counts if any(counts.values()) else None
+
+
 def add_routes(app, bridge):
   async def applications_csv(request):
     path=getattr(bridge,'event_path',None)
@@ -36,7 +64,11 @@ def add_routes(app, bridge):
       fields = ('supported', 'connected', 'paired', 'armed', 'manual_session', 'session_held',
                 'session_id', 'expires_in_s', 'error', 'automatic', 'strength', 'control_request',
                 'lateral_request', 'longitudinal_request', 'application')
+      counts = recent_inputs(value, time.monotonic())
       value = {k: value[k] for k in fields if k in value}
+      if counts:
+        app = value['application']
+        value['application'] = dict(app, input=dict(app['input'], recent=counts))
       value['sampled_ms'] = sampled
     return web.json_response(value, headers={'Cache-Control': 'no-store'})
 

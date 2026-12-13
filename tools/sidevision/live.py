@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 import json
 import logging
 import importlib.metadata
-import math
 from pathlib import Path
 import shutil
 import signal
@@ -157,23 +156,46 @@ class Detector:
             for field in ('wait_ms','run_ms'):
                 self.frame_timing[name+'_'+field] = records[-1][field]
 
-    def _overlap_images(self, pixels, infer):
+    def _road_input(self, pixels, cache, resized_ready=None):
+        from .road import prepare
+        _, transform = prepare(pixels, 'yolop', out=self.road_engine.host_input('images'),
+                               resize_cache=cache, resized_ready=resized_ready)
+        return transform
+
+    def prepare_control_road(self, frame):
+        """CPU only. The single resident worker owns this frame and the warm host buffer."""
+        if self.cooperative_prepared and self.road_engine is not None and self.engine is not None:
+            cache = {}
+            return self._road_input(frame.to_ndarray(format='bgr24'), cache), cache
+
+    def _overlap_images(self, pixels, infer, prepared_road=None, parallel_prepare=False):
         """Overlap CPU normalization and mask restoration with separate GPU leases."""
         from .native_trt import prepare, decode
         from .profile import filter_detections
-        from .road import prepare as road_prepare, decode as road_decode
+        from .road import decode as road_decode
         from .track_bridge import compact_masks
         if self.image_helper is None:
             self.image_helper = ThreadPoolExecutor(max_workers=1, thread_name_prefix='sidevision-image')
+        prepared = None
         cache = {}
-        _, road_transform = road_prepare(pixels, 'yolop', out=self.road_engine.host_input('images'),
-                                         resize_cache=cache)
-        # The engines have independent pinned buffers. The helper never touches
-        # a CUDA context. Join it even on deferral before any buffer can be reused.
-        prepared = self.image_helper.submit(prepare, pixels, self.meta['imgsz'],
-                                            out=self.engine.host_input('images'), resize_cache=cache)
+        def start_detector():
+            nonlocal prepared
+            prepared = self.image_helper.submit(prepare, pixels, self.meta['imgsz'],
+                                                out=self.engine.host_input('images'), resize_cache=cache)
+
+        # Both pinned tensors belong to this request. No CUDA on the helper,
+        # and join it even if road normalization fails or the GPU defers.
         detector_first = False
         try:
+            if prepared_road is None:
+                start = time.monotonic()
+                road_transform = self._road_input(pixels, cache, start_detector if parallel_prepare else None)
+                if parallel_prepare:
+                    self.frame_timing['parallel_prepare_ms'] = (time.monotonic()-start)*1000
+            else:
+                road_transform, cache = prepared_road
+            if prepared is None:
+                start_detector()
             if isinstance(self.scheduler, OptionalSchedule) and infer == self.infer:
                 # A primary gap may fit 8 ms but not 10 ms. Both jobs use
                 # the same exposure and still require separate admissions.
@@ -192,7 +214,8 @@ class Detector:
             else:
                 road_outputs = infer(self.road_engine, .010)
         finally:
-            _, transform = prepared.result()
+            if prepared is not None:
+                _, transform = prepared.result()
 
         def restore():
             masks = road_decode(road_outputs['road'], road_outputs['lane'], road_transform, 'yolop',
@@ -211,15 +234,14 @@ class Detector:
             masks, compact = restored.result()
         return output, road_outputs, inference_ms, raw, filtered, masks, compact
 
-    def process(self, frame, session, timestamp, observation_ready=None):
+    def process(self, frame, session, timestamp, observation_ready=None, *, prepared_road=None, parallel_prepare=False):
         if getattr(self.args,'cooperative_schedule',None) and not self.cooperative_prepared:
             raise GpuDeferred('Offroad preparation is required before cooperative inference')
         if self.engine is None:self.prepare()
-        return self._process(frame, session, timestamp, self.infer, observation_ready)
+        return self._process(frame, session, timestamp, self.infer, observation_ready, prepared_road, parallel_prepare)
 
-    def _process(self, frame, session, timestamp, infer, observation_ready=None):
+    def _process(self, frame, session, timestamp, infer, observation_ready=None, prepared_road=None, parallel_prepare=False):
         import cv2
-        import numpy as np
         from .core import Tracker
         from .native_trt import prepare, decode
         from .profile import filter_detections
@@ -232,7 +254,7 @@ class Detector:
         masks = compact = None
         perception_features = None
         if observation_ready is not None and getattr(self.args, 'road_engine', None):
-            output, road_outputs, inference_ms, raw, filtered, masks, compact = self._overlap_images(pixels, infer)
+            output, road_outputs, inference_ms, raw, filtered, masks, compact = self._overlap_images(pixels, infer, prepared_road, parallel_prepare)
         else:
             resize_cache = {}
             _, transform = prepare(pixels, self.meta['imgsz'], out=self.engine.host_input('images'),

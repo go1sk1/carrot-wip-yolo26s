@@ -40,6 +40,28 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id),check=s=>checks.push(
  assert.match(e('trackBadge').textContent,/보조 세션/);assert.doesNotMatch(e('trackBadge').textContent,/보정 요청 중/);
  assert.match(e('trackStatus').textContent,/수동 종료까지.*요청 대기/);assert.doesNotMatch(e('trackStatus').textContent,/초 남음/);
  check('manual session has no countdown and remains distinct from a correction request');
+ const appView={schema:'sidevision-control-application-v1',available:true,armed:true,session_id:'epoch'};
+ for(const key of ['lateral','longitudinal']){
+  const scope=key==='lateral'?'lateral_target_after_curvature_limit':'longitudinal_target';
+  appView[key]={fresh:true,age_ms:12,sample:{formatVersion:1,valid:true,sessionId:'epoch',scope,nativeValue:0,finalValue:0,deltaValue:0,
+   requested:false,applied:false,requestReason:'selfdrive_inactive',reason:'native_control_inactive'}};
+ }
+ const current=track;
+ track={...track,session_id:'epoch',application:appView};
+ const counts={accepted:19,late:1,rejected:0,skipped:0,unconfirmed:0};
+ appView.input={fresh:true,age_ms:20,accepted:false,reason:'stale_or_future_source',ingress_age_ms:191.758,check_age_ms:197.827,source_age_ms:203.645,recent:counts};
+ await run('trackStatus()');
+ assert.equal(e('appliedState').textContent,'YOLO 보정 대기 · 주행보조 꺼짐');
+ assert.equal(e('appliedInput').dataset.warning,'yes');assert.match(e('appliedInput').textContent,/검사 후.*폐기.*수락 19.*지연 1/);
+ appView.input={fresh:true,age_ms:10,accepted:true,reason:'source_path_waiting',source_age_ms:120,recent:counts};
+ await run('trackStatus()');
+ assert.equal(e('appliedState').textContent,'YOLO 보정 대기 · 주행보조 꺼짐');
+ assert.equal(e('appliedInput').dataset.warning,'no');assert.match(e('appliedInput').textContent,/전방 경로 대기.*지연 1/);
+ run('trackReceivedAt=-1450;renderTrack()');
+ assert.doesNotMatch(e('appliedInput').textContent,/지연 1|수락 19|전방 경로 대기|수신 정상/);
+ assert.doesNotMatch(e('appliedState').textContent,/주행보조 꺼짐/);
+ track=current;
+ check('JS-49 live status stays independent of frame outcomes and both expire on delayed polls');
  const running=track;
  track={...track,session_held:true,connected:false,armed:false,paired:false,automatic:{enabled:true,phase:'status_timeout'}};
  await run('trackStatus()');

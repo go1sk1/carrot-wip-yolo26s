@@ -29,7 +29,7 @@ class Transform:
     input_height: int
 
 
-def prepare(frame, model, shape=(416, 640), out=None, resize_cache=None):
+def prepare(frame, model, shape=(416, 640), out=None, resize_cache=None, *, resized_ready=None):
     """Normalize road input, optionally sharing resizes of this same source frame."""
     if model not in ('yolop', 'yolopv2'):
         raise ValueError('Only yolop/yolopv2 are supported')
@@ -48,6 +48,10 @@ def prepare(frame, model, shape=(416, 640), out=None, resize_cache=None):
         resized = cv2.resize(frame, (rw, rh), interpolation=cv2.INTER_LINEAR)
         if resize_cache is not None:
             resize_cache[(rw, rh)] = resized
+    if resized_ready is not None:
+        # The completed resize is read-only from here; another CPU thread
+        # may now prepare its own tensor from this exact exposure.
+        resized_ready()
     canvas[top:top+rh, left:left+rw] = resized
     tensor = np.empty((1, 3, ih, iw), np.float32) if out is None else out
     if tensor.shape != (1, 3, ih, iw) or tensor.dtype != np.float32 or not tensor.flags.c_contiguous or not tensor.flags.writeable:

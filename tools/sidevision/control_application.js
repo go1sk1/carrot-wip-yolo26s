@@ -9,6 +9,32 @@
  const reasonText=code=>reasons[code]||(typeof code==='string'&&/^[a-z0-9_]{1,80}$/.test(code)?'검증 코드: '+code:'인식 결과 확인 대기');
  reasons.source_path_waiting='원본 전방 경로 대기';
  Object.assign(reasons,{response_timeout:'콤마 응답 시간 초과',stream_disconnected:'USB 입력 연결 끊김',expired_before_send:'전송 전 유효시간 경과',invalid_receipt:'응답 형식 오류',receipt_mismatch:'응답 프레임 또는 세션 불일치'});
+ function recentText(counts){
+  const parts=[['accepted','수락'],['late','지연'],['rejected','거절'],['skipped','생략'],['unconfirmed','미확인']];
+  if(!counts||!parts.every(([key])=>Number.isInteger(counts[key])&&counts[key]>=0))return '';
+  const total=parts.reduce((sum,[key])=>sum+counts[key],0);
+  if(total<1||total>20)return '';
+  return '최근 '+total+'건 '+parts.filter(([key])=>key==='accepted'||counts[key]).map(([key,label])=>label+' '+counts[key]).join(' · ');
+ }
+ function liveInput(input,measured,timing,predicted,noReply){
+  const recent=recentText(input.recent);
+  // Narrow screens show the fault before the rolling count and timings.
+  const line=(detail,times)=>[detail,recent,times].filter(Boolean).join(' | ');
+  if(predicted)return line('전송 생략 · 도착 지연 예상'+(finite(input.estimated_arrival_ms)?' '+fmt(input.estimated_arrival_ms,1)+'ms':''));
+  if(input.reason==='expired_before_send')return line(reasonText(input.reason)+' · 전송 생략');
+  if(noReply)return line(reasonText(input.reason)+timing);
+  const times=measured?'수신 '+fmt(input.ingress_age_ms,1)+'ms · 검사 '+fmt(input.check_age_ms,1)+'ms':
+   finite(input.source_age_ms)?'촬영 후 '+fmt(input.source_age_ms,1)+'ms':'';
+  let detail=reasonText(input.reason);
+  if(input.accepted===true&&input.reason==='receiving')detail=recent?'':'수락';
+  if(input.accepted===false){
+   if(input.reason==='stale_or_future_source'&&finite(input.source_age_ms)&&input.source_age_ms>=200){
+    const stage=!measured?'':input.ingress_age_ms>=200?'도착 시 ':input.check_age_ms>=200?'검사 시 ':'검사 후 ';
+    detail=stage+'기한 경과 · 폐기';
+   }else detail='거절 · '+detail;
+  }
+  return line(detail,times?times+' / 200ms'+timing:'');
+ }
  function axis(value,name,elapsed){
   const item=value?.[name],s=item?.sample,scope=name==='lateral'?'lateral_target_after_curvature_limit':'longitudinal_target';
   const fresh=item?.fresh===true&&finite(item.age_ms)&&item.age_ms+elapsed<=750&&item.age_ms>=0;
@@ -25,15 +51,35 @@
   if(lat.known){const s=lat.sample;result.lateral='조향 Δ '+signed(s.deltaValue,7)+' 1/m · 횡가속도 환산 '+signed(s.lateralAccelerationDelta,3)+' m/s²\n기본 '+signed(s.nativeValue,7)+' → 최종 '+signed(s.finalValue,7)+' 1/m · '+(reasons[s.reason]||s.reason)}
   if(lon.known){const s=lon.sample;result.longitudinal='추가 감속 '+fmt(Math.max(0,-s.deltaValue))+' m/s²\n기본 '+signed(s.nativeValue,3)+' → 최종 '+signed(s.finalValue,3)+' m/s² · '+(reasons[s.reason]||s.reason)}
   if(!active&&!requested&&(lat.known||lon.known))result.state='YOLO 추가 반영 없음 · 최신 제어 목표 확인';
-  if(!recorded&&value?.armed===true&&!active&&!requested){
-   const axes=[lat,lon].filter(a=>a.known&&a.sample.sessionId===value.session_id&&value.session_id);
+  // Control samples and camera receipts are separate timelines. A single
+  // rejected image cannot explain an earlier controller decision.
+  const live=!recorded&&ok&&value.armed===true&&!!value.session_id;
+  if(live&&!active){
+   const axes=[lat,lon].filter(a=>a.known&&a.sample.sessionId===value.session_id);
+   if(requested)result.state='YOLO 보정 요청 · 목표 변경 없음';
+   else if(axes.length===2)result.state='YOLO 기본 목표 유지 · 보정 요청 없음';
+   else result.state='YOLO 제어 상태 확인 중';
    const gate=axes[0]?.sample.requestReason;
-   if(axes.length===2&&axes.every(a=>a.sample.requestReason===gate)&&
-      ['selfdrive_inactive','model_or_source_invalid','invalid_vehicle_speed','gear_not_forward','driver_override'].includes(gate)){
+   const matching=axes.length===2&&axes.every(a=>a.sample.requestReason===gate);
+   if(!requested&&matching&&['selfdrive_inactive','model_or_source_invalid','invalid_vehicle_speed','gear_not_forward','driver_override'].includes(gate)){
     result.state='YOLO 보정 대기 · '+reasonText(gate);
+   }else if(requested){
+    const asks=axes.filter(a=>a.sample.requested),reason=asks[0]?.sample.reason;
+    if(asks.length&&asks.every(a=>a.sample.reason===reason)&&
+       ['stale_request','native_limits_or_no_increment','driver_override','source_checks_failed','native_control_inactive','native_longitudinal_unavailable'].includes(reason))
+     result.state='YOLO 보정 요청 · '+reasonText(reason);
+   }else if(axes.length===2){
+    const reason=axes[0].sample.reason;
+    const blocked=['stale_request','stale_or_future_observation','observation_unavailable','source_checks_failed','driver_override','native_control_inactive'];
+    if(reason===axes[1].sample.reason&&blocked.includes(reason))
+     result.state='YOLO 보정 대기 · '+reasonText(reason);
+    else if(matching&&['stale_or_future_observation','observation_unavailable'].includes(gate))
+     result.state='YOLO 보정 대기 · '+reasonText(gate);
+    else if(axes.some(a=>a.sample.reason==='visual_path_centered')&&axes.every(a=>['visual_path_centered','no_request','observing'].includes(a.sample.reason)))
+     result.state='YOLO 기본 목표 유지 · '+reasonText('visual_path_centered');
    }
   }
-  const input=value?.input, inputFresh=input?.fresh===true&&finite(input.age_ms)&&input.age_ms+elapsed<=1500;
+  const input=value?.input, inputFresh=input?.fresh===true&&finite(input.age_ms)&&input.age_ms>=0&&input.age_ms+elapsed<=1500;
   result.input='촬영 → 콤마 수신 지연: 측정 대기';
   if(inputFresh){
    const noReply=['connection_or_timeout','response_timeout','stream_disconnected','invalid_receipt','receipt_mismatch'].includes(input.reason);
@@ -44,16 +90,23 @@
    const late=input.reason==='stale_or_future_source'&&finite(checked)&&checked>200;
    const link=input.transport==='websocket'?'USB 전용':input.transport==='http'?'HTTP':'';
    const timing=link&&finite(input.round_trip_ms)&&!expired?' · '+link+(noReply?' 대기 ':' 왕복 ')+fmt(input.round_trip_ms,0)+'ms':'';
-   result.input=finite(input.source_age_ms)?'촬영 → 콤마 수신 '+fmt(input.source_age_ms,0)+'ms / 허용 200ms'+timing+' · '+reasonText(input.reason):reasonText(input.reason)+timing;
-   if(measured&&!noReply)result.input='촬영 → 콤마 수신 '+fmt(input.ingress_age_ms,1)+'ms · 검사 '+fmt(checked,1)+'ms / 허용 200ms'+timing+' · '+reasonText(input.reason);
-   if(predicted)result.input='촬영 → 콤마 도착 예상 '+(finite(input.estimated_arrival_ms)?fmt(input.estimated_arrival_ms,1)+'ms':'시간 초과')+' / 허용 200ms · 전송 생략';
-   if(!active&&!requested&&input.accepted===false){
-    if(predicted)result.state='YOLO 전송 보류 · 새 프레임 대기';
-    else if(late)result.state='YOLO 입력 시간 초과 · 해당 프레임 폐기';
-    else result.state=noReply?'YOLO 입력 응답 미확인':expired?'YOLO 입력 전송 만료':'YOLO 입력 거절 · '+reasonText(input.reason);
+   if(live){
+    result.input=liveInput(input,measured,timing,predicted,noReply);
+    result.inputWarning=input.accepted===false;
+   }else{
+    result.input=finite(input.source_age_ms)?'촬영 → 콤마 수신 '+fmt(input.source_age_ms,0)+'ms / 허용 200ms'+timing+' · '+reasonText(input.reason):reasonText(input.reason)+timing;
+    if(measured&&!noReply)result.input='촬영 → 콤마 수신 '+fmt(input.ingress_age_ms,1)+'ms · 검사 '+fmt(checked,1)+'ms / 허용 200ms'+timing+' · '+reasonText(input.reason);
+    if(predicted)result.input='촬영 → 콤마 도착 예상 '+(finite(input.estimated_arrival_ms)?fmt(input.estimated_arrival_ms,1)+'ms':'시간 초과')+' / 허용 200ms · 전송 생략';
+    if(!active&&!requested&&input.accepted===false){
+     if(predicted)result.state='YOLO 전송 보류 · 새 프레임 대기';
+     else if(late)result.state='YOLO 입력 시간 초과 · 해당 프레임 폐기';
+     else result.state=noReply?'YOLO 입력 응답 미확인':expired?'YOLO 입력 전송 만료':'YOLO 입력 거절 · '+reasonText(input.reason);
+    }
+    if(!active&&!requested&&input.accepted===true&&input.reason==='source_path_waiting')result.state='YOLO 입력 수신 정상 · 원본 전방 경로 대기';
    }
-   if(!active&&!requested&&input.accepted===true&&input.reason==='source_path_waiting')result.state='YOLO 입력 수신 정상 · 원본 전방 경로 대기';
-  }else if(!recorded&&input&&!active&&!requested){result.input=reasons[input.reason]||'인식 결과 수신 대기'}
+  }else if(!recorded&&input){
+   result.input=input.fresh===true?'인식 결과 갱신 대기':reasons[input.reason]||'인식 결과 수신 대기';
+  }
   const summary=[];
   for(const [name,label,unit,n] of [['lateral','조향','1/m',7],['longitudinal','감속','m/s²',3]]){
    const s=ok?value[name]?.sample:null;
@@ -78,6 +131,11 @@
  function render(value,options={}){
   const v=view(value,options),doc=options.document||root.document;if(!doc)return v;
   for(const [id,key] of [['appliedState','state'],['appliedInput','input'],['appliedLateral','lateral'],['appliedLongitudinal','longitudinal'],['appliedTotals','totals'],['appliedResponse','response']]){const e=doc.getElementById(id);if(e&&e.textContent!==v[key])e.textContent=v[key]}
+  const line=doc.getElementById('appliedInput');
+  if(line){
+   line.dataset.warning=v.inputWarning?'yes':'no';
+   line.title=v.input;
+  }
   const p=doc.getElementById('appliedPanel');if(p&&p.dataset.mode!==v.mode)p.dataset.mode=v.mode;
   return v;
  }

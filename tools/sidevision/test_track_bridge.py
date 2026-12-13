@@ -587,6 +587,43 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await (await self.client.get('/api/track')).json(), full)
         self.backend.command.assert_not_awaited()
 
+    async def test_display_receipts_are_bounded_and_never_cross_a_camera_or_arm(self):
+        now = time.monotonic()
+        base = dict(source_session='camera', session_id='a', received_monotonic_s=now-.2,
+                    outcome='accepted', reason='source_path_waiting', accepted=True)
+        rows = [base,dict(base, source_session='other'),base,
+                dict(base, outcome='native_rejected', accepted=False, reason='stale_or_future_source',
+                     ingress_age_ms=193.1, check_age_ms=194.9, source_age_ms=201.5),
+                dict(base, outcome='native_rejected', accepted=False, reason='invalid_mask_size'),
+                dict(base, outcome='unconfirmed', accepted=False, reason='response_timeout'),
+                dict(base, outcome='local_skipped', accepted=False, reason='predicted_late'),base]
+        current = dict(armed=True, connected=True, session_id='a', session_held=False, recent_deliveries=rows,
+                       application=dict(available=True, session_id='a', armed=True, input=dict(fresh=True)))
+        self.backend.status = lambda:current
+
+        async def read():
+            data = await (await self.client.get('/api/track',headers={'X-Viewer-Display':'1'})).json()
+            self.assertNotIn('recent_deliveries',data)
+            return data['application']['input'].get('recent')
+
+        self.assertEqual(await read(),dict(accepted=2,late=1,rejected=1,skipped=1,unconfirmed=1))
+        self.assertNotIn('recent',current['application']['input'])
+        rows[-2] = dict(base,session_id='other')
+        self.assertEqual((await read())['accepted'],1)
+        rows[:] = [base]*30
+        self.assertEqual((await read())['accepted'],20)
+        for field, value in [('session_held',True),('connected',False),('armed',False),('session_id','b')]:
+            self.backend.status = lambda:dict(current,**{field:value})
+            self.assertIsNone(await read())
+        self.backend.status = lambda:current
+        rows[-1] = dict(base,received_monotonic_s=now-6)
+        self.assertIsNone(await read())
+        rows[-1] = dict(base,outcome='native_rejected',accepted=False,reason='stale_or_future_source',source_age_ms=-1)
+        self.assertEqual((await read())['rejected'],1)
+        current['application']['input']['fresh'] = False
+        self.assertIsNone(await read())
+        self.backend.command.assert_not_awaited()
+
     async def test_cross_origin_or_unbounded_actions_rejected(self):
         for headers in ({}, {'Origin':'http://evil.invalid'}):
             response = await self.client.post('/api/track', json={'action':'arm'}, headers=headers)

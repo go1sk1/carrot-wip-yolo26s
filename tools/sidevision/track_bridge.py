@@ -1112,7 +1112,7 @@ class TrackBridge:
         timing['receive_to_enqueue_ms'] = (time.monotonic()-received)*1000
       packet['observer_timing'] = {key:round(value,3) for key,value in timing.items()
         if key in ('frame_queue_ms','detector_round_trip_ms','frame_sync_wait_ms','receive_to_enqueue_ms',
-                   'worker_cadence_wait_ms',
+                   'worker_cadence_wait_ms','worker_overlap_ms','parallel_prepare_ms',
                    'worker_start_ms','worker_elapsed_ms','road_wait_ms','road_run_ms','detector_wait_ms','detector_run_ms',
                    'usb_pull_ms','usb_unpack_ms','usb_service_ms','camera_pickup_ms','camera_dispatch_ms','rtp_complete_to_receive_ms')
         and type(value) in (int,float) and 0 <= value <= 5000}
