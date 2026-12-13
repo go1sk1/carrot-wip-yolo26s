@@ -10,7 +10,7 @@ import json
 import math
 import time
 import uuid
-from openpilot.common.sidevision_sources import SOURCE_SERVICES, SourceReader
+from openpilot.common.sidevision_sources import SourceReader, TelemetryReader
 
 SCHEMA = 'sidevision-shadow-context-v1'
 SERVICES = ('carState', 'roadCameraState', 'liveCalibration', 'modelV2')
@@ -27,6 +27,7 @@ class ContextCache:
     self.cars = deque(maxlen=300)
     self.calibration = deque(maxlen=40)
     self.telemetry = {name: deque(maxlen=160) for name in AUXILIARY}
+    self.resolved = {}
     self.last_request = -1e9
     self.error = None
     self.polls = 0
@@ -34,16 +35,17 @@ class ContextCache:
   def reset(self, route=None):
     self.models.clear(); self.cameras.clear(); self.cars.clear(); self.calibration.clear()
     for rows in self.telemetry.values(): rows.clear()
+    self.resolved.clear()
     self.route = route
     self.epoch = uuid.uuid4().hex
 
   def capture(self, service, mono, valid, reader):
-    # SubMaster supplies immutable readers backed by the original event. Keep
+    # Cereal supplies immutable readers backed by the original event. Keep
     # only bounded references on this loop. Most packets are never requested.
     if service == 'modelV2':
       index = {'frameId': int(reader.frameId), 'timestampEof': int(reader.timestampEof)}
       self.add(service, mono, valid, index, reader=reader)
-    elif service in AUXILIARY:
+    elif service == 'carState' or service in AUXILIARY:
       self.add(service, mono, valid, None, reader=reader)
     else:
       self.add(service, mono, valid, compact(service, reader))
@@ -71,6 +73,18 @@ class ContextCache:
   @staticmethod
   def preceding(rows, timestamp):
     return next((item for item in reversed(rows) if item['mono'] <= timestamp), None)
+
+  def resolve(self, service, item):
+    if 'reader' not in item:
+      return item['value']
+    # Memoize one immutable source per service. A replacement with the same
+    # ID or timestamp is a different row. Never memoize validity or age.
+    previous = self.resolved.get(service)
+    if previous is not None and previous[0] is item:
+      return previous[1]
+    result = compact(service, item['reader'])
+    self.resolved[service] = (item, result)
+    return result
 
   def snapshot(self, frame_id, now_ns):
     result = {'schema':SCHEMA, 'vehicle_control_enabled':False, 'epoch':self.epoch,
@@ -100,7 +114,7 @@ class ContextCache:
       return {**result,'reason':'invalid_calibration'}
     # Resolve only the exact, validated frame and the selected preceding
     # samples. Never use the latest model as a replacement for a missing one.
-    selected = compact('modelV2', m['reader']) if 'reader' in m else m['value']
+    selected = self.resolve('modelV2', m)
     model = {k:selected[k] for k in (*GROUPS,'action')}
     model.update({k:selected[k] for k in ('sidevisionTrack', 'leadsV3', 'laneLines', 'roadEdges',
                                          'laneLineProbs', 'roadEdgeStds', 'meta') if k in selected})
@@ -108,7 +122,7 @@ class ContextCache:
     result.update(available=True,reason='exact_frame',timestamp_ns=timestamp,
       source_frame_age_ms=(now_ns-timestamp)/1e6,
       source_valid=dict.fromkeys(SERVICES,True),
-      state={'frame_id':frame_id,'timestamp':timestamp,'model':model,'car':car['value'],
+      state={'frame_id':frame_id,'timestamp':timestamp,'model':model,'car':self.resolve('carState', car),
              'alignment':{'model':'same_frame','model_publish_delay_ms':(m['mono']-timestamp)/1e6,
                           'car_age_ms':(timestamp-car['mono'])/1e6}},
       calibration={'valid':True,'rpy':rpy,'height_m':heights[0],
@@ -120,7 +134,7 @@ class ContextCache:
         result['native_telemetry'][name] = {
           'mono_ns':item['mono'], 'valid':item['valid'], 'age_ms':(now_ns-item['mono'])/1e6,
           'offset_from_camera_ms':(item['mono']-timestamp)/1e6,
-          'value':compact(name, item['reader']) if 'reader' in item else item['value'],
+          'value':self.resolve(name, item),
           'alignment':'latest published sample at capture; full-rate chronology remains in original rlog',
         }
     return result
@@ -171,23 +185,23 @@ def encode_context(value):
 
 
 async def collect(app, cache):
-  sm = None
+  telemetry = None
   sources = None
   while True:
     try:
       if time.monotonic()-cache.last_request > 5:
-        if sm is not None:
+        if telemetry is not None:
           sources.close()
           sources = None
-          sm = None;cache.reset()
+          telemetry = None;cache.reset()
         await asyncio.sleep(.1);continue
       params = app.get('params')
       if params is None or not params.get_bool('IsOnroad'):
         if sources is not None:
           sources.close()
           sources = None
-          sm = None
-        if cache.models:cache.reset()
+          telemetry = None
+        if cache.route is not None or cache.models or cache.cars:cache.reset()
         cache.error = 'comma_offroad'
         await asyncio.sleep(.1);continue
       route = params.get('CurrentRoute')
@@ -196,20 +210,16 @@ async def collect(app, cache):
         if sources is not None:
           sources.close()
           sources = None
-          sm = None
+          telemetry = None
         cache.reset(route)
-      if sm is None:
+      if telemetry is None:
         from openpilot.cereal import messaging
-        sm = messaging.SubMaster(['carState', *AUXILIARY])
+        telemetry = TelemetryReader(messaging, ('carState', *AUXILIARY))
         sources = SourceReader(messaging)
       for service, stamp, valid, value in sources.drain(time.monotonic_ns()):
         cache.capture(service, stamp, valid, value)
-      sm.update(0)
-      for service in SERVICES+AUXILIARY:
-        if service in SOURCE_SERVICES:
-          continue
-        if sm.updated[service]:
-          cache.capture(service, sm.logMonoTime[service], sm.valid[service], sm[service])
+      for service, stamp, valid, value in telemetry.drain():
+        cache.capture(service, stamp, valid, value)
       cache.polls += 1;cache.error = None
       await asyncio.sleep(.015)
     except asyncio.CancelledError:
@@ -221,7 +231,7 @@ async def collect(app, cache):
       if sources is not None:
         sources.close()
         sources = None
-      sm = None
+      telemetry = None
       await asyncio.sleep(1)
 
 

@@ -182,14 +182,18 @@ class ApplicationCache:
     if fault and (not previous or previous[1] != flags or mono - previous[0] > 500_000_000):
       self.can_faults.append(dict(source=source, mono_ns=int(mono), valid=bool(valid), **flags))
 
+  def observe_car(self, mono, valid, can_valid, timeout):
+    can_valid, timeout = bool(can_valid), bool(timeout)
+    self.health['can'] = {'mono_ns': int(mono), 'valid': bool(valid),
+                          'can_valid': can_valid, 'timeout': timeout}
+    self._observe_can('carState', mono, valid, can_valid=can_valid, timeout=timeout)
+
   def observe_health(self, service, mono, valid, value):
     """Optional telemetry only, never used for eligibility or control decisions."""
     if service == 'selfdriveState':
       self.observe_selfdrive(mono, valid, value)
     elif service == 'carState':
-      self.health['can'] = {'mono_ns': int(mono), 'valid': bool(valid),
-                            'can_valid': bool(value.canValid), 'timeout': bool(value.canTimeout)}
-      self._observe_can('carState', mono, valid, can_valid=bool(value.canValid), timeout=bool(value.canTimeout))
+      self.observe_car(mono, valid, value.canValid, value.canTimeout)
     elif service == 'radarState':
       self._observe_can('radarState', mono, valid, radar_can_error=bool(value.radarErrors.canError))
     elif service in ('cameraOdometry', 'livePose'):

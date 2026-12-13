@@ -78,11 +78,25 @@ def test_deferred_context_matches_full_context_and_never_uses_future_samples(mon
   result = lazy.snapshot(1, stamp + 100_000_000)
   assert result['available'] and result == eager.snapshot(1, stamp + 100_000_000)
   assert result['native_telemetry']['controlsState']['value']['sidevisionApplication']['sampleCount'] == 7
-  assert calls == ['modelV2', 'controlsState']
+  assert calls == ['modelV2', 'carState', 'controlsState']
+  later = lazy.snapshot(1, stamp + 101_000_000)
+  assert later == eager.snapshot(1, stamp + 101_000_000)
+  assert later['source_frame_age_ms'] == 101
+  assert calls == ['modelV2', 'carState', 'controlsState']
+  assert lazy.snapshot(1, stamp + 700_000_001)['reason'] == 'stale_or_future_frame'
+  # A corrected sample with the very same timestamp must evict the old value.
+  lazy.capture('controlsState', stamp + 20, False, reader('controlsState', sidevisionApplication={'sampleCount': 8}))
+  revised = lazy.snapshot(1, stamp + 102_000_000)['native_telemetry']['controlsState']
+  assert revised['value']['sidevisionApplication']['sampleCount'] == 8
+  assert not revised['valid']
+  assert calls[-1] == 'controlsState' and len(calls) == 4
+  lazy.capture('modelV2', stamp + 50_000_000, True, reader('modelV2', frameId=1, timestampEof=stamp, action={'desiredAcceleration': 1.}))
+  assert lazy.snapshot(1, stamp + 103_000_000)['state']['model']['action']['desiredAcceleration'] == 1.
+  assert len(calls) == 5 and calls[-1] == 'modelV2'
   lazy.capture('modelV2', stamp+60_000_000, False, reader('modelV2', frameId=1, timestampEof=stamp))
   assert not lazy.snapshot(1, stamp + 100_000_000)['available']
   lazy.reset('next')
-  assert not lazy.models and not any(lazy.telemetry.values())
+  assert not lazy.models and not lazy.resolved and not any(lazy.telemetry.values())
 
 
 def test_status_has_current_camera_clock_and_original_session(setup, monkeypatch):
@@ -118,3 +132,44 @@ def test_shadow_context_avoids_recopying_finite_arrays_and_stays_strict(monkeypa
   sample['state']['car']['vEgo'] = float('nan')
   with pytest.raises(ValueError):
     api.encode_context(sample)
+
+
+def test_telemetry_only_reader_keeps_timestamps_and_diagnostics():
+  from types import SimpleNamespace
+
+  from openpilot.common.sidevision_sources import SOURCE_SERVICES, TelemetryReader
+
+  api = feature('sidevision_track')
+  updates = {}
+
+  class Poller:
+    def poll(self, timeout):
+      assert timeout == 0
+      return list(updates)
+
+  def subscribe(service, *, poller, conflate):
+    assert isinstance(poller, Poller) and conflate
+    updates[service] = None
+    return service
+
+  messages = SimpleNamespace(Poller=Poller, sub_sock=subscribe, recv_one_or_none=lambda name: updates.pop(name))
+  for service in SOURCE_SERVICES:
+    with pytest.raises(ValueError):
+      TelemetryReader(messages, ('carState', service))
+  telemetry = TelemetryReader(messages, api.TELEMETRY)
+  assert set(updates) == set(api.TELEMETRY)
+  assert set(api.ADMISSION) == {'carState', 'carControl', 'selfdriveState'}
+  assert not set(updates).intersection(api.ADMISSION)
+  for i, service in enumerate(('controlsState', 'longitudinalPlan', 'livePose', 'cameraOdometry')):
+    event = log.Event.new_message(logMonoTime=100+i, valid=i % 2 == 0)
+    event.init(service)
+    with log.Event.from_bytes(event.to_bytes()) as message:
+      updates[service] = message
+  app = ApplicationCache()
+  api.collect_diagnostics(SimpleNamespace(application=app), telemetry)
+  assert app.samples['lateral'][:2] == (100, True)
+  assert app.samples['longitudinal'][:2] == (101, False)
+  assert app.health['pose']['mono_ns'] == 102
+  assert app.health['odometry']['mono_ns'] == 103
+  assert not app.health['odometry']['valid']
+  assert list(telemetry.drain()) == []

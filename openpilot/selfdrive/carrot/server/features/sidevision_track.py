@@ -18,7 +18,7 @@ from openpilot.selfdrive.modeld.sidevision_track.automatic import AutomaticAdmis
 from openpilot.selfdrive.modeld.sidevision_track.runtime import MAX_BYTES, SourceCache, atomic_json, clock_ns, config_id, configuration, read_json
 from openpilot.selfdrive.modeld.sidevision_track.session import Sessions, authenticate, pairing_facts, stationary_facts, strength_facts
 from openpilot.selfdrive.modeld.sidevision_track.strength import DEFAULTS, levels, saved_levels
-from openpilot.common.sidevision_sources import SourceReader
+from openpilot.common.sidevision_sources import SourceReader, TelemetryReader
 
 OBSERVATION_STREAM = 'sidevision-observation-stream-v1'
 IDLE_PROTOCOL = 'sidevision-idle-v1'
@@ -66,11 +66,32 @@ async def refresh_sources(ingress, packet):
     await asyncio.sleep(.003)
 
 
+# Keep all admission signals on the original SubMaster with its live flags
+# and receive timestamps. Only optional diagnostics skip rate tracking.
+ADMISSION = ('carState', 'selfdriveState', 'carControl')
+TELEMETRY = ('controlsState', 'longitudinalPlan', 'onroadEvents', 'cameraOdometry', 'livePose', 'radarState')
+
+
+def observe_health(ingress, service, stamp, valid, value):
+  try:
+    ingress.application.observe_health(service, stamp, valid, value)
+  except Exception:
+    pass  # Optional telemetry must never reset the live source cache.
+
+
+def collect_diagnostics(ingress, telemetry):
+  for service, stamp, valid, value in telemetry.drain():
+    if service in ('controlsState', 'longitudinalPlan'):
+      ingress.application.add('lateral' if service == 'controlsState' else 'longitudinal',
+                              stamp, valid, value.sidevisionApplication)
+    else:
+      observe_health(ingress, service, stamp, valid, value)
+
+
 async def collect(ingress):
-  sm = None
+  from .sidevision_maintenance import FIELDS
+  sm = telemetry = None
   next_session_check = 0
-  health_services = ('carState', 'selfdriveState', 'onroadEvents', 'cameraOdometry', 'livePose', 'radarState')
-  services = ('controlsState', 'longitudinalPlan', 'carControl', *health_services)
   while True:
     try:
       now = clock_ns()
@@ -83,33 +104,30 @@ async def collect(ingress):
             ingress.invalidate('session_not_armed')
       if sm is None:
         from openpilot.cereal import messaging
-        sm = messaging.SubMaster(list(services))
+        sm = messaging.SubMaster(list(ADMISSION))
+        telemetry = TelemetryReader(messaging, TELEMETRY)
         ingress.cache = SourceCache()
         ingress.source_reader = SourceReader(messaging)
       poll_sources(ingress)
       sm.update(0)
-      for service in services:
-        if sm.updated[service]:
-          value = sm[service]
-          if service in health_services:
-            try:
-              ingress.application.observe_health(service, sm.logMonoTime[service], sm.valid[service], value)
-            except Exception:
-              pass  # Optional telemetry must never reset the live source cache.
-          if service in ('carState', 'carControl', 'selfdriveState'):
-            from .sidevision_maintenance import FIELDS
-            values = {key: str(value.gearShifter) if key == 'gearShifter' else getattr(value, key) for key in FIELDS[service]}
-            received_ns = clock_ns()-int(max(0.,time.monotonic()-sm.recv_time[service])*1e9)
-            ingress.automatic.add(service, sm.logMonoTime[service], received_ns, sm.valid[service], sm.alive[service], values)
-          if service in ('controlsState', 'longitudinalPlan'):
-            ingress.application.add('lateral' if service == 'controlsState' else 'longitudinal',
-                                    sm.logMonoTime[service], sm.valid[service], value.sidevisionApplication)
-            continue
-          elif service == 'carState':
-            values = {key:float(getattr(value,key)) for key in ('vEgo', 'aEgo', 'steeringAngleDeg')}
-            ingress.application.vehicle = {'mono_ns':int(sm.logMonoTime[service]), 'valid':bool(sm.valid[service]),
-              **{key:v if math.isfinite(v) else None for key,v in values.items()}}
-            continue
+      for service in ADMISSION:
+        if not sm.updated[service]:
+          continue
+        value = sm[service]
+        if service == 'selfdriveState':
+          observe_health(ingress, service, sm.logMonoTime[service], sm.valid[service], value)
+        values = {key: str(value.gearShifter) if key == 'gearShifter' else getattr(value, key) for key in FIELDS[service]}
+        received_ns = clock_ns()-int(max(0.,time.monotonic()-sm.recv_time[service])*1e9)
+        ingress.automatic.add(service, sm.logMonoTime[service], received_ns, sm.valid[service], sm.alive[service], values)
+        if service == 'carState':
+          try:
+            ingress.application.observe_car(sm.logMonoTime[service], sm.valid[service], values['canValid'], values['canTimeout'])
+          except Exception:
+            pass  # Keep optional diagnostic failures separate from source availability.
+          numbers = {'vEgo': float(values['vEgo']), 'aEgo': float(value.aEgo), 'steeringAngleDeg': float(value.steeringAngleDeg)}
+          ingress.application.vehicle = {'mono_ns':int(sm.logMonoTime[service]), 'valid':bool(sm.valid[service]),
+            **{key:v if math.isfinite(v) else None for key,v in numbers.items()}}
+      collect_diagnostics(ingress, telemetry)
       await asyncio.sleep(.01)
     except asyncio.CancelledError:
       if getattr(ingress, 'source_reader', None) is not None:
@@ -121,7 +139,7 @@ async def collect(ingress):
       if getattr(ingress, 'source_reader', None) is not None:
         ingress.source_reader.close()
         ingress.source_reader = None
-      sm = None
+      sm = telemetry = None
       await asyncio.sleep(.25)
 
 

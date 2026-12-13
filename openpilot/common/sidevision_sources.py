@@ -31,3 +31,23 @@ class SourceReader:
       close = getattr(socket, 'close', None)
       if callable(close):
         close()
+
+
+class TelemetryReader:
+  """Latest-only diagnostic samples. No rate estimates or liveness claims."""
+  def __init__(self, messaging, services):
+    self.messaging = messaging
+    services = tuple(services)
+    self.services = frozenset(services)
+    if self.services.intersection(SOURCE_SERVICES):
+      raise ValueError('exact_sources_require_history')
+    self.poller = messaging.Poller()
+    self.sockets = [messaging.sub_sock(name, poller=self.poller, conflate=True) for name in services]
+
+  def drain(self):
+    for sock in self.poller.poll(0):
+      message = self.messaging.recv_one_or_none(sock)
+      if message is not None:
+        service = message.which()
+        if service in self.services:
+          yield service, message.logMonoTime, message.valid, getattr(message, service)
