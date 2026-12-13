@@ -16,7 +16,7 @@ class SidevisionHud:
     if notice is None:
       return (DETECTION,) if detected else ()
     text = notice['label']
-    if text.startswith('YOLO ') and (detected or 'cutin_age_ms' in notice):
+    if text not in (DETECTION, '끼어들기 감속') and (detected or 'cutin_age_ms' in notice):
       return (text, DETECTION)
     return (text,)
 

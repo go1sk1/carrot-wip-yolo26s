@@ -18,7 +18,7 @@ def _event(sample, field, now):
   return stamp if 0 < stamp <= sample.sampleMonoTime and now - stamp < HOLD_NS else 0
 
 
-def target_notice(now, lateral, longitudinal):
+def target_notice(now, lateral, longitudinal, *, for_viewer=False):
   """Use source identity, never a common display window, to join two axes."""
   lat = lateral if _live(lateral, now, 'lateral_target_after_curvature_limit') else None
   lon = longitudinal if _live(longitudinal, now, 'longitudinal_target') else None
@@ -29,13 +29,21 @@ def target_notice(now, lateral, longitudinal):
   session = lat.sessionId if lat is not None else lon.sessionId
   steer = _event(lat, 'lastAppliedMonoTime', now) if getattr(lat, 'lastAppliedKind', '') == 'steer' else 0
   kind = getattr(lon, 'lastAppliedKind', '')
-  speed = _event(lon, 'lastAppliedMonoTime', now) if kind in LONG_LABELS or kind == 'cutin_brake' else 0
+  easing = kind in ('cutin_ease_accel', 'curve_ease_accel')
+  speed = _event(lon, 'lastAppliedMonoTime', now) if easing or kind in LONG_LABELS or kind == 'cutin_brake' else 0
   detection = _event(lon, 'lastCutinMonoTime', now) if lon is not None else 0
   stamp = max(steer, speed)
   together = (steer and speed and lat.lastAppliedSourceNs == lon.lastAppliedSourceNs
               and 0 < lat.lastAppliedSourceNs <= min(steer, speed))
+  legacy = None
   if speed and kind == 'cutin_brake' and (together or speed >= steer):
-    label = '끼어들기 감속 반영'
+    label, legacy = '끼어들기 감속', '끼어들기 감속 반영'
+  elif easing and (together or speed > steer):
+    legacy = 'YOLO 조향·가속 완화 반영' if together else 'YOLO 가속 완화 반영'
+    if kind == 'cutin_ease_accel':
+      label = '끼어들기 감속'
+    else:
+      label = 'YOLO 조향·커브 가속 완화' if together else '커브 가속 완화'
   elif detection and not stamp:
     label, stamp = '끼어들기 감지', detection
   elif together:
@@ -49,8 +57,11 @@ def target_notice(now, lateral, longitudinal):
   notice = {'session_id': session, 'label': label, 'age_ms': (now - stamp) / 1e6}
   # Independent lifetimes: steering can keep changing throughout a cut-in.
   # Never turn a simultaneous detection into evidence of applied braking.
-  if detection and label.startswith('YOLO '):
+  if detection and label not in ('끼어들기 감지', '끼어들기 감속'):
     notice['cutin_age_ms'] = (now - detection) / 1e6
+  # Older USB viewers whitelist the original labels and ignore extra fields.
+  if for_viewer and legacy:
+    notice.update(label=legacy, display_label=label)
   return notice
 
 

@@ -94,7 +94,14 @@ class ApplicationMetrics:
       elif delta > 0:
         kind = 'accelerate' if after > 0 else 'ease_brake'
       elif after >= 0:
-        kind = 'ease_accel'
+        # Retain the cause with the applied sample. A subsequent poll may
+        # already carry a different request or an independent lane entry.
+        if request_reason in ('cutin_approach', 'confirmed_cutin'):
+          kind = 'cutin_ease_accel'
+        elif request_reason == 'curve_speed':
+          kind = 'curve_ease_accel'
+        else:
+          kind = 'ease_accel'
       else:
         kind = 'cutin_brake' if cutin else 'brake'
     detected = (cutin and session and requested_active and valid and healthy and
@@ -336,7 +343,7 @@ class ApplicationCache:
         'sample': value if value.get('formatVersion') == 1 else None,
       }
     result['notice'] = target_notice(now_ns, *(SimpleNamespace(**result[k]['sample']) if result[k]['fresh'] else None
-                                              for k in ('lateral', 'longitudinal')))
+                                              for k in ('lateral', 'longitudinal')), for_viewer=True)
     result['vehicle'] = self.vehicle
     if self.vehicle:
       result['vehicle'] = {

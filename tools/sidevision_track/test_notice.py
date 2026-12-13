@@ -20,11 +20,13 @@ NOW = BASE + 100_000_000
   (False, -.1, -.3, False, 'YOLO 감속 반영'),
   (True, .1, .4, False, 'YOLO 조향·가속 반영'),
   (False, .1, .4, False, 'YOLO 가속 반영'),
-  (True, .3, .1, False, 'YOLO 조향·가속 완화 반영'),
-  (False, .3, .1, False, 'YOLO 가속 완화 반영'),
+  (True, .3, .1, False, 'YOLO 조향·커브 가속 완화'),
+  (False, .3, .1, False, '커브 가속 완화'),
   (False, -1.38, -1.38, True, '끼어들기 감지'),
-  (False, -.1, -.3, True, '끼어들기 감속 반영'),
-  (True, -.1, -.3, True, '끼어들기 감속 반영'),
+  (False, .3, .1, True, '끼어들기 감속'),
+  (True, .3, 0., True, '끼어들기 감속'),
+  (False, -.1, -.3, True, '끼어들기 감속'),
+  (True, -.1, -.3, True, '끼어들기 감속'),
   (False, .3, .3, False, None),
 ])
 def test_real_serialized_hud_matches_usb_after_unobserved_pulse(steer, before, after, cutin, label):
@@ -53,7 +55,11 @@ def test_real_serialized_hud_matches_usb_after_unobserved_pulse(steer, before, a
     sm.logMonoTime[service] = later
     cache.add(axis, later, True, sm[service].sidevisionApplication.to_dict())
   notice = hud_notice(sm, later)
-  assert cache.snapshot(later)['notice'] == notice
+  wire = cache.snapshot(later)['notice']
+  if wire and 'display_label' in wire:
+    assert wire['label'] in ('YOLO 가속 완화 반영', 'YOLO 조향·가속 완화 반영', '끼어들기 감속 반영')
+    wire['label'] = wire.pop('display_label')
+  assert wire == notice
   assert (notice['label'] if notice else None) == label
   assert hud_notice(sm, later + 800_000_000) is None
   sm.valid = dict.fromkeys(sm.valid, False)
@@ -101,7 +107,7 @@ def test_render_both_labels_with_live_file_on_both_layouts(tmp_path, monkeypatch
   marker = hud.cutin.path = tmp_path/'display-cutin.json'
   marker.write_text(str(NOW))
   monkeypatch.setattr(sidevision_hud, 'clock_ns', lambda: NOW)
-  notice = {'label': 'YOLO 조향·가속 완화 반영'}
+  notice = {'label': 'YOLO 조향·커브 가속 완화'}
   monkeypatch.setattr(sidevision_hud, 'hud_notice', lambda *_: notice)
   boxes, labels = [], []
   def rectangle(x, y, w, h):
@@ -120,8 +126,42 @@ def test_render_both_labels_with_live_file_on_both_layouts(tmp_path, monkeypatch
   assert labels[0][1] != labels[1][1]
   assert all(0 <= b.x and b.x + b.width <= right + .001 and b.y + b.height <= height for b in boxes)
   assert boxes[0].y + boxes[0].height < boxes[1].y
-  notice = {'label': '끼어들기 감속 반영'}
-  assert hud.labels(None, NOW) == ('끼어들기 감속 반영',)
+  notice = {'label': '끼어들기 감속'}
+  assert hud.labels(None, NOW) == ('끼어들기 감속',)
   notice = None
   assert hud.labels(None, NOW) == ('끼어들기 감지',)
   assert hud.labels(None, NOW + HOLD_NS) == ()
+
+
+@pytest.mark.parametrize('reason, after, label', [
+  ('cutin_approach', .1, '끼어들기 감속'),
+  ('cutin_approach', 0., '끼어들기 감속'),
+  ('cutin_approach', .3, None),
+  ('confirmed_cutin', .3, '끼어들기 감지'),
+  ('curve_speed', 0., '커브 가속 완화'),
+  ('observing', .1, 'YOLO 가속 완화 반영'),
+])
+def test_notice_uses_applied_reason_even_after_a_different_request(reason, after, label):
+  model, cs = inputs()
+  lon = ApplicationMetrics('longitudinal')
+  model.sidevisionTrack.reason = reason
+  capture(lon, model, cs, NOW, .3, after)
+  model.sidevisionTrack.reason = 'curve_speed' if 'cutin' in reason else 'observing'
+  capture(lon, model, cs, NOW+10_000_000, .2, .2)
+  notice = target_notice(NOW+10_000_000, None, SimpleNamespace(**lon.value))
+  assert (notice and notice['label']) == label
+
+
+def test_independent_detection_does_not_relabel_curve_or_duplicate_cutin(monkeypatch):
+  model, cs = inputs()
+  lon = ApplicationMetrics('longitudinal')
+  capture(lon, model, cs, NOW, -.3, -.3)
+  model.sidevisionTrack.reason = 'curve_speed'
+  capture(lon, model, cs, NOW+10_000_000, .3, .1)
+  hud = sidevision_hud.SidevisionHud()
+  monkeypatch.setattr(hud.cutin, 'detected', lambda now: False)
+  monkeypatch.setattr(sidevision_hud, 'hud_notice', lambda sm, now: target_notice(now, None, SimpleNamespace(**lon.value)))
+  assert hud.labels(None, NOW+10_000_000) == ('커브 가속 완화', '끼어들기 감지')
+  model.sidevisionTrack.reason = 'cutin_approach'
+  capture(lon, model, cs, NOW+20_000_000, .2, 0.)
+  assert hud.labels(None, NOW+20_000_000) == ('끼어들기 감속',)
