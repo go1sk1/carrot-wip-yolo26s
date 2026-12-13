@@ -158,10 +158,36 @@ class ApplicationCache:
     self._can_state = {}
     self._can_healthy = {}
     self._models = deque(maxlen=8)
+    self.lane_changes = deque(maxlen=12)
+    self._last_lane_ns = 0
     self._pending_odometry = None
     self.event_faults = deque(maxlen=12)
     self._previous_state = None
     self.health = {}
+
+  def observe_lane(self, mono, valid, meta):
+    # Use publication time, not camera exposure time or diagnostic poll time.
+    if mono <= self._last_lane_ns:
+      return
+    gap = mono-self._last_lane_ns > 250_000_000
+    self._last_lane_ns = mono
+    phase = str(meta.laneChangeState) if valid else 'unknown'
+    if phase not in ('preLaneChange', 'laneChangeStarting', 'laneChangeFinishing'):
+      phase = 'off' if phase == 'off' else 'unknown'
+      if not self.lane_changes or self.lane_changes[-1]['phase'] in ('off', 'unknown'):
+        return
+      direction, atc = 'none', False
+    else:
+      direction = str(meta.laneChangeDirection)
+      if direction not in ('left', 'right'):
+        direction = 'none'
+      atc = phase != 'preLaneChange' and bool(meta.atcLaneChange)
+    if self.lane_changes and not gap:
+      last = self.lane_changes[-1]
+      if (last['phase'], last['direction'], last['atc']) == (phase, direction, atc):
+        last['mono_ns'] = mono
+        return
+    self.lane_changes.append({'start_ns': mono, 'mono_ns': mono, 'phase': phase, 'direction': direction, 'atc': atc})
 
   def observe_model(self, value, valid):
     """Keep scalar timing only. A subscriber gap is not proof of a camera drop."""
@@ -183,7 +209,7 @@ class ApplicationCache:
       self._pending_odometry[1].update(data)
       self._pending_odometry = None
 
-  def _observe_can(self, source, mono, valid, **flags):
+  def _observe_can(self, source, mono, valid, *, radar=None, **flags):
     if mono <= 0:
       return
     previous = self._can_state.get(source)
@@ -203,6 +229,13 @@ class ApplicationCache:
       for name, at in samples:
         if at and 0 <= mono - at <= 10_000_000_000:
           event[name] = round((mono - at)/1e6, 2)
+      # These are the inputs radard reports using. They can differ from
+      # the web subscriber's last healthy sample, especially under load.
+      if radar is not None:
+        for name, field in (('radar_car_age_ms', 'carStateMonoTime'), ('radar_model_age_ms', 'mdMonoTime')):
+          stamp = getattr(radar, field, 0)
+          if type(stamp) is int and stamp > 0 and 0 <= mono - stamp <= 10_000_000_000:
+            event[name] = round((mono-stamp)/1e6, 2)
       self.can_faults.append(event)
 
   def observe_car(self, mono, valid, can_valid, timeout):
@@ -218,7 +251,7 @@ class ApplicationCache:
     elif service == 'carState':
       self.observe_car(mono, valid, value.canValid, value.canTimeout)
     elif service == 'radarState':
-      self._observe_can('radarState', mono, valid, radar_can_error=bool(value.radarErrors.canError))
+      self._observe_can('radarState', mono, valid, radar=value, radar_can_error=bool(value.radarErrors.canError))
     elif service in ('cameraOdometry', 'livePose'):
       # A bad estimate can recover before the next status poll. Keep the
       # observed flags, without attributing missing subscriber frames to a camera.
@@ -312,6 +345,10 @@ class ApplicationCache:
       if 0 <= elapsed <= 10_000_000_000:
         limit = 2_500_000_000 if key == 'events' else FRESH_NS
         result[key] = dict(item, age_ms=round(elapsed/1e6, 1), fresh=item['valid'] and elapsed <= limit)
+    lanes = [dict(item, age_ms=round((now_ns-item['mono_ns'])/1e6, 1)) for item in self.lane_changes
+             if 0 <= now_ns-item['mono_ns'] <= 600_000_000_000]
+    if lanes:
+      result['recent_lane_changes'] = lanes
     history = [dict(item, age_ms=(now_ns-item['mono_ns'])/1e6) for item in self.handoffs
                if 0 <= now_ns-item['mono_ns'] <= 600_000_000_000]
     if history:

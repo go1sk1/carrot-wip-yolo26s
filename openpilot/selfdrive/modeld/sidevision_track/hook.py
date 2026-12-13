@@ -21,6 +21,7 @@ class TrackHook:
     self.previous_steering = None
     self.config, self.next_refresh = None, 0
     self.observation = None
+    self.atc_lane_veto_ns = 0
 
   def update(self, model, sm, model_valid, now_ns=None, *, runner=None, inputs=None, map_input=None, atc_active=False, always_lateral=False):
     live_clock = now_ns is None
@@ -44,9 +45,17 @@ class TrackHook:
         raise ValueError('session_not_armed')
       strength = levels(arm.get('strength', DEFAULTS))
       session_id = arm['epoch']
+      # Both axes already reject lane changes. Avoid mailbox IO, mask
+      # decoding and navigation lookup before publishing cameraOdometry.
+      # Use the latched initiator, not the route, a lamp or a driver tap.
+      if model.meta.atcLaneChange and str(model.meta.laneChangeState) in ('laneChangeStarting', 'laneChangeFinishing'):
+        self.atc_lane_veto_ns = now_ns
+        raise ValueError('atc_lane_change')
       missing_reason = 'observation_unavailable'
       self.observation = read_observation(self.runtime, arm, self.observation)
       packet, commit = self.observation
+      if self.atc_lane_veto_ns and packet['timestamp_ns'] <= self.atc_lane_veto_ns:
+        raise ValueError('pre_lane_change_observation')
       expiry = packet['timestamp_ns'] + MAX_AGE_NS
       if arm['expires_ns'] is not None:
         expiry = min(arm['expires_ns'], expiry)

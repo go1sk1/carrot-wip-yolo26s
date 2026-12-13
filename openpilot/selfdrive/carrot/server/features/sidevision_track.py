@@ -39,6 +39,7 @@ def poll_sources(ingress):
       if isinstance(getattr(ingress, 'application', None), ApplicationCache):
         try:
           ingress.application.observe_model(value, valid)
+          ingress.application.observe_lane(stamp, valid, value.meta)
         except Exception:
           pass
       compact = {'frameId': int(value.frameId), 'timestampEof': int(value.timestampEof),
@@ -402,6 +403,15 @@ def status_bytes(data):
   if health:
     data['comma_status'] = health = dict(health)
   raw = json.dumps(data, separators=(',', ':')).encode()
+  if len(raw) > 16384 and health and 'recent_lane_changes' in health:
+    # The newest phase is useful for USB pacing. Always prefer the fault
+    # timeline over optional maneuver history at the viewer's size limit.
+    health['recent_lane_changes'] = health['recent_lane_changes'][-1:]
+    health['history_trimmed'] = True
+    raw = json.dumps(data, separators=(',', ':')).encode()
+    if len(raw) > 16384:
+      del health['recent_lane_changes']
+      raw = json.dumps(data, separators=(',', ':')).encode()
   if len(raw) > 16384 and health:
     for key in ('recent_pose_faults', 'recent_can_faults', 'recent_events', 'recent_handoffs'):
       if key in health:
