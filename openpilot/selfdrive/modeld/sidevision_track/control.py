@@ -9,12 +9,25 @@ def allowed(model, cs, now_ns, *, steering, active, healthy, brake_lateral=False
   track = model.sidevisionTrack
   return (active and healthy and track.active and not driver_override(cs, steering=steering, brake_lateral=brake_lateral)
           and str(cs.gearShifter) in ('drive', 'low', 'sport', 'eco') and finite(cs.vEgo) and cs.vEgo >= 0.
-          and track.sourceTimestampNs <= model.timestampEof <= now_ns
-          and 0 <= now_ns-track.sourceTimestampNs <= MAX_AGE_NS
-          and 0 <= now_ns-track.decisionMonoTime <= MAX_AGE_NS and now_ns < track.validUntilNs)
+          and current_request(model, now_ns))
+
+
+def current_request(model, now_ns):
+  track = model.sidevisionTrack
+  return (0 < track.sourceTimestampNs <= model.timestampEof <= now_ns
+          and 0 <= now_ns-track.sourceTimestampNs < MAX_AGE_NS
+          and 0 <= now_ns-track.decisionMonoTime < MAX_AGE_NS and now_ns < track.validUntilNs)
 
 
 class LateralAssist:
+  def finish(self, model, started, now):
+    track = model.sidevisionTrack
+    if started <= now and current_request(model, now) and (not track.guidanceExpiryNs or now < track.guidanceExpiryNs):
+      return True
+    self.delta = 0.
+    self.previous_steering = None
+    return False
+
   def __init__(self):
     self.delta = 0.
     self.application = ApplicationMetrics('lateral')
@@ -80,6 +93,14 @@ class LateralAssist:
 
 
 class LongitudinalAssist:
+  def finish(self, native, model, started, now):
+    track = model.sidevisionTrack
+    if (started <= now and current_request(model, now)
+        and (not track.curveSpeedActive or not track.guidanceExpiryNs or now < track.guidanceExpiryNs)):
+      return True
+    self.previous = native if finite(native) else None
+    return False
+
   def __init__(self):
     self.previous = None
     self.last_override_ns = 0

@@ -1,6 +1,7 @@
 """Private-USB observation mailbox, independent of the web framework."""
 from contextlib import suppress
 import hmac
+import secrets
 from pathlib import Path
 from threading import RLock
 
@@ -22,11 +23,14 @@ class Ingress:
   def record_delivery(self, packet, now_ns, accepted):
     packet = packet if isinstance(packet, dict) else {}
     stamp, fid = packet.get('source_timestamp_eof_ns'), packet.get('source_frame_id')
-    self.last_delivery = {'accepted': accepted, 'reason': self.reason, 'received_ns': now_ns,
+    self.last_delivery = self._receipt(stamp, fid, now_ns, accepted, self.reason)
+    return self.last_delivery
+
+  def _receipt(self, stamp, fid, now_ns, accepted, reason):
+    return {'accepted': accepted, 'reason': reason, 'received_ns': now_ns,
       'source_frame_id': fid if type(fid) is int and 0 <= fid < 2**32 else None,
       'source_age_ms': (now_ns-stamp)/1e6 if type(stamp) is int and 0 < stamp < 2**64 else None,
       'freshness_limit_ms': MAX_AGE_NS//1_000_000, 'source_cache': self.cache.availability(fid)}
-    return self.last_delivery
 
   def session(self, now_ns):
     config = configuration(self.config_path)
@@ -38,14 +42,19 @@ class Ingress:
   def invalidate(self, reason):
     with self.mailbox_lock:
       self.reason = reason
-      with suppress(FileNotFoundError):
-        (self.runtime/'observation.json').unlink()
+      for name in ('commit.json', 'observation.json'):
+        with suppress(FileNotFoundError):
+          (self.runtime/name).unlink()
 
   def delivery_timing(self, epoch):
     with self.mailbox_lock:
       return dict(self.timing) if epoch == self.timing_epoch else {}
 
   def accept(self, packet, token, now_ns, *, expected_epoch=None, clock=None):
+    with self.mailbox_lock:
+      return self._accept(packet, token, now_ns, expected_epoch, clock)
+
+  def _accept(self, packet, token, now_ns, expected_epoch, clock):
     config, arm = self.session(now_ns)
     if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, config['token']):
       raise PermissionError('invalid_pairing_key')
@@ -84,20 +93,38 @@ class Ingress:
           raise ValueError('stale_or_future_source')
         return at
 
-      current()
-      atomic_json(self.runtime/'observation.json', result, before_replace=current)
-      # The OS can also deschedule us inside rename. Never ACK a late
-      # result. modeld checks timestamp_ns independently on every read.
-      age = current(published=True)-stamp
+      # Stage a packet with no epoch. Even a legacy consumer cannot treat
+      # these bytes as an armed observation before the final check.
+      validated = current()
+      candidate = dict(result, generation=secrets.token_hex(16))
+      del candidate['epoch']
+      digest = atomic_json(self.runtime/'observation.json', candidate, before_replace=current, seal=True)
+      reason = 'receiving' if bound['path_ready'] else 'source_path_waiting'
+      receipt = self._receipt(stamp, fid, now_ns, True, reason)
+      receipt['source_path'] = dict(bound['source_path'])
+      receipt['validation_ms'] = (validated-now_ns)/1e6
+
+      def authorize():
+        # Recheck the boot-bound arm after both writes. The marker rename is
+        # the only commit point. A later scheduling or ACK delay cannot turn
+        # an already committed result into a rejection.
+        if read_json(self.runtime/'arm.json', 4096) != arm:
+          raise ValueError('session_not_armed')
+        at = current(published=True)
+        receipt['published_age_ms'] = (at-stamp)/1e6
+        receipt['stage_ms'] = (at-validated)/1e6
+
+      atomic_json(self.runtime/'commit.json', {'epoch': arm['epoch'], 'sha256': digest}, before_replace=authorize)
+      age_ms = receipt['published_age_ms']
       self.timing['published'] += 1
-      self.timing['less_than_50ms_left'] += int(MAX_AGE_NS-age < 50_000_000)
-      self.timing['less_than_10ms_left'] += int(MAX_AGE_NS-age < 10_000_000)
+      self.timing['less_than_50ms_left'] += int(age_ms > 150)
+      self.timing['less_than_10ms_left'] += int(age_ms > 190)
       self.last = (key, fid, stamp)
-      self.reason = 'receiving' if bound['path_ready'] else 'source_path_waiting'
-      self.record_delivery(packet, now_ns, True)
-      self.last_delivery['published_age_ms'] = age/1e6
-      self.last_delivery['source_path'] = dict(bound['source_path'])
+      self.reason, self.last_delivery = reason, receipt
       return result
+    except OSError:
+      self.invalidate('observation_unavailable')
+      raise
     except (KeyError, ValueError, TypeError, IndexError, OverflowError) as exc:
       self.invalidate(str(exc)[:100])
       self.record_delivery(packet, now_ns, False)

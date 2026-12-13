@@ -39,7 +39,7 @@ def main():
   parser.add_argument('--seconds', type=int, help='Optional timer; omitted means manual stop for this boot')
   args = parser.parse_args()
   if args.action in ('disarm', 'disable'):
-    for name in ('arm.json', 'observation.json'):
+    for name in ('arm.json', 'commit.json', 'observation.json'):
       (RUNTIME/name).unlink(missing_ok=True)
     if args.action == 'disable':
       config = configuration()
@@ -62,6 +62,7 @@ def main():
     finally:
       candidate.unlink(missing_ok=True)
     (RUNTIME/'arm.json').unlink(missing_ok=True)
+    (RUNTIME/'commit.json').unlink(missing_ok=True)
     (RUNTIME/'observation.json').unlink(missing_ok=True)
     atomic_json(CONFIG, config)
     atomic_json(args.bridge_output, {'schema': 1, 'token': config['token'], 'perception_sha256': config['perception_sha256']})
@@ -74,6 +75,7 @@ def main():
     if not config['enabled']:
       raise ValueError('Track configuration is disabled')
     strength = saved_levels(CONFIG, config)
+    (RUNTIME/'commit.json').unlink(missing_ok=True)
     (RUNTIME/'observation.json').unlink(missing_ok=True)
     atomic_json(RUNTIME/'arm.json', {'schema': 1, 'boot_id': boot_id, 'epoch': uuid.uuid4().hex, 'strength': strength,
       'config_id': config_id(config), 'issued_ns': now_ns,

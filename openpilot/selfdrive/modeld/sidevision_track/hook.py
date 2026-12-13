@@ -3,8 +3,8 @@ from pathlib import Path
 
 from .guidance import resolve_guidance
 from .policy import Decision, TrackPolicy
-from .runtime import (CONFIG, RUNTIME, SteeringSample, armed, brake_steering_available, clock_ns, configuration, driver_override,
-                      read_json, standalone_lateral_allowed)
+from .runtime import (CONFIG, MAX_AGE_NS, RUNTIME, SteeringSample, armed, brake_steering_available, clock_ns, configuration, driver_override,
+                      read_json, read_observation, standalone_lateral_allowed)
 from .strength import DEFAULTS, levels
 
 
@@ -19,9 +19,11 @@ class TrackHook:
     self.standalone = False
     self.previous_steering = None
     self.config, self.next_refresh = None, 0
+    self.observation = None
 
   def update(self, model, sm, model_valid, now_ns=None, *, runner=None, inputs=None, map_input=None, atc_active=False, always_lateral=False):
-    now_ns = clock_ns() if now_ns is None else now_ns
+    live_clock = now_ns is None
+    now_ns = clock_ns() if live_clock else now_ns
     decision, expiry, session_id = Decision(reason='not_configured'), 0, ''
     guidance_expiry = 0
     standalone = False
@@ -41,10 +43,9 @@ class TrackHook:
       strength = levels(arm.get('strength', DEFAULTS))
       session_id = arm['epoch']
       missing_reason = 'observation_unavailable'
-      packet = read_json(self.runtime/'observation.json')
-      if packet['epoch'] != arm['epoch'] or packet['config_id'] != arm['config_id']:
-        raise ValueError('session_identity_mismatch')
-      expiry = packet['timestamp_ns']+200_000_000
+      self.observation = read_observation(self.runtime, arm, self.observation)
+      packet, commit = self.observation
+      expiry = packet['timestamp_ns'] + MAX_AGE_NS
       if arm['expires_ns'] is not None:
         expiry = min(arm['expires_ns'], expiry)
       services = ('carState', 'carControl', 'selfdriveState', 'liveCalibration')
@@ -76,7 +77,17 @@ class TrackHook:
         elif abs(decision.curvature_delta) > abs(previous.delta):
           decision.curvature_delta = previous.delta
       guidance_expiry = guidance.expires_ns or 0
-    except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+      # A confirmation is state too. Discard it on replacement or revocation,
+      # even on a tick that would not itself request a correction.
+      if expiry > now_ns:
+        if (read_json(self.runtime/'arm.json', 4096) != arm
+            or read_json(self.runtime/'commit.json', 512) != commit):
+          raise ValueError('observation_changed')
+        finished = clock_ns() if live_clock else now_ns
+        if not now_ns <= finished < expiry or (guidance_expiry and finished >= guidance_expiry):
+          raise ValueError('stale_or_future_observation')
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
+      self.observation = None
       self.policy.reset()
       decision = Decision(reason=missing_reason if isinstance(exc, FileNotFoundError) else str(exc)[:100])
     self.standalone = standalone

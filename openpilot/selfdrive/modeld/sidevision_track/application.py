@@ -70,8 +70,8 @@ class ApplicationMetrics:
       reason = turn_reason
     elif not (
       track.sourceTimestampNs <= model.timestampEof <= now_ns
-      and 0 <= now_ns - track.sourceTimestampNs <= MAX_AGE_NS
-      and 0 <= now_ns - track.decisionMonoTime <= MAX_AGE_NS
+      and 0 <= now_ns - track.sourceTimestampNs < MAX_AGE_NS
+      and 0 <= now_ns - track.decisionMonoTime < MAX_AGE_NS
       and now_ns < track.validUntilNs
     ):
       reason = 'stale_request'
@@ -145,6 +145,7 @@ class ApplicationCache:
     self.pose_faults = deque(maxlen=8)
     self.can_faults = deque(maxlen=8)
     self._can_state = {}
+    self._can_healthy = {}
     self._models = deque(maxlen=8)
     self._pending_odometry = None
     self.event_faults = deque(maxlen=12)
@@ -179,8 +180,19 @@ class ApplicationCache:
       return
     self._can_state[source] = (mono, flags)
     fault = flags.get('timeout') or flags.get('can_valid') is False or flags.get('radar_can_error')
+    if valid and not fault:
+      self._can_healthy[source] = mono
     if fault and (not previous or previous[1] != flags or mono - previous[0] > 500_000_000):
-      self.can_faults.append(dict(source=source, mono_ns=int(mono), valid=bool(valid), **flags))
+      # Subscriber intervals only, not CAN bus timing. Never infer a fault
+      # from a gap, or use a future sample from another service.
+      event = dict(source=source, mono_ns=int(mono), valid=bool(valid), **flags)
+      other = 'radarState' if source == 'carState' else 'carState'
+      samples = (('previous_sample_ms', previous[0] if previous else None),
+                 ('last_healthy_ms', self._can_healthy.get(source)), ('peer_healthy_ms', self._can_healthy.get(other)))
+      for name, at in samples:
+        if at and 0 <= mono - at <= 10_000_000_000:
+          event[name] = round((mono - at)/1e6, 2)
+      self.can_faults.append(event)
 
   def observe_car(self, mono, valid, can_valid, timeout):
     can_valid, timeout = bool(can_valid), bool(timeout)

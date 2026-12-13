@@ -435,9 +435,14 @@ class LongitudinalPlanner:
     track_healthy = sm.all_checks(['modelV2', 'carState', 'carControl', 'selfdriveState', 'controlsState'])
     track_active = (not reset_state and self.CP.openpilotLongitudinalControl and sm['selfdriveState'].active
                     and sm['carControl'].longActive and not sm['modelV2'].sidevisionTrack.standaloneLateral)
-    self.output_a_target, applied = self.sidevision_track.apply(native, sm['modelV2'], sm['carState'], track_now,
+    candidate, applied = self.sidevision_track.apply(native, sm['modelV2'], sm['carState'], track_now,
       active=track_active,
       healthy=track_healthy, dt=self.dt)
+    if applied:
+      finished = track_clock_ns()
+      applied = self.sidevision_track.finish(native, sm['modelV2'], track_now, finished)
+      track_now = finished
+    self.output_a_target = candidate if applied else native
     if applied:
       self.coasting_target = 0.
       self.coasting.reset()

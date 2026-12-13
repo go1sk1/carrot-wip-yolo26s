@@ -558,9 +558,13 @@ def main(demo=False):
       last_vipc_frame_id = meta_main.frame_id
       continue
     mt2 = time.perf_counter()
-    inference_cpu_ms = (time.thread_time() - inference_cpu_start) * 1000
+    post_cpu_start = time.thread_time()
+    inference_cpu_ms = (post_cpu_start - inference_cpu_start) * 1000
     model_execution_time = mt2 - mt1
     inference_backend, inference_usbgpu = type(model).__name__, model.usbgpu
+    # Only attach phase clocks to the bounded previous/current gap trace.
+    # Elapsed minus thread CPU includes blocking and scheduling, not just CPU load.
+    post_phases = {}
     sidevision_ms = 0.
 
     if model_output is not None:
@@ -590,6 +594,7 @@ def main(demo=False):
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
                      frame_drop_ratio, meta_main.timestamp_eof, model_execution_time, live_calib_seen)
 
+      message_done, message_cpu = time.perf_counter(), time.thread_time()
       desire_state = modelv2_send.modelV2.meta.desireState
       l_lane_change_prob = desire_state[log.Desire.laneChangeLeft]
       r_lane_change_prob = desire_state[log.Desire.laneChangeRight]
@@ -673,12 +678,13 @@ def main(demo=False):
       drivingdata_send.drivingModelData.modelExecutionTime = mt3 - mt1
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
-      sidevision_start = time.perf_counter()
+      sidevision_start, decision_cpu = time.perf_counter(), time.thread_time()
       sidevision_track.update(modelv2_send.modelV2, sm, modelv2_send.valid, runner=model, inputs=inputs,
                               map_input=nav_input, atc_active=DH.atc_active == 1,
                               always_lateral=(sm['carControl'].latActive and (not sm['selfdriveState'].active or sm['carState'].brakePressed)
                                               and params.get_bool("AlwaysLateral")))
-      sidevision_ms = (time.perf_counter() - sidevision_start) * 1000
+      decision_done, publish_cpu = time.perf_counter(), time.thread_time()
+      sidevision_ms = (decision_done - sidevision_start) * 1000
       # Slow PC inference can exceed locationd's rewind window. The simulator
       # pose represents current simulated motion, so timestamp it at publish.
       pose_timestamp_eof = time.monotonic_ns() if SIMULATION else meta_main.timestamp_eof
@@ -686,6 +692,11 @@ def main(demo=False):
       pm.send('modelV2', modelv2_send)
       pm.send('drivingModelData', drivingdata_send)
       pm.send('cameraOdometry', posenet_send)
+      published, done_cpu = time.perf_counter(), time.thread_time()
+      post_phases = dict(message=(message_done-mt2)*1000, message_cpu=(message_cpu-post_cpu_start)*1000,
+                         maneuver=(sidevision_start-message_done)*1000, maneuver_cpu=(decision_cpu-message_cpu)*1000,
+                         sidevision_cpu=(publish_cpu-decision_cpu)*1000, publish=(published-decision_done)*1000,
+                         publish_cpu=(done_cpu-publish_cpu)*1000)
       if usbgpu_startup_pending:
         # Clear only after all first-frame outputs are on the bus so selfdrived
         # cannot observe "ready" before modelV2 and its dependants can run.
@@ -724,7 +735,7 @@ def main(demo=False):
                       before_inference=(inference_started - camera_ready) * 1000,
                       inference=model_execution_time * 1000,
                       postprocess=(time.perf_counter() - mt2) * 1000,
-                      loop=(time.monotonic() - loop_start) * 1000)
+                      loop=(time.monotonic() - loop_start) * 1000, **post_phases)
     diagnostics.record(
       context={'backend': inference_backend, 'usbgpu': inference_usbgpu, 'frame_id': meta_main.frame_id},
       camera_wait_ms=(camera_ready - loop_start) * 1000,

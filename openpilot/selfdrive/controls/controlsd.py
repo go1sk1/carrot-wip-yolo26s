@@ -244,8 +244,17 @@ class Controls:
       track_lat_active = CC.latActive and (self.sm['selfdriveState'].active or brake_lateral)
     new_desired_curvature = self.sidevision_track.apply(new_desired_curvature, model_v2, CS, track_now,
       active=track_lat_active, healthy=track_healthy, dt=DT_CTRL, brake_lateral=brake_lateral)
-    native_limited_curvature, _ = clip_curvature(CS.vEgo, self.desired_curvature, native_target_curvature, lp.roll)
-    self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
+    # Reuse the native clip when there is no adjustment. A descheduling
+    # during the second clip must not carry an expired correction forward.
+    native_limited_curvature, native_limited = clip_curvature(CS.vEgo, self.desired_curvature, native_target_curvature, lp.roll)
+    chosen, curvature_limited = native_limited_curvature, native_limited
+    if new_desired_curvature != native_target_curvature:
+      candidate, limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
+      finished = track_clock_ns()
+      if self.sidevision_track.finish(model_v2, track_now, finished):
+        chosen, curvature_limited = candidate, limited
+      track_now = finished
+    self.desired_curvature = chosen
     self.sidevision_track.remember_target(model_v2, track_now, native_limited_curvature, self.desired_curvature)
     self.sidevision_track.application.capture(model_v2, CS, track_now, before=native_limited_curvature, after=self.desired_curvature,
       requested_active=model_v2.sidevisionTrack.lateralActive, requested_value=model_v2.sidevisionTrack.curvatureDelta,

@@ -31,7 +31,7 @@ def clock_ns():
   return time.monotonic_ns()
 
 
-def read_json(path, limit=MAX_BYTES):
+def _snapshot(path, limit):
   # modeld reads the current arm and observation on every tick. Read each
   # immutable, atomically replaced file from one descriptor, with no path
   # pre-check or buffered stream setup. Never cache across revocation.
@@ -61,13 +61,41 @@ def read_json(path, limit=MAX_BYTES):
       data = stream.read(limit + 1)
     if len(data) > limit:
       raise ValueError('oversized_file')
-  return json.loads(data)
+  return data
 
 
-def atomic_json(path, value, *, before_replace=None):
+def read_json(path, limit=MAX_BYTES):
+  return json.loads(_snapshot(path, limit))
+
+
+def read_observation(runtime, arm, previous=None):
+  # A valid commit authorizes exactly one immutable candidate, including a
+  # fresh nonce. A partial rollout, interrupted write or mixed pair fails shut.
+  commit = read_json(runtime/'commit.json', 512)
+  if not isinstance(commit, dict) or commit.get('epoch') != arm['epoch'] or not isinstance(commit.get('sha256'), str):
+    raise ValueError('observation_uncommitted')
+  data = _snapshot(runtime/'observation.json', MAX_BYTES)
+  if hashlib.sha256(data).hexdigest() != commit['sha256']:
+    raise ValueError('observation_uncommitted')
+  # Only reuse parsing of an identical authenticated snapshot. The arm,
+  # bytes, digest, eligibility and deadline are checked on every tick.
+  if previous is not None and previous[1] == commit and previous[0]['config_id'] == arm['config_id']:
+    return previous
+  packet = json.loads(data)
+  if (not isinstance(packet, dict) or 'epoch' in packet or packet.get('config_id') != arm['config_id']
+      or not isinstance(packet.get('generation'), str) or len(packet['generation']) != 32):
+    raise ValueError('session_identity_mismatch')
+  packet['epoch'] = arm['epoch']
+  return packet, commit
+
+
+def atomic_json(path, value, *, before_replace=None, seal=False):
   path = Path(path)
   temporary = path.with_suffix('.pending')
   data = json.dumps(value, allow_nan=False, separators=(',', ':')).encode()
+  if seal and len(data) > MAX_BYTES:
+    raise ValueError('oversized_file')
+  digest = hashlib.sha256(data).hexdigest() if seal else None
   try:
     if before_replace is not None and hasattr(os, 'O_NOFOLLOW'):
       # Only the locked live mailbox supplies a publication deadline. Its
@@ -87,6 +115,7 @@ def atomic_json(path, value, *, before_replace=None):
     if before_replace is not None:
       before_replace()
     temporary.replace(path)
+    return digest
   except Exception:
     temporary.unlink(missing_ok=True)
     raise
@@ -268,6 +297,8 @@ class SourceCache:
     self.decision_session = None
     self.last_decision_ns = 0
     self.decisions = {}
+    self.supply = {}
+    self.miss_started = 0
 
   def _observe_decision(self, track, valid):
     # Count the local model stream, not HTTP polls or accepted packets.
@@ -279,6 +310,8 @@ class SourceCache:
     if session != self.decision_session:
       self.decision_session = session
       self.decisions = {'samples': 0, 'lateral_requests': 0, 'longitudinal_requests': 0, 'reasons': {}}
+      self.supply = {'checks': 0, 'expired': 0, 'unavailable': 0, 'consecutive': 0, 'longest': 0, 'longest_span_ms': 0.}
+      self.miss_started = 0
     self.last_decision_ns = stamp
     counts = self.decisions
     counts['samples'] += 1
@@ -296,6 +329,21 @@ class SourceCache:
       reason = 'longitudinal_request'
     elif reason == 'observing':
       reason = track.get('lateralReason') or reason
+    # One check per distinct model decision. This is not an engagement
+    # counter: inactive, overridden and invalid ticks break the streak.
+    if valid:
+      self.supply['checks'] += 1
+    if reason in ('stale_or_future_observation', 'observation_unavailable', 'observation_uncommitted', 'observation_changed'):
+      s = self.supply
+      deadline = track.get('validUntilNs')
+      expired = reason == 'stale_or_future_observation' and type(deadline) is int and 0 < deadline <= stamp
+      s['expired' if expired else 'unavailable'] += 1
+      s['consecutive'] += 1
+      self.miss_started = self.miss_started or stamp
+      s['longest'] = max(s['longest'], s['consecutive'])
+      s['longest_span_ms'] = max(s['longest_span_ms'], round((stamp-self.miss_started)/1e6, 2))
+    else:
+      self.supply['consecutive'] = self.miss_started = 0
     reasons = counts['reasons']
     if (not isinstance(reason, str) or not re.fullmatch('[a-z0-9_]{1,48}', reason)
         or (reason not in reasons and len(reasons) >= 16)):

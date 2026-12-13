@@ -276,8 +276,10 @@ def test_session_change_and_reconnect_require_new_confirmation(setup):
   for i in range(4):
     model, sm, now, bound = cycle(setup, i, curvature=.01)
   assert model.sidevisionTrack.active
-  bound['session'] = 'jetson-b'
-  atomic_json(ingress.runtime/'observation.json', bound)
+  # A genuine reconnect publishes through ingress, including its commit.
+  packet = raw_packet(3, bound['timestamp_ns'], curvature=.01)
+  packet['session'] = 'jetson-b'
+  ingress.accept(packet, CONFIG['token'], now)
   hook.update(model, sm, True, now)
   assert not model.sidevisionTrack.active
   assert hook.policy.corridor_count == 1

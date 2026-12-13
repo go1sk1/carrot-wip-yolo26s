@@ -15,7 +15,7 @@ from openpilot.common.sidevision_viewer import is_usb_peer
 from openpilot.selfdrive.modeld.sidevision_track.ingress import Ingress
 from openpilot.selfdrive.modeld.sidevision_track.application import ApplicationCache
 from openpilot.selfdrive.modeld.sidevision_track.automatic import AutomaticAdmission
-from openpilot.selfdrive.modeld.sidevision_track.runtime import MAX_BYTES, SourceCache, atomic_json, clock_ns, config_id, configuration, read_json
+from openpilot.selfdrive.modeld.sidevision_track.runtime import MAX_BYTES, SourceCache, atomic_json, clock_ns, config_id, configuration, read_observation
 from openpilot.selfdrive.modeld.sidevision_track.session import Sessions, authenticate, pairing_facts, stationary_facts, strength_facts
 from openpilot.selfdrive.modeld.sidevision_track.strength import DEFAULTS, levels, saved_levels
 from openpilot.common.sidevision_sources import SourceReader, TelemetryReader
@@ -260,6 +260,7 @@ async def ingest(ingress, token, epoch, raw, started):
     packet = json.loads(raw)
     before = clock_ns()
     await refresh_sources(ingress, packet)
+    refreshed = clock_ns()
     with ingress.mailbox_lock:
       now = clock_ns()
       waited = now - before
@@ -276,10 +277,16 @@ async def ingest(ingress, token, epoch, raw, started):
   # several milliseconds and must not be attributed to transport or binding.
   timing = {}
   if checked is not None and type(stamp) is int and 0 < stamp < 2**64:
-    timing = {'ingress_age_ms': (started-stamp)/1e6, 'check_age_ms': (checked-stamp)/1e6}
+    timing = {'ingress_age_ms': (started-stamp)/1e6, 'check_age_ms': (checked-stamp)/1e6,
+              'decode_dispatch_ms': (before-started)/1e6, 'refresh_ms': (refreshed-before)/1e6, 'mailbox_wait_ms': (checked-refreshed)/1e6}
+  finished = clock_ns()
+  if result['accepted'] and 'published_age_ms' in result:
+    # Independent upper bound on visibility. Never reinterpret a committed
+    # input as rejected because ACK handling was descheduled.
+    timing['commit_return_age_ms'] = (finished-stamp)/1e6
   return {**result, 'session_id': epoch,
           'source_timestamp_ns': stamp if type(stamp) is int and 0 < stamp < 2**64 else None,
-          'source_wait_ms': waited / 1e6, 'handler_ms': (clock_ns() - started) / 1e6, **timing}
+          'source_wait_ms': waited / 1e6, 'handler_ms': (finished - started) / 1e6, **timing}
 
 
 async def observation(request):
@@ -432,7 +439,7 @@ async def status_data(ingress, device, route):
                   session_id=arm['epoch'], session_issued_ns=arm['issued_ns'])
     strength['session'] = levels(arm.get('strength', DEFAULTS))
     try:
-      observation = read_json(ingress.runtime/'observation.json')
+      observation, _ = read_observation(ingress.runtime, arm)
       result['source_age_ms'] = (now_ns-observation['timestamp_ns'])/1e6
     except (OSError, ValueError, KeyError, TypeError):
       pass
@@ -442,6 +449,7 @@ async def status_data(ingress, device, route):
     summary = ingress.cache.decision_summary(arm['epoch'])
     if summary:
       result['application']['model_decisions'] = summary
+      result['application']['observation_supply'] = dict(ingress.cache.supply)
     newest = next(reversed(ingress.cache.models.values()), None)
     if newest and newest['valid'] and 0 <= now_ns-newest['mono_ns'] <= 200_000_000:
       track = newest['value'].get('track', {})
