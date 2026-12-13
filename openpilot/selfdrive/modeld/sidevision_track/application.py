@@ -151,8 +151,8 @@ class ApplicationCache:
     if service == 'selfdriveState':
       self.observe_selfdrive(mono, valid, value)
     elif service == 'carState':
-      self.health['can'] = dict(mono_ns=int(mono), valid=bool(valid),
-                                can_valid=bool(value.canValid), timeout=bool(value.canTimeout))
+      self.health['can'] = {'mono_ns': int(mono), 'valid': bool(valid),
+                            'can_valid': bool(value.canValid), 'timeout': bool(value.canTimeout)}
     elif service in ('cameraOdometry', 'livePose'):
       # A bad estimate can recover before the next status poll. Keep the
       # observed flags, without attributing missing subscriber frames to a camera.
@@ -160,7 +160,7 @@ class ApplicationCache:
       previous = self.health.get(name)
       if not mono or (previous and mono <= previous['mono_ns']):
         return
-      sample = dict(mono_ns=int(mono), valid=bool(valid))
+      sample = {'mono_ns': int(mono), 'valid': bool(valid)}
       if name == 'odometry':
         sample.update(frame_id=int(value.frameId))
       else:
@@ -185,11 +185,11 @@ class ApplicationCache:
       previous = self.health.get('events')
       if previous and mono <= previous['mono_ns']:
         return
-      self.health['events'] = dict(mono_ns=int(mono), valid=bool(valid), codes=codes)
+      self.health['events'] = {'mono_ns': int(mono), 'valid': bool(valid), 'codes': codes}
       faults = [c for c in codes if c.endswith(('/immediateDisable', '/softDisable', '/userDisable'))
                 or c.startswith(('driverDistracted', 'driverUnresponsive'))]
       if valid and faults and (not previous or not previous['valid'] or previous['codes'] != codes):
-        self.event_faults.append(dict(mono_ns=int(mono), codes=faults[:4]))
+        self.event_faults.append({'mono_ns': int(mono), 'codes': faults[:4]})
 
   def observe_selfdrive(self, mono, valid, state):
     """Keep the actual alert code, independently of optional camera receipts."""
@@ -208,14 +208,14 @@ class ApplicationCache:
     if previous and mono <= previous[0]:
       return
     self._previous_state = (mono, enabled, critical, soft, code)
-    self.health['selfdrive'] = dict(mono_ns=int(mono), valid=True, enabled=enabled, active=bool(state.active),
-                                    state=str(state.state), alert_status=str(state.alertStatus), alert_type=code)
+    self.health['selfdrive'] = {'mono_ns': int(mono), 'valid': True, 'enabled': enabled, 'active': bool(state.active),
+                                'state': str(state.state), 'alert_status': str(state.alertStatus), 'alert_type': code}
     continuous = previous is not None and mono - previous[0] <= 500_000_000
     disabled = continuous and previous[1] and not enabled
     if not disabled and not ((critical or soft) and (not continuous or previous[2:] != (critical, soft, code))):
       return
-    self.handoffs.append(dict(mono_ns=int(mono), enabled=enabled, disabled=disabled,
-                              critical=critical, soft_disabling=soft, alert_type=code))
+    self.handoffs.append({'mono_ns': int(mono), 'enabled': enabled, 'disabled': disabled,
+                          'critical': critical, 'soft_disabling': soft, 'alert_type': code})
 
   def add(self, axis, mono, valid, value):
     self.samples[axis] = (int(mono), bool(valid), value)

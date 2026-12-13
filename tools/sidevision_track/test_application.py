@@ -198,12 +198,12 @@ def test_simultaneous_errors_preserved_across_polls_and_status_stays_bounded():
   assert fault['codes'] == ['commIssue/softDisable', 'locationdTemporaryError/softDisable']
   assert 'recent_events' not in cache.health_snapshot(600_000_000_300)
   status['recent_events'] = [fault]*12
-  packet = dict(armed=True, previous='a'*15500, comma_status=status)
+  packet = {'armed': True, 'previous': 'a'*15500, 'comma_status': status}
   raw = api.status_bytes(packet)
   assert len(raw) <= 16384 and json.loads(raw)['comma_status']['history_trimmed']
   assert len(status['recent_events']) == 12
   packet['previous'] = 'a'*16300
-  assert json.loads(api.status_bytes(packet)) == dict(armed=True, previous=packet['previous'])
+  assert json.loads(api.status_bytes(packet)) == {'armed': True, 'previous': packet['previous']}
 
 
 def test_pose_error_survives_recovery_without_polluting_control_samples():
