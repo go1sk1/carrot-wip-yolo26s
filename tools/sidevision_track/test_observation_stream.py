@@ -163,6 +163,7 @@ def test_age_at_arrival_and_actual_validation_are_independent_of_reject_cleanup(
   reply = asyncio.run(feature.ingest(ingress, CONFIG['token'], arm['epoch'], json.dumps(raw_packet(1, BASE)), now[0]))
   assert reply['accepted'] is False and reply['reason'] == 'stale_or_future_source'
   assert (reply['ingress_age_ms'], reply['check_age_ms'], reply['source_age_ms']) == (186., 202., 209.)
+  assert 'expired_age_ms' not in reply and 'expired_phase' not in reply
   assert not (ingress.runtime/'observation.json').exists()
 
 
@@ -292,8 +293,10 @@ def test_mailbox_checks_age_after_writing_before_rename(setup, monkeypatch, publ
   assert (ingress.last is not None) is accepted
   if accepted:
     assert reply['published_age_ms'] == publish_age
+    assert 'expired_phase' not in reply and 'expired_age_ms' not in reply
   else:
     assert reply['reason'] == 'stale_or_future_source' and 'published_age_ms' not in reply
+    assert (reply['expired_phase'], reply['expired_age_ms']) == ('observation', publish_age)
   timing = asyncio.run(feature.status_data(ingress, {}, None))['application']['delivery_timing']
   assert timing['published'] == int(accepted)
   assert timing['expired_before_publish'] == int(not accepted)
@@ -325,3 +328,33 @@ def test_expiry_during_atomic_rename_revokes_without_success_receipt(setup, monk
   assert reply['accepted'] is False and reply['reason'] == 'stale_or_future_source'
   assert not path.exists() and ingress.last is None
   assert ingress.delivery_timing(arm['epoch'])['expired_at_publish'] == 1
+  assert (reply['expired_phase'], reply['expired_age_ms']) == ('commit', 200.)
+
+
+def test_expiry_during_validation_is_distinct_from_rejection_and_next_request(setup, monkeypatch):
+  ingress, _, arm = setup
+  feature = api()
+  add_sources(ingress.cache, 1, BASE)
+  now = [BASE+199_020_000]
+  monkeypatch.setattr(feature, 'clock_ns', lambda: now[0])
+  original = ingress.cache.bind
+  def delayed(*args):
+    bound = original(*args)
+    now[0] = BASE+200_100_000
+    return bound
+  monkeypatch.setattr(ingress.cache, 'bind', delayed)
+  reject = feature.reject_observation
+  async def cleanup(*args):
+    now[0] = BASE+207_999_000
+    return await reject(*args)
+  monkeypatch.setattr(feature, 'reject_observation', cleanup)
+  raw = json.dumps(raw_packet(1, BASE))
+  reply = asyncio.run(feature.ingest(ingress, CONFIG['token'], arm['epoch'], raw, now[0]))
+  assert not reply['accepted'] and reply['expired_phase'] == 'validation'
+  assert (reply['check_age_ms'], reply['expired_age_ms'], reply['source_age_ms']) == (199.02, 200.1, 207.999)
+  assert not any((ingress.runtime/name).exists() for name in ('observation.json', 'commit.json'))
+  monkeypatch.setattr(ingress.cache, 'bind', original)
+  add_sources(ingress.cache, 2, BASE+100_000_000)
+  raw = json.dumps(raw_packet(2, BASE+100_000_000))
+  reply = asyncio.run(feature.ingest(ingress, CONFIG['token'], arm['epoch'], raw, now[0]))
+  assert reply['accepted'] and 'expired_phase' not in reply and 'expired_age_ms' not in reply

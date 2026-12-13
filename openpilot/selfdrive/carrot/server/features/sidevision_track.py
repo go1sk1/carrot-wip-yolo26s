@@ -256,6 +256,7 @@ async def reject_observation(ingress, token, epoch, packet, reason):
 
 async def ingest(ingress, token, epoch, raw, started):
   packet, waited = None, 0
+  expiry = {}
   checked = None
   try:
     packet = json.loads(raw)
@@ -266,7 +267,7 @@ async def ingest(ingress, token, epoch, raw, started):
       now = clock_ns()
       waited = now - before
       checked = now
-      ingress.accept(packet, token, now, expected_epoch=epoch, clock=clock_ns)
+      ingress.accept(packet, token, now, expected_epoch=epoch, clock=clock_ns, expiry=expiry)
       result = ingress.last_delivery
   except PermissionError:
     raise
@@ -281,6 +282,8 @@ async def ingest(ingress, token, epoch, raw, started):
     timing = {'ingress_age_ms': (started-stamp)/1e6, 'check_age_ms': (checked-stamp)/1e6,
               'decode_dispatch_ms': (before-started)/1e6, 'refresh_ms': (refreshed-before)/1e6, 'mailbox_wait_ms': (checked-refreshed)/1e6}
   finished = clock_ns()
+  if not result['accepted'] and result['reason'] == 'stale_or_future_source':
+    timing.update(expiry)
   if result['accepted'] and 'published_age_ms' in result:
     # Independent upper bound on visibility. Never reinterpret a committed
     # input as rejected because ACK handling was descheduled.

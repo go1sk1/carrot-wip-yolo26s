@@ -50,11 +50,11 @@ class Ingress:
     with self.mailbox_lock:
       return dict(self.timing) if epoch == self.timing_epoch else {}
 
-  def accept(self, packet, token, now_ns, *, expected_epoch=None, clock=None):
+  def accept(self, packet, token, now_ns, *, expected_epoch=None, clock=None, expiry=None):
     with self.mailbox_lock:
-      return self._accept(packet, token, now_ns, expected_epoch, clock)
+      return self._accept(packet, token, now_ns, expected_epoch, clock, expiry)
 
-  def _accept(self, packet, token, now_ns, expected_epoch, clock):
+  def _accept(self, packet, token, now_ns, expected_epoch, clock, expiry):
     config, arm = self.session(now_ns)
     if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, config['token']):
       raise PermissionError('invalid_pairing_key')
@@ -84,18 +84,24 @@ class Ingress:
 
       # Binding, mask validation and serialization all spend the same camera
       # lease. Recheck after the complete write and before making it visible.
+      phase = 'validation'
       def current(*, published=False):
         at = clock() if clock is not None else now_ns
         if arm['expires_ns'] is not None and at >= arm['expires_ns']:
           raise ValueError('session_not_armed')
         if not 0 <= at-stamp < MAX_AGE_NS:
           self.timing['expired_at_publish' if published else 'expired_before_publish'] += 1
+          # Per-request only. Never attribute exception cleanup or the ACK
+          # timestamp to validation, file staging or commit authorization.
+          if expiry is not None and 0 <= now_ns-stamp < MAX_AGE_NS <= at-stamp:
+            expiry.update(expired_phase=phase, expired_age_ms=(at-stamp)/1e6)
           raise ValueError('stale_or_future_source')
         return at
 
       # Stage a packet with no epoch. Even a legacy consumer cannot treat
       # these bytes as an armed observation before the final check.
       validated = current()
+      phase = 'observation'
       candidate = dict(result, generation=secrets.token_hex(16))
       del candidate['epoch']
       digest = atomic_json(self.runtime/'observation.json', candidate, before_replace=current, seal=True)
@@ -104,6 +110,7 @@ class Ingress:
       receipt['source_path'] = dict(bound['source_path'])
       receipt['validation_ms'] = (validated-now_ns)/1e6
 
+      phase = 'commit'
       def authorize():
         # Recheck the boot-bound arm after both writes. The marker rename is
         # the only commit point. A later scheduling or ACK delay cannot turn
