@@ -142,9 +142,44 @@ class ApplicationCache:
     self.vehicle = None
     self.handoffs = deque(maxlen=8)
     self.pose_faults = deque(maxlen=8)
+    self.can_faults = deque(maxlen=8)
+    self._can_state = {}
+    self._models = deque(maxlen=8)
+    self._pending_odometry = None
     self.event_faults = deque(maxlen=12)
     self._previous_state = None
     self.health = {}
+
+  def observe_model(self, value, valid):
+    """Keep scalar timing only. A subscriber gap is not proof of a camera drop."""
+    key = int(value.frameId), int(value.timestampEof)
+    duration, drop = float(value.modelExecutionTime), float(value.frameDropPerc)
+    if key[1] <= 0 or not (0 < duration <= 5 and 0 <= drop <= 100):
+      return
+    if self._models and key[1] <= self._models[-1][0][1]:
+      return
+    data = {'model_ms': round(duration * 1000, 2), 'model_valid': bool(valid),
+            'model_drop_percent': round(drop, 4), 'model_frame_age': int(value.frameAge)}
+    if self._models:
+      (fid, eof), previous = self._models[-1]
+      if fid < key[0] and key[1] - eof <= 500_000_000:
+        data.update(previous_model_frame_id=fid, previous_model_ms=previous['model_ms'],
+                    model_eof_interval_ms=round((key[1] - eof) / 1e6, 2))
+    self._models.append((key, data))
+    if self._pending_odometry and self._pending_odometry[0] == key:
+      self._pending_odometry[1].update(data)
+      self._pending_odometry = None
+
+  def _observe_can(self, source, mono, valid, **flags):
+    if mono <= 0:
+      return
+    previous = self._can_state.get(source)
+    if previous and mono <= previous[0]:
+      return
+    self._can_state[source] = (mono, flags)
+    fault = flags.get('timeout') or flags.get('can_valid') is False or flags.get('radar_can_error')
+    if fault and (not previous or previous[1] != flags or mono - previous[0] > 500_000_000):
+      self.can_faults.append(dict(source=source, mono_ns=int(mono), valid=bool(valid), **flags))
 
   def observe_health(self, service, mono, valid, value):
     """Optional telemetry only, never used for eligibility or control decisions."""
@@ -153,6 +188,9 @@ class ApplicationCache:
     elif service == 'carState':
       self.health['can'] = {'mono_ns': int(mono), 'valid': bool(valid),
                             'can_valid': bool(value.canValid), 'timeout': bool(value.canTimeout)}
+      self._observe_can('carState', mono, valid, can_valid=bool(value.canValid), timeout=bool(value.canTimeout))
+    elif service == 'radarState':
+      self._observe_can('radarState', mono, valid, radar_can_error=bool(value.radarErrors.canError))
     elif service in ('cameraOdometry', 'livePose'):
       # A bad estimate can recover before the next status poll. Keep the
       # observed flags, without attributing missing subscriber frames to a camera.
@@ -170,7 +208,20 @@ class ApplicationCache:
       flags = ('valid', 'inputs_ok', 'sensors_ok', 'posenet_ok')
       if not all(sample.get(k, True) for k in flags) and (
           not previous or any(previous.get(k) != sample.get(k) for k in flags) or mono - previous['mono_ns'] > 500_000_000):
-        self.pose_faults.append(dict(source=name, **sample))
+        fault = dict(source=name, **sample)
+        self.pose_faults.append(fault)
+        if name == 'odometry':
+          # modelV2 and cameraOdometry arrive on separate sockets in either
+          # order. Neither a nearby frame nor a reused frame ID is a match.
+          key = sample['frame_id'], int(value.timestampEof)
+          self._pending_odometry = None
+          for identity, data in reversed(self._models):
+            if identity == key:
+              fault.update(data)
+              break
+          else:
+            if key[1] > 0:
+              self._pending_odometry = (key, fault)
     elif service == 'onroadEvents':
       # Only schema enum names, never raw vehicle identifiers or HUD text.
       codes = []
@@ -235,6 +286,10 @@ class ApplicationCache:
               if 0 <= now_ns-item['mono_ns'] <= 600_000_000_000]
     if faults:
       result['recent_pose_faults'] = faults
+    can_faults = [dict(item, age_ms=round((now_ns-item['mono_ns'])/1e6, 1)) for item in self.can_faults
+                  if 0 <= now_ns-item['mono_ns'] <= 600_000_000_000]
+    if can_faults:
+      result['recent_can_faults'] = can_faults
     events = [dict(item, age_ms=round((now_ns-item['mono_ns'])/1e6, 1)) for item in self.event_faults
               if 0 <= now_ns-item['mono_ns'] <= 600_000_000_000]
     if events:

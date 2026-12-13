@@ -33,6 +33,13 @@ def poll_sources(ingress):
     if service == 'roadCameraState':
       compact = {'frameId': int(value.frameId), 'timestampEof': int(value.timestampEof), 'sensor': str(value.sensor)}
     elif service == 'modelV2':
+      # Reuse the existing non-conflating subscriber. Optional timing must
+      # never affect the exact-source cache or the observation lease.
+      if isinstance(getattr(ingress, 'application', None), ApplicationCache):
+        try:
+          ingress.application.observe_model(value, valid)
+        except Exception:
+          pass
       compact = {'frameId': int(value.frameId), 'timestampEof': int(value.timestampEof),
                  'position': {k: list(getattr(value.position, k)) for k in ('x', 'y', 'z')},
                  'track': value.sidevisionTrack.to_dict()}
@@ -62,7 +69,7 @@ async def refresh_sources(ingress, packet):
 async def collect(ingress):
   sm = None
   next_session_check = 0
-  health_services = ('carState', 'selfdriveState', 'onroadEvents', 'cameraOdometry', 'livePose')
+  health_services = ('carState', 'selfdriveState', 'onroadEvents', 'cameraOdometry', 'livePose', 'radarState')
   services = ('controlsState', 'longitudinalPlan', 'carControl', *health_services)
   while True:
     try:
@@ -367,7 +374,7 @@ def status_bytes(data):
     data['comma_status'] = health = dict(health)
   raw = json.dumps(data, separators=(',', ':')).encode()
   if len(raw) > 16384 and health:
-    for key in ('recent_pose_faults', 'recent_events', 'recent_handoffs'):
+    for key in ('recent_pose_faults', 'recent_can_faults', 'recent_events', 'recent_handoffs'):
       if key in health:
         health[key] = health[key][-2:]
     health['history_trimmed'] = True

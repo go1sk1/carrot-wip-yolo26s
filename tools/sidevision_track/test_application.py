@@ -272,7 +272,7 @@ def test_can_and_onroad_event_status_expires_without_affecting_control_snapshot(
   assert report['events']['codes'] == ['canError/immediateDisable'] and report['events']['fresh']
   assert not report['can']['fresh'] and report['can']['timeout']
   assert not cache.health_snapshot(3_000_000_000)['events']['fresh']
-  assert set(cache.health_snapshot(11_000_000_000)) == {'recent_events'}
+  assert set(cache.health_snapshot(11_000_000_000)) == {'recent_events', 'recent_can_faults'}
   assert cache.health_snapshot(601_000_000_000) == {}
   assert cache.snapshot(100) == orig
 
@@ -323,3 +323,51 @@ def test_fresh_frames_match_baseline_with_pedal_only_on_speed_axis():
     assert speed_result == old_lon.apply(native, model, cs, now, **kwargs)
     if cs.gasPressed:
       assert speed_result == (native, False)
+
+
+@pytest.mark.parametrize('model_first', [True, False])
+def test_invalid_odometry_only_joins_model_timing_on_exact_camera_identity(model_first):
+  cache = ApplicationCache()
+  before = cache.snapshot(BASE)
+  model = log.ModelDataV2.new_message(frameId=52809, timestampEof=BASE, frameDropPerc=0., modelExecutionTime=.068)
+  cache.observe_model(model, True)
+  model.frameId = 52811
+  model.timestampEof += 100_000_000
+  model.modelExecutionTime = .039
+  model.frameDropPerc = .495
+  odom = log.CameraOdometry.new_message(frameId=model.frameId, timestampEof=model.timestampEof)
+  if model_first:
+    cache.observe_model(model, True)
+  cache.observe_health('cameraOdometry', BASE+150_000_000, False, odom)
+  if not model_first:
+    cache.observe_model(model, True)
+  stamp = BASE+200_000_000
+  cache.observe_health('cameraOdometry', stamp, True, odom)
+  odom.timestampEof += 1
+  cache.observe_health('cameraOdometry', stamp+1, False, odom)
+  first, other = cache.health_snapshot(stamp+2)['recent_pose_faults']
+  assert not first['valid'] and first['model_valid'] and first['model_ms'] == 39
+  assert first['previous_model_frame_id'] == 52809 and first['previous_model_ms'] == 68
+  assert first['model_eof_interval_ms'] == 100 and first['model_drop_percent'] == .495
+  assert 'model_ms' not in other and 'model_ms' not in cache.health_snapshot(stamp+2)['odometry']
+  assert cache.snapshot(BASE) == before
+
+
+def test_transient_vehicle_and_radar_can_faults_do_not_merge_or_repeat():
+  cache = ApplicationCache()
+  vehicle_state = SimpleNamespace(canValid=False, canTimeout=False)
+  radar = log.RadarState.new_message()
+  radar.radarErrors.canError = True
+  for stamp in (BASE, BASE+10_000_000):
+    cache.observe_health('carState', stamp, False, vehicle_state)
+    cache.observe_health('radarState', stamp+1, False, radar)
+  radar.radarErrors.canError = False
+  vehicle_state.canValid = True
+  cache.observe_health('radarState', BASE+20_000_000, True, radar)
+  cache.observe_health('carState', BASE+20_000_000, True, vehicle_state)
+  data = cache.health_snapshot(BASE+30_000_000)
+  assert data['can']['can_valid']
+  car_fault, radar_fault = data['recent_can_faults']
+  assert car_fault['source'] == 'carState' and not car_fault['can_valid'] and not car_fault['timeout']
+  assert radar_fault['source'] == 'radarState' and radar_fault['radar_can_error']
+  assert 'recent_can_faults' not in cache.health_snapshot(BASE+601_000_000_000)
