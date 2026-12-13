@@ -36,7 +36,22 @@ def compare(rows, baseline, rules):
     return counts
 
 
-def fit(rows, baseline):
+def refinement_grid(baseline):
+    """Refine a prior tie rule without changing its aspect limits or score floor."""
+    if not baseline.get('vehicle_duplicate_filter') or 'car_truck_tie' not in baseline:
+        raise ValueError('Refinement requires an enabled prior car/truck tie rule')
+    prior = baseline['car_truck_tie']
+    validate_car_truck_tie(prior)
+    for step in (0, 8, 16):
+        width = prior['min_width'] - step
+        if width < 64:
+            continue
+        for gap in (prior['max_gap'], round(prior['max_gap'] + .01, 10)):
+            if gap <= .10:
+                yield dict(prior, min_width=width, max_gap=gap)
+
+
+def fit(rows, baseline, *, refine=False):
     training, check = [], []
     seen = set()
     for r in rows:
@@ -55,14 +70,17 @@ def fit(rows, baseline):
     # correct targets. Prefer narrower margins and stronger evidence on ties.
     grid = itertools.product((80, 96, 120, 128, 144, 160), (1.15, 1.2, 1.25), (1.4, 1.45, 1.5),
                              (.4, .42, .45), (.02, .04, .06, .08))
-    for width, low, high, score, gap in grid:
-        tie = dict(min_width=width, min_aspect=low, max_aspect=high, min_car_score=score, max_gap=gap)
+    candidates = (refinement_grid(baseline) if refine else
+                  (dict(min_width=w, min_aspect=lo, max_aspect=hi, min_car_score=s, max_gap=g)
+                   for w, lo, hi, s, g in grid))
+    for tie in candidates:
         validate_car_truck_tie(tie)
         candidate = dict(baseline, car_truck_tie=tie)
         stats = compare(training, baseline, candidate)
         if stats['regressed'] or not stats['corrected']:
             continue
-        key = (stats['corrected'], -gap, score, width, low, -high)
+        key = (stats['corrected'], -tie['max_gap'], tie['min_car_score'], tie['min_width'],
+               tie['min_aspect'], -tie['max_aspect'])
         if best is None or key > best[0]:
             best = key, candidate, stats
     if best is None:
@@ -79,9 +97,12 @@ def main():
     parser.add_argument('reviews', type=Path)
     parser.add_argument('prior_profile', type=Path)
     parser.add_argument('report', type=Path)
+    parser.add_argument('--refine', action='store_true',
+                        help='Try two smaller width steps and one gap step from an existing rule')
     args = parser.parse_args()
     from .profile import load_profile
-    result = fit(json.loads(args.reviews.read_text(encoding='utf-8')), load_profile(args.prior_profile)['rules'])
+    result = fit(json.loads(args.reviews.read_text(encoding='utf-8')), load_profile(args.prior_profile)['rules'],
+                 refine=args.refine)
     with args.report.open('x', encoding='utf-8') as out:
         json.dump(result, out, indent=2)
     if not result['passed']:

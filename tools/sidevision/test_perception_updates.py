@@ -97,6 +97,31 @@ class PerceptionTests(unittest.TestCase):
         rows[-1]['route']='0'
         with self.assertRaises(ValueError):fit(rows,baseline)
 
+    def test_refinement_only_searches_bounded_changes_from_previous_rules(self):
+        from .fit_vehicle_rules import fit, refinement_grid
+        prior = dict(min_width=144, min_aspect=1.15, max_aspect=1.45, min_car_score=.42, max_gap=.08)
+        rules = dict(self.profile['rules'], car_truck_tie=prior)
+        with self.assertRaises(ValueError):
+            list(refinement_grid(self.profile['rules']))
+        grid = list(refinement_grid(rules))
+        self.assertEqual(len(grid), 6)
+        self.assertEqual(grid[-1], dict(prior, min_width=128, max_gap=.09))
+        limit = dict(rules, car_truck_tie=dict(prior, min_width=64, max_gap=.1))
+        self.assertEqual(list(refinement_grid(limit)), [limit['car_truck_tie']])
+        rows = []
+        for i, (width, label) in enumerate([(140, 2), (129, 7), (141, 2), (132, 7)]):
+            box = [10, 10, 10 + width, 120]
+            rows.append(dict(sha='%064x' % i, route=str(i // 2), split='fit' if i < 2 else 'check',
+                             label=label, reviewed=True, box=box,
+                             det=[dict(class_id=7, confidence=.535, box=box),
+                                  dict(class_id=2, confidence=.45, box=box)]))
+        result = fit(rows, rules, refine=True)
+        self.assertTrue(result['passed'])
+        self.assertEqual(result['rules']['car_truck_tie'], dict(prior, min_width=136, max_gap=.09))
+        self.assertEqual(prior['min_width'], 144)
+        rows[-1]['box'][2] = 148
+        self.assertFalse(fit(rows, rules, refine=True)['passed'])
+
     def test_rule_stage_preserves_original_cooperative_bytes(self):
         config = self.root/'cooperative-config.json'
         raw = json.dumps(self.cooperative, indent=4).encode()
