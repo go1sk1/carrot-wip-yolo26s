@@ -62,7 +62,7 @@ def add_routes(app, bridge):
     if request.headers.get('X-Viewer-Display') == '1':
       # The live panel never consumes the diagnostics/receipt history.
       fields = ('supported', 'connected', 'paired', 'armed', 'manual_session', 'session_held',
-                'session_id', 'expires_in_s', 'error', 'automatic', 'strength', 'control_request',
+                'session_id', 'expires_in_s', 'error', 'automatic', 'strength', 'driver_turn', 'control_request',
                 'lateral_request', 'longitudinal_request', 'application')
       counts = recent_inputs(value, time.monotonic())
       value = {k: value[k] for k in fields if k in value}
@@ -79,6 +79,10 @@ def add_routes(app, bridge):
       if request.content_length is None or request.content_length > 256:
         raise ValueError('요청 크기가 올바르지 않습니다.')
       data = await asyncio.wait_for(request.json(), .5)
+      if (isinstance(data, dict) and set(data) == {'action', 'binding', 'expected', 'enabled'}
+          and data.get('action') == 'driver_turn' and type(data['expected']) is bool and type(data['enabled']) is bool):
+        result = await asyncio.wait_for(bridge.set_driver_turn(data['binding'], data['expected'], data['enabled']), 5.)
+        return web.json_response(result, headers={'Cache-Control': 'no-store'})
       if isinstance(data, dict) and set(data) == {'action', 'binding', 'expected', 'levels'} and data.get('action') == 'strength':
         result = await asyncio.wait_for(bridge.set_strength(data['binding'], data['expected'], data['levels']), 5.)
         return web.json_response(result, headers={'Cache-Control': 'no-store'})

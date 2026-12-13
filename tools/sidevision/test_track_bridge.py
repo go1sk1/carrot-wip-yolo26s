@@ -120,6 +120,51 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         b.delivery_history[-1]['session_id'] = 'changed'
         self.assertIsNone(b.replacement_sample('s',6,600_000_000,10.,75.))
 
+    async def test_driver_turn_checkbox_is_bound_and_uses_verified_readback(self):
+        b=self.bridge
+        b.pending_disarm=False
+        self.assertIsNone(b.status()['driver_turn'])
+        b.remote.update(armed=True,session_id='same',driver_turn=dict(version=1,enabled=True,editable=True))
+        state=b.status()['driver_turn']
+        self.assertTrue(state['enabled'] and state['editable'])
+        b.remote_command=AsyncMock(return_value={'enabled':False})
+        b.request=AsyncMock(return_value=dict(b.remote,driver_turn=dict(version=1,enabled=False,editable=True)))
+        status=await b.set_driver_turn(state['binding'],True,False)
+        b.remote_command.assert_awaited_once_with('driver_turn',expected=True,enabled=False)
+        b.request.assert_awaited_once_with('/api/sidevision/track/status')
+        self.assertFalse(status['driver_turn']['enabled'])
+        self.assertTrue(status['armed'])
+        self.assertEqual(status['session_id'],'same')
+        with self.assertRaises(ValueError):
+            await b.set_driver_turn(state['binding'],True,False)
+        b.remote_command.assert_awaited_once()
+
+    async def test_driver_turn_checkbox_stale_wrong_peer_malformed_and_unconfirmed(self):
+        b=self.bridge
+        b.pending_disarm=False
+        b.remote.update(driver_turn=dict(version=1,enabled=True,editable=True))
+        binding=b.driver_turn_status()['binding']
+        b.remote_command=AsyncMock(return_value={'enabled':False})
+        for values in [('different',True,False),(binding,1,False),(binding,True,0),(binding,True,True)]:
+            with self.assertRaises(ValueError):
+                await b.set_driver_turn(*values)
+        for field,value in [('enabled',1),('version',True),('editable',False)]:
+            data=b.remote['driver_turn']
+            old,data[field]=data[field],value
+            with self.assertRaises(ValueError):
+                await b.set_driver_turn(binding,True,False)
+            data[field]=old
+        b.remote_at=time.monotonic()-2
+        self.assertIsNone(b.driver_turn_status())
+        with self.assertRaises(ValueError):
+            await b.set_driver_turn(binding,True,False)
+        b.remote_command.assert_not_awaited()
+        b.remote_at=time.monotonic()
+        b.request=AsyncMock(return_value=dict(b.remote))
+        with self.assertRaises(ValueError):
+            await b.set_driver_turn(binding,True,False)
+        self.assertTrue(b.driver_turn_status()['enabled'])
+
     async def test_strength_end_to_end_readback_history_and_session_without_rearming(self):
         b=self.bridge
         basic=dict(steering=0,curve=0,cutin=0)
@@ -631,6 +676,25 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
         for data in ({'action':'exec'}, {'action':'arm','seconds':3600}, {'action':'pair','token':'injected'}):
             response = await self.client.post('/api/track', json=data, headers={'Origin':self.origin})
             self.assertEqual(response.status, 400)
+        self.backend.command.assert_not_awaited()
+
+    async def test_driver_turn_route_exact_checkbox_and_same_origin(self):
+        choice=dict(binding='b'*16,enabled=False,editable=True)
+        self.backend.set_driver_turn=AsyncMock(return_value={'driver_turn':choice})
+        payload=dict(action='driver_turn',binding=choice['binding'],expected=True,enabled=False)
+        async def send(data,origin):
+            return await self.client.post('/api/track',json=data,headers={'Origin':origin})
+        self.assertEqual((await send(payload,'http://other.invalid')).status,403)
+        for invalid in (dict(payload,extra=True),dict(payload,enabled=0),dict(payload,expected='on')):
+            self.assertEqual((await send(invalid,self.origin)).status,400)
+        self.backend.set_driver_turn.assert_not_awaited()
+        result=await send(payload,self.origin)
+        self.assertEqual(result.status,200)
+        self.assertEqual((await result.json())['driver_turn'],choice)
+        self.backend.set_driver_turn.assert_awaited_once_with(choice['binding'],True,False)
+        self.backend.status=lambda:{'driver_turn':choice}
+        result=await self.client.get('/api/track',headers={'X-Viewer-Display':'1'})
+        self.assertEqual((await result.json())['driver_turn'],choice)
         self.backend.command.assert_not_awaited()
 
     async def test_strength_route_needs_exact_keys_and_same_origin(self):

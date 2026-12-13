@@ -677,6 +677,8 @@ class TrackBridge:
           'stationary_vehicle_required': '차량을 완전히 정차하고 가속페달에서 발을 뗀 뒤 다시 시도하세요.',
           'disengaged_controls_required': '주행보조를 해제한 뒤 다시 시도하세요.',
           'park_required': 'P단에 놓고 완전히 정차한 뒤 주행보조를 해제해 주세요.',
+          'driver_turn_changed': '다른 화면에서 사거리 회전 보정을 변경했습니다. 최신 설정을 확인해 주세요.',
+          'invalid_driver_turn': '사거리 회전 보정 설정을 확인해 주세요.',
           'strength_changed': '다른 화면에서 강도가 변경됐습니다. 최신 설정을 확인해 주세요.',
           'invalid_strength': '강도를 읽을 수 없습니다. 기본값을 복원한 뒤 저장해 주세요.',
         }
@@ -714,6 +716,34 @@ class TrackBridge:
   def armed(self):
     # The camera and early-result paths need no deep copy of controller telemetry.
     return not self.pending_disarm and self.paired() and self.remote.get('armed') is True
+
+  def driver_turn_status(self):
+    data = self.remote.get('driver_turn')
+    if (not self.paired() or self.held_session or not isinstance(data, dict) or type(data.get('version')) is not int
+        or data['version'] != 1 or type(data.get('enabled')) is not bool):
+      return None
+    return dict(enabled=data['enabled'], binding=self.remote['config_id'][:16],
+                editable=data.get('editable') is True and not self.pending_disarm)
+
+  async def set_driver_turn(self, binding, expected, enabled):
+    if type(expected) is not bool or type(enabled) is not bool or expected == enabled:
+      raise ValueError('사거리 회전 보정 설정을 확인해 주세요.')
+    async with self.command_lock:
+      state = self.driver_turn_status()
+      if not state or not state['editable']:
+        raise ValueError('콤마 연결 후 오프로드 또는 P단 정차 및 주행보조 해제 상태를 확인해 주세요.')
+      if state['binding'] != binding or state['enabled'] != expected:
+        raise ValueError('연결 또는 사거리 회전 보정 설정이 변경됐습니다. 최신 설정을 확인해 주세요.')
+      # A preference change never pairs, starts or stops a session.
+      result = await self.remote_command('driver_turn', expected=expected, enabled=enabled)
+      if result.get('enabled') is not enabled:
+        raise ValueError('콤마의 사거리 회전 보정 저장 응답을 확인할 수 없습니다.')
+      self.remote = await self.request('/api/sidevision/track/status')
+      self.remote_at = time.monotonic()
+      confirmed = self.driver_turn_status()
+      if not confirmed or confirmed['binding'] != binding or confirmed['enabled'] != enabled:
+        raise ValueError('저장한 사거리 회전 보정과 콤마 상태가 일치하지 않습니다. 다시 확인해 주세요.')
+      return self.status()
 
   def strength_status(self):
     data = self.remote.get('strength')
@@ -1491,7 +1521,7 @@ class TrackBridge:
       latest_request=self.remote.get('latest_request') if paired else None,
       ingress_reason=self.remote.get('reason') if paired else None,
       automatic=dict(enabled=self.auto_policy['enabled'], **automatic),
-      strength=self.strength_status(),
+      strength=self.strength_status(), driver_turn=self.driver_turn_status(),
       application=application,
       transport='websocket' if self.stream and self.stream_epoch == self.stream_session() else 'http',
       stream_failures=self.stream_failures, pending_receipts=len(self.pending_acks), last_failure=self.last_failure,

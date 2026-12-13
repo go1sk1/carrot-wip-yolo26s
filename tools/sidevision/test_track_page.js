@@ -7,7 +7,7 @@ for(const [,id] of html.matchAll(/id="([^"]+)"/g)){
   classList:{toggle(){},contains(){return false}},addEventListener(k,f){this.listeners[k]=f},setAttribute(key,v){this[key]=v},getContext(){return paint},
   replaceChildren(){},focus(){},querySelectorAll(){return[]},getClientRects(){return[{}]}});
 }
-let disconnected=false;
+let disconnected=false,ignoreDriverTurn=false;
 let track={supported:true,connected:true,paired:false,armed:false,error:'',expires_in_s:0,control_request:false};
 let update={installed:version,available:false};
 const ctx={document:{getElementById:id=>{assert(elements.has(id),id);return elements.get(id)},createElement:()=>({}),addEventListener(){}},
@@ -24,6 +24,7 @@ const ctx={document:{getElementById:id=>{assert(elements.has(id),id);return elem
    if(data.action==='pair')track={...track,paired:true,armed:false};
    if(data.action==='arm')track={...track,armed:true,manual_session:true,expires_in_s:null};
    if(data.action==='disarm')track={...track,armed:false,control_request:false};
+   if(data.action==='driver_turn'&&!ignoreDriverTurn)track={...track,driver_turn:{...track.driver_turn,enabled:data.enabled}};
    if(data.action==='strength')track={...track,strength:{...track.strength,saved:data.levels}};
   }
   const data=url==='/api/track'?track:url==='/api/update'?update:url==='/api/cutin-observer'?{enabled:false}:{};
@@ -133,6 +134,24 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id),check=s=>checks.push(
  assert(e('strengthSave').disabled);assert.match(e('strengthFeedback').textContent,/최신값/);
  track.strength=null;await run('trackStatus()');assert(e('strength-steering-2').disabled);
  check('verified parked edit, explicit restore, conflict refresh and legacy peer lock');
+ const box=e('driverTurn'),change=async on=>{box.checked=on;await box.listeners.change()};
+ assert(box.disabled&&box.indeterminate);
+ const beforeToggle=posts.length;
+ track={...track,paired:true,connected:true,session_held:false,driver_turn:{binding,editable:true,enabled:true}};
+ await run('trackStatus()');assert(box.checked&&!box.disabled&&!box.indeterminate);
+ await change(false);assert(!box.checked&&!box.disabled);
+ assert.deepEqual(posts.at(-1).data,{action:'driver_turn',binding,expected:true,enabled:false});
+ await run('trackStatus()');assert(!box.checked);assert.match(e('driverTurnStatus').textContent,/꺼짐/);
+ track.driver_turn.editable=false;await run('trackStatus()');assert(box.disabled);
+ await change(true);assert(!box.checked);assert.equal(posts.length,beforeToggle+1);
+ track.driver_turn.editable=true;await run('trackStatus()');ignoreDriverTurn=true;
+ await change(true);assert(!box.checked);assert.match(e('driverTurnStatus').textContent,/실패/);
+ ignoreDriverTurn=false;await change(true);assert(box.checked);assert.match(e('driverTurnStatus').textContent,/켜짐/);
+ assert.equal(posts.length,beforeToggle+3);
+ assert(posts.slice(beforeToggle).every(p=>p.data.action==='driver_turn'));
+ track.connected=false;await run('trackStatus()');assert(box.disabled&&box.indeterminate);
+ check('driver turn checkbox defaults on, confirms both directions and cannot change session state');
+
  update={installed:version,available:false,last_result:{state:'complete',version,time:200},
   operation:{action:'update',state:'failed',time:100,error_code:'verification_failed',error:'old verification failure'},
   check:{checked_at:100,error:'old verification failure'}};
