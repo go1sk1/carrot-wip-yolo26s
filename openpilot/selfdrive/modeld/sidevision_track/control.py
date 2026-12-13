@@ -32,6 +32,7 @@ class LateralAssist:
     self.delta = 0.
     self.application = ApplicationMetrics('lateral')
     self.standalone_veto_ns = 0
+    self.driver_turn_veto_ns = 0
     self.previous_steering = None
 
   def standalone_active(self, sm, cs, cc, model, now_ns, *, enabled, healthy):
@@ -63,16 +64,24 @@ class LateralAssist:
     self.previous_steering = None
     delta = after - before
     track = model.sidevisionTrack
-    if not track.standaloneLateral and self.delta * delta > 0. and abs(delta) > 1e-15 and track.sessionId:
+    if (not track.standaloneLateral and not getattr(track, 'driverTurnDirection', 0)
+        and self.delta * delta > 0. and abs(delta) > 1e-15 and track.sessionId):
       expiry = min(track.validUntilNs, track.guidanceExpiryNs or track.validUntilNs)
       self.previous_steering = SteeringSample(track.sessionId, now_ns, expiry, before, delta)
 
   def apply(self, native, model, cs, now_ns, *, active, healthy, dt, brake_lateral=False):
     track = model.sidevisionTrack
+    driver_turn = getattr(track, 'driverTurnDirection', 0)
     if (not allowed(model, cs, now_ns, steering=True, active=active, healthy=healthy, brake_lateral=brake_lateral) or not track.lateralActive
         or not finite(native) or not finite(model.action.desiredCurvature) or not finite(track.curvatureDelta)
         or turn_block_reason(model, cs, now_ns, native, steering=True)
         or not 0 < dt <= .1 or native * model.action.desiredCurvature <= 0):
+      if driver_turn:
+        # Even a brief intervention between model updates revokes this frame.
+        self.driver_turn_veto_ns = max(self.driver_turn_veto_ns, now_ns)
+      self.delta = 0.
+      return native
+    if driver_turn and track.sourceTimestampNs <= self.driver_turn_veto_ns:
       self.delta = 0.
       return native
     speed = max(2.5, cs.vEgo)

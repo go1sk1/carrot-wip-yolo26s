@@ -26,6 +26,7 @@ class TrackHook:
     now_ns = clock_ns() if live_clock else now_ns
     decision, expiry, session_id = Decision(reason='not_configured'), 0, ''
     guidance_expiry = 0
+    driver_direction = driver_press = 0
     standalone = False
     strength = DEFAULTS
     missing_reason = 'not_configured'
@@ -77,6 +78,8 @@ class TrackHook:
         elif abs(decision.curvature_delta) > abs(previous.delta):
           decision.curvature_delta = previous.delta
       guidance_expiry = guidance.expires_ns or 0
+      if guidance.mode == 'driver':
+        driver_direction, driver_press = guidance.direction, guidance.driver_press
       # A confirmation is state too. Discard it on replacement or revocation,
       # even on a tick that would not itself request a correction.
       if expiry > now_ns:
@@ -92,7 +95,7 @@ class TrackHook:
       decision = Decision(reason=missing_reason if isinstance(exc, FileNotFoundError) else str(exc)[:100])
     self.standalone = standalone
     self.previous_steering = None
-    if decision.curvature_delta and not standalone:
+    if decision.curvature_delta and not standalone and not driver_direction:
       self.previous_steering = SteeringSample(session_id, now_ns, min(expiry, guidance_expiry or expiry),
                                               model.action.desiredCurvature, decision.curvature_delta)
     track = model.sidevisionTrack
@@ -109,5 +112,7 @@ class TrackHook:
     track.reason = decision.reason
     track.lateralReason = decision.lateral_reason
     track.guidanceExpiryNs = guidance_expiry
+    track.driverTurnDirection = driver_direction if track.lateralActive else 0
+    track.driverTurnPress = driver_press if track.lateralActive else 0
     track.steeringSpeedLimited = decision.steering_speed_limited
     track.curveSpeedActive = decision.curve_speed_active

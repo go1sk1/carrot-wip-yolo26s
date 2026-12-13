@@ -182,7 +182,10 @@ class TrackPolicy:
       decision.steering_speed_limited = self.steering.speed_limited
       # Guided turns need confirmed geometry, not a nonzero steering correction.
       # When steering is active, use the same speed-bounded curvature request.
-      if context['longitudinal_active'] and abs(base) >= .003 and (decision.curvature_delta or self.steering.guided_turn_confirmed):
+      # A driver-selected turn has lateral authority only. Cut-in tracking stays independent.
+      guidance = context.get('guidance')
+      if (context['longitudinal_active'] and (guidance is None or guidance.mode != 'driver')
+          and abs(base) >= .003 and (decision.curvature_delta or self.steering.guided_turn_confirmed)):
         decision.acceleration_limit = curve_acceleration_limit(context['speed'], base+decision.curvature_delta)
         decision.curve_speed_active = decision.acceleration_limit is not None
         if decision.curve_speed_active:

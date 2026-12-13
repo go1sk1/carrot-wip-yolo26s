@@ -108,7 +108,7 @@ def _single_boundary(geometry, masks, path, sections, side, lookahead, source_y,
   return Estimate(side+'_edge' if edge else side, 4*slope, lookahead, near, source_y, distances), ''
 
 
-def _measure(geometry, masks, packet, context, direction):
+def _measure(geometry, masks, packet, context, direction, *, driver_turn=False):
   path, speed = packet['path'], context['speed']
   # Shorten the preview on tight arcs so the inside stripe stays in view.
   # Aim at most half a radian into the bend, while keeping the main near slice
@@ -137,7 +137,7 @@ def _measure(geometry, masks, packet, context, direction):
   single = left != right
   if not single and any(s.open_pavement for s in sections):
     return None, 'ambiguous_visual_path'
-  if single or unmarked:
+  if single or unmarked or driver_turn:
     if speed <= 0.:
       return None, 'turn_steering_speed'
     # A detection can veto weak geometry. It never chooses a steering direction.
@@ -209,7 +209,7 @@ class SteeringEvidence:
       self.reset()
       self.key = key
     if observation is not None:
-      estimate, reason = _measure(*observation, context, direction)
+      estimate, reason = _measure(*observation, context, direction, driver_turn=guidance.mode == 'driver')
       if estimate is None:
         self.reset(reason)
         return 0., self.reason
@@ -241,7 +241,7 @@ class SteeringEvidence:
     self.guided_turn_confirmed = bool(guidance.direction) and self.count >= required
     # An inferred path sign alone cannot lift the unguided single-line cap.
     # A validated ATC/NOO turn keeps its evidence across speed changes.
-    self.speed_limited = single and not guidance.direction
+    self.speed_limited = guidance.mode == 'driver' or (single and not guidance.direction)
     if self.speed_limited and not turn_steering_speed_ok(speed):
       self.reset('turn_steering_speed')
       return 0., self.reason
@@ -255,7 +255,8 @@ class SteeringEvidence:
 
     # Two-sided corrections can soften an excessive turn as well as tighten it.
     # No source can reverse the selected native turn, even on a sign conflict.
-    gain = .15 if unmarked else .20 if single else .35 if direction else .25
+    guided_gain = direction and guidance.mode != 'driver'
+    gain = .15 if unmarked else .20 if single else .35 if guided_gain else .25
     limit = curvature_delta_limit(speed, base)
     delta = gain * 2 * max(-.35, min(.35, estimate.offset)) / estimate.lookahead**2
     mode = 'noo' if guidance.mode == 'noo_straight' else guidance.mode

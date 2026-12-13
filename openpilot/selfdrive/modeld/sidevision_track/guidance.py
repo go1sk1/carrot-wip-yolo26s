@@ -6,6 +6,8 @@ import time
 from openpilot.selfdrive.navigation.context import INSTRUCTION_MAX_AGE, ROUTE_MAX_AGE, instruction_matches_route
 from openpilot.selfdrive.navigation.helpers import VALHALLA_COMMAND_COUNT, valhalla_type
 
+from .runtime import driver_turn_angle, driver_turn_press
+
 # The model's device frame is forward, right, down. Positive y and curvature turn right.
 ATC_TURNS = {'turn left': -1, 'turn right': 1}
 DESIRES = {'turnLeft': -1, 'turnRight': 1}
@@ -21,6 +23,7 @@ class Guidance:
   blocked: str = ''
   # A refreshed heartbeat on the same route must not restart visual confirmation.
   expires_ns: int | None = field(default=None, compare=False)
+  driver_press: int | None = None
 
 
 def _navigation(sm, runner, inputs, map_input, now_ns):
@@ -69,6 +72,32 @@ def _navigation(sm, runner, inputs, map_input, now_ns):
   return Guidance('noo' if command != 8 else 'noo_straight', NAV_TURNS.get(command, 0), route_id, expires_ns=expiry)
 
 
+def _driver_turn(sm, meta, direction, now_ns, atc_active):
+  # BlinkerLatchedTurn controls *classification* in DesireHelper. Never create
+  # a desire here, even if the stalk is latched and the road looks curved.
+  atc = sm['carrotMan'] if 'carrotMan' in sm.valid else None
+  if (atc_active or atc is None or atc.atcType != 'none' or atc.xTurnInfo not in (-1, 0)
+      or str(meta.laneChangeState) != 'off' or str(meta.laneChangeBlinkerHold) != 'none'
+      or str(meta.autoTurnSignal) != 'none' or str(meta.autoTurnSignalDirection) != 'none'
+      or meta.autoTurnSignalRequestId or meta.assistantLaneSignalId or meta.indicatorIsolationMask):
+    return Guidance(blocked='other_maneuver')
+  deadlines = []
+  for service, limit in (('carState', 100_000_000), ('livePose', 200_000_000), ('carrotMan', 350_000_000)):
+    stamp = sm.logMonoTime[service]
+    if not (sm.valid[service] and sm.alive[service] and 0 < stamp <= now_ns < stamp + limit):
+      return Guidance(blocked='driver_turn_stale')
+    deadlines.append(stamp + limit)
+  press = driver_turn_press(sm['carState'], direction)
+  if press is None:
+    return Guidance(blocked='driver_turn_unconfirmed')
+  pose = sm['livePose']
+  yaw = pose.angularVelocityDevice
+  if not (pose.inputsOK and pose.sensorsOK and pose.posenetOK and yaw.valid and math.isfinite(yaw.z)
+          and yaw.z * direction >= math.radians(3) and driver_turn_angle(sm['carState'], direction)):
+    return Guidance(blocked='driver_turn_motion_unconfirmed')
+  return Guidance('driver', direction, expires_ns=min(deadlines), driver_press=press)
+
+
 def resolve_guidance(sm, meta, now_ns, *, runner=None, inputs=None, map_input=None, atc_active=False):
   """Invalid guidance suppresses lateral refinements without disturbing cut-in tracking."""
   try:
@@ -95,6 +124,8 @@ def resolve_guidance(sm, meta, now_ns, *, runner=None, inputs=None, map_input=No
       if nav.expires_ns is not None:
         deadline = min(deadline, nav.expires_ns)
       nav = Guidance('atc_noo' if nav.direction else 'atc', turn, nav.route_id, expires_ns=deadline)
+    elif desired and nav.mode == 'native':
+      return _driver_turn(sm, meta, desired, now_ns, atc_active)
     if ((nav.mode == 'noo_straight' and desired) or (desired and nav.direction and desired != nav.direction) or
         (cs.leftBlinker and nav.direction >= 0) or (cs.rightBlinker and nav.direction <= 0)):
       return Guidance(blocked='turn_direction_conflict')

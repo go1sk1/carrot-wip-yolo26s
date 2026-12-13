@@ -117,6 +117,23 @@ def sample(setup, i, *, sign=-1, mode='atc', kind='left', drift=None, curve=None
     sm['onroadEvents'] = [log.OnroadEvent.new_message(name='pedalPressed', userDisable=True, noEntry=True)]
     opts['always_lateral'] = True
   direction = 'left' if sign < 0 else 'right'
+  if mode == 'driver':
+    cs = sm['carState']
+    cs.canValid = True
+    cs.leftBlinker, cs.rightBlinker = sign < 0, sign > 0
+    cs.turnSignalDriverValid = True
+    cs.turnSignalDriverDirection = 1 if sign < 0 else 2
+    cs.blinkerLever = 2
+    cs.steeringAngleDeg = -sign * 45.
+    sm['livePose'] = log.LivePose.new_message(inputsOK=True, sensorsOK=True, posenetOK=True,
+                                             angularVelocityDevice={'z': sign*.12, 'valid': True})
+    sm.valid['livePose'] = sm.alive['livePose'] = True
+    sm.logMonoTime['livePose'] = now-50_000_000
+    cs.leftBlinkerStalkCount, cs.rightBlinkerStalkCount = 255, 0
+    model.meta.desire = 'turnLeft' if sign < 0 else 'turnRight'
+    sm['carrotMan'] = NS(atcType='none', xTurnInfo=-1)
+    sm.valid['carrotMan'] = sm.alive['carrotMan'] = True
+    sm.logMonoTime['carrotMan'] = now-50_000_000
   if 'atc' in mode:
     model.meta.desire = 'turnLeft' if sign < 0 else 'turnRight'
     sm['carrotMan'] = NS(atcType='turn '+direction, xTurnInfo=1 if sign < 0 else 2, xDistToTurn=5.)

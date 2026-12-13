@@ -228,8 +228,26 @@ def driver_override(cs, *, steering, brake_lateral=False):
 
 
 def turn_steering_speed_ok(speed):
-  """Only applies to a single line without validated turn guidance."""
+  """Speed cap for unguided single lines and driver-selected turns."""
   return 0. < speed <= UNGUIDED_LINE_MAX_SPEED
+
+
+def driver_turn_press(cs, direction):
+  """A lamp or a one-touch pulse cannot substitute for a held physical lever."""
+  if (direction not in (-1, 1) or not cs.turnSignalDriverValid or cs.blinkerLever != 2 or cs.autoTurnSignalDirection
+      or cs.turnSignalDriverDirection != (1 if direction < 0 else 2)
+      or cs.leftBlinker != (direction < 0) or cs.rightBlinker != (direction > 0)
+      or not cs.canValid or cs.canTimeout or cs.vehicleSensorsInvalid or cs.standstill or str(cs.gearShifter) != 'drive'
+      or cs.steerFaultTemporary or cs.steerFaultPermanent or cs.stockAeb or cs.espActive or cs.parkingBrake or cs.brakeHoldActive
+      or cs.brakePressed or cs.regenBraking or cs.gasPressed or cs.steeringPressed or not turn_steering_speed_ok(cs.vEgo)):
+    return None
+  return cs.leftBlinkerStalkCount if direction < 0 else cs.rightBlinkerStalkCount
+
+
+def driver_turn_angle(cs, direction):
+  # Steering wheel angle is positive left. A lane drift / nearly straight
+  # approach must not qualify solely because the model predicts a corner.
+  return finite(cs.steeringAngleDeg) and -cs.steeringAngleDeg * direction > 15.
 
 
 def curvature_delta_limit(speed, curvature):
@@ -254,6 +272,10 @@ def turn_block_reason(model, cs, now_ns, curvature, *, steering):
     return 'turn_steering_speed'
   if track.guidanceExpiryNs and now_ns >= track.guidanceExpiryNs:
     return 'guidance_expired'
+  direction = getattr(track, 'driverTurnDirection', 0)
+  if direction and (not steering or not track.guidanceExpiryNs or curvature * direction <= 0.
+                    or not driver_turn_angle(cs, direction) or driver_turn_press(cs, direction) != track.driverTurnPress):
+    return 'driver_turn_released'
   if (str(model.meta.laneChangeState) != 'off' or (cs.leftBlinker and curvature >= 0)
       or (cs.rightBlinker and curvature <= 0)):
     return 'maneuver_conflict'
