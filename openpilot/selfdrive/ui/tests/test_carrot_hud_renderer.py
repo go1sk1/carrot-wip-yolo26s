@@ -649,7 +649,7 @@ def test_vehicle_navigation_profile_does_not_force_speed_with_cruise_off(hud_mod
   assert not override.force_persist
 
 
-@pytest.mark.parametrize("desired_source", ["hda", "hda_curve", "hda_ramp", "vturn"])
+@pytest.mark.parametrize("desired_source", ["hda", "hda_curve", "hda_ramp", "vturn", "vturn:v"])
 @pytest.mark.parametrize(
   ("curve_speed_kph", "is_ramp", "is_metric", "jtype", "jside", "jdist", "expected_label", "expected_text", "expected_badge"),
   (
@@ -698,19 +698,27 @@ def test_conditional_curve_ramp_and_junction_hud_draws(
 
   preview_draws = [args for args in draws if args[1] == 485]
   override_draws = [args for args in draws if args[1] == 390 and args[2] in (555, 500)]
-  curve_source = desired_source in ("hda_curve", "hda_ramp", "vturn")
-  if curve_source:
-    # Curve-family overrides always render in the right-hand curve slot (one number, fixed position), never at x=390.
-    assert not any(args[0] in ("curve", "ramp", "vturn") for args in override_draws)
-    assert len([args for args in preview_draws if args[2] == 555]) == 1
-    assert any(args[0] in ("curve", "ramp", "vturn") and args[2] == 504 for args in preview_draws)
-  elif expected_text is None:
+  speed = "70" if is_metric else "43"
+  if desired_source in ("hda_curve", "hda_ramp"):
+    assert override_draws == []
+    expected_text = speed
+    expected_label = desired_source.removeprefix("hda_")
+  else:
+    if desired_source == "hda":
+      label, color = "cam", module.COLORS.VEHICLE_NAVI_LAVENDER
+    else:
+      label, color = "vturn", module.COLORS.ORANGE_230
+      # Keep a single turn speed even when a navigation preview is available.
+      expected_text = None
+    assert override_draws == [(speed, 390, 555, 50, color), (label, 390, 500, 30, color)]
+
+  if expected_text is None:
     assert preview_draws == []
   else:
-    speed_draw = next(args for args in preview_draws if args[0] == expected_text)
-    label_draw = next(args for args in preview_draws if args[0] == expected_label)
-    assert speed_draw[2:5] == (555, 44, module.COLORS.VEHICLE_NAVI_LAVENDER)
-    assert label_draw[2:5] == (504, 26, module.COLORS.VEHICLE_NAVI_LAVENDER)
+    assert preview_draws == [
+      (expected_text, 485, 555, 44, module.COLORS.VEHICLE_NAVI_LAVENDER),
+      (expected_label, 485, 504, 26, module.COLORS.VEHICLE_NAVI_LAVENDER),
+    ]
 
   if expected_badge is None:
     assert not any("FORK" in args[0] or "MERGE" in args[0] for args in draws)
