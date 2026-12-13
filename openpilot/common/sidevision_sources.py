@@ -24,5 +24,10 @@ class SourceReader:
           yield service, int(message.logMonoTime), bool(message.valid), getattr(message, service)
 
   def close(self):
-    for socket in self.sockets.values():
-      socket.close()
+    # msgq.ipc_pyx.SubSocket releases its native handle in __dealloc__.
+    # Drop ownership even when a transport has no explicit close method.
+    sockets, self.sockets = self.sockets, {}
+    for socket in sockets.values():
+      close = getattr(socket, 'close', None)
+      if callable(close):
+        close()

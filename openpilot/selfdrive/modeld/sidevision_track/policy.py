@@ -109,11 +109,20 @@ class TrackPolicy:
     def reject(reason):
       return Decision(reason=reason)
     try:
-      if (not context['valid'] or not context['engaged'] or context['override']
-          or context['gear'] not in ('drive', 'low', 'sport', 'eco') or not finite(context['speed'])
-          or context['speed'] < 0.):
+      gate = ''
+      if not context['valid']:
+        gate = 'model_or_source_invalid'
+      elif not context['engaged']:
+        gate = 'selfdrive_inactive'
+      elif context['override']:
+        gate = 'driver_override'
+      elif context['gear'] not in ('drive', 'low', 'sport', 'eco'):
+        gate = 'gear_not_forward'
+      elif not finite(context['speed']) or context['speed'] < 0.:
+        gate = 'invalid_vehicle_speed'
+      if gate:
         self.reset()
-        return reject('driver_or_vehicle_gate')
+        return reject(gate)
       if packet['schema'] != SCHEMA or packet['simulation'] is not False:
         raise ValueError('invalid_observation_schema')
       stamp, fid, received = packet['timestamp_ns'], packet['source_frame_id'], packet['received_ns']

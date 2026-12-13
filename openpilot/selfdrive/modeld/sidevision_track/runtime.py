@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import struct
 import time
@@ -153,6 +154,47 @@ class SourceCache:
   def __init__(self):
     self.cameras, self.models = OrderedDict(), OrderedDict()
     self.calibration = []
+    self.decision_session = None
+    self.last_decision_ns = 0
+    self.decisions = {}
+
+  def _observe_decision(self, track, valid):
+    # Count the local model stream, not HTTP polls or accepted packets.
+    # Status only. The camera binding below never consumes this summary.
+    session = track.get('sessionId')
+    stamp = track.get('decisionMonoTime')
+    if not session or type(stamp) is not int or stamp <= self.last_decision_ns:
+      return
+    if session != self.decision_session:
+      self.decision_session = session
+      self.decisions = {'samples': 0, 'lateral_requests': 0, 'longitudinal_requests': 0, 'reasons': {}}
+    self.last_decision_ns = stamp
+    counts = self.decisions
+    counts['samples'] += 1
+    lat, lon = valid and track.get('lateralActive') is True, valid and track.get('longitudinalActive') is True
+    counts['lateral_requests'] += int(lat)
+    counts['longitudinal_requests'] += int(lon)
+    reason = track.get('reason')
+    if not valid:
+      reason = 'model_invalid'
+    elif lat and lon:
+      reason = 'both_requested'
+    elif lat:
+      reason = 'lateral_request'
+    elif lon:
+      reason = 'longitudinal_request'
+    elif reason == 'observing':
+      reason = track.get('lateralReason') or reason
+    reasons = counts['reasons']
+    if (not isinstance(reason, str) or not re.fullmatch('[a-z0-9_]{1,48}', reason)
+        or (reason not in reasons and len(reasons) >= 16)):
+      reason = 'other'
+    reasons[reason] = reasons.get(reason, 0) + 1
+
+  def decision_summary(self, session):
+    if session and session == self.decision_session:
+      return dict(self.decisions, reasons=dict(self.decisions['reasons']))
+    return None
 
   def add(self, service, mono_ns, valid, value):
     row = {'mono_ns': mono_ns, 'valid': valid, 'value': value}
@@ -160,6 +202,8 @@ class SourceCache:
       self.calibration.append(row)
       self.calibration = self.calibration[-8:]
       return
+    if service == 'modelV2' and isinstance(value.get('track'), dict):
+      self._observe_decision(value['track'], valid)
     target = self.cameras if service == 'roadCameraState' else self.models
     target[value['frameId']] = row
     target.move_to_end(value['frameId'])

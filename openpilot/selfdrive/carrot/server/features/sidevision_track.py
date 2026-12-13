@@ -411,6 +411,9 @@ async def status_data(ingress, device, route):
       result['source_age_ms'] = (now_ns-observation['timestamp_ns'])/1e6
     except (OSError, ValueError, KeyError, TypeError):
       pass
+    summary = ingress.cache.decision_summary(arm['epoch'])
+    if summary:
+      result['application']['model_decisions'] = summary
     newest = next(reversed(ingress.cache.models.values()), None)
     if newest and newest['valid'] and 0 <= now_ns-newest['mono_ns'] <= 200_000_000:
       track = newest['value'].get('track', {})

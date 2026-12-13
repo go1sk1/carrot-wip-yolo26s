@@ -2,6 +2,7 @@
 import asyncio
 from collections import deque
 import importlib.util
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -82,6 +83,21 @@ def test_reader_bounds_each_drain_and_discards_old_publications():
   assert len(list(reader.drain(BASE-1))) == 2*(150-2*reader.MAX_BATCH)
   reader.close()
   assert set(messages.closed) == set(SOURCE_SERVICES)
+  reader.close()
+  assert len(messages.closed) == len(SOURCE_SERVICES)
+
+
+def test_reader_releases_native_subscriptions_without_close_on_repeated_route_changes():
+  class SubSocket:
+    pass
+
+  messages = SimpleNamespace(sub_sock=lambda _name, **_kwargs: SubSocket())
+  for _ in range(3):
+    reader = SourceReader(messages)
+    refs = [weakref.ref(s) for s in reader.sockets.values()]
+    reader.close()
+    reader.close()
+    assert not reader.sockets and all(ref() is None for ref in refs)
 
 
 def test_newly_published_exact_model_is_drained_before_ingress(setup, monkeypatch):
