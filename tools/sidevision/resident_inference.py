@@ -3,6 +3,8 @@
 No driving output or service control. Startup ordering must be installed and
 verified separately. Viewer reconnects never initialize CUDA in this module.
 """
+from concurrent.futures import wait
+from contextlib import ExitStack
 import hashlib
 import json
 import math
@@ -208,7 +210,7 @@ class Worker:
         self.cadence = ControlCadence()
         self.failed = None
         self.last_swap = -math.inf
-        self.long_detector_wait = None
+        self.long_gpu_wait = None
 
     def ready(self):
         if self.failed:
@@ -229,6 +231,12 @@ class Worker:
         raise GpuDeferred('객체인식 실행 오류: '+self.failed) from error
 
     def handle(self, header, body, emit=None, *, input_stream=None):
+        # If readiness is lost during prefill, the helper must still stop
+        # writing the pinned buffer before any subsequent request.
+        with ExitStack() as tasks:
+            return self._handle(header, body, emit, input_stream, tasks)
+
+    def _handle(self, header, body, emit, input_stream, tasks):
         if header.get('protocol') != PROTOCOL or header.get('identity') != self.identity:
             raise ValueError('Inference protocol/model identity mismatch')
         ready = self.ready()
@@ -280,9 +288,9 @@ class Worker:
         frame = Pixels(body, width, height)
         prepared = {}
         overlap = 0.
-        # JS-49: the detector often waited through a second primary window.
+        # JS-49: either engine can wait through a primary window.
         # Use the measured wait, not a model name or an old camera session.
-        previous = self.long_detector_wait
+        previous = self.long_gpu_wait
         delayed = (adaptive and previous is not None and previous[0] == session
                    and 0 < received-previous[1] <= .25 and isinstance(self.detector.scheduler, OptionalSchedule)
                    and hasattr(self.detector, 'prepare_control_road'))
@@ -300,6 +308,7 @@ class Worker:
                     self.fail(error)
                 now = self.clock()
                 if road is not None:
+                    tasks.callback(wait, (road[1],))
                     prepared['prepared_road'] = road
                     overlap = max(0.,min(now,self.next_frame)-arrived)
             if now < self.next_frame:
@@ -314,7 +323,7 @@ class Worker:
             raise GpuDeferred('Waiting for a fresh frame and a primary GPU window')
         if delayed and not prepared:
             prepared['parallel_prepare'] = True
-        self.long_detector_wait = None
+        self.long_gpu_wait = None
         due_before_attempt = self.next_frame
         # Recording stays at 5 Hz. Default to 10 Hz even if inference fails.
         self.next_frame = now + (.1 if header.get('control_observation') is True else .2)
@@ -333,9 +342,9 @@ class Worker:
             observation['_compact_control_masks'] = masks
             timing = dict(result.get('_input_timing', {}))
             observed = self.clock()
-            wait = timing.get('detector_wait_ms')
-            if adaptive and type(wait) in (float,int) and 30 <= wait <= 200:
-                self.long_detector_wait = session, received
+            waits = (timing.get('road_wait_ms'), timing.get('detector_wait_ms'))
+            if adaptive and any(type(ms) in (float, int) and 30 <= ms <= 200 for ms in waits):
+                self.long_gpu_wait = session, received
             timing.update(worker_start_ms=(now-received)*1000, worker_elapsed_ms=(observed-now)*1000)
             if prepare:
                 timing['worker_cadence_wait_ms'] = (now-arrived)*1000
@@ -481,7 +490,7 @@ class ResidentDetector:
                 if isinstance(reply.get('timing'),dict):
                     result['_input_timing'] = {k:round(v,3) for k,v in reply['timing'].items()
                         if k in ('road_wait_ms','road_run_ms','detector_wait_ms','detector_run_ms',
-                                 'worker_start_ms','worker_elapsed_ms','worker_cadence_wait_ms','worker_overlap_ms','parallel_prepare_ms')
+                                 'worker_start_ms','worker_elapsed_ms','worker_cadence_wait_ms','worker_overlap_ms','parallel_prepare_ms','road_window_ms','detector_window_ms','detector_first')
                         and type(v) in (int,float) and 0 <= v <= 2000}
                 observation_callback(result)
                 reply, data = receive(stream)

@@ -155,7 +155,7 @@ class ImagePreparationTests(unittest.TestCase):
                         primary.publish(True,now[0])
                 worker = Worker(detector,'models',lambda:now[0],sleep)
                 worker.next_frame = 10.01
-                worker.long_detector_wait = ('s1',9.9)
+                worker.long_gpu_wait = ('s1',9.9)
                 request = dict(header(),width=964,height=height,control_observation=True,early_observation=True,
                                control_prepare=True,adaptive_control=ADAPTIVE_CONTROL,frame_age_floor_ms=60.)
                 raw = np.random.default_rng(49).integers(0,256,(height,964,3),dtype=np.uint8)
@@ -178,6 +178,89 @@ class ImagePreparationTests(unittest.TestCase):
                 self.assertEqual(prep,[10.])
                 np.testing.assert_array_equal(expected,detector.road_engine.host_input('images'))
                 self.assertIsNone(detector.scheduler.frame_deadline)
+
+    @unittest.skipIf(sys.platform == 'win32', 'POSIX scheduler')
+    def test_prefill_catches_short_window_without_starting_either_job_early(self):
+        import os
+        import tempfile
+        from .driving_models import MODELS, identity
+        from .gpu_schedule import PrimarySchedule, OptionalSchedule
+        from .resident_inference import Worker, ADAPTIVE_CONTROL
+        from .test_resident_inference import header
+        for key, (_, sha, _) in MODELS.items():
+            model = identity(key,sha)['id']
+            with self.subTest(model=model), tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as folder:
+                now = [10.]
+                primary = PrimarySchedule(folder,lambda:now[0],identity=model)
+                self.addCleanup(os.close,primary.lock)
+                obj = self.detector()
+                obj.cooperative_prepared = True
+                obj.scheduler = OptionalSchedule(folder,lambda:now[0],identity=model)
+                obj.engine.close = obj.road_engine.close = lambda:None
+                self.addCleanup(obj.close)
+                calls, delivered = [], []
+                incoming = np.random.default_rng(51).integers(0,256,(546,964,3),dtype=np.uint8)
+                primary.window.deadline = lambda t:10.019
+                primary.publish(False, now[0])
+                def wait_for_next(left):
+                    self.assertTrue(calls)
+                    now[0] = 10.060
+                    primary.window.deadline = lambda t:10.071
+                    primary.publish(False, now[0])
+                obj.scheduler._wait_for_state = wait_for_next
+                def gpu(tag, run, expected, cost, engine):
+                    def execute():
+                        calls.append((tag,now[0]))
+                        np.testing.assert_array_equal(engine.host_input('images'),expected)
+                        now[0] += cost
+                        return run()
+                    return execute
+                obj.engine.run = gpu('detector',obj.engine.run,native_trt.prepare(incoming,640)[0],.006667,obj.engine)
+                obj.road_engine.run = gpu('road',obj.road_engine.run,road.prepare(incoming,'yolop')[0],.008187,obj.road_engine)
+                def sleep(delay):
+                    self.assertEqual(calls,[])
+                    # Barrier on the test CPU helper, never in production.
+                    obj.image_helper.submit(lambda:None).result(timeout=2)
+                    now[0] += delay
+                worker = Worker(obj,model,lambda:now[0],sleep)
+                worker.next_frame = 10.010
+                worker.long_gpu_wait = ('s1',9.90)
+                packet = dict(header(),identity=model,width=964,height=546,control_observation=True,
+                              early_observation=True,control_prepare=True,adaptive_control=ADAPTIVE_CONTROL,
+                              frame_age_floor_ms=78.)
+                worker.handle(packet,incoming.tobytes(),delivered.append)
+                self.assertEqual(calls,[('detector',10.010),('road',10.060)])
+                self.assertEqual(len(delivered),1)
+                timing = delivered[0]['timing']
+                self.assertEqual(timing['detector_first'],1)
+                self.assertAlmostEqual(timing['detector_window_ms'],9.)
+                self.assertAlmostEqual(timing['road_window_ms'],11.)
+                self.assertEqual(worker.long_gpu_wait,('s1',10.))
+                self.assertIsNone(obj.scheduler.frame_deadline)
+
+    def test_shared_rgb_planes_cover_all_padding_after_camera_changes(self):
+        rng = np.random.default_rng(51)
+        detector = np.full((1,3,640,640),np.nan,np.float32)
+        segment = np.full((1,3,416,640),np.nan,np.float32)
+        split = cv2.split
+        with patch.object(cv2,'split',wraps=split) as split_calls:
+            for h,w in ((546,964),(604,964),(417,641),(1208,1928),(129,73),(546,964)):
+                camera = rng.integers(0,256,(h,w,3),np.uint8)
+                cache = {}
+                split_calls.reset_mock()
+                _, tr = road.prepare(camera,'yolop',out=segment,resize_cache=cache)
+                _, (_,left,top,_,_) = native_trt.prepare(camera,640,out=detector,resize_cache=cache)
+                self.assertEqual(split_calls.call_count,len(cache))
+                for target,x,y in ((segment,tr.left,tr.top),(detector,left,top)):
+                    th,tw = target.shape[2:]
+                    scale = min(th/h,tw/w)
+                    rw,rh = round(w*scale), round(h*scale)
+                    canvas = np.full((th,tw,3),114,np.uint8)
+                    canvas[y:y+rh,x:x+rw] = cv2.resize(camera,(rw,rh),interpolation=cv2.INTER_LINEAR)
+                    expected = canvas[:,:,::-1].astype(np.float32)/np.float32(255)
+                    if target is segment:
+                        expected = (expected-np.array([.485,.456,.406],np.float32))/np.array([.229,.224,.225],np.float32)
+                    np.testing.assert_array_equal(target[0],expected.transpose(2,0,1))
 
     def test_parallel_cpu_inputs_are_identical_and_join_even_if_road_preparation_fails(self):
         from .resident_inference import Pixels
@@ -248,7 +331,7 @@ class ImagePreparationTests(unittest.TestCase):
                 worker.handle(dict(header(now[0]),session=camera,control_observation=True,early_observation=True,
                                    control_prepare=True,adaptive_control=ADAPTIVE_CONTROL),bytes(768),lambda row:None)
             self.assertEqual(feedback,[False,False,True,False,False,True,False])
-            self.assertIsNone(worker.long_detector_wait)
+            self.assertIsNone(worker.long_gpu_wait)
 
     def test_cpu_work_overlaps_distinct_gpu_leases_and_joins_on_deferral(self):
         from .gpu_schedule import GpuDeferred

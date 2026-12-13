@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from .core import sha256, timing_summary
+from .native_trt import normalize_planes, rgb_planes
 
 _PIXELS = np.arange(256, dtype=np.float32) / np.float32(255)
 _NORMALIZED_BGR = ((_PIXELS[:, None] - np.array([.485, .456, .406], np.float32))
@@ -42,23 +43,14 @@ def prepare(frame, model, shape=(416, 640), out=None, resize_cache=None, *, resi
     gain = min(iw / w, ih / h)
     rw, rh = round(w * gain), round(h * gain)
     left, top = (iw-rw)//2, (ih-rh)//2
-    canvas = np.full((ih, iw, 3), 114, np.uint8)
-    resized = None if resize_cache is None else resize_cache.get((rw, rh))
-    if resized is None:
-        resized = cv2.resize(frame, (rw, rh), interpolation=cv2.INTER_LINEAR)
-        if resize_cache is not None:
-            resize_cache[(rw, rh)] = resized
+    planes = rgb_planes(frame, rw, rh, resize_cache)
     if resized_ready is not None:
-        # The completed resize is read-only from here; another CPU thread
-        # may now prepare its own tensor from this exact exposure.
         resized_ready()
-    canvas[top:top+rh, left:left+rw] = resized
     tensor = np.empty((1, 3, ih, iw), np.float32) if out is None else out
     if tensor.shape != (1, 3, ih, iw) or tensor.dtype != np.float32 or not tensor.flags.c_contiguous or not tensor.flags.writeable:
         raise ValueError('Expected writable contiguous float32 road input')
     tables = _NORMALIZED_RGB_PLANES if model == 'yolop' else (_PIXELS,) * 3
-    for channel, table, destination in zip(reversed(cv2.split(canvas)), tables, tensor[0]):
-        cv2.LUT(channel, table, dst=destination)
+    normalize_planes(planes, tables, tensor, left, top)
     return tensor, Transform(w, h, rw, rh, left, top, iw, ih)
 
 

@@ -145,6 +145,40 @@ class ReadyWindowTests(unittest.TestCase):
                 self.assertEqual(run(), (expected == 'vehicle', None))
                 self.assertEqual(calls, [expected])
 
+    def test_shorter_job_can_still_fit_during_locked_recheck(self):
+        from .gpu_schedule import GpuDeferred
+        from unittest.mock import patch
+        for gap, ready, changed, expected in ((.0083, True, {}, True), (.0079, True, {}, False),
+              (.0083, False, {}, False), (.0083, True, {'busy':True}, False),
+              (.0083, True, {'enabled':False}, False), (.0083, True, {'generation':'new'}, False)):
+            now, primary, opt = self.make()
+            primary.window.deadline = lambda t:t+.0101
+            primary.publish(False, now[0])
+            state = opt.read_state()
+            attempts, calls = [], []
+            def snapshot():
+                attempts.append(1)
+                if len(attempts)==1:
+                    return state
+                if len(attempts)==2:
+                    now[0] = state['deadline']-gap
+                    return dict(state, **changed)
+                now[0] += .020
+                return {}
+            opt._wait_for_state = lambda left:now.__setitem__(0,now[0]+.020)
+            with patch.object(opt,'snapshot',side_effect=snapshot):
+                def run():
+                    return opt.run_first(lambda:self.fail('road does not fit'),.010,
+                                         (lambda:calls.append(now[0]), .008, lambda:ready), timeout=.015)
+                if expected:
+                    self.assertEqual(run(),(True,None))
+                    self.assertEqual(len(attempts),2)
+                    self.assertAlmostEqual(opt.records[-1]['window_ms'],gap*1000)
+                else:
+                    with self.assertRaises(GpuDeferred):
+                        run()
+                self.assertEqual(len(calls),int(expected))
+
     def test_no_alternate_if_primary_closes_after_lock_or_input_is_late(self):
         from .gpu_schedule import GpuDeferred
         from unittest.mock import patch

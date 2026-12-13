@@ -153,8 +153,9 @@ class Detector:
         records = getattr(self.scheduler, 'records', None)
         if records:
             name = 'road' if engine is self.road_engine else 'detector'
-            for field in ('wait_ms','run_ms'):
-                self.frame_timing[name+'_'+field] = records[-1][field]
+            for field in ('wait_ms','run_ms','window_ms'):
+                if field in records[-1]:
+                    self.frame_timing[name+'_'+field] = records[-1][field]
 
     def _road_input(self, pixels, cache, resized_ready=None):
         from .road import prepare
@@ -163,17 +164,12 @@ class Detector:
         return transform
 
     def prepare_control_road(self, frame):
-        """CPU only. The single resident worker owns this frame and the warm host buffer."""
+        """Prepare both pinned inputs during the existing CPU-only cadence wait."""
         if self.cooperative_prepared and self.road_engine is not None and self.engine is not None:
-            cache = {}
-            return self._road_input(frame.to_ndarray(format='bgr24'), cache), cache
+            return self._prepare_inputs(frame.to_ndarray(format='bgr24'), True)
 
-    def _overlap_images(self, pixels, infer, prepared_road=None, parallel_prepare=False):
-        """Overlap CPU normalization and mask restoration with separate GPU leases."""
-        from .native_trt import prepare, decode
-        from .profile import filter_detections
-        from .road import decode as road_decode
-        from .track_bridge import compact_masks
+    def _prepare_inputs(self, pixels, parallel):
+        from .native_trt import prepare
         if self.image_helper is None:
             self.image_helper = ThreadPoolExecutor(max_workers=1, thread_name_prefix='sidevision-image')
         prepared = None
@@ -182,20 +178,33 @@ class Detector:
             nonlocal prepared
             prepared = self.image_helper.submit(prepare, pixels, self.meta['imgsz'],
                                                 out=self.engine.host_input('images'), resize_cache=cache)
-
-        # Both pinned tensors belong to this request. No CUDA on the helper,
-        # and join it even if road normalization fails or the GPU defers.
-        detector_first = False
         try:
-            if prepared_road is None:
-                start = time.monotonic()
-                road_transform = self._road_input(pixels, cache, start_detector if parallel_prepare else None)
-                if parallel_prepare:
-                    self.frame_timing['parallel_prepare_ms'] = (time.monotonic()-start)*1000
-            else:
-                road_transform, cache = prepared_road
+            transform = self._road_input(pixels, cache, start_detector if parallel else None)
             if prepared is None:
                 start_detector()
+            return transform, prepared
+        except BaseException:
+            if prepared is not None:
+                prepared.result()
+            raise
+
+    def _overlap_images(self, pixels, infer, prepared_road=None, parallel_prepare=False):
+        """Overlap CPU normalization and mask restoration with separate GPU leases."""
+        from .native_trt import decode
+        from .profile import filter_detections
+        from .road import decode as road_decode
+        from .track_bridge import compact_masks
+        if prepared_road is None:
+            start = time.monotonic()
+            road_transform, prepared = self._prepare_inputs(pixels, parallel_prepare)
+            if parallel_prepare:
+                self.frame_timing['parallel_prepare_ms'] = (time.monotonic()-start)*1000
+        else:
+            road_transform, prepared = prepared_road
+        # A prepared detector can use an 8-10 ms gap immediately. The GPU
+        # owner never waits for a tensor while holding the primary lock.
+        detector_first = False
+        try:
             if isinstance(self.scheduler, OptionalSchedule) and infer == self.infer:
                 # A primary gap may fit 8 ms but not 10 ms. Both jobs use
                 # the same exposure and still require separate admissions.
@@ -204,6 +213,7 @@ class Detector:
                 start = time.monotonic()
                 detector_first, first = self.scheduler.run_first(
                     self.road_engine.run, .010, (self.engine.run, .008, ready))
+                self.frame_timing['detector_first'] = int(detector_first)
                 self._record_gpu_time(self.engine if detector_first else self.road_engine)
                 if detector_first:
                     inference_ms = (time.monotonic()-start)*1000
@@ -214,8 +224,7 @@ class Detector:
             else:
                 road_outputs = infer(self.road_engine, .010)
         finally:
-            if prepared is not None:
-                _, transform = prepared.result()
+            _, transform = prepared.result()
 
         def restore():
             masks = road_decode(road_outputs['road'], road_outputs['lane'], road_transform, 'yolop',

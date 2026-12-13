@@ -20,26 +20,43 @@ from .profile import load_profile, filter_detections
 _PIXELS = np.arange(256, dtype=np.float32) / np.float32(255)
 
 
+def rgb_planes(frame, width, height, cache):
+    # Only a single exposure owns the cache. Share the split, never padding
+    # or normalization, which differ between the two engines.
+    key = (width, height)
+    planes = None if cache is None else cache.get(key)
+    if planes is None:
+        resized = cv2.resize(frame, key, interpolation=cv2.INTER_LINEAR)
+        planes = cv2.split(resized)[::-1]
+        if cache is not None:
+            cache[key] = planes
+    return planes
+
+
+def normalize_planes(planes, tables, tensor, left, top):
+    h, w = planes[0].shape
+    for channel, table, destination in zip(planes, tables, tensor[0]):
+        # Write all padding on every call, even if the camera changed. No
+        # padded byte canvas or lookup over the letterbox is necessary.
+        if w == destination.shape[1]:
+            destination[:top].fill(table[114])
+            destination[top+h:].fill(table[114])
+        else:
+            destination.fill(table[114])
+        cv2.LUT(channel, table, dst=destination[top:top+h, left:left+w])
+
+
 def prepare(frame, size, out=None, resize_cache=None):
     """Normalize detector input; an optional resize cache belongs to this frame only."""
     h, w = frame.shape[:2]
     ratio = min(size / h, size / w)
     nw, nh = round(w * ratio), round(h * ratio)
     left, top = round((size - nw) / 2 - .1), round((size - nh) / 2 - .1)
-    resized = None if resize_cache is None else resize_cache.get((nw, nh))
-    if resized is None:
-        resized = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_LINEAR)
-        if resize_cache is not None:
-            resize_cache[(nw, nh)] = resized
-    padded = cv2.copyMakeBorder(resized, top, size-nh-top, left, size-nw-left,
-                               cv2.BORDER_CONSTANT, value=(114, 114, 114))
+    planes = rgb_planes(frame, nw, nh, resize_cache)
     tensor = np.empty((1, 3, size, size), np.float32) if out is None else out
     if tensor.shape != (1, 3, size, size) or tensor.dtype != np.float32 or not tensor.flags.c_contiguous or not tensor.flags.writeable:
         raise ValueError('Expected writable contiguous float32 detector input')
-    # Split bytes first, then normalize directly into each pinned RGB plane.
-    # This avoids an interleaved float image and strided writes to GPU host memory.
-    for channel, destination in zip(reversed(cv2.split(padded)), tensor[0]):
-        cv2.LUT(channel, _PIXELS, dst=destination)
+    normalize_planes(planes, (_PIXELS,)*3, tensor, left, top)
     return tensor, (ratio, left, top, w, h)
 
 

@@ -175,7 +175,13 @@ class OptionalSchedule:
 
     def read_state(self):
         try:
-            with self.state.open('rb') as f:raw=f.read(4097)
+            # Atomic replacement gives us one immutable, bounded record.
+            # Read it afresh on both sides of the lock with no buffered I/O.
+            fd = os.open(self.state, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                raw = os.read(fd,4097)
+            finally:
+                os.close(fd)
             if len(raw)>4096:return {}
             value=json.loads(raw)
             if not isinstance(value,dict) or value.get('schedule_id')!=self.identity:return {}
@@ -185,7 +191,9 @@ class OptionalSchedule:
 
     def snapshot(self):
         value=self.read_state()
-        if value and value.get('lock_identity')!=[os.fstat(self.lock).st_dev,os.fstat(self.lock).st_ino]:
+        if not value:return {}
+        lock_stat = os.fstat(self.lock)
+        if value.get('lock_identity')!=[lock_stat.st_dev,lock_stat.st_ino]:
             # Only the CUDA worker calls snapshot; the status thread never
             # closes/reopens a descriptor while that worker holds a lease.
             try:fresh=os.open(self.directory/'sidevision-priority.lock',os.O_RDWR|os.O_NOFOLLOW)
@@ -246,7 +254,12 @@ class OptionalSchedule:
                     self._wait_for_state(min(.0005, until-self.clock()))
                     continue
                 shorter=True
-            job,cost = alternate[:2] if shorter else (operation,budget)
+            # The first read can leave just over 10 ms. Lock acquisition
+            # and the mandatory second read may consume the difference. Take
+            # the readiness snapshot here, never call helper code under lock.
+            ready = shorter or (alternate is not None and alternate[1] < budget
+                                and state['deadline']-now < budget+.002 and alternate[2]())
+            cost = alternate[1] if shorter else budget
             if self.clock()>=until or not admissible(state,self.clock(),cost):
                 continue
             try:self.fcntl.flock(self.lock,self.fcntl.LOCK_EX|self.fcntl.LOCK_NB)
@@ -258,12 +271,17 @@ class OptionalSchedule:
                 # Primary publishes busy before requesting this lock.
                 current=self.snapshot()
                 now=self.clock()
-                if self.lock!=held or now>=until or not admissible(current,now,cost):continue
+                if self.lock!=held or now>=until or current.get('generation') != state.get('generation'):continue
+                if not admissible(current,now,cost):
+                    if not ready or not admissible(current,now,alternate[1]):continue
+                    shorter = True
+                job = alternate[0] if shorter else operation
                 # From this point the pair owns one immutable exposure.
                 # Never interrupt between road and detector, in either order.
                 self.pending_input=None
                 result=job()
-                self.records.append({'wait_ms':(now-start)*1000,'run_ms':(self.clock()-now)*1000})
+                self.records.append({'wait_ms':(now-start)*1000,'run_ms':(self.clock()-now)*1000,
+                                     'window_ms':(current['deadline']-now)*1000})
                 return shorter,result
             finally:
                 if self.lock==held:self.fcntl.flock(held,self.fcntl.LOCK_UN)
