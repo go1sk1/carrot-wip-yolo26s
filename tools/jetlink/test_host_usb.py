@@ -43,7 +43,7 @@ class Transfer:
     self.closed = True
 
 
-def make_reader(monkeypatch, event):
+def make_reader(monkeypatch, event, configure=None):
   class NotFound(Exception): pass
   class Interrupted(Exception): pass
   monkeypatch.setitem(sys.modules, 'usb1', SimpleNamespace(
@@ -52,6 +52,8 @@ def make_reader(monkeypatch, event):
   stopped = threading.Event()
   transport = SimpleNamespace(handle=SimpleNamespace(getTransfer=lambda: transfer), ep_in=0x81,
                               _clamp_read=len, context=SimpleNamespace(handleEventsTimeout=lambda tv: event(transfer, stopped)))
+  if configure is not None:
+    configure(transport, sys.modules['usb1'])
   return BulkInput(transport, stopped), transfer, stopped
 
 
@@ -164,3 +166,49 @@ def test_prefetch_ignores_invalid_headers_and_clears_on_hello():
   reader.prefetch_seq=42;reader.prefetch_remaining=32768
   reader.note_message(Message(P.Msg.HELLO_REQ,1,0,memoryview(b'')))
   assert reader.prefetch_seq is None and reader.prefetch_remaining==0
+
+
+def test_send_thread_completed_in_before_event_lock(monkeypatch):
+  from ctypes import POINTER, Structure, c_int, c_long, cast
+
+  class Timeout(Structure):
+    _fields_ = [('sec', c_long), ('usec', c_long)]
+
+  seen = []
+  def wait(context, timeout, completed):
+    # The synchronous OUT thread also services IN events. Model it winning
+    # after the loop condition but before the reader obtains the libusb lock.
+    assert context is ptr and cast(timeout, POINTER(Timeout)).contents.usec == 50_000
+    done = cast(completed, POINTER(c_int)).contents
+    assert not done.value
+    t.finish(b'JLNK')
+    seen.append(done.value)
+    return 0
+
+  ptr = object()
+  def configure(transport, usb):
+    transport.context._USBContext__context_p = ptr
+    usb.libusb1 = SimpleNamespace(timeval=Timeout, libusb_handle_events_timeout_completed=wait)
+    usb.mayRaiseUSBError = lambda rc: seen.append(rc)
+  reader, t, _ = make_reader(monkeypatch, lambda *a: pytest.fail('unconditional poll after completion'), configure)
+  for _ in range(2):
+    buf = bytearray(16)
+    assert reader.read(memoryview(buf), None) == 4 and buf[:4] == b'JLNK'
+  assert seen == [1, 0, 1, 0]
+  assert t.submits == 2 and not t.cancels
+  reader.close()
+
+
+def test_older_binding_short_poll_retries_interrupt(monkeypatch):
+  reader, t, _ = make_reader(monkeypatch, None)
+  polls = []
+  def event(tv):
+    polls.append(tv)
+    if len(polls) == 1:
+      raise reader.usb.USBErrorInterrupted
+    t.finish(b'JLNK')
+  reader.transport.context.handleEventsTimeout = event
+  assert reader.read(memoryview(bytearray(8)), None) == 4
+  assert len(polls) == 2 and 0 < max(polls) <= .002
+  assert t.submits == 1 and not t.cancels
+  reader.close()
