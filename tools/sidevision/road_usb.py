@@ -65,6 +65,7 @@ class RoadFeed:
                           usb_error=None, rtp_frames=0, usb_slow=0, usb_behind=0,
                           rtp_behind=0, fallback_count=0, usb_returns=0,
                           usb_budget_recovered=0, usb_invalid_timing=0,
+                          usb_fresh_supported=False, usb_fresh_pulls=0, usb_fresh_misses=0,
                           model_busy_pulls=0, model_yield_ms=0)
         self.usb_until = time.monotonic() + self.USB_TIMEOUT
         self.last_identity = None
@@ -91,6 +92,11 @@ class RoadFeed:
                     return remaining
                 near = received
         return 0.
+
+    def adaptive_active(self):
+        detector = getattr(self.observer, 'detector', None)
+        return (getattr(detector, 'control_max_fps', None) == 12
+                and self.observer.control_observations_active())
 
     def current(self):
         return self.session == self.observer.session_id and not self.observer.stop.is_set()
@@ -174,10 +180,7 @@ class RoadFeed:
             return
         if self.stats['source'] == 'webrtc':
             self.stats['usb_returns'] += 1
-        detector = getattr(self.observer,'detector',None)
-        active = (getattr(detector,'control_max_fps',None) == 12
-                  and self.observer.control_observations_active())
-        self.usb_until = received + (self.CONTROL_USB_TIMEOUT if active else self.USB_TIMEOUT)
+        self.usb_until = received + (self.CONTROL_USB_TIMEOUT if self.adaptive_active() else self.USB_TIMEOUT)
         self.pending_rtp = None
         self.last_identity = fid, stamp
         if timing and upper > self.USB_FRAME_BUDGET_MS:
@@ -193,13 +196,15 @@ class RoadFeed:
         converter = VideoReformatter()
         self.stats['usb_attempts'] += 1
         async with http.ws_connect(ROAD_URL, headers={'X-Road-Session':self.key, 'X-Road-Timing':'usb-age-v1',
-                                                       'X-Road-Service-Time':'1'},
+                                                       'X-Road-Service-Time':'1', 'X-Road-Fresh':'one-v1'},
                                    compress=0, max_msg_size=400000) as ws:
             counters = await ws.receive_json(timeout=1.)
             timed = isinstance(counters, dict) and counters.get('timing') == 'usb-age-v1'
             self.stats['usb_timing'] = timed
             service_time = timed and counters.get('service_time') == 'us-v1'
             self.stats['usb_service_timing'] = service_time
+            fresh_pull = service_time and counters.get('fresh_pull') == 'one-v1'
+            self.stats['usb_fresh_supported'] = fresh_pull
             if isinstance(counters, dict):
                 snapshot = {k:counters.get(k) for k in ('recv_calls','encoded_frames','source_errors','rtp_sent')
                             if type(counters.get(k)) is int}
@@ -209,10 +214,12 @@ class RoadFeed:
                         snapshot[name] = value
                 self.stats['sender_at_connect'] = snapshot
             previous_start = None
+            fresh_after = 0.
             while self.current():
                 # One outstanding request. The independent RTP drain can take
                 # over even while this socket is waiting for its first reply.
                 # Wait *before* asking for a fresh frame, never after capture.
+                delay = 0.
                 if previous_start is not None:
                     delay = self.pull_delay(previous_start, time.monotonic())
                     if delay:
@@ -223,11 +230,22 @@ class RoadFeed:
                             return
                 start = time.monotonic()
                 previous_start = start
-                await ws.send_bytes(b'next')
+                # Pacing at half the camera rate can lock onto an old frame.
+                # Keep the same request rate and only opt in on a busy cycle.
+                fresh = fresh_pull and delay > 0 and start >= fresh_after and self.adaptive_active()
+                if fresh:
+                    self.stats['usb_fresh_pulls'] += 1
+                await ws.send_bytes(b'fresh' if fresh else b'next')
                 message = await ws.receive(timeout=1.5)
                 now = time.monotonic()
                 if not self.current():
                     return
+                if fresh and message.type == aiohttp.WSMsgType.TEXT and message.data == 'fresh_miss':
+                    # No new exposure arrived in a camera period. Never
+                    # re-queue the buffered frame or refresh its receipt time.
+                    self.stats['usb_fresh_misses'] += 1
+                    fresh_after = now + 1.
+                    continue
                 if message.type != aiohttp.WSMsgType.BINARY:
                     self.stats['usb_error'] = (message.data if message.type == aiohttp.WSMsgType.TEXT
                         and message.data in ('camera_timeout','camera_layout') else 'stream_closed')

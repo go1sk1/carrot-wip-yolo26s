@@ -321,3 +321,75 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
         frame, now, session, identity = obj.frame_queue.get_nowait()
         self.assertEqual((session, frame.width, obj.sync.frame_id(identity,now)),('viewer',964,1520))
         self.assertEqual(obj.sync.source_timestamp(identity,now),9876543210)
+
+
+class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
+    async def exchange(self, *, active=True, busy=True, support=True, service=True, missed=False, fps=12):
+        obj = observer()
+        obj.detector = SimpleNamespace(control_max_fps=fps)
+        obj.control_observations_active = lambda: active
+        feed = road_usb.RoadFeed(obj, 'viewer', 'c'*32)
+        sent = []
+        frames = []
+        t = [100.]
+        class Camera:
+            def ws_connect(self, *args, **kwargs):
+                self.headers = kwargs['headers']
+                return self
+
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): pass
+
+            async def receive_json(self, **kwargs):
+                info = {'timing':'usb-age-v1'}
+                if support: info['fresh_pull'] = 'one-v1'
+                if service: info['service_time'] = 'us-v1'
+                return info
+
+            async def send_bytes(self, value):
+                sent.append(value)
+
+            async def receive(self, **kwargs):
+                if len(sent) == 4:
+                    obj.stop.set()
+                    return None
+                t[0] += .060
+                if missed and len(sent) == 2:
+                    return SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data='fresh_miss')
+                fid = 1300 + len(sent)*2
+                frames.append(fid)
+                buf = raw()[road_usb.HEADER.size:]
+                trailer = struct.pack('>III', 26000, 28000, 20000) if service else struct.pack('>II', 26000, 28000)
+                data = road_usb.HEADER.pack(b'CVN3' if service else b'CVN2', fid, fid*50000000, 672, 380) + buf + trailer
+                return SimpleNamespace(type=aiohttp.WSMsgType.BINARY, data=data)
+
+        async def sleep(seconds):
+            t[0] += seconds
+
+        camera = Camera()
+        with patch.object(road_usb, 'time', SimpleNamespace(monotonic=lambda:t[0])), \
+                patch.object(road_usb.asyncio, 'sleep', sleep), \
+                patch.object(feed,'pull_delay',return_value=.040 if busy else 0.):
+            await feed.receive_usb(camera)
+        self.assertEqual(camera.headers['X-Road-Fresh'], 'one-v1')
+        self.assertEqual(obj.counts['received'], len(frames))
+        self.assertEqual(feed.last_identity, (frames[-1], frames[-1]*50000000))
+        self.assertEqual(obj.offer_camera_preview.call_count,len(frames))
+        return sent, feed.stats
+
+    async def test_only_negotiated_paced_active_pulls_can_request_a_new_exposure(self):
+        for options in (dict(active=False),dict(busy=False),dict(support=False),dict(service=False),dict(fps=10)):
+            sent, stats = await self.exchange(**options)
+            self.assertEqual(sent, [b'next']*4)
+            self.assertEqual(stats['usb_fresh_pulls'], 0)
+        sent, stats = await self.exchange()
+        self.assertEqual(sent, [b'next', b'fresh', b'fresh', b'fresh'])
+        self.assertEqual(stats['usb_fresh_pulls'], 3)
+        self.assertEqual(stats['model_busy_pulls'], 3)
+
+    async def test_missing_replacement_cools_down_without_replay_or_reconnect(self):
+        sent, stats = await self.exchange(missed=True)
+        self.assertEqual(sent, [b'next', b'fresh', b'next', b'next'])
+        self.assertEqual(stats['usb_fresh_misses'], 1)
+        self.assertEqual(stats['usb_frames'], 2)
+        self.assertEqual(stats['usb_attempts'], 1)
