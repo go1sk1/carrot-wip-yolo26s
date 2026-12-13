@@ -124,7 +124,13 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  assert.equal(run('lastImageAt'),imageAt);assert.equal(e('canvas').getContext().draws,draws);record('unchanged heartbeat neither redraws nor rejuvenates image');
  assert.match(e('timing').textContent,/수신 후 약/);assert.doesNotMatch(e('timing').textContent,/Infinity|NaN/);record('display age explicitly starts at Jetson receipt');
  context.frameData=frame(101);context.frameData.frame.receive_to_result_ms=170;context.frameData.transfer_ms=12;context.arrival=clock;
- await run('(async()=>{await draw(frameData,generation,arrival);await drawRecognition(frameData,generation,arrival)})()');assert.match(e('decision').textContent,/수신→결과 170ms/);assert.match(e('detail').textContent,/통신 약 12ms/);assert.match(e('detail').textContent,/촬영→수신 미측정/);record('processing and display transfer are distinguished from camera capture latency');
+ await run('(async()=>{await draw(frameData,generation,arrival);await drawRecognition(frameData,generation,arrival)})()');
+ assert.match(e('decision').textContent,/수신→결과 170ms/);assert.doesNotMatch(e('decision').textContent,/이전 프레임/);
+ assert.match(e('detail').textContent,/뷰어 전송 상한 약 12ms/);assert.match(e('detail').textContent,/촬영→젯슨 미측정/);
+ record('display transfer bound is separate from camera capture and inference latency');
+ clock+=300;context.frameData=frame(102);context.arrival=clock;await run('draw(frameData,generation,arrival)');
+ assert.match(e('detail').textContent,/뷰어 전송 미측정/);assert.doesNotMatch(e('detail').textContent,/약 0ms/);
+ record('fallback video without a transfer measurement never reports a fake zero');
  const overlayStrokes=e('overlay').getContext().strokes;
  for(let n=0;n<5;n++){
   clock+=60;context.frameData=frame('video-'+n,20);context.arrival=clock;

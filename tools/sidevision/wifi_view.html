@@ -128,7 +128,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 <header id="toolbar"><h1>캐롯젯슨뷰어 <small id="jetsonHeaderVersion" title="현재 실행 중인 젯슨 프로그램"></small></h1><nav aria-label="화면 조작"><button id="fullscreen" type="button" aria-pressed="false">전체 화면</button><button id="openSettings" type="button" aria-controls="management" aria-expanded="false">설정<span id="updateNotice" hidden>새 버전</span></button></nav></header>
 <section id="appliedPanel" class="appliedPanel" aria-label="YOLO 실제 제어 목표 반영량"><strong id="appliedState">YOLO 실제 반영 데이터 대기</strong> <a href="/api/track/applications.csv" download style="float:right;color:#9edff5;font-size:11px">개입 기록 CSV</a><div id="appliedInput">촬영 → 콤마 수신 지연: 측정 대기</div><div class="appliedGrid"><div id="appliedLateral">조향: 확인 대기</div><div id="appliedLongitudinal">감속: 확인 대기</div></div><div id="appliedTotals">세션 개입 시간: 확인 대기</div><div id="appliedResponse">실측 차량 반응: 수신 대기</div><small>보정 전후 제어 목표의 차이입니다. 실측 차량 반응에는 기존 모델과 운전자·차량의 영향도 포함됩니다.</small></section>
 <section id="screen" aria-label="좌우 실시간 인식 영상">
-<div id="screenDetails" aria-label="영상 인식 상세"><strong id="trackBadge">인식 상세 · 트랙 보조 꺼짐</strong><span id="screenDetail">영상 대기 중</span><span id="screenObjects"></span><span id="screenDecision">새 결과 대기 중</span></div>
+<div id="screenDetails" aria-label="영상 인식 상세"><strong id="trackBadge">인식 상세 · 세션 확인 중</strong><span id="screenDetail">영상 대기 중</span><span id="screenObjects"></span><span id="screenDecision">새 결과 대기 중</span></div>
 <div class="viewPane" id="objectPane"><strong id="objectTitle" class="paneTitle">객체인식</strong><canvas id="canvas" hidden></canvas><canvas id="overlay" hidden></canvas><strong id="targetNotice" role="status" aria-live="polite" hidden></strong>
 </div>
 <div class="viewPane" id="roadPane"><strong class="paneTitle">도로 · 차선인식</strong><canvas id="roadCanvas" hidden></canvas><canvas id="roadOverlay" hidden></canvas><span id="overlayAge">인식 결과 대기</span></div>
@@ -200,7 +200,8 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 /* Controller-confirmed target contributions. No vehicle commands. */
 (function(root){
  'use strict';
- const finite=Number.isFinite,fmt=(v,n=3)=>finite(v)?v.toFixed(n):'확인 대기';
+ const sampleLimit=750,finite=Number.isFinite,fmt=(v,n=3)=>finite(v)?v.toFixed(n):'확인 대기';
+ const expired=(item,elapsed)=>finite(item?.age_ms)&&item.age_ms>=0&&item.age_ms+elapsed>sampleLimit;
  const signed=(v,n)=>finite(v)?(v>0?'+':'')+v.toFixed(n):'확인 대기';
  const reasons={status_timeout:'통신 지연 · 보정 일시중지',session_not_armed:'보조 세션 꺼짐',native_control_inactive:'주행보조 비활성',native_longitudinal_unavailable:'콤마 종방향 제어 비활성',source_checks_failed:'차량 신호 확인 대기',driver_override:'운전자 개입',stale_request:'인식 결과 유효시간 경과',native_limits_or_no_increment:'기존 제어 한계 또는 추가 보정 불필요',observing:'보정 조건 대기',no_request:'보정 요청 없음',applied_to_control_target:'제어 목표에 반영',not_configured:'보조 설정 확인 필요',observation_unavailable:'사용 가능한 인식 결과 수신 대기',stale_or_future_source:'촬영 시각 기준 200ms 초과 또는 시각 불일치',source_frame_unavailable:'원본 카메라·모델 프레임 정합 대기',source_timestamp_mismatch:'원본 촬영 시각 불일치',connection_or_timeout:'콤마 연결 또는 응답 지연',observation_rejected:'인식 결과 검증 거절',observation_upload_timeout:'인식 결과 전송 시간 초과',receiving:'인식 결과 수신 정상'};
  Object.assign(reasons,{calibration_unavailable:'카메라 보정 정보 수신·완료 대기',invalid_calibration:'카메라 보정값 범위 확인 필요',unknown_camera_intrinsics:'카메라 센서 정보 확인 필요',cropped_or_invalid_image:'카메라 원본 영상 비율 불일치',invalid_detection_box:'객체 영역 좌표 검증 거절',invalid_detection:'객체 분류·신뢰도 검증 거절',invalid_detections:'객체 목록 형식 확인 필요',ambiguous_track_identity:'객체 추적 번호 중복·오류',invalid_mask_size:'도로·차선 마스크 크기 불일치',invalid_mask_length:'도로·차선 마스크 데이터 불일치',source_path_unavailable:'원본 주행 경로 확인 대기',invalid_observation_identity:'인식 모델·세션 정보 불일치',invalid_frame_id:'원본 프레임 번호 오류',duplicate_or_reordered_observation:'중복되거나 순서가 지난 인식 결과'});
@@ -209,8 +210,9 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  Object.assign(reasons,{response_timeout:'콤마 응답 시간 초과',stream_disconnected:'USB 입력 연결 끊김',expired_before_send:'전송 전 유효시간 경과',invalid_receipt:'응답 형식 오류',receipt_mismatch:'응답 프레임 또는 세션 불일치'});
  function axis(value,name,elapsed){
   const item=value?.[name],s=item?.sample,scope=name==='lateral'?'lateral_target_after_curvature_limit':'longitudinal_target';
-  const fresh=item?.fresh===true&&finite(item.age_ms)&&item.age_ms+elapsed<=750&&item.age_ms>=0;
-  const valid=s?.formatVersion===1&&s.valid===true&&s.scope===scope&&[s.nativeValue,s.finalValue,s.deltaValue].every(finite)&&Math.abs((s.finalValue-s.nativeValue)-s.deltaValue)<1e-8;
+  const fresh=item?.fresh===true&&finite(item.age_ms)&&item.age_ms>=0&&!expired(item,elapsed);
+  const inactive=value?.armed===false&&(s?.applied||s?.requested||s?.deltaValue!==0);
+  const valid=!inactive&&s?.formatVersion===1&&s.valid===true&&s.scope===scope&&[s.nativeValue,s.finalValue,s.deltaValue].every(finite)&&Math.abs((s.finalValue-s.nativeValue)-s.deltaValue)<1e-8;
   return {sample:s,known:fresh&&valid,active:fresh&&valid&&s.applied===true&&Math.abs(s.deltaValue)>1e-15};
  }
  function view(value,options={}){
@@ -223,7 +225,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   if(lat.known){const s=lat.sample;result.lateral='조향 Δ '+signed(s.deltaValue,7)+' 1/m · 횡가속도 환산 '+signed(s.lateralAccelerationDelta,3)+' m/s²\n기본 '+signed(s.nativeValue,7)+' → 최종 '+signed(s.finalValue,7)+' 1/m · '+(reasons[s.reason]||s.reason)}
   if(lon.known){const s=lon.sample;result.longitudinal='추가 감속 '+fmt(Math.max(0,-s.deltaValue))+' m/s²\n기본 '+signed(s.nativeValue,3)+' → 최종 '+signed(s.finalValue,3)+' m/s² · '+(reasons[s.reason]||s.reason)}
   if(!active&&!requested&&(lat.known||lon.known))result.state='YOLO 추가 반영 없음 · 최신 제어 목표 확인';
-  const input=value?.input, inputFresh=input?.fresh===true&&finite(input.age_ms)&&input.age_ms+elapsed<=1500;
+  const input=value?.input, inputFresh=input?.fresh===true&&finite(input.age_ms)&&input.age_ms>=0&&input.age_ms+elapsed<=1500;
   result.input='촬영 → 콤마 수신 지연: 측정 대기';
   if(inputFresh){
    const noReply=['connection_or_timeout','response_timeout','stream_disconnected','invalid_receipt','receipt_mismatch'].includes(input.reason);
@@ -238,7 +240,12 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
     else if(late)result.state='YOLO 입력 시간 초과 · 해당 프레임 폐기';
     else result.state=noReply?'YOLO 입력 응답 미확인':expired?'YOLO 입력 전송 만료':'YOLO 입력 거절 · '+reasonText(input.reason);
    }
-   if(!active&&!requested&&input.accepted===true&&input.reason==='source_path_waiting')result.state='YOLO 입력 수신 정상 · 원본 전방 경로 대기';
+   if(!active&&!requested&&input.accepted===true&&input.reason==='source_path_waiting'){
+    result.state='YOLO 입력 수신 정상 · 원본 전방 경로 대기';
+    const p=input.source_path;
+    if(!recorded&&p?.ready===false&&Number.isInteger(p.forward_points)&&p.forward_points>0&&p.forward_points<=33&&finite(p.last_x_m))
+     result.state+=' ('+p.forward_points+'점 · 끝 '+fmt(p.last_x_m,1)+'m)';
+   }
   }else if(!recorded&&input&&!active&&!requested){result.input=reasons[input.reason]||'인식 결과 수신 대기'}
   const summary=[];
   for(const [name,label,unit,n] of [['lateral','조향','1/m',7],['longitudinal','감속','m/s²',3]]){
@@ -257,7 +264,13 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   }
   if(summary.length)result.totals=(!off&&(lat.known||lon.known)?'세션 개입 · ':'마지막 수신 요약 · ')+summary.join(' | ');
   const v=ok?value.vehicle:null;
-  if(v?.fresh===true&&finite(v.age_ms)&&v.age_ms+elapsed<=750&&finite(v.steeringAngleDeg)&&finite(v.aEgo))result.response='실측 조향각 '+signed(v.steeringAngleDeg,1)+'° · 가속도 '+signed(v.aEgo,3)+' m/s²';
+  if(v?.fresh===true&&finite(v.age_ms)&&v.age_ms>=0&&!expired(v,elapsed)&&finite(v.steeringAngleDeg)&&finite(v.aEgo))result.response='실측 조향각 '+signed(v.steeringAngleDeg,1)+'° · 가속도 '+signed(v.aEgo,3)+' m/s²';
+  if(!recorded&&ok){
+   const wait='확인 대기 · '+sampleLimit+'ms 초과';
+   if(expired(value.lateral,elapsed))result.lateral='조향 '+wait;
+   if(expired(value.longitudinal,elapsed))result.longitudinal='감속 '+wait;
+   if(expired(v,elapsed))result.response='실측 차량 반응 수신 대기 · '+sampleLimit+'ms 초과';
+  }
   if(recorded){result.state='기록 시점 · '+(value?result.state:'실제 반영 수치가 없는 과거 기록');result.mode=active?'applied':'recorded'}
   return result;
  }
@@ -421,7 +434,7 @@ function clearDetections(){
  overlay.style.opacity='0';roadOverlay.style.opacity='0';
  $('objects').replaceChildren();$('decision').textContent='인식 결과 대기 · 영상은 계속 표시';syncScreenDetails();
 }
-let cutinEnabled=false,trackData=null,trackBusy=false,trackReceivedAt=0,trackPolling=null;
+let cutinEnabled=false,trackData=null,trackBusy=false,trackReceivedAt=0,trackPolling=null,trackRevision=0,canStop=false;
 const trackClock=SidevisionStream.transferClock();
 let readingTimer;
 const targetLabels=new Set(['끼어들기 감지','끼어들기 감속 반영','YOLO 조향 반영',
@@ -441,7 +454,7 @@ if(typeof ResizeObserver!=='undefined')new ResizeObserver(placeTargetNotice).obs
 function renderTargetNotice(now){
  const app=trackData?.application,n=app?.notice,elapsed=now-trackReceivedAt;
  const live=hasImage&&networkConnected&&now-lastImageAt<1500;
- const current=live&&trackData?.connected===true&&trackData.armed===true&&app?.available===true&&app.armed===true&&
+ const current=live&&trackData?.connected===true&&!trackData.session_held&&trackData.armed===true&&app?.available===true&&app.armed===true&&
    app.schema==='sidevision-control-application-v1'&&app.session_id&&app.session_id===trackData.session_id&&
    n?.session_id===app.session_id&&targetLabels.has(n.label)&&Number.isFinite(n.age_ms)&&n.age_ms>=0&&
    elapsed>=0&&elapsed<=1500&&n.age_ms+elapsed<3000;
@@ -476,7 +489,7 @@ function renderContinuity(){
  const now=performance.now();
  if(recognitionUntil&&now>=recognitionUntil)clearDetections();
  renderTargetNotice(now);
- $('overlayAge').textContent=overlayRecord?'이전 프레임 인식 · '+Math.max(0,Math.round(now-overlayRecord.arrived+overlayRecord.age))+'ms 전':'인식 결과 대기 · 영상 유지';
+ $('overlayAge').textContent=overlayRecord?'인식 영상 · 젯슨 수신 후 약 '+Math.max(0,Math.round(now-overlayRecord.arrived+overlayRecord.age))+'ms':'인식 결과 대기 · 영상 유지';
  if(!hasImage)return;
  const age=Math.max(0,now-lastImageAt),delayed=!networkConnected||age>=1500;
  $('holdNotice').hidden=!delayed;
@@ -546,7 +559,7 @@ async function drawRecognition(data,mine,arrived,current=()=>true){
  const hz=recognitionAt.length>1?(recognitionAt.length-1)*1000/Math.max(1,now-recognitionAt[0]):0;
  $('objects').replaceChildren(...(f.detections||[]).slice(0,20).map(d=>{const li=document.createElement('li');li.textContent=d.label+' '+Math.round(d.confidence*100)+'%';return li}));
  const native=f.native_comparison,a=native?.native_action;
- $('decision').textContent=(native?.available&&a?(native.driving_model?.name||'주행 모델')+' 원본 가속 '+Number(a.desiredAcceleration).toFixed(2)+'m/s² · 곡률 '+Number(a.desiredCurvature).toFixed(5)+'/m · ':'')+'인식 '+Math.round(f.processing_ms||0)+'ms · 수신→결과 '+Math.round(f.receive_to_result_ms||0)+'ms · 인식 갱신 '+hz.toFixed(1)+'Hz · 이전 프레임 결과 표시';syncScreenDetails();
+ $('decision').textContent=(native?.available&&a?(native.driving_model?.name||'주행 모델')+' 원본 가속 '+Number(a.desiredAcceleration).toFixed(2)+'m/s² · 곡률 '+Number(a.desiredCurvature).toFixed(5)+'/m · ':'')+'인식 '+Math.round(f.processing_ms||0)+'ms · 수신→결과 '+Math.round(f.receive_to_result_ms||0)+'ms · 인식 갱신 '+hz.toFixed(1)+'Hz';syncScreenDetails();
 }
 async function decodeVideo(f){
  if(f.jpeg_blob){
@@ -574,7 +587,8 @@ async function draw(data,mine,arrived,current=()=>true){
  lastFrameKey=key;lastImageAt=arrived-Math.max(0,data.age_ms||0);heldReason='';
  const now=performance.now();renderedAt=renderedAt.filter(t=>now-t<2000);renderedAt.push(now);
  if(now-lastTextAt>=250){
-  $('detail').textContent=(Number.isFinite(f.source_fps)?'입력 '+f.source_fps.toFixed(1)+'fps · ':'')+'영상 준비 '+Math.round(f.receive_to_preview_ms||0)+'ms · 통신 약 '+Math.round(data.transfer_ms||0)+'ms · 촬영→수신 미측정';
+  const transfer=Number.isFinite(data.transfer_ms)?'상한 약 '+Math.round(data.transfer_ms)+'ms':'미측정';
+  $('detail').textContent=(Number.isFinite(f.source_fps)?'입력 '+f.source_fps.toFixed(1)+'fps · ':'')+'영상 준비 '+Math.round(f.receive_to_preview_ms||0)+'ms · 뷰어 전송 '+transfer+' · 촬영→젯슨 미측정';
   lastTextAt=now;setText('screenDetail',$('detail').textContent);
  }
  // Both overlays have their own canvases and update on new inference only.
@@ -1140,33 +1154,47 @@ $('strengthSave').addEventListener('click',async()=>{
 });
 function renderTrack(){
  renderStrength();
- renderTargetNotice(performance.now());
- const d=trackData||{},held=d.session_held===true,armed=!held&&d.armed===true,requested=armed&&d.control_request===true;
+ const now=performance.now(),elapsed=now-trackReceivedAt;
+ renderTargetNotice(now);
+ const d=trackData||{},app=d.application,recent=elapsed>=0&&elapsed<=1500,held=recent&&d.session_held===true;
+ const known=recent&&!held&&d.connected===true&&typeof d.armed==='boolean'&&!(d.armed===false&&app?.armed===true);
+ const armed=known&&d.armed,requested=armed&&d.control_request===true;
  const auto=d.automatic||{},autoLabels={status_timeout:'콤마 응답 대기 · 같은 세션 확인 중',active:'자동 연결·시작 사용 중 · 보조 세션 열림',paused:'수동 종료: 이번 주행 세션 자동 시작 일시중지 · 시작 버튼으로 재개',pairing:'콤마 자동 연결 중',starting:'정차·주행보조 해제 확인 후 세션 시작 중',native_update_required:'자동 시작을 위해 콤마 업데이트가 필요합니다.',waiting_connection:'자동 연결 대기',waiting_stationary_disengaged:'자동 연결·시작 사용 중 · 차량 시동·정차·주행보조 해제 확인 대기'};
  if(!trackBusy)$('trackAutomatic').checked=auto.enabled===true;$('trackAutomatic').disabled=trackBusy||!d.supported;
  $('trackAutoStatus').textContent=auto.enabled?(auto.error||autoLabels[auto.phase]||'자동 연결·시작 준비 중'):'자동 시작 꺼짐 · 버튼으로 연결·시작';
- const elapsed=Math.max(0,performance.now()-trackReceivedAt);
- const applied=SidevisionApplication.render(d.application,{elapsed_ms:elapsed});
+ // A command, timeout or session change can invalidate a still-fresh sample.
+ const matches=known&&app?.armed===d.armed&&(!armed||(d.session_id&&app.session_id===d.session_id));
+ const value=matches?app:known&&app?.available===false?{input:app.input}:null;
+ const applied=SidevisionApplication.render(value,{elapsed_ms:elapsed});
+ if(!known){
+  setText('appliedState',held?'통신 지연 · 보정 일시중지':'보조 세션 상태 미확인');
+  setText('appliedInput',held?'콤마 응답 대기':'최신 세션 정보 수신 대기');
+ }else if(!armed)setText('appliedState','YOLO 트랙 보조 꺼짐');
  // Expire readings on their own deadlines even if a GET is still in flight.
  clearTimeout(readingTimer);
- const remaining=['lateral','longitudinal','vehicle'].map(k=>d.application?.[k])
+ const remaining=['lateral','longitudinal','vehicle'].map(k=>value?.[k])
   .filter(s=>s?.fresh===true&&Number.isFinite(s.age_ms)&&s.age_ms>=0)
   .map(s=>750-s.age_ms-elapsed).filter(ms=>ms>=0);
  if(remaining.length)readingTimer=setTimeout(renderTrack,Math.floor(Math.min(...remaining))+1);
- $('trackPair').disabled=trackBusy||!d.supported||!d.connected||armed;
- $('trackArm').disabled=trackBusy||!d.paired||!d.connected||armed;
- $('trackStop').disabled=trackBusy||(!held&&!d.paired);
- const connected=d.connected===true&&elapsed<=1500;
- setText('trackBadge',held?'인식 상세 · 통신 지연 · 보정 일시중지':!connected?'인식 상세 · 연결 확인 중':
-  applied.active?'인식 상세 · 제어 목표 보정 반영 중':requested?'인식 상세 · 트랙 보정 요청 중':
+ $('trackPair').disabled=trackBusy||!d.supported||!known||armed;
+ $('trackArm').disabled=trackBusy||!d.paired||!known||armed;
+ // Keep the stop option available across a failed read without inferring an active session.
+ if(known||held)canStop=held||d.paired===true||armed;
+ $('trackStop').disabled=trackBusy||!canStop;
+ setText('trackBadge',held?'인식 상세 · 통신 지연 · 보정 일시중지':!known?'인식 상세 · 연결 확인 중':
+  armed&&applied.active?'인식 상세 · 제어 목표 보정 반영 중':requested?'인식 상세 · 트랙 보정 요청 중':
   armed?'인식 상세 · 트랙 보조 세션':'인식 상세 · 트랙 보조 꺼짐');
  if(held){
   $('trackStatus').textContent='보조 세션 유지 대기 · 콤마 응답 지연으로 보정 일시중지';
   $('trackPair').disabled=$('trackArm').disabled=true;
   return;
  }
+ if(!known){
+  setText('trackStatus',d.error||'최신 콤마 세션 정보 수신 대기');
+  if(!recent||!trackData||auto.phase==='active')setText('trackAutoStatus','자동 시작 상태 확인 중');
+  return;
+ }
  if(d.error)$('trackStatus').textContent=d.error;
- else if(!d.connected)$('trackStatus').textContent='콤마 트랙 API 연결 대기 · 당근웹 Git Pull 후 재시작해 주세요.';
  else if(!d.paired)$('trackStatus').textContent='연결 준비 완료 · 콤마 연결을 누르세요. Offroad에서도 페어링할 수 있습니다.';
  else if(armed){
   const parts=[];if(d.lateral_request)parts.push('조향');if(d.longitudinal_request)parts.push('감속');
@@ -1174,22 +1202,24 @@ function renderTrack(){
  }else $('trackStatus').textContent=auto.enabled?'콤마 연결 완료 · 정차·주행보조 해제 확인 후 자동 시작 대기':'콤마 연결 완료 · 시동을 켜고 정차·주행보조 해제 후 트랙 보조 시작을 누르세요.';
 }
 async function trackStatus(){
- if(strengthSaving)return;
+ if(trackBusy)return;
  if(trackPolling)return await trackPolling;
+ const revision=trackRevision;
  trackPolling=(async()=>{
   try{
    const sent=performance.now();
    const r=await fetch('/api/track',{headers:{'X-Viewer-Display':'1'},cache:'no-store',signal:AbortSignal.timeout(2500)});
    if(!r.ok)throw Error();
    const data=await r.json(),arrived=performance.now();
+   if(revision!==trackRevision)return;
    trackData=data;trackReceivedAt=arrived-trackClock.http(data,sent,arrived);
-  }catch{trackData=null}finally{trackPolling=null}
+  }catch{if(revision===trackRevision)trackData=null}finally{trackPolling=null}
   renderTrack();
  })();
  return await trackPolling;
 }
 async function trackAction(action){
- if(trackBusy)return;trackBusy=true;renderTrack();$('trackAction').textContent='요청을 확인하고 있습니다.';
+ if(trackBusy)return;trackRevision++;trackBusy=true;renderTrack();$('trackAction').textContent='요청을 확인하고 있습니다.';
  try{
   const r=await fetch('/api/track',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action}),signal:AbortSignal.timeout(6000)});
   const d=await r.json();if(!r.ok)throw Error(d.error||'요청을 완료하지 못했습니다.');trackData=d;trackReceivedAt=performance.now();
@@ -1201,7 +1231,7 @@ $('trackPair').addEventListener('click',()=>trackAction('pair'));
 $('trackArm').addEventListener('click',()=>trackAction('arm'));
 $('trackStop').addEventListener('click',()=>trackAction('disarm'));
 $('trackAutomatic').addEventListener('change',async()=>{
- const enabled=$('trackAutomatic').checked;trackBusy=true;renderTrack();
+ const enabled=$('trackAutomatic').checked;trackRevision++;trackBusy=true;renderTrack();
  try{const r=await fetch('/api/track',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'automatic',enabled})});const d=await r.json();if(!r.ok)throw Error(d.error||'자동 시작 설정 실패');trackData=d;trackReceivedAt=performance.now()}
  catch(e){$('trackAction').textContent=e.message}finally{trackBusy=false;renderTrack()}
 });
