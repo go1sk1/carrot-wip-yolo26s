@@ -44,6 +44,41 @@ class RoadTransportTests(unittest.TestCase):
         self.assertEqual(feed.pull_delay(11.1,11.12),0)
         self.assertEqual(obj.counts['received'],0)
 
+    def test_camera_pacing_follows_live_worker_backoff_but_never_weakens_primary_yield(self):
+        obj = observer()
+        obj.detector = SimpleNamespace(control_max_fps=12,next_frame_at=10.1,
+            control_cadence=dict(limit_fps=10,reason='input_delay',recovery_frames=9))
+        obj.control_observations_active = lambda:True
+        feed = road_usb.RoadFeed(obj,'viewer','a'*32)
+        self.assertAlmostEqual(feed.pull_delay(10.,10.04),.06)
+        self.assertEqual(feed.pull_delay(10.,10.102),0.)
+        self.assertEqual(feed.pull_delay(10.5,10.54),0.)
+        obj.detector.control_cadence.update(limit_fps=12,recovery_frames=0)
+        self.assertEqual(feed.pull_delay(10.,10.04),0.)
+        obj.detector.control_cadence.update(limit_fps=10,recovery_frames=10)
+        obj.control_observations_active = lambda:False
+        self.assertEqual(feed.pull_delay(10.,10.04),0.)
+        obj.control_observations_active = lambda:True
+        obj.history = StateHistory()
+        obj.history.update('modelV2',1,dict(frameAge=1),10.)
+        self.assertAlmostEqual(feed.pull_delay(10.,10.04),.16)
+
+    def test_one_exposure_wait_cannot_renew_itself_or_hold_back_an_outage(self):
+        obj = observer()
+        feed = road_usb.RoadFeed(obj,'viewer','a'*32)
+        feed.offer_usb('frame',10,500,10.,None)
+        first = feed.usb_until
+        feed.reserve_exposure(10.12)
+        self.assertAlmostEqual(feed.usb_until,10.17)
+        feed.reserve_exposure(10.15)
+        self.assertAlmostEqual(feed.usb_until,10.17)
+        feed.offer_usb('frame2',11,550,11.,None)
+        feed.reserve_exposure(11.18)
+        self.assertAlmostEqual(feed.usb_until,11.+(first-10.))
+        feed.stats['source'] = 'webrtc'
+        feed.reserve_exposure(11.12)
+        self.assertAlmostEqual(feed.usb_until,11.+(first-10.))
+
     def test_primary_pressure_precedes_frame_loss_and_fault_age_is_not_renewed(self):
         from .track_bridge import CommaLog
         obj = observer()
@@ -366,7 +401,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
-    async def exchange(self, *, active=True, busy=True, support=True, service=True, missed=False, fps=12, late=False):
+    async def exchange(self, *, active=True, busy=True, support=True, service=True, missed=False, fps=12, late=False, latest=False):
         obj = observer()
         obj.detector = SimpleNamespace(control_max_fps=fps)
         obj.control_observations_active = lambda: active
@@ -386,6 +421,7 @@ class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
                 info = {'timing':'usb-age-v1'}
                 if support: info['fresh_pull'] = 'one-v1'
                 if service: info['service_time'] = 'us-v1'
+                if latest: info['latest_pull'] = 'one-v2'
                 return info
 
             async def send_bytes(self, value):
@@ -415,10 +451,37 @@ class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(feed,'pull_delay',return_value=.040 if busy else 0.):
             await feed.receive_usb(camera)
         self.assertEqual(camera.headers['X-Road-Fresh'], 'one-v1')
+        if latest:
+            self.assertEqual(camera.headers.get('X-Road-Latest'), 'one-v2')
         self.assertEqual(obj.counts['received'], len(frames))
         self.assertEqual(feed.last_identity, (frames[-1], frames[-1]*50000000))
         self.assertEqual(obj.offer_camera_preview.call_count,len(frames))
         return sent, feed.stats
+
+    async def test_latest_replaces_the_first_old_picture_even_on_unpaced_active_pulls(self):
+        for busy in (False, True):
+            sent, stats = await self.exchange(latest=True, busy=busy)
+            self.assertEqual(sent, [b'next'] + [b'latest']*3)
+            self.assertEqual(stats['usb_latest_pulls'], 3)
+            self.assertEqual(stats['model_busy_pulls'], 3 if busy else 0)
+            self.assertEqual(stats['usb_frames'], 3)
+        for options in (dict(active=False),dict(support=False),dict(service=False),dict(fps=10)):
+            sent, _ = await self.exchange(latest=True, **options)
+            self.assertEqual(sent, [b'next']*4)
+
+    async def test_unpaced_v1_uses_existing_fresh_protocol_only_after_measured_delay(self):
+        sent, stats = await self.exchange(busy=False, late=True)
+        self.assertEqual(sent, [b'next'] + [b'fresh']*3)
+        self.assertEqual(stats['usb_latest_pulls'], 0)
+        sent, _ = await self.exchange(busy=False, late=True, support=False)
+        self.assertEqual(sent, [b'next']*4)
+
+    async def test_latest_miss_yields_without_reusing_an_old_frame_or_closing_the_link(self):
+        sent, stats = await self.exchange(latest=True, missed=True, busy=False)
+        self.assertEqual(sent, [b'next',b'latest',b'next',b'next'])
+        self.assertEqual(stats['usb_fresh_misses'], 1)
+        self.assertEqual(stats['usb_frames'], 2)
+        self.assertEqual(stats['usb_attempts'], 1)
 
     async def test_only_negotiated_paced_active_pulls_can_request_a_new_exposure(self):
         for options in (dict(active=False),dict(busy=False),dict(support=False),dict(service=False),dict(fps=10)):

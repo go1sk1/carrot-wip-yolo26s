@@ -19,6 +19,19 @@ from .test_track_bridge import CONFIG
 
 
 class SourceTests(unittest.TestCase):
+    def test_age_at_validation_is_not_age_after_cleanup(self):
+        delivery = dict(session_id='s',received_monotonic_s=10.,accepted=False,
+                        reason='stale_or_future_source',source_age_ms=209.842,ingress_age_ms=195.831,check_age_ms=200.691)
+        def snapshot(**changes):
+            return control_application.input_snapshot({**delivery,**changes},'s',10.1,connected=True,armed=True)
+        data = snapshot()
+        self.assertEqual(data['ingress_age_ms'],195.831)
+        self.assertEqual(data['check_age_ms'],200.691)
+        self.assertFalse(data['accepted'])
+        for v in (None,True,192.,280.,float('nan')):
+            self.assertNotIn('check_age_ms',snapshot(check_age_ms=v))
+        self.assertNotIn('check_age_ms',snapshot(session_id='other'))
+
     def test_native_cache_diagnostics_do_not_accept_unbounded_or_false_typed_fields(self):
         value = {'camera_present':True,'camera_valid':True,'model_present':False,'model_valid':False,
                  'latest_camera_frame_id':123,'latest_model_frame_id':122}

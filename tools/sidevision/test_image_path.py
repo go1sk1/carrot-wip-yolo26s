@@ -50,6 +50,64 @@ class ImagePreparationTests(unittest.TestCase):
             np.testing.assert_array_equal(actual['_masks'],expected['_masks'])
             self.assertEqual(jpeg,image)
 
+    @unittest.skipIf(sys.platform == 'win32', 'Tests the POSIX priority lock')
+    def test_short_window_detector_first_keeps_exact_frame_and_requires_second_lease(self):
+        import os
+        import tempfile
+        from .gpu_schedule import PrimarySchedule, OptionalSchedule, GpuDeferred
+        from .resident_inference import Pixels
+        rng = np.random.default_rng(43)
+        with tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as tmp:
+            now = [5.]
+            primary = PrimarySchedule(tmp, lambda:now[0])
+            self.addCleanup(os.close,primary.lock)
+            primary.window.deadline = lambda t:t+.009
+            for height, second_allowed in ((546,True),(604,True),(546,False)):
+                frame = Pixels(rng.integers(0,256,(height,964,3),dtype=np.uint8).tobytes(),964,height)
+                candidate, reference = self.detector(), self.detector()
+                masks = {name:rng.random((1,2,416,640),dtype=np.float32) for name in ('road','lane')}
+                for obj in (candidate,reference):
+                    obj.cooperative_prepared = True
+                    obj.engine.close = obj.road_engine.close = lambda:None
+                    obj.road_engine.run = lambda:masks
+                    self.addCleanup(obj.close)
+                expected = []
+                _, jpeg = reference.process(frame,'same',12.,expected.append)
+                calls, observed = [], []
+                candidate.scheduler = OptionalSchedule(tmp, lambda:now[0])
+                def advance(remaining):
+                    if calls:
+                        now[0] += .01
+                    else:
+                        threading.Event().wait(.0005)
+                candidate.scheduler._wait_for_state = advance
+                def detector():
+                    np.testing.assert_array_equal(candidate.engine.host_input('images'),reference.engine.host_input('images'))
+                    calls.append('vehicle')
+                    now[0] += .007
+                    primary.window.deadline = lambda t:t+.011
+                    primary.publish(not second_allowed, now[0])
+                    return reference.engine.run()
+                def road_job():
+                    calls.append('road')
+                    np.testing.assert_array_equal(candidate.road_engine.host_input('images'),reference.road_engine.host_input('images'))
+                    return masks
+                candidate.engine.run, candidate.road_engine.run = detector, road_job
+                primary.window.deadline = lambda t:t+.009
+                primary.publish(False,now[0])
+                if not second_allowed:
+                    with self.assertRaises(GpuDeferred):
+                        candidate.process(frame,'same',12.,observed.append)
+                    self.assertEqual(calls,['vehicle'])
+                    self.assertEqual(observed,[])
+                    continue
+                _, actual = candidate.process(frame,'same',12.,observed.append)
+                self.assertEqual(calls,['vehicle','road'])
+                self.assertEqual(len(candidate.scheduler.records),2)
+                self.assertEqual(jpeg,actual)
+                for field in ('_compact_control_masks','detections','raw_detections'):
+                    self.assertEqual(expected[0][field],observed[0][field])
+
     def test_cpu_work_overlaps_distinct_gpu_leases_and_joins_on_deferral(self):
         from .gpu_schedule import GpuDeferred
         from .resident_inference import Pixels

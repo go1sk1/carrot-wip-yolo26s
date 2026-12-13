@@ -110,4 +110,61 @@ class RestartTests(unittest.TestCase):
                 optional.close();os.close(replacement.lock)
 
 
+
+
+@unittest.skipIf(os.name == 'nt', 'Uses the primary POSIX priority lock')
+class ReadyWindowTests(unittest.TestCase):
+    def make(self):
+        from .gpu_schedule import PrimarySchedule, OptionalSchedule
+        tmp = tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT'])
+        self.addCleanup(tmp.cleanup)
+        now = [10.]
+        primary = PrimarySchedule(tmp.name, lambda:now[0])
+        self.addCleanup(os.close, primary.lock)
+        optional = OptionalSchedule(tmp.name, lambda:now[0])
+        self.addCleanup(optional.close)
+        return now, primary, optional
+
+    def test_ready_detector_uses_only_a_window_that_fits_its_full_budget(self):
+        from .gpu_schedule import GpuDeferred
+        for gap, ready, expected in ((.011, True, 'road'), (.009, True, 'vehicle'),
+                                     (.007, True, None), (.009, False, None)):
+            now, primary, opt = self.make()
+            primary.window.deadline = lambda t:t+gap
+            primary.publish(False, now[0])
+            opt._wait_for_state = lambda left:now.__setitem__(0,now[0]+.002)
+            calls = []
+            def run():
+                return opt.run_first(lambda:calls.append('road'),.010,
+                                     (lambda:calls.append('vehicle'),.008,lambda:ready),timeout=.011)
+            if expected is None:
+                with self.assertRaises(GpuDeferred):
+                    run()
+                self.assertEqual(calls, [])
+            else:
+                self.assertEqual(run(), (expected == 'vehicle', None))
+                self.assertEqual(calls, [expected])
+
+    def test_no_alternate_if_primary_closes_after_lock_or_input_is_late(self):
+        from .gpu_schedule import GpuDeferred
+        from unittest.mock import patch
+        for preempt in (True, False):
+            now, primary, opt = self.make()
+            primary.window.deadline = lambda t:t+.009
+            primary.publish(False, now[0])
+            open_window = opt.read_state()
+            def snapshot():
+                now[0] += .0001
+                return dict(open_window, busy=preempt and now[0] > 10.00015)
+            def ready():
+                if not preempt:
+                    now[0] += .002
+                return True
+            opt._wait_for_state = lambda left:now.__setitem__(0,now[0]+.002)
+            fail = lambda:self.fail('a closed window must not execute')
+            with patch.object(opt, 'snapshot', side_effect=snapshot), self.assertRaises(GpuDeferred):
+                opt.run_first(fail,.010,(fail,.008,ready),timeout=.010)
+            self.assertFalse(opt.records)
+
+
 if __name__=='__main__':unittest.main()

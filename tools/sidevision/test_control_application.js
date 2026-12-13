@@ -29,6 +29,8 @@ for(const age of [-1,200,null])assert.match(view({...d,input:{...d.input,source_
 v=view({...d,input:{fresh:true,age_ms:4,accepted:false,reason:'predicted_late',estimated_arrival_ms:207.1,transport:'websocket',round_trip_ms:0}});
 assert(!v.active);assert.match(v.state,/전송 보류/);assert.match(v.input,/예상 207.1ms.*전송 생략/);assert.doesNotMatch(v.input,/수신 정상|왕복/);check('a predicted miss is never presented as an actual receipt');
 for(const reason of ['calibration_unavailable','invalid_calibration','unknown_camera_intrinsics','invalid_detection_box','new_native_reason']){d.input.reason=reason;v=view(d);assert.match(v.state,/입력 거절/);assert.doesNotMatch(v.state,/인식 결과 확인 필요/);assert.doesNotMatch(v.input,/인식 결과 확인 대기/)}check('native rejection reasons remain visible including future codes');
+v=view({...d,input:{fresh:true,age_ms:0,accepted:false,reason:'stale_or_future_source',ingress_age_ms:195.831,check_age_ms:200.691,source_age_ms:209.842}});
+assert.match(v.state,/시간 초과.*폐기/);assert.match(v.input,/수신 195.8ms.*검사 200.7ms/);assert.doesNotMatch(v.input,/210ms/);check('rejection cleanup does not inflate camera age at ingress or check');
 d.input={fresh:true,age_ms:10,accepted:true,reason:'source_path_waiting',source_age_ms:120};v=view(d);assert.equal(v.state,'YOLO 입력 수신 정상 · 원본 전방 경로 대기');assert(!v.active);assert.doesNotMatch(v.state,/입력 거절/);assert.match(v.input,/120ms/);check('received stationary observations explicitly wait for a native forward path without claiming control');
 d.input.accepted=false;d.input.reason='source_path_unavailable';v=view(d);assert.match(v.state,/입력 거절/);check('malformed path rejection remains visible');
 d.input={fresh:true,age_ms:10,accepted:false,reason:'response_timeout',transport:'websocket',round_trip_ms:201};

@@ -204,10 +204,27 @@ class OptionalSchedule:
             if self.lock==held:self.fcntl.flock(held,self.fcntl.LOCK_UN)
 
     def run(self, operation, budget, timeout=.15):
+        return self.run_first(operation, budget, None, timeout=timeout)[1]
+
+    def run_first(self, operation, budget, alternate, timeout=.15):
+        """Pick one prepared job, never share a lease between engines."""
         start=self.clock()
         while self.clock()-start < timeout:
-            if not admissible(self.snapshot(),self.clock(),budget):
-                self._wait_for_state(timeout-(self.clock()-start))
+            state=self.snapshot()
+            now=self.clock()
+            shorter=False
+            if not admissible(state,now,budget):
+                if not alternate or not admissible(state,now,alternate[1]):
+                    self._wait_for_state(timeout-(self.clock()-start))
+                    continue
+                if not alternate[2]():
+                    # A CPU helper may still be writing the detector input.
+                    # Never join that future under the primary lock.
+                    self._wait_for_state(min(.0005, timeout-(self.clock()-start)))
+                    continue
+                shorter=True
+            job,cost = alternate[:2] if shorter else (operation,budget)
+            if not admissible(state,self.clock(),cost):
                 continue
             try:self.fcntl.flock(self.lock,self.fcntl.LOCK_EX|self.fcntl.LOCK_NB)
             except BlockingIOError:
@@ -218,10 +235,10 @@ class OptionalSchedule:
                 # Primary publishes busy before requesting this lock.
                 current=self.snapshot()
                 now=self.clock()
-                if self.lock!=held or now-start>=timeout or not admissible(current,now,budget):continue
-                result=operation()
+                if self.lock!=held or now-start>=timeout or not admissible(current,now,cost):continue
+                result=job()
                 self.records.append({'wait_ms':(now-start)*1000,'run_ms':(self.clock()-now)*1000})
-                return result
+                return shorter,result
             finally:
                 if self.lock==held:self.fcntl.flock(held,self.fcntl.LOCK_UN)
         raise GpuDeferred('No primary idle window before the optional frame deadline')

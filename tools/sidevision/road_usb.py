@@ -72,11 +72,13 @@ class RoadFeed:
                           rtp_behind=0, fallback_count=0, usb_returns=0,
                           usb_budget_recovered=0, usb_invalid_timing=0,
                           usb_fresh_supported=False, usb_fresh_pulls=0, usb_fresh_misses=0,
+                          usb_latest_supported=False, usb_latest_pulls=0,
                           model_busy_pulls=0, model_yield_ms=0, priority_pulls=0,
                           priority_reason=None, priority_last_reason=None, priority_preview_only=0,
                           usb_phase_adjustments=0)
         self.usb_until = time.monotonic() + self.USB_TIMEOUT
         self.last_identity = None
+        self.reserved_identity = None
         self.pending_rtp = None
         self.previous = 0
         self.last_candidate = None
@@ -132,12 +134,32 @@ class RoadFeed:
     def pull_delay(self, started, now):
         reason = self.priority_reason(now)
         self.stats['priority_reason'] = reason
-        if not reason or now < started:
+        if now < started:
+            return 0.
+        if not reason:
+            # Do not send 20 Hz of optional video into a 10 Hz recovering
+            # worker. Wait before capture, never hold a received picture.
+            detector = getattr(self.observer, 'detector', None)
+            cadence = getattr(detector, 'control_cadence', None)
+            due = getattr(detector, 'next_frame_at', None)
+            if (isinstance(cadence, dict) and cadence.get('limit_fps') == 10
+                    and type(cadence.get('recovery_frames')) is int and 0 < cadence['recovery_frames'] <= 10
+                    and type(due) in (float, int) and -.25 <= due-now <= .1 and self.adaptive_active()):
+                return max(0., self.BUSY_PULL_INTERVAL - (now - started))
             return 0.
         if reason == 'busy':
             return max(0., self.BUSY_PULL_INTERVAL - (now - started))
         self.stats['priority_last_reason'] = reason
         return max(0., self.PRIORITY_INTERVAL - (now - started))
+
+    def reserve_exposure(self, request_time):
+        # When the server is deliberately replacing a picture, an older
+        # standby image must not take the worker immediately before it.
+        # Never renew this bounded wait without a successful USB frame.
+        if (self.stats['source'] == 'usb_road' and self.last_identity != self.reserved_identity
+                and request_time <= self.usb_until):
+            self.reserved_identity = self.last_identity
+            self.usb_until = max(self.usb_until, request_time + .050)
 
     def adaptive_active(self):
         detector = getattr(self.observer, 'detector', None)
@@ -249,7 +271,8 @@ class RoadFeed:
         converter = VideoReformatter()
         self.stats['usb_attempts'] += 1
         async with http.ws_connect(ROAD_URL, headers={'X-Road-Session':self.key, 'X-Road-Timing':'usb-age-v1',
-                                                       'X-Road-Service-Time':'1', 'X-Road-Fresh':'one-v1'},
+                                                       'X-Road-Service-Time':'1', 'X-Road-Fresh':'one-v1',
+                                                       'X-Road-Latest':'one-v2'},
                                    compress=0, max_msg_size=400000) as ws:
             counters = await ws.receive_json(timeout=1.)
             timed = isinstance(counters, dict) and counters.get('timing') == 'usb-age-v1'
@@ -258,6 +281,9 @@ class RoadFeed:
             self.stats['usb_service_timing'] = service_time
             fresh_pull = service_time and counters.get('fresh_pull') == 'one-v1'
             self.stats['usb_fresh_supported'] = fresh_pull
+            latest_pull = fresh_pull and counters.get('latest_pull') == 'one-v2'
+            self.stats['usb_latest_supported'] = latest_pull
+            previous_late = False
             if isinstance(counters, dict):
                 snapshot = {k:counters.get(k) for k in ('recv_calls','encoded_frames','source_errors','rtp_sent')
                             if type(counters.get(k)) is int}
@@ -290,18 +316,29 @@ class RoadFeed:
                             self.stats['usb_phase_adjustments'] += 1
                         self.stats['model_busy_pulls'] += 1
                         self.stats['model_yield_ms'] += round(delay*1000)
+                        if latest_pull and self.adaptive_active() and time.monotonic()+delay >= fresh_after:
+                            now = time.monotonic()
+                            if self.stats['source'] == 'usb_road' and now <= self.usb_until and self.reserved_identity != self.last_identity:
+                                self.usb_until = max(self.usb_until, now+delay)
+                                self.reserve_exposure(now+delay)
                         await asyncio.sleep(delay)
                         if not self.current():
                             return
                 phase_adjust = False
                 start = time.monotonic()
                 previous_start = start
-                # Pacing at a divisor of the camera rate can lock onto an old frame.
-                # Keep the same request rate and only opt in on a busy cycle.
-                fresh = fresh_pull and delay > 0 and start >= fresh_after and self.adaptive_active()
+                # A slow transfer itself can span another exposure even when
+                # pull_delay is zero. Only negotiate after the first picture.
+                # v1 can also skip one buffered image after a measured late pickup.
+                fresh = (fresh_pull and self.previous > 0 and start >= fresh_after
+                         and (latest_pull or delay > 0 or previous_late) and self.adaptive_active())
                 if fresh:
                     self.stats['usb_fresh_pulls'] += 1
-                await ws.send_bytes(b'fresh' if fresh else b'next')
+                    if latest_pull:
+                        self.stats['usb_latest_pulls'] += 1
+                        self.reserve_exposure(start)
+                request = b'latest' if latest_pull else b'fresh'
+                await ws.send_bytes(request if fresh else b'next')
                 message = await ws.receive(timeout=1.5)
                 now = time.monotonic()
                 if not self.current():
@@ -325,7 +362,8 @@ class RoadFeed:
                 self.previous = stamp
                 if timed:
                     timing.update(usb_pull_ms=(now-start)*1000, usb_unpack_ms=(time.monotonic()-now)*1000)
-                    phase_adjust = not fresh_pull and timing['camera_pickup_ms'] >= 40.
+                    previous_late = timing['camera_pickup_ms'] >= 40.
+                    phase_adjust = not fresh_pull and previous_late
                 self.offer_usb(frame, fid, stamp, now, timing)
 
     async def recover(self, http, pc):

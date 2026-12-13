@@ -56,6 +56,12 @@ def input_snapshot(delivery, session_id, now, *, connected, armed):
         result['estimated_arrival_ms'] = estimate
     if type(age) in (int,float) and math.isfinite(age) and -5000 <= age <= 60000:
         result['source_age_ms'] = age
+        # source_age_ms can include rejection cleanup. Show only an
+        # ordered pair of times measured by the same native clock.
+        ingress, checked = delivery.get('ingress_age_ms'), delivery.get('check_age_ms')
+        if (type(ingress) in (float, int) and type(checked) in (float, int)
+                and 0 <= ingress <= checked <= age):
+            result.update(ingress_age_ms=ingress, check_age_ms=checked)
     path = source_path_snapshot(delivery.get('source_path'))
     if path is not None:
         result['source_path'] = path

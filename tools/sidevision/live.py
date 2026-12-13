@@ -147,12 +147,15 @@ class Detector:
         if self.scheduler is None:
             return engine.run()
         result = self.scheduler.run(engine.run,budget)
+        self._record_gpu_time(engine)
+        return result
+
+    def _record_gpu_time(self, engine):
         records = getattr(self.scheduler, 'records', None)
         if records:
             name = 'road' if engine is self.road_engine else 'detector'
             for field in ('wait_ms','run_ms'):
                 self.frame_timing[name+'_'+field] = records[-1][field]
-        return result
 
     def _overlap_images(self, pixels, infer):
         """Overlap CPU normalization and mask restoration with separate GPU leases."""
@@ -169,8 +172,25 @@ class Detector:
         # a CUDA context. Join it even on deferral before any buffer can be reused.
         prepared = self.image_helper.submit(prepare, pixels, self.meta['imgsz'],
                                             out=self.engine.host_input('images'), resize_cache=cache)
+        detector_first = False
         try:
-            road_outputs = infer(self.road_engine, .010)
+            if isinstance(self.scheduler, OptionalSchedule) and infer == self.infer:
+                # A primary gap may fit 8 ms but not 10 ms. Both jobs use
+                # the same exposure and still require separate admissions.
+                def ready():
+                    return prepared.done() and not prepared.cancelled() and prepared.exception() is None
+                start = time.monotonic()
+                detector_first, first = self.scheduler.run_first(
+                    self.road_engine.run, .010, (self.engine.run, .008, ready))
+                self._record_gpu_time(self.engine if detector_first else self.road_engine)
+                if detector_first:
+                    inference_ms = (time.monotonic()-start)*1000
+                    output = next(iter(first.values()))
+                    road_outputs = infer(self.road_engine, .010)
+                else:
+                    road_outputs = first
+            else:
+                road_outputs = infer(self.road_engine, .010)
         finally:
             _, transform = prepared.result()
 
@@ -181,9 +201,10 @@ class Detector:
 
         restored = self.image_helper.submit(restore)
         try:
-            start = time.monotonic()
-            output = next(iter(infer(self.engine, .008).values()))
-            inference_ms = (time.monotonic()-start)*1000
+            if not detector_first:
+                start = time.monotonic()
+                output = next(iter(infer(self.engine, .008).values()))
+                inference_ms = (time.monotonic()-start)*1000
             raw = decode(output, transform, self.meta)
             filtered = filter_detections(raw, self.profile['rules'])
         finally:
