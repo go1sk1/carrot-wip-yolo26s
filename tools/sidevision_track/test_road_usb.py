@@ -155,3 +155,103 @@ def test_single_connected_road_owner_and_live_switches(monkeypatch):
         pickup, dispatch, service = struct.unpack_from('>III', timed, -12)
         assert 0 <= pickup <= dispatch <= service <= elapsed // 1000
   asyncio.run(run())
+
+
+@pytest.mark.parametrize('fresh,age_ms,expected', [(False, 64, 7), (True, 39, 7), (True, 40, 8), (True, 64, 8)])
+def test_paced_pull_picks_one_new_exposure_with_original_identity(monkeypatch, fresh, age_ms, expected):
+  # First sample is already buffered after the viewer paced a busy model.
+  # An older or repeated publication cannot become the replacement.
+  now = 20_000_000_000
+  stamp = now - age_ms * 1_000_000
+  client = SimpleNamespace(is_connected=lambda: True)
+  frame = camera()
+  ids = iter((7, 7, 6, 8, 9))
+
+  def recv(timeout_ms):
+    assert timeout_ms == 0
+    fid = next(ids)
+    client.frame_id = frame.frame_id = fid
+    client.timestamp_eof = stamp + (fid - 7) * 50_000_000
+    frame.data[0:16, 0:16] = fid
+    return frame
+
+  client.recv = recv
+  monkeypatch.setattr(road, 'boot_ns', lambda: now)
+  async def advance(_):
+    nonlocal now
+    now += 10_000_000
+  monkeypatch.setattr(road.asyncio, 'sleep', advance)
+  packet = asyncio.run(road.next_frame(client, stamp-100_000_000, timed=True, fresh=fresh))
+  assert road.HEADER.unpack_from(packet)[1:3] == (expected, stamp + (expected-7)*50_000_000)
+  assert packet[road.HEADER.size] == expected
+  assert road.TIMING.unpack_from(packet, -road.TIMING.size)[0] == (now-client.timestamp_eof)//1000
+
+
+def test_paced_pull_skips_only_immediate_buffer_and_never_spins(monkeypatch):
+  now = 20_000_000_000
+  monkeypatch.setattr(road, 'boot_ns', lambda: now)
+  frame = camera()
+  client = SimpleNamespace(is_connected=lambda: True, frame_id=7, timestamp_eof=now-65_000_000)
+  for samples in ((None, frame), (frame,)):
+    stream = iter(samples)
+    client.recv = lambda timeout_ms, source=stream: next(source, None)
+    packet = asyncio.run(asyncio.wait_for(road.next_frame(client, now-150_000_000, timed=True, fresh=True), .4))
+    if len(samples) == 1:
+      assert packet is None
+    else:
+      assert road.HEADER.unpack_from(packet)[1] == 7
+
+
+def test_fresh_pull_protocol_requires_opt_in_and_checks_owner_again(monkeypatch):
+  source = SimpleNamespace(is_connected=lambda: True)
+  frame = camera()
+  sequence = iter([(7, 12), (8, 65), (9, 15), (10, 67)])
+  def recv(timeout_ms):
+    sample = next(sequence, None)
+    if sample is None:
+      return None
+    fid, age = sample
+    source.frame_id = frame.frame_id = fid
+    source.timestamp_eof = road.boot_ns() - age*1_000_000
+    return frame
+  source.recv = recv
+
+  owner = SimpleNamespace(road_usb_key='c'*32, _video_tracks=[])
+  monkeypatch.setattr(road, 'authorized', lambda s, o: s.get('id') is o)
+  monkeypatch.setattr(road, 'road_client', lambda: source)
+  monkeypatch.setattr(road, 'is_usb_peer', lambda *_: True)
+  app = web.Application()
+  app['streams'] = {'id': owner}
+  app.router.add_get('/road-usb', road.road_usb)
+  headers = {'X-Road-Session': owner.road_usb_key, 'X-Road-Timing': 'usb-age-v1', 'X-Road-Service-Time': '1'}
+
+  async def run():
+    async with TestClient(TestServer(app)) as http:
+      async with http.ws_connect('/road-usb', headers=headers) as ws:
+        assert 'fresh_pull' not in await ws.receive_json()
+        await ws.send_bytes(b'fresh')
+        assert (await ws.receive(timeout=1.)).type == aiohttp.WSMsgType.CLOSE
+      async with http.ws_connect('/road-usb', headers={**headers, 'X-Road-Fresh': 'one-v1'}) as ws:
+        assert (await ws.receive_json())['fresh_pull'] == 'one-v1'
+        await ws.send_bytes(b'next')
+        assert road.HEADER.unpack_from(await ws.receive_bytes())[1] == 7
+        await asyncio.sleep(.085)
+        await ws.send_bytes(b'fresh')
+        packet = await ws.receive_bytes()
+        assert road.HEADER.unpack_from(packet)[:3] == (b'CVN3', 9, source.timestamp_eof)
+        pickup, dispatch, service = struct.unpack_from('>III', packet, -12)
+        assert 15_000 <= pickup <= dispatch <= 100_000
+        assert service >= 2000
+        await asyncio.sleep(.085)
+        await ws.send_bytes(b'fresh')
+        assert await ws.receive_str(timeout=1.) == 'fresh_miss'
+        def revoke(timeout_ms):
+          app['streams'].clear()
+          frame.frame_id = source.frame_id = 11
+          source.timestamp_eof = road.boot_ns()
+          return frame
+        source.recv = revoke
+        await ws.send_bytes(b'next')
+        assert (await ws.receive(timeout=1.)).type == aiohttp.WSMsgType.CLOSE
+
+  asyncio.run(run())

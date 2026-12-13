@@ -66,20 +66,42 @@ def authorized(streams, session):
           and params.get_bool("CarrotVisionEnabled") and params.get_bool("CarrotVisionActive"))
 
 
-async def next_frame(client, previous, *, timed=False):
+# A paced 10 Hz pull can repeatedly pick up the older of two 20 Hz
+# exposures. Only a negotiated pull may pass over one buffered frame.
+BUFFERED_AGE_NS = 40_000_000
+REPLACEMENT_WAIT_S = .050
+
+
+async def next_frame(client, previous, *, timed=False, fresh=False):
   until = time.monotonic() + 1.
+  first = fresh and timed and previous > 0
+  replacing = False
   while time.monotonic() < until:
     if not client.is_connected() and not client.connect(False):
+      if replacing:
+        return None
+      first = False
       await asyncio.sleep(.05)
       continue
     frame = client.recv(timeout_ms=0)
     if frame is not None and client.timestamp_eof > previous:
-      packet = pack_road(frame, client.frame_id, client.timestamp_eof, timed=timed)
-      if packet is not None:
-        return packet
+      stamp = client.timestamp_eof
+      if first and BUFFERED_AGE_NS <= boot_ns() - stamp <= 100_000_000:
+        # Do not copy, cache or re-stamp the old DMA buffer. If the next
+        # exposure stalls, release this pull and let the client back off.
+        previous = stamp
+        replacing = True
+        until = time.monotonic() + REPLACEMENT_WAIT_S
+      else:
+        packet = pack_road(frame, client.frame_id, stamp, timed=timed)
+        if packet is not None:
+          return packet
+    first = False
     # Avoid spinning or blocking the WebRTC event loop while waiting for the
     # next 20 Hz camera frame. Poll more closely only near the expected frame.
     await asyncio.sleep(.002 if previous and boot_ns() - previous >= 45_000_000 else .005)
+  if replacing:
+    return None
   raise TimeoutError("no_fresh_road_frame")
 
 
@@ -123,6 +145,9 @@ async def road_usb(request: web.Request):
       counters["timing"] = "usb-age-v1"
     if service_time:
       counters["service_time"] = "us-v1"
+    fresh_pull = service_time and request.headers.get("X-Road-Fresh") == "one-v1"
+    if fresh_pull:
+      counters["fresh_pull"] = "one-v1"
     await ws.prepare(request)
     await ws.send_json(counters)
     client = road_client()
@@ -131,15 +156,19 @@ async def road_usb(request: web.Request):
     while True:
       msg = await ws.receive(timeout=2.)
       requested = boot_ns()
-      if msg.type != WSMsgType.BINARY or msg.data != b"next" or not authorized(streams, owner):
+      fresh = fresh_pull and msg.data == b"fresh"
+      if msg.type != WSMsgType.BINARY or (msg.data != b"next" and not fresh) or not authorized(streams, owner):
         break
       try:
-        packet = await next_frame(client, previous, timed=timed)
+        packet = await next_frame(client, previous, timed=timed, fresh=fresh)
       except (TimeoutError, ValueError) as exc:
         await ws.send_str("camera_timeout" if isinstance(exc, TimeoutError) else "camera_layout")
         break
       if not authorized(streams, owner):
         break
+      if packet is None:
+        await ws.send_str("fresh_miss")
+        continue
       previous = client.timestamp_eof
       if timed:
         dispatch = boot_ns()
