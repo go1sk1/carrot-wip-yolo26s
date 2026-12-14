@@ -13,8 +13,9 @@ from openpilot.selfdrive.ui.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.render_diagnostics import RenderDiagnostics
 from openpilot.selfdrive.ui.overlay_state import OverlayState
 from openpilot.selfdrive.ui.onroad.cameraview import CameraView
-from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_draw import draw_text_ui_style
+from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
 from openpilot.common.transformations.orientation import rot_from_euler
 
@@ -497,9 +498,30 @@ class AugmentedRoadView(CameraView):
     draw_text_ui_style(top_right, x + w - text_margin, top_text_y, font_size, rl.WHITE,
                        align="right_top", y_offset=0.0)
 
-    draw_text_ui_style(bottom, x + w / 2.0, bottom_text_y, font_size, rl.WHITE,
+    left_size = font_size
+    center_x = x + w / 2.0
+    if bottom_left.startswith('carrot-wip-hybrid · '):
+      font = gui_app.font(FontWeight.DISPLAY)
+
+      def width(text):
+        return measure_text_cached(font, text, font_size).x if text else 0.
+
+      # Leave the network address fixed. Move the optional debug text only
+      # if centering it would cover the model or its pending selection.
+      right = x + w - text_margin - width(bottom_right) - 20.
+      left = x + text_margin
+      label_width = width(bottom_left)
+      left_size = min(font_size, max(1., right - left) * font_size / max(1., label_width))
+      left += label_width * left_size / font_size + 20.
+      half = width(bottom) / 2.
+      if left + 2. * half > right:
+        bottom = ''
+      else:
+        center_x = min(max(center_x, left + half), right - half)
+
+    draw_text_ui_style(bottom, center_x, bottom_text_y, font_size, rl.WHITE,
                        align="center_top", y_offset=0.0)
-    draw_text_ui_style(bottom_left, x + text_margin, bottom_text_y, font_size, rl.WHITE,
+    draw_text_ui_style(bottom_left, x + text_margin, bottom_text_y + (font_size - left_size) / 2., left_size, rl.WHITE,
                        align="left_top", y_offset=0.0)
     draw_text_ui_style(bottom_right, x + w - text_margin, bottom_text_y, font_size, rl.WHITE,
                        align="right_top", y_offset=0.0)

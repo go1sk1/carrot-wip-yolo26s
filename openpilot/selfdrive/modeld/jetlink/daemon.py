@@ -250,6 +250,16 @@ class CarrotTransport(FfsTransport):
     os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(1))
 
 
+def wait_for_companion_update(client, peer):
+  # A local-only Jetson accepts STATE even from an unpaired client. Keep
+  # NCM up for its guarded updater, otherwise a reconnect loop interrupts
+  # every parked vehicle check before the signed update can finish.
+  while host_attached():
+    client.last_state = client.state()
+    publish('incompatible', peer=peer, telemetry=client.last_state, telemetry_updated=time.monotonic())
+    time.sleep(.5)
+
+
 def serve_auxiliary(client, peer, wifi):
   """A slow or absent auxiliary device cannot delay the local driving loop."""
   from openpilot.common.params import Params
@@ -690,6 +700,9 @@ def main():
         speed = (Path('/sys/class/udc') / udc / 'current_speed').read_text().strip()
         validate_speed(speed, TRANSPORT_MODE, peer=peer, selected=session_mode())
         ACTIVE_UDC = udc
+        if EXTERNAL and is_jetson(peer) and peer.get('sidevision_mode') == MODE and not peer.get(BOOT_UPDATE_CAPABILITY):
+          wait_for_companion_update(client, peer)
+          continue
         if peer.get(WIFI_CAPABILITY) is True:
           wifi = WifiPublisher()
           # Provision before ensure_engine: a new host may need Internet to

@@ -156,6 +156,19 @@ class LocalDrivingTests(unittest.TestCase):
       split.STATUS.write_text('invalid')
       self.assertFalse(split.local_running())
 
+  def test_mixed_version_keeps_private_update_link_without_starting_inference(self):
+    from openpilot.selfdrive.modeld.jetlink import daemon
+    from openpilot.common.sidevision_split import MODE
+    peer = {'sidevision_mode': MODE, 'carrot_host': 'jetson'}
+    client = Mock(spec=['state','last_state'])
+    client.state.return_value = {'sidevision_mode':None, 'engine_state':'disabled'}
+    with patch.object(daemon, 'host_attached', side_effect=[True, True, False]), patch.object(daemon, 'publish') as publish, \
+         patch.object(daemon.time, 'sleep'), patch.object(daemon, 'serve_local') as primary:
+      daemon.wait_for_companion_update(client, peer)
+      self.assertEqual(client.state.call_count, 2)
+      self.assertEqual([args.args[0] for args in publish.call_args_list], ['incompatible', 'incompatible'])
+      primary.assert_not_called()
+
   def test_usb_status_requires_both_endpoints_and_no_engine(self):
     from openpilot.selfdrive.modeld.jetlink import daemon
     from openpilot.common.sidevision_split import MODE

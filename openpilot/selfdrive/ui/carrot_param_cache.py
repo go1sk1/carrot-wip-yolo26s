@@ -83,6 +83,28 @@ class RealtimeUiParamSnapshot:
   always_on_dm: bool = False
 
 
+def branch_with_model(branch: str) -> str:
+  """Label a hybrid checkout without reading model files in the draw loop."""
+  if branch != 'carrot-wip-hybrid':
+    return branch
+  from openpilot.common import big_model_catalog as catalog
+  from openpilot.common import sidevision_split as split
+  from openpilot.common.jetlink_status import external_model_active
+  try:
+    current = catalog.hybrid_external()
+    choice = split.selected()
+    names = {key: entry['name'] for key, entry in catalog.available().items()}
+    names.update({split.LOCAL_ID: '콤마 내장', 'cd210-research': 'CD210'})
+    title = names[current or split.LOCAL_ID]
+    if current and not external_model_active(catalog.model_spec(current)['sha256']):
+      title += ' (내장 사용)' if split.local_running() else ' (대기)'
+    if choice != (current or split.LOCAL_ID):
+      title += ' · 다음 ' + names[choice]
+    return branch + ' · ' + title
+  except (OSError, ValueError, KeyError, TypeError):
+    return branch
+
+
 def read_border_params(params, params_memory) -> BorderParamSnapshot:
   car_name = params.get("CarName") or ""
   hyundai_camera_scc = params.get_int("HyundaiCameraSCC") > 0
@@ -101,7 +123,7 @@ def read_border_params(params, params_memory) -> BorderParamSnapshot:
     top_left=top_left,
     top_left_op_long=top_left_op_long,
     custom_sr=custom_sr,
-    bottom_left=git_branch,
+    bottom_left=branch_with_model(git_branch),
     bottom_right=network_address,
   )
 

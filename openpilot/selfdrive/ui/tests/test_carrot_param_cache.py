@@ -104,6 +104,7 @@ def main_layout_module(monkeypatch):
     ),
     "openpilot.system.ui.lib.application": SimpleNamespace(gui_app=gui_app),
     "openpilot.system.ui.widgets": SimpleNamespace(Widget=Widget),
+    "openpilot.selfdrive.ui.widgets.carrot_web_dialog": SimpleNamespace(CarrotWebDialog=Placeholder),
     "openpilot.selfdrive.ui.layouts.onboarding": SimpleNamespace(OnboardingWindow=Placeholder),
   }
   for name, stub in stubs.items():
@@ -370,3 +371,47 @@ def test_targeted_param_reads_are_isolated_from_per_frame_paths():
       offenders.append((path.name, call.lineno, call.args[0].value))
 
   assert offenders == []
+
+def test_hybrid_branch_reports_frozen_model_fallback_and_pending_choice(tmp_path, monkeypatch):
+  import json
+  import time
+  from openpilot.common import big_model_catalog as catalog, jetlink_status, sidevision_split as split
+
+  monkeypatch.setenv("CARROT_BIG_MODEL_DIR", str(tmp_path))
+  monkeypatch.setattr(catalog, "boot_id", lambda: "initial")
+  monkeypatch.setattr(split, "STATUS", tmp_path / "drive.json")
+  monkeypatch.setattr(jetlink_status, "LINK_STATUS", tmp_path / "link.json")
+  monkeypatch.setattr(jetlink_status, "MODEL_STATUS", tmp_path / "external.json")
+
+  branch = "carrot-wip-hybrid"
+  params = FakeParams({"CarName": "", "GitBranch": branch, "HyundaiCameraSCC": 0, "NNFFModelName": "",
+                       "CustomSR": 100, "NetworkAddress": ""})
+
+  def label():
+    return read_border_params(params, params).bottom_left
+
+  catalog.select("n16")
+  split.freeze_boot()
+  assert label() == branch + " · 콤마 내장"
+  split.select("cd210-research")
+  assert label() == branch + " · 콤마 내장 · 다음 CD210"
+  monkeypatch.setattr(catalog, "boot_id", lambda: "new")
+  split.freeze_boot()
+  assert label() == branch + " · CD210 (대기)"
+  split.report_local_output(12, time.monotonic_ns())
+  assert label() == branch + " · CD210 (내장 사용)"
+  jetlink_status.LINK_STATUS.write_text(json.dumps(dict(state="ready", updated=time.monotonic())))
+  for key, age in (("n16", 0.), ("cd210-research", 5.), ("cd210-research", 0.)):
+    jetlink_status.MODEL_STATUS.write_text(json.dumps(dict(sha256=catalog.model_spec(key)["sha256"], active=True,
+                                                           updated=time.monotonic()-age)))
+    if age or key == "n16":
+      assert label() == branch + " · CD210 (내장 사용)"
+    else:
+      assert label() == branch + " · CD210"
+  split.select("light-speed-2")
+  assert label() == branch + " · CD210 · 다음 Light speed 2"
+  split.select(split.LOCAL_ID)
+  assert label() == branch + " · CD210 · 다음 콤마 내장"
+  monkeypatch.setattr(catalog, "boot_id", lambda: "return")
+  split.freeze_boot()
+  assert label() == branch + " · 콤마 내장"

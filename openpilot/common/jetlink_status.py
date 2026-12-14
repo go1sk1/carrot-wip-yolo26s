@@ -107,6 +107,11 @@ def _fresh(path, now=None, *, handshake=False):
   return {}
 
 
+def external_model_active(sha256):
+  model = _fresh(MODEL_STATUS)
+  return model.get('active') is True and model.get('sha256') == sha256 and _fresh(LINK_STATUS).get('state') == 'ready'
+
+
 def preparation_text(link, model):
   if model.get('active'):
     return ''
