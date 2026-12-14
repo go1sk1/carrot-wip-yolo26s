@@ -1,11 +1,14 @@
 """Private-USB observation mailbox, independent of the web framework."""
 from contextlib import suppress
 import hmac
+import os
 import secrets
+import time
 from pathlib import Path
 from threading import RLock
 
 from .geometry import Geometry, Masks
+from .mailbox_io import mailbox_files
 from .runtime import CONFIG, MAX_AGE_NS, RUNTIME, SCHEMA, SourceCache, armed, atomic_json, configuration, read_json
 
 
@@ -19,6 +22,7 @@ class Ingress:
     # Session changes on the UI thread and final mailbox publication must
     # never interleave. No network or source wait is allowed under this lock.
     self.mailbox_lock = RLock()
+    self.files = None
 
   def record_delivery(self, packet, now_ns, accepted):
     packet = packet if isinstance(packet, dict) else {}
@@ -34,9 +38,11 @@ class Ingress:
 
   def session(self, now_ns):
     config = configuration(self.config_path)
-    arm = read_json(self.runtime/'arm.json', 4096)
+    arm = read_json(self.runtime/'arm.json', 4096, io=self.files or os)
     if not armed(config, arm, now_ns, self.boot_id):
       raise ValueError('session_not_armed')
+    if self.files is None:
+      self.files = mailbox_files(self.runtime)
     return config, arm
 
   def invalidate(self, reason):
@@ -55,6 +61,7 @@ class Ingress:
       return self._accept(packet, token, now_ns, expected_epoch, clock, expiry)
 
   def _accept(self, packet, token, now_ns, expected_epoch, clock, expiry):
+    cpu_start = time.thread_time_ns()
     config, arm = self.session(now_ns)
     if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, config['token']):
       raise PermissionError('invalid_pairing_key')
@@ -79,7 +86,8 @@ class Ingress:
       result.update(bound, received_ns=now_ns, epoch=arm['epoch'], config_id=arm['config_id'])
       if arm['epoch'] != self.timing_epoch:
         self.timing_epoch = arm['epoch']
-        self.timing = {'published': 0, 'less_than_50ms_left': 0, 'less_than_10ms_left': 0, 'expired_before_publish': 0,
+        self.timing = {'mailbox_io': 'standard' if self.files is os else 'tmpfs-v1',
+                       'published': 0, 'less_than_50ms_left': 0, 'less_than_10ms_left': 0, 'expired_before_publish': 0,
                        'expired_at_publish': 0}
 
       # Binding, mask validation and serialization all spend the same camera
@@ -97,6 +105,10 @@ class Ingress:
           # timestamp to validation, file staging or commit authorization.
           if expiry is not None and 0 <= now_ns-stamp < MAX_AGE_NS <= at-stamp:
             expiry.update(expired_phase=phase, expired_age_ms=(at-stamp)/1e6)
+            # Only on an actual failed check. Wall time includes scheduling,
+            # I/O and interpreter waits. No extra work before a live commit.
+            self.timing['last_expired'] = {'frame_id': fid, 'phase': phase, 'elapsed_ms': round((at-now_ns)/1e6, 3),
+                                           'thread_cpu_ms': round((time.thread_time_ns()-cpu_start)/1e6, 3)}
             # Split the failed attempt at the same boundary as a success.
             # Neither duration includes invalidation or claims publication.
             expiry['validation_ms'] = ((at if validated is None else validated)-now_ns)/1e6
@@ -111,7 +123,7 @@ class Ingress:
       phase = 'observation'
       candidate = dict(result, generation=secrets.token_hex(16))
       del candidate['epoch']
-      digest = atomic_json(self.runtime/'observation.json', candidate, before_replace=current, seal=True)
+      digest = atomic_json(self.runtime/'observation.json', candidate, before_replace=current, seal=True, io=self.files)
       reason = 'receiving' if bound['path_ready'] else 'source_path_waiting'
       receipt = self._receipt(stamp, fid, now_ns, True, reason)
       receipt['source_path'] = dict(bound['source_path'])
@@ -122,13 +134,13 @@ class Ingress:
         # Recheck the boot-bound arm after both writes. The marker rename is
         # the only commit point. A later scheduling or ACK delay cannot turn
         # an already committed result into a rejection.
-        if read_json(self.runtime/'arm.json', 4096) != arm:
+        if read_json(self.runtime/'arm.json', 4096, io=self.files) != arm:
           raise ValueError('session_not_armed')
         at = current(published=True)
         receipt['published_age_ms'] = (at-stamp)/1e6
         receipt['stage_ms'] = (at-validated)/1e6
 
-      atomic_json(self.runtime/'commit.json', {'epoch': arm['epoch'], 'sha256': digest}, before_replace=authorize)
+      atomic_json(self.runtime/'commit.json', {'epoch': arm['epoch'], 'sha256': digest}, before_replace=authorize, io=self.files)
       age_ms = receipt['published_age_ms']
       self.timing['published'] += 1
       self.timing['less_than_50ms_left'] += int(age_ms > 150)

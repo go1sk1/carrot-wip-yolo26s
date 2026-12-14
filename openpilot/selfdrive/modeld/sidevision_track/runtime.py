@@ -31,13 +31,13 @@ def clock_ns():
   return time.monotonic_ns()
 
 
-def _snapshot(path, limit):
+def _snapshot(path, limit, io=os):
   # modeld reads the current arm and observation on every tick. Read each
   # immutable, atomically replaced file from one descriptor, with no path
   # pre-check or buffered stream setup. Never cache across revocation.
   if hasattr(os, 'O_NOFOLLOW'):
     try:
-      fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+      fd = io.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
       if exc.errno == errno.ELOOP:
         raise ValueError('symlink_refused') from exc
@@ -48,11 +48,11 @@ def _snapshot(path, limit):
         raise ValueError('not_regular_file')
       if info.st_size > limit:
         raise ValueError('oversized_file')
-      data = os.read(fd, info.st_size + 1)
+      data = io.read(fd, info.st_size + 1)
       if len(data) != info.st_size:
         raise ValueError('incomplete_snapshot')
     finally:
-      os.close(fd)
+      io.close(fd)
   else:
     path = Path(path)
     if path.is_symlink():
@@ -64,8 +64,8 @@ def _snapshot(path, limit):
   return data
 
 
-def read_json(path, limit=MAX_BYTES):
-  return json.loads(_snapshot(path, limit))
+def read_json(path, limit=MAX_BYTES, *, io=os):
+  return json.loads(_snapshot(path, limit, io))
 
 
 def read_observation(runtime, arm, previous=None):
@@ -89,24 +89,31 @@ def read_observation(runtime, arm, previous=None):
   return packet, commit
 
 
-def atomic_json(path, value, *, before_replace=None, seal=False):
+def atomic_json(path, value, *, before_replace=None, seal=False, io=os):
   path = Path(path)
   temporary = path.with_suffix('.pending')
   data = json.dumps(value, allow_nan=False, separators=(',', ':')).encode()
   if seal and len(data) > MAX_BYTES:
     raise ValueError('oversized_file')
-  digest = hashlib.sha256(data).hexdigest() if seal else None
+  digest = None
+  if seal:
+    # Keep this bounded digest in the writer's timeslice. Larger updates can
+    # drop the GIL, even though the whole candidate is at most 32 KiB.
+    sha = hashlib.sha256()
+    for start in range(0, len(data), 2047):
+      sha.update(data[start:start+2047])
+    digest = sha.hexdigest()
   try:
     if before_replace is not None and hasattr(os, 'O_NOFOLLOW'):
       # Only the locked live mailbox supplies a publication deadline. Its
       # parent already holds arm.json. Exclusive creation sets permissions at
       # open, avoids a second lookup and fails closed on a stale staging file.
-      fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+      fd = io.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
       try:
-        if os.write(fd, data) != len(data):
+        if io.write(fd, data) != len(data):
           raise OSError('short_observation_write')
       finally:
-        os.close(fd)
+        io.close(fd)
     else:
       path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
       with temporary.open('wb') as stream:
@@ -114,7 +121,10 @@ def atomic_json(path, value, *, before_replace=None, seal=False):
         stream.write(data)
     if before_replace is not None:
       before_replace()
-    temporary.replace(path)
+    if io is os:
+      temporary.replace(path)
+    else:
+      io.replace(temporary, path)
     return digest
   except Exception:
     temporary.unlink(missing_ok=True)
