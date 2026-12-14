@@ -138,6 +138,8 @@ def snapshot(observer, clock=time.monotonic):
                     **resident_runtime(detector),
                     'error':getattr(detector,'worker_error',None),'control_max_fps':getattr(detector,'control_max_fps',None),
                     'control_cadence':getattr(detector,'control_cadence',{}),
+                    'yuv_frames':getattr(detector,'yuv_frames',None),
+                    'center_uploads':getattr(detector,'center_uploads',None),
                     'early_observation_supported':getattr(detector,'early_observation_supported',False),
                     'control_prepare_ms':getattr(detector,'control_prepare_s',0.)*1000},
         'prepare_attempts':getattr(observer,'prepare_attempts',None),

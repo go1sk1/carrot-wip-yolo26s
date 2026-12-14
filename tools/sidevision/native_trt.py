@@ -33,20 +33,19 @@ def rgb_planes(frame, width, height, cache):
     return planes
 
 
-def normalize_planes(planes, tables, tensor, left, top):
+def normalize_planes(planes, tables, tensor, left, top, *, padding_ready=False):
     h, w = planes[0].shape
     for channel, table, destination in zip(planes, tables, tensor[0]):
-        # Write all padding on every call, even if the camera changed. No
-        # padded byte canvas or lookup over the letterbox is necessary.
-        if w == destination.shape[1]:
+        if not padding_ready:
             destination[:top].fill(table[114])
             destination[top+h:].fill(table[114])
-        else:
-            destination.fill(table[114])
+            if w != destination.shape[1]:
+                destination[top:top+h,:left].fill(table[114])
+                destination[top:top+h,left+w:].fill(table[114])
         cv2.LUT(channel, table, dst=destination[top:top+h, left:left+w])
 
 
-def prepare(frame, size, out=None, resize_cache=None):
+def prepare(frame, size, out=None, resize_cache=None, *, padding_cache=None):
     """Normalize detector input; an optional resize cache belongs to this frame only."""
     h, w = frame.shape[:2]
     ratio = min(size / h, size / w)
@@ -56,7 +55,17 @@ def prepare(frame, size, out=None, resize_cache=None):
     tensor = np.empty((1, 3, size, size), np.float32) if out is None else out
     if tensor.shape != (1, 3, size, size) or tensor.dtype != np.float32 or not tensor.flags.c_contiguous or not tensor.flags.writeable:
         raise ValueError('Expected writable contiguous float32 detector input')
-    normalize_planes(planes, (_PIXELS,)*3, tensor, left, top)
+    # Only the single-owner detector opts in. Interior pixels are always
+    # rewritten. Invalidate before writing, so even a failed layout change
+    # cannot leave another frame's content in a future letterbox.
+    padding_ready = False
+    if padding_cache is not None:
+        layout = (size, nw, nh, left, top)
+        padding_ready = padding_cache.get('tensor') is tensor and padding_cache.get('layout') == layout
+        padding_cache.clear()
+    normalize_planes(planes, (_PIXELS,)*3, tensor, left, top, padding_ready=padding_ready)
+    if padding_cache is not None:
+        padding_cache.update(tensor=tensor, layout=layout)
     return tensor, (ratio, left, top, w, h)
 
 

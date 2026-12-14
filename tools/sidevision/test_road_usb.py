@@ -480,7 +480,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
-    async def exchange(self, *, active=True, busy=True, support=True, service=True, missed=False, fps=12, late=False, latest=False):
+    async def exchange(self, *, active=True, busy=True, support=True, service=True, missed=False, fps=12, late=False, latest=False, count=4, pressure=False):
         obj = observer()
         obj.detector = SimpleNamespace(control_max_fps=fps)
         obj.control_observations_active = lambda: active
@@ -507,7 +507,7 @@ class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
                 sent.append(value)
 
             async def receive(self, **kwargs):
-                if len(sent) == 4:
+                if len(sent) == count:
                     obj.stop.set()
                     return None
                 t[0] += .060
@@ -527,6 +527,7 @@ class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
         camera = Camera()
         with patch.object(road_usb, 'time', SimpleNamespace(monotonic=lambda:t[0])), \
                 patch.object(road_usb.asyncio, 'sleep', sleep), \
+                patch.object(feed,'priority_reason',return_value='comma_cpu' if pressure else None), \
                 patch.object(feed,'pull_delay',return_value=.040 if busy else 0.):
             await feed.receive_usb(camera)
         self.assertEqual(camera.headers['X-Road-Fresh'], 'one-v1')
@@ -536,6 +537,18 @@ class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(feed.last_identity, (frames[-1], frames[-1]*50000000))
         self.assertEqual(obj.offer_camera_preview.call_count,len(frames))
         return sent, feed.stats
+
+    async def test_latest_recovers_after_normal_late_pulls_without_extra_requests(self):
+        sent,stats = await self.exchange(latest=True, missed=True, late=True, count=8)
+        self.assertEqual(len(sent),8)
+        self.assertEqual(sent[:4],[b'next',b'latest',b'next',b'next'])
+        self.assertEqual(sent[-1],b'latest')
+        self.assertEqual(stats['usb_latest_recovered'],1)
+        for changes in (dict(pressure=True), dict(late=False), dict(latest=False)):
+            opts = dict(latest=True,missed=True,late=True,count=8)
+            sent,stats = await self.exchange(**{**opts,**changes})
+            self.assertEqual(sent[2:],[b'next']*6)
+            self.assertEqual(stats['usb_latest_recovered'],0)
 
     async def test_latest_replaces_the_first_old_picture_even_on_unpaced_active_pulls(self):
         for busy in (False, True):

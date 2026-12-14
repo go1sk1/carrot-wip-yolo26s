@@ -2,8 +2,6 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
-import io
-import json
 import os
 from pathlib import Path
 import socket
@@ -13,7 +11,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock,patch
+from unittest.mock import Mock
 import uuid
 
 HERE=Path(__file__).parent
@@ -414,6 +412,88 @@ class Comma:
             return Reply({'ok':True,'jetlink':{'fresh':True,'state':'ready','active':True}})
         return Reply({'schema':'sidevision-review-status-v1','is_onroad':True})
 
+
+class TransferTests(unittest.TestCase):
+    def test_planar_warmup_requires_matching_pixels_or_uses_legacy_transport(self):
+        from unittest.mock import patch
+        import av
+        worker = resident.Worker(FakeDetector(),'models',lambda:10.)
+        self.assertEqual(set(worker.road_pixels),set(resident.ROAD_SIZES))
+        self.assertEqual(worker.yuv_frames,0)
+        bad = av.VideoFrame(16,16,'bgr24')
+        for options in (dict(return_value=bad),dict(side_effect=ImportError('unavailable'))):
+            with patch.object(resident.RoadPixels,'decode',**options):
+                worker = resident.Worker(FakeDetector(),'models',lambda:10.)
+            status,_ = worker.handle(dict(header(),action='status'),b'')
+            self.assertIsNone(status['road_pixels'])
+            with self.assertRaises(ValueError):
+                worker.handle(dict(header(),width=964,height=546,road_pixels=resident.YUV420),
+                              bytes(964*546*3//2))
+            worker.handle(header(),bytes(16*16*3))
+            self.assertEqual((worker.detector.calls,worker.yuv_frames),(1,0))
+
+    def test_negotiated_planar_payload_preserves_every_pixel_across_camera_switches(self):
+        import av
+        import numpy as np
+        from .road_usb import HEADER, unpack_road
+        rng = np.random.default_rng(56)
+        viewer = resident.ResidentDetector(SimpleNamespace())
+        detector = FakeDetector()
+        now = [10.]
+        worker = resident.Worker(detector,'models',lambda:now[0])
+        capture = []
+        seen = []
+        original = detector.process
+        def observe(frame,*args,**kwargs):
+            seen.append(frame.to_ndarray('bgr24').copy())
+            return original(frame,*args,**kwargs)
+        detector.process = observe
+        def request(h,body=b'',**_):
+            if h['action']=='frame':
+                capture.append((h.get('road_pixels'),len(body)))
+            return worker.handle(dict(h,protocol=resident.PROTOCOL,identity='models'),bytearray(body))
+        viewer.request = request
+        viewer.refresh()
+        self.assertTrue(viewer.road_pixels_supported)
+        for i,(w,h) in enumerate(((672,380),(672,380),(642,402),(672,380),(642,402))):
+            packet = HEADER.pack(b'CVN1',i+1,i+1,w,h)+rng.bytes(w*h*3//2)
+            frame = unpack_road(packet,0)[0]
+            expected = viewer._pixels(frame).copy()
+            now[0] += .3
+            viewer.process(frame,'same',now[0])
+            self.assertEqual(capture[-1],(resident.YUV420,frame.width*frame.height*3//2))
+            np.testing.assert_array_equal(seen[-1],expected)
+        viewer.refresh()
+        self.assertEqual((viewer.yuv_frames,viewer.center_uploads),(5,0))
+        for legacy in (False, True):
+            frame=av.VideoFrame.from_ndarray(rng.integers(0,256,(819,964),dtype=np.uint8),format='yuv420p')
+            if legacy:
+                viewer.road_pixels_supported=False
+            else:
+                frame.color_range=2
+            now[0] += .3
+            viewer.process(frame,'same',now[0])
+            self.assertEqual(capture[-1],(None,964*546*3))
+            np.testing.assert_array_equal(seen[-1],viewer._pixels(frame))
+
+    def test_prior_peer_invalid_layout_and_short_payload_cannot_select_planar_path(self):
+        viewer = resident.ResidentDetector(SimpleNamespace())
+        viewer.road_pixels_supported = True
+        viewer.request=Mock(return_value=(dict(available=True,prepared=True,worker_pid=12),b''))
+        viewer.refresh()
+        self.assertFalse(viewer.road_pixels_supported)
+        self.assertEqual((viewer.yuv_frames, viewer.center_uploads),(None,None))
+        worker = resident.Worker(FakeDetector(),'models',lambda:10.)
+        h = dict(header(),road_pixels=resident.YUV420,width=964,height=546)
+        raw = bytes(964*546*3//2)
+        for request,body in ((h,raw[:-1]),(h,raw+b'x'),(dict(h,road_pixels=True),raw),
+                            (dict(h,width=16,height=16),bytes(384)),(header(),bytes(384))):
+            with self.assertRaises(ValueError):
+                worker.handle(request,body)
+        with self.assertRaises(resident.GpuDeferred):
+            worker.handle(dict(h,received=9.),raw)
+        self.assertEqual(worker.yuv_frames,0)
+        self.assertEqual(worker.detector.calls,0)
 
 class IntegrationTests(unittest.TestCase):
     def test_onroad_first_viewer_uses_prepared_worker_without_offroad_observation(self):

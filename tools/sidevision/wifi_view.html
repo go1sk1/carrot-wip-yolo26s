@@ -470,7 +470,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.14.16';
+const UI_VERSION='2026.12.14.18';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -884,6 +884,7 @@ async function diagnosticStatus(){
    '준비 오류: '+(d.preparation_error||'없음'),
    'GPU 시간표 읽기: '+yes(s.present),'GPU 관측 허용: '+yes(s.enabled),
    'GPU 정보 경과: '+(s.age_ms??'?')+' ms',
+   '인식기 YUV 전달 '+(d.resident?.yuv_frames??'?')+'프레임 · GPU 여백 복사 생략 '+(d.resident?.center_uploads??'?')+'회',
    '주행 서버 GPU 스케줄러 '+(s.host_revision||'버전 미확인')+' · '+handoff,
    '조기 반환 대상 '+(s.probe_frames??'?')+'프레임 · 조기 반환 '+(s.handoffs??'?')+'회 · 복사 대기 '+(s.stream_deferrals??'?')+'회 · 오류 '+(s.handoff_errors??'?')+'회',
    '주행 처리 수: '+(s.frames??'?')+' · GPU 대기 초과: '+(s.timeouts??'?'),

@@ -48,9 +48,15 @@ def compact_masks(masks, width, height):
   # A top-left-anchored rectangular dilation followed by integer sampling is
   # exactly the same block maximum, including partially filled edge blocks.
   # The OpenCV uint8 path avoids a full padded copy and strided NumPy reduction.
-  kernel = np.ones((step, step), dtype=np.uint8)
-  small = [cv2.dilate(layer.view(np.uint8), kernel, anchor=(0, 0),
-           borderType=cv2.BORDER_CONSTANT, borderValue=0)[::step, ::step] for layer in masks]
+  # Keep only the sampled rows before the horizontal pass. The rectangular
+  # maximum is separable, including partial blocks at the bottom and right.
+  column = np.ones((step, 1), dtype=np.uint8)
+  def pool(layer):
+    vertical = cv2.dilate(layer.view(np.uint8), column, anchor=(0, 0),
+                          borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    return cv2.dilate(vertical[::step], column.T, anchor=(0, 0),
+                      borderType=cv2.BORDER_CONSTANT, borderValue=0)[:, ::step]
+  small = [pool(layer) for layer in masks]
   layers = {name: base64.b64encode(np.packbits(small[i].ravel(), bitorder='little')).decode('ascii')
             for i, name in enumerate(('road', 'lane'))}
   return dict(width=mw, height=mh, **layers)
@@ -1166,7 +1172,7 @@ class TrackBridge:
       packet['observer_timing'] = {key:round(value,3) for key,value in timing.items()
         if key in GPU_TIMINGS + ('frame_queue_ms','detector_round_trip_ms','frame_sync_wait_ms','receive_to_enqueue_ms',
                    'worker_cadence_wait_ms','worker_overlap_ms','parallel_prepare_ms','detector_first',
-                   'worker_start_ms','worker_elapsed_ms',
+                   'worker_start_ms','worker_elapsed_ms','worker_yuv_ms','detector_center_upload',
                    'usb_pull_ms','usb_unpack_ms','usb_service_ms','camera_pickup_ms','camera_dispatch_ms','rtp_complete_to_receive_ms')
         and type(value) in (int,float) and 0 <= value <= 5000}
       if self.queue.full():

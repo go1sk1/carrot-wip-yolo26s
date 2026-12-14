@@ -77,7 +77,7 @@ class RoadFeed:
                           usb_latest_supported=False, usb_latest_pulls=0,
                           model_busy_pulls=0, model_yield_ms=0, priority_pulls=0,
                           priority_reason=None, priority_last_reason=None, priority_preview_only=0,
-                          usb_phase_adjustments=0)
+                          usb_phase_adjustments=0, usb_latest_recovered=0)
         self.usb_until = time.monotonic() + self.USB_TIMEOUT
         self.last_identity = None
         self.preview_identity = None
@@ -339,6 +339,8 @@ class RoadFeed:
                 self.stats['sender_at_connect'] = snapshot
             previous_start = None
             fresh_after = 0.
+            missed_at = None
+            retry_after = 0.
             phase_adjust = False
             while self.current():
                 # One outstanding request. The independent RTP drain can take
@@ -395,6 +397,7 @@ class RoadFeed:
                     # re-queue the buffered frame or refresh its receipt time.
                     self.stats['usb_fresh_misses'] += 1
                     fresh_after = now + 1.
+                    missed_at = now if latest_pull else None
                     continue
                 if message.type != aiohttp.WSMsgType.BINARY:
                     self.stats['usb_error'] = (message.data if message.type == aiohttp.WSMsgType.TEXT
@@ -412,6 +415,18 @@ class RoadFeed:
                     previous_late = timing['camera_pickup_ms'] >= 40.
                     phase_adjust = not fresh_pull and previous_late
                 self.offer_usb(frame, fid, stamp, now, timing)
+                # A miss used to force up to a second of buffered frames.
+                # If normal pulls have resumed but are still a camera period
+                # old, let the next already-paced request ask for a newer
+                # exposure. One early recovery per second. No extra pull.
+                if (missed_at is not None and now < fresh_after and now >= retry_after
+                        and now-missed_at >= .2 and previous_late and self.adaptive_active()
+                        and self.stats['source']=='usb_road' and self.last_identity==(fid,stamp)
+                        and self.priority_reason(now) in (None,'busy')):
+                    fresh_after = 0.
+                    missed_at = None
+                    retry_after = now + 1.
+                    self.stats['usb_latest_recovered'] += 1
 
     async def recover(self, http, pc):
         while self.key and self.current():

@@ -25,6 +25,8 @@ MAX_PIXELS = 2048 * 1536
 MAX_BODY = MAX_PIXELS * 3
 MAX_JSON = 256 * 1024
 PROTOCOL = 'sidevision-resident-v1'
+YUV420 = 'yuv420p-planes-v1'
+ROAD_SIZES = ((964, 546), (964, 604))
 # A fresh camera frame can be converted and transferred before admission.
 # This is a bound on IPC lead time, not a change to the GPU rate limit.
 CONTROL_PREPARE_S = .012
@@ -202,6 +204,46 @@ class Pixels:
         return np.frombuffer(self.data, dtype=np.uint8).reshape(self.height, self.width, 3)
 
 
+class RoadPixels:
+    """One worker thread owns the reusable, padded YUV plane storage."""
+    def __init__(self, width, height):
+        import av
+        import numpy as np
+        from av.video.reformatter import VideoReformatter
+        self.frame = av.VideoFrame(width, height, 'yuv420p')
+        self.converter = VideoReformatter()
+        self.planes = [np.ndarray((p.height,p.width), dtype=np.uint8, buffer=p,
+                                  strides=(p.line_size,1)) for p in self.frame.planes]
+        # Pay import, allocation and color-conversion setup before serving.
+        # Check this installed PyAV with nonuniform pixels at both boundaries.
+        for i, plane in enumerate(self.planes):
+            plane[:] = np.arange(plane.size, dtype=np.uint8).reshape(plane.shape) + 23*i
+        expected = self.frame.to_ndarray(format='bgr24')
+        packed = self.frame.to_ndarray()
+        if packed.dtype != np.uint8 or packed.shape != (height*3//2,width):
+            raise ValueError('Unexpected YUV camera dimensions')
+        payload = packed.tobytes()
+        for plane in self.planes:
+            plane.fill(0)
+        if not np.array_equal(expected, self.decode(payload).to_ndarray(format='bgr24')):
+            raise ValueError('Camera color conversion mismatch')
+
+    def decode(self, body):
+        import numpy as np
+        raw = np.frombuffer(body, np.uint8)
+        offset = 0
+        # Copy only live columns. A packed 546-line frame has an odd
+        # chroma height, which some contiguous views round down to 544.
+        for plane in self.planes:
+            plane[:] = raw[offset:offset+plane.size].reshape(plane.shape)
+            offset += plane.size
+        if offset != raw.size:
+            raise ValueError('Invalid road plane size')
+        # A separate reference owns this frame's converted pixels. Both
+        # engines and the JPEG see exactly this BGR view, including stride.
+        return self.converter.reformat(self.frame, format='bgr24')
+
+
 class Worker:
     def __init__(self, detector, identity, clock=time.monotonic, sleep=time.sleep):
         self.detector, self.identity, self.clock = detector, identity, clock
@@ -209,6 +251,12 @@ class Worker:
         self.next_frame = 0
         self.cadence = ControlCadence()
         self.failed = None
+        try:
+            self.road_pixels = {size:RoadPixels(*size) for size in ROAD_SIZES}
+        except (ImportError, OSError, AttributeError, TypeError, BufferError, ValueError, RuntimeError):
+            # Keep the existing BGR protocol if the optional conversion fails.
+            self.road_pixels = {}
+        self.yuv_frames = self.center_uploads = 0
         self.last_swap = -math.inf
         self.long_gpu_wait = None
 
@@ -258,18 +306,32 @@ class Worker:
                     'profile_sha256':getattr(self.detector,'loaded_profile_sha256',None),
                     'schedule':schedule,'control_max_fps':10,'early_observation_supported':True,
                     'control_prepare_supported':True, 'adaptive_control':ADAPTIVE_CONTROL,
-                    'replace_waiting':REPLACE_WAITING,
+                    'replace_waiting':REPLACE_WAITING, 'road_pixels':YUV420 if self.road_pixels else None,
+                    'yuv_frames':self.yuv_frames, 'center_uploads':self.center_uploads,
                     'control_cadence':self.cadence.status()}, b''
         if header.get('action') != 'frame':
             raise ValueError('Unsupported inference request')
         width, height = header.get('width'), header.get('height')
         received, session = header.get('received'), header.get('session')
+        layout = header.get('road_pixels')
+        if layout is not None and (layout != YUV420 or not self.road_pixels or (width,height) not in ROAD_SIZES):
+            raise ValueError('Unsupported road pixel layout')
         if (type(width) is not int or type(height) is not int
                 or not 16 <= width <= 2048 or not 16 <= height <= 1536
-                or width * height > MAX_PIXELS or len(body) != width * height * 3
+                or width * height > MAX_PIXELS or len(body) != width * height * 3 // (2 if layout else 1)
                 or not isinstance(session, str) or not 1 <= len(session) <= 128
                 or type(received) not in (int, float) or not math.isfinite(received)):
             raise ValueError('Invalid observation frame')
+        unpack_ms = None
+        if layout and ready and 0 <= self.clock()-received <= .25:
+            started = self.clock()
+            frame = self.road_pixels[width,height].decode(body)
+            self.yuv_frames += 1
+            unpack_ms = (self.clock()-started)*1000
+        elif layout:
+            frame = None
+        else:
+            frame = Pixels(body, width, height)
         now = self.clock()
         prepare = (emit is not None and header.get('control_observation') is True
                    and header.get('early_observation') is True and header.get('control_prepare') is True)
@@ -287,7 +349,6 @@ class Worker:
             self.cadence.backoff(pressure)
             self.next_frame = max(self.next_frame, self.cadence.previous+.1)
         arrived = now
-        frame = Pixels(body, width, height)
         prepared = {}
         overlap = 0.
         # JS-49: either engine can wait through a primary window.
@@ -296,7 +357,7 @@ class Worker:
         delayed = (adaptive and previous is not None and previous[0] == session
                    and 0 < received-previous[1] <= .25 and isinstance(self.detector.scheduler, OptionalSchedule)
                    and hasattr(self.detector, 'prepare_control_road'))
-        if (ready and prepare and 0 < self.next_frame-now <= lead
+        if (frame is not None and ready and prepare and 0 < self.next_frame-now <= lead
                 and 0 <= now-received and self.next_frame-received <= .25):
             # No GPU lock is held here. A wakeup can be late or the primary
             # can become unavailable, so repeat all admission checks below.
@@ -317,7 +378,7 @@ class Worker:
                 self.sleep(self.next_frame-now)
             ready = self.ready()
             now = self.clock()
-        if not ready or not 0 <= now - received <= .25 or now < self.next_frame:
+        if frame is None or not ready or not 0 <= now - received <= .25 or now < self.next_frame:
             if adaptive and not ready:
                 self.cadence.backoff('gpu_deferred')
                 # A closed primary window must not lead to retries at 20 Hz.
@@ -343,11 +404,14 @@ class Worker:
             observation = {key:result[key] for key in ('width', 'height', 'detections')}
             observation['_compact_control_masks'] = masks
             timing = dict(result.get('_input_timing', {}))
+            self.center_uploads += int(timing.get('detector_center_upload') == 1)
             observed = self.clock()
             waits = (timing.get('road_wait_ms'), timing.get('detector_wait_ms'))
             if adaptive and any(type(ms) in (float, int) and 30 <= ms <= 200 for ms in waits):
                 self.long_gpu_wait = session, received
             timing.update(worker_start_ms=(now-received)*1000, worker_elapsed_ms=(observed-now)*1000)
+            if unpack_ms is not None:
+                timing['worker_yuv_ms'] = unpack_ms
             if prepare:
                 timing['worker_cadence_wait_ms'] = (now-arrived)*1000
                 if overlap:
@@ -418,6 +482,8 @@ class ResidentDetector:
         self.available_cached = False
         self.worker_pid = None
         self.worker_revision = None
+        self.yuv_frames = self.center_uploads = None
+        self.road_pixels_supported = False
         self.worker_engine_sha256 = self.worker_profile_sha256 = None
         self.schedule_state = {}
         self.worker_error = None
@@ -492,7 +558,7 @@ class ResidentDetector:
                 if isinstance(reply.get('timing'),dict):
                     result['_input_timing'] = {k:round(v,3) for k,v in reply['timing'].items()
                         if k in GPU_TIMINGS + ('worker_start_ms','worker_elapsed_ms','worker_cadence_wait_ms',
-                                               'worker_overlap_ms','parallel_prepare_ms','detector_first')
+                                               'worker_overlap_ms','parallel_prepare_ms','detector_first','worker_yuv_ms','detector_center_upload')
                         and type(v) in (int,float) and 0 <= v <= 2000}
                 observation_callback(result)
                 reply, data = receive(stream)
@@ -511,6 +577,8 @@ class ResidentDetector:
         return reply, data
 
     def refresh(self):
+        self.yuv_frames = self.center_uploads = None
+        self.road_pixels_supported = False
         self.replace_supported = False
         self.control_prepare_s = 0.
         self.control_max_fps = 5
@@ -522,6 +590,11 @@ class ResidentDetector:
             if type(pid) is not int or pid<=0 or type(reply.get('prepared')) is not bool or type(reply.get('available')) is not bool:
                 raise ValueError('Invalid inference status')
             self.worker_pid=pid
+            self.road_pixels_supported = reply.get('road_pixels') == YUV420
+            for key in ('yuv_frames','center_uploads'):
+                count=reply.get(key)
+                if type(count) is int and 0 <= count < 2**53:
+                    setattr(self,key,count)
             revision = reply.get('runtime_revision')
             self.worker_revision = revision if isinstance(revision, str) and len(revision) <= 80 else None
             profile_hash = reply.get('profile_sha256')
@@ -576,17 +649,31 @@ class ResidentDetector:
 
     def _process(self, frame, session, timestamp, callback=None):
         import numpy as np
-        pixels = self._pixels(frame)
-        if pixels.dtype != np.uint8 or pixels.ndim != 3 or pixels.shape[2] != 3:
-            raise ValueError('Expected a BGR image')
-        height, width = pixels.shape[:2]
-        if width * height > MAX_PIXELS:
-            raise ValueError('Oversized camera frame')
+        import av
+        # Send the same displayed YUV samples to a compatible local worker.
+        # Keep legacy BGR for prior workers and any other color metadata.
+        planar = (self.road_pixels_supported and isinstance(frame, av.VideoFrame)
+                  and (frame.width,frame.height) in ROAD_SIZES and frame.format.name == 'yuv420p'
+                  and frame.colorspace == 2 and frame.color_range == 0)
+        if planar:
+            width, height = frame.width, frame.height
+            pixels = frame.to_ndarray()
+            if pixels.dtype != np.uint8 or pixels.shape != (height*3//2,width):
+                raise ValueError('Unexpected YUV camera dimensions')
+        else:
+            pixels = self._pixels(frame)
+            if pixels.dtype != np.uint8 or pixels.ndim != 3 or pixels.shape[2] != 3:
+                raise ValueError('Expected a BGR image')
+            height, width = pixels.shape[:2]
+            if width * height > MAX_PIXELS:
+                raise ValueError('Oversized camera frame')
         body = memoryview(np.ascontiguousarray(pixels)).cast('B')
         try:
             header = {'action': 'frame', 'width': width, 'height': height,
                 'session': session, 'received': timestamp,
                 'control_observation':self.control_observations}
+            if planar:
+                header['road_pixels'] = YUV420
             if callback is not None:
                 header['early_observation'] = True
                 if self.control_observations and self.control_prepare_s:
@@ -604,6 +691,7 @@ class ResidentDetector:
                 reply, data = self.request(header, body)
         except (OSError, ValueError) as error:
             self.available_cached = False
+            self.road_pixels_supported = False
             raise GpuDeferred('Resident inference connection interrupted') from error
         jpeg_size, mask_size = reply.get('jpeg_bytes'), reply.get('mask_bytes')
         expected_mask_size = 2 * ((width * height + 7) // 8)

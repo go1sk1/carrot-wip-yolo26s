@@ -81,6 +81,7 @@ class Detector:
         self.args, self.engine, self.session = args, None, None
         self.road_engine = None
         self.road_workspace = {}
+        self.detector_padding = {}
         self.image_helper = None
         self.brightness = None
         self.scheduler = None
@@ -105,6 +106,8 @@ class Detector:
             for _ in range(20):
                 self.engine.run()
             self.engine.warm()
+            if getattr(self.args, 'road_engine', None) and getattr(self.args, 'cooperative_schedule', None):
+                self.engine.prepare_letterbox(self.detector_padding)
         if getattr(self.args, 'road_engine', None) and self.road_engine is None:
             self.road_engine = TrtEngine(str(self.args.road_engine))
             if self.road_engine.input_shapes != {'images': (1,3,416,640)} or set(self.road_engine.outputs) != {'road','lane'}:
@@ -153,6 +156,8 @@ class Detector:
         records = getattr(self.scheduler, 'records', None)
         if records:
             name = 'road' if engine is self.road_engine else 'detector'
+            if name == 'detector':
+                self.frame_timing['detector_center_upload'] = int(getattr(engine,'last_center_upload',False))
             for field in GPU_FIELDS:
                 if field in records[-1]:
                     self.frame_timing[name+'_'+field] = records[-1][field]
@@ -177,7 +182,8 @@ class Detector:
         def start_detector():
             nonlocal prepared
             prepared = self.image_helper.submit(prepare, pixels, self.meta['imgsz'],
-                                                out=self.engine.host_input('images'), resize_cache=cache)
+                                                out=self.engine.host_input('images'), resize_cache=cache,
+                                                padding_cache=self.detector_padding)
         try:
             transform = self._road_input(pixels, cache, start_detector if parallel else None)
             if prepared is None:
@@ -287,7 +293,7 @@ class Detector:
         else:
             resize_cache = {}
             _, transform = prepare(pixels, self.meta['imgsz'], out=self.engine.host_input('images'),
-                                   resize_cache=resize_cache)
+                                   resize_cache=resize_cache, padding_cache=self.detector_padding)
             before_infer = time.monotonic()
             output = next(iter(infer(self.engine,.008).values()))
             inference_ms = (time.monotonic()-before_infer)*1000
@@ -341,6 +347,7 @@ class Detector:
         if self.image_helper is not None:
             self.image_helper.shutdown(wait=True)
             self.image_helper = None
+        self.detector_padding.clear()
         if self.road_engine is not None:
             self.road_engine.close()
         if self.engine is not None:

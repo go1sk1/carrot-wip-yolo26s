@@ -10,6 +10,91 @@ import numpy as np
 from . import native_trt,road
 
 
+class UploadTests(unittest.TestCase):
+    """Simulate the captured transfers with separate host and device memory."""
+    def make_engine(self, fault=None):
+        import importlib.util
+        from pathlib import Path
+        from . import __name__ as package
+        dtype = SimpleNamespace(**{key:i for i,key in enumerate(('FLOAT','HALF','INT8','INT32','INT64','BOOL','UINT8'))})
+        trt = SimpleNamespace(DataType=dtype,Logger=SimpleNamespace(WARNING=0))
+        rt = SimpleNamespace()
+        spec = importlib.util.spec_from_file_location(package+'._test_trt',Path(__file__).with_name('trt_backend.py'))
+        module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules,{'tensorrt':trt,spec.name:module,package+'.trt_cuda':rt}), \
+                patch.object(sys.modules[package],'trt_cuda',rt,create=True):
+            spec.loader.exec_module(module)
+        obj = module.TrtEngine.__new__(module.TrtEngine)
+        clock = [0]
+        module.time = SimpleNamespace(perf_counter_ns=lambda:clock[0],perf_counter=lambda:clock[0]*1e-9)
+        host = np.zeros((1,3,640,640),np.float32)
+        device = np.empty_like(host)
+        def binding(x):
+            return SimpleNamespace(host=x,shape=x.shape,nbytes=x.nbytes,dtype=x.dtype,host_ptr=100,device_ptr=200)
+        obj.inputs = {'images':binding(host)}
+        obj.outputs = {'output':binding(np.zeros(1,np.float32))}
+        obj.graph_exec = [(0,host.nbytes)]
+        obj._letterbox_graph = obj._padding = None
+        obj.last_center_upload = obj._edges_valid = False
+        obj.stream = 77
+        obj.context = SimpleNamespace(execute_async_v3=lambda stream:True)
+        current = []
+        def capture(stream):
+            if fault=='capture':
+                raise ValueError('unsupported capture')
+        def upload(dst,src,size,stream):
+            self.assertEqual(dst-200,src-100)
+            self.assertEqual(stream,77)
+            current.append((dst-200,size))
+        def download(dst,src,size,stream):
+            if size==host.nbytes:
+                host[:]=device
+        def launch(graph,stream):
+            short = len(graph)==3
+            for offset,n in graph:
+                if short and fault=='rows':
+                    n-=4
+                device.ravel()[offset//4:(offset+n)//4] = host.ravel()[offset//4:(offset+n)//4]
+            obj.outputs['output'].host[:] = int(short and fault=='output')
+            clock[0] += (7900000 if fault=='slower' else 6600000) if short else 6800000
+        rt.graph_launch=launch
+        rt.stream_begin_capture=capture
+        rt.stream_end_capture=lambda stream:current
+        rt.graph_instantiate=lambda graph:list(graph)
+        rt.graph_destroy=rt.graph_exec_destroy=rt.stream_sync=lambda _:None
+        rt.memcpy_h2d_async,rt.memcpy_d2h_async=upload,download
+        return obj,host,device
+
+    def test_center_upload_reseeds_after_other_shapes_and_preserves_device_pixels(self):
+        obj,host,device=self.make_engine()
+        cache={}
+        self.assertTrue(obj.prepare_letterbox(cache))
+        self.assertEqual(sum(n for offset,n in obj._letterbox_graph)*100,host.nbytes*65)
+        rng=np.random.default_rng(56)
+        for height,width,short in ((546,964,False),(604,964,True),(546,964,True),
+                                   (500,500,False),(604,964,False),(604,964,True)):
+            frame=rng.integers(0,256,(height,width,3),np.uint8)
+            native_trt.prepare(frame,640,out=host,padding_cache=cache)
+            obj.run()
+            self.assertEqual(obj.last_center_upload,short)
+            np.testing.assert_array_equal(device,native_trt.prepare(frame,640)[0])
+        obj.load_inputs({'images':np.zeros_like(host)})
+        obj.run()
+        self.assertFalse(obj.last_center_upload)
+        self.assertFalse(device.any())
+
+    def test_any_corruption_capture_error_or_slowdown_retains_full_upload(self):
+        for fault in ('rows','output','capture','slower'):
+            with self.subTest(fault=fault):
+                obj,host,device=self.make_engine(fault)
+                self.assertFalse(obj.prepare_letterbox({}))
+                self.assertIsNone(obj._letterbox_graph)
+                host.fill(.125)
+                obj.run()
+                np.testing.assert_array_equal(host,device)
+                self.assertFalse(obj.last_center_upload)
+
+
 class ImagePreparationTests(unittest.TestCase):
     def detector(self):
         from .live import Detector
@@ -290,6 +375,23 @@ class ImagePreparationTests(unittest.TestCase):
                 self.assertEqual(metrics['detector_first_busy'],int(preempt))
                 self.assertAlmostEqual(metrics['detector_wait_ms'],40.5 if preempt else 0.)
                 self.assertEqual(len(early),1)
+
+    def test_owned_padding_cache_never_reuses_picture_pixels_after_layout_changes(self):
+        rng = np.random.default_rng(56)
+        cache = {}
+        tensor = np.empty((1,3,640,640),np.float32)
+        for h,w in ((546,964),(546,964),(604,964),(546,964),(704,216),(704,216),(546,964)):
+            pixels = rng.integers(0,256,(h,w,3),np.uint8)
+            target = native_trt.prepare(pixels,640)[0]
+            native_trt.prepare(pixels,640,out=tensor,padding_cache=cache)
+            np.testing.assert_array_equal(tensor,target)
+        other = np.full_like(tensor,np.nan)
+        native_trt.prepare(pixels,640,out=other,padding_cache=cache)
+        np.testing.assert_array_equal(other,target)
+        with patch.object(native_trt,'normalize_planes',side_effect=ValueError('normalization failed')):
+            with self.assertRaises(ValueError):
+                native_trt.prepare(pixels,640,out=other,padding_cache=cache)
+        self.assertEqual(cache,{})
 
     def test_shared_rgb_planes_cover_all_padding_after_camera_changes(self):
         rng = np.random.default_rng(51)
