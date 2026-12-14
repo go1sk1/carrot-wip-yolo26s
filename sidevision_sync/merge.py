@@ -18,12 +18,9 @@ REPOSITORY = 'go1sk1/carrot-wip-yolo26s'
 URL = 'https://github.com/' + REPOSITORY + '.git'
 UPSTREAM_URL = 'https://github.com/ajouatom/openpilot.git'
 SOURCE = 'carrot-wip'
-TARGET = 'sidevision-review'
-BASELINE_TARGET = '7e93dee52ebb59fd83beeb1460daabab9c405910'
-TARGET_BASELINES = {
-    TARGET: BASELINE_TARGET,
-    'cd210-native-research': '21ed60919ae13c4de3e45bb588c772ef537b7dd7',
-}
+TARGET = 'carrot-wip-hybrid'
+# Last verified split release before the rename. This includes the original CD210 history.
+TARGET_BASELINES = {TARGET: '017059628f54e95b84d6703785407f34781170c2'}
 BASELINE_SOURCE = '66a728aee7393cac5cf8188ecb82279dfb8aa0ae'
 HEX = re.compile(r'[0-9a-f]{40}\Z')
 SPARSE = '''/*
@@ -36,10 +33,12 @@ SPARSE = '''/*
 /teleoprtc_repo/teleoprtc/
 /tools/jetlink/
 /tools/sidevision_track/
+/site_scons/site_tools/
 /tools/signal_validation/
 /tools/native_cpu/
 /third_party/jetlink/
 !*.onnx
+/openpilot/selfdrive/modeld/models/driving_supercombo.onnx
 !*.thneed
 !*.dlc
 !*.mp4

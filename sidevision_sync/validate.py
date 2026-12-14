@@ -27,8 +27,8 @@ def main():
     parser.add_argument('--out',type=Path,required=True)
     parser.add_argument('--tmp',type=Path,required=True)
     parser.add_argument('--git-fixtures',type=Path,required=True)
-    parser.add_argument('--branch',choices=['sidevision-review','cd210-native-research'],default='sidevision-review')
-    parser.add_argument('--suite',choices=['signals','audio','jetlink','sidevision','branch-picker','maintenance-qr','cd210','model-switch','camera-ingress'])
+    parser.add_argument('--branch',choices=['carrot-wip-hybrid'],default='carrot-wip-hybrid')
+    parser.add_argument('--suite',choices=['signals','audio','jetlink','sidevision','branch-picker','maintenance-qr','cd210','model-switch','hybrid-update','camera-ingress'])
     args=parser.parse_args()
     root=args.repo.resolve();out=args.out.resolve();tmp=args.tmp.resolve()
     out.mkdir(parents=True,exist_ok=True);tmp.mkdir(parents=True,exist_ok=True)
@@ -49,15 +49,12 @@ def main():
       ('sidevision',ordinary+SIDEVISION,19,0),
       ('branch-picker',ordinary+['openpilot/selfdrive/carrot/server/tests/test_git_config.py'],68,0),
       ('maintenance-qr',ordinary+[str(Path(__file__).with_name('candidate_contracts.py').resolve())],24,0),
+      ('cd210',ordinary+[str(Path(__file__).with_name('cd210_contracts.py').resolve())],17,0),
+      ('model-switch',ordinary+['tools/jetlink/test_viewer_model_switch.py'],14,0),
+      ('hybrid-update',ordinary+['openpilot/common/tests/test_jetson_update.py',
+                                 'openpilot/system/updated/tests/test_process.py'],27,0),
+      ('camera-ingress',ordinary+['tools/sidevision_track'],1194,0),
     ]
-    if args.branch == 'cd210-native-research':
-        suites.extend([
-            ('cd210',ordinary+[str(Path(__file__).with_name('cd210_contracts.py').resolve())],17,0),
-            ('model-switch',ordinary+['tools/jetlink/test_viewer_model_switch.py'],14,0),
-            ('camera-ingress',ordinary+['tools/sidevision_track'],166,0),
-        ])
-    elif args.suite in ('cd210','model-switch','camera-ingress'):
-        raise RuntimeError('CD210 contracts require the CD210 target branch')
     results=[]
     for name,command,minimum,allowed_skip in suites:
         if args.suite and name != args.suite: continue

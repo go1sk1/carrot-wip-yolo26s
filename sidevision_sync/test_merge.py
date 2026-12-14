@@ -93,15 +93,15 @@ class MergeTests(unittest.TestCase):
         # Real git server fast-forward enforcement; no API mock.
         remote=self.repo/'.git/remote-fixture.git'
         subprocess.run(['git','init','--bare','-q',str(remote)],check=True,env=self.env)
-        self.git('push',str(remote),self.target+':refs/heads/sidevision-review')
+        self.git('push',str(remote),self.target+':refs/heads/carrot-wip-hybrid')
         self.git('checkout','custom');self.write('user.txt','user work\n')
         concurrent=self.commit('another writer')
-        self.git('push',str(remote),concurrent+':refs/heads/sidevision-review')
+        self.git('push',str(remote),concurrent+':refs/heads/carrot-wip-hybrid')
         self.git('checkout','source');self.write('new.py','new=1\n');self.commit('new source')
         candidate=m.make_commit(self.repo,self.candidate())
-        result=m.git(self.repo,'push',str(remote),candidate+':refs/heads/sidevision-review',check=False,env=self.env)
+        result=m.git(self.repo,'push',str(remote),candidate+':refs/heads/carrot-wip-hybrid',check=False,env=self.env)
         self.assertNotEqual(result.returncode,0)
-        self.assertEqual(m.tip(self.repo,str(remote),'sidevision-review'),concurrent)
+        self.assertEqual(m.tip(self.repo,str(remote),'carrot-wip-hybrid'),concurrent)
 
 
 class PublicationTests(unittest.TestCase):
@@ -117,7 +117,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(result['published_commit'],'d'*40)
         self.assertEqual(run.call_count,1)
         args=run.call_args.args
-        self.assertEqual(args[1:],('push','--porcelain',m.URL,'d'*40+':refs/heads/sidevision-review'))
+        self.assertEqual(args[1:],('push','--porcelain',m.URL,'d'*40+':refs/heads/carrot-wip-hybrid'))
         self.assertNotIn('test-token',str(args))
 
     def test_current_tree_confirmation_does_not_make_a_new_commit(self):
@@ -127,7 +127,7 @@ class PublicationTests(unittest.TestCase):
              patch.object(m,'git') as run,patch.dict(os.environ,{'UPSTREAM_SYNC_TOKEN':'test'}):
             result=m.publish(Path('.'),expected,Path('askpass.sh'))
         self.assertEqual(run.call_count,1)
-        self.assertEqual(run.call_args.args[-1],'b'*40+':refs/heads/sidevision-review')
+        self.assertEqual(run.call_args.args[-1],'b'*40+':refs/heads/carrot-wip-hybrid')
         self.assertEqual(result['publication'],'already_current_verified')
 
     def test_permission_denial_does_not_retry_or_use_fallback(self):
@@ -150,24 +150,24 @@ class PublicationTests(unittest.TestCase):
             with self.assertRaises(m.Held):m.publish(Path('.'),dict(self.body,tree='e'*40),Path('askpass.sh'))
             run.assert_not_called()
 
-    def test_cd210_publication_updates_only_the_validated_research_branch(self):
-        expected=dict(self.body,branch='cd210-native-research')
+    def test_hybrid_publication_updates_only_the_validated_branch(self):
+        expected=dict(self.body,branch='carrot-wip-hybrid')
         with patch.object(m,'prepare',return_value=expected) as prepare, \
              patch.object(m,'make_commit',return_value='d'*40), \
              patch.object(m,'tip',side_effect=['b'*40,'a'*40,'a'*40,'d'*40]), \
              patch.object(m,'git') as run,patch.dict(os.environ,{'UPSTREAM_SYNC_TOKEN':'test'}):
-            result=m.publish(Path('.'),expected,Path('askpass.sh'),branch='cd210-native-research')
-        prepare.assert_called_once_with(Path('.'),checkout=False,branch='cd210-native-research')
-        self.assertEqual(run.call_args.args[-1],'d'*40+':refs/heads/cd210-native-research')
-        self.assertEqual(result['branch'],'cd210-native-research')
+            result=m.publish(Path('.'),expected,Path('askpass.sh'),branch='carrot-wip-hybrid')
+        prepare.assert_called_once_with(Path('.'),checkout=False,branch='carrot-wip-hybrid')
+        self.assertEqual(run.call_args.args[-1],'d'*40+':refs/heads/carrot-wip-hybrid')
+        self.assertEqual(result['branch'],'carrot-wip-hybrid')
 
     def test_validation_for_one_branch_cannot_authorize_another(self):
         with patch.object(m,'prepare') as prepare,patch.object(m,'git') as run:
-            with self.assertRaises(m.Held):m.publish(Path('.'),self.body,Path('askpass.sh'),branch='cd210-native-research')
+            with self.assertRaises(m.Held):m.publish(Path('.'),dict(self.body,branch='cd210-native-research'),Path('askpass.sh'),branch='carrot-wip-hybrid')
             prepare.assert_not_called();run.assert_not_called()
 
     def test_unconfigured_branch_is_rejected_before_fetch(self):
-        for name in ('main','carrot','carrot-wip','../sidevision-review','cd210-native-research/other'):
+        for name in ('main','carrot','carrot-wip','cd210-native-research','sidevision-review','../carrot-wip-hybrid','carrot-wip-hybrid/other'):
             with self.subTest(branch=name),patch.object(m,'fetch_repo') as fetch:
                 with self.assertRaises(m.Held):m.prepare(Path('.'),branch=name)
                 fetch.assert_not_called()

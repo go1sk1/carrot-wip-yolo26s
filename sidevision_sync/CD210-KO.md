@@ -1,4 +1,6 @@
-# CD210 native 연구 브랜치
+# 이전 CD210 구성 기록
+
+> 2026년 12월 14일에 브랜치 이름을 [carrot-wip-hybrid](https://github.com/go1sk1/carrot-wip-yolo26s/tree/carrot-wip-hybrid)로 바꿨습니다. 현재는 콤마가 기본 주행 모델을 실행하고 젯슨은 YOLO 인식을 담당합니다. 아래는 이전 설치와 검증 기록입니다. 현재 기기에는 [하이브리드 전환 안내](README-KO.md)를 사용하세요.
 
 대상: `go1sk1/carrot-wip-yolo26s`의 `cd210-native-research`.
 원본 `carrot`·`carrot-wip`은 계속 유지합니다. `sidevision-review`는 `archive/sidevision-review-20261205` 태그로 보관하고 브랜치를 삭제했습니다.

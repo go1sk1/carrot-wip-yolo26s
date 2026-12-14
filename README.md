@@ -1,20 +1,14 @@
-# 당근 브랜치와 cd210-native-research
+# carrot-wip-hybrid
 
-> 상태 (2026-12-05): `carrot`·`carrot-wip` 미러를 운영하고, `cd210-native-research`에는 기능 보존·회귀 검사를 통과한 변경을 병합합니다. 젯슨 앱은 `jetson-updates`에서 배포합니다. [자동 병합 상세](sidevision_sync/README-KO.md) · [CD210 설치 전 확인사항](sidevision_sync/CD210-KO.md).
+콤마가 기본 주행 모델을 실행하고 젯슨이 YOLO26s 객체 인식과 YOLOP 도로·차선 인식을 처리합니다. 2026년 12월 14일에 기존 `cd210-native-research`의 이력을 유지하면서 이름을 변경했습니다.
 
-이 관리 브랜치 `sync-maintenance`는 GitHub 자동 동기화 관리 전용입니다.
-장치 설치 대상으로 선택하지 마세요.
+## 콤마에서 선택할 브랜치
 
-## 장치에서 선택할 브랜치
+- 분산처리를 사용하려면 [go1sk1/carrot-wip-hybrid](https://github.com/go1sk1/carrot-wip-yolo26s/tree/carrot-wip-hybrid)를 선택하세요. 이전 이름을 사용하는 기기는 정차하고 주행보조를 해제한 뒤 새 브랜치로 한 번 전환하고 다시 시작하세요. 업데이트 대상이 `go1sk1/carrot-wip-hybrid`인지 확인하세요.
+- [carrot-wip](https://github.com/go1sk1/carrot-wip-yolo26s/tree/carrot-wip)과 [carrot](https://github.com/go1sk1/carrot-wip-yolo26s/tree/carrot)은 원본 미러입니다. 분산처리 연동은 `carrot-wip-hybrid`에 있습니다.
+- [jetson-updates](https://github.com/go1sk1/carrot-wip-yolo26s/tree/jetson-updates)는 젯슨의 서명 업데이트 채널입니다. [분산처리 SSD 안내](https://github.com/go1sk1/carrot-wip-yolo26s/blob/jetson-updates/updates/ssd/README.md)를 참고하세요. `sync-maintenance`는 GitHub 자동화 관리 전용입니다. 이 두 브랜치는 콤마 설치 대상에서 제외하세요.
 
-- [carrot](../../tree/carrot): ajouatom/openpilot의 carrot
-- [carrot-wip](../../tree/carrot-wip): ajouatom/openpilot의 carrot-wip
-- [jetson-updates](../../tree/jetson-updates): 젯슨 서명 앱 배포 채널. 콤마 설치 대상으로 선택하지 마세요.
-- [cd210-native-research](../../tree/cd210-native-research): CD210 native 연구 브랜치. 별도 Jetson 호스트 패키지가 필요합니다.
-- 원본 그대로의 미러 대상은 정확히 `carrot`, `carrot-wip`입니다.
-- `cd210-native-research`는 `carrot-wip` 변경을 검사한 뒤 병합합니다. 삭제한 `sidevision-review`, `jetson-sidevision-review`, `jetson-baseline-20261130`은 `archive/<이전이름>-20261205` 태그에 보관했습니다.
-- 기존 `sidevision-updates` 주소는 옛 설치본을 새 채널로 이전하는 .21 전환 통로로 당분간 유지합니다. 기존 콤마가 삭제된 `sidevision-review`를 사용한다면 CD210 설치 안내에 따라 브랜치도 전환해야 합니다.
-- 이미 존재하는 나머지 브랜치는 보존하지만 새로 복사하거나 자동 갱신하지 않습니다.
+이름을 바꿔도 기존 모델, 사용자 설정과 주행 기록은 유지됩니다. [자동 병합 상세](sidevision_sync/README-KO.md)와 [과거 CD210 구성 기록](sidevision_sync/CD210-KO.md)을 참고하세요. 이전 `sidevision-review`, `jetson-sidevision-review`, `jetson-baseline-20261130` 이력은 `archive/<이전이름>-20261205` 태그에 보관했습니다. 기존 `sidevision-updates` 주소는 이전 설치본의 .21 전환 통로로 유지합니다.
 
 ## 자동 동기화
 
@@ -22,14 +16,14 @@
 GitHub 상황에 따라 실행이 지연될 수 있습니다. Actions에서 수동 실행할 수도 있습니다.
 
 원본의 `carrot`, `carrot-wip`만 같은 이름으로 만들거나 fast-forward 업데이트합니다.
-`cd210-native-research`는 기능 보존·회귀 검사 뒤 별도 작업에서 병합합니다. 나머지 사용자 브랜치는 자동 갱신하거나 삭제하지 않습니다.
+`carrot-wip-hybrid`는 기능 보존·회귀 검사 뒤 별도 작업에서 병합합니다. 나머지 사용자 브랜치는 자동 갱신하거나 삭제하지 않습니다.
 원본에서 삭제된 브랜치는 이 저장소에서도 자동으로 삭제하지 않습니다.
 이력이 갈라지거나 원본이 강제로 되감긴 경우 해당 브랜치를 보존하고 작업을 실패 처리합니다.
 다른 정상 브랜치는 계속 동기화합니다. Actions 실행 요약에서 결과를 확인하세요.
 사용자 수정은 Sidevision 등 별도 브랜치에 보관하세요.
 
 이 저장소는 원본과 같은 fork 네트워크에 있어 GitHub API로 기존 커밋을 참조합니다.
-두 원본 미러는 커밋 참조만 앞으로 옮깁니다. CD210 브랜치는 게시 인증이 없는 별도 실행기에서 검사한 뒤, 게시 실행기가 동일 브랜치·tree SHA를 재현해야 반영합니다. 강제 갱신하지 않습니다.
+두 원본 미러는 커밋 참조만 앞으로 옮깁니다. 하이브리드 브랜치는 게시 인증이 없는 별도 실행기에서 검사한 뒤, 게시 실행기가 동일 브랜치·tree SHA를 재현해야 반영합니다. 강제 갱신하지 않습니다.
 동기화에는 `upstream-sync` 환경의 `UPSTREAM_SYNC_TOKEN`을 사용합니다.
 이 환경은 `sync-maintenance` 브랜치에서만 사용할 수 있습니다.
 기본 GITHUB_TOKEN은 소스 체크아웃용 읽기 권한만 갖습니다.
