@@ -38,6 +38,10 @@ class RlogCaptureTests(unittest.TestCase):
         return io.BytesIO(self.payload)
 
     def test_closed_log_usb_and_pc_automatic_binding(self):
+        from .rlog_capture import event_manifest
+        summary=event_manifest(self.event)
+        self.assertNotIn('files',summary)
+        self.assertEqual(summary['source_segments'],[7])
         with patch('urllib.request.urlopen',side_effect=self.opener):
             result=capture(self.event,self.spool,'http://192.168.60.1:7000')
         metadata=read_bundle(result['bundle']);self.assertEqual(len(metadata['files']),1)

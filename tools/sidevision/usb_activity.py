@@ -31,7 +31,7 @@ def backup_window(spool):
             nonlocal next_check
             if fresh or time.monotonic() >= next_check:
                 if not stationary():
-                    raise BackupPaused('P단 정차 또는 주행 종료를 확인한 뒤 USB 백업을 재개합니다.')
+                    raise BackupPaused('P단 정차 또는 주행 종료 후 USB 백업을 다시 눌러 주세요.')
                 next_check = time.monotonic() + .5
             if active:
                 show()
@@ -61,3 +61,36 @@ def backup_active(spool):
             return not idle
     except (OSError, ValueError):
         return False
+
+
+def endpoint(spool):
+    # A Linux abstract socket disappears on exit. No queued requests on disk.
+    import hashlib
+    key = hashlib.sha256(str(Path(spool).resolve()).encode()).hexdigest()[:32]
+    return '\0sidevision-usb-' + key
+
+
+def peer_uid(sock):
+    import socket
+    import struct
+    return struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+
+
+def manual_backup(spool, *, start=False):
+    """Send one local request with no retry or caller-supplied path."""
+    import json
+    import os
+    import socket
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+            client.settimeout(1.)
+            client.connect(endpoint(spool))
+            if peer_uid(client) not in (0, os.geteuid()):
+                raise PermissionError('Unexpected backup service')
+            client.sendall(b'start' if start else b'status')
+            result = json.loads(client.recv(1024))
+            if isinstance(result, dict) and isinstance(result.get('state'), str):
+                return result
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {'state': 'unavailable'}

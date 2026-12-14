@@ -256,15 +256,84 @@ def scan(spool, device_id, auto_mount=False):
     return results
 
 
+def manual_pass(spool, device_id, auto_mount):
+    from .usb_activity import stationary
+    if not stationary():
+        return {'state':'park_required'}
+    # Each explicit request should include the latest diagnostics, even if
+    # the previous manual transfer was less than five minutes ago.
+    _diagnostic_exports.clear()
+    try:
+        results = scan(spool, device_id, auto_mount)
+    except Exception as error:
+        write_json(spool/'usb-status.json',{'state':'waiting','reason':str(error)[:300]})
+        return {'state':'failed'}
+    if not results:
+        return {'state':'no_usb'}
+    copied = sum(row.get('copied', 0) for row in results)
+    if any(row['state']=='waiting_vehicle' for row in results):
+        state = 'park_required'
+    elif all(row['state']=='waiting' for row in results):
+        state = 'failed'
+    elif any(row['state']!='complete' or row.get('diagnostics',{}).get('state')=='waiting' for row in results):
+        state = 'partial'
+    else:
+        state = 'complete'
+    return {'state':state, 'copied':copied}
+
+
+def serve_manual(spool, device_id, auto_mount, *, stop=None):
+    """One pass per explicit viewer request. Do not queue overlapping clicks."""
+    from concurrent.futures import ThreadPoolExecutor
+    import pwd
+    import socket
+    from .usb_activity import endpoint, peer_uid
+
+    allowed = {os.geteuid()}
+    if os.geteuid()==0:
+        allowed.add(pwd.getpwnam('jetlink').pw_uid)
+    future = None
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as server, ThreadPoolExecutor(max_workers=1) as worker:
+        server.bind(endpoint(spool))
+        server.listen(4)
+        if stop is not None:
+            server.settimeout(.1)
+        while stop is None or not stop.is_set():
+            try:
+                client, _ = server.accept()
+            except socket.timeout:
+                continue
+            with client:
+                try:
+                    client.settimeout(.5)
+                    if peer_uid(client) not in allowed:
+                        continue
+                    command = client.recv(32)
+                    if command not in (b'status', b'start'):
+                        continue
+                    started = False
+                    if command==b'start' and (future is None or future.done()):
+                        future = worker.submit(manual_pass, spool, device_id, auto_mount)
+                        started = True
+                    if future is None:
+                        result = {'state':'idle'}
+                    elif started or not future.done():
+                        result = {'state':'running'}
+                    elif future.exception():
+                        result = {'state':'failed'}
+                    else:
+                        result = future.result()
+                    client.sendall(json.dumps({**result,'started':started}).encode())
+                except OSError:
+                    # A page may close while the accepted transfer continues.
+                    continue
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--spool',type=Path,required=True)
-    p.add_argument('--device-id',default='jetson');p.add_argument('--auto-mount',action='store_true');p.add_argument('--once',action='store_true')
+    p.add_argument('--device-id',default='jetson');p.add_argument('--auto-mount',action='store_true')
     args=p.parse_args();args.spool.mkdir(parents=True,exist_ok=True)
-    while True:
-        try:scan(args.spool,args.device_id,args.auto_mount)
-        except Exception as e:write_json(args.spool/'usb-status.json',{'state':'waiting','reason':str(e)[:300]})
-        if args.once:break
-        time.sleep(5)
+    serve_manual(args.spool,args.device_id,args.auto_mount)
 
 
 if __name__=='__main__':main()

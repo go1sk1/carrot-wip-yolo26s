@@ -1,4 +1,4 @@
-"""Explicit owner policy for closed recording archives, never models or settings."""
+"""Rotate closed Jetson recordings oldest first, independent of USB retention."""
 import json
 import re
 import shutil
@@ -14,9 +14,8 @@ from .usb_retention import identity, needed_cache, save
 
 WRITE_HEADROOM=256*1024**2
 CLEANUP_MARGIN=128*1024**2
-USB_WAIT = 'USB 검증 전 기록을 보존합니다. 공간이 부족하면 새 녹화를 보류하고 공간 확보 후 재개합니다.'
-PARK_WAIT = '주행 중이거나 P단 정차를 확인할 수 없어 오래된 기록을 보존합니다.'
 COPY_BUSY='복사 중인 기록은 건너뛰고 다음 점검 때 다시 확인합니다.'
+_next_recovery = None
 
 
 def configuration(spool):
@@ -90,6 +89,13 @@ def _finish_deletion(spool,path,record):
 
 def _delete_locked(spool,name,expected=None,reason='manual'):
     _,item=checked_event(spool,name)
+    if expected is not None and item['sha256']!=expected:
+        raise ValueError('선택한 기록이 변경됐습니다. 다시 선택해 주세요.')
+    path=Path(spool)/'record-deletions'/(item['sha256']+'.json')
+    if path.is_file():
+        record=json.loads(path.read_text())
+        if record.get('state')=='deleting' and record.get('event_name')==name:
+            return resume_deletion(spool,path,record)
     with event_lock(spool,item['sha256'],exclusive=True) as locked:
         if not locked:raise ValueError(COPY_BUSY)
         if expected is None:expected=item['sha256']
@@ -173,18 +179,74 @@ def delete_journal_leased(spool,path,expected=None):
     return dict(deleted_files=1,released_bytes=item['bytes'])
 
 
-def maintain(spool,needed=0):
+def recording_reserve(policy, fallback_mb=None):
+    # Reserve space for the linked rlog as well as the system. The legacy
+    # delete_oldest setting remains on disk for older readers only.
+    base=policy['reserve_mb'] if fallback_mb is None or policy.get('delete_oldest') else fallback_mb
+    return base*1024**2 + (WRITE_HEADROOM if policy.get('delete_after_usb') else 0)
+
+
+def threshold_bytes(policy, needed):
+    return recording_reserve(policy)+needed
+
+
+def _retired_segment(spool,archive):
+    """Older versions could leave a shared segment after its final owner rotated."""
+    segment=archive.stem
+    if (not re.fullmatch(r'[A-Za-z0-9_-]{1,96}--[0-9]{1,6}',segment)
+            or archive.parent.is_symlink() or archive.is_symlink()):return
+    with source_lock(spool,archive,exclusive=True) as locked:
+        if not locked:raise ValueError(COPY_BUSY)
+        if needed_cache(spool,segment,None):return
+        bundle=read_bundle(archive)
+        if len(bundle['files'])!=1 or bundle['route_id']!=segment.rsplit('--',1)[0]:return
+        member,info=next(iter(bundle['files'].items()))
+        if Path(member).parts[:2]!=('logs',segment):return
+        digest=bundle['event_sha256']
+        path=spool/'record-deletions'/(digest+'.json')
+        if (path.parent.is_symlink() or path.is_symlink() or not path.is_file()
+                or path.stat().st_size>65536):return
+        record=json.loads(path.read_text())
+        name=record.get('event_name')
+        if (record.get('schema')!='sidevision-record-deletion-v1' or record.get('state')!='complete'
+                or record.get('reason')!='low_space_oldest_first' or record.get('event_sha256')!=digest
+                or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}\.zip',name)
+                or name not in record['deleted'] or (spool/name).exists()):return
+        # The verified bundle is last. After interruption it still identifies
+        # the segment even if its redundant download was already removed.
+        raw=spool/'rlog-cache'/segment/Path(member).name
+        files=[]
+        if raw.exists():
+            item=identity(raw,spool)
+            if item['sha256']!=info['sha256'] or item['bytes']!=info['bytes']:return
+            files.append(item)
+        files.append(identity(archive,spool))
+        if not all(file_unused(spool/f['path']) for f in files):raise ValueError(COPY_BUSY)
+        if needed_cache(spool,segment,None):return
+        for item in files:
+            target=spool/item['path']
+            if identity(target,spool)!=item or not file_unused(target):raise ValueError(COPY_BUSY)
+            target.unlink()
+        return dict(deleted_files=len(files),released_bytes=sum(f['bytes'] for f in files))
+
+
+def _recovery_journals(spool,live):
+    # A device may have thousands of completed journals. Recover on startup
+    # and periodically. Each selected event also checks its own journal.
+    global _next_recovery
+    now=time.monotonic()
+    if live and _next_recovery and _next_recovery[0]==spool and now<_next_recovery[1]:return ()
+    _next_recovery=(spool,now+300)
+    return sorted((spool/'record-deletions').glob('*.json'))
+
+
+def maintain(spool,needed=0,*,max_records=None):
     spool=Path(spool);policy=configuration(spool)
-    threshold=policy['reserve_mb']*1024**2+needed
-    if not policy['delete_oldest'] or shutil.disk_usage(spool).free>=threshold:
+    threshold=threshold_bytes(policy,needed)
+    if shutil.disk_usage(spool).free>=threshold:
         return status(spool,needed=needed)
-    # Both switches enabled means USB verification takes precedence. In
-    # particular, do not restart any pre-upgrade FIFO deletion during a drive.
-    if policy['delete_after_usb']:
-        return status(spool, waiting=USB_WAIT, needed=needed)
-    from .usb_activity import stationary
-    if not stationary():
-        return status(spool, waiting=PARK_WAIT, needed=needed)
+    # Rotation only touches local, closed records. USB exports retain their
+    # separate parked check. Bound live passes to one completed record.
     deleted=released=0
     waiting=''
     with spool_lock(spool,exclusive=True) as locked:
@@ -192,30 +254,35 @@ def maintain(spool,needed=0):
             # Another writer owns the mutation pass. Do not overwrite its progress.
             return status(spool,waiting='다른 기록 정리 작업이 진행 중입니다.',needed=needed)
         pending_names=set()
-        for pending in sorted((spool/'record-deletions').glob('*.json')):
+        for pending in _recovery_journals(spool,max_records is not None):
+            if max_records is not None and deleted>=max_records:break
             try:
                 record=json.loads(pending.read_text())
                 if record.get('state')!='complete':
-                    if configuration(spool)!=policy or not stationary():
-                        return status(spool,waiting=PARK_WAIT,needed=needed)
+                    if configuration(spool)!=policy:
+                        return status(spool,needed=needed)
                     pending_names.add(record['event_name'])
                     result=resume_deletion(spool,pending,record)
                     released+=result['released_bytes'];deleted+=1
             except (OSError,ValueError,KeyError,TypeError,AttributeError) as error:
                 waiting=waiting or str(error)[:180]
         units=[]
-        for path in [*spool.glob('*.zip'),*closed_journals(spool)]:
+        for path in [*spool.glob('*.zip'),*closed_journals(spool),*(spool/'rlogs').glob('*--*.zip')]:
             if path.name in pending_names:continue
             try:units.append((path.lstat().st_mtime_ns,path.name,path))
             except FileNotFoundError:continue  # USB already retired this journal.
         for _,_,event in sorted(units):
+            if max_records is not None and deleted>=max_records:break
             if shutil.disk_usage(spool).free>=threshold+CLEANUP_MARGIN:break
-            if configuration(spool)!=policy or not stationary():
-                waiting=PARK_WAIT
-                break
+            if configuration(spool)!=policy:break
             try:
-                result=(_delete_locked(spool,event.name,reason='low_space_oldest_first') if event.suffix=='.zip'
-                        else delete_journal(spool,event))
+                if event.parent==spool/'rlogs':
+                    result=_retired_segment(spool,event)
+                    if not result:continue
+                elif event.suffix=='.zip':
+                    result=_delete_locked(spool,event.name,reason='low_space_oldest_first')
+                else:
+                    result=delete_journal(spool,event)
                 released+=result['released_bytes'];deleted+=1
             except FileNotFoundError:
                 if event.exists():waiting=waiting or '기록 파일을 확인할 수 없습니다.'
@@ -223,16 +290,15 @@ def maintain(spool,needed=0):
                 waiting=waiting or '검증할 수 없는 기록은 보존했습니다.'
             except (OSError,ValueError,RuntimeError) as error:
                 waiting=waiting or str(error)[:180]
+        if not deleted and not waiting:waiting='정리 가능한 기록이 없습니다. 여유 공간을 다시 확인합니다.'
         update_notice(spool,'low_space_cleanup' if deleted else 'low_space_blocked',released,deleted)
     return status(spool,waiting=waiting,needed=needed)
 
 
 def status(spool,waiting='',needed=WRITE_HEADROOM):
     spool=Path(spool);policy=configuration(spool);disk=shutil.disk_usage(spool)
-    threshold=policy['reserve_mb']*1024**2+(needed if policy['delete_oldest'] else 0)
+    threshold=threshold_bytes(policy,needed)
     low=disk.free<threshold
-    if low and policy['delete_after_usb'] and not waiting:
-        waiting=USB_WAIT
     last=None
     try:
         path=spool/'storage-notice.json'
@@ -245,7 +311,7 @@ def status(spool,waiting='',needed=WRITE_HEADROOM):
     notice=None
     if last:
         if last.get('reason') in ('low_space','low_space_cleanup','low_space_blocked'):
-            if low and policy['delete_oldest']:notice=last
+            if low:notice=last
         elif last.get('reason') in ('manual','usb_verified'):
             when=last.get('utc_s')
             if isinstance(when,(int,float)) and 0<=time.time()-when<6:notice=last

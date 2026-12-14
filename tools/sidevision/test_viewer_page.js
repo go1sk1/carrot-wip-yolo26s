@@ -79,6 +79,30 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  context.fetch=async()=>({ok:true,json:async()=>({...disk,usb_backup_active:false})});
  await run('storageStatus()');assert(e('usbBackup').hidden&&!e('statusBar').classList.contains('usbRunning'));
  record('USB work badge follows active transfer only and clears on status loss');
+ assert(!html.includes('id="loopRecording"')&&!html.includes('id="deleteOldest"'));
+ assert.match(html,/순환 녹화는 항상 켜져 있습니다/);
+ const usbPosts=[],oldHidden=e('management').hidden;
+ e('management').hidden=false;
+ let usbJob={state:'idle'};
+ context.fetch=async(url,opts={})=>{
+  if(opts.method==='POST'){
+   usbPosts.push([url,JSON.parse(opts.body)]);usbJob={state:'running',started:true};
+   return {ok:true,json:async()=>usbJob};
+  }
+  return {ok:true,json:async()=>({backup:usbJob,policy:{delete_after_usb:true}})};
+ };
+ await run('storageStatus()');await run('storageStatus()');
+ assert(!e('startUsbBackup').disabled);assert.equal(usbPosts.length,0);
+ await e('startUsbBackup').listeners.click();await e('startUsbBackup').listeners.click();
+ assert.deepEqual(usbPosts,[['/api/usb-backup',{action:'start'}]]);
+ assert(e('startUsbBackup').disabled);
+ for(const state of ['park_required','no_usb','partial','failed','complete']){
+  usbJob={state,copied:2};await run('storageStatus()');
+  assert(!e('startUsbBackup').disabled);assert(e('usbBackupState').textContent);
+ }
+ assert.match(e('usbBackupState').textContent,/백업 완료.*2개/);
+ assert.equal(usbPosts.length,1);e('management').hidden=oldHidden;
+ record('Only an explicit click starts one manual USB backup, with no automatic retry');
  const originalTimeout=context.setTimeout,oldConfirm=context.confirm;
  const gitInfo={branch:'example',head:'a'.repeat(40),target:'b'.repeat(40),behind:2},gitCalls=[];
  context.setTimeout=fn=>fn();

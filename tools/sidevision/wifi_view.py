@@ -222,36 +222,75 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
         from .storage_policy import WRITE_HEADROOM, maintain, status as storage_status
         spool=Path(installation_root)/'candidates'
         async def storage_lifecycle(app):
+            import os
+            import threading
+            from concurrent.futures import ThreadPoolExecutor
+            def lower_priority():
+                if hasattr(os,'setpriority') and hasattr(os,'PRIO_PROCESS') and os.path.isdir('/proc/self/task'):
+                    try:os.setpriority(os.PRIO_PROCESS,threading.get_native_id(),19)
+                    except OSError:pass
+            worker=ThreadPoolExecutor(max_workers=1,thread_name_prefix='record-rotation',initializer=lower_priority)
             async def monitor_storage():
                 while True:
                     try:
-                        value=await asyncio.to_thread(maintain,spool,WRITE_HEADROOM)
+                        value=await asyncio.get_running_loop().run_in_executor(
+                            worker,lambda:maintain(spool,WRITE_HEADROOM,max_records=1))
                         storage_cache.clear();storage_cache.update(value)
                     except Exception as error:
                         storage_cache.update(error=str(error)[:180])
                     await asyncio.sleep(2)
             task=asyncio.create_task(monitor_storage())
-            yield
-            task.cancel();await asyncio.gather(task,return_exceptions=True)
+            try:yield
+            finally:
+                task.cancel();await asyncio.gather(task,return_exceptions=True)
+                await asyncio.to_thread(worker.shutdown)
         app.cleanup_ctx.append(storage_lifecycle)
+        from .usb_activity import backup_active, manual_backup
+
+        async def request_backup(request):
+            from .app_update_ui import same_origin
+            if not same_origin(request):
+                raise web.HTTPForbidden()
+            if request.content_length is None or request.content_length > 64:
+                raise web.HTTPBadRequest()
+            try:
+                value = await request.json()
+            except ValueError:
+                raise web.HTTPBadRequest()
+            if value != {'action':'start'}:
+                raise web.HTTPBadRequest()
+            result = await asyncio.to_thread(manual_backup, spool, start=True)
+            code = 202 if result.get('started') else 409 if result.get('state')=='running' else 503
+            return web.json_response(result, status=code, headers={'Cache-Control':'no-store'})
+
+        app.router.add_post('/api/usb-backup', request_backup)
+
         async def storage_state(request):
-            from .usb_activity import backup_active
             value=storage_cache or await asyncio.to_thread(storage_status,spool)
             active=await asyncio.to_thread(backup_active,spool)
-            return web.json_response({**value,'usb_backup_active':active},headers={'Cache-Control':'no-store'})
+            extra = {}
+            if request.query.get('backup') == '1':
+                extra['backup'] = await asyncio.to_thread(manual_backup, spool)
+            return web.json_response({**value,**extra,'usb_backup_active':active},headers={'Cache-Control':'no-store'})
         app.router.add_get('/api/storage',storage_state)
+        storage_setting_lock=asyncio.Lock()
         async def storage_setting(request):
             from .app_update_ui import same_origin
             if not same_origin(request):raise web.HTTPForbidden()
             if request.content_length is None or request.content_length>256:raise web.HTTPBadRequest()
-            value=await request.json()
-            if (not isinstance(value,dict) or set(value)!={'delete_after_usb','delete_oldest'}
-                    or any(type(value.get(k)) is not bool for k in value)):raise web.HTTPBadRequest()
+            try:
+                value=await request.json()
+            except ValueError:
+                raise web.HTTPBadRequest()
+            # USB retention is independent of local recording rotation.
+            if (not isinstance(value,dict) or set(value)!={'delete_after_usb'}
+                    or any(type(v) is not bool for v in value.values())):raise web.HTTPBadRequest()
             from .storage_policy import configuration
             from .track_bridge import save_configuration
-            policy={**configuration(spool),**value}
-            await asyncio.to_thread(save_configuration,Path(installation_root)/'sessions/recording-storage.json',policy)
-            storage_cache.clear()
+            async with storage_setting_lock:
+                policy={**configuration(spool),**value}
+                await asyncio.to_thread(save_configuration,Path(installation_root)/'sessions/recording-storage.json',policy)
+                storage_cache.clear()
             return web.json_response(await asyncio.to_thread(storage_status,spool),headers={'Cache-Control':'no-store'})
         app.router.add_post('/api/storage',storage_setting)
     from .viewer_network import add_routes as add_network_routes

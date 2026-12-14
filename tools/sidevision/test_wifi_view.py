@@ -7,6 +7,35 @@ from aiohttp.test_utils import TestClient, TestServer
 from tools.sidevision.wifi_view import Preview, application, settings_root
 
 
+class BackupApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_start_requires_an_explicit_same_origin_post_and_no_path(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from .storage_policy import configuration
+        with TemporaryDirectory() as tmp, patch('tools.sidevision.usb_activity.manual_backup') as job:
+            root=Path(tmp);spool=root/'candidates';spool.mkdir()
+            app=application(Preview(),lambda:{'state':'camera_waiting'},root)
+            async with TestClient(TestServer(app)) as client:
+                origin={'Origin':str(client.make_url('/')).rstrip('/')}
+                url='/api/usb-backup'
+                self.assertEqual((await client.post(url,json={'action':'start'})).status,403)
+                self.assertEqual((await client.get(url)).status,405)
+                self.assertEqual((await client.post(url,json={'action':'start','path':'other'},headers=origin)).status,400)
+                job.assert_not_called()
+                job.return_value={'state':'idle'}
+                self.assertEqual((await (await client.get('/api/storage?backup=1')).json())['backup'],job.return_value)
+                job.assert_called_once_with(spool)
+                for reply,code in [({'state':'running','started':True},202),({'state':'running','started':False},409),({'state':'unavailable'},503)]:
+                    job.reset_mock();job.return_value=reply
+                    self.assertEqual((await client.post(url,json={'action':'start'},headers=origin)).status,code)
+                    job.assert_called_once_with(spool,start=True)
+                job.reset_mock()
+                self.assertEqual((await client.post('/api/storage',json={'delete_oldest':False},headers=origin)).status,400)
+                self.assertEqual((await client.post('/api/storage',json={'delete_after_usb':True},headers=origin)).status,200)
+                self.assertTrue(configuration(spool)['delete_after_usb'])
+                job.assert_not_called()
+
+
 def frame(session='one', index=1, received=10.0):
     return {'session': session, 'index': index, 'width': 100, 'height': 60,
             'received_monotonic_s': received, 'detections': [

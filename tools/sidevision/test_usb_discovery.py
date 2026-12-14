@@ -113,6 +113,9 @@ class ParkedBackupTests(unittest.TestCase):
         from . import usb_activity as ua,usb_retention
         from .rlog_capture import capture
         from .usb_export import export_to
+        config=self.spool.parent/'sessions/recording-storage.json'
+        config.parent.mkdir(exist_ok=True)
+        config.write_text(json.dumps(dict(schema=1,delete_after_usb=True,delete_oldest=False,reserve_mb=4096)))
         with patch('urllib.request.urlopen',side_effect=self.fixture.opener):
             log=Path(capture(self.fixture.event,self.spool,'http://192.168.60.1:7000')['bundle'])
         with patch.object(usb_retention,'retire_verified',return_value={}):export_to(self.spool,self.usb)
@@ -122,6 +125,61 @@ class ParkedBackupTests(unittest.TestCase):
                 usb_retention.retire_verified(self.spool,self.usb)
         self.assertTrue(log.exists());self.assertTrue(self.fixture.event.exists())
         self.assertGreater(export_to(self.spool,self.usb)['deleted_local_files'],0)
+
+
+@unittest.skipUnless(os.name=='posix' and Path('/proc/self').is_dir(), 'Linux local IPC')
+class ManualUsbTests(unittest.TestCase):
+    def test_button_only_no_queued_retry_or_resume_after_restart(self):
+        from threading import Thread, Event
+        import time
+        from .usb_activity import manual_backup
+        from .usb_export import serve_manual
+        with tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as root:
+            spool=Path(root)
+            finish=Event()
+            def copy(*args):
+                self.assertTrue(finish.wait(5))
+                return [dict(state='complete',copied=3)]
+            def wait_for(state):
+                for _ in range(100):
+                    status=manual_backup(spool)
+                    if status['state']==state:return status
+                    time.sleep(.02)
+                self.fail(str(status))
+            with patch('tools.sidevision.usb_activity.stationary',return_value=False) as parked, \
+                 patch('tools.sidevision.usb_export.scan',side_effect=copy) as scan:
+                for run in (0,1):
+                    stop=Event()
+                    thread=Thread(target=serve_manual,args=(spool,'test',True),kwargs={'stop':stop})
+                    thread.start()
+                    try:
+                        wait_for('idle')
+                        if run:
+                            self.assertEqual(scan.call_count,1)
+                            continue
+                        parked.assert_not_called();scan.assert_not_called()
+                        self.assertTrue(manual_backup(spool,start=True)['started'])
+                        wait_for('park_required');parked.return_value=True
+                        wait_for('park_required');scan.assert_not_called()
+                        self.assertTrue(manual_backup(spool,start=True)['started'])
+                        self.assertFalse(manual_backup(spool,start=True)['started'])
+                        self.assertEqual(manual_backup(spool)['state'],'running')
+                        finish.set()
+                        self.assertEqual(wait_for('complete')['copied'],3)
+                        scan.assert_called_once_with(spool,'test',True)
+                    finally:
+                        finish.set();stop.set();thread.join(5)
+                    self.assertFalse(thread.is_alive())
+                    self.assertEqual(manual_backup(spool,start=True)['state'],'unavailable')
+
+    def test_missing_usb_stopped_and_partial_results_are_not_success(self):
+        from .usb_export import manual_pass
+        with patch('tools.sidevision.usb_activity.stationary',return_value=True), \
+             patch('tools.sidevision.usb_export.scan') as scan:
+            for volumes,state in [([], 'no_usb'),([dict(state='waiting_vehicle')],'park_required'),
+                                  ([dict(state='waiting')],'failed'),([dict(state='partial')],'partial')]:
+                scan.return_value=volumes
+                self.assertEqual(manual_pass(Path('.'),'test',True)['state'],state)
 
 
 if __name__=='__main__':unittest.main()

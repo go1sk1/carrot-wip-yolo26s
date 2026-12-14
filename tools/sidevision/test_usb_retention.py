@@ -18,6 +18,9 @@ class UsbRetentionTests(unittest.TestCase):
         self.fixture=RlogCaptureTests();self.fixture.setUp()
         self.root=self.fixture.root;self.spool=self.fixture.spool;self.event=self.fixture.event
         self.usb=self.root/'usb';self.usb.mkdir()
+        self.policy=self.root/'sessions/recording-storage.json'
+        self.policy.parent.mkdir(exist_ok=True)
+        self.policy.write_text(json.dumps(dict(schema=1,delete_after_usb=True,delete_oldest=False,reserve_mb=4096)))
 
     def pair(self):
         with patch('urllib.request.urlopen',side_effect=self.fixture.opener):
@@ -31,6 +34,14 @@ class UsbRetentionTests(unittest.TestCase):
 
     def test_no_usb_keeps_local_files(self):
         self.pair();self.assertTrue(self.event.exists());self.assertTrue(self.logs.exists())
+
+    def test_copy_only_keeps_verified_event_logs_and_cache(self):
+        self.pair()
+        self.policy.unlink()
+        result=export_to(self.spool,self.usb)
+        self.assertEqual(result['copied'],2)
+        self.assertEqual(result['deleted_local_files'],0)
+        self.assertTrue(all(p.exists() for p in (self.event,self.logs,self.cached)))
 
     def test_event_copy_waits_for_original_rlog(self):
         result=export_to(self.spool,self.usb)

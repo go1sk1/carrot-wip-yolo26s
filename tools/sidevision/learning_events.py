@@ -171,7 +171,7 @@ def event_archive(destination, samples, meta, reasons, truncated=False):
 
 
 class EventRecorder:
-    def __init__(self, spool, meta, pre=5, post=5, max_mb=2048, reserve_mb=4096):
+    def __init__(self, spool, meta, pre=5, post=5, max_mb=None, reserve_mb=None):
         self.spool=Path(spool); self.spool.mkdir(parents=True,exist_ok=True)
         self.meta=meta; self.pre=pre; self.post=post; self.max_mb=max_mb; self.reserve_mb=reserve_mb
         self.rules=CandidateRules();self.ring=deque();self.pending=None;self.end=0;self.reasons=[]
@@ -180,6 +180,7 @@ class EventRecorder:
         self.research=ResearchSampler(enabled=meta.get('research_capture_schema')==FEATURE_SCHEMA)
         self.next_event=0;self.worker=ThreadPoolExecutor(max_workers=1,thread_name_prefix='review-writer')
         self.future=None;self.future_frames=0;self.record_all=False;self.full_identity=None
+        self.retry_after=0.
         self.state={'state':'ready','saved':0,'skipped':0,'frames_saved':0,'frames_accepted':0,'frames_dropped':0,'capture_mode':'events'}
         from .research_frames import FrameAssessment
         self.assessment=FrameAssessment()
@@ -200,27 +201,23 @@ class EventRecorder:
             samples,self.pending=self.pending,None
             if self.future is not None:
                 self.state['skipped']+=1;return
+            from .storage_policy import configuration, recording_reserve
+            storage_policy=configuration(self.spool)
             used=0
-            # Continuous mode uses the disk reserve, never the event quota.
+            # Production recordings rotate on free space. Explicit export limits still apply.
             # Scanning every archived ZIP here blocks the inference executor
             # on each retry while the storage worker is reclaiming space.
-            if not self.record_all:
+            if not self.record_all and self.max_mb is not None:
                 for p in self.spool.glob('*.zip'):
                     try:used+=p.stat().st_size
                     except FileNotFoundError:pass  # A verified USB transfer retired it.
             sizes=[len(s[1])+s[0]['width']*s[0]['height']*2+s[0].get('_record_bytes',8192) for s in samples]
             estimated=sum(sizes)
             reasons=list(self.reasons)
-            from .storage_policy import configuration, WRITE_HEADROOM
-            storage_policy=configuration(self.spool)
             free=shutil.disk_usage(self.spool).free
-            reserve_mb=storage_policy['reserve_mb'] if storage_policy['delete_oldest'] else self.reserve_mb
-            # Keep room to finish the rlog pair even if new video fills the
-            # recording budget. Never spend the configured system reserve.
-            if storage_policy.get('delete_after_usb') and storage_policy['delete_oldest']:
-                reserve_mb+=WRITE_HEADROOM//1024**2
-            budget=free-reserve_mb*1024**2
-            if storage_policy['delete_oldest'] and estimated>budget:
+            reserve=recording_reserve(storage_policy,self.reserve_mb)
+            budget=free-reserve
+            if estimated>budget:
                 # Never lower the reserve. After a partial reclaim, save the
                 # oldest complete frames that fit, keeping the rest ordered.
                 fit=0
@@ -231,8 +228,15 @@ class EventRecorder:
                         fit+=1
                 if not fit:
                     self.pending=samples
+                    if not self.record_all:
+                        # Freeze this event. Never append another camera frame
+                        # to a failed flush or start a second pre-roll in RAM.
+                        self.ring.clear()
+                        self.rules.reset()
+                        self.research.reset()
+                        self.retry_after=time.monotonic()+1.
                     self.state.update(state='storage_reclaim_pending',waiting_frames=len(samples),
-                                      required_bytes=estimated,free_bytes=free,reserve_bytes=reserve_mb*1024**2)
+                                      required_bytes=estimated,free_bytes=free,reserve_bytes=reserve)
                     return
                 samples,self.pending=samples[:fit],samples[fit:]
                 estimated=sum(sizes[:fit])
@@ -241,7 +245,7 @@ class EventRecorder:
                 self.reasons=[r for r in self.reasons if r['time_s']>=boundary]
             for key in ('waiting_frames','required_bytes','free_bytes','reserve_bytes'):
                 self.state.pop(key,None)
-            if (not self.record_all and used+estimated > self.max_mb*1024**2) or free-estimated < reserve_mb*1024**2:
+            if (not self.record_all and self.max_mb is not None and used+estimated > self.max_mb*1024**2) or free-estimated < reserve:
                 self.state.update(state='storage_limit',skipped=self.state['skipped']+1,
                                   frames_dropped=self.state['frames_dropped']+len(samples));return
             path=self.spool/(datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')+'-'+uuid.uuid4().hex+'.zip')
@@ -286,6 +290,15 @@ class EventRecorder:
         self.state['frames_dropped']+=1
 
     def observe(self,row,jpeg,masks=None):
+        if not self.record_all and self.pending and self.state['state']=='storage_reclaim_pending':
+            if time.monotonic() < self.retry_after:
+                self.note_backlog()
+                return []
+            self.flush(True)
+            if self.pending:
+                self.note_backlog()
+                self.poll()
+                return []
         self.poll()
         # The original masks are stored as separate lossless images. Live
         # overlay PNGs are redundant and can exceed the JSONL evidence limit.
@@ -296,6 +309,9 @@ class EventRecorder:
         t=row['received_monotonic_s']
         if self.ring and (row['session'] != self.ring[-1][0]['session'] or row.get('route_id') != self.ring[-1][0].get('route_id') or not 0<t-self.ring[-1][0]['received_monotonic_s']<=.3):
             self.flush(True); self.ring.clear(); self.rules.reset()
+            if self.pending:
+                self.note_backlog()
+                return []
         sample=(row,jpeg,masks)
         self.ring.append(sample)
         def memory(samples):
@@ -330,6 +346,10 @@ class EventRecorder:
                     self.state['waiting_frames']=0
         else:
             self.poll();self.flush(True)
+            if self.pending:
+                self.state.update(state='storage_limit',skipped=self.state['skipped']+1,
+                                  frames_dropped=self.state['frames_dropped']+len(self.pending),waiting_frames=0)
+                self.pending=None
         self.worker.shutdown(wait=True);self.poll()
 
 

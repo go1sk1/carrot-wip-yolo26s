@@ -42,6 +42,50 @@ class FullRecordingTests(unittest.TestCase):
         self.jpeg=jpeg.tobytes();self.masks=np.ones((2,330,526),np.bool_)
     def tearDown(self):self.temp.cleanup()
 
+    def test_js69_event_freezes_then_saves_one_original_after_space_recovers(self):
+        spool=self.root/'events'
+        recorder=EventRecorder(spool,{})
+        disk=SimpleNamespace(free=4499304448)
+        policy=dict(delete_after_usb=True,delete_oldest=True,reserve_mb=4096)
+        def feed(i):
+            row=dict(session='same',received_monotonic_s=i/10,width=526,height=330,frame_id=i)
+            if i==0:
+                row['shadow_decision']=dict(review_reasons=['fusion_numerical_rejection'],vehicle_control_enabled=False)
+            recorder.observe(row,self.jpeg,self.masks)
+        with patch('tools.sidevision.storage_policy.configuration',return_value=policy), \
+             patch('tools.sidevision.learning_events.shutil.disk_usage',return_value=disk), \
+             patch('tools.sidevision.learning_events.time.monotonic',return_value=0) as clock:
+            for i in range(800):
+                clock.return_value=i/10
+                feed(i)
+            self.assertEqual(len(recorder.pending),51)
+            self.assertEqual(recorder.state['waiting_frames'],51)
+            self.assertEqual(recorder.state['frames_dropped'],749)
+            self.assertFalse(recorder.ring)
+            self.assertIsNone(recorder.future)
+            self.assertEqual(recorder.state['reserve_bytes'],4563402752)
+            disk.free=6*1024**3;clock.return_value=81
+            feed(810)
+            recorder.close()
+        self.assertEqual(recorder.state['frames_saved'],51)
+        self.assertNotIn('waiting_frames',recorder.state)
+        files=list(spool.glob('*.zip'))
+        self.assertEqual(len(files),1)
+        _,rows,_=read_event(files[0])
+        self.assertEqual([row['frame_id'] for row in rows],list(range(51)))
+
+    def test_blocked_event_never_combines_two_sessions(self):
+        recorder=EventRecorder(self.root/'gap',{})
+        with patch('tools.sidevision.learning_events.shutil.disk_usage',return_value=SimpleNamespace(free=1)):
+            row=dict(received_monotonic_s=1,session='first',width=526,height=330,
+                     shadow_decision=dict(review_reasons=['fusion_numerical_rejection'],vehicle_control_enabled=False))
+            recorder.observe(row,self.jpeg,self.masks)
+            recorder.observe(dict(row,session='second'),self.jpeg,self.masks)
+            self.assertEqual([v[0]['session'] for v in recorder.pending],['first'])
+            recorder.close()
+            self.assertEqual(recorder.state['frames_dropped'],2)
+            self.assertFalse(recorder.pending)
+
     def test_all_frames_survive_rotation_and_final_flush_without_event_trigger(self):
         recorder=EventRecorder(self.root/'all',{},max_mb=.0001,reserve_mb=0)
         recorder.record_all=True

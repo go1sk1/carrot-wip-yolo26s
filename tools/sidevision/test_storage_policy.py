@@ -39,32 +39,30 @@ class StoragePolicyTests(unittest.TestCase):
             return storage.maintain(self.spool,needed)
 
 
-    def test_usb_priority_keeps_unverified_recordings_journals_and_pending_deletions(self):
-        folder=self.spool.parent/'sessions/20261211T010203-1234abcd';folder.mkdir()
-        journal=folder/'track-events.1797000000000000000.jsonl';journal.write_text('one')
-        other=self.queued('later.zip',2)
-        with patch.object(storage,'_finish_deletion',side_effect=OSError('power loss')),self.assertRaises(OSError):
-            storage.delete_event(self.spool,other.name,hashlib.sha256(other.read_bytes()).hexdigest())
-        disk=SimpleNamespace(free=4096*1024**2-1,total=16*1024**3)
-        with patch.object(storage.shutil,'disk_usage',return_value=disk):
-            for parked in (True,False):
-                with patch('tools.sidevision.usb_activity.stationary',return_value=parked):
-                    info=storage.maintain(self.spool,storage.WRITE_HEADROOM)
-                    self.assertIn('USB',info['waiting'])
-                    for f in [self.event,other,journal]:self.assertTrue(f.exists())
-            disk.free=5*1024**3
-            self.assertFalse(storage.maintain(self.spool,storage.WRITE_HEADROOM)['waiting'])
-
-    def test_only_fifo_enabled_still_defers_until_parked(self):
-        policy={**storage.configuration(self.spool),'delete_after_usb':False}
+    def test_rotation_is_always_on_without_old_switches_or_park_and_never_touches_open_files(self):
+        config=self.spool.parent/'sessions/recording-storage.json'
+        policy=storage.configuration(self.spool)
         disk=SimpleNamespace(free=1,total=16*1024**3)
-        with patch.object(storage.shutil,'disk_usage',return_value=disk),patch.object(storage,'configuration',return_value=policy):
-            with patch('tools.sidevision.usb_activity.parked_sample',side_effect=TimeoutError):
-                self.assertIn('정차',storage.maintain(self.spool)['waiting'])
-                self.assertTrue(self.event.exists())
-            with patch('tools.sidevision.usb_activity.parked_sample',return_value='parked_gear'):
-                storage.maintain(self.spool)
-                self.assertFalse(self.event.exists())
+        old=self.queued('old.zip',1);next_old=self.queued('second.zip',2)
+        pending=self.spool/'live.pending';pending.write_bytes(b'live')
+        with patch.object(storage.shutil,'disk_usage',return_value=disk), \
+             patch('tools.sidevision.usb_activity.stationary',side_effect=AssertionError('no USB vehicle poll')):
+            # Existing verified-backup preferences never prevent local rotation.
+            storage.maintain(self.spool,storage.WRITE_HEADROOM,max_records=1)
+            self.assertFalse(old.exists());self.assertTrue(next_old.exists())
+            config.write_text(json.dumps({**policy,'delete_after_usb':False,'delete_oldest':False}))
+            storage.maintain(self.spool,storage.WRITE_HEADROOM,max_records=1)
+            self.assertFalse(next_old.exists());self.assertTrue(self.event.exists())
+            config.unlink()
+            storage.maintain(self.spool,storage.WRITE_HEADROOM,max_records=1)
+            self.assertFalse(self.event.exists());self.assertEqual(pending.read_bytes(),b'live')
+
+    def test_rotation_keeps_unverified_records_above_floor(self):
+        disk=SimpleNamespace(free=5*1024**3,total=16*1024**3)
+        with patch.object(storage.shutil,'disk_usage',return_value=disk):
+            info=storage.maintain(self.spool,storage.WRITE_HEADROOM)
+            self.assertFalse(info['low_space'])
+            self.assertTrue(self.event.exists())
 
     def test_oldest_completed_archive_reclaims_space_and_keeps_models_and_pending(self):
         old=self.event;old.rename(self.spool/'20000101T000000-old.zip');old=self.spool/'20000101T000000-old.zip'
@@ -193,7 +191,9 @@ class StoragePolicyTests(unittest.TestCase):
     def test_all_copying_waits_then_recovers_and_clears_old_notices(self):
         digest=hashlib.sha256(self.event.read_bytes()).hexdigest()
         disk=SimpleNamespace(free=4_170_000_000,total=32*1024**3)
-        threshold=4096*1024**2+storage.WRITE_HEADROOM
+        # USB retirement reserves 256 MiB for the paired rlog. Start rotation
+        # another event ahead, before the pending writer consumes this space.
+        threshold=4096*1024**2+2*storage.WRITE_HEADROOM
         with patch.object(storage.shutil,'disk_usage',return_value=disk), event_lock(self.spool,digest) as locked:
             self.assertTrue(locked)
             state=self.fifo(storage.WRITE_HEADROOM)
@@ -205,7 +205,7 @@ class StoragePolicyTests(unittest.TestCase):
                 disk.free=threshold-1
                 self.assertTrue(storage.status(self.spool)['low_space'])
                 disk.free=threshold
-                state=self.fifo(storage.WRITE_HEADROOM)
+                state=storage.maintain(self.spool,storage.WRITE_HEADROOM)
                 self.assertIsNone(state['notice']);self.assertFalse(state['low_space'])
                 self.assertEqual(state['last_action']['reason'],action)
                 self.assertIsNone(storage.status(self.spool)['notice'])
@@ -342,6 +342,49 @@ class StoragePolicyTests(unittest.TestCase):
         with low():
             self.assertEqual(trim_duplicate_cache(self.spool,self.usb),(0,0))
         return raw,archive,low,trim_duplicate_cache
+
+    def test_legacy_orphan_reclaimed_only_after_owner_retires_and_all_readers_leave(self):
+        raw,archive,low,_=self.orphaned_segment()
+        def rotate():
+            return storage.maintain(self.spool,storage.WRITE_HEADROOM,max_records=1)
+        with low():
+            rotate()  # The corrupt archive may still need this segment.
+            self.assertTrue(archive.exists());self.assertTrue(raw.exists())
+            (self.spool/'000-bad.zip').rename(self.root/'broken.zip')
+            with source_lock(self.spool,archive) as held:
+                self.assertTrue(held);rotate()
+                self.assertTrue(archive.exists());self.assertTrue(raw.exists())
+            journal=next((self.spool/'record-deletions').glob('*.json'))
+            journal.rename(self.root/'held.json')
+            rotate()
+            self.assertTrue(archive.exists());self.assertTrue(raw.exists())
+            (self.root/'held.json').rename(journal)
+            old=raw.read_bytes();raw.write_bytes(b'changed');rotate()
+            self.assertTrue(archive.exists());self.assertEqual(raw.read_bytes(),b'changed')
+            raw.write_bytes(old)
+            shared=self.root/'held-aside.zip'
+            shared.rename(self.event)
+            with copying(self.spool,self.event) as held:
+                self.assertTrue(held);rotate()
+                self.assertTrue(archive.exists());self.assertTrue(raw.exists())
+            self.event.rename(shared)
+            result=rotate()
+            self.assertFalse(archive.exists());self.assertFalse(raw.exists())
+            self.assertEqual(result['last_action']['deleted_records'],1)
+            self.assertTrue(shared.is_file())
+
+    def test_live_rotation_retries_an_interruption_without_rescanning_all_history(self):
+        digest=hashlib.sha256(self.event.read_bytes()).hexdigest()
+        disk=SimpleNamespace(free=1,total=16*1024**3)
+        with patch.object(storage.shutil,'disk_usage',return_value=disk):
+            with patch.object(storage,'_finish_deletion',side_effect=OSError('power loss')):
+                storage.maintain(self.spool,storage.WRITE_HEADROOM,max_records=1)
+            self.assertTrue(self.event.exists())
+            self.assertEqual(storage._recovery_journals(self.spool,True),())
+            storage.maintain(self.spool,storage.WRITE_HEADROOM,max_records=1)
+            self.assertFalse(self.event.exists())
+            journal=self.spool/'record-deletions'/(digest+'.json')
+            self.assertEqual(json.loads(journal.read_text())['state'],'complete')
 
     def test_low_space_only_verified_duplicate_is_released(self):
         raw,archive,low,trim=self.orphaned_segment()

@@ -124,7 +124,10 @@ def _manifest(path, size, modified, changed):
         value=json.loads(archive.read(item))
     if value.get('schema')!='sidevision-review-event-v1' or not 0<value.get('frames',0)<=110:
         raise ValueError('Invalid event identity')
-    return value
+    # The index and log worker only need ownership and display fields. Large
+    # per-frame file tables stay in the archive and are checked by read_event.
+    return {key:value[key] for key in ('schema','frames','recording_mode','session','created_utc',
+                                        'route_id','source_segments') if key in value}
 
 
 def event_manifest(path):
@@ -164,12 +167,11 @@ def capture(event, spool, endpoint, _segment=None):
     if not set(segments).issubset({x['index'] for x in wanted}):raise ValueError('해당 원본 rlog 구간을 아직 찾지 못했습니다.')
     if any(not x.get('closed') for x in wanted):raise ValueError('콤마가 rlog 구간을 기록 중입니다. 구간 종료 후 자동 재시도합니다.')
     if not wanted or len(wanted)>5 or sum(x['bytes'] for x in wanted)>MAX_BYTES-65536:raise ValueError('Rlog bundle exceeds bound')
-    used=sum(p.stat().st_size for p in (spool/'rlogs').glob('*.zip'))+sum(p.stat().st_size for p in (spool/'rlog-cache').glob('*/*'))
     needed=sum(x['bytes'] for x in wanted)
     from .storage_policy import configuration
     policy=configuration(spool)
     floor=max(4096,policy['reserve_mb'])*1024**2
-    if (not continuous and not policy['delete_oldest'] and used+needed*2>8*1024**3) or shutil.disk_usage(spool).free-needed*2<floor:raise OSError('원본 rlog 저장 공간 정리를 기다립니다.')
+    if shutil.disk_usage(spool).free-needed*2<floor:raise OSError('원본 rlog 저장 공간 정리를 기다립니다.')
     logs=[]
     for item in wanted:
         if (type(item.get('index'))is not int or not max(0,min(segments)-neighbors)<=item['index']<=max(segments)+neighbors
@@ -198,7 +200,7 @@ def capture(event, spool, endpoint, _segment=None):
 
 def scan(spool, endpoint):
     from .storage_policy import WRITE_HEADROOM, maintain
-    maintain(spool,WRITE_HEADROOM)
+    maintain(spool,WRITE_HEADROOM,max_records=1)
     return _scan_locked(spool,endpoint)
 
 

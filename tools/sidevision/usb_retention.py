@@ -251,11 +251,16 @@ def trim_duplicate_cache(spool, mount):
 
 
 def retire_verified(spool, mount):
+    from .storage_policy import configuration
     spool=Path(spool);records=spool/'usb-retirements'
     deleted=0;released=0;waiting=[]
+    if not configuration(spool)['delete_after_usb']:
+        return dict(deleted_local_files=0,deleted_local_bytes=0,retained=[],
+                    duplicate_cache_files=0,duplicate_cache_bytes=0)
     # Retry incomplete transactions first; the USB pair is rechecked each time.
     for record_path in sorted(records.glob('*.json')):
         io_checkpoint()
+        if not configuration(spool)['delete_after_usb']:break
         try:
             record=json.loads(record_path.read_text())
             if record.get('state')=='complete':continue
@@ -267,9 +272,7 @@ def retire_verified(spool, mount):
         try:
             from .rlog_capture import event_manifest
             continuous=event_manifest(event).get('recording_mode')=='continuous'
-            if continuous:
-                from .storage_policy import configuration
-                if not configuration(spool)['delete_after_usb']:continue
+            if not configuration(spool)['delete_after_usb']:break
             event_hash=sha256(event);record_path=records/(event_hash+'.json')
             if record_path.exists():continue
             with event_lock(spool,event_hash,exclusive=True) as locked:
