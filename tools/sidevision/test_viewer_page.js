@@ -33,6 +33,21 @@ function frame(index,age=20,detections=[{box:[10,20,300,200],label:'car',confide
 }
 async function show(data){context.frameData=data;context.arrival=clock;await run('(async()=>{await draw(frameData,generation,arrival);await drawRecognition(frameData,generation,arrival)})()')}
 (async()=>{
+ const track=html.match(/<section id="trackPanel"[^>]*>([\s\S]*?)<\/section>/)[1];
+ for(const id of ['showRoad','showLane','showScreenDetails','cutinEnabled','automaticUpdates']){
+  assert.equal(html.split('id="'+id+'"').length,2,id+' must be unique');
+  assert(track.includes('id="'+id+'"'),id+' belongs to track assist');
+  assert.equal(typeof e(id).listeners.change,'function');
+ }
+ for(const id of ['showRoad','showLane']){
+  const input=e(id);
+  for(const enabled of [false,true]){
+   input.checked=enabled;input.listeners.change();
+   assert.equal(storage.get('jetson-'+id),String(enabled));
+  }
+ }
+ assert.deepEqual(requests,[]);
+ record('display, observation and update settings stay inside track assist and display switches stay local');
  assert.equal(e('jetsonHeaderVersion').textContent,'젯슨 v'+version);
  await run('updateStatus()');assert.equal(e('updateTitle').textContent,'최신 버전입니다');
  update.check.error='업데이트 서버 응답 시간 초과';await run('updateStatus()');assert.notEqual(e('updateTitle').textContent,'최신 버전입니다');assert.match(e('updateDetail').textContent,/응답 시간 초과/);

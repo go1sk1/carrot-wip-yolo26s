@@ -123,6 +123,9 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 #strengthFeedback:empty{display:none}
 #trackPanel .driverTurnOption{border-block:1px solid #304450;margin:12px 0;padding:6px 0 10px}
 #trackPanel .driverTurnOption p{margin:3px 0;line-height:1.5;font-size:13px;word-break:keep-all}
+#trackPanel .trackOptions{border-top:1px solid #304450;margin-top:14px;padding-top:10px}
+#trackViewTitle{color:#a5ead0;font-size:15px;margin:3px 0 5px}
+#trackPanel .trackOptions p{margin:2px 0 0;font-size:13px;word-break:keep-all}
 #driverTurnHelp{color:#b8cbd6}
 #driverTurnStatus{color:#a5ead0}
 #driverTurnStatus[data-error="true"]{color:#ffd193}
@@ -154,7 +157,20 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   <p id="driverTurnHelp" class="note">방향지시등을 직접 켜고 회전할 때 적용됩니다. 끄면 트랙 세션에서 이 보정의 후보만 기록합니다. ATC·NOO 안내에 따른 보정과 차로 중앙 보정은 그대로 유지됩니다.</p>
   <p id="driverTurnStatus" role="status">콤마 설정 확인 중</p>
  </div>
- <p class="note">콤마 내장 주행 모델을 기본으로 끼어들기 감속·회전 조향을 보조합니다. 별도의 속도 상한·10분 타이머는 없습니다. 콤마 상태 응답이 늦어지면 보정을 멈춥니다. 마지막 정상 응답 후 6초 안에 같은 주행과 세션을 확인하면 새 영상부터 사용합니다. 장기 단절과 연결 오류 시 세션을 종료합니다. 통행을 차단한 트랙에서 정차·주행보조 해제 후 시작하세요.</p><button id="trackPair" type="button" disabled>콤마 연결</button><button id="trackArm" type="button" disabled>트랙 보조 시작</button><button id="trackStop" type="button" disabled>트랙 보조 종료</button><p id="trackAction" role="status"></p><p class="note">콤마 연결은 Offroad에서도 가능합니다. 보조 시작에는 시동이 켜진 차량 신호가 필요합니다. 자동 시작 설정 시에는 차량의 정차·주행보조 해제를 다시 확인한 후 세션을 시작합니다. 수동 종료하면 같은 주행 세션에서는 자동 재시작하지 않습니다. 보조 세션 시간은 녹화 시간과 별개이며, 보정 요청 표시는 실제 액추에이터 작동 확인과 구분됩니다.</p></section>
+ <p class="note">콤마 내장 주행 모델을 기본으로 끼어들기 감속·회전 조향을 보조합니다. 별도의 속도 상한·10분 타이머는 없습니다. 콤마 상태 응답이 늦어지면 보정을 멈춥니다. 마지막 정상 응답 후 6초 안에 같은 주행과 세션을 확인하면 새 영상부터 사용합니다. 장기 단절과 연결 오류 시 세션을 종료합니다. 통행을 차단한 트랙에서 정차·주행보조 해제 후 시작하세요.</p><button id="trackPair" type="button" disabled>콤마 연결</button><button id="trackArm" type="button" disabled>트랙 보조 시작</button><button id="trackStop" type="button" disabled>트랙 보조 종료</button><p id="trackAction" role="status"></p><p class="note">콤마 연결은 Offroad에서도 가능합니다. 보조 시작에는 시동이 켜진 차량 신호가 필요합니다. 자동 시작 설정 시에는 차량의 정차·주행보조 해제를 다시 확인한 후 세션을 시작합니다. 수동 종료하면 같은 주행 세션에서는 자동 재시작하지 않습니다. 보조 세션 시간은 녹화 시간과 별개이며, 보정 요청 표시는 실제 액추에이터 작동 확인과 구분됩니다.</p>
+ <div class="trackOptions" role="group" aria-labelledby="trackViewTitle">
+  <h3 id="trackViewTitle">영상 표시 및 관찰</h3>
+  <label class="option"><input type="checkbox" id="showRoad" checked>도로 영역 표시 · 녹색</label>
+  <label class="option"><input type="checkbox" id="showLane" checked>차선 표시 · 노란색</label>
+  <label class="option"><input type="checkbox" id="showScreenDetails" checked>왼쪽 인식 상세 표시</label>
+  <label class="option"><input type="checkbox" id="cutinEnabled" disabled aria-describedby="cutinStatus">끼어들기 관찰 (연구용)</label>
+  <p id="cutinStatus" class="note">화면과 로그만 사용하며 주행 제어에는 반영되지 않습니다.</p>
+ </div>
+ <div class="trackOptions">
+  <label class="option"><input type="checkbox" id="automaticUpdates" checked aria-describedby="automaticDetail">인터넷 연결 시 자동 업데이트</label>
+  <p id="automaticDetail" role="status">다운로드 후 정차·주행보조 해제 상태에서 자동 적용합니다. 적용할 때 인식 화면이 잠시 재연결됩니다.</p>
+ </div>
+</section>
 <section id="strengthPanel" class="panel" aria-label="YOLO 개입 강도">
  <header><strong>YOLO 개입 강도</strong><span id="strengthBadge">콤마 확인 중</span></header>
  <p id="strengthSession">트랙 보조 상태 확인 중</p>
@@ -195,7 +211,6 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 <section id="networkPanel" class="panel" aria-label="접속 주소 전환"><strong>접속 주소 전환</strong><p id="networkStatus" role="status">현재 주소를 확인합니다.</p><button id="useVpn" type="button" disabled aria-pressed="false">Tailscale VPN으로 접속</button><span id="vpnAddress" class="address">주소 확인 중</span><button id="useWifi" type="button" disabled aria-pressed="false">핫스팟 · Wi-Fi로 접속</button><span id="wifiAddress" class="address">주소 확인 중</span><p class="note">핫스팟은 젯슨과 같은 Wi-Fi에서, VPN은 Tailscale에 연결된 기기에서 열립니다. 버튼은 화면의 접속 주소만 바꿉니다.</p></section>
 <section class="panel" aria-label="핫스팟 자동 찾기 테스트"><strong>핫스팟 자동 찾기 테스트</strong><p class="note">핫스팟을 켠 폰에서 테스트를 시작한 다음 90초 안에 앱에서 젯슨 찾기를 누르세요.</p><button id="hotspotFindTest" type="button">90초 테스트 시작</button><p id="hotspotFindState" role="status" aria-live="polite">준비됐어요. 핫스팟을 켠 휴대폰에서 이 화면을 젯슨의 핫스팟 주소로 열어 주세요.</p></section>
 <section id="deviceActions" class="panel" aria-label="젯슨 관리"><button id="rebootDevice" type="button" disabled>젯슨 재부팅</button><button id="shutdownDevice" type="button" disabled>젯슨 종료</button><p id="deviceStatus" role="status">정차·주행보조 해제 상태에서 요청할 수 있습니다.</p><p class="note">종료하면 영상과 원격 접속이 끊깁니다. 다시 켜려면 기기에서 전원을 켜야 합니다.</p></section>
-<section class="panel"><label class="option"><input type="checkbox" id="showRoad" checked>도로 영역 표시 · 녹색</label><label class="option"><input type="checkbox" id="showLane" checked>차선 표시 · 노란색</label><label class="option"><input type="checkbox" id="showScreenDetails" checked>왼쪽 인식 상세 표시</label><label class="option"><input type="checkbox" id="cutinEnabled" disabled>끼어들기 관찰 (연구용)</label><p id="cutinStatus" class="note">화면과 로그만 사용하며 주행 제어에는 반영되지 않습니다.</p><label class="option"><input type="checkbox" id="automaticUpdates" checked>인터넷 연결 시 자동 업데이트</label><p id="automaticDetail" role="status">다운로드 후 정차·주행보조 해제 상태에서 자동 적용합니다. 적용할 때 인식 화면이 잠시 재연결됩니다.</p></section>
 <section class="panel" id="recognitionDetails"><strong>인식 상세</strong><p id="detail">영상 대기 중</p><p id="delivery">영상 수신 대기 중</p><ul id="objects"></ul><div id="decision">결합 판단 비교: 영상 대기 중</div></section>
 <section class="panel" id="storagePolicyPanel"><strong>주행 기록 저장 공간</strong><label class="option"><input type="checkbox" id="deleteAfterUsb" disabled>USB 복사 검증 후 젯슨 원본 삭제</label><label class="option"><input type="checkbox" id="deleteOldest" disabled>여유 공간 부족 시 오래된 완료 기록부터 삭제</label><p id="storagePolicyState" class="note">저장 공간 확인 중</p><p class="note">저장·복사 중인 기록은 건너뛰고 오래된 완료 기록부터 정리합니다. 실행 모델은 보존합니다. 오래된 기록 자동 정리는 USB 복사 여부와 관계없이 동작하며, USB의 사본은 자동 삭제하지 않습니다.</p></section><section class="panel" id="trialPanel"><strong>주행 모델 시험 기록 · 원본 판단 보존</strong><p id="trialState">기록 상태 확인 중</p><p id="trialCount">영상·로그는 검토 후 학습에 사용합니다.</p><a href="/replay" target="_blank" rel="noopener">저장된 주행 영상·YOLO·모델 경로 비교 재생</a></section>
 <details id="diagnosticPanel" class="panel"><summary>인식 대기 원인 · 진단 정보</summary><pre id="diagnosticText">진단 정보를 확인합니다.</pre><button id="refreshDiagnostic" type="button">진단 새로고침</button><button id="saveDiagnostic" type="button" disabled>진단 파일 저장</button></details>
@@ -472,7 +487,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.14.24';
+const UI_VERSION='2026.12.14.26';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
