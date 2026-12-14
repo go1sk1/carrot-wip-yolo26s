@@ -11,13 +11,49 @@ import time
 import zipfile
 import zlib
 
-from .core import immutable_digest as sha256
+from .core import immutable_digest as sha256, io_checkpoint
+from .usb_activity import BackupPaused, backup_window
 from .learning_events import write_json
 from .rlog_capture import copying_packages, event_manifest, validate_package
 from .spool_lock import source_lock, transfer_lock
 from .diagnostics import export_snapshot
 
+DIAGNOSTIC_INTERVAL = 300
 _diagnostic_exports={}
+
+
+class _CheckedSource:
+    def __init__(self, stream):
+        self.stream = stream
+
+    def read(self, size):
+        io_checkpoint(active=True)
+        return self.stream.read(size)
+
+
+def _publish_copy(source, temp, target, digest):
+    # Only discard this attempt's own exclusive temporary file on a pause.
+    # Existing partial files and the original always remain untouched.
+    created = None
+    try:
+        io_checkpoint(active=True)
+        with source.open('rb') as src, temp.open('xb') as dst:
+            created = os.fstat(dst.fileno())
+            shutil.copyfileobj(_CheckedSource(src), dst, 1024*1024)
+            dst.flush()
+            os.fsync(dst.fileno())
+        if sha256(temp) != digest:
+            raise ValueError('USB 복사 후 SHA256 불일치')
+        io_checkpoint(fresh=True)
+        if target.exists() or target.is_symlink():
+            raise ValueError('USB 대상이 바뀌어 기존 파일을 보존합니다.')
+        temp.rename(target)
+    except BackupPaused:
+        if created is not None and not temp.is_symlink() and temp.is_file():
+            current = temp.stat()
+            if current.st_nlink == 1 and os.path.samestat(current, created):
+                temp.unlink()
+        raise
 
 
 def checked_mount(volume):
@@ -122,6 +158,7 @@ def _export_locked(spool, mount, device_id='jetson'):
 
     with copying_packages(spool, inspect_event=inspect) as sources:
         for source in sources:
+            io_checkpoint()
             digest=sha256(source)
             kind='rlogs' if source.parent.name=='rlogs' else 'event'
             # User requested the volume root, without a Sidevision subdirectory.
@@ -139,10 +176,7 @@ def _export_locked(spool, mount, device_id='jetson'):
             temporary=target.with_suffix('.copying')
             # Interrupted copies stay on USB for inspection. Use a unique retry path.
             if temporary.exists() or temporary.is_symlink():temporary=destination/(target.stem+f'.{time.time_ns()}.copying')
-            with source.open('rb') as src, temporary.open('xb') as dst:
-                shutil.copyfileobj(src,dst,1024*1024);dst.flush();os.fsync(dst.fileno())
-            if sha256(temporary)!=digest:raise ValueError('USB 복사 후 SHA256 불일치')
-            temporary.rename(target)
+            _publish_copy(source, temporary, target, digest)
             # Exclusive creation never follows a USB-supplied symlink or overwrites
             # another user's file (this service may mount storage as root).
             receipt=target.with_suffix('.verified.json')
@@ -159,6 +193,7 @@ def _export_locked(spool, mount, device_id='jetson'):
     journal_files=journal_bytes=0
     for source in closed_journals(spool):
         # Keep the same lease through verification and optional local removal.
+        io_checkpoint()
         with source_lock(spool,source,exclusive=True) as locked:
             if not locked or not source.is_file():continue
             if source.is_symlink():raise ValueError('Linked control journal refused')
@@ -167,14 +202,13 @@ def _export_locked(spool, mount, device_id='jetson'):
             if not target.exists():
                 if shutil.disk_usage(destination).free<source.stat().st_size+64*1024**2:raise OSError('USB 여유 공간이 부족합니다.')
                 temp=destination/(target.name+f'.{time.time_ns()}.copying')
-                with source.open('rb') as src,temp.open('xb') as dst:
-                    shutil.copyfileobj(src,dst,1024*1024);dst.flush();os.fsync(dst.fileno())
-                if sha256(temp)!=digest:raise ValueError('Control journal USB checksum mismatch')
-                temp.rename(target);completed+=1
+                _publish_copy(source, temp, target, digest)
+                completed+=1
             if sha256(target)!=digest:raise ValueError('USB control journal changed; local retained')
             if configuration(spool)['delete_after_usb']:
                 from .usb_retention import sync_usb
                 sync_usb(destination)
+                io_checkpoint(fresh=True)
                 result=delete_journal_leased(spool,source,digest);journal_files+=1;journal_bytes+=result['released_bytes']
     retirement['deleted_local_files']=retirement.get('deleted_local_files',0)+journal_files
     retirement['deleted_local_bytes']=retirement.get('deleted_local_bytes',0)+journal_bytes
@@ -195,21 +229,26 @@ def scan(spool, device_id, auto_mount=False):
         if key not in {v['uuid'] for v in volumes}:del _diagnostic_exports[key]
     for volume in volumes:
         try:
-            mounts=volume['mounts']
-            if not mounts and auto_mount:
-                mounts=checked_mount(volume)
-            if not mounts:raise OSError('USB가 마운트되지 않았습니다.')
-            cached=_diagnostic_exports.get(volume['uuid'])
-            if cached and time.monotonic()-cached[0]<60:diagnostic=cached[1]
-            else:
-                try:
-                    machine=Path('/etc/machine-id').read_bytes()
-                    import hashlib
-                    diagnostic=export_snapshot(Path(spool).parent/'diagnostics',mounts[0],hashlib.sha256(machine).hexdigest()[:12])
-                    _diagnostic_exports[volume['uuid']]=(time.monotonic(),diagnostic)
-                except Exception as error:diagnostic={'state':'waiting','reason':str(error)[:250]}
-            result=export_to(spool,mounts[0],device_id)
-            results.append({'uuid':volume['uuid'],'state':'complete','diagnostics':diagnostic,**result})
+            with backup_window(spool):
+                mounts=volume['mounts']
+                if not mounts and auto_mount:
+                    mounts=checked_mount(volume)
+                if not mounts:raise OSError('USB가 마운트되지 않았습니다.')
+                cached=_diagnostic_exports.get(volume['uuid'])
+                if cached and time.monotonic()-cached[0]<DIAGNOSTIC_INTERVAL:diagnostic=cached[1]
+                else:
+                    try:
+                        machine=Path('/etc/machine-id').read_bytes()
+                        import hashlib
+                        diagnostic=export_snapshot(Path(spool).parent/'diagnostics',mounts[0],hashlib.sha256(machine).hexdigest()[:12])
+                        _diagnostic_exports[volume['uuid']]=(time.monotonic(),diagnostic)
+                    except BackupPaused:raise
+                    except Exception as error:diagnostic={'state':'waiting','reason':str(error)[:250]}
+                io_checkpoint()
+                result=export_to(spool,mounts[0],device_id)
+                results.append({'uuid':volume['uuid'],'state':'complete','diagnostics':diagnostic,**result})
+        except BackupPaused as pause:
+            results.append({'uuid':volume['uuid'],'state':'waiting_vehicle','reason':str(pause)})
         except Exception as e:
             detail=(e.stderr or e.stdout or str(e)) if isinstance(e,subprocess.CalledProcessError) else str(e)
             results.append({'uuid':volume['uuid'],'state':'waiting','reason':str(detail).strip()[:300]})

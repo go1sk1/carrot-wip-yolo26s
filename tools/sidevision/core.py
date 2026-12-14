@@ -1,13 +1,27 @@
 """Dependency-free tracking, statistics and reproducible input identity."""
+from contextvars import ContextVar
 import hashlib
 from pathlib import Path
 from functools import lru_cache
 
 
+# Only the USB worker supplies a task-local callback. Standalone inference,
+# learning, and Drive readers never inherit its vehicle checks.
+io_callback = ContextVar('io_callback', default=None)
+
+
+def io_checkpoint(*, active=False, fresh=False):
+    callback = io_callback.get()
+    if callback is not None:
+        callback(active=active, fresh=fresh)
+
+
 def sha256(path):
+    io_checkpoint(active=True)
     h = hashlib.sha256()
     with Path(path).open('rb') as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            io_checkpoint()
             h.update(chunk)
     return h.hexdigest()
 

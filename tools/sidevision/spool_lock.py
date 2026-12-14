@@ -8,7 +8,7 @@ from pathlib import Path
 
 @contextmanager
 def spool_lock(spool, exclusive=False, _name='.archive.lock'):
-    if _name not in ('.archive.lock','.transfer.lock') and not re.fullmatch(r'\.(event|source)-[a-f0-9]{64}\.lock',_name):
+    if _name not in ('.archive.lock','.transfer.lock','.usb-active.lock') and not re.fullmatch(r'\.(event|source)-[a-f0-9]{64}\.lock',_name):
         raise ValueError('Invalid archive lock identity')
     path=Path(spool)/_name
     path.parent.mkdir(parents=True,exist_ok=True)

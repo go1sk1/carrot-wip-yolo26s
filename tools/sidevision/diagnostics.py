@@ -17,6 +17,7 @@ import uuid
 import zipfile
 
 from .spool_lock import spool_lock
+from .core import io_checkpoint
 
 ROOT=Path('/run/carrot-data/sidevision-learning/diagnostics')
 LIMIT=64*1024**2-65536
@@ -176,6 +177,7 @@ def verify_archive(path,device):
             raise ValueError('Diagnostic snapshot identity mismatch')
         if set(z.namelist())!=set(manifest['files'])|{'diagnostics.json'}:raise ValueError('Diagnostic manifest mismatch')
         for name,digest in manifest['files'].items():
+            io_checkpoint(active=True)
             if not PATTERN.fullmatch(name) or hashlib.sha256(z.read(name)).hexdigest()!=digest:
                 raise ValueError('Diagnostic checksum mismatch')
         return manifest
@@ -187,6 +189,7 @@ def export_snapshot(root,mount,device):
     if not re.fullmatch('[a-f0-9]{12}',device):raise ValueError('Invalid diagnostic device ID')
     for p in (mount,*mount.parents):
         if p.is_symlink():raise ValueError('USB directory symlink')
+    io_checkpoint()
     files=Store(root).snapshot()
     if not files:return {'state':'waiting_for_logs'}
     hashes={n:hashlib.sha256(b).hexdigest() for n,b in files.items()}
@@ -226,6 +229,7 @@ def export_snapshot(root,mount,device):
     metadata={'schema':'sidevision-diagnostics-v1','device':device,'snapshot_sha256':digest,
               'created_utc_s':time.time(),'files':hashes,'ssd_limit_bytes':LIMIT,
               'note':'Bounded history; last records before abrupt power loss may be absent.'}
+    io_checkpoint(active=True)
     with temporary.open(mode) as output:
         stat=os.fstat(output.fileno())
         if mode=='x+b':
@@ -235,7 +239,9 @@ def export_snapshot(root,mount,device):
                 f.flush();os.fsync(f.fileno())
         output.seek(0);output.truncate()
         with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_STORED) as z:
-            for name,data in files.items():z.writestr(name,data)
+            for name,data in files.items():
+                io_checkpoint()
+                z.writestr(name,data)
             z.writestr('diagnostics.json',json.dumps(metadata))
         output.flush();os.fsync(output.fileno())
     verify_archive(temporary,device)
@@ -246,6 +252,7 @@ def export_snapshot(root,mount,device):
     now=target.stat() if target.exists() else None
     identify=lambda s:None if s is None else (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_nlink)
     if identify(now)!=identify(before):raise ValueError('USB diagnostic target changed')
+    io_checkpoint(fresh=True)
     temporary.replace(target);sync_usb(mount)
     safe_file(owner);owner.unlink();sync_usb(mount)
     return {'state':'complete','file':target.name,'snapshot_sha256':digest}

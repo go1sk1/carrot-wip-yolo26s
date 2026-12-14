@@ -32,6 +32,40 @@ class StoragePolicyTests(unittest.TestCase):
 
     def tearDown(self):self.fixture.tearDown()
 
+    def fifo(self,needed=0):
+        # Exercise standalone FIFO, independently of the verified-USB policy.
+        policy={**storage.configuration(self.spool),'delete_after_usb':False}
+        with patch.object(storage,'configuration',return_value=policy),patch('tools.sidevision.usb_activity.stationary',return_value=True):
+            return storage.maintain(self.spool,needed)
+
+
+    def test_usb_priority_keeps_unverified_recordings_journals_and_pending_deletions(self):
+        folder=self.spool.parent/'sessions/20261211T010203-1234abcd';folder.mkdir()
+        journal=folder/'track-events.1797000000000000000.jsonl';journal.write_text('one')
+        other=self.queued('later.zip',2)
+        with patch.object(storage,'_finish_deletion',side_effect=OSError('power loss')),self.assertRaises(OSError):
+            storage.delete_event(self.spool,other.name,hashlib.sha256(other.read_bytes()).hexdigest())
+        disk=SimpleNamespace(free=4096*1024**2-1,total=16*1024**3)
+        with patch.object(storage.shutil,'disk_usage',return_value=disk):
+            for parked in (True,False):
+                with patch('tools.sidevision.usb_activity.stationary',return_value=parked):
+                    info=storage.maintain(self.spool,storage.WRITE_HEADROOM)
+                    self.assertIn('USB',info['waiting'])
+                    for f in [self.event,other,journal]:self.assertTrue(f.exists())
+            disk.free=5*1024**3
+            self.assertFalse(storage.maintain(self.spool,storage.WRITE_HEADROOM)['waiting'])
+
+    def test_only_fifo_enabled_still_defers_until_parked(self):
+        policy={**storage.configuration(self.spool),'delete_after_usb':False}
+        disk=SimpleNamespace(free=1,total=16*1024**3)
+        with patch.object(storage.shutil,'disk_usage',return_value=disk),patch.object(storage,'configuration',return_value=policy):
+            with patch('tools.sidevision.usb_activity.parked_sample',side_effect=TimeoutError):
+                self.assertIn('정차',storage.maintain(self.spool)['waiting'])
+                self.assertTrue(self.event.exists())
+            with patch('tools.sidevision.usb_activity.parked_sample',return_value='parked_gear'):
+                storage.maintain(self.spool)
+                self.assertFalse(self.event.exists())
+
     def test_oldest_completed_archive_reclaims_space_and_keeps_models_and_pending(self):
         old=self.event;old.rename(self.spool/'20000101T000000-old.zip');old=self.spool/'20000101T000000-old.zip'
         _,rows,data=read_event(old)
@@ -41,7 +75,7 @@ class StoragePolicyTests(unittest.TestCase):
         model=self.spool.parent/'models';model.mkdir(exist_ok=True);(model/'model.plan').write_bytes(b'keep')
         reserve=4096*1024**2
         disk=lambda _:SimpleNamespace(free=reserve-1 if old.exists() else reserve+256*1024**2,total=16*1024**3)
-        with patch.object(storage.shutil,'disk_usage',side_effect=disk):result=storage.maintain(self.spool)
+        with patch.object(storage.shutil,'disk_usage',side_effect=disk):result=self.fifo()
         self.assertFalse(old.exists());self.assertTrue(new.exists());self.assertEqual(pending.read_bytes(),b'active')
         self.assertEqual((model/'model.plan').read_bytes(),b'keep')
         self.assertEqual(result['last_action']['reason'],'low_space_cleanup')
@@ -57,7 +91,7 @@ class StoragePolicyTests(unittest.TestCase):
         # Reproduce the reported 4.17 GB. Reaching the target must stop FIFO.
         disk=lambda _:SimpleNamespace(free=4_170_000_000 if expected.exists() else 4_710_000_000,total=32*1024**3)
         with patch.object(storage.shutil,'disk_usage',side_effect=disk):
-            state=storage.maintain(self.spool,storage.WRITE_HEADROOM)
+            state=self.fifo(storage.WRITE_HEADROOM)
         self.assertFalse(expected.exists())
         self.assertEqual(state['last_action']['deleted_records'],1)
         self.assertFalse(state['low_space'])
@@ -162,7 +196,7 @@ class StoragePolicyTests(unittest.TestCase):
         threshold=4096*1024**2+storage.WRITE_HEADROOM
         with patch.object(storage.shutil,'disk_usage',return_value=disk), event_lock(self.spool,digest) as locked:
             self.assertTrue(locked)
-            state=storage.maintain(self.spool,storage.WRITE_HEADROOM)
+            state=self.fifo(storage.WRITE_HEADROOM)
             self.assertEqual(state['notice']['reason'],'low_space_blocked')
             self.assertIn('복사 중',state['waiting']);self.assertTrue(self.event.exists())
             self.assertFalse((self.spool/'record-deletions').exists())
@@ -171,7 +205,7 @@ class StoragePolicyTests(unittest.TestCase):
                 disk.free=threshold-1
                 self.assertTrue(storage.status(self.spool)['low_space'])
                 disk.free=threshold
-                state=storage.maintain(self.spool,storage.WRITE_HEADROOM)
+                state=self.fifo(storage.WRITE_HEADROOM)
                 self.assertIsNone(state['notice']);self.assertFalse(state['low_space'])
                 self.assertEqual(state['last_action']['reason'],action)
                 self.assertIsNone(storage.status(self.spool)['notice'])
@@ -298,7 +332,7 @@ class StoragePolicyTests(unittest.TestCase):
             capture(event,self.spool,'http://192.168.60.1:7000')
         self.event.rename(self.root/'held-aside.zip')
         with patch.object(storage.shutil,'disk_usage',return_value=SimpleNamespace(free=4_170_000_000,total=16*1024**3)):
-            storage.maintain(self.spool,storage.WRITE_HEADROOM)
+            self.fifo(storage.WRITE_HEADROOM)
         self.assertFalse(event.exists())
         raw=self.spool/'rlog-cache'/'00000001--abc--7'/'rlog.zst'
         archive=self.spool/'rlogs'/'00000001--abc--7.zip'
@@ -357,7 +391,7 @@ class StoragePolicyTests(unittest.TestCase):
         reserve=4096*1024**2
         disk=lambda _: SimpleNamespace(free=reserve-1 if self.event.exists() else reserve+256*1024**2,total=16*1024**3)
         with patch.object(storage.shutil,'disk_usage',side_effect=disk):
-            result=storage.maintain(self.spool)
+            result=self.fifo()
         self.assertFalse(self.event.exists())
         self.assertEqual(bad.read_bytes(),b'not a recording')
         self.assertEqual(result['last_action']['deleted_records'],1)

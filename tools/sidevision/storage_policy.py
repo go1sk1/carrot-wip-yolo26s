@@ -14,6 +14,8 @@ from .usb_retention import identity, needed_cache, save
 
 WRITE_HEADROOM=256*1024**2
 CLEANUP_MARGIN=128*1024**2
+USB_WAIT = 'USB 검증 전 기록을 보존합니다. 공간이 부족하면 새 녹화를 보류하고 공간 확보 후 재개합니다.'
+PARK_WAIT = '주행 중이거나 P단 정차를 확인할 수 없어 오래된 기록을 보존합니다.'
 COPY_BUSY='복사 중인 기록은 건너뛰고 다음 점검 때 다시 확인합니다.'
 
 
@@ -176,6 +178,13 @@ def maintain(spool,needed=0):
     threshold=policy['reserve_mb']*1024**2+needed
     if not policy['delete_oldest'] or shutil.disk_usage(spool).free>=threshold:
         return status(spool,needed=needed)
+    # Both switches enabled means USB verification takes precedence. In
+    # particular, do not restart any pre-upgrade FIFO deletion during a drive.
+    if policy['delete_after_usb']:
+        return status(spool, waiting=USB_WAIT, needed=needed)
+    from .usb_activity import stationary
+    if not stationary():
+        return status(spool, waiting=PARK_WAIT, needed=needed)
     deleted=released=0
     waiting=''
     with spool_lock(spool,exclusive=True) as locked:
@@ -187,6 +196,8 @@ def maintain(spool,needed=0):
             try:
                 record=json.loads(pending.read_text())
                 if record.get('state')!='complete':
+                    if configuration(spool)!=policy or not stationary():
+                        return status(spool,waiting=PARK_WAIT,needed=needed)
                     pending_names.add(record['event_name'])
                     result=resume_deletion(spool,pending,record)
                     released+=result['released_bytes'];deleted+=1
@@ -199,6 +210,9 @@ def maintain(spool,needed=0):
             except FileNotFoundError:continue  # USB already retired this journal.
         for _,_,event in sorted(units):
             if shutil.disk_usage(spool).free>=threshold+CLEANUP_MARGIN:break
+            if configuration(spool)!=policy or not stationary():
+                waiting=PARK_WAIT
+                break
             try:
                 result=(_delete_locked(spool,event.name,reason='low_space_oldest_first') if event.suffix=='.zip'
                         else delete_journal(spool,event))
@@ -217,6 +231,8 @@ def status(spool,waiting='',needed=WRITE_HEADROOM):
     spool=Path(spool);policy=configuration(spool);disk=shutil.disk_usage(spool)
     threshold=policy['reserve_mb']*1024**2+(needed if policy['delete_oldest'] else 0)
     low=disk.free<threshold
+    if low and policy['delete_after_usb'] and not waiting:
+        waiting=USB_WAIT
     last=None
     try:
         path=spool/'storage-notice.json'

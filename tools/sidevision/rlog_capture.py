@@ -12,7 +12,7 @@ import urllib.request
 import zipfile
 from contextlib import closing
 from functools import lru_cache
-from .core import immutable_digest as sha256
+from .core import immutable_digest as sha256, io_checkpoint
 from .learning_events import publish_archive, read_event, write_json
 from .spool_lock import copying, event_lock
 
@@ -46,7 +46,9 @@ def read_bundle(path):
             if info.file_size!=item['bytes'] or not 0<info.file_size<=256*1024**2:raise ValueError('Rlog size mismatch')
             digest=hashlib.sha256()
             with z.open(name) as src:
-                while chunk:=src.read(1024*1024):digest.update(chunk)
+                while chunk:=src.read(1024*1024):
+                    io_checkpoint(active=True)
+                    digest.update(chunk)
             if digest.hexdigest()!=item['sha256']:raise ValueError('Rlog hash mismatch')
         if len(_verified)>256:_verified.clear()
         _verified[key]=meta
@@ -165,7 +167,9 @@ def capture(event, spool, endpoint, _segment=None):
     used=sum(p.stat().st_size for p in (spool/'rlogs').glob('*.zip'))+sum(p.stat().st_size for p in (spool/'rlog-cache').glob('*/*'))
     needed=sum(x['bytes'] for x in wanted)
     from .storage_policy import configuration
-    if (not continuous and not configuration(spool)['delete_oldest'] and used+needed*2>8*1024**3) or shutil.disk_usage(spool).free-needed*2<4*1024**3:raise OSError('원본 rlog 저장 공간 정리를 기다립니다.')
+    policy=configuration(spool)
+    floor=max(4096,policy['reserve_mb'])*1024**2
+    if (not continuous and not policy['delete_oldest'] and used+needed*2>8*1024**3) or shutil.disk_usage(spool).free-needed*2<floor:raise OSError('원본 rlog 저장 공간 정리를 기다립니다.')
     logs=[]
     for item in wanted:
         if (type(item.get('index'))is not int or not max(0,min(segments)-neighbors)<=item['index']<=max(segments)+neighbors

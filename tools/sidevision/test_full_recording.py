@@ -83,6 +83,22 @@ class FullRecordingTests(unittest.TestCase):
         self.assertEqual(recorder.state['state'],'storage_limit')
         self.assertEqual(recorder.state['frames_dropped'],1)
 
+    def test_usb_pair_headroom_defers_writes_then_recovers(self):
+        spool=self.root/'usb-fifo'
+        recorder=EventRecorder(spool,{});recorder.record_all=True
+        usage=SimpleNamespace(free=4096*1024**2+128*1024**2)
+        policy=dict(delete_after_usb=True,delete_oldest=True,reserve_mb=4096)
+        with patch('tools.sidevision.storage_policy.configuration',return_value=policy), \
+             patch('tools.sidevision.learning_events.shutil.disk_usage',return_value=usage):
+            for i in range(40):recorder.observe(sample(i),self.jpeg,self.masks)
+            self.assertEqual(recorder.state['state'],'storage_reclaim_pending')
+            self.assertIsNone(recorder.future)
+            usage.free=5*1024**3
+            recorder.observe(sample(40),self.jpeg,self.masks)
+            recorder.close()
+        self.assertEqual(recorder.state['frames_saved'],41)
+        self.assertEqual(recorder.state['frames_dropped'],0)
+
     def test_reclaim_retries_do_not_rescan_archives_or_hide_storage_pressure(self):
         spool=self.root/'busy';spool.mkdir()
         recorder=EventRecorder(spool,{},reserve_mb=0);recorder.record_all=True

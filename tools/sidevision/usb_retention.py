@@ -13,7 +13,8 @@ import subprocess
 import time
 import zipfile
 
-from .core import sha256
+from .core import sha256, io_checkpoint
+from .usb_activity import BackupPaused
 from .learning_events import read_event
 from .rlog_capture import read_bundle
 from .spool_lock import event_lock, source_lock, spool_lock
@@ -86,6 +87,7 @@ def needed_cache(spool, segment, retiring_event, *, duplicate_only=False):
             # Only the expendable download cache can have two independently
             # verified replacements. Never relax shared archive retention.
             if not duplicate_only:return True
+        except BackupPaused:raise
         except Exception:return True  # Unknown input cannot authorize cache deletion.
     return False
 
@@ -104,6 +106,7 @@ def _resume_leased(record, record_path, spool, mount):
     else:usb_pair(mount,record['event_sha256'],record['logs_sha256'])
     # Never hold the archive lock while reading or flushing the USB volume.
     # Serialize just local changes and reference checks with FIFO/manual deletion.
+    io_checkpoint(fresh=True)
     with spool_lock(spool,exclusive=True) as locked:
         if not locked:raise RuntimeError('다른 기록 정리 작업이 끝나면 다시 확인합니다.')
         return _retire_local(record,record_path,spool)
@@ -132,6 +135,7 @@ def _retire_local(record,record_path,spool):
             used=subprocess.run(['fuser',str(path)],capture_output=True,text=True,timeout=10)
             if used.returncode!=1 or used.stdout.strip() or used.stderr.strip():
                 raise RuntimeError('Local file is in use or usage check failed; retained')
+        io_checkpoint()
         path.unlink();deleted+=1;released+=item['bytes']
         record.setdefault('deleted',[]).append(item['path'])
         record['deleted_bytes']=record.get('deleted_bytes',0)+item['bytes']
@@ -211,24 +215,28 @@ def _trim_one_cache(spool, mount, archive, policy):
     # polling cache. The lease protects the paired ZIP throughout this check.
     sync_usb(mount)
     if sha256(target)!=local['sha256']:return 0
+    io_checkpoint(fresh=True)
     with spool_lock(spool,exclusive=True) as locked:
         if (not locked or configuration(spool)!=policy or (spool/filename).exists()
                 or needed_cache(spool,segment,None,duplicate_only=True)
                 or identity(archive,spool)!=local or identity(raw,spool)!=cached
                 or not file_unused(raw)):return 0
+        io_checkpoint()
         raw.unlink()
         return cached['bytes']
 
 
 def trim_duplicate_cache(spool, mount):
     """Only after USB export, under the owner's two existing cleanup options."""
-    from .storage_policy import configuration, WRITE_HEADROOM, CLEANUP_MARGIN
+    from .storage_policy import configuration, CLEANUP_MARGIN
     policy = configuration(spool)
-    threshold = policy['reserve_mb']*1024**2 + WRITE_HEADROOM
+    # Build room for the next drive while parked, before the recorder stalls.
+    threshold = policy['reserve_mb']*1024**2 + 1024**3 - CLEANUP_MARGIN
     if (not policy['delete_after_usb'] or not policy['delete_oldest']
             or shutil.disk_usage(spool).free >= threshold):return 0, 0
     count = released = 0
     for archive in sorted((spool/'rlogs').glob('*.zip')):
+        io_checkpoint()
         if shutil.disk_usage(spool).free >= threshold + CLEANUP_MARGIN:break
         with source_lock(spool,archive,exclusive=True) as locked:
             if not locked:continue
@@ -247,12 +255,15 @@ def retire_verified(spool, mount):
     deleted=0;released=0;waiting=[]
     # Retry incomplete transactions first; the USB pair is rechecked each time.
     for record_path in sorted(records.glob('*.json')):
+        io_checkpoint()
         try:
             record=json.loads(record_path.read_text())
             if record.get('state')=='complete':continue
             n,b=resume(record,record_path,spool,mount);deleted+=n;released+=b
+        except BackupPaused:raise
         except Exception as e:waiting.append({'record':record_path.name,'reason':str(e)[:200]})
     for event in sorted(spool.glob('*.zip')):
+        io_checkpoint()
         try:
             from .rlog_capture import event_manifest
             continuous=event_manifest(event).get('recording_mode')=='continuous'
@@ -286,6 +297,7 @@ def retire_verified(spool, mount):
                         'deleted':[],'deleted_bytes':0,'created_utc_s':time.time()}
                 save(record_path,record)
                 n,b=_resume_leased(record,record_path,spool,mount);deleted+=n;released+=b
+        except BackupPaused:raise
         except Exception as e:waiting.append({'event':event.name,'reason':str(e)[:200]})
     cache_files,cache_bytes=trim_duplicate_cache(spool,mount)
     deleted+=cache_files;released+=cache_bytes

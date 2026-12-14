@@ -235,7 +235,10 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
             task.cancel();await asyncio.gather(task,return_exceptions=True)
         app.cleanup_ctx.append(storage_lifecycle)
         async def storage_state(request):
-            return web.json_response(storage_cache or await asyncio.to_thread(storage_status,spool),headers={'Cache-Control':'no-store'})
+            from .usb_activity import backup_active
+            value=storage_cache or await asyncio.to_thread(storage_status,spool)
+            active=await asyncio.to_thread(backup_active,spool)
+            return web.json_response({**value,'usb_backup_active':active},headers={'Cache-Control':'no-store'})
         app.router.add_get('/api/storage',storage_state)
         async def storage_setting(request):
             from .app_update_ui import same_origin
@@ -397,6 +400,8 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
     if installation_root is not None:
         from .app_update_ui import add_routes
         from .mobile_setup_ui import add_routes as add_setup_routes
+        from .comma_pull import add_routes as add_comma_pull_routes
+        add_comma_pull_routes(app, installation_root)
         add_routes(app, installation_root, diagnostics=diagnostics)
         add_setup_routes(app, installation_root)
         from .model_ui import add_routes as add_model_routes

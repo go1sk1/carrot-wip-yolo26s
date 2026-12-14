@@ -14,7 +14,7 @@ import time
 import uuid
 import zipfile
 
-from .core import iou
+from .core import iou, io_checkpoint
 from .diagnostics import emit, status_event
 
 SCHEMA = 'sidevision-review-event-v1'
@@ -211,10 +211,14 @@ class EventRecorder:
             sizes=[len(s[1])+s[0]['width']*s[0]['height']*2+s[0].get('_record_bytes',8192) for s in samples]
             estimated=sum(sizes)
             reasons=list(self.reasons)
-            from .storage_policy import configuration
+            from .storage_policy import configuration, WRITE_HEADROOM
             storage_policy=configuration(self.spool)
             free=shutil.disk_usage(self.spool).free
             reserve_mb=storage_policy['reserve_mb'] if storage_policy['delete_oldest'] else self.reserve_mb
+            # Keep room to finish the rlog pair even if new video fills the
+            # recording budget. Never spend the configured system reserve.
+            if storage_policy.get('delete_after_usb') and storage_policy['delete_oldest']:
+                reserve_mb+=WRITE_HEADROOM//1024**2
             budget=free-reserve_mb*1024**2
             if storage_policy['delete_oldest'] and estimated>budget:
                 # Never lower the reserve. After a partial reclaim, save the
@@ -346,6 +350,7 @@ def read_event(path):
             raise ValueError('Invalid event manifest')
         data={}
         for name,item in meta['files'].items():
+            io_checkpoint(active=True)
             payload=archive.read(name)
             if len(payload)!=item['bytes'] or hashlib.sha256(payload).hexdigest()!=item['sha256']:
                 raise ValueError('Event checksum mismatch')
