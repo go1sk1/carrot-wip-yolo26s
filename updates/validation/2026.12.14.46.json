@@ -1,0 +1,78 @@
+{
+  "schema": "sidevision-perception-evaluation-v1",
+  "passed": true,
+  "kind": "rules",
+  "version": "vehicle-20261213.2",
+  "previous": "vehicle-20261213.1",
+  "profile_sha256": "52962687582fe83f5814f08c689f4b2737e7ffb2ff81717d0f6f52b242b870f3",
+  "rules": {
+    "car_truck_tie": {
+      "max_aspect": 1.45,
+      "max_gap": 0.09,
+      "min_aspect": 1.15,
+      "min_car_score": 0.42,
+      "min_width": 136
+    },
+    "vehicle_duplicate_filter": true,
+    "vehicle_duplicate_iou": 0.8
+  },
+  "change": "Only isolated same-coordinate car/truck ties. Width floor 144 to 136 pixels, maximum score difference 0.08 to 0.09. Original car score and rectangle retained.",
+  "fit": {
+    "targets": 242,
+    "before": 73,
+    "after": 89,
+    "corrected": 16,
+    "regressed": 0,
+    "trucks": 45,
+    "retained_trucks": 45
+  },
+  "check": {
+    "targets": 194,
+    "before": 78,
+    "after": 84,
+    "corrected": 6,
+    "regressed": 0,
+    "trucks": 52,
+    "retained_trucks": 52
+  },
+  "prior_reviews": 239,
+  "additional_reviews": 197,
+  "replay": {
+    "unique_samples": 69838,
+    "stored_frames": 49985,
+    "pc_qcamera": 16854,
+    "pc_front": 2999,
+    "source_detections": 292436,
+    "kept_boxes": 275792,
+    "changed_class_selections": 22,
+    "stored_changed": 18,
+    "qcamera_changed": 4,
+    "front_changed": 0,
+    "added_boxes": 0,
+    "removed_boxes": 0,
+    "moved_boxes": 0,
+    "new_night_samples": 13716,
+    "new_night_changed": 0
+  },
+  "engine_replay_same_review_subset": {
+    "fit": {
+      "targets": 58,
+      "before": 29,
+      "after": 31,
+      "corrected": 2,
+      "regressed": 0,
+      "trucks": 13,
+      "retained_trucks": 13
+    },
+    "check": {
+      "targets": 78,
+      "before": 34,
+      "after": 36,
+      "corrected": 2,
+      "regressed": 0,
+      "trucks": 13,
+      "retained_trucks": 13
+    }
+  },
+  "scope": "AI visual review of selected difficult cases. Route-separated partitions. Adjacent frames, repeated vehicles and inspection during refinement. No blind, fleet or on-road assessment. New clips sampled at 2 Hz per stream. Device replay uses the same 136 selected compressed-video samples and may differ from the PC. The low car-score alternative lost a true truck and was rejected. No neural weights or driving code changes."
+}
