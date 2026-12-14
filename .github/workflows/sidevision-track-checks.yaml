@@ -1,9 +1,9 @@
 name: Sidevision closed-track checks
 on:
   pull_request:
-    branches: [cd210-native-research]
+    branches: [carrot-wip-hybrid]
   push:
-    branches: [cd210-native-research, 'codex/yolo-track-*']
+    branches: [carrot-wip-hybrid, 'codex/yolo-track-*']
   workflow_dispatch:
 permissions:
   contents: read

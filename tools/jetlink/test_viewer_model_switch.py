@@ -204,6 +204,15 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(C.preferences()['selected'], 'cd210-research')
     self.assertEqual(self.writes, [])
 
+  async def test_hybrid_status_preserves_cd210_preference_without_selecting_it(self):
+    self.assertEqual(C.preferences()['selected'], 'cd210-research')
+    status = await (await self.client.get('/api/sidevision/model?nonce='+'a'*32)).json()
+    self.assertEqual(status['mode'], 'comma-local-yolo-v1')
+    self.assertEqual((status['selected'], status['effective']), ('comma-internal', 'comma-internal'))
+    self.assertTrue(status['read_only'])
+    self.assertEqual(C.preferences()['selected'], 'cd210-research')
+    self.assertEqual(self.writes, [])
+
   async def test_archived_preference_cannot_change_active_backend(self):
     C.select('n16')
     with patch.object(C, 'boot_id', return_value='next'):

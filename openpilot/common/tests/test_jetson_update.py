@@ -48,7 +48,7 @@ class PullTests(unittest.IsolatedAsyncioTestCase):
 
   def test_paired_background_fetch_preserves_upstream(self):
     from openpilot.system.updated.process import update_remote
-    branch = 'cd210-native-research'
+    branch = 'carrot-wip-hybrid'
     local = str(self.device)
     self.git(self.device, 'checkout', '-b', branch)
     self.assertEqual(update_remote(local, branch), 'origin')
@@ -56,6 +56,8 @@ class PullTests(unittest.IsolatedAsyncioTestCase):
     self.git(self.device, 'update-ref', 'refs/remotes/go1sk1/' + branch, self.before)
     self.git(self.device, 'branch', '--set-upstream-to', 'go1sk1/' + branch)
     self.assertEqual(update_remote(local, branch), 'go1sk1')
+    self.assertEqual(update_remote(local, 'carrot-wip'), 'origin')
+    self.assertEqual(update_remote(local, 'cd210-native-research'), 'origin')
     self.assertEqual(update_remote(local, 'other'), 'origin')
     self.assertEqual(self.git(self.device, 'remote', 'get-url', 'origin'), str(self.remote))
     self.git(self.device, 'remote', 'set-url', 'go1sk1', 'https://example.invalid/other')
@@ -63,6 +65,20 @@ class PullTests(unittest.IsolatedAsyncioTestCase):
       update_remote(local, branch)
     self.git(self.device, 'checkout', '--detach')
     self.assertEqual(update_remote(local, branch), 'origin')
+
+  async def test_renamed_hybrid_checkout_pulls_only_from_paired_remote(self):
+    branch = 'carrot-wip-hybrid'
+    self.git(self.device, 'branch', '-m', 'cd210-native-research')
+    self.git(self.device, 'remote', 'add', 'go1sk1', str(self.remote))
+    self.git(self.seed, 'push', 'origin', 'HEAD:refs/heads/' + branch)
+    self.git(self.device, 'fetch', 'go1sk1', branch)
+    self.git(self.device, 'branch', '-m', branch)
+    self.git(self.device, 'branch', '--set-upstream-to=go1sk1/' + branch)
+    self.git(self.device, 'remote', 'set-url', 'origin', str(self.root / 'unused'))
+    result = await self.run_job()
+    self.assertTrue(result['verified'])
+    self.assertEqual((result['branch'], result['head']), (branch, self.target))
+    self.assertEqual(self.git(self.device, 'rev-parse', '--abbrev-ref', '@{upstream}'), 'go1sk1/' + branch)
 
   async def test_verified_fast_forward_and_durable_idempotency(self):
     result = await self.run_job()

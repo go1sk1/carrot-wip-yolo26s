@@ -137,7 +137,7 @@ def test_current_paired_checkout_fetches_only_its_own_branch():
   source = Path(__file__).parents[1] / "updated.py"
   updater = next(n for n in ast.parse(source.read_text()).body if isinstance(n, ast.ClassDef) and n.name == "Updater")
   methods = [n for n in updater.body if isinstance(n, ast.FunctionDef) and n.name in ("fetch_update", "check_for_update")]
-  branch, sha = "cd210-native-research", "a" * 40
+  branch, sha = "carrot-wip-hybrid", "a" * 40
   commands, flags = [], []
 
   def record(cmd, cwd):

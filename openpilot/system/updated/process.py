@@ -45,7 +45,7 @@ def run(cmd: list[str], cwd: str | None = None) -> str:
 
 def update_remote(cwd: str, branch: str) -> str:
   """Follow the installed paired checkout without repointing its upstream origin."""
-  if branch != "cd210-native-research":
+  if branch != "carrot-wip-hybrid":
     return "origin"
   head = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd).strip()
   if head != branch:
