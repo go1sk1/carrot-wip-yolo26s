@@ -1,37 +1,23 @@
-"""Run the unchanged Carrot server with opt-in primary-priority GPU scheduling."""
+"""USB companion for the signed SSD bootstrap. No driving engine or model cache."""
 import json
-import os
+import logging
 from pathlib import Path
 import re
 import runpy
 import sys
 import threading
+import time
+from types import SimpleNamespace
 
 
-# The boot helper also runs on preloads without a driving_models module.
-# Only the reviewed model files and this exact synchronous Session path
-# may hand off before the CPU-only reply. Other hosts retain full locking.
-MODELS = frozenset((
-    '9fcb367ed46e9da9fb73dfbd6c9ebf73a7fc6457dd5bafcb15b5fd96e816bbcc',  # CD210
-    '35976b11be3904eb78e32f7dc55a6abf8e9433ac5aa391a1998f1e9ce001b199',  # Flip Flop
-    '6274eb4a3f3eb7ad1ab341d222bbba2ba709b06645dbbd15ac4971d6cb22ab21',  # Light speed
-    '01effc679eb46d6036ce0302673a87fe2dcfcc95a679daeeb929679e53c3647a',  # N16 Nav
-    '909a140019050a9d7f00db22dd4f4085928d2af9474a82244672ddab964f95a8',  # Light speed 2
-))
 SOURCES = {
     'tools/jetlink/server.py': '43e6b6629b8659f37bef8fa15fc4f4077bb881c1b9c8ca483ab51ae9a254800c',
     'third_party/jetlink/jetlink/server/session.py': '975e36a680fe57a1ed6e865c3bba119903508a0ed21032d83b77295580998591',
 }
-TRT = 'third_party/jetlink/jetlink/server/backends/trt'
-BACKEND = {
-    'engine.py': '44cfa18fa841bf83c70dfeab0e53debf07675c9c7d5ff23838d86eb509762c6e',
-    'cudart.py': 'd4079ec3bebb889b4b2b7dce3bd5629f64e357733d75d35e2cf3fa7eb5836db1',
-    'device_state.py': '80cd6159dc6ab9ec3559f4556986752d49dd670ef6d6f6c5d8ab863fa84dfa4b',
-}
 
 
 def handoff_status(addon, root, config, digest):
-    """A rollback or partially installed helper pair keeps the original policy."""
+    """Refuse unmatched transport and runtime helpers."""
     if config.get('sources') != SOURCES:
         return None, 'runtime_mismatch'
     try:
@@ -57,101 +43,120 @@ def handoff_status(addon, root, config, digest):
             return None, 'selection_unavailable'
     except (OSError, ValueError, TypeError, KeyError):
         return None, 'selection_unavailable'
-    try:
-        supported = all(digest(root/TRT/name) == expected for name, expected in BACKEND.items())
-    except (OSError, ValueError):
-        supported = False
-    return version, 'verified' if supported else 'backend_mismatch'
+    return version, 'verified'
 
 
-def stream_probe(engine):
-    # Do not import TensorRT, create a CUDA context or touch another stream.
-    # The module is already loaded by this engine on the inference thread.
-    trt = sys.modules.get('jetlink.server.backends.trt.engine')
-    if trt is None or type(engine) is not getattr(trt, 'TrtEngine', None):
-        return None
-    if not hasattr(engine, 'device_state'):
-        return None
-    if engine.device_state is None:
-        # This pinned run() used cudaStreamSynchronize before returning.
-        return lambda: True
-    # With GPU recurrence, the reply event precedes trailing D2D copies.
-    # Never synchronize or spin for the observer on the driving path.
-    runtime = getattr(getattr(trt, 'cudart', None), '_rt', None)
-    if not callable(getattr(runtime, 'cudaStreamQuery', None)):
-        return None
-    def ready():
-        status, = runtime.cudaStreamQuery(engine.stream)
-        if status == runtime.cudaError_t.cudaErrorNotReady:
-            return False
-        trt.cudart.check((status,))
-        return True
-    return ready
+def companion_type(runtime, publish):
+    """Use only the installed display/health transport. Reject all model RPCs."""
+    protocol = runtime.P
+    allowed = {protocol.Msg.HELLO_REQ, protocol.Msg.STATE_REQ, protocol.Msg.PING,
+               protocol.Msg.SHUTDOWN_REQ, runtime.WIFI_MESSAGE, runtime.HUD_MESSAGE,
+               runtime.NAVI_MESSAGE, runtime.BLINKER_BEGIN, runtime.BLINKER_DATA}
 
+    class Companion(runtime.CarrotSession):
+        paired = False
 
-def install_schedule(session, protocol, schedule, verified):
-    """Only a reviewed synchronous reply can hand back the idle GPU early."""
-    original = session._infer
-    if not verified:
-        def scheduled(self, loaded, msg):
-            return schedule.run(lambda:original(self, loaded, msg))
-        session._infer = scheduled
-        return
+        def handle(self, msg):
+            if msg.msg_type not in allowed:
+                self._error(msg.seq, 'unsupported', 'Driving inference runs on comma')
+                return
+            if msg.msg_type == protocol.Msg.HELLO_REQ:
+                self.paired = False
+                publish(False)
+            elif not self.paired and msg.msg_type != protocol.Msg.STATE_REQ:
+                self._error(msg.seq, 'incompatible', 'Update comma first')
+                return
+            super().handle(msg)
 
-    send = session._send
-    active = threading.local()
-
-    def scheduled(self, loaded, msg):
-        # The pinned Session serializes inferences under host.lock. Progress
-        # traffic from another thread must never release the driving lock.
-        probe = stream_probe(loaded.engine) if getattr(loaded, 'sha256', None) in MODELS else None
-        if probe is None:
-            return schedule.run(lambda:original(self, loaded, msg))
-        active.request = (self, msg.seq)
-        try:
-            return schedule.run(lambda:original(self, loaded, msg), stream_ready=probe)
-        finally:
-            active.request = None
-
-    def reply(self, msg_type, seq, parts=(), flags=0):
-        req = getattr(active, 'request', None)
-        if (req is not None and req[0] is self and req[1] == seq
-                and msg_type == protocol.Msg.INFER_RESP and len(parts) >= 2):
-            # This confirms output validation and queue feedback. A reply
-            # event alone cannot prove completion of device-state copies.
+        def on_hello(self, msg):
+            from tools.sidevision.gpu_schedule import MODE
             try:
-                ok = protocol.unpack_infer_resp(parts[0])[1] == protocol.Status.OK
-            except Exception:
-                ok = False
-            if ok:
-                schedule.begin_reply()
-        return send(self, msg_type, seq, parts, flags)
+                offer = json.loads(bytes(msg.payload)).get('client') or {}
+                self.paired = offer.get('name') == 'carrot-sidevision-local'
+            except (ValueError, AttributeError):
+                self._error(msg.seq, 'incompatible', 'Invalid peer')
+                return
+            # Do not advertise the engine or the model library to an older peer.
+            reply = {'protocol': self.t.protocol_version, 'carrot_host': 'jetson',
+                     'carrot_source_commit': (runtime.ROOT/'SOURCE_COMMIT').read_text().strip(),
+                     'sidevision_mode': MODE, 'loaded': None, 'frames_served': 0,
+                     'engine_state': 'disabled', 'sleep_after': 0., 'telemetry': self.telemetry.read(),
+                     runtime.HUD_CAPABILITY: True, runtime.HUD_USB_CAPABILITY: True,
+                     runtime.NAVI_CAPABILITY: True, runtime.PUMP_CAPABILITY: True,
+                     runtime.WIFI_CAPABILITY: True}
+            if self.paired and self.blinker.supported():
+                reply[runtime.BLINKER_CAPABILITY] = True
+            runtime.Session._send_json(self, protocol.Msg.HELLO_RESP, msg.seq, reply)
 
-    session._send = reply
-    session._infer = scheduled
+        def on_state(self, msg):
+            from tools.sidevision.gpu_schedule import MODE
+            self._send_json(protocol.Msg.STATE_RESP, msg.seq, {
+                **self.telemetry.read(), 'loaded': None, 'frames_served': 0,
+                'engine_state': 'disabled', 'sidevision_mode': MODE if self.paired else None})
+            publish(self.paired)
+
+        def close(self):
+            try:
+                publish(False)
+            finally:
+                super().close()
+
+    return Companion
+
+
+def usb_loop(runtime, publish):
+    # Keep the existing gadget, HUD, power and telemetry contracts. Never run
+    # server.main, EngineHost, an engine preloader or a control socket.
+    from jetlink.server.telemetry import pick_source
+    from jetlink.transport.base import LinkError
+    session_type = companion_type(runtime, publish)
+    host = SimpleNamespace(telemetry=pick_source('usb'), lock=threading.Lock(), session=None,
+                           cache=SimpleNamespace(root=Path('/opt/carrot-jetlink/cache')))
+    opener = runtime.server._usb_opener(SimpleNamespace(vid=0x1209, pid=0x0001, usb_timeout_ms=2000))
+    while True:
+        transport = opener()
+        if transport is None:
+            time.sleep(.5)
+            continue
+        try:
+            session = session_type(transport, host)
+            try:
+                session.serve_forever()
+            finally:
+                session.close()
+        except LinkError as error:
+            logging.info('USB disconnected: %s', error)
+        finally:
+            if getattr(transport, '_desynced', False):
+                transport.drain(runtime.server.DRAIN_TIMEOUT)
+            transport.close()
 
 
 def main():
-    server=Path('/opt/carrot-jetlink/current/tools/jetlink/server.py')
-    root=server.resolve().parents[2]
-    addon=Path(__file__).resolve().parents[2]
-    sys.path.insert(0,str(addon))
-    try:
-        from tools.sidevision.cooperative import digest, load_config
-        from tools.sidevision.gpu_schedule import PrimarySchedule
-        config=load_config(addon,verify_models=True)
-        if not config:raise ValueError('Cooperative observation is disabled')
-        sys.path[:0]=[str(root/'tools/jetlink'),str(root/'third_party/jetlink'),str(root)]
-        from jetlink.server.session import Session
-        schedule=PrimarySchedule('/run/carrot-jetlink',identity=config['identity'])
-        from jetlink import protocol
-        schedule.host_revision, schedule.handoff_status = handoff_status(addon, root, config, digest)
-        install_schedule(Session, protocol, schedule, schedule.handoff_status == 'verified')
-    except Exception as error:
-        print('Sidevision scheduling unavailable; starting original server: '+str(error),flush=True)
-        os.execv(sys.executable,[sys.executable,str(server),*sys.argv[1:]])
-    sys.argv=[str(server),*sys.argv[1:]]
-    runpy.run_path(str(server),run_name='__main__')
+    addon = Path(__file__).resolve().parents[2]
+    root = Path('/opt/carrot-jetlink/current').resolve()
+    sys.path.insert(0, str(addon))
+    from tools.sidevision.cooperative import digest, load_config
+    from tools.sidevision.gpu_schedule import publish_link
+    config = load_config(addon, verify_models=True)
+    if not config:
+        raise RuntimeError('Verified YOLO configuration required')
+    revision, status = handoff_status(addon, root, config, digest)
+    if status != 'verified':
+        raise RuntimeError('Unverified USB companion: ' + status)
+    sys.path[:0] = [str(root/'tools/jetlink'), str(root/'third_party/jetlink'), str(root)]
+    from boot_update import wait_for_runtime
+    wait_for_runtime()
+    runtime = SimpleNamespace(**runpy.run_path(str(root/'tools/jetlink/server.py')))
+    from blink_driver import prepare_optional
+    prepare_optional()
+    runtime.health_worker()
+    def publish(connected):
+        publish_link(Path('/run/carrot-jetlink'), config['identity'], revision, connected)
+    publish(False)
+    print('Sidevision USB companion', revision, 'driving engine disabled', flush=True)
+    usb_loop(runtime, publish)
 
 
-if __name__=='__main__':main()
+if __name__ == '__main__':
+    main()

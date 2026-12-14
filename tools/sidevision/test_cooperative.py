@@ -55,7 +55,7 @@ class BootHandoffTests(unittest.TestCase):
         from . import cooperative_host as hook, driving_models
         from unittest.mock import patch
         self.assertEqual(hook.SOURCES, driving_models.SOURCES)
-        self.assertEqual(hook.MODELS, {m[1] for m in driving_models.MODELS.values()})
+        self.assertFalse(hasattr(hook, 'MODELS'))
         with tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as tmp:
             root = Path(tmp)
             state = root/'app-updater/selection.json'
@@ -66,14 +66,11 @@ class BootHandoffTests(unittest.TestCase):
                 for name in ('gpu_schedule.py','cooperative_host.py'):
                     (base/'tools/sidevision'/name).write_text(name)
             runtime = root/'backend'
-            (runtime/hook.TRT).mkdir(parents=True)
-            for name in hook.BACKEND:
-                (runtime/hook.TRT/name).write_text(name)
             def status():
                 return hook.handoff_status(root, runtime, {'sources':hook.SOURCES}, digest)
             def supports():
                 return status()[1]=='verified'
-            with patch.object(hook, 'BACKEND', {n:digest(runtime/hook.TRT/n) for n in hook.BACKEND}):
+            with self.subTest('signed helpers'):
                 self.assertFalse(supports())
                 for value in ({'active':version,'transaction':{'before':{}}}, {'active':'../a'},
                               {'active':'2026.12.14.8'}, {}, []):
@@ -85,36 +82,6 @@ class BootHandoffTests(unittest.TestCase):
                 old.write_text('rollback')
                 self.assertEqual(status(),(None,'helper_mismatch'))
                 old.write_text('gpu_schedule.py')
-                (runtime/hook.TRT/'engine.py').write_text('unknown')
-                self.assertEqual(status(),(version,'backend_mismatch'))
+                self.assertEqual(hook.handoff_status(root,runtime,{'sources':{}},digest),(None,'runtime_mismatch'))
                 with patch.object(Path,'read_bytes',side_effect=[state.read_bytes(),b'{}']):
                     self.assertEqual(status(),(None,'selection_unavailable'))
-
-    def test_query_is_nonblocking_and_checks_the_correct_stream(self):
-        import sys
-        from types import SimpleNamespace
-        from unittest.mock import Mock, patch
-        from .cooperative_host import stream_probe
-        class Engine:
-            stream = 23
-            device_state = object()
-        runtime = SimpleNamespace(cudaStreamQuery=Mock(side_effect=[(34,), (0,), (5,)]),
-                                  cudaError_t=SimpleNamespace(cudaErrorNotReady=34))
-        def check(result):
-            if result != (0,):
-                raise ValueError('CUDA fault')
-        trt = SimpleNamespace(TrtEngine=Engine, cudart=SimpleNamespace(_rt=runtime, check=check))
-        with patch.dict(sys.modules, {'jetlink.server.backends.trt.engine':trt}):
-            engine = Engine()
-            ready = stream_probe(engine)
-            self.assertFalse(ready())
-            self.assertTrue(ready())
-            with self.assertRaisesRegex(ValueError,'CUDA fault'):
-                ready()
-            engine.device_state = None
-            self.assertTrue(stream_probe(engine)())
-            self.assertEqual(runtime.cudaStreamQuery.call_count, 3)
-            runtime.cudaStreamQuery.assert_called_with(23)
-
-
-if __name__=='__main__':unittest.main()

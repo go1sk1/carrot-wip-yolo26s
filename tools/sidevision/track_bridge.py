@@ -1215,16 +1215,6 @@ class TrackBridge:
       floor = max(floor, matched or 0.)
     return floor
 
-  def replacement_sample(self, session, fid, stamp, received, age_floor):
-    """Decide when to prefer a genuinely newer exposure, never grant GPU time."""
-    arm = self.remote.get('session_id')
-    if (not arm or not session or type(fid) is not int or type(stamp) is not int or stamp <= 0
-        or type(age_floor) not in (int, float) or not 0 <= age_floor < 200):
-      return None
-    # Only prefer an independently verified newer USB frame after one
-    # camera period. A single replacement cannot extend the original deadline.
-    return session, received, arm, fid, stamp, received + .050
-
   def observe_cadence(self, delivery):
     # The source stamp and its age are both measured on the comma. Receipt
     # scheduling and return-link jitter must not affect the measured gap.

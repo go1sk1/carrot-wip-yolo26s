@@ -103,7 +103,7 @@ class EvidenceTests(unittest.TestCase):
         detector.road_engine=SimpleNamespace(host_input=lambda _:np.zeros((1,3,416,640),np.float32))
         detector.meta={'imgsz':16};detector.profile={'rules':{'vehicle_duplicate_filter':False}}
         boxes=np.zeros((1,1,6),np.float32);road=np.zeros((1,2,416,640),np.float32)
-        detector.infer=lambda engine,_:({'boxes':boxes} if engine is detector.engine else {'road':road,'lane':road})
+        detector.infer=lambda engine:({'boxes':boxes} if engine is detector.engine else {'road':road,'lane':road})
         fake=SimpleNamespace(prepare=lambda *a,**k:(None,None),decode=lambda *a:[])
         events=[]
         def features(actual_boxes,actual_road,actual_lane):

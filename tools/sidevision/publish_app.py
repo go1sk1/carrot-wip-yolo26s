@@ -33,9 +33,9 @@ def compatibility(files, validation):
         raise ValueError('Reviewed native commit required for paired release')
     result.update(mobile_setup_schema=1,automatic_model_switch=False,automatic_track_arm=True,
                   automatic_track_arm_policy='explicit-device-opt-in-native-stationary-disengaged',
-                  required_comma_commit='61f8a0878b8b7bf52f1a881221f287179d0fb27d',
+                  required_comma_commit=commit,
                   related_native_update=dict(repository='go1sk1/carrot-wip-yolo26s',branch='cd210-native-research',
-                    commit=commit,requires_comma_restart=True,required_for_camera_fix=True,required_for_dedicated_usb_input=True,
+                    commit=commit,requires_comma_restart=True,required_for_local_driving=True,required_for_camera_fix=True,required_for_dedicated_usb_input=True,
                     required_for_idle_observation_stream=True,required_for_input_timings=True,required_for_model_save_fix=True,
                     required_for_model_update_diagnostics=True,required_for_source_history_fix=True,required_for_source_path_fix=True,
                     required_for_target_notices=True,required_for_usb_camera_recovery=True,required_for_strength_settings=True))

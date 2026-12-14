@@ -15,7 +15,7 @@ def observer(**changes):
         run=Mock(side_effect=AssertionError('Do not run inference')))
     result=SimpleNamespace(args=SimpleNamespace(cooperative_schedule='/run/carrot-jetlink'),
         detector=SimpleNamespace(cooperative_prepared=True,scheduler=scheduler),
-        state='driving_model_priority',reason='legacy ambiguous message',preparation_error=None,
+        state='vision_waiting',reason='legacy ambiguous message',preparation_error=None,
         started=1.,last_frame_at=None,counts={'received':10,'processed':4,'gpu_deferred':2})
     for key,value in changes.items():setattr(result,key,value)
     return result,schedule
@@ -50,7 +50,7 @@ class DiagnosticsTests(unittest.TestCase):
     def test_completed_then_cooldown_is_distinct_from_preparation(self):
         obj,schedule=observer();schedule.update(enabled=False,timeouts=3,max_wait_ms=12.1)
         result=snapshot(obj,lambda:10.1)
-        self.assertEqual(result['wait_code'],'primary_cooldown')
+        self.assertEqual(result['wait_code'],'usb_wait')
         self.assertTrue(result['cooperative_prepared'])
         self.assertEqual(result['counts']['processed'],4)
         self.assertEqual(result['scheduler']['timeouts'],3)
@@ -70,7 +70,7 @@ class DiagnosticsTests(unittest.TestCase):
 
     def test_missing_stale_future_and_enabled_schedule_are_distinct(self):
         obj,schedule=observer()
-        self.assertEqual(snapshot(obj,lambda:10.1)['wait_code'],'gpu_window_wait')
+        self.assertEqual(snapshot(obj,lambda:10.1)['wait_code'],'vision_ready')
         for now in (9.,13.):
             self.assertEqual(snapshot(obj,lambda:now)['wait_code'],'scheduler_stale')
         schedule.clear()
@@ -80,7 +80,7 @@ class DiagnosticsTests(unittest.TestCase):
         obj,_=observer();obj.detector.scheduler.read_state=Mock(side_effect=OSError('missing'))
         result=snapshot(obj,lambda:10.1)
         self.assertEqual(result['wait_code'],'scheduler_unavailable')
-        self.assertEqual(obj.state,'driving_model_priority')
+        self.assertEqual(obj.state,'vision_waiting')
         self.assertTrue(obj.detector.cooperative_prepared)
 
     def test_offroad_camera_waiting_not_misdiagnosed_as_gpu_failure(self):
@@ -145,7 +145,7 @@ class DiagnosticsHttpTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.obj,_=observer()
         self.client=TestClient(TestServer(application(Preview(),
-            lambda:{'state':'driving_model_priority','session':None,'reason':'specific reason'},
+            lambda:{'state':'vision_waiting','session':None,'reason':'specific reason'},
             diagnostics=lambda:snapshot(self.obj,lambda:10.1))))
         await self.client.start_server()
 

@@ -91,7 +91,7 @@ class Preview:
         live=mode not in ('recognition','overlays') and (mode=='video' or self.video is not None)
         frame=self.video if live else recognition
         if mode=='overlays' and frame is not None:frame={**frame,'jpeg':None}
-        allowed=state['state'] in ('receiving','driving_model_priority','connecting','camera_waiting')
+        allowed=state['state'] in ('receiving','vision_waiting','connecting','camera_waiting')
         valid=allowed and fresh(frame)
         if valid and live and not binary:
             frame={**frame,'jpeg':base64.b64encode(self.video_jpeg).decode('ascii')}

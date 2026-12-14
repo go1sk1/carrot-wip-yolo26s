@@ -3,8 +3,6 @@
 No driving output or service control. Startup ordering must be installed and
 verified separately. Viewer reconnects never initialize CUDA in this module.
 """
-from concurrent.futures import wait
-from contextlib import ExitStack
 import hashlib
 import json
 import math
@@ -17,7 +15,7 @@ import time
 from types import SimpleNamespace
 
 from .live_protocol import CONTROL_FPS, RECORD_FPS
-from .gpu_schedule import FrameSuperseded, GpuDeferred, OptionalSchedule, GPU_TIMINGS
+from .gpu_schedule import MODE, GpuDeferred, DedicatedVision, GPU_TIMINGS
 
 UNIT = 'sidevision-review-inference.service'
 PRIMARY = 'carrot-jetlink.service'
@@ -28,12 +26,6 @@ MAX_JSON = 256 * 1024
 PROTOCOL = 'sidevision-resident-v1'
 YUV420 = 'yuv420p-planes-v1'
 ROAD_SIZES = ((964, 546), (964, 604))
-# A fresh camera frame can be converted and transferred before admission.
-# This is a bound on IPC lead time, not a change to the GPU rate limit.
-CONTROL_PREPARE_S = .012
-REPLACE_WAITING = 'before-first-v1'
-
-
 def control_cadence():
     return dict(limit_fps=CONTROL_FPS, reason='fixed', recording_fps=RECORD_FPS)
 
@@ -170,7 +162,6 @@ class RoadPixels:
 class Worker:
     def __init__(self, detector, identity, clock=time.monotonic, sleep=time.sleep):
         self.detector, self.identity, self.clock = detector, identity, clock
-        self.sleep = sleep
         self.next_frame = 0
         self.failed = None
         try:
@@ -179,14 +170,13 @@ class Worker:
             # Keep the existing BGR protocol if the optional conversion fails.
             self.road_pixels = {}
         self.yuv_frames = self.center_uploads = 0
-        self.last_swap = -math.inf
 
     def ready(self):
         if self.failed:
             return False
         try:
             if self.detector.scheduler is None:
-                self.detector.scheduler = OptionalSchedule(
+                self.detector.scheduler = DedicatedVision(
                     self.detector.args.cooperative_schedule, identity=self.identity)
             return self.detector.cooperative_prepared and self.detector.scheduler.available()
         except (OSError, ValueError):
@@ -194,18 +184,12 @@ class Worker:
 
     def fail(self, error):
         # Keep the worker alive to report the real failure. Never attempt a
-        # second CUDA initialization while the primary may be driving.
+        # second CUDA initialization during a session.
         self.failed = type(error).__name__ + ': ' + str(error)[:200]
         print(json.dumps({'resident_inference_failed':self.failed}),flush=True)
         raise GpuDeferred('객체인식 실행 오류: '+self.failed) from error
 
-    def handle(self, header, body, emit=None, *, input_stream=None):
-        # If readiness is lost during prefill, the helper must still stop
-        # writing the pinned buffer before any subsequent request.
-        with ExitStack() as tasks:
-            return self._handle(header, body, emit, input_stream, tasks)
-
-    def _handle(self, header, body, emit, input_stream, tasks):
+    def handle(self, header, body, emit=None):
         if header.get('protocol') != PROTOCOL or header.get('identity') != self.identity:
             raise ValueError('Inference protocol/model identity mismatch')
         ready = self.ready()
@@ -215,10 +199,8 @@ class Worker:
             if self.detector.scheduler is not None:
                 try:
                     raw = self.detector.scheduler.read_state()
-                    schedule = {key:raw.get(key) for key in ('updated','enabled','busy','frames','last_wait_ms',
-                                'max_wait_ms','timeouts','owner_pid','schedule_id',
-                                'host_revision','handoff_status','probe_frames','handoffs',
-                                'stream_deferrals','handoff_errors','last_reply_overlap_ms')}
+                    schedule = {key:raw.get(key) for key in ('updated','enabled','owner_pid','schedule_id',
+                                                              'host_revision','mode','driving_engine')}
                 except (OSError,ValueError,TypeError,AttributeError):
                     pass
             return {'protocol': PROTOCOL, 'prepared': self.detector.cooperative_prepared and not bool(self.failed),
@@ -226,8 +208,7 @@ class Worker:
                     'engine_sha256':getattr(self.detector,'loaded_engine_sha256',None),
                     'profile_sha256':getattr(self.detector,'loaded_profile_sha256',None),
                     'schedule':schedule,'control_max_fps':CONTROL_FPS,'early_observation_supported':True,
-                    'control_prepare_supported':True,
-                    'replace_waiting':REPLACE_WAITING, 'road_pixels':YUV420 if self.road_pixels else None,
+                    'mode':MODE, 'road_pixels':YUV420 if self.road_pixels else None,
                     'yuv_frames':self.yuv_frames, 'center_uploads':self.center_uploads,
                     'control_cadence':control_cadence()}, b''
         if header.get('action') != 'frame':
@@ -244,10 +225,11 @@ class Worker:
                 or type(received) not in (int, float) or not math.isfinite(received)):
             raise ValueError('Invalid observation frame')
         control = header.get('control_observation') is True
-        # A definite expiry must not occupy either GPU lease. The clock
+        # A definite expiry must not occupy either engine. The clock
         # at receipt and here is local. Age is a duration, never a timestamp.
-        age = header.get('frame_age_floor_ms')
-        age = age if type(age) in (int,float) and 0 <= age <= 500 else 0.
+        age = header.get('frame_age_floor_ms',0.)
+        if control and (type(age) not in (int,float) or not 0 <= age <= 500):
+            raise GpuDeferred('Invalid camera age')
         deadline = received + (200.-age)/1000. if control else None
         if control and max(self.clock(), self.next_frame) >= deadline:
             raise GpuDeferred('Expired observation before unpacking')
@@ -262,48 +244,10 @@ class Worker:
         else:
             frame = Pixels(body, width, height)
         now = self.clock()
-        prepare = (emit is not None and header.get('control_observation') is True
-                   and header.get('early_observation') is True and header.get('control_prepare') is True)
-        if control and max(now, self.next_frame) >= deadline:
-            raise GpuDeferred('Expired observation before preparation')
-        arrived = now
-        prepared = {}
-        overlap = 0.
-        # Prepare the same two CPU inputs on each eligible request. No
-        # previous timing sample or other camera can change this frame's rate.
-        prefill = (prepare and isinstance(self.detector.scheduler, OptionalSchedule)
-                   and hasattr(self.detector, 'prepare_control_road'))
-        if (frame is not None and ready and prepare and 0 < self.next_frame-now <= CONTROL_PREPARE_S
-                and 0 <= now-received and self.next_frame-received <= .25):
-            # No GPU lock is held here. A wakeup can be late or the primary
-            # can become unavailable, so repeat all admission checks below.
-            # Hide CPU resizing and normalization inside already reserved
-            # idle time. Never start CUDA, retime the image, or borrow from
-            # the next slot. A rejected request retains no preparation state.
-            if prefill:
-                try:
-                    road = self.detector.prepare_control_road(frame)
-                except Exception as error:
-                    self.fail(error)
-                now = self.clock()
-                if road is not None:
-                    tasks.callback(wait, (road[1],))
-                    prepared['prepared_road'] = road
-                    overlap = max(0.,min(now,self.next_frame)-arrived)
-            if now < self.next_frame:
-                self.sleep(self.next_frame-now)
-            ready = self.ready()
-            now = self.clock()
-        if frame is None or not ready or not 0 <= now - received <= .25 or now < self.next_frame:
-            if prepare and not ready and arrived >= self.next_frame:
-                self.next_frame = now + 1 / CONTROL_FPS
-            raise GpuDeferred('Waiting for a fresh frame and a primary GPU window')
+        if frame is None or not ready or not 0 <= now-received <= .25 or now < self.next_frame:
+            raise GpuDeferred('Waiting for a fresh frame and a ready YOLO worker')
         if control and now >= deadline:
-            raise GpuDeferred('Expired observation after preparation')
-        if prefill and not prepared:
-            prepared['parallel_prepare'] = True
-        due_before_attempt = self.next_frame
-        # Recording stays at 5 Hz. Default to 10 Hz even if inference fails.
+            raise GpuDeferred('Expired observation after unpacking')
         self.next_frame = now + 1 / (CONTROL_FPS if control else RECORD_FPS)
         observed = None
         def observation_ready(result):
@@ -324,47 +268,28 @@ class Worker:
             timing.update(worker_start_ms=(now-received)*1000, worker_elapsed_ms=(observed-now)*1000)
             if unpack_ms is not None:
                 timing['worker_yuv_ms'] = unpack_ms
-            if prepare:
-                timing['worker_cadence_wait_ms'] = (now-arrived)*1000
-                if overlap:
-                    timing['worker_overlap_ms'] = overlap*1000
+            if control and observed >= deadline:
+                return
             try:
                 emit({'protocol':PROTOCOL,'kind':'observation','session':session,
                       'received':received,'result':observation,'timing':timing})
             except OSError:
                 pass  # A disconnected client must not poison resident engines.
-        # This worker owns the optional schedule. Accept only a duration
-        # from the viewer on this Jetson. Missing metadata still caps the
-        # two stages together at 200 ms from local video receipt.
         schedule = self.detector.scheduler
-        bounded = (emit is not None and header.get('control_observation') is True
-                   and header.get('early_observation') is True and isinstance(schedule, OptionalSchedule))
-        if bounded:
+        if isinstance(schedule, DedicatedVision):
             schedule.frame_deadline = deadline
-            # A cancellation costs CPU but never earns a GPU start. Bound
-            # retries across clients and keep the previous admission deadline.
-            if (prepare and input_stream is not None and header.get('replace_waiting') == REPLACE_WAITING
-                    and now-self.last_swap >= .2):
-                schedule.pending_input = input_stream
         try:
             if emit is not None and header.get('early_observation') is True:
-                result, jpeg = self.detector.process(frame, session, received, observation_ready=observation_ready, **prepared)
+                result, jpeg = self.detector.process(frame, session, received, observation_ready=observation_ready)
             else:
                 result, jpeg = self.detector.process(frame, session, received)
-        except FrameSuperseded:
-            if not bounded or schedule.pending_input is None or observed is not None:
-                raise
-            self.last_swap = self.clock()
-            self.next_frame = due_before_attempt
-            return {'protocol':PROTOCOL, 'kind':'superseded', 'session':session, 'received':received}, b''
         except GpuDeferred:
             raise
         except Exception as error:
             self.fail(error)
         finally:
-            if bounded:
+            if isinstance(schedule, DedicatedVision):
                 schedule.frame_deadline = None
-                schedule.pending_input = None
         result = dict(result)
         masks = result.pop('_masks', None)
         packed = b''
@@ -399,55 +324,15 @@ class ResidentDetector:
         self.control_max_fps = RECORD_FPS
         self.control_cadence = {}
         self.frame_age_sample = None
-        self.replace_supported = False
-        self.replace_sample = self.pending_frame = None
         self.early_observation_supported = False
-        self.control_prepare_s = 0.
         self.converter = None
-
-    def offer_newer(self, session, arm, fid, stamp, received):
-        # Called by the event loop after the newer frame is in its one-item
-        # queue. The socket belongs to exactly one inference request.
-        pending = self.pending_frame
-        if pending is None:
-            return False
-        stream, sample = pending
-        old_session, start, old_arm, old_fid, old_stamp, replace_at = sample
-        if (not arm or (old_session, old_arm) != (session, arm)
-                or type(fid) is not int or type(stamp) is not int or fid <= old_fid
-                or not 0 < stamp-old_stamp <= 250_000_000
-                or not start < received <= start+.20 or received < replace_at):
-            return False
-        try:
-            # Keep reading. If an engine has started, its complete original
-            # result wins. Closing the write side cannot modify that result.
-            stream.shutdown(socket.SHUT_WR)
-            return True
-        except OSError:
-            return False  # This exact request already finished.
 
     def request(self, header, body=b'', observation_callback=None):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
             stream.settimeout(1)
             stream.connect(str(self.args.resident_socket))
-            sample = self.replace_sample if observation_callback is not None else None
-            replacing = (self.replace_supported and header.get('control_prepare') is True
-                         and sample and sample[:2] == (header.get('session'), header.get('received')))
-            if replacing:
-                header = {**header, 'replace_waiting':REPLACE_WAITING}
             send(stream, {'protocol': PROTOCOL, 'identity': self.args.cooperative_id, **header}, body)
-            if replacing:
-                self.pending_frame = stream, sample
-            try:
-                reply, data = receive(stream)
-            finally:
-                if replacing:
-                    self.pending_frame = None
-            if reply.get('kind') == 'superseded':
-                if (not replacing or reply.get('protocol') != PROTOCOL or data
-                        or (reply.get('session'),reply.get('received')) != sample[:2]):
-                    raise ValueError('Mismatched replacement receipt')
-                raise FrameSuperseded('Replaced before first GPU job')
+            reply, data = receive(stream)
             if reply.get('kind') == 'observation':
                 result = reply.get('result')
                 if (observation_callback is None or header.get('early_observation') is not True
@@ -482,8 +367,6 @@ class ResidentDetector:
     def refresh(self):
         self.yuv_frames = self.center_uploads = None
         self.road_pixels_supported = False
-        self.replace_supported = False
-        self.control_prepare_s = 0.
         self.control_max_fps = RECORD_FPS
         self.control_cadence = {}
         self.early_observation_supported = False
@@ -506,19 +389,15 @@ class ResidentDetector:
             self.worker_engine_sha256 = engine_hash if isinstance(engine_hash,str) and len(engine_hash)==64 else None
             self.control_max_fps = CONTROL_FPS if reply.get('control_max_fps') == CONTROL_FPS else RECORD_FPS
             self.early_observation_supported=reply.get('early_observation_supported') is True
-            if (self.control_max_fps == CONTROL_FPS and self.early_observation_supported
-                    and reply.get('control_prepare_supported') is True):
-                self.control_prepare_s = CONTROL_PREPARE_S
-                self.replace_supported = reply.get('replace_waiting') == REPLACE_WAITING
-                # Older workers only run their bonus policy if explicitly
-                # requested. Never advertise historical settings as active.
-                self.control_cadence = control_cadence()
+            if reply.get('mode') != MODE:
+                raise ValueError('젯슨 분산 처리 업데이트 후 재시작이 필요합니다.')
+            self.control_cadence = control_cadence()
             self.schedule_state=reply.get('schedule') if isinstance(reply.get('schedule'),dict) else {}
             self.worker_error=str(reply['error_reason'])[:250] if reply.get('error_reason') else None
             self.cooperative_prepared = reply.get('prepared') is True
             self.available_cached = reply.get('available') is True
             self.reason = self.worker_error or ('' if self.available_cached else
-                '객체인식 모델 준비 완료. 주행모델 연결 또는 GPU 처리 여유를 기다립니다.' if self.cooperative_prepared else
+                '객체인식 모델 준비 완료. 콤마 USB 연결을 기다립니다.' if self.cooperative_prepared else
                 '객체인식 모델 준비 서비스의 상태를 확인해야 합니다.')
         except (OSError, ValueError, GpuDeferred) as error:
             self.cooperative_prepared = self.available_cached = False
@@ -579,8 +458,6 @@ class ResidentDetector:
                 header['road_pixels'] = YUV420
             if callback is not None:
                 header['early_observation'] = True
-                if self.control_observations and self.control_prepare_s:
-                    header['control_prepare'] = True
                 sample, self.frame_age_sample = self.frame_age_sample, None
                 if self.control_observations and sample and sample[:2] == (session,timestamp):
                     header['frame_age_floor_ms'] = sample[2]
@@ -652,7 +529,7 @@ def serve(root):
                     continue
                 try:
                     header, body = receive(stream)
-                    reply, data = worker.handle(header, body, lambda result:send(stream, result), input_stream=stream)
+                    reply, data = worker.handle(header, body, lambda result:send(stream, result))
                     send(stream, reply, data)
                 except (OSError, ValueError, GpuDeferred) as error:
                     try: send(stream, {'protocol': PROTOCOL, 'error': str(error)[:300], 'next_frame_at':worker.next_frame,

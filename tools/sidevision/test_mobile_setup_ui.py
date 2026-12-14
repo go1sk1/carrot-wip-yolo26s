@@ -259,7 +259,8 @@ class BootHelperMigrationTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         for version in ('2026.12.14.7','2026.12.14.8','2026.12.14.9','2026.12.14.10',
                         '2026.12.14.11','2026.12.14.12','2026.12.14.13','2026.12.14.14',
-                        '2026.12.14.15','2026.12.14.16','2026.12.14.17','2026.12.14.18'):
+                        '2026.12.14.15','2026.12.14.16','2026.12.14.17','2026.12.14.18',
+                        '2026.12.14.19','2026.12.14.20','2026.12.14.21','2026.12.14.22'):
             data = (root/'updates/releases'/(version+'.json.gz')).read_bytes()
             _,files = manager.validate_release(manager.decode_release(data))
             for path,known in setup.GPU_HELPERS.items():

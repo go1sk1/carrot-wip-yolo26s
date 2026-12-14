@@ -19,7 +19,7 @@ import aiohttp
 from .core import sha256, timing_summary
 from .live_protocol import CONTROL_FPS, resident_fps, FrameSync, SERVICES, StateHistory, decode_compact, rtp_timestamp
 from .gpu_admission import GpuAdmission
-from .gpu_schedule import FrameSuperseded, GpuDeferred, OptionalSchedule, GPU_FIELDS
+from .gpu_schedule import GpuDeferred, DedicatedVision, GPU_FIELDS
 
 
 def atomic_json(path, value):
@@ -122,7 +122,7 @@ class Detector:
         """Pay first image allocations/imports before the camera's 200 ms lease."""
         from .resident_inference import Pixels
         from .track_bridge import compact_masks
-        # This runs inside the existing pre-primary/offroad preparation guard,
+        # This runs inside the existing offroad preparation guard,
         # just like the engine warmups above. No observation is published.
         session, brightness = self.session, self.brightness
         tracker = getattr(self, 'tracker', None)
@@ -131,7 +131,7 @@ class Detector:
                 if '_compact_control_masks' not in result:
                     compact_masks(result['_masks'], result['width'], result['height'])
             self._process(Pixels(bytes(1928 * 1208 * 3), 1928, 1208),
-                object(), time.monotonic(), lambda engine, budget: engine.run(), check_masks)
+                object(), time.monotonic(), lambda engine: engine.run(), check_masks)
         finally:
             self.session, self.brightness = session, brightness
             if tracker is None:
@@ -141,14 +141,16 @@ class Detector:
 
     def prepare_cooperative(self):
         if self.scheduler is None:
-            self.scheduler=OptionalSchedule(self.args.cooperative_schedule,identity=self.args.cooperative_id)
-        self.scheduler.prepare_idle(self.prepare)
+            self.scheduler=DedicatedVision(self.args.cooperative_schedule,identity=self.args.cooperative_id)
+        if not self.scheduler.available():
+            raise GpuDeferred('Waiting for USB companion')
+        self.prepare()
         self.cooperative_prepared=True
 
-    def infer(self, engine, budget):
+    def infer(self, engine):
         if self.scheduler is None:
             return engine.run()
-        result = self.scheduler.run(engine.run,budget)
+        result = self.scheduler.run(engine.run)
         self._record_gpu_time(engine)
         return result
 
@@ -167,11 +169,6 @@ class Detector:
         _, transform = prepare(pixels, 'yolop', out=self.road_engine.host_input('images'),
                                resize_cache=cache, resized_ready=resized_ready)
         return transform
-
-    def prepare_control_road(self, frame):
-        """Prepare both pinned inputs during the existing CPU-only cadence wait."""
-        if self.cooperative_prepared and self.road_engine is not None and self.engine is not None:
-            return self._prepare_inputs(frame.to_ndarray(format='bgr24'), True)
 
     def _prepare_inputs(self, pixels, parallel):
         from .native_trt import prepare
@@ -194,88 +191,37 @@ class Detector:
                 prepared.result()
             raise
 
-    def _overlap_images(self, pixels, infer, prepared_road=None, parallel_prepare=False):
-        """Overlap CPU normalization and mask restoration with separate GPU leases."""
+    def _overlap_images(self, pixels, infer, parallel_prepare=False):
+        """Prepare on the CPU and run the two YOLO networks in order."""
         from .native_trt import decode
         from .profile import filter_detections
         from .road import decode as road_decode
         from .track_bridge import compact_masks
-        if prepared_road is None:
-            start = time.monotonic()
-            road_transform, prepared = self._prepare_inputs(pixels, parallel_prepare)
-            if parallel_prepare:
-                self.frame_timing['parallel_prepare_ms'] = (time.monotonic()-start)*1000
-        else:
-            road_transform, prepared = prepared_road
-        # A prepared detector can use an 8-10 ms gap immediately. The GPU
-        # owner never waits for a tensor while holding the primary lock.
-        detector_first = False
+        start = time.monotonic()
+        road_transform, prepared = self._prepare_inputs(pixels, parallel_prepare)
+        if parallel_prepare:
+            self.frame_timing['parallel_prepare_ms'] = (time.monotonic()-start)*1000
         try:
-            if isinstance(self.scheduler, OptionalSchedule) and infer == self.infer:
-                # A primary gap may fit 8 ms but not 10 ms. Both jobs use
-                # the same exposure and still require separate admissions.
-                def ready():
-                    return prepared.done() and not prepared.cancelled() and prepared.exception() is None
-                start = time.monotonic()
-                detector_first, first = self.scheduler.run_first(
-                    self.road_engine.run, .010, (self.engine.run, .008, ready))
-                self.frame_timing['detector_first'] = int(detector_first)
-                self._record_gpu_time(self.engine if detector_first else self.road_engine)
-                if detector_first:
-                    inference_ms = (time.monotonic()-start)*1000
-                    output = next(iter(first.values()))
-                    road_outputs = infer(self.road_engine, .010)
-                else:
-                    road_outputs = first
-            else:
-                road_outputs = infer(self.road_engine, .010)
+            road_outputs = infer(self.road_engine)
         finally:
             _, transform = prepared.result()
-
-        def restore():
-            masks = road_decode(road_outputs['road'], road_outputs['lane'], road_transform, 'yolop',
-                                workspace=self.road_workspace)
-            return masks, compact_masks(masks, pixels.shape[1], pixels.shape[0])
-
-        restored = None
-        def restore_async():
-            nonlocal restored
-            restored = self.image_helper.submit(restore)
-
-        # In a marginal gap do the second locked check before waking another
-        # CPU thread. If it fails, hide mask restoration inside the wait as
-        # usual. Both inputs are ready and neither engine can reuse a lease.
-        slack = self.frame_timing.get('road_window_ms', 0.) - self.frame_timing.get('road_run_ms', 0.)
-        tight = (not detector_first and 8. <= slack < 9. and
-                 isinstance(self.scheduler, OptionalSchedule) and infer == self.infer)
-        if not tight:
-            restore_async()
-        try:
-            if not detector_first:
-                start = time.monotonic()
-                if tight:
-                    detected = self.scheduler.run(self.engine.run, .008, on_wait=restore_async)
-                    self._record_gpu_time(self.engine)
-                    if restored is None:
-                        restore_async()
-                else:
-                    detected = infer(self.engine, .008)
-                output = next(iter(detected.values()))
-                inference_ms = (time.monotonic()-start)*1000
-            raw = decode(output, transform, self.meta)
-            filtered = filter_detections(raw, self.profile['rules'])
-        finally:
-            if restored is not None:
-                masks, compact = restored.result()
+        start = time.monotonic()
+        output = next(iter(infer(self.engine).values()))
+        inference_ms = (time.monotonic()-start)*1000
+        raw = decode(output, transform, self.meta)
+        filtered = filter_detections(raw, self.profile['rules'])
+        masks = road_decode(road_outputs['road'], road_outputs['lane'], road_transform, 'yolop',
+                            workspace=self.road_workspace)
+        compact = compact_masks(masks, pixels.shape[1], pixels.shape[0])
         return output, road_outputs, inference_ms, raw, filtered, masks, compact
 
-    def process(self, frame, session, timestamp, observation_ready=None, *, prepared_road=None, parallel_prepare=False):
+    def process(self, frame, session, timestamp, observation_ready=None, *, parallel_prepare=False):
         if getattr(self.args,'cooperative_schedule',None) and not self.cooperative_prepared:
             raise GpuDeferred('Offroad preparation is required before cooperative inference')
         if self.engine is None:self.prepare()
-        return self._process(frame, session, timestamp, self.infer, observation_ready, prepared_road, parallel_prepare)
+        return self._process(frame, session, timestamp, self.infer, observation_ready, parallel_prepare)
 
-    def _process(self, frame, session, timestamp, infer, observation_ready=None, prepared_road=None, parallel_prepare=False):
+    def _process(self, frame, session, timestamp, infer, observation_ready=None, parallel_prepare=False):
         import cv2
         from .core import Tracker
         from .native_trt import prepare, decode
@@ -289,13 +235,13 @@ class Detector:
         masks = compact = None
         perception_features = None
         if observation_ready is not None and getattr(self.args, 'road_engine', None):
-            output, road_outputs, inference_ms, raw, filtered, masks, compact = self._overlap_images(pixels, infer, prepared_road, parallel_prepare)
+            output, road_outputs, inference_ms, raw, filtered, masks, compact = self._overlap_images(pixels, infer, parallel_prepare)
         else:
             resize_cache = {}
             _, transform = prepare(pixels, self.meta['imgsz'], out=self.engine.host_input('images'),
                                    resize_cache=resize_cache, padding_cache=self.detector_padding)
             before_infer = time.monotonic()
-            output = next(iter(infer(self.engine,.008).values()))
+            output = next(iter(infer(self.engine).values()))
             inference_ms = (time.monotonic()-before_infer)*1000
             raw = decode(output, transform, self.meta)
             filtered = filter_detections(raw, self.profile['rules'])
@@ -303,7 +249,7 @@ class Detector:
                 from .road import prepare as road_prepare, decode as road_decode
                 _, road_transform = road_prepare(pixels, 'yolop', out=self.road_engine.host_input('images'),
                                                  resize_cache=resize_cache)
-                road_outputs = infer(self.road_engine,.010)
+                road_outputs = infer(self.road_engine)
                 masks = road_decode(road_outputs['road'],road_outputs['lane'],road_transform,'yolop',
                                     workspace=self.road_workspace)
         tracked = self.tracker.update(filtered, timestamp)
@@ -317,7 +263,7 @@ class Detector:
                 'duplicate_boxes_removed':len(raw)-len(filtered),
                 'brightness_jump':jump, '_masks':masks,
                 'perception_features':perception_features,
-                'cooperative_gpu':self.scheduler is not None,
+                'dedicated_yolo':self.scheduler is not None,
                 'cuda_graph': self.engine.graph_exec is not None}
         observation_elapsed = 0.
         if observation_ready is not None:
@@ -396,7 +342,7 @@ class Observer:
                      'engine_sha256':sha256(args.engine),'metadata_sha256':sha256(args.metadata),
                      'profile_sha256':sha256(args.profile),'max_fps':args.max_fps,
                      'observer_source_sha256':sha256(Path(__file__)),
-                     'gpu_policy':'cooperative-primary-priority' if getattr(args,'cooperative_schedule',None) else 'defer-while-jetson-driving-model-present',
+                     'gpu_policy':'dedicated-yolo' if getattr(args,'cooperative_schedule',None) else 'defer-while-jetson-driving-model-present',
                      'protocol_source_sha256':sha256(Path(__file__).with_name('live_protocol.py')),
                      'runtime_versions':{name:importlib.metadata.version(name)
                                          for name in ('aiortc','aiohttp','av','cryptography','pyopenssl')},
@@ -503,7 +449,7 @@ class Observer:
         if getattr(self.args,'resident_socket',None):
             return self.detector.reason
         if getattr(getattr(self,'args',None),'cooperative_schedule',None):
-            return self.preparation_error or '주행모델 GPU 우선권 또는 정차 상태 모델 준비를 기다립니다.'
+            return self.preparation_error or '콤마 연결과 젯슨 인식 모델 준비를 기다립니다.'
         return self.gpu_admission.blocked_reason()
 
     async def consume(self):
@@ -589,21 +535,11 @@ class Observer:
                 self.counts['stale_dropped'] += 1
                 continue
             control_active = self.control_observations_active()
-            # Preserve startup and the slower decode path for newly arriving
-            # frames. In steady state a queued frame can miss an entire 50 ms
-            # GPU window even with just 10-20 ms spent waiting for preview.
-            queue_limit = .006 if queued and self.counts.get('processed') else .020
-            if control_active and time.monotonic()-received > queue_limit:
-                # The preview/evidence path can finish between camera frames.
-                # Wait for a newly received frame instead of spending part of
-                # the 200 ms camera-time lease on an already queued image.
-                self.counts['control_queue_dropped'] = self.counts.get('control_queue_dropped',0)+1
-                continue
             if not self.gpu_allowed():
                 self.last_gpu_deferred={'reason':self.gpu_reason(),'elapsed_s':round(time.monotonic()-self.started,3),'stage':'admission'}
                 self.counts['gpu_deferred'] += 1
                 self.last_result_at = None
-                self.transition('driving_model_priority',self.gpu_reason())
+                self.transition('vision_waiting',self.gpu_reason())
                 next_at = time.monotonic()+.2
                 continue
             rate = resident_fps(self.detector, control_active)
@@ -620,12 +556,6 @@ class Observer:
                     timing = self.sync.camera_timing(rtp,cycle_start)
                     age = age_floor(session,stamp,received,timing)
                     self.detector.frame_age_sample = (session,received,age)
-                    if getattr(self.detector, 'replace_supported', False):
-                        self.detector.replace_sample = None
-                        if rtp == ('usb',stamp) and 'usb_service_ms' in timing:
-                            fid = self.sync.frame_id(rtp,cycle_start)
-                            self.detector.replace_sample = self.track_bridge.replacement_sample(
-                                session,fid,stamp,received,age)
             trial=getattr(self,'trial',None)
             if trial:
                 trial.prefetch(session,lambda source=rtp:self.sync.frame_id(source,time.monotonic()),received+.20)
@@ -646,19 +576,11 @@ class Observer:
                     result,jpeg = await loop.run_in_executor(self.executor,self.detector.process,frame,session,received)
                 if early['future'] is not None:
                     early_sent = bool(await asyncio.wrap_future(early['future']))
-            except FrameSuperseded:
-                # No CUDA work started and no result is published. Go through
-                # ordinary session, queue age, cadence and lock checks again.
-                if trial:trial.cancel_prefetch()
-                self.counts['replaced_before_gpu'] = self.counts.get('replaced_before_gpu',0)+1
-                continue
             except GpuDeferred as error:
                 if trial:trial.cancel_prefetch()
                 self.last_gpu_deferred={'reason':str(error)[:200],'elapsed_s':round(time.monotonic()-self.started,3)}
                 self.counts['gpu_deferred']+=1
                 next_at=max(cycle_start+frame_interval,getattr(self.detector,'next_frame_at',0))
-                if process_early is not None:
-                    next_at -= getattr(self.detector,'control_prepare_s',0.)
                 continue  # No partial result or empty object annotation is recorded.
             finally:
                 early['valid']=False
@@ -676,10 +598,6 @@ class Observer:
                 await asyncio.sleep(.005)
             now = time.monotonic()
             next_at = max(cycle_start+frame_interval,getattr(self.detector,'next_frame_at',0))
-            if process_early is not None:
-                # Wake before the deadline so conversion and IPC overlap the
-                # wait. Never relax the 6 ms queued-frame check above.
-                next_at -= getattr(self.detector,'control_prepare_s',0.)
             if session != self.session_id or now-received > .5:
                 if trial:trial.cancel_prefetch()
                 self.counts['stale_dropped'] += 1
@@ -1046,8 +964,8 @@ class Observer:
                     if not onroad or not enabled:
                         self.transition('camera_waiting','Comma offroad or Carrot Vision disabled')
                         return
-                    # GPU admission gates inference only. Keep camera/metadata
-                    # connected while optional perception yields to the primary model.
+                    # Keep camera and metadata
+                    # connected while the resident worker starts.
         finally:
             self.session_id = None
             self.last_result_at = None
@@ -1154,7 +1072,7 @@ def parser():
     p.add_argument('--reserve-mb',type=int,default=2048)
     p.add_argument('--simulation',action='store_true',help='Label fixture tests; never enables a real camera')
     p.add_argument('--rtc-debug',action='store_true',help='Record WebRTC diagnostics; may include LAN addresses')
-    p.add_argument('--cooperative-schedule',type=Path,help='Opt-in primary-priority scheduler runtime directory')
+    p.add_argument('--cooperative-schedule',type=Path,help='Verified USB companion status directory')
     p.add_argument('--cooperative-id',help='Verified runtime and engine identity')
     p.add_argument('--resident-socket',type=Path,help='Prepared model worker; never initializes CUDA in the viewer')
     return p

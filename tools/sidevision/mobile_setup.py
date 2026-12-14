@@ -13,7 +13,6 @@ from pathlib import Path
 import signal
 import socket
 import subprocess
-import sys
 import time
 import types
 
@@ -36,11 +35,10 @@ PHONE12_MANAGER = 'daf79aa4a8f5405d15046fe98bcfe2aa5208420433039a8c751fa40c1dff7
 PRE_MODEL_BOOT = '8fdf3e67453aac75385a2d1bb592960a55cb0c9aa159d0002f7680e5e8a00492'
 OLD_HELPERS={'boot.py':'6e19936a1b16c86ea24687286482fad17ce82e1d6dcdb3431a19dc8a98896507',
              'cooperative.py':'2c7de1e09c41c5c3662fd1923bc5112ab25fa50a6363755dde8d9d44a5a320b2'}
-# These two DATA files are used by the opt-in bootstrap, outside the
-# versioned observer. Only migrate known, previously shipped copies. Install
-# the backward-compatible scheduler before its caller, restore in reverse.
+# Only migrate the DATA bootstrap from known signed releases.
 GPU_HELPERS = {
     'tools/sidevision/gpu_schedule.py': frozenset((
+        '862859fa3d3bd61b551f54174eaaa537847178661db22c124d4407c6b5ff3de3',
         'a8966cdb158dac2ff35d3eb77a092b1e97c1198c6289d4c48bb0b8d7828c088d',
         'bc6a9157b5628c4513d3d3458a1f0fe009cdf3828fd6694a2df57434e27d37ed',
         '820a7e201a3d9a0efe9ed33e4f96e4591bc6af28c3edb54afeae01aa2e6212c0',
@@ -56,6 +54,9 @@ GPU_HELPERS = {
         'ecd8740efed120c4120ee202c50ce84cb778c40885281c330946a0e6fe42caca',
         '8c01e2f32e36a27a6019b5e7c11ede94b87b71906cbca5f694ee89e3064dbe98',
         '60d5d5a27f14a0ae093b546857a77821708dbe30c14d25686570c8aa0537362d',
+    )),
+    'tools/sidevision/cooperative.py': frozenset((
+        'b1ecc6b6587a1a16d616e179c5c7b6b005d3857f345213d6d13799b8908cf821',
     )),
 }
 INFERENCE='sidevision-review-inference.service'
@@ -187,7 +188,6 @@ def plan(root,source,files,manager):
         'app-updater/app_updater.py':files['tools/sidevision/mobile_manager.py'],
         'app-updater/perception_updates.py':files['tools/sidevision/perception_updates.py'],
         'tools/sidevision/boot.py':files['tools/sidevision/boot.py'],
-        'tools/sidevision/cooperative.py':files['tools/sidevision/cooperative.py'],
         **{path:files[path] for path in GPU_HELPERS},
         'systemd/'+INFERENCE:resident_inference.unit_text(root).encode(),
         'resident-inference.json':canonical({'schema':1,'enabled':True}),
@@ -351,7 +351,7 @@ def shutdown(root,manager):
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('action',choices=('install','reboot','shutdown','check','auto-manager','model-reboot','model-recover'))
+    parser=argparse.ArgumentParser();parser.add_argument('action',choices=('install','reboot','shutdown','check','auto-manager'))
     args=parser.parse_args()
     if os.geteuid()!=0:raise PermissionError('This fixed action needs the installed owner sudo authorization')
     def interrupted(*_):raise KeyboardInterrupt('Setup service was interrupted')
@@ -368,14 +368,6 @@ def main():
             progress=manager.Progress(ROOT,'setup')
             result=install(ROOT,source,body,files,manager,progress=progress,manager_only=args.action=='auto-manager')
             progress.finish()
-        elif args.action=='model-recover':
-            from .model_recovery import recover
-            result={'preload_saved':recover(ROOT,manager)}
-        elif args.action=='model-reboot':
-            from .model_switch import reboot as model_reboot
-            raw=sys.stdin.buffer.read(2049)
-            if len(raw)>2048:raise ValueError('Oversized model reboot request')
-            result=model_reboot(ROOT,manager,json.loads(raw))
         elif args.action=='shutdown':result=shutdown(ROOT,manager)
         else:result=reboot(ROOT,manager)
         print(json.dumps(result,ensure_ascii=False))
@@ -385,19 +377,13 @@ def main():
             except (OSError,ValueError,RuntimeError):pass
         if isinstance(error,SetupBusy):code,message='update_in_progress','앱 전환이 끝나면 설정을 다시 확인합니다.'
         elif manager is not None and isinstance(error,manager.UpdateBlocked):code,message=error.code,str(error)
-        elif args.action=='model-recover':code,message='model_recovery_failed','젯슨의 기존 설치본을 보존했습니다. 정차 후 주행 모델을 다시 적용하세요.'
-        elif args.action=='model-reboot':code,message='model_reboot_failed',str(error)[:400]
         elif args.action=='reboot':code,message='reboot_failed','젯슨 재부팅 요청을 완료하지 못했습니다. 상태를 확인한 뒤 다시 시도하세요.'
         elif args.action=='shutdown':code,message='shutdown_failed','젯슨 종료 요청을 완료하지 못했습니다. 상태를 확인한 뒤 다시 시도하세요.'
         else:code,message='setup_failed','설정을 완료하지 못했습니다. 기존 파일을 보존했습니다. 진단 기록을 확인해 주세요.'
         if code=='comma_update_required':message='콤마의 sidevision-review도 최신으로 업데이트한 뒤 다시 누르세요. 지금은 실제 Offroad 대기 화면에서도 설정할 수 있습니다.'
         record={'state':'failed','error_code':code,'error':message,'detail':type(error).__name__+': '+str(error)[:400],'time':time.time()}
         if manager is not None and code!='update_in_progress':
-            if args.action=='model-recover':
-                manager.durable(ROOT/'model-recovery-error.json',{**record,'boot_id':manager.boot_id()})
-            elif args.action=='model-reboot':
-                manager.durable(ROOT/'model-reboot-error.json',{**record,'boot_id':manager.boot_id()})
-            elif args.action=='shutdown':
+            if args.action=='shutdown':
                 manager.durable(ROOT/'mobile-shutdown.json',{**record,'boot_id':manager.boot_id()})
             else:manager.durable(ROOT/'mobile-setup-error.json',record)
         print(json.dumps(record,ensure_ascii=False),flush=True)

@@ -8,15 +8,15 @@ from pathlib import Path
 SCHEMA = 'sidevision-viewer-diagnostics-v1'
 MESSAGES = {
     'receiving': '객체인식 영상을 수신하고 있습니다.',
-    'cooperative_not_configured': '주행모델과 객체인식의 GPU 공동 사용 설정을 확인해야 합니다.',
+    'cooperative_not_configured': '젯슨 분산 처리 설정을 확인해야 합니다.',
     'preparation_failed': '객체인식 모델 초기 준비에 실패했습니다. 아래 진단 정보를 확인해 주세요.',
     'needs_initial_preparation': '객체인식 모델 초기 준비가 끝나지 않았습니다.',
     'resident_unavailable': '객체인식 모델 서비스에 연결하지 못했습니다. 서비스 진단을 확인해 주세요.',
     'resident_failed': '객체인식 모델 실행 오류가 발생했습니다. 진단 기록을 확인해 주세요.',
-    'scheduler_unavailable': '주행모델의 GPU 사용 시간표를 읽을 수 없습니다.',
-    'scheduler_stale': '주행모델의 GPU 상태가 갱신되지 않아 인식을 기다립니다.',
-    'primary_cooldown': '주행모델 응답 지연으로 객체인식이 잠시 쉬고 있습니다.',
-    'gpu_window_wait': '주행모델 처리 사이에 객체인식이 실행될 시간을 기다립니다.',
+    'scheduler_unavailable': '콤마 USB 연결 상태를 읽을 수 없습니다.',
+    'scheduler_stale': '콤마 USB 상태가 갱신되지 않아 인식을 기다립니다.',
+    'usb_wait': '콤마 USB 연결을 기다립니다.',
+    'vision_ready': '젯슨 YOLO에서 새 영상을 기다립니다.',
     'camera_waiting': '카메라 영상을 기다립니다. 콤마 Offroad 대기 화면에서는 영상이 나오지 않습니다.',
     'camera_update_needed': '콤마 영상이 들어오지 않습니다. 주차 후 콤마 업데이트와 재시작을 확인해 주세요.',
     'camera_recovery': 'USB 도로 카메라 영상을 요청하고 있습니다.',
@@ -100,15 +100,15 @@ def snapshot(observer, clock=time.monotonic):
         elif road.get('usb_error') == 'camera_timeout': code = 'camera_source_missing'
         elif road.get('usb_error'): code = 'camera_usb_error'
         elif road.get('usb_attempts'): code = 'camera_recovery'
-    if state == 'driving_model_priority':
+    if state == 'vision_waiting':
         if not cooperative: code = 'cooperative_not_configured'
         elif error: code = 'preparation_failed'
         elif not prepared:
             code = ('resident_failed' if getattr(detector,'worker_error',None) else 'resident_unavailable') if resident else 'needs_initial_preparation'
         elif not raw: code = 'scheduler_unavailable'
         elif age is None or not 0 <= age < 2.5: code = 'scheduler_stale'
-        elif raw.get('enabled') is False: code = 'primary_cooldown'
-        else: code = 'gpu_window_wait'
+        elif raw.get('enabled') is False: code = 'usb_wait'
+        else: code = 'vision_ready'
     from .core import timing_summary
     detections = getattr(observer,'detection_counts',None)
     recorder = getattr(getattr(observer,'recorder',None),'state',{})
@@ -141,7 +141,7 @@ def snapshot(observer, clock=time.monotonic):
                     'yuv_frames':getattr(detector,'yuv_frames',None),
                     'center_uploads':getattr(detector,'center_uploads',None),
                     'early_observation_supported':getattr(detector,'early_observation_supported',False),
-                    'control_prepare_ms':getattr(detector,'control_prepare_s',0.)*1000},
+                    'mode':raw.get('mode')},
         'prepare_attempts':getattr(observer,'prepare_attempts',None),
         'prepare_last_deferred':getattr(observer,'prepare_last_deferred',None),
         'comma':dict(getattr(observer,'runtime_diagnostics',{})),

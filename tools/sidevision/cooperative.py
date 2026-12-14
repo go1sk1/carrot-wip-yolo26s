@@ -1,4 +1,4 @@
-"""Opt-in, source-pinned scheduling configuration. Default installation is off."""
+"""Verified USB transport and YOLO configuration for the SSD bootstrap."""
 import hashlib
 import json
 import os
@@ -41,17 +41,16 @@ def load_config(root=ROOT,runtime=RUNTIME,verify_models=False):
 
 def override_text(root=ROOT):
     if Path(root)!=ROOT:raise ValueError('Unsupported installation path')
-    server='/opt/carrot-jetlink/current/tools/jetlink/server.py'
     hook=str(ROOT/'tools/sidevision/cooperative_host.py')
-    # If the addon was removed, the original server remains bootable.
-    launcher=f"import os,sys,runpy; s='{server}'; h='{hook}'; sys.path.insert(0,os.path.dirname(s)); sys.argv=[s,*sys.argv[1:]]; runpy.run_path(h if os.path.isfile(h) else s,run_name='__main__')"
+    # Never start the engine server if a helper is missing.
+    launcher=f"import runpy; runpy.run_path('{hook}',run_name='__main__')"
     order=''
     resident=Path(root)/'resident-inference.json'
     if resident.is_file():
         if resident.is_symlink() or json.loads(resident.read_text())!={'schema':1,'enabled':True}:
             raise ValueError('Invalid resident inference configuration')
         order='[Unit]\nWants=sidevision-review-inference.service\nAfter=sidevision-review-inference.service\n'
-    return order+'[Service]\nExecStart=\nExecStart=/opt/carrot-jetlink/venv/bin/python -B -c "'+launcher+'" --backend trt --transport usb --cache /opt/carrot-jetlink/cache --control-socket /run/carrot-jetlink/control.sock\n'
+    return order+'[Service]\nExecStart=\nExecStart=/opt/carrot-jetlink/venv/bin/python -B -c "'+launcher+'"\n'
 
 
 def configure_runtime(root=ROOT):

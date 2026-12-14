@@ -97,15 +97,6 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('untrusted',sample)
         self.assertNotIn('peer_healthy_ms',sample)
 
-    async def test_replacement_requires_current_frame_and_arm_but_no_historical_receipt(self):
-        b=self.bridge
-        b.remote.update(session_id='arm')
-        self.assertEqual(b.replacement_sample('s',6,600_000_000,10.,75.), ('s',10.,'arm',6,600_000_000,10.05))
-        for bad in (float('nan'),200.,None,-1.):
-            self.assertIsNone(b.replacement_sample('s',6,600_000_000,10.,bad))
-        b.remote.clear()
-        self.assertIsNone(b.replacement_sample('s',6,600_000_000,10.,75.))
-
     async def test_driver_turn_checkbox_is_bound_and_uses_verified_readback(self):
         b=self.bridge
         b.pending_disarm=False

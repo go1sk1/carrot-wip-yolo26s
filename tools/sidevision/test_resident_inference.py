@@ -96,7 +96,7 @@ class CadenceTests(unittest.TestCase):
         self.assertEqual(detector.process.call_count,600)
 
     def test_no_unearned_gpu_work_on_expiry_before_start_or_after_sleep(self):
-        for age,delay in ((200.,0.),(190.,.010),(189.,.012)):
+        for age,delay in ((200.,0.),(191.,.010),(195.,.012)):
             now = [10.]
             detector = FakeDetector()
             def sleep(seconds):
@@ -124,40 +124,19 @@ class CadenceTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux abstract UNIX socket integration runs on Jetson')
 class WorkerTests(unittest.TestCase):
-    def test_negotiated_preparation_waits_for_exact_admission_without_drift(self):
-        now = [10.]
-        starts, waits = [], []
-        def sleep(seconds):
-            waits.append(seconds)
-            now[0] += seconds
-        detector = FakeDetector()
-        def process(frame,session,received,observation_ready):
-            starts.append(now[0])
-            result,jpeg = FakeDetector.process(detector,frame,session,received)
-            observation_ready(result)
-            return result,jpeg
-        detector.process = process
-        worker = resident.Worker(detector,'models',lambda:now[0],sleep)
-        viewer = resident.ResidentDetector(SimpleNamespace())
-        def request(h,body=b'',observation_callback=None):
-            return worker.handle(dict(protocol=resident.PROTOCOL,identity='models',**h),body,
-                                 lambda reply:observation_callback(reply['timing']))
-        viewer.request = request
-        viewer.refresh()
-        self.assertEqual(viewer.control_prepare_s,.012)
-        self.assertEqual(viewer.control_max_fps,10)
-        self.assertEqual(viewer.control_cadence['reason'],'fixed')
-        viewer.control_observations = True
-        timing = []
-        for i,delay in enumerate((.007,.003,.005,.002)):
-            stamp = 10+i*.1
-            now[0] = stamp+delay
-            viewer.process_early(resident.Pixels(bytes(768),16,16),'s1',stamp,timing.append)
-        self.assertEqual(len(waits),3)
-        for i,start in enumerate(starts):
-            self.assertAlmostEqual(start,10.007+i*.1)
-        self.assertAlmostEqual(timing[-1]['worker_cadence_wait_ms'],5.)
-        self.assertAlmostEqual(timing[-1]['worker_start_ms'],7.)
+    def test_control_never_waits_for_a_primary_window_or_starts_early(self):
+        now=[10.]
+        detector=FakeDetector()
+        detector.process=Mock(return_value=({},b'jpeg'))
+        worker=resident.Worker(detector,'models',lambda:now[0])
+        packet=dict(header(),control_observation=True,early_observation=True,control_prepare=True)
+        worker.handle(packet,bytes(768),Mock())
+        now[0]=10.095
+        with self.assertRaises(resident.GpuDeferred):worker.handle(packet,bytes(768),Mock())
+        self.assertEqual(detector.process.call_count,1)
+        now[0]=10.10
+        worker.handle(packet,bytes(768),Mock())
+        self.assertEqual(detector.process.call_count,2)
 
     def test_no_early_admission_for_legacy_inactive_stale_or_far_early_frames(self):
         detector = FakeDetector()
@@ -175,68 +154,14 @@ class WorkerTests(unittest.TestCase):
         sleep.assert_not_called()
         self.assertEqual(detector.calls,0)
 
-    def test_preparation_rechecks_clock_age_and_primary_before_inference(self):
-        for wakeup,available in ((10.001,True),(10.254,True),(10.009,False)):
-            detector = FakeDetector()
-            now = [10.]
-            def sleep(seconds):
-                now[0] = wakeup
-                detector.scheduler.available = lambda:available
-            worker = resident.Worker(detector,'models',lambda:now[0],sleep)
-            worker.next_frame = 10.008
-            frame = dict(header(),control_observation=True,early_observation=True,control_prepare=True)
-            with self.assertRaises(resident.GpuDeferred):
-                worker.handle(frame,bytes(768),Mock())
-            self.assertEqual(detector.calls,0)
-            self.assertEqual(worker.next_frame,10.008)
-
-    def test_legacy_or_unavailable_status_cannot_enable_early_transfer(self):
-        viewer = resident.ResidentDetector(SimpleNamespace())
-        status = dict(prepared=True,available=True,worker_pid=1,control_max_fps=10,early_observation_supported=True)
-        for change in ({},{'control_prepare_supported':1},{'control_prepare_supported':True,'control_max_fps':5},
-                       {'control_prepare_supported':True,'early_observation_supported':False}):
-            viewer.request = Mock(return_value=({**status,**change},b''))
+    def test_legacy_worker_cannot_grant_access_to_yolo(self):
+        viewer=resident.ResidentDetector(SimpleNamespace())
+        status=dict(prepared=True,available=True,worker_pid=1,control_max_fps=10,early_observation_supported=True)
+        for mode, expected in ((None,False),('old',False),(resident.MODE,True),(None,False)):
+            viewer.request=Mock(return_value=({**status,'mode':mode},b''))
             viewer.refresh()
-            self.assertEqual(viewer.control_prepare_s,0.)
-        viewer.control_prepare_s = .012
-        viewer.request = Mock(side_effect=OSError())
-        viewer.refresh()
-        self.assertEqual(viewer.control_prepare_s,0.)
-        self.assertEqual(viewer.control_max_fps,5)
-
-    def test_version_mismatch_preserves_legacy_preparation_and_rate(self):
-        viewer = resident.ResidentDetector(SimpleNamespace())
-        status = dict(prepared=True,available=True,worker_pid=1,control_max_fps=10,
-                      early_observation_supported=True,control_prepare_supported=True)
-        for version in (None,1,True,'bounded-12-v2','bounded-12-v1'):
-            viewer.request = Mock(return_value=(dict(status,adaptive_control=version),b''))
-            viewer.refresh()
-            self.assertEqual((viewer.control_max_fps,viewer.control_prepare_s),(10,.012))
-
-    def test_closed_primary_blocks_retries_and_no_old_negotiation_can_speed_up_starts(self):
-        now = [10.]
-        detector = FakeDetector()
-        detector.process = Mock(return_value=({}, b'jpg'))
-        worker = resident.Worker(detector,'models',lambda:now[0])
-        status,_=worker.handle(dict(header(),action='status'),b'')
-        self.assertNotIn('adaptive_control',status)
-        self.assertEqual(status['control_max_fps'],10)
-        detector.scheduler.available = lambda:False
-        def request():
-            frame = dict(header(now[0]),control_observation=True,early_observation=True,
-                         control_prepare=True,adaptive_control='bounded-12-v1')
-            return worker.handle(frame,bytes(768),Mock())
-        with self.assertRaises(resident.GpuDeferred):
-            request()
-        self.assertAlmostEqual(worker.next_frame,10.1)
-        detector.scheduler.available = lambda:True
-        now[0] = 10.05
-        with self.assertRaises(resident.GpuDeferred):
-            request()
-        detector.process.assert_not_called()
-        now[0] = 10.1
-        request()
-        self.assertAlmostEqual(worker.next_frame,10.2)
+            self.assertEqual(viewer.available(),expected)
+            self.assertEqual(viewer.cooperative_prepared,expected)
 
     def test_stale_future_busy_or_unprepared_never_infer(self):
         detector=FakeDetector();worker=resident.Worker(detector,'models',lambda:10)
@@ -417,7 +342,7 @@ class IntegrationTests(unittest.TestCase):
         obj.args=SimpleNamespace(endpoint='http://fixture',cooperative_schedule=Path('/fixture'),resident_socket=Path('/fixture.sock'))
         obj.gpu_admission=SimpleNamespace(update=lambda _:None)
         obj.offroad_since=None;obj.preparation_error=None;obj.prepare_attempts=0;obj.prepare_last_deferred=None
-        obj.offroad_observations=0;obj.started=time.monotonic();obj.state='driving_model_priority';obj.counts={};obj.reason='';obj.last_frame_at=None
+        obj.offroad_observations=0;obj.started=time.monotonic();obj.state='vision_waiting';obj.counts={};obj.reason='';obj.last_frame_at=None
         obj.detector=SimpleNamespace(cooperative_prepared=True,scheduler=SimpleNamespace(available=lambda:True,
             read_state=lambda:{'updated':time.monotonic(),'enabled':True}),refresh=Mock(),
             prepare_cooperative=Mock(side_effect=AssertionError('No cold GPU preparation')))
@@ -433,7 +358,7 @@ class IntegrationTests(unittest.TestCase):
         viewer.cooperative_prepared=True;viewer.last_status=time.monotonic();viewer.available_cached=True
         viewer.schedule_state={'updated':time.monotonic(),'enabled':True,'frames':123};viewer.worker_pid=55
         observer=SimpleNamespace(args=SimpleNamespace(cooperative_schedule=Path('/fixture'),resident_socket=Path('/fixture.sock')),
-            detector=viewer,state='driving_model_priority',preparation_error=None,reason='',started=time.monotonic(),counts={},last_frame_at=None)
+            detector=viewer,state='vision_waiting',preparation_error=None,reason='',started=time.monotonic(),counts={},last_frame_at=None)
         result=viewer_diagnostics.snapshot(observer)
         self.assertTrue(result['scheduler']['present']);self.assertEqual(result['scheduler']['frames'],123)
         self.assertEqual(result['resident']['worker_pid'],55)

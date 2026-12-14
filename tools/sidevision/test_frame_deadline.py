@@ -1,11 +1,10 @@
-"""CD210 reference and all supported model selections use one observer deadline."""
+"""Source identity and the original camera deadline on the dedicated worker."""
 import os
 import tempfile
 import unittest
 from types import SimpleNamespace
 
-from .driving_models import MODELS, identity
-from .gpu_schedule import PrimarySchedule, OptionalSchedule, GpuDeferred
+from .gpu_schedule import DedicatedVision, GpuDeferred
 from .resident_inference import Worker
 from .test_resident_inference import header, FakeDetector
 from .track_bridge import TrackBridge
@@ -30,96 +29,41 @@ class FrameTimeTests(unittest.TestCase):
         self.assertEqual(bridge.frame_age_floor('camera', None, 42., {}), 0.)
         self.assertEqual(bridge.frame_age_floor('camera', None, 42., {'camera_dispatch_ms':float('nan')}), 0.)
 
-    @unittest.skipIf(os.name == 'nt', 'POSIX priority lock')
-    def test_all_models_match_cd210_for_same_lease_and_drop_late_second_job(self):
-        # Synthetic primary releases at t+10 and t+95 ms. A camera already
-        # 110 ms old cannot finish that second job. The next frame is clean.
-        traces = {}
-        for key, (_, sha, _) in MODELS.items():
-            selected = identity(key, sha)['id']
-            with tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as directory:
-                now = [10.]
-                primary = PrimarySchedule(directory, lambda:now[0], identity=selected)
-                schedule = OptionalSchedule(directory, lambda:now[0], identity=selected)
-                try:
-                    detector = FakeDetector()
-                    detector.scheduler = schedule
-                    worker = Worker(detector, selected, lambda:now[0])
-                    calls = []
-                    primary.window.deadline = lambda t:t+.030
-                    primary.publish(True, now[0])
-                    def wait(left):
-                        now[0] += min(.001,left)
-                        if now[0] >= (10.010 if not calls else 10.095):
-                            primary.publish(False, now[0])
-                    schedule._wait_for_state = wait
-                    def first():
-                        calls.append('road')
-                        now[0] += .008
-                        primary.publish(True, now[0])
-                    def second():
-                        calls.append('detector')
-                        now[0] += .006
-                    def process(frame,session,received,observation_ready):
-                        schedule.run_first(first, .010, (second,.008,lambda:True))
-                        schedule.run(second, .008)
-                        result, jpeg = FakeDetector.process(detector,frame,session,received)
-                        observation_ready(result)
-                        return result,jpeg
-                    detector.process = process
-                    packet = dict(header(),identity=selected, control_observation=True, early_observation=True,
-                                  control_prepare=True, frame_age_floor_ms=110.)
-                    delivered = []
-                    with self.assertRaises(GpuDeferred):
-                        worker.handle(packet, bytes(16*16*3), delivered.append)
-                    self.assertEqual(calls,['road'])
-                    self.assertEqual(delivered, [])
-                    self.assertLessEqual(now[0],10.083)
-                    self.assertIsNone(schedule.frame_deadline)
-                    self.assertIsNone(worker.failed)
-                    # No debt carried forward to another image or camera.
-                    now[0] = 10.2
-                    primary.publish(False, now[0])
-                    worker.handle(dict(packet,received=now[0],session='new',frame_age_floor_ms=20.),
-                                  bytes(16*16*3),delivered.append)
-                    self.assertEqual(len(delivered),1)
-                    self.assertEqual(calls,['road','road','detector'])
-                    self.assertIsNone(schedule.frame_deadline)
-                    self.assertEqual(primary.timeouts,0)
-                    traces[selected] = (calls, now[0], len(schedule.records))
-                finally:
-                    schedule.close()
-                    os.close(primary.lock)
-        self.assertEqual(set(traces),set(MODELS))
-        for trace in traces.values():
-            self.assertEqual(trace,traces['cd210-research'])
+    def test_deadline_counts_both_engines_and_cannot_be_renewed_by_a_late_result(self):
+        with tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as directory:
+            now = [10.]
+            schedule = DedicatedVision(directory, lambda:now[0], identity='models')
+            schedule.available = lambda:True
+            detector = FakeDetector()
+            detector.scheduler = schedule
+            calls = []
+            def step(label,elapsed):
+                calls.append(label)
+                now[0] += elapsed
+            def process(*args,**kwargs):
+                schedule.run(lambda:step('road',.04))
+                schedule.run(lambda:step('detector',.055))
+                return {},b''
+            detector.process = process
+            worker = Worker(detector,'models',lambda:now[0])
+            def frame(age):
+                return worker.handle(dict(header(now[0]),control_observation=True,
+                                          early_observation=True,frame_age_floor_ms=age),bytes(768),self.fail)
+            with self.assertRaises(GpuDeferred):frame(110.)
+            self.assertEqual(calls,['road','detector'])
+            self.assertIsNone(schedule.frame_deadline)
+            self.assertIsNone(worker.failed)
+            now[0] += .02
+            self.assertEqual(frame(15.)[0]['result'],{})
+            self.assertEqual(calls,['road','detector']*2)
 
-    @unittest.skipIf(os.name == 'nt', 'POSIX priority lock')
-    def test_lock_recheck_and_reservation_before_first_engine(self):
-        with tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as tmp:
-            now = [12.]
-            primary = PrimarySchedule(tmp, lambda:now[0])
-            schedule = OptionalSchedule(tmp,lambda:now[0])
-            try:
-                primary.window.deadline = lambda t:t+.03
-                primary.publish(False, now[0])
-                schedule.frame_deadline = now[0]+.017
-                calls = []
-                with self.assertRaises(GpuDeferred):
-                    schedule.run_first(lambda:calls.append(0),.010,(lambda:calls.append(1),.008,lambda:True))
-                self.assertFalse(calls)
-                original = schedule.snapshot
-                def delayed():
-                    now[0] += .004
-                    return original()
-                schedule.snapshot = delayed
-                schedule.frame_deadline = now[0]+.015
-                with self.assertRaises(GpuDeferred):
-                    schedule.run(lambda:calls.append(2),.008)
-                self.assertFalse(calls)
-            finally:
-                schedule.close()
-                os.close(primary.lock)
+    def test_expired_before_first_engine_never_runs(self):
+        detector = FakeDetector()
+        worker = Worker(detector,'models',lambda:10.)
+        for age in (200.,220.,500.,501.,-1.,float('nan'),False):
+            with self.assertRaises(GpuDeferred):
+                worker.handle(dict(header(),control_observation=True,frame_age_floor_ms=age),bytes(768))
+        self.assertEqual(detector.calls,0)
 
     def test_comparison_never_blends_arms_or_camera_runs_or_assumes_full_history(self):
         bridge = TrackBridge('.', SimpleNamespace())
@@ -142,7 +86,6 @@ class FrameTimeTests(unittest.TestCase):
         from .resident_inference import ResidentDetector, Pixels
         proxy = ResidentDetector(SimpleNamespace())
         proxy.control_observations = True
-        proxy.control_prepare_s = .02
         proxy.control_max_fps = 10
         samples = []
         class Stop(Exception):

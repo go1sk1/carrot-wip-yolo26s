@@ -26,9 +26,8 @@ def schedule_probe(directory,identity,clock):
     # The caller supplies the observer's fixed runtime argument, not a URL parameter.
     try:
         if directory.is_symlink():raise ValueError('Linked runtime directory')
-        lock=directory/'sidevision-priority.lock'
-        result['lock_exists']=lock.is_file() and not lock.is_symlink()
-        raw=json.loads(read_bounded(directory/'sidevision-window.json'))
+        from .gpu_schedule import LINK
+        raw=json.loads(read_bounded(directory/LINK))
         if not isinstance(raw,dict):raise ValueError('Invalid schedule object')
         result['file_state']='readable'
         result['identity_matches']=raw.get('schedule_id')==identity

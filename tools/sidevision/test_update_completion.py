@@ -177,7 +177,7 @@ class CompletionTests(unittest.TestCase):
     def test_other_reboot_buttons_cannot_bypass_completion(self):
         from . import mobile_setup, model_switch
         with self.assertRaises(app.UpdateBlocked):mobile_setup.reboot(self.root,app)
-        with self.assertRaises(ValueError):model_switch.reboot(self.root,app,{},compatible=Mock())
+        self.assertFalse(hasattr(model_switch,'reboot'))
         self.power.assert_not_called()
 
     def test_reconnect_health_requires_new_inference_revision_as_well_as_viewer(self):

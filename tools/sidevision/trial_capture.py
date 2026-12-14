@@ -11,6 +11,7 @@ import math
 from pathlib import Path
 import time
 import aiohttp
+from .gpu_schedule import MODE
 from .driving_models import identity
 
 SCHEMA='sidevision-cd210-trial-v1'
@@ -38,6 +39,13 @@ def selected_model(model):
     if not isinstance(model,dict) or model.get('ok') is not True:return None
     library=model.get('library',{});link=model.get('jetlink',{})
     if not isinstance(library,dict) or not isinstance(link,dict):return None
+    if library.get('mode')==MODE:
+        if (library.get('effective')=='comma-internal' and library.get('local_running') is True
+                and link.get('fresh') is True and link.get('auxiliary_only') is True
+                and library.get('sha256')=='f73a9e535523d5e9acb9e642c64e33d631825dc8ba74123757d107cedd047bb5'):
+            return {'id':'comma-internal','name':'콤마 내장 주행 모델','sha256':library['sha256']}
+        return None
+    # Keep the identity of historical trial data without allowing any model load.
     models=library.get('models')
     if not isinstance(models,list) or len(models)>64:return None
     entries=[x for x in models if isinstance(x,dict) and x.get('id')==library.get('effective')]
