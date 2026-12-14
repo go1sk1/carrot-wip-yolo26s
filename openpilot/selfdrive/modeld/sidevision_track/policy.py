@@ -35,10 +35,11 @@ class VehicleTrack:
   last: VehiclePoint
   previous: VehiclePoint | None = None
   crossing_until: int = 0
+  earlier: tuple[VehiclePoint, ...] = ()
 
 
 def update_vehicle(old: VehicleTrack | None, point: VehiclePoint) -> tuple[VehicleTrack, bool]:
-  """Use three consecutive measurements. A moving model path alone is not a moving object."""
+  """Keep adjacent-frame rejection and use camera time for sustained motion."""
   if old is None:
     return VehicleTrack(point), False
   b, c = old.last, point
@@ -51,10 +52,33 @@ def update_vehicle(old: VehicleTrack | None, point: VehiclePoint) -> tuple[Vehic
   if abs(c.offset) > abs(b.offset)+.05 or c.x-b.x > 1. or b.offset*c.offset < 0:
     return VehicleTrack(c), False
   a = old.previous
-  approach = False
   if a is not None and c.x-a.x > .5:
     return VehicleTrack(c), False
-  if a is not None and a.offset*b.offset > 0 and b.offset*c.offset >= 0 and abs(a.offset) > 1.:
+
+  # The ordinary three-point check still catches fast entries. At 20 Hz a
+  # slower car can move less than 12 cm in two frames. Also test the original
+  # ~200 ms of camera motion, with a real measurement near its midpoint.
+  history = old.earlier + ((a,) if a is not None else ()) + (b,)
+  history = tuple(p for p in history[-4:] if c.stamp-p.stamp <= 220_000_000)
+  approach = False
+  if a is not None:
+    until, approach = _crossing(a, b, c, until)
+    if len(history) >= 3 and c.stamp-history[0].stamp >= 160_000_000 and until == old.crossing_until:
+      start = history[0]
+      mid = min(history[1:], key=lambda p: abs(2*p.stamp-start.stamp-c.stamp))
+      side = math.copysign(1., start.offset)
+      # Never bridge a reversal, change of side, or a receding target.
+      if (min(mid.stamp-start.stamp, c.stamp-mid.stamp) >= 70_000_000 and c.x-start.x <= .5
+          and all(abs(u.offset) >= abs(v.offset) and side*(u.y-v.y) >= 0.
+                  for u, v in zip(history, (*history[1:], c), strict=True))):
+        until, earlier_approach = _crossing(start, mid, c, until)
+        approach |= earlier_approach
+  return VehicleTrack(c, b, until, history[:-1]), approach
+
+
+def _crossing(a: VehiclePoint, b: VehiclePoint, c: VehiclePoint, until: int) -> tuple[int, bool]:
+  approach = False
+  if a.offset*b.offset > 0 and b.offset*c.offset >= 0 and abs(a.offset) > 1.:
     dt1, dt2 = (b.stamp-a.stamp)*1e-9, (c.stamp-b.stamp)*1e-9
     d1, d2 = abs(a.offset)-abs(b.offset), abs(b.offset)-abs(c.offset)
     # Require sustained inward movement in both path-relative and calibrated
@@ -69,7 +93,7 @@ def update_vehicle(old: VehicleTrack | None, point: VehiclePoint) -> tuple[Vehic
         # A short projection can only trim positive acceleration. It may not
         # request braking or arm the 600 ms confirmed-entry window.
         approach = True
-  return VehicleTrack(c, b, until), approach
+  return until, approach
 
 
 def validate_detections(detections, geometry):

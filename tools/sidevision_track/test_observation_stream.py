@@ -241,6 +241,7 @@ def test_isolated_listener_and_http_share_one_ordered_mailbox(setup, monkeypatch
           break
         await asyncio.sleep(.01)
       assert status['observation_stream'] == feature.OBSERVATION_STREAM
+      assert status['observation_max_fps'] == 20
       async with session.ws_connect(f'http://127.0.0.1:{port}'+PATH, headers=headers(arm)) as ws:
         await ws.send_bytes(json.dumps(raw_packet(1, BASE)).encode())
         assert (await ws.receive_json())['accepted']

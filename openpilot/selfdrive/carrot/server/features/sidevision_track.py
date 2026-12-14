@@ -475,6 +475,7 @@ def status_snapshot(ingress, device, route):
   if getattr(ingress, 'usb_listening', False):
     result['observation_stream'] = OBSERVATION_STREAM
     result['input_timing_version'] = 1
+    result['observation_max_fps'] = 20  # Camera-time cut-in and steering evidence.
   result['last_delivery'] = getattr(ingress, 'last_delivery', None)
   result['application'] = (getattr(ingress, 'application', None) or ApplicationCache()).snapshot(now_ns)
   if isinstance(getattr(ingress, 'application', None), ApplicationCache):

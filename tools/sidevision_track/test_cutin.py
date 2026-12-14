@@ -169,3 +169,36 @@ def test_no_self_steering_in_laneless_cutin(setup):
     track, _, _ = observe(setup, i*100, 2.5-.2*i, curve=.006, lane=False)
   assert track.longitudinalActive and not track.lateralActive
   assert track.curvatureDelta == 0.
+
+
+@pytest.mark.parametrize('side', [-1, 1])
+@pytest.mark.parametrize('step,velocity,first', [
+  (100, .8, 200), (50, .8, 200), (100, 1.4, 200), (50, 1.4, 100),
+  (50, .45, None), (100, .45, None),
+])
+def test_cutin_by_camera_time_through_mailbox(setup, side, step, velocity, first):
+  found = []
+  for ms in range(0, 501, step):
+    y = side * (2.4 - velocity * ms / 1000.)
+    track, _, _ = observe(setup, ms, y)
+    if track.longitudinalActive:
+      assert track.reason == 'confirmed_cutin' and track.accelerationLimit == -MAX_DECEL
+      found.append(ms)
+  assert next(iter(found), None) == first
+
+
+@pytest.mark.parametrize('times', [(0, 49, 101, 151, 201), (0, 50, 100, 200), (0, 100, 150, 200)])
+def test_cutin_survives_jitter_and_rate_changes(setup, times):
+  for ms in times:
+    track, _, _ = observe(setup, ms, 2.4-.8*ms/1000.)
+  assert track.reason == 'confirmed_cutin'
+
+
+@pytest.mark.parametrize('ys', [
+  [2.4, 2.36, 2.37, 2.32, 2.27],
+  [2.4, 2.36, None, 2.28, 2.24],
+  [2.4, 2.36, 2.32, 2.4, 2.24],
+])
+def test_no_longer_window_across_reversal_or_missing_target(setup, ys):
+  for i, y in enumerate(ys):
+    assert not observe(setup, i*50, y)[0].longitudinalActive
