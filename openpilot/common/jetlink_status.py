@@ -141,6 +141,12 @@ def diagnostics():
   result = {'label': host_label(saved.get('peer'), saved.get('transport', 'usb')), 'state': link.get('state', 'disconnected'),
             'severity': 'unknown', 'reason': preparation_text(link, model), 'addresses': [], 'temp_c': None,
             'active': bool(model.get('active')), 'fresh': False}
+  if link.get('state') in ('auxiliary', 'incompatible'):
+    result['active'] = False
+    result['auxiliary_only'] = link['state'] == 'auxiliary'
+    if not result['auxiliary_only']:
+      result.update(reason='젯슨 분산 처리 업데이트 필요', severity='warning')
+      return result
   preparation = link.get('preparation') or {}
   if link.get('state') == 'loading' and preparation.get('stage') in ('waiting', 'resident-wait'):
     result['reason'] = (result['reason'] + ' · ' + str(preparation.get('message') or '')[:160]).rstrip(' ·')
@@ -205,10 +211,14 @@ def badge():
       return None
     if health['severity'] == 'error':
       return f'{label} ERROR', 'error'
+    if health['state'] == 'incompatible':
+      return 'jetSON UPDATE', 'loading'
     if health['severity'] == 'warning':
       return f'{label} HOT', 'loading'
     if label == 'jetSON' and link.get('state') == 'ready' and (not health['fresh'] or health['severity'] == 'unknown'):
       return f'{label} DATA?', 'loading'
+  if link.get('state') == 'auxiliary':
+    return ('jetSON YOLO', 'ready') if health and health['fresh'] else ('jetSON DATA?', 'loading')
   if model.get('active'):
     return (f'{label} 사용 중' if label == 'jetSON' else label), 'active'
   progress = preparation_text(link, model)

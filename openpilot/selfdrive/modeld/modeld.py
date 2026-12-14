@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 import os
-os.environ['GMMU'] = '0' # for usbgpu fast loading, noop for qcom
 from tinygrad.tensor import Tensor
 import time
-import threading
 import numpy as np
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import car, log
@@ -11,7 +9,6 @@ from openpilot.cereal.messaging import PubMaster, SubMaster
 from msgq.visionipc import VisionIpcClient, VisionStreamType, VisionBuf
 from opendbc.car.car_helpers import get_demo_car_params
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.modeld.egpu_events import log_event
 from openpilot.common.runtime_diagnostics import RuntimeDiagnostics
 from openpilot.common.params import Params
 from openpilot.common.stopping_params import get_stopping_speed
@@ -33,9 +30,8 @@ from openpilot.selfdrive.modeld.camera_gap import CameraGapTrace
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.navigation.map_client import MapInput
 from openpilot.selfdrive.modeld.signal_shadow import ShadowClient
-from openpilot.selfdrive.modeld.helpers import (get_tg_input_devices, load_oob, modeld_pkl_path,
-                                                refresh_usbgpu_device_cache, select_vision_streams, usbgpu_compiled_path,
-                                                usbgpu_pcie_not_ready, usbgpu_present, wait_for_usbgpu_present)
+from openpilot.selfdrive.modeld.helpers import get_tg_input_devices, load_oob, modeld_pkl_path, select_vision_streams
+from openpilot.common.sidevision_split import report_local_output
 
 PROCESS_NAME = "openpilot.selfdrive.modeld.modeld"
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
@@ -44,34 +40,6 @@ SIMULATION = os.getenv('SIMULATION') == '1'
 LAT_SMOOTH_SECONDS = 0.0
 LONG_SMOOTH_SECONDS = 0.3
 MIN_LAT_CONTROL_SPEED = 0.3
-USBGPU_MODEL_LOAD_TIMEOUT = 120
-USBGPU_DISCOVERY_GRACE_SECONDS = 5.0
-USBGPU_DISCOVERY_POLL_INTERVAL = 0.1
-USBGPU_INIT_ATTEMPTS = 6
-USBGPU_PRECOMPILED_INIT_ATTEMPTS = 2
-USBGPU_INIT_RETRY_INTERVAL = 2.0
-USBGPU_TMUX_ERROR_REASON = "egpu_error"
-
-
-def queue_usbgpu_error_tmux(params: Params, context: str) -> bool:
-  """Request one tmux capture without replacing another pending diagnostic."""
-  try:
-    pending_reason = params.get("CarrotException")
-    if isinstance(pending_reason, bytes):
-      pending_reason = pending_reason.decode("utf-8", errors="ignore")
-    if pending_reason in (None, ""):
-      params.put("CarrotException", USBGPU_TMUX_ERROR_REASON)
-      cloudlog.warning(f"queued {USBGPU_TMUX_ERROR_REASON} tmux capture: {context}")
-      return True
-    if pending_reason == USBGPU_TMUX_ERROR_REASON:
-      return True
-    cloudlog.warning(
-      f"did not replace pending CarrotException={pending_reason!r} with "
-      f"{USBGPU_TMUX_ERROR_REASON}: {context}"
-    )
-  except Exception:
-    cloudlog.exception(f"failed to queue {USBGPU_TMUX_ERROR_REASON} tmux capture: {context}")
-  return False
 
 
 def get_lat_smooth_seconds_dynamic(model_output: dict[str, np.ndarray],
@@ -156,15 +124,6 @@ class ModelState:
     parsed_model_outputs = {k: model_outputs[np.newaxis, v] for k,v in output_slices.items()}
     return parsed_model_outputs
 
-  def reset(self):
-    # Returning from a recovered external model must not reuse old local history.
-    self.prev_desire[:] = 0
-    for array in self.npy.values():
-      array[:] = 0
-    for name, tensor in self.input_queues.items():
-      if name.endswith('_q'):
-        tensor._buffer().copyin(memoryview(bytearray(tensor.numel() * tensor.dtype.itemsize)))
-
   def run(self, bufs: dict[str, VisionBuf], transforms: dict[str, np.ndarray],
           inputs: dict[str, np.ndarray], prepare_only: bool) -> dict[str, np.ndarray] | None:
     for key in bufs.keys():
@@ -234,30 +193,9 @@ def main(demo=False):
   cloudlog.warning("modeld init")
 
   params = Params()
-  usbgpu_pkl_path = usbgpu_compiled_path()
-  _compiled = usbgpu_pkl_path is not None
-  _hardware_seen = params.get_bool("UsbGpuHardwareSeen")
-  _present = usbgpu_present()
-  if not _present and _compiled and _hardware_seen:
-    cloudlog.warning(
-      f"eGPU USB not present at modeld start; waiting up to {USBGPU_DISCOVERY_GRACE_SECONDS:.1f}s for SuperSpeed enumeration"
-    )
-    _present = wait_for_usbgpu_present(USBGPU_DISCOVERY_GRACE_SECONDS, USBGPU_DISCOVERY_POLL_INTERVAL)
-    if _present:
-      cloudlog.warning("eGPU USB enumerated during startup grace period")
-    else:
-      cloudlog.warning("eGPU USB still absent after startup grace period; using internal model")
-  _startup_failed = params.get_bool("UsbGpuStartupFailed")
-  USBGPU = _present and _compiled and not _startup_failed
-  cloudlog.warning(f"usbgpu present: {_present}, compiled: {_compiled}, startup_failed: {_startup_failed}, requested: {USBGPU}")
-  params.put_bool("UsbGpuPresent", _present)
-  if _present or _compiled:
-    params.put_bool("UsbGpuHardwareSeen", True)
-  params.put_bool("UsbGpuCompiled", _compiled)
-  params.put_bool("UsbGpuLoading", USBGPU)
-  params.put_bool("UsbGpuActive", False)
-  if _present and (not _compiled or _startup_failed):
-    queue_usbgpu_error_tmux(params, "USB present but eGPU model unavailable at startup")
+  # This branch has one driving backend. USB belongs to the auxiliary feed.
+  for flag in ("UsbGpuPresent", "UsbGpuCompiled", "UsbGpuLoading", "UsbGpuActive"):
+    params.put_bool(flag, False)
   use_wide_camera = bool(params.get("UseWideCamera", return_default=True))
 
   config_realtime_process(7, 54)
@@ -291,94 +229,8 @@ def main(demo=False):
 
   st = time.monotonic()
   cloudlog.warning("loading model")
-  model = None
-  usbgpu_model_loaded = False
-  if USBGPU:
-    usbgpu_model = None
-    precompiled = usbgpu_pkl_path.name == 'model.pkl' and (usbgpu_pkl_path.parent / 'installed.json').is_file()
-    # Repeatedly reloading the same large PKL cannot repair a persistently down
-    # PCIe link. One retry allows delayed readiness, then start the internal model.
-    init_attempts = USBGPU_PRECOMPILED_INIT_ATTEMPTS if precompiled else USBGPU_INIT_ATTEMPTS
-
-    def load_usbgpu_model():
-      nonlocal usbgpu_model
-      for attempt in range(1, init_attempts + 1):
-        try:
-          if precompiled:
-            from openpilot.selfdrive.modeld.precompiled_runner import PrecompiledModelState
-            usbgpu_model = PrecompiledModelState(vipc_client_main.width, vipc_client_main.height, usbgpu_pkl_path)
-          else:
-            usbgpu_model = ModelState(vipc_client_main.width, vipc_client_main.height, True, usbgpu_pkl_path)
-          return
-        except Exception as exc:
-          if usbgpu_pcie_not_ready(exc) and attempt < init_attempts:
-            cloudlog.warning(f"eGPU PCIe link not ready; retrying ({attempt}/{init_attempts}): {exc!r}")
-            time.sleep(USBGPU_INIT_RETRY_INTERVAL)
-            refresh_usbgpu_device_cache()
-            continue
-          cloudlog.exception("eGPU model load failed")
-          queue_usbgpu_error_tmux(params, "model load failed")
-          return
-
-    loader = threading.Thread(target=load_usbgpu_model, name="usbgpu-model-loader", daemon=True)
-    loader.start()
-    loader.join(USBGPU_MODEL_LOAD_TIMEOUT)
-    if loader.is_alive():
-      cloudlog.error(f"eGPU model load timed out after {USBGPU_MODEL_LOAD_TIMEOUT}s")
-      queue_usbgpu_error_tmux(params, "model load timed out")
-      params.put_bool("UsbGpuStartupFailed", True)
-      params.put_bool("UsbGpuLoading", False)
-      # A Python thread cannot be stopped safely. Terminate modeld so the
-      # process restart releases every tinygrad/libusb resource, then use the
-      # internal model for the rest of this ignition cycle.
-      raise RuntimeError("eGPU model loader did not terminate")
-    model = usbgpu_model
-    if model is None:
-      params.put_bool("UsbGpuStartupFailed", True)
-    usbgpu_model_loaded = model is not None
-    params.put_bool("UsbGpuActive", usbgpu_model_loaded)
-
-  # Keep the internal-GPU model ready so a USB disconnect or runtime error does
-  # not take modeld down while driving.
-  phase_start = time.monotonic()
-  # A standby model must not spawn a separate experimental ONNX observer that
-  # receives no live samples. Keep standby inference/warmup and fallback intact;
-  # optional comparison remains available when internal inference starts active.
-  small_model = ModelState(vipc_client_main.width, vipc_client_main.height, False,
-                           enable_shadow=not usbgpu_model_loaded) if model is None or USBGPU else None
-  if usbgpu_model_loaded:
-    from openpilot.selfdrive.modeld.internal_model_warmup import warm_internal_model_from_camera
-    warm_internal_model_from_camera(small_model, vipc_client_main)
-  cloudlog.warning("model startup internal model: %.3fs, loaded=%s", time.monotonic() - phase_start, small_model is not None)
-  if model is None:
-    model = small_model
-  # Keep the existing eGPU selection unchanged. A separate USB owner handles
-  # external computers and late server startup through the selected Jetlink model.
-  if not USBGPU and os.path.isfile('/AGNOS'):
-    phase_start = time.monotonic()
-    adapter_ready = False
-    try:
-      from openpilot.selfdrive.modeld.jetlink.model import JoiningModel
-      model = JoiningModel(model, vipc_client_main.width, vipc_client_main.height)
-      adapter_ready = True
-    except Exception:
-      cloudlog.exception('Jetlink camera adapter unavailable; retaining internal model')
-    cloudlog.warning("model startup Jetlink wrapper: %.3fs, created=%s", time.monotonic() - phase_start, adapter_ready)
-  # Loading is not complete until the first model result is published. The
-  # first eGPU execution can spend several seconds initializing queues/kernels
-  # after the PKL has loaded; clearing this here causes a false commIssue while
-  # modelV2 and its downstream services are still waiting for their first data.
-  usbgpu_startup_pending = usbgpu_model_loaded
-  egpu_recovery = None
-  internal_needs_reset = False
-  if usbgpu_model_loaded and precompiled:
-    from openpilot.selfdrive.modeld.egpu_recovery import EgpuRecovery
-    try:
-      egpu_recovery = EgpuRecovery(usbgpu_pkl_path, vipc_client_main.width, vipc_client_main.height)
-    except Exception:
-      cloudlog.exception('eGPU background recovery unavailable')
-  if not usbgpu_startup_pending:
-    params.put_bool("UsbGpuLoading", False)
+  model = ModelState(vipc_client_main.width, vipc_client_main.height, False)
+  next_report = 0.
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
 
   # messaging
@@ -412,7 +264,6 @@ def main(demo=False):
 
   # TODO this needs more thought, use .2s extra for now to estimate other delays
   # TODO Move smooth seconds to action function
-  lat_delay = CP.steerActuatorDelay + .2 + LAT_SMOOTH_SECONDS
   long_delay = CP.longitudinalActuatorDelay + LONG_SMOOTH_SECONDS
   prev_action = log.ModelDataV2.Action()
   from openpilot.selfdrive.modeld.sidevision_replay import ReplayHook
@@ -450,13 +301,6 @@ def main(demo=False):
       long_delay = params.get_float("LongActuatorDelay")*0.01
       vEgoStopping = get_stopping_speed(params)
       camera_yaw_trim_deg = params.get_float("CameraYawTrimDeg") * 0.01
-      # eGPU power follows ignition on the vehicle. Keep UI state current when
-      # the shared USB hub is connected or removed after modeld starts.
-      usbgpu_present_now = usbgpu_present()
-      params.put_bool_nonblocking("UsbGpuPresent", usbgpu_present_now)
-      if usbgpu_present_now:
-        params.put_bool_nonblocking("UsbGpuHardwareSeen", True)
-      params.put_bool_nonblocking("UsbGpuCompiled", usbgpu_compiled_path() is not None)
 
     camera_receive_start = time.monotonic()
     frames = camera_gap.receive(vipc_client_main, vipc_client_extra if use_extra_client else None)
@@ -467,8 +311,6 @@ def main(demo=False):
 
     camera_ready = time.monotonic()
     sm.update(0)
-    if hasattr(model, 'update'):
-      model.update(sm, meta_main)
     desire = DH.desire
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["roadCameraState"].frameId
@@ -527,36 +369,7 @@ def main(demo=False):
     mt1 = time.perf_counter()
     camera_age_at_run_ms = (inference_started - meta_main.timestamp_eof * 1e-9) * 1000
     inference_cpu_start = time.thread_time()
-    try:
-      model_output = model.run(bufs, transforms, inputs, prepare_only)
-    except Exception as exc:
-      if not params.get_bool("UsbGpuActive") or small_model is None:
-        raise
-      cloudlog.exception("eGPU model failed, falling back to internal GPU")
-      queue_usbgpu_error_tmux(params, "runtime model execution failed")
-      params.put_bool("UsbGpuActive", False)
-      params.put_bool("UsbGpuStartupFailed", True)
-      params.put_bool("UsbGpuLoading", False)
-      usbgpu_startup_pending = False
-      model = small_model
-      if internal_needs_reset:
-        model.reset()
-        internal_needs_reset = False
-      if egpu_recovery is not None:
-        try:
-          egpu_recovery.failed(exc)
-        except Exception:
-          cloudlog.exception('eGPU recovery could not be armed')
-          egpu_recovery = None
-      else:
-        log_event('retry_stopped', reason='background recovery unavailable', retry=False, active_model='internal')
-      run_count = 0
-      # The failed USB wait can outlive this camera buffer by a second. Receive
-      # a fresh synchronized pair before running/publishing the internal model.
-      # Account for the consumed failed frame; the next frame still performs
-      # the ordinary dropped-frame catch-up when required.
-      last_vipc_frame_id = meta_main.frame_id
-      continue
+    model_output = model.run(bufs, transforms, inputs, prepare_only)
     mt2 = time.perf_counter()
     post_cpu_start = time.thread_time()
     inference_cpu_ms = (post_cpu_start - inference_cpu_start) * 1000
@@ -697,37 +510,10 @@ def main(demo=False):
                          maneuver=(sidevision_start-message_done)*1000, maneuver_cpu=(decision_cpu-message_cpu)*1000,
                          sidevision_cpu=(publish_cpu-decision_cpu)*1000, publish=(published-decision_done)*1000,
                          publish_cpu=(done_cpu-publish_cpu)*1000)
-      if usbgpu_startup_pending:
-        # Clear only after all first-frame outputs are on the bus so selfdrived
-        # cannot observe "ready" before modelV2 and its dependants can run.
-        params.put_bool("UsbGpuLoading", False)
-        usbgpu_startup_pending = False
-        cloudlog.warning("eGPU first model output published; startup complete")
-        log_event('live_output_resumed', frame_id=meta_main.frame_id, active_model='eGPU')
+      if not SIMULATION and loop_start >= next_report and modelv2_send.valid:
+        report_local_output(meta_main.frame_id, meta_main.timestamp_eof)
+        next_report = loop_start + 1.
     last_vipc_frame_id = meta_main.frame_id
-    if egpu_recovery is not None and model is small_model:
-      try:
-        # Observe actual publication and full post-camera work, not just a
-        # successful GPU call. Recovery never supplies a substitute prediction.
-        now = time.monotonic()
-        healthy_output = (model_output is not None and modelv2_send.valid and
-                          0 <= now - meta_main.timestamp_eof * 1e-9 < .15)
-        egpu_recovery.observe(healthy_output, now - camera_ready, vipc_dropped_frames)
-        recovered = egpu_recovery.tick(sm, params.get_bool('UsbGpuPresent'))
-        if recovered is not None:
-          model = recovered
-          internal_needs_reset = True
-          params.put_bool('UsbGpuStartupFailed', False)
-          params.put_bool('UsbGpuActive', True)
-          params.put_bool('UsbGpuLoading', True)
-          usbgpu_startup_pending = True
-          run_count = 0
-          cloudlog.warning('eGPU recovered; selected at the Jetlink transition gate')
-      except Exception:
-        cloudlog.exception('eGPU recovery disabled; retaining internal model')
-        if egpu_recovery.task is not None:
-          egpu_recovery.task.cancel.set()
-        egpu_recovery = None
     camera_gap.record(meta_main.frame_id, vipc_dropped_frames, inference_backend,
                       before_receive=(camera_receive_start - loop_start) * 1000,
                       camera_wait=(camera_ready - loop_start) * 1000,

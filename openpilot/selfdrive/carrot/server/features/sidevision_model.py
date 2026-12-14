@@ -1,13 +1,12 @@
-"""Private USB model selection, with an independent comma-side vehicle gate."""
+"""Read-only USB status of local driving and the auxiliary connection."""
 import asyncio
-import json
 import re
 import time
 
 from aiohttp import web
 from openpilot.common import big_model_catalog as catalog
 from openpilot.selfdrive.modeld.model_switch import ERRORS, vehicle_facts
-from openpilot.selfdrive.modeld.sidevision_track.session import Sessions
+from openpilot.common.sidevision_split import library
 from .sidevision_maintenance import poll_snapshot
 from .sidevision_track import is_usb_peer
 
@@ -36,7 +35,7 @@ async def read_facts(request):
 
 
 def fresh_facts(facts):
-  # Re-age after waiting for the model-library lock, before any durable write.
+  # Check the vehicle sample again after awaiting the broker.
   stamp = facts.get('source_now_ns')
   if type(stamp) is not int or not 0 <= time.monotonic_ns()-stamp < 250_000_000:
     raise ValueError('fresh_vehicle_state_required')
@@ -52,52 +51,16 @@ async def admission(request):
   return fresh_facts(await read_facts(request))
 
 
-def selection():
-  return {'boot_id': catalog.boot_id(), 'effective': catalog.effective_id(), 'selected': catalog.preferences()['selected']}
-
-
-def expect(packet):
-  current = selection()
-  if packet['boot_id'] != current['boot_id'] or packet['selected'] != current['selected']:
-    raise ValueError('model_selection_changed')
-
-
-def disarm(app):
-  ingress = app.get('sidevision_track_ingress')
-  if ingress is not None:
-    Sessions(ingress).disarm()
-
-
-async def select_guarded(request, key, expected=None):
-  # Shared with the existing Carrot Web picker, so it cannot bypass this gate.
-  async with request.app['sidevision_model_lock']:
-    if request.app['sidevision_model_reboot']:
-      raise ValueError('reboot_in_progress')
-    facts = await read_facts(request)
-    # No awaited work between the fresh gate, compare-and-set and session reset.
-    with catalog.library_lock():
-      fresh_facts(facts)
-      if expected is not None:
-        expect(expected)
-      disarm(request.app)
-      catalog.select(key)
-
-
 async def status(request):
   private_usb(request)
   nonce = request.query.get('nonce', '')
   if not re.fullmatch('[0-9a-f]{32}', nonce) or len(request.query) != 1:
     raise web.HTTPBadRequest(text='Fresh nonce required')
-  result = {'protocol': PROTOCOL, 'nonce': nonce, 'ok': True, **selection(), 'eligible': False}
   from openpilot.common.jetlink_status import diagnostics
-  result['jetlink'] = diagnostics()
-  result['models'] = [{'id': key, 'name': row['name'], 'noo': catalog.noo(key),
-                       'sha256': catalog.model_spec(key)['sha256'], 'bytes': catalog.model_spec(key)['nbytes']}
-                      for key, row in catalog.available().items()]
+  result = {'protocol': PROTOCOL, 'nonce': nonce, 'ok': True, 'boot_id': catalog.boot_id(),
+            **library(), 'jetlink': diagnostics(), 'eligible': False, 'read_only': True}
   try:
     result['vehicle_mode'] = await admission(request)
-    if request.app['sidevision_model_reboot']:
-      raise ValueError('reboot_in_progress')
     result['eligible'] = True
   except ValueError as error:
     result.update(error_code=str(error), reason=ERRORS.get(str(error), ERRORS['fresh_vehicle_state_required']))
@@ -106,51 +69,10 @@ async def status(request):
 
 async def command(request):
   private_usb(request)
-  if request.content_type != 'application/json':
-    raise web.HTTPBadRequest(text='JSON required')
-  packet = {}
-  try:
-    async def read():
-      raw = bytearray()
-      async for block in request.content.iter_chunked(1024):
-        raw.extend(block)
-        if len(raw) > 2048:
-          raise ValueError('invalid_command')
-      return json.loads(raw)
-    packet = await asyncio.wait_for(read(), .5)
-    if (not isinstance(packet, dict) or set(packet) != {'schema', 'nonce', 'action', 'model', 'boot_id', 'selected'}
-        or type(packet['schema']) is not int or packet['schema'] != 1
-        or not isinstance(packet['nonce'], str) or not re.fullmatch('[0-9a-f]{32}', packet['nonce'])
-        or packet['action'] not in ('select', 'reboot') or not isinstance(packet['model'], str)
-        or packet['model'] not in catalog.available()):
-      raise ValueError('invalid_command')
-    if packet['action'] == 'select':
-      await select_guarded(request, packet['model'], packet)
-    else:
-      async with request.app['sidevision_model_lock']:
-        if request.app['sidevision_model_reboot']:
-          raise ValueError('reboot_in_progress')
-        facts = await read_facts(request)
-        with catalog.library_lock():
-          fresh_facts(facts)
-          expect(packet)
-          if packet['model'] != packet['selected']:
-            raise ValueError('model_selection_changed')
-          disarm(request.app)
-          from openpilot.common.params import Params
-          Params().put_bool('DoReboot', True)
-          request.app['sidevision_model_reboot'] = True
-    return web.json_response({'protocol': PROTOCOL, 'nonce': packet['nonce'], 'ok': True,
-                              'action': packet['action'], **selection()}, headers={'Cache-Control': 'no-store'})
-  except (TimeoutError, OSError, ValueError, KeyError, TypeError) as error:
-    code = str(error) if str(error) in ERRORS else 'invalid_command'
-    return web.json_response({'protocol': PROTOCOL, 'nonce': packet.get('nonce') if isinstance(packet, dict) else None,
-                              'ok': False, 'error_code': code, 'error': ERRORS.get(code, '모델 변경 요청을 처리하지 못했습니다.')},
-                             status=409, headers={'Cache-Control': 'no-store'})
+  return web.json_response({'ok': False, 'error_code': 'local_only',
+                            'error': '분산 처리에서는 콤마 내장 주행 모델만 사용합니다.'}, status=409)
 
 
 def register(app):
-  app['sidevision_model_lock'] = asyncio.Lock()
-  app['sidevision_model_reboot'] = False
   app.router.add_get('/api/sidevision/model', status)
   app.router.add_post('/api/sidevision/model', command)

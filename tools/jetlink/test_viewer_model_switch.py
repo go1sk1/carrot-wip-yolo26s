@@ -7,10 +7,11 @@ import os
 import sys
 import subprocess
 import tempfile
+from pathlib import Path
 import time
 from types import ModuleType, SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -133,6 +134,40 @@ with (c.storage()/'.library.lock').open('a') as f:
         self.assertEqual(manifest['model']['sha256'], spec.sha256)
 
 
+class LocalDrivingTests(unittest.TestCase):
+  def test_builtin_source_and_heartbeat_must_be_current(self):
+    from openpilot.common import sidevision_split as split
+    import hashlib
+    model_file = C.ROOT/'openpilot/selfdrive/modeld/models/driving_supercombo.onnx'
+    if model_file.stat().st_size > 1024:  # Actions checkout may only have the LFS pointer.
+      self.assertEqual(hashlib.sha256(model_file.read_bytes()).hexdigest(),split.MODEL_SHA256)
+    with tempfile.TemporaryDirectory() as tmp, patch.object(split,'STATUS',Path(tmp)/'drive.json'):
+      self.assertFalse(split.local_running())
+      split.report_local_output(101, time.monotonic_ns())
+      self.assertTrue(split.library()['local_running'])
+      self.assertEqual(split.library()['effective'],'comma-internal')
+      self.assertNotIn('models',split.library())
+      split.report_local_output(102,time.monotonic_ns()-3_000_000_000)
+      self.assertFalse(split.local_running())
+      split.STATUS.write_text('invalid')
+      self.assertFalse(split.local_running())
+
+  def test_usb_status_requires_both_endpoints_and_no_engine(self):
+    from openpilot.selfdrive.modeld.jetlink import daemon
+    from openpilot.common.sidevision_split import MODE
+    params=Mock()
+    with patch.dict(sys.modules,{'openpilot.common.params':SimpleNamespace(Params=lambda:params)}):
+      for state,expected in (({'sidevision_mode':MODE,'loaded':None},'auxiliary'),
+                             ({'sidevision_mode':MODE,'loaded':'legacy'},'incompatible'),({},'incompatible')):
+        client=Mock(spec=['state','last_state'])
+        client.state.return_value=state
+        with patch.object(daemon,'host_attached',side_effect=[True,False]), patch.object(daemon,'publish') as publish, \
+             patch.object(daemon,'display_publisher',return_value=None), patch('blink_protocol.Sender',return_value=SimpleNamespace(enabled=False,close=lambda:None)):
+          daemon.serve_auxiliary(client,{'sidevision_mode':MODE},None)
+          self.assertEqual(publish.call_args.args[0],expected)
+          client.state.assert_called_once_with()
+
+
 class ApiTests(unittest.IsolatedAsyncioTestCase):
   async def asyncSetUp(self):
     self.temp = tempfile.TemporaryDirectory()
@@ -158,46 +193,33 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
     value = dict(schema=1, nonce='a'*32, action=action, model=model, boot_id='boot-a', selected=C.preferences()['selected'])
     return await self.client.post('/api/sidevision/model', json={**value, **changes})
 
-  async def test_selection_does_not_hot_swap_and_reboot_is_explicit(self):
-    self.assertEqual((await self.post()).status, 200)
-    self.assertEqual(C.effective_id(), 'cd210-research'); self.assertEqual(self.writes, [])
-    self.assertEqual((await self.post('reboot')).status, 200)
-    self.assertEqual(self.writes, [('DoReboot', True)])
-    self.assertEqual((await self.post('reboot')).status, 409)
-    self.assertEqual((await self.post(model='cd210-research')).status, 409)
-
-  async def test_motion_between_selection_and_reboot_aborts(self):
-    await self.post()
-    self.vehicle['services']['carState']['values']['vEgo'] = 2.
-    self.assertEqual((await self.post('reboot')).status, 409)
-    self.assertEqual((await self.post(model='flip-flop')).status, 409)
-    self.assertEqual(C.preferences()['selected'], 'n16'); self.assertEqual(self.writes, [])
-
-  async def test_http_saved_choice_is_loaded_on_next_boot_for_every_model(self):
-    for key in C.available():
-      response = await self.post(model=key)
-      self.assertEqual(response.status, 200)
-      self.assertEqual((await response.json())['selected'], key)
-      with patch.object(C, 'boot_id', return_value='next-'+key):
-        self.assertEqual(C.freeze_boot(), key)
-        result = await (await self.client.get('/api/sidevision/model?nonce='+'b'*32)).json()
-        self.assertEqual(result['selected'], key)
-        self.assertEqual(result['effective'], key)
-
-  async def test_changed_boot_selection_and_bad_schema_are_rejected(self):
-    for changes in ({'boot_id': 'old'}, {'selected': 'old'}, {'schema': True}, {'model': 'md-v3'}, {'nonce': 'bad'}, {'force': True}):
-      self.assertEqual((await self.post(**changes)).status, 409)
+  async def test_remote_selection_and_reboot_retired_including_offroad(self):
+    for vehicle in (facts(), {'device': {'is_offroad': True, 'is_onroad': False}}, {}):
+      self.vehicle = vehicle
+      for key in (*C.available(), 'comma-internal'):
+        for action in ('select', 'reboot'):
+          response = await self.post(action, model=key)
+          self.assertEqual(response.status, 409)
+          self.assertEqual((await response.json())['error_code'], 'local_only')
     self.assertEqual(C.preferences()['selected'], 'cd210-research')
+    self.assertEqual(self.writes, [])
 
-  async def test_two_stale_clicks_do_not_overwrite_each_other(self):
-    replies = await asyncio.gather(self.post(model='n16', selected='cd210-research'), self.post(model='flip-flop', selected='cd210-research'))
-    self.assertEqual(sorted(r.status for r in replies), [200, 409])
+  async def test_archived_preference_cannot_change_active_backend(self):
+    C.select('n16')
+    with patch.object(C, 'boot_id', return_value='next'):
+      C.freeze_boot()
+      v = await (await self.client.get('/api/sidevision/model?nonce='+'b'*32)).json()
+    self.assertTrue(v['read_only'])
+    self.assertEqual(v['mode'], 'comma-local-yolo-v1')
+    self.assertEqual(v['effective'], 'comma-internal')
+    self.assertNotIn('models', v)
+    self.assertEqual(C.preferences()['selected'], 'n16')
 
   async def test_status_never_claims_missing_state_is_stopped(self):
     self.vehicle = {}
     response = await self.client.get('/api/sidevision/model?nonce='+'b'*32)
     value = await response.json()
-    self.assertFalse(value['eligible']); self.assertEqual(value['effective'], 'cd210-research')
+    self.assertFalse(value['eligible']); self.assertEqual(value['effective'], 'comma-internal')
 
   async def test_lock_delay_revokes_an_otherwise_good_snapshot(self):
     body = dict(facts(), source_now_ns=time.monotonic_ns()-240_000_000)
