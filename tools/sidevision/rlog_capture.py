@@ -13,7 +13,7 @@ import zipfile
 from contextlib import closing
 from functools import lru_cache
 from .core import immutable_digest as sha256
-from .learning_events import read_event, write_json
+from .learning_events import publish_archive, read_event, write_json
 from .spool_lock import copying, event_lock
 
 SCHEMA='sidevision-rlogs-v1'
@@ -59,21 +59,25 @@ def validate_package(path):
     return read_event(path)[0]
 
 
-def copying_packages(spool):
+def copying_packages(spool, *, inspect_event=None):
     """Release the current record even if a transfer fails or stops early."""
-    return closing(_leased_packages(Path(spool)))
+    return closing(_leased_packages(Path(spool), inspect_event))
 
 
-def _leased_packages(spool):
+def _leased_packages(spool, inspect_event=None):
     # Keep each event leased through verification of all its ready supplements.
     # Only use paths from the on-disk snapshot, never paths supplied by metadata.
     logs={p.name:p for p in sorted((spool/'rlogs').glob('*.zip'))}
     for event in sorted(spool.glob('*.zip')):
         with copying(spool,event) as ready:
             if not ready:continue
+            # An unreadable event must not unwind the generator after the USB
+            # consumer skips it. Leave unlinked supplements in the final pass.
+            meta = inspect_event(event) if inspect_event else None
+            if inspect_event and meta is None:continue
             yield event
             if not logs:continue
-            meta=event_manifest(event)
+            if meta is None:meta=event_manifest(event)
             if meta.get('recording_mode')=='continuous':
                 linked=[f"{meta.get('route_id')}--{i}.zip" for i in meta.get('source_segments',[])]
             else:
@@ -106,7 +110,7 @@ def bundle(event, logs, destination):
             if path.stat().st_size!=item['bytes'] or sha256(path)!=item['sha256']:raise ValueError('Downloaded rlog changed')
             z.write(path,name);result['files'][name]={'bytes':item['bytes'],'sha256':item['sha256']}
         z.writestr('rlogs.json',json.dumps(result,indent=2))
-    read_bundle(pending);pending.replace(destination)
+    read_bundle(pending);publish_archive(pending, destination)
     return destination
 
 

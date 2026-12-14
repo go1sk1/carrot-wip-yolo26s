@@ -11,11 +11,12 @@ import shutil
 import stat
 import subprocess
 import time
+import zipfile
 
 from .core import sha256
 from .learning_events import read_event
 from .rlog_capture import read_bundle
-from .spool_lock import event_lock, spool_lock
+from .spool_lock import event_lock, source_lock, spool_lock
 
 
 def identity(path, root):
@@ -64,7 +65,7 @@ def usb_pair(mount, event_hash, logs_hash):
     return bundle
 
 
-def needed_cache(spool, segment, retiring_event):
+def needed_cache(spool, segment, retiring_event, *, duplicate_only=False):
     route,number=segment.rsplit('--',1);number=int(number)
     skipped_retiring=False
     for event in Path(spool).glob('*.zip'):
@@ -81,6 +82,10 @@ def needed_cache(spool, segment, retiring_event):
                 skipped_retiring=True
                 continue
             return True
+        except zipfile.BadZipFile:
+            # Only the expendable download cache can have two independently
+            # verified replacements. Never relax shared archive retention.
+            if not duplicate_only:return True
         except Exception:return True  # Unknown input cannot authorize cache deletion.
     return False
 
@@ -175,6 +180,68 @@ def _retire_continuous_leased(event,spool,mount,record_path,event_hash):
     return _resume_leased(record,record_path,spool,mount)
 
 
+def _trim_one_cache(spool, mount, archive, policy):
+    """Reclaim one redundant download, keeping both complete ZIP copies."""
+    from .storage_policy import configuration, file_unused
+    segment = archive.stem
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,96}--[0-9]{1,6}',segment):return 0
+    if archive.is_symlink() or archive.parent.is_symlink():return 0
+    bundle = read_bundle(archive)
+    if len(bundle['files']) != 1 or bundle['route_id'] != segment.rsplit('--',1)[0]:return 0
+    name, info = next(iter(bundle['files'].items()))
+    if Path(name).parts[:2] != ('logs',segment):return 0
+    raw = spool/'rlog-cache'/segment/Path(name).name
+    if not raw.is_file():return 0
+    event = bundle['event_sha256']
+    journal = spool/'record-deletions'/(event+'.json')
+    if (journal.parent.is_symlink() or journal.is_symlink() or not journal.is_file()
+            or journal.stat().st_size>65536):return 0
+    entry = json.loads(journal.read_text())
+    filename = entry['event_name']
+    if (entry.get('schema')!='sidevision-record-deletion-v1' or entry.get('state')!='complete'
+            or entry.get('reason')!='low_space_oldest_first' or entry.get('event_sha256')!=event
+            or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}\.zip',filename)
+            or filename not in entry['deleted'] or (spool/filename).exists()):return 0
+    cached = identity(raw,spool)
+    if cached['sha256']!=info['sha256'] or cached['bytes']!=info['bytes']:return 0
+    local = identity(archive,spool)
+    target = Path(mount)/('sidevision-rlogs-'+local['sha256']+'.zip')
+    if target.is_symlink() or not target.is_file():return 0
+    # Flush the directory entry, then read back the USB bytes without a
+    # polling cache. The lease protects the paired ZIP throughout this check.
+    sync_usb(mount)
+    if sha256(target)!=local['sha256']:return 0
+    with spool_lock(spool,exclusive=True) as locked:
+        if (not locked or configuration(spool)!=policy or (spool/filename).exists()
+                or needed_cache(spool,segment,None,duplicate_only=True)
+                or identity(archive,spool)!=local or identity(raw,spool)!=cached
+                or not file_unused(raw)):return 0
+        raw.unlink()
+        return cached['bytes']
+
+
+def trim_duplicate_cache(spool, mount):
+    """Only after USB export, under the owner's two existing cleanup options."""
+    from .storage_policy import configuration, WRITE_HEADROOM, CLEANUP_MARGIN
+    policy = configuration(spool)
+    threshold = policy['reserve_mb']*1024**2 + WRITE_HEADROOM
+    if (not policy['delete_after_usb'] or not policy['delete_oldest']
+            or shutil.disk_usage(spool).free >= threshold):return 0, 0
+    count = released = 0
+    for archive in sorted((spool/'rlogs').glob('*.zip')):
+        if shutil.disk_usage(spool).free >= threshold + CLEANUP_MARGIN:break
+        with source_lock(spool,archive,exclusive=True) as locked:
+            if not locked:continue
+            try:
+                size = _trim_one_cache(spool,mount,archive,policy)
+            except (FileNotFoundError,zipfile.BadZipFile,ValueError,KeyError,TypeError,AttributeError):
+                continue  # Missing or inconclusive evidence cannot authorize removal.
+            if size:
+                count+=1
+                released+=size
+    return count, released
+
+
 def retire_verified(spool, mount):
     spool=Path(spool);records=spool/'usb-retirements'
     deleted=0;released=0;waiting=[]
@@ -220,7 +287,10 @@ def retire_verified(spool, mount):
                 save(record_path,record)
                 n,b=_resume_leased(record,record_path,spool,mount);deleted+=n;released+=b
         except Exception as e:waiting.append({'event':event.name,'reason':str(e)[:200]})
+    cache_files,cache_bytes=trim_duplicate_cache(spool,mount)
+    deleted+=cache_files;released+=cache_bytes
     if deleted:
         from .storage_policy import update_notice
         update_notice(spool,'usb_verified',released,deleted)
-    return {'deleted_local_files':deleted,'deleted_local_bytes':released,'retained':waiting}
+    return {'deleted_local_files':deleted,'deleted_local_bytes':released,'retained':waiting,
+            'duplicate_cache_files':cache_files,'duplicate_cache_bytes':cache_bytes}

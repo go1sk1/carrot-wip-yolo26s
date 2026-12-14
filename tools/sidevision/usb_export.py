@@ -8,10 +8,12 @@ import shutil
 import stat
 import subprocess
 import time
+import zipfile
+import zlib
 
 from .core import immutable_digest as sha256
-from .learning_events import read_event, write_json
-from .rlog_capture import copying_packages, validate_package
+from .learning_events import write_json
+from .rlog_capture import copying_packages, event_manifest, validate_package
 from .spool_lock import source_lock, transfer_lock
 from .diagnostics import export_snapshot
 
@@ -99,7 +101,26 @@ def _export_locked(spool, mount, device_id='jetson'):
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',device_id):raise ValueError('Invalid device label')
     destination=safe_directory(mount,[])
     completed=0
-    with copying_packages(spool) as sources:
+    invalid = []
+
+    def inspect(path, reader=event_manifest):
+        # Isolate format errors only. I/O, mount, destination and sync failures
+        # still abort the volume. Never move or delete a failed source.
+        try:
+            meta = reader(path)
+            if meta.get('recording_mode') == 'continuous':
+                segments = meta.get('source_segments', [])
+                if not isinstance(segments, list) or any(type(i) is not int for i in segments):
+                    raise ValueError('Invalid continuous segments')
+            return meta
+        except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError,
+                ValueError, KeyError, AttributeError, TypeError, IndexError,
+                OverflowError, RuntimeError) as error:
+            invalid.append({'path':path.relative_to(spool).as_posix(),
+                            'error':type(error).__name__})
+            return None
+
+    with copying_packages(spool, inspect_event=inspect) as sources:
         for source in sources:
             digest=sha256(source)
             kind='rlogs' if source.parent.name=='rlogs' else 'event'
@@ -109,7 +130,8 @@ def _export_locked(spool, mount, device_id='jetson'):
             if target.exists():
                 if sha256(target)==digest:continue
                 raise ValueError('USB에 같은 이름의 손상된 파일이 있습니다. 기존 파일은 보존합니다.')
-            package=validate_package(source)
+            package=inspect(source, validate_package)
+            if package is None:continue
             # Every supported package is <=512 MiB; explicitly guard FAT32's limit.
             if source.stat().st_size >= 4*1024**3:raise ValueError('FAT32 single-file limit exceeded')
             if shutil.disk_usage(destination).free < source.stat().st_size+64*1024**2:
@@ -156,7 +178,11 @@ def _export_locked(spool, mount, device_id='jetson'):
                 result=delete_journal_leased(spool,source,digest);journal_files+=1;journal_bytes+=result['released_bytes']
     retirement['deleted_local_files']=retirement.get('deleted_local_files',0)+journal_files
     retirement['deleted_local_bytes']=retirement.get('deleted_local_bytes',0)+journal_bytes
-    return {'copied':completed,'destination':str(destination),**retirement}
+    result = {'copied':completed, 'destination':str(destination), **retirement,
+              'invalid_packages':len(invalid), 'invalid_examples':invalid[:32]}
+    if invalid:
+        result.update(state='partial', reason=f'검증할 수 없는 원본 {len(invalid)}개를 보존하고 나머지 파일을 처리했습니다.')
+    return result
 
 
 def scan(spool, device_id, auto_mount=False):

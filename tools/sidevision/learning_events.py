@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import math
+import os
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
@@ -118,6 +119,19 @@ class CandidateRules:
         return sorted(set(reasons))
 
 
+def publish_archive(pending, destination):
+    """Publish only a closed, flushed ZIP. Preserve the pending file on failure."""
+    with pending.open('r+b') as handle:
+        os.fsync(handle.fileno())
+    pending.replace(destination)
+    if os.name != 'nt':
+        fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 def event_archive(destination, samples, meta, reasons, truncated=False):
     """JPEG sequence is the original received video, with exact per-frame clocks."""
     import cv2
@@ -152,7 +166,7 @@ def event_archive(destination, samples, meta, reasons, truncated=False):
                   'log_kind':'received compact-state JSONL, not a complete rlog',
                   'perception':meta,'files':files}
         archive.writestr('event.json',json.dumps(manifest,ensure_ascii=False,allow_nan=False))
-    temporary.replace(destination)
+    publish_archive(temporary, destination)
     return destination
 
 

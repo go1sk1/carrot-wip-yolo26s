@@ -232,6 +232,125 @@ class StoragePolicyTests(unittest.TestCase):
         copied=list(self.usb.glob('sidevision-control-*.jsonl'));self.assertEqual(len(copied),1)
         self.assertEqual(copied[0].read_text(),'{"test":1}\n')
 
+
+    def test_broken_sources_do_not_block_usb_or_retire_bad_data(self):
+        import zipfile
+        bad=self.spool/'000-empty.zip';bad.touch()
+        broken=self.spool/'001-bad.zip';broken.write_bytes(b'PK\x03\x04truncated')
+        wrong=self.spool/'002-manifest.zip'
+        with zipfile.ZipFile(wrong,'w') as z:z.writestr('event.json','{}')
+        logs=self.spool/'rlogs';logs.mkdir()
+        bad_log=logs/'0.zip';bad_log.touch()
+        with patch('urllib.request.urlopen',side_effect=self.fixture.opener):
+            capture(self.event,self.spool,'http://192.168.60.1:7000')
+        originals={f:f.read_bytes() for f in (bad,broken,wrong,bad_log)}
+        result=export_to(self.spool,self.usb)
+        self.assertEqual(result['state'],'partial')
+        self.assertEqual(result['invalid_packages'],4)
+        self.assertEqual(result['copied'],2)
+        self.assertEqual(len(list(self.usb.glob('*.verified.json'))),2)
+        self.assertFalse(self.event.exists())
+        self.assertEqual(originals,{f:f.read_bytes() for f in originals})
+        # Another pass must not stop at the invalid event manifest or duplicate USB files.
+        self.assertEqual(export_to(self.spool,self.usb)['copied'],0)
+
+    def test_bad_linked_log_preserves_event_and_does_not_hide_later_bundle(self):
+        bad=self.continuous('a.zip')
+        bundle=self.spool/'rlogs'/'00000001--abc--7.zip'
+        bundle.parent.mkdir();bundle.write_bytes(b'broken')
+        with patch('urllib.request.urlopen',side_effect=self.fixture.opener):
+            capture(self.event,self.spool,'http://192.168.60.1:7000')
+        result=export_to(self.spool,self.usb)
+        self.assertEqual(result['invalid_packages'],1)
+        self.assertEqual(result['copied'],3)
+        self.assertTrue(bad.exists())
+        self.assertEqual(bundle.read_bytes(),b'broken')
+        self.assertFalse(self.event.exists())
+
+    def test_corrupt_local_member_isolated_but_usb_io_errors_propagate(self):
+        import zipfile
+        other=self.queued('a.zip',1)
+        with zipfile.ZipFile(other) as z:data={n:z.read(n) for n in z.namelist()}
+        data['images/000000.jpg']=b'bad'
+        with zipfile.ZipFile(other,'w') as z:
+            for n,v in data.items():z.writestr(n,v)
+        with patch.object(usb_export.shutil,'copyfileobj',side_effect=OSError('disconnected')):
+            with self.assertRaisesRegex(OSError,'disconnected'):export_to(self.spool,self.usb)
+        result=export_to(self.spool,self.usb)
+        self.assertEqual((result['copied'],result['invalid_packages']),(1,1))
+        self.assertTrue(self.event.exists());self.assertTrue(other.exists())
+
+    def test_pending_zip_never_published_on_sync_failure(self):
+        with patch('os.fsync',side_effect=OSError('sync failed')):
+            with self.assertRaisesRegex(OSError,'sync failed'):self.continuous('interrupted.zip')
+        self.assertFalse((self.spool/'interrupted.zip').exists())
+        self.assertTrue((self.spool/'interrupted.pending').exists())
+        with patch('urllib.request.urlopen',side_effect=self.fixture.opener),patch('os.fsync',side_effect=OSError('sync failed')):
+            with self.assertRaisesRegex(OSError,'sync failed'):
+                capture(self.event,self.spool,'http://192.168.60.1:7000')
+        self.assertFalse(list((self.spool/'rlogs').glob('*.zip')))
+
+    def orphaned_segment(self):
+        from .usb_retention import trim_duplicate_cache
+        event=self.continuous('old-continuous.zip')
+        broken=self.spool/'000-bad.zip';broken.write_bytes(b'truncated')
+        with patch('urllib.request.urlopen',side_effect=self.fixture.opener):
+            capture(event,self.spool,'http://192.168.60.1:7000')
+        self.event.rename(self.root/'held-aside.zip')
+        with patch.object(storage.shutil,'disk_usage',return_value=SimpleNamespace(free=4_170_000_000,total=16*1024**3)):
+            storage.maintain(self.spool,storage.WRITE_HEADROOM)
+        self.assertFalse(event.exists())
+        raw=self.spool/'rlog-cache'/'00000001--abc--7'/'rlog.zst'
+        archive=self.spool/'rlogs'/'00000001--abc--7.zip'
+        self.assertTrue(raw.is_file());self.assertTrue(archive.is_file())
+        def low():
+            return patch.object(storage.shutil,'disk_usage',return_value=SimpleNamespace(free=4_170_000_000,total=16*1024**3))
+        with low():
+            self.assertEqual(trim_duplicate_cache(self.spool,self.usb),(0,0))
+        return raw,archive,low,trim_duplicate_cache
+
+    def test_low_space_only_verified_duplicate_is_released(self):
+        raw,archive,low,trim=self.orphaned_segment()
+        original=archive.read_bytes();n=raw.stat().st_size
+        with low():
+            result=export_to(self.spool,self.usb)
+            self.assertEqual(result['duplicate_cache_files'],1)
+            self.assertEqual(result['duplicate_cache_bytes'],n)
+            self.assertEqual(trim(self.spool,self.usb),(0,0))
+        self.assertFalse(raw.exists())
+        self.assertEqual(archive.read_bytes(),original)
+        self.assertEqual(next(self.usb.glob('sidevision-rlogs-*.zip')).read_bytes(),original)
+        self.assertEqual((self.spool/'000-bad.zip').read_bytes(),b'truncated')
+
+    def test_duplicate_guards_shared_busy_changed_corrupt_and_policy(self):
+        raw,archive,low,trim=self.orphaned_segment()
+        with patch.object(storage.shutil,'disk_usage',return_value=SimpleNamespace(free=5*1024**3)):
+            self.assertEqual(export_to(self.spool,self.usb)['duplicate_cache_files'],0)
+        target=next(self.usb.glob('sidevision-rlogs-*.zip'))
+        config=self.spool.parent/'sessions/recording-storage.json'
+        policy=json.loads(config.read_text())
+        with low():
+            for k in ('delete_after_usb','delete_oldest'):
+                config.write_text(json.dumps({**policy,k:False}))
+                self.assertEqual(trim(self.spool,self.usb),(0,0))
+                config.write_text(json.dumps(policy))
+            with source_lock(self.spool,archive,exclusive=True) as held:
+                self.assertTrue(held);self.assertEqual(trim(self.spool,self.usb),(0,0))
+            with patch.object(storage,'file_unused',return_value=False):
+                self.assertEqual(trim(self.spool,self.usb),(0,0))
+            with patch('tools.sidevision.usb_retention.sync_usb',side_effect=OSError('unplugged')):
+                with self.assertRaisesRegex(OSError,'unplugged'):trim(self.spool,self.usb)
+            target.write_bytes(b'bad')
+            self.assertEqual(trim(self.spool,self.usb),(0,0))
+            target.write_bytes(archive.read_bytes())
+            cached=raw.read_bytes();raw.write_bytes(b'changed')
+            self.assertEqual(trim(self.spool,self.usb),(0,0))
+            raw.write_bytes(cached)
+            (self.root/'held-aside.zip').rename(self.event)
+            self.assertEqual(trim(self.spool,self.usb),(0,0))
+            self.assertTrue(raw.is_file())
+
+
     def test_unreadable_first_archive_is_preserved_without_blocking_cleanup(self):
         bad=self.spool/'broken.zip';bad.write_bytes(b'not a recording')
         os.utime(bad,(1,1))
