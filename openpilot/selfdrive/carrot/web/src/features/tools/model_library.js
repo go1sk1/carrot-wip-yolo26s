@@ -1,7 +1,7 @@
 ﻿"use strict";
 const EN = {
-  title: "External driving model", internal: "Internal model: CD210 (fixed)",
-  help: "One choice for eGPU and Jetson. Choosing saves the next-boot selection. Reboot comma and Jetson while parked with ignition off and internet available. First use downloads files; Jetson also prepares its engine.",
+  title: "Driving model", internal: "The default runs on comma. Connect Jetson to use YOLO alongside it.",
+  help: "Park and disengage before choosing. Reboot comma and Jetson with ignition off to apply. External models run on Jetson and may require internet for first use.",
   change: "Change model", close: "Close", pending_apply: "Apply after restart",
   current: "This boot", next: "Next boot", saved: "Saved. Reboot comma and Jetson to apply.",
   jetson_only: "Jetson only", research: "Research model",
@@ -23,7 +23,7 @@ async function action(kind, model) {
   }
 }
 export function renderLibrary(library, force = false) {
-  if (!library?.models) return;
+  if (!library?.models?.length) return;
   const root = document.getElementById("externalModelLibrary");
   if (!root) return;
   root.hidden = false;
@@ -70,7 +70,7 @@ export function renderLibrary(library, force = false) {
   select.setAttribute("aria-label", t("next"));
   for (const model of library.models) {
     const scope = [model.jetson_only ? t("jetson_only") : "", model.research ? t("research") : ""].filter(Boolean);
-    const option = text("option", [model.name, t(model.noo ? "noo" : "no_noo"), ...scope].join(" · "));
+    const option = text("option", model.internal ? model.name : [model.name, t(model.noo ? "noo" : "no_noo"), ...scope].join(" · "));
     option.value = model.id;
     select.append(option);
   }
@@ -82,6 +82,5 @@ export function renderLibrary(library, force = false) {
     select.disabled = false;
   });
   editor.append(label);
-  if (selected?.jetson_only) editor.append(text("p", "CD210과 전용 Jetson 프로필은 그대로 보존합니다. 젯슨뷰어 설정에서 다른 주행 모델을 선택하고 정차·주행보조 해제 후 콤마·젯슨을 재부팅하면 적용됩니다. YOLO는 선택한 모델과 함께 동작하며 트랙 보조 세션은 재부팅 후 직접 시작해야 합니다."));
   if (library.reboot_required) editor.append(text("p", t("saved")));
 }

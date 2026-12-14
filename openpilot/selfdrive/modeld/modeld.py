@@ -32,6 +32,7 @@ from openpilot.selfdrive.navigation.map_client import MapInput
 from openpilot.selfdrive.modeld.signal_shadow import ShadowClient
 from openpilot.selfdrive.modeld.helpers import get_tg_input_devices, load_oob, modeld_pkl_path, select_vision_streams
 from openpilot.common.sidevision_split import report_local_output
+from openpilot.common.big_model_catalog import hybrid_external
 
 PROCESS_NAME = "openpilot.selfdrive.modeld.modeld"
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
@@ -124,6 +125,15 @@ class ModelState:
     parsed_model_outputs = {k: model_outputs[np.newaxis, v] for k,v in output_slices.items()}
     return parsed_model_outputs
 
+  def reset(self):
+    # Returning from a recovered external model must not reuse old local history.
+    self.prev_desire[:] = 0
+    for array in self.npy.values():
+      array[:] = 0
+    for name, tensor in self.input_queues.items():
+      if name.endswith('_q'):
+        tensor._buffer().copyin(memoryview(bytearray(tensor.numel() * tensor.dtype.itemsize)))
+
   def run(self, bufs: dict[str, VisionBuf], transforms: dict[str, np.ndarray],
           inputs: dict[str, np.ndarray], prepare_only: bool) -> dict[str, np.ndarray] | None:
     for key in bufs.keys():
@@ -193,7 +203,7 @@ def main(demo=False):
   cloudlog.warning("modeld init")
 
   params = Params()
-  # This branch has one driving backend. USB belongs to the auxiliary feed.
+  # Hybrid never enables a separate USB eGPU, including in Jetson mode.
   for flag in ("UsbGpuPresent", "UsbGpuCompiled", "UsbGpuLoading", "UsbGpuActive"):
     params.put_bool(flag, False)
   use_wide_camera = bool(params.get("UseWideCamera", return_default=True))
@@ -230,6 +240,15 @@ def main(demo=False):
   st = time.monotonic()
   cloudlog.warning("loading model")
   model = ModelState(vipc_client_main.width, vipc_client_main.height, False)
+  # Local inference remains available for startup, disconnects and fallback.
+  remote = None
+  if not SIMULATION and os.path.isfile('/AGNOS') and hybrid_external():
+    try:
+      from openpilot.selfdrive.modeld.jetlink.model import JoiningModel
+      remote = JoiningModel(model, vipc_client_main.width, vipc_client_main.height)
+      model = remote
+    except Exception:
+      cloudlog.exception('Jetlink camera adapter unavailable; retaining internal model')
   next_report = 0.
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
 
@@ -311,6 +330,8 @@ def main(demo=False):
 
     camera_ready = time.monotonic()
     sm.update(0)
+    if remote is not None:
+      remote.update(sm, meta_main)
     desire = DH.desire
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["roadCameraState"].frameId
@@ -510,7 +531,7 @@ def main(demo=False):
                          maneuver=(sidevision_start-message_done)*1000, maneuver_cpu=(decision_cpu-message_cpu)*1000,
                          sidevision_cpu=(publish_cpu-decision_cpu)*1000, publish=(published-decision_done)*1000,
                          publish_cpu=(done_cpu-publish_cpu)*1000)
-      if not SIMULATION and loop_start >= next_report and modelv2_send.valid:
+      if not SIMULATION and loop_start >= next_report and modelv2_send.valid and (remote is None or not remote.active):
         report_local_output(meta_main.frame_id, meta_main.timestamp_eof)
         next_report = loop_start + 1.
     last_vipc_frame_id = meta_main.frame_id

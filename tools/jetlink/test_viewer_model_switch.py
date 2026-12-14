@@ -20,10 +20,14 @@ from openpilot.selfdrive.modeld.model_switch import vehicle_facts
 
 sys.path.insert(0, str(C.ROOT/'third_party/jetlink'))
 sys.path.insert(0, str(C.ROOT/'tools/jetlink'))
-package = ModuleType('model_switch_features')
+server = ModuleType('model_switch_server')
+server.__path__ = [str(C.ROOT/'openpilot/selfdrive/carrot/server')]
+sys.modules[server.__name__] = server
+package = ModuleType('model_switch_server.features')
 package.__path__ = [str(C.ROOT/'openpilot/selfdrive/carrot/server/features')]
 sys.modules[package.__name__] = package
-api = importlib.import_module('model_switch_features.sidevision_model')
+api = importlib.import_module('model_switch_server.features.sidevision_model')
+picker = importlib.import_module('model_switch_server.features.egpu_model')
 
 
 def facts():
@@ -182,6 +186,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
     app = web.Application()
     app['realtime_broker'] = object(); app['realtime_broker_poll_lock'] = asyncio.Lock()
     api.register(app)
+    picker.register(app)
     self.client = TestClient(TestServer(app)); await self.client.start_server()
 
   async def asyncTearDown(self):
@@ -192,6 +197,67 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
   async def post(self, action='select', model='n16', **changes):
     value = dict(schema=1, nonce='a'*32, action=action, model=model, boot_id='boot-a', selected=C.preferences()['selected'])
     return await self.client.post('/api/sidevision/model', json={**value, **changes})
+
+  async def choose(self, key, **kwargs):
+    return await self.client.post('/api/egpu/model/library', json={'action': 'select', 'model': key}, **kwargs)
+
+  async def test_carrot_web_round_trip_and_frozen_jetson_pins(self):
+    from openpilot.common import sidevision_split as split, jetson_model
+    C.select('n16')  # Legacy preference must neither migrate nor change.
+    self.assertEqual(split.freeze_boot(), split.LOCAL_ID)
+    current = await (await self.client.get('/api/egpu/model')).json()
+    lib = current['library']
+    keys = [split.LOCAL_ID, *C.available()]
+    self.assertEqual([entry['id'] for entry in lib['models']], keys)
+    self.assertFalse(lib['read_only'])
+    self.assertEqual(lib['selected'], split.LOCAL_ID)
+    self.assertFalse(lib['reboot_required'])
+    before = split.LOCAL_ID
+    for index, key in enumerate([*C.available(), split.LOCAL_ID]):
+      response = await self.choose(key)
+      self.assertEqual(response.status, 200)
+      lib = (await response.json())['library']
+      self.assertEqual((lib['selected'], lib['effective']), (key, before))
+      self.assertTrue(lib['reboot_required'])
+      self.assertEqual(split.freeze_boot(), before)
+      C.boot_id.return_value = f'boot-{index}'
+      self.assertEqual(split.freeze_boot(), key)
+      if key != split.LOCAL_ID:
+        self.assertEqual(C.effective_id(), key)
+        with patch.object(Path, 'is_file', return_value=True):
+          self.assertEqual(jetson_model.read_spec(), C.model_spec(key))
+      self.assertFalse(split.library()['reboot_required'])
+      before = key
+    self.assertIsNone(C.hybrid_external())
+    self.assertEqual(C.preferences()['selected'], 'n16')
+    self.assertEqual(self.writes, [])
+
+  async def test_carrot_web_rejects_invalid_untrusted_or_moving_requests(self):
+    from openpilot.common import sidevision_split as split
+    for choice in ['md-v3', '', 'unsupported', {}, False, None]:
+      self.assertEqual((await self.choose(choice)).status, 409)
+    self.assertEqual((await self.choose('n16', headers={'Origin':'https://other.example'})).status, 403)
+    for service, field, value in [('carState','vEgo', 2.), ('carControl','latActive', True),
+                                  ('selfdriveState','enabled', True)]:
+      self.vehicle = facts()
+      self.vehicle['services'][service]['values'][field] = value
+      self.assertEqual((await self.choose('n16')).status, 409)
+    self.vehicle = {}
+    self.assertEqual((await self.choose('n16')).status, 409)
+    self.assertFalse((C.storage()/split.PREFERENCE_FILE).exists())
+
+  async def test_offroad_save_cancel_and_corrupt_choice_fail_local(self):
+    from openpilot.common import sidevision_split as split
+    self.vehicle = {'device': {'is_offroad': True, 'is_onroad': False}}
+    split.freeze_boot()
+    self.assertEqual((await self.choose('n16')).status, 200)
+    self.assertTrue(split.library()['reboot_required'])
+    self.assertEqual((await self.choose(split.LOCAL_ID)).status, 200)
+    self.assertFalse(split.library()['reboot_required'])
+    for key in ('md-v3', 'invalid', [], None):
+      C.atomic_json(C.storage()/split.PREFERENCE_FILE, {'selected':key})
+      C.boot_id.return_value += 'x'
+      self.assertEqual(split.freeze_boot(), split.LOCAL_ID)
 
   async def test_remote_selection_and_reboot_retired_including_offroad(self):
     for vehicle in (facts(), {'device': {'is_offroad': True, 'is_onroad': False}}, {}):

@@ -1,4 +1,4 @@
-"""Read-only USB status of local driving and the auxiliary connection."""
+"""Read-only USB status and the vehicle gate for the Carrot Web picker."""
 import asyncio
 import re
 import time
@@ -6,7 +6,7 @@ import time
 from aiohttp import web
 from openpilot.common import big_model_catalog as catalog
 from openpilot.selfdrive.modeld.model_switch import ERRORS, vehicle_facts
-from openpilot.common.sidevision_split import library
+from openpilot.common.sidevision_split import library, select, valid_choice
 from .sidevision_maintenance import poll_snapshot
 from .sidevision_track import is_usb_peer
 
@@ -51,6 +51,20 @@ async def admission(request):
   return fresh_facts(await read_facts(request))
 
 
+async def select_guarded(request, key):
+  if not valid_choice(key):
+    raise ValueError('unknown_model')
+  async with request.app['sidevision_model_lock']:
+    facts = await read_facts(request)
+    with catalog.library_lock():
+      fresh_facts(facts)
+      ingress = request.app.get('sidevision_track_ingress')
+      if ingress is not None:
+        from openpilot.selfdrive.modeld.sidevision_track.session import Sessions
+        Sessions(ingress).disarm()
+      select(key)
+
+
 async def status(request):
   private_usb(request)
   nonce = request.query.get('nonce', '')
@@ -70,9 +84,10 @@ async def status(request):
 async def command(request):
   private_usb(request)
   return web.json_response({'ok': False, 'error_code': 'local_only',
-                            'error': '분산 처리에서는 콤마 내장 주행 모델만 사용합니다.'}, status=409)
+                            'error': '당근웹에서 주행 모델을 선택하세요.'}, status=409)
 
 
 def register(app):
+  app['sidevision_model_lock'] = asyncio.Lock()
   app.router.add_get('/api/sidevision/model', status)
   app.router.add_post('/api/sidevision/model', command)

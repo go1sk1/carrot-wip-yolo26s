@@ -115,8 +115,8 @@ def build_status_payload(params: Any | None = None) -> dict[str, Any]:
 
 async def api_status(_request: web.Request) -> web.Response:
   from openpilot.common.sidevision_split import library
-  return web.json_response({'ok': True, 'available': False, 'reason': 'comma_internal',
-                            'jetlink': jetlink_diagnostics(), 'library': library()})
+  return web.json_response({'ok': True, 'available': False, 'jetlink': jetlink_diagnostics(),
+                            'library': library(editable=True)}, headers={'Cache-Control': 'no-store'})
 
 
 async def api_diagnostics(_request: web.Request) -> web.Response:
@@ -130,12 +130,28 @@ async def api_diagnostics(_request: web.Request) -> web.Response:
 
 
 async def api_library(request: web.Request) -> web.Response:
-  return web.json_response({'ok': False, 'error': '콤마 내장 주행 모델 전용입니다.'}, status=409)
+  from openpilot.common.sidevision_split import library
+  from openpilot.selfdrive.modeld.model_switch import ERRORS
+  from .sidevision_model import select_guarded
+  if request.content_type != 'application/json' or request.headers.get('Origin', f'{request.scheme}://{request.host}') != f'{request.scheme}://{request.host}':
+    raise web.HTTPForbidden(text='Same-origin JSON required')
+  try:
+    body = await request.json()
+    if not isinstance(body, dict) or set(body) != {'action', 'model'} or body['action'] != 'select':
+      raise ValueError('unknown_model')
+    await select_guarded(request, body['model'])
+    return web.json_response({'ok': True, 'library': library(editable=True)}, headers={'Cache-Control': 'no-store'})
+  except (ValueError, OSError) as exc:
+    return web.json_response({'ok': False, 'error': ERRORS.get(str(exc), '주행 모델 선택을 저장하지 못했습니다.')}, status=409)
+
+
+async def unavailable(_request: web.Request) -> web.Response:
+  return web.json_response({'ok': False, 'error': 'eGPU 설치는 지원하지 않습니다.'}, status=409)
 
 
 def register(app: web.Application) -> None:
   app.router.add_get("/api/egpu/model", api_status)
   app.router.add_post("/api/egpu/model/library", api_library)
   app.router.add_get("/api/egpu/model/diagnostics", api_diagnostics)
-  app.router.add_post("/api/egpu/model/retry-verification", api_library)
-  app.router.add_post("/api/egpu/model/compile-restart", api_library)
+  app.router.add_post("/api/egpu/model/retry-verification", unavailable)
+  app.router.add_post("/api/egpu/model/compile-restart", unavailable)

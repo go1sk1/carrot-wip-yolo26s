@@ -706,6 +706,10 @@ function launch {
     show_startup_failure "Params registry build failed"
   fi
 
+  # Freeze before starting the web picker or importing the Jetlink model pin.
+  # A watchdog restart must not apply a pending selection in the same boot.
+  python3 -m openpilot.common.sidevision_split || exit 1
+
   # Export in the parent so manager also knows the external watchdog owns the
   # web server. An export inside the subshell never reaches manager and causes
   # a second carrot_server to crash repeatedly on the occupied port 7000.
@@ -720,7 +724,7 @@ function launch {
   FORCE_REBUILD=0
   # A reset before the Params build must still force the full build below.
   [ "$BUILD_STATE_RESET" = "1" ] && FORCE_REBUILD=1
-  # Local driving model only. Keep archived external choices untouched.
+  # Never auto-enable the legacy eGPU loader.
   unset BIG_INTO_SMALL
   invalidate_modeld_build_if_needed
   invalidate_native_build_if_needed

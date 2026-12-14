@@ -215,7 +215,9 @@ function renderStatus(status) {
     card.hidden = false;
     card.dataset.state = host.severity === "error" ? "error" : "compiled";
     card.classList.remove("is-running");
-    document.getElementById("egpuModelTitle").textContent = `${host.label} · ${status.library?.models?.find(m => m.id === status.library.effective)?.name || "Jetson"}`;
+    const current = status.library?.models?.find(m => m.id === status.library.effective);
+    document.getElementById("egpuModelTitle").textContent = current?.internal
+      ? current.name + " · " + host.label + " YOLO" : host.label + " · " + (current?.name || "Jetson");
     stateEl.textContent = updating || (usbBlocked ? t("host_usb_error") : t(`host_${host.severity || "unknown"}`));
     detailEl.textContent = "";
     progressEl.hidden = true;

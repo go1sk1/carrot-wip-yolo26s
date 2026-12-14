@@ -106,3 +106,25 @@ test('status updates preserve the open dialog and focused selection across inven
   assert.equal(root.dataset.state, 'error');
   assert.equal(root.querySelector('p').textContent, 'eGPU unavailable');
 });
+
+test('hybrid offers local driving first and can return to local from Jetson', async t => {
+  const old = { document: globalThis.document, postJson: globalThis.postJson };
+  t.after(() => Object.assign(globalThis, old));
+  const { root, editor } = setupDocument();
+  const local = {id: 'comma-internal', name: '콤마 내장 주행 모델', internal: true};
+  const hybrid = {...data, selected: 'n16', models: [local, ...data.models], reboot_required: false};
+  let saved;
+  globalThis.postJson = async (url, body) => {
+    saved = body.model;
+    return {library: {...hybrid, selected: saved, reboot_required: true}};
+  };
+  renderLibrary(hybrid);
+  assert.equal(root.hidden, false);
+  const select = editor.querySelector('select');
+  assert.equal(select.children[0].textContent, local.name);
+  select.value = local.id;
+  await select.events.change();
+  assert.equal(saved, local.id);
+  assert.equal(root.querySelector('strong').textContent, local.name);
+  assert.match(root.querySelector('p').textContent, /This boot N16/);
+});

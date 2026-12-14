@@ -17,6 +17,7 @@ DEFAULT = 'cd210-research'
 # Keep original Carrot preferences intact across project checkout/reboot.
 PREFERENCE_FILE = 'cd210-research-selection.json'
 BOOT_SELECTION_FILE = 'cd210-research-boot-selection.json'
+HYBRID_BOOT_FILE = 'hybrid-boot-selection.json'
 DELETE_QUEUE_FILE = 'cd210-research-delete.json'
 HOST_INVENTORY_FILE = 'cd210-research-host-inventory.json'
 
@@ -118,7 +119,20 @@ def preferences():
   return {'selected': value.get('selected') if isinstance(value.get('selected'), str) and value['selected'] in models else DEFAULT}
 
 
+def hybrid_external():
+  value = read_json(storage() / HYBRID_BOOT_FILE)
+  key = value.get('selected')
+  if value.get('boot') == boot_id() and isinstance(key, str) and key in available():
+    return key
+  return None
+
+
 def effective_id():
+  # The external loader is also used by legacy tools. Override its pin only
+  # for an explicitly selected Jetson model, never with the local model ID.
+  chosen = hybrid_external()
+  if chosen:
+    return chosen
   value = read_json(storage() / BOOT_SELECTION_FILE)
   # Missing/corrupt boot state always keeps the branch's known default. Only
   # launch, before delivery/modeld/jetlinkd, may accept the pending preference.
