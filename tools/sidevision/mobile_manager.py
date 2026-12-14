@@ -1,4 +1,4 @@
-"""Signed viewer and perception updates with parked activation and model rollback.
+"""Signed viewer and perception updates with next-boot activation and model rollback.
 
 The stable copy lives in DATA/app-updater. Only the observer uses a versioned
 source tree; perception artifacts have separate hashes, staging and rollback.
@@ -42,9 +42,10 @@ PERCEPTION_CHANNEL_URL = BASE_URL + 'updates/perception-channel.json'
 MAX_BYTES = 8 << 20
 VERSION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 PLATFORM = {'architecture': 'aarch64', 'l4t': '36.4.7', 'python': '3.10'}
-MANAGER_VERSION = '2026.12.13.mobile13'
+MANAGER_VERSION = '2026.12.14.mobile14'
 MAINTENANCE_URL = 'http://192.168.60.1:7000/api/sidevision/maintenance'
 COMPLETION_POLICY = 'comma-pull-request-jetson-reboot-v1'
+BOOT_POLICY = 'install-now-activate-next-boot-v1'
 LEGACY_COMPLETION_POLICY = 'comma-pull-jetson-reboot-v1'
 COMMA_UPDATE_URL = 'http://192.168.60.1:7000/api/sidevision/update'
 
@@ -401,8 +402,8 @@ class Progress:
                 elapsed_s=round(elapsed,1),remaining_s=None if error else 0,estimated_total_s=None if error else round(elapsed,1),
                 updated_monotonic=now,label='중단됨' if error else '완료',error=str(error)[:400] if error else None)
             if waiting:
-                record.update(state='waiting_vehicle', percent=85 if installed else 60,
-                              label='새 버전 파일 설치 완료 · 전환 대기' if installed else '다운로드·서명 확인 완료 · 주차 대기',
+                record.update(state='waiting_reboot' if installed else 'waiting_vehicle', percent=85 if installed else 60,
+                              label='파일 설치 완료 · 다음 젯슨 부팅 때 적용' if installed else '다운로드·서명 확인 완료 · 주차 대기',
                               remaining_s=None, estimated_total_s=None)
             durable(home(self.root)/'progress.json',record)
             if not error and not waiting:
@@ -768,7 +769,7 @@ def move_learning_data(root, source, target, create=False):
     return {'files': len(identities), 'from': source, 'to': target, 'identity_verified': True}
 
 
-def activate(root, version, sequence, restart, check=None, clock=boot_id):
+def activate(root, version, sequence, restart, check=None, clock=boot_id, *, completion=None):
     """Caller holds update_lock. Durable pointer, verified rollback and boot recovery."""
     check = check or MaintenanceGate()
     before = state(root)
@@ -791,7 +792,7 @@ def activate(root, version, sequence, restart, check=None, clock=boot_id):
             'restored': before['active'], 'restarted': recovered, 'time': time.time()})
         raise
     after = {**before, 'active': version, 'previous': before['active'],
-             'highest_sequence': max(before['highest_sequence'], sequence), 'completion': new_completion(version)}
+             'highest_sequence': max(before['highest_sequence'], sequence), 'completion': completion or new_completion(version)}
     durable(home(root)/'selection.json', after)
     durable(home(root)/'last-result.json', {'state': 'pending_completion', 'version': version, 'time': time.time()})
     return after
@@ -848,7 +849,7 @@ def auto_record(root, phase, message, version=None):
 
 def automatic_status(root):
     result={'enabled':automatic_enabled(root),'supported':True,
-            'phase':'waiting','message':'인터넷 연결 시 다운로드 · P단 정차와 주행보조 해제 후 자동 설치 및 재부팅'}
+            'phase':'waiting','message':'인터넷 연결 시 다운로드·설치 · 다음 젯슨 부팅 때 적용'}
     try:result.update(read_json(home(root)/'auto-status.json',65536))
     except FileNotFoundError:pass
     if not result['enabled']:result.update(phase='disabled',message='자동 업데이트 꺼짐')
@@ -903,13 +904,22 @@ def completion_pending(value):
     return bool(value.get('completion') and value['completion'].get('stage') != 'complete')
 
 
-def ensure_completion(root):
+def ensure_completion(root, *, migration=False):
     """Bootstrap the signed policy even when an old manager installed this release."""
     value = state(root)
-    if value.get('transaction') or value.get('completion'):
+    prior = value.get('completion') or {}
+    if value.get('transaction') or (prior and (not migration or prior.get('activation_policy') or
+            prior.get('stage') not in ('comma_pending','waiting','reboot_notice','reboot_failed'))):
         return
     _, body = verified_folder(root, value['active'])
-    if body.get('completion_policy') in (COMPLETION_POLICY, LEGACY_COMPLETION_POLICY):
+    if body.get('activation_policy') == BOOT_POLICY:
+        # An older installer already selected this version. Only wait for the
+        # resident service to catch up on a natural boot, never request power.
+        c = dict(prior or new_completion(value['active']), activation_policy=BOOT_POLICY,
+                 stage='awaiting_boot', message='설치 완료 · 다음 젯슨 부팅 때 적용합니다.')
+        durable(home(root)/'selection.json', {**value,'completion':c})
+        return
+    if not prior and body.get('completion_policy') in (COMPLETION_POLICY, LEGACY_COMPLETION_POLICY):
         durable(home(root)/'selection.json', {**value, 'completion': new_completion(value['active'])})
 
 
@@ -1022,10 +1032,18 @@ def finish_update(root, retry=False):
             durable(home(root)/'selection.json', {**state(root), 'completion': c})
             return dict(c)
         current_boot = boot_id()
-        if c['stage'] in ('reboot_requested', 'verifying_boot') and c['boot_id'] != current_boot:
+        if c.get('activation_policy') == BOOT_POLICY and c['boot_id'] == current_boot:
+            return c
+        if c['stage'] in ('awaiting_boot', 'verification_failed', 'reboot_requested', 'verifying_boot') and c['boot_id'] != current_boot:
             if not observer_ready(root, c['version']):
                 started = c.get('verify_started') if c.get('verify_boot') == current_boot else time.monotonic()
                 if time.monotonic()-started >= 90:
+                    if c['stage'] == 'verification_failed':return c
+                    if c.get('activation_policy') == BOOT_POLICY:
+                        if not c.get('selected_boot'):
+                            return save('verification_failed','이전 관리자에서 전환한 서비스의 실행을 확인할 수 없습니다. 재부팅 후 다시 확인하세요.')
+                        return save('verification_failed','새 버전 응답 확인 실패 · 다음 부팅 때 이전 버전으로 복구합니다.',
+                                    healthy_since=None, verify_started=started, verify_boot=current_boot)
                     try:
                         restored = rollback_failed_perception_boot(root)
                         if restored: return restored
@@ -1039,6 +1057,10 @@ def finish_update(root, retry=False):
             if time.monotonic() - c['healthy_since'] < 2:
                 return c
             done = save('complete', '재부팅을 완료했습니다', completed_boot_id=current_boot, error=None)
+            if c.get('activation_policy') == BOOT_POLICY:
+                hold_automatic(root,-1,c['version'],'complete')
+                durable(home(root)/'progress.json', {'schema':1,'action':'update','state':'complete','percent':100,
+                        'label':'적용 완료','remaining_s':0})
             durable(home(root)/'last-result.json', {'state':'complete', 'version':c['version'], 'time':time.time()})
             durable(home(root)/'operation.json', {'action':'update', 'state':'complete', 'time':time.time()})
             return done
@@ -1090,6 +1112,10 @@ def pending_install(root):
         return None
     item = channel(queued['channel'])['release']
     current = state(root)
+    if 'boot_id' in queued and (not isinstance(queued['boot_id'],str) or not queued['boot_id'] or
+            not re.fullmatch('[a-f0-9]{32}',queued.get('request_id','')) or
+            not re.fullmatch('[a-f0-9]{64}',queued.get('manifest_sha256',''))):
+        raise ValueError('Invalid boot reservation')
     if (queued.get('schema') != 1 or type(queued.get('manual')) is not bool or
             item['version'] != queued['version'] or item['sequence'] != queued['sequence']):
         raise ValueError('Invalid queued installation')
@@ -1099,8 +1125,33 @@ def pending_install(root):
     return queued
 
 
+def prepare_inactive(root, queued, envelope, progress=None):
+    """Write only inactive files. A new executable is never imported here."""
+    version = queued['version']
+    stage(root, envelope, progress=progress, files_only=True)
+    body = envelope['body']
+    verified_folder(root, version)
+    if (root/'resident-inference.json').is_file() and body.get('resident_protocol') != 'sidevision-resident-v1':
+        raise ValueError('Incompatible resident protocol')
+    slot = dict(queued, manifest_sha256=digest(canonical(envelope)))
+    if body.get('changes_models'):
+        models = perception_helper(root)
+        spec = body['perception']
+        if not models.installed(root, spec):
+            # Never run a new GPU engine build alongside live inference.
+            def guard():
+                if spec['kind'] == 'detector' and maintenance() not in ('offroad','standalone_usb_disconnected'):
+                    raise UpdateBlocked('model_build_waiting', '새 인식 엔진 준비는 시동을 끈 뒤 진행합니다.')
+            maintenance = MaintenanceGate()
+            guard()
+            model_dir = models.stage(root, folder(root,version), spec, checked_url, guard)
+            slot.update(model_stage=model_dir.name, model_receipt=digest(plain(model_dir/'receipt.json').read_bytes()))
+    slot.update(boot_id=boot_id(), request_id=uuid.uuid4().hex, time=time.time())
+    durable(home(root)/'queued-install.json', slot)
+    return slot
+
+
 def queue_update(root, version, *, manual, progress=None):
-    # No car-state check, imports, selection changes, service or power actions.
     with update_lock(root):
         current = state(root)
         if current.get('transaction') or completion_pending(current) or version == current['active']:
@@ -1108,51 +1159,161 @@ def queue_update(root, version, *, manual, progress=None):
         prior = pending_install(root)
         if prior and prior['manual'] and prior['version'] != version:
             raise UpdateBlocked('already_queued', '먼저 예약한 업데이트가 있습니다.')
+        if prior and prior['version'] == version and prior.get('boot_id'):
+            if manual and not prior['manual']:
+                prior.update(manual=True,boot_id=boot_id(),time=time.time())
+                durable(home(root)/'queued-install.json', prior)
+            return prior
         envelope = prepare_update(root, version, progress)
         signed_channel = read_json(home(root)/'channel.json', 65536)
         item = channel(signed_channel)['release']
         if version != item['version'] or envelope['body']['sequence'] != item['sequence']:
             raise ValueError('Channel changed during download')
-        if manual:
-            stage(root,envelope,progress=progress,files_only=True)
-            verified_folder(root,version)
+        if prior and item['sequence'] <= prior['sequence'] and prior['version'] != version:
+            raise ValueError('Older installation cannot replace a newer reservation')
         queued = {'schema':1, 'manual':manual, 'version':version, 'sequence':item['sequence'],
                   'channel':signed_channel, 'base':current['active'], 'time':time.time()}
-        durable(home(root)/'queued-install.json', queued)
-        return queued
-
-
-def install_when_parked(root, queued):
-    version = queued['version']
-    automatic = not queued['manual']
-    if automatic and not automatic_enabled(root):
-        return auto_record(root, 'disabled', '자동 업데이트 꺼짐 · 다운로드한 버전 유지', version)
-    try:
-        require_setup_boot(root)
-        parked_sample()
-        auto_record(root,'applying','다운로드 완료 · 주차 상태 재확인 후 설치 중',version)
-        progress = Progress(root,'update')
         try:
-            progress.step('verify',force=True)
-            result = apply(root,version,progress=progress,automatic=automatic,queued=queued)
-            progress.finish()
-        except BaseException as error:
-            progress.finish(error,waiting=isinstance(error,UpdateBlocked))
-            raise
-        return auto_record(root,'completion_pending','설치 완료 · 재부팅 대기',result['active'])
-    except UpdateBlocked as error:
-        if pending_install(root) is not None and error.code != 'incompatible_previous_version':
-            ready = '새 버전 파일 설치 완료' if queued['manual'] else '다운로드 완료'
-            return auto_record(root,'waiting_vehicle',ready+' · P단 정차 및 주행보조 해제 대기',version)
-        failure = error
-    except PermissionError:
+            return prepare_inactive(root, queued, envelope, progress)
+        except UpdateBlocked:
+            # Detector builds keep their maintenance gate, including on retries.
+            durable(home(root)/'queued-install.json', queued)
+            return queued
+
+
+def wait_for_boot(root, queued):
+    version = queued['version']
+    if not queued['manual'] and not automatic_enabled(root):
+        return auto_record(root, 'disabled', '자동 업데이트 꺼짐 · 다음 부팅 적용 보류', version)
+    if not queued.get('boot_id'):
+        # Also migrate the previous manager's download-only reservation offline.
+        with update_lock(root):
+            if pending_install(root) != queued:
+                raise ValueError('Queued update changed')
+            envelope = cached_update(root, version, pinned=queued['channel'])
+            if envelope is None:
+                raise ValueError('Queued download failed integrity check')
+            try:
+                queued = prepare_inactive(root, queued, envelope)
+            except UpdateBlocked as error:
+                return auto_record(root,'waiting_vehicle',str(error),version)
+    return auto_record(root, 'waiting_reboot', '설치 완료 · 다음 젯슨 부팅 때 적용합니다.', version)
+
+
+def boot_guard(root):
+    # Run only from the bootstrap before the service units are started. A worker
+    # restart, a repeated restore or a normal update job is not a boot event.
+    if (os.uname().machine != PLATFORM['architecture'] or
+            '# R36 (release), REVISION: 4.7' not in Path('/etc/nv_tegra_release').read_text()):
+        raise ValueError('Unsupported Jetson runtime')
+    for unit in (UNIT, 'sidevision-review-inference.service', WORKER):
+        status = subprocess.run(['systemctl','show',unit,'-p','ActiveState','--value'],
+                                text=True, capture_output=True, timeout=3)
+        if status.returncode not in (0,4) or status.stdout.strip() not in ('inactive','failed'):
+            raise UpdateBlocked('services_running','이미 실행 중인 서비스는 다음 부팅까지 유지합니다.')
+    if any('ro' not in command('findmnt','-n','-o','OPTIONS','-T',p).split(',') for p in ('/','/boot/efi')):
+        raise ValueError('Protected filesystems must remain read-only')
+
+
+def restore_unhealthy_boot(root, value):
+    # No worker health tick is possible if the viewer itself failed to start.
+    # A second boot without confirmation is the recovery boundary.
+    c = value['completion']
+    if (c.get('activation_policy') != BOOT_POLICY or c.get('stage') == 'awaiting_boot'
+            or c.get('selected_boot') in (None,boot_id()) or not value.get('previous')):
+        return
+    boot_guard(root)
+    target = value['previous']
+    _, body = verified_folder(root, target)
+    models = perception_helper(root) if c.get('model_swap') else None
+    if models:
+        staged = models.rollback_stage(root, target)
+        if not staged:raise ValueError('Missing rollback snapshot')
+        models.swap(root, staged, value['active'], target)
+    try:
+        restored = activate(root, target, body.get('sequence',0), lambda:None, check=lambda:boot_guard(root),
+            completion=dict(new_completion(target), stage='complete', message='이전 버전 복구', recovered=True))
+        if models:models.settle(root, True)
+    except BaseException:
+        recover(root)
         raise
-    except Exception as error:
-        failure = error
-    action_error(root,'update',failure)
-    hold_automatic(root,queued['sequence'],version,'application_failed')
-    durable(home(root)/'queued-install.json', {})
-    return auto_record(root,'review_required','설치가 중단되었습니다. 상태를 확인하고 다시 시도하세요.',version)
+    hold_automatic(root,value['highest_sequence'],value['active'],'boot_health_failed')
+    durable(home(root)/'selection.json', {**restored,'previous':None})
+    durable(home(root)/'last-result.json', {'state':'rolled_back','restored':target,'time':time.time()})
+    action_error(root,'update',UpdateBlocked('boot_health_failed','새 버전 응답을 확인하지 못해 이전 버전으로 복구했습니다.'))
+    durable(home(root)/'progress.json', {'schema':1,'action':'update','state':'failed','percent':0,'label':'이전 버전 복구'})
+
+
+def boot_activate(root):
+    """Select a fully installed release offline before either service sees it."""
+    with update_lock(root):
+        value = state(root)
+        if value.get('transaction'):
+            boot_guard(root)
+            recover(root)
+            return
+        if completion_pending(value):
+            restore_unhealthy_boot(root, value)
+            return
+        queued = None
+        try:
+            queued = pending_install(root)
+            if not queued or not queued.get('boot_id') or queued['boot_id'] == boot_id():
+                return
+            if not queued['manual'] and not automatic_enabled(root):
+                return
+            boot_guard(root)
+            version = queued['version']
+            path, body = verified_folder(root, version)
+            if (body['sequence'] != queued['sequence'] or
+                    digest(canonical(read_json(path/'release.json'))) != queued.get('manifest_sha256')):
+                raise ValueError('Installed release differs from the verified download')
+            if (root/'resident-inference.json').is_file() and body.get('resident_protocol') != 'sidevision-resident-v1':
+                raise ValueError('Incompatible resident protocol')
+            check_imports(root, path)
+            models = perception_helper(root) if body.get('changes_models') else None
+            model_dir = None
+            if models and not models.installed(root, body['perception']):
+                name = queued.get('model_stage','')
+                if not re.fullmatch('[a-f0-9]{32}', name):
+                    raise ValueError('Missing staged model')
+                model_dir = plain(home(root)/'perception-staging'/name)
+                if digest(plain(model_dir/'receipt.json').read_bytes()) != queued['model_receipt']:
+                    raise ValueError('Staged model identity changed')
+            boot_guard(root)
+            if not queued['manual'] and not automatic_enabled(root):
+                return
+            # Consume before touching live data. A power cut cannot re-arm this
+            # version. recover() restores both journals before service startup.
+            hold_automatic(root,queued['sequence'],version,'activation_started')
+            durable(home(root)/'queued-install.json', {})
+            if model_dir:
+                models.swap(root, model_dir, value['active'], version)
+                if not models.installed(root, body['perception']):
+                    raise ValueError('Perception snapshot did not verify')
+            completion = {**new_completion(version), 'stage':'verifying_boot',
+                          'message':'새 부팅의 뷰어와 인식 서비스 확인 중', 'boot_id':queued['boot_id'],
+                          'activation_policy':BOOT_POLICY, 'request_id':queued['request_id'],
+                          'selected_boot':boot_id(), 'model_swap':bool(model_dir)}
+            activate(root, version, queued['sequence'], lambda:None, check=lambda:boot_guard(root),
+                     completion=completion)
+            if model_dir:
+                models.settle(root, True)
+        except UpdateBlocked:
+            if not (home(root)/'perception-transaction.json').exists() and not state(root).get('transaction'):
+                return
+            recover(root)
+            raise
+        except Exception as error:
+            # Failed validation keeps the working version. Do not hide a failure
+            # to restore the old data: services must not start on a mixed pair.
+            recover(root)
+            if queued:
+                hold_automatic(root,queued['sequence'],queued['version'],'boot_verification_failed')
+            durable(home(root)/'queued-install.json', {})
+            action_error(root,'update',error)
+            durable(home(root)/'progress.json', {'schema':1,'action':'update','state':'failed',
+                    'percent':0,'label':'부팅 중 업데이트 검증 실패 · 설치 상태를 확인하세요.'})
 
 
 def auto_tick(root):
@@ -1160,10 +1321,10 @@ def auto_tick(root):
     if completion and completion['stage'] != 'complete':
         return auto_record(root, 'completion_pending', completion['message'], completion['version'])
     queued = pending_install(root)
-    if queued is not None:
+    if queued is not None and (queued['manual'] or not automatic_enabled(root) or not queued.get('boot_id')):
         # An explicit one-off reservation survives viewer exit, offline operation
         # and worker restarts without enabling automatic future downloads.
-        return install_when_parked(root, queued)
+        return wait_for_boot(root, queued)
     if not automatic_enabled(root):return auto_record(root,'disabled','자동 업데이트 꺼짐')
     current=state(root)
     if current.get('transaction'):
@@ -1181,6 +1342,8 @@ def auto_tick(root):
         online_error=error
         try:item=channel(read_json(home(root)/'channel.json',65536))['release']
         except FileNotFoundError:return auto_record(root,'waiting_internet','인터넷 연결 대기 · 자동 재시도합니다.')
+    if queued and item['sequence'] <= queued['sequence']:
+        return wait_for_boot(root, queued)
     if item['version']==current['active']:
         return auto_record(root,'waiting_internet' if online_error else 'current',
                            '인터넷 연결 대기 · 현재 버전을 유지합니다.' if online_error else '최신 프로그램 사용 중',item['version'])
@@ -1191,16 +1354,26 @@ def auto_tick(root):
         return auto_record(root,'review_required','실패·복구한 버전의 자동 재설치를 보류합니다. 수동 재시도 또는 다음 버전을 기다립니다.',item['version'])
     auto_record(root,'downloading','업데이트 다운로드·서명 확인 중',item['version'])
     try:
-        queued = queue_update(root,item['version'],manual=False)
+        progress = Progress(root,'update')
+        try:
+            queued = queue_update(root,item['version'],manual=False,progress=progress)
+        except Exception as error:
+            progress.finish(error)
+            raise
+        progress.finish(waiting=True, installed=bool(queued.get('boot_id')))
     except (urllib.error.URLError,TimeoutError):
         return auto_record(root,'waiting_internet','다운로드 대기 · 인터넷 연결 후 자동 재시도합니다.',item['version'])
-    return install_when_parked(root, queued)
+    except Exception as error:
+        hold_automatic(root,item['sequence'],item['version'],'installation_failed')
+        action_error(root,'update',error)
+        return auto_record(root,'review_required','설치 실패 · 기존 버전을 유지합니다.',item['version'])
+    return wait_for_boot(root, queued)
 
 
 def status(root):
     value = state(root); active = selected(root)
     result = {'installed': active, 'available': False, 'version': None, 'notes': '',
-              'manager_version': MANAGER_VERSION, 'activation_policy': 'offroad_or_verified_zero_speed_or_park_disengaged',
+              'manager_version': MANAGER_VERSION, 'activation_policy': BOOT_POLICY,
               'standalone_updates_supported': False, 'deferred_install_supported': True,
               'rollback_available': bool(value.get('previous')), 'updating': updater_running(root),
               'progress_supported': True, 'progress': progress_status(root), 'automatic': automatic_status(root)}
@@ -1223,15 +1396,17 @@ def status(root):
         result['operation'] = {'action':'update', 'state':'pending_completion', 'error':c['message'], 'time':c['time']}
         result['progress'] = {**(result['progress'] or {}), 'action':'update', 'state':'pending_completion',
                               'percent':99, 'label':c['message'], 'remaining_s':None, 'estimated_total_s':None}
-    elif (queued := pending_install(root)) is not None and not result['updating']:
+    elif (queued := pending_install(root)) is not None:
         paused = not queued['manual'] and not automatic_enabled(root)
-        message = ('새 버전 파일 설치 완료 · 주차 후 자동으로 전환하고 젯슨을 재부팅합니다.' if queued['manual'] else
-                   '자동 설치 일시 정지 · 자동 업데이트를 켜거나 수동 업데이트를 누르세요.' if paused else
-                   '다운로드·서명 확인 완료 · P단 정차와 주행보조 해제 후 자동 설치하고 젯슨을 재부팅합니다.')
-        result['queued'] = {'version':queued['version'], 'manual':queued['manual'], 'paused':paused}
-        result['operation'] = {'action':'update','state':'waiting_vehicle','error':message,'time':queued['time']}
-        result['progress'] = {'action':'update', 'state':'waiting_vehicle', 'label':message, 'percent':85 if queued['manual'] else 60}
-    elif c and c['stage'] == 'complete' and result['progress'] and result['progress'].get('state') == 'complete':
+        ready = bool(queued.get('boot_id'))
+        phase = 'waiting_reboot' if ready else 'waiting_vehicle'
+        message = ('자동 적용 보류 · 자동 업데이트를 켜거나 수동 설치를 선택하세요.' if paused else
+                   '설치 완료 · 다음 젯슨 부팅 때 적용합니다.' if ready else '다운로드 완료 · 설치 준비 대기')
+        result['queued'] = {'version':queued['version'], 'manual':queued['manual'], 'paused':paused, 'installed':ready}
+        if not result['updating']:
+            result['operation'] = {'action':'update','state':phase,'error':message,'time':queued['time']}
+            result['progress'] = {'action':'update','state':phase,'label':message,'percent':85 if ready else 60}
+    elif c and c['stage'] == 'complete' and result['progress'] and result['progress'].get('state') in ('complete', 'waiting_reboot'):
         result['progress'].update(state='complete', percent=100, label='완료')
     return result
 
@@ -1244,31 +1419,22 @@ def require_setup_boot(root):
             raise UpdateBlocked('setup_reboot_required', '최초 설정을 마치려면 먼저 이 화면에서 젯슨을 재부팅하세요.')
 
 
-def apply(root, version=None, archive=None, rollback=False, progress=None, automatic=False, queued=None):
+def apply(root, version=None, archive=None, rollback=False, progress=None):
     if os.geteuid() != 0: raise PermissionError('관리자 업데이트 서비스가 필요합니다.')
     if os.uname().machine != PLATFORM['architecture'] or '# R36 (release), REVISION: 4.7' not in Path('/etc/nv_tegra_release').read_text():
         raise ValueError('Unsupported Jetson runtime')
     with update_lock(root):
         require_setup_boot(root)
         if completion_pending(state(root)):
-            raise UpdateBlocked('completion_required', '콤마 Git Pull과 젯슨 재부팅을 먼저 완료해야 합니다.')
+            raise UpdateBlocked('completion_required', '먼저 진행 중인 업데이트를 마쳐 주세요.')
         if not rollback:
-            if queued is not None:
-                if pending_install(root) != queued or queued['version'] != version:
-                    raise ValueError('Queued update changed')
-                envelope = cached_update(root, version, pinned=queued['channel'])
-                if envelope is None:
-                    raise ValueError('Queued release failed integrity check')
-            else:
-                envelope=prepare_update(root,version,progress) if archive is None else read_json(archive)
+            envelope=prepare_update(root,version,progress) if archive is None else read_json(archive)
             if progress:progress.step('verify',force=True)
             body,_=validate_release(envelope)
             if body['sequence']<state(root)['highest_sequence']:raise ValueError('Use explicit rollback for an older release')
         # Update progress starts with download; rollback retains admission first.
         if progress:progress.step('admission',force=True)
-        admission=MaintenanceGate(sample=parked_sample) if queued is not None else MaintenanceGate()
-        if automatic and not automatic_enabled(root):
-            raise UpdateBlocked('automatic_disabled','자동 업데이트가 꺼졌습니다.')
+        admission=MaintenanceGate()
         def gate():
             return admission()
         gate(); recover(root); original=protected_state(root)
@@ -1302,8 +1468,6 @@ def apply(root, version=None, archive=None, rollback=False, progress=None, autom
             raise UpdateBlocked('incompatible_previous_version','이전 버전은 새 모델 서비스를 지원하지 않아 복구할 수 없습니다. 현재 버전을 유지합니다.')
         active=subprocess.run(['systemctl','is-active','--quiet',UNIT]).returncode==0
         gate()
-        if automatic and not automatic_enabled(root):
-            raise UpdateBlocked('automatic_disabled','자동 업데이트가 꺼졌습니다.')
         # A crash or failed health check must never create an automatic restart loop.
         hold_automatic(root,max(sequence,state(root)['highest_sequence']),target,'rollback' if rollback else 'activation_started')
         # Consume before activation, so a crash or a rollback cannot rearm it.
@@ -1415,7 +1579,7 @@ async def serve(root):
             else:
                 if action == 'update':
                     automatic_halted = False
-                durable(home(root)/'operation.json', {'action': action, 'state': 'waiting_vehicle' if action == 'update' else 'complete', 'time': time.time()})
+                durable(home(root)/'operation.json', {'action': action, 'state': 'waiting_reboot' if action == 'update' else 'complete', 'time': time.time()})
         task = asyncio.create_task(job())
     async def handle(reader, writer):
         try:
@@ -1517,9 +1681,13 @@ def action_error(root, action, error):
 
 
 def main():
-    p = argparse.ArgumentParser(); p.add_argument('action', choices=['install', 'check', 'status', 'update', 'rollback', 'serve', 'ensure-worker', 'run-observer', 'run-inference', 'auto', 'finish', 'recover-models'])
+    p = argparse.ArgumentParser(); p.add_argument('action', choices=['install', 'check', 'status', 'update', 'rollback', 'serve', 'ensure-worker', 'run-observer', 'run-inference', 'auto', 'finish', 'recover-models', 'activate-boot'])
     p.add_argument('--root', type=Path, default=ROOT); p.add_argument('--version'); p.add_argument('--archive', type=Path)
     args = p.parse_args(); root = plain(args.root)
+    if args.action == 'activate-boot':
+        if os.geteuid() != 0: raise PermissionError('Boot activation requires root')
+        boot_activate(root)
+        return
     if args.action == 'recover-models':
         if os.geteuid() != 0: raise PermissionError('Model recovery requires root')
         with update_lock(root): recover_perception(root)
@@ -1537,9 +1705,9 @@ def main():
         elif args.action == 'install': result = install(root, Path(__file__), args.archive)
         elif args.action == 'update' and args.archive is None:
             progress = Progress(root,'update')
-            queue_update(root,args.version,manual=True,progress=progress)
-            progress.finish(waiting=True, installed=True)
-            result = {'state':'waiting_vehicle','version':args.version}
+            slot = queue_update(root,args.version,manual=True,progress=progress)
+            progress.finish(waiting=True, installed=bool(slot.get('boot_id')))
+            result = {'state':'waiting_reboot' if slot.get('boot_id') else 'waiting_vehicle','version':args.version}
         else:
             progress=Progress(root,args.action)
             result = apply(root, args.version, args.archive, args.action == 'rollback',progress=progress)

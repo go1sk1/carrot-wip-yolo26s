@@ -566,7 +566,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.14.44';
+const UI_VERSION='2026.12.14.46';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -1194,7 +1194,7 @@ function renderCompletion(c){
  lastCompletion=c;completionPending=Boolean(c&&c.stage!=='complete');
  const modal=$('updateCompletionNotice'),done=c?.stage==='complete';
  let acknowledged=false;try{acknowledged=localStorage.getItem('jetson-update-completed')===c?.request_id}catch{}
- const show=Boolean(c&&(['reboot_notice','reboot_requested','verifying_boot'].includes(c.stage)||done&&!acknowledged));
+ const show=Boolean(c&&!c.recovered&&(['reboot_notice','reboot_requested'].includes(c.stage)||c.stage==='verifying_boot'&&!c.activation_policy||done&&!acknowledged));
  modal.hidden=!show;if(!show)return;
  modal.dataset.stage=c.stage;$('completionClose').hidden=!done;
  $('completionPark').textContent=done?'재연결 확인':'정차 확인';
@@ -1219,6 +1219,7 @@ function updateOperationNotice(op){
  const label=op.action==='rollback'?'이전 버전 복구':'앱 업데이트';
  if(op.state==='failed')showUpdateAction(op.action,'failed',label+' 중단: '+(op.error||'작업을 완료하지 못했습니다.')+(op.error_code?' ['+op.error_code+']':''),op.time);
  else if(op.state==='running')showUpdateAction(op.action,'running',label+' 요청 접수 · 진행 상황을 확인하고 있습니다.');
+ else if(op.state==='waiting_reboot')showUpdateAction(op.action,'running',op.error||'설치 완료 · 다음 젯슨 부팅 때 적용합니다.');
  else if(op.state==='waiting_vehicle')showUpdateAction(op.action,'running',op.error||'다운로드 완료 · 자동 설치 대기');
  else if(op.state==='complete')showUpdateAction(op.action,'complete',label+' 작업 완료');
  else if(op.state==='pending_completion')showUpdateAction(op.action,'running',op.error||'필수 업데이트 절차를 마무리하고 있습니다.');
@@ -1234,19 +1235,21 @@ function renderProgress(){
  const percent=p.state==='complete'?100:Math.min(99,Math.max(0,Number(p.percent)||0));
  $('progressLabel').textContent=(p.action==='setup'?'관리자 설정: ':'앱 업데이트: ')+(p.label||'상태 확인 중');
  $('progressPercent').textContent=' · '+Math.floor(percent)+'%';$('updateMeter').value=percent;
- $('progressElapsed').textContent=p.state==='waiting_vehicle'?'':'걸린 시간 '+duration((p.elapsed_s||0)+advance);
+ $('progressElapsed').textContent=['waiting_vehicle','waiting_reboot','pending_completion'].includes(p.state)?'':'걸린 시간 '+duration((p.elapsed_s||0)+advance);
  const remaining=progressConnected&&p.remaining_s!=null&&advance<=p.remaining_s+3?Math.max(0,p.remaining_s-advance):null;
- $('progressTotal').textContent=['failed','interrupted','waiting_vehicle'].includes(p.state)?'':p.state==='complete'?'총 '+duration(p.elapsed_s):'예상 총 '+(!progressConnected||p.estimated_total_s==null?'계산 중':'약 '+duration(p.estimated_total_s));
+ $('progressTotal').textContent=['failed','interrupted','waiting_vehicle','waiting_reboot','pending_completion'].includes(p.state)?'':p.state==='complete'?'총 '+duration(p.elapsed_s):'예상 총 '+(!progressConnected||p.estimated_total_s==null?'계산 중':'약 '+duration(p.estimated_total_s));
  $('progressRemaining').textContent=running?'남은 시간 '+(remaining==null?'계산 중':'약 '+duration(remaining)):'';
  $('progressNote').textContent=!progressConnected&&running?'젯슨 재연결 중 · 마지막 진행 상태를 표시합니다.':
   p.state==='failed'?(p.error||'작업이 중단됐습니다.'):p.state==='interrupted'?'작업 중단 또는 젯슨 재부팅을 확인했습니다. 현재 상태를 다시 확인하세요.':
+  p.state==='waiting_reboot'?'재부팅 후 뷰어와 인식 서비스가 새 버전으로 연결되면 100%가 됩니다.':
   p.state==='waiting_vehicle'?'다운로드는 끝났습니다. 설치와 재부팅을 마치면 100%로 표시됩니다.':
   p.state==='pending_completion'?(p.label||'콤마 Git Pull·젯슨 재부팅 확인 대기'):p.state==='complete'?'완료 확인됨':'전체 단계 기준 진행률입니다. 예상 시간은 '+(p.estimate_basis==='initial_estimate'?'초기 추정치이며':'측정 속도·이전 기록 기준이며')+' 달라질 수 있습니다.';
 }
 function clearReboot(){rebootPending=null;try{sessionStorage.removeItem('jetson-reboot')}catch{}}
 function clearShutdown(){shutdownPending=null;try{sessionStorage.removeItem('jetson-shutdown')}catch{}}
 function powerBusy(){return powerRequestBusy||Boolean(rebootPending)||Boolean(shutdownPending)}
-function renderPowerButtons(){for(const id of ['rebootDevice','shutdownDevice'])$(id).disabled=setupBusy||updateBusy||powerBusy()||completionPending||!lastSetup?.boot_id}
+function completionBlocksPower(){return completionPending&&!['awaiting_boot','verification_failed'].includes(lastCompletion?.stage)}
+function renderPowerButtons(){for(const id of ['rebootDevice','shutdownDevice'])$(id).disabled=setupBusy||updateBusy||powerBusy()||completionBlocksPower()||!lastSetup?.boot_id}
 function renderReboot(){if(rebootPending)$('deviceStatus').textContent='재부팅 요청 처리·재연결 대기 중 · '+duration((Date.now()-rebootPending.at)/1000);else if(shutdownPending)$('deviceStatus').textContent='종료 요청 접수 · 전원 상태를 직접 확인해 주세요. 연결이 끊겼다는 이유만으로 종료 완료를 확정할 수는 없습니다.'}
 setInterval(()=>{renderProgress();renderReboot()},1000);
 async function updateStatus(){
@@ -1275,7 +1278,18 @@ async function updateStatus(){
    (completionPending?data.completion.message:data.available?data.notes:'')+(data.restart_required?'\n실행 중인 인식 서비스 '+(data.resident?.running_revision||'확인 중')+' · '+data.resident.message:'');
   const blocked=updateBusy||setupBusy||lastSetup?.reboot_required||powerBusy()||(completionPending&&data.completion.stage!=='manager_required');
   const queued=data.queued,canDefer=data.deferred_install_supported===true;
-  if(canDefer){
+  const onBoot=data.activation_policy==='install-now-activate-next-boot-v1';
+  if(onBoot){
+   $('maintenanceRule').textContent='자동·수동 업데이트 모두 새 버전을 별도로 설치합니다. 지금 실행 중인 버전은 다음 젯슨 부팅까지 유지됩니다. 직접 재부팅하려면 주차 후 주행보조를 해제하세요.';
+   if(queued){
+    $('updateTitle').textContent=queued.paused?'자동 적용 보류':queued.installed?'설치 완료 · 다음 젯슨 부팅 때 적용':'다운로드 완료 · 설치 준비 대기';
+    $('updateDetail').textContent='실행 중 '+data.installed+' · '+(queued.installed?'설치된 버전 ':'받은 버전 ')+queued.version+(queued.paused?' · 자동 업데이트를 켜거나 수동 설치를 선택하세요.':'');
+    $('updateNotice').hidden=false;$('updateNotice').textContent=queued.paused?'적용 보류':queued.installed?'재부팅 대기':'설치 대기';
+   }else if(completionPending){
+    $('updateTitle').textContent=data.completion.message;
+    $('updateNotice').textContent=data.completion.stage==='verification_failed'?'복구 대기':data.completion.stage==='awaiting_boot'?'재부팅 대기':'적용 확인 중';
+   }else if(updateBusy)$('updateTitle').textContent=data.progress?.phase==='stage'?'새 버전 설치 중':'새 버전 확인·다운로드 중';
+  }else if(canDefer){
    $('maintenanceRule').textContent='수동 업데이트는 새 버전 파일을 즉시 설치합니다. 자동 업데이트는 미리 다운로드합니다. P단 정차·주행보조 해제 또는 콤마 오프로드 확인 후 새 버전으로 전환하고 콤마에 Git Pull을 요청한 뒤 젯슨을 재부팅합니다. 재연결까지 전원을 유지하세요.';
    if(queued){
     $('updateTitle').textContent=queued.manual?'파일 설치 완료 · 주차 후 자동 전환 대기':queued.paused?'다운로드 완료 · 자동 설치 일시 정지':'다운로드 완료 · 주차 후 자동 설치 대기';
@@ -1286,7 +1300,7 @@ async function updateStatus(){
    }
   }
   $('applyUpdate').textContent=canDefer?'수동 업데이트 · 지금 설치':'정차 후 업데이트';
-  $('applyUpdate').hidden=!data.available||Boolean(queued?.manual);
+  $('applyUpdate').hidden=!data.available||Boolean(queued?.manual||onBoot&&queued&&!queued.paused&&queued.version===data.version);
   $('applyUpdate').disabled=canDefer?(updateBusy||setupBusy||powerBusy()||completionPending):blocked;
   $('rollbackUpdate').hidden=!data.rollback_available;$('rollbackUpdate').disabled=blocked;
   $('finishUpdate').hidden=!['waiting','reboot_failed'].includes(data.completion?.stage);
@@ -1360,7 +1374,7 @@ async function setupStatus(){
  }catch{/* Keep the last result while the Jetson reboots. */}
 }
 async function setupAction(action){
- if(setupBusy||updateBusy||powerBusy()||completionPending&&action!=='install')return;
+ if(setupBusy||updateBusy||powerBusy()||completionBlocksPower()&&action!=='install')return;
  const message=action==='reboot'?'주차하고 주행보조를 해제했나요? 젯슨을 재부팅하면 연결이 잠시 끊깁니다.':
   action==='shutdown'?'젯슨을 종료할까요? 정차·주행보조 해제 상태를 확인한 뒤 종료합니다. 영상과 원격 접속이 끊기며, 다시 켜려면 기기 전원을 직접 켜야 합니다.':
   '주차하고 주행보조를 해제했나요? 최초 설정을 설치합니다. 완료될 때까지 젯슨 전원을 유지해 주세요.';

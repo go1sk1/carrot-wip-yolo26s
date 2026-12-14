@@ -125,7 +125,7 @@ def persist_bootstrap(root=ROOT):
     command('systemctl','daemon-reload')
 
 
-def restore(root=ROOT):
+def restore(root=ROOT, *, startup=False):
     state=json.loads((root/'install-state.json').read_text())
     if state.get('state')!='complete' or state.get('control_enabled') is not False:
         raise ValueError('Review installation is not ready')
@@ -133,6 +133,11 @@ def restore(root=ROOT):
     if (root/'app-updater/perception-transaction.json').exists():
         command(root/'venv/bin/python', '-B', root/'app-updater/app_updater.py',
                 'recover-models', '--root', root)
+    # The start button can call restore() during an existing boot. Only the
+    # bootstrap entry point can select a queued release, before either reader.
+    if startup and (root/'app-updater/selection.json').is_file():
+        command(root/'venv/bin/python', '-B', root/'app-updater/app_updater.py',
+                'activate-boot', '--root', root)
     try:
         from .cooperative import configure_runtime
         if (root/'cooperative-config.json').is_file():configure_runtime(root)
@@ -165,5 +170,5 @@ if __name__=='__main__':
     action=p.parse_args().action
     if os.geteuid()!=0:raise SystemExit('Run via sudo')
     if action=='register':persist_bootstrap()
-    elif action=='restore':restore()
+    elif action=='restore':restore(startup=True)
     else:set_enabled(action=='start')

@@ -300,23 +300,23 @@ class DeferredInstallTests(unittest.TestCase):
         self.fetch.side_effect = AssertionError('No network needed')
         for code in ('vehicle_moving','assistance_engaged','vehicle_state_unavailable','stale_vehicle_state'):
             self.sample.side_effect = app.UpdateBlocked(code,code)
-            self.assertEqual(app.auto_tick(self.root)['phase'],'waiting_vehicle')
-            self.assertEqual(app.status(self.root)['operation']['state'],'waiting_vehicle')
+            self.assertEqual(app.auto_tick(self.root)['phase'],'waiting_reboot')
+            self.assertEqual(app.status(self.root)['operation']['state'],'waiting_reboot')
             self.assertTrue(app.status(self.root)['queued']['manual'])
             self.assertEqual(app.pending_install(self.root),queued)
         self.sample.side_effect = None
         self.sample.return_value = 'stationary_speed'
-        self.assertEqual(app.auto_tick(self.root)['phase'],'waiting_vehicle')
+        self.assertEqual(app.auto_tick(self.root)['phase'],'waiting_reboot')
         self.apply.assert_not_called()
         self.sample.return_value = 'parked_gear'
-        self.assertEqual(app.auto_tick(self.root)['phase'],'completion_pending')
-        self.apply.assert_called_once()
-        self.assertFalse(self.apply.call_args.kwargs['automatic'])
-        self.sample.assert_called_with(connected=True)
+        self.assertEqual(app.auto_tick(self.root)['phase'],'waiting_reboot')
+        self.apply.assert_not_called()
+        self.sample.assert_not_called()
 
     def test_automatic_download_pauses_and_resumes_without_new_download(self):
-        self.assertEqual(app.auto_tick(self.root)['phase'],'waiting_vehicle')
-        self.stage.assert_not_called()
+        self.assertEqual(app.auto_tick(self.root)['phase'],'waiting_reboot')
+        self.stage.assert_called_once()
+        self.assertTrue(self.stage.call_args.kwargs['files_only'])
         self.assertFalse(app.pending_install(self.root)['manual'])
         self.fetch.side_effect = AssertionError('No repeated download')
         self.sample.side_effect = None
@@ -326,8 +326,10 @@ class DeferredInstallTests(unittest.TestCase):
         self.assertTrue(app.status(self.root)['queued']['paused'])
         self.apply.assert_not_called()
         app.durable(self.root/'sessions/app-auto-policy.json', {'schema':1,'enabled':True})
-        self.assertEqual(app.auto_tick(self.root)['phase'],'completion_pending')
-        self.assertTrue(self.apply.call_args.kwargs['automatic'])
+        self.assertEqual(app.auto_tick(self.root)['phase'],'waiting_reboot')
+        self.apply.assert_not_called()
+        self.stage.assert_called_once()
+        self.sample.assert_not_called()
 
     def test_never_reserve_or_install_bad_download(self):
         self.channel['release']['sha256'] = app.digest(b'bad')

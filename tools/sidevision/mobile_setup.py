@@ -32,6 +32,8 @@ PHONE9_MANAGER = '26e674aba81b83b6b9fa1121d3da7deb35d399769ca3e8fffde71c652a2779
 PHONE10_MANAGER = '30dc4164acae3c031ae9bf36ae56d4bc1fea08032ac4b712656533ef74f2515c'
 PHONE11_MANAGER = 'e69ff91d650ec5af64b4c0d8c03b264b17a488fcd64b108d7b33f94e86dae25e'
 PHONE12_MANAGER = 'daf79aa4a8f5405d15046fe98bcfe2aa5208420433039a8c751fa40c1dff749b'
+PHONE13_MANAGER = '83b695acc25ed1ad4eb36762575ece787feddef6aaa9b264464fb9e365c2e253'
+PRE_ACTIVATION_BOOT = '8cc4b24fc4bf761845ea4cdf84d0fa8d30867bceab0c382a669bf1e92864fdaa'
 PRE_MODEL_BOOT = '8fdf3e67453aac75385a2d1bb592960a55cb0c9aa159d0002f7680e5e8a00492'
 OLD_HELPERS={'boot.py':'6e19936a1b16c86ea24687286482fad17ce82e1d6dcdb3431a19dc8a98896507',
              'cooperative.py':'2c7de1e09c41c5c3662fd1923bc5112ab25fa50a6363755dde8d9d44a5a320b2'}
@@ -202,8 +204,8 @@ def plan(root,source,files,manager):
         old=path.read_bytes()
         if old==new:continue
         if name in GPU_HELPERS and digest(old.replace(b'\r\n',b'\n')) in GPU_HELPERS[name]:continue
-        if name=='app-updater/app_updater.py' and digest(old) in (OLD_MANAGER,PARKED_MANAGER,PHONE1_MANAGER,PHONE2_MANAGER,PHONE3_MANAGER,PHONE4_MANAGER,PHONE5_MANAGER,PHONE6_MANAGER,PHONE7_MANAGER,PHONE8_MANAGER,PHONE9_MANAGER,PHONE10_MANAGER,PHONE11_MANAGER,PHONE12_MANAGER):continue
-        if name=='tools/sidevision/boot.py' and digest(old.replace(b'\r\n',b'\n'))==PRE_MODEL_BOOT:continue
+        if name=='app-updater/app_updater.py' and digest(old) in (OLD_MANAGER,PARKED_MANAGER,PHONE1_MANAGER,PHONE2_MANAGER,PHONE3_MANAGER,PHONE4_MANAGER,PHONE5_MANAGER,PHONE6_MANAGER,PHONE7_MANAGER,PHONE8_MANAGER,PHONE9_MANAGER,PHONE10_MANAGER,PHONE11_MANAGER,PHONE12_MANAGER,PHONE13_MANAGER):continue
+        if name=='tools/sidevision/boot.py' and digest(old.replace(b'\r\n',b'\n')) in (PRE_MODEL_BOOT,PRE_ACTIVATION_BOOT):continue
         if name.startswith('tools/sidevision/') and digest(old.replace(b'\r\n',b'\n'))==OLD_HELPERS.get(path.name):continue
         raise ValueError('An installed helper changed independently: '+name)
     return mapping
@@ -297,7 +299,7 @@ def install(root,source,body,files,manager,progress=None,manager_only=False):
                     if plain(path).read_bytes()!=new:raise RuntimeError('Setup file verification failed')
                 if progress:progress.step('install',index,len(mapping))
             if progress:progress.step('service',force=True)
-            manager.ensure_completion(root)
+            manager.ensure_completion(root, migration=True)
             if stopped:manager.command('systemctl','start',manager.WORKER)
             until=time.monotonic()+10
             while True:
@@ -326,7 +328,9 @@ def install(root,source,body,files,manager,progress=None,manager_only=False):
 def reboot(root,manager):
     with manager.update_lock(root):
         if manager.state(root).get('transaction'):raise ValueError('Update still running')
-        if manager.completion_pending(manager.state(root)):
+        selection = manager.state(root)
+        if (manager.completion_pending(selection) and
+                selection['completion'].get('stage') not in ('awaiting_boot','verification_failed')):
             raise manager.UpdateBlocked('completion_required', '필수 업데이트 작업에서 콤마 Git Pull 확인 후 자동으로 재부팅합니다.')
         manager.MaintenanceGate()()
         record={'state':'requested','boot_id':manager.boot_id(),'time':time.time()}

@@ -3,6 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 import time
+import uuid
 
 from aiohttp import web
 from .app_update_ui import same_origin, worker
@@ -91,6 +92,26 @@ async def execute(root, action, payload=None):
     return {'complete': True, 'action': action}
 
 
+def viewer_id(root):
+    # Random per installation, independent of the IP address and the boot UUID.
+    # Never transmit a hardware serial, MAC address or the OS machine ID.
+    try:
+        path = plain(Path(root)/'sessions/viewer-installation-id')
+        if not path.exists():
+            try:
+                with path.open('x',encoding='ascii') as out:
+                    out.write(uuid.uuid4().hex)
+            except FileExistsError:
+                pass
+        with path.open('r',encoding='ascii') as stream:
+            value = stream.read(33)
+        if len(value) == 32 and uuid.UUID(hex=value).hex == value:
+            return value
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def add_routes(app, root):
     task = None
     operation = None
@@ -111,11 +132,11 @@ def add_routes(app, root):
         nonlocal task,operation
         from .mobile_manager import read_json,maintenance_sample,UpdateBlocked
         # The active viewer can start before its activation transaction
-        # closes. For new GPU helpers, look for the first idle interval
+        # closes. For new boot and GPU helpers, look for the first idle interval
         # ahead of the regular reboot, without delaying that reboot.
         quick = 0
         try:
-            if public_status(root).get('gpu_update_required'):
+            if public_status(root).get('manager_update_required'):
                 quick = 12
         except (OSError,ValueError):
             pass
@@ -170,6 +191,10 @@ def add_routes(app, root):
     async def status(request):
         result = public_status(root)
         result.update(busy=bool(task and not task.done()), operation=operation)
+        if request.query.get('viewer') == 'boot':
+            nonce = request.query.get('nonce','')
+            if len(nonce) == 32 and all(c in '0123456789abcdef' for c in nonce):
+                result.update(viewer_id=viewer_id(root), nonce=nonce)
         try:
             from .mobile_manager import read_json
             result['automatic_manager']=read_json(Path(root)/'sessions/auto-manager-status.json',65536)

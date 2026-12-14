@@ -32,6 +32,15 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.headers['Cache-Control'],'no-store')
         self.executed.assert_not_awaited()
 
+    async def test_boot_identity_requires_fresh_viewer_request(self):
+        with patch.object(ui,'viewer_id',return_value='b'*32):
+            for query in ('','?viewer=boot&nonce=bad'):
+                self.assertNotIn('viewer_id',await (await self.client.get('/api/setup'+query)).json())
+            response=await self.client.get('/api/setup?viewer=boot&nonce='+'a'*32)
+            data=await response.json()
+            self.assertEqual(response.headers['Cache-Control'],'no-store')
+            self.assertEqual((data['viewer_id'],data['nonce']),('b'*32,'a'*32))
+
     async def test_cross_site_and_arbitrary_arguments_rejected(self):
         response=await self.post({'action':'install'},False);self.assertEqual(response.status,403)
         for body in ({'action':'install','command':'rm anything'},{'action':'install','root':'/tmp/other'},{'action':'reboot','force':True},
@@ -143,7 +152,7 @@ class RequiredManagerTests(unittest.IsolatedAsyncioTestCase):
         original_sleep=asyncio.sleep; pauses=0; notes=[]; called=asyncio.Event()
         async def sleep(seconds):
             nonlocal pauses
-            if seconds==20:return
+            if seconds in (2,20):return
             if seconds==30:
                 pauses+=1
                 if pauses==1:return
@@ -172,7 +181,7 @@ class RequiredManagerTests(unittest.IsolatedAsyncioTestCase):
         original_sleep=asyncio.sleep
         called=asyncio.Event()
         async def sleep(seconds):
-            if seconds==20:return
+            if seconds in (2,20):return
             if seconds==30:await asyncio.Future()
             else:await original_sleep(seconds)
         async def execute(root,action):

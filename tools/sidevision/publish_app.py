@@ -16,6 +16,7 @@ def compatibility(files, validation):
         'resident_protocol': ('resident_inference.py','PROTOCOL','sidevision-resident-v1'),
         'track_session_protocol': ('track_bridge.py','PROTOCOL','sidevision-track-session-v2'),
         'driving_model_protocol': ('model_switch.py','PROTOCOL','sidevision-driving-model-v1'),
+        'activation_policy': ('mobile_manager.py','BOOT_POLICY','install-now-activate-next-boot-v1'),
         'completion_policy': ('mobile_manager.py','COMPLETION_POLICY','comma-pull-request-jetson-reboot-v1'),
     }
     if not any('tools/sidevision/'+name in files for name,_,_ in contracts.values()):
