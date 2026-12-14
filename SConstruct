@@ -301,6 +301,7 @@ SConscript([
   'openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/SConscript',
   'openpilot/selfdrive/locationd/SConscript',
   'openpilot/selfdrive/modeld/SConscript',
+  'openpilot/selfdrive/modeld/sidevision_track/SConscript',
   'openpilot/selfdrive/ui/SConscript',
   'openpilot/system/ui/lib/native/SConscript',
   'openpilot/selfdrive/carrot/realtime/SConscript',

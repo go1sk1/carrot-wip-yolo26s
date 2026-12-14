@@ -1,22 +1,29 @@
-"""Short, bounded Linux tmpfs operations for the USB observation writer only."""
+"""Bounded session reads and tmpfs publication for the USB listener."""
 import ctypes
+import json
 import os
 from pathlib import Path
 import stat
 import sys
 
-from .runtime import MAX_BYTES
+from .runtime import MAX_BYTES, configuration, read_json, validate_configuration
+
+try:
+  from . import _session_io_pyx
+except ImportError:
+  _session_io_pyx = None
 
 
 class MailboxFiles:
   """Do not hand the interpreter to another web thread on every tiny syscall.
 
-  The caller still checks the descriptor type and size, complete reads and
-  writes, generation digest, arm and deadline. No disk, network or wait calls
-  belong here. Never retry a failed publication through another backend.
+  Only verified tmpfs operations may keep the GIL. A session read involving
+  the on-disk config releases it. Never reuse a snapshot across requests or
+  retry a failed operation through another backend.
   """
   def __init__(self, directory):
     self.arm = directory/'arm.json'
+    self.session_io = _session_io_pyx
     self.destinations = {directory/(name+'.pending'):directory/(name+'.json') for name in ('observation', 'commit')}
     libc = ctypes.PyDLL(None, use_errno=True)
     path, integer, size = ctypes.c_char_p, ctypes.c_int, ctypes.c_size_t
@@ -31,6 +38,17 @@ class MailboxFiles:
     self._write = bind('write', ctypes.c_ssize_t, integer, path, size)
     self._close = bind('close', integer, integer)
     self._rename = bind('rename', integer, path, path)
+
+  def session(self, config_path):
+    if self.session_io is None:
+      return configuration(config_path), read_json(self.arm, 4096, io=self)
+    config, arm = self.session_io.session_bytes(os.fsencode(config_path), os.fsencode(self.arm))
+    return validate_configuration(json.loads(config)), json.loads(arm)
+
+  def current_arm(self):
+    if self.session_io is None:
+      return read_json(self.arm, 4096, io=self)
+    return json.loads(self.session_io.tmpfs_arm_bytes(os.fsencode(self.arm)))
 
   @staticmethod
   def checked(result):

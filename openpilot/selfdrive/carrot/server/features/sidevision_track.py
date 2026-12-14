@@ -1,7 +1,7 @@
 """Private-USB ingress for explicitly armed closed-track assistance sessions."""
 import asyncio
 from concurrent.futures import Future
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 import hmac
 import json
 import math
@@ -47,6 +47,12 @@ def observation_timeslice():
   finally:
     if sys.getswitchinterval() == OBSERVATION_SWITCH_S:
       sys.setswitchinterval(previous)
+
+
+def input_timeslice(ingress):
+  # Nonblocking msgq polls and status reads share the listener's event loop.
+  # A message already in the socket waits for the current callback to finish.
+  return observation_timeslice() if getattr(ingress, 'usb_listening', False) else nullcontext()
 
 
 def poll_sources(ingress):
@@ -114,6 +120,29 @@ def collect_diagnostics(ingress, telemetry):
       observe_health(ingress, service, stamp, valid, value)
 
 
+def collect_ready(ingress, sm, telemetry, fields):
+  poll_sources(ingress)
+  sm.update(0)
+  for service in ADMISSION:
+    if not sm.updated[service]:
+      continue
+    value = sm[service]
+    if service == 'selfdriveState':
+      observe_health(ingress, service, sm.logMonoTime[service], sm.valid[service], value)
+    values = {key: str(value.gearShifter) if key == 'gearShifter' else getattr(value, key) for key in fields[service]}
+    received_ns = clock_ns()-int(max(0.,time.monotonic()-sm.recv_time[service])*1e9)
+    ingress.automatic.add(service, sm.logMonoTime[service], received_ns, sm.valid[service], sm.alive[service], values)
+    if service == 'carState':
+      try:
+        ingress.application.observe_car(sm.logMonoTime[service], sm.valid[service], values['canValid'], values['canTimeout'])
+      except Exception:
+        pass  # Keep optional diagnostic failures separate from source availability.
+      numbers = {'vEgo': float(values['vEgo']), 'aEgo': float(value.aEgo), 'steeringAngleDeg': float(value.steeringAngleDeg)}
+      ingress.application.vehicle = {'mono_ns':int(sm.logMonoTime[service]), 'valid':bool(sm.valid[service]),
+        **{key:v if math.isfinite(v) else None for key,v in numbers.items()}}
+  collect_diagnostics(ingress, telemetry)
+
+
 async def collect(ingress):
   from .sidevision_maintenance import FIELDS
   sm = telemetry = None
@@ -124,7 +153,8 @@ async def collect(ingress):
       if now >= next_session_check:
         next_session_check = now+100_000_000
         try:
-          ingress.session(now)
+          with input_timeslice(ingress):
+            ingress.session(now)
         except (OSError, ValueError, TypeError):
           if ingress.reason != 'session_not_armed':
             ingress.invalidate('session_not_armed')
@@ -134,26 +164,8 @@ async def collect(ingress):
         telemetry = TelemetryReader(messaging, TELEMETRY)
         ingress.cache = SourceCache()
         ingress.source_reader = SourceReader(messaging)
-      poll_sources(ingress)
-      sm.update(0)
-      for service in ADMISSION:
-        if not sm.updated[service]:
-          continue
-        value = sm[service]
-        if service == 'selfdriveState':
-          observe_health(ingress, service, sm.logMonoTime[service], sm.valid[service], value)
-        values = {key: str(value.gearShifter) if key == 'gearShifter' else getattr(value, key) for key in FIELDS[service]}
-        received_ns = clock_ns()-int(max(0.,time.monotonic()-sm.recv_time[service])*1e9)
-        ingress.automatic.add(service, sm.logMonoTime[service], received_ns, sm.valid[service], sm.alive[service], values)
-        if service == 'carState':
-          try:
-            ingress.application.observe_car(sm.logMonoTime[service], sm.valid[service], values['canValid'], values['canTimeout'])
-          except Exception:
-            pass  # Keep optional diagnostic failures separate from source availability.
-          numbers = {'vEgo': float(values['vEgo']), 'aEgo': float(value.aEgo), 'steeringAngleDeg': float(value.steeringAngleDeg)}
-          ingress.application.vehicle = {'mono_ns':int(sm.logMonoTime[service]), 'valid':bool(sm.valid[service]),
-            **{key:v if math.isfinite(v) else None for key,v in numbers.items()}}
-      collect_diagnostics(ingress, telemetry)
+      with input_timeslice(ingress):
+        collect_ready(ingress, sm, telemetry, FIELDS)
       await asyncio.sleep(.01)
     except asyncio.CancelledError:
       if getattr(ingress, 'source_reader', None) is not None:
@@ -180,7 +192,8 @@ async def serve_usb(ingress, stop):
   try:
     while not stop.is_set():
       try:
-        ingress.session(clock_ns())
+        with input_timeslice(ingress):
+          ingress.session(clock_ns())
         armed = True
       except (OSError, TypeError, ValueError):
         armed = False
@@ -450,6 +463,11 @@ def status_bytes(data):
 
 
 async def status_data(ingress, device, route):
+  with input_timeslice(ingress):
+    return status_snapshot(ingress, device, route)
+
+
+def status_snapshot(ingress, device, route):
   now_ns = clock_ns()
   # Same boot clock as camera EOF. Only a lower bound for post-outage
   # observations, never a substitute for the ingress freshness checks.

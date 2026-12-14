@@ -37,8 +37,11 @@ class Ingress:
       'freshness_limit_ms': MAX_AGE_NS//1_000_000, 'source_cache': self.cache.availability(fid)}
 
   def session(self, now_ns):
-    config = configuration(self.config_path)
-    arm = read_json(self.runtime/'arm.json', 4096, io=self.files or os)
+    if self.files is not None and self.files is not os:
+      config, arm = self.files.session(self.config_path)
+    else:
+      config = configuration(self.config_path)
+      arm = read_json(self.runtime/'arm.json', 4096)
     if not armed(config, arm, now_ns, self.boot_id):
       raise ValueError('session_not_armed')
     if self.files is None:
@@ -87,6 +90,7 @@ class Ingress:
       if arm['epoch'] != self.timing_epoch:
         self.timing_epoch = arm['epoch']
         self.timing = {'mailbox_io': 'standard' if self.files is os else 'tmpfs-v1',
+                       'session_io': 'paired-v1' if getattr(self.files, 'session_io', None) is not None else 'python-v1',
                        'published': 0, 'less_than_50ms_left': 0, 'less_than_10ms_left': 0, 'expired_before_publish': 0,
                        'expired_at_publish': 0}
 
@@ -134,7 +138,8 @@ class Ingress:
         # Recheck the boot-bound arm after both writes. The marker rename is
         # the only commit point. A later scheduling or ACK delay cannot turn
         # an already committed result into a rejection.
-        if read_json(self.runtime/'arm.json', 4096, io=self.files) != arm:
+        live_arm = read_json(self.runtime/'arm.json', 4096) if self.files is os else self.files.current_arm()
+        if live_arm != arm:
           raise ValueError('session_not_armed')
         at = current(published=True)
         receipt['published_age_ms'] = (at-stamp)/1e6
