@@ -1,0 +1,29 @@
+{
+  "version": "2026.12.14.32",
+  "board": "Jetson Orin Nano Super",
+  "l4t": "36.4.7",
+  "mode": "comma-local-yolo-v1",
+  "required_comma_commit": "017059628f54e95b84d6703785407f34781170c2",
+  "app_commit": "4ab8fa37fd3a6527cca8edce13f6b7edcf8c71ba",
+  "signed_release": {
+    "channel": "perception-channel.json",
+    "signature": true,
+    "files": 128,
+    "bytes": 640505,
+    "sequence": 137,
+    "sha256": "808aeeb3c4aba8004b9e5378ba69cb88de452b0cf613785b185b6ea1d2885f46",
+    "url": "https://raw.githubusercontent.com/go1sk1/carrot-wip-yolo26s/jetson-updates/updates/releases/2026.12.14.32.json.gz",
+    "version": "2026.12.14.32"
+  },
+  "base_zip": "CarrotSidevisionSSD-CD210-HotspotLocked-20261207.zip",
+  "base_image_sha256": "034fc7d63c821fbca9eecc95f10e6cb8d66f9332e57ecb4c8810b19c2e736878",
+  "patch_file": "HotspotLocked-to-Split-2026.12.14.32.zip",
+  "patch_bytes": 2187866,
+  "patch_sha256": "a4158921ea690953c37c248251b9b503ba68e4ef1b916465e52ce86839dc9119",
+  "image_bytes": 42949672960,
+  "image_sha256": "83ae77764ef26adcee9485e03e2f817e2c1742c12c610557f6d4f79f45a6301d",
+  "full_zip": "CarrotJetsonSSD-Split-2026.12.14.32.zip",
+  "full_zip_bytes": 8872634807,
+  "full_zip_sha256": "6e38b7c781eb61e6a0af7130c8a89d34ff8720991539bef8c48ca4b4a88085b8",
+  "physical_first_boot_tested": false
+}
