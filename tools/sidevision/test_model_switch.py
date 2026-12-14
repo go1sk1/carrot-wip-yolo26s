@@ -36,6 +36,20 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaises(ValueError):switch.request()
 
 
+    def test_pending_choice_keeps_local_status_and_external_requires_a_pin(self):
+        def get(**changes):
+            opener = Mock()
+            opener.open.side_effect = lambda req, timeout:Response(json.dumps({
+                **status(), **changes, 'nonce':req.full_url.split('nonce=')[-1]}).encode())
+            with patch.object(switch.urllib.request,'build_opener',return_value=opener):
+                return switch.request()
+        self.assertEqual(get(selected='n16', reboot_required=True)['mode'], switch.MODE)
+        for key, (name, sha, _) in switch.MODELS.items():
+            value = dict(mode=switch.EXTERNAL_MODE, selected=key, effective=key)
+            self.assertEqual(get(**value,sha256=sha)['effective_name'],name)
+            with self.assertRaises(ValueError):
+                get(**value)
+
     def test_legacy_control_or_partial_status_cannot_masquerade_as_local(self):
         for change in ({'mode':'old'},{'read_only':False},{'selected':'n16'},{'local_running':1}):
             opener=Mock()

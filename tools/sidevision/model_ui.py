@@ -5,7 +5,7 @@ from pathlib import Path
 
 from aiohttp import web
 from . import cooperative, model_switch as bridge, resident_inference as worker
-from .gpu_schedule import MODE, DedicatedVision
+from .gpu_schedule import MODE, EXTERNAL_MODE, DedicatedVision
 
 
 def vision_status(root):
@@ -33,16 +33,20 @@ def add_routes(app, root):
         if not isinstance(current, dict):
             return web.json_response({'ok':False, 'error':str(current) if isinstance(current, ValueError)
                                       else '콤마 연결을 확인하세요.'}, status=503, headers={'Cache-Control':'no-store'})
-        link = current.get('jetlink') or {}
+        link = current.get('jetlink') if isinstance(current.get('jetlink'), dict) else {}
         vision = vision if isinstance(vision, dict) else {}
-        paired = (isinstance(link, dict) and link.get('fresh') is True and link.get('auxiliary_only') is True
+        external = current['mode'] == EXTERNAL_MODE
+        ready = link.get('state') == 'ready' if external else link.get('auxiliary_only') is True
+        paired = (isinstance(link, dict) and link.get('fresh') is True and ready
                   and vision.get('jetson_connected') is True)
-        return web.json_response({'ok':True, 'mode':MODE, 'read_only':True, 'paired':paired,
+        return web.json_response({'ok':True, 'mode':current['mode'], 'read_only':True, 'paired':paired,
+                                  'effective_name':current.get('effective_name'), 'reboot_required':current.get('reboot_required',False),
+                                  'external_active':external and link.get('active') is True and link.get('fresh') is True,
                                   'local_running':current['local_running'], 'vehicle_mode':current.get('vehicle_mode'),
                                   **vision}, headers={'Cache-Control':'no-store'})
 
     async def action(request):
-        return web.json_response({'ok':False, 'error':'콤마 내장 주행 모델로 고정되어 있습니다.'}, status=409)
+        return web.json_response({'ok':False, 'error':'당근웹에서 주행 모델을 선택하세요.'}, status=409)
 
     app.router.add_get('/api/driving-model', status)
     app.router.add_post('/api/driving-model', action)

@@ -150,7 +150,10 @@ class Detector:
     def infer(self, engine):
         if self.scheduler is None:
             return engine.run()
-        result = self.scheduler.run(engine.run)
+        if isinstance(self.scheduler, DedicatedVision):
+            result = self.scheduler.run(engine.run, budget=.010 if engine is self.road_engine else .008)
+        else:
+            result = self.scheduler.run(engine.run)
         self._record_gpu_time(engine)
         return result
 

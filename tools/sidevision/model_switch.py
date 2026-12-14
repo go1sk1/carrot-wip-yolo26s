@@ -6,7 +6,8 @@ import urllib.error
 import urllib.request
 import uuid
 
-from .gpu_schedule import MODE
+from .gpu_schedule import MODE, EXTERNAL_MODE
+from .driving_models import MODELS, identity
 
 URL = 'http://192.168.60.1:7000/api/sidevision/model'
 PROTOCOL = 'sidevision-driving-model-v1'
@@ -39,10 +40,15 @@ def request():
             raise ValueError('콤마 응답을 확인할 수 없습니다.')
         if value.get('ok') is not True:
             raise ValueError(value.get('error', '콤마가 요청을 거절했습니다.'))
-        if (value.get('mode') != MODE or value.get('read_only') is not True
-                or value.get('effective') != 'comma-internal' or value.get('selected') != 'comma-internal'
-                or type(value.get('local_running')) is not bool):
+        effective, pending = value.get('effective'), value.get('selected')
+        if (value.get('read_only') is not True or type(value.get('local_running')) is not bool
+                or not isinstance(pending, str) or pending not in (*MODELS, 'comma-internal')
+                or not isinstance(effective, str) or effective not in (*MODELS, 'comma-internal')
+                or value.get('reboot_required', False) is not (pending != effective)
+                or value.get('mode') != (MODE if effective == 'comma-internal' else EXTERNAL_MODE)):
             raise ValueError('콤마 분산 처리 버전을 확인하세요.')
+        if effective != 'comma-internal':
+            value['effective_name'] = identity(effective, value.get('sha256'))['name']
         return value
     except (urllib.error.URLError, TimeoutError, OSError) as error:
         raise ValueError('콤마 USB 연결을 확인하세요.') from error

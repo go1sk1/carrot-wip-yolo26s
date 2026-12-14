@@ -55,7 +55,8 @@ class BootHandoffTests(unittest.TestCase):
         from . import cooperative_host as hook, driving_models
         from unittest.mock import patch
         self.assertEqual(hook.SOURCES, driving_models.SOURCES)
-        self.assertFalse(hasattr(hook, 'MODELS'))
+        self.assertEqual({sha: commit for sha, (commit, _) in hook.DRIVING.items()},
+                         {sha: commit for _, sha, commit in driving_models.MODELS.values()})
         with tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as tmp:
             root = Path(tmp)
             state = root/'app-updater/selection.json'
@@ -85,3 +86,85 @@ class BootHandoffTests(unittest.TestCase):
                 self.assertEqual(hook.handoff_status(root,runtime,{'sources':{}},digest),(None,'runtime_mismatch'))
                 with patch.object(Path,'read_bytes',side_effect=[state.read_bytes(),b'{}']):
                     self.assertEqual(status(),(None,'selection_unavailable'))
+
+class HybridBootTests(unittest.TestCase):
+    def make_peer(self, sha):
+        from . import cooperative_host as hook
+        from types import SimpleNamespace as NS
+        from unittest.mock import Mock
+        self.activate, self.publish = Mock(), Mock()
+        self.frames, self.errors = [], []
+        self.msg = NS(HELLO_REQ=1, HELLO_RESP=2, ENGINE_REQ=3, STATE_REQ=4, STATE_RESP=5,
+                      PING=6, SHUTDOWN_REQ=7, UPLOAD_CHUNK=8, UPLOAD_DONE=9)
+
+        class Base:
+            def _send_json(peer, kind, seq, value, flags=0):
+                self.frames.append(value)
+
+            def _error(peer, seq, code, message):
+                self.errors.append(code)
+
+            def handle(peer, msg):
+                {1:peer.on_hello, 3:peer.on_engine_req, 4:peer.on_state}[msg.msg_type](msg)
+
+            def on_hello(peer, msg):
+                peer._send_json(2, msg.seq, {'backend':'trt'})
+
+            def on_engine_req(peer, msg):
+                self.frames.append({'opened':json.loads(msg.payload)})
+
+            def on_state(peer, msg):
+                peer._send_json(5, msg.seq, {'loaded':sha})
+
+        folder = tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT'])
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        (root/'SOURCE_COMMIT').write_text(hook.DRIVING[sha][0])
+        runtime = NS(CarrotSession=Base, Session=Base, ROOT=root, P=NS(Msg=self.msg), WIFI_MESSAGE=11,
+                     HUD_MESSAGE=12, NAVI_MESSAGE=13, BLINKER_BEGIN=14, BLINKER_DATA=15, LIBRARY_REQUEST=16,
+                     HUD_CAPABILITY='hud', HUD_USB_CAPABILITY='usb', NAVI_CAPABILITY='nav', PUMP_CAPABILITY='pump',
+                     WIFI_CAPABILITY='wifi', BLINKER_CAPABILITY='blink')
+        self.peer = hook.companion_type(runtime, self.publish, self.activate)()
+        self.peer.t, self.peer.telemetry, self.peer.blinker = NS(protocol_version=2), NS(read=lambda:{}), NS(supported=lambda:False)
+        return self.peer
+
+    def send(self, kind, body):
+        from types import SimpleNamespace
+        self.peer.handle(SimpleNamespace(msg_type=kind, seq=1, payload=json.dumps(body).encode()))
+
+    def hello(self, name):
+        self.send(1, {'client':{'name':name}})
+
+    def test_local_never_builds_or_switches_even_on_second_hello(self):
+        from . import cooperative_host as hook
+        sha = next(iter(hook.DRIVING))
+        self.make_peer(sha)
+        self.hello('carrot-sidevision-local')
+        self.send(4, {})
+        self.assertIsNone(self.frames[-1]['loaded'])
+        self.assertEqual(self.frames[-1]['engine_state'], 'disabled')
+        self.publish.assert_called_with(True)
+        self.send(3, {'sha256':sha})
+        self.hello('carrot-sidevision-external:'+sha)
+        self.assertEqual(self.errors, ['unsupported','incompatible'])
+        self.activate.assert_not_called()
+
+    def test_only_exact_paired_boot_can_use_the_pinned_engine(self):
+        from . import cooperative_host as hook
+        from .gpu_schedule import EXTERNAL_MODE
+        for sha, (_, size) in hook.DRIVING.items():
+            self.make_peer(sha)
+            self.hello('carrot-sidevision-external:'+next(other for other in hook.DRIVING if other != sha))
+            self.activate.assert_not_called()
+            self.hello('carrot-sidevision-external:'+sha)
+            self.hello('carrot-sidevision-external:'+sha)
+            self.activate.assert_called_once_with(sha)
+            self.assertEqual(self.frames[-1]['sidevision_mode'], EXTERNAL_MODE)
+            self.publish.assert_called_with(True, external=True)
+            self.send(3, {'sha256':sha,'nbytes':size+1,'frame_skip':4})
+            self.send(3, {'sha256':sha,'nbytes':size,'frame_skip':4})
+            self.assertEqual(self.frames[-1]['opened']['sha256'],sha)
+            self.send(8,{})
+            self.send(16,{})
+            self.hello('carrot-sidevision-local')
+            self.assertEqual(self.errors, ['incompatible','incompatible','unsupported','unsupported','incompatible'])
