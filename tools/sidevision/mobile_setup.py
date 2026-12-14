@@ -41,6 +41,7 @@ OLD_HELPERS={'boot.py':'6e19936a1b16c86ea24687286482fad17ce82e1d6dcdb3431a19dc8a
 # the backward-compatible scheduler before its caller, restore in reverse.
 GPU_HELPERS = {
     'tools/sidevision/gpu_schedule.py': frozenset((
+        'a8966cdb158dac2ff35d3eb77a092b1e97c1198c6289d4c48bb0b8d7828c088d',
         'bc6a9157b5628c4513d3d3458a1f0fe009cdf3828fd6694a2df57434e27d37ed',
         '820a7e201a3d9a0efe9ed33e4f96e4591bc6af28c3edb54afeae01aa2e6212c0',
         'ea2b638249c1a3d6265b6274729606c330e16c21b50b37e323b496fe74d324c2',
@@ -51,6 +52,7 @@ GPU_HELPERS = {
         '7546071995e2dbc473ce35d9bde1a2e856aad3d0b53893f20b590c0bdf73522e',
     )),
     'tools/sidevision/cooperative_host.py': frozenset((
+        'fee82c3784efbb3497bc5b665e4081c6120a6e733a87aac413e416d5deedb6ed',
         'ecd8740efed120c4120ee202c50ce84cb778c40885281c330946a0e6fe42caca',
         '8c01e2f32e36a27a6019b5e7c11ede94b87b71906cbca5f694ee89e3064dbe98',
         '60d5d5a27f14a0ae093b546857a77821708dbe30c14d25686570c8aa0537362d',
