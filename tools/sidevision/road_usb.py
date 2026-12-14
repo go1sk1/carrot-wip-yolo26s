@@ -6,6 +6,8 @@ import time
 
 import aiohttp
 
+from .live_protocol import CONTROL_FPS, resident_fps
+
 ORIGIN = 'http://192.168.60.1:7000'
 ROAD_URL = 'ws://192.168.60.1:5001/road-usb'
 HEADER = struct.Struct('>4sIQHH')
@@ -46,14 +48,11 @@ def unpack_road(packet, previous, converter=None, timing=None, *, service_time=F
 class RoadFeed:
     """One session owns both transports. Only a newer picture can change the source."""
     USB_TIMEOUT = .125
-    # On active adaptive sessions give USB a full 50 ms period plus
-    # 30 ms jitter, then let the second *newer* synced RTP frame through.
-    CONTROL_USB_TIMEOUT = .080
     USB_FRAME_BUDGET_MS = 135
     RTP_SYNC_TIMEOUT = .120
     # Leave bandwidth for the 20 Hz driving model during a burst of long
     # inferences. Only the optional raw picture requests are paced.
-    BUSY_PULL_INTERVAL = .100
+    BUSY_PULL_INTERVAL = 1 / CONTROL_FPS
     BUSY_HOLD = .500
     # The 10 Hz tier still requests ~3.8 MB/s while the primary is late.
     # Leave more room during sustained pressure and through a repeated
@@ -75,7 +74,7 @@ class RoadFeed:
                           usb_budget_recovered=0, usb_invalid_timing=0,
                           usb_fresh_supported=False, usb_fresh_pulls=0, usb_fresh_misses=0,
                           usb_latest_supported=False, usb_latest_pulls=0,
-                          model_busy_pulls=0, model_yield_ms=0, priority_pulls=0,
+                          model_busy_pulls=0, model_yield_ms=0, priority_pulls=0, paced_pulls=0,
                           priority_reason=None, priority_last_reason=None, priority_preview_only=0,
                           usb_phase_adjustments=0, usb_latest_recovered=0)
         self.usb_until = time.monotonic() + self.USB_TIMEOUT
@@ -155,38 +154,32 @@ class RoadFeed:
         self.stats['priority_reason'] = reason
         if now < started:
             return 0.
-        if not reason:
-            # Do not send 20 Hz of optional video into a 10 Hz recovering
-            # worker. Wait before capture, never hold a received picture.
-            detector = getattr(self.observer, 'detector', None)
-            cadence = getattr(detector, 'control_cadence', None)
-            due = getattr(detector, 'next_frame_at', None)
-            if (isinstance(cadence, dict) and cadence.get('limit_fps') == 10
-                    and type(cadence.get('recovery_frames')) is int and 0 < cadence['recovery_frames'] <= 10
-                    and type(due) in (float, int) and -.25 <= due-now <= .1 and self.adaptive_active()):
-                return max(0., self.BUSY_PULL_INTERVAL - (now - started))
-            return 0.
+        rate = self.request_rate()
+        self.stats['request_limit_fps'] = rate
+        interval = 1 / rate if rate else 0.
         if reason == 'busy':
-            return max(0., self.BUSY_PULL_INTERVAL - (now - started))
-        self.stats['priority_last_reason'] = reason
-        return max(0., self._priority_interval(reason) - (now - started))
+            interval = max(interval, self.BUSY_PULL_INTERVAL)
+        elif reason:
+            self.stats['priority_last_reason'] = reason
+            interval = max(interval, self._priority_interval(reason))
+        return max(0., interval - (now - started))
 
     def _priority_interval(self, reason):
         return self.ATC_PRESSURE_INTERVAL if reason in ('atc_lane_pressure','lane_pressure') else self.PRIORITY_INTERVAL
 
-    def reserve_exposure(self, request_time):
+    def reserve_exposure(self, request_time, delay=0.):
         # When the server is deliberately replacing a picture, an older
         # standby image must not take the worker immediately before it.
         # Never renew this bounded wait without a successful USB frame.
         if (self.stats['source'] == 'usb_road' and self.last_identity != self.reserved_identity
                 and request_time <= self.usb_until):
             self.reserved_identity = self.last_identity
-            self.usb_until = max(self.usb_until, request_time + .050)
+            self.usb_until = max(self.usb_until, request_time + delay + .050)
 
-    def adaptive_active(self):
+    def request_rate(self):
         detector = getattr(self.observer, 'detector', None)
-        return (getattr(detector, 'control_max_fps', None) == 12
-                and self.observer.control_observations_active())
+        active = getattr(self.observer, 'control_observations_active', None)
+        return resident_fps(detector, active is not None and active())
 
     def current(self):
         return self.session == self.observer.session_id and not self.observer.stop.is_set()
@@ -224,7 +217,7 @@ class RoadFeed:
         # Never cancel for preview-only, unmatched RTP or an old camera arm.
         detector = getattr(obj, 'detector', None)
         if (getattr(detector, 'pending_frame', None) is not None and self.current()
-                and isinstance(identity, tuple) and identity[0] == 'usb' and self.adaptive_active()):
+                and isinstance(identity, tuple) and identity[0] == 'usb' and self.request_rate() == CONTROL_FPS):
             stamp = obj.sync.source_timestamp(identity, now)
             fid = obj.sync.frame_id(identity, now)
             arm = obj.track_bridge.remote.get('session_id')
@@ -306,7 +299,7 @@ class RoadFeed:
             return
         if self.stats['source'] == 'webrtc':
             self.stats['usb_returns'] += 1
-        self.usb_until = received + (self.CONTROL_USB_TIMEOUT if self.adaptive_active() else self.USB_TIMEOUT)
+        self.usb_until = received + self.USB_TIMEOUT
         self.pending_rtp = None
         self.last_identity = fid, stamp
         if timing and upper > self.USB_FRAME_BUDGET_MS:
@@ -356,24 +349,22 @@ class RoadFeed:
                 if previous_start is not None:
                     delay = self.pull_delay(previous_start, time.monotonic())
                     if delay:
-                        if self.stats['priority_reason'] not in (None, 'busy'):
+                        if self.stats['priority_reason'] is None:
+                            self.stats['paced_pulls'] += 1
+                        elif self.stats['priority_reason'] != 'busy':
                             self.stats['priority_pulls'] += 1
-                            if self.stats['source'] == 'usb_road':
-                                # Intentional silence is not a USB outage.
-                                self.usb_until = max(self.usb_until, time.monotonic() + delay)
                         # A legacy sender cannot replace a buffered frame.
                         # Step off a late 20 Hz phase once, before requesting
                         # the next picture, never by waiting on received data.
                         if phase_adjust:
                             delay += .012
                             self.stats['usb_phase_adjustments'] += 1
-                        self.stats['model_busy_pulls'] += 1
-                        self.stats['model_yield_ms'] += round(delay*1000)
-                        if latest_pull and self.adaptive_active() and time.monotonic()+delay >= fresh_after:
-                            now = time.monotonic()
-                            if self.stats['source'] == 'usb_road' and now <= self.usb_until and self.reserved_identity != self.last_identity:
-                                self.usb_until = max(self.usb_until, now+delay)
-                                self.reserve_exposure(now+delay)
+                        if self.stats['priority_reason'] is not None:
+                            self.stats['model_busy_pulls'] += 1
+                            self.stats['model_yield_ms'] += round(delay*1000)
+                        # One confirmed USB frame covers at most one planned
+                        # gap and one exposure. Lost replies cannot renew it.
+                        self.reserve_exposure(time.monotonic(), delay)
                         await asyncio.sleep(delay)
                         if not self.current():
                             return
@@ -384,7 +375,7 @@ class RoadFeed:
                 # pull_delay is zero. Only negotiate after the first picture.
                 # v1 can also skip one buffered image after a measured late pickup.
                 fresh = (fresh_pull and self.previous > 0 and start >= fresh_after
-                         and (latest_pull or delay > 0 or previous_late) and self.adaptive_active())
+                         and (latest_pull or delay > 0 or previous_late) and self.request_rate() == CONTROL_FPS)
                 if fresh:
                     self.stats['usb_fresh_pulls'] += 1
                     if latest_pull:
@@ -426,7 +417,7 @@ class RoadFeed:
                 # old, let the next already-paced request ask for a newer
                 # exposure. One early recovery per second. No extra pull.
                 if (missed_at is not None and now < fresh_after and now >= retry_after
-                        and now-missed_at >= .2 and previous_late and self.adaptive_active()
+                        and now-missed_at >= .2 and previous_late and self.request_rate() == CONTROL_FPS
                         and self.stats['source']=='usb_road' and self.last_identity==(fid,stamp)
                         and self.priority_reason(now) in (None,'busy')):
                     fresh_after = 0.

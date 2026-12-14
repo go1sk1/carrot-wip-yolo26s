@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from .driving_models import MODELS, identity
 from .gpu_schedule import PrimarySchedule, OptionalSchedule, GpuDeferred
-from .resident_inference import Worker, ADAPTIVE_CONTROL
+from .resident_inference import Worker
 from .test_resident_inference import header, FakeDetector
 from .track_bridge import TrackBridge
 
@@ -68,7 +68,7 @@ class FrameTimeTests(unittest.TestCase):
                         return result,jpeg
                     detector.process = process
                     packet = dict(header(),identity=selected, control_observation=True, early_observation=True,
-                                  control_prepare=True, adaptive_control=ADAPTIVE_CONTROL, frame_age_floor_ms=110.)
+                                  control_prepare=True, frame_age_floor_ms=110.)
                     delivered = []
                     with self.assertRaises(GpuDeferred):
                         worker.handle(packet, bytes(16*16*3), delivered.append)
@@ -143,7 +143,7 @@ class FrameTimeTests(unittest.TestCase):
         proxy = ResidentDetector(SimpleNamespace())
         proxy.control_observations = True
         proxy.control_prepare_s = .02
-        proxy.control_max_fps = 12
+        proxy.control_max_fps = 10
         samples = []
         class Stop(Exception):
             pass

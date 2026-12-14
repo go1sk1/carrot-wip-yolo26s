@@ -198,7 +198,7 @@ class ImagePreparationTests(unittest.TestCase):
         import os
         import tempfile
         from .gpu_schedule import PrimarySchedule, OptionalSchedule, GpuDeferred
-        from .resident_inference import Worker, ADAPTIVE_CONTROL
+        from .resident_inference import Worker
         from .test_resident_inference import header
         # Camera receipt at t=0, cadence opens at 10 ms. The first gap is
         # just long enough with CPU preparation already complete.
@@ -240,9 +240,8 @@ class ImagePreparationTests(unittest.TestCase):
                         primary.publish(True,now[0])
                 worker = Worker(detector,'models',lambda:now[0],sleep)
                 worker.next_frame = 10.01
-                worker.long_gpu_wait = ('s1',9.9)
                 request = dict(header(),width=964,height=height,control_observation=True,early_observation=True,
-                               control_prepare=True,adaptive_control=ADAPTIVE_CONTROL,frame_age_floor_ms=60.)
+                               control_prepare=True,frame_age_floor_ms=60.)
                 raw = np.random.default_rng(49).integers(0,256,(height,964,3),dtype=np.uint8)
                 expected,_ = prepare(raw,'yolop')
                 with patch.object(road,'prepare',side_effect=cpu):
@@ -270,7 +269,7 @@ class ImagePreparationTests(unittest.TestCase):
         import tempfile
         from .driving_models import MODELS, identity
         from .gpu_schedule import PrimarySchedule, OptionalSchedule
-        from .resident_inference import Worker, ADAPTIVE_CONTROL
+        from .resident_inference import Worker
         from .test_resident_inference import header
         for key, (_, sha, _) in MODELS.items():
             model = identity(key,sha)['id']
@@ -309,9 +308,8 @@ class ImagePreparationTests(unittest.TestCase):
                     now[0] += delay
                 worker = Worker(obj,model,lambda:now[0],sleep)
                 worker.next_frame = 10.010
-                worker.long_gpu_wait = ('s1',9.90)
                 packet = dict(header(),identity=model,width=964,height=546,control_observation=True,
-                              early_observation=True,control_prepare=True,adaptive_control=ADAPTIVE_CONTROL,
+                              early_observation=True,control_prepare=True,
                               frame_age_floor_ms=78.)
                 worker.handle(packet,incoming.tobytes(),delivered.append)
                 self.assertEqual(calls,[('detector',10.010),('road',10.060)])
@@ -320,7 +318,6 @@ class ImagePreparationTests(unittest.TestCase):
                 self.assertEqual(timing['detector_first'],1)
                 self.assertAlmostEqual(timing['detector_window_ms'],9.)
                 self.assertAlmostEqual(timing['road_window_ms'],11.)
-                self.assertEqual(worker.long_gpu_wait,('s1',10.))
                 self.assertIsNone(obj.scheduler.frame_deadline)
 
     @unittest.skipIf(sys.platform == 'win32', 'POSIX scheduler')
@@ -456,11 +453,11 @@ class ImagePreparationTests(unittest.TestCase):
         self.assertEqual(len(after),1)
 
     @unittest.skipIf(sys.platform == 'win32', 'POSIX scheduler')
-    def test_short_and_long_waits_use_measured_feedback_on_the_same_camera_only(self):
+    def test_fixed_cpu_preparation_does_not_depend_on_previous_waits_or_camera(self):
         import os
         import tempfile
         from .gpu_schedule import PrimarySchedule, OptionalSchedule
-        from .resident_inference import Worker, ADAPTIVE_CONTROL
+        from .resident_inference import Worker
         from .test_resident_inference import header, FakeDetector
         with tempfile.TemporaryDirectory(dir=os.environ['SIDEVISION_TEST_ROOT']) as tmp:
             now = [10.]
@@ -484,9 +481,8 @@ class ImagePreparationTests(unittest.TestCase):
                 now[0] += dt
                 primary.publish(False,now[0])
                 worker.handle(dict(header(now[0]),session=camera,control_observation=True,early_observation=True,
-                                   control_prepare=True,adaptive_control=ADAPTIVE_CONTROL),bytes(768),lambda row:None)
-            self.assertEqual(feedback,[False,False,True,False,False,True,False])
-            self.assertIsNone(worker.long_gpu_wait)
+                                   control_prepare=True),bytes(768),lambda row:None)
+            self.assertEqual(feedback,[True]*7)
 
     def test_cpu_work_overlaps_distinct_gpu_leases_and_joins_on_deferral(self):
         from .gpu_schedule import GpuDeferred

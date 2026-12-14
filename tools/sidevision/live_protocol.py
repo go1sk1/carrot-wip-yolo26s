@@ -5,6 +5,19 @@ import struct
 
 from .compact_schema import SCHEMAS
 
+# The viewer, USB client and resident worker share the same fixed ceilings.
+# The worker alone admits inference. An earlier request only allows CPU preparation.
+CONTROL_FPS = 10
+RECORD_FPS = 5
+
+
+def resident_fps(detector, active):
+    limit = getattr(detector, 'control_max_fps', None)
+    if limit is None:
+        return None  # Standalone observer with its own explicit rate.
+    return CONTROL_FPS if active and limit == CONTROL_FPS else RECORD_FPS
+
+
 SERVICES = tuple(SCHEMAS)
 BY_ID = {value[0]: (name, value[1]) for name, value in SCHEMAS.items()}
 

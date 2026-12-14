@@ -189,7 +189,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
             self.bridge.http=None
 
 
-class ArrivalWindowTests(unittest.TestCase):
+class CameraAgeTests(unittest.TestCase):
     def test_video_age_requires_matched_recent_checks_not_local_inference_load(self):
         stamp=500_000_000_000
         flags=dict(camera_present=True,camera_valid=True,model_present=True,model_valid=True)
@@ -205,70 +205,6 @@ class ArrivalWindowTests(unittest.TestCase):
                         dict(source_cache={}),dict(check_age_ms=None),dict(round_trip_ms=77),
                         dict(received_monotonic_s=30.),dict(source_timestamp_ns=stamp+200_000_000)):
             self.assertIsNone(track_bridge.camera_age_floor(later,[dict(ack,**changes),later]))
-
-    @staticmethod
-    def row(stamp):
-        return dict(session_id='arm',source_session='camera',source_timestamp_ns=stamp,
-                    source_age_ms=150.,transport='websocket',accepted=True)
-
-    def test_only_coherent_live_receipts_from_same_session_can_predict(self):
-        w=track_bridge.ArrivalWindow()
-        base=129_000_000_000
-        for i in range(3):
-            source=base+150_000_000*i
-            now=10+.15*i
-            row=self.row(source)
-            for change in ({'accepted':False},{'source_wait_ms':20.},{'transport':'http'},{'source_age_ms':130.}):
-                w.observe({**row,**change},{'received_ns':source+150_000_000},now,now+.01)
-            for reply in ({},{'received_ns':True},{'received_ns':source+200_000_001}):
-                w.observe(row,reply,now,now+.01)
-            w.observe(row,{'received_ns':source+150_000_000},now,now+.09)
-            self.assertEqual(len(w.samples),i)
-            w.observe(row,{'received_ns':source+150_000_000},now,now+.01)
-        row=self.row(base+450_000_000)
-        self.assertAlmostEqual(w.estimate(row,10.45),150.)
-        self.assertAlmostEqual(w.estimate(row,10.51),210.)
-        for field in ('source_session','session_id','transport'):
-            self.assertIsNone(w.estimate({**row,field:'other'},10.51))
-        self.assertIsNone(w.estimate(row,12.))
-        self.assertIsNone(w.estimate(self.row(base),10.51))
-
-    def test_verified_late_feedback_is_bounded_and_expires_without_renewing_any_frame(self):
-        window=track_bridge.ArrivalWindow()
-        base=100_000_000_000
-        for i in range(3):
-            stamp=base+i*100_000_000
-            window.observe(self.row(stamp),dict(received_ns=stamp+150_000_000),10.+i*.1,10.01+i*.1)
-        late=base+300_000_000
-        # The check missed its deadline by 9 ms. Cleanup took another 4 ms.
-        data=dict(self.row(late),accepted=False,source_age_ms=213.,check_age_ms=209.,reason='stale_or_future_source')
-        reply=dict(received_ns=late+213_000_000)
-        next_row=self.row(base+400_000_000)
-        window.observe(data,reply,10.33,10.365)
-        self.assertEqual(len(window.samples),3)
-        data['source_cache']={k:True for k in ('camera_present','camera_valid','model_present','model_valid')}
-        window.observe(dict(data,check_age_ms=204.),reply,10.33,10.365)
-        self.assertEqual(len(window.samples),3)
-        window.observe(data,reply,10.33,10.365)
-        self.assertEqual(len(window.samples),4)
-        self.assertAlmostEqual(window.estimate(next_row,10.44),206.)
-        window.awaiting_feedback=True
-        self.assertAlmostEqual(window.estimate(next_row,10.44),190.)
-        window.observe(next_row,dict(received_ns=base+550_000_000),10.4,10.41)
-        self.assertFalse(window.awaiting_feedback)
-        self.assertAlmostEqual(window.estimate(self.row(base+500_000_000),10.54),206.)
-        self.assertFalse(data['accepted'])
-        self.assertAlmostEqual(window.estimate(self.row(base+1_390_000_000),11.43),190.)
-        self.assertIsNone(window.estimate(next_row,12.5))
-
-    def test_late_report_with_an_inconsistent_check_cannot_suppress_delivery(self):
-        w=track_bridge.ArrivalWindow()
-        for i in range(4):
-            source=1_000_000_000+i*100_000_000
-            row=dict(self.row(source),check_age_ms=205.)
-            w.observe(row,{'received_ns':source+150_000_000},10.,10.001)
-        self.assertFalse(w.samples)
-
 
 class StreamTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp=bridge_fixtures.BridgeTests.asyncSetUp
@@ -353,21 +289,18 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         b=self.bridge
         t=time.monotonic()
         base=129_000_000_000
-        for i in range(3):
-            stamp=base+i*150_000_000
-            when=t-.55+i*.15
-            b.arrivals.observe(ArrivalWindowTests.row(stamp),{'received_ns':stamp+150_000_000},when,when+.01)
-        def offer(fid,stamp):
-            b.queue.put_nowait(dict(self.packet(fid),source_timestamp_eof_ns=stamp,_delivery_context=('arm',t-.105,t)))
-        offer(4,base+450_000_000)
+        def offer(fid,stamp,age):
+            b.queue.put_nowait(dict(self.packet(fid),source_timestamp_eof_ns=stamp,_delivery_context=('arm',t-.105,t),
+                                    observer_timing={'camera_dispatch_ms':age}))
+        offer(4,base+450_000_000,96.)
         await self.wait_for(lambda:b.rejected==1)
-        self.assertEqual(b.rejection_reasons,{'predicted_late':1})
+        self.assertEqual(b.rejection_reasons,{'expired_before_send':1})
         status=b.status()['application']['input']
         self.assertFalse(status['accepted'])
-        self.assertGreater(status['estimated_arrival_ms'],200)
+        self.assertNotIn('estimated_arrival_ms',status)
         self.assertIsNone(status['source_age_ms'])
         self.assertEqual((b.sent,len(b.pending_acks),len(self.posted)),(0,0,0))
-        offer(5,base+600_000_000)
+        offer(5,base+600_000_000,10.)
         await self.wait_for(lambda:b.sent==1)
         self.assertEqual(ids,[5])
         self.assertEqual(b.last_delivery['source_age_ms'],116)

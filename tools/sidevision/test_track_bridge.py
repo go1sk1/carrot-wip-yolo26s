@@ -97,27 +97,13 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('untrusted',sample)
         self.assertNotIn('peer_healthy_ms',sample)
 
-    async def test_only_recent_same_session_slowness_prefers_queued_newer_frame_once(self):
-        b = self.bridge
+    async def test_replacement_requires_current_frame_and_arm_but_no_historical_receipt(self):
+        b=self.bridge
         b.remote.update(session_id='arm')
-        def sample():
-            return b.replacement_sample('s',6,600_000_000,10.,75.)[-1]
-        for i in range(1,6):
-            b.delivery_history.append(dict(session_id='arm',source_session='s',source_timestamp_ns=i*100_000_000,
-                received_monotonic_s=9.4+i*.1, transport='websocket', outcome='accepted', published_age_ms=182.,
-                commit_return_age_ms=183., ingress_age_ms=175., link_and_dispatch_ms=64.,
-                observer_timing=dict(road_run_ms=8.,detector_run_ms=7.,road_wait_ms=3.,detector_wait_ms=10.,
-                                     usb_pull_ms=32.,usb_service_ms=12.)))
-        self.assertAlmostEqual(sample(),10.030)
-        self.assertAlmostEqual(sample(),10.050)
-        for field, bad in [('published_age_ms',120.),('outcome','native_rejected'),('commit_return_age_ms',200.),
-                           ('received_monotonic_s',8.),('transport','http'),('link_and_dispatch_ms',float('nan'))]:
-            b.last_adjusted_receipt = None
-            row = b.delivery_history[-2]
-            before, row[field] = row[field], bad
-            self.assertAlmostEqual(sample(),10.050)
-            row[field] = before
-        b.delivery_history[-1]['session_id'] = 'changed'
+        self.assertEqual(b.replacement_sample('s',6,600_000_000,10.,75.), ('s',10.,'arm',6,600_000_000,10.05))
+        for bad in (float('nan'),200.,None,-1.):
+            self.assertIsNone(b.replacement_sample('s',6,600_000_000,10.,bad))
+        b.remote.clear()
         self.assertIsNone(b.replacement_sample('s',6,600_000_000,10.,75.))
 
     async def test_driver_turn_checkbox_is_bound_and_uses_verified_readback(self):

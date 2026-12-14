@@ -17,7 +17,7 @@ import uuid
 import aiohttp
 
 from .core import sha256, timing_summary
-from .live_protocol import FrameSync, SERVICES, StateHistory, decode_compact, rtp_timestamp
+from .live_protocol import CONTROL_FPS, resident_fps, FrameSync, SERVICES, StateHistory, decode_compact, rtp_timestamp
 from .gpu_admission import GpuAdmission
 from .gpu_schedule import FrameSuperseded, GpuDeferred, OptionalSchedule, GPU_FIELDS
 
@@ -589,10 +589,6 @@ class Observer:
                 self.counts['stale_dropped'] += 1
                 continue
             control_active = self.control_observations_active()
-            adaptive = control_active and getattr(self.detector,'control_max_fps',None) == 12
-            # Only the negotiated resident can grant the next 50 ms slot.
-            # Its next_frame_at also enforces the rolling and recovery limits.
-            frame_interval = (.05 if adaptive else .1) if control_active else observation_interval
             # Preserve startup and the slower decode path for newly arriving
             # frames. In steady state a queued frame can miss an entire 50 ms
             # GPU window even with just 10-20 ms spent waiting for preview.
@@ -604,17 +600,18 @@ class Observer:
                 self.counts['control_queue_dropped'] = self.counts.get('control_queue_dropped',0)+1
                 continue
             if not self.gpu_allowed():
-                if adaptive:
-                    self.detector.control_pressure = 'gpu_deferred'
                 self.last_gpu_deferred={'reason':self.gpu_reason(),'elapsed_s':round(time.monotonic()-self.started,3),'stage':'admission'}
                 self.counts['gpu_deferred'] += 1
                 self.last_result_at = None
                 self.transition('driving_model_priority',self.gpu_reason())
                 next_at = time.monotonic()+.2
                 continue
+            rate = resident_fps(self.detector, control_active)
+            frame_interval = (1 / (rate or CONTROL_FPS) if control_active
+                              else max(observation_interval, 1 / rate if rate else 0.))
             cycle_start = time.monotonic()
             self.detector.control_observations = control_active
-            if adaptive and getattr(self,'track_bridge',None) is not None:
+            if control_active and getattr(self,'track_bridge',None) is not None:
                 # The identity and both timestamps belong to the dequeued
                 # frame, even if a newer image arrives during inference.
                 age_floor = getattr(self.track_bridge,'frame_age_floor',None)
@@ -629,9 +626,6 @@ class Observer:
                             fid = self.sync.frame_id(rtp,cycle_start)
                             self.detector.replace_sample = self.track_bridge.replacement_sample(
                                 session,fid,stamp,received,age)
-                pressure = self.track_bridge.take_cadence_pressure(session)
-                if pressure:
-                    self.detector.control_pressure = pressure
             trial=getattr(self,'trial',None)
             if trial:
                 trial.prefetch(session,lambda source=rtp:self.sync.frame_id(source,time.monotonic()),received+.20)
@@ -663,9 +657,8 @@ class Observer:
                 self.last_gpu_deferred={'reason':str(error)[:200],'elapsed_s':round(time.monotonic()-self.started,3)}
                 self.counts['gpu_deferred']+=1
                 next_at=max(cycle_start+frame_interval,getattr(self.detector,'next_frame_at',0))
-                if adaptive:
-                    self.detector.control_pressure = 'gpu_deferred'
-                    next_at -= self.detector.control_prepare_s
+                if process_early is not None:
+                    next_at -= getattr(self.detector,'control_prepare_s',0.)
                 continue  # No partial result or empty object annotation is recorded.
             finally:
                 early['valid']=False

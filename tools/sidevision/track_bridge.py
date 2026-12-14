@@ -192,66 +192,6 @@ def input_cadence(history):
                                   if len(accepted)>1 else None)
 
 
-class ArrivalWindow:
-  """Predict arrival from matched USB receipts. Only used to discard late work."""
-  RESERVE_MS = 8.
-
-  def __init__(self):
-    self.samples = deque(maxlen=8)
-    self.awaiting_feedback = False
-
-  def observe(self, delivery, reply, started, now):
-    # received_ns is the comma's authoritative check time, not the Jetson
-    # clock. Pair it with our *send* time to include forward USB latency.
-    native = reply.get('received_ns')
-    stamp = delivery['source_timestamp_ns']
-    age = delivery.get('source_age_ms')
-    cache = delivery.get('source_cache') or {}
-    late = (delivery.get('accepted') is False and delivery.get('reason') == 'stale_or_future_source'
-            and type(age) in (int,float) and 200 < age <= 250
-            and all(cache.get(k) is True for k in ('camera_present','camera_valid','model_present','model_valid')))
-    if (delivery['transport'] != 'websocket' or not (delivery.get('accepted') or late)
-        or type(native) is not int or not 0 < native < 2**64 or type(stamp) is not int
-        or type(age) not in (int,float) or not 0 <= native-stamp <= (250_000_000 if late else 200_000_000)
-        or abs((native-stamp)/1e6-age) > .001 or not 0 <= now-started <= .05
-        or delivery.get('source_wait_ms', 0.) > 2.):
-      return
-    # Newer peers report the actual validation point, before any cleanup.
-    # A late frame contributes delay evidence only, never an accepted input.
-    checked = delivery.get('check_age_ms')
-    if checked is not None:
-      if not 0 <= checked <= age or late != (checked > 200):
-        return
-      native = stamp+round(checked*1e6)
-    # Small deadline misses are already covered by the ordinary reserve.
-    # Do not feed them back as persistent congestion or count cleanup time.
-    if late and (native-stamp)/1e6 <= 200 + self.RESERVE_MS:
-      return
-    self.samples.append((delivery['session_id'], delivery['source_session'], started, stamp, native, late))
-    self.awaiting_feedback = False
-
-  def estimate(self, delivery, started):
-    if delivery['transport'] != 'websocket' or type(delivery['source_timestamp_ns']) is not int:
-      return None
-    stamp = delivery['source_timestamp_ns']
-    # Deltas within each device's clock only. Forget old routes, reconnects,
-    # clock jumps and stalls. A single slow exchange cannot gate later frames.
-    rows = [((native-stamp)/1e6+(started-sent)*1000, late, started-sent)
-            for arm, camera, sent, source, native, late in self.samples
-            if (arm, camera) == (delivery['session_id'], delivery['source_session'])
-            and 0 < started-sent <= 1.5 and 0 < stamp-source <= 1_500_000_000]
-    ages = sorted(age for age, _, _ in rows)
-    if len(ages) < 3 or ages[-1]-ages[0] > 30.:
-      return None
-    baseline = min(ages[(len(ages)-1)//2], ages[0]+self.RESERVE_MS)
-    # Only a verified recent miss can raise the reserve. Bound its influence
-    # to 1s and twice the normal allowance above the fastest delivery.
-    if self.awaiting_feedback:
-      return baseline
-    peak = max((age for age, late, elapsed in rows if late and elapsed <= 1.), default=baseline)
-    return max(baseline, min(peak, ages[0]+2*self.RESERVE_MS))
-
-
 def camera_age_floor(row, history):
   """Lower bound on camera age. Can shorten optional work, never grant it.
 
@@ -568,33 +508,6 @@ class ReceiptGaps:
         bridge.log_errors += 1
 
 
-def return_allowance(rows, received):
-  """Bound preference for an available newer frame. Never grant or drop work."""
-  # Three *consecutive* same-session confirmed late commits. Reserve at most
-  # 20 ms extra for the return/commit stages, never add USB pickup twice.
-  costs = []
-  for row in rows:
-    timing = row.get('observer_timing') or {}
-    local = row.get('received_monotonic_s')
-    if (row.get('outcome') != 'accepted' or row.get('transport') != 'websocket'
-        or type(local) not in (float,int) or not 0 <= received-local < .75):
-      return 0.
-    values = (row.get('commit_return_age_ms'), row.get('published_age_ms'), row.get('ingress_age_ms'),
-              row.get('link_and_dispatch_ms'), timing.get('usb_pull_ms'), timing.get('usb_service_ms'))
-    if not all(type(x) in (int,float) and 0 <= x < 200 for x in values):
-      return 0.
-    done, approved, ingress, residual, pull, service = values
-    if not (ingress <= approved <= done and approved > 150 and service <= pull):
-      return 0.
-    # Subtract all USB pull time outside the server from the two-way
-    # residual. This conservative estimate only influences pre-GPU replacement.
-    tail = max(0., residual-(pull-service)) + (approved-ingress)
-    costs.append(min(20., approved-150., tail))
-    if len(costs) == 3:
-      return sorted(costs)[1]
-  return 0.
-
-
 class TrackBridge:
   def __init__(self, root, args):
     self.root, self.args = Path(root), args
@@ -621,7 +534,6 @@ class TrackBridge:
     self.outcomes = dict(accepted=0, native_rejected=0, local_skipped=0, unconfirmed=0)
     self.timing_history = deque(maxlen=120)
     self.last_accepted = None
-    self.cadence_pressure = None
     self.recent_failures = deque(maxlen=12)
     self.last_application_key = None
     self.display_cutin = None
@@ -629,7 +541,6 @@ class TrackBridge:
     self.display_result = None
     self.stream, self.stream_epoch = None, None
     self.stream_activity = 0.
-    self.arrivals = ArrivalWindow()
     self.stream_retry_at, self.stream_failures = 0., 0
     self.pending_acks = deque()
     self.ack_ready = asyncio.Event()
@@ -639,7 +550,6 @@ class TrackBridge:
     self.event_lock = asyncio.Lock()
     self.gaps = ReceiptGaps()
     self.observer = None
-    self.last_adjusted_receipt = None
     self.event_path = Path(args.output)/'track-events.jsonl' if getattr(args,'output',None) is not None else None
 
   async def record_event(self, kind, **fields):
@@ -881,7 +791,6 @@ class TrackBridge:
       await self.close_stream(ws)
       return
     self.stream, self.stream_epoch = ws, epoch
-    self.arrivals = ArrivalWindow()
     self.stream_activity = time.monotonic()
 
   def offer_cutin_display(self, when, frame, stamp):
@@ -957,9 +866,7 @@ class TrackBridge:
     self.remote = {}
     self.clear_queue()
     self.display_cutin = None
-    self.arrivals = ArrivalWindow()
     self.last_delivery = None
-    self.cadence_pressure = None
 
   async def poll_status(self):
     # Called with command_lock. Only a timeout of this read-only GET qualifies.
@@ -1266,9 +1173,7 @@ class TrackBridge:
         value = parse(reply.get(key))
         if value is not None:
           delivery[key] = value
-    if not error:
-      self.arrivals.observe(delivery, reply, started, now)
-    outcome = ('accepted' if delivery['accepted'] else 'local_skipped' if error in ('expired_before_send','predicted_late')
+    outcome = ('accepted' if delivery['accepted'] else 'local_skipped' if error == 'expired_before_send'
                else 'unconfirmed' if error else 'native_rejected')
     self.outcomes[outcome] += 1
     delivery['outcome'] = outcome
@@ -1316,38 +1221,9 @@ class TrackBridge:
     if (not arm or not session or type(fid) is not int or type(stamp) is not int or stamp <= 0
         or type(age_floor) not in (int, float) or not 0 <= age_floor < 200):
       return None
-    # Estimate both jobs plus the longer of their two waits. This reacts to
-    # the current model's actual gaps, not to a static list of model names.
-    costs, recent = [], []
-    for row in reversed(self.delivery_history):
-      if (row.get('session_id'), row.get('source_session')) != (arm, session):
-        break
-      prior = row.get('source_timestamp_ns')
-      if type(prior) is not int or not 0 < stamp-prior <= 1_500_000_000:
-        break
-      if len(recent) < 3:
-        recent.append(row)
-      timing = row.get('observer_timing') or {}
-      values = [timing.get(k) for k in ('road_run_ms','detector_run_ms','road_wait_ms','detector_wait_ms')]
-      if all(type(v) in (int, float) and 0 <= v < 200 for v in values):
-        costs.append(values[0]+values[1]+max(values[2:]))
-        if len(costs) == 5:
-          break
-    if len(costs) < 3:
-      return None
-    # Leave one 20 Hz camera period for delivery and the next model read.
-    cost = sorted(costs)[(len(costs)-1)//2]
-    delay = max(0., 150.-age_floor-cost)
-    # Without another verified receipt, fall back to the original policy.
-    # No consecutive tightening during a GPU outage, reconnect or saturation.
-    key = (arm,session,recent[0]['source_timestamp_ns'])
-    if delay > 0 and getattr(self,'last_adjusted_receipt',None) != key:
-      extra = return_allowance(recent,received)
-      if extra > 0:
-        self.last_adjusted_receipt = key
-        delay = max(0., delay-extra)
-    replace_at = received + delay/1000
-    return session, received, arm, fid, stamp, replace_at
+    # Only prefer an independently verified newer USB frame after one
+    # camera period. A single replacement cannot extend the original deadline.
+    return session, received, arm, fid, stamp, received + .050
 
   def observe_cadence(self, delivery):
     # The source stamp and its age are both measured on the comma. Receipt
@@ -1358,7 +1234,6 @@ class TrackBridge:
       self.last_accepted = None
       return
     if delivery['outcome'] != 'accepted':
-      self.cadence_pressure = (pair, 'input_rejected')
       return
     if type(stamp) is not int or stamp <= 0 or type(age) not in (int,float) or not 0 <= age <= 200:
       self.last_accepted = None
@@ -1369,18 +1244,7 @@ class TrackBridge:
         gap = (stamp-old_stamp)/1e6 + age-old_age
         if gap > 0:
           delivery['receive_gap_ms'] = round(gap,3)
-          if gap >= 150:
-            self.cadence_pressure = (pair, 'input_gap')
     self.last_accepted = pair, stamp, age
-    # Reserve one 50 ms camera period before the 200 ms expiry.
-    if age >= 150:
-      self.cadence_pressure = (pair, 'input_delay')
-
-  def take_cadence_pressure(self, session):
-    event, self.cadence_pressure = self.cadence_pressure, None
-    if event and event[0] == (session, self.remote.get('session_id')):
-      return event[1]
-    return None
 
   async def log_deliveries(self):
     while True:
@@ -1412,7 +1276,7 @@ class TrackBridge:
   def input_diagnostics(self):
     """Bounded snapshot for a report. Never sort timing data on the send path."""
     def compact(row):
-      fields = ('source_frame_id','outcome','reason','transport','source_age_ms','estimated_arrival_ms',
+      fields = ('source_frame_id','outcome','reason','transport','source_age_ms',
                 'published_age_ms','remaining_at_publish_ms','commit_return_age_ms','commit_return_ms',
                 'decode_dispatch_ms','refresh_ms','mailbox_wait_ms','validation_ms','stage_ms',
                 'expired_phase','expired_age_ms','check_to_expiry_ms','rejection_cleanup_ms',
@@ -1420,8 +1284,6 @@ class TrackBridge:
                 'source_wait_ms','handler_ms','send_queue_ms','round_trip_ms','receive_gap_ms')
       result = {k:row[k] for k in fields if k in row}
       result.update(row.get('observer_timing', {}))
-      if 'estimated_arrival_ms' in row and 'source_age_ms' in row:
-        result['estimate_error_ms'] = row.get('check_age_ms',row['source_age_ms'])-row['estimated_arrival_ms']
       if row['outcome']=='local_skipped':
         result.pop('round_trip_ms',None)
       return {k:round(v,3) if type(v) is float else v for k,v in result.items()}
@@ -1492,19 +1354,13 @@ class TrackBridge:
                         send_queue_ms=(started-queued)*1000,observer_timing=packet.pop('observer_timing',{}))
         if type(received) in (int,float) and 0 <= started-received <= 5.:
           delivery['receive_to_send_ms'] = round((started-received)*1000,3)
-        # Local time since video receipt is a lower bound, never a substitute
-        # for the authoritative camera-to-ingress test on the comma.
-        if type(received) in (int,float) and not 0 <= started-received < .2:
-          self.finish_delivery(delivery, started, error='expired_before_send')
-          continue
-        estimate = self.arrivals.estimate(delivery, started)
-        if estimate is not None:
-          delivery['estimated_arrival_ms'] = estimate
-          if estimate > 200.:
-            # Never adjust the camera timestamp, send a substitute frame, or
-            # imply success. Record this local skip in the failure history.
-            self.arrivals.awaiting_feedback = True
-            self.finish_delivery(delivery, started, error='predicted_late')
+        # A known minimum age may rule out transmission. A prediction
+        # based on an earlier round trip must never decide the current frame.
+        if type(received) in (int,float):
+          floor = self.frame_age_floor(delivery['source_session'], delivery['source_timestamp_ns'],
+                                       received, delivery['observer_timing'])
+          if started < received or started >= received + (200. - floor) / 1000:
+            self.finish_delivery(delivery, started, error='expired_before_send')
             continue
         try:
           raw = json.dumps(packet, allow_nan=False, separators=(',', ':')).encode()

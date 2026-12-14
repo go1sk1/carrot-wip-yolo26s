@@ -354,19 +354,14 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             return row
         receipt(100,86.5)
         receipt(150,0,'local_skipped')
-        self.assertEqual(bridge.take_cadence_pressure('camera'),'input_rejected')
         row = receipt(248,104.1)
         self.assertEqual(row['receive_gap_ms'],165.6)
         self.assertEqual(bridge.input_diagnostics()['stages_ms']['receive_gap_ms']['maximum'],165.6)
-        self.assertEqual(bridge.take_cadence_pressure('camera'),'input_gap')
-        self.assertIsNone(bridge.take_cadence_pressure('camera'))
         self.assertNotIn('receive_gap_ms',receipt(410,112.,camera='next'))
-        self.assertIsNone(bridge.take_cadence_pressure('next'))
-        receipt(510,150.,camera='next')
-        self.assertEqual(bridge.take_cadence_pressure('next'),'input_delay')
+        self.assertEqual(receipt(510,150.,camera='next')['receive_gap_ms'],138.)
         receipt(610,160.,camera='next')
         bridge.remote.update(session_id='rearmed')
-        self.assertIsNone(bridge.take_cadence_pressure('next'))
+        self.assertFalse(hasattr(bridge, 'cadence_pressure'))
 
     async def test_prepared_packet_does_not_wait_for_busy_image_executor(self):
         self.bridge.pending_disarm=False;self.bridge.remote.update(armed=True,session_id='a')
@@ -390,12 +385,9 @@ class FreshExposureTests(unittest.TestCase):
         bridge = SimpleNamespace(remote={'session_id':'arm'}, delivery_history=rows)
         return track_bridge.TrackBridge.replacement_sample(bridge,'s',6,600_000_000,10.,75.)
 
-    def test_wait_estimate_tracks_current_schedule_without_mixing_sessions(self):
-        self.assertAlmostEqual(self.sample()[-1],10.020)
-        self.assertAlmostEqual(self.sample(wait=5.)[-1],10.055)
-        for change in (dict(source_session='previous'),dict(session_id='previous'),
-                       dict(source_timestamp_ns=600_000_000),dict(source_timestamp_ns=-2_000_000_000)):
-            self.assertIsNone(self.sample(**change))
+    def test_replacement_uses_one_camera_period_independent_of_past_waits(self):
+        for wait in (0.,5.,40.,float('nan')):
+            self.assertAlmostEqual(self.sample(wait=wait)[-1],10.050)
 
     def test_new_image_requires_newer_frame_and_stamp_and_same_arm(self):
         proxy = resident.ResidentDetector(SimpleNamespace())
@@ -413,7 +405,7 @@ class FreshExposureTests(unittest.TestCase):
     def test_only_an_enqueued_exact_usb_frame_can_signal(self):
         from .road_usb import RoadFeed, ORIGIN
         from unittest.mock import Mock
-        detector=SimpleNamespace(control_max_fps=12,pending_frame=object(),offer_newer=Mock())
+        detector=SimpleNamespace(control_max_fps=10,pending_frame=object(),offer_newer=Mock())
         obj=SimpleNamespace(session_id='s',stop=asyncio.Event(),sync=live_protocol.FrameSync(),
             detector=detector,track_bridge=SimpleNamespace(remote={'session_id':'arm'}),
             args=SimpleNamespace(endpoint=ORIGIN),counts={'received':0,'queue_dropped':0},
@@ -447,8 +439,8 @@ class FreshExposureTests(unittest.TestCase):
             proxy=resident.ResidentDetector(SimpleNamespace(resident_socket='unused',cooperative_id='id'))
             proxy.control_observations=True
             proxy.replace_supported=True
-            proxy.control_max_fps=12
-            proxy.control_prepare_s=.020
+            proxy.control_max_fps=10
+            proxy.control_prepare_s=.012
             def attempt(phase, when):
                 clock[0]=when
                 left,right=socket.socketpair()
@@ -501,7 +493,6 @@ class FreshExposureTests(unittest.TestCase):
             attempt('waiting',10.)
             self.assertEqual(calls,[])
             self.assertEqual(worker.next_frame,9.98)
-            self.assertEqual(worker.cadence.previous,-1.)
             attempt('retry',10.05)
             self.assertEqual(worker.last_swap,10.)
             self.assertGreaterEqual(worker.next_frame,10.15)
