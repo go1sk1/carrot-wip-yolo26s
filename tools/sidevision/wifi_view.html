@@ -566,7 +566,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.14.46';
+const UI_VERSION='2026.12.14.48';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -1281,6 +1281,7 @@ async function updateStatus(){
   const onBoot=data.activation_policy==='install-now-activate-next-boot-v1';
   if(onBoot){
    $('maintenanceRule').textContent='자동·수동 업데이트 모두 새 버전을 별도로 설치합니다. 지금 실행 중인 버전은 다음 젯슨 부팅까지 유지됩니다. 직접 재부팅하려면 주차 후 주행보조를 해제하세요.';
+   if(data.park_reboot_supported)$('maintenanceRule').textContent='새 파일은 미리 설치합니다. P단·정차·주행보조 해제가 5초간 유지되면 젯슨이 자동 재부팅됩니다. USB 백업 중이거나 차량 신호가 불확실하면 기다립니다. 안드로이드는 재연결 후 설치를 요청합니다.';
    if(queued){
     $('updateTitle').textContent=queued.paused?'자동 적용 보류':queued.installed?'설치 완료 · 다음 젯슨 부팅 때 적용':'다운로드 완료 · 설치 준비 대기';
     $('updateDetail').textContent='실행 중 '+data.installed+' · '+(queued.installed?'설치된 버전 ':'받은 버전 ')+queued.version+(queued.paused?' · 자동 업데이트를 켜거나 수동 설치를 선택하세요.':'');
@@ -1289,6 +1290,15 @@ async function updateStatus(){
     $('updateTitle').textContent=data.completion.message;
     $('updateNotice').textContent=data.completion.stage==='verification_failed'?'복구 대기':data.completion.stage==='awaiting_boot'?'재부팅 대기':'적용 확인 중';
    }else if(updateBusy)$('updateTitle').textContent=data.progress?.phase==='stage'?'새 버전 설치 중':'새 버전 확인·다운로드 중';
+   const park=data.park_reboot;
+   if(park){
+    const waiting=park.phase==='waiting',pending=park.phase==='notice'||park.phase==='requested';
+    const label=park.viewer&&(!queued?.installed||queued.paused)?'안드로이드 설치 준비 완료':'설치 완료';
+    $('updateTitle').textContent=waiting?label+' · P단 자동 재부팅 대기':park.message;
+    $('updateDetail').textContent+=(park.viewer?' · 안드로이드 뷰어 예약':'')+(waiting?' · '+park.message:'');
+    $('updateNotice').hidden=false;
+    $('updateNotice').textContent=waiting?'P단 대기':pending?'재부팅 예정':park.phase==='usb'?'백업 대기':'재부팅 보류';
+   }
   }else if(canDefer){
    $('maintenanceRule').textContent='수동 업데이트는 새 버전 파일을 즉시 설치합니다. 자동 업데이트는 미리 다운로드합니다. P단 정차·주행보조 해제 또는 콤마 오프로드 확인 후 새 버전으로 전환하고 콤마에 Git Pull을 요청한 뒤 젯슨을 재부팅합니다. 재연결까지 전원을 유지하세요.';
    if(queued){

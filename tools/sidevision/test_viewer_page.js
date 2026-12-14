@@ -176,6 +176,17 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  update.version='v2';update.installed='v1';update.operation={action:'update',state:'waiting_reboot',time:106};
  await run('updateStatus()');assert.match(e('updateTitle').textContent,/설치 완료.*다음 젯슨 부팅/);
  assert.match(e('updateDetail').textContent,/v1.*v2/);assert(e('applyUpdate').hidden);assert.equal(e('updateNotice').textContent,'재부팅 대기');
+ update.park_reboot_supported=true;update.park_reboot={phase:'waiting',message:'주행보조 해제 대기',viewer:false};
+ await run('updateStatus()');assert.match(e('updateTitle').textContent,/설치 완료.*P단/);assert.match(e('maintenanceRule').textContent,/5초/);
+ assert.match(e('updateDetail').textContent,/v1.*v2/);assert.equal(e('updateNotice').textContent,'P단 대기');
+ const slot=update.queued;delete update.queued;update.park_reboot.viewer=true;
+ await run('updateStatus()');assert.match(e('updateTitle').textContent,/안드로이드.*P단/);
+ for(const [phase,label] of [['notice','재부팅 예정'],['usb','백업 대기'],['failed','재부팅 보류']]){
+  update.park_reboot.phase=phase;update.park_reboot.message='test '+phase;
+  await run('updateStatus()');assert.equal(e('updateTitle').textContent,'test '+phase);assert.equal(e('updateNotice').textContent,label);
+ }
+ record('P-only reboot states for installed Jetson or standalone Android releases');
+ update.queued=slot;delete update.park_reboot;delete update.park_reboot_supported;
  update.queued.paused=true;await run('updateStatus()');assert(!e('applyUpdate').hidden);assert.match(e('updateTitle').textContent,/보류/);
  delete update.activation_policy;delete update.queued;delete update.deferred_install_supported;record('download, queued, and disabled auto-install are distinct');
  await show(frame(100,10,[{box:[10,20,300,200],label:'car',confidence:.91}]));

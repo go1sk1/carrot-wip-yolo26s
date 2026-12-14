@@ -154,3 +154,178 @@ class BootInstall(unittest.TestCase):
             cmd.reset_mock()
             boot.restore(self.root,startup=True)
             self.assertIn('activate-boot',cmd.call_args_list[0].args)
+
+    def park_mocks(self):
+        self.now=11.
+        self.signal=Mock(return_value='parked_gear')
+        self.power=Mock()
+        for context in (patch.object(app.time,'monotonic',side_effect=lambda:self.now),
+                        patch.object(app.time,'sleep',side_effect=lambda dt:setattr(self,'now',self.now+dt)),
+                        patch.object(app,'maintenance_sample',self.signal),
+                        patch.object(app.subprocess,'run',self.power)):
+            context.start()
+            self.addCleanup(context.stop)
+
+    def reserve_phone(self):
+        import base64
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        key=Ed25519PrivateKey.generate()
+        public=key.public_key().public_bytes_raw().hex()
+        verify=app.signed
+        context=patch.object(app,'signed',side_effect=lambda obj,*a,**kw:
+            verify(obj,public) if obj['body'].get('package') else verify(obj,*a,**kw))
+        context.start()
+        self.addCleanup(context.stop)
+        device=mobile_setup_ui.viewer_id(self.root)
+        body={'schema':'carrot-jetson-android-update-v1','package':'kr.carrot.jetsonviewer','version':'0.1.17',
+              'versionCode':18,'bytes':45678,'sha256':'a'*64}
+        release={'body':body,'signature':base64.b64encode(key.sign(app.canonical(body))).decode()}
+        return {'boot_id':self.boot,'viewer_id':device,'installed':17,'paused':False,'release':release}
+
+    def test_no_power_without_an_eligible_install(self):
+        self.park_mocks()
+        app.park_tick(self.root)
+        self.queue()
+        app.durable(self.root/'sessions/app-auto-policy.json',{'schema':1,'enabled':False})
+        app.park_tick(self.root)
+        self.signal.assert_not_called()
+        self.power.assert_not_called()
+
+    def test_automatic_park_hold_and_no_second_request_after_worker_restart(self):
+        version=self.queue(learned=True)
+        self.park_mocks()
+        for mode in ('stationary_speed','offroad','standalone_usb_disconnected',None):
+            self.signal.return_value=mode
+            app.park_tick(self.root)
+        self.power.assert_not_called()
+        self.signal.return_value='parked_gear'
+        app.park_tick(self.root)
+        self.signal.assert_called_with(connected=True,park_only=True)
+        self.assertGreaterEqual(self.now,16)
+        self.assertEqual(app.status(self.root)['park_reboot']['phase'],'requested')
+        app.park_tick(self.root)
+        self.now+=65
+        app.park_tick(self.root)
+        self.assertEqual(app.status(self.root)['park_reboot']['phase'],'failed')
+        self.power.assert_called_once_with(['systemctl','reboot'],check=True,timeout=15,capture_output=True)
+        self.assertEqual(app.selected(self.root),'v0')
+        self.boot='second'
+        app.boot_activate(self.root)
+        self.assertEqual(app.selected(self.root),version)
+        app.park_tick(self.root)
+        self.assertEqual(self.power.call_count,1)
+
+    def test_recheck_after_notice_and_persistent_claim(self):
+        self.queue(manual=True)
+        self.park_mocks()
+        for stage in (3,13,23):
+            self.signal.side_effect=['parked_gear']*(stage-1)+[app.UpdateBlocked('lost','lost')]
+            app.park_tick(self.root)
+            self.assertEqual(app.status(self.root)['park_reboot']['phase'],'waiting')
+            self.power.assert_not_called()
+        self.signal.side_effect=None
+        self.power.side_effect=OSError('test')
+        app.park_tick(self.root)
+        app.park_tick(self.root)
+        self.assertEqual(app.status(self.root)['park_reboot']['phase'],'failed')
+        self.assertEqual(self.power.call_count,1)
+
+    def test_tampered_files_never_request_power(self):
+        version=self.queue()
+        self.park_mocks()
+        (app.folder(self.root,version)/'LICENSE').write_text('invalid')
+        app.park_tick(self.root)
+        self.assertEqual(app.status(self.root)['park_reboot']['phase'],'invalid')
+        self.power.assert_not_called()
+
+    def test_backup_and_disabled_auto_during_notice(self):
+        from .spool_lock import spool_lock
+        self.queue()
+        self.park_mocks()
+        with spool_lock(self.root/'candidates',exclusive=True,_name='.usb-active.lock') as held:
+            self.assertTrue(held)
+            app.park_tick(self.root)
+            self.assertEqual(app.status(self.root)['park_reboot']['phase'],'usb')
+        def signal(**kwargs):
+            if self.now>=13:
+                app.durable(self.root/'sessions/app-auto-policy.json',{'schema':1,'enabled':False})
+            return 'parked_gear'
+        self.signal.side_effect=signal
+        app.park_tick(self.root)
+        self.power.assert_not_called()
+
+    def test_phone_only_validates_signed_package_version_device_boot_and_pause(self):
+        self.park_mocks()
+        data=self.reserve_phone()
+        invalid={**data['release'],'body':{**data['release']['body'],'versionCode':20}}
+        for bad in ({'boot_id':'elsewhere'},{'viewer_id':'f'*32},{'installed':18},{'release':invalid},
+                    {'release':{}},{'action':'reboot'},{'paused':True}):
+            with self.assertRaises(ValueError):
+                app.reserve_viewer(self.root,{**data,**bad})
+        self.assertIsNone(app.park_target(self.root))
+        self.assertTrue(app.reserve_viewer(self.root,data)['accepted'])
+        app.reserve_viewer(self.root,{**data,'paused':True})
+        app.park_tick(self.root)
+        self.power.assert_not_called()
+        app.reserve_viewer(self.root,data)
+        app.park_tick(self.root)
+        app.reserve_viewer(self.root,data)
+        app.park_tick(self.root)
+        self.power.assert_called_once()
+        self.boot='new'
+        with self.assertRaises(ValueError):
+            app.reserve_viewer(self.root,{**data,'boot_id':'new'})
+        self.assertIsNone(app.park_target(self.root))
+
+    def test_phone_and_jetson_share_one_reboot(self):
+        self.queue(manual=True)
+        self.park_mocks()
+        app.reserve_viewer(self.root,self.reserve_phone())
+        self.assertTrue(app.status(self.root)['park_reboot']['viewer'])
+        app.park_tick(self.root)
+        app.park_tick(self.root)
+        self.power.assert_called_once()
+
+    def test_fresh_connected_park_only(self):
+        import json,io
+        from .test_parked_admission import facts,car,NONCE
+        with patch.object(app.uuid,'uuid4',return_value=Mock(hex=NONCE)),patch.object(app.urllib.request,'build_opener') as opener:
+            def sample(data):
+                opener.return_value.open.return_value=io.BytesIO(json.dumps(data).encode())
+                app.park_sample()
+            def valid():
+                b=facts()
+                car(b).update(canValid=True,canTimeout=False,gearShifter='park')
+                for msg in b['services'].values():msg['subscribed']=True
+                return b
+            sample(valid())
+            for key,value in [('gearShifter','drive'),('gearShifter','neutral'),('gearShifter','reverse'),
+                              ('vEgo',None),('vEgo',-.2),('gasPressed',True),('canValid',False),
+                              ('canTimeout',True),('standstill',False)]:
+                b=valid()
+                car(b)[key]=value
+                with self.assertRaises(app.UpdateBlocked):sample(b)
+            for field in ('enabled','active'):
+                b=valid()
+                b['services']['selfdriveState']['values'][field]=True
+                with self.assertRaises(app.UpdateBlocked):sample(b)
+            for key,value in [('subscribed',False),('valid',False),('receive_age_ms',250)]:
+                b=valid()
+                b['services']['carControl'][key]=value
+                with self.assertRaises(app.UpdateBlocked):sample(b)
+            b=valid()
+            b['device']={'is_offroad':True,'is_onroad':False}
+            with self.assertRaises(app.UpdateBlocked):sample(b)
+
+    def test_phone_cancel_during_notice_stops_the_request(self):
+        self.park_mocks()
+        data=self.reserve_phone()
+        app.reserve_viewer(self.root,data)
+        def signal(**kwargs):
+            if self.now==12.:
+                app.reserve_viewer(self.root,{**data,'paused':True})
+            return 'parked_gear'
+        self.signal.side_effect=signal
+        app.park_tick(self.root)
+        self.power.assert_not_called()
+        self.assertIsNone(app.park_target(self.root))

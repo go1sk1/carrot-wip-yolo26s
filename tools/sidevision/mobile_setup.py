@@ -33,6 +33,7 @@ PHONE10_MANAGER = '30dc4164acae3c031ae9bf36ae56d4bc1fea08032ac4b712656533ef74f25
 PHONE11_MANAGER = 'e69ff91d650ec5af64b4c0d8c03b264b17a488fcd64b108d7b33f94e86dae25e'
 PHONE12_MANAGER = 'daf79aa4a8f5405d15046fe98bcfe2aa5208420433039a8c751fa40c1dff749b'
 PHONE13_MANAGER = '83b695acc25ed1ad4eb36762575ece787feddef6aaa9b264464fb9e365c2e253'
+PHONE14_MANAGER = '4b2839c349b52911679576654f5eebfa59255d54854a9362e677c63ecf77a029'
 PRE_ACTIVATION_BOOT = '8cc4b24fc4bf761845ea4cdf84d0fa8d30867bceab0c382a669bf1e92864fdaa'
 PRE_MODEL_BOOT = '8fdf3e67453aac75385a2d1bb592960a55cb0c9aa159d0002f7680e5e8a00492'
 OLD_HELPERS={'boot.py':'6e19936a1b16c86ea24687286482fad17ce82e1d6dcdb3431a19dc8a98896507',
@@ -204,7 +205,7 @@ def plan(root,source,files,manager):
         old=path.read_bytes()
         if old==new:continue
         if name in GPU_HELPERS and digest(old.replace(b'\r\n',b'\n')) in GPU_HELPERS[name]:continue
-        if name=='app-updater/app_updater.py' and digest(old) in (OLD_MANAGER,PARKED_MANAGER,PHONE1_MANAGER,PHONE2_MANAGER,PHONE3_MANAGER,PHONE4_MANAGER,PHONE5_MANAGER,PHONE6_MANAGER,PHONE7_MANAGER,PHONE8_MANAGER,PHONE9_MANAGER,PHONE10_MANAGER,PHONE11_MANAGER,PHONE12_MANAGER,PHONE13_MANAGER):continue
+        if name=='app-updater/app_updater.py' and digest(old) in (OLD_MANAGER,PARKED_MANAGER,PHONE1_MANAGER,PHONE2_MANAGER,PHONE3_MANAGER,PHONE4_MANAGER,PHONE5_MANAGER,PHONE6_MANAGER,PHONE7_MANAGER,PHONE8_MANAGER,PHONE9_MANAGER,PHONE10_MANAGER,PHONE11_MANAGER,PHONE12_MANAGER,PHONE13_MANAGER,PHONE14_MANAGER):continue
         if name=='tools/sidevision/boot.py' and digest(old.replace(b'\r\n',b'\n')) in (PRE_MODEL_BOOT,PRE_ACTIVATION_BOOT):continue
         if name.startswith('tools/sidevision/') and digest(old.replace(b'\r\n',b'\n'))==OLD_HELPERS.get(path.name):continue
         raise ValueError('An installed helper changed independently: '+name)

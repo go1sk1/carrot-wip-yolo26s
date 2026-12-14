@@ -42,7 +42,7 @@ PERCEPTION_CHANNEL_URL = BASE_URL + 'updates/perception-channel.json'
 MAX_BYTES = 8 << 20
 VERSION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 PLATFORM = {'architecture': 'aarch64', 'l4t': '36.4.7', 'python': '3.10'}
-MANAGER_VERSION = '2026.12.14.mobile14'
+MANAGER_VERSION = '2026.12.14.mobile15'
 MAINTENANCE_URL = 'http://192.168.60.1:7000/api/sidevision/maintenance'
 COMPLETION_POLICY = 'comma-pull-request-jetson-reboot-v1'
 BOOT_POLICY = 'install-now-activate-next-boot-v1'
@@ -216,7 +216,7 @@ def standalone_sample(root=ROOT):
         raise UpdateBlocked('standalone_probe_failed', '콤마 미연결 상태를 확인하지 못했습니다. 연결 상태와 진단 정보를 확인하세요.') from error
 
 
-def maintenance_sample(connected=False):
+def maintenance_sample(connected=False, *, park_only=False):
     nonce = uuid.uuid4().hex
     request = urllib.request.Request(MAINTENANCE_URL + '?nonce=' + nonce, headers={'Cache-Control': 'no-cache'})
     start = time.monotonic()
@@ -228,6 +228,14 @@ def maintenance_sample(connected=False):
             raise UpdateBlocked('slow_vehicle_state', '차량 상태 응답이 지연됐습니다. 다시 시도해 주세요.')
         body = json.loads(raw)
         mode = maintenance_facts(body, nonce)
+        if park_only:
+            device = body.get('device')
+            if (mode != 'parked_gear' or not isinstance(device,dict)
+                    or device.get('is_onroad') is not True or device.get('is_offroad') is not False
+                    or body['services']['carState']['values'].get('standstill') is not True
+                    or any(body['services'][name].get('subscribed') is not True
+                           for name in ('carState','selfdriveState','carControl'))):
+                raise UpdateBlocked('stationary_unconfirmed','P단 정차 신호를 기다립니다.')
         if connected and mode != 'offroad':
             car = body['services']['carState']['values']
             speed = car.get('vEgo')
@@ -253,6 +261,12 @@ def maintenance_sample(connected=False):
         return standalone_sample()
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         raise UpdateBlocked('vehicle_state_unavailable', '콤마 차량 상태를 읽을 수 없습니다. USB 연결을 확인하세요.') from error
+
+
+def park_sample():
+    # No Offroad, zero-speed-only, legacy or disconnected fallback for automatic power.
+    if maintenance_sample(connected=True, park_only=True) != 'parked_gear':
+        raise UpdateBlocked('stationary_unconfirmed','P단 정차와 주행보조 해제를 기다립니다.')
 
 
 def parked_sample():
@@ -403,7 +417,7 @@ class Progress:
                 updated_monotonic=now,label='중단됨' if error else '완료',error=str(error)[:400] if error else None)
             if waiting:
                 record.update(state='waiting_reboot' if installed else 'waiting_vehicle', percent=85 if installed else 60,
-                              label='파일 설치 완료 · 다음 젯슨 부팅 때 적용' if installed else '다운로드·서명 확인 완료 · 주차 대기',
+                              label='파일 설치 완료 · P단 정차 후 자동 재부팅 대기' if installed else '다운로드·서명 확인 완료 · 주차 대기',
                               remaining_s=None, estimated_total_s=None)
             durable(home(self.root)/'progress.json',record)
             if not error and not waiting:
@@ -555,9 +569,9 @@ def boot_id(): return Path('/proc/sys/kernel/random/boot_id').read_text().strip(
 
 
 @contextmanager
-def update_lock(root):
+def update_lock(root, *, viewer=False):
     import fcntl
-    with plain(home(root) / 'update.lock').open('a') as f:
+    with plain(home(root) / ('viewer-park.lock' if viewer else 'update.lock')).open('a') as f:
         os.fchmod(f.fileno(), 0o644); fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
 
@@ -825,6 +839,196 @@ def check_update(root):
     return body
 
 
+PARK_WAIT = '설치 완료 · P단 정차와 주행보조 해제 후 자동 재부팅'
+PARK_HOLD_S = 5
+PARK_MESSAGES = {
+    'waiting': 'P단 정차와 주행보조 해제를 기다립니다.',
+    'usb': 'USB 백업 완료 후 P단 정차를 다시 확인합니다.',
+    'notice': 'P단 정차 확인 중 · 5초간 유지되면 젯슨이 재부팅됩니다.',
+    'requested': '젯슨 재부팅 요청 완료 · 재연결 대기 중입니다.',
+    'failed': '자동 재부팅을 확인하지 못했습니다. 주차 후 직접 재부팅하세요.',
+    'invalid': '설치 파일 재검증 실패 · 자동 재부팅을 보류합니다.',
+}
+
+
+def optional_record(path):
+    try:
+        return read_json(path, 4096)
+    except FileNotFoundError:
+        return {}
+
+
+def viewer_release(envelope):
+    """A viewer can reserve a parked reboot only for a publisher-signed APK."""
+    from cryptography.exceptions import InvalidSignature
+    try:
+        body = signed(envelope)
+        if (set(body) == {'schema','package','version','versionCode','bytes','sha256'}
+                and body['schema'] == 'carrot-jetson-android-update-v1'
+                and body['package'] == 'kr.carrot.jetsonviewer'
+                and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', body['version'])
+                and type(body['versionCode']) is int and 16 < body['versionCode'] <= 2147483647
+                and type(body['bytes']) is int and 1024 <= body['bytes'] <= 16 << 20
+                and re.fullmatch('[a-f0-9]{64}',body['sha256'])):
+            return body
+    except (InvalidSignature, KeyError, TypeError, ValueError):
+        pass
+    raise ValueError('Invalid signed viewer update')
+
+
+def reserve_viewer(root, data):
+    if not isinstance(data,dict) or set(data) != {'viewer_id','boot_id','installed','release','paused'}:
+        raise ValueError('Invalid viewer request')
+    app = viewer_release(data['release'])
+    if (type(data['installed']) is not int or not 16 <= data['installed'] < app['versionCode']
+            or type(data['paused']) is not bool):
+        raise ValueError('Invalid viewer upgrade')
+    # Allow a viewer to pause its own reservation while Park is still being sampled.
+    with update_lock(root,viewer=True):
+        device = plain(root/'sessions/viewer-installation-id').read_text(encoding='ascii')
+        if not re.fullmatch('[0-9a-f]{32}', device) or data['viewer_id'] != device or data['boot_id'] != boot_id():
+            raise ValueError('Different viewer or boot')
+        path = home(root)/'viewer-park.json'
+        prior = optional_record(path)
+        if prior:
+            code = viewer_release(prior['release'])['versionCode']
+            if code > app['versionCode'] or (code == app['versionCode'] and
+                    (prior['boot_id'] != data['boot_id'] or prior['release'] != data['release'])):
+                raise ValueError('Viewer update already handled')
+        if data['paused'] and (not prior or prior['release'] != data['release']):
+            raise ValueError('No matching reservation')
+        if data != prior:
+            durable(path,data)
+    return {'accepted': True, 'boot_id':data['boot_id'], 'paused':data['paused']}
+
+
+def park_target(root):
+    """Coalesce eligible updates. A plain download, an old boot or a paused policy cannot request power."""
+    value = state(root)
+    if value.get('transaction'):
+        return None
+    boot = boot_id()
+    queued = pending_install(root)
+    jetson = viewer = None
+    if completion_pending(value):
+        # A legacy install can already be selected but still await its first boot.
+        c = value['completion']
+        if (c.get('activation_policy') != BOOT_POLICY or c.get('stage') != 'awaiting_boot'
+                or c.get('boot_id') != boot or c.get('version') != value['active']):
+            return None
+        jetson = c['request_id']
+    elif queued and queued.get('boot_id') and (queued['manual'] or automatic_enabled(root)):
+        jetson = queued['request_id']
+    phone = optional_record(home(root)/'viewer-park.json')
+    if phone.get('boot_id') == boot and phone.get('paused') is False:
+        viewer = viewer_release(phone['release'])['versionCode']
+    if not jetson and not viewer:
+        return None
+    return {'boot_id':boot,'jetson':jetson,'viewer':viewer}
+
+
+def park_status(root, target):
+    if not target:
+        return None
+    saved = optional_record(home(root)/'park-reboot.json')
+    same_boot = saved.get('boot_id') == target['boot_id']
+    phase = 'waiting'
+    if saved.get('phase') in ('requested','failed') and (same_boot or
+            target['jetson'] and saved.get('jetson') == target['jetson']):
+        phase = saved['phase']
+        if not same_boot or time.monotonic() - saved['at'] >= 60:
+            phase = 'failed'
+    elif all(saved.get(k) == v for k,v in target.items()) and saved.get('phase') in ('notice','usb','invalid'):
+        if time.monotonic() - saved['at'] < 12:
+            phase = saved['phase']
+    return {'phase':phase, 'message':PARK_MESSAGES[phase], 'viewer':bool(target['viewer'])}
+
+
+@contextmanager
+def idle_backup(root):
+    # The updater is a standalone DATA helper. Share the kernel lease used
+    # by usb_activity.backup_window without importing any staged program.
+    import fcntl
+    spool = plain(root/'candidates')
+    if not spool.is_dir():
+        yield
+        return
+    path = plain(spool/'.usb-active.lock')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CREAT, 0o644)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('Invalid backup lock')
+        fcntl.flock(fd,fcntl.LOCK_SH | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def park_tick(root):
+    """One reboot attempt per boot and reservation, independent of GitHub and the viewer."""
+    target = park_target(root)
+    if not target or park_status(root,target)['phase'] in ('requested','failed','invalid'):
+        return
+    path = home(root)/'park-reboot.json'
+    def record(phase):
+        durable(path,{**target,'phase':phase,'at':time.monotonic()})
+    try:
+        park_sample()
+    except UpdateBlocked:
+        return
+    with update_lock(root):
+        if target != park_target(root) or park_status(root,target)['phase'] in ('requested','failed'):
+            return
+        for filename in ('mobile-reboot.json','mobile-shutdown.json'):
+            other = optional_record(root/filename)
+            if other.get('boot_id') == target['boot_id'] and other.get('state') == 'requested':
+                return
+        if target['jetson']:
+            try:
+                queued = pending_install(root)
+                if queued and queued.get('request_id') == target['jetson']:
+                    verified_install(root,queued)
+                else:
+                    verified_folder(root,state(root)['active'])
+            except Exception:
+                record('invalid')
+                return
+        try:
+            with idle_backup(root):
+                park_sample()
+                record('notice')
+                start = last = time.monotonic()
+                while last - start < PARK_HOLD_S:
+                    time.sleep(.25)
+                    park_sample()
+                    now = time.monotonic()
+                    if now - last > 1:
+                        raise UpdateBlocked('slow_vehicle_state','정차 상태를 다시 확인합니다.')
+                    last = now
+                with update_lock(root,viewer=True):
+                    if park_target(root) != target:
+                        record('waiting')
+                        return
+                    # Persist first so a killed worker cannot repeat a power command.
+                    record('requested')
+                    if park_target(root) != target:
+                        record('waiting')
+                        return
+                    park_sample()
+                    if time.monotonic() - last > 1:
+                        record('waiting')
+                        return
+                    try:
+                        subprocess.run(['systemctl','reboot'],check=True,timeout=15,capture_output=True)
+                    except (OSError,subprocess.SubprocessError):
+                        record('failed')
+        except UpdateBlocked:
+            record('waiting')
+        except BlockingIOError:
+            if park_status(root,target)['phase'] != 'usb':
+                record('usb')
+
+
 def automatic_enabled(root):
     # Owner-controlled preference; malformed or unreadable data never enables it.
     try:
@@ -849,7 +1053,7 @@ def auto_record(root, phase, message, version=None):
 
 def automatic_status(root):
     result={'enabled':automatic_enabled(root),'supported':True,
-            'phase':'waiting','message':'인터넷 연결 시 다운로드·설치 · 다음 젯슨 부팅 때 적용'}
+            'phase':'waiting','message':'인터넷 연결 시 다운로드·설치 · P단 정차와 주행보조 해제 후 자동 재부팅'}
     try:result.update(read_json(home(root)/'auto-status.json',65536))
     except FileNotFoundError:pass
     if not result['enabled']:result.update(phase='disabled',message='자동 업데이트 꺼짐')
@@ -914,9 +1118,9 @@ def ensure_completion(root, *, migration=False):
     _, body = verified_folder(root, value['active'])
     if body.get('activation_policy') == BOOT_POLICY:
         # An older installer already selected this version. Only wait for the
-        # resident service to catch up on a natural boot, never request power.
+        # resident service to catch up on boot. The independent Park monitor handles power.
         c = dict(prior or new_completion(value['active']), activation_policy=BOOT_POLICY,
-                 stage='awaiting_boot', message='설치 완료 · 다음 젯슨 부팅 때 적용합니다.')
+                 stage='awaiting_boot', message=PARK_WAIT)
         durable(home(root)/'selection.json', {**value,'completion':c})
         return
     if not prior and body.get('completion_policy') in (COMPLETION_POLICY, LEGACY_COMPLETION_POLICY):
@@ -1197,7 +1401,27 @@ def wait_for_boot(root, queued):
                 queued = prepare_inactive(root, queued, envelope)
             except UpdateBlocked as error:
                 return auto_record(root,'waiting_vehicle',str(error),version)
-    return auto_record(root, 'waiting_reboot', '설치 완료 · 다음 젯슨 부팅 때 적용합니다.', version)
+    return auto_record(root, 'waiting_reboot', PARK_WAIT, version)
+
+
+def verified_install(root,queued):
+    version = queued['version']
+    path, body = verified_folder(root, version)
+    if (body['sequence'] != queued['sequence'] or
+            digest(canonical(read_json(path/'release.json'))) != queued.get('manifest_sha256')):
+        raise ValueError('Installed release differs from the verified download')
+    if (root/'resident-inference.json').is_file() and body.get('resident_protocol') != 'sidevision-resident-v1':
+        raise ValueError('Incompatible resident protocol')
+    models = perception_helper(root) if body.get('changes_models') else None
+    model_dir = None
+    if models and not models.installed(root, body['perception']):
+        name = queued.get('model_stage','')
+        if not re.fullmatch('[a-f0-9]{32}', name):
+            raise ValueError('Missing staged model')
+        model_dir = plain(home(root)/'perception-staging'/name)
+        if digest(plain(model_dir/'receipt.json').read_bytes()) != queued['model_receipt']:
+            raise ValueError('Staged model identity changed')
+    return path,body,models,model_dir
 
 
 def boot_guard(root):
@@ -1264,22 +1488,8 @@ def boot_activate(root):
                 return
             boot_guard(root)
             version = queued['version']
-            path, body = verified_folder(root, version)
-            if (body['sequence'] != queued['sequence'] or
-                    digest(canonical(read_json(path/'release.json'))) != queued.get('manifest_sha256')):
-                raise ValueError('Installed release differs from the verified download')
-            if (root/'resident-inference.json').is_file() and body.get('resident_protocol') != 'sidevision-resident-v1':
-                raise ValueError('Incompatible resident protocol')
-            check_imports(root, path)
-            models = perception_helper(root) if body.get('changes_models') else None
-            model_dir = None
-            if models and not models.installed(root, body['perception']):
-                name = queued.get('model_stage','')
-                if not re.fullmatch('[a-f0-9]{32}', name):
-                    raise ValueError('Missing staged model')
-                model_dir = plain(home(root)/'perception-staging'/name)
-                if digest(plain(model_dir/'receipt.json').read_bytes()) != queued['model_receipt']:
-                    raise ValueError('Staged model identity changed')
+            path,body,models,model_dir = verified_install(root,queued)
+            check_imports(root,path)
             boot_guard(root)
             if not queued['manual'] and not automatic_enabled(root):
                 return
@@ -1389,6 +1599,8 @@ def status(root):
         if (home(root)/file).exists(): result[key] = read_json(home(root)/file, 65536)
     result['completion_supported'] = True
     result['completion_policy'] = COMPLETION_POLICY
+    result['park_reboot_supported'] = True
+    result['park_reboot'] = park_status(root,park_target(root))
     c = value.get('completion')
     result['completion'] = c
     if completion_pending(value):
@@ -1401,7 +1613,7 @@ def status(root):
         ready = bool(queued.get('boot_id'))
         phase = 'waiting_reboot' if ready else 'waiting_vehicle'
         message = ('자동 적용 보류 · 자동 업데이트를 켜거나 수동 설치를 선택하세요.' if paused else
-                   '설치 완료 · 다음 젯슨 부팅 때 적용합니다.' if ready else '다운로드 완료 · 설치 준비 대기')
+                   PARK_WAIT if ready else '다운로드 완료 · 설치 준비 대기')
         result['queued'] = {'version':queued['version'], 'manual':queued['manual'], 'paused':paused, 'installed':ready}
         if not result['updating']:
             result['operation'] = {'action':'update','state':phase,'error':message,'time':queued['time']}
@@ -1589,6 +1801,8 @@ async def serve(root):
             if action == 'status':
                 result = status(root)
                 result['updating'] = bool(result['updating'] or (task and not task.done()))
+            elif action == 'viewer-ready':
+                result = reserve_viewer(root,request.get('data'))
             elif action in ('check', 'update', 'rollback', 'finish'):
                 version = request.get('version')
                 if action == 'update' and (not isinstance(version, str) or not VERSION.fullmatch(version)): raise ValueError('Invalid version')
@@ -1602,16 +1816,27 @@ async def serve(root):
     os.chown(socket, 0, pwd.getpwnam('jetlink').pw_gid); os.chmod(socket, 0o660)
     async def periodic():
         nonlocal automatic_halted
-        await asyncio.sleep(15)
+        next_check = time.monotonic() + 15
         while True:
-            if not automatic_halted and not (task and not task.done()) and not updater_running(root):
+            await asyncio.sleep(2)
+            if task and not task.done() or updater_running(root):
+                continue
+            if not automatic_halted and time.monotonic() >= next_check:
                 await launch('auto')
                 try:await task
                 except Exception:
-                    # Do not retry a failed automatic operation. A subsequent
-                    # explicit reservation must still be able to finish.
+                    # A failed download must not disable a previously verified
+                    # reservation or an independent Android update.
                     automatic_halted = True
-            await asyncio.sleep(15)
+                next_check = time.monotonic() + 15
+            if task and not task.done():
+                continue
+            try:
+                await asyncio.to_thread(park_tick,root)
+            except BlockingIOError:
+                pass
+            except Exception as error:
+                print('Park verification deferred:',type(error).__name__,file=sys.stderr,flush=True)
     periodic_task = asyncio.create_task(periodic())
     try:
         async with server: await server.serve_forever()

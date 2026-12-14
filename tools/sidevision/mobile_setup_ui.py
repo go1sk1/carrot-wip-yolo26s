@@ -194,12 +194,29 @@ def add_routes(app, root):
         if request.query.get('viewer') == 'boot':
             nonce = request.query.get('nonce','')
             if len(nonce) == 32 and all(c in '0123456789abcdef' for c in nonce):
-                result.update(viewer_id=viewer_id(root), nonce=nonce)
+                result.update(viewer_id=viewer_id(root), nonce=nonce, viewer_park=True)
         try:
             from .mobile_manager import read_json
             result['automatic_manager']=read_json(Path(root)/'sessions/auto-manager-status.json',65536)
         except (OSError,ValueError):pass
         return web.json_response(result)
+
+    async def viewer_ready(request):
+        if not same_origin(request):
+            return web.json_response({'error':'origin'},status=403)
+        if not request.content_length or request.content_length > 2048:
+            return web.json_response({'error':'size'},status=400)
+        try:
+            data = await request.json()
+        except (ValueError,TypeError):
+            return web.json_response({'error':'invalid'},status=400)
+        if not isinstance(data,dict) or data.get('viewer_id') != viewer_id(root):
+            return web.json_response({'error':'device'},status=409)
+        try:
+            result = await worker(root,{'action':'viewer-ready','data':data})
+            return web.json_response(result,headers={'Cache-Control':'no-store'})
+        except (OSError,ValueError,RuntimeError,asyncio.TimeoutError):
+            return web.json_response({'error':'deferred'},status=409)
 
     async def action(request):
         nonlocal task, operation
@@ -252,3 +269,4 @@ def add_routes(app, root):
     app.on_startup.append(start_automatic)
     app.router.add_get('/api/setup', status)
     app.router.add_post('/api/setup', action)
+    app.router.add_post('/api/setup/viewer-ready', viewer_ready)

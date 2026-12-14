@@ -41,6 +41,19 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.headers['Cache-Control'],'no-store')
             self.assertEqual((data['viewer_id'],data['nonce']),('b'*32,'a'*32))
 
+    async def test_viewer_ready_routes_only_to_reservation_worker(self):
+        url='/api/setup/viewer-ready'
+        data={'viewer_id':'a'*32}
+        with patch.object(ui,'viewer_id',return_value='a'*32):
+            self.assertEqual((await self.client.post(url,json=data)).status,403)
+            self.assertEqual((await self.client.post(url,json={},headers={'Origin':self.origin})).status,409)
+            self.assertEqual((await self.client.post(url,json={'x':'x'*3000},headers={'Origin':self.origin})).status,400)
+            ui.worker.assert_not_awaited()
+            result=await self.client.post(url,json=data,headers={'Origin':self.origin})
+            self.assertEqual(result.status,200)
+            ui.worker.assert_awaited_once_with(ui.ROOT,{'action':'viewer-ready','data':data})
+            self.executed.assert_not_awaited()
+
     async def test_cross_site_and_arbitrary_arguments_rejected(self):
         response=await self.post({'action':'install'},False);self.assertEqual(response.status,403)
         for body in ({'action':'install','command':'rm anything'},{'action':'install','root':'/tmp/other'},{'action':'reboot','force':True},
