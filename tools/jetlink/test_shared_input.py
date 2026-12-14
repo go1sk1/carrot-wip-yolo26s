@@ -260,69 +260,33 @@ def test_invalid_context_closes_reserved_slot_without_a_request():
       client.close()
 
 
-@pytest.mark.parametrize('deferred', [False, True])
-@pytest.mark.parametrize('shared_enabled', [False, True])
-@pytest.mark.parametrize('projected', [False, True])
-def test_actual_daemon_consumes_exact_inputs_before_matching_reply(tmp_path, monkeypatch, shared_enabled, projected, deferred):
-  import hashlib
+@pytest.mark.parametrize('paired', [False, True])
+@pytest.mark.parametrize('current', [False, True])
+@pytest.mark.parametrize('legacy_engine', [False, True])
+def test_hybrid_daemon_only_serves_auxiliary_transport(monkeypatch, paired, current, legacy_engine):
   import sys
   from types import SimpleNamespace as NS
   from openpilot.selfdrive.modeld.jetlink import daemon
-  from jetlink import output_projection as projection
-  monkeypatch.setenv('JETLINK_RAM_INPUT', str(int(shared_enabled)))
-  monkeypatch.setenv('JETLINK_DEFER_NAV', str(int(deferred)))
-  monkeypatch.setitem(sys.modules, 'openpilot.common.params', NS(Params=lambda: NS(put_bool_nonblocking=lambda *a: None)))
-  monkeypatch.setitem(sys.modules, 'openpilot.common.swaglog', NS(cloudlog=NS(event=lambda *a, **kw: None)))
-  monkeypatch.setattr(daemon, 'publish', lambda *a, **kw: None)
-  monkeypatch.setattr(daemon, 'update_affinity', lambda: None)
-  monkeypatch.setattr(daemon, 'check_loaded', lambda *a: None)
-  stop = threading.Event()
-  monkeypatch.setattr(daemon, 'host_attached', lambda: not stop.is_set())
-  captured, failures = [], []
-  class USB:
-    spec = SPEC
-    deferred_map_available = True
-    flush_map = lambda self: 0
-    output_projection_available = projected
-    project_output = False
-    last_state = None
-    last_timings = (24000, 600, 25000)
-    t = NS(last_receive={})
-    def infer_begin(self, image, packed, frame, reset, want_state, **options):
-      assert options == ({'nav_metadata': (0, 0, 0)} if deferred else {})
-      captured.append((hashlib.sha256(image.tobytes() + packed.tobytes()).digest(), frame, reset))
-      # Actual daemon must send the matching reply before a slot is reusable.
-      return frame
-    def infer_end(self, frame):
-      return np.full(projection.COUNT if self.project_output else SPEC.output_nelem, frame, np.float32)
-    def state(self): return None
-  listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-  path = tmp_path / 'daemon'
-  listener.bind(str(path)); listener.listen(1); listener.settimeout(.1)
-  def serve():
-    try: daemon._serve_local(listener, USB(), {'carrot_host': 'jetson'}, None, NS(sent=lambda *a: None))
-    except Exception as exc: failures.append(repr(exc))
-  thread = threading.Thread(target=serve); thread.start()
-  expected = []
-  client = None
-  try:
-    client = link.Client(str(path), timeout=1.)
-    assert (client.shared is not None) == shared_enabled
-    assert client.project_output == projected
-    for frame in range(1, 25):
-      # Also accept a legacy payload on a negotiated connection when no slot
-      # has been reserved, preserving existing Client.infer-only callers.
-      image = client.image_buffer() if frame % 3 else None
-      if image is None: image = np.empty(SPEC.warped_shape, np.uint8)
-      image[:] = frame
-      packed = np.arange(SPEC.packed_nelem, dtype=np.float32) * frame
-      expected.append((hashlib.sha256(image.tobytes() + packed.tobytes()).digest(), frame, frame == 1))
-      out = client.infer(image, packed, frame, reset=frame == 1)
-      assert np.all(out == frame)
-      if client.shared is not None: assert not client.shared.busy
-    assert captured == expected
-  finally:
-    stop.set()
-    if client is not None: client.close()
-    thread.join(2); listener.close()
-  assert not thread.is_alive() and not failures
+  from openpilot.common.sidevision_split import MODE
+
+  # Old shared-input options must never start a driving model session on hybrid.
+  monkeypatch.setenv('JETLINK_RAM_INPUT', '1')
+  monkeypatch.setenv('JETLINK_DEFER_NAV', '1')
+  changes, statuses = [], []
+  params = NS(put_bool_nonblocking=lambda name, value: changes.append((name, value)))
+  attached = iter([True, False])
+  monkeypatch.setitem(sys.modules, 'openpilot.common.params', NS(Params=lambda: params))
+  monkeypatch.setattr(daemon, 'host_attached', lambda: next(attached))
+  monkeypatch.setattr(daemon, 'display_publisher', lambda *args: None)
+  monkeypatch.setattr('blink_protocol.Sender', lambda *args: NS(enabled=False, close=lambda: None))
+  monkeypatch.setattr(daemon, 'publish', lambda name, **kw: statuses.append((name, kw['telemetry'])))
+  peer = {'carrot_host': 'jetson', 'sidevision_mode': MODE if paired else None}
+  state = {'sidevision_mode': MODE if current else None, 'loaded': 'cd210' if legacy_engine else None,
+           'carrot_hud_connected': True}
+  client = NS(state=lambda: state)
+  daemon.serve_auxiliary(client, peer, None)
+  assert client.last_state is state
+  assert changes == [('ClusterHudConnected', True)]
+  expected = 'auxiliary' if paired and current and not legacy_engine else 'incompatible'
+  assert statuses == [(expected, state)]
+  assert not hasattr(daemon, '_serve_local')
