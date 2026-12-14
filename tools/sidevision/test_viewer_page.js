@@ -248,5 +248,36 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  await show(frame(994));assert.equal(e('canvas').width,960);
  clock+=1600;run('renderContinuity()');assert.equal(e('delivery').textContent,'영상 수신 대기 중');
  record('sustained viewer load reduces work, recovery restores native detail and stale statistics expire');
+ assert(track.includes('id="trafficSignalEnabled" checked'));
+ assert.equal(e('trafficSignalEnabled').checked,true);
+ const originalFetch=context.fetch;
+ let signalPayload={state:'candidate',kind:'green',session:'a',index:90,age_ms:25,box:[.35,.42,.2,.12],score:.81,jpeg:'fake'};
+ context.fetch=async(url,opts)=>{
+  assert.equal(url,'/api/traffic-signal');assert.equal(opts.headers['X-Viewer-Signal'],'1');
+  return {ok:true,json:async()=>signalPayload};
+ };
+ await show(frame(995));await run('signalPoll()');
+ const signalCheckView=(kind,empty,score='점수 —')=>{
+  assert(!e('signalPanel').hidden);assert(!e('signalZoom').hidden);
+  assert.equal(e('signalCanvas').hidden,empty);assert.equal(e('signalBlank').hidden,!empty);
+  assert.equal(e('signalPanel').dataset.kind,kind);assert.equal(e('signalScore').textContent,score);
+ };
+ signalCheckView('green',false,'점수 0.810');
+ assert.equal(e('signalCanvas').getContext().strokes,1);
+ signalPayload.state='uncertain';await run('signalPoll()');signalCheckView('',false);
+ signalPayload.state='empty';await run('signalPoll()');signalCheckView('',true);
+ signalPayload.state='candidate';signalPayload.kind='red';await run('signalPoll()');signalCheckView('red',false,'점수 0.810');
+ clock+=760;run('signalCheck()');signalCheckView('',true);
+ await show(frame(996));signalPayload.session='b';await run('signalPoll()');signalCheckView('',true);
+ signalPayload.session='a';signalPayload.age_ms=760;await run('signalPoll()');signalCheckView('',true);
+ signalPayload.age_ms=0;
+ let resumeSignal;
+ context.fetch=()=>new Promise(resolve=>{resumeSignal=resolve});
+ const pendingSignal=run('signalPoll()');
+ e('trafficSignalEnabled').checked=false;e('trafficSignalEnabled').listeners.change();
+ resumeSignal({ok:true,json:async()=>signalPayload});await pendingSignal;signalCheckView('',true);
+ assert.equal(e('signalState').textContent,'꺼짐');assert.equal(storage.get('jetson-traffic-signal'),'false');
+ context.fetch=originalFetch;
+ record('fixed signal slot, lamp and zoom expiry, conflict and stale session handling, local opt-out cancels pending results');
  const result={passed:true,checks:checks.length,cases:checks,real_device:false};console.log(result);
 })().catch(error=>{console.error(error);process.exitCode=1});

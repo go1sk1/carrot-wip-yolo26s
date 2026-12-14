@@ -186,6 +186,8 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
     app.router.add_get('/api/frame', snapshot)
     from .viewer_stream import add_routes as add_stream_routes
     add_stream_routes(app,preview,status,display_status=display_status)
+    from .signal_preview import add_routes as add_signal_routes
+    add_signal_routes(app, preview, display_status or status, installation_root)
 
     async def preview_status(request):
         value=dict(status())

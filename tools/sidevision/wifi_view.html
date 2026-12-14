@@ -137,10 +137,67 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 @container (max-width:455px){.strengthRow{flex-direction:column;align-items:stretch;gap:7px}.strengthLevels{flex:auto;width:100%;min-width:0}
  #strengthPanel .strengthRow{padding:10px 0}#strengthPanel p{margin:8px 0}}
 #appliedInput[data-warning=yes]{color:#ffd38a}
+/* Reserve the slot in every state. Only the fixed canvas and its labels change. */
+#viewerShell>#appliedPanel{--signal-width:clamp(244px,26%,415px);position:relative;padding-right:calc(var(--signal-width) + 9px)}
+#viewerShell>#appliedPanel>strong{max-width:100%}
+#signalPanel{position:absolute;top:6px;bottom:6px;right:0;width:var(--signal-width);border-left:1px solid #365665;padding:0 9px;display:grid;grid-template-rows:19px minmax(0,1fr);gap:4px;contain:strict;overflow:hidden;white-space:nowrap;line-height:1.3;--signal-ink:#a0b9c6}
+#signalHeading{display:flex;align-items:center;justify-content:space-between;gap:3px;color:#9deed6;font-weight:700;font-size:12px}
+#signalHeading a{font-size:11px;color:#9edff5;font-weight:400;text-underline-offset:2px}
+#signalBody{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(95px,1fr);grid-template-rows:minmax(0,1fr);align-items:center;gap:9px}
+#signalZoom{position:relative;overflow:hidden;width:100%;aspect-ratio:8/5;max-height:100%;min-height:0;background:#061219;border:1px solid #30505a;border-radius:5px;contain:strict}
+#signalZoom canvas,#signalBlank{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#signalBlank{display:grid;place-items:center;color:#7898a7;font-size:11px}
+#signalInfo{display:grid;grid-template-rows:18fr 15fr 27fr 20fr 17fr;align-items:center;min-width:0;height:min(98%,115px);font-size:11px;overflow:hidden}
+#signalModel{font-size:clamp(9px,1vw,11px);letter-spacing:-.25px}
+#signalInfo b{font-size:13px;color:#edf6fb}
+#signalInfo span{overflow:hidden;text-overflow:ellipsis}
+#signalState{color:var(--signal-ink);font-size:14px;font-weight:750}
+#signalLamps{width:100%;max-width:105px;height:95%;max-height:28px;display:flex;align-items:center;justify-content:space-evenly;background:#06131c;border:1px solid #416374;border-radius:9px}
+#signalLamps i{width:19%;aspect-ratio:1;max-height:82%;background:#223843;border:1px solid #334d5b;border-radius:50%;position:relative}
+#signalLamps i:nth-child(3)::after{content:"";position:absolute;inset:8%;background:#5d7683;clip-path:polygon(0 50%,50% 0,50% 35%,100% 35%,100% 65%,50% 65%,50% 100%)}
+#signalPanel[data-kind=red]{--signal-ink:#ff8381}
+#signalPanel[data-kind=yellow]{--signal-ink:#ffcb60}
+#signalPanel[data-kind=green],#signalPanel[data-kind=left]{--signal-ink:#65ebbd}
+#signalPanel[data-kind=red] i:first-child,#signalPanel[data-kind=yellow] i:nth-child(2),#signalPanel[data-kind=left] i:nth-child(3)::after,#signalPanel[data-kind=green] i:last-child{background:var(--signal-ink);border-color:var(--signal-ink);box-shadow:0 0 7px color-mix(in srgb,var(--signal-ink) 30%,transparent)}
+@media(max-height:420px){
+ #signalPanel{top:4px;bottom:4px;gap:2px;grid-template-rows:16px minmax(0,1fr)}
+ #signalInfo{font-size:10px}#signalState{font-size:13px}#signalInfo b{font-size:12px}
+}
+@media(max-width:780px){
+ #viewerShell>#appliedPanel{--signal-width:32%}
+ #signalPanel{padding:0 6px}#signalBody{gap:6px;grid-template-columns:minmax(0,1fr) 86px}
+ #signalInfo{font-size:10px}#signalInfo b,#signalState{font-size:12px}
+}
+@media(max-width:600px){
+ #viewerShell>#appliedPanel{--signal-width:max(117px,36%)}
+ #signalHeading,#signalHeading a{font-size:10px}
+ #signalPanel{padding:0 5px;gap:2px;grid-template-rows:16px minmax(0,1fr)}
+ #signalBody{gap:3px;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) 37px}
+ #signalZoom{max-width:148px;justify-self:center}
+ #signalInfo{height:37px;grid-template-columns:minmax(0,1fr) 54px;grid-template-rows:17px 18px;gap:1px 3px}
+ #signalInfo b,#signalModel{display:none}#signalLamps{grid-column:1/-1;width:72px;justify-self:center}
+ #signalState{font-size:11px}#signalScore{font-size:10px;letter-spacing:-.2px;text-align:right}
+ #signalHeading a{font-size:0}#signalHeading a::after{content:"CSV";font-size:10px}
+}
+@media(max-width:410px){
+ #signalInfo{grid-template-columns:minmax(0,1fr) 47px}
+ #signalState{font-size:10px;letter-spacing:-.4px}#signalScore{font-size:9px;letter-spacing:-.25px}
+}
 </style></head>
 <body><main id="viewerShell">
 <header id="toolbar"><h1>캐롯젯슨뷰어 <small id="jetsonHeaderVersion" title="현재 실행 중인 젯슨 프로그램"></small></h1><nav aria-label="화면 조작"><button id="fullscreen" type="button" aria-pressed="false">전체 화면</button><button id="openSettings" type="button" aria-controls="management" aria-expanded="false">설정<span id="updateNotice" hidden>새 버전</span></button></nav></header>
-<section id="appliedPanel" class="appliedPanel" aria-label="YOLO 실제 제어 목표 반영량"><strong id="appliedState">YOLO 실제 반영 데이터 대기</strong> <a href="/api/track/applications.csv" download style="float:right;color:#9edff5;font-size:11px">개입 기록 CSV</a><div id="appliedInput">촬영 → 콤마 수신 지연: 측정 대기</div><div class="appliedGrid"><div id="appliedLateral">조향: 확인 대기</div><div id="appliedLongitudinal">감속: 확인 대기</div></div><div id="appliedTotals">세션 개입 시간: 확인 대기</div><div id="appliedResponse">실측 차량 반응: 수신 대기</div><small>보정 전후 제어 목표의 차이입니다. 실측 차량 반응에는 기존 모델과 운전자·차량의 영향도 포함됩니다.</small></section>
+<section id="appliedPanel" class="appliedPanel" aria-label="YOLO 실제 제어 목표 반영량"><strong id="appliedState">YOLO 실제 반영 데이터 대기</strong><div id="appliedInput">촬영 → 콤마 수신 지연: 측정 대기</div><div class="appliedGrid"><div id="appliedLateral">조향: 확인 대기</div><div id="appliedLongitudinal">감속: 확인 대기</div></div><div id="appliedTotals">세션 개입 시간: 확인 대기</div><div id="appliedResponse">실측 차량 반응: 수신 대기</div><small>보정 전후 제어 목표의 차이입니다. 실측 차량 반응에는 기존 모델과 운전자·차량의 영향도 포함됩니다.</small>
+<aside id="signalPanel" aria-label="신호등 인식 후보">
+ <div id="signalHeading">신호등 인식<a href="/api/track/applications.csv" download aria-label="개입 기록 CSV">개입 기록 CSV</a></div>
+ <div id="signalBody">
+  <div id="signalZoom"><canvas id="signalCanvas" width="384" height="240" aria-label="검출한 신호등 확대 영상" hidden></canvas><span id="signalBlank">영상 대기</span></div>
+  <div id="signalInfo"><b>캐롯 시험 모델</b><span id="signalModel">YOLO11n · 2차 학습</span>
+   <div id="signalLamps" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+   <span id="signalState" role="status">대기 중</span><span id="signalScore">점수 —</span>
+  </div>
+ </div>
+</aside>
+</section>
 <section id="screen" aria-label="좌우 실시간 인식 영상">
 <div id="screenDetails" aria-label="영상 인식 상세"><strong id="trackBadge">인식 상세 · 트랙 보조 꺼짐</strong><span id="screenDetail">영상 대기 중</span><span id="screenObjects"></span><span id="screenDecision">새 결과 대기 중</span></div>
 <div class="viewPane" id="objectPane"><strong id="objectTitle" class="paneTitle">객체인식</strong><canvas id="canvas" hidden></canvas><canvas id="overlay" hidden></canvas><div id="targetNotices" role="status" aria-live="polite"><strong id="targetNotice" hidden></strong><strong id="speedNotice" hidden></strong><strong id="cutinNotice" data-kind="detection" hidden>끼어들기 감지</strong></div>
@@ -167,6 +224,8 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   <label class="option"><input type="checkbox" id="showRoad" checked>도로 영역 표시 · 녹색</label>
   <label class="option"><input type="checkbox" id="showLane" checked>차선 표시 · 노란색</label>
   <label class="option"><input type="checkbox" id="showScreenDetails" checked>왼쪽 인식 상세 표시</label>
+  <label class="option"><input type="checkbox" id="trafficSignalEnabled" checked aria-describedby="trafficSignalHelp">신호등 인식</label>
+  <p class="note" id="trafficSignalHelp">오른쪽 확대창에 신호 후보를 표시합니다. 차로 안내등이나 신호 색을 잘못 인식할 수 있습니다. 차량을 제어하지 않습니다.</p>
   <label class="option"><input type="checkbox" id="cutinEnabled" disabled aria-describedby="cutinStatus">끼어들기 표시</label>
   <p id="cutinStatus" class="note">끼어들기가 감지되면 화면에 ‘끼어들기 감지’를 표시합니다.</p>
   <p id="cutinError" class="note" role="status" hidden>끼어들기 표시 설정을 확인하지 못했습니다. 설정을 다시 열어 주세요.</p>
@@ -499,7 +558,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.14.34';
+const UI_VERSION='2026.12.14.36';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -663,7 +722,73 @@ async function cutinRequest(value){
 $('cutinEnabled').addEventListener('change',e=>cutinRequest(e.target.checked));
 $('openSettings').addEventListener('click',()=>cutinRequest());
 void cutinRequest();
+// Viewer-only signal inset. Never use a delayed result to relight a cleared lamp.
+const signalInput=$('trafficSignalEnabled'),signalCanvas=$('signalCanvas');
+const signalLabels={red:['적색 후보','#ff8381'],yellow:['황색 후보','#ffcb60'],left:['좌회전 후보','#65ebbd'],green:['녹색 후보','#65ebbd']};
+const signalMessages={waiting:['영상 대기','대기 중'],empty:['신호등 없음','미검출'],preparing:['인식 준비 중','준비 중'],
+ uncertain:['판정 보류','판정 보류'],off:['인식 꺼짐','꺼짐'],unavailable:['모델 확인 필요','사용 불가'],offline:['영상 대기','연결 대기']};
+let signalEpoch=0,signalDeadline=0,signalSession=null,signalRequest=null,signalExpiry=null;
+try{signalInput.checked=localStorage.getItem('jetson-traffic-signal')!=='false'}catch{}
+function signalLive(){
+ return signalInput.checked&&!document.hidden&&hasImage&&networkConnected&&performance.now()-lastImageAt<750;
+}
+function signalClear(state='waiting'){
+ const [message,label]=signalMessages[state]||signalMessages.waiting;
+ if(!signalCanvas.hidden)signalCanvas.getContext('2d').clearRect(0,0,384,240);
+ signalCanvas.hidden=true;$('signalBlank').hidden=false;$('signalPanel').dataset.kind='';
+ setText('signalBlank',message);setText('signalState',label);setText('signalScore','점수 —');
+ clearTimeout(signalExpiry);signalDeadline=0;signalSession=null;
+}
+function signalReset(){
+ signalEpoch++;signalRequest?.abort();signalRequest=null;
+ signalClear(signalInput.checked?'waiting':'off');
+}
+function signalCheck(){
+ if(!signalInput.checked)return;
+ if(!signalLive()){
+  if(signalRequest)signalReset();
+  else if(signalDeadline||$('signalBlank').textContent!=='영상 대기')signalClear();
+ }else if(signalDeadline&&(performance.now()>=signalDeadline||!lastFrameKey?.startsWith(signalSession+':')))signalClear();
+}
+async function signalPoll(){
+ signalCheck();
+ if(!signalLive()||signalRequest)return;
+ const epoch=signalEpoch,request=new AbortController(),started=performance.now();
+ signalRequest=request;
+ const timer=setTimeout(()=>request.abort(),900);
+ try{
+  const response=await fetch('/api/traffic-signal',{cache:'no-store',headers:{'X-Viewer-Signal':'1'},signal:request.signal});
+  if(!response.ok)throw Error();
+  const data=await response.json();
+  if(epoch!==signalEpoch||!signalLive())return;
+  if(!data.jpeg||!['candidate','uncertain'].includes(data.state)){signalClear(data.state);return}
+  const deadline=started+750-data.age_ms;
+  const current=()=>Number.isFinite(data.age_ms)&&data.age_ms>=0&&performance.now()<deadline&&lastFrameKey?.startsWith(data.session+':');
+  if(!current()){signalClear();return}
+  const tag=data.state==='candidate'?signalLabels[data.kind]:null;
+  if((data.state==='candidate'&&(!Array.isArray(tag)||!Number.isFinite(data.score)||data.score<0||data.score>1))||
+    !Array.isArray(data.box)||data.box.length!==4||!data.box.every(n=>Number.isFinite(n)&&n>=0&&n<=1))throw Error();
+  const image=new Image();image.src='data:image/jpeg;base64,'+data.jpeg;await image.decode();
+  if(epoch!==signalEpoch)return;
+  if(request.signal.aborted||!signalLive()||!current()){signalClear();return}
+  const draw=signalCanvas.getContext('2d'),[x,y,w,h]=data.box;
+  draw.drawImage(image,0,0,384,240);
+  draw.strokeStyle=tag?tag[1]:'#a0b9c6';draw.lineWidth=3;draw.strokeRect(x*384,y*240,w*384,h*240);
+  signalCanvas.hidden=false;$('signalBlank').hidden=true;$('signalPanel').dataset.kind=tag?data.kind:'';
+  setText('signalState',tag?tag[0]:'판정 보류');setText('signalScore',tag?'점수 '+data.score.toFixed(3):'점수 —');
+  signalDeadline=deadline;signalSession=data.session;
+  clearTimeout(signalExpiry);signalExpiry=setTimeout(signalCheck,Math.ceil(deadline-performance.now()));
+ }catch{if(epoch===signalEpoch)signalClear('offline')}
+ finally{clearTimeout(timer);if(signalRequest===request)signalRequest=null}
+}
+signalInput.addEventListener('change',()=>{
+ try{localStorage.setItem('jetson-traffic-signal',String(signalInput.checked))}catch{}
+ signalReset();void signalPoll();
+});
+document.addEventListener('visibilitychange',signalReset);
+signalReset();setInterval(signalPoll,270);
 function renderContinuity(){
+ signalCheck();
  const now=performance.now();
  if(recognitionUntil&&now>=recognitionUntil)clearDetections();
  renderTargetNotice(now);
@@ -768,7 +893,7 @@ async function draw(data,mine,arrived,current=()=>true){
  if(mine!==generation||!current()){image.close?.();return}
  const resized=!hasImage||canvas.width!==width||canvas.height!==height;
  if(lastFrameKey&&!lastFrameKey.startsWith(f.session+':')){
-  clearDetections();recognitionKey=null;recognitionAt=[];renderedAt=[];lastTextAt=0;
+  signalReset();clearDetections();recognitionKey=null;recognitionAt=[];renderedAt=[];lastTextAt=0;
  }
  // Decode once; update both permanent canvases in the same browser task.
  try{
