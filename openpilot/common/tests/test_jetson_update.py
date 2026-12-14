@@ -46,6 +46,24 @@ class PullTests(unittest.IsolatedAsyncioTestCase):
     await self.job.task
     return await self.job.status()
 
+  def test_paired_background_fetch_preserves_upstream(self):
+    from openpilot.system.updated.process import update_remote
+    branch = 'cd210-native-research'
+    local = str(self.device)
+    self.git(self.device, 'checkout', '-b', branch)
+    self.assertEqual(update_remote(local, branch), 'origin')
+    self.git(self.device, 'remote', 'add', 'go1sk1', 'https://github.com/go1sk1/carrot-wip-yolo26s.git')
+    self.git(self.device, 'update-ref', 'refs/remotes/go1sk1/' + branch, self.before)
+    self.git(self.device, 'branch', '--set-upstream-to', 'go1sk1/' + branch)
+    self.assertEqual(update_remote(local, branch), 'go1sk1')
+    self.assertEqual(update_remote(local, 'other'), 'origin')
+    self.assertEqual(self.git(self.device, 'remote', 'get-url', 'origin'), str(self.remote))
+    self.git(self.device, 'remote', 'set-url', 'go1sk1', 'https://example.invalid/other')
+    with self.assertRaises(ValueError):
+      update_remote(local, branch)
+    self.git(self.device, 'checkout', '--detach')
+    self.assertEqual(update_remote(local, branch), 'origin')
+
   async def test_verified_fast_forward_and_durable_idempotency(self):
     result = await self.run_job()
     self.assertEqual(result['state'], 'complete')

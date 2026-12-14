@@ -41,3 +41,22 @@ def run(cmd: list[str], cwd: str | None = None) -> str:
     proc.wait()
     if proc.stdout is not None:
       proc.stdout.close()
+
+
+def update_remote(cwd: str, branch: str) -> str:
+  """Follow the installed paired checkout without repointing its upstream origin."""
+  if branch != "cd210-native-research":
+    return "origin"
+  head = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd).strip()
+  if head != branch:
+    return "origin"
+  try:
+    upstream = run(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], cwd).strip()
+  except subprocess.CalledProcessError:
+    return "origin"
+  if upstream != f"go1sk1/{branch}":
+    return "origin"
+  url = run(["git", "remote", "get-url", "go1sk1"], cwd).strip()
+  if url.removesuffix(".git") != "https://github.com/go1sk1/carrot-wip-yolo26s":
+    raise ValueError("Unexpected paired update repository")
+  return "go1sk1"
