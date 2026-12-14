@@ -163,8 +163,9 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   <label class="option"><input type="checkbox" id="showRoad" checked>도로 영역 표시 · 녹색</label>
   <label class="option"><input type="checkbox" id="showLane" checked>차선 표시 · 노란색</label>
   <label class="option"><input type="checkbox" id="showScreenDetails" checked>왼쪽 인식 상세 표시</label>
-  <label class="option"><input type="checkbox" id="cutinEnabled" disabled aria-describedby="cutinStatus">끼어들기 관찰 (연구용)</label>
-  <p id="cutinStatus" class="note">화면과 로그만 사용하며 주행 제어에는 반영되지 않습니다.</p>
+  <label class="option"><input type="checkbox" id="cutinEnabled" disabled aria-describedby="cutinStatus">끼어들기 표시</label>
+  <p id="cutinStatus" class="note">끼어들기가 감지되면 화면에 ‘끼어들기 감지’를 표시합니다.</p>
+  <p id="cutinError" class="note" role="status" hidden>끼어들기 표시 설정을 확인하지 못했습니다. 설정을 다시 열어 주세요.</p>
  </div>
  <div class="trackOptions">
   <label class="option"><input type="checkbox" id="automaticUpdates" checked aria-describedby="automaticDetail">인터넷 연결 시 자동 업데이트</label>
@@ -487,7 +488,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.14.26';
+const UI_VERSION='2026.12.14.28';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -645,8 +646,8 @@ async function cutinRequest(value){
   if(typeof value==='boolean')Object.assign(opts,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:value})});
   const r=await fetch('/api/cutin-observer',opts);if(!r.ok)throw Error();
   cutinEnabled=(await r.json()).enabled===true;input.checked=cutinEnabled;input.disabled=false;
-  $('cutinStatus').textContent='화면과 로그만 사용하며 주행 제어에는 반영되지 않습니다.';
- }catch{cutinEnabled=false;input.checked=false;$('cutinStatus').textContent='끼어들기 관찰 설정을 확인하지 못했어요. 설정을 다시 열어주세요.'}
+  $('cutinError').hidden=true;
+ }catch{cutinEnabled=false;input.checked=false;$('cutinError').hidden=false}
 }
 $('cutinEnabled').addEventListener('change',e=>cutinRequest(e.target.checked));
 $('openSettings').addEventListener('click',()=>cutinRequest());

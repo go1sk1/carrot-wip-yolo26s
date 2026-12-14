@@ -48,6 +48,9 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  }
  assert.deepEqual(requests,[]);
  record('display, observation and update settings stay inside track assist and display switches stay local');
+ assert.match(track,/id="cutinEnabled"[^>]*aria-describedby="cutinStatus"[^>]*>끼어들기 표시<\/label>/);
+ assert.match(track,/id="cutinStatus"[^>]*>끼어들기가 감지되면 화면에 ‘끼어들기 감지’를 표시합니다\.<\/p>/);
+ assert(!html.includes('끼어들기 관찰'));
  assert.equal(e('jetsonHeaderVersion').textContent,'젯슨 v'+version);
  await run('updateStatus()');assert.equal(e('updateTitle').textContent,'최신 버전입니다');
  update.check.error='업데이트 서버 응답 시간 초과';await run('updateStatus()');assert.notEqual(e('updateTitle').textContent,'최신 버전입니다');assert.match(e('updateDetail').textContent,/응답 시간 초과/);
@@ -152,6 +155,12 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  e('showScreenDetails').checked=true;e('showScreenDetails').listeners.change();assert(!e('screenDetails').hidden);record('video details toggle persists without changing frame');
  update.automatic={supported:true,enabled:true,message:'다운로드 완료 · 정차 확인 대기'};await run('updateStatus()');assert(e('automaticUpdates').checked);assert.match(e('automaticDetail').textContent,/정차/);
  e('automaticUpdates').checked=false;await e('automaticUpdates').listeners.change();assert.deepEqual(requests.at(-1),{url:'/api/update',data:{action:'automatic',enabled:false}});record('automatic updates can be disabled by explicit settings request');
+ const beforeCutin=requests.length;
+ for(const checked of [true,false])await e('cutinEnabled').listeners.change({target:{checked}});
+ assert.deepEqual(requests.slice(beforeCutin),[true,false].map(enabled=>({url:'/api/cutin-observer',data:{enabled}})));
+ offline=true;await run('cutinRequest()');assert(!e('cutinError').hidden);
+ offline=false;await run('cutinRequest()');assert(e('cutinError').hidden);
+ record('cut-in display has stable help, separate error recovery and no track control requests');
  const canvasDraws=e('canvas').getContext().draws;run('syncScreenDetails()');assert.equal(e('canvas').getContext().draws,canvasDraws);record('text changes do not redraw retained image');
  clock+=100;await show(frame(100));const imageAt=run('lastImageAt'),draws=e('canvas').getContext().draws;
  clock+=100;await show({fresh:true,unchanged:true,server_wait_ms:200});
