@@ -85,6 +85,8 @@ class Ingress:
       # Binding, mask validation and serialization all spend the same camera
       # lease. Recheck after the complete write and before making it visible.
       phase = 'validation'
+      validated = None
+
       def current(*, published=False):
         at = clock() if clock is not None else now_ns
         if arm['expires_ns'] is not None and at >= arm['expires_ns']:
@@ -95,6 +97,11 @@ class Ingress:
           # timestamp to validation, file staging or commit authorization.
           if expiry is not None and 0 <= now_ns-stamp < MAX_AGE_NS <= at-stamp:
             expiry.update(expired_phase=phase, expired_age_ms=(at-stamp)/1e6)
+            # Split the failed attempt at the same boundary as a success.
+            # Neither duration includes invalidation or claims publication.
+            expiry['validation_ms'] = ((at if validated is None else validated)-now_ns)/1e6
+            if validated is not None:
+              expiry['stage_ms'] = (at-validated)/1e6
           raise ValueError('stale_or_future_source')
         return at
 

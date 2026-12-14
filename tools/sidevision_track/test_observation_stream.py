@@ -3,6 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import socket
+import sys
 from threading import get_ident
 
 import aiohttp
@@ -351,6 +352,7 @@ def test_expiry_during_validation_is_distinct_from_rejection_and_next_request(se
   raw = json.dumps(raw_packet(1, BASE))
   reply = asyncio.run(feature.ingest(ingress, CONFIG['token'], arm['epoch'], raw, now[0]))
   assert not reply['accepted'] and reply['expired_phase'] == 'validation'
+  assert reply['validation_ms'] == 1.08 and 'stage_ms' not in reply
   assert (reply['check_age_ms'], reply['expired_age_ms'], reply['source_age_ms']) == (199.02, 200.1, 207.999)
   assert not any((ingress.runtime/name).exists() for name in ('observation.json', 'commit.json'))
   monkeypatch.setattr(ingress.cache, 'bind', original)
@@ -358,3 +360,74 @@ def test_expiry_during_validation_is_distinct_from_rejection_and_next_request(se
   raw = json.dumps(raw_packet(2, BASE+100_000_000))
   reply = asyncio.run(feature.ingest(ingress, CONFIG['token'], arm['epoch'], raw, now[0]))
   assert reply['accepted'] and 'expired_phase' not in reply and 'expired_age_ms' not in reply
+
+
+@pytest.mark.parametrize('phase,validated,staged,final', [
+  ('observation', 176_000, 221_841, None),
+  ('commit', 196_300, 197_100, 210_052),
+])
+def test_expiry_separates_validation_from_staging_and_cleanup(setup, monkeypatch, phase, validated, staged, final):
+  ingress, _, arm = setup
+  feature = api()
+  add_sources(ingress.cache, 1, BASE)
+  # Synthetic intermediate checks. Only the initial, expiry and cleanup
+  # ages were recorded for these two attempts.
+  checked = 173_749 if final is None else 195_112
+  expired = final or staged
+  cleanup = 280_305 if final is None else 211_512
+  times = iter([checked, checked, checked, validated, staged] + ([final] if final else []))
+  monkeypatch.setattr(feature, 'clock_ns', lambda: BASE + 1000 * next(times, cleanup))
+  raw = json.dumps(raw_packet(1, BASE))
+  reply = asyncio.run(feature.ingest(ingress, CONFIG['token'], arm['epoch'], raw, BASE + 1000*checked))
+  assert not reply['accepted'] and reply['expired_phase'] == phase
+  assert reply['expired_age_ms'] == expired / 1000 and reply['source_age_ms'] == cleanup / 1000
+  assert reply['validation_ms'] == (validated-checked) / 1000
+  assert reply['stage_ms'] == (expired-validated) / 1000
+  assert 'published_age_ms' not in reply and 'commit_return_age_ms' not in reply
+  assert not list(ingress.runtime.glob('*.pending'))
+  assert not any((ingress.runtime/name).exists() for name in ('observation.json', 'commit.json'))
+
+
+@pytest.mark.parametrize('initial', [.005, .0002])
+@pytest.mark.parametrize('age', [199_999_999, 200_000_000])
+def test_ingress_shortens_only_sync_work_and_restores_interval_on_exit(setup, monkeypatch, initial, age):
+  ingress, _, arm = setup
+  feature = api()
+  add_sources(ingress.cache, 1, BASE)
+  raw = json.dumps(raw_packet(1, BASE))
+  original = sys.getswitchinterval()
+  try:
+    sys.setswitchinterval(initial)
+    default = sys.getswitchinterval()
+    short = min(default, .00025)
+    monkeypatch.setattr(feature, 'clock_ns', lambda: BASE + age)
+    before = ingress.accept
+    async def refresh(*_args):
+      assert sys.getswitchinterval() == default
+      await asyncio.sleep(0)
+      assert sys.getswitchinterval() == default
+    def accept(*args, **kwargs):
+      assert sys.getswitchinterval() == short
+      return before(*args, **kwargs)
+    monkeypatch.setattr(feature, 'refresh_sources', refresh)
+    monkeypatch.setattr(ingress, 'accept', accept)
+    reply = asyncio.run(feature.ingest(ingress, CONFIG['token'], arm['epoch'], raw, BASE + age))
+    assert sys.getswitchinterval() == default
+    assert reply['accepted'] is (age < 200_000_000)
+    with pytest.raises(PermissionError):
+      asyncio.run(feature.ingest(ingress, CONFIG['token'], 'other', raw, BASE + age))
+    assert sys.getswitchinterval() == default
+  finally:
+    sys.setswitchinterval(original)
+
+
+def test_observation_timeslice_respects_new_interval_set_inside(monkeypatch):
+  feature = api()
+  intervals = [.005]
+  monkeypatch.setattr(feature.sys, 'getswitchinterval', lambda: intervals[-1])
+  monkeypatch.setattr(feature.sys, 'setswitchinterval', intervals.append)
+  with feature.observation_timeslice():
+    with feature.observation_timeslice():
+      assert intervals == [.005, .00025]
+    intervals.append(.0003)
+  assert intervals == [.005, .00025, .0003]

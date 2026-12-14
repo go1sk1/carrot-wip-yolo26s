@@ -1,11 +1,12 @@
 """Private-USB ingress for explicitly armed closed-track assistance sessions."""
 import asyncio
 from concurrent.futures import Future
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import hmac
 import json
 import math
 import re
+import sys
 from threading import Thread
 import time
 
@@ -24,6 +25,28 @@ from openpilot.common.sidevision_sources import SourceReader, TelemetryReader
 OBSERVATION_STREAM = 'sidevision-observation-stream-v1'
 IDLE_PROTOCOL = 'sidevision-idle-v1'
 USB_HOST, USB_PORT = '192.168.60.1', 7018
+
+
+# The USB thread shares the Carrot Web interpreter with UI and recorder work.
+# Each file/socket syscall can yield the GIL. Repeated 5 ms reacquisitions
+# can exhaust the remaining camera lease even for a small mailbox write.
+OBSERVATION_SWITCH_S = .00025
+
+
+@contextmanager
+def observation_timeslice():
+  """Shorten interpreter contention only during synchronous observation work."""
+  previous = sys.getswitchinterval()
+  if previous <= OBSERVATION_SWITCH_S:
+    yield
+    return
+  # This process-wide hint never spans an await or a blocking source wait.
+  sys.setswitchinterval(OBSERVATION_SWITCH_S)
+  try:
+    yield
+  finally:
+    if sys.getswitchinterval() == OBSERVATION_SWITCH_S:
+      sys.setswitchinterval(previous)
 
 
 def poll_sources(ingress):
@@ -59,7 +82,8 @@ async def refresh_sources(ingress, packet):
   now = clock_ns()
   until = min(now + 40_000_000, stamp + 200_000_000) if type(stamp) is int else now
   while True:
-    poll_sources(ingress)
+    with observation_timeslice():
+      poll_sources(ingress)
     if type(fid) is not int or type(stamp) is not int or stamp > now or clock_ns() >= until:
       return
     missing = [rows for rows in (ingress.cache.cameras, ingress.cache.models) if fid not in rows]
@@ -245,7 +269,7 @@ def observation_peer(request):
 
 async def reject_observation(ingress, token, epoch, packet, reason):
   # A delayed upload from a previous arm must not clear a new session's mailbox.
-  with ingress.mailbox_lock:
+  with ingress.mailbox_lock, observation_timeslice():
     config, current = ingress.session(clock_ns())
     if current['epoch'] != epoch or not hmac.compare_digest(token, config['token']):
       raise PermissionError('session_changed')
@@ -264,7 +288,7 @@ async def ingest(ingress, token, epoch, raw, started):
     before = clock_ns()
     await refresh_sources(ingress, packet)
     refreshed = clock_ns()
-    with ingress.mailbox_lock:
+    with ingress.mailbox_lock, observation_timeslice():
       now = clock_ns()
       waited = now - before
       checked = now
@@ -336,7 +360,8 @@ async def observation_stream(request):
       started = clock_ns()
       # Recheck on each message before decoding, and again inside accept after
       # awaiting the exact source. No new arm can inherit this connection.
-      config, arm = ingress.session(started)
+      with observation_timeslice():
+        config, arm = ingress.session(started)
       if arm['epoch'] != epoch or not hmac.compare_digest(token, config['token']):
         break
       # During primary-model startup the GPU may remain unavailable for many
