@@ -19,7 +19,11 @@ class ControlCadence:
         self.recent = deque(maxlen=8)
         self.completed = deque(maxlen=41)
         self.key = None
+        self.recovery = deque(maxlen=64)
         self.good = 0
+        self.ready_at = 0.
+        self.last_backoff = None
+        self.backoffs = self.recoveries = 0
         self.limit = LEGACY_FPS
         self.reason = 'waiting'
 
@@ -31,7 +35,11 @@ class ControlCadence:
             return
         self.key = key
         self.completed.clear()
+        self.recovery.clear()
         self.good = 0
+        self.ready_at = 0.
+        self.last_backoff = None
+        self.backoffs = self.recoveries = 0
         self.recent.clear()
         self.limit = CONTROL_FPS if active and capable else LEGACY_FPS
         self.reason = ('camera' if capable else 'compatibility') if active else 'recording'
@@ -42,16 +50,33 @@ class ControlCadence:
                 self.completed.clear()
             self.completed.append(finished)
         if self.reason == 'camera':
-            self.recent.append(deferred or elapsed > 1/CONTROL_FPS or age > .100)
-            if sum(self.recent) >= 3:
+            # Preserve the cause of the last slowdown after the timing window rolls off.
+            self.recent.append((deferred, elapsed > 1/CONTROL_FPS, age > .100))
+            if sum(map(any, self.recent)) >= 3:
+                skipped, slow, late = map(sum, zip(*self.recent))
+                self.last_backoff = dict(samples=len(self.recent), deferred=skipped,
+                                         work_over_50ms=slow, age_over_100ms=late)
+                self.backoffs += 1
                 self.limit, self.reason = LEGACY_FPS, 'busy'
                 self.recent.clear()
         elif self.reason == 'busy':
-            # Require three seconds of sustained margin before retrying 20 Hz.
-            self.good = self.good+1 if not deferred and elapsed <= .045 and age <= .090 else 0
-            if self.good >= 30:
-                self.limit, self.reason = CONTROL_FPS, 'camera'
+            # Keep the fast path at 30 clean frames. A single periodic jitter
+            # spike must not pin an otherwise healthy 20 Hz peer at 10 Hz.
+            # A deferral, long stall or aged frame invalidates both windows.
+            if deferred or elapsed > .075 or age > .100:
                 self.good = 0
+                self.recovery.clear()
+                return
+            healthy = elapsed <= .045 and age <= .090
+            self.good = self.good + 1 if healthy else 0
+            self.recovery.append(healthy)
+            stable = (len(self.recovery) == self.recovery.maxlen and
+                      sum(self.recovery) >= 60 and self.good >= 8)
+            if self.good >= 30 or stable:
+                self.limit, self.reason = CONTROL_FPS, 'camera'
+                self.recoveries += 1
+                self.good = 0
+                self.recovery.clear()
 
     def status(self):
         times = tuple(self.completed)
@@ -59,7 +84,9 @@ class ControlCadence:
         if len(times) >= 2 and times[-1] > times[0] and time.monotonic()-times[-1] <= .5:
             measured = round((len(times)-1)/(times[-1]-times[0]), 1)
         return dict(limit_fps=RECORD_FPS if self.reason == 'recording' else self.limit,
-                    measured_fps=measured, reason=self.reason, recording_fps=RECORD_FPS)
+                    measured_fps=measured, reason=self.reason, recording_fps=RECORD_FPS,
+                    backoffs=self.backoffs, recoveries=self.recoveries,
+                    recovery_frames=self.good, recent_good=sum(self.recovery), last_backoff=self.last_backoff)
 
 
 def resident_fps(detector, active):

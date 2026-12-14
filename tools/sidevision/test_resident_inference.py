@@ -107,6 +107,57 @@ class CadenceTests(unittest.TestCase):
         cadence.select('other', True, None, 20)
         self.assertEqual(cadence.limit, 10)
 
+    def test_backoff_evidence_and_bounded_recovery_jitter(self):
+        cadence = resident.ControlCadence()
+        cadence.select('s', True, 20, 20)
+        cadence.observe(.052, .080)
+        cadence.observe(.032, .105)
+        cadence.observe(0, 0, deferred=True)
+        self.assertEqual(cadence.status()['last_backoff'], dict(
+            samples=3, deferred=1, work_over_50ms=1, age_over_100ms=1))
+        for i in range(64):
+            self.assertEqual(cadence.limit, 10)
+            cadence.observe(.060 if i in (8, 28, 48) else .039, .095 if i == 18 else .072)
+        self.assertEqual(cadence.limit, 20)
+        self.assertEqual(cadence.status()['recoveries'], 1)
+        self.assertEqual(cadence.status()['backoffs'], 1)
+        cadence.select('new', True, None, 20)
+        self.assertIsNone(cadence.status()['last_backoff'])
+        for _ in range(40):
+            cadence.observe(.035, .040)
+        self.assertEqual(cadence.limit, 10)
+
+    def test_busy_recovery_rejects_repeated_jitter_stalls_or_deferrals(self):
+        cadence = resident.ControlCadence()
+        cadence.select('s', True, 20, 20)
+        for _ in range(3):
+            cadence.observe(.056, .120)
+        for i in range(96):
+            cadence.observe(.037, .093 if i % 8 == 0 else .070)
+        self.assertEqual(cadence.limit, 10)
+        for elapsed, age, deferred in ((.033, .101, False), (.076, .081, False), (0., 0., True)):
+            cadence.observe(elapsed, age, deferred=deferred)
+            self.assertEqual(cadence.status()['recovery_frames'], 0)
+            for _ in range(29):
+                cadence.observe(.042, .065)
+            self.assertEqual(cadence.limit, 10)
+
+    def test_long_window_requires_a_clean_tail_and_keeps_backoff(self):
+        cadence = resident.ControlCadence()
+        cadence.select('s', True, 20, 20)
+        for _ in range(3):
+            cadence.observe(.060, .065)
+        for i in range(64):
+            cadence.observe(.046 if i in (10, 32, 57) else .036, .060)
+        self.assertEqual(cadence.limit, 10)
+        for _ in range(2):
+            cadence.observe(.035, .060)
+        self.assertEqual(cadence.limit, 20)
+        for _ in range(3):
+            cadence.observe(.055, .060)
+        self.assertEqual(cadence.limit, 10)
+        self.assertEqual(cadence.backoffs, 2)
+
     def test_rate_display_uses_completed_frames_and_expires(self):
         from unittest.mock import patch
         cadence = resident.ControlCadence()

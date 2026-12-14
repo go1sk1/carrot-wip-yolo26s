@@ -90,6 +90,23 @@ class SourceTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_consumer_exposes_worker_deadline_to_usb(self):
+        async def prepare(obj, preview):
+            detector = obj.detector
+            detector.control_max_fps = 20
+            detector.cadence = live_protocol.ControlCadence()
+            obj.control_observations_active = lambda: True
+            obj.track_bridge = SimpleNamespace(remote={'observation_max_fps':20})
+            original = detector.process
+            def process(*args):
+                self.assertGreater(detector.cadence.ready_at, 0.)
+                detector.next_frame_at = detector.cadence.ready_at + .003
+                return original(*args)
+            detector.process = process
+        with patch('tools.sidevision.diagnostics.emit'):
+            obj, _, _, _ = await consume_frames(live.Observer.consume, on_ready=prepare)
+        self.assertEqual(obj.detector.cadence.ready_at, obj.detector.next_frame_at)
+
     async def test_input_precedes_slow_evidence_without_waiting_for_display_state(self):
         events=[];offered=[]
         async def prepare(obj,preview):

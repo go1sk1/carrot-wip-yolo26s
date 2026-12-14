@@ -360,7 +360,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
-    async def exchange(self, *, active=True, support=True, service=True, missed=False, fps=10, late=False, latest=False, count=4, interval=None):
+    async def exchange(self, *, active=True, support=True, service=True, missed=False, fps=10, late=False, latest=False, count=4, interval=None, on_wait=None):
         obj = observer()
         obj.detector = SimpleNamespace(control_max_fps=fps, cadence=ControlCadence())
         obj.detector.cadence.select('viewer',active,20,fps)
@@ -406,6 +406,8 @@ class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
 
         async def sleep(seconds):
             t[0] += seconds
+            if on_wait:
+                on_wait(obj.detector.cadence, starts, t[0])
 
         camera = Camera()
         with patch.object(road_usb, 'time', SimpleNamespace(monotonic=lambda:t[0])), patch.object(road_usb.asyncio, 'sleep', sleep):
@@ -427,6 +429,63 @@ class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
             sent, stats = await self.exchange(active=active, fps=20, latest=True, interval=interval, count=21)
             self.assertEqual(sent, [b'next']+[b'latest']*20)
             self.assertEqual(stats['usb_frames'], 20)
+
+    async def test_request_rechecks_worker_deadline_after_sleep(self):
+        # Worker replies while the camera loop is sleeping. Fetch early enough
+        # for 60ms USB service, without accumulating an extra 70ms in the queue.
+        def worker(cadence, starts, now):
+            cadence.ready_at = starts[-1] + .170
+        _, stats = await self.exchange(latest=True, interval=.107, count=6, on_wait=worker)
+        self.assertEqual(stats['aligned_pulls'], 5)
+        self.assertAlmostEqual(stats['alignment_ms'], 35.)
+
+    async def test_rate_drop_during_sleep_never_bursts(self):
+        def backoff(cadence, starts, now):
+            if cadence.limit == 20:
+                for _ in range(3):
+                    cadence.observe(.060, .070)
+        _, stats = await self.exchange(fps=20, latest=True, interval=.100, count=6, on_wait=backoff)
+        self.assertEqual(stats['aligned_pulls'], 0)
+
+    def test_alignment_never_borrows_from_another_stream_or_recording(self):
+        obj = observer()
+        cadence = ControlCadence()
+        obj.detector = SimpleNamespace(cadence=cadence)
+        feed = road_usb.RoadFeed(obj, 'viewer', 'c'*32)
+        cadence.select('viewer', True, None, 20)
+        cadence.ready_at = 12.080
+        self.assertEqual(feed.aligned_pull(12., 10), 12.)
+        feed.pull_times.extend([.030, .032, .135, .032, .031])
+        self.assertAlmostEqual(feed.aligned_pull(12., 10), 12.045)
+        self.assertEqual(feed.aligned_pull(12., 5), 12.)
+        cadence.select('viewer', True, 20, 20)
+        cadence.ready_at = 12.055
+        self.assertEqual(feed.aligned_pull(12., 20), 12.)
+        cadence.select('next', True, 20, 20)
+        self.assertEqual(cadence.ready_at, 0.)
+        cadence.ready_at = 12.080
+        self.assertEqual(feed.aligned_pull(12., 20), 12.)
+
+    def test_constant_usb_does_not_drift_away_from_worker(self):
+        obj = observer()
+        for rate, turnaround in ((10, .060), (20, .025)):
+            cadence = ControlCadence()
+            cadence.select('viewer', True, rate, 20)
+            obj.detector = SimpleNamespace(cadence=cadence)
+            feed = road_usb.RoadFeed(obj, 'viewer', 'c'*32)
+            previous = 0.
+            waits = []
+            for _ in range(120):
+                start = feed.aligned_pull(previous + 1 / rate, rate)
+                self.assertGreaterEqual(start, previous + 1 / rate)
+                arrival = start + turnaround
+                wait = max(.001, cadence.ready_at - arrival)
+                cadence.ready_at = arrival + wait + .003 + 1 / rate
+                feed.pull_times.append(turnaround)
+                waits.append(wait)
+                previous = start
+            self.assertLess(max(waits), .009)
+            self.assertGreater(120 / previous, rate * .91)
 
     async def test_fixed_cadence_with_or_without_late_frames(self):
         for active, late, interval in ((True,False,.100),(False,False,.200),(True,True,.100)):

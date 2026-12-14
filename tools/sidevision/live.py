@@ -552,6 +552,9 @@ class Observer:
             frame_interval = (1 / (rate or LEGACY_FPS) if control_active
                               else max(observation_interval, 1 / rate if rate else 0.))
             cycle_start = time.monotonic()
+            if cadence and control_active:
+                # The USB loop may wake before the worker's final reply.
+                cadence.ready_at = cycle_start + frame_interval
             self.detector.control_observations = control_active
             if control_active and getattr(self,'track_bridge',None) is not None:
                 # The identity and both timestamps belong to the dequeued
@@ -590,6 +593,8 @@ class Observer:
                     cadence.observe(0, 0, deferred=True)
                     frame_interval = 1 / resident_fps(self.detector, True)
                 next_at=max(cycle_start+frame_interval,getattr(self.detector,'next_frame_at',0))
+                if cadence and control_active:
+                    cadence.ready_at = next_at
                 continue  # No partial result or empty object annotation is recorded.
             finally:
                 early['valid']=False
@@ -716,6 +721,7 @@ class Observer:
                 cadence.observe(finished-cycle_start, finished-received, finished=finished)
                 if control_active:
                     next_at = max(cycle_start+1/resident_fps(self.detector, True), self.detector.next_frame_at)
+                    cadence.ready_at = next_at
 
     def control_observations_active(self):
         return False

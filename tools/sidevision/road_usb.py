@@ -1,12 +1,14 @@
 """Authenticated USB road video with a warm WebRTC standby."""
 import asyncio
+from collections import deque
+from statistics import median
 import re
 import struct
 import time
 
 import aiohttp
 
-from .live_protocol import LEGACY_FPS, resident_fps
+from .live_protocol import CONTROL_FPS, LEGACY_FPS, ControlCadence, resident_fps
 
 ORIGIN = 'http://192.168.60.1:7000'
 ROAD_URL = 'ws://192.168.60.1:5001/road-usb'
@@ -63,7 +65,8 @@ class RoadFeed:
                           usb_budget_recovered=0, usb_invalid_timing=0,
                           usb_fresh_supported=False, usb_fresh_pulls=0, usb_fresh_misses=0,
                           usb_latest_supported=False, usb_latest_pulls=0,
-                          paced_pulls=0)
+                          paced_pulls=0, aligned_pulls=0, alignment_ms=0.)
+        self.pull_times = deque(maxlen=5)
         self.usb_until = time.monotonic() + self.USB_TIMEOUT
         self.last_identity = None
         self.preview_identity = None
@@ -74,6 +77,27 @@ class RoadFeed:
         detector = getattr(self.observer, 'detector', None)
         active = getattr(self.observer, 'control_observations_active', None)
         return resident_fps(detector, active is not None and active())
+
+    def aligned_pull(self, earliest, rate):
+        """Start one request just ahead of admission. Never shorten the rate limit."""
+        detector = getattr(self.observer, 'detector', None)
+        cadence = getattr(detector, 'cadence', None)
+        if (rate not in (CONTROL_FPS, LEGACY_FPS) or not self.pull_times
+                or not isinstance(cadence, ControlCadence) or not cadence.key
+                or cadence.key[:2] != (self.session, True) or cadence.ready_at <= earliest):
+            return earliest
+        # Use the local USB turnaround, including camera service. A single
+        # timeout must not pull the next request a whole frame too early.
+        # Budget for a slower last response and about 3ms of frame preparation.
+        # Absorb sub-4ms drift without an extra wake-up on every frame.
+        typical = median(self.pull_times)
+        # At full camera rate a pull already occupying over half a period
+        # needs the available overlap. Do not slow a healthy 20 Hz stream.
+        if rate == CONTROL_FPS and typical > .5 / rate:
+            return earliest
+        lead = max(typical, self.pull_times[-1]) + .003
+        target = cadence.ready_at - min(.080, max(.012, lead))
+        return min(target, earliest + 1 / rate) if target > earliest + .004 else earliest
 
     def current(self):
         return self.session == self.observer.session_id and not self.observer.stop.is_set()
@@ -211,17 +235,31 @@ class RoadFeed:
                     if isinstance(value, str) and re.fullmatch('[a-zA-Z_][a-zA-Z_0-9]{0,47}', value):
                         snapshot[name] = value
                 self.stats['sender_at_connect'] = snapshot
-            next_pull = 0.
+            self.pull_times.clear()
+            previous_start = None
             while self.current():
-                # One request at a time. No input from driving or GPU telemetry.
-                delay = next_pull - time.monotonic()
-                if delay > 0:
-                    self.stats['paced_pulls'] += 1
-                    await asyncio.sleep(delay)
+                # Re-read after waking: both the rate and worker admission may
+                # change while the previous frame finishes processing.
+                paced = aligned = False
+                while previous_start is not None:
+                    rate = self.request_rate() or LEGACY_FPS
+                    earliest = previous_start + 1 / rate
+                    now = time.monotonic()
+                    wake = self.aligned_pull(earliest, rate)
+                    if wake <= now:
+                        break
+                    if not paced:
+                        self.stats['paced_pulls'] += 1
+                        paced = True
+                    if wake > earliest:
+                        if not aligned:
+                            self.stats['aligned_pulls'] += 1
+                            aligned = True
+                        self.stats['alignment_ms'] += 1000 * (wake - max(now, earliest))
+                    await asyncio.sleep(wake - now)
                     if not self.current():
                         return
-                start = time.monotonic()
-                next_pull = start + 1 / (self.request_rate() or LEGACY_FPS)
+                start = previous_start = time.monotonic()
                 fresh = fresh_pull and self.previous > 0
                 if fresh:
                     self.stats['usb_fresh_pulls'] += 1
@@ -253,7 +291,10 @@ class RoadFeed:
                 self.previous = stamp
                 if timed:
                     timing.update(usb_pull_ms=(now-start)*1000, usb_unpack_ms=(time.monotonic()-now)*1000)
+                before = self.stats['usb_frames']
                 self.offer_usb(frame, fid, stamp, now, timing)
+                if self.stats['usb_frames'] > before:
+                    self.pull_times.append(now - start)
 
     async def recover(self, http, pc):
         while self.key and self.current():
