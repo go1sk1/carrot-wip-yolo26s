@@ -55,6 +55,17 @@ def input_timeslice(ingress):
   return observation_timeslice() if getattr(ingress, 'usb_listening', False) else nullcontext()
 
 
+def decision_fields(track):
+  # Only the diagnostic counters in SourceCache consume this copy. The
+  # recorder retains the full track. Unarmed ticks have no decision to count.
+  session = track.sessionId
+  if not session:
+    return {}
+  return {'sessionId': session, 'decisionMonoTime': track.decisionMonoTime, 'validUntilNs': track.validUntilNs,
+          'lateralActive': track.lateralActive, 'longitudinalActive': track.longitudinalActive,
+          'reason': track.reason, 'lateralReason': track.lateralReason}
+
+
 def poll_sources(ingress):
   reader = getattr(ingress, 'source_reader', None)
   if reader is None:
@@ -71,9 +82,10 @@ def poll_sources(ingress):
           ingress.application.observe_lane(stamp, valid, value.meta)
         except Exception:
           pass
+      position = value.position
       compact = {'frameId': int(value.frameId), 'timestampEof': int(value.timestampEof),
-                 'position': {k: list(getattr(value.position, k)) for k in ('x', 'y', 'z')},
-                 'track': value.sidevisionTrack.to_dict()}
+                 'position': {'x': list(position.x), 'y': list(position.y), 'z': list(position.z)},
+                 'track': decision_fields(value.sidevisionTrack)}
     else:
       compact = {'calStatus': str(value.calStatus), 'rpyCalib': list(value.rpyCalib), 'height': list(value.height)}
     ingress.cache.add(service, stamp, valid, compact)

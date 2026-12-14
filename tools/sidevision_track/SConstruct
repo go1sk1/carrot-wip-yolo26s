@@ -7,3 +7,5 @@ envCython = Environment(tools=['default', 'cython'], toolpath=['site_scons/site_
                         CPPPATH=[sysconfig.get_paths()['include']], LIBS=[])
 Export('envCython')
 SConscript(['openpilot/selfdrive/modeld/sidevision_track/SConscript'])
+envCython.Program('openpilot/selfdrive/carrot/realtime/shadow_json_pyx.so',
+                  'openpilot/selfdrive/carrot/realtime/shadow_json_pyx.pyx')

@@ -12,6 +12,11 @@ import time
 import uuid
 from openpilot.common.sidevision_sources import SourceReader, TelemetryReader
 
+try:
+  from openpilot.selfdrive.carrot.realtime.shadow_json_pyx import encode_finite
+except ImportError:
+  encode_finite = None
+
 SCHEMA = 'sidevision-shadow-context-v1'
 SERVICES = ('carState', 'roadCameraState', 'liveCalibration', 'modelV2')
 AUXILIARY = ('carControl', 'carOutput', 'controlsState', 'longitudinalPlan', 'lateralPlan', 'selfdriveState', 'radarState')
@@ -140,6 +145,12 @@ class ContextCache:
     return result
 
 
+def xyz_series(series):
+  # XYZTData consists exclusively of Float32 lists. Match to_dict()'s
+  # schema order and distinguish absent lists from explicitly empty ones.
+  return {name: list(series._get(name)) for name in series.schema.non_union_fields if series._has(name)}
+
+
 def compact(service, value):
   if service == 'carState':
     result = {k:getattr(value,k) for k in ('vEgo','aEgo','steeringAngleDeg','brakePressed','gasPressed',
@@ -154,10 +165,17 @@ def compact(service, value):
   if service in AUXILIARY:
     return value.to_dict()
   result = {'frameId':int(value.frameId),'timestampEof':int(value.timestampEof),'action':value.action.to_dict()}
-  result.update({k:getattr(value,k).to_dict() for k in GROUPS})
+  result.update({k:xyz_series(getattr(value,k)) for k in GROUPS})
   for name in ('sidevisionTrack', 'leadsV3', 'laneLines', 'roadEdges', 'laneLineProbs', 'roadEdgeStds', 'meta'):
     item = getattr(value, name)
-    result[name] = item.to_dict() if hasattr(item, 'to_dict') else [v.to_dict() if hasattr(v, 'to_dict') else v for v in item]
+    if name in ('laneLines', 'roadEdges'):
+      result[name] = [xyz_series(line) for line in item]
+    elif name in ('laneLineProbs', 'roadEdgeStds'):
+      result[name] = list(item)
+    elif name == 'leadsV3':
+      result[name] = [lead.to_dict() for lead in item]
+    else:
+      result[name] = item.to_dict()
   return result
 
 
@@ -172,6 +190,10 @@ def encode_context(value):
   # The optional recorder shares a Python process with the observation
   # listener. Avoid a second recursive traversal of every finite telemetry
   # array. Preserve null for non-finite sensor values and strict JSON.
+  if encode_finite is not None and value.get('available'):
+    encoded = encode_finite(value)
+    if encoded is not None:
+      return encoded
   try:
     return json.dumps(value, allow_nan=False, separators=(',', ':'))
   except ValueError:
