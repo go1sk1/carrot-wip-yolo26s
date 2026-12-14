@@ -33,8 +33,31 @@ const ctx={document:{getElementById:id=>{assert(elements.has(id),id);return elem
 vm.createContext(ctx);vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],ctx);
 const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id),check=s=>checks.push(s);
 (async()=>{
+ const panel=html.match(/<section id="trackPanel"[^>]*>([\s\S]*?)<\/section>/)[1];
+ const order=['automaticUpdates','automaticDetail','trackPair','trackArm','trackStop','trackAction'];
+ let last=-1;
+ for(const id of order){
+  const tag='id="'+id+'"';
+  assert.equal(html.split(tag).length,2,id);
+  const at=panel.indexOf(tag);assert(at>last,id+' order');last=at;
+ }
+ check('connection, start, stop and response follow the auto-update switch in track assist');
  await run('trackStatus()');assert.equal(posts.length,0);assert(e('trackArm').disabled);assert(!e('trackPair').disabled);
  assert.match(e('trackBadge').textContent,/꺼짐/);check('page startup cannot pair or arm');
+ track.automatic={enabled:true,phase:'pairing'};
+ await run('trackStatus()');assert.match(e('trackStatus').textContent,/자동 연결/);assert.doesNotMatch(e('trackStatus').textContent,/누르세요/);
+ track.paired=true;track.automatic.phase='waiting_stationary_disengaged';
+ await run('trackStatus()');assert.equal(e('trackPair').textContent,'콤마 연결됨');assert(e('trackPair').disabled);
+ assert.match(e('trackStatus').textContent,/자동 시작 대기/);assert.equal(posts.length,0);
+ track.automatic.phase='paused';await run('trackStatus()');assert.match(e('trackStatus').textContent,/일시중지/);
+ const savedFetch=ctx.fetch;
+ ctx.fetch=async()=>({ok:false,json:async()=>({error:'차량 신호가 없습니다.'})});
+ await run("trackAction('arm')");ctx.fetch=savedFetch;
+ assert.equal(e('trackAction').textContent,'트랙 보조 시작 실패 · 차량 신호가 없습니다.');
+ assert.equal(e('trackPair').textContent,'콤마 연결됨');assert(e('trackPair').disabled);
+ track.paired=false;delete track.automatic;await run('trackStatus()');
+ assert.equal(e('trackPair').textContent,'콤마 연결');assert(!e('trackPair').disabled);
+ check('restored pairing and failed starts are distinct and pairing stays manual when automatic is off');
  await run("trackAction('pair')");assert.deepEqual(posts,[{url:'/api/track',data:{action:'pair'}}]);
  assert.equal(track.armed,false);assert(!e('trackArm').disabled);assert.match(e('trackAction').textContent,/아직 시작하지/);check('pairing does not start a session');
  await run("trackAction('arm')");assert.deepEqual(posts.at(-1),{url:'/api/track',data:{action:'arm'}});

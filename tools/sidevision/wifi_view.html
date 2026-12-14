@@ -126,6 +126,10 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 #trackPanel .trackOptions{border-top:1px solid #304450;margin-top:14px;padding-top:10px}
 #trackViewTitle{color:#a5ead0;font-size:15px;margin:3px 0 5px}
 #trackPanel .trackOptions p{margin:2px 0 0;font-size:13px;word-break:keep-all}
+#trackPanel .trackButtons{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:12px}
+#trackPanel .trackButtons button{margin:0;padding:9px 3px;word-break:keep-all;overflow-wrap:anywhere;font-size:clamp(13px,3.8vw,16px)}
+#trackPanel #trackPair[data-linked="true"]{color:#a5ead0;border-color:#467364;opacity:1;cursor:default}
+#trackAction:empty{display:none}
 #driverTurnHelp{color:#b8cbd6}
 #driverTurnStatus{color:#a5ead0}
 #driverTurnStatus[data-error="true"]{color:#ffd193}
@@ -157,9 +161,9 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   <p id="driverTurnHelp" class="note">방향지시등을 직접 켜고 회전할 때 적용됩니다. 끄면 트랙 세션에서 이 보정의 후보만 기록합니다. ATC·NOO 안내에 따른 보정과 차로 중앙 보정은 그대로 유지됩니다.</p>
   <p id="driverTurnStatus" role="status">콤마 설정 확인 중</p>
  </div>
- <p class="note">콤마 내장 주행 모델을 기본으로 끼어들기 감속·회전 조향을 보조합니다. 별도의 속도 상한·10분 타이머는 없습니다. 콤마 상태 응답이 늦어지면 보정을 멈춥니다. 마지막 정상 응답 후 6초 안에 같은 주행과 세션을 확인하면 새 영상부터 사용합니다. 장기 단절과 연결 오류 시 세션을 종료합니다. 통행을 차단한 트랙에서 정차·주행보조 해제 후 시작하세요.</p><button id="trackPair" type="button" disabled>콤마 연결</button><button id="trackArm" type="button" disabled>트랙 보조 시작</button><button id="trackStop" type="button" disabled>트랙 보조 종료</button><p id="trackAction" role="status"></p><p class="note">콤마 연결은 Offroad에서도 가능합니다. 보조 시작에는 시동이 켜진 차량 신호가 필요합니다. 자동 시작 설정 시에는 차량의 정차·주행보조 해제를 다시 확인한 후 세션을 시작합니다. 수동 종료하면 같은 주행 세션에서는 자동 재시작하지 않습니다. 보조 세션 시간은 녹화 시간과 별개이며, 보정 요청 표시는 실제 액추에이터 작동 확인과 구분됩니다.</p>
+ <p class="note">콤마 내장 주행 모델을 기본으로 끼어들기 감속·회전 조향을 보조합니다. 별도의 속도 상한·10분 타이머는 없습니다. 콤마 상태 응답이 늦어지면 보정을 멈춥니다. 마지막 정상 응답 후 6초 안에 같은 주행과 세션을 확인하면 새 영상부터 사용합니다. 장기 단절과 연결 오류 시 세션을 종료합니다. 통행을 차단한 트랙에서 정차·주행보조 해제 후 시작하세요.</p>
  <div class="trackOptions" role="group" aria-labelledby="trackViewTitle">
-  <h3 id="trackViewTitle">영상 표시 및 관찰</h3>
+  <h3 id="trackViewTitle">영상 표시</h3>
   <label class="option"><input type="checkbox" id="showRoad" checked>도로 영역 표시 · 녹색</label>
   <label class="option"><input type="checkbox" id="showLane" checked>차선 표시 · 노란색</label>
   <label class="option"><input type="checkbox" id="showScreenDetails" checked>왼쪽 인식 상세 표시</label>
@@ -171,6 +175,13 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   <label class="option"><input type="checkbox" id="automaticUpdates" checked aria-describedby="automaticDetail">인터넷 연결 시 자동 업데이트</label>
   <p id="automaticDetail" role="status">다운로드 후 정차·주행보조 해제 상태에서 자동 적용합니다. 적용할 때 인식 화면이 잠시 재연결됩니다.</p>
  </div>
+ <div class="trackButtons" role="group" aria-label="콤마 연결 및 트랙 보조">
+  <button id="trackPair" type="button" disabled>콤마 연결</button>
+  <button id="trackArm" type="button" disabled>트랙 보조 시작</button>
+  <button id="trackStop" type="button" disabled>트랙 보조 종료</button>
+ </div>
+ <p id="trackAction" role="status"></p>
+ <p class="note">콤마 연결은 Offroad에서도 가능합니다. 보조 시작에는 시동이 켜진 차량 신호가 필요합니다. 자동 시작 설정 시에는 차량의 정차·주행보조 해제를 다시 확인한 후 세션을 시작합니다. 수동 종료하면 같은 주행 세션에서는 자동 재시작하지 않습니다. 보조 세션 시간은 녹화 시간과 별개이며, 보정 요청 표시는 실제 액추에이터 작동 확인과 구분됩니다.</p>
 </section>
 <section id="strengthPanel" class="panel" aria-label="YOLO 개입 강도">
  <header><strong>YOLO 개입 강도</strong><span id="strengthBadge">콤마 확인 중</span></header>
@@ -488,7 +499,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.14.28';
+const UI_VERSION='2026.12.14.30';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -1371,10 +1382,13 @@ function renderTrack(){
  const inputLeft=1500-input?.age_ms-elapsed;
  if(input?.fresh===true&&Number.isFinite(input.age_ms)&&input.age_ms>=0&&inputLeft>=0)remaining.push(inputLeft);
  if(remaining.length)readingTimer=setTimeout(renderTrack,Math.floor(Math.min(...remaining))+1);
- $('trackPair').disabled=trackBusy||!d.supported||!d.connected||armed;
+ const connected=d.connected===true&&elapsed<=1500;
+ const linked=connected&&d.paired===true&&!held;
+ setText('trackPair',linked?'콤마 연결됨':'콤마 연결');
+ $('trackPair').dataset.linked=String(linked);
+ $('trackPair').disabled=trackBusy||!d.supported||!connected||d.paired===true||armed;
  $('trackArm').disabled=trackBusy||!d.paired||!d.connected||armed;
  $('trackStop').disabled=trackBusy||(!held&&!d.paired);
- const connected=d.connected===true&&elapsed<=1500;
  setText('trackBadge',held?'인식 상세 · 통신 지연 · 보정 일시중지':!connected?'인식 상세 · 연결 확인 중':
   applied.active?'인식 상세 · 제어 목표 보정 반영 중':requested?'인식 상세 · 트랙 보정 요청 중':
   armed?'인식 상세 · 트랙 보조 세션':'인식 상세 · 트랙 보조 꺼짐');
@@ -1385,11 +1399,13 @@ function renderTrack(){
  }
  if(d.error)$('trackStatus').textContent=d.error;
  else if(!d.connected)$('trackStatus').textContent='콤마 트랙 API 연결 대기 · 당근웹 Git Pull 후 재시작해 주세요.';
- else if(!d.paired)$('trackStatus').textContent='연결 준비 완료 · 콤마 연결을 누르세요. Offroad에서도 페어링할 수 있습니다.';
+ else if(!d.paired)$('trackStatus').textContent=auto.enabled&&auto.phase!=='paused'&&auto.phase!=='native_update_required'&&!auto.error?
+  '콤마 자동 연결 대기 중':'콤마 연결을 누르세요. 정차 중에도 연결할 수 있습니다.';
  else if(armed){
   const parts=[];if(d.lateral_request)parts.push('조향');if(d.longitudinal_request)parts.push('감속');
   $('trackStatus').textContent='보조 세션 · '+(d.manual_session?'수동 종료까지':Math.ceil(d.expires_in_s||0)+'초 남음')+' · '+(requested?parts.join('·')+' 보정 요청':'보정 요청 대기');
- }else $('trackStatus').textContent=auto.enabled?'콤마 연결 완료 · 정차·주행보조 해제 확인 후 자동 시작 대기':'콤마 연결 완료 · 시동을 켜고 정차·주행보조 해제 후 트랙 보조 시작을 누르세요.';
+ }else if(auto.enabled&&auto.phase==='paused')$('trackStatus').textContent='콤마 연결 완료 · 트랙 보조 자동 시작 일시중지';
+ else $('trackStatus').textContent=auto.enabled?'콤마 연결 완료 · 트랙 보조 자동 시작 대기':'콤마 연결 완료 · 시동을 켜고 정차·주행보조 해제 후 트랙 보조 시작을 누르세요.';
 }
 async function trackStatus(){
  if(strengthSaving||driverTurnSaving)return;
@@ -1412,7 +1428,10 @@ async function trackAction(action){
   const r=await fetch('/api/track',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action}),signal:AbortSignal.timeout(6000)});
   const d=await r.json();if(!r.ok)throw Error(d.error||'요청을 완료하지 못했습니다.');trackData=d;trackReceivedAt=performance.now();
   $('trackAction').textContent=action==='pair'?'콤마 연결 완료. 보조는 아직 시작하지 않았습니다.':action==='arm'?'트랙 보조를 시작했습니다. 수동 종료까지 이어집니다. 기존 방식으로 주행보조를 켜세요.':'트랙 보조 종료 요청을 완료했습니다.';
- }catch(e){$('trackAction').textContent='요청 실패 · '+e.message}
+ }catch(e){
+  const label={pair:'콤마 연결',arm:'트랙 보조 시작',disarm:'트랙 보조 종료'}[action];
+  $('trackAction').textContent=label+' 실패 · '+e.message;
+ }
  finally{trackBusy=false;renderTrack()}
 }
 $('trackPair').addEventListener('click',()=>trackAction('pair'));
