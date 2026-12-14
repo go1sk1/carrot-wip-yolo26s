@@ -2,7 +2,7 @@
 
 새 SSD 설치와 복구에 사용합니다. 현재 젯슨에서 이미 이 버전을 사용 중이면 SSD 재기록을 생략하세요. SSD를 기록하면 선택한 디스크의 데이터가 모두 지워집니다.
 
-콤마 [cd210-native-research의 0170596](https://github.com/go1sk1/carrot-wip-yolo26s/commit/017059628f54e95b84d6703785407f34781170c2) 또는 이 기능을 유지하는 후속 버전과 함께 사용합니다. 기본 주행 모델은 콤마에서 실행합니다. 젯슨에서는 YOLO26s와 YOLOP를 실행하고 영상을 최대 20Hz로 요청합니다. USB 연결을 위한 CD210 등록 정보는 유지합니다.
+콤마 [carrot-wip-hybrid](https://github.com/go1sk1/carrot-wip-yolo26s/tree/carrot-wip-hybrid)의 [0170596](https://github.com/go1sk1/carrot-wip-yolo26s/commit/017059628f54e95b84d6703785407f34781170c2) 또는 이 기능을 유지하는 후속 버전과 함께 사용합니다. 기본 주행 모델은 콤마에서 실행합니다. 젯슨에서는 YOLO26s와 YOLOP를 실행하고 영상을 최대 20Hz로 요청합니다. USB 연결을 위한 CD210 등록 정보는 유지합니다.
 
 ## 전체 설치 ZIP을 보유한 경우
 

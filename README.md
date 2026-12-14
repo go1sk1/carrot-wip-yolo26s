@@ -1,3 +1,15 @@
+# 콤마·젯슨 분산처리
+
+콤마에는 [carrot-wip-hybrid](https://github.com/go1sk1/carrot-wip-yolo26s/tree/carrot-wip-hybrid)를 선택하세요. 콤마가 기본 주행 모델을 실행하고 젯슨은 YOLO26s·YOLOP 인식을 담당합니다. 젯슨의 [SSD 설치와 복구](updates/ssd/README.md) 및 [서명 업데이트 안내](docs/SIDEVISION-APP-UPDATES-KO.md)를 참고하세요.
+
+Use [carrot-wip-hybrid](https://github.com/go1sk1/carrot-wip-yolo26s/tree/carrot-wip-hybrid) on comma for the local driving model paired with YOLO on Jetson. See the [split SSD instructions](updates/ssd/README.md) for installation and recovery.
+
+---
+
+## 이전 원본 설치 안내 · Legacy upstream installer
+
+아래 원본 `carrot-wip` 안내는 이전 설치본용입니다. 분산처리 구성에는 위의 SSD 안내를 사용하세요.
+
 # 🥕 Jetson 설치 안내
 
 *Carrot Jetson · Installation guide*

@@ -68,6 +68,7 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(body['completion_policy'],mobile_manager.COMPLETION_POLICY)
         self.assertEqual(body['track_session_protocol'],'sidevision-track-session-v2')
         self.assertEqual(body['related_native_update']['commit'],'a'*40)
+        self.assertEqual(body['related_native_update']['branch'],'carrot-wip-hybrid')
         self.assertFalse(body['vehicle_control_enabled'])
         report = self.root/'test-report.json'
         report.write_bytes(app.canonical({'passed':True}))
@@ -77,6 +78,8 @@ class UpdateTests(unittest.TestCase):
                     validation=dict(passed=True,report_sha256=app.digest(report.read_bytes()),scope='Fixture'))
         with patch.object(app,'PUBLIC_KEY',self.public):
             publish_app.build(source,'2026.12.13.5',74,'test',validation,key,self.root,perception=spec,report=report)
+            paired = app.decode_release((self.root/'updates/releases/2026.12.13.5.json.gz').read_bytes())
+            self.assertEqual(paired['body']['related_native_update']['branch'],'carrot-wip-hybrid')
             report.write_bytes(b'{}')
             with self.assertRaisesRegex(ValueError,'report'):
                 publish_app.build(source,'2026.12.13.6',75,'test',validation,key,self.root,perception=spec,report=report)
