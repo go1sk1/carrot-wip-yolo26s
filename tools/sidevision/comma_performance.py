@@ -64,6 +64,15 @@ class CoreHistory:
         return (None not in cores and sum(cores) >= 75 * len(cores)
                 and sum(x >= 95 for x in cores) >= 4)
 
+    def lane_pressure(self, now):
+        # A lane transition can coincide with a busy web CPU set even when
+        # fewer than four cores meet the general overload threshold (JS-63).
+        if not self.rows or not 0 <= now - self.rows[-1][0] <= 1.5:
+            return False
+        cores = self.rows[-1][1]['usage_percent']
+        return (len(cores) == 8 and None not in cores and min(cores[:3]) >= 95
+                and sum(cores) >= 80 * len(cores))
+
     def snapshot(self, now, status):
         recent = [dict(sample, received_age_ms=round((now-at)*1000))
                   for at, sample in reversed(self.rows) if 0 <= now-at <= 10]

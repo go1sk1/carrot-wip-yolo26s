@@ -232,6 +232,7 @@ class OptionalSchedule:
         self.lock=os.open(self.directory/'sidevision-priority.lock',os.O_RDWR|os.O_NOFOLLOW)
         self.state=self.directory/'sidevision-window.json'
         self.records=deque(maxlen=4096)
+        self._decoded = (None, None)
         self.frame_deadline=None
         self.pending_input=None
         self.notification=_window_notifications(self.directory)
@@ -270,10 +271,22 @@ class OptionalSchedule:
             finally:
                 os.close(fd)
             if len(raw)>4096:return {}
-            value=json.loads(raw)
+            # JS-62: even a few dozen microseconds can decide the second
+            # grant. Reuse JSON decoding only after a complete byte match.
+            # Every call still opens the path anew and checks owner liveness.
+            previous, value = self._decoded
+            if raw != previous:
+                value = json.loads(raw)
             if not isinstance(value,dict) or value.get('schedule_id')!=self.identity:return {}
+            if raw != previous:
+                self._decoded = raw, value
             os.kill(value['owner_pid'],0)
-            return value
+            # Neither the worker nor a concurrent status poll may mutate the
+            # stored record. The published schema has one non-scalar field.
+            result = value.copy()
+            if isinstance(result.get('lock_identity'),list):
+                result['lock_identity'] = result['lock_identity'].copy()
+            return result
         except (OSError,ValueError,KeyError,TypeError):return {}
 
     def snapshot(self):

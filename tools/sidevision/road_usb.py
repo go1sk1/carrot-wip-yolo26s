@@ -89,12 +89,18 @@ class RoadFeed:
     def priority_reason(self, now):
         log = getattr(getattr(self.observer, 'track_bridge', None), 'comma_log', None)
         reason = self._pressure(now, log)
-        # Only an executing ATC lane change reported by the model, never a
-        # navigation cue, an ordinary blinker or a stale/disconnected poll.
+        # Require an executing model phase. No navigation cue or blinker.
+        # Keep ordinary non-ATC changes unpaced unless pressure is measured.
         if log is not None and getattr(log, 'link', False) and log.last is not None:
             rows = log.sample.get('recent_lane_changes')
-            if rows and rows[-1]['atc'] and 0 <= now-log.last and rows[-1]['age_ms'] + (now-log.last)*1000 <= 750:
-                return 'atc_lane_pressure' if reason not in (None, 'busy') else 'atc_lane_change'
+            if rows and 0 <= now-log.last and rows[-1]['age_ms'] + (now-log.last)*1000 <= 750:
+                lane = rows[-1]
+                if lane['atc']:
+                    return 'atc_lane_pressure' if reason not in (None, 'busy') else 'atc_lane_change'
+                if (lane['phase'] in ('laneChangeStarting','laneChangeFinishing')
+                        and lane['direction'] in ('left','right')
+                        and (reason not in (None,'busy') or log.cores.lane_pressure(now))):
+                    return 'lane_pressure'
         return reason
 
     def _pressure(self, now, log):
@@ -166,7 +172,7 @@ class RoadFeed:
         return max(0., self._priority_interval(reason) - (now - started))
 
     def _priority_interval(self, reason):
-        return self.ATC_PRESSURE_INTERVAL if reason == 'atc_lane_pressure' else self.PRIORITY_INTERVAL
+        return self.ATC_PRESSURE_INTERVAL if reason in ('atc_lane_pressure','lane_pressure') else self.PRIORITY_INTERVAL
 
     def reserve_exposure(self, request_time):
         # When the server is deliberately replacing a picture, an older

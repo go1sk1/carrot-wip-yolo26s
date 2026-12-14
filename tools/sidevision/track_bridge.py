@@ -551,7 +551,7 @@ class ReceiptGaps:
           row['camera_queue_dropped' if key == 'queue_dropped' else key] = val
     if road.get('source') in ('usb_road','webrtc','waiting'):
       row['camera'] = road['source']
-    if road.get('priority_reason') in ('busy','model_lag','model_drop','model_overruns','comma_cpu','atc_lane_change','atc_lane_pressure',
+    if road.get('priority_reason') in ('busy','model_lag','model_drop','model_overruns','comma_cpu','atc_lane_change','atc_lane_pressure','lane_pressure',
                                        'recent_can_faults','recent_events','recent_pose_faults'):
       row['priority'] = road['priority_reason']
     self.history.append(row)

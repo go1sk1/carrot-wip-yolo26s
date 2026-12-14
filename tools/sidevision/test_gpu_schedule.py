@@ -125,6 +125,74 @@ class ReadyWindowTests(unittest.TestCase):
         self.addCleanup(optional.close)
         return now, primary, optional
 
+    def test_js62_identical_grant_still_reads_checks_and_locks_twice_per_engine(self):
+        import json
+        from unittest.mock import patch
+        now, primary, opt = self.make()
+        primary.window.deadline = lambda t:t+.016727
+        primary.publish(False, now[0])
+        def road():
+            now[0] += .008297
+        with patch('os.read', wraps=os.read) as reads, patch('os.kill', wraps=os.kill) as alive, \
+             patch('json.loads', wraps=json.loads) as parse, patch('fcntl.flock', wraps=opt.fcntl.flock) as locks:
+            opt.run(road,.010)
+            self.assertEqual(opt.run(lambda:'ok',.008),'ok')
+            self.assertEqual((reads.call_count,alive.call_count,parse.call_count,locks.call_count),(4,4,1,4))
+        old = opt.snapshot()
+        old['busy'] = True
+        old['lock_identity'][0] += 1
+        self.assertFalse(opt.snapshot()['busy'])
+        with patch('os.kill',side_effect=ProcessLookupError()):
+            self.assertEqual(opt.snapshot(),{})
+        opt.identity = 'other'
+        self.assertEqual(opt.snapshot(),{})
+        opt.identity = primary.identity
+        primary.state.write_bytes(b'{')
+        self.assertEqual(opt.snapshot(),{})
+        primary.state.unlink()
+        self.assertEqual(opt.snapshot(),{})
+
+    def test_js62_changed_bytes_under_priority_lock_always_win(self):
+        from unittest.mock import patch
+        from .gpu_schedule import GpuDeferred
+        now, primary, opt = self.make()
+        primary.window.deadline = lambda t:t+.020
+        primary.publish(False,now[0])
+        # Swap to a different deadline of the same length after taking
+        # the real lock. Previously parsed data must not grant the job.
+        before = primary.state.read_bytes().ljust(1024)
+        primary.window.deadline = lambda t:t+.007
+        primary.publish(False,now[0])
+        after = primary.state.read_bytes().ljust(1024)
+        self.assertEqual(len(before),len(after))
+        primary.state.write_bytes(before)
+        pending = primary.state.with_suffix('.pending')
+        pending.write_bytes(after)
+        acquire = opt.fcntl.flock
+        def transition(fd, mode):
+            acquire(fd, mode)
+            if mode & opt.fcntl.LOCK_EX:
+                os.replace(pending,primary.state)
+        opt._wait_for_state = lambda left:now.__setitem__(0,now[0]+.002)
+        with patch('fcntl.flock',side_effect=transition), self.assertRaises(GpuDeferred):
+            opt.run(lambda:self.fail('deadline shortened under lock'),.008,timeout=.010)
+        self.assertFalse(pending.exists())
+        self.assertFalse(opt.records)
+
+    def test_js62_first_check_does_not_round_up_or_hold_a_previous_lease(self):
+        from .gpu_schedule import GpuDeferred
+        now, primary, opt = self.make()
+        primary.window.deadline = lambda t:t+.016492
+        primary.publish(False,now[0])
+        opt.run(lambda:now.__setitem__(0,now[0]+.008310),.010)
+        now[0] += .000211  # 7.971 ms left on JS-62 frame 7036
+        opt._wait_for_state = lambda left:now.__setitem__(0,now[0]+.002)
+        with self.assertRaises(GpuDeferred):
+            opt.run(lambda:self.fail('window below 8 ms'),.008,timeout=.010)
+        self.assertEqual(len(opt.records),1)
+        primary.publish(False,now[0])
+        self.assertEqual(opt.run(lambda:'fresh',.008),'fresh')
+
     def test_only_matching_verified_response_hands_off_gpu_before_send(self):
         from .cooperative_host import install_schedule, MODELS
         from unittest.mock import patch

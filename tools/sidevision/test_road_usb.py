@@ -135,6 +135,57 @@ class RoadTransportTests(unittest.TestCase):
         self.assertEqual(feed.stats['priority_reason'],'comma_cpu')
         self.assertEqual(feed.pull_delay(15.,15.04),0.)
 
+    def test_js63_non_atc_transition_only_under_live_pressure(self):
+        from .track_bridge import CommaLog
+        obj = observer()
+        log = CommaLog()
+        obj.track_bridge = SimpleNamespace(comma_log=log)
+        feed = road_usb.RoadFeed(obj,'viewer','a'*32)
+        def update(now, **changes):
+            row = dict(start_ns=586093828916,mono_ns=587317000000,age_ms=40,
+                       phase='laneChangeStarting', direction='right',atc=False)
+            row.update(changes)
+            log.update({'comma_status':{'recent_lane_changes':[row]}},now)
+        update(10.)
+        self.assertEqual(feed.pull_delay(10.,10.04),0.)
+        # JS-63, 355 ms before the first location warning. Only three
+        # cores saturated, so the general four-core condition is false.
+        cpu = [100,98,100,92,93,89,82,62]
+        log.cores.add(dict(device_mono_ns=587106102000,comma_cpu_per_core_percent=cpu),10.)
+        self.assertFalse(log.cores.overloaded(10.04))
+        self.assertAlmostEqual(feed.pull_delay(10.,10.04),.26)
+        self.assertEqual(feed.stats['priority_reason'],'lane_pressure')
+        feed.publish('first',10.05,1)
+        feed.publish('preview',10.26,2)
+        self.assertEqual(obj.offer_camera_preview.call_count,2)
+        self.assertEqual(obj.frame_queue.get_nowait(),('first',10.05,'viewer',1))
+        for change in (dict(phase='preLaneChange'),dict(direction='none'),dict(phase='off'),
+                       dict(atc=1),dict(age_ms=720),dict(phase='unknown')):
+            update(10.3,**change)
+            self.assertEqual(feed.pull_delay(10.3,10.34),0.)
+        update(10.4,direction='left',phase='laneChangeFinishing')
+        self.assertAlmostEqual(feed.pull_delay(10.4,10.44),.26)
+        log.update({},10.45,TimeoutError())
+        self.assertEqual(feed.pull_delay(10.45,10.48),0.)
+        update(10.5)
+        self.assertEqual(feed.pull_delay(11.2,11.23),0.)
+        update(12.)
+        self.assertEqual(feed.pull_delay(12.,12.04),0.)
+
+    def test_lane_pressure_ignores_missing_cores_bad_values_and_duplicate_samples(self):
+        from .comma_performance import CoreHistory
+        log = CoreHistory()
+        for stamp, cpu in enumerate(([100,100,100], [94,100,100,90,90,90,90,89],
+                                     [100,100,100,90,90,90,90,None], [100,100,100,50,50,50,50,50]),1):
+            log.add(dict(device_mono_ns=stamp,comma_cpu_per_core_percent=cpu),10.)
+            self.assertFalse(log.lane_pressure(10.01))
+        high = dict(device_mono_ns=50,comma_cpu_per_core_percent=[100,98,100,92,93,89,82,62])
+        log.add(high,10.)
+        self.assertTrue(log.lane_pressure(10.04))
+        self.assertFalse(log.lane_pressure(9.9))
+        log.add(high,11.)
+        self.assertFalse(log.lane_pressure(11.51))
+
     def test_model_stress_and_standby_do_not_reuse_frames(self):
         obj = observer()
         feed = road_usb.RoadFeed(obj,'viewer','a'*32)
