@@ -192,6 +192,40 @@ def input_cadence(history):
                                   if len(accepted)>1 else None)
 
 
+def publication_gaps(history):
+  """Minimum gap after the previous camera deadline, not a count of model misses.
+
+  Use only adjacent accepted receipts on a single clock. The publication
+  check precedes commit. Missing timings or a failed delivery break a pair.
+  """
+  epoch = newer = None
+  pairs = late = periods = 0
+  gaps = []
+  for row in reversed(history):
+    pair = row.get('source_session'), row.get('session_id')
+    if not all(pair) or (epoch and pair != epoch):
+      break
+    epoch = pair
+    stamp = row.get('source_timestamp_ns')
+    ingress, publish = row.get('ingress_age_ms'), row.get('published_age_ms')
+    if (row.get('outcome') != 'accepted' or type(stamp) is not int or not 0 < stamp < 2**64
+        or type(ingress) not in (int,float) or type(publish) not in (int,float)
+        or not 0 <= ingress <= publish < 200):
+      newer = None
+      continue
+    if newer and stamp < newer[0]:
+      delta = (newer[0]-stamp)/1e6
+      pairs += 1
+      gap = delta + newer[2] - 200
+      if gap > 0:
+        gaps.append(gap)
+        late += int(delta + newer[1] >= 200)
+        periods += int(gap >= 50)
+    newer = stamp, ingress, publish
+  return dict(pairs=pairs, gaps=len(gaps), late_at_ingress=late, at_least_50ms=periods,
+              total_ms=round(sum(gaps),3), maximum_ms=round(max(gaps,default=0.),3))
+
+
 def camera_age_floor(row, history):
   """Lower bound on camera age. Can shorten optional work, never grant it.
 
@@ -533,6 +567,7 @@ class TrackBridge:
     self.delivery_history, self.rejection_reasons = deque(maxlen=20), {}
     self.outcomes = dict(accepted=0, native_rejected=0, local_skipped=0, unconfirmed=0)
     self.timing_history = deque(maxlen=120)
+    self.handoff_timing = None
     self.last_accepted = None
     self.recent_failures = deque(maxlen=12)
     self.last_application_key = None
@@ -835,11 +870,47 @@ class TrackBridge:
                                delay_ms=round((time.monotonic()-when)*1000, 1))
     await self.record_event('cutin_display', **self.display_result)
 
+  def remember_handoff(self):
+    # A later report often arrives well after 120 receipts rolled over.
+    # Freeze only bounded statistics, never the observations or a new poll.
+    events = self.comma_log.sample.get('recent_handoffs')
+    epoch = self.remote.get('session_id')
+    if not epoch or not events:
+      return
+    event = events[-1]
+    stamp = event.get('mono_ns')
+    if (not stamp or event['age_ms'] > 3000 or not (event['critical'] or event['soft_disabling'])
+        or self.handoff_timing and self.handoff_timing[0] == epoch and
+        self.handoff_timing[1]['mono_ns'] >= stamp):
+      return
+    rows = []
+    camera = None
+    for row in reversed(self.timing_history):
+      source, t = row.get('source_session'), row.get('source_timestamp_ns')
+      if (row.get('session_id') != epoch or not source or (camera and camera != source)
+          or type(t) is not int or not 0 < t < 2**64):
+        break
+      camera = source
+      if 0 <= stamp-t <= 3_000_000_000:
+        rows.append(row)
+    if not rows:
+      return
+    rows.reverse()
+    # Membership is by exposure. An ACK can arrive after the handoff.
+    summary = dict(mono_ns=stamp, window_ms=3000, samples=len(rows),
+                   first_offset_ms=round((rows[0]['source_timestamp_ns']-stamp)/1e6,3),
+                   last_offset_ms=round((rows[-1]['source_timestamp_ns']-stamp)/1e6,3),
+                   outcomes={k:sum(r['outcome']==k for r in rows) for k in self.outcomes},
+                   publication_gaps=publication_gaps(rows))
+    self.handoff_timing = epoch, summary
+
   def log_comma(self, error=None):
     try:
       change = self.comma_log.update(self.remote,time.monotonic(),error)
       if change is not None:
         from .diagnostics import emit
+        if error is None:
+          self.remember_handoff()
         emit('comma_status', **change)
     except Exception:
       self.log_errors += 1  # A diagnostic fault cannot tear down the observation stream.
@@ -1280,7 +1351,9 @@ class TrackBridge:
     rows = [compact(row) for row in self.timing_history]
     stages = {}
     for k in sorted({k for row in rows for k in row if k.endswith('_ms')}):
-      values = sorted(row[k] for row in rows if k in row)
+      values = sorted(row[k] for row in rows if type(row.get(k)) in (int,float) and 0 <= row[k] < 2**53)
+      if not values:
+        continue
       n = len(values)
       stages[k] = dict(samples=n, p50=values[(n-1)//2], p95=values[(95*n-1)//100], maximum=values[-1])
     counts = {k:sum(row['outcome']==k for row in rows) for k in self.outcomes}
@@ -1295,6 +1368,9 @@ class TrackBridge:
     return dict(schema=1, samples=len(rows), recent_counts=counts, stages_ms=stages,
                 receipt_gaps=list(self.gaps.history), observation_supply=supply,
                 camera_cadence=input_cadence(self.timing_history), cd210_comparison=self.cd210_comparison(),
+                publication_gaps=publication_gaps(self.timing_history),
+                before_handoff=self.handoff_timing[1] if self.handoff_timing and
+                    self.handoff_timing[0] == self.remote.get('session_id') else None,
                 recent_failures=[compact(row) for row in self.recent_failures],
                 event_log_errors=self.log_errors)
 

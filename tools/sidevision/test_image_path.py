@@ -134,6 +134,69 @@ class ImagePreparationTests(unittest.TestCase):
             np.testing.assert_array_equal(actual['_masks'],expected['_masks'])
             self.assertEqual(jpeg,image)
 
+    def test_mask_work_overlaps_object_inference_and_never_outlives_the_frame(self):
+        from threading import Event, get_ident
+        from .gpu_schedule import GpuDeferred
+        from .resident_inference import Pixels
+        pixels = Pixels(bytes(964*546*3),964,546)
+        owner = get_ident()
+        for fail in (False, True):
+            d = self.detector()
+            d.engine.close = d.road_engine.close = lambda:None
+            self.addCleanup(d.close)
+            started, release, finished = Event(), Event(), Event()
+            restored_by, calls, delivered = [], [], []
+            decode = road.decode
+            def restore(*args, **kwargs):
+                restored_by.append(get_ident())
+                started.set()
+                self.assertTrue(release.wait(2))
+                result = decode(*args, **kwargs)
+                finished.set()
+                return result
+            def infer(engine):
+                self.assertEqual(get_ident(), owner)
+                calls.append(engine)
+                if engine is d.engine:
+                    try:
+                        self.assertTrue(started.wait(2))
+                        self.assertFalse(finished.is_set())
+                        if fail:
+                            raise GpuDeferred('expired')
+                    finally:
+                        release.set()
+                return engine.run()
+            with patch.object(road, 'decode', restore):
+                if fail:
+                    with self.assertRaisesRegex(GpuDeferred, 'expired'):
+                        d._process(pixels, 'cam', 10., infer, delivered.append)
+                    self.assertEqual(delivered, [])
+                    self.assertIsNone(d.brightness)
+                else:
+                    d._process(pixels, 'cam', 10., infer, delivered.append)
+                    self.assertEqual(len(delivered), 1)
+                    self.assertGreater(delivered[0]['_input_timing']['worker_overlap_ms'], 0)
+            self.assertTrue(finished.is_set())
+            self.assertEqual(calls, [d.road_engine, d.engine])
+            self.assertNotIn(owner, restored_by)
+
+    def test_bad_masks_do_not_publish_or_poison_the_next_frame(self):
+        from .resident_inference import Pixels
+        d = self.detector()
+        d.engine.close = d.road_engine.close = lambda:None
+        self.addCleanup(d.close)
+        pixels = Pixels(bytes(964*604*3),964,604)
+        delivered = []
+        lane = d.road_engine.run()['lane']
+        lane[0,0,0,0] = np.nan
+        with self.assertRaisesRegex(ValueError, 'Non-finite'):
+            d._process(pixels, 'cam', 10., d.infer, delivered.append)
+        self.assertEqual(delivered, [])
+        self.assertIsNone(d.brightness)
+        lane.fill(0.)
+        d._process(pixels, 'cam', 11., d.infer, delivered.append)
+        self.assertEqual(len(delivered), 1)
+
     def test_owned_padding_cache_never_reuses_picture_pixels_after_layout_changes(self):
         rng = np.random.default_rng(56)
         cache = {}

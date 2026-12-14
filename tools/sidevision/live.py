@@ -208,14 +208,32 @@ class Detector:
             road_outputs = infer(self.road_engine)
         finally:
             _, transform = prepared.result()
-        start = time.monotonic()
-        output = next(iter(infer(self.engine).values()))
-        inference_ms = (time.monotonic()-start)*1000
-        raw = decode(output, transform, self.meta)
-        filtered = filter_detections(raw, self.profile['rules'])
-        masks = road_decode(road_outputs['road'], road_outputs['lane'], road_transform, 'yolop',
-                            workspace=self.road_workspace)
-        compact = compact_masks(masks, pixels.shape[1], pixels.shape[0])
+        # The road stream has synchronized. Its pinned outputs belong to
+        # this frame until the next road run. Keep both engines on the owner
+        # thread and reuse the idle input helper for CPU-only restoration.
+        def restore():
+            began = time.monotonic()
+            masks = road_decode(road_outputs['road'], road_outputs['lane'], road_transform, 'yolop',
+                                workspace=self.road_workspace)
+            compact = compact_masks(masks, pixels.shape[1], pixels.shape[0])
+            return masks, compact, began, time.monotonic()
+
+        restored = self.image_helper.submit(restore)
+        try:
+            start = time.monotonic()
+            output = next(iter(infer(self.engine).values()))
+            end = time.monotonic()
+            inference_ms = (end-start)*1000
+            raw = decode(output, transform, self.meta)
+            filtered = filter_detections(raw, self.profile['rules'])
+        except BaseException:
+            # Even on expiry, never race a reused buffer or hide the cause.
+            restored.cancel()
+            with suppress(Exception):
+                restored.result()
+            raise
+        masks, compact, began, done = restored.result()
+        self.frame_timing['worker_overlap_ms'] = max(0., min(done, end)-max(began, start))*1000
         return output, road_outputs, inference_ms, raw, filtered, masks, compact
 
     def process(self, frame, session, timestamp, observation_ready=None, *, parallel_prepare=False):

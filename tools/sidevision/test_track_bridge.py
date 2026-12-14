@@ -83,6 +83,35 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(gaps.sample(b,obs,38.))
         self.assertIsNone(gaps.epoch)
 
+    async def test_critical_handoff_freezes_only_the_same_session_exposure_window(self):
+        b = self.bridge
+        event = dict(mono_ns=8_000_000_000,age_ms=430.,critical=True,alert_type='canError/immediateDisable')
+        b.remote.update(session_id='active',comma_status=dict(recent_handoffs=[event]))
+        def sample(t, camera='camera', arm='active'):
+            return dict(source_session=camera,session_id=arm,source_timestamp_ns=t*1_000_000,
+                        outcome='accepted',ingress_age_ms=98.,published_age_ms=110.,secret='private')
+        b.timing_history.extend([sample(4800),sample(5000,'old'),sample(5400,arm='old'),
+                                 sample(5900),sample(7700,'new'),sample(7850,'new'),sample(8010,'new')])
+        with patch('tools.sidevision.diagnostics.emit'):
+            b.log_comma()
+        frozen = b.input_diagnostics()['before_handoff']
+        self.assertEqual((frozen['samples'],frozen['first_offset_ms'],frozen['last_offset_ms']),(2,-300.,-150.))
+        self.assertEqual(frozen['outcomes']['accepted'],2)
+        self.assertEqual(frozen['publication_gaps']['maximum_ms'],60.)
+        for value in ('new','private','active'):
+            self.assertNotIn(value,json.dumps(frozen))
+        b.timing_history.extend(sample(n) for n in range(8050,18000,50))
+        b.remember_handoff()
+        self.assertEqual(b.input_diagnostics()['before_handoff'],frozen)
+        b.remote.update(session_id='new_arm')
+        self.assertIsNone(b.input_diagnostics()['before_handoff'])
+        b.timing_history.extend([sample(7900,arm='new_arm')])
+        for changes in (dict(age_ms=3001.),dict(critical=False),dict(mono_ns=True)):
+            b.remote['comma_status']['recent_handoffs']=[dict(event,**changes)]
+            with patch('tools.sidevision.diagnostics.emit'):
+                b.log_comma()
+            self.assertIsNone(b.input_diagnostics()['before_handoff'])
+
     async def test_only_bounded_native_telemetry_survives(self):
         b = self.bridge
         b.remote['application'] = dict(observation_supply=dict(checks=70,expired=66,consecutive=66,

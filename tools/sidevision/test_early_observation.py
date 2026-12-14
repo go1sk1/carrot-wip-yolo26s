@@ -343,6 +343,32 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         history.append({'outcome':'unconfirmed'})
         self.assertEqual(track_bridge.input_cadence(history),{'samples':0})
 
+    async def test_publication_gaps_are_separate_from_accepted_counts_and_model_decisions(self):
+        def frame(t, age, ingress, **changes):
+            row = dict(source_session='camera', session_id='arm', source_timestamp_ns=round(t*1e6),
+                       outcome='accepted', published_age_ms=age, ingress_age_ms=ingress)
+            return {**row, **changes}
+        # No rejection. The next exposure took 147.219ms to arrive, and
+        # the new result needed another 146.114ms to reach the publish check.
+        history = self.bridge.timing_history
+        history.extend([frame(1000,113.848,109.), frame(1147.219,146.114,132.62),
+                        frame(1197.219,150.,145.), frame(1247.219,155.,148.)])
+        diag = self.bridge.input_diagnostics()
+        self.assertEqual(diag['recent_counts']['accepted'],4)
+        self.assertEqual(diag['publication_gaps'],dict(pairs=3, gaps=2, late_at_ingress=1,
+                         at_least_50ms=1, total_ms=98.333, maximum_ms=93.333))
+        self.assertEqual(diag['observation_supply'],{})
+        for change in (dict(session_id='other'), dict(source_session='other'), dict(outcome='local_skipped'),
+                       dict(outcome='unconfirmed'), dict(outcome='native_rejected'), dict(published_age_ms=None),
+                       dict(published_age_ms=201.), dict(ingress_age_ms=True), dict(ingress_age_ms=195.),
+                       dict(source_timestamp_ns=0), dict(source_timestamp_ns=1000000000)):
+            history.clear()
+            history.extend([frame(1000,100.,90.), frame(1200,150.,120.,**change)])
+            self.assertEqual(self.bridge.input_diagnostics()['publication_gaps']['pairs'],0)
+        history.clear()
+        history.extend([frame(1000,100.,90.),frame(1200,150.,110.),frame(1300,140.,100.,session_id='new')])
+        self.assertEqual(self.bridge.input_diagnostics()['publication_gaps']['pairs'],0)
+
     async def test_receipt_gaps_use_comma_time_and_do_not_cross_sessions(self):
         bridge = self.bridge
         bridge.remote.update(session_id='arm')
