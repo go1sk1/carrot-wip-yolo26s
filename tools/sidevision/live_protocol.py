@@ -2,20 +2,74 @@
 from collections import OrderedDict, deque
 import math
 import struct
+import time
 
 from .compact_schema import SCHEMAS
 
-# The viewer, USB client and resident worker share the same fixed ceilings.
-# The worker alone admits inference. An earlier request only allows CPU preparation.
-CONTROL_FPS = 10
+# One rate for the camera pull and both resident networks. The worker still
+# enforces a minimum interval across clients, sessions and reconnects.
+CONTROL_FPS = 20
+LEGACY_FPS = 10
 RECORD_FPS = 5
+
+
+class ControlCadence:
+    """Use elapsed work and frame age, independent of GPU counters or vehicle speed."""
+    def __init__(self):
+        self.recent = deque(maxlen=8)
+        self.completed = deque(maxlen=41)
+        self.key = None
+        self.good = 0
+        self.limit = LEGACY_FPS
+        self.reason = 'waiting'
+
+    def select(self, session, active, native_limit, worker_limit):
+        capable = (type(native_limit) is int and native_limit == CONTROL_FPS
+                   and worker_limit == CONTROL_FPS)
+        key = session, active, capable
+        if self.key == key:
+            return
+        self.key = key
+        self.completed.clear()
+        self.good = 0
+        self.recent.clear()
+        self.limit = CONTROL_FPS if active and capable else LEGACY_FPS
+        self.reason = ('camera' if capable else 'compatibility') if active else 'recording'
+
+    def observe(self, elapsed, age, *, deferred=False, finished=None):
+        if not deferred and finished is not None:
+            if self.completed and finished-self.completed[-1] > .5:
+                self.completed.clear()
+            self.completed.append(finished)
+        if self.reason == 'camera':
+            self.recent.append(deferred or elapsed > 1/CONTROL_FPS or age > .100)
+            if sum(self.recent) >= 3:
+                self.limit, self.reason = LEGACY_FPS, 'busy'
+                self.recent.clear()
+        elif self.reason == 'busy':
+            # Require three seconds of sustained margin before retrying 20 Hz.
+            self.good = self.good+1 if not deferred and elapsed <= .045 and age <= .090 else 0
+            if self.good >= 30:
+                self.limit, self.reason = CONTROL_FPS, 'camera'
+                self.good = 0
+
+    def status(self):
+        times = tuple(self.completed)
+        measured = None
+        if len(times) >= 2 and times[-1] > times[0] and time.monotonic()-times[-1] <= .5:
+            measured = round((len(times)-1)/(times[-1]-times[0]), 1)
+        return dict(limit_fps=RECORD_FPS if self.reason == 'recording' else self.limit,
+                    measured_fps=measured, reason=self.reason, recording_fps=RECORD_FPS)
 
 
 def resident_fps(detector, active):
     limit = getattr(detector, 'control_max_fps', None)
     if limit is None:
         return None  # Standalone observer with its own explicit rate.
-    return CONTROL_FPS if active and limit == CONTROL_FPS else RECORD_FPS
+    if not active or limit not in (LEGACY_FPS, CONTROL_FPS):
+        return RECORD_FPS
+    cadence = getattr(detector, 'cadence', None)
+    return min(limit, cadence.limit) if isinstance(cadence, ControlCadence) else LEGACY_FPS
 
 
 SERVICES = tuple(SCHEMAS)

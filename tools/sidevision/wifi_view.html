@@ -499,7 +499,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.14.30';
+const UI_VERSION='2026.12.14.32';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -898,9 +898,13 @@ async function diagnosticStatus(){
    else if(sender.rtp_sent>0 && video.packets_received===0 && !video.stats_unavailable)cameraNote='콤마에서 RTP를 보냈지만 젯슨 수신량이 0입니다.';
    else if(video.packets_received>0)cameraNote='젯슨에 영상 패킷이 도착했지만 표시할 프레임이 없습니다.';
   }
+  const cadence=d.resident?.control_cadence;
+  const cadenceLabel={waiting:'영상 대기',camera:'트랙 보조',recording:'녹화',compatibility:'이전 버전과 연결',busy:'처리 지연으로 일시 조절'};
   $('diagnosticText').textContent=[d.message||states[d.state]||'진단 상태 확인 중',
    '영상 경로 '+feed+mode+' · RTP 수신 '+(video.packets_received??'?')+'개 · USB 수신 '+(road.usb_frames??0)+'프레임',
    ...(cameraNote?[cameraNote]:[]),
+   ...(cadence?.limit_fps?['YOLO 인식 '+(Number.isFinite(cadence.measured_fps)?cadence.measured_fps.toFixed(1)+'fps':'대기 중')+
+     (cadence.reason==='waiting'?'':' · 상한 '+cadence.limit_fps+'fps · '+(cadenceLabel[cadence.reason]||'확인 중'))]:[]),
    '미리보기 '+(d.pipeline?.camera_preview?.encoded_fps??'?')+'fps · 화면 전용 RTP '+(road.rtp_preview_only??0)+'개 · 중복·이전 영상 제외 '+(road.preview_duplicates??0)+'개',
    ...(usbFirst?['USB 기본 · WebRTC 예비 · 예비 전환 '+(road.fallback_count??0)+'회 · USB 복귀 '+(road.usb_returns??0)+'회',
      '지연된 USB 영상 '+(road.usb_slow??0)+'개 · 이전 영상 제외 '+((road.usb_behind??0)+(road.rtp_behind??0))+'개']:[]),

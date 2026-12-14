@@ -76,6 +76,80 @@ def header(now=10):return {'protocol':resident.PROTOCOL,'identity':'models','act
 
 
 class CadenceTests(unittest.TestCase):
+    def test_rate_is_negotiated_without_borrowing_record_or_legacy_capacity(self):
+        proxy = resident.ResidentDetector(SimpleNamespace())
+        for worker, comma, active, expected in (
+                (20, None, True, 10), (20, '20', True, 10), (10, 20, True, 10),
+                (20, 20, False, 5), (20, 20, True, 20), (5, 20, True, 5)):
+            proxy.control_max_fps = worker
+            proxy.cadence.select('s', active, comma, worker)
+            self.assertEqual(resident.resident_fps(proxy, active), expected)
+
+    def test_overload_falls_back_and_recovers_only_with_margin(self):
+        cadence = resident.ControlCadence()
+        cadence.select('s', True, 20, 20)
+        cadence.observe(.051, .060)
+        cadence.observe(.038, .102)
+        self.assertEqual(cadence.limit, 20)
+        cadence.observe(0, 0, deferred=True)
+        self.assertEqual(cadence.limit, 10)
+        for _ in range(29):
+            cadence.select('s', True, 20, 20)
+            cadence.observe(.041, .058)
+        cadence.observe(.046, .058)
+        for _ in range(29):
+            cadence.observe(.041, .058)
+        self.assertEqual(cadence.status()['reason'], 'busy')
+        cadence.observe(.041, .058)
+        self.assertEqual(cadence.limit, 20)
+        cadence.select('s', False, 20, 20)
+        self.assertEqual(cadence.status()['limit_fps'], 5)
+        cadence.select('other', True, None, 20)
+        self.assertEqual(cadence.limit, 10)
+
+    def test_rate_display_uses_completed_frames_and_expires(self):
+        from unittest.mock import patch
+        cadence = resident.ControlCadence()
+        cadence.select('s', True, 20, 20)
+        with patch('tools.sidevision.live_protocol.time.monotonic', return_value=21.):
+            for i in range(21):
+                cadence.observe(.034, .036, finished=20.+i/20)
+            self.assertEqual(cadence.status()['measured_fps'], 20.)
+        with patch('tools.sidevision.live_protocol.time.monotonic', return_value=22.):
+            self.assertIsNone(cadence.status()['measured_fps'])
+        cadence.select('other', True, 20, 20)
+        self.assertFalse(cadence.completed)
+
+    def test_worker_caps_new_clients_and_refuses_bursts_across_rate_changes(self):
+        worker = resident.Worker(FakeDetector(),'models',lambda:now[0])
+        now = [10.]
+        for requested,active,interval in [(20, True,.05), (20,True,.05), (10,True,.1),
+                                           (50,True,.1), ('20',True,.1), (20,False,.2)]:
+            info = dict(header(now[0]),control_observation=active,control_fps=requested)
+            reply,_ = worker.handle(info,bytes(768))
+            self.assertAlmostEqual(reply['next_frame_at'], now[0]+interval)
+            self.assertEqual(reply['control_cadence']['limit_fps'], round(1/interval))
+            now[0] = reply['next_frame_at']-.001
+            with self.assertRaises(resident.GpuDeferred):
+                worker.handle(dict(info, received=now[0], session='second'),bytes(768))
+            now[0] = reply['next_frame_at']
+
+    def test_status_refresh_preserves_backoff_and_proxy_requests_matching_rate(self):
+        proxy = resident.ResidentDetector(SimpleNamespace())
+        status = dict(prepared=True, available=True, worker_pid=1, mode=resident.MODE, control_max_fps=20)
+        proxy.request = Mock(return_value=(status,b''))
+        proxy.refresh()
+        proxy.cadence.select('s',True,20,proxy.control_max_fps)
+        proxy.control_observations = True
+        for expected in (20,10):
+            proxy.refresh()
+            with self.assertRaisesRegex(ValueError,'Invalid inference result'):
+                proxy.process(resident.Pixels(bytes(768),16,16),'s',time.monotonic())
+            self.assertEqual(proxy.request.call_args.args[0]['control_fps'],expected)
+            for _ in range(3):
+                proxy.cadence.observe(.060,.070)
+
+
     def test_no_bonus_under_jitter_missed_slots_or_clients_requesting_old_policy(self):
         detector = FakeDetector()
         detector.process = Mock(return_value=({},b'jpeg'))

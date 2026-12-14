@@ -209,6 +209,14 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  update.video_connection.packets_received=10;
  await run('diagnosticStatus()');assert.match(e('diagnosticText').textContent,/표시할 프레임이 없/);
  record('recovery path distinguishes missing encoder data, missing RTP and undecoded video');
+ update.resident={enabled:true,control_cadence:{limit_fps:20,reason:'camera',measured_fps:19.7}};
+ await run('diagnosticStatus()');
+ assert.match(e('diagnosticText').textContent,/YOLO 인식 19.7fps · 상한 20fps · 트랙 보조/);
+ update.resident.control_cadence={limit_fps:10,reason:'busy',measured_fps:9.8};
+ await run('diagnosticStatus()');
+ assert.match(e('diagnosticText').textContent,/YOLO 인식 9.8fps · 상한 10fps · 처리 지연으로 일시 조절/);
+ delete update.resident;
+ record('YOLO completed FPS and temporary load limit are distinct');
  const road=update.video_connection.road;
  Object.assign(road,{primary:'usb_road',source:'usb_road',sender_at_connect:{encoded_frames:0},usb_returns:1,fallback_count:2});
  await run('diagnosticStatus()');

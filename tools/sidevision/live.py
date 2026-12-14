@@ -17,7 +17,7 @@ import uuid
 import aiohttp
 
 from .core import sha256, timing_summary
-from .live_protocol import CONTROL_FPS, resident_fps, FrameSync, SERVICES, StateHistory, decode_compact, rtp_timestamp
+from .live_protocol import LEGACY_FPS, ControlCadence, resident_fps, FrameSync, SERVICES, StateHistory, decode_compact, rtp_timestamp
 from .gpu_admission import GpuAdmission
 from .gpu_schedule import GpuDeferred, DedicatedVision, GPU_FIELDS
 
@@ -542,8 +542,14 @@ class Observer:
                 self.transition('vision_waiting',self.gpu_reason())
                 next_at = time.monotonic()+.2
                 continue
+            cadence = getattr(self.detector, 'cadence', None)
+            if isinstance(cadence, ControlCadence):
+                remote = getattr(getattr(self, 'track_bridge', None), 'remote', None) or {}
+                cadence.select(session, control_active, remote.get('observation_max_fps'), self.detector.control_max_fps)
+            else:
+                cadence = None
             rate = resident_fps(self.detector, control_active)
-            frame_interval = (1 / (rate or CONTROL_FPS) if control_active
+            frame_interval = (1 / (rate or LEGACY_FPS) if control_active
                               else max(observation_interval, 1 / rate if rate else 0.))
             cycle_start = time.monotonic()
             self.detector.control_observations = control_active
@@ -580,6 +586,9 @@ class Observer:
                 if trial:trial.cancel_prefetch()
                 self.last_gpu_deferred={'reason':str(error)[:200],'elapsed_s':round(time.monotonic()-self.started,3)}
                 self.counts['gpu_deferred']+=1
+                if cadence and control_active:
+                    cadence.observe(0, 0, deferred=True)
+                    frame_interval = 1 / resident_fps(self.detector, True)
                 next_at=max(cycle_start+frame_interval,getattr(self.detector,'next_frame_at',0))
                 continue  # No partial result or empty object annotation is recorded.
             finally:
@@ -702,6 +711,11 @@ class Observer:
             self.counts['exact_model_matches'] += context['model_frame_id_exact']
             self.processing.append(result['processing_ms'])
             self.local_latency.append(record['receive_to_result_ms'])
+            if cadence:
+                finished = time.monotonic()
+                cadence.observe(finished-cycle_start, finished-received, finished=finished)
+                if control_active:
+                    next_at = max(cycle_start+1/resident_fps(self.detector, True), self.detector.next_frame_at)
 
     def control_observations_active(self):
         return False

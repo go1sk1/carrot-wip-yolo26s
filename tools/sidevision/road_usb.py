@@ -6,7 +6,7 @@ import time
 
 import aiohttp
 
-from .live_protocol import CONTROL_FPS, resident_fps
+from .live_protocol import LEGACY_FPS, resident_fps
 
 ORIGIN = 'http://192.168.60.1:7000'
 ROAD_URL = 'ws://192.168.60.1:5001/road-usb'
@@ -175,7 +175,7 @@ class RoadFeed:
             return
         if self.stats['source'] == 'webrtc':
             self.stats['usb_returns'] += 1
-        self.usb_until = received + max(self.USB_TIMEOUT, 1 / (self.request_rate() or CONTROL_FPS) + .025)
+        self.usb_until = received + max(self.USB_TIMEOUT, 1 / (self.request_rate() or LEGACY_FPS) + .025)
         self.pending_rtp = None
         self.last_identity = fid, stamp
         if timing and upper > self.USB_FRAME_BUDGET_MS:
@@ -221,7 +221,7 @@ class RoadFeed:
                     if not self.current():
                         return
                 start = time.monotonic()
-                next_pull = start + 1 / (self.request_rate() or CONTROL_FPS)
+                next_pull = start + 1 / (self.request_rate() or LEGACY_FPS)
                 fresh = fresh_pull and self.previous > 0
                 if fresh:
                     self.stats['usb_fresh_pulls'] += 1

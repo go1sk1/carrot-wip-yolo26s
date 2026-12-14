@@ -14,7 +14,7 @@ import subprocess
 import time
 from types import SimpleNamespace
 
-from .live_protocol import CONTROL_FPS, RECORD_FPS
+from .live_protocol import CONTROL_FPS, LEGACY_FPS, RECORD_FPS, ControlCadence, resident_fps
 from .gpu_schedule import MODE, GpuDeferred, DedicatedVision, GPU_TIMINGS
 
 UNIT = 'sidevision-review-inference.service'
@@ -26,8 +26,8 @@ MAX_JSON = 256 * 1024
 PROTOCOL = 'sidevision-resident-v1'
 YUV420 = 'yuv420p-planes-v1'
 ROAD_SIZES = ((964, 546), (964, 604))
-def control_cadence():
-    return dict(limit_fps=CONTROL_FPS, reason='fixed', recording_fps=RECORD_FPS)
+def control_cadence(rate=CONTROL_FPS):
+    return dict(limit_fps=rate, reason='worker', recording_fps=RECORD_FPS)
 
 
 def receive_exact(stream, size):
@@ -248,7 +248,12 @@ class Worker:
             raise GpuDeferred('Waiting for a fresh frame and a ready YOLO worker')
         if control and now >= deadline:
             raise GpuDeferred('Expired observation after unpacking')
-        self.next_frame = now + 1 / (CONTROL_FPS if control else RECORD_FPS)
+        # Old observers cannot implicitly opt in to the new camera-time policy.
+        requested = header.get('control_fps')
+        rate = CONTROL_FPS if type(requested) is int and requested == CONTROL_FPS else LEGACY_FPS
+        if not control:
+            rate = RECORD_FPS
+        self.next_frame = now + 1 / rate
         observed = None
         def observation_ready(result):
             nonlocal observed
@@ -299,7 +304,7 @@ class Worker:
                 raise ValueError('Unexpected segmentation shape')
             packed = np.packbits(masks.reshape(2, -1), axis=1, bitorder='little').tobytes()
         return {'protocol': PROTOCOL, 'result': result, 'next_frame_at': self.next_frame,
-                'control_cadence':control_cadence(), 'jpeg_bytes': len(jpeg),
+                'control_cadence':control_cadence(rate), 'jpeg_bytes': len(jpeg),
                 'mask_bytes': len(packed)}, jpeg + packed
 
 
@@ -322,7 +327,7 @@ class ResidentDetector:
         self.control_observations = False
         self.next_frame_at = 0.
         self.control_max_fps = RECORD_FPS
-        self.control_cadence = {}
+        self.cadence = ControlCadence()
         self.frame_age_sample = None
         self.early_observation_supported = False
         self.converter = None
@@ -364,11 +369,14 @@ class ResidentDetector:
             raise GpuDeferred(str(reply['error'])[:300])
         return reply, data
 
+    @property
+    def control_cadence(self):
+        return self.cadence.status()
+
     def refresh(self):
         self.yuv_frames = self.center_uploads = None
         self.road_pixels_supported = False
         self.control_max_fps = RECORD_FPS
-        self.control_cadence = {}
         self.early_observation_supported = False
         try:
             reply, _ = self.request({'action': 'status'})
@@ -387,11 +395,12 @@ class ResidentDetector:
             self.worker_profile_sha256 = profile_hash if isinstance(profile_hash,str) and len(profile_hash)==64 else None
             engine_hash = reply.get('engine_sha256')
             self.worker_engine_sha256 = engine_hash if isinstance(engine_hash,str) and len(engine_hash)==64 else None
-            self.control_max_fps = CONTROL_FPS if reply.get('control_max_fps') == CONTROL_FPS else RECORD_FPS
+            limit = reply.get('control_max_fps')
+            if type(limit) is int and limit in (LEGACY_FPS, CONTROL_FPS):
+                self.control_max_fps = limit
             self.early_observation_supported=reply.get('early_observation_supported') is True
             if reply.get('mode') != MODE:
                 raise ValueError('젯슨 분산 처리 업데이트 후 재시작이 필요합니다.')
-            self.control_cadence = control_cadence()
             self.schedule_state=reply.get('schedule') if isinstance(reply.get('schedule'),dict) else {}
             self.worker_error=str(reply['error_reason'])[:250] if reply.get('error_reason') else None
             self.cooperative_prepared = reply.get('prepared') is True
@@ -453,7 +462,8 @@ class ResidentDetector:
         try:
             header = {'action': 'frame', 'width': width, 'height': height,
                 'session': session, 'received': timestamp,
-                'control_observation':self.control_observations}
+                'control_observation':self.control_observations,
+                'control_fps':resident_fps(self, self.control_observations)}
             if planar:
                 header['road_pixels'] = YUV420
             if callback is not None:

@@ -13,6 +13,7 @@ from aiohttp.test_utils import TestServer
 import numpy as np
 
 from . import road_usb
+from .live_protocol import ControlCadence
 from .live_protocol import FrameSync
 
 
@@ -361,7 +362,8 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
 class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
     async def exchange(self, *, active=True, support=True, service=True, missed=False, fps=10, late=False, latest=False, count=4, interval=None):
         obj = observer()
-        obj.detector = SimpleNamespace(control_max_fps=fps)
+        obj.detector = SimpleNamespace(control_max_fps=fps, cadence=ControlCadence())
+        obj.detector.cadence.select('viewer',active,20,fps)
         obj.control_observations_active = lambda: active
         feed = road_usb.RoadFeed(obj, 'viewer', 'c'*32)
         sent = []
@@ -391,10 +393,10 @@ class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
                 if len(sent) == count:
                     obj.stop.set()
                     return None
-                t[0] += .060
+                t[0] += .032 if fps == 20 else .060
                 if missed and len(sent) == 2:
                     return SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data='fresh_miss')
-                fid = 1300 + len(sent)*2
+                fid = 1300 + len(sent)*(1 if fps == 20 else 2)
                 frames.append(fid)
                 buf = raw()[road_usb.HEADER.size:]
                 pick = 42000 if late else 26000
@@ -419,6 +421,12 @@ class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(feed.last_identity, (frames[-1], frames[-1]*50000000))
         self.assertEqual(obj.offer_camera_preview.call_count,len(frames))
         return sent, feed.stats
+
+    async def test_20hz_pull_keeps_latest_exposures_and_5hz_recording(self):
+        for active, interval in ((True,.050),(False,.200)):
+            sent, stats = await self.exchange(active=active, fps=20, latest=True, interval=interval, count=21)
+            self.assertEqual(sent, [b'next']+[b'latest']*20)
+            self.assertEqual(stats['usb_frames'], 20)
 
     async def test_fixed_cadence_with_or_without_late_frames(self):
         for active, late, interval in ((True,False,.100),(False,False,.200),(True,True,.100)):
