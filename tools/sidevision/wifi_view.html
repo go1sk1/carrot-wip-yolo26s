@@ -354,7 +354,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   <label id="entrySwitch"><span id="cutinValue">확인 중</span><input type="checkbox" id="cutinEnabled" role="switch" disabled aria-label="끼어들기 감지 · 측면 포함" aria-describedby="cutinStatus"></label>
  </div>
  <div class="strengthRow">
-  <div><b>끼어들기 감지 민감도</b><small id="senseHint">일반 차량의 감지 신뢰도 기준</small></div>
+  <div><b>끼어들기 감지 민감도</b><small id="senseHint">일반 차량의 알림 신뢰도 기준</small></div>
   <div role="group" aria-label="끼어들기 감지 민감도" class="strengthLevels">
    <button id="strength-sensitivity-0" type="button" aria-pressed="false" disabled>둔감</button>
    <button id="strength-sensitivity-1" type="button" aria-pressed="false" disabled>기본</button>
@@ -683,7 +683,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.15.34';
+const UI_VERSION='2026.12.15.36';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -1915,9 +1915,9 @@ function renderStrength(){
  }else if(s&&cutinManaged){
   cutinManaged=false;void cutinRequest();
  }else if(cutinManaged){entry.disabled=true}
- $('entryScope').textContent=extended?'일반·측면 감지 및 끼어들기 감속 함께 설정':
+ $('entryScope').textContent=extended?'일반·측면 함께 설정 · 측면 기준은 진단 정보에서 조절':
   cutinManaged?'콤마 연결 확인 중':'영상 알림만 설정 · 통합 설정은 콤마 업데이트 필요';
- $('senseHint').textContent=choice&&extended?'일반 차량 신뢰도 '+senseScores[choice.sensitivity+1]+'% 이상 · 측면은 진단 정보에서 설정':'일반 감지 기준 45% · 35% · 25%';
+ $('senseHint').textContent=choice&&extended?'일반 차량 알림 '+senseScores[choice.sensitivity+1]+'% 이상 · 감속 판단 50% 이상':'일반 차량 알림 45% · 35% · 25%';
  levelAxes.forEach(k=>strengthLabels.forEach((_,i)=>{
   const b=$('strength-'+k+'-'+i);
   b.setAttribute('aria-pressed',String(choice?.[k]===i-1));

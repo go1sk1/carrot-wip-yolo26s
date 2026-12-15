@@ -175,11 +175,12 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id),check=s=>checks.push(
  const extended={...basic,entry:true,sensitivity:0,side_percent:25};
  track.strength={saved:extended,session:extended,entry_supported:true,binding,editable:true};await run('trackStatus()');
  assert(e('cutinEnabled').checked);assert.equal(e('sideValue').textContent,'25%');
+ assert.match(e('senseHint').textContent,/일반 차량 알림 35% 이상 · 감속 판단 50% 이상/);
  const entry=e('cutinEnabled'),slider=e('sidePercent');
  const adjust=n=>slider.listeners.input({target:{value:String(n)}});
  adjust(24);adjust(101);assert(e('sideSave').disabled);
  adjust(41);await press('strength-sensitivity-2');await run('trackStatus()');
- assert.equal(e('sideValue').textContent,'41%');assert.match(e('senseHint').textContent,/25%/);
+ assert.equal(e('sideValue').textContent,'41%');assert.match(e('senseHint').textContent,/알림 25% 이상 · 감속 판단 50% 이상/);
  await entry.listeners.change({target:{checked:false}});
  assert(slider.disabled&&e('strength-cutin-0').disabled&&!e('strength-curve-0').disabled);
  const expected={...extended,side_percent:41,sensitivity:1,entry:false};
