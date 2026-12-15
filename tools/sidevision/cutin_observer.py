@@ -57,13 +57,18 @@ class LaneEntry:
                     first_inside_frame=first.frame,confirmed_frame=o.frame,
                     box_xyxy_normalized=o.box)
 
-def lane_bounds(mask, y, np):
+def lane_bounds(mask, y, np, *, projected=False):
     h,w=mask.shape[:2]
     row=np.any(mask[max(0,y-2):min(h,y+3)],axis=0)
     ids=np.flatnonzero(row)
     if len(ids)<2:return None
     groups=np.split(ids,np.where(np.diff(ids)>3)[0]+1)
     lines=[float(g.mean()) for g in groups if .002*w<=len(g)<.13*w]
+    if projected:
+        # Only the ego pair is projected; on curves it need not straddle image centre.
+        if len(lines)==2 and .075*w<lines[1]-lines[0]<.94*w:
+            return tuple(lines)
+        return None
     lhs=[x for x in lines if x<.494*w]; rhs=[x for x in lines if x>.506*w]
     if not lhs or not rhs:return None
     a,b=lhs[-1],rhs[0]
@@ -94,7 +99,8 @@ class Observer:
         h,w=record['height'],record['width']
         if masks.shape!=(2,h,w):return None
         t=record['received_monotonic_s']
-        session=(epoch,record['session'])
+        projected = record.get('road_source') == 'modelV2-v1'
+        session=(epoch,record['session'],projected,record.get('route_id'))
         if session!=self.session:
             self.session=session
             self.latest=None
@@ -115,7 +121,7 @@ class Observer:
         for v in tracks:
             x1,y1,x2,y2=v['box']; x=(x1+x2)/2; y=int(y2+.015*h)
             if not .60*h<y<.94*h or x2-x1<.018*w:continue
-            b=lane_bounds(masks[1],y,np)
+            b=lane_bounds(masks[1],y,np,projected=projected)
             if not b:continue
             lo,hi=b
             item=self.logic.update(v['track_id'],Obs(t,record['index'],(x-lo)/(hi-lo),x/w,(hi-lo)/w,

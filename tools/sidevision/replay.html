@@ -11,10 +11,10 @@
 <div class="controls"><select id="clips" aria-label="주행 기록 선택"></select><button id="play" disabled>재생</button><button id="prev" disabled>이전 프레임</button><button id="next" disabled>다음 프레임</button><button id="deleteClip" disabled style="border-color:#a35d5d;color:#ffb8b8">선택 기록 삭제</button><select id="speed" aria-label="재생 속도"><option value="1">1배속</option><option value="0.5">0.5배속</option><option value="0.25">0.25배속</option></select></div>
 <p id="status">저장된 기록을 확인하고 있습니다.</p><p id="error" role="alert"></p>
 <section id="appliedPanel" class="appliedPanel" aria-label="기록된 YOLO 제어 목표 반영량"><strong id="appliedState">기록된 실제 반영 데이터 대기</strong><div id="appliedInput">촬영 → 콤마 수신 지연: 측정 대기</div><div class="appliedGrid"><div id="appliedLateral">조향: 확인 대기</div><div id="appliedLongitudinal">감속: 확인 대기</div></div><div id="appliedTotals">세션 개입 시간: 확인 대기</div><div id="appliedResponse">실측 차량 반응: 수신 대기</div><small>당시 제어 목표에 반영된 차이입니다. 차량의 실측 반응과 구분합니다.</small></section><div class="panes"><section class="pane"><h2>YOLO 객체 + 주행모델 경로</h2><canvas id="objects" width="526" height="330"></canvas></section><section class="pane"><h2>YOLOP 도로·차선 + 주행모델 경로</h2><canvas id="road" width="526" height="330"></canvas></section></div>
-<div class="legend"><span class="blue">━ 파랑: 기록된 주행모델 경로</span><span class="green">녹색: 객체 상자·주행 가능 도로</span><span class="yellow">노랑: YOLOP 차선</span></div>
+<div class="legend"><span class="blue">━ 파랑: 기록된 주행모델 경로</span><span class="green">녹색: 객체 상자·주행 가능 도로</span><span class="yellow">노랑: 차선</span></div>
 <input id="position" type="range" min="0" max="0" value="0" aria-label="프레임 위치" disabled>
 <div class="cards"><div class="card"><span class="label">기록된 차량·주행모델</span><div id="native">프레임 선택 대기</div></div><div class="card"><span class="label">YOLO 인식·도로 비교</span><div id="perception">프레임 선택 대기</div></div><div class="card"><span class="label">연구 이벤트·검토 지점</span><div id="events">프레임 선택 대기</div></div></div>
-<p class="note">이 화면은 당시 저장된 JPEG·객체·마스크·주행모델을 같은 프레임으로 재생합니다. 주행모델 경로와 YOLOP 도로 영역의 차이는 검토 단서이며 정답·오류 판정이 아닙니다. 보정 요청과 실제 제어 출력의 시간별 대조에는 함께 보존된 원본 rlog를 사용합니다. 과거 관찰 모드 기록으로 현재 보조의 실차 효과를 판정하지 않습니다.</p>
+<p class="note">이 화면은 당시 저장된 JPEG·객체·마스크·주행모델을 같은 프레임으로 재생합니다. 새 기록의 녹색 영역은 해당 프레임의 주행 모델 경계와 물체 위치에서 추정합니다. 이전 YOLOP 기록은 저장된 마스크를 사용합니다. 보정 요청과 실제 제어 출력의 시간별 대조에는 함께 보존된 원본 rlog를 사용합니다. 과거 관찰 모드 기록으로 현재 보조의 실차 효과를 판정하지 않습니다.</p>
 </main><script>
 'use strict';
 /* BEGIN CONTROL APPLICATION JS */

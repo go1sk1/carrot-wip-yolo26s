@@ -67,6 +67,11 @@ def verify(packet,row):
     if type(car.get('vEgo')) not in (int,float) or not math.isfinite(car['vEgo']):raise ValueError('invalid_vehicle_speed')
     for key in ('gasPressed','brakePressed'):
         if type(car.get(key)) is not bool:raise ValueError('missing_driver_input_'+key)
+    if row.get('road_source') == 'modelV2-v1':
+        # The native-road pipeline has no independent segmenter logits.
+        if type(row.get('source_timestamp_eof_ns')) is not int or row['source_timestamp_eof_ns'] != packet['timestamp_ns']:
+            raise ValueError('context_timestamp_mismatch')
+        return age,car,action
     features=row.get('perception_features')
     if not isinstance(features,dict):raise ValueError('original_yolo26s_yolop_features_unavailable')
     values=features.get('values')

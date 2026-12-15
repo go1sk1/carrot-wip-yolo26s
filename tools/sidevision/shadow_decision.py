@@ -121,6 +121,8 @@ class ShadowDecision:
         config = json.loads(path.read_text(encoding='utf-8'))
         if config.get('schema') != 1 or config.get('mode') != 'parallel-only':
             raise ValueError('invalid_shadow_configuration')
+        if getattr(args, 'native_road', False):
+            raise ValueError('legacy_shadow_requires_independent_masks')
         self.identities = {key:sha256(getattr(args,key)) for key in ('engine','road_engine','profile')}
         if config['perception_sha256'] != self.identities:
             raise ValueError('shadow_perception_version_changed')

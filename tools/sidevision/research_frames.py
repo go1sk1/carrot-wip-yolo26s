@@ -89,7 +89,8 @@ class FrameAssessment:
         curvature = native.get('native_action',{}).get('desiredCurvature')
         if finite(curvature) and abs(curvature) >= .002: result['events'].append('native_curve')
         if masks is None or masks.dtype != np.bool_ or masks.shape != (2,row['height'],row['width']):
-            result['perception_reason'] = 'road_lane_masks_unavailable'
+            result['perception_reason'] = ('native_road_no_independent_masks' if row.get('road_source')=='modelV2-v1'
+                                           else 'road_lane_masks_unavailable')
             return result
         samples = [(int(u),int(v)) for u,v in native['path_pixels'] if 0 <= u < row['width'] and 0 <= v < row['height']]
         if native['available'] and len(samples) >= 3:

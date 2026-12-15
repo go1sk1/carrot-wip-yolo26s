@@ -8,7 +8,8 @@ ROOT=Path('/run/carrot-data/sidevision-learning')
 RUNTIME=Path('/opt/carrot-jetlink/current')
 OVERRIDE=Path('/run/systemd/system/carrot-jetlink.service.d/zz-sidevision-cooperative.conf')
 SOURCES=('tools/jetlink/server.py','third_party/jetlink/jetlink/server/session.py')
-MODELS=('yolo26s-fp16.plan','yolop-fp16.plan')
+MODELS=('yolo26s-fp16.plan',)
+LEGACY_MODELS=MODELS+('yolop-fp16.plan',)
 
 
 def digest(path):
@@ -29,11 +30,11 @@ def load_config(root=ROOT,runtime=RUNTIME,verify_models=False):
     config=json.loads(path.read_text())
     if config.get('enabled') is not True:return None
     if config.get('schema')!=1 or config.get('control_enabled') is not False:raise ValueError('Invalid observer scheduling configuration')
-    if set(config.get('sources',{}))!=set(SOURCES) or set(config.get('models',{}))!=set(MODELS):raise ValueError('Incomplete scheduling pins')
+    if set(config.get('sources',{}))!=set(SOURCES) or set(config.get('models',{})) not in (set(MODELS),set(LEGACY_MODELS)):raise ValueError('Incomplete scheduling pins')
     for name in SOURCES:
         if digest(Path(runtime)/name)!=config['sources'][name]:raise ValueError('Driving runtime changed; cooperative observation paused')
     if verify_models:
-        for name in MODELS:
+        for name in config['models']:
             if digest(Path(root)/'models'/name)!=config['models'][name]:raise ValueError('Observer engine changed; timing must be validated again')
     if identity(config)!=config.get('identity'):raise ValueError('Scheduling identity mismatch')
     return config

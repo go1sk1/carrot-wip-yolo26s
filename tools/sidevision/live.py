@@ -109,7 +109,7 @@ class Detector:
             for _ in range(20):
                 self.engine.run()
             self.engine.warm()
-            if getattr(self.args, 'road_engine', None) and getattr(self.args, 'cooperative_schedule', None):
+            if getattr(self.args, 'cooperative_schedule', None):
                 self.engine.prepare_letterbox(self.detector_padding)
         if getattr(self.args, 'road_engine', None) and self.road_engine is None:
             self.road_engine = TrtEngine(str(self.args.road_engine))
@@ -120,6 +120,9 @@ class Detector:
             if getattr(self.args, 'resident_camera_graphs', False):
                 self.road_engine.prepare_camera_graphs(road=True)
                 self.engine.prepare_camera_graphs()
+        if (getattr(self.args, 'native_road', False) and getattr(self.args, 'resident_camera_graphs', False)
+                and not self.image_path_prepared):
+            self.engine.prepare_camera_graphs()
         if not self.image_path_prepared:
             self._prepare_image_path()
             self.image_path_prepared = True
@@ -318,6 +321,9 @@ class Detector:
                 'perception_features':perception_features,
                 'dedicated_yolo':self.scheduler is not None,
                 'cuda_graph': self.engine.graph_exec is not None}
+        if getattr(self.args, 'native_road', False):
+            from .track_bridge import NATIVE_ROAD
+            result['road_source'] = NATIVE_ROAD
         observation_elapsed = 0.
         if observation_ready is not None:
             observation_started = time.monotonic()
@@ -409,7 +415,7 @@ class Observer:
         if getattr(args, 'review_spool', None):
             from .learning_events import EventRecorder
             from .perception_summary import SCHEMA as FEATURE_SCHEMA
-            self.meta['research_capture_schema'] = FEATURE_SCHEMA
+            self.meta['research_capture_schema'] = 'modelV2-v1' if getattr(args,'native_road',False) else FEATURE_SCHEMA
             self.meta['research_sampling'] = 'Normal reference every 5 minutes and driver-input context; not automatic error labels'
             self.meta['road_engine_sha256'] = sha256(args.road_engine) if args.road_engine else None
             self.meta['review_rules_sha256'] = sha256(Path(__file__).with_name('learning_events.py'))
@@ -1172,7 +1178,9 @@ def parser():
     p.add_argument('--shadow-config',type=Path,help='Opt-in CPU parallel decision research; never vehicle control')
     p.add_argument('--metadata',type=Path,required=True)
     p.add_argument('--profile',type=Path,required=True)
-    p.add_argument('--road-engine',type=Path,help='Optional verified YOLOP segmentation engine')
+    road = p.add_mutually_exclusive_group()
+    road.add_argument('--native-road', action='store_true', help='Use the frame-matched driving model on comma')
+    road.add_argument('--road-engine',type=Path,help='Optional verified legacy segmentation engine')
     p.add_argument('--review-spool',type=Path,help='Save bounded candidate clips instead of full-session JPEGs')
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--duration',type=float,default=1800,help='Total session wall time including waiting')

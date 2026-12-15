@@ -92,7 +92,7 @@ def _mask_png(mask, rgb, alpha):
 
 
 def encode_masks(masks):
-    """Color layers from already-restored YOLOP road/lane masks; no inference."""
+    """Color the road and lane preview layers without running an inference engine."""
     if masks is None:
         return None
     import base64
@@ -100,7 +100,7 @@ def encode_masks(masks):
     import numpy as np
 
     if masks.ndim != 3 or masks.shape[0] != 2 or masks.dtype != np.bool_ or not masks.size:
-        raise ValueError('Invalid YOLOP masks')
+        raise ValueError('Invalid road preview masks')
     h, w = masks.shape[1:]
     width = min(640, w)
     height = max(2, round(h * width / w))

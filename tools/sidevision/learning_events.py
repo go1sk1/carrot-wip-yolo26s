@@ -302,7 +302,7 @@ class EventRecorder:
         self.poll()
         # The original masks are stored as separate lossless images. Live
         # overlay PNGs are redundant and can exceed the JSONL evidence limit.
-        if masks is not None and 'road_layers' in row:
+        if (masks is not None or row.get('road_source')=='modelV2-v1') and 'road_layers' in row:
             row = {k:v for k,v in row.items() if k!='road_layers'}
         row['_record_bytes']=len(json.dumps(row,ensure_ascii=False,allow_nan=False).encode('utf-8'))+256
         if self.record_all:return self.observe_all(row,jpeg,masks)

@@ -46,7 +46,6 @@ def build(output,cache):
     for name,path in {'models/yolo26s.onnx':evidence/'yolo26s.onnx',
                      'models/model-meta.json':evidence/'model-meta.json',
                      'models/profile.json':evidence/'profile.json',
-                     'models/yolop.onnx':repo/'sidevision-data/road-models/yolop/segmentation.onnx',
                      'install.py':repo/'tools/sidevision/install/install.py',
                      'tools/sidevision/requirements-live.txt':repo/'tools/sidevision/requirements-live.txt',
                      'LICENSE':repo/'LICENSE',

@@ -52,6 +52,23 @@ class Library:
                 if all(v is not None and v.shape==(row['height'],row['width']) for v in layers):
                     masks=np.stack([v>=128 for v in layers])
             comparison=assessment.observe(row,masks)
+            # Recreate display layers separately. Never label a projected estimate
+            # as an independent segmentation measurement or training annotation.
+            if masks is None and row.get('road_source') == 'modelV2-v1':
+                from .native_surface import render
+                from .research_frames import native_context
+                masks, info = render(row,native_context(row))
+                comparison['model_road'] = info
+                if masks is not None:
+                    row = dict(row, masks=[])
+                    for layer,mask in zip(('road','lane'),masks):
+                        ok,encoded = cv2.imencode('.png',mask.astype(np.uint8)*255)
+                        if not ok:
+                            raise ValueError('Invalid projected preview')
+                        key = f'projected/{len(frames)}-{layer}.png'
+                        row['masks'].append(key)
+                        data[key] = encoded.tobytes()
+                    rows[len(frames)] = row
             native=comparison['native'];native.pop('native_telemetry',None)
             frames.append(dict(index=len(frames),offset_s=row['received_monotonic_s']-start,
                                width=row['width'],height=row['height'],source_frame_id=row.get('source_frame_id'),

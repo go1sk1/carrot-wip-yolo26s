@@ -38,6 +38,7 @@ class Preview:
             'receive_to_result_ms': record['receive_to_result_ms'],
             'source_frame_id': record.get('source_frame_id'),
             'cutin_observation':record.get('cutin_observation'),
+            'model_road':record.get('model_road'),
             'road_layers':record.get('road_layers'),
             'road_layers_error':record.get('road_layers_error'),
             'trial_capture': {k:v for k,v in record.get('trial_capture',{}).items() if k!='source_context'},
@@ -505,7 +506,21 @@ def main():
                 summary['strength'] = {k:summary['strength'].get(k) for k in ('saved','session')}
             record={**record,'native_comparison':native_view(record),'track_session':summary,
                     'control_application':track_status['application']}
-            if self.cutin.enabled and masks is not None:
+            native = record.get('road_source') == 'modelV2-v1'
+            if native and (self.cutin.enabled or time.monotonic()-self.wifi_preview.last_requested <= 3):
+                from .native_surface import frame_context, render
+                try:
+                    context = await frame_context(record, self.track_bridge.http)
+                    masks, info = await asyncio.get_running_loop().run_in_executor(executor, render, record, context)
+                    record = {**record, 'model_road':info}
+                    if info['available'] and not record['native_comparison']['available']:
+                        record['native_comparison'] = native_view(dict(record,native_context=context))
+                except Exception:
+                    masks = None
+                    logging.exception('Model road preview unavailable')
+                if masks is None or not record['model_road'].get('cutin_allowed'):
+                    self.cutin.session = self.cutin.latest = None
+            if self.cutin.enabled and masks is not None and (not native or record['model_road']['cutin_allowed']):
                 try:
                     epoch=self.cutin.epoch
                     item=await asyncio.get_running_loop().run_in_executor(

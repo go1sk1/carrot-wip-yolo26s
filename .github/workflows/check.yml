@@ -32,7 +32,7 @@ jobs:
           tools.sidevision.test_update_completion tools.sidevision.test_boot_install tools.sidevision.test_mobile_setup_ui tools.sidevision.test_perception_updates tools.sidevision.test_profile
           tools.sidevision.test_full_recording tools.sidevision.test_research_recording tools.sidevision.test_rlog_capture
           tools.sidevision.test_usb_retention tools.sidevision.test_usb_discovery tools.sidevision.test_comma_pull tools.sidevision.test_track_automatic tools.sidevision.test_control_application
-          tools.sidevision.test_high_resolution tools.sidevision.test_early_observation tools.sidevision.test_trial_transport tools.sidevision.test_observation_latency tools.sidevision.test_resident_inference tools.sidevision.test_observer_shadow_logging
+          tools.sidevision.test_high_resolution tools.sidevision.test_native_surface tools.sidevision.test_early_observation tools.sidevision.test_trial_transport tools.sidevision.test_observation_latency tools.sidevision.test_resident_inference tools.sidevision.test_observer_shadow_logging
           tools.sidevision.test_gpu_schedule tools.sidevision.test_gpu_admission tools.sidevision.test_cooperative
           tools.sidevision.test_storage_policy tools.sidevision.test_recording_worker tools.sidevision.test_model_switch -q
       - name: Verify browser stream, controls and replay behavior

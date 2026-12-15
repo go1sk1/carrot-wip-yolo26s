@@ -85,7 +85,7 @@ def install(source):
     run(py,'-m','pip','install','--no-cache-dir','-r',ROOT/'tools/sidevision/requirements-live.txt','numpy==1.26.4','opencv-python-headless==4.11.0.86')
     run(py,'-c','import tensorrt; assert tensorrt.__version__.startswith("10.3."); from tools.sidevision.trt_backend import TrtEngine')
     trtexec=Path('/usr/src/tensorrt/bin/trtexec')
-    for source_name,engine in [('yolo26s.onnx','yolo26s-fp16.plan'),('yolop.onnx','yolop-fp16.plan')]:
+    for source_name,engine in [('yolo26s.onnx','yolo26s-fp16.plan')]:
         temporary=ROOT/'models'/(engine+'.building')
         with (ROOT/'models'/(engine+'.build.log')).open('w') as log:
             subprocess.run([str(trtexec),'--onnx='+str(ROOT/'models'/source_name),'--saveEngine='+str(temporary),'--fp16','--skipInference'],check=True,stdout=log,stderr=subprocess.STDOUT)

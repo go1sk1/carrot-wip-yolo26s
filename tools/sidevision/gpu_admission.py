@@ -28,7 +28,7 @@ class GpuAdmission:
         # Reserve the GPU through reconnect/loading as well as active inference;
         # a momentary loss of USB must not start a 700 ms CUDA cold start.
         if link.get('label') == 'jetSON' and link.get('state') not in ('absent', 'disconnected'):
-            self.reason = '젯슨 주행모델을 우선하여 YOLO·YOLOP 관측 추론을 보류합니다.'
+            self.reason = '젯슨 주행모델을 우선하여 YOLO 관측 추론을 보류합니다.'
             return
         if link.get('active'):
             return

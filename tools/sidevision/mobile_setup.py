@@ -65,6 +65,7 @@ GPU_HELPERS = {
         '60d5d5a27f14a0ae093b546857a77821708dbe30c14d25686570c8aa0537362d',
     )),
     'tools/sidevision/cooperative.py': frozenset((
+        'd4132e0ac8f26c20e7e92519d4a8eab9a5e9f53f6b1c5ee9a91c40790f8e8787',
         'b1ecc6b6587a1a16d616e179c5c7b6b005d3857f345213d6d13799b8908cf821',
     )),
 }
@@ -209,6 +210,9 @@ def plan(root,source,files,manager):
         old=path.read_bytes()
         if old==new:continue
         if name in GPU_HELPERS and digest(old.replace(b'\r\n',b'\n')) in GPU_HELPERS[name]:continue
+        if (name=='app-updater/perception_updates.py'
+                and digest(old.replace(b'\r\n',b'\n'))=='bb940853ae989bcf5fe4c8c11189b235d481eafa85fd2508ed483e5873a1986e'):
+            continue  # Verified two-engine update helper in the preceding signed release.
         if name=='app-updater/app_updater.py' and digest(old) in (OLD_MANAGER,PARKED_MANAGER,PHONE1_MANAGER,PHONE2_MANAGER,PHONE3_MANAGER,PHONE4_MANAGER,PHONE5_MANAGER,PHONE6_MANAGER,PHONE7_MANAGER,PHONE8_MANAGER,PHONE9_MANAGER,PHONE10_MANAGER,PHONE11_MANAGER,PHONE12_MANAGER,PHONE13_MANAGER,PHONE14_MANAGER,PHONE15_MANAGER,PHONE16_MANAGER,PHONE17_MANAGER):continue
         if name=='tools/sidevision/boot.py' and digest(old.replace(b'\r\n',b'\n')) in (PRE_MODEL_BOOT,PRE_ACTIVATION_BOOT):continue
         if name.startswith('tools/sidevision/') and digest(old.replace(b'\r\n',b'\n'))==OLD_HELPERS.get(path.name):continue

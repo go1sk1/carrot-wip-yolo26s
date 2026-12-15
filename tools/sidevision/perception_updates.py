@@ -261,7 +261,7 @@ def swap(root, stage, before_app, after_app):
     after = None
     if before is not None:
         if (before.get('schema') != 1 or before.get('control_enabled') is not False
-                or set(before.get('models', {})) != {ENGINE, 'yolop-fp16.plan'}
+                or set(before.get('models', {})) not in ({ENGINE}, {ENGINE, 'yolop-fp16.plan'})
                 or any(value != sha(current/name) for name,value in before['models'].items())):
             raise ValueError('Installed cooperative pins differ')
         expected_identity = hashlib.sha256(json.dumps({'sources':before['sources'], 'models':before['models']}, sort_keys=True).encode()).hexdigest()

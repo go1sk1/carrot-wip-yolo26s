@@ -435,6 +435,7 @@ class Worker:
                     'schedule':schedule,'control_max_fps':CONTROL_FPS,'early_observation_supported':True,
                     'mode':MODE, 'road_pixels':YUV420 if self.road_pixels else None,
                     'yuv_frames':self.yuv_frames, 'center_uploads':self.center_uploads,
+                    'native_road':bool(getattr(getattr(self.detector,'args',None),'native_road',False)),
                     'plan':PLAN, 'signal_ready':self.signal is not None,
                     'signal_frames':self.signal_frames, 'signal_skips':self.signal_skips,
                     'control_cadence':control_cadence()}, b''
@@ -489,16 +490,20 @@ class Worker:
         observed = None
         def observation_ready(result):
             nonlocal observed
-            from .track_bridge import compact_masks
+            from .track_bridge import compact_masks, NATIVE_ROAD
+            native = result.get('road_source') == NATIVE_ROAD
             masks = result.get('_compact_control_masks')
-            if masks is None:
+            if not native and masks is None:
                 masks = compact_masks(result.get('_masks'), width, height)
-            if masks is None:
-                return
+                if masks is None:
+                    return
             # No JPEG, full-size segmentation transfer or evidence work is
             # needed to send the exact same bounded control observation.
             observation = {key:result[key] for key in ('width', 'height', 'detections')}
-            observation['_compact_control_masks'] = masks
+            if native:
+                observation['road_source'] = NATIVE_ROAD
+            else:
+                observation['_compact_control_masks'] = masks
             timing = dict(result.get('_input_timing', {}))
             self.center_uploads += int(timing.get('detector_center_upload') == 1)
             observed = self.clock()
@@ -581,16 +586,21 @@ class ResidentDetector:
             send(stream, {'protocol': PROTOCOL, 'identity': self.args.cooperative_id, **header}, body)
             reply, data = receive(stream)
             if reply.get('kind') == 'observation':
+                from .track_bridge import checked_compact_masks, NATIVE_ROAD
+                native = getattr(self.args, 'native_road', False)
                 result = reply.get('result')
                 if (observation_callback is None or header.get('early_observation') is not True
                         or reply.get('protocol') != PROTOCOL or data
                         or reply.get('session') != header.get('session') or reply.get('received') != header.get('received')
                         or not isinstance(result, dict)
-                        or set(result) != {'width', 'height', 'detections', '_compact_control_masks'}
+                        or set(result) != {'width', 'height', 'detections', 'road_source' if native else '_compact_control_masks'}
                         or (result.get('width'), result.get('height')) != (header.get('width'), header.get('height'))):
                     raise ValueError('Invalid early observation identity')
-                from .track_bridge import checked_compact_masks
-                checked_compact_masks(result.get('_compact_control_masks'), result['width'], result['height'])
+                if native:
+                    if result['road_source'] != NATIVE_ROAD:
+                        raise ValueError('Invalid early road source')
+                else:
+                    checked_compact_masks(result.get('_compact_control_masks'), result['width'], result['height'])
                 # Timing is optional metadata, never a source of frame identity.
                 if isinstance(reply.get('timing'),dict):
                     result['_input_timing'] = {k:round(v,3) for k,v in reply['timing'].items()
@@ -644,7 +654,8 @@ class ResidentDetector:
             self.signal_ready = reply.get('signal_ready') is True and self.plan == PLAN
             self.signal_frames = reply.get('signal_frames', 0)
             self.signal_skips = reply.get('signal_skips', 0)
-            if reply.get('mode') != MODE:
+            if (reply.get('mode') != MODE or (getattr(self.args, 'native_road', False)
+                    and reply.get('native_road') is not True)):
                 raise ValueError('젯슨 분산 처리 업데이트 후 재시작이 필요합니다.')
             self.schedule_state=reply.get('schedule') if isinstance(reply.get('schedule'),dict) else {}
             self.worker_error=str(reply['error_reason'])[:250] if reply.get('error_reason') else None
@@ -800,7 +811,7 @@ def serve(root):
     # Load the active, hash-pinned engines only after boot recovery.
     models = root / 'models'
     args = SimpleNamespace(engine=models/'yolo26s-fp16.plan', metadata=models/'model-meta.json',
-        profile=models/'profile.json', road_engine=models/'yolop-fp16.plan',
+        profile=models/'profile.json', road_engine=None, native_road=True,
         review_spool=root/'candidates', cooperative_schedule=Path('/run/carrot-jetlink'),
         cooperative_id=config['identity'], resident_camera_graphs=True)
     detector = Detector(args)

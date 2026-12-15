@@ -20,6 +20,7 @@ import aiohttp
 
 from .gpu_schedule import GPU_TIMINGS
 
+NATIVE_ROAD = 'modelV2-v1'
 SCHEMA = 'sidevision-track-observation-v1'
 PROTOCOL = 'sidevision-track-session-v2'
 ORIGIN = 'http://192.168.60.1:7000'
@@ -85,14 +86,22 @@ def checked_compact_masks(value, width, height):
 def pack_packet(record, masks, hashes, simulation):
   if type(record.get('source_frame_id')) is not int or type(record.get('source_timestamp_eof_ns')) is not int:
     return None
-  layers = (checked_compact_masks(record['_compact_control_masks'], record['width'], record['height'])
-            if '_compact_control_masks' in record else compact_masks(masks, record['width'], record['height']))
-  if layers is None:
-    return None
+  native = record.get('road_source') == NATIVE_ROAD
+  if native:
+    if (set(hashes) != {'engine', 'profile'} or masks is not None or '_compact_control_masks' in record
+        or type(record['width']) is not int or type(record['height']) is not int):
+      return None
+    surface = {'road_source': NATIVE_ROAD}
+  else:
+    layers = (checked_compact_masks(record['_compact_control_masks'], record['width'], record['height'])
+              if '_compact_control_masks' in record else compact_masks(masks, record['width'], record['height']))
+    if layers is None or 'road_engine' not in hashes:
+      return None
+    surface = {'masks': layers}
   detections = [{key: d[key] for key in ('track_id', 'class_id', 'confidence', 'box')} for d in record['detections'][:100]]
   return {'schema': SCHEMA, 'simulation': simulation, 'perception_sha256': hashes, 'session': record['session'],
               'source_frame_id': record['source_frame_id'], 'source_timestamp_eof_ns': record['source_timestamp_eof_ns'],
-              'width': record['width'], 'height': record['height'], 'masks': layers, 'detections': detections}
+              'width': record['width'], 'height': record['height'], **surface, 'detections': detections}
 
 
 def identity(paths):
@@ -610,7 +619,8 @@ class TrackBridge:
     try:
       if self.args.simulation:
         raise ValueError('시뮬레이션에서는 트랙 보조를 활성화하지 않습니다.')
-      paths = {key: getattr(self.args, key) for key in ('engine', 'road_engine', 'profile')}
+      keys = ('engine', 'profile') if getattr(self.args, 'native_road', False) else ('engine', 'road_engine', 'profile')
+      paths = {key: getattr(self.args, key) for key in keys}
       self.hashes = await asyncio.to_thread(identity, paths)
       from .app_updater import read_json
       try:
@@ -1139,7 +1149,7 @@ class TrackBridge:
     epoch = self.remote.get('session_id')
     # Compact results are already prepared by the resident worker. Scheduling
     # them on its occupied executor would put JPEG/recording back in the way.
-    if '_compact_control_masks' in record:
+    if '_compact_control_masks' in record or record.get('road_source') == NATIVE_ROAD:
       packet = pack_packet(record, None, self.hashes, False)
     else:
       packet = await asyncio.get_running_loop().run_in_executor(executor, pack_packet, record, masks, self.hashes, False)
