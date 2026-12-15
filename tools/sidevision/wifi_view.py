@@ -521,7 +521,7 @@ def main():
                     masks = None
                     logging.exception('Model road preview unavailable')
                 if masks is None or not record['model_road'].get('cutin_allowed'):
-                    self.cutin.session = self.cutin.latest = None
+                    self.cutin.unavailable(record, (record.get('model_road') or {}).get('reason'))
             if self.cutin.enabled and masks is not None and (not native or record['model_road']['cutin_allowed']):
                 try:
                     epoch=self.cutin.epoch

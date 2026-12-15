@@ -168,3 +168,86 @@ class CutinSettingsTests(unittest.TestCase):
             items=self.run_series(clipped=False,score=score,sensitivity=level,percent=100)
             self.assertEqual(items[-1]['kind'],'normal')
             self.assertFalse(any(self.run_series(clipped=True,score=.99,sensitivity=level,percent=100)))
+
+
+class FlankWarningTests(unittest.TestCase):
+    def series(self, edges, *, right=False, period=.05, bottom=222, missing=(), reason='no_reliable_boundaries',
+               lost=(), split=None, scores=(), level=0, grow=False, shift=False, change_class=None):
+        import tempfile
+        from pathlib import Path
+        from .cutin_observer import Observer
+        results=[]
+        with tempfile.TemporaryDirectory() as root:
+            obs=Observer(Path(root)/'events.jsonl')
+            obs.configure(True,level,25)
+            for i,edge in enumerate(edges):
+                masks=np.zeros((2,400,800),dtype=bool)
+                dx=110-edge if shift else 0
+                masks[1,:,199+dx:202+dx]=masks[1,:,599+dx:602+dx]=True
+                x1,x2=(edge-100,edge)
+                if grow:x1=240-edge
+                if shift:x1,x2=10,110
+                if right:x1,x2=800-x2,800-x1
+                d=dict(class_id=7 if i==change_class else 2,confidence=scores[i] if scores else .9,
+                       box=[x1,125,x2,bottom],track_id=42)
+                row=dict(height=400,width=800,index=i,session='live',received_monotonic_s=i*period,
+                         route_id='a' if split is None or i<split else 'b',road_source='modelV2-v1',
+                         detections=[] if i in lost else [d])
+                if i in missing:
+                    obs.unavailable(row,reason)
+                    self.assertIsNone(obs.latest)
+                    self.assertIsNone(obs.approach)
+                    results.append(None)
+                else:
+                    results.append(obs.observe(row,masks,obs.epoch))
+            return results
+
+    def test_approach_outside_then_two_inside_before_centre(self):
+        for right in (False,True):
+            for period in (.049,.1,.2):
+                items=self.series([110,132,150,173,193,204,211],right=right,period=period)
+                self.assertEqual(items[:2],[None,None])
+                self.assertEqual(items[2]['stage'],'approach')
+                self.assertEqual(items[2]['track'],42)
+                self.assertNotIn('confirmed_s',items[5] or {})
+                entry=items[-1]
+                self.assertEqual(entry['side'],'right' if right else 'left')
+                self.assertEqual(entry['kind'],'normal')
+                self.assertEqual((entry['first_inside_frame'],entry['confirmed_frame']),(5,6))
+                self.assertAlmostEqual(entry['confirmed_s'],6*period)
+
+    def test_no_early_event_from_growth_projection_or_existing_overlap(self):
+        for opts in (dict(shift=True),dict(grow=True),dict(bottom=190)):
+            self.assertFalse(any(self.series([140,152,165,180,205,215],**opts)))
+        for edges in ([205,211,216,224,230],[160]*10,[170,155,143,125,110],[122,124,123,125,123]):
+            self.assertFalse(any(self.series(edges)))
+
+    def test_one_missing_lane_pair_keeps_only_verified_outside_motion(self):
+        edges=[110,132,158,182,196,202,206,213]
+        for dt in (.05,.1,.2):
+            result=self.series(edges,missing=(5,),period=dt)
+            self.assertIsNone(result[5])
+            self.assertNotIn('confirmed_s',result[6] or {})
+            self.assertEqual(result[7]['confirmed_frame'],7)
+        for extra in (dict(split=5),dict(split=6),dict(lost=(5,)),dict(reason='invalid_projection'),
+                      dict(reason=None),dict(change_class=5),dict(scores=[.8]*5+[.1,.8,.8])):
+            self.assertFalse(any(self.series(edges,missing=(5,),**extra)[5:]))
+        self.assertFalse(any(self.series(edges,missing=(4,5))[4:]))
+
+    def test_no_stale_track_history_or_fresh_warning_after_reversal(self):
+        for opts in (dict(lost=(3,)),dict(split=3),dict(change_class=3),dict(period=.5)):
+            self.assertFalse(any(self.series([110,135,150,190,204,215],**opts)[3:]))
+        items=self.series([110,135,150,120])
+        self.assertEqual(items[2]['stage'],'approach')
+        self.assertIsNone(items[-1])
+        items=self.series([110,135,150]+[150]*15)
+        self.assertEqual(items[3]['observed_s'],items[2]['observed_s'])
+        self.assertIsNone(items[-1])
+
+    def test_general_thresholds_and_no_centre_duplicate(self):
+        for level,score in ((-1,.45),(0,.35),(1,.25)):
+            edges=[110,130,155,185,206,215,245,270,285]
+            self.assertFalse(any(self.series(edges,level=level,scores=[score-.001]*len(edges))))
+            items=self.series(edges,level=level,scores=[score]*len(edges),bottom=320)
+            self.assertEqual(items[2]['stage'],'approach')
+            self.assertEqual([x.get('confirmed_frame') for x in items[5:]],[5]*4)

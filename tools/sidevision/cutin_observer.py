@@ -11,6 +11,50 @@ class Obs:
     width: float
     box: tuple
 
+@dataclass(frozen=True)
+class Flank:
+    t: float
+    frame: int
+    origin: tuple
+    gap: float       # Positive outside, in projected lane widths.
+    edge: float      # Image coordinates signed towards the ego lane.
+    center: float
+    span: float
+
+
+def flank_motion(history):
+    """Causal display evidence only. Reject box growth and moving lane lines alone."""
+    if len(history)<3:return None
+    o=history[-1]
+    prior=[p for p in history[:-1] if p.gap>=.03]
+    if len(prior)<2:return None
+    history=[p for p in history if o.t-p.t<=.70+1e-6]
+    if len(history)<3:return None
+    a=history[0]
+    dt=o.t-a.t
+    if not .08-1e-6<=dt<=.70+1e-6 or not .70<=o.span/a.span<=1.45:return None
+    b=min(history[1:-1],key=lambda p:abs(p.t-a.t-dt/2))
+    travel=o.edge-a.edge
+    # Farther out, require a larger shift of the whole vehicle. Near
+    # contact the visible box may expand rapidly, even during a real merge.
+    minimum_motion=max(.004,.50*travel) if o.gap<=.08 else max(.007,.55*travel)
+    if (travel<.035*o.span or o.center-a.center<minimum_motion
+            or a.gap-o.gap<.04 or not a.edge<b.edge<o.edge
+            or o.center<=b.center or not a.gap>b.gap>o.gap):
+        return None
+    # Check for a reversal even if the net displacement is still inwards.
+    p=history[-2]
+    if p.edge-o.edge>.01*o.span or o.gap-p.gap>.025:return None
+    if o.gap<=-.015 and p.gap<0 and o.t-p.t<=.30:
+        return dict(side=o.origin[1],last_outside_s=prior[-1].t,
+                    first_inside_s=p.t,confirmed_s=o.t,
+                    first_inside_frame=p.frame,confirmed_frame=o.frame)
+    # Require both the image motion and lane-relative motion to project
+    # a crossing within 1.8 s at the observed average speed.
+    if -.04<=o.gap<=.16 and o.gap*dt<=1.8*min(travel/o.span,a.gap-o.gap):
+        return dict(stage='approach',side=o.origin[1],observed_s=o.t,frame=o.frame)
+
+
 class LaneEntry:
     """Debounce outside-to-inside transitions; emit on confirmation, never backdate."""
     def __init__(self):
@@ -97,6 +141,7 @@ class Observer:
         self.side_percent=25
         self.epoch=0
         self.session=None
+        self.resume=None
         self.latest=None
         self.next=0.
         self.approach=None
@@ -108,8 +153,51 @@ class Observer:
         if (enabled,sensitivity,side_percent)!=(self.enabled,self.sensitivity,self.side_percent):
             self.epoch+=1
             self.enabled,self.sensitivity,self.side_percent=enabled,sensitivity,side_percent
-            self.session=self.latest=self.approach=None
+            self.resume=self.session=self.latest=self.approach=None
         return self.enabled
+
+    def unavailable(self, record, reason):
+        # Never emit on missing geometry. Across a single missing lane pair
+        # keep only outside motion for IDs still observed in this frame.
+        self.resume=None
+        if (self.session and reason=='no_reliable_boundaries'
+                and self.session==(self.epoch,record['session'],True,record.get('route_id'))):
+            keep={}
+            for v in record.get('detections',[])[:100]:
+                tid=v['track_id']
+                past=self.flanks.get(tid)
+                if (past and past[-1].origin[0]==v['class_id'] and v['confidence']>=(.45,.35,.25)[self.sensitivity+1]
+                        and 2<=v['box'][0]<v['box'][2]<=record['width']-2
+                        and 0<record['received_monotonic_s']-past[-1].t<=.22 and past[-1].gap>=0):
+                    keep[tid]=past
+            self.resume=(self.session,keep)
+        self.session=self.latest=self.approach=None
+
+    def flank(self, record, v, masks, np):
+        """Follow the inside bottom corner of an unclipped vehicle from outside."""
+        tid=v['track_id']
+        history=self.flanks.pop(tid,[])
+        x1,y1,x2,y2=v['box']
+        h,w=record['height'],record['width']
+        if not .50*h<y2<.94*h or x2-x1<.018*w or y2-y1<8:return None
+        bounds=lane_bounds(masks[1],int(y2),np,projected=True)
+        if not bounds:return None
+        lo,hi=bounds
+        span=hi-lo
+        center=(x1+x2)/2
+        left=center<(lo+hi)/2
+        origin=(v['class_id'],'left' if left else 'right')
+        gap=(lo-x2 if left else x1-hi)/span
+        if not -.35<=gap<.90:return None
+        t=record['received_monotonic_s']
+        o=Flank(t,record['index'],origin,gap,(x2 if left else -x1)/w,
+                (center if left else -center)/w,span/w)
+        if history and (history[-1].origin!=origin or not 0<t-history[-1].t<=.45
+                        or history[-1].frame>=o.frame):
+            history=[]
+        history=[s for s in history if t-s.t<=1.0+1e-6]+[o]
+        self.flanks[tid]=history
+        return flank_motion(history)
 
     def observe(self, record, masks, epoch):
         if not self.enabled or epoch!=self.epoch or masks is None:return None
@@ -126,11 +214,16 @@ class Observer:
             self.next=0.
             self.tracker=Tracker(threshold=.23,max_gap_s=.65)
             self.logic=LaneEntry()
+            continuing=self.resume and self.resume[0]==session
+            self.flanks=self.resume[1] if continuing else {}
+            self.resume=None
             self.sides={}
         if self.latest and t-self.latest['confirmed_s']>1.2:self.latest=None
         if t+1e-6<self.next:return self.latest or self.approach
+        previous=self.approach
         self.approach=None
-        self.next=t+(.05 if projected and 'detections' in record else .198)
+        # Leave room for timestamp jitter at 20 Hz.
+        self.next=t+(.035 if projected and 'detections' in record else .198)
         # Native packets have already been filtered and tracked at detector rate.
         # Use the same IDs and scores as the optional comma track policy.
         native=projected and 'detections' in record
@@ -138,6 +231,7 @@ class Observer:
         if native:
             tracks=[v for v in record['detections'][:100] if v['class_id'] in (2,3,5,7)]
             active={v['track_id'] for v in tracks}
+            self.flanks={k:s for k,s in self.flanks.items() if k in active}
             self.logic.states={k:s for k,s in self.logic.states.items() if k in active and 0<t-s['last'].t<=.55}
         else:
             ds=[]
@@ -160,6 +254,28 @@ class Observer:
                     self.logic.states.pop(tid,None)
                 self.sides[tid]=origin
             side=self.sides.get(tid)
+            if native and not side and not (left or right) and tid not in self.logic.done and v['confidence']>=threshold:
+                early=self.flank(record,v,masks,np)
+                if (not early and previous and previous.get('track')==tid and not self.approach
+                        and 0<t-previous['observed_s']<.55):
+                    # Smooth small projection jitter without refreshing the HUD timestamp.
+                    hst=self.flanks.get(tid,[])
+                    if (len(hst)>=2 and hst[0].t<=previous['observed_s'] and -.04<=hst[-1].gap<=.19
+                            and hst[-1].edge>=hst[-2].edge-.01*hst[-1].span):
+                        self.approach=previous
+                if early:
+                    if early.get('stage')=='approach':
+                        self.approach=dict(early,track=tid,session=record['session'])
+                    else:
+                        self.logic.done.add(tid)
+                        self.flanks.pop(tid,None)
+                        box=tuple(round(q/n,3) for q,n in zip(v['box'],(w,h,w,h)))
+                        self.confirm(dict(early,track=tid,box_xyxy_normalized=box),record,epoch,'normal')
+                        continue
+            else:
+                self.flanks.pop(tid,None)
+            # Preserve the centre fallback for tracks acquired mid-entry and
+            # the existing clipped-box and non-native paths. Emit once per ID.
             if side and side[0]!=v['class_id']:
                 self.logic.states.pop(tid,None)
                 self.sides.pop(tid)
@@ -184,14 +300,18 @@ class Observer:
             if self.logic.approaching(tid,point):
                 self.approach=dict(stage='approach',session=record['session'],observed_s=t,frame=record['index'])
             item=self.logic.update(tid,point)
-            if not item:continue
-            if not self.enabled or epoch!=self.epoch:return None
-            self.latest=item={**item,'kind':'side' if side else 'normal','schema':'sidevision-cutin-observation-v1','session':record['session'],
-                  'source_frame_id':record.get('source_frame_id'),'logged_utc_s':time.time()}
-            try:
-                if self.path.exists() and self.path.stat().st_size>=262144:
-                    self.path.replace(self.path.with_suffix('.previous.jsonl'))
-                with self.path.open('a',encoding='utf-8') as f:
-                    f.write(json.dumps(item,allow_nan=False,separators=(',',':'))+'\n')
-            except OSError:logging.warning('Cannot save lane entry observation; viewer continues')
+            if item:
+                self.confirm(item,record,epoch,'side' if side else 'normal')
+        if not self.enabled or epoch!=self.epoch:return None
         return self.latest or self.approach
+
+    def confirm(self, item, record, epoch, kind):
+        if not self.enabled or epoch!=self.epoch:return
+        self.latest=item={**item,'kind':kind,'schema':'sidevision-cutin-observation-v1','session':record['session'],
+              'source_frame_id':record.get('source_frame_id'),'logged_utc_s':time.time()}
+        try:
+            if self.path.exists() and self.path.stat().st_size>=262144:
+                self.path.replace(self.path.with_suffix('.previous.jsonl'))
+            with self.path.open('a',encoding='utf-8') as f:
+                f.write(json.dumps(item,allow_nan=False,separators=(',',':'))+'\n')
+        except OSError:logging.warning('Cannot save lane entry observation; viewer continues')
