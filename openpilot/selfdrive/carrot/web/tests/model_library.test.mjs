@@ -128,3 +128,26 @@ test('hybrid offers local driving first and can return to local from Jetson', as
   assert.equal(root.querySelector('strong').textContent, local.name);
   assert.match(root.querySelector('p').textContent, /This boot N16/);
 });
+
+test('Scarab is a local choice, with explicit fallback and no change mid-boot', async t => {
+  const old = { document: globalThis.document, postJson: globalThis.postJson };
+  t.after(() => Object.assign(globalThis, old));
+  const { root, editor } = setupDocument();
+  const scarab = { id: 'scarab', name: 'Scarab', internal: true, noo: false };
+  const hybrid = { ...data, models: [scarab, ...data.models], selected: 'n16', reboot_required: false };
+  globalThis.postJson = async (url, body) => {
+    assert.deepEqual(body, { action: 'select', model: 'scarab' });
+    return { library: { ...hybrid, selected: body.model, reboot_required: true } };
+  };
+  renderLibrary(hybrid);
+  const select = editor.querySelector('select');
+  assert.equal(select.children[0].textContent, 'Scarab');
+  select.value = scarab.id;
+  await select.events.change();
+  assert.match(root.querySelector('p').textContent, /This boot N16/);
+  renderLibrary({ ...hybrid, selected: 'scarab', effective: 'scarab' });
+  assert.match(root.querySelector('p').textContent, /no navigation input/);
+  renderLibrary({ ...hybrid, selected: 'scarab', effective: 'comma-internal', reboot_required: true,
+    effective_name: 'CD210', scarab_error: 'build' });
+  assert.match(root.querySelector('p').textContent, /CD210.*Scarab failed/);
+});

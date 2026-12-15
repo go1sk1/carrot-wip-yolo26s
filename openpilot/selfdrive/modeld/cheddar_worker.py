@@ -35,7 +35,7 @@ def main():
   from openpilot.selfdrive.modeld.cheddar_adapter import CheddarAdapter
   from openpilot.selfdrive.modeld.output_validation import validate_compiled_output
 
-  adapter = CheddarAdapter(load_bundle(pkl), width, height)
+  adapter = CheddarAdapter(load_bundle(pkl), width, height, scarab=sys.argv[5:] == ['--scarab'])
   packed = adapter.packed
   layout = {name: {'offset': value.ctypes.data - packed.ctypes.data, 'shape': list(value.shape), 'dtype': str(value.dtype)}
             for name, value in adapter.views.items()}

@@ -62,6 +62,8 @@ window.CarrotTranslations.register("en", {
     model_library_close: "Close",
     model_library_pending_apply: "Apply after restart",
     model_library_internal: "The default runs on comma. Connect Jetson to use YOLO alongside it.",
+    model_library_scarab: "Scarab runs on comma and is prepared on first boot. It has no navigation input.",
+    model_library_scarab_failed: "Scarab failed to start or run. Using the original local model for this boot.",
     model_library_help: "Park and disengage before choosing. Reboot comma and Jetson with ignition off to apply. External models run on Jetson and may require internet for first use.",
     model_library_saved: "Saved. Reboot comma and Jetson to apply.",
     model_library_jetson_only: "Jetson only",

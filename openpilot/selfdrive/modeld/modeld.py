@@ -32,7 +32,7 @@ from openpilot.selfdrive.navigation.map_client import MapInput
 from openpilot.selfdrive.navigation.noo_status import NooStatusWriter
 from openpilot.selfdrive.modeld.signal_shadow import ShadowClient
 from openpilot.selfdrive.modeld.helpers import get_tg_input_devices, load_oob, modeld_pkl_path, select_vision_streams
-from openpilot.common.sidevision_split import report_local_output
+from openpilot.common.sidevision_split import SCARAB, local_id, reject_scarab, report_local_output
 from openpilot.common.big_model_catalog import hybrid_external
 
 PROCESS_NAME = "openpilot.selfdrive.modeld.modeld"
@@ -240,7 +240,17 @@ def main(demo=False):
 
   st = time.monotonic()
   cloudlog.warning("loading model")
-  model = ModelState(vipc_client_main.width, vipc_client_main.height, False)
+  model = None
+  if local_id() == SCARAB:
+    try:
+      from openpilot.selfdrive.modeld.scarab import load
+      model = load(vipc_client_main.width, vipc_client_main.height)
+      cloudlog.warning("loaded local Scarab policy")
+    except Exception:
+      cloudlog.exception("Scarab unavailable, retaining local CD210")
+      reject_scarab('load')
+  if model is None:
+    model = ModelState(vipc_client_main.width, vipc_client_main.height, False)
   # Local inference remains available for startup, disconnects and fallback.
   remote = None
   if not SIMULATION and os.path.isfile('/AGNOS') and hybrid_external():

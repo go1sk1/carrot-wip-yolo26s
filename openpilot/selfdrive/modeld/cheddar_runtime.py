@@ -6,6 +6,10 @@ import sys
 import tarfile
 import tempfile
 
+from openpilot.common.sidevision_split import SCARAB_SHA256
+
+SCARAB_CHECKPOINT = '22843c35-4236-4971-bc3b-934fb0cddfc2/40960/b387361f-2abe-4fd3-b341-2f920dcd4aea/1'
+
 REVISION = 'ec91b74b5b6b0fc924b72d3f27689679ca2438b9'
 ARCHIVE_SHA256 = 'c29c0343a113e4f051087143968d05eb99d52f9a7875ba65f1d274361facc29d'
 MODEL_SHA256 = '350a47ea36e554fb71634c7361b2c2a2a3da07ecb211a4c6cff3d2c3013d1d82'
@@ -96,13 +100,14 @@ def dump_bundle(bundle, path):
       shutil.copyfileobj(arena, stream)
 
 
-def compile_bundle(onnx, output, cameras):
+def compile_bundle(onnx, output, cameras, *, scarab=False):
   import pickle
   import subprocess
   runtime = activate(Path(output).parent / '.cheddar-runtime')
+  digest = SCARAB_SHA256 if scarab else MODEL_SHA256
   with open(onnx, 'rb') as stream:
-    if hashlib.file_digest(stream, 'sha256').hexdigest() != MODEL_SHA256:
-      raise ValueError('unexpected internal Cheddar ONNX')
+    if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+      raise ValueError('unexpected internal policy ONNX')
   env = os.environ | {'PYTHONPATH': str(runtime) + os.pathsep + os.environ.get('PYTHONPATH', '')}
   subprocess.run([sys.executable, str(runtime / 'examples/openpilot/compile_onnx.py'), str(onnx), str(output),
                   '--out-of-band', '--benchmark-runs', '1'], env=env, check=True)
@@ -111,7 +116,7 @@ def compile_bundle(onnx, output, cameras):
   from openpilot.selfdrive.modeld.precompiled_artifact import compile_warp
   from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
   bundle = load_pickle(output, out_of_band=True)
-  bundle['model_sha256'] = MODEL_SHA256
+  bundle['model_sha256'] = digest
   bundle['runtime_revision'] = REVISION
   bundle['warps'] = {}
   for width, height in cameras:
@@ -125,7 +130,7 @@ def compile_bundle(onnx, output, cameras):
   dump_bundle(bundle, temporary)
   # Read back the same persistent-buffer format before replacing the build output.
   check = load_bundle(temporary)
-  if check['model_sha256'] != MODEL_SHA256 or set(check['warps']) != set(cameras):
+  if check['model_sha256'] != digest or set(check['warps']) != set(cameras):
     raise ValueError('internal model roundtrip failed')
   os.replace(temporary, output)
 
@@ -136,5 +141,6 @@ if __name__ == '__main__':
   parser.add_argument('--onnx', required=True)
   parser.add_argument('--output', required=True)
   parser.add_argument('--camera-resolutions', nargs='+', required=True)
+  parser.add_argument('--scarab', action='store_true')
   args = parser.parse_args()
-  compile_bundle(args.onnx, args.output, [tuple(map(int, camera.split('x'))) for camera in args.camera_resolutions])
+  compile_bundle(args.onnx, args.output, [tuple(map(int, camera.split('x'))) for camera in args.camera_resolutions], scarab=args.scarab)

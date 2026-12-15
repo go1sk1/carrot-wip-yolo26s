@@ -224,13 +224,13 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(split.freeze_boot(), split.LOCAL_ID)
     current = await (await self.client.get('/api/egpu/model')).json()
     lib = current['library']
-    keys = [split.LOCAL_ID, *C.available()]
+    keys = [split.LOCAL_ID, split.SCARAB, *C.available()]
     self.assertEqual([entry['id'] for entry in lib['models']], keys)
     self.assertFalse(lib['read_only'])
     self.assertEqual(lib['selected'], split.LOCAL_ID)
     self.assertFalse(lib['reboot_required'])
     before = split.LOCAL_ID
-    for index, key in enumerate([*C.available(), split.LOCAL_ID]):
+    for index, key in enumerate([*C.available(), split.SCARAB, split.LOCAL_ID]):
       response = await self.choose(key)
       self.assertEqual(response.status, 200)
       lib = (await response.json())['library']
@@ -239,7 +239,11 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
       self.assertEqual(split.freeze_boot(), before)
       C.boot_id.return_value = f'boot-{index}'
       self.assertEqual(split.freeze_boot(), key)
-      if key != split.LOCAL_ID:
+      if key in (split.LOCAL_ID, split.SCARAB):
+        self.assertIsNone(C.hybrid_external())
+        self.assertEqual(split.local_id(), key)
+        self.assertEqual(split.library()['sha256'], split.SCARAB_SHA256 if key == split.SCARAB else split.MODEL_SHA256)
+      else:
         self.assertEqual(C.effective_id(), key)
         with patch.object(Path, 'is_file', return_value=True):
           self.assertEqual(jetson_model.read_spec(), C.model_spec(key))

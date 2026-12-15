@@ -708,7 +708,9 @@ function launch {
 
   # Freeze before starting the web picker or importing the Jetlink model pin.
   # A watchdog restart must not apply a pending selection in the same boot.
-  python3 -m openpilot.common.sidevision_split || exit 1
+  local boot_model
+  boot_model="$(python3 -m openpilot.common.sidevision_split)" || exit 1
+  echo "$boot_model"
 
   # Export in the parent so manager also knows the external watchdog owns the
   # web server. An export inside the subshell never reaches manager and causes
@@ -755,6 +757,12 @@ function launch {
   if ! run_startup_command python3 "$DIR/openpilot/system/manager/params_check.py"; then
     echo "Native Params still do not match this checkout; not starting manager."
     show_startup_failure "Native Params do not match this checkout"
+  fi
+  # Build only the local policy frozen at startup. CD210 is always available.
+  if [ "$boot_model" = scarab ]; then
+    if ! run_startup_command timeout -k 10s 600s python3 -m openpilot.selfdrive.modeld.scarab; then
+      python3 -c 'from openpilot.common.sidevision_split import reject_scarab; reject_scarab("startup")' || exit 1
+    fi
   fi
   if ! run_startup_command start_manager; then
     show_startup_failure "Manager failed to start"

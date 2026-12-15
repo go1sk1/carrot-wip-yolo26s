@@ -11,7 +11,7 @@ import time
 
 import numpy as np
 
-from openpilot.selfdrive.modeld.cheddar_runtime import CHECKPOINT
+from openpilot.selfdrive.modeld.cheddar_runtime import CHECKPOINT, SCARAB_CHECKPOINT
 from openpilot.selfdrive.modeld.helpers import get_tg_input_devices
 from openpilot.selfdrive.modeld.output_validation import validate_compiled_output
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
@@ -37,6 +37,7 @@ def copy_camera_frame(destination, buffer, width, height):
 
 
 class CheddarModelState:
+  scarab = False
   vision_input_names = ('img', 'big_img')
   usbgpu = False
   signal_shadow = None  # The optional observer's CD210 feature contract is incompatible.
@@ -59,10 +60,12 @@ class CheddarModelState:
       self.inference_timeout = .15 if device.split(':')[0] == 'QCOM' else 10
       env = os.environ | {'DEV': device, 'IMAGE': '1', 'FLOAT16': '1', 'NOLOCALS': '1',
                           'JIT_BATCH_SIZE': '0', 'OPENPILOT_HACKS': '1'}
-      self.process = subprocess.Popen([sys.executable, str(worker), str(pkl_path), self.file.name, str(cam_w), str(cam_h)],
-                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, env=env)
+      command = [sys.executable, str(worker), str(pkl_path), self.file.name, str(cam_w), str(cam_h)]
+      if self.scarab:
+        command.append('--scarab')
+      self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, env=env)
       self.worker_info = info = json.loads(self._receive(110))
-      if info['checkpoint'] != CHECKPOINT or info['output_count'] != 2580:
+      if info['checkpoint'] != (SCARAB_CHECKPOINT if self.scarab else CHECKPOINT) or info['output_count'] != 2580:
         raise ValueError('internal worker model contract mismatch')
       self.shared = mmap.mmap(self.file.fileno(), info['size'])
       self.views = {name: np.ndarray(spec['shape'], np.dtype(spec['dtype']), buffer=self.shared, offset=spec['offset'])
@@ -121,7 +124,7 @@ class CheddarModelState:
     except BaseException:
       self.close()
       raise
-    # Cheddar advances image/desire/feature history together inside ONNX. Even
+    # This policy advances image/desire/feature history together inside ONNX. Even
     # catch-up calls produce a complete current-frame policy, as upstream does.
     raw = result.copy() if os.getenv('SEND_RAW_PRED') else None
     outputs = self.parser.parse_outputs({name: result[np.newaxis, section] for name, section in self.output_slices.items()})

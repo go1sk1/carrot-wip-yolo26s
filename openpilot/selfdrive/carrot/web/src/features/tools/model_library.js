@@ -1,6 +1,8 @@
 ﻿"use strict";
 const EN = {
   title: "Driving model", internal: "The default runs on comma. Connect Jetson to use YOLO alongside it.",
+  scarab: "Scarab runs on comma and is prepared on first boot. It has no navigation input.",
+  scarab_failed: "Scarab failed to start or run. Using the original local model for this boot.",
   help: "Park and disengage before choosing. Reboot comma and Jetson with ignition off to apply. External models run on Jetson and may require internet for first use.",
   change: "Change model", close: "Close", pending_apply: "Apply after restart",
   current: "This boot", next: "Next boot", saved: "Saved. Reboot comma and Jetson to apply.",
@@ -50,7 +52,8 @@ export function renderLibrary(library, force = false) {
   }
   root.querySelector("strong").textContent = selected?.name || library.selected;
   const card = document.getElementById("egpuModelCard");
-  const state = card && !card.hidden ? document.getElementById("egpuModelState").textContent : t("internal");
+  const state = library.scarab_error ? t("scarab_failed") : library.effective === "scarab" ? t("scarab")
+    : card && !card.hidden ? document.getElementById("egpuModelState").textContent : t("internal");
   const amount = card && !card.hidden ? document.getElementById("egpuModelAmount").textContent : "";
   root.querySelector("p").textContent = library.reboot_required
     ? `${t("pending_apply")} · ${t("current")} ${effectiveName} · ${state}`
@@ -60,11 +63,13 @@ export function renderLibrary(library, force = false) {
   document.getElementById("modelLibraryTitle").textContent = t("title");
   document.getElementById("btnCloseModelLibrary").textContent = t("close");
   const signature = JSON.stringify([library.models, library.selected, library.effective,
-    library.effective_name, library.effective_noo, library.reboot_required, t("title")]);
+    library.effective_name, library.effective_noo, library.reboot_required, library.scarab_error, t("title")]);
   if (!force && editor.dataset.signature === signature) return;
   editor.dataset.signature = signature;
   editor.replaceChildren(text("p", t("internal")), text("p", t("help")));
   editor.append(text("p", `${t("current")} ${effectiveName} · ${t((effective?.noo ?? library.effective_noo) ? "noo" : "no_noo")}`));
+  if (library.scarab_error) editor.append(text("p", t("scarab_failed")));
+  if (library.models.some(m => m.id === "scarab")) editor.append(text("p", t("scarab")));
   const label = text("label", t("next"));
   const select = document.createElement("select");
   select.setAttribute("aria-label", t("next"));

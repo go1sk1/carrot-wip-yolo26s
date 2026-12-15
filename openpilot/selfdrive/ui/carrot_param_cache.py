@@ -94,11 +94,12 @@ def branch_with_model(branch: str) -> str:
     current = catalog.hybrid_external()
     choice = split.selected()
     names = {key: entry['name'] for key, entry in catalog.available().items()}
-    names.update({split.LOCAL_ID: '콤마 내장', 'cd210-research': 'CD210'})
-    title = names[current or split.LOCAL_ID]
+    names.update({split.LOCAL_ID: '콤마 내장', split.SCARAB: 'Scarab', 'cd210-research': 'CD210'})
+    effective = current or split.local_id()
+    title = names[effective]
     if current and not external_model_active(catalog.model_spec(current)['sha256']):
       title += ' (내장 사용)' if split.local_running() else ' (대기)'
-    if choice != (current or split.LOCAL_ID):
+    if choice != effective:
       title += ' · 다음 ' + names[choice]
     return branch + ' · ' + title
   except (OSError, ValueError, KeyError, TypeError):
