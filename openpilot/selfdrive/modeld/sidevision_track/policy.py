@@ -8,6 +8,9 @@ from .native_road import SOURCE, ModelRoad
 from .runtime import MAX_AGE_NS, MAX_DECEL, SCHEMA, curve_acceleration_limit, finite
 from .steering import SteeringEvidence
 
+# Full vehicle detection score for cut-in braking, independent of the alert sensitivity.
+FULL_BOX_CUTIN_CONFIDENCE = .50
+
 
 @dataclass
 class Decision:
@@ -288,7 +291,7 @@ class TrackPolicy:
         sides[tid] = origin
         if 'lane' not in masks.lines or detection['confidence'] < side_percent / 100.:
           continue
-      elif detection['confidence'] < .6:
+      elif detection['confidence'] < FULL_BOX_CUTIN_CONFIDENCE:
         continue
       if y2 > geometry.height-2:
         continue

@@ -158,6 +158,19 @@ def object_packet(i, y, score, cropped=False, tid=1):
 
 
 @pytest.mark.parametrize('side', [-1, 1])
+@pytest.mark.parametrize('score, eligible', [(.499, False), (.50, True), (.59, True), (.60, True)])
+def test_full_box_cutin_score_and_loss_of_hold(paired, side, score, eligible):
+  for i, y in enumerate((2.55, 2.35, 2.15, 1.95)):
+    t = paired(i, extra=object_packet(i, side*y, score))
+    assert t.longitudinalActive == (eligible and i == 3)
+  if eligible:
+    assert t.reason == 'confirmed_cutin' and t.accelerationLimit < 0.
+  # A sub-threshold sample must cancel any active hold and break the motion history.
+  assert not paired(4, extra=object_packet(4, side*1.90, .499)).longitudinalActive
+  assert not paired(5, extra=object_packet(5, side*1.85, .50)).longitudinalActive
+
+
+@pytest.mark.parametrize('side', [-1, 1])
 @pytest.mark.parametrize(('paired', 'score', 'expected'), [
   ({}, .25, True), ({}, .249, False), ({'side_percent': 26}, .25, False),
   ({'side_percent': 60}, .60, True), ({'side_percent': 100}, .99, False), ({'entry': False}, .95, False),

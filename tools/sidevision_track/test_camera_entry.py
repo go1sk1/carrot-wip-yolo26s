@@ -54,7 +54,7 @@ def boxes(i, sign, partial, fault=None):
     if fault == 'class':
       d['class_id'] = 5
     if fault == 'weak':
-      d['confidence'] = .249 if partial else .59
+      d['confidence'] = .249 if partial else .499
     if fault == 'lost':
       return {'detections': []}
   return {'detections': [d]}
@@ -84,6 +84,17 @@ def test_confirmation_frame_includes_current_gap_evidence(paired, sign, partial)
   assert entry.closingSpeed == pytest.approx(2.3, abs=.15)
   assert entry.distance == pytest.approx((8.4 if partial else 11.8)-.115*7, abs=.1)
   assert not paired(9, extra={'detections': []}).visualEntries
+
+
+@pytest.mark.parametrize('score, eligible', [(.499, False), (.50, True), (.59, True), (.60, True)])
+def test_full_box_camera_gap_confidence(paired, score, eligible):  # noqa: F811
+  for i in range(9):
+    extra = boxes(i, 1, False)
+    extra['detections'][0]['confidence'] = score
+    t = paired(i, extra=extra)
+    assert bool(t.visualEntries) == (eligible and i == 8)
+  if not eligible:
+    assert not t.longitudinalActive
 
 
 @pytest.mark.parametrize('partial', [False, True])
