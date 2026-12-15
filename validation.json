@@ -6,7 +6,7 @@
   "sha256": "f3babb56d4cc39c33abcd578da6458702fd2646f7cb330f2d3100dafa68f3628",
   "size": 160348,
   "source": "JetsonViewer-0.1.17-source.zip",
-  "source_sha256": "482575b686d746c12a588ca6bfa9a960c8b362ea366d80e5d477b928e83751d3",
+  "source_sha256": "a0ef166b28041ed98764b3d004b6e264b1f39f93bd5e3770ba30919ba2eb49cc",
   "source_files": 104,
   "signer": "c4d51c757562a088b90ae2626bf3d2cb62e2ffa92b92c84a6e55a973dad784dc",
   "matches_previous_signature": true,
@@ -20,5 +20,6 @@
   "real_device": false,
   "legacy_recovery": "Signed APK, real WebView and touch events. Mock HTTP status, confirmations and power. No action on status failure or cancellation. Install -> wait for boot reservation -> reboot.",
   "legacy_test": true,
-  "public_channel_signature_verified": true
+  "public_channel_signature_verified": true,
+  "apk_downloaded_by_installed_0_1_16_and_verified": true
 }
