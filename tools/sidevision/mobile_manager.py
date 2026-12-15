@@ -42,7 +42,7 @@ PERCEPTION_CHANNEL_URL = BASE_URL + 'updates/perception-channel.json'
 MAX_BYTES = 8 << 20
 VERSION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 PLATFORM = {'architecture': 'aarch64', 'l4t': '36.4.7', 'python': '3.10'}
-MANAGER_VERSION = '2026.12.15.mobile17'
+MANAGER_VERSION = '2026.12.15.mobile18'
 MAINTENANCE_URL = 'http://192.168.60.1:7000/api/sidevision/maintenance'
 COMPLETION_POLICY = 'comma-pull-request-jetson-reboot-v1'
 BOOT_POLICY = 'install-now-activate-next-boot-v1'
@@ -242,7 +242,12 @@ def maintenance_sample(connected=False, *, park_only=False):
             raise
         if park_only:
             if mode == 'offroad':
-                raise UpdateBlocked('park_offroad','콤마 오프로드 상태에서는 P단 신호가 없습니다.')
+                # The native maintenance endpoint returns an empty services
+                # object ONLY after checking both device flags. A failed or
+                # contradictory sample cannot stand in for that response.
+                if body.get('services') != {}:
+                    raise UpdateBlocked('unknown_vehicle_mode','콤마 오프로드 응답과 차량 신호가 일치하지 않습니다.')
+                return mode
             device = body.get('device')
             if not isinstance(device,dict) or device.get('is_onroad') is not True or device.get('is_offroad') is not False:
                 raise UpdateBlocked('unknown_vehicle_mode','콤마의 주행 상태를 확인할 수 없습니다.')
@@ -287,10 +292,14 @@ def maintenance_sample(connected=False, *, park_only=False):
         raise UpdateBlocked('vehicle_state_unavailable', '콤마 차량 상태를 읽을 수 없습니다. USB 연결을 확인하세요.') from error
 
 
-def park_sample():
-    # No Offroad, zero-speed-only, legacy or disconnected fallback for automatic power.
-    if maintenance_sample(connected=True, park_only=True) != 'parked_gear':
+def park_sample(*, allow_offroad=False):
+    # connected=True excludes the standalone fallback even on a timeout.
+    mode = maintenance_sample(connected=True, park_only=True)
+    if mode == 'offroad' and not allow_offroad:
+        raise UpdateBlocked('park_offroad','안드로이드 앱만 예약돼 있습니다. 콤마 오프로드에서는 직접 재부팅할 수 있습니다.')
+    if mode not in ('parked_gear','offroad'):
         raise UpdateBlocked('stationary_unconfirmed','P단 정차와 주행보조 해제를 기다립니다.')
+    return mode
 
 
 def parked_sample():
@@ -885,11 +894,8 @@ def manual_update_mode(root):
     # Only called after explicit confirmation. Do not equate a missing
     # maintenance response, a stale CAN frame or zero speed in D with Park.
     try:
-        park_sample()
-        return 'parked_gear'
+        return park_sample(allow_offroad=True)
     except UpdateBlocked as error:
-        if error.code == 'park_offroad':
-            return 'offroad'
         if error.code == 'park_link':
             if standalone_sample(root) == 'standalone_usb_disconnected':
                 return 'standalone_usb_disconnected'
@@ -922,7 +928,7 @@ def confirm_manual_update(root, target):
 PARK_HOLD_S = 5
 PARK_MESSAGES = {
     'waiting': 'P단 정차와 주행보조 해제를 기다립니다.',
-    'usb': 'USB 백업 완료 후 P단 정차를 다시 확인합니다.',
+    'usb': 'USB 백업 완료 후 재부팅 조건을 다시 확인합니다.',
     'notice': 'P단 정차 확인 중 · 5초간 유지되면 젯슨이 재부팅됩니다.',
     'requested': '젯슨 재부팅 요청 완료 · 재연결 대기 중입니다.',
     'failed': '자동 재부팅을 확인하지 못했습니다. 주차 후 직접 재부팅하세요.',
@@ -1021,6 +1027,12 @@ def park_status(root, target):
         if time.monotonic() - saved['at'] < 12:
             phase = saved['phase']
     result = {'phase':phase, 'message':PARK_MESSAGES[phase], 'viewer':bool(target['viewer'])}
+    if target['jetson']:
+        result['offroad_supported'] = True
+        if phase == 'waiting':
+            result['message'] = '콤마 오프로드 또는 P단 정차와 주행보조 해제를 기다립니다.'
+        elif phase == 'notice' and saved.get('mode') == 'offroad':
+            result.update(mode='offroad', message='콤마 오프로드 확인 중 · 5초간 유지되면 젯슨이 재부팅됩니다.')
     hint = _park_hint
     if phase == 'waiting' and hint and hint[:2] == (root, target) and 0 <= time.monotonic() - hint[2] < 12:
         manual = hint[3] in ('park_offroad','park_standalone')
@@ -1054,10 +1066,16 @@ def park_tick(root):
     if not target or park_status(root,target)['phase'] in ('requested','failed','invalid'):
         return
     path = home(root)/'park-reboot.json'
+    # Only an eligible Jetson install can add Offroad to automatic power.
+    # A phone-only reservation keeps its original parked-only contract.
+    allow_offroad = bool(target['jetson'])
     def record(phase):
-        durable(path,{**target,'phase':phase,'at':time.monotonic()})
+        durable(path,{**target,'phase':phase,'at':time.monotonic(),'mode':mode})
+    def recheck():
+        if park_sample(allow_offroad=allow_offroad) != mode:
+            raise UpdateBlocked('vehicle_state_changed','콤마 상태가 바뀌어 재부팅 조건을 처음부터 다시 확인합니다.')
     try:
-        park_sample()
+        mode = park_sample(allow_offroad=allow_offroad)
     except UpdateBlocked as error:
         park_blocker(root,target,error)
         return
@@ -1080,15 +1098,15 @@ def park_tick(root):
                 return
         try:
             with idle_backup(root):
-                park_sample()
+                recheck()
                 record('notice')
                 start = last = time.monotonic()
                 while last - start < PARK_HOLD_S:
                     time.sleep(.25)
-                    park_sample()
+                    recheck()
                     now = time.monotonic()
                     if now - last > 1:
-                        raise UpdateBlocked('slow_vehicle_state','정차 상태를 다시 확인합니다.')
+                        raise UpdateBlocked('slow_vehicle_state','재부팅 조건을 다시 확인합니다.')
                     last = now
                 with update_lock(root,viewer=True):
                     if park_target(root) != target:
@@ -1099,7 +1117,7 @@ def park_tick(root):
                     if park_target(root) != target:
                         record('waiting')
                         return
-                    park_sample()
+                    recheck()
                     if time.monotonic() - last > 1:
                         record('waiting')
                         return

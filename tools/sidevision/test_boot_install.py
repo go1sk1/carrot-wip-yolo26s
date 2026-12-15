@@ -194,7 +194,7 @@ class BootInstall(unittest.TestCase):
     def test_automatic_park_hold_and_no_second_request_after_worker_restart(self):
         version=self.queue(learned=True)
         self.park_mocks()
-        for mode in ('stationary_speed','offroad','standalone_usb_disconnected',None):
+        for mode in ('stationary_speed','standalone_usb_disconnected',None):
             self.signal.return_value=mode
             app.park_tick(self.root)
         self.power.assert_not_called()
@@ -411,11 +411,9 @@ class BootInstall(unittest.TestCase):
         self.addCleanup(c.stop)
         return lambda:mobile_setup.reboot(self.root,app)
 
-    def test_offroad_requires_a_manual_confirmation_and_rechecks_the_link(self):
+    def test_explicit_offroad_reboot_still_rechecks_the_link(self):
         reboot=self.manual_fixture()
-        self.signal.side_effect=app.UpdateBlocked('park_offroad','콤마 오프로드')
-        app.park_tick(self.root)
-        self.assertTrue(app.status(self.root)['park_reboot']['manual_available'])
+        self.signal.return_value='offroad'
         self.power.assert_not_called()
         self.assertTrue(reboot()['reboot_requested'])
         self.assertGreaterEqual(self.now,16)
@@ -439,14 +437,91 @@ class BootInstall(unittest.TestCase):
     def test_explicit_reboot_rejects_movement_stale_hint_backup_and_last_sample_change(self):
         from .spool_lock import spool_lock
         reboot=self.manual_fixture()
-        self.signal.side_effect=app.UpdateBlocked('park_offroad','offroad')
-        app.park_tick(self.root)
+        self.signal.return_value='offroad'
         with spool_lock(self.root/'candidates',exclusive=True,_name='.usb-active.lock'):
             with self.assertRaisesRegex(app.UpdateBlocked,'USB'):reboot()
         for code in ('park_gear','vehicle_moving','assistance_engaged','stale_vehicle_state','park_can'):
             self.signal.side_effect=app.UpdateBlocked(code,'stop')
             with self.assertRaises(app.UpdateBlocked):reboot()
-        self.signal.side_effect=[app.UpdateBlocked('park_offroad','offroad')]*21+['parked_gear']
+        self.signal.side_effect=['offroad']*21+['parked_gear']
         with self.assertRaises(app.UpdateBlocked):reboot()
         self.command.assert_not_called()
         self.power.assert_not_called()
+
+
+    def test_offroad_jetson_update_without_gear_holds_and_reboots_once(self):
+        import io, json
+        self.queue()
+        now=[10.]
+        nonces=set()
+        def respond(req,timeout):
+            nonce=req.full_url.split('nonce=')[-1]
+            self.assertNotIn(nonce,nonces)
+            nonces.add(nonce)
+            if now[0]==13.:
+                view=app.status(self.root)['park_reboot']
+                self.assertEqual(view['phase'],'notice')
+                self.assertTrue(view['offroad_supported'])
+                self.assertIn('오프로드',view['message'])
+            body=dict(schema='sidevision-maintenance-v1',nonce=nonce,services={},
+                      device=dict(is_offroad=True,is_onroad=False))
+            return io.BytesIO(json.dumps(body).encode())
+        with patch.object(app.time,'monotonic',side_effect=lambda:now[0]), \
+                patch.object(app.time,'sleep',side_effect=lambda dt:now.__setitem__(0,now[0]+dt)), \
+                patch.object(app.urllib.request,'build_opener') as opener, patch.object(app.subprocess,'run') as power:
+            opener.return_value.open.side_effect=respond
+            app.park_tick(self.root)
+            self.assertGreaterEqual(len(nonces),23)
+            self.assertGreaterEqual(now[0],15)
+            self.assertEqual(app.status(self.root)['park_reboot']['phase'],'requested')
+            app.park_tick(self.root)
+            power.assert_called_once_with(['systemctl','reboot'],check=True,timeout=15,capture_output=True)
+
+    def test_no_offroad_inference_from_contradictory_or_missing_facts(self):
+        import io,json
+        from .test_parked_admission import NONCE,facts
+        off=dict(schema='sidevision-maintenance-v1',nonce=NONCE,services={},device=dict(is_offroad=True,is_onroad=False))
+        with patch.object(app.uuid,'uuid4',return_value=Mock(hex=NONCE)),patch.object(app.urllib.request,'build_opener') as opener:
+            for edits in [dict(device={}),dict(device=dict(is_offroad=True)),dict(device=dict(is_offroad=1,is_onroad=False)),
+                          dict(device=dict(is_offroad=False,is_onroad=False)),dict(device=dict(is_offroad=True,is_onroad=True)),
+                          dict(nonce='old'),dict(services=facts()['services']),dict(services=None),dict(schema='old')]:
+                opener.return_value.open.return_value=io.BytesIO(json.dumps({**off,**edits}).encode())
+                with self.assertRaises(app.UpdateBlocked):app.park_sample(allow_offroad=True)
+            opener.return_value.open.side_effect=TimeoutError()
+            with patch.object(app,'standalone_sample',side_effect=AssertionError('must require a live comma')):
+                with self.assertRaises(app.UpdateBlocked):app.park_sample(allow_offroad=True)
+
+    def test_mode_change_or_link_loss_restarts_the_whole_hold_including_final_probe(self):
+        self.queue(manual=True)
+        self.park_mocks()
+        for end in (2,11,23):
+            for initial,changed in [('offroad','parked_gear'),('parked_gear','offroad'),
+                                    ('offroad',app.UpdateBlocked('park_link','lost'))]:
+                self.signal.side_effect=[initial]*(end-1)+[changed]
+                with patch.object(app,'standalone_sample',return_value='standalone_usb_disconnected'):
+                    app.park_tick(self.root)
+                self.assertEqual(app.status(self.root)['park_reboot']['phase'],'waiting')
+                self.power.assert_not_called()
+        self.signal.side_effect=None
+        self.signal.return_value='offroad'
+        start=self.now
+        app.park_tick(self.root)
+        self.assertGreaterEqual(self.now-start,5.)
+        self.power.assert_called_once()
+
+    def test_offroad_requires_eligible_jetson_install_and_idle_backup(self):
+        from .spool_lock import spool_lock
+        self.park_mocks()
+        self.signal.return_value='offroad'
+        app.reserve_viewer(self.root,self.reserve_phone())
+        app.park_tick(self.root)
+        self.power.assert_not_called()
+        self.assertTrue(app.status(self.root)['park_reboot']['manual_available'])
+        self.queue()
+        with spool_lock(self.root/'candidates',exclusive=True,_name='.usb-active.lock') as held:
+            self.assertTrue(held)
+            app.park_tick(self.root)
+            self.assertEqual(app.status(self.root)['park_reboot']['phase'],'usb')
+            self.power.assert_not_called()
+        app.park_tick(self.root)
+        self.power.assert_called_once()

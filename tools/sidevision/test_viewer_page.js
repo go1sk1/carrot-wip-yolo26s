@@ -208,6 +208,14 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  update.park_reboot_supported=true;update.park_reboot={phase:'waiting',message:'주행보조 해제 대기',viewer:false};
  await run('updateStatus()');assert.match(e('updateTitle').textContent,/설치 완료.*P단/);assert.match(e('maintenanceRule').textContent,/5초/);
  assert.match(e('updateDetail').textContent,/v1.*v2/);assert.equal(e('updateNotice').textContent,'P단 대기');
+ update.manager_version='2026.12.15.mobile18';
+ update.park_reboot={phase:'waiting',message:'오프로드 또는 P단 대기',offroad_supported:true};
+ await run('updateStatus()');assert.match(e('updateTitle').textContent,/P단 또는 콤마 오프로드/);
+ assert.match(e('maintenanceRule').textContent,/오프로드.*5초/);assert(e('rebootUpdate').hidden);
+ update.park_reboot={phase:'notice',message:'콤마 오프로드 확인 중',mode:'offroad',offroad_supported:true};
+ await run('updateStatus()');assert.match(e('updateTitle').textContent,/오프로드 확인 중/);
+ assert.equal(e('updateNotice').textContent,'재부팅 예정');assert(e('rebootUpdate').hidden);
+ record('Offroad countdown for eligible Jetson updates only');
  update.manager_version='2026.12.15.mobile17';
  update.park_reboot={phase:'waiting',reason:'park_offroad',message:'콤마 오프로드',manual_available:true};
  await run('updateStatus()');assert.match(e('managerDetail').textContent,/mobile17.*예약됨/);
