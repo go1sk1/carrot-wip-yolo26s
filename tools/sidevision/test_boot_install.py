@@ -329,3 +329,124 @@ class BootInstall(unittest.TestCase):
         app.park_tick(self.root)
         self.power.assert_not_called()
         self.assertIsNone(app.park_target(self.root))
+
+    def test_manual_legacy_slot_survives_reboot_before_the_first_auto_poll(self):
+        version=self.queue(manual=True)
+        for k in ('boot_id','request_id','manifest_sha256'):
+            self.slot.pop(k)
+        app.durable(self.home/'queued-install.json',self.slot)
+        self.assertFalse(app.status(self.root)['queued']['installed'])
+        self.boot='second'
+        self.guard.side_effect=app.UpdateBlocked('services_running','not a boot')
+        app.boot_activate(self.root)
+        self.assertEqual(app.selected(self.root),'v0')
+        self.guard.side_effect=None
+        app.boot_activate(self.root)
+        self.assertEqual(app.selected(self.root),version)
+        self.assertEqual(app.status(self.root)['progress']['percent'],99)
+        with patch.object(app,'observer_ready',return_value=True),patch.object(app.time,'monotonic',return_value=1) as clock:
+            app.finish_update(self.root)
+            clock.return_value=4
+            app.finish_update(self.root)
+        self.assertEqual(app.status(self.root)['progress']['percent'],100)
+
+    def test_no_boot_adoption_of_download_only_or_tampered_legacy_install(self):
+        self.queue(manual=False)
+        for k in ('boot_id','request_id','manifest_sha256'):
+            self.slot.pop(k)
+        app.durable(self.home/'queued-install.json',self.slot)
+        self.boot='second'
+        app.boot_activate(self.root)
+        self.assertEqual(app.selected(self.root),'v0')
+        app.durable(self.home/'queued-install.json',dict(self.slot,manual=True))
+        (self.home/'pending-release.json.gz').write_bytes(b'corrupt')
+        app.boot_activate(self.root)
+        self.assertEqual(app.selected(self.root),'v0')
+        self.imports.assert_not_called()
+        self.assertEqual(app.status(self.root)['operation']['state'],'failed')
+
+    def test_actual_signal_blockers_distinguish_park_from_assistance_and_expire(self):
+        import io, json
+        from .test_parked_admission import facts, car, NONCE
+        self.queue()
+        now=[1.]
+        with patch.object(app.time,'monotonic',side_effect=lambda:now[0]),patch.object(app.uuid,'uuid4',return_value=Mock(hex=NONCE)), \
+                patch.object(app.urllib.request,'build_opener') as opener, patch.object(app.subprocess,'run') as power:
+            def check(b,code,text):
+                opener.return_value.open.return_value=io.BytesIO(json.dumps(b).encode())
+                app.park_tick(self.root)
+                park=app.status(self.root)['park_reboot']
+                self.assertEqual(park['reason'],code)
+                self.assertIn(text,park['message'])
+                self.assertFalse(park['manual_available'])
+            b=facts()
+            for row in b['services'].values():row['subscribed']=True
+            car(b).update(canValid=True,canTimeout=False)
+            check(b,'park_gear','D단')
+            car(b).update(gearShifter='park',standstill=False)
+            check(b,'park_standstill','정지 신호')
+            car(b).update(standstill=True,canValid=False)
+            check(b,'park_can','CAN')
+            car(b).update(canValid=True,gasPressed=True)
+            check(b,'accelerator_pressed','가속페달')
+            car(b)['gasPressed']=False
+            b['services']['carControl']['values']['latActive']=True
+            check(b,'assistance_engaged','P단 수신 · 조향 제어 작동 중')
+            b['services']['carControl']['values']['latActive']=None
+            check(b,'assistance_engaged','해제 신호 미확인')
+            b['services']['carControl']['event_age_ms']=250
+            check(b,'stale_vehicle_state','carControl')
+            now[0]+=13
+            self.assertNotIn('reason',app.status(self.root)['park_reboot'])
+            self.assertFalse((self.home/'park-reboot.json').exists())
+            power.assert_not_called()
+
+    def manual_fixture(self):
+        from . import mobile_setup
+        self.queue(manual=True)
+        (self.root/'tools/sidevision/boot.py').write_bytes(Path(boot.__file__).read_bytes())
+        self.park_mocks()
+        c=patch.object(app,'command')
+        self.command=c.start()
+        self.addCleanup(c.stop)
+        return lambda:mobile_setup.reboot(self.root,app)
+
+    def test_offroad_requires_a_manual_confirmation_and_rechecks_the_link(self):
+        reboot=self.manual_fixture()
+        self.signal.side_effect=app.UpdateBlocked('park_offroad','콤마 오프로드')
+        app.park_tick(self.root)
+        self.assertTrue(app.status(self.root)['park_reboot']['manual_available'])
+        self.power.assert_not_called()
+        self.assertTrue(reboot()['reboot_requested'])
+        self.assertGreaterEqual(self.now,16)
+        self.command.assert_called_once_with('systemctl','reboot')
+
+    def test_disconnected_bench_needs_positive_standalone_checks(self):
+        reboot=self.manual_fixture()
+        self.signal.side_effect=app.UpdateBlocked('park_link','connection')
+        with patch.object(app,'standalone_sample',side_effect=app.UpdateBlocked('comma_link_present','USB')):
+            app.park_tick(self.root)
+            self.assertFalse(app.status(self.root)['park_reboot']['manual_available'])
+            with self.assertRaises(app.UpdateBlocked):reboot()
+        with patch.object(app,'standalone_sample',return_value='standalone_usb_disconnected') as sample:
+            app.park_tick(self.root)
+            self.assertTrue(app.status(self.root)['park_reboot']['manual_available'])
+            self.power.assert_not_called()
+            self.assertTrue(reboot()['reboot_requested'])
+            self.assertGreater(sample.call_count,20)
+        self.command.assert_called_once_with('systemctl','reboot')
+
+    def test_explicit_reboot_rejects_movement_stale_hint_backup_and_last_sample_change(self):
+        from .spool_lock import spool_lock
+        reboot=self.manual_fixture()
+        self.signal.side_effect=app.UpdateBlocked('park_offroad','offroad')
+        app.park_tick(self.root)
+        with spool_lock(self.root/'candidates',exclusive=True,_name='.usb-active.lock'):
+            with self.assertRaisesRegex(app.UpdateBlocked,'USB'):reboot()
+        for code in ('park_gear','vehicle_moving','assistance_engaged','stale_vehicle_state','park_can'):
+            self.signal.side_effect=app.UpdateBlocked(code,'stop')
+            with self.assertRaises(app.UpdateBlocked):reboot()
+        self.signal.side_effect=[app.UpdateBlocked('park_offroad','offroad')]*21+['parked_gear']
+        with self.assertRaises(app.UpdateBlocked):reboot()
+        self.command.assert_not_called()
+        self.power.assert_not_called()

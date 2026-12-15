@@ -42,7 +42,7 @@ PERCEPTION_CHANNEL_URL = BASE_URL + 'updates/perception-channel.json'
 MAX_BYTES = 8 << 20
 VERSION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 PLATFORM = {'architecture': 'aarch64', 'l4t': '36.4.7', 'python': '3.10'}
-MANAGER_VERSION = '2026.12.15.mobile16'
+MANAGER_VERSION = '2026.12.15.mobile17'
 MAINTENANCE_URL = 'http://192.168.60.1:7000/api/sidevision/maintenance'
 COMPLETION_POLICY = 'comma-pull-request-jetson-reboot-v1'
 BOOT_POLICY = 'install-now-activate-next-boot-v1'
@@ -124,12 +124,17 @@ def maintenance_facts(body, nonce):
     if park and not speed_known and car.get('standstill') is not True:
         raise UpdateBlocked('stationary_unconfirmed', 'P단이지만 정지 상태를 함께 확인할 수 없습니다.')
     if car.get('gasPressed') is not False:
-        raise UpdateBlocked('accelerator_pressed', '가속페달에서 발을 떼어 주세요.')
+        raise UpdateBlocked('accelerator_pressed', '가속페달에서 발을 떼어 주세요.' if car.get('gasPressed') is True
+                            else '가속페달 해제 신호를 확인할 수 없습니다.')
     for name, fields in [('selfdriveState', ('enabled', 'active')),
                          ('carControl', ('enabled', 'latActive', 'longActive'))]:
         values = services[name].get('values', {})
-        if not isinstance(values, dict) or any(values.get(key) is not False for key in fields):
-            raise UpdateBlocked('assistance_engaged', '주행보조를 해제한 뒤 업데이트를 눌러 주세요.')
+        for key in fields:
+            flag = values.get(key) if isinstance(values, dict) else None
+            if flag is not False:
+                label = '주행보조' if name == 'selfdriveState' else {'enabled':'차량 제어','latActive':'조향 제어','longActive':'가감속 제어'}[key]
+                detail = ' 작동 중' if flag is True else ' 해제 신호 미확인'
+                raise UpdateBlocked('assistance_engaged', label + detail + ' (' + name + '.' + key + ')')
     return 'parked_gear' if park else 'stationary_speed'
 
 
@@ -153,7 +158,7 @@ def standalone_decision(addresses, carriers, schedule, observer, observer_active
                 raise UpdateBlocked('standalone_network_unknown', '네트워크 주소를 확인할 수 없습니다.')
             if local in comma_network and interface.get('ifname') != 'lo':
                 if carriers.get(interface.get('ifname')) != 0:
-                    raise UpdateBlocked('comma_link_present', '콤마 USB 연결이 남아 있습니다. 차량 상태 확인 또는 USB 분리 후 다시 시도하세요.')
+                    raise UpdateBlocked('comma_link_present', '콤마 USB 연결이 남아 있습니다. 콤마 차량 상태를 확인한 뒤 다시 시도하세요.')
     if schedule is not None:
         updated = schedule.get('updated') if isinstance(schedule, dict) else None
         frames = schedule.get('frames') if isinstance(schedule, dict) else None
@@ -227,15 +232,33 @@ def maintenance_sample(connected=False, *, park_only=False):
         if len(raw) > 16384 or time.monotonic() - start >= .5:
             raise UpdateBlocked('slow_vehicle_state', '차량 상태 응답이 지연됐습니다. 다시 시도해 주세요.')
         body = json.loads(raw)
-        mode = maintenance_facts(body, nonce)
+        try:
+            mode = maintenance_facts(body, nonce)
+        except UpdateBlocked as error:
+            if park_only and error.code in ('assistance_engaged','accelerator_pressed','vehicle_moving'):
+                car = body['services']['carState']['values']
+                if car.get('gearShifter') == 'park':
+                    raise UpdateBlocked(error.code, 'P단 수신 · ' + str(error)) from error
+            raise
         if park_only:
+            if mode == 'offroad':
+                raise UpdateBlocked('park_offroad','콤마 오프로드 상태에서는 P단 신호가 없습니다.')
             device = body.get('device')
-            if (mode != 'parked_gear' or not isinstance(device,dict)
-                    or device.get('is_onroad') is not True or device.get('is_offroad') is not False
-                    or body['services']['carState']['values'].get('standstill') is not True
-                    or any(body['services'][name].get('subscribed') is not True
-                           for name in ('carState','selfdriveState','carControl'))):
-                raise UpdateBlocked('stationary_unconfirmed','P단 정차 신호를 기다립니다.')
+            if not isinstance(device,dict) or device.get('is_onroad') is not True or device.get('is_offroad') is not False:
+                raise UpdateBlocked('unknown_vehicle_mode','콤마의 주행 상태를 확인할 수 없습니다.')
+            for name in ('carState','selfdriveState','carControl'):
+                if body['services'][name].get('subscribed') is not True:
+                    raise UpdateBlocked('park_subscription', name + ' 수신 항목을 확인할 수 없습니다.')
+            car = body['services']['carState']['values']
+            if mode != 'parked_gear':
+                gear = {'drive':'D단','reverse':'R단','neutral':'N단'}.get(car.get('gearShifter'), '기어 미확인')
+                raise UpdateBlocked('park_gear', gear + ' · 콤마에서 P단 신호를 기다립니다.')
+            if car.get('standstill') is not True:
+                raise UpdateBlocked('park_standstill','P단 수신 · 차량 정지 신호(standstill)를 기다립니다.')
+            if car.get('canValid') is not True or car.get('canTimeout') is not False:
+                raise UpdateBlocked('park_can','P단 수신 · 차량 통신(CAN)이 유효하지 않거나 응답이 끊겼습니다.')
+            if car.get('vEgo') is None:
+                raise UpdateBlocked('park_speed','P단 수신 · 현재 속도 신호를 기다립니다.')
         if connected and mode != 'offroad':
             car = body['services']['carState']['values']
             speed = car.get('vEgo')
@@ -257,7 +280,8 @@ def maintenance_sample(connected=False, *, park_only=False):
         raise UpdateBlocked('vehicle_api_error', '콤마 상태 확인 기능이 오류를 반환했습니다 (HTTP '+str(error.code)+'). 콤마 sidevision-review를 최신으로 업데이트해 주세요.') from error
     except (urllib.error.URLError, OSError) as error:
         if connected:
-            raise UpdateBlocked('vehicle_state_unavailable', '콤마 연결과 정차 상태 확인을 기다립니다.') from error
+            raise UpdateBlocked('park_link' if park_only else 'vehicle_state_unavailable',
+                                '콤마 연결과 정차 상태 확인을 기다립니다.') from error
         return standalone_sample()
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         raise UpdateBlocked('vehicle_state_unavailable', '콤마 차량 상태를 읽을 수 없습니다. USB 연결을 확인하세요.') from error
@@ -839,7 +863,62 @@ def check_update(root):
     return body
 
 
-PARK_WAIT = '설치 완료 · P단 정차와 주행보조 해제 후 자동 재부팅'
+PARK_WAIT = '설치 완료 · 다음 젯슨 부팅 때 적용'
+# Display only. The singleton worker updates this from its own poll, without
+# writing an SSD journal on each sample. Never use the hint for power admission.
+_park_hint = None
+
+
+def park_blocker(root, target, error):
+    global _park_hint
+    if error.code == 'park_link':
+        try:
+            if standalone_sample(root) == 'standalone_usb_disconnected':
+                error = UpdateBlocked('park_standalone','젯슨 단독 연결 · 차량 신호가 없습니다.')
+        except UpdateBlocked as reason:
+            if reason.code != 'comma_link_present':
+                error = reason
+    _park_hint = (root, target, time.monotonic(), error.code, str(error)[:320])
+
+
+def manual_update_mode(root):
+    # Only called after explicit confirmation. Do not equate a missing
+    # maintenance response, a stale CAN frame or zero speed in D with Park.
+    try:
+        park_sample()
+        return 'parked_gear'
+    except UpdateBlocked as error:
+        if error.code == 'park_offroad':
+            return 'offroad'
+        if error.code == 'park_link':
+            if standalone_sample(root) == 'standalone_usb_disconnected':
+                return 'standalone_usb_disconnected'
+        raise
+
+
+def confirm_manual_update(root, target):
+    if park_status(root, target)['phase'] in ('notice','requested'):
+        raise UpdateBlocked('update_in_progress','이미 젯슨 재부팅을 진행하고 있습니다.')
+    if target['jetson']:
+        queued = pending_install(root)
+        if queued and queued.get('request_id') == target['jetson']:
+            verified_install(root, queued)
+        else:
+            verified_folder(root, state(root)['active'])
+    mode = manual_update_mode(root)
+    start = last = time.monotonic()
+    while True:
+        time.sleep(.25)
+        current = standalone_sample(root) if mode == 'standalone_usb_disconnected' else manual_update_mode(root)
+        now = time.monotonic()
+        if current != mode or now - last > 1:
+            raise UpdateBlocked('vehicle_state_changed','연결 또는 차량 상태가 변경됐습니다. 다시 확인하세요.')
+        last = now
+        if now - start >= PARK_HOLD_S:
+            break
+    return mode
+
+
 PARK_HOLD_S = 5
 PARK_MESSAGES = {
     'waiting': 'P단 정차와 주행보조 해제를 기다립니다.',
@@ -941,7 +1020,12 @@ def park_status(root, target):
     elif all(saved.get(k) == v for k,v in target.items()) and saved.get('phase') in ('notice','usb','invalid'):
         if time.monotonic() - saved['at'] < 12:
             phase = saved['phase']
-    return {'phase':phase, 'message':PARK_MESSAGES[phase], 'viewer':bool(target['viewer'])}
+    result = {'phase':phase, 'message':PARK_MESSAGES[phase], 'viewer':bool(target['viewer'])}
+    hint = _park_hint
+    if phase == 'waiting' and hint and hint[:2] == (root, target) and 0 <= time.monotonic() - hint[2] < 12:
+        manual = hint[3] in ('park_offroad','park_standalone')
+        result.update(reason=hint[3], manual_available=manual, message=hint[4])
+    return result
 
 
 @contextmanager
@@ -974,7 +1058,8 @@ def park_tick(root):
         durable(path,{**target,'phase':phase,'at':time.monotonic()})
     try:
         park_sample()
-    except UpdateBlocked:
+    except UpdateBlocked as error:
+        park_blocker(root,target,error)
         return
     with update_lock(root):
         if target != park_target(root) or park_status(root,target)['phase'] in ('requested','failed'):
@@ -1022,8 +1107,9 @@ def park_tick(root):
                         subprocess.run(['systemctl','reboot'],check=True,timeout=15,capture_output=True)
                     except (OSError,subprocess.SubprocessError):
                         record('failed')
-        except UpdateBlocked:
+        except UpdateBlocked as error:
             record('waiting')
+            park_blocker(root,target,error)
         except BlockingIOError:
             if park_status(root,target)['phase'] != 'usb':
                 record('usb')
@@ -1482,8 +1568,23 @@ def boot_activate(root):
         queued = None
         try:
             queued = pending_install(root)
-            if not queued or not queued.get('boot_id') or queued['boot_id'] == boot_id():
+            if not queued or queued.get('boot_id') == boot_id():
                 return
+            if 'boot_id' not in queued:
+                # mobile13 wrote a verified inactive folder for manual installs
+                # but no boot reservation. A bootstrap can adopt it, never an
+                # automatic download, an unbuilt model or a worker restart.
+                if not queued['manual'] or not folder(root,queued['version']).is_dir():
+                    return
+                boot_guard(root)
+                envelope = cached_update(root, queued['version'], pinned=queued['channel'])
+                if envelope is None:
+                    raise ValueError('Legacy download failed integrity check')
+                body = envelope['body']
+                if body.get('changes_models') and not perception_helper(root).installed(root, body['perception']):
+                    return
+                queued = dict(queued, manifest_sha256=digest(canonical(envelope)),
+                              boot_id=None, request_id=uuid.uuid4().hex)
             if not queued['manual'] and not automatic_enabled(root):
                 return
             boot_guard(root)
@@ -1752,6 +1853,12 @@ def status(root):
         phase = 'waiting_reboot' if ready else 'waiting_vehicle'
         message = ('자동 적용 보류 · 자동 업데이트를 켜거나 수동 설치를 선택하세요.' if paused else
                    PARK_WAIT if ready else '다운로드 완료 · 설치 준비 대기')
+        park = result.get('park_reboot')
+        if ready and not paused and park:
+            if park.get('manual_available'):
+                message = '다음 부팅 때 적용됩니다. 지금 적용하려면 젯슨을 직접 재부팅하세요.'
+            elif park['phase'] != 'waiting' or park.get('reason'):
+                message = park['message']
         result['queued'] = {'version':queued['version'], 'manual':queued['manual'], 'paused':paused, 'installed':ready}
         if not result['updating']:
             result['operation'] = {'action':'update','state':phase,'error':message,'time':queued['time']}

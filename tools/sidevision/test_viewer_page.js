@@ -192,7 +192,12 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  update.deferred_install_supported=true;update.available=true;await run('updateStatus()');
  assert.match(e('applyUpdate').textContent,/수동 업데이트/);assert.match(e('maintenanceRule').textContent,/P단/);
  update.queued={manual:true,version:'v2'};update.operation={action:'update',state:'waiting_vehicle',time:105,error:'주차 대기'};
- await run('updateStatus()');assert.match(e('updateTitle').textContent,/파일 설치 완료.*자동 전환 대기/);
+ await run('updateStatus()');assert.match(e('updateTitle').textContent,/파일 설치 완료.*예약 전/);
+ assert(!e('repairManager').hidden);assert.match(e('maintenanceRule').textContent,/설정 업데이트/);
+ const n=requests.length;context.confirm=()=>false;await e('repairManager').listeners.click();assert.equal(requests.length,n);
+ context.confirm=()=>true;await e('repairManager').listeners.click();assert.deepEqual(requests.pop(),{url:'/api/setup',data:{action:'install'}});
+ setup.manager_update_required=false;await run('setupStatus()');await run('updateStatus()');assert(e('repairManager').hidden);
+ record('a queued legacy folder is not a boot reservation, signed manager setup needs confirmation');
  assert(e('applyUpdate').hidden);assert.match(e('updateDetail').textContent,/v2/);
  update.queued={paused:true,manual:false,version:'v2'};await run('updateStatus()');
  assert(!e('applyUpdate').hidden);assert.match(e('updateTitle').textContent,/일시 정지/);
@@ -203,6 +208,18 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  update.park_reboot_supported=true;update.park_reboot={phase:'waiting',message:'주행보조 해제 대기',viewer:false};
  await run('updateStatus()');assert.match(e('updateTitle').textContent,/설치 완료.*P단/);assert.match(e('maintenanceRule').textContent,/5초/);
  assert.match(e('updateDetail').textContent,/v1.*v2/);assert.equal(e('updateNotice').textContent,'P단 대기');
+ update.manager_version='2026.12.15.mobile17';
+ update.park_reboot={phase:'waiting',reason:'park_offroad',message:'콤마 오프로드',manual_available:true};
+ await run('updateStatus()');assert.match(e('managerDetail').textContent,/mobile17.*예약됨/);
+ assert.match(e('updateTitle').textContent,/재부팅 후 적용/);assert(!e('rebootUpdate').hidden&&!e('rebootUpdate').disabled);
+ assert.match(e('updateDetail').textContent,/오프로드/);assert(!e('updateTitle').textContent.includes('P단'));
+ context.confirm=()=>false;await e('rebootUpdate').listeners.click();assert.equal(requests.length,n);
+ context.confirm=()=>true;await e('rebootUpdate').listeners.click();assert.deepEqual(requests.pop(),{url:'/api/setup',data:{action:'reboot'}});
+ setup.boot_id='boot-c';await run('setupStatus()');
+ update.park_reboot={phase:'waiting',reason:'assistance_engaged',message:'조향 제어 작동 중',manual_available:false};
+ await run('updateStatus()');assert(e('rebootUpdate').hidden);assert.match(e('updateDetail').textContent,/조향/);
+ record('offroad shows a confirmed manual path, assistance blocks it');
+ update.park_reboot={phase:'waiting',message:'주행보조 해제 대기',viewer:false};
  const slot=update.queued;delete update.queued;update.park_reboot.viewer=true;
  await run('updateStatus()');assert.match(e('updateTitle').textContent,/안드로이드.*P단/);
  for(const [phase,label] of [['notice','재부팅 예정'],['usb','백업 대기'],['failed','재부팅 보류']]){
