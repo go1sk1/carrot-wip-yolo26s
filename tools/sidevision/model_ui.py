@@ -5,6 +5,7 @@ from pathlib import Path
 
 from aiohttp import web
 from . import cooperative, model_switch as bridge, resident_inference as worker
+from .driving_models import MODELS
 from .gpu_schedule import MODE, EXTERNAL_MODE, DedicatedVision
 
 
@@ -26,6 +27,11 @@ def vision_status(root):
             'revision':reply.get('runtime_revision')}
 
 
+def model_name(key):
+    # The USB bridge has checked both IDs and verified the effective external model's hash.
+    return '콤마 내장' if key == 'comma-internal' else MODELS[key][0]
+
+
 def add_routes(app, root):
     async def status(request):
         current, vision = await asyncio.gather(asyncio.to_thread(bridge.request),
@@ -40,7 +46,9 @@ def add_routes(app, root):
         paired = (isinstance(link, dict) and link.get('fresh') is True and ready
                   and vision.get('jetson_connected') is True)
         return web.json_response({'ok':True, 'mode':current['mode'], 'read_only':True, 'paired':paired,
-                                  'effective_name':current.get('effective_name'), 'reboot_required':current.get('reboot_required',False),
+                                  'effective_name':model_name(current['effective']),
+                                  'selected_name':model_name(current['selected']),
+                                  'reboot_required':current.get('reboot_required',False),
                                   'external_active':external and link.get('active') is True and link.get('fresh') is True,
                                   'local_running':current['local_running'], 'vehicle_mode':current.get('vehicle_mode'),
                                   **vision}, headers={'Cache-Control':'no-store'})

@@ -95,6 +95,31 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(data['jetson_prepared'])
                 self.assertFalse(data['local_running'])
 
+    async def test_header_names_distinguish_saved_choice_from_current_boot_without_frames(self):
+        names = {'comma-internal':'콤마 내장', **{k:v[0] for k,v in switch.MODELS.items()}}
+        for current, selected in [('comma-internal','comma-internal'), ('comma-internal','n16'),
+                                  ('n16','comma-internal'), ('n16','light-speed-2'),
+                                  *((k,k) for k in switch.MODELS)]:
+            with self.subTest(current=current, selected=selected):
+                value={**status(), 'effective':current, 'selected':selected, 'local_running':False,
+                       'mode':switch.MODE if current=='comma-internal' else switch.EXTERNAL_MODE,
+                       'reboot_required':current!=selected, 'jetlink':{}, 'selected_name':'untrusted'}
+                if current in switch.MODELS:
+                    value['sha256']=switch.MODELS[current][1]
+                opener=Mock()
+                opener.open.side_effect=lambda req, timeout:Response(json.dumps({
+                    **value, 'nonce':req.full_url.split('nonce=')[-1]}).encode())
+                with patch.object(switch.urllib.request,'build_opener',return_value=opener), \
+                        patch.object(model_ui,'vision_status',return_value={}):
+                    reply=await self.client.get('/api/driving-model')
+                    self.assertEqual(reply.status,200)
+                    self.assertEqual(reply.headers['Cache-Control'],'no-store')
+                    data=await reply.json()
+                self.assertFalse(data['paired'])
+                self.assertEqual(data['effective_name'],names[current])
+                self.assertEqual(data['selected_name'],names[selected])
+                self.assertEqual(data['reboot_required'],current!=selected)
+
     async def test_disconnection_never_reuses_ready_status(self):
         with patch.object(switch,'request',side_effect=ValueError('offline')):
             reply=await self.client.get('/api/driving-model')
