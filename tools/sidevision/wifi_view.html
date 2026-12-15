@@ -25,6 +25,29 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 #updateButtons button{flex:1 1 0;min-width:0;margin:0;padding:8px 3px;word-break:keep-all;overflow-wrap:anywhere;font-size:clamp(13px,3.6vw,16px)}
 #managerResult{color:#9ce7c1;margin:8px 0}
 .panel{padding:14px;border:1px solid #344c59;border-radius:10px;margin:0 0 14px}.panel p{line-height:1.55;overflow-wrap:anywhere}.panel button{margin:3px 4px 3px 0}.panel strong{font-size:17px}
+#drivingModelPanel p{margin:6px 0 10px}
+#drivingModelSummary{color:#a7f0c5;font-size:15px;font-weight:600}
+#drivingModelPanel label,#drivingModelPanel .note{font-size:14px;color:#b6cdd9}
+.modelControls{display:flex;flex-wrap:wrap;gap:8px;margin:5px 0 10px}
+#drivingModelSelect{flex:2 1 185px;min-width:0;max-width:100%;min-height:46px;border:1px solid #547282;border-radius:9px;background:#0b141b;color:#eef7fa;font:inherit;padding:8px}
+#saveDrivingModel{flex:1 1 126px;min-height:46px;margin:0;background:#8fe2be;color:#09291d;font-weight:650;white-space:nowrap}
+#saveDrivingModel:disabled{background:#263a47;color:#adc3cf;opacity:1;cursor:default}
+#drivingModelAction{font-size:14px;color:#ffd184}
+#drivingModelAction:empty{display:none}
+#drivingModelAction[data-saved="true"]{color:#a7f0c5}
+#drivingModelPanel #drivingModelStatus{border-top:1px solid #334a57;padding-top:8px;margin-bottom:0;font-size:13px}
+@media(max-width:420px),(max-height:340px){
+ #management .sheet>header{padding:5px 8px;gap:5px}
+ #management #settingsHeading{font-size:15px;white-space:nowrap}
+ #management #carrotSettingsButtons{flex-wrap:nowrap;gap:4px}
+ #management .sheet>header button{padding:5px 7px;font-size:14px;white-space:nowrap}
+ #drivingModelPanel{padding:10px}
+ #drivingModelPanel p{margin:4px 0 6px}
+ #drivingModelSummary{font-size:14px}
+ .modelControls{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;margin-bottom:6px}
+ #drivingModelSelect,#saveDrivingModel{padding:6px;font-size:14px;min-height:44px}
+ #drivingModelSelect{width:100%}
+}
 #updateActionStatus{padding:10px;border-left:3px solid #81e4bc;background:#1a2a33;white-space:pre-wrap}#updateActionStatus[data-state="failed"]{border-color:#e8b97d;color:#f2d8b1}
 #updateMeter{display:block;width:100%;height:14px;accent-color:#81e4bc;margin:12px 0}#updateTimes{display:flex;gap:8px 16px;flex-wrap:wrap;color:#bed0da;font-size:14px}#progressNote{font-size:13px;color:#aabdc8;margin-bottom:0}#progressPercent{white-space:nowrap}
 #detail{color:#c4d5df}#objects{display:flex;gap:6px;flex-wrap:wrap;padding:0;list-style:none}#objects li{padding:5px 8px;background:#243844;border-radius:6px;font-size:14px}#decision{font-size:13px;line-height:1.6;color:#aabfcf;overflow-wrap:anywhere}
@@ -98,6 +121,8 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 /* Keep the installed program visible, including narrow and fullscreen layouts. */
 #viewerShell #toolbar h1{display:flex!important;flex-wrap:wrap;align-items:baseline;gap:2px 8px;min-width:0}
 #toolbar h1 small{font:normal 11px/1.4 system-ui,sans-serif;color:#abc3d0;white-space:nowrap}
+#toolbar #drivingModelHeader{cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+#toolbar #drivingModelHeader:focus-visible{outline:2px solid #81e4bc}
 #toolbar #drivingModelHeader[data-confirmed="true"]{color:#a7f0c5;font-weight:600}
 #toolbar #nextDrivingModel{color:#ffd184}
 #viewerHeaderVersions #drivingModelHeader,#viewerHeaderVersions #nextDrivingModel{margin-left:9px;padding-left:9px;border-left:1px solid #536b7a}
@@ -205,7 +230,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 </style></head>
 <body><main id="viewerShell">
 <header id="toolbar"><h1>캐롯젯슨뷰어 <small id="jetsonHeaderVersion" title="현재 실행 중인 젯슨 프로그램"></small>
-<small id="drivingModelHeader" title="이번 부팅에 적용된 주행모델">주행모델 확인 중</small>
+<small id="drivingModelHeader" role="button" tabindex="0" aria-haspopup="dialog" aria-controls="management" title="주행 모델 선택 열기">주행모델 확인 중</small>
 <small id="nextDrivingModel" title="다음 부팅에 적용할 주행모델" hidden></small></h1><nav aria-label="화면 조작"><button id="fullscreen" type="button" aria-pressed="false">전체 화면</button><button id="openSettings" type="button" aria-controls="management" aria-expanded="false">설정<span id="updateNotice" hidden>새 버전</span></button></nav></header>
 <section id="appliedPanel" class="appliedPanel" aria-label="YOLO 실제 제어 목표 반영량"><strong id="appliedState">YOLO 실제 반영 데이터 대기</strong><div id="appliedInput">촬영 → 콤마 수신 지연: 측정 대기</div><div class="appliedGrid"><div id="appliedLateral">조향: 확인 대기</div><div id="appliedLongitudinal">감속: 확인 대기</div></div><div id="appliedTotals">세션 개입 시간: 확인 대기</div><div id="appliedResponse">실측 차량 반응: 수신 대기</div><small>보정 전후 제어 목표의 차이입니다. 실측 차량 반응에는 기존 모델과 운전자·차량의 영향도 포함됩니다.</small>
 <aside id="signalPanel" aria-label="신호등 인식 후보">
@@ -227,12 +252,21 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 <div id="empty"><strong id="emptyTitle">젯슨 연결 중</strong><span id="emptyDetail">카메라 영상을 기다리고 있습니다.</span></div><div id="holdNotice" role="status" hidden></div></section>
 <div id="statusBar"><span><span id="state" role="status">연결 중</span><span id="simulation"></span></span><span id="timing"></span><span id="hardware">젯슨 --°C · CPU --% · GPU --% · RAM --</span><span id="commaHardware" data-stale="true">콤마 상태 대기 중</span><strong id="usbBackup" role="status" aria-live="polite" hidden>USB 백업 진행중</strong></div>
 <div id="management" hidden><section class="sheet" role="dialog" aria-modal="true" aria-labelledby="settingsHeading"><header><h2 id="settingsHeading">설정 · 업데이트</h2><button id="closeSettings" type="button">영상으로</button></header><div class="sheetContent"><section id="storageNotice" class="panel" role="status" hidden style="border-color:#c8a45e;background:#312918"><strong id="storageNoticeTitle">기록 저장 공간 알림</strong><p id="storageNoticeDetail"></p></section>
+<section id="drivingModelPanel" class="panel" aria-labelledby="drivingModelTitle">
+ <strong id="drivingModelTitle">주행 모델 · YOLO 결합</strong>
+ <p id="drivingModelSummary">현재 모델 확인 중</p>
+ <label for="drivingModelSelect">다음 부팅에 사용할 모델</label>
+ <div class="modelControls">
+  <select id="drivingModelSelect" disabled aria-describedby="drivingModelRule"><option value="">콤마 연결 확인 중</option></select>
+  <button id="saveDrivingModel" type="button" disabled>모델 선택 저장</button>
+ </div>
+ <p id="drivingModelAction" role="status"></p>
+ <p id="drivingModelRule" class="note">정차 후 주행보조를 해제하고 저장하세요. 시동을 끈 뒤 콤마와 젯슨을 모두 재부팅하면 적용됩니다.</p>
+ <p id="drivingModelStatus" class="note">분산 처리 상태 확인 중</p>
+</section>
 <section id="carrotWebPanel" class="panel" aria-label="당근웹"><strong>당근웹</strong><p id="carrotWebActions"><button id="openCarrotWeb" type="button">당근웹 자동 검색 · 열기</button><button id="commaGitPull" type="button">콤마 깃풀</button></p><p class="note" id="commaGitState" role="status" aria-live="polite">현재 브랜치의 새 커밋을 확인합니다.</p><p id="carrotWebHint" class="note">휴대폰과 같은 Wi-Fi·핫스팟에서 콤마 IP를 자동 검색해 당근웹(7000 포트)을 엽니다.</p></section>
 <section id="updates" class="panel" aria-label="뷰어·누적학습 업데이트"><strong id="updateTitle">업데이트 상태 확인 중</strong><p id="updateDetail" role="status"></p><p id="managerDetail" class="note" hidden></p><p id="perceptionUpdateDetail" role="status">객체인식 규칙·누적학습 업데이트 지원 확인 중</p><p id="updateActionStatus" role="status" hidden></p><p id="maintenanceRule" class="note">업데이트 관리자의 정차 기준을 확인합니다.</p><button id="rebootUpdate" type="button" hidden disabled>젯슨 재부팅 후 적용</button><p id="updatePowerStatus" role="status" hidden></p><div id="updateButtons"><button id="checkUpdate" type="button">새 버전 확인</button><button id="repairManager" type="button">설정 업데이트</button><button id="rollbackUpdate" type="button" hidden>이전 버전 복구</button></div><p id="managerResult" role="status" hidden></p><button id="applyUpdate" type="button" hidden>정차 후 업데이트</button><button id="finishUpdate" type="button" hidden>필수 작업 다시 시도</button></section>
 <section id="updateProgress" class="panel" hidden aria-live="polite"><strong id="progressLabel">작업 준비 중</strong><span id="progressPercent"></span><progress id="updateMeter" max="100" value="0" aria-label="전체 작업 진행률"></progress><div id="updateTimes"><span id="progressElapsed"></span><span id="progressTotal"></span><span id="progressRemaining"></span></div><p id="progressNote"></p></section>
-<section id="drivingModelPanel" class="panel" aria-label="분산 처리"><strong>분산 처리</strong>
-<p id="drivingModelStatus" role="status">콤마와 젯슨 연결 확인 중</p>
-<p class="note">기본 설정에서는 콤마가 주행 모델을, 젯슨이 YOLO26s와 YOLOP를 실행합니다. 당근웹에서 외부 모델을 선택하면 젯슨이 주행 모델을 우선 처리합니다. 보조 기능의 적용 여부는 아래에서 확인하세요.</p></section>
 <section id="trackPanel" class="panel" aria-label="트랙 주행 보조"><strong>트랙 주행 보조</strong><p id="trackStatus" role="status">콤마 연결 상태 확인 중</p><label class="option"><input type="checkbox" id="trackAutomatic" disabled>자동 연결·트랙 세션 시작</label><p id="trackAutoStatus" role="status" class="note">자동 연결·시작 설정 확인 중</p>
  <div class="driverTurnOption">
   <label class="option"><input type="checkbox" id="driverTurn" checked disabled aria-describedby="driverTurnHelp driverTurnStatus">사거리 좌·우회전 보정</label>
@@ -587,7 +621,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.15.18';
+const UI_VERSION='2026.12.15.20';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -1422,23 +1456,105 @@ function showDrivingModel(model){
  setText('nextDrivingModel',next?'재부팅 후 '+next:'');
  $('nextDrivingModel').hidden=!next;
 }
-let modelRequestBusy=false;
+const modelSelect=$('drivingModelSelect'),modelSave=$('saveDrivingModel');
+let modelState=null,modelRequestBusy=false,modelSaving=false,modelEpoch=0;
+function modelMessage(text,saved=false){
+ setText('drivingModelAction',text);
+ $('drivingModelAction').dataset.saved=String(saved);
+}
+function modelControls(){
+ const enabled=!modelSaving&&modelState?.read_only===false&&Boolean(modelState.selection_revision);
+ modelSelect.disabled=!enabled;
+ modelSave.disabled=!enabled||!modelSelect.value||modelSelect.value===modelState.selected;
+}
+function renderModelPicker(d){
+ const previous=modelState;
+ modelState=d;
+ if(!d){
+  modelMessage('콤마 USB 연결을 확인하세요.');
+  setText('drivingModelSummary','현재 모델 확인 불가');
+  if(modelSelect.dataset.options){
+   const option=document.createElement('option');
+   option.value='';option.textContent='콤마 연결 확인 중';
+   modelSelect.replaceChildren(option);
+   delete modelSelect.dataset.options;
+  }
+  modelSelect.value='';
+  modelControls();
+  return;
+ }
+ const options=JSON.stringify(d.models);
+ if(options!==modelSelect.dataset.options){
+  modelSelect.replaceChildren(...d.models.map(m=>{
+   const option=document.createElement('option');
+   option.value=m.id;option.textContent=m.name;
+   return option;
+  }));
+  modelSelect.dataset.options=options;
+ }
+ // Preserve an unsaved selection during polling, never across a boot or an external edit.
+ const changed=previous?.selection_revision!==d.selection_revision;
+ if(!previous||changed||d.read_only||!modelSelect.value)modelSelect.value=d.selected;
+ setText('drivingModelSummary','현재 '+d.effective_name+(d.reboot_required?'  →  재부팅 후 '+d.selected_name:''));
+ if(d.read_only)modelMessage(d.reason||'정차 후 주행보조를 해제하세요.');
+ else if(!previous||changed||previous.read_only)modelMessage('');
+ modelControls();
+}
 async function drivingModelStatus(){
- if(modelRequestBusy)return;
+ if(modelRequestBusy||modelSaving)return;
+ const epoch=modelEpoch;
  modelRequestBusy=true;
  try{
   const r=await fetch('/api/driving-model',{cache:'no-store',signal:AbortSignal.timeout(4500)}),d=await r.json();
-  if(!r.ok||d.ok!==true||!['comma-local-yolo-v1','jetson-driving-v1'].includes(d.mode)||d.read_only!==true||!d.effective_name)throw Error(d.error||'콤마와 젯슨 업데이트를 확인하세요.');
+  if(epoch!==modelEpoch)return;
+  if(!r.ok||d.ok!==true||!['comma-local-yolo-v1','jetson-driving-v1'].includes(d.mode)||!d.effective_name||!Array.isArray(d.models))throw Error(d.error||'콤마와 젯슨 업데이트를 확인하세요.');
   showDrivingModel(d);
+  renderModelPicker(d);
   const local=d.local_running===true?'실행 중':d.vehicle_mode==='offroad'?'정차 대기':'출력 대기';
   const yolo=d.jetson_prepared===true?'준비 완료':'준비 확인 필요';
   const driving=d.mode==='jetson-driving-v1'?'젯슨 '+d.effective_name+' '+(d.external_active?'실행 중':d.local_running?'대기 · 콤마 내장 실행 중':'대기'):'콤마 주행 모델 '+local;
   $('drivingModelStatus').textContent=driving+' · 젯슨 YOLO '+yolo+' · USB '+(d.paired===true?'연결됨':'연결 대기')+(d.reboot_required?' · 모델 변경 예약됨':'');
  }catch(e){
+  if(epoch!==modelEpoch)return;
   showDrivingModel(null);
+  renderModelPicker(null);
   $('drivingModelStatus').textContent='분산 처리 상태 미확인 · '+(e.message||'USB 연결을 확인하세요.');
- }finally{modelRequestBusy=false}
+ }finally{if(epoch===modelEpoch)modelRequestBusy=false}
 }
+async function saveDrivingModel(){
+ if(modelSave.disabled||modelSaving||!modelState)return;
+ const key=modelSelect.value,expected=modelState.selection_revision;
+ ++modelEpoch;modelRequestBusy=false;modelSaving=true;
+ modelControls();modelMessage('저장 결과 확인 중…');
+ let error='';
+ try{
+  const r=await fetch('/api/driving-model',{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({action:'select',model:key,expected}),signal:AbortSignal.timeout(7500)});
+  const d=await r.json();
+  if(!r.ok||d.ok!==true||d.selected!==key||!d.selection_revision||!Array.isArray(d.models))throw Error(d.error||'저장 결과를 확인할 수 없습니다.');
+  showDrivingModel({...modelState,...d});
+  renderModelPicker(d);
+  modelMessage(d.reboot_required?d.selected_name+' 선택을 저장했습니다.':'현재 모델을 유지합니다. 변경 예약을 취소했습니다.',true);
+ }catch(e){
+  error=e.message||'저장 결과를 확인할 수 없습니다.';
+  modelSelect.value=modelState.selected;
+ }finally{
+  modelSaving=false;
+  await drivingModelStatus();
+  if(error&&modelState&&!modelState.read_only)modelMessage(error);
+ }
+}
+function openModelPicker(){
+ $('openSettings').click();
+ const panel=$('drivingModelPanel'),sheet=panel.parentElement;
+ sheet.scrollTop+=panel.getBoundingClientRect().top-sheet.getBoundingClientRect().top-8;
+}
+$('drivingModelHeader').addEventListener('click',openModelPicker);
+$('drivingModelHeader').addEventListener('keydown',event=>{
+ if(event.key==='Enter'||event.key===' '){event.preventDefault();openModelPicker()}
+});
+modelSelect.addEventListener('change',()=>{modelMessage('');modelControls()});
+modelSave.addEventListener('click',saveDrivingModel);
 setInterval(drivingModelStatus,4000);drivingModelStatus();
 setInterval(updateStatus,3000);updateStatus();
 async function setupStatus(){

@@ -1,6 +1,8 @@
-"""Bounded private-USB model requests; no shell, arbitrary host or hot swaps."""
+"""Fixed private USB endpoints for status and the Carrot Web next-boot choice."""
+import hashlib
 import json
 from pathlib import Path
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -10,8 +12,14 @@ from .gpu_schedule import MODE, EXTERNAL_MODE
 from .driving_models import MODELS, identity
 
 URL = 'http://192.168.60.1:7000/api/sidevision/model'
+LIBRARY = 'http://192.168.60.1:7000/api/egpu/model'
 PROTOCOL = 'sidevision-driving-model-v1'
 HOST = Path('/opt/carrot-jetlink')
+LOCAL = 'comma-internal'
+CHOICES = (LOCAL, *MODELS)
+CHANGED = '모델 선택 또는 콤마 부팅 상태가 바뀌었습니다. 다시 확인하세요.'
+INCOMPATIBLE = '콤마와 젯슨의 주행 모델 목록이 다릅니다. 업데이트를 확인하세요.'
+_SAVE = threading.Lock()
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -19,36 +27,106 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def request():
-    nonce = uuid.uuid4().hex
-    req = urllib.request.Request(URL + '?nonce='+nonce, headers={'Cache-Control': 'no-cache'})
+def _exchange(url, data=None):
+    req = urllib.request.Request(url, data=data, headers={'Cache-Control': 'no-cache'})
+    if data is not None:
+        req.add_header('Content-Type', 'application/json')
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     started = time.monotonic()
     try:
         try:
             response = opener.open(req, timeout=1.5)
         except urllib.error.HTTPError as error:
-            if error.code == 404:
-                raise ValueError('콤마 분산 처리 버전을 확인하세요.') from error
-            response = error
+            with error:
+                if error.code == 404:
+                    raise ValueError('콤마 분산 처리 버전을 확인하세요.') from error
+                if error.code == 409 and data is not None:
+                    reason = json.loads(error.read(16385))
+                    if isinstance(reason, dict) and isinstance(reason.get('error'), str):
+                        raise ValueError(reason['error'][:160]) from error
+                raise ValueError('콤마가 요청을 거절했습니다.') from error
         with response:
             raw = response.read(16385)
         if len(raw) > 16384 or time.monotonic()-started >= 1:
             raise ValueError('콤마의 응답이 지연됐습니다. 차량 상태를 다시 확인하세요.')
         value = json.loads(raw)
-        if not isinstance(value, dict) or value.get('protocol') != PROTOCOL or value.get('nonce') != nonce:
+        if not isinstance(value, dict) or value.get('ok') is not True:
             raise ValueError('콤마 응답을 확인할 수 없습니다.')
-        if value.get('ok') is not True:
-            raise ValueError(value.get('error', '콤마가 요청을 거절했습니다.'))
-        effective, pending = value.get('effective'), value.get('selected')
-        if (value.get('read_only') is not True or type(value.get('local_running')) is not bool
-                or not isinstance(pending, str) or pending not in (*MODELS, 'comma-internal')
-                or not isinstance(effective, str) or effective not in (*MODELS, 'comma-internal')
-                or value.get('reboot_required', False) is not (pending != effective)
-                or value.get('mode') != (MODE if effective == 'comma-internal' else EXTERNAL_MODE)):
-            raise ValueError('콤마 분산 처리 버전을 확인하세요.')
-        if effective != 'comma-internal':
-            value['effective_name'] = identity(effective, value.get('sha256'))['name']
         return value
+    except (json.JSONDecodeError, UnicodeError) as error:
+        raise ValueError('콤마 응답을 확인할 수 없습니다.') from error
     except (urllib.error.URLError, TimeoutError, OSError) as error:
         raise ValueError('콤마 USB 연결을 확인하세요.') from error
+
+
+def request():
+    nonce = uuid.uuid4().hex
+    value = _exchange(URL + '?nonce='+nonce)
+    if value.get('protocol') != PROTOCOL or value.get('nonce') != nonce:
+        raise ValueError('콤마 응답을 확인할 수 없습니다.')
+    effective, pending = value.get('effective'), value.get('selected')
+    if (value.get('read_only') is not True or type(value.get('local_running')) is not bool
+            or pending not in CHOICES or effective not in CHOICES
+            or value.get('reboot_required', False) is not (pending != effective)
+            or value.get('mode') != (MODE if effective == LOCAL else EXTERNAL_MODE)):
+        raise ValueError('콤마 분산 처리 버전을 확인하세요.')
+    if effective != LOCAL:
+        value['effective_name'] = identity(effective, value.get('sha256'))['name']
+    return value
+
+
+def revision(status):
+    # Bind the displayed choice to this boot without exposing the boot identifier.
+    boot = status.get('boot_id')
+    if not isinstance(boot, str) or not boot or len(boot) > 64:
+        return None
+    return hashlib.sha256(json.dumps([boot, status['effective'], status['selected']]).encode()).hexdigest()
+
+
+def eligible(status):
+    return (status.get('eligible') is True and status.get('vehicle_mode') in ('offroad', 'stationary_disengaged')
+            and revision(status) is not None)
+
+
+def _check_library(response, current, key, expected):
+    library = response.get('library')
+    if not isinstance(library, dict) or library.get('read_only') is not False or not isinstance(library.get('models'), list):
+        raise ValueError(INCOMPATIBLE)
+    if (library.get('selected') != expected or library.get('effective') != current['effective']
+            or library.get('mode') != current['mode'] or library.get('sha256') != current.get('sha256')
+            or library.get('reboot_required') is not (expected != current['effective'])):
+        raise ValueError(CHANGED)
+    entries = [m for m in library['models'] if isinstance(m, dict) and m.get('id') == key]
+    if len(entries) != 1:
+        raise ValueError(INCOMPATIBLE)
+    entry = entries[0]
+    if key == LOCAL:
+        if entry.get('internal') is not True:
+            raise ValueError(INCOMPATIBLE)
+    elif entry.get('jetson_only') is not True or entry.get('jetson_sha256') != MODELS[key][1]:
+        raise ValueError(INCOMPATIBLE)
+
+
+def save(key, expected):
+    """Save through Carrot Web's guarded selector. Never switch or reboot a running device."""
+    if key not in CHOICES or not isinstance(expected, str) or len(expected) != 64:
+        raise ValueError('지원하지 않는 모델 선택입니다.')
+    if not _SAVE.acquire(blocking=False):
+        raise ValueError('다른 모델 선택을 저장하고 있습니다.')
+    try:
+        current = request()
+        if revision(current) != expected or current['selected'] == key:
+            raise ValueError(CHANGED)
+        if not eligible(current):
+            raise ValueError(current.get('reason') or '정차 후 주행보조를 해제하세요.')
+        _check_library(_exchange(LIBRARY), current, key, current['selected'])
+        # select_guarded on comma rechecks fresh vehicle state under the catalog lock.
+        data = json.dumps({'action': 'select', 'model': key}).encode()
+        saved = _exchange(LIBRARY+'/library', data)
+        _check_library(saved, current, key, key)
+        after = request()
+        if revision(after) != revision({**current, 'selected': key}):
+            raise ValueError(CHANGED)
+        return after
+    finally:
+        _SAVE.release()

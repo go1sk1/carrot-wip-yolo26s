@@ -7,8 +7,10 @@ for(const [,id] of html.matchAll(/id="([^"]+)"/g)){
   classList:{toggle(){},contains(){return false}},addEventListener(k,f){this.listeners[k]=f},setAttribute(){},getContext(){return paint},
   replaceChildren(...children){this.children=children},focus(){},querySelectorAll(){return[]},getClientRects(){return[{}]}});
 }
-let offline=false,confirm=true;
-let model={ok:true,mode:'comma-local-yolo-v1',effective_name:'콤마 내장',selected_name:'콤마 내장',read_only:true,local_running:false,vehicle_mode:'offroad',jetson_prepared:true,paired:true};
+let offline=false,confirm=true,reject=false;
+const models=Object.entries({'comma-internal':'콤마 내장','cd210-research':'CD210',n16:'N16 Nav',
+ 'flip-flop':'Flip Flop','light-speed':'Light speed','light-speed-2':'Light speed 2'}).map(([id,name])=>({id,name}));
+let model={ok:true,models,mode:'comma-local-yolo-v1',effective_name:'콤마 내장',selected_name:'콤마 내장',read_only:true,local_running:false,vehicle_mode:'offroad',jetson_prepared:true,paired:true};
 const ctx={document:{getElementById:id=>{assert(elements.has(id),id);return elements.get(id)},createElement:()=>({}),addEventListener(){}},
  performance:{now:()=>100},AbortController,AbortSignal,URL,Image:class{async decode(){}},console,
  location:{href:'http://192.168.55.55:8787/',hash:'',replace(){},assign(){}},history:{},
@@ -18,7 +20,14 @@ const ctx={document:{getElementById:id=>{assert(elements.has(id),id);return elem
  fetch:async(url,options={})=>{
   if(url.startsWith('/api/frame'))return new Promise(()=>{});
   if(offline)throw Error('USB 연결 끊김');
-  if(options.method==='POST')posts.push(url);
+  if(options.method==='POST'){
+   assert.equal(url,'/api/driving-model');
+   const body=JSON.parse(options.body);posts.push(body);
+   assert.equal(body.expected,model.selection_revision);
+   if(reject)return{ok:false,json:async()=>({ok:false,error:'정차 필요'})};
+   Object.assign(model,{selected:body.model,selected_name:models.find(m=>m.id===body.model).name,
+    selection_revision:model.selection_revision+'x',reboot_required:body.model!==model.effective});
+  }
   const data=url==='/api/driving-model'?model:url==='/api/update'?{installed:version,available:false}:{};
   return{ok:true,json:async()=>({...data})};
  }};
@@ -35,7 +44,7 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id);
  }
  header('콤마 내장');
  assert.match(status(),/정차 대기.*준비 완료.*연결됨/);
- assert(!elements.has('drivingModelSelect')&&!elements.has('applyDrivingModel'));
+ assert(e('drivingModelSelect').disabled&&e('saveDrivingModel').disabled&&!elements.has('applyDrivingModel'));
  model.local_running=true;model.paired=false;
  await run('drivingModelStatus()');assert.match(status(),/실행 중.*연결 대기/);
  model.selected_name='N16 Nav';model.reboot_required=true;
@@ -56,5 +65,45 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id);
  header('확인 불가');
  offline=true;await run('drivingModelStatus()');assert.match(status(),/미확인.*USB 연결 끊김/);
  assert.deepEqual(posts,[]);
- console.log(JSON.stringify({passed:true,cases:11,real_device:false}));
+ offline=false;
+ Object.assign(model,{mode:'comma-local-yolo-v1',effective:'comma-internal',effective_name:'콤마 내장',
+  selected:'comma-internal',selected_name:'콤마 내장',selection_revision:'a',read_only:false,reboot_required:false});
+ const select=e('drivingModelSelect'),save=e('saveDrivingModel'),action=e('drivingModelAction');
+ const choose=key=>{select.value=key;select.listeners.change()};
+ const update=()=>run('drivingModelStatus()');
+ await update();
+ assert.equal(select.children.length,6);
+ assert.equal(select.value,'comma-internal');assert(!select.disabled&&save.disabled);
+ choose('n16');await update();assert.equal(select.value,'n16');assert(!save.disabled);
+ assert.deepEqual(posts,[]);
+ const baseFetch=ctx.fetch;let release;
+ ctx.fetch=async(url,opts={})=>{
+  if(url!=='/api/driving-model'||opts.method==='POST')return baseFetch(url,opts);
+  const old={...model};
+  return new Promise(resolve=>{release=()=>resolve({ok:true,json:async()=>old})});
+ };
+ const poll=update();
+ ctx.fetch=baseFetch;
+ const first=save.listeners.click();assert(save.disabled&&select.disabled);
+ await save.listeners.click();await first;release();await poll;
+ assert.deepEqual(posts,[{action:'select',model:'n16',expected:'a'}]);
+ assert.equal(select.value,'n16');assert(save.disabled);header('콤마 내장','N16 Nav');
+ assert.match(action.textContent,/저장했습니다/);
+ choose('flip-flop');model.read_only=true;model.reason='주행보조를 해제하세요.';
+ await update();assert(select.disabled&&save.disabled);assert.equal(select.value,'n16');
+ assert.match(action.textContent,/주행보조/);await save.listeners.click();assert.equal(posts.length,1);
+ model.read_only=false;await update();choose('cd210-research');
+ model.selected='light-speed';model.selected_name='Light speed';model.selection_revision='c';
+ await update();assert.equal(select.value,'light-speed');assert(save.disabled);
+ choose('flip-flop');reject=true;await save.listeners.click();
+ assert.equal(select.value,'light-speed');assert.match(action.textContent,/정차/);assert(save.disabled);
+ reject=false;choose('comma-internal');await save.listeners.click();
+ assert.match(action.textContent,/예약을 취소/);header('콤마 내장');
+ choose('n16');offline=true;await update();assert(select.disabled&&save.disabled);
+ offline=false;await update();assert.equal(select.value,'comma-internal');assert(save.disabled);
+ assert.equal(posts.length,3);
+ assert(posts.every(p=>p.action==='select'));
+ console.log(JSON.stringify({passed:true,checks:['headers','pending','fallback','USB loss','legacy status','six choices',
+  'preserve draft','explicit save only','late poll','duplicate tap','vehicle gate','Carrot Web change',
+  'rejected save','cancel pending','reconnect','no reboot'],real_device:false}));
 })().catch(e=>{console.error(e);process.exitCode=1});
