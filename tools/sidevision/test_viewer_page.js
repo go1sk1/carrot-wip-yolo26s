@@ -103,24 +103,57 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  assert.match(e('usbBackupState').textContent,/백업 완료.*2개/);
  assert.equal(usbPosts.length,1);e('management').hidden=oldHidden;
  record('Only an explicit click starts one manual USB backup, with no automatic retry');
- const originalTimeout=context.setTimeout,oldConfirm=context.confirm;
+ const originalTimeout=context.setTimeout;
  const gitInfo={branch:'example',head:'a'.repeat(40),target:'b'.repeat(40),behind:2},gitCalls=[];
+ const gitDialog=e('commaGitDialog'),prompts=[],answers=[],rid='c'.repeat(32);
+ let mismatched=false,declined=false;
+ e('management').hidden=false;
+ gitDialog.close=value=>{gitDialog.open=false;gitDialog.returnValue=value;gitDialog.onclose()};
+ gitDialog.showModal=()=>{
+  gitDialog.open=true;
+  prompts.push([e('commaGitTitle').textContent,e('commaGitNo').textContent,e('commaGitYes').textContent]);
+  assert(e('commaGitPull').disabled);
+  const choice=answers.shift();
+  if(choice==='escape')gitDialog.close(gitDialog.returnValue);
+  else if(choice==='settings')run('setManagement(false)');
+  else gitDialog.close(choice==='yes'?e('commaGitYes').value:'cancel');
+ };
  context.setTimeout=fn=>fn();
  context.fetch=async(url,o={})=>{
   const b=o.body?JSON.parse(o.body):null;gitCalls.push(b?.action||url);
   if(b?.action==='pull')assert.deepEqual(b.expected,gitInfo);
-  return {ok:true,json:async()=>b?.action==='pull'?{request_id:'c'.repeat(32)}:url.includes('?request_id=')?{state:'verified',branch:'example',head:gitInfo.target}:gitInfo};
+  if(b?.action==='reboot'){
+   assert.equal(url,'/api/comma-git');
+   assert.deepEqual(b,{action:'reboot',request_id:rid,confirm:'yes'});
+   return {ok:!declined,json:async()=>declined?{error:'정차 필요'}:{reboot_requested:true}};
+  }
+  return {ok:true,json:async()=>b?.action==='pull'?{request_id:rid}:url.includes('?request_id=')?{state:'verified',branch:'example',head:mismatched?gitInfo.head:gitInfo.target}:gitInfo};
  };
- await run('commaGit()');assert.match(e('commaGitState').textContent,/새 커밋 2개/);
- context.confirm=()=>false;await e('commaGitPull').onclick();assert(!gitCalls.includes('pull'));
- context.confirm=()=>true;await e('commaGitPull').onclick();assert.match(e('commaGitState').textContent,/깃풀 완료/);
- assert.equal(gitCalls.filter(x=>x==='pull').length,1);
- gitInfo.behind=0;gitInfo.head=gitInfo.target;await e('commaGitPull').onclick();
+ const clickGit=async(...choices)=>{answers.push(...choices);await e('commaGitPull').onclick();assert.equal(answers.length,0)};
+ await run('commaGit()');assert.match(e('commaGitState').textContent,/새 커밋 2개/);assert.equal(prompts.length,0);
+ await clickGit('no');assert(!gitCalls.includes('pull'));
+ mismatched=true;await clickGit('yes');assert.match(e('commaGitState').textContent,/결과가 다릅니다/);
+ assert.equal(prompts.length,2);mismatched=false;
+ for(const choice of ['no','escape','settings']){
+  await clickGit('yes',choice);
+  assert.deepEqual(prompts.at(-1),['재부팅하시겠습니까?','아니요','예']);
+  assert.match(e('commaGitState').textContent,/깃풀 완료.*다음 콤마 재부팅/);
+  assert(!gitCalls.includes('reboot'));e('management').hidden=false;
+ }
+ await clickGit('yes','yes');
+ assert.match(e('commaGitState').textContent,/콤마에 재부팅을 요청/);
+ assert.equal(gitCalls.filter(x=>x==='reboot').length,1);
+ declined=true;await clickGit('yes','yes');
+ assert.match(e('commaGitState').textContent,/깃풀 완료.*정차 필요/);assert(!run('powerBusy()'));
+ assert.equal(gitCalls.filter(x=>x==='reboot').length,2);
+ const previousPrompts=prompts.length;
+ gitInfo.behind=0;gitInfo.head=gitInfo.target;await clickGit();
  assert.match(e('commaGitState').textContent,/최신 상태/);assert(!e('commaGitPull').disabled);
  context.fetch=async()=>({ok:false,json:async()=>({error:'차량 상태 확인 실패'})});
- await e('commaGitPull').onclick();assert.match(e('commaGitState').textContent,/차량 상태 확인 실패/);
- context.confirm=oldConfirm;context.setTimeout=originalTimeout;
- record('comma pull checks current branch, waits for confirmation and verifies the result');
+ await clickGit();assert.match(e('commaGitState').textContent,/차량 상태 확인 실패/);
+ assert.equal(prompts.length,previousPrompts);
+ e('management').hidden=oldHidden;context.setTimeout=originalTimeout;
+ record('Only a verified manual pull and a separate Yes request one comma reboot; No, Escape and close leave it running');
  context.fetch=fetchBeforeStorage;
  record('recovered storage drops stale warning and late responses, preserves errors and recent confirmations');
  context.navigator={userAgent:'Android CarrotWeb/1'};

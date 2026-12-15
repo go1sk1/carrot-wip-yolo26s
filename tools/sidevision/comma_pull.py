@@ -3,6 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 import re
+import time
 import urllib.request
 import uuid
 
@@ -10,8 +11,10 @@ from aiohttp import web
 
 from . import mobile_manager as manager
 from .app_update_ui import same_origin
+from .model_switch import _exchange
 
 GIT_STATUS = 'http://192.168.60.1:7000/api/tools/git_status'
+COMMA_REBOOT = 'http://192.168.60.1:7000/api/reboot'
 SHA = re.compile(r'[0-9a-f]{40}(?:[0-9a-f]{24})?')
 REQUEST_ID = re.compile(r'[0-9a-f]{32}')
 MANUAL = 'viewer-git-pull'
@@ -62,11 +65,15 @@ def job_status(request_id):
     raise ValueError('깃풀 결과를 검증하지 못했습니다. '+str(job.get('error') or '브랜치를 다시 확인하세요.')[:240])
 
 
+def require_idle(root):
+    state = manager.state(root)
+    if state.get('transaction') or manager.completion_pending(state) or manager.updater_running(root):
+        raise ValueError('젯슨 업데이트를 마친 뒤 다시 시도하세요.')
+
+
 def submit(root, expected):
     def admission():
-        state=manager.state(root)
-        if state.get('transaction') or manager.completion_pending(state) or manager.updater_running(root):
-            raise ValueError('젯슨 업데이트를 마친 뒤 다시 시도하세요.')
+        require_idle(root)
         manager.parked_sample()
 
     admission()
@@ -81,11 +88,39 @@ def submit(root, expected):
     return dict(request_id=request_id,state='running')
 
 
+def reboot_after_pull(root, request_id, expected):
+    # Comma rechecks its boot, branch, clean tree and HEAD for each receipt.
+    def verified():
+        require_idle(root)
+        if job_status(request_id) != expected:
+            raise ValueError('깃풀 완료와 대상 커밋을 다시 확인하세요.')
+
+    verified()
+    mode = manager.park_sample(allow_offroad=True)
+
+    def stationary():
+        if manager.park_sample(allow_offroad=True) != mode:
+            raise ValueError('차량 상태가 변경되어 재부팅을 중단했습니다.')
+        return mode
+
+    try:
+        with manager.idle_backup(root):
+            gate = manager.MaintenanceGate(sample=stationary)
+            gate()
+            verified()
+            gate()
+            _exchange(COMMA_REBOOT, b'{}')
+    except BlockingIOError as exc:
+        raise ValueError('USB 백업을 마친 뒤 다시 시도하세요.') from exc
+    return dict(reboot_requested=True)
+
+
 def add_routes(app, root):
     action = None
+    pending = None
 
     async def api(request):
-        nonlocal action
+        nonlocal action, pending
         def reply(data, status=200):
             return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
 
@@ -112,7 +147,22 @@ def add_routes(app, root):
                     return git_status(refresh=True)
             elif set(body)=={'action','expected'} and body['action']=='pull' and isinstance(body['expected'],dict):
                 def run():
-                    return submit(Path(root),body['expected'])
+                    nonlocal pending
+                    expected = body['expected']
+                    result = submit(Path(root), expected)
+                    receipt = dict(state='verified', branch=expected['branch'], head=expected['target'])
+                    pending = result['request_id'], receipt, time.monotonic() + 600
+                    return result
+            elif (set(body)=={'action','request_id','confirm'} and body['action']=='reboot'
+                  and body['confirm']=='yes' and isinstance(body['request_id'],str)
+                  and REQUEST_ID.fullmatch(body['request_id'])):
+                if not pending or pending[0]!=body['request_id'] or time.monotonic()>=pending[2]:
+                    return reply({'error':'이번 깃풀의 재부팅 요청이 아니거나 확인 시간이 지났습니다.'},409)
+                # Consume before dispatch. Never repeat a power request on a lost response.
+                rid, expected, _ = pending
+                pending = None
+                def run():
+                    return reboot_after_pull(Path(root), rid, expected)
             else:
                 raise web.HTTPBadRequest()
             action=asyncio.create_task(asyncio.to_thread(run))
