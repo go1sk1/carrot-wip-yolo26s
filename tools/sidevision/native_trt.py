@@ -45,15 +45,33 @@ def normalize_planes(planes, tables, tensor, left, top, *, padding_ready=False):
         cv2.LUT(channel, table, dst=destination[top:top+h, left:left+w])
 
 
+def detector_size(meta):
+    """Old packages declare only the square size. Width remains the export size."""
+    width = meta['imgsz']
+    height = meta.get('input_height', width)
+    if type(width) is not int or type(height) is not int or width < 32 or width % 32:
+        raise ValueError('Invalid detector dimensions')
+    if height == width:
+        return width
+    if (height, width) not in ((416, 640), (448, 640)):
+        raise ValueError('Unsupported detector aspect ratio')
+    return height, width
+
+
+def input_shape(size):
+    return (size, size) if type(size) is int else size
+
+
 def prepare(frame, size, out=None, resize_cache=None, *, padding_cache=None):
     """Normalize detector input; an optional resize cache belongs to this frame only."""
     h, w = frame.shape[:2]
-    ratio = min(size / h, size / w)
+    ih, iw = input_shape(size)
+    ratio = min(ih / h, iw / w)
     nw, nh = round(w * ratio), round(h * ratio)
-    left, top = round((size - nw) / 2 - .1), round((size - nh) / 2 - .1)
+    left, top = (iw - nw) // 2, (ih - nh) // 2
     planes = rgb_planes(frame, nw, nh, resize_cache)
-    tensor = np.empty((1, 3, size, size), np.float32) if out is None else out
-    if tensor.shape != (1, 3, size, size) or tensor.dtype != np.float32 or not tensor.flags.c_contiguous or not tensor.flags.writeable:
+    tensor = np.empty((1, 3, ih, iw), np.float32) if out is None else out
+    if tensor.shape != (1, 3, ih, iw) or tensor.dtype != np.float32 or not tensor.flags.c_contiguous or not tensor.flags.writeable:
         raise ValueError('Expected writable contiguous float32 detector input')
     # Only the single-owner detector opts in. Interior pixels are always
     # rewritten. Invalidate before writing, so even a failed layout change
@@ -78,13 +96,24 @@ def decode(output, transform, meta):
     ratio, left, top, w, h = transform
     names = meta['names']
     result = []
-    for row in rows[0]:
+    # Keep the full finite check above. Filter the fixed FP16/FP32 export's
+    # 300 rows in one pass at the exact binary threshold used on the Jetson.
+    # Custom thresholds retain NumPy's original scalar comparison semantics.
+    candidates = rows[0]
+    if meta['conf'] == .25:
+        candidates = candidates[candidates[:, 4] >= .25]
+    keep = [i for i, row in enumerate(candidates)
+            if row[4] >= meta['conf'] and int(row[5]) in meta['classes']]
+    if not keep:
+        return result
+    selected = candidates[keep]
+    # Advanced indexing above owns the data. Never edit TRT output views
+    # used again by the recorder. Restore each axis for every box at once.
+    boxes = selected[:, :4].astype(np.float32, copy=False)
+    for coords, offset, limit in ((boxes[:, ::2], left, w), (boxes[:, 1::2], top, h)):
+        np.clip((coords - offset) / ratio, 0, limit, out=coords)
+    for row, box in zip(selected, boxes):
         cls = int(row[5])
-        if row[4] < meta['conf'] or cls not in meta['classes']:
-            continue
-        box = row[:4].astype(np.float32).copy()
-        box[[0, 2]] = np.clip((box[[0, 2]] - left) / ratio, 0, w)
-        box[[1, 3]] = np.clip((box[[1, 3]] - top) / ratio, 0, h)
         # Detections wholly inside letterbox padding have no camera pixels.
         # A zero-area box must not invalidate the other objects in this frame.
         if box[0] >= box[2] or box[1] >= box[3]:
@@ -138,8 +167,9 @@ def analyze(args):
     records, processing, decode_times, totals, inference_times = [], [], [], [], []
     try:
         engine = TrtEngine(str(args.engine))
-        size = model_meta['imgsz']
-        if engine.input_shapes != {'images': (1, 3, size, size)}:
+        size = detector_size(model_meta)
+        ih, iw = input_shape(size)
+        if engine.input_shapes != {'images': (1, 3, ih, iw)}:
             raise ValueError(f'Input shape mismatch: {engine.input_shapes}')
         if len(engine.outputs) != 1:
             raise ValueError('Expected one detector output')

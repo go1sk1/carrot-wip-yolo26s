@@ -76,11 +76,12 @@ async def bounded_video_cleanup(tasks, peer, report):
 
 
 class Detector:
-    """One CUDA owner. An optional CPU helper only works on the current frame."""
+    """One CUDA owner. Optional CPU helpers only work on the current frame."""
     def __init__(self, args):
         self.args, self.engine, self.session = args, None, None
         self.road_engine = None
         self.road_workspace = {}
+        self.lane_helper = None
         self.detector_padding = {}
         self.image_helper = None
         self.brightness = None
@@ -91,6 +92,7 @@ class Detector:
     def prepare(self):
         import cv2
         from .profile import load_profile
+        from .native_trt import detector_size, input_shape
         from .trt_backend import TrtEngine
         if self.engine is None:
             cv2.setNumThreads(1)
@@ -99,8 +101,9 @@ class Detector:
             if not self.meta.get('end2end'):
                 raise ValueError('End-to-end YOLO export required')
             self.engine = TrtEngine(str(self.args.engine))
-            size = self.meta['imgsz']
-            if self.engine.input_shapes != {'images': (1,3,size,size)} or len(self.engine.outputs) != 1:
+            self.meta['imgsz'] = detector_size(self.meta)
+            shape = input_shape(self.meta['imgsz'])
+            if self.engine.input_shapes != {'images': (1,3,*shape)} or len(self.engine.outputs) != 1:
                 raise ValueError('Unexpected TensorRT bindings')
             self.engine.host_input('images').fill(0)
             for _ in range(20):
@@ -181,6 +184,9 @@ class Detector:
         if self.image_helper is None:
             self.image_helper = ThreadPoolExecutor(max_workers=1, thread_name_prefix='sidevision-image')
         prepared = None
+        if self.lane_helper is None and getattr(self.args, 'resident_camera_graphs', False):
+            # Separate pool: the image worker must never wait on its own queue.
+            self.lane_helper = ThreadPoolExecutor(max_workers=1, thread_name_prefix='sidevision-lane')
         cache = {}
         def start_detector():
             nonlocal prepared
@@ -234,7 +240,7 @@ class Detector:
         def restore():
             began = time.monotonic()
             masks = road_decode(road_outputs['road'], road_outputs['lane'], road_transform, 'yolop',
-                                workspace=self.road_workspace)
+                                workspace=self.road_workspace, lane_executor=self.lane_helper)
             compact = compact_masks(masks, pixels.shape[1], pixels.shape[0])
             return masks, compact, began, time.monotonic()
 
@@ -340,6 +346,9 @@ class Detector:
         if self.image_helper is not None:
             self.image_helper.shutdown(wait=True)
             self.image_helper = None
+        if self.lane_helper is not None:
+            self.lane_helper.shutdown(wait=True)
+            self.lane_helper = None
         self.detector_padding.clear()
         if self.road_engine is not None:
             self.road_engine.close()

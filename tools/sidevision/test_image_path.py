@@ -65,6 +65,26 @@ class PerceptionGraphTests(unittest.TestCase):
             for corrupt,duration,ok in [(True,7800000,False),(False,8400000,False),(False,7800000,True)]:
                 self.assertEqual(graph._probe(obj,cuda,(1,),split=False),ok)
 
+    def test_direct_detector_accepts_only_identical_faster_graph_and_retires_center(self):
+        from . import perception_graphs as graph
+        from unittest.mock import Mock
+        for accepted in (False,True):
+            cuda=Mock()
+            cuda.graph_instantiate.return_value=12
+            obj=Mock(direct_detector=False,graph_exec=10,_letterbox_graph=11,_edges_valid=True,
+                     context='warm',input_shapes={'images':(1,3,640,640)},
+                     output_shapes={'output0':(1,300,6)})
+            with patch.object(graph,'_mapped_graph',return_value=('mapped',4)), \
+                    patch.object(graph,'_probe',return_value=accepted):
+                self.assertEqual(graph.prepare_detector(obj,cuda),accepted)
+            self.assertFalse(obj._edges_valid)
+            self.assertEqual(obj.direct_detector,accepted)
+            self.assertEqual((obj.context,obj.graph_exec,obj._letterbox_graph),
+                             ('mapped',12,None) if accepted else ('warm',10,11))
+            self.assertEqual([c.args[0] for c in cuda.graph_exec_destroy.call_args_list],
+                             [11,10] if accepted else [12])
+            obj.run.assert_called_once()
+
     def test_unavailable_mapped_memory_preserves_warm_context(self):
         from . import perception_graphs as graph
         from unittest.mock import Mock
@@ -162,6 +182,82 @@ class UploadTests(unittest.TestCase):
                 obj.run()
                 np.testing.assert_array_equal(host,device)
                 self.assertFalse(obj.last_center_upload)
+
+
+class DetectorGeometryTests(unittest.TestCase):
+    def test_legacy_and_explicit_geometry(self):
+        self.assertEqual(native_trt.detector_size({'imgsz':640}),640)
+        self.assertEqual(native_trt.detector_size({'imgsz':640,'input_height':416}),(416,640))
+        for invalid in (True,0,416.,'416',384,None):
+            with self.assertRaises(ValueError):
+                native_trt.detector_size({'imgsz':640,'input_height':invalid})
+
+    def test_rectangle_preserves_entire_image_and_inverse_mapping(self):
+        rng=np.random.default_rng(209)
+        tensor=np.empty((1,3,416,640),np.float32)
+        pad={}
+        for h,w in ((604,964),(546,964),(604,964),(799,431),(416,640)):
+            pixels=rng.integers(0,256,(h,w,3),np.uint8)
+            cache={}
+            _,rt=road.prepare(pixels,'yolop',resize_cache=cache)
+            with patch.object(cv2,'resize',side_effect=AssertionError('repeated camera resize')):
+                _,tf=native_trt.prepare(pixels,(416,640),out=tensor,
+                                         resize_cache=cache,padding_cache=pad)
+            r,x,y,src_w,src_h=tf
+            nw,nh=round(w*r),round(h*r)
+            self.assertEqual((x,y,nw,nh),(rt.left,rt.top,rt.resized_width,rt.resized_height))
+            self.assertEqual((src_w,src_h),(w,h))
+            expected=np.full((416,640,3),114,np.uint8)
+            expected[y:y+nh,x:x+nw]=cv2.resize(pixels,(nw,nh))
+            np.testing.assert_array_equal(tensor[0],expected[:,:,::-1].transpose(2,0,1).astype(np.float32)/255)
+            rows=np.array([[[x+r*3,y+r*4,x+r*(w-2),y+r*(h-5),.7,2]]],np.float32)
+            result=native_trt.decode(rows,tf,{'names':{'2':'car'},'classes':[2],'conf':.25})
+            np.testing.assert_allclose(result[0]['box'],[3,4,w-2,h-5],atol=.0002)
+        with self.assertRaises(ValueError):
+            native_trt.prepare(pixels,(416,640),out=np.empty((1,3,640,640),np.float32))
+
+
+class ParallelSegmentationTests(unittest.TestCase):
+    def test_parallel_restore_is_lossless_and_joins_on_failure(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from .track_bridge import compact_masks
+        rng=np.random.default_rng(189)
+        workspace={}
+        class Pool(ThreadPoolExecutor):
+            def submit(self,*args,**kwargs):
+                self.last=super().submit(*args,**kwargs)
+                return self.last
+        with Pool(max_workers=1) as lane:
+            for h in (546,604,604,546):
+                _,t=road.prepare(np.zeros((h,964,3),np.uint8),'yolop')
+                a,b=rng.random((2,1,2,416,640),dtype=np.float32)
+                expected=road.decode(a,b,t,'yolop')
+                actual=road.decode(a,b,t,'yolop',workspace,lane_executor=lane)
+                np.testing.assert_array_equal(actual,expected)
+                self.assertTrue(lane.last.done())
+                self.assertFalse(np.shares_memory(workspace['planes'][0],workspace['lane_planes'][0]))
+                self.assertEqual(compact_masks(actual,964,h),compact_masks(expected,964,h))
+                for head in (a,b):
+                    head[0,0,0,0]=np.nan
+                    with self.assertRaisesRegex(ValueError,'Non-finite'):
+                        road.decode(a,b,t,'yolop',workspace,lane_executor=lane)
+                    self.assertTrue(lane.last.done())
+                    head[0,0,0,0]=0.
+                np.testing.assert_array_equal(actual,expected)
+
+    def test_partial_blocks_retain_single_edge_pixels(self):
+        import base64
+        from .track_bridge import compact_masks
+        for h,w in ((16,2048),(16,17),(97,160),(101,161),(546,964),(604,964),(1208,1928)):
+            a=np.zeros((2,h,w),np.bool_)
+            a[0,::13,::17]=True
+            a[1,-1,-1]=True
+            step=max(1,(w+159)//160,(h+99)//100)
+            padded=np.pad(a,((0,0),(0,-h%step),(0,-w%step)))
+            packed=compact_masks(a,w,h)
+            by_block=padded.reshape(2,packed['height'],step,packed['width'],step).any(axis=(2,4))
+            for name,expected in zip(('road','lane'),by_block):
+                self.assertEqual(base64.b64decode(packed[name]),np.packbits(expected,bitorder='little').tobytes())
 
 
 class ImagePreparationTests(unittest.TestCase):
@@ -453,6 +549,33 @@ class ImagePathTests(unittest.TestCase):
                 road_output.fill(0);lane_output.fill(0)
                 empty=road.decode(road_output,lane_output,transform,model,workspace=workspace)
                 self.assertFalse(empty.any());np.testing.assert_array_equal(*previous)
+
+    def test_batched_restore_exact_for_export_and_custom_thresholds(self):
+        rng=np.random.default_rng(1512)
+        for dtype in (np.float16,np.float32,np.float64):
+            rows=rng.random((1,300,6),dtype=np.float32).astype(dtype)
+            rows[:,:,:4]*=720
+            rows[:,:,5]=rng.integers(0,8,(1,300))
+            rows[0,0]=[20,200,600,500,.25,2]
+            original=rows.copy()
+            for conf in (.25,.37):
+                names={str(i):str(i) for i in range(8)}
+                meta={'classes':[0,1,2,3,5,7],'names':names,'conf':conf}
+                for top in (7,23,119):
+                    transform=(640/964,0,top,964,604)
+                    expected=[]
+                    for row in rows[0]:
+                        cls=int(row[5])
+                        if row[4]<conf or cls not in meta['classes']:
+                            continue
+                        box=row[:4].astype(np.float32).copy()
+                        box[[0,2]]=np.clip((box[[0,2]]-0)/transform[0],0,964)
+                        box[[1,3]]=np.clip((box[[1,3]]-top)/transform[0],0,604)
+                        if box[0]<box[2] and box[1]<box[3]:
+                            expected.append(dict(box=box.tolist(),confidence=float(row[4]),
+                                                 class_id=cls,label=str(cls)))
+                    self.assertEqual(native_trt.decode(rows,transform,meta),expected)
+                    np.testing.assert_array_equal(rows,original)
 
     def test_letterbox_only_and_zero_area_detections_do_not_reject_whole_frame(self):
         rows=np.array([[[20,0,80,60,.8,2],[20,580,80,640,.8,2],

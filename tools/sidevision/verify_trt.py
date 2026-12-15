@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from .core import iou, sha256
-from .native_trt import prepare, decode
+from .native_trt import detector_size, prepare, decode
 
 
 def compare(reference, detections):
@@ -59,7 +59,7 @@ def main():
                 frame=pixels['frame_'+str(r['index'])]
                 if frame.dtype!=np.uint8 or frame.ndim!=3 or frame.shape[2]!=3:
                     raise ValueError('Invalid reference image')
-                tensor,transform=prepare(frame,meta['imgsz'])
+                tensor,transform=prepare(frame,detector_size(meta))
                 np.copyto(engine.host_input('images'),tensor)
                 output=next(iter(engine.run().values()))
                 detections=decode(output,transform,meta)

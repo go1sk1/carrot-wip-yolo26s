@@ -45,16 +45,19 @@ def compact_masks(masks, width, height):
   height, width = masks.shape[1:]
   step = max(1, (width+159)//160, (height+99)//100)
   mh, mw = (height+step-1)//step, (width+step-1)//step
-  # A top-left-anchored rectangular dilation followed by integer sampling is
-  # exactly the same block maximum, including partially filled edge blocks.
-  # The OpenCV uint8 path avoids a full padded copy and strided NumPy reduction.
-  # Keep only the sampled rows before the horizontal pass. The rectangular
-  # maximum is separable, including partial blocks at the bottom and right.
-  column = np.ones((step, 1), dtype=np.uint8)
+  # Reduce disjoint row groups once. Sliding a vertical window over every
+  # pixel would discard step-1 rows per block. Preserve partial edge blocks.
+  row = np.ones((1, step), dtype=np.uint8)
   def pool(layer):
-    vertical = cv2.dilate(layer.view(np.uint8), column, anchor=(0, 0),
-                          borderType=cv2.BORDER_CONSTANT, borderValue=0)
-    return cv2.dilate(vertical[::step], column.T, anchor=(0, 0),
+    raw = layer.view(np.uint8)
+    blocks = height // step
+    vertical = np.empty((mh, width), np.uint8)
+    if blocks:
+      full = raw[:blocks*step].reshape(blocks, step, width)
+      np.maximum.reduce(full, axis=1, out=vertical[:blocks])
+    if blocks < mh:
+      np.maximum.reduce(raw[blocks*step:], axis=0, out=vertical[blocks])
+    return cv2.dilate(vertical, row, anchor=(0, 0),
                       borderType=cv2.BORDER_CONSTANT, borderValue=0)[:, ::step]
   small = [pool(layer) for layer in masks]
   layers = {name: base64.b64encode(np.packbits(small[i].ravel(), bitorder='little')).decode('ascii')

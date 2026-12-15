@@ -8,15 +8,20 @@ import time
 
 def measure(path):
     import numpy as np
+    from .native_trt import detector_size, input_shape
     from .trt_backend import TrtEngine
+    meta = json.loads((path.parent/'model-meta.json').read_text())
+    shape = (1, 3, *input_shape(detector_size(meta)))
+    if shape not in ((1, 3, 640, 640), (1, 3, 416, 640), (1, 3, 448, 640)):
+        raise ValueError('Unsupported detector geometry')
     engine = TrtEngine(str(path))
     try:
-        if engine.input_shapes != {'images':(1,3,640,640)} or len(engine.outputs) != 1:
+        if engine.input_shapes != {'images':shape} or len(engine.outputs) != 1:
             raise ValueError('Detector tensor contract changed')
         generator = np.random.default_rng(12)
-        engine.host_input('images')[:] = generator.uniform(0,1,(1,3,640,640)).astype(np.float32)
+        engine.host_input('images')[:] = generator.uniform(0,1,shape).astype(np.float32)
         engine.warm()
-        names = json.loads((path.parent/'model-meta.json').read_text())['names']
+        names = meta['names']
         for _ in range(20): engine.run()
         samples = []
         for _ in range(80):
@@ -29,7 +34,7 @@ def measure(path):
             classes = result[:,:,5]
             if np.any(classes < 0) or np.any(classes >= len(names)) or np.any(classes != np.floor(classes)):
                 raise ValueError('Invalid detector class index')
-        return {'p50_ms':float(np.percentile(samples,50)), 'p95_ms':float(np.percentile(samples,95)),
+        return {'input_shape':shape, 'p50_ms':float(np.percentile(samples,50)), 'p95_ms':float(np.percentile(samples,95)),
                 'max_ms':max(samples), 'samples':len(samples)}
     finally: engine.close()
 

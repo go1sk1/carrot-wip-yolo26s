@@ -96,7 +96,7 @@ class TrtEngine:
     self.last_gpu_us = 0
     self.graph_exec = None
     self.slices = self.slice_context = None
-    self.direct_road = False
+    self.direct_road = self.direct_detector = False
     self._letterbox_graph = self._padding = None
     self._edges_valid = self.last_center_upload = False
 
@@ -242,7 +242,8 @@ class TrtEngine:
     from . import perception_graphs
     if road:
       return perception_graphs.prepare_road(self, cudart)
-    return perception_graphs.prepare_slices(self, cudart)
+    split = perception_graphs.prepare_slices(self, cudart)
+    return perception_graphs.prepare_detector(self, cudart) or split
 
   def run_prefix(self):
     self.last_center_upload = self._edges_valid = False

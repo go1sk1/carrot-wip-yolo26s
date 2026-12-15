@@ -54,7 +54,7 @@ def prepare(frame, model, shape=(416, 640), out=None, resize_cache=None, *, resi
     return tensor, Transform(w, h, rw, rh, left, top, iw, ih)
 
 
-def decode(road, lane, transform, model, workspace=None):
+def decode(road, lane, transform, model, workspace=None, *, lane_executor=None):
     """Restore probability maps before deciding classes; never stretch padding."""
     if model not in ('yolop', 'yolopv2'):
         raise ValueError('Unsupported model')
@@ -65,17 +65,24 @@ def decode(road, lane, transform, model, workspace=None):
     lane_channels = 2 if model == 'yolop' else 1
     if tuple(lane.shape) != (1, lane_channels, t.input_height, t.input_width):
         raise ValueError(f'Unexpected lane output {lane.shape}')
-    planes = None
-    if workspace is not None:
-        shape = (t.height, t.width)
-        if workspace.get('shape') != shape:
-            # Bound retained storage to two float planes at the current size.
-            # Repeated full-camera allocations cause latency spikes on Jetson.
-            workspace.clear()
-            workspace.update(shape=shape, planes=[np.empty(shape, np.float32) for _ in range(2)])
-        planes = workspace['planes']
-    masks = np.empty((2, t.height, t.width), dtype=np.bool_)
-    for index, value in enumerate((road, lane)):
+    shape = (t.height, t.width)
+    # Each active head owns its float scratch. Only final bool masks escape.
+    # Keep large, infrequent frames on the original two-plane path.
+    parallel = (lane_executor is not None and model == 'yolop'
+                and shape in ((604, 964), (546, 964)))
+    if workspace is not None and workspace.get('shape') != shape:
+        workspace.clear()
+        workspace['shape'] = shape
+
+    def scratch(key):
+        if workspace is None:
+            return None
+        if key not in workspace:
+            workspace[key] = [np.empty(shape, np.float32) for _ in range(2)]
+        return workspace[key]
+
+    masks = np.empty((2, *shape), dtype=np.bool_)
+    def restore(index, value, planes):
         if not np.isfinite(value).all():
             raise ValueError('Non-finite segmentation output')
         crop = value[0, :, t.top:t.top+t.resized_height, t.left:t.left+t.resized_width]
@@ -88,6 +95,19 @@ def decode(road, lane, transform, model, workspace=None):
             np.greater(restored[1], restored[0], out=masks[index])
         else:
             np.greater(restored[0], .5, out=masks[index])
+
+    planes = scratch('planes')
+    if parallel:
+        future = lane_executor.submit(restore, 1, lane, scratch('lane_planes'))
+        try:
+            restore(0, road, planes)
+        finally:
+            # Even on malformed outputs, join before the next TRT enqueue
+            # can overwrite either pinned output or reuse the scratch.
+            future.result()
+    else:
+        restore(0, road, planes)
+        restore(1, lane, planes)
     return masks
 
 
