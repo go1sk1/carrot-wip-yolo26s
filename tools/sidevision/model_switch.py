@@ -14,6 +14,7 @@ from .driving_models import MODELS, identity
 URL = 'http://192.168.60.1:7000/api/sidevision/model'
 LIBRARY = 'http://192.168.60.1:7000/api/egpu/model'
 PROTOCOL = 'sidevision-driving-model-v1'
+REBOOT_PROTOCOL = 'sidevision-pending-model-reboot-v1'
 HOST = Path('/opt/carrot-jetlink')
 LOCAL = 'comma-internal'
 CHOICES = (LOCAL, *MODELS)
@@ -130,3 +131,42 @@ def save(key, expected):
         return after
     finally:
         _SAVE.release()
+
+
+def pending(current, key, expected):
+    if (revision(current) != expected or key != current['selected'] or key == current['effective']
+            or current.get('reboot_required') is not True):
+        raise ValueError(CHANGED)
+    if current.get('reboot_protocol') != REBOOT_PROTOCOL:
+        raise ValueError('콤마를 업데이트하고 다시 시작하세요.')
+    if current.get('reboot_requested') is not False:
+        raise ValueError('콤마 재부팅을 이미 요청했습니다. 다시 연결될 때까지 기다리세요.')
+    if not eligible(current) or not current.get('reboot_ticket'):
+        raise ValueError(current.get('reason') or '콤마 연결과 정차·주행보조 해제 상태를 확인하세요.')
+    return current
+
+
+def request_pair(manager, key, expected, started):
+    """Sample comma throughout the hold. Never wait for a moving vehicle to stop."""
+    current = pending(request(), key, expected)
+    last = time.monotonic()
+    _check_library(_exchange(LIBRARY), current, key, key)
+
+    def sample():
+        nonlocal last
+        value = pending(request(), key, expected)
+        now = time.monotonic()
+        if not 0 <= now-started < 8 or now-last >= 1 or value['vehicle_mode'] != current['vehicle_mode']:
+            raise ValueError('연결 또는 차량 상태가 변경됐습니다. 정차 상태를 다시 확인하세요.')
+        last = now
+        return value
+
+    final = manager.MaintenanceGate(sample=sample)()
+    nonce = uuid.uuid4().hex
+    data = json.dumps({'protocol': REBOOT_PROTOCOL, 'model': key, 'ticket': final['reboot_ticket'], 'nonce': nonce}).encode()
+    # No retry. A lost reply may mean that comma has already started rebooting.
+    reply = _exchange(URL+'/reboot', data)
+    if (reply.get('protocol') != REBOOT_PROTOCOL or reply.get('nonce') != nonce
+            or reply.get('boot_id') != current['boot_id'] or reply.get('selected') != key
+            or reply.get('reboot_requested') is not True):
+        raise ValueError('콤마의 재부팅 응답을 확인할 수 없습니다. 두 기기 상태를 확인하세요.')

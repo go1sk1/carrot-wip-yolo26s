@@ -25,6 +25,7 @@ const ctx={document:{getElementById:id=>{assert(elements.has(id),id);return elem
    const body=JSON.parse(options.body);posts.push(body);
    assert.equal(body.expected,model.selection_revision);
    if(reject)return{ok:false,json:async()=>({ok:false,error:'정차 필요'})};
+   if(body.action==='reboot')return{ok:true,json:async()=>({ok:true,reboot_requested:true})};
    Object.assign(model,{selected:body.model,selected_name:models.find(m=>m.id===body.model).name,
     selection_revision:model.selection_revision+'x',reboot_required:body.model!==model.effective});
   }
@@ -44,7 +45,7 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id);
  }
  header('콤마 내장');
  assert.match(status(),/정차 대기.*준비 완료.*연결됨/);
- assert(e('drivingModelSelect').disabled&&e('saveDrivingModel').disabled&&!elements.has('applyDrivingModel'));
+ assert(e('drivingModelSelect').disabled&&e('saveDrivingModel').disabled&&e('applyDrivingModel').hidden&&e('applyDrivingModel').disabled);
  model.local_running=true;model.paired=false;
  await run('drivingModelStatus()');assert.match(status(),/실행 중.*연결 대기/);
  model.selected_name='N16 Nav';model.reboot_required=true;
@@ -69,6 +70,7 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id);
  Object.assign(model,{mode:'comma-local-yolo-v1',effective:'comma-internal',effective_name:'콤마 내장',
   selected:'comma-internal',selected_name:'콤마 내장',selection_revision:'a',read_only:false,reboot_required:false});
  const select=e('drivingModelSelect'),save=e('saveDrivingModel'),action=e('drivingModelAction');
+ const apply=e('applyDrivingModel'),ok=e('confirmModelReboot'),cancel=e('cancelModelReboot'),prompt=e('modelRebootConfirm');
  const choose=key=>{select.value=key;select.listeners.change()};
  const update=()=>run('drivingModelStatus()');
  await update();
@@ -89,12 +91,26 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id);
  assert.deepEqual(posts,[{action:'select',model:'n16',expected:'a'}]);
  assert.equal(select.value,'n16');assert(save.disabled);header('콤마 내장','N16 Nav');
  assert.match(action.textContent,/저장했습니다/);
- choose('flip-flop');model.read_only=true;model.reason='주행보조를 해제하세요.';
+ assert(!apply.hidden&&apply.disabled);assert.match(e('drivingModelRule').textContent,/Git Pull/);
+ model.reboot_supported=true;await update();assert(!apply.disabled);
+ await apply.listeners.click();assert(!prompt.hidden&&!ok.disabled);assert.match(e('modelRebootPrompt').textContent,/N16 Nav.*콤마.*젯슨.*3초/);
+ cancel.listeners.click();assert(prompt.hidden&&ok.disabled);await ok.listeners.click();assert.equal(posts.length,1);
+ apply.listeners.click();choose('flip-flop');assert(prompt.hidden&&ok.disabled&&apply.disabled);
+ choose('n16');apply.listeners.click();model.read_only=true;model.reason='주행보조를 해제하세요.';
  await update();assert(select.disabled&&save.disabled);assert.equal(select.value,'n16');
+ assert(apply.disabled&&prompt.hidden&&ok.disabled);await ok.listeners.click();
  assert.match(action.textContent,/주행보조/);await save.listeners.click();assert.equal(posts.length,1);
- model.read_only=false;await update();choose('cd210-research');
+ model.read_only=false;await update();
+ for(const state of ['setupBusy','updateBusy','completionPending','powerRequestBusy']){
+  run(state+'=true');apply.listeners.click();assert(prompt.hidden&&apply.disabled);
+  run(state+'=false');
+ }
+ e('usbBackup').hidden=false;apply.listeners.click();assert(prompt.hidden&&apply.disabled);
+ e('usbBackup').hidden=true;apply.listeners.click();assert(!prompt.hidden);
+ run('setManagement(false)');assert(prompt.hidden&&ok.disabled);
+ apply.listeners.click();assert(!prompt.hidden);
  model.selected='light-speed';model.selected_name='Light speed';model.selection_revision='c';
- await update();assert.equal(select.value,'light-speed');assert(save.disabled);
+ await update();assert.equal(select.value,'light-speed');assert(save.disabled&&prompt.hidden&&ok.disabled);
  choose('flip-flop');reject=true;await save.listeners.click();
  assert.equal(select.value,'light-speed');assert.match(action.textContent,/정차/);assert(save.disabled);
  reject=false;choose('comma-internal');await save.listeners.click();
@@ -103,7 +119,19 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id);
  offline=false;await update();assert.equal(select.value,'comma-internal');assert(save.disabled);
  assert.equal(posts.length,3);
  assert(posts.every(p=>p.action==='select'));
+ assert(apply.hidden&&apply.disabled);
+ choose('n16');await save.listeners.click();
+ assert(!apply.hidden&&!apply.disabled);const expected=model.selection_revision;
+ apply.listeners.click();reject=true;await ok.listeners.click();
+ assert.match(action.textContent,/정차/);assert.equal(posts.length,5);
+ assert(prompt.hidden&&ok.disabled);reject=false;await update();await ok.listeners.click();assert.equal(posts.length,5);
+ apply.listeners.click();
+ const request=ok.listeners.click();assert(ok.disabled&&apply.disabled&&select.disabled&&save.disabled);
+ await ok.listeners.click();await request;
+ assert.equal(posts.length,6);
+ assert.deepEqual(posts[5],{action:'reboot',model:'n16',expected,confirm:'both'});
+ assert.match(action.textContent,/두 기기에 재부팅을 요청/);assert(ok.disabled&&apply.disabled);
  console.log(JSON.stringify({passed:true,checks:['headers','pending','fallback','USB loss','legacy status','six choices',
   'preserve draft','explicit save only','late poll','duplicate tap','vehicle gate','Carrot Web change',
-  'rejected save','cancel pending','reconnect','no reboot'],real_device:false}));
+  'rejected save','cancel pending','reconnect','no automatic reboot','older comma','cancel','update and USB locks','edited model invalidates confirmation','two-device confirmation','no retry'],real_device:false}));
 })().catch(e=>{console.error(e);process.exitCode=1});

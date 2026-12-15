@@ -1,3 +1,5 @@
+import asyncio
+from contextlib import nullcontext
 import io
 import json
 from pathlib import Path
@@ -5,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from . import model_switch as switch, model_ui, trial_capture
+from . import mobile_manager, mobile_setup, model_switch as switch, model_ui, trial_capture
 
 Response = io.BytesIO
 
@@ -194,6 +196,153 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(result['selection_revision'], before)
                 self.assertEqual((await self.client.post('/api/driving-model', json=body, headers=self.origin)).status, 409)
         self.assertEqual(writes, [*switch.MODELS, switch.LOCAL])
+
+
+    async def test_paired_reboot_requires_fresh_confirmed_choice_and_excludes_other_actions(self):
+        current = pending_status()
+        body = dict(action='reboot', confirm='both', model='n16', expected=switch.revision(current))
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def helper(root, action, payload):
+            self.assertEqual((root,action), (Path('/fixture'),'model-reboot'))
+            self.assertEqual(payload, dict(model='n16',expected=body['expected'],started=payload['started']))
+            entered.set()
+            await release.wait()
+
+        with patch.object(switch, 'request', return_value=current) as read, patch.object(model_ui, 'execute', side_effect=helper) as run:
+            data = await (await self.client.get('/api/driving-model')).json()
+            self.assertTrue(data['reboot_supported'])
+            self.assertNotIn('reboot_ticket', data)
+            self.assertEqual((await self.client.post('/api/driving-model',json=body)).status,403)
+            async def post(**changes):
+                return await self.client.post('/api/driving-model',json={**body, **changes},headers=self.origin)
+            for change in (dict(confirm=True),dict(model='flip-flop'),dict(expected='0'*64),dict(extra='reboot')):
+                self.assertEqual((await post(**change)).status,409)
+            for change in (dict(eligible=False),dict(reboot_requested=True),dict(reboot_protocol=None),
+                           dict(reboot_required=False),dict(reboot_ticket=None),dict(boot_id='b')):
+                read.return_value = dict(current,**change)
+                self.assertEqual((await post()).status,409)
+            run.assert_not_called()
+            read.return_value = current
+            task = asyncio.create_task(post())
+            await asyncio.wait_for(entered.wait(), 2)
+            try:
+                self.assertEqual((await post()).status,409)
+                save = dict(action='select',model='flip-flop',expected=body['expected'])
+                self.assertEqual((await self.client.post('/api/driving-model',json=save,headers=self.origin)).status,409)
+            finally:
+                release.set()
+            result = await task
+            self.assertEqual(result.status,202)
+            self.assertTrue((await result.json())['reboot_requested'])
+            run.assert_awaited_once()
+            run.side_effect = RuntimeError('backup')
+            self.assertEqual((await post()).status,409)
+
+
+def pending_status():
+    return dict(status(), selected='n16', reboot_required=True, eligible=True, vehicle_mode='stationary_disengaged',
+                reboot_protocol=switch.REBOOT_PROTOCOL, reboot_ticket='a'*32, reboot_requested=False, boot_id='boot-a')
+
+
+class RebootTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path('/fixture')
+        self.current = pending_status()
+        self.manager = Mock()
+        self.manager.state.return_value = {'active':'v1'}
+        self.manager.completion_pending.return_value = False
+        self.manager.pending_install.return_value = self.manager.park_target.return_value = None
+        self.manager.optional_record.return_value = {}
+        self.manager.boot_id.return_value = 'boot-j'
+        self.manager.update_lock.side_effect = lambda *args,**kw: nullcontext()
+        self.manager.idle_backup.side_effect = lambda *args: nullcontext()
+        self.now = 100.
+        def sleep(delay):
+            self.now += delay
+        self.manager.MaintenanceGate.side_effect = lambda sample: mobile_manager.MaintenanceGate(
+            sample=sample, clock=lambda:self.now, sleep=sleep)
+        self.enterContextPatch(patch.object(switch.time, 'monotonic', side_effect=lambda:self.now))
+        self.read = self.enterContextPatch(patch.object(switch, 'request', return_value=self.current))
+        self.send = self.enterContextPatch(patch.object(switch, '_exchange', side_effect=self.exchange))
+        self.payload = dict(model='n16', expected=switch.revision(self.current), started=self.now)
+        self.ack = {}
+
+    def enterContextPatch(self, item):
+        self.addCleanup(item.stop)
+        return item.start()
+
+    def exchange(self, url, data=None):
+        if url == switch.LIBRARY:
+            self.assertIsNone(data)
+            return {'library': dict(self.current, read_only=False, models=[
+                dict(id='n16', jetson_only=True, jetson_sha256=switch.MODELS['n16'][1])])}
+        self.assertEqual(url, switch.URL+'/reboot')
+        self.assertGreaterEqual(self.now-self.payload['started'], 3)
+        self.manager.command.assert_not_called()
+        body = json.loads(data)
+        self.assertEqual(body, dict(protocol=switch.REBOOT_PROTOCOL, nonce=body['nonce'], model='n16', ticket='a'*32))
+        if isinstance(self.ack, Exception):
+            raise self.ack
+        return dict(dict(protocol=switch.REBOOT_PROTOCOL, nonce=body['nonce'], selected='n16',
+                         boot_id='boot-a', reboot_requested=True), **self.ack)
+
+    def run_pair(self):
+        return mobile_setup.model_reboot(self.root, self.manager, 'v1', self.payload)
+
+    def test_verified_ack_only_after_three_seconds_and_no_local_retry(self):
+        self.assertTrue(self.run_pair()['comma_requested'])
+        self.assertGreaterEqual(self.read.call_count, 16)
+        self.assertEqual(self.send.call_count, 2)
+        self.manager.command.assert_called_once_with('systemctl','reboot')
+        self.manager.optional_record.return_value = self.manager.durable.call_args.args[1]
+        with self.assertRaises(ValueError):
+            self.run_pair()
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_no_reboot_after_loss_of_admission_selection_or_connection(self):
+        for change in (dict(eligible=False),dict(boot_id='other'),dict(vehicle_mode='offroad'),dict(selected='flip-flop'),
+                       dict(reboot_ticket=None),dict(reboot_protocol=None),dict(reboot_requested=True),ValueError('offline')):
+            self.payload['started'] = self.now
+            fault = change if isinstance(change, Exception) else dict(self.current, **change)
+            self.read.side_effect = [self.current]*8+[fault]
+            with self.assertRaises(ValueError):
+                self.run_pair()
+            self.send.assert_called_once_with(switch.LIBRARY)
+            self.send.reset_mock()
+        self.manager.command.assert_not_called()
+
+    def test_update_backup_expiry_power_and_invalid_arguments_do_not_start_admission(self):
+        for field, value in (('model','unknown'),('expected',None),('started',93),('started',101),('force',True)):
+            with self.assertRaises(ValueError):
+                mobile_setup.model_reboot(self.root,self.manager,'v1',{**self.payload,field:value})
+        for method, value in (('state',{'active':'v2'}),('state',{'active':'v1','transaction':True}),
+                              ('pending_install',True),('completion_pending',True),('park_target',True),
+                              ('optional_record',{'state':'requested','boot_id':'boot-j'})):
+            entry = getattr(self.manager,method)
+            before,entry.return_value = entry.return_value,value
+            with self.assertRaises(ValueError):
+                self.run_pair()
+            entry.return_value = before
+        self.manager.idle_backup.side_effect = BlockingIOError()
+        with self.assertRaisesRegex(ValueError, 'USB'):
+            self.run_pair()
+        self.read.assert_not_called()
+        self.manager.command.assert_not_called()
+
+    def test_uncertain_reply_never_retried_and_local_failure_describes_partial_result(self):
+        for self.ack in (dict(protocol='old'),dict(boot_id='b'),dict(selected='flip-flop'),dict(nonce='bad'),
+                         dict(reboot_requested=1),ValueError('timeout')):
+            self.payload['started'] = self.now
+            with self.assertRaises(ValueError):
+                self.run_pair()
+            self.assertEqual(self.send.call_count, 2)
+            self.send.reset_mock()
+        self.manager.command.assert_not_called()
+        self.manager.command.side_effect = OSError()
+        self.payload['started'], self.ack = self.now, {}
+        with self.assertRaisesRegex(ValueError,'콤마.*수락.*젯슨'):
+            self.run_pair()
+        self.manager.command.assert_called_once_with('systemctl','reboot')
 
 
 class SaveTests(unittest.TestCase):

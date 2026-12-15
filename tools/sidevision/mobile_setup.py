@@ -13,6 +13,7 @@ from pathlib import Path
 import signal
 import socket
 import subprocess
+import sys
 import time
 import types
 
@@ -368,6 +369,40 @@ def reboot(root,manager):
     return {'reboot_requested':True}
 
 
+def model_reboot(root, manager, version, payload):
+    """One confirmed, time-bounded request. Only a verified comma ack permits local reboot."""
+    from . import model_switch
+    if (not isinstance(payload, dict) or set(payload) != {'model', 'expected', 'started'}
+            or payload['model'] not in model_switch.CHOICES or not isinstance(payload['expected'], str)
+            or len(payload['expected']) != 64 or type(payload['started']) not in (int, float)
+            or not 0 <= time.monotonic()-payload['started'] < 5):
+        raise ValueError('재부팅 요청을 다시 확인하세요.')
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(manager.update_lock(root))
+            stack.enter_context(manager.update_lock(root, viewer=True))
+            stack.enter_context(manager.idle_backup(root))
+        except BlockingIOError as error:
+            raise ValueError('업데이트 또는 USB 백업이 끝난 뒤 다시 시도하세요.') from error
+        state = manager.state(root)
+        if (state.get('active') != version or state.get('transaction') or manager.completion_pending(state)
+                or manager.pending_install(root) or manager.park_target(root)):
+            raise ValueError('예약된 업데이트와 설치를 먼저 완료하세요.')
+        boot = manager.boot_id()
+        for name in ('mobile-reboot.json', 'mobile-shutdown.json'):
+            previous = manager.optional_record(root/name)
+            if previous.get('state') == 'requested' and previous.get('boot_id') == boot:
+                raise ValueError('젯슨 전원 요청이 진행 중입니다.')
+        model_switch.request_pair(manager, payload['model'], payload['expected'], payload['started'])
+        try:
+            manager.command('systemctl', 'reboot')
+        except Exception as error:
+            raise ValueError('콤마는 요청을 수락했지만 젯슨 재부팅에 실패했습니다. 정차 상태에서 젯슨을 다시 시작하세요.') from error
+        manager.durable(root/'mobile-reboot.json', {'state':'requested', 'boot_id':boot, 'time':time.time(),
+                                                    'model':payload['model'], 'comma_requested':True})
+        return {'reboot_requested': True, 'comma_requested': True}
+
+
 def shutdown(root,manager):
     """Graceful poweroff, only after the existing fresh stationary admission."""
     with manager.update_lock(root):
@@ -383,7 +418,7 @@ def shutdown(root,manager):
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('action',choices=('install','reboot','shutdown','check','auto-manager'))
+    parser=argparse.ArgumentParser();parser.add_argument('action',choices=('install','reboot','shutdown','check','auto-manager','model-reboot'))
     args=parser.parse_args()
     if os.geteuid()!=0:raise PermissionError('This fixed action needs the installed owner sudo authorization')
     def interrupted(*_):raise KeyboardInterrupt('Setup service was interrupted')
@@ -400,6 +435,10 @@ def main():
             progress=manager.Progress(ROOT,'setup')
             result=install(ROOT,source,body,files,manager,progress=progress,manager_only=args.action=='auto-manager')
             progress.finish()
+        elif args.action=='model-reboot':
+            raw=sys.stdin.buffer.readline(513)
+            if len(raw)>512:raise ValueError('잘못된 재부팅 요청입니다.')
+            result=model_reboot(ROOT,manager,source.name,json.loads(raw))
         elif args.action=='shutdown':result=shutdown(ROOT,manager)
         else:result=reboot(ROOT,manager)
         print(json.dumps(result,ensure_ascii=False))
@@ -409,12 +448,15 @@ def main():
             except (OSError,ValueError,RuntimeError):pass
         if isinstance(error,SetupBusy):code,message='update_in_progress','앱 전환이 끝나면 설정을 다시 확인합니다.'
         elif manager is not None and isinstance(error,manager.UpdateBlocked):code,message=error.code,str(error)
+        elif args.action=='model-reboot':
+            code='model_reboot_failed'
+            message=str(error)[:160] if isinstance(error,ValueError) else '재부팅 요청을 확인하지 못했습니다. 두 기기 상태를 확인하세요.'
         elif args.action=='reboot':code,message='reboot_failed','젯슨 재부팅 요청을 완료하지 못했습니다. 상태를 확인한 뒤 다시 시도하세요.'
         elif args.action=='shutdown':code,message='shutdown_failed','젯슨 종료 요청을 완료하지 못했습니다. 상태를 확인한 뒤 다시 시도하세요.'
         else:code,message='setup_failed','설정을 완료하지 못했습니다. 기존 파일을 보존했습니다. 진단 기록을 확인해 주세요.'
         if code=='comma_update_required':message='콤마의 sidevision-review도 최신으로 업데이트한 뒤 다시 누르세요. 지금은 실제 Offroad 대기 화면에서도 설정할 수 있습니다.'
         record={'state':'failed','error_code':code,'error':message,'detail':type(error).__name__+': '+str(error)[:400],'time':time.time()}
-        if manager is not None and code!='update_in_progress':
+        if manager is not None and code!='update_in_progress' and args.action!='model-reboot':
             if args.action=='shutdown':
                 manager.durable(ROOT/'mobile-shutdown.json',{**record,'boot_id':manager.boot_id()})
             else:manager.durable(ROOT/'mobile-setup-error.json',record)

@@ -32,6 +32,12 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 #drivingModelSelect{flex:2 1 185px;min-width:0;max-width:100%;min-height:46px;border:1px solid #547282;border-radius:9px;background:#0b141b;color:#eef7fa;font:inherit;padding:8px}
 #saveDrivingModel{flex:1 1 126px;min-height:46px;margin:0;background:#8fe2be;color:#09291d;font-weight:650;white-space:nowrap}
 #saveDrivingModel:disabled{background:#263a47;color:#adc3cf;opacity:1;cursor:default}
+#applyDrivingModel,#confirmModelReboot{background:#ffcd83;color:#30200a;border-color:#ffcd83;font-weight:650}
+#applyDrivingModel{margin:0 0 6px;width:100%}
+#applyDrivingModel:disabled{background:#263a47;color:#adc3cf;border-color:#40535e;opacity:1;cursor:default}
+#modelRebootPrompt{color:#ffdbab;font-size:15px;word-break:keep-all}
+#modelRebootConfirm .buttons{display:grid;grid-template-columns:1fr 2fr;gap:8px}
+#modelRebootConfirm button{margin:0;padding:8px 4px;min-width:0}
 #drivingModelAction{font-size:14px;color:#ffd184}
 #drivingModelAction:empty{display:none}
 #drivingModelAction[data-saved="true"]{color:#a7f0c5}
@@ -261,7 +267,15 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   <button id="saveDrivingModel" type="button" disabled>모델 선택 저장</button>
  </div>
  <p id="drivingModelAction" role="status"></p>
- <p id="drivingModelRule" class="note">정차 후 주행보조를 해제하고 저장하세요. 시동을 끈 뒤 콤마와 젯슨을 모두 재부팅하면 적용됩니다.</p>
+ <button id="applyDrivingModel" type="button" aria-controls="modelRebootConfirm" hidden disabled>콤마·젯슨 재부팅</button>
+ <div id="modelRebootConfirm" role="group" aria-labelledby="modelRebootPrompt" hidden>
+  <p id="modelRebootPrompt"></p>
+  <div class="buttons">
+   <button id="cancelModelReboot" type="button">취소</button>
+   <button id="confirmModelReboot" type="button" disabled>두 기기 재부팅</button>
+  </div>
+ </div>
+ <p id="drivingModelRule" class="note">완전히 정차하고 주행보조를 해제한 뒤 저장하세요. 두 기기를 재부팅하면 적용됩니다.</p>
  <p id="drivingModelStatus" class="note">분산 처리 상태 확인 중</p>
 </section>
 <section id="carrotWebPanel" class="panel" aria-label="당근웹"><strong>당근웹</strong><p id="carrotWebActions"><button id="openCarrotWeb" type="button">당근웹 자동 검색 · 열기</button><button id="commaGitPull" type="button">콤마 깃풀</button></p><p class="note" id="commaGitState" role="status" aria-live="polite">현재 브랜치의 새 커밋을 확인합니다.</p><p id="carrotWebHint" class="note">휴대폰과 같은 Wi-Fi·핫스팟에서 콤마 IP를 자동 검색해 당근웹(7000 포트)을 엽니다.</p></section>
@@ -621,7 +635,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.15.20';
+const UI_VERSION='2026.12.15.22';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -1097,7 +1111,7 @@ async function toggleFullscreen(){
  }
  refreshFullscreen();
 }
-function setManagement(open){$('management').hidden=!open;$('openSettings').setAttribute('aria-expanded',String(open));(open?$('closeSettings'):$('openSettings')).focus()}
+function setManagement(open){if(!open)cancelModelReboot();$('management').hidden=!open;$('openSettings').setAttribute('aria-expanded',String(open));(open?$('closeSettings'):$('openSettings')).focus()}
 $('fullscreen').addEventListener('click',toggleFullscreen);
 $('openSettings').addEventListener('click',()=>setManagement(true));$('closeSettings').addEventListener('click',()=>setManagement(false));
 $('management').addEventListener('click',event=>{if(event.target===$('management'))setManagement(false)});
@@ -1457,15 +1471,71 @@ function showDrivingModel(model){
  $('nextDrivingModel').hidden=!next;
 }
 const modelSelect=$('drivingModelSelect'),modelSave=$('saveDrivingModel');
+const modelApply=$('applyDrivingModel'),modelConfirm=$('modelRebootConfirm');
+let confirmedRevision=null,modelRestarting=false;
 let modelState=null,modelRequestBusy=false,modelSaving=false,modelEpoch=0;
 function modelMessage(text,saved=false){
  setText('drivingModelAction',text);
  $('drivingModelAction').dataset.saved=String(saved);
 }
 function modelControls(){
- const enabled=!modelSaving&&modelState?.read_only===false&&Boolean(modelState.selection_revision);
+ const d=modelState,pending=d?.reboot_required===true&&d.selected!==d.effective;
+ const enabled=!modelSaving&&!modelRestarting&&!powerBusy()&&!d?.busy&&!d?.reboot_requested&&d?.read_only===false&&Boolean(d.selection_revision);
+ const saved=pending&&modelSelect.value===d.selected;
+ const ready=enabled&&saved&&d.reboot_supported===true&&!setupBusy&&!updateBusy&&!completionPending&&$('usbBackup').hidden;
+ if(!ready||confirmedRevision!==d.selection_revision)confirmedRevision=null;
  modelSelect.disabled=!enabled;
- modelSave.disabled=!enabled||!modelSelect.value||modelSelect.value===modelState.selected;
+ modelSave.disabled=!enabled||!modelSelect.value||modelSelect.value===d.selected;
+ modelApply.hidden=!pending||Boolean(confirmedRevision);
+ modelApply.disabled=!ready;
+ modelConfirm.hidden=!confirmedRevision;
+ $('confirmModelReboot').disabled=!confirmedRevision;
+ const rule=!pending?'완전히 정차하고 주행보조를 해제한 뒤 저장하세요. 두 기기를 재부팅하면 적용됩니다.':
+  !d.reboot_supported?'두 기기를 함께 재부팅하려면 콤마에서 Git Pull 후 콤마를 다시 시작하세요.':
+  !saved?'선택한 모델을 먼저 저장하세요.':
+  setupBusy||updateBusy||completionPending||!$('usbBackup').hidden?'업데이트와 USB 백업이 끝난 뒤 다시 시도하세요.':
+  '안전한 곳에 정차하고 주행보조를 해제하세요. 두 기기가 다시 연결될 때까지 정차 상태를 유지하세요.';
+ setText('drivingModelRule',rule);
+}
+function cancelModelReboot(){
+ confirmedRevision=null;
+ modelControls();
+}
+function askModelReboot(){
+ modelControls();
+ if(modelApply.hidden||modelApply.disabled)return;
+ confirmedRevision=modelState.selection_revision;
+ setText('modelRebootPrompt',modelState.selected_name+' 적용을 위해 콤마와 젯슨을 재부팅할까요? 정차와 주행보조 해제 상태를 3초간 확인한 뒤 연결이 잠시 끊깁니다.');
+ modelControls();
+ $('cancelModelReboot').focus();
+ modelConfirm.scrollIntoView?.({block:'nearest'});
+}
+async function rebootDrivingModel(){
+ modelControls();
+ if(!confirmedRevision||modelRestarting)return;
+ const expected=confirmedRevision,model=modelState.selected,boot=lastSetup?.boot_id;
+ ++modelEpoch;modelRequestBusy=false;modelRestarting=true;powerRequestBusy=true;
+ modelControls();renderPowerButtons();modelMessage('정차·주행보조 해제 상태를 3초간 확인 중입니다. 정차 상태를 유지하세요.');
+ let accepted=false;
+ try{
+  const r=await fetch('/api/driving-model',{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({action:'reboot',model,expected,confirm:'both'}),signal:AbortSignal.timeout(12500)});
+  const d=await r.json();
+  if(!r.ok||d.ok!==true||d.reboot_requested!==true)throw Error(d.error||'재부팅 응답을 확인할 수 없습니다.');
+  accepted=true;
+  modelState.reboot_requested=true;
+  if(boot){
+   rebootPending={boot,at:Date.now()};
+   try{sessionStorage.setItem('jetson-reboot',JSON.stringify(rebootPending))}catch{}
+   renderReboot();
+  }
+  modelMessage('두 기기에 재부팅을 요청했습니다. 다시 연결되면 적용 모델을 확인하세요.',true);
+ }catch(e){
+  modelMessage((e.message||'응답이 끊겼습니다.')+' 두 기기 상태를 확인하세요.');
+ }finally{
+  modelRestarting=false;powerRequestBusy=false;renderPowerButtons();modelControls();
+  if(!accepted)await drivingModelStatus();
+ }
 }
 function renderModelPicker(d){
  const previous=modelState;
@@ -1496,12 +1566,13 @@ function renderModelPicker(d){
  const changed=previous?.selection_revision!==d.selection_revision;
  if(!previous||changed||d.read_only||!modelSelect.value)modelSelect.value=d.selected;
  setText('drivingModelSummary','현재 '+d.effective_name+(d.reboot_required?'  →  재부팅 후 '+d.selected_name:''));
- if(d.read_only)modelMessage(d.reason||'정차 후 주행보조를 해제하세요.');
+ if(d.reboot_requested)modelMessage('콤마 재부팅 요청이 전달됐습니다. 젯슨 상태도 확인하세요.');
+ else if(d.read_only)modelMessage(d.reason||'정차 후 주행보조를 해제하세요.');
  else if(!previous||changed||previous.read_only)modelMessage('');
  modelControls();
 }
 async function drivingModelStatus(){
- if(modelRequestBusy||modelSaving)return;
+ if(modelRequestBusy||modelSaving||modelRestarting)return;
  const epoch=modelEpoch;
  modelRequestBusy=true;
  try{
@@ -1522,6 +1593,7 @@ async function drivingModelStatus(){
  }finally{if(epoch===modelEpoch)modelRequestBusy=false}
 }
 async function saveDrivingModel(){
+ modelControls();
  if(modelSave.disabled||modelSaving||!modelState)return;
  const key=modelSelect.value,expected=modelState.selection_revision;
  ++modelEpoch;modelRequestBusy=false;modelSaving=true;
@@ -1555,6 +1627,9 @@ $('drivingModelHeader').addEventListener('keydown',event=>{
 });
 modelSelect.addEventListener('change',()=>{modelMessage('');modelControls()});
 modelSave.addEventListener('click',saveDrivingModel);
+modelApply.addEventListener('click',askModelReboot);
+$('cancelModelReboot').addEventListener('click',()=>{cancelModelReboot();modelApply.focus()});
+$('confirmModelReboot').addEventListener('click',rebootDrivingModel);
 setInterval(drivingModelStatus,4000);drivingModelStatus();
 setInterval(updateStatus,3000);updateStatus();
 async function setupStatus(){

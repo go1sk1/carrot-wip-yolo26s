@@ -23,7 +23,7 @@ RETRYABLE={'update_in_progress','stale_vehicle_state','vehicle_moving','accelera
 
 
 def fixed_command(root, action):
-    if Path(root) != ROOT or action not in ('install', 'reboot', 'shutdown', 'auto-manager'):
+    if Path(root) != ROOT or action not in ('install', 'reboot', 'shutdown', 'auto-manager', 'model-reboot'):
         raise ValueError('Unsupported setup request')
     source = plain(Path(__file__).absolute().parents[2])
     if source.parent != plain(ROOT/'app-updater/releases'):
