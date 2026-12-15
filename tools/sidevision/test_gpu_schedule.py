@@ -46,6 +46,80 @@ class ResidentSlotTests(unittest.TestCase):
                     run_prefix=Mock(side_effect=lambda:self.advance(.0049)),
                     run_tail=Mock(side_effect=lambda:self.advance(.0017,'tail')))
 
+    def test_single_detector_recovers_one_missed_grant_without_using_signal(self):
+        for _ in range(4):
+            for nominal in (0, 2):
+                self.drive(.040)  # 6 ms available, detector needs 8 ms
+                self.assertEqual((self.primary.count-1) % 5, nominal)
+                self.gate.frame_deadline = self.now+.090
+                self.gate.begin_pair((0,2), single_detector=True)
+                self.gate.shared._wait_for_state = lambda remaining:self.drive()
+                result = self.gate.run(lambda:self.advance(.005,'ok'),budget=.008)
+                self.assertEqual(result,'ok')
+                self.assertEqual(self.gate.last_pair[1] % 5,nominal+1)
+                self.assertEqual(self.gate.records[-1]['recovered'],1)
+                self.assertAlmostEqual(self.gate.records[-1]['wait_ms'],34.)
+                self.assertFalse(self.gate._allow_pair(self.gate.last_pair))
+            self.drive()
+            self.assertEqual(self.gate.run_signal(lambda:'signal',self.now+.1),'signal')
+        self.assertEqual((self.primary.count,self.primary.max_wait,self.primary.timeouts),(30,0,0))
+
+    def test_recovery_is_not_credit_for_a_second_frame_or_another_plan(self):
+        self.drive()
+        self.gate.begin_pair((0,2), single_detector=True)
+        self.gate.run(lambda:self.advance(.005),budget=.008)
+        self.assertEqual(self.gate.records[-1]['recovered'],0)
+        for slots,single in (((0,2),True), ((0,2),False), ((0,2,3),True)):
+            self.gate.begin_pair(slots,single_detector=single)
+            self.assertFalse(self.gate._allow_pair((self.primary.generation,10)))
+            self.assertFalse(self.gate._allow_pair((self.primary.generation,11)))
+            self.assertFalse(self.gate._allow_pair((self.primary.generation,14)))
+        self.gate.begin_pair((0,2),single_detector=True)
+        self.assertTrue(self.gate._allow_pair((self.primary.generation,12)))
+        self.gate.begin_pair((0,2),single_detector=True)
+        self.assertFalse(self.gate._allow_pair((self.primary.generation,13)))
+
+    def test_recovery_preserves_owner_budget_and_original_camera_deadline(self):
+        for mode in ('owner','expired','too_short'):
+            while self.primary.count % 5:
+                self.drive()
+            self.drive(.040)
+            self.gate.frame_deadline = self.now + (.030 if mode=='expired' else .070)
+            self.gate.begin_pair((0,2),single_detector=True)
+            def advance_window(remaining):
+                if mode=='owner':
+                    self.primary.generation = 'other-owner'
+                self.drive(.040 if mode=='too_short' else .024)
+            self.gate.shared._wait_for_state = advance_window
+            with self.assertRaises(gpu.GpuDeferred):
+                self.gate.run(lambda:self.fail('no valid grant'),budget=.008)
+            self.assertIsNone(self.gate.shared.gate)
+            self.assertIsNone(self.gate.shared.frame_deadline)
+            self.assertFalse(self.gate.records)
+
+    def test_worker_negotiates_recovery_only_for_native_single_detector(self):
+        from types import SimpleNamespace
+        from .resident_inference import Worker, PLAN
+        from .test_resident_inference import FakeDetector, header
+        detector = FakeDetector()
+        detector.scheduler = self.gate
+        worker = Worker(detector,'models',lambda:self.now)
+        self.drive()
+        modes = []
+        def process(*args, **kwargs):
+            modes.append(self.gate.recover_missed)
+            return {}, b'jpeg'
+        detector.process = process
+        for native,road,rate,plan in ((True,None,8,PLAN),(False,'road',8,PLAN),(True,None,12,PLAN),
+                                      (True,None,8,None),(True,'road',8,PLAN)):
+            detector.args = SimpleNamespace(native_road=native,road_engine=road)
+            req = dict(header(self.now),control_observation=True,early_observation=True,
+                       control_fps=rate,plan=plan)
+            worker.handle(req,bytes(768),Mock())
+            self.assertFalse(self.gate.recover_missed)
+            self.advance(.11)
+        self.assertEqual(modes,[True,False,False,False,False])
+
     def test_full_window_uses_original_graph(self):
         engine = self.after_road(.028)
         self.assertEqual(self.gate.run_detector(engine),'full')

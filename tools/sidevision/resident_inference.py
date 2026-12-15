@@ -187,7 +187,7 @@ class PhaseWindow(OptionalSchedule):
 class ResidentSchedule(DedicatedVision):
     """One CUDA owner. No modification of the primary's pinned scheduler."""
     pair_slots = last_pair = last_signal = None
-    started_pair = False
+    started_pair = recover_missed = False
 
     def available(self):
         if self.shared is None and self.read_state().get('mode') == EXTERNAL_MODE:
@@ -197,13 +197,32 @@ class ResidentSchedule(DedicatedVision):
                 return False
         return super().available()
 
-    def begin_pair(self, slots):
+    def begin_pair(self, slots, *, single_detector=False):
         self.pair_slots = slots
         self.started_pair = False
+        self.recover_missed = single_detector and slots == PAIR_SLOTS[8]
+        self.retry_slot = None
+        self.request_generation = None
 
     def _allow_pair(self, slot):
         if slot is None or self.last_signal == slot:
             return False
+        if self.recover_missed:
+            # One detector only. A request that saw an unused 0 or 2 can
+            # finish in 1 or 3 respectively if the first grant was missed.
+            # No credit across requests, groups, or owners. Slot 4 stays
+            # reserved. The normal budget and both lock checks still apply.
+            generation, cycle = slot
+            if self.request_generation is None:
+                self.request_generation = generation
+            if generation != self.request_generation:
+                raise GpuDeferred('Primary changed during detector admission')
+            if self.started_pair or slot == self.last_pair:
+                return False
+            if cycle % 5 in self.pair_slots:
+                self.retry_slot = (generation, cycle + 1)
+                return True
+            return slot == self.retry_slot
         # A late second job still needs its own grant. If it spills into the
         # preview cycle, suppress the signal instead of splitting the frame.
         return (self.started_pair or self.pair_slots is None or
@@ -235,7 +254,10 @@ class ResidentSchedule(DedicatedVision):
         window.gate = self._allow_pair
         try:
             first, result = window.run_first(self._claim(operation), budget, alternate)
-            self.records.append(window.records[-1])
+            timing = window.records[-1]
+            if self.recover_missed:
+                timing = dict(timing, recovered=int(self.last_pair == self.retry_slot))
+            self.records.append(timing)
             if self.frame_deadline is not None and self.clock() >= self.frame_deadline:
                 raise GpuDeferred('Expired camera observation')
             return first, result
@@ -521,7 +543,10 @@ class Worker:
         if isinstance(schedule, DedicatedVision):
             schedule.frame_deadline = deadline
             if isinstance(schedule, ResidentSchedule):
-                schedule.begin_pair(slots)
+                args = getattr(self.detector, 'args', None)
+                single = (getattr(args, 'native_road', False) and not getattr(args, 'road_engine', None)
+                          and emit is not None and header.get('early_observation') is True)
+                schedule.begin_pair(slots, single_detector=single)
         try:
             if emit is not None and header.get('early_observation') is True:
                 opts = {'parallel_prepare':True} if slots else {}
@@ -604,7 +629,7 @@ class ResidentDetector:
                 # Timing is optional metadata, never a source of frame identity.
                 if isinstance(reply.get('timing'),dict):
                     result['_input_timing'] = {k:round(v,3) for k,v in reply['timing'].items()
-                        if k in GPU_TIMINGS + ('detector_prefix_ms','detector_tail_wait_ms',
+                        if k in GPU_TIMINGS + ('detector_prefix_ms','detector_tail_wait_ms','detector_recovered',
                                         'worker_start_ms','worker_elapsed_ms','worker_cadence_wait_ms',
                                                'worker_overlap_ms','parallel_prepare_ms','detector_first','worker_yuv_ms','detector_center_upload')
                         and type(v) in (int,float) and 0 <= v <= 2000}

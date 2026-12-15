@@ -105,14 +105,14 @@ def exchange(detector,callback,*,legacy=False,alter=None):
 class SocketTests(unittest.TestCase):
     def test_optional_worker_stage_times_are_bounded_and_never_replace_identity(self):
         def altered(value):
-            return dict(value,timing={**value['timing'],'road_wait_ms':33.5,'detector_run_ms':6.4,
+            return dict(value,timing={**value['timing'],'road_wait_ms':33.5,'detector_run_ms':6.4,'detector_recovered':1,
                         'road_in_reply':1,'detector_first_window_ms':6.3,'road_first_busy':0,
                         'source_frame_id':99,'road_run_ms':-2,'detector_wait_ms':False})
         received=[]
         exchange(SlowPreviewDetector(),received.append,alter=altered)
         metrics=received[0]['_input_timing']
         self.assertEqual(set(metrics),{'worker_start_ms','worker_elapsed_ms','road_wait_ms','detector_run_ms',
-                                       'road_in_reply','detector_first_window_ms','road_first_busy'})
+                                       'road_in_reply','detector_first_window_ms','road_first_busy','detector_recovered'})
         self.assertEqual(metrics['road_wait_ms'],33.5)
         self.assertNotIn('source_frame_id',received[0])
         def old(value):
@@ -146,6 +146,32 @@ class SocketTests(unittest.TestCase):
             received=[]
             with self.assertRaises(resident.GpuDeferred):exchange(SlowPreviewDetector(),received.append,alter=alter)
             self.assertEqual(received,[])
+
+    def test_native_road_early_result_carries_only_its_own_gpu_timings(self):
+        detector = live.Detector(SimpleNamespace(cooperative_schedule=None,road_engine=None,
+                                                 native_road=True,review_spool=None))
+        detector.engine = SimpleNamespace(host_input=lambda _:np.zeros((1,3,16,16),np.float32),graph_exec=None)
+        detector.meta = {'imgsz':16}
+        detector.profile = {'rules':{'vehicle_duplicate_filter':False}}
+        detector.scheduler = SimpleNamespace(records=[])
+        def infer(engine):
+            if detector.scheduler.records:
+                detector._record_gpu_time(engine)
+            return {'output':np.zeros(1)}
+        detector.infer = infer
+        fake = SimpleNamespace(prepare=lambda *a,**k:(None,None),decode=lambda *a:[])
+        early = []
+        with patch.dict(sys.modules,{'tools.sidevision.native_trt':fake}):
+            for row in ({'wait_ms':32.,'run_ms':5.2,'recovered':1},None):
+                detector.scheduler.records = [row] if row else []
+                final,_ = detector.process(resident.Pixels(bytes(768),16,16),'s',time.monotonic(),
+                                           observation_ready=early.append)
+                self.assertNotIn('_input_timing',final)
+        self.assertEqual(early[0]['road_source'],track_bridge.NATIVE_ROAD)
+        self.assertNotIn('_compact_control_masks',early[0])
+        self.assertEqual(early[0]['_input_timing'],dict(detector_wait_ms=32.,detector_run_ms=5.2,
+                                                        detector_recovered=1,detector_center_upload=0))
+        self.assertEqual(early[1]['_input_timing'],{})
 
     def test_detector_emits_before_actual_jpeg_encoder(self):
         import cv2

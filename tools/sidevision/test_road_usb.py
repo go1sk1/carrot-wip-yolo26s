@@ -360,6 +360,132 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
+    def native_feed(self):
+        from .live_protocol import PLAN
+        obj = observer()
+        obj.args.native_road = True
+        obj.control_observations_active = lambda:True
+        cadence = ControlCadence()
+        cadence.select('viewer', True, 20, 20, plan=PLAN)
+        for _ in range(2):
+            cadence.observe(0, 0, deferred=True)
+        self.assertEqual(cadence.limit, 8)
+        obj.detector = SimpleNamespace(control_max_fps=20, cadence=cadence, pair_anchor=lambda _:10.014)
+        feed = road_usb.RoadFeed(obj, 'viewer', 'a'*32)
+        feed.stats['usb_latest_supported'] = True
+        feed.pull_slot = 10.014
+        feed.latest_started = 9.941
+        feed.usb_until = 9.990
+        return obj,feed
+
+    def test_eight_hz_lead_covers_repeated_jitter_but_not_an_outlier(self):
+        obj,feed = self.native_feed()
+        for values,expected in (([.050]*4+[.130],.050),([.048,.050,.050,.069,.120],.058),
+                                ([.073,.075,.075,.089,.099],.080)):
+            feed.pull_times.clear()
+            feed.pull_times.extend(values)
+            earliest,wake,target = feed.scheduled_pull(9.940,8,10.002)
+            self.assertAlmostEqual(target,10.114)
+            self.assertAlmostEqual(target-wake,expected)
+            self.assertGreaterEqual(wake,earliest)
+            feed.stats['usb_latest_supported'] = False
+            self.assertAlmostEqual(target-feed.scheduled_pull(9.940,8,10.002)[1],values[2])
+            feed.stats['usb_latest_supported'] = True
+
+    async def test_js72_fallback_yields_to_newer_usb_with_its_exact_clock(self):
+        obj,feed = self.native_feed()
+        obj.sync.add(struct.pack('>4sIIQ',b'CVF2',2936,71,201645737181),10.002)
+        with patch.object(road_usb,'time',SimpleNamespace(monotonic=lambda:10.004563)):
+            feed.rtp('standby',71)
+        item = obj.frame_queue.get_nowait()
+        async def arrival(get, timeout):
+            self.assertAlmostEqual(timeout,.008)
+            feed.offer_usb('usb',2937,201699013059,10.020051,None)
+            return await get
+        with patch.object(road_usb,'time',SimpleNamespace(monotonic=lambda:10.014)), \
+             patch.object(road_usb.asyncio,'wait_for',arrival):
+            frame,received,session,key = await feed.prefer_latest_usb(item)
+        self.assertEqual((frame,session,received),('usb','viewer',10.020051))
+        self.assertEqual(obj.sync.frame_id(key,10.022),2937)
+        self.assertEqual(obj.sync.source_timestamp(key,10.022),201699013059)
+        self.assertEqual(obj.counts,{'received':2,'queue_dropped':1})
+        self.assertEqual(feed.stats['usb_grace_used'],1)
+        self.assertTrue(obj.frame_queue.empty())
+
+    async def test_live_consumer_uses_new_identity_and_preserves_the_deadline_origin(self):
+        from . import live,live_protocol
+        from .test_observer_shadow_logging import consume_frames
+        chosen = []
+        async def prepare(obj, _):
+            session = obj.session_id
+            obj.args.native_road = True
+            obj.args.endpoint = road_usb.ORIGIN
+            obj.counts.update(received=0, queue_dropped=0)
+            obj.control_observations_active = lambda:True
+            obj.offer_camera_preview = Mock()
+            obj.sync = FrameSync()
+            obj.sync.add(struct.pack('>4sIIQ',b'CVF2',2936,100,201645737181),time.monotonic())
+            obj.road_feed = feed = road_usb.RoadFeed(obj,session,'a'*32)
+            feed.stats['usb_latest_supported'] = True
+            feed.last_identity = (2936,201645737181)
+            feed.request_rate = lambda:8
+            feed.pull_slot = 10.014
+            feed.latest_started = 9.941
+            feed.usb_until = 9.990
+            obj.detector.cadence = ControlCadence()
+            obj.detector.cadence.select(session,True,20,20,plan=live_protocol.PLAN)
+            obj.detector.cadence.limit = 8
+            original = obj.detector.process
+            def process(frame,session,received):
+                chosen.append((frame,received))
+                return original(frame,session,received)
+            obj.detector.process = process
+            original_prefer = feed.prefer_latest_usb
+            async def arrival(item):
+                stamp = time.monotonic()
+                feed.offer_usb('latest',2937,201699013059,stamp,None)
+                self.assertEqual(item[3],100)
+                with patch.object(road_usb,'time',SimpleNamespace(monotonic=lambda:10.014)):
+                    newer = await original_prefer((item[0],10.004,session,100))
+                self.assertEqual(newer[1],stamp)
+                obj.detector.cadence = None
+                return newer
+            feed.prefer_latest_usb = arrival
+        obj,shown,_,_=await consume_frames(live.Observer.consume,on_ready=prepare)
+        self.assertEqual(chosen,[('latest',shown[0]['received_monotonic_s'])])
+        self.assertEqual(shown[0]['source_frame_id'],2937)
+        self.assertEqual(shown[0]['source_timestamp_eof_ns'],201699013059)
+        self.assertEqual(obj.counts['processed'],1)
+
+    async def test_grace_timeout_keeps_original_standby_and_no_orphan_reader(self):
+        obj,feed = self.native_feed()
+        item = ('standby',10.004563,'viewer',71)
+        with patch.object(road_usb,'time',SimpleNamespace(monotonic=lambda:10.014)):
+            self.assertIs(await feed.prefer_latest_usb(item),item)
+        self.assertEqual((feed.stats['usb_grace_checks'],feed.stats['usb_grace_used']),(1,0))
+        feed.offer_usb('late',2937,201699013059,10.034,None)
+        await asyncio.sleep(0)
+        self.assertEqual(obj.frame_queue.get_nowait()[0],'late')
+        self.assertEqual(obj.counts['queue_dropped'],0)
+
+    async def test_no_grace_on_miss_stall_session_change_legacy_or_recording(self):
+        for mode in ('not_pending','slow','old','no_slot','late','different','legacy','record','old_peer','other_rate'):
+            obj,feed = self.native_feed()
+            item = ('standby',10.004563,'viewer',71)
+            if mode=='not_pending': feed.latest_started = None
+            if mode=='slow': feed.latest_started = 9.90
+            if mode=='old': item = ('standby',9.960,'viewer',71)
+            if mode=='no_slot': feed.pull_slot = None
+            if mode=='late': feed.pull_slot = 10.
+            if mode=='different': obj.session_id = 'other'
+            if mode=='legacy': obj.args.native_road = False
+            if mode=='record': obj.control_observations_active = lambda:False
+            if mode=='old_peer': feed.stats['usb_latest_supported'] = False
+            if mode=='other_rate': obj.detector.cadence.limit = 12
+            with patch.object(road_usb,'time',SimpleNamespace(monotonic=lambda:10.014)):
+                self.assertIs(await feed.prefer_latest_usb(item),item)
+            self.assertEqual(feed.stats['usb_grace_checks'],0,mode)
+
     async def exchange(self, *, active=True, support=True, service=True, missed=False, fps=10, late=False, latest=False, count=4, interval=None, on_wait=None):
         obj = observer()
         obj.detector = SimpleNamespace(control_max_fps=fps, cadence=ControlCadence())

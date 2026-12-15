@@ -65,8 +65,10 @@ class RoadFeed:
                           usb_budget_recovered=0, usb_invalid_timing=0,
                           usb_fresh_supported=False, usb_fresh_pulls=0, usb_fresh_misses=0,
                           usb_latest_supported=False, usb_latest_pulls=0,
-                          paced_pulls=0, aligned_pulls=0, alignment_ms=0.)
+                          paced_pulls=0, aligned_pulls=0, alignment_ms=0.,
+                          usb_grace_checks=0, usb_grace_used=0, usb_lead_adjustments=0)
         self.pull_times = deque(maxlen=5)
+        self.latest_started = None
         self.usb_until = time.monotonic() + self.USB_TIMEOUT
         self.last_identity = None
         self.preview_identity = None
@@ -83,7 +85,7 @@ class RoadFeed:
         detector = getattr(self.observer, 'detector', None)
         cadence = getattr(detector, 'cadence', None)
         if (not isinstance(cadence, ControlCadence) or not cadence.balanced or
-                rate not in PAIR_SLOTS or cadence.key[:2] != (self.session, True)):
+                rate not in PAIR_SLOTS or not cadence.key or cadence.key[:2] != (self.session, True)):
             self.pull_slot = None
             earliest = previous + 1 / rate
             return earliest, self.aligned_pull(earliest, rate), None
@@ -96,7 +98,48 @@ class RoadFeed:
         # If a response was late, skip missed slots instead of pulling a
         # frame that is predicted to miss admission by another whole cycle.
         target = slot_time(anchor, max(after, max(earliest, now) + lead - .014), PAIR_SLOTS[rate])
+        # At 8 Hz a late pull used to cost a whole 100/150 ms interval.
+        # Cover repeated jitter, not one outlier. Keep the same target and
+        # never advance the next request beyond the 20 Hz wire limit.
+        if self.native_usb(rate) and len(self.pull_times) == self.pull_times.maxlen:
+            lead += min(.008, .080 - lead, max(0., sorted(self.pull_times)[-2] - lead))
         return earliest, max(earliest, target - lead), target
+
+    def native_usb(self, rate):
+        return (rate == 8 and self.stats['usb_latest_supported']
+                and getattr(self.observer.args, 'native_road', False))
+
+    async def prefer_latest_usb(self, item):
+        """Coalesce a due standby frame with an already outstanding latest pull."""
+        _, received, session, key = item
+        if (not self.key or type(key) is not int or self.latest_started is None or self.pull_slot is None
+                or not self.current() or session != self.session or not self.native_usb(self.request_rate())):
+            return item
+        cadence = getattr(self.observer.detector, 'cadence', None)
+        if (not isinstance(cadence, ControlCadence) or not cadence.balanced
+                or not cadence.key or cadence.key[:2] != (session, True)):
+            return item
+        now = time.monotonic()
+        # No extra wait on a stalled link, stale fallback, missed target
+        # or unscheduled stream. Never hold a GPU lock while waiting.
+        if not (-.012 <= now-self.pull_slot < .010 and 0 <= now-received < .025
+                and 0 <= now-self.latest_started < .105 and now-self.usb_until < .100):
+            return item
+        remaining = min(.008, self.pull_slot+.010-now, received+.025-now,
+                        self.latest_started+.105-now)
+        if remaining <= 0:
+            return item
+        self.stats['usb_grace_checks'] += 1
+        try:
+            newer = await asyncio.wait_for(self.observer.frame_queue.get(), remaining)
+        except asyncio.TimeoutError:
+            return item
+        # publish() accepts strictly newer identities. Take the entire tuple,
+        # including the original receipt time and the matching sync key.
+        self.observer.counts['queue_dropped'] += 1
+        if newer[2] == session and isinstance(newer[3], tuple) and newer[3][0] == 'usb':
+            self.stats['usb_grace_used'] += 1
+        return newer
 
     def aligned_pull(self, earliest, rate):
         """Start one request just ahead of admission. Never shorten the rate limit."""
@@ -283,12 +326,19 @@ class RoadFeed:
                 fresh = fresh_pull and self.previous > 0
                 if fresh:
                     self.stats['usb_fresh_pulls'] += 1
+                    if (self.pull_slot is not None and len(self.pull_times) == self.pull_times.maxlen
+                            and self.native_usb(rate) and self.pull_slot-start > median(self.pull_times)+.001):
+                        self.stats['usb_lead_adjustments'] += 1
                     if latest_pull:
                         self.stats['usb_latest_pulls'] += 1
                 request = b'latest' if latest_pull else b'fresh'
                 self.stats['usb_requests'] += 1
-                await ws.send_bytes(request if fresh else b'next')
-                message = await ws.receive(timeout=1.5)
+                self.latest_started = start if fresh and latest_pull else None
+                try:
+                    await ws.send_bytes(request if fresh else b'next')
+                    message = await ws.receive(timeout=1.5)
+                finally:
+                    self.latest_started = None
                 self.stats['usb_responses'] += 1
                 now = time.monotonic()
                 if not self.current():

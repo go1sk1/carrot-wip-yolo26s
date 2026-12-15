@@ -172,7 +172,7 @@ class Detector:
             name = 'road' if engine is self.road_engine else 'detector'
             if name == 'detector':
                 self.frame_timing['detector_center_upload'] = int(getattr(engine,'last_center_upload',False))
-            for field in GPU_FIELDS + ('prefix_ms','tail_wait_ms'):
+            for field in GPU_FIELDS + ('prefix_ms','tail_wait_ms','recovered'):
                 if field in records[-1]:
                     self.frame_timing[name+'_'+field] = records[-1][field]
 
@@ -327,8 +327,12 @@ class Detector:
         observation_elapsed = 0.
         if observation_ready is not None:
             observation_started = time.monotonic()
-            observation_ready(result if compact is None else {**result, '_compact_control_masks':compact,
-                                                              '_input_timing':dict(self.frame_timing)})
+            # The native-road path has no compact masks. Its timing still
+            # belongs to the early result, never to a later JPEG or frame.
+            early = {**result, '_input_timing':dict(self.frame_timing)}
+            if compact is not None:
+                early['_compact_control_masks'] = compact
+            observation_ready(early)
             observation_elapsed = time.monotonic()-observation_started
         # Research features use the same original GPU outputs, but do not need
         # to delay the exact-frame control observation or own its time budget.
@@ -615,6 +619,9 @@ class Observer:
                 item = self.frame_queue.get_nowait() if queued else await asyncio.wait_for(self.frame_queue.get(),timeout=.25)
             except asyncio.TimeoutError:
                 continue
+            feed = getattr(self, 'road_feed', None)
+            if feed is not None and type(item[3]) is int:
+                item = await feed.prefer_latest_usb(item)
             frame,received,session,rtp = item
             if session != self.session_id or time.monotonic()-received > .25:
                 self.counts['stale_dropped'] += 1
@@ -1041,6 +1048,7 @@ class Observer:
                 response.raise_for_status()
                 answer = await response.json()
             feed = road_usb.RoadFeed(self,session,answer.get('road_usb'))
+            self.road_feed = feed
             self.video_diagnostics['road'] = feed.stats
             await pc.setRemoteDescription(RTCSessionDescription(sdp=answer['sdp'],type=answer.get('type','answer')))
             tasks.append(asyncio.create_task(self.metadata(http,session)))
@@ -1082,6 +1090,7 @@ class Observer:
                     # Keep camera and metadata
                     # connected while the resident worker starts.
         finally:
+            self.road_feed = None
             self.session_id = None
             self.last_result_at = None
             for task in tasks:
