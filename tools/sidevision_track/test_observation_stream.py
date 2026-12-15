@@ -51,7 +51,13 @@ def test_detect_only_uses_paired_fresh_camera_without_control_mailbox(setup, mon
       assert (await client.post(path, json=packet)).status == 403
       for invalid in ({'frame': 2}, {'stamp': BASE-1}, {'acceleration': -.5}):
         assert (await client.post(path, headers=headers(arm), json={**packet, **invalid})).status == 400
-      assert not marker.exists()
+      approach = dict(packet, stage='approach')
+      for invalid in (dict(packet, stage='brake'), dict(approach, command=1)):
+        assert (await client.post(path, headers=headers(arm), json=invalid)).status == 400
+      assert (await client.post(path, headers=headers(arm), json=approach)).status == 200
+      assert not marker.exists() and CutinDisplay(marker).approaching(BASE+100_000_000)
+      monkeypatch.setattr(feature, 'clock_ns', lambda: BASE+600_000_000)
+      assert (await client.post(path, headers=headers(arm), json=approach)).status == 400
       assert (await client.post(path, headers=headers(arm), json=packet)).status == 200
       assert not (ingress.runtime/'observation.json').exists() and not (ingress.runtime/'arm.json').exists()
       reader = CutinDisplay(marker)
@@ -432,3 +438,25 @@ def test_observation_timeslice_respects_new_interval_set_inside(monkeypatch):
       assert intervals == [.005, .00025]
     intervals.append(.0003)
   assert intervals == [.005, .00025, .0003]
+
+
+def test_disabled_native_settings_block_late_approach_and_detection(setup, monkeypatch):
+  from openpilot.selfdrive.modeld.sidevision_track.strength import NATIVE_DEFAULTS
+  ingress, _, _ = setup
+  feature, server = stream_fixture(monkeypatch, ingress)
+  path = '/api/sidevision/track/cutin-display'
+  server.app.router.add_post(path, feature.cutin_display)
+  add_sources(ingress.cache, 1, BASE)
+  manager = Sessions(ingress)
+  cfg = manager.pair({k: v for k, v in CONFIG['perception_sha256'].items() if k != 'road_engine'})
+  manager.set_strength(cfg['token'], NATIVE_DEFAULTS, dict(NATIVE_DEFAULTS, entry=False))
+  monkeypatch.setattr(feature, 'is_usb_peer', lambda *_: True)
+
+  async def run():
+    async with TestClient(server) as client:
+      for stage in ({}, {'stage': 'approach'}):
+        response = await client.post(path, headers={'Authorization': 'Bearer '+cfg['token']}, json={'frame': 1, 'stamp': BASE, **stage})
+        assert response.status == 409
+      assert not any(ingress.runtime.glob('display-*.json'))
+
+  asyncio.run(run())

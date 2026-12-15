@@ -424,14 +424,33 @@ async def cutin_display(request):
     raise web.HTTPBadRequest()
   try:
     body = json.loads(await asyncio.wait_for(request.content.readexactly(request.content_length), .4))
-    if not isinstance(body, dict) or set(body) != {'frame', 'stamp'}:
+    approach = isinstance(body, dict) and body.get('stage') == 'approach'
+    if not isinstance(body, dict) or set(body) != ({'frame', 'stamp', 'stage'} if approach else {'frame', 'stamp'}):
       raise ValueError
     frame, stamp = body['frame'], body['stamp']
     if type(frame) is not int or type(stamp) is not int or not await on_input_loop(ingress, cutin_camera_match(ingress, frame, stamp)):
       raise ValueError
   except (ValueError, TimeoutError, asyncio.IncompleteReadError):
     raise web.HTTPBadRequest() from None
-  atomic_json(ingress.runtime/'display-cutin.json', stamp)
+  # Do not accept a late or legacy viewer marker after cut-in detection was disabled.
+  try:
+    try:
+      _, arm = ingress.session(clock_ns())
+    except (ValueError, FileNotFoundError):
+      active = saved_levels(ingress.config_path, configuration(ingress.config_path))
+    else:
+      active = levels(arm.get('strength', DEFAULTS))
+    if not active.get('entry', True):
+      raise web.HTTPConflict()
+  except (ValueError, OSError, TypeError):
+    raise web.HTTPConflict() from None
+  if approach:
+    from openpilot.selfdrive.modeld.sidevision_track.notice import APPROACH_NS
+    if not 0 <= clock_ns() - stamp < APPROACH_NS:
+      raise web.HTTPBadRequest()
+    atomic_json(ingress.runtime/'display-approach.json', stamp)
+  else:
+    atomic_json(ingress.runtime/'display-cutin.json', stamp)
   return web.json_response({'protocol': 'sidevision-track-session-v2'})
 
 
@@ -502,6 +521,8 @@ def status_snapshot(ingress, device, route):
     result.update(configured=config['enabled'], config_id=config_id(config))
     result['driver_turn'] = {'version': 1, 'enabled': driver_turn_enabled(ingress.config_path),
                              'editable': strength['editable']}
+    if 'road_engine' not in config['perception_sha256']:
+      strength['entry_supported'] = True
     strength['saved'] = saved_levels(ingress.config_path, config)
   except (OSError, ValueError, TypeError):
     pass

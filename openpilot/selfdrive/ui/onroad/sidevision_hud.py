@@ -3,6 +3,7 @@
 from openpilot.selfdrive.modeld.sidevision_track.notice import CutinDisplay, hud_notice
 from openpilot.selfdrive.modeld.sidevision_track.runtime import clock_ns
 
+APPROACH = '끼어들기 접근'
 DETECTION = '끼어들기 감지'
 
 
@@ -13,13 +14,14 @@ class SidevisionHud:
   def labels(self, sm, now):
     notice = hud_notice(sm, now)
     detected = self.cutin.detected(now)
-    if notice is None:
-      return (DETECTION,) if detected else ()
-    labels = (notice['label'],)
-    if 'speed_label' in notice:
+    labels = (notice['label'],) if notice else ()
+    if notice and 'speed_label' in notice:
       labels += (notice['speed_label'],)
-    if DETECTION not in labels and '끼어들기 감속' not in labels and (detected or 'cutin_age_ms' in notice):
-      labels += (DETECTION,)
+    if DETECTION not in labels and '끼어들기 감속' not in labels:
+      if detected or (notice and 'cutin_age_ms' in notice):
+        labels += (DETECTION,)
+      elif self.cutin.approaching(now):
+        labels += (APPROACH,)
     return labels
 
   def draw(self, sm, rect, font, right, *, compact=False):
@@ -42,6 +44,8 @@ class SidevisionHud:
       detection = text == DETECTION
       accent = rl.Color(255, 216, 125, 255) if detection else rl.Color(118, 255, 195, 255)
       fill = rl.Color(50, 32, 5, 250) if detection else rl.Color(3, 47, 38, 250)
+      if text == APPROACH:
+        accent, fill = rl.Color(255, 235, 59, 255), rl.Color(44, 38, 2, 250)
       size = 23 if compact else 46 if wide else 34
       extent = measure_text_cached(font, text, size)
       if extent.x > available:

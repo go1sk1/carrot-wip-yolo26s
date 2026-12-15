@@ -6,6 +6,7 @@ import pytest
 
 from openpilot.selfdrive.modeld.sidevision_track.native_road import SOURCE, ModelRoad, boundaries
 from openpilot.selfdrive.modeld.sidevision_track.runtime import MAX_BYTES, atomic_json, config_id
+from openpilot.selfdrive.modeld.sidevision_track.strength import NATIVE_DEFAULTS
 from test_track import BASE, CONFIG, Subscriber, add_sources, native_model, raw_packet, source_path, vehicle
 from test_track import setup as setup
 
@@ -25,12 +26,13 @@ def lines(curve=0., shift=0.):
 
 
 @pytest.fixture
-def paired(setup):
+def paired(setup, request):
   ingress, hook, arm = setup
   hashes = {k: v for k, v in CONFIG['perception_sha256'].items() if k != 'road_engine'}
   config = dict(CONFIG, perception_sha256=hashes)
   atomic_json(ingress.config_path, config)
-  atomic_json(ingress.runtime/'arm.json', dict(arm, config_id=config_id(config)))
+  strength = dict(NATIVE_DEFAULTS, **getattr(request, 'param', {}))
+  atomic_json(ingress.runtime/'arm.json', dict(arm, strength=strength, config_id=config_id(config)))
 
   def step(i, y=None, curve=0., *, data=None, extra=None, change=False, sensor='ox03c10', brake=False):
     stamp = BASE+i*50_000_000
@@ -51,6 +53,7 @@ def paired(setup):
       model.meta.laneChangeState = 'laneChangeStarting'
     state.brakePressed = brake
     hook.update(model, Subscriber(stamp+50_000_000, state), True, stamp+100_000_000)
+    step.model = model
     return model.sidevisionTrack
   return step
 
@@ -143,3 +146,106 @@ def test_broad_road_without_lane_cannot_brake_for_adjacent_motion(paired):
   for i, offset in enumerate((2.5, 2.3, 2.1, 1.9)):
     t = paired(i, offset, data=edges)
     assert not t.longitudinalActive and not t.lateralActive
+
+
+def object_packet(i, y, score, cropped=False, tid=1):
+  raw = raw_packet(i, BASE+i*50_000_000, object_y=y)
+  d = raw['detections'][0]
+  d.update(confidence=score, track_id=tid)
+  if cropped:
+    d['box'][0 if y < 0 else 2] = 0 if y < 0 else raw['width']
+  return {'detections': [d]}
+
+
+@pytest.mark.parametrize('side', [-1, 1])
+@pytest.mark.parametrize(('paired', 'score', 'expected'), [
+  ({}, .25, True), ({}, .249, False), ({'side_percent': 26}, .25, False),
+  ({'side_percent': 60}, .60, True), ({'side_percent': 100}, .99, False), ({'entry': False}, .95, False),
+], indirect=['paired'])
+def test_native_side_score_requires_recovered_box_then_confirmed_motion(paired, side, score, expected):
+  events = [paired(i, extra=object_packet(i, side*y, score, cropped=i < 2))
+            for i, y in enumerate((2.95, 2.75, 2.55, 2.35, 2.15, 1.95))]
+  assert not any(t.longitudinalActive and t.accelerationLimit < 0 for t in events[:-1])
+  assert bool(events[-1].longitudinalActive and events[-1].accelerationLimit < 0) == expected
+  assert not paired(6, extra=object_packet(6, side*1.85, .24)).longitudinalActive
+
+
+@pytest.mark.parametrize('guard', ['no_crop', 'new_id', 'missing', 'pedal', 'lane_change', 'weak', 'stationary', 'no_lane'])
+def test_no_low_score_shortcut(paired, guard):
+  for i, y in enumerate((2.75, 2.55, 2.35, 2.15, 1.95)):
+    box = object_packet(i, 2.05 if guard == 'stationary' else y, .24 if guard == 'weak' and i == 3 else .25,
+                        cropped=(i == 0 and guard != 'no_crop'), tid=2 if guard == 'new_id' and i else 1)
+    if guard == 'missing' and i == 1:
+      box['detections'] = []
+    data = boundaries(lines())
+    if guard == 'no_lane':
+      del data['lane']
+    result = paired(i, extra=box, brake=guard == 'pedal' and i == 3, change=guard == 'lane_change' and i == 3, data=data)
+    assert not result.longitudinalActive
+
+
+@pytest.mark.parametrize('paired', [{'entry': False}], indirect=True)
+def test_one_switch_stops_normal_entry_and_keeps_curve(paired):
+  for i, y in enumerate((2.55, 2.35, 2.15, 1.95)):
+    assert not paired(i, y).longitudinalActive
+  assert [paired(i, curve=.01) for i in range(4, 9)][-1].lateralActive
+
+
+def clipped_packet(i, side, inner, *, sensor='ox03c10', score=.25, distance=7.4, bottom=False, tid=1):
+  from openpilot.selfdrive.modeld.sidevision_track.geometry import Geometry
+  raw = raw_packet(i, BASE+i*50_000_000, sensor=sensor)
+  w, h = raw['width'], raw['height']
+  g = Geometry({'sensor': sensor, 'rpy': [0., 0., 0.], 'height': 1.2}, w, h)
+  u, v = g.project(distance, side*inner, 0.)
+  x1, x2 = (0., u) if side < 0 else (u, w)
+  box = [x1, v-80, x2, h if bottom else v]
+  return {'detections': [{'class_id': 2, 'track_id': tid, 'confidence': score, 'box': box}]}
+
+
+@pytest.mark.parametrize('side', [-1, 1])
+@pytest.mark.parametrize('sensor', ['ox03c10', 'ar0231', 'os04c10'])
+def test_continuously_clipped_vehicle_reaches_bounded_final_target(paired, side, sensor):
+  from openpilot.selfdrive.modeld.sidevision_track.control import LongitudinalAssist
+  distance = 6.5 if sensor == 'os04c10' else 7.4
+  for i, inner in enumerate((2.08, 1.96, 1.85, 1.70)):
+    extra = clipped_packet(i, side, inner, sensor=sensor, distance=distance)
+    result = paired(i, extra=extra, sensor=sensor)
+    if i < 3:
+      assert not result.longitudinalActive
+  assert result.longitudinalActive and result.reason == 'confirmed_cutin' and result.accelerationLimit == -.25
+  assist = LongitudinalAssist()
+  now = BASE+250_000_000
+  value, used = assist.apply(1., paired.model, vehicle(), now, active=True, healthy=True, dt=.05)
+  assert used and value == pytest.approx(-.025)
+  assert assist.apply(-1., paired.model, vehicle(), now, active=True, healthy=True, dt=.05) == (-1., False)
+  # Withdrawal cancels the hold even though the box remains clipped.
+  assert not paired(4, extra=clipped_packet(4, side, 1.89, sensor=sensor, distance=distance), sensor=sensor).longitudinalActive
+
+
+@pytest.mark.parametrize(('paired', 'guard'), [
+  ({'side_percent': 26}, 'threshold'), ({'entry': False}, 'switch'), ({}, 'bottom'), ({}, 'lost'),
+  ({}, 'no_lane'), ({}, 'below'), ({}, 'stationary'), ({}, 'brake'), ({}, 'change'), ({}, 'reverse'), ({}, 'jitter'),
+  ({}, 'distant'), ({}, 'id'), ({}, 'switch_side'), ({}, 'just_outside'), ({}, 'both_edges')
+], indirect=['paired'])
+def test_partial_vehicle_must_have_independent_entry_evidence(paired, guard):
+  for i, inner in enumerate((2.04, 1.93, 1.82, 1.70)):
+    data = boundaries(lines())
+    if guard == 'no_lane':
+      del data['lane']
+    if guard == 'stationary':
+      inner = 1.61
+    elif guard == 'reverse':
+      inner = (1.65, 1.75, 1.9, 2.05)[i]
+    elif guard == 'jitter':
+      inner = (1.65, 1.66, 1.64, 1.65)[i]
+    elif guard == 'just_outside':
+      inner += .14
+    box = clipped_packet(i, -1 if guard == 'switch_side' and i >= 2 else 1, inner, bottom=guard == 'bottom',
+                         distance=13. if guard == 'distant' else 7.4, tid=2 if guard == 'id' and i >= 2 else 1,
+                         score=.24 if guard == 'below' and i == 2 else .25)
+    if guard == 'both_edges':
+      box['detections'][0]['box'][0] = 0.
+    if guard == 'lost' and i == 2:
+      box['detections'] = []
+    result = paired(i, extra=box, data=data, brake=guard == 'brake' and i == 2, change=guard == 'change' and i == 2)
+    assert not result.longitudinalActive

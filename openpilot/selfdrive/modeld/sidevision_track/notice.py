@@ -4,6 +4,7 @@ from .runtime import RUNTIME, read_json
 
 TURN_LABELS = {-1: '좌회전 보정', 1: '우회전 보정'}
 HOLD_NS = 3_000_000_000
+APPROACH_NS = 550_000_000
 FRESH_NS = 750_000_000
 LONG_LABELS = {'accelerate': '가속', 'brake': '감속', 'ease_accel': '가속 완화', 'ease_brake': '감속 완화'}
 
@@ -37,14 +38,14 @@ def target_notice(now, lateral, longitudinal, *, for_viewer=False):
   together = (steer and speed and lat.lastAppliedSourceNs == lon.lastAppliedSourceNs
               and 0 < lat.lastAppliedSourceNs <= min(steer, speed))
   legacy = None
-  if speed and kind == 'cutin_brake' and (together or speed >= steer):
-    label, legacy = '끼어들기 감속', '끼어들기 감속 반영'
+  if speed and kind in ('cutin_brake', 'cutin_ease_accel'):
+    # A newer steering adjustment cannot demote an applied reduction to a
+    # detection, or extend the reduction badge past the speed event's expiry.
+    label, stamp = '끼어들기 감속', speed
+    legacy = '끼어들기 감속 반영' if kind == 'cutin_brake' else ('YOLO 조향·가속 완화 반영' if together else 'YOLO 가속 완화 반영')
   elif easing and (together or speed > steer):
     legacy = 'YOLO 조향·가속 완화 반영' if together else 'YOLO 가속 완화 반영'
-    if kind == 'cutin_ease_accel':
-      label = '끼어들기 감속'
-    else:
-      label = 'YOLO 조향·커브 가속 완화' if together else '커브 가속 완화'
+    label = 'YOLO 조향·커브 가속 완화' if together else '커브 가속 완화'
   elif detection and not stamp:
     label, stamp = '끼어들기 감지', detection
   elif together:
@@ -87,6 +88,17 @@ class CutinDisplay:
 
   def __init__(self, path=RUNTIME/'display-cutin.json'):
     self.path, self.next_read, self.stamp = path, 0, 0
+    self.next_approach, self.approach_stamp = 0, 0
+
+  def approaching(self, now):
+    if now >= self.next_approach:
+      self.next_approach = now + 100_000_000
+      try:
+        self.approach_stamp = read_json(self.path.with_name('display-approach.json'), 32)
+      except (ValueError, OSError):
+        self.approach_stamp = 0
+    stamp = self.approach_stamp
+    return type(stamp) is int and 0 < stamp <= now < stamp + APPROACH_NS
 
   def detected(self, now):
     if now >= self.next_read:

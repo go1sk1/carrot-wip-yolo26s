@@ -187,3 +187,34 @@ def test_expiry_override_and_hard_caps_survive_strength(level):
     setattr(cs, override, False)
   assert lat.apply(.01, model, cs, BASE+MAX_AGE_NS, **ARGS, dt=.01) == .01
   assert lon.apply(.2, model, cs, BASE+MAX_AGE_NS, **ARGS, dt=.05) == (.2, False)
+
+
+@pytest.mark.parametrize('invalid', [{'entry': 1}, {'sensitivity': True}, {'sensitivity': 2}, {'side_percent': 24},
+                                    {'side_percent': 101}, {'side_percent': 25.}, {'side_percent': '25'}, {'extra': 0}])
+def test_invalid_entry_options(invalid):
+  from openpilot.selfdrive.modeld.sidevision_track.strength import NATIVE_DEFAULTS
+  with pytest.raises(ValueError):
+    levels(dict(NATIVE_DEFAULTS, **invalid))
+
+
+def test_native_upgrade_preserves_levels_and_freezes_session(track_runtime):  # noqa: F811
+  from openpilot.selfdrive.modeld.sidevision_track.runtime import config_id
+  from openpilot.selfdrive.modeld.sidevision_track.strength import ENTRY_DEFAULTS, NATIVE_DEFAULTS
+  ingress, _, _ = track_runtime
+  manager = Sessions(ingress)
+  cfg = manager.pair({k: v for k, v in HASHES.items() if k != 'road_engine'})
+  path = ingress.config_path
+  assert saved_levels(path, cfg) == NATIVE_DEFAULTS
+  atomic_json(path.with_name('strength.json'), {'schema': 1, 'config_id': config_id(cfg), 'levels': CHOICE})
+  old = dict(CHOICE, **ENTRY_DEFAULTS)
+  assert saved_levels(path, cfg) == old
+  token = cfg['token']
+  manager.arm(token, None, BASE)
+  new = dict(old, entry=False, sensitivity=1, side_percent=74)
+  assert manager.set_strength(token, old, new) == new
+  assert read_json(ingress.runtime/'arm.json')['strength'] == old
+  with pytest.raises(ValueError):
+    manager.set_strength(token, old, NATIVE_DEFAULTS)
+  with pytest.raises(ValueError):
+    manager.set_strength(token, new, DEFAULTS)
+  assert manager.arm(token, None, BASE+1)['strength'] == new

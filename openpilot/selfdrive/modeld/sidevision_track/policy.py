@@ -30,6 +30,8 @@ class VehiclePoint:
   offset: float
   width: float
   clearance: float | None = None
+  # Normalized image position of the visible inner bottom corner, only for clipped boxes.
+  flank: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +51,10 @@ def update_vehicle(old: VehicleTrack | None, point: VehiclePoint) -> tuple[Vehic
       or abs(c.offset-b.offset) >= 1. or not .65 <= c.width/b.width <= 1.55):
     return VehicleTrack(c), False
 
+  # A clipped corner and a full-box centre are not interchangeable measurements.
+  if ((b.flank is None) != (c.flank is None) or
+      (c.flank is not None and (abs(c.x-b.x) >= 1.5 or math.copysign(1., c.offset)*(c.flank-b.flank) > .002))):
+    return VehicleTrack(c), False
   if ((b.clearance is None) != (c.clearance is None)
       or (c.clearance is not None and c.clearance > b.clearance+.08)):
     return VehicleTrack(c), False
@@ -96,6 +102,12 @@ def _crossing(a: VehiclePoint, b: VehiclePoint, c: VehiclePoint, until: int) -> 
         if (a.clearance is None or b.clearance is None or a.clearance-c.clearance < .10
             or a.clearance < b.clearance or b.clearance < c.clearance or a.clearance < -.45):
           return until, False
+        if c.flank is not None:
+          # Require a measured intrusion and sustained inward image motion as well
+          # as motion on the road. No projection-only throttle trim for clipped boxes.
+          if (a.flank is None or b.flank is None or c.clearance > -.08 or a.clearance < -.10
+              or min(side*(a.flank-b.flank), side*(b.flank-c.flank)) <= 0. or side*(a.flank-c.flank) < .008):
+            return until, False
         if c.clearance > 0.:
           # Trim only on projected approach. Braking still requires measured intrusion.
           return until, bool(c.clearance <= .35 and abs(c.offset) < 2.8
@@ -142,7 +154,7 @@ class TrackPolicy:
   def reset(self):
     self.identity, self.last_key, self.last_received = None, None, None
     self.steering.reset()
-    self.tracks, self.cutin_limit = {}, None
+    self.tracks, self.side_origins, self.cutin_limit = {}, {}, None
 
   def update(self, packet, context, now_ns):
     def reject(reason):
@@ -175,9 +187,10 @@ class TrackPolicy:
       base = context['curvature']
       if not finite(base):
         raise ValueError('invalid_native_curvature')
-      watch_vehicles = context['longitudinal_active'] and not context['lane_change'] and abs(base*context['speed']) < .12
+      watch_vehicles = (context['longitudinal_active'] and context.get('cutin_enabled', True) is True
+                        and not context['lane_change'] and abs(base*context['speed']) < .12)
       if not watch_vehicles:
-        self.tracks, self.cutin_limit = {}, None
+        self.tracks, self.side_origins, self.cutin_limit = {}, {}, None
       native = packet.get('road_source') == SOURCE
       if native:
         identity += (SOURCE, tuple(sorted(packet['boundaries'])))
@@ -211,7 +224,7 @@ class TrackPolicy:
         observation = geometry, masks, packet
         detections = validate_detections(packet['detections'], geometry)
         if watch_vehicles:
-          self.cutin_limit = self.observe_objects(packet, geometry, masks, detections, context['speed'])
+          self.cutin_limit = self.observe_objects(packet, geometry, masks, detections, context['speed'], context.get('side_percent'))
         self.last_key, self.last_received = key, received
       decision = Decision(reason='observing', source_frame_id=fid, source_timestamp_ns=stamp)
       try:
@@ -232,7 +245,7 @@ class TrackPolicy:
         decision.curve_speed_active = decision.acceleration_limit is not None
         if decision.curve_speed_active:
           decision.reason = 'curve_speed'
-      if self.cutin_limit is not None and (decision.acceleration_limit is None or self.cutin_limit < 0):
+      if self.cutin_limit is not None and (decision.acceleration_limit is None or self.cutin_limit <= decision.acceleration_limit):
         decision.acceleration_limit = self.cutin_limit
         decision.curve_speed_active = False
         decision.reason = 'confirmed_cutin' if self.cutin_limit < 0 else 'cutin_approach'
@@ -243,36 +256,69 @@ class TrackPolicy:
       self.reset()
       return reject(str(exc)[:100] or 'malformed_observation')
 
-  def observe_objects(self, packet, geometry, masks, detections, speed):
+  def observe_objects(self, packet, geometry, masks, detections, speed, side_percent=None):
     stamp, path = packet['timestamp_ns'], packet['path']
-    tracks, limit = {}, None
+    tracks, sides, limit = {}, {}, None
+    # The threshold comes only from the local arm. A clipped box cannot
+    # establish full width or centre. Use the observed inside corner alone.
+    native_side = isinstance(masks, ModelRoad) and type(side_percent) is int and 25 <= side_percent <= 100
     for detection in detections:
       tid, box = detection['track_id'], detection['box']
       x1, y1, x2, y2 = box
-      if detection['class_id'] not in (2, 3, 5, 7) or detection['confidence'] < .6:
+      kind = detection['class_id']
+      if kind not in (2, 3, 5, 7) or x2-x1 < 8 or y2-y1 < 8:
         continue
-      if x1 < 2 or x2 > geometry.width-2 or y2 > geometry.height-2 or x2-x1 < 8 or y2-y1 < 8:
+      left, right = x1 < 2, x2 > geometry.width-2
+      clipped = left or right
+      origin = self.side_origins.get(tid) if native_side else None
+      if clipped:
+        if not native_side or left == right:
+          continue
+        origin = (kind, -1 if left else 1)
+      # Preserve provenance across a weak score, but never carry a motion
+      # sample or an old limit through that gap. Discard lost or reclassified IDs.
+      side = origin[1] if origin and origin[0] == kind else 0
+      if side:
+        sides[tid] = origin
+        if 'lane' not in masks.lines or detection['confidence'] < side_percent / 100.:
+          continue
+      elif detection['confidence'] < .6:
         continue
-      u = (x1+x2)/2
+      if y2 > geometry.height-2:
+        continue
+      u = (x2 if left else x1) if clipped else (x1+x2)/2
       if not isinstance(masks, ModelRoad) and not masks.at('road', u, y2, geometry):
         continue
       try:
         x, y = geometry.ground(u, y2, path)
         offset = y-interpolate(path, x)[0]
+        if side and side * offset <= 0.:
+          continue
         clearance = None
-        if isinstance(masks, ModelRoad):
+        if clipped:
+          # Check the *visible* span only. Never fill in the missing part or
+          # take a diagonal through the full vehicle to estimate its centre.
+          far_x, far_y = geometry.ground(x1 if left else x2, y2, path)
+          if not .12 <= side*(far_y-y) <= 3.2 or abs(far_x-x) > 1. or not .5 <= side*offset <= 3.2:
+            continue
+          l, r, road_l, road_r = masks.bounds(path, x)
+          if 'edge' in masks.lines and not road_l <= offset <= road_r:
+            continue
+          clearance = l-offset if left else offset-r
+        elif isinstance(masks, ModelRoad):
           contacts = [geometry.ground(col, y2, path) for col in (x1, x2)]
           half = min(abs(yy-y) for _, yy in contacts)
           clearance = masks.contact(path, x, offset, half)
       except ValueError:
         continue
-      point = VehiclePoint(stamp, detection['class_id'], detection['confidence'], x, y, offset, x2-x1, clearance)
+      point = VehiclePoint(stamp, kind, detection['confidence'], x, y, offset, x2-x1, clearance, u/geometry.width if clipped else None)
       track, approach = update_vehicle(self.tracks.get(tid), point)
       tracks[tid] = track
       if x < max(8., speed*2.5):
         if track.crossing_until >= stamp and abs(offset) < 2.5 and (clearance is None or clearance <= 0.):
-          limit = -MAX_DECEL
+          # Do not overwrite a stronger full-box request for another vehicle.
+          limit = min(limit or 0., -MAX_DECEL/2 if clipped else -MAX_DECEL)
         elif approach and limit is None:
           limit = 0.
-    self.tracks = tracks
+    self.tracks, self.side_origins = tracks, sides
     return limit

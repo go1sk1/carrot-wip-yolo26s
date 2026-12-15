@@ -165,3 +165,37 @@ def test_independent_detection_does_not_relabel_curve_or_duplicate_cutin(monkeyp
   model.sidevisionTrack.reason = 'cutin_approach'
   capture(lon, model, cs, NOW+20_000_000, .2, 0.)
   assert hud.labels(None, NOW+20_000_000) == ('끼어들기 감속',)
+
+
+def test_same_hud_slot_prioritises_applied_then_confirmed_then_fresh_approach(tmp_path, monkeypatch):
+  from openpilot.selfdrive.modeld.sidevision_track.notice import APPROACH_NS
+  hud = sidevision_hud.SidevisionHud()
+  hud.cutin.path = tmp_path/'display-cutin.json'
+  (tmp_path/'display-approach.json').write_text(str(NOW))
+  notice = None
+  monkeypatch.setattr(sidevision_hud, 'hud_notice', lambda *_: notice)
+  assert hud.labels(None, NOW) == ('끼어들기 접근',)
+  assert hud.labels(None, NOW+APPROACH_NS) == ()
+  soon = NOW+APPROACH_NS+110_000_000
+  (tmp_path/'display-approach.json').write_text(str(soon))
+  hud.cutin.path.write_text(str(soon))
+  assert hud.labels(None, soon) == ('끼어들기 감지',)
+  notice = {'label': '끼어들기 감속'}
+  assert hud.labels(None, soon) == ('끼어들기 감속',)
+  notice = {'label': '우회전 보정', 'speed_label': '끼어들기 감속'}
+  assert hud.labels(None, soon) == ('우회전 보정', '끼어들기 감속')
+
+
+@pytest.mark.parametrize(('before', 'after'), [(.4, .1), (.1, -.1)])
+def test_new_steering_does_not_mask_or_renew_applied_cutin(before, after):
+  model, cs = inputs()
+  model.sidevisionTrack.reason = 'confirmed_cutin'
+  lat, lon = ApplicationMetrics('lateral'), ApplicationMetrics('longitudinal')
+  capture(lon, model, cs, NOW, before, after)
+  model.sidevisionTrack.sourceTimestampNs = BASE+10_000_000
+  capture(lat, model, cs, NOW+10_000_000)
+  samples = SimpleNamespace(**lat.value), SimpleNamespace(**lon.value)
+  for usb in (False, True):
+    badge = target_notice(NOW+20_000_000, *samples, for_viewer=usb)
+    assert badge.get('display_label', badge['label']) == '끼어들기 감속'
+    assert badge['age_ms'] == 20.

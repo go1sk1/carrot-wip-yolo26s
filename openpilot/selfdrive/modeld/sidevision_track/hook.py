@@ -83,6 +83,7 @@ class TrackHook:
                        and previous is not None and previous.current(session_id, now_ns, model.action.desiredCurvature))
       decision = self.policy.update(packet, {'valid': healthy, 'engaged': sm['selfdriveState'].active or brake_lateral or standalone,
         'guidance': guidance, 'position': model.position,
+        'cutin_enabled': strength.get('entry', True), 'side_percent': strength.get('side_percent'),
         'override': driver_override(cs, steering=True, brake_lateral=brake_lateral), 'speed': cs.vEgo, 'gear': str(cs.gearShifter),
         'lateral_active': cc.latActive, 'curvature': model.action.desiredCurvature,
         # carControl can lag the pedal. Drop cut-in history and curve speed without losing the visual path.
