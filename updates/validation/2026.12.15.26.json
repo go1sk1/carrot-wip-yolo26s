@@ -1,0 +1,806 @@
+{
+  "schema": "sidevision-perception-evaluation-v1",
+  "passed": true,
+  "kind": "detector",
+  "version": "vehicle-20261215.3",
+  "previous": "vehicle-20261213.2",
+  "scope": "YOLO26s 640×448 정차 재생. 차량 633건 중 기존과 같은 572건이 일치했고 기존 7건을 놓치고 7건을 새로 검출했습니다. 8개 영상의 지정 대상은 326장 중 299장에서 298장으로, 보행자 장면은 32장 중 26장에서 24장으로 줄었습니다. 실차 제동과 조향은 미검증입니다.",
+  "change": "Same YOLO26s checkpoint and thresholds. Centered letterbox, export width 640 and height 448. YOLOP 640x416 and signal detector 640x640 unchanged.",
+  "checks": {
+    "input_contract": true,
+    "same_weights": true,
+    "same_yolop": true,
+    "vehicle_matches": true,
+    "heldout_vehicle_matches": true,
+    "on_road_vehicle_matches": true,
+    "all_rates_faster": true,
+    "no_late_frame": true
+  },
+  "artifact_sha256": "e1cd403ac5b946e085479f7f36cd64d81e579b80080c1d08be099ec877149fce",
+  "weights_sha256": "646f8bc3fe0a656803d95c294f7852321748cb29d13466a1af8862e2db384a1b",
+  "profile_sha256": "52962687582fe83f5814f08c689f4b2737e7ffb2ff81717d0f6f52b242b870f3",
+  "rules": {
+    "car_truck_tie": {
+      "max_aspect": 1.45,
+      "max_gap": 0.09,
+      "min_aspect": 1.15,
+      "min_car_score": 0.42,
+      "min_width": 136
+    },
+    "vehicle_duplicate_filter": true,
+    "vehicle_duplicate_iou": 0.8
+  },
+  "limitations": [
+    "Retrospective aggregate selection. Repeated images and model-derived labels are included. No claim of independent field accuracy.",
+    "IoU >=0.5 for vehicle boxes grouped across car/truck/bus, confidence >=0.25. Only 13 vehicle annotations on the held-out routes.",
+    "Road subset requires confidence >=0.60, size, edge and road contact. This is not a control or braking test.",
+    "Video target regions are approximate. A decrease is possible in specific scenes, including pedestrians.",
+    "GPU utilization is a sampled counter and can vary. Replay uses N16 20 Hz, object and road 8/12/16 Hz and an optional signal stream at 4 Hz. No live controller or on-road deadlines.",
+    "TensorRT engines are built per device. Timings, tactics and FP16 scores can vary. Camera graph options are admitted only on a successful local probe."
+  ],
+  "selected_aggregate": {
+    "old": {
+      "groups": {
+        "train": {
+          "veh": {
+            "n": 620,
+            "tp": 560,
+            "big": 322,
+            "pred": 602
+          },
+          "road": {
+            "n": 620,
+            "tp": 58,
+            "big": 41,
+            "pred": 58
+          },
+          "conf": {
+            "n": 620,
+            "tp": 339,
+            "big": 228,
+            "pred": 344
+          },
+          "people": {
+            "n": 6,
+            "tp": 4,
+            "big": 0,
+            "pred": 31
+          },
+          "cycle": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 1
+          }
+        },
+        "train_user": {
+          "veh": {
+            "n": 367,
+            "tp": 320,
+            "big": 193,
+            "pred": 343
+          },
+          "road": {
+            "n": 367,
+            "tp": 32,
+            "big": 25,
+            "pred": 32
+          },
+          "conf": {
+            "n": 367,
+            "tp": 202,
+            "big": 142,
+            "pred": 206
+          },
+          "people": {
+            "n": 1,
+            "tp": 0,
+            "big": 0,
+            "pred": 18
+          },
+          "cycle": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 1
+          }
+        },
+        "held": {
+          "veh": {
+            "n": 13,
+            "tp": 12,
+            "big": 8,
+            "pred": 13
+          },
+          "road": {
+            "n": 13,
+            "tp": 1,
+            "big": 0,
+            "pred": 1
+          },
+          "conf": {
+            "n": 13,
+            "tp": 3,
+            "big": 2,
+            "pred": 3
+          },
+          "people": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 7
+          },
+          "cycle": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 0
+          }
+        },
+        "user": {
+          "veh": {
+            "n": 373,
+            "tp": 325,
+            "big": 197,
+            "pred": 348
+          },
+          "road": {
+            "n": 373,
+            "tp": 32,
+            "big": 25,
+            "pred": 32
+          },
+          "conf": {
+            "n": 373,
+            "tp": 203,
+            "big": 143,
+            "pred": 207
+          },
+          "people": {
+            "n": 1,
+            "tp": 0,
+            "big": 0,
+            "pred": 22
+          },
+          "cycle": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 1
+          }
+        },
+        "all": {
+          "veh": {
+            "n": 633,
+            "tp": 572,
+            "big": 330,
+            "pred": 615
+          },
+          "road": {
+            "n": 633,
+            "tp": 59,
+            "big": 41,
+            "pred": 59
+          },
+          "conf": {
+            "n": 633,
+            "tp": 342,
+            "big": 230,
+            "pred": 347
+          },
+          "people": {
+            "n": 6,
+            "tp": 4,
+            "big": 0,
+            "pred": 38
+          },
+          "cycle": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 1
+          }
+        }
+      },
+      "tracks": [
+        [
+          41,
+          28,
+          41
+        ],
+        [
+          28,
+          15,
+          39
+        ],
+        [
+          30,
+          20,
+          33
+        ],
+        [
+          48,
+          20,
+          49
+        ],
+        [
+          52,
+          46,
+          52
+        ],
+        [
+          26,
+          16,
+          32
+        ],
+        [
+          37,
+          26,
+          41
+        ],
+        [
+          37,
+          9,
+          39
+        ]
+      ]
+    },
+    "416": {
+      "groups": {
+        "train": {
+          "veh": {
+            "n": 620,
+            "tp": 551,
+            "big": 320,
+            "pred": 601,
+            "lost": 19,
+            "gained": 10
+          },
+          "road": {
+            "n": 620,
+            "tp": 57,
+            "big": 42,
+            "pred": 57,
+            "lost": 13,
+            "gained": 12
+          },
+          "conf": {
+            "n": 620,
+            "tp": 339,
+            "big": 224,
+            "pred": 341,
+            "lost": 36,
+            "gained": 36
+          },
+          "people": {
+            "n": 6,
+            "tp": 3,
+            "big": 0,
+            "pred": 24,
+            "lost": 1,
+            "gained": 0
+          },
+          "cycle": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 1,
+            "lost": 0,
+            "gained": 0
+          }
+        },
+        "train_user": {
+          "veh": {
+            "n": 367,
+            "tp": 319,
+            "big": 195,
+            "pred": 346,
+            "lost": 8,
+            "gained": 7
+          },
+          "road": {
+            "n": 367,
+            "tp": 26,
+            "big": 20,
+            "pred": 26,
+            "lost": 10,
+            "gained": 4
+          },
+          "conf": {
+            "n": 367,
+            "tp": 203,
+            "big": 136,
+            "pred": 205,
+            "lost": 23,
+            "gained": 24
+          },
+          "people": {
+            "n": 1,
+            "tp": 0,
+            "big": 0,
+            "pred": 12,
+            "lost": 0,
+            "gained": 0
+          },
+          "cycle": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 1,
+            "lost": 0,
+            "gained": 0
+          }
+        },
+        "held": {
+          "veh": {
+            "n": 13,
+            "tp": 9,
+            "big": 8,
+            "pred": 11,
+            "lost": 3,
+            "gained": 0
+          },
+          "road": {
+            "n": 13,
+            "tp": 0,
+            "big": 0,
+            "pred": 0,
+            "lost": 1,
+            "gained": 0
+          },
+          "conf": {
+            "n": 13,
+            "tp": 2,
+            "big": 2,
+            "pred": 2,
+            "lost": 1,
+            "gained": 0
+          },
+          "people": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 6,
+            "lost": 0,
+            "gained": 0
+          },
+          "cycle": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 0,
+            "lost": 0,
+            "gained": 0
+          }
+        },
+        "user": {
+          "veh": {
+            "n": 373,
+            "tp": 323,
+            "big": 199,
+            "pred": 352,
+            "lost": 9,
+            "gained": 7
+          },
+          "road": {
+            "n": 373,
+            "tp": 26,
+            "big": 20,
+            "pred": 26,
+            "lost": 10,
+            "gained": 4
+          },
+          "conf": {
+            "n": 373,
+            "tp": 204,
+            "big": 137,
+            "pred": 206,
+            "lost": 23,
+            "gained": 24
+          },
+          "people": {
+            "n": 1,
+            "tp": 0,
+            "big": 0,
+            "pred": 16,
+            "lost": 0,
+            "gained": 0
+          },
+          "cycle": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 1,
+            "lost": 0,
+            "gained": 0
+          }
+        },
+        "all": {
+          "veh": {
+            "n": 633,
+            "tp": 560,
+            "big": 328,
+            "pred": 612,
+            "lost": 22,
+            "gained": 10
+          },
+          "road": {
+            "n": 633,
+            "tp": 57,
+            "big": 42,
+            "pred": 57,
+            "lost": 14,
+            "gained": 12
+          },
+          "conf": {
+            "n": 633,
+            "tp": 341,
+            "big": 226,
+            "pred": 343,
+            "lost": 37,
+            "gained": 36
+          },
+          "people": {
+            "n": 6,
+            "tp": 3,
+            "big": 0,
+            "pred": 30,
+            "lost": 1,
+            "gained": 0
+          },
+          "cycle": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 1,
+            "lost": 0,
+            "gained": 0
+          }
+        }
+      },
+      "tracks": [
+        [
+          40,
+          29,
+          41
+        ],
+        [
+          30,
+          17,
+          39
+        ],
+        [
+          30,
+          21,
+          33
+        ],
+        [
+          49,
+          24,
+          49
+        ],
+        [
+          52,
+          48,
+          52
+        ],
+        [
+          24,
+          15,
+          32
+        ],
+        [
+          40,
+          28,
+          41
+        ],
+        [
+          38,
+          10,
+          39
+        ]
+      ]
+    },
+    "448": {
+      "groups": {
+        "train": {
+          "veh": {
+            "n": 620,
+            "tp": 560,
+            "big": 321,
+            "pred": 605,
+            "lost": 7,
+            "gained": 7
+          },
+          "road": {
+            "n": 620,
+            "tp": 63,
+            "big": 45,
+            "pred": 63,
+            "lost": 2,
+            "gained": 7
+          },
+          "conf": {
+            "n": 620,
+            "tp": 345,
+            "big": 229,
+            "pred": 347,
+            "lost": 12,
+            "gained": 18
+          },
+          "people": {
+            "n": 6,
+            "tp": 3,
+            "big": 0,
+            "pred": 31,
+            "lost": 1,
+            "gained": 0
+          },
+          "cycle": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 1,
+            "lost": 0,
+            "gained": 0
+          }
+        },
+        "train_user": {
+          "veh": {
+            "n": 367,
+            "tp": 322,
+            "big": 194,
+            "pred": 348,
+            "lost": 3,
+            "gained": 5
+          },
+          "road": {
+            "n": 367,
+            "tp": 34,
+            "big": 26,
+            "pred": 34,
+            "lost": 1,
+            "gained": 3
+          },
+          "conf": {
+            "n": 367,
+            "tp": 208,
+            "big": 143,
+            "pred": 210,
+            "lost": 7,
+            "gained": 13
+          },
+          "people": {
+            "n": 1,
+            "tp": 0,
+            "big": 0,
+            "pred": 18,
+            "lost": 0,
+            "gained": 0
+          },
+          "cycle": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 1,
+            "lost": 0,
+            "gained": 0
+          }
+        },
+        "held": {
+          "veh": {
+            "n": 13,
+            "tp": 12,
+            "big": 8,
+            "pred": 12,
+            "lost": 0,
+            "gained": 0
+          },
+          "road": {
+            "n": 13,
+            "tp": 1,
+            "big": 0,
+            "pred": 1,
+            "lost": 0,
+            "gained": 0
+          },
+          "conf": {
+            "n": 13,
+            "tp": 3,
+            "big": 2,
+            "pred": 3,
+            "lost": 0,
+            "gained": 0
+          },
+          "people": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 7,
+            "lost": 0,
+            "gained": 0
+          },
+          "cycle": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 0,
+            "lost": 0,
+            "gained": 0
+          }
+        },
+        "user": {
+          "veh": {
+            "n": 373,
+            "tp": 327,
+            "big": 198,
+            "pred": 353,
+            "lost": 3,
+            "gained": 5
+          },
+          "road": {
+            "n": 373,
+            "tp": 34,
+            "big": 26,
+            "pred": 34,
+            "lost": 1,
+            "gained": 3
+          },
+          "conf": {
+            "n": 373,
+            "tp": 209,
+            "big": 144,
+            "pred": 211,
+            "lost": 7,
+            "gained": 13
+          },
+          "people": {
+            "n": 1,
+            "tp": 0,
+            "big": 0,
+            "pred": 22,
+            "lost": 0,
+            "gained": 0
+          },
+          "cycle": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 1,
+            "lost": 0,
+            "gained": 0
+          }
+        },
+        "all": {
+          "veh": {
+            "n": 633,
+            "tp": 572,
+            "big": 329,
+            "pred": 617,
+            "lost": 7,
+            "gained": 7
+          },
+          "road": {
+            "n": 633,
+            "tp": 64,
+            "big": 45,
+            "pred": 64,
+            "lost": 2,
+            "gained": 7
+          },
+          "conf": {
+            "n": 633,
+            "tp": 348,
+            "big": 231,
+            "pred": 350,
+            "lost": 12,
+            "gained": 18
+          },
+          "people": {
+            "n": 6,
+            "tp": 3,
+            "big": 0,
+            "pred": 38,
+            "lost": 1,
+            "gained": 0
+          },
+          "cycle": {
+            "n": 0,
+            "tp": 0,
+            "big": 0,
+            "pred": 1,
+            "lost": 0,
+            "gained": 0
+          }
+        }
+      },
+      "tracks": [
+        [
+          40,
+          29,
+          41
+        ],
+        [
+          29,
+          15,
+          39
+        ],
+        [
+          29,
+          18,
+          33
+        ],
+        [
+          48,
+          17,
+          49
+        ],
+        [
+          52,
+          47,
+          52
+        ],
+        [
+          24,
+          16,
+          32
+        ],
+        [
+          39,
+          26,
+          41
+        ],
+        [
+          37,
+          8,
+          39
+        ]
+      ]
+    }
+  },
+  "replay": {
+    "selected": "640x448",
+    "images": 476,
+    "same_yolop_full": "2ded671de1c99f7620ef7c122aca9d2762d0f89d60c349685e45b981a5c4550c",
+    "same_yolop_compact": "7009056e76be9cb0d093f84bd897cfff6ca93404c4c3bfac43e6190768c72a9c",
+    "replay_cycles_all_configs": 2640,
+    "replay_over_50_ms": 0,
+    "paired_ms_p50": [
+      20.1366,
+      18.0027
+    ],
+    "detector_ms_at_12_hz": [
+      6.3585,
+      5.0925
+    ]
+  },
+  "gpu_12hz_20s": {
+    "o640": {
+      "sample_count": 3061,
+      "gpu_pct": 66.75,
+      "late": 0
+    },
+    "s640": {
+      "sample_count": 3067,
+      "gpu_pct": 66.98,
+      "late": 0
+    },
+    "s416": {
+      "sample_count": 3063,
+      "gpu_pct": 65.267,
+      "late": 0
+    },
+    "s448": {
+      "sample_count": 3063,
+      "gpu_pct": 65.316,
+      "late": 0
+    }
+  },
+  "mean_ops_giga": {
+    "original": 20.9332224,
+    "s416": 13.55068416,
+    "s448": 14.60164608,
+    "road": 17.30772992,
+    "signal": 6.3752192
+  }
+}
