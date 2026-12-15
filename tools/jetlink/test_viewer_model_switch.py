@@ -197,7 +197,11 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
     for item in self.patches: item.start()
     C.freeze_boot()
     app = web.Application()
-    app['realtime_broker'] = object(); app['realtime_broker_poll_lock'] = asyncio.Lock()
+    self.params = SimpleNamespace(get_bool=lambda k: (k, True) in self.writes, put_bool=lambda *args: self.writes.append(args))
+    self.update = SimpleNamespace(task=None)
+    app['sidevision_update_job'] = self.update
+    app['realtime_broker'] = SimpleNamespace(params=self.params)
+    app['realtime_broker_poll_lock'] = asyncio.Lock()
     api.register(app)
     picker.register(app)
     self.client = TestClient(TestServer(app)); await self.client.start_server()
@@ -313,6 +317,101 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
     body = dict(facts(), source_now_ns=time.monotonic_ns()-240_000_000)
     with self.assertRaisesRegex(ValueError, 'fresh_vehicle'):
       api.fresh_facts(body)
+
+
+  async def ticket(self):
+    res = await self.client.get('/api/sidevision/model?nonce='+'c'*32)
+    return await res.json()
+
+  async def pair(self, status, **changes):
+    body = dict(protocol=api.REBOOT_PROTOCOL, ticket=status['reboot_ticket'], nonce='d'*32, model=status['selected'])
+    return await self.client.post('/api/sidevision/model/reboot', json={**body, **changes})
+
+  async def test_pending_reboot_acknowledged_once_and_does_not_activate_model_inline(self):
+    from openpilot.common import sidevision_split as split
+    split.freeze_boot()
+    self.assertNotIn('reboot_ticket', await self.ticket())
+    self.assertEqual((await self.choose('n16')).status, 200)
+    status = await self.ticket()
+    self.assertFalse(self.writes)
+    replies = await asyncio.gather(self.pair(status), self.pair(status))
+    self.assertEqual(sorted(r.status for r in replies), [200,409])
+    answer = await next(r for r in replies if r.status == 200).json()
+    self.assertEqual(answer, dict(protocol=api.REBOOT_PROTOCOL, ok=True, nonce='d'*32, boot_id='boot-a',
+                                  reboot_requested=True, selected='n16'))
+    self.assertEqual(self.writes, [('DoReboot', True)])
+    self.assertEqual(split.freeze_boot(), 'comma-internal')
+    self.assertEqual((await self.choose('flip-flop')).status, 409)
+    current = await self.ticket()
+    self.assertTrue(current['reboot_requested'])
+    self.assertNotIn('reboot_ticket', current)
+
+  async def test_reboot_last_moment_vehicle_failures_and_offroad_transition(self):
+    await self.choose('n16')
+    for service, key, value in [('carState','vEgo',1.), ('carState','vEgo',-.1), ('carState','gasPressed',True),
+                                ('carState','canTimeout',True), ('carControl','longActive',True),
+                                ('carControl','latActive',True), ('selfdriveState','enabled',True)]:
+      self.vehicle = facts()
+      status = await self.ticket()
+      self.vehicle['services'][service]['values'][key] = value
+      self.assertEqual((await self.pair(status)).status, 409)
+      self.assertNotIn('reboot_ticket', await self.ticket())
+    self.vehicle = facts()
+    status = await self.ticket()
+    self.vehicle['services']['carState']['event_age_ms'] = 250
+    self.assertEqual((await self.pair(status)).status, 409)
+    self.vehicle = facts()
+    status = await self.ticket()
+    self.vehicle = {'device':{'is_offroad':True,'is_onroad':False}}
+    self.assertEqual((await self.pair(status)).status, 409)
+    self.assertFalse(self.writes)
+    self.assertEqual((await self.pair(await self.ticket())).status, 200)
+
+  async def test_old_ticket_edited_selection_wrong_boot_and_bad_fields_never_reboot(self):
+    await self.choose('n16')
+    status = await self.ticket()
+    self.assertEqual((await self.pair(status, force=True)).status, 400)
+    self.assertEqual((await self.pair(status, model='light-speed')).status, 409)
+    self.assertEqual((await self.pair(status)).status, 409)
+    status = await self.ticket()
+    await self.choose('flip-flop')
+    await self.choose('n16')
+    self.assertEqual((await self.pair(status)).status, 409)
+    status = await self.ticket()
+    with patch.object(C,'boot_id',return_value='boot-b'):
+      self.assertEqual((await self.pair(status)).status, 409)
+    status = await self.ticket()
+    self.client.app['sidevision_model_reboot']['tickets'][status['reboot_ticket']] = (0., 'boot-a', 'comma-internal', 'n16', 'offroad')
+    self.assertEqual((await self.pair(status)).status, 409)
+    self.assertFalse(self.writes)
+
+  async def test_model_reboot_excludes_other_power_commands_and_requires_param_confirmation(self):
+    await self.choose('n16')
+    for name in ('DoReboot','DoShutdown','DoUninstall'):
+      self.params.get_bool = lambda k: k == name
+      self.assertEqual((await self.pair(await self.ticket())).status, 409)
+    self.params.get_bool = lambda k: False
+    self.assertFalse(self.writes)
+    self.assertEqual((await self.pair(await self.ticket())).status, 409)
+    self.assertEqual(self.writes,[('DoReboot', True)])
+
+  async def test_model_reboot_excludes_active_comma_update(self):
+    await self.choose('n16')
+    self.update.task = asyncio.get_running_loop().create_future()
+    try:
+      response = await self.pair(await self.ticket())
+      self.assertEqual(response.status, 409)
+      self.assertIn('업데이트', (await response.json())['error'])
+      self.assertFalse(self.writes)
+    finally:
+      self.update.task.cancel()
+
+  async def test_model_reboot_is_private_usb_only(self):
+    self.patches[3].stop()
+    self.assertEqual((await self.client.post('/api/sidevision/model/reboot', json={})).status,403)
+    with patch.object(api, 'is_usb_peer',return_value=True):
+      self.assertEqual((await self.client.post('/api/sidevision/model/reboot',json={},headers={'Origin':'http://other'})).status,403)
+    self.assertFalse(self.writes)
 
 
 if __name__ == '__main__': unittest.main()
