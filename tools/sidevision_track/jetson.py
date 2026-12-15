@@ -23,7 +23,7 @@ SCHEMA = 'sidevision-track-observation-v1'
 
 
 def identities(root):
-  names = {'engine': 'yolo26s-fp16.plan', 'road_engine': 'yolop-fp16.plan', 'profile': 'profile.json'}
+  names = {'engine': 'yolo26s-fp16.plan', 'profile': 'profile.json'}
   result = {}
   for key, name in names.items():
     digest = hashlib.sha256()
@@ -35,6 +35,9 @@ def identities(root):
 
 
 def pack_packet(record, masks, hashes, simulation):
+  if 'road_engine' not in hashes:
+    from tools.sidevision.track_bridge import pack_packet as pack_native  # noqa: TID251 -- installed Jetson app
+    return pack_native(record, masks, hashes, simulation)
   import numpy as np
   if (masks is None or masks.dtype != np.bool_ or masks.shape != (2, record['height'], record['width'])
       or type(record.get('source_frame_id')) is not int or type(record.get('source_timestamp_eof_ns')) is not int):
@@ -213,7 +216,7 @@ def launch(root, bridge_path):
   models = root/'models'
   output = root/'sessions'/(datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')+'-track-'+uuid.uuid4().hex[:8])  # noqa: UP017 -- Jetson Python 3.10
   sys.argv = ['sidevision-track', '--engine', str(models/'yolo26s-fp16.plan'), '--metadata', str(models/'model-meta.json'),
-    '--profile', str(models/'profile.json'), '--road-engine', str(models/'yolop-fp16.plan'), '--installation-root', str(root),
+    '--profile', str(models/'profile.json'), '--native-road', '--installation-root', str(root),
     '--review-spool', str(root/'candidates'), '--output', str(output), '--duration', '86400', '--max-fps', '0', '--max-mb', '128',
     '--cooperative-schedule', '/run/carrot-jetlink', '--cooperative-id', cooperative['identity']]
   shadow = root/'shadow-decision/config.json'

@@ -142,7 +142,7 @@ def validate_configuration(value):
   hashes = value.get('perception_sha256')
   if not isinstance(token, str) or not HEX_256.fullmatch(token):
     raise ValueError('invalid_pairing_key')
-  if not isinstance(hashes, dict) or set(hashes) != {'engine', 'road_engine', 'profile'}:
+  if not isinstance(hashes, dict) or set(hashes) not in ({'engine', 'road_engine', 'profile'}, {'engine', 'profile'}):
     raise ValueError('invalid_perception_identity')
   if any(not isinstance(v, str) or not HEX_256.fullmatch(v) for v in hashes.values()):
     raise ValueError('invalid_perception_identity')

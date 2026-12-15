@@ -77,7 +77,17 @@ class Ingress:
         raise ValueError('invalid_observation_identity')
       bound = self.cache.bind(packet, now_ns)
       geometry = Geometry(bound['calibration'], packet['width'], packet['height'])
-      Masks(packet['masks'])
+      from openpilot.selfdrive.modeld.sidevision_track.native_road import SOURCE
+      if 'road_engine' not in config['perception_sha256']:
+        if packet.get('road_source') != SOURCE or packet.get('masks') is not None or 'boundaries' in packet:
+          raise ValueError('invalid_road_source')
+        # Only the exact local model bound to this frame may provide boundaries.
+        model = self.cache.models[packet['source_frame_id']]['value']
+        bound.update(road_source=SOURCE, boundaries=model.get('boundaries', {}))
+      else:
+        if 'road_source' in packet:
+          raise ValueError('invalid_road_source')
+        Masks(packet['masks'])
       # Validate all numeric/box/track fields before making a new mailbox visible.
       from openpilot.selfdrive.modeld.sidevision_track.policy import validate_detections
       validate_detections(packet['detections'], geometry)
@@ -85,7 +95,8 @@ class Ingress:
       fid, stamp = packet['source_frame_id'], bound['timestamp_ns']
       if self.last and self.last[0] == key and (fid <= self.last[1] or stamp <= self.last[2]):
         raise ValueError('duplicate_or_reordered_observation')
-      result = {k: packet[k] for k in ('schema', 'simulation', 'session', 'source_frame_id', 'width', 'height', 'masks', 'detections')}
+      result = {k: packet[k] for k in ('schema', 'simulation', 'session', 'source_frame_id', 'width', 'height', 'detections')}
+      result['masks'] = packet.get('masks')
       result.update(bound, received_ns=now_ns, epoch=arm['epoch'], config_id=arm['config_id'])
       if arm['epoch'] != self.timing_epoch:
         self.timing_epoch = arm['epoch']

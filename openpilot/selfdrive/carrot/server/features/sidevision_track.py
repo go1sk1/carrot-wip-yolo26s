@@ -82,10 +82,11 @@ def poll_sources(ingress):
           ingress.application.observe_lane(stamp, valid, value.meta)
         except Exception:
           pass
+      from openpilot.selfdrive.modeld.sidevision_track.native_road import boundaries
       position = value.position
       compact = {'frameId': int(value.frameId), 'timestampEof': int(value.timestampEof),
                  'position': {'x': list(position.x), 'y': list(position.y), 'z': list(position.z)},
-                 'track': decision_fields(value.sidevisionTrack)}
+                 'boundaries': boundaries(value), 'track': decision_fields(value.sidevisionTrack)}
     else:
       compact = {'calStatus': str(value.calStatus), 'rpyCalib': list(value.rpyCalib), 'height': list(value.height)}
     ingress.cache.add(service, stamp, valid, compact)

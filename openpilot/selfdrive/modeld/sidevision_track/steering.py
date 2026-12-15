@@ -121,7 +121,13 @@ def _measure(geometry, masks, packet, context, direction, *, driver_turn=False):
     return None, 'source_turn_mismatch'
   source_y = interpolate(path, lookahead)[0]
   allow_road = bool(direction)
-  sections = [road_section(geometry, masks, path, x, allow_unmarked=allow_road) for x in distances]
+  from .native_road import ModelRoad
+  if isinstance(masks, ModelRoad):
+    if _traffic_near_path(packet['detections'], geometry, path, lookahead):
+      return None, 'limited_view_traffic'
+    sections = [masks.section(geometry, path, x) for x in distances]
+  else:
+    sections = [road_section(geometry, masks, path, x, allow_unmarked=allow_road) for x in distances]
   if any(s is None for s in sections):
     return None, 'visual_boundaries_missing'
   unmarked = all(s.unmarked for s in sections)

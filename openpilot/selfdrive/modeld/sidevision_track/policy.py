@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import math
 
 from .geometry import Geometry, Masks, interpolate
+from .native_road import SOURCE, ModelRoad
 from .runtime import MAX_AGE_NS, MAX_DECEL, SCHEMA, curve_acceleration_limit, finite
 from .steering import SteeringEvidence
 
@@ -28,6 +29,7 @@ class VehiclePoint:
   y: float
   offset: float
   width: float
+  clearance: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +47,10 @@ def update_vehicle(old: VehicleTrack | None, point: VehiclePoint) -> tuple[Vehic
   b, c = old.last, point
   if (b.kind != c.kind or not 0 < c.stamp-b.stamp < MAX_AGE_NS or abs(c.x-b.x) >= 4.
       or abs(c.offset-b.offset) >= 1. or not .65 <= c.width/b.width <= 1.55):
+    return VehicleTrack(c), False
+
+  if ((b.clearance is None) != (c.clearance is None)
+      or (c.clearance is not None and c.clearance > b.clearance+.08)):
     return VehicleTrack(c), False
 
   # Stop a hold immediately on withdrawal. A new target cannot inherit this hold.
@@ -86,6 +92,15 @@ def _crossing(a: VehiclePoint, b: VehiclePoint, c: VehiclePoint, until: int) -> 
     side = math.copysign(1., a.offset)
     if (dt1+dt2 >= .08 and min(d1/dt1, d2/dt2) > .3 and d1+d2 >= .12
         and side*(a.y-b.y) > 0 and side*(b.y-c.y) > 0 and side*(a.y-c.y) >= .5*(d1+d2)):
+      if c.clearance is not None:
+        if (a.clearance is None or b.clearance is None or a.clearance-c.clearance < .10
+            or a.clearance < b.clearance or b.clearance < c.clearance or a.clearance < -.45):
+          return until, False
+        if c.clearance > 0.:
+          # Trim only on projected approach. Braking still requires measured intrusion.
+          return until, bool(c.clearance <= .35 and abs(c.offset) < 2.8
+                             and min(a.confidence, b.confidence, c.confidence) >= .8
+                             and c.clearance < .35*min(d1/dt1, d2/dt2))
       if abs(c.offset) < 2.5:
         until = c.stamp+600_000_000
       elif (abs(c.offset) < 2.8 and min(a.confidence, b.confidence, c.confidence) >= .8
@@ -163,6 +178,9 @@ class TrackPolicy:
       watch_vehicles = context['longitudinal_active'] and not context['lane_change'] and abs(base*context['speed']) < .12
       if not watch_vehicles:
         self.tracks, self.cutin_limit = {}, None
+      native = packet.get('road_source') == SOURCE
+      if native:
+        identity += (SOURCE, tuple(sorted(packet['boundaries'])))
       if now_ns-stamp >= MAX_AGE_NS:
         # modeld polls faster than the detector. Reading the same expired
         # mailbox must revoke the output, but is not a new failed detection.
@@ -189,7 +207,7 @@ class TrackPolicy:
         if self.last_received is not None and not 0 < received-self.last_received < MAX_AGE_NS:
           self.steering.reset()
         geometry = Geometry(packet['calibration'], packet['width'], packet['height'])
-        masks = Masks(packet['masks'])
+        masks = ModelRoad(packet['boundaries']) if native else Masks(packet['masks'])
         observation = geometry, masks, packet
         detections = validate_detections(packet['detections'], geometry)
         if watch_vehicles:
@@ -236,18 +254,23 @@ class TrackPolicy:
       if x1 < 2 or x2 > geometry.width-2 or y2 > geometry.height-2 or x2-x1 < 8 or y2-y1 < 8:
         continue
       u = (x1+x2)/2
-      if not masks.at('road', u, y2, geometry):
+      if not isinstance(masks, ModelRoad) and not masks.at('road', u, y2, geometry):
         continue
       try:
         x, y = geometry.ground(u, y2, path)
         offset = y-interpolate(path, x)[0]
+        clearance = None
+        if isinstance(masks, ModelRoad):
+          contacts = [geometry.ground(col, y2, path) for col in (x1, x2)]
+          half = min(abs(yy-y) for _, yy in contacts)
+          clearance = masks.contact(path, x, offset, half)
       except ValueError:
         continue
-      point = VehiclePoint(stamp, detection['class_id'], detection['confidence'], x, y, offset, x2-x1)
+      point = VehiclePoint(stamp, detection['class_id'], detection['confidence'], x, y, offset, x2-x1, clearance)
       track, approach = update_vehicle(self.tracks.get(tid), point)
       tracks[tid] = track
       if x < max(8., speed*2.5):
-        if track.crossing_until and track.crossing_until >= stamp and abs(offset) < 2.5:
+        if track.crossing_until >= stamp and abs(offset) < 2.5 and (clearance is None or clearance <= 0.):
           limit = -MAX_DECEL
         elif approach and limit is None:
           limit = 0.
