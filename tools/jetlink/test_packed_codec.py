@@ -104,3 +104,21 @@ def test_server_runs_same_inputs_and_state_for_compressed_frame():
   session._infer(loaded, NS(seq=3, payload=memoryview(payload)))
   assert P.unpack_infer_resp(memoryview(sent[-1]))[1] == P.Status.BAD_SHAPE
   assert len(seen) == 2
+
+
+def test_empty_map_shortcut_checks_all_bits_and_current_context(monkeypatch):
+  from jetlink import packed_codec as codec
+  packed = np.arange(SPEC.packed_nelem, dtype=np.float32)
+  pixels = packed[12:12 + 65536]
+  pixels[:] = 0
+  for value in (1., 0., -0., .5, 255., 0.):
+    pixels[-1] = value
+    packed[2] += 1
+    packed[-1] -= 1
+    empty = not pixels.view(np.uint32).any()
+    with monkeypatch.context() as patch:
+      if empty:
+        patch.setattr(codec.np, 'isfinite', lambda *_: pytest.fail('empty map converted'))
+      data, used = encode(packed, SPEC)
+    assert used == (value.is_integer() and not np.signbit(value))
+    assert (decode(data, SPEC) if used else bytes(data)) == packed.tobytes()
