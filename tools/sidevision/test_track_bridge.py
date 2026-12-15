@@ -505,16 +505,21 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             state = self.active_session()
             del state['status_mono_ns'], b.remote['status_mono_ns']
             b.request = AsyncMock(side_effect=[asyncio.TimeoutError(), asyncio.TimeoutError(), state])
-            b.remote_at = time.monotonic() - gap
-            original = b.remote_at
-            for _ in range(2):
-                self.assertFalse(await b.poll_status())
-                self.assertEqual(original, b.remote_at)
-                self.assertFalse(b.pending_disarm or b.armed())
-            self.assertTrue(await b.poll_status())
-            self.assertFalse(b.new_input(time.monotonic(), 300))
-            self.assertTrue(b.armed())
-            b.remote_command.assert_not_awaited()
+            # The 5.99s case is only 10ms from the deadline. Exercise the
+            # specified interval independently of the test runner's load.
+            now = time.monotonic()
+            clock = SimpleNamespace(monotonic=lambda: now, time=time.time, time_ns=time.time_ns)
+            with patch.object(bridge, 'time', clock):
+                b.remote_at = now - gap
+                original = b.remote_at
+                for _ in range(2):
+                    self.assertFalse(await b.poll_status())
+                    self.assertEqual(original, b.remote_at)
+                    self.assertFalse(b.pending_disarm or b.armed())
+                self.assertTrue(await b.poll_status())
+                self.assertFalse(b.new_input(now, 300))
+                self.assertTrue(b.armed())
+                b.remote_command.assert_not_awaited()
 
     async def test_timeout_limit_retries_stop_before_accepting_status(self):
         state = self.active_session()
