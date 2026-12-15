@@ -11,6 +11,8 @@ from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.alert_renderer import AlertRenderer
 from openpilot.selfdrive.ui.onroad.driver_preview import DriverPreview
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
+from openpilot.selfdrive.ui.noo_badge import NooBadge
+from openpilot.selfdrive.ui.mici.onroad.noo_frame import draw as draw_noo
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.mici.onroad.vision_renderer import VisionRenderer
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
@@ -165,6 +167,7 @@ class AugmentedRoadView(CameraView):
 
     self._model_renderer = ModelRenderer()
     self._hud_renderer = HudRenderer()
+    self._noo = NooBadge()
     self._overlay_state = OverlayState()
     self._model_renderer._overlay_state = self._overlay_state
     self._hud_renderer._overlay_state = self._overlay_state
@@ -309,6 +312,8 @@ class AugmentedRoadView(CameraView):
       self._confidence_ball.render(self.rect)
 
     self._bookmark_icon.render(self.rect)
+    draw_noo(self.rect, self._noo.poll(onroad=ui_state.started, alert=alert_to_render is not None),
+             top=self._hud_renderer.noo_badge_top, height=self._hud_renderer.noo_badge_height)
 
     # Draw darkened background and text if not onroad
     if not ui_state.started:

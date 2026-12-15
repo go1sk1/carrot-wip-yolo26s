@@ -29,6 +29,7 @@ from openpilot.selfdrive.modeld.camera_sync import FrameMeta
 from openpilot.selfdrive.modeld.camera_gap import CameraGapTrace
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.navigation.map_client import MapInput
+from openpilot.selfdrive.navigation.noo_status import NooStatusWriter
 from openpilot.selfdrive.modeld.signal_shadow import ShadowClient
 from openpilot.selfdrive.modeld.helpers import get_tg_input_devices, load_oob, modeld_pkl_path, select_vision_streams
 from openpilot.common.sidevision_split import report_local_output
@@ -301,6 +302,7 @@ def main(demo=False):
                                    any(cfg.safetyParam & HyundaiSafetyFlags.CANFD_BLINKER_KICK for cfg in CP.safetyConfigs))
   boundary_observer = BoundaryObserver(cloudlog.event) if DH.boundary_indicator_supported else None
   nav_input = MapInput()
+  noo_status = NooStatusWriter()
 
 
   frame = 0
@@ -534,6 +536,8 @@ def main(demo=False):
       if not SIMULATION and loop_start >= next_report and modelv2_send.valid and (remote is None or not remote.active):
         report_local_output(meta_main.frame_id, meta_main.timestamp_eof)
         next_report = loop_start + 1.
+    # Read-only HUD status after publish, when same-frame Jetlink fallback is known.
+    noo_status.update(model if model_output is not None and modelv2_send.valid else None, inputs)
     last_vipc_frame_id = meta_main.frame_id
     camera_gap.record(meta_main.frame_id, vipc_dropped_frames, inference_backend,
                       before_receive=(camera_receive_start - loop_start) * 1000,

@@ -9,6 +9,8 @@ from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.onroad.alert_renderer import AlertRenderer
 from openpilot.selfdrive.ui.onroad.driver_preview import DriverPreview
 from openpilot.selfdrive.ui.onroad.hud_renderer import HudRenderer
+from openpilot.selfdrive.ui.noo_badge import NooBadge
+from openpilot.selfdrive.ui.onroad.noo_badge import draw as draw_noo
 from openpilot.selfdrive.ui.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.render_diagnostics import RenderDiagnostics
 from openpilot.selfdrive.ui.overlay_state import OverlayState
@@ -53,6 +55,7 @@ class AugmentedRoadView(CameraView):
     self.model_renderer = ModelRenderer()
     self._render_diagnostics = RenderDiagnostics('ui')
     self._hud_renderer = HudRenderer()
+    self._noo = NooBadge()
     self._overlay_state = OverlayState()
     self.model_renderer._overlay_state = self._overlay_state
     self._hud_renderer._overlay_state = self._overlay_state
@@ -137,10 +140,11 @@ class AugmentedRoadView(CameraView):
     hud_ms = (time.monotonic() - _t) * 1000.0
     _t = time.monotonic()
     timing.call('alert', self.alert_renderer.render, self._content_rect)
+    alert_visible = self.alert_renderer.get_alert(ui_state.sm) is not None
+    draw_noo(self._content_rect, self._noo.poll(onroad=ui_state.started, alert=alert_visible))
     alert_ms = (time.monotonic() - _t) * 1000.0
     _t = time.monotonic()
-    timing.call('driver_state', self.driver_state_renderer.draw_onroad, self._content_rect,
-                self.alert_renderer.get_alert(ui_state.sm) is not None)
+    timing.call('driver_state', self.driver_state_renderer.draw_onroad, self._content_rect, alert_visible)
     ds_ms = (time.monotonic() - _t) * 1000.0
 
     # Custom UI extension point - add custom overlays here
