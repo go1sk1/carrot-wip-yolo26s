@@ -42,7 +42,7 @@ PERCEPTION_CHANNEL_URL = BASE_URL + 'updates/perception-channel.json'
 MAX_BYTES = 8 << 20
 VERSION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 PLATFORM = {'architecture': 'aarch64', 'l4t': '36.4.7', 'python': '3.10'}
-MANAGER_VERSION = '2026.12.14.mobile15'
+MANAGER_VERSION = '2026.12.15.mobile16'
 MAINTENANCE_URL = 'http://192.168.60.1:7000/api/sidevision/maintenance'
 COMPLETION_POLICY = 'comma-pull-request-jetson-reboot-v1'
 BOOT_POLICY = 'install-now-activate-next-boot-v1'
@@ -1526,10 +1526,148 @@ def boot_activate(root):
                     'percent':0,'label':'부팅 중 업데이트 검증 실패 · 설치 상태를 확인하세요.'})
 
 
+def _release_idle(paths):
+    # Include CWD and open descriptors, not just executable files.
+    result = subprocess.run(['fuser', '-s', *map(str, paths)], capture_output=True, timeout=10)
+    return result.returncode == 1 and not result.stdout and not result.stderr
+
+
+def _release_identity(path, directory=False):
+    info = path.lstat()
+    if (info.st_uid != os.geteuid() or info.st_mode & 0o022 or
+            (not stat.S_ISDIR(info.st_mode) or path.is_mount() if directory
+             else not stat.S_ISREG(info.st_mode) or info.st_nlink != 1)):
+        raise ValueError('Unrecognized release entry')
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+def _retire_release(path, version, highest, key):
+    # Only publisher-signed application files belong to the updater. A
+    # sidevision-data directory, extra file, link or changed byte vetoes removal.
+    plain(path)
+    parent = path.parent
+    identity = _release_identity(path, True)
+    retiring = parent / ('.retiring-' + version)
+    manifest = path/'release.json'
+    if path == retiring and re.fullmatch(r'\d{4}\.\d{2}\.\d{2}\.\d+', version) and not any(path.iterdir()):
+        path.rmdir()
+        return 0
+    metadata = _release_identity(manifest)
+    body = signed(read_json(manifest), key)
+    if (body.get('schema') != 'sidevision-app-release-v1' or body.get('version') != version
+            or not 0 < body['sequence'] <= highest or not 0 < len(body['files']) <= 200):
+        raise ValueError('Unrecognized release identity')
+    expected = body['files']
+    dirs = set()
+    for name in expected:
+        code_path(name)
+        dirs.update(Path(name).parents)
+    files, folders = {}, []
+    def inspect(directory):
+        for entry in directory.iterdir():
+            if entry == manifest: continue
+            relative = entry.relative_to(path)
+            if relative in dirs:
+                _release_identity(entry, True)
+                inspect(entry)
+                folders.append(relative)
+            else:
+                item = expected.get(relative.as_posix())
+                if not item: raise ValueError('Untracked release data')
+                info = _release_identity(entry)
+                if info[2] != item['bytes'] or digest(entry.read_bytes()) != item['sha256']:
+                    raise ValueError('Changed release source')
+                files[relative] = info
+    inspect(path)
+    if path != retiring and len(files) != len(expected):
+        raise ValueError('Incomplete release')
+    if not _release_idle([path, manifest, *(path/p for p in folders), *(path/p for p in files)]):
+        raise BlockingIOError('Release in use')
+    if _release_identity(path, True) != identity or _release_identity(manifest) != metadata:
+        raise ValueError('Release changed during check')
+    if path != retiring:
+        if retiring.exists() or retiring.is_symlink(): raise BlockingIOError('Interrupted retirement')
+        path.rename(retiring)
+    # Keep the signed inventory until the end so a power loss can safely resume.
+    for relative, info in files.items():
+        entry = plain(retiring/relative)
+        if _release_identity(entry) != info: raise ValueError('Release member changed')
+        entry.unlink()
+    for relative in folders: (retiring/relative).rmdir()
+    if _release_identity(retiring/'release.json') != metadata: raise ValueError('Release manifest changed')
+    (retiring/'release.json').unlink()
+    retiring.rmdir()
+    return metadata[2] + sum(item[2] for item in files.values())
+
+
+def prune_releases(root, key=PUBLIC_KEY):
+    """Run once after verified activation, including upgrades from older managers."""
+    with update_lock(root):
+        base = home(root)
+        value = state(root)
+        current, previous = value['active'], value.get('previous')
+        done = value.get('completion') or {}
+        if (value.get('transaction') or not previous or previous == current
+                or done.get('stage') != 'complete' or done.get('version') != current
+                or not done.get('completed_boot_id') or (base/'perception-transaction.json').exists()):
+            return
+        stamp = [current, previous, done['completed_boot_id']]
+        notice = base/'release-retention.json'
+        prior = optional_record(notice)
+        if prior.get('selection') == stamp and prior.get('complete'): return
+        # An unactivated release and its reusable offline cache must survive.
+        try:
+            if read_json(base/'queued-install.json', 131072): return
+        except FileNotFoundError: pass
+        if maintenance_sample() not in ('offroad','offroad_legacy','parked_gear','standalone_usb_disconnected'): return
+        active_dir, _ = verified_folder(root, current, key)
+        verified_folder(root, previous, key)
+        keep = {current, previous, value['baseline']}
+        releases = plain(base/'releases')
+        _release_identity(releases, True)
+        count = size = cache_size = deferred = preserved = 0
+        if prior.get('selection') == stamp:
+            count, size, cache_size = prior['removed'], prior['bytes'], prior['cache_bytes']
+        cache = base/'pending-release.json.gz'
+        if cache.is_file() and not cache.is_symlink():
+            info = _release_identity(cache)
+            if info[2] <= MAX_BYTES and decode_release(cache.read_bytes()) == read_json(active_dir/'release.json'):
+                if _release_idle([cache]) and _release_identity(cache) == info:
+                    cache.unlink()
+                    cache_size = info[2]
+                else: deferred += 1
+        last = time.monotonic()
+        for path in sorted(releases.iterdir()):
+            version = path.name.removeprefix('.retiring-')
+            if version in keep or not VERSION.fullmatch(version) or version.startswith('staging-'): continue
+            if time.monotonic() - last >= 2:
+                if maintenance_sample() not in ('offroad','offroad_legacy','parked_gear','standalone_usb_disconnected'):
+                    deferred += 1
+                    break
+                last = time.monotonic()
+            try:
+                size += _retire_release(path, version, value['highest_sequence'], key)
+                count += 1
+            except (BlockingIOError, subprocess.TimeoutExpired):
+                deferred += 1
+            except Exception:
+                # Corrupt, locally modified and unrelated directories are preserved.
+                preserved += 1
+        record = dict(selection=stamp, complete=not deferred, removed=count, bytes=size, cache_bytes=cache_size,
+                      preserved=preserved, deferred=deferred, time=time.time())
+        durable(notice, record)
+        return record
+
+
 def auto_tick(root):
     completion = finish_update(root)
     if completion and completion['stage'] != 'complete':
         return auto_record(root, 'completion_pending', completion['message'], completion['version'])
+    if completion and completion.get('completed_boot_id'):
+        try: prune_releases(root)
+        except Exception as error:
+            # Housekeeping cannot fail boot verification or block the next update.
+            print('Release cleanup deferred:', type(error).__name__, file=sys.stderr)
     queued = pending_install(root)
     if queued is not None and (queued['manual'] or not automatic_enabled(root) or not queued.get('boot_id')):
         # An explicit one-off reservation survives viewer exit, offline operation

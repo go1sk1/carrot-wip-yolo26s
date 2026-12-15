@@ -36,6 +36,109 @@ class UpdateTests(unittest.TestCase):
 
     def sign(self,body):return {'body':body,'signature':base64.b64encode(self.key.sign(app.canonical(body))).decode()}
 
+    def release_history(self):
+        from . import mobile_manager as manager
+        envelope = None
+        for n in (1,2,3):
+            envelope = self.envelope(version=f'v{n}',sequence=n)
+            manager.stage(self.root,envelope,key=self.public,files_only=True)
+        self.cache = self.home/'pending-release.json.gz'
+        self.cache.write_bytes(gzip.compress(app.canonical(envelope)))
+        self.folders = self.home/'releases'
+        self.select = {**self.original,'active':'v3','previous':'v2','highest_sequence':3,
+                       'completion':{'stage':'complete','completed_boot_id':'new','version':'v3'}}
+        manager.durable(self.home/'selection.json',self.select)
+        guard = patch.object(manager,'maintenance_sample',return_value='offroad')
+        self.mode = guard.start();self.addCleanup(guard.stop)
+        return manager
+
+    def test_prune_success_keeps_active_previous_factory_and_learning_data(self):
+        manager = self.release_history()
+        baseline = self.folders/self.select['baseline'];baseline.mkdir()
+        data = self.folders/'v3/sidevision-data';data.mkdir()
+        (data/'corrections').write_bytes(b'keep')
+        result = manager.prune_releases(self.root,self.public)
+        self.assertEqual(result['removed'],1)
+        self.assertTrue(result['complete'])
+        self.assertEqual({f.name for f in self.folders.iterdir()},{'v2','v3',baseline.name})
+        self.assertFalse(self.cache.exists())
+        self.assertIsNone(manager.prune_releases(self.root,self.public))
+        manager.verified_folder(self.root,'v2',self.public)
+        manager.activate(self.root,'v2',2,lambda:None,check=lambda:None)
+        self.assertEqual(manager.state(self.root)['previous'],'v3')
+        self.assertEqual((self.folders/'v2/sidevision-data/corrections').read_bytes(),b'keep')
+
+    def test_prune_waits_for_health_park_transaction_and_pending_download(self):
+        manager = self.release_history()
+        for fields in ({'completion':{'stage':'verifying_boot'}},{'transaction':{'before':self.original}},
+                       {'completion':{'stage':'verification_failed'}},{'previous':None}):
+            manager.durable(self.home/'selection.json',{**self.select,**fields})
+            self.assertIsNone(manager.prune_releases(self.root,self.public))
+        manager.durable(self.home/'selection.json',self.select)
+        self.mode.return_value = 'stationary_speed'
+        self.assertIsNone(manager.prune_releases(self.root,self.public))
+        self.mode.return_value = 'offroad'
+        manager.durable(self.home/'queued-install.json',{'version':'v4'})
+        self.assertIsNone(manager.prune_releases(self.root,self.public))
+        self.assertTrue(self.cache.exists())
+        self.assertTrue((self.folders/'v1').exists())
+        manager.durable(self.home/'queued-install.json',{})
+        next_download = gzip.compress(app.canonical(self.envelope(version='v4',sequence=4)))
+        self.cache.write_bytes(next_download)
+        manager.prune_releases(self.root,self.public)
+        self.assertEqual(self.cache.read_bytes(),next_download)
+
+    def test_prune_refuses_unverified_rollback_copy(self):
+        manager = self.release_history()
+        (self.folders/'v2/LICENSE').write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            manager.prune_releases(self.root,self.public)
+        self.assertTrue(self.cache.exists())
+        self.assertTrue((self.folders/'v1').exists())
+
+    def test_prune_does_not_follow_links_or_delete_local_files(self):
+        manager = self.release_history()
+        old=self.folders/'v1'
+        for i in range(4,8):
+            manager.stage(self.root,self.envelope(version=f'v{i}',sequence=1),key=self.public,files_only=True)
+        extra=old/'sidevision-data';extra.mkdir()
+        (extra/'learning').write_bytes(b'keep')
+        (self.folders/'v4/LICENSE').write_bytes(b'changed')
+        (self.folders/'v5/other').write_bytes(b'untracked')
+        (self.folders/'v6/LICENSE').unlink()
+        (self.folders/'v6/LICENSE').symlink_to(self.folders/'v3/LICENSE')
+        (self.folders/'v7/release.json').write_text('{}')
+        (self.folders/'outside').symlink_to(self.folders/'v2',target_is_directory=True)
+        result=manager.prune_releases(self.root,self.public)
+        self.assertEqual(result['removed'],0)
+        self.assertEqual(result['preserved'],6)
+        self.assertEqual((extra/'learning').read_bytes(),b'keep')
+        self.assertEqual((self.folders/'v4/LICENSE').read_bytes(),b'changed')
+        self.assertTrue((self.folders/'outside').is_symlink())
+        self.assertTrue((self.folders/'v6/LICENSE').is_symlink())
+        self.assertTrue((self.folders/'v5/other').exists())
+
+    def test_prune_retries_in_use_and_resumes_interrupted_delete(self):
+        manager = self.release_history()
+        with (self.folders/'v1/LICENSE').open('rb'):
+            first=manager.prune_releases(self.root,self.public)
+        self.assertFalse(first['complete'])
+        self.assertTrue((self.folders/'v1/LICENSE').exists())
+        interrupted=self.folders/'.retiring-v1'
+        (self.folders/'v1').rename(interrupted)
+        (interrupted/'LICENSE').unlink()
+        second=manager.prune_releases(self.root,self.public)
+        self.assertTrue(second['complete'])
+        self.assertEqual(second['removed'],1)
+        self.assertFalse(interrupted.exists())
+
+    def test_automatic_cleanup_failure_cannot_block_updates(self):
+        manager=self.release_history()
+        with patch.object(manager,'automatic_enabled',return_value=False), \
+             patch.object(manager,'prune_releases',side_effect=OSError('busy')) as prune:
+            self.assertEqual(manager.auto_tick(self.root)['phase'],'disabled')
+            prune.assert_called_once_with(self.root)
+
     def test_valid_release_and_tampered_signature(self):
         envelope=self.envelope();body,files=app.validate_release(envelope,self.public)
         self.assertEqual(files,self.files)
