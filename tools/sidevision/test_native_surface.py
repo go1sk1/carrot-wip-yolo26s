@@ -121,3 +121,50 @@ class NativeRoad(unittest.TestCase):
             self.assertNotIn('native_path_in_yolop_road_fraction',clip['frames'][0]['assessment'])
             self.assertTrue(all(data[k].startswith(b'\x89PNG') for k in rows[0]['masks']))
             self.assertNotIn('masks',row)
+
+
+class CutinSettingsTests(unittest.TestCase):
+    def run_series(self, *, clipped, score, sensitivity=0, percent=25, enabled=True, right=False,
+                   points=(150,166,180,215,222), gap=False):
+        import tempfile
+        from pathlib import Path
+        from .cutin_observer import Observer
+        masks=np.zeros((2,400,800),dtype=bool)
+        masks[1,:,199:202]=masks[1,:,599:602]=True
+        with tempfile.TemporaryDirectory() as root:
+            observer=Observer(Path(root)/'events.jsonl')
+            observer.configure(enabled,sensitivity,percent)
+            result=[]
+            for i,x in enumerate(points):
+                x1,x2=(0,x) if clipped else (x-45,x+45)
+                if right:x1,x2=800-x2,800-x1
+                d=dict(class_id=2,confidence=score,box=[x1,200,x2,320],track_id=44)
+                row=dict(height=400,width=800,index=i,session='s',received_monotonic_s=i*.1,road_source='modelV2-v1',
+                         detections=[] if gap and i==2 else [d])
+                result.append(observer.observe(row,masks,observer.epoch))
+            old=observer.epoch
+            observer.set_enabled(False)
+            self.assertIsNone(observer.observe(row,masks,old))
+            self.assertIsNone(observer.latest)
+            return result
+
+    def test_shared_switch_percentage_and_approach(self):
+        for right in (True,False):
+            items=self.run_series(clipped=True,score=.25,right=right)
+            self.assertEqual(items[2]['stage'],'approach')
+            self.assertNotIn('confirmed_s',items[2])
+            self.assertEqual(items[-1]['kind'],'side')
+            self.assertEqual(items[-1]['side'],'right' if right else 'left')
+            self.assertFalse(any(self.run_series(clipped=True,score=.25,percent=26,right=right)))
+        for clipped in (True,False):
+            self.assertFalse(any(self.run_series(clipped=clipped,score=.95,enabled=False)))
+            self.assertFalse(any(self.run_series(clipped=clipped,score=.96,points=[170]*5)))
+            self.assertFalse(any(self.run_series(clipped=clipped,score=.96,gap=True)))
+            self.assertIsNone(self.run_series(clipped=clipped,score=.96,points=(150,166,180,160))[-1])
+
+    def test_general_scores_do_not_override_side_percentage(self):
+        for level,score in ((-1,.45),(0,.35),(1,.25)):
+            self.assertFalse(any(self.run_series(clipped=False,score=score-.001,sensitivity=level)))
+            items=self.run_series(clipped=False,score=score,sensitivity=level,percent=100)
+            self.assertEqual(items[-1]['kind'],'normal')
+            self.assertFalse(any(self.run_series(clipped=True,score=.99,sensitivity=level,percent=100)))

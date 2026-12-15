@@ -76,7 +76,7 @@ def add_routes(app, bridge):
     if not same_origin(request):
       return web.json_response({'error': '이 화면의 버튼으로 요청하세요.'}, status=403)
     try:
-      if request.content_length is None or request.content_length > 256:
+      if request.content_length is None or request.content_length > 384:
         raise ValueError('요청 크기가 올바르지 않습니다.')
       data = await asyncio.wait_for(request.json(), .5)
       if (isinstance(data, dict) and set(data) == {'action', 'binding', 'expected', 'enabled'}

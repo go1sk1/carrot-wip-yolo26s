@@ -137,6 +137,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 #objectPane{container-type:inline-size}
 #targetNotices{position:absolute;inset:7px 8px auto auto;z-index:3;max-width:calc(100% - 16px);display:flex;align-items:flex-end;flex-direction:column;gap:4px;pointer-events:none}
 #targetNotices strong{max-width:100%;border:1.5px solid currentColor;border-radius:15px;background:#032f26f5;color:#76ffc3;padding:6px 12px;box-shadow:0 2px 9px #0007;font-weight:750;font-size:inherit;line-height:1.3;text-align:center;word-break:keep-all;pointer-events:none}
+#targetNotices [data-kind="approach"]{color:#ffeb3b;background:#2c2602fa}
 #targetNotices [data-kind="detection"]{color:#ffd87d;background:#322005f5}
 @container (max-width:250px){#targetNotices strong{padding:4px 6px;border-radius:10px}}
 #strengthPanel{container-type:inline-size;word-break:keep-all}
@@ -171,6 +172,18 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
 #driverTurnHelp{color:#b8cbd6}
 #driverTurnStatus{color:#a5ead0}
 #driverTurnStatus[data-error="true"]{color:#ffd193}
+#entrySwitch{cursor:pointer;display:flex;align-items:center;gap:10px;min-height:44px;align-self:center}
+#cutinEnabled{appearance:none;width:58px;height:32px;border-radius:18px;background:#48606f;margin:0;cursor:pointer;display:flex;align-items:center;padding:4px}
+#cutinEnabled:before{content:"";display:block;width:24px;height:24px;background:#f4fafc;border-radius:50%}
+#cutinEnabled:checked{background:#8de4bc}#cutinEnabled:checked:before{transform:translateX(26px);background:#103527}
+#cutinEnabled:disabled{opacity:.64;cursor:default}#cutinValue{min-width:3ch;font-weight:700;color:#c9dfeb}
+#sideSettings{border-block:1px solid #304450;margin:8px 0 16px;padding:16px 0}
+#sideSettings label,#sideSettings .rangeTicks{display:flex;justify-content:space-between;align-items:center;gap:8px}
+#sideSettings output{font-size:20px;font-weight:700;color:#91e2c1;font-variant-numeric:tabular-nums}
+#sidePercent{display:block;box-sizing:border-box;width:100%;margin:2px 0;height:42px;touch-action:pan-y;accent-color:#91e2c1;cursor:pointer}
+#sidePercent:disabled{cursor:default}#sideSettings .rangeTicks{color:#afc5d2;font-size:13px}
+#sideSettings p,#strengthPanel #cutinStatus{font-size:13px;color:#b9cfdd;line-height:1.5}
+#sideSave{margin:0;width:100%}#sideSave:enabled{background:#91e2c1;color:#092d22}
 #strengthPanel .note{color:#a9c0cd;font-size:13px;margin-bottom:0}
 @container (max-width:455px){.strengthRow{flex-direction:column;align-items:stretch;gap:7px}.strengthLevels{flex:auto;width:100%;min-width:0}
  #strengthPanel .strengthRow{padding:10px 0}#strengthPanel p{margin:8px 0}}
@@ -304,9 +317,6 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   <label class="option"><input type="checkbox" id="showScreenDetails" checked>왼쪽 인식 상세 표시</label>
   <label class="option"><input type="checkbox" id="trafficSignalEnabled" checked aria-describedby="trafficSignalHelp">신호등 인식</label>
   <p class="note" id="trafficSignalHelp">오른쪽 확대창에 신호 후보를 표시합니다. 차로 안내등이나 신호 색을 잘못 인식할 수 있습니다. 차량을 제어하지 않습니다.</p>
-  <label class="option"><input type="checkbox" id="cutinEnabled" disabled aria-describedby="cutinStatus">끼어들기 표시</label>
-  <p id="cutinStatus" class="note">끼어들기가 감지되면 화면에 ‘끼어들기 감지’를 표시합니다.</p>
-  <p id="cutinError" class="note" role="status" hidden>끼어들기 표시 설정을 확인하지 못했습니다. 설정을 다시 열어 주세요.</p>
  </div>
  <div class="trackOptions">
   <label class="option"><input type="checkbox" id="automaticUpdates" checked aria-describedby="automaticDetail">인터넷 연결 시 자동 업데이트</label>
@@ -340,20 +350,34 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
   </div>
  </div>
  <div class="strengthRow">
-  <div><b>끼어들기 감속</b><small>끼어들기 확정 후 감속을 더하는 속도</small></div>
+  <div><b>끼어들기 감지</b><small id="entryScope">일반·측면 끼어들기 함께 설정</small></div>
+  <label id="entrySwitch"><span id="cutinValue">확인 중</span><input type="checkbox" id="cutinEnabled" role="switch" disabled aria-label="끼어들기 감지 · 측면 포함" aria-describedby="cutinStatus"></label>
+ </div>
+ <div class="strengthRow">
+  <div><b>끼어들기 감지 민감도</b><small id="senseHint">일반 차량의 감지 신뢰도 기준</small></div>
+  <div role="group" aria-label="끼어들기 감지 민감도" class="strengthLevels">
+   <button id="strength-sensitivity-0" type="button" aria-pressed="false" disabled>둔감</button>
+   <button id="strength-sensitivity-1" type="button" aria-pressed="false" disabled>기본</button>
+   <button id="strength-sensitivity-2" type="button" aria-pressed="false" disabled>민감</button>
+  </div>
+ </div>
+ <div class="strengthRow">
+  <div><b>끼어들기 감속 강도</b><small>가속도 목표를 낮추는 속도</small></div>
   <div role="group" aria-label="끼어들기 감속 강도" class="strengthLevels">
    <button id="strength-cutin-0" type="button" aria-pressed="false" disabled>약</button>
    <button id="strength-cutin-1" type="button" aria-pressed="false" disabled>기본</button>
    <button id="strength-cutin-2" type="button" aria-pressed="false" disabled>강</button>
   </div>
  </div>
+ <p id="cutinStatus">노란색 ‘끼어들기 접근’ → 진입 확인 시 ‘끼어들기 감지’ → 가속도 목표를 낮추면 ‘끼어들기 감속’</p>
+ <p id="cutinError" role="status" hidden>끼어들기 감지 상태를 다시 확인해 주세요.</p>
  <p id="strengthStored">저장값 확인 중</p>
  <p id="strengthFeedback" role="status"></p>
  <div class="strengthActions">
   <button id="strengthReset" type="button" disabled>기본값 복원</button>
   <button id="strengthSave" type="button" disabled>설정 저장</button>
  </div>
- <p class="note">보정 속도는 약 90% · 기본 100% · 강 110%입니다. 최대 보정량과 감지 조건은 같습니다. 통행을 차단한 트랙에서만 사용하세요.</p>
+ <p class="note">커브 보조는 주행 모델의 경로와 양쪽 차선을 사용합니다. 약·기본·강은 보정 속도 90·100·110%에 해당하며 최대 보정량은 같습니다. 통행을 차단한 트랙에서만 사용하세요.</p>
  <p class="note">오프로드 또는 P단 정차·주행보조 해제 후 저장할 수 있습니다. 저장한 값은 다음 트랙 보조 시작부터 적용됩니다.</p>
 </section>
 <section id="setupPanel" class="panel" aria-label="관리자 설정" hidden><strong id="setupTitle">휴대폰 최초 설정</strong><p id="setupDetail" role="status"></p><button id="installSetup" type="button">최초 설정 설치</button></section>
@@ -370,7 +394,16 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  <p class="note" id="storageError" role="alert" hidden></p>
 </section>
 <section class="panel" id="trialPanel"><strong>주행 모델 시험 기록 · 원본 판단 보존</strong><p id="trialState">기록 상태 확인 중</p><p id="trialCount">영상·로그는 검토 후 학습에 사용합니다.</p><a href="/replay" target="_blank" rel="noopener">저장된 주행 영상·YOLO·모델 경로 비교 재생</a></section>
-<details id="diagnosticPanel" class="panel"><summary>인식 대기 원인 · 진단 정보</summary><pre id="diagnosticText">진단 정보를 확인합니다.</pre><button id="refreshDiagnostic" type="button">진단 새로고침</button><button id="saveDiagnostic" type="button" disabled>진단 파일 저장</button></details>
+<details id="diagnosticPanel" class="panel"><summary>인식 대기 원인 · 진단 정보</summary>
+ <div id="sideSettings">
+  <label for="sidePercent"><b>측면 끼어들기 감지 민감도</b><output id="sideValue" for="sidePercent">25%</output></label>
+  <input type="range" id="sidePercent" min="25" max="100" step="1" value="25" disabled aria-describedby="sideHelp sideState">
+  <div class="rangeTicks"><span>25% · 더 민감</span><span>100% · 더 엄격</span></div>
+  <p id="sideHelp">차량 박스의 신뢰도가 설정값 이상이면 측면 감지와 감속 후보에 포함합니다. 감속은 차량의 위치와 거리, 진입 움직임이 확인돼야 합니다.</p>
+  <p id="sideState" role="status">콤마 설정 확인 중</p>
+  <button id="sideSave" type="button" disabled>YOLO 설정 함께 저장</button>
+ </div>
+ <pre id="diagnosticText">진단 정보를 확인합니다.</pre><button id="refreshDiagnostic" type="button">진단 새로고침</button><button id="saveDiagnostic" type="button" disabled>진단 파일 저장</button></details>
 <p class="note">파랑 선은 같은 인식 프레임의 주행모델 경로입니다. 녹색은 주행 모델이 추정한 도로 또는 현재 차로이고 노란색은 차선입니다. 녹색 영역에도 장애물이 있을 수 있습니다. 동승자 또는 정차 상태에서 확인해 주세요. 프레임이 늦어지면 마지막 영상을 유지하며 오래된 인식 박스는 지웁니다. 화면 버전 <span id="viewerVersion"></span>. 진단 정보는 5분마다 기존 SSD 진단 기록에 전달되며 USB 진단 ZIP에도 포함됩니다.</p>
 <section id="diagnosticSubmission" class="panel" aria-label="진단로그 접수"><strong>진단로그 접수</strong><button id="submitDiagnostic" type="button" disabled>진단로그 접수</button><button id="copyReceipt" type="button" hidden>접수번호 복사</button><p id="copyReceiptStatus" role="status" aria-live="polite"></p><input id="receiptCopyText" aria-label="복사할 접수번호" readonly hidden><p id="reportStatus" role="status" aria-live="polite">접수 설정 확인 중</p><a id="reportIssue" hidden target="_blank" rel="noopener">접수 내용 보기</a> <a id="reportFile" hidden href="/api/diagnostic-report/file" download>전송 진단 파일 저장</a><p class="note">go1sk1/carrot-wip-yolo26s에 진단파일과 이슈를 등록합니다. 저장소의 공개 범위를 따릅니다. 최근 완료 시험 기록 3개의 판단 데이터(각 최대 20프레임)를 포함하며 영상과 원본 rlog는 제외합니다.</p></section>
 </div></section></div>
@@ -649,7 +682,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.15.28';
+const UI_VERSION='2026.12.15.30';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -824,7 +857,7 @@ function clearDetections(){
  overlay.style.opacity='0';roadOverlay.style.opacity='0';
  $('objects').replaceChildren();$('decision').textContent='인식 결과 대기 · 영상은 계속 표시';syncScreenDetails();
 }
-let cutinEnabled=false,trackData=null,trackBusy=false,trackReceivedAt=0,trackPolling=null;
+let cutinEnabled=false,cutinManaged=false,trackData=null,trackBusy=false,trackReceivedAt=0,trackPolling=null;
 const trackClock=SidevisionStream.transferClock();
 let readingTimer;
 const turnLabels=new Set(['좌회전 보정','우회전 보정']);
@@ -858,7 +891,11 @@ function renderTargetNotice(now){
  const nativeDetection=valid&&separateDetection(n.label)&&Number.isFinite(n.cutin_age_ms)&&
    n.cutin_age_ms>=0&&n.cutin_age_ms+elapsed<3000;
  const observation=overlayRecord?.frame?.cutin_observation;
- if(live&&cutinEnabled&&observation&&recognitionUntil>now&&overlayRecord.frame.session===observation.session&&
+ const approaching=live&&cutinEnabled&&observation?.stage==='approach'&&recognitionUntil>now&&
+   overlayRecord.frame.session===observation.session&&lastFrameKey?.startsWith(observation.session+':')&&
+   Number.isFinite(observation.observed_s)&&overlayRecord.frame.received>=observation.observed_s&&
+   now-overlayRecord.arrived+overlayRecord.age+1000*(overlayRecord.frame.received-observation.observed_s)<550;
+ if(live&&cutinEnabled&&observation&&!observation.stage&&recognitionUntil>now&&overlayRecord.frame.session===observation.session&&
     lastFrameKey?.startsWith(observation.session+':')&&Number.isFinite(observation.confirmed_s)){
   const key=observation.session+':'+observation.confirmed_s;
   // A confirmation is repeated on later overlay frames. Its first appearance
@@ -872,31 +909,43 @@ function renderTargetNotice(now){
  const detected=nativeDetection||now<detectedUntil;
  const speed=valid&&turnLabels.has(n.label)&&speedLabels.has(n.speed_label)&&Number.isFinite(n.speed_age_ms)&&
    n.speed_age_ms>=0&&n.speed_age_ms+elapsed<3000?n.speed_label:'';
- const text=current?n.label:speed||(detected?'끼어들기 감지':''),badge=$('targetNotice');
+ const alert=detected?'끼어들기 감지':approaching?'끼어들기 접근':'';
+ const text=current?n.label:speed||alert,badge=$('targetNotice');
  const extra=$('speedNotice'),secondary=current?speed:'';
  if(extra.textContent!==secondary)extra.textContent=secondary;
  if(extra.hidden!==!secondary)extra.hidden=!secondary;
- const hideCutin=!(detected&&separateDetection(text)&&secondary!=='끼어들기 감속');
- if($('cutinNotice').hidden!==hideCutin)$('cutinNotice').hidden=hideCutin;
+ const hideCutin=!(alert&&separateDetection(text)&&secondary!=='끼어들기 감속');
+ const cutinBadge=$('cutinNotice');
+ if(!hideCutin){
+  if(cutinBadge.textContent!==alert)cutinBadge.textContent=alert;
+  cutinBadge.dataset.kind=detected?'detection':'approach';
+ }
+ if(cutinBadge.hidden!==hideCutin)cutinBadge.hidden=hideCutin;
  if(text&&(badge.hidden||noticeAspect!==canvas.width/canvas.height))placeTargetNotice();
  if(badge.textContent!==text)badge.textContent=text;
- const kind=text==='끼어들기 감지'?'detection':'applied';
+ const kind=text==='끼어들기 접근'?'approach':text==='끼어들기 감지'?'detection':'applied';
  if(badge.dataset.kind!==kind)badge.dataset.kind=kind;
  if(badge.hidden!==!text)badge.hidden=!text;
  if($('objectTitle').hidden!==Boolean(text))$('objectTitle').hidden=Boolean(text);
 }
 async function cutinRequest(value){
+ if(cutinManaged)return;
  const input=$('cutinEnabled');
  input.disabled=true;
  try{
   const opts={cache:'no-store',signal:AbortSignal.timeout(2500)};
   if(typeof value==='boolean')Object.assign(opts,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:value})});
   const r=await fetch('/api/cutin-observer',opts);if(!r.ok)throw Error();
-  cutinEnabled=(await r.json()).enabled===true;input.checked=cutinEnabled;input.disabled=false;
-  $('cutinError').hidden=true;
- }catch{cutinEnabled=false;input.checked=false;$('cutinError').hidden=false}
+  const data=await r.json();if(cutinManaged)return;
+  cutinManaged=data.managed===true;
+  cutinEnabled=data.enabled===true;input.checked=cutinEnabled;input.disabled=cutinManaged;
+  $('cutinValue').textContent=cutinEnabled?'ON':'OFF';$('cutinError').hidden=true;
+ }catch{if(!cutinManaged){cutinEnabled=false;input.checked=false;$('cutinValue').textContent='확인 중';$('cutinError').hidden=false}}
 }
-$('cutinEnabled').addEventListener('change',e=>cutinRequest(e.target.checked));
+$('cutinEnabled').addEventListener('change',e=>{
+ if(cutinManaged){chooseStrength('entry',e.target.checked);renderStrength();return}
+ return cutinRequest(e.target.checked);
+});
 $('openSettings').addEventListener('click',()=>cutinRequest());
 void cutinRequest();
 // Viewer-only signal inset. Never use a delayed result to relight a cleared lamp.
@@ -1815,10 +1864,19 @@ $('useVpn').addEventListener('click',()=>switchNetwork('vpn'));$('useWifi').addE
 setInterval(networkStatus,10000);networkStatus();
 
 const strengthAxes=['steering','curve','cutin'],strengthLabels=['약','기본','강'];
-const baseStrength=()=>({steering:0,curve:0,cutin:0});
-const validStrength=v=>v&&strengthAxes.every(k=>[-1,0,1].includes(v[k]));
-const sameStrength=(a,b)=>a===b||Boolean(a&&b&&strengthAxes.every(k=>a[k]===b[k]));
-const strengthText=v=>['조향','커브 감속','끼어들기 감속'].map((label,i)=>label+' '+strengthLabels[v[strengthAxes[i]]+1]).join(' · ');
+const senseLabels=['둔감','기본','민감'],senseScores=[45,35,25],levelAxes=[...strengthAxes,'sensitivity'];
+const allSettings=[...levelAxes,'entry','side_percent'];
+const hasEntry=s=>s?.entry_supported===true||typeof s?.saved?.entry==='boolean';
+const baseStrength=s=>({steering:0,curve:0,cutin:0,...(hasEntry(s)?{entry:true,sensitivity:0,side_percent:25}:{})});
+const validStrength=v=>v&&strengthAxes.every(k=>[-1,0,1].includes(v[k]))&&
+ (Object.keys(v).length===3||(Object.keys(v).length===6&&typeof v.entry==='boolean'&&[-1,0,1].includes(v.sensitivity)&&
+  Number.isInteger(v.side_percent)&&v.side_percent>=25&&v.side_percent<=100));
+const sameStrength=(a,b)=>a===b||Boolean(a&&b&&allSettings.every(k=>a[k]===b[k]));
+function strengthText(v){
+ const values=['조향','커브 감속','끼어들기 감속'].map((label,i)=>label+' '+strengthLabels[v[strengthAxes[i]]+1]);
+ if('entry' in v)values.splice(2,0,v.entry?'감지 ON · '+senseLabels[v.sensitivity+1]:'감지 OFF');
+ return values.join(' · ');
+}
 let strengthDraft=null,strengthBinding='',strengthOriginal=null,strengthSaving=false,strengthMessage='',strengthSaved=null;
 function strengthState(){
  const d=trackData,s=d?.strength;
@@ -1844,27 +1902,57 @@ function renderStrength(){
  $('strengthStored').textContent=!s?'저장값 확인 대기':invalid?'저장값 오류 · 기본값 복원 후 저장해 주세요.':'콤마 저장값 · '+strengthText(s.saved);
  $('strengthFeedback').textContent=!s?'':strengthSaving?'콤마에서 설정 확인 중…':strengthMessage||
   (pending?'현재 세션은 그대로 유지됩니다. 다음 트랙 보조 시작 시 저장값을 사용합니다.':'');
- strengthAxes.forEach(k=>strengthLabels.forEach((_,i)=>{
+ const extended=hasEntry(s),entry=$('cutinEnabled');
+ if(s&&extended){
+  cutinManaged=true;
+  const effective=d.armed?s.session:s.saved;
+  cutinEnabled=effective?.entry===true;
+  if(!cutinEnabled)detectedUntil=0;
+  entry.checked=choice?.entry===true;entry.disabled=Boolean(locked||invalid);
+  $('cutinValue').textContent=choice?entry.checked?'ON':'OFF':'확인 중';
+  $('cutinError').hidden=true;
+ }else if(s&&cutinManaged){
+  cutinManaged=false;void cutinRequest();
+ }else if(cutinManaged){entry.disabled=true}
+ $('entryScope').textContent=extended?'일반·측면 감지 및 끼어들기 감속 함께 설정':
+  cutinManaged?'콤마 연결 확인 중':'영상 알림만 설정 · 통합 설정은 콤마 업데이트 필요';
+ $('senseHint').textContent=choice&&extended?'일반 차량 신뢰도 '+senseScores[choice.sensitivity+1]+'% 이상 · 측면은 진단 정보에서 설정':'일반 감지 기준 45% · 35% · 25%';
+ levelAxes.forEach(k=>strengthLabels.forEach((_,i)=>{
   const b=$('strength-'+k+'-'+i);
-  b.setAttribute('aria-pressed',String(choice?.[k]===i-1));b.disabled=Boolean(locked||invalid);
+  b.setAttribute('aria-pressed',String(choice?.[k]===i-1));
+  b.disabled=Boolean(locked||invalid||(k==='sensitivity'&&!extended)||((k==='sensitivity'||k==='cutin')&&choice?.entry===false));
  }));
- $('strengthReset').disabled=locked||sameStrength(choice,baseStrength());
+ $('strengthReset').disabled=locked||sameStrength(choice,baseStrength(s));
  $('strengthSave').disabled=locked||!changed;
+ const slider=$('sidePercent'),pct=choice?.side_percent??25;
+ slider.disabled=Boolean(locked||invalid||!extended||!choice?.entry);
+ if(slider.value!==String(pct))slider.value=String(pct);
+ slider.setAttribute('aria-valuetext',pct+'%');
+ $('sideValue').textContent=extended&&choice?pct+'%':'—';
+ const saved=extended&&s.saved?'저장 '+s.saved.side_percent+'%'+(inUse&&s.session?.side_percent?' · 현재 '+s.session.side_percent+'%':''):'';
+ $('sideState').textContent=!s?'콤마 연결 확인 중':!extended?'콤마와 젯슨을 함께 업데이트해 주세요.':
+  invalid?'YOLO 개입 강도에서 기본값을 복원해 주세요.':saved+' · '+(strengthSaving?'저장 중':strengthMessage||
+  (!choice.entry?'끼어들기 감지 OFF':locked?'편집 잠금':pending?'다음 시작 시 적용':'1% 단위로 조절'));
+ $('sideSave').disabled=$('strengthSave').disabled||!extended;
 }
 function chooseStrength(axis,level){
  const s=strengthState();
  if(!s?.editable||trackBusy||(!s.saved&&axis))return;
  if(!strengthDraft)strengthOriginal=s.saved;
- const proposed=axis?{...(strengthDraft||s.saved),[axis]:level}:baseStrength();
+ const proposed=axis?{...(strengthDraft||s.saved),[axis]:level}:baseStrength(s);
  strengthDraft=sameStrength(s.saved,proposed)?null:proposed;
  strengthMessage=strengthDraft?'선택한 값을 적용하려면 설정 저장을 누르세요.':'';
  renderStrength();
 }
-strengthAxes.forEach(k=>strengthLabels.forEach((_,i)=>{
+levelAxes.forEach(k=>strengthLabels.forEach((_,i)=>{
  $('strength-'+k+'-'+i).addEventListener('click',()=>chooseStrength(k,i-1));
 }));
 $('strengthReset').addEventListener('click',()=>chooseStrength(null,0));
-$('strengthSave').addEventListener('click',async()=>{
+$('sidePercent').addEventListener('input',e=>{
+ const pct=Number(e.target.value);
+ if(!$('sidePercent').disabled&&Number.isInteger(pct)&&pct>=25&&pct<=100)chooseStrength('side_percent',pct);
+});
+async function saveStrength(){
  if(trackBusy||!strengthDraft||!strengthState()?.editable)return;
  const packet={action:'strength',binding:strengthBinding,expected:strengthOriginal,levels:strengthDraft};
  strengthSaving=trackBusy=true;renderTrack();
@@ -1878,7 +1966,9 @@ $('strengthSave').addEventListener('click',async()=>{
   strengthSaved=data.strength.saved;strengthMessage='콤마 저장 완료';
  }catch(e){strengthMessage='저장 확인 실패 · '+e.message}
  finally{strengthSaving=trackBusy=false;renderTrack()}
-});
+}
+$('strengthSave').addEventListener('click',saveStrength);
+$('sideSave').addEventListener('click',saveStrength);
 let driverTurnSaving=false,driverTurnError='';
 function driverTurnState(){
  const d=trackData,s=d?.driver_turn;

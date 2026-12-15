@@ -120,8 +120,15 @@ def configuration_id(config):
 
 
 def strength_levels(value):
-  return (isinstance(value, dict) and value.keys() == {'steering', 'curve', 'cutin'}
-          and all(type(v) is int and v in (-1, 0, 1) for v in value.values()))
+  axes = {'steering', 'curve', 'cutin'}
+  if not isinstance(value, dict) or not axes <= value.keys():
+    return False
+  if any(type(value[k]) is not int or value[k] not in (-1, 0, 1) for k in axes):
+    return False
+  return (value.keys() == axes or
+          (value.keys() == axes | {'entry', 'sensitivity', 'side_percent'} and type(value['entry']) is bool
+           and type(value['sensitivity']) is int and value['sensitivity'] in (-1, 0, 1)
+           and type(value['side_percent']) is int and 25 <= value['side_percent'] <= 100))
 
 
 def strength_history(path):
@@ -562,6 +569,9 @@ class TrackBridge:
     self.strength_path = self.root/'sessions/track-strength-history.json'
     self.strength_events = deque(strength_history(self.strength_path), maxlen=8)
     self.last_strength = None
+    self.cutin_managed = False
+    self.display_generation = 0
+    self.last_approach = -1.
     self.auto_policy = automatic_policy(self.auto_path)
     self.auto_state = dict(phase='waiting',error='')
     self.auto_next = 0.
@@ -738,18 +748,22 @@ class TrackBridge:
         or 'saved' not in data or (data['saved'] is not None and not strength_levels(data['saved']))):
       return None
     session = data.get('session') if self.armed() else None
-    return dict(saved=data['saved'], session=session if strength_levels(session) else None,
+    supported = data.get('entry_supported') is True or 'entry' in (data['saved'] or {})
+    return dict(**({'entry_supported': True} if supported else {}),
+                saved=data['saved'], session=session if strength_levels(session) else None,
                 binding=self.remote['config_id'][:16], editable=data.get('editable') is True and not self.pending_disarm)
 
   async def set_strength(self, binding, expected, levels):
     if (not strength_levels(levels) or (expected is not None and not strength_levels(expected))
-        or (expected is None and any(levels.values()))):
-      raise ValueError('강도는 세 항목 모두 약·기본·강 중에서 선택해 주세요.')
+        or (expected is None and levels not in (dict(steering=0, curve=0, cutin=0),
+            dict(steering=0, curve=0, cutin=0, entry=True, sensitivity=0, side_percent=25)))):
+      raise ValueError('개입 강도와 감지 설정을 확인해 주세요.')
     async with self.command_lock:
       state = self.strength_status()
       if not state or not state['editable']:
         raise ValueError('콤마 연결 후 P단 정차와 주행보조 해제 또는 오프로드 상태를 확인해 주세요.')
-      if state['binding'] != binding or state['saved'] != expected:
+      if (state['binding'] != binding or state['saved'] != expected
+          or ('entry' in levels) != bool(state.get('entry_supported'))):
         raise ValueError('연결 또는 강도가 변경됐습니다. 최신 설정을 확인해 주세요.')
       # The comma revalidates vehicle state and the previous values before writing.
       result = await self.remote_command('strength', expected=expected, levels=levels)
@@ -772,6 +786,22 @@ class TrackBridge:
     state = self.strength_status()
     if state is None:
       return
+    # Session settings are frozen by comma. Never let a pending edit change a running session.
+    observer = getattr(getattr(self, 'observer', None), 'cutin', None)
+    supported = state.get('entry_supported') is True
+    if observer is not None and (supported or self.cutin_managed):
+      effective = state['session'] if self.armed() else state['saved']
+      before = observer.epoch
+      if not supported:
+        observer.configure(True, 0, 25)
+      elif effective and 'entry' in effective:
+        observer.configure(effective['entry'], effective['sensitivity'], effective['side_percent'])
+      else:
+        observer.set_enabled(False)
+      self.cutin_managed = supported
+      if before != observer.epoch:
+        self.display_cutin = None
+        self.display_generation += 1
     session = self.remote.get('session_id') if self.armed() else None
     issued = self.remote.get('session_issued_ns') if session else None
     key = (state['binding'], session, state['saved'], state['session'])
@@ -841,9 +871,15 @@ class TrackBridge:
     self.stream, self.stream_epoch = ws, epoch
     self.stream_activity = time.monotonic()
 
-  def offer_cutin_display(self, when, frame, stamp):
-    # One pending confirmation, separate from the observation mailbox.
-    self.display_cutin = (when, frame, stamp)
+  def offer_cutin_display(self, when, frame, stamp, *, approach=False):
+    # A display-only approach never evicts a queued confirmation or enters control.
+    if approach:
+      if self.display_cutin is not None or when-self.last_approach < .15:
+        return
+      self.last_approach = when
+      self.display_cutin = (when, frame, stamp, 'approach')
+    else:
+      self.display_cutin = (when, frame, stamp)
     self.display_ready.set()
 
   async def display_worker(self):
@@ -856,20 +892,26 @@ class TrackBridge:
     item, self.display_cutin = self.display_cutin, None
     if item is None or self.args.simulation:
       return
-    when, frame, stamp = item
-    if type(frame) is not int or type(stamp) is not int or not 0 <= time.monotonic()-when <= 1.2:
+    when, frame, stamp = item[:3]
+    approach = len(item) == 4
+    lifetime = .55 if approach else 1.2
+    if type(frame) is not int or type(stamp) is not int or not 0 <= time.monotonic()-when <= lifetime:
       return
     # A delayed status poll must not consume the HUD's visibility window.
     # Only the display POST can retry, always with the same camera timestamp.
     config = self.config
     attempts, result = 0, 'unpaired'
-    while attempts < 2 and config is self.config and self.paired() and self.display_cutin is None:
-      if not 0 <= time.monotonic()-when <= 1.2:
+    generation = self.display_generation
+    while (attempts < 2 and config is self.config and self.paired() and self.display_cutin is None
+           and generation == self.display_generation):
+      if not 0 <= time.monotonic()-when <= lifetime:
         break
       attempts += 1
       try:
-        await self.request('/api/sidevision/track/cutin-display', {'frame':frame, 'stamp':stamp},
-                           token=config['token'], timeout=.2)
+        packet = {'frame':frame, 'stamp':stamp}
+        if approach:
+          packet['stage'] = 'approach'
+        await self.request('/api/sidevision/track/cutin-display', packet, token=config['token'], timeout=.2)
         result = 'accepted'
         break
       except ValueError:
@@ -877,8 +919,12 @@ class TrackBridge:
         break
       except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
         result = 'unconfirmed'
+        if approach:
+          return
         if attempts == 1:
           await asyncio.sleep(.05)
+    if approach:
+      return
     self.display_result = dict(frame=frame, stamp=stamp, attempts=attempts, result=result,
                                delay_ms=round((time.monotonic()-when)*1000, 1))
     await self.record_event('cutin_display', **self.display_result)

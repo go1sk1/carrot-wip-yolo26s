@@ -228,6 +228,42 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):await b.set_strength(binding,basic,choice)
         self.assertEqual(b.strength_diagnostics()['history'],[])
 
+    async def test_extended_strength_validation_and_session_sync(self):
+        from .cutin_observer import Observer
+        b=self.bridge
+        b.observer=SimpleNamespace(cutin=Observer(self.root/'entry.jsonl'))
+        b.pending_disarm=False
+        b.event_path=self.root/'track-events.jsonl'
+        old=dict(steering=0,curve=0,cutin=0,entry=True,sensitivity=-1,side_percent=31)
+        for bad in (dict(entry=1),dict(sensitivity=True),dict(side_percent=24),dict(side_percent=101),dict(side_percent=25.)):
+            self.assertFalse(bridge.strength_levels(dict(old,**bad)))
+        new=dict(old,entry=False,side_percent=45)
+        b.remote.update(armed=True,session_id='first',session_issued_ns=1,
+                        strength=dict(version=1,editable=True,saved=new,session=old))
+        await b.observe_strength()
+        obs=b.observer.cutin
+        self.assertTrue(b.cutin_managed and obs.enabled)
+        self.assertEqual((obs.sensitivity,obs.side_percent),(-1,31))
+        b.offer_cutin_display(time.monotonic(),1,100)
+        b.remote.update(armed=False)
+        await b.observe_strength()
+        self.assertFalse(obs.enabled)
+        self.assertIsNone(b.display_cutin)
+        b.remote_command=AsyncMock(return_value={'saved':old})
+        b.request=AsyncMock(return_value=dict(b.remote,strength=dict(b.remote['strength'],saved=old)))
+        await b.set_strength(b.strength_status()['binding'],new,old)
+        self.assertTrue(obs.enabled)
+
+    async def test_approach_only_uses_display_endpoint_and_never_replaces_confirmation(self):
+        b=self.bridge
+        b.request=AsyncMock(return_value={'protocol':bridge.PROTOCOL})
+        b.offer_cutin_display(time.monotonic(),1,101,approach=True)
+        await b.send_cutin_display()
+        self.assertEqual(b.request.await_args.args,('/api/sidevision/track/cutin-display',dict(frame=1,stamp=101,stage='approach')))
+        b.offer_cutin_display(time.monotonic(),2,102)
+        b.offer_cutin_display(time.monotonic()+.2,3,103,approach=True)
+        self.assertEqual(b.display_cutin[1:],(2,102))
+
     async def test_cutin_bypasses_slow_monitor_retries_only_marker_and_logs_receipt(self):
         b = self.bridge
         b.event_path = self.root/'track-events.jsonl'

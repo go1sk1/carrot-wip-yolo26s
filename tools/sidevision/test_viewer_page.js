@@ -34,7 +34,7 @@ function frame(index,age=20,detections=[{box:[10,20,300,200],label:'car',confide
 async function show(data){context.frameData=data;context.arrival=clock;await run('(async()=>{await draw(frameData,generation,arrival);await drawRecognition(frameData,generation,arrival)})()')}
 (async()=>{
  const track=html.match(/<section id="trackPanel"[^>]*>([\s\S]*?)<\/section>/)[1];
- for(const id of ['showRoad','showLane','showScreenDetails','cutinEnabled','automaticUpdates']){
+ for(const id of ['showRoad','showLane','showScreenDetails','automaticUpdates']){
   assert.equal(html.split('id="'+id+'"').length,2,id+' must be unique');
   assert(track.includes('id="'+id+'"'),id+' belongs to track assist');
   assert.equal(typeof e(id).listeners.change,'function');
@@ -47,9 +47,17 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
   }
  }
  assert.deepEqual(requests,[]);
- record('display, observation and update settings stay inside track assist and display switches stay local');
- assert.match(track,/id="cutinEnabled"[^>]*aria-describedby="cutinStatus"[^>]*>끼어들기 표시<\/label>/);
- assert.match(track,/id="cutinStatus"[^>]*>끼어들기가 감지되면 화면에 ‘끼어들기 감지’를 표시합니다\.<\/p>/);
+ record('display and update settings stay inside track assist and display switches stay local');
+ const strength=html.match(/<section id="strengthPanel"[^>]*>([\s\S]*?)<\/section>/)[1];
+ assert.deepEqual(Array.from(strength.matchAll(/<b>([^<]+)<\/b>/g),m=>m[1]),
+   ['커브 조향','커브 감속','끼어들기 감지','끼어들기 감지 민감도','끼어들기 감속 강도']);
+ assert.equal(html.split('id="cutinEnabled"').length,2);
+ assert.match(strength,/id="cutinEnabled".*aria-describedby="cutinStatus"/);
+ assert.match(strength,/끼어들기 접근.*끼어들기 감지.*끼어들기 감속/);
+ const diagnostics=html.match(/<details id="diagnosticPanel"[^>]*>([\s\S]*?)<\/details>/)[1];
+ assert.match(diagnostics,/측면 끼어들기 감지 민감도/);
+ assert.match(diagnostics,/type="range" id="sidePercent" min="25" max="100" step="1" value="25"/);
+ assert(!strength.includes('id="sidePercent"'));
  assert(!html.includes('끼어들기 관찰'));
  assert.equal(e('jetsonHeaderVersion').textContent,'젯슨 v'+version);
  await run('updateStatus()');assert.equal(e('updateTitle').textContent,'최신 버전입니다');

@@ -203,7 +203,7 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
     if cutin is not None:
         from .app_update_ui import same_origin
         async def cutin_status(request):
-            return web.json_response({'enabled':cutin.enabled})
+            return web.json_response({'enabled':cutin.enabled, 'managed':True} if getattr(track_bridge,'cutin_managed',False) else {'enabled':cutin.enabled})
         async def cutin_setting(request):
             if not same_origin(request):
                 raise web.HTTPForbidden()
@@ -213,6 +213,8 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
                 raise web.HTTPBadRequest()
             if not isinstance(data,dict) or set(data)!={'enabled'} or type(data['enabled']) is not bool:
                 raise web.HTTPBadRequest()
+            if getattr(track_bridge,'cutin_managed',False):
+                raise web.HTTPConflict()
             return web.json_response({'enabled':cutin.set_enabled(data['enabled'])})
         app.router.add_get('/api/cutin-observer',cutin_status)
         app.router.add_post('/api/cutin-observer',cutin_setting)
@@ -527,7 +529,10 @@ def main():
                         executor,self.cutin.observe,record,masks,epoch)
                     if item is not None and self.cutin.enabled and epoch==self.cutin.epoch:
                         record={**record,'cutin_observation':item}
-                        if item.get('confirmed_frame') == record.get('index') and item.get('session') == record.get('session'):
+                        if item.get('stage') == 'approach' and item['frame'] == record['index']:
+                            self.track_bridge.offer_cutin_display(item['observed_s'], record.get('source_frame_id'),
+                                                                  record.get('source_timestamp_eof_ns'), approach=True)
+                        elif item.get('confirmed_frame') == record.get('index') and item.get('session') == record.get('session'):
                             self.track_bridge.offer_cutin_display(item['confirmed_s'], record.get('source_frame_id'),
                                                                   record.get('source_timestamp_eof_ns'))
                 except Exception:

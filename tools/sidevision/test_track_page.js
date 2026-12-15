@@ -99,6 +99,13 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id),check=s=>checks.push(
  assert.match(e('trackBadge').textContent,/보정 요청 중/);assert.match(e('trackStatus').textContent,/조향·감속/);check('fresh comma request status labels both axes');
  run("hasImage=true;networkConnected=true;lastImageAt=100;lastFrameKey='camera:123'");
  assert(e('targetNotice').hidden);
+ run("cutinEnabled=true;recognitionUntil=1000;overlayRecord={arrived:100,age:0,frame:{session:'camera',received:3,cutin_observation:{session:'camera',stage:'approach',observed_s:3}}};renderTargetNotice(100)");
+ assert.equal(e('targetNotice').textContent,'끼어들기 접근');assert.equal(e('targetNotice').dataset.kind,'approach');
+ run("renderTargetNotice(650)");assert(e('targetNotice').hidden);
+ run("overlayRecord.frame.cutin_observation={session:'camera',confirmed_s:3};renderTargetNotice(101)");
+ assert.equal(e('targetNotice').textContent,'끼어들기 감지');
+ run("cutinEnabled=false;overlayRecord=null;renderTargetNotice(102)");
+ check('yellow approach expires at 550 ms and is replaced by confirmed entry in the same badge');
  const application={schema:'sidevision-control-application-v1',available:true,armed:true,session_id:'epoch'};
  track={...track,session_id:'epoch',application};
  for(const label of ['좌회전 보정','우회전 보정','YOLO 조향·감속 반영','YOLO 조향·가속 반영','YOLO 조향 반영','YOLO 가속 반영','YOLO 감속 반영','YOLO 조향·가속 완화 반영','끼어들기 감지','끼어들기 감속','커브 가속 완화','YOLO 조향·커브 가속 완화']){
@@ -165,6 +172,24 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id),check=s=>checks.push(
  assert(e('strengthSave').disabled);assert.match(e('strengthFeedback').textContent,/최신값/);
  track.strength=null;await run('trackStatus()');assert(e('strength-steering-2').disabled);
  check('verified parked edit, explicit restore, conflict refresh and legacy peer lock');
+ const extended={...basic,entry:true,sensitivity:0,side_percent:25};
+ track.strength={saved:extended,session:extended,entry_supported:true,binding,editable:true};await run('trackStatus()');
+ assert(e('cutinEnabled').checked);assert.equal(e('sideValue').textContent,'25%');
+ const entry=e('cutinEnabled'),slider=e('sidePercent');
+ const adjust=n=>slider.listeners.input({target:{value:String(n)}});
+ adjust(24);adjust(101);assert(e('sideSave').disabled);
+ adjust(41);await press('strength-sensitivity-2');await run('trackStatus()');
+ assert.equal(e('sideValue').textContent,'41%');assert.match(e('senseHint').textContent,/25%/);
+ await entry.listeners.change({target:{checked:false}});
+ assert(slider.disabled&&e('strength-cutin-0').disabled&&!e('strength-curve-0').disabled);
+ const expected={...extended,side_percent:41,sensitivity:1,entry:false};
+ await press('sideSave');assert.deepEqual(posts.at(-1).data,{action:'strength',binding,expected:extended,levels:expected});
+ assert.equal(run('cutinEnabled'),true);assert.match(e('strengthBadge').textContent,/다음 시작/);
+ track.strength.session=expected;track.strength.editable=false;await run('trackStatus()');
+ assert.equal(run('cutinEnabled'),false);assert(entry.disabled&&slider.disabled);
+ track.strength.editable=true;await run('trackStatus()');await press('strengthReset');await press('strengthSave');
+ assert.deepEqual(posts.at(-1).data.levels,extended);
+ check('one native switch, separate ordinary sensitivity and side slider save atomically with frozen current session');
  const box=e('driverTurn'),change=async on=>{box.checked=on;await box.listeners.change()};
  assert(box.disabled&&box.indeterminate);
  const beforeToggle=posts.length;
