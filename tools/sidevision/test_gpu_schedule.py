@@ -37,6 +37,104 @@ class ResidentSlotTests(unittest.TestCase):
         self.now = 100.+self.primary.count*.05
         self.primary.run(lambda:self.advance(work))
 
+    def after_road(self, work=.031):
+        self.drive(work)
+        self.gate.frame_deadline = self.now+.15
+        self.gate.begin_pair((0,2))
+        self.gate.run(lambda:self.advance(.0084), budget=.010)
+        return Mock(slices=(1,2), run=lambda:self.advance(.0065,'full'),
+                    run_prefix=Mock(side_effect=lambda:self.advance(.0049)),
+                    run_tail=Mock(side_effect=lambda:self.advance(.0017,'tail')))
+
+    def test_full_window_uses_original_graph(self):
+        engine = self.after_road(.028)
+        self.assertEqual(self.gate.run_detector(engine),'full')
+        engine.run_prefix.assert_not_called()
+        self.assertNotIn('prefix_ms', self.gate.records[-1])
+
+    def test_two_fresh_grants_can_fit_in_one_camera_cycle(self):
+        engine = self.after_road(.030)
+        self.assertEqual(self.gate.run_detector(engine),'tail')
+        engine.run_prefix.assert_called_once()
+        self.assertEqual(self.gate.last_pair[1],10)
+        self.assertEqual(len(self.gate.records),2)
+        self.assertAlmostEqual(self.gate.records[-1]['run_ms'],6.6)
+        self.assertEqual(self.gate.records[-1]['wait_ms'],0)
+        self.assertIsNone(self.gate.shared.gate)
+
+    def test_primary_takes_lock_between_parts_and_both_waits_count(self):
+        engine = self.after_road()
+        self.gate.shared._wait_for_state = lambda remaining:self.drive()
+        self.assertEqual(self.gate.run_detector(engine),'tail')
+        self.assertEqual(self.primary.timeouts,0)
+        self.assertEqual(self.gate.last_pair[1],11)
+        timing = self.gate.records[-1]
+        self.assertAlmostEqual(timing['prefix_ms'],4.9)
+        self.assertGreater(timing['tail_wait_ms'],25)
+        self.assertGreaterEqual(timing['wait_ms'],timing['tail_wait_ms'])
+        self.assertAlmostEqual(timing['run_ms'],6.6)
+
+    def test_expired_prefix_is_never_an_observation(self):
+        engine = self.after_road()
+        self.gate.frame_deadline = self.now+.017
+        with self.assertRaises(gpu.GpuDeferred):
+            self.gate.run_detector(engine)
+        engine.run_prefix.assert_called_once()
+        engine.run_tail.assert_not_called()
+        self.assertIsNone(self.gate.shared.gate)
+        self.assertIsNone(self.gate.shared.frame_deadline)
+        self.assertEqual(len(self.gate.records),1)
+
+    def test_generation_change_between_parts_cancels_observation(self):
+        engine = self.after_road()
+        self.primary.generation = 'next-owner'
+        self.gate.shared._wait_for_state = lambda remaining:self.drive()
+        with self.assertRaises(gpu.GpuDeferred):
+            self.gate.run_detector(engine)
+        engine.run_prefix.assert_called_once()
+        engine.run_tail.assert_not_called()
+
+    def test_cold_tail_cannot_use_the_short_warm_allowance(self):
+        engine = self.after_road()
+        grants = iter((.0436,.024))  # 2.4 ms, then 22 ms.
+        self.gate.shared._wait_for_state = lambda remaining:self.drive(next(grants))
+        engine.run_tail.side_effect = lambda:self.advance(.00235,'resumed')
+        self.assertEqual(self.gate.run_detector(engine),'resumed')
+        self.assertEqual(self.gate.last_pair[1],12)
+        self.assertFalse(getattr(self.gate,'slices_disabled',False))
+        self.assertEqual(self.primary.timeouts,0)
+
+    def test_expired_tail_never_reaches_the_caller(self):
+        engine = self.after_road(.030)
+        engine.run_tail.side_effect = lambda:self.advance(.16,'stale')
+        with self.assertRaises(gpu.GpuDeferred):
+            self.gate.run_detector(engine)
+        self.assertTrue(self.gate.slices_disabled)
+        self.assertEqual(len(self.gate.records),1)
+
+    def test_link_loss_after_prefix_prevents_tail(self):
+        engine = self.after_road(.030)
+        engine.run_prefix.side_effect = lambda:gpu.publish_link(self.root,'engines','same',False,external=True)
+        with self.assertRaises(gpu.GpuDeferred):
+            self.gate.run_detector(engine)
+        engine.run_tail.assert_not_called()
+
+    def test_overrun_reverts_to_original_graph(self):
+        engine = self.after_road()
+        engine.run_prefix.side_effect = lambda:self.advance(.0061)
+        self.gate.shared._wait_for_state = lambda remaining:self.drive()
+        self.assertEqual(self.gate.run_detector(engine),'tail')
+        self.assertTrue(self.gate.slices_disabled)
+        engine = self.after_road(.030)
+        self.assertEqual(self.gate.run_detector(engine),'full')
+        engine.run_prefix.assert_not_called()
+
+    def test_insufficient_window_defers_full_graph(self):
+        engine = self.after_road(.032)
+        self.gate.shared._wait_for_state = lambda remaining:self.drive()
+        self.assertEqual(self.gate.run_detector(engine),'full')
+        engine.run_prefix.assert_not_called()
+
     def test_twenty_primary_cycles_balanced_frequent_and_overload(self):
         from .live_protocol import PAIR_SLOTS
         for rate,slots in PAIR_SLOTS.items():

@@ -114,6 +114,9 @@ class Detector:
                 raise ValueError('Expected YOLOP 640x416 segmentation engine')
             self.road_engine.host_input('images').fill(0)
             self.road_engine.warm()
+            if getattr(self.args, 'resident_camera_graphs', False):
+                self.road_engine.prepare_camera_graphs(road=True)
+                self.engine.prepare_camera_graphs()
         if not self.image_path_prepared:
             self._prepare_image_path()
             self.image_path_prepared = True
@@ -163,7 +166,7 @@ class Detector:
             name = 'road' if engine is self.road_engine else 'detector'
             if name == 'detector':
                 self.frame_timing['detector_center_upload'] = int(getattr(engine,'last_center_upload',False))
-            for field in GPU_FIELDS:
+            for field in GPU_FIELDS + ('prefix_ms','tail_wait_ms'):
                 if field in records[-1]:
                     self.frame_timing[name+'_'+field] = records[-1][field]
 
@@ -239,7 +242,12 @@ class Detector:
         try:
             start = time.monotonic()
             if not detector_first:
-                output = next(iter(infer(self.engine).values()))
+                if parallel_prepare and hasattr(schedule, 'run_detector'):
+                    detected = schedule.run_detector(self.engine)
+                    self._record_gpu_time(self.engine)
+                else:
+                    detected = infer(self.engine)
+                output = next(iter(detected.values()))
                 inference_ms = (time.monotonic()-start)*1000
             end = time.monotonic()
             raw = decode(output, transform, self.meta)

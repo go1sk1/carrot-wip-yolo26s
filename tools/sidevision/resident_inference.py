@@ -15,7 +15,8 @@ import time
 from types import SimpleNamespace
 
 from .live_protocol import CONTROL_FPS, LEGACY_FPS, RECORD_FPS, ControlCadence, resident_fps, PLAN, PAIR_SLOTS, SIGNAL_SLOT
-from .gpu_schedule import EXTERNAL_MODE, MODE, GpuDeferred, DedicatedVision, OptionalSchedule, GPU_TIMINGS
+from .perception_graphs import PREFIX_SECONDS, TAIL_SECONDS, RESUME_SECONDS
+from .gpu_schedule import EXTERNAL_MODE, MODE, GpuDeferred, DedicatedVision, OptionalSchedule, GPU_TIMINGS, admissible
 
 UNIT = 'sidevision-review-inference.service'
 PRIMARY = 'carrot-jetlink.service'
@@ -257,6 +258,69 @@ class ResidentSchedule(DedicatedVision):
             raise GpuDeferred('Local pair slot missed')
         self.last_pair, self.started_pair = slot, True
         return super().run(operation, budget=budget)
+
+    def run_detector(self, engine):
+        """Finish the same exposure across two independently checked grants."""
+        window = self.shared
+        if (not self.pair_slots or not self.started_pair or not isinstance(window, PhaseWindow)
+                or not getattr(engine, 'slices', None) or getattr(self, 'slices_disabled', False)
+                or self.frame_deadline is None or self.clock()+.012 >= self.frame_deadline):
+            return self.run(engine.run, budget=.008)
+
+        # Only use a prefix if a full graph cannot start in the current
+        # release. Never hold a priority lock while waiting for the tail.
+        link = self.read_state()
+        state = window.snapshot()
+        now = self.clock()
+        if (link.get('mode') != EXTERNAL_MODE or link.get('enabled') is not True
+                or link.get('owner_pid') != state.get('owner_pid')
+                or link.get('host_revision') != state.get('host_revision')
+                or not window.slot or window.slot != self.last_pair
+                or not admissible(state, now, PREFIX_SECONDS)):
+            return self.run(engine.run, budget=.008)
+
+        if admissible(state, now, .008):
+            return self._shared(engine.run, .008)[1]
+
+        generation = window.slot[0]
+        def same_owner(slot):
+            if slot is not None and slot[0] != generation:
+                raise GpuDeferred('GPU owner changed while processing an observation')
+            return self._allow_pair(slot)
+
+        window.gate = same_owner
+        try:
+            window.frame_deadline = self.frame_deadline - RESUME_SECONDS
+            window.run(self._claim(engine.run_prefix), PREFIX_SECONDS)
+            first = window.records[-1]
+            if first['run_ms'] >= PREFIX_SECONDS*1000:
+                self.slices_disabled = True
+            if self.clock() >= window.frame_deadline or self.read_state() != link:
+                raise GpuDeferred('Camera deadline or primary link changed between detector stages')
+            window.frame_deadline = self.frame_deadline
+            original_slot = self.last_pair
+            def hot_tail():
+                if window.slot != original_slot:
+                    raise GpuDeferred('Primary changed during detector reacquisition')
+                return engine.run_tail()
+            hot, outputs = window.run_first(self._claim(engine.run_tail), RESUME_SECONDS,
+                (self._claim(hot_tail), TAIL_SECONDS, lambda:window.slot == original_slot))
+            last = window.records[-1]
+            if last['run_ms'] >= (TAIL_SECONDS if hot else RESUME_SECONDS)*1000:
+                self.slices_disabled = True
+            if self.clock() >= self.frame_deadline:
+                raise GpuDeferred('Expired camera observation')
+            # Keep the first offer and BOTH waits. A partial result is never
+            # observed by the tracker, evidence recorder or caller.
+            record = dict(first)
+            record['wait_ms'] += last['wait_ms']
+            record['run_ms'] += last['run_ms']
+            record['prefix_ms'] = first['run_ms']
+            record['tail_wait_ms'] = last['wait_ms']
+            self.records.append(record)
+            return outputs
+        finally:
+            window.gate = window.frame_deadline = None
 
     def run_signal(self, operation, expires):
         def allowed(slot):
@@ -530,7 +594,8 @@ class ResidentDetector:
                 # Timing is optional metadata, never a source of frame identity.
                 if isinstance(reply.get('timing'),dict):
                     result['_input_timing'] = {k:round(v,3) for k,v in reply['timing'].items()
-                        if k in GPU_TIMINGS + ('worker_start_ms','worker_elapsed_ms','worker_cadence_wait_ms',
+                        if k in GPU_TIMINGS + ('detector_prefix_ms','detector_tail_wait_ms',
+                                        'worker_start_ms','worker_elapsed_ms','worker_cadence_wait_ms',
                                                'worker_overlap_ms','parallel_prepare_ms','detector_first','worker_yuv_ms','detector_center_upload')
                         and type(v) in (int,float) and 0 <= v <= 2000}
                 observation_callback(result)
@@ -737,7 +802,7 @@ def serve(root):
     args = SimpleNamespace(engine=models/'yolo26s-fp16.plan', metadata=models/'model-meta.json',
         profile=models/'profile.json', road_engine=models/'yolop-fp16.plan',
         review_spool=root/'candidates', cooperative_schedule=Path('/run/carrot-jetlink'),
-        cooperative_id=config['identity'])
+        cooperative_id=config['identity'], resident_camera_graphs=True)
     detector = Detector(args)
     # RuntimeDirectory is created, owned and removed by our dedicated unit.
     # Never unlink an existing socket, whose worker may still be running.

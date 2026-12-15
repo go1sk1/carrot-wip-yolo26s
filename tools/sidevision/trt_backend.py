@@ -95,6 +95,8 @@ class TrtEngine:
     self.outputs = {n: b for n, b in self.bindings.items() if not b.is_input}
     self.last_gpu_us = 0
     self.graph_exec = None
+    self.slices = self.slice_context = None
+    self.direct_road = False
     self._letterbox_graph = self._padding = None
     self._edges_valid = self.last_center_upload = False
 
@@ -236,6 +238,22 @@ class TrtEngine:
       # Verify the original path still works before admitting frames.
       self.run()
 
+  def prepare_camera_graphs(self, *, road=False):
+    from . import perception_graphs
+    if road:
+      return perception_graphs.prepare_road(self, cudart)
+    return perception_graphs.prepare_slices(self, cudart)
+
+  def run_prefix(self):
+    self.last_center_upload = self._edges_valid = False
+    cudart.graph_launch(self.slices[0], self.stream)
+    cudart.stream_sync(self.stream)
+
+  def run_tail(self):
+    cudart.graph_launch(self.slices[1], self.stream)
+    cudart.stream_sync(self.stream)
+    return {n: b.host for n, b in self.outputs.items()}
+
   def run(self) -> dict[str, np.ndarray]:
     """Run one frame. Returns views over pinned output memory, valid until the next run."""
     t0 = time.perf_counter()
@@ -263,6 +281,9 @@ class TrtEngine:
   # reference back here, so a GC-driven close would free pages someone is still
   # writing into. Whoever swaps an engine out closes it.
   def close(self) -> None:
+    for graph in self.slices or ():
+      cudart.graph_exec_destroy(graph)
+    self.slices = self.slice_context = None
     for b in self.bindings.values():
       try:
         cudart.free(b.device_ptr)

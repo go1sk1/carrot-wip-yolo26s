@@ -1150,6 +1150,7 @@ class TrackBridge:
       packet['observer_timing'] = {key:round(value,3) for key,value in timing.items()
         if key in GPU_TIMINGS + ('frame_queue_ms','detector_round_trip_ms','frame_sync_wait_ms','receive_to_enqueue_ms',
                    'worker_cadence_wait_ms','worker_overlap_ms','parallel_prepare_ms','detector_first',
+                   'detector_prefix_ms','detector_tail_wait_ms',
                    'worker_start_ms','worker_elapsed_ms','worker_yuv_ms','detector_center_upload',
                    'usb_pull_ms','usb_unpack_ms','usb_service_ms','camera_pickup_ms','camera_dispatch_ms','rtp_complete_to_receive_ms')
         and type(value) in (int,float) and 0 <= value <= 5000}

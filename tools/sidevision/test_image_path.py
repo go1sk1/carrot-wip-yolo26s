@@ -9,6 +9,76 @@ import numpy as np
 from . import native_trt,road
 
 
+class PerceptionGraphTests(unittest.TestCase):
+    def chain(self):
+        types = SimpleNamespace(cudaGraphNodeTypeKernel=1, cudaGraphNodeTypeMemcpy=2)
+        return SimpleNamespace(cudaGraphNodeType=types,
+            cudaGraphGetNodes=lambda g,n=0:(list(reversed(range(n))),183),
+            cudaGraphGetEdges=lambda g,n=0:(list(range(n)),list(range(1,n+1)),182),
+            cudaGraphNodeGetType=lambda n:1)
+
+    def test_capture_order_is_reconstructed_and_only_a_known_chain_is_accepted(self):
+        from . import perception_graphs as graph
+        rt = self.chain()
+        self.assertEqual(graph._chain(rt,lambda x:x,0),list(range(183)))
+        for name,replacement in (
+                ('cudaGraphGetNodes',lambda g:([],182)),
+                ('cudaGraphGetEdges',lambda g,n=0:([0]*n,list(range(n)),182)),
+                ('cudaGraphNodeGetType',lambda n:2)):
+            with patch.object(rt,name,replacement):
+                self.assertIsNone(graph._chain(rt,lambda x:x,0))
+
+    def test_disjoint_graphs_are_released_if_the_probe_rejects_them(self):
+        from . import perception_graphs as graph
+        from unittest.mock import Mock
+        rt = self.chain()
+        disabled = [set(),set()]
+        rt.cudaGraphNodeSetEnabled = lambda part,node,flag:disabled[part].add(node)
+        cuda = Mock(_rt=rt,check=lambda x:x)
+        cuda.graph_instantiate.side_effect = (0,1)
+        image = np.ones(4,dtype=np.float32)
+        obj = Mock(bindings={},outputs={'out':None},stream=1,input_shapes={'images':(1,3,640,640)},
+                   slices=None,graph_exec=10,host_input=lambda _:image)
+        with patch.object(graph,'_probe',return_value=False):
+            self.assertFalse(graph.prepare_slices(obj,cuda))
+        self.assertIsNone(obj.slices)
+        self.assertFalse(image.any())
+        self.assertEqual(obj.graph_exec,10)
+        obj.run.assert_called_once()
+        self.assertEqual(cuda.graph_exec_destroy.call_count,2)
+        self.assertEqual(disabled,[set(range(graph.CUT,183)),set(range(graph.CUT))])
+
+    def test_output_mismatch_and_slow_graph_are_rejected(self):
+        from . import perception_graphs as graph
+        image = np.empty(8,dtype=np.float32)
+        result = np.empty_like(image)
+        obj = SimpleNamespace(outputs={'out':SimpleNamespace(host=result)},stream=1,graph_exec=0,
+                              host_input=lambda _:image)
+        clock = [0]
+        def launch(part,stream):
+            result[:] = image
+            if part == 1 and corrupt:
+                result.view(np.uint8)[-1] ^= 1
+            clock[0] += 8200000 if part == 0 else duration
+        cuda = SimpleNamespace(graph_launch=launch,stream_sync=lambda _:None)
+        with patch.object(graph,'time',SimpleNamespace(perf_counter_ns=lambda:clock[0])):
+            for corrupt,duration,ok in [(True,7800000,False),(False,8400000,False),(False,7800000,True)]:
+                self.assertEqual(graph._probe(obj,cuda,(1,),split=False),ok)
+
+    def test_unavailable_mapped_memory_preserves_warm_context(self):
+        from . import perception_graphs as graph
+        from unittest.mock import Mock
+        image = np.ones(8,dtype=np.float32)
+        cuda = Mock(check=lambda ptr:None)
+        obj = Mock(outputs={'lane':None,'road':None},input_shapes={'images':(1,3,416,640)},
+                   bindings={'images':SimpleNamespace(host_ptr=1)},context='warm',graph_exec=1,
+                   direct_road=False,host_input=lambda _:image)
+        self.assertFalse(graph.prepare_road(obj,cuda))
+        self.assertEqual((obj.context,obj.graph_exec,obj.direct_road),('warm',1,False))
+        obj.run.assert_called_once()
+        cuda.graph_exec_destroy.assert_not_called()
+
+
 class UploadTests(unittest.TestCase):
     """Simulate the captured transfers with separate host and device memory."""
     def make_engine(self, fault=None):
