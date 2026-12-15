@@ -52,6 +52,29 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 get(**value)
 
+    def test_scarab_needs_capability_exact_hash_and_local_mode(self):
+        current = dict(status(), selected='scarab', effective='scarab', sha256=switch.SCARAB_SHA256,
+                       scarab_sha256=switch.SCARAB_SHA256)
+        def read(**kw):
+            with patch.object(switch, '_exchange', side_effect=lambda url: {
+                    **current, **kw, 'nonce':url.split('nonce=')[-1]}):
+                return switch.request()
+        self.assertEqual(read()['effective_name'], switch.SCARAB_NAME)
+        self.assertNotIn('scarab', switch.choices(status()))
+        self.assertIn('scarab', [m['id'] for m in model_ui.selection(read())['models']])
+        self.assertNotIn('scarab', switch.MODELS)
+        for bad in (dict(sha256='0'*64), dict(scarab_sha256=None), dict(mode=switch.EXTERNAL_MODE)):
+            with self.assertRaises(ValueError):
+                read(**bad)
+        entry = dict(id='scarab', internal=True, sha256=switch.SCARAB_SHA256)
+        lib = dict(current, read_only=False, reboot_required=False, models=[entry])
+        switch._check_library(dict(library=lib), current, 'scarab', 'scarab')
+        entry['sha256'] = '1'*64
+        with self.assertRaises(ValueError):
+            switch._check_library(dict(library=lib), current, 'scarab', 'scarab')
+        result = trial_capture.selected_model(dict(ok=True, library=current, jetlink=current['jetlink']))
+        self.assertEqual(result['id'], 'scarab')
+
     def test_legacy_control_or_partial_status_cannot_masquerade_as_local(self):
         for change in ({'mode':'old'},{'read_only':False},{'selected':'n16'},{'local_running':1}):
             opener=Mock()
@@ -148,7 +171,7 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
             data = await (await self.client.get('/api/driving-model')).json()
         self.assertFalse(data['read_only'])
         self.assertEqual(data['selection_revision'], switch.revision(current))
-        self.assertEqual([m['id'] for m in data['models']], list(switch.CHOICES))
+        self.assertEqual([m['id'] for m in data['models']], list(switch.choices(current)))
         self.assertNotIn('boot_id', data)
         body = dict(action='select', model='n16', expected=data['selection_revision'])
         for change in (dict(boot_id='boot-b'),dict(selected='flip-flop'),dict(effective='flip-flop'),

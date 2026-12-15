@@ -9,7 +9,7 @@ import urllib.request
 import uuid
 
 from .gpu_schedule import MODE, EXTERNAL_MODE
-from .driving_models import MODELS, identity
+from .driving_models import MODELS, SCARAB, SCARAB_NAME, SCARAB_SHA256, identity
 
 URL = 'http://192.168.60.1:7000/api/sidevision/model'
 LIBRARY = 'http://192.168.60.1:7000/api/egpu/model'
@@ -17,7 +17,13 @@ PROTOCOL = 'sidevision-driving-model-v1'
 REBOOT_PROTOCOL = 'sidevision-pending-model-reboot-v1'
 HOST = Path('/opt/carrot-jetlink')
 LOCAL = 'comma-internal'
-CHOICES = (LOCAL, *MODELS)
+CHOICES = (LOCAL, SCARAB, *MODELS)
+
+
+def choices(current):
+    # Backward-compatible with a comma that has not pulled the new policy yet.
+    return CHOICES if current.get('scarab_sha256') == SCARAB_SHA256 else (LOCAL, *MODELS)
+
 CHANGED = '모델 선택 또는 콤마 부팅 상태가 바뀌었습니다. 다시 확인하세요.'
 INCOMPATIBLE = '콤마와 젯슨의 주행 모델 목록이 다릅니다. 업데이트를 확인하세요.'
 _SAVE = threading.Lock()
@@ -67,11 +73,15 @@ def request():
         raise ValueError('콤마 응답을 확인할 수 없습니다.')
     effective, pending = value.get('effective'), value.get('selected')
     if (value.get('read_only') is not True or type(value.get('local_running')) is not bool
-            or pending not in CHOICES or effective not in CHOICES
+            or pending not in choices(value) or effective not in choices(value)
             or value.get('reboot_required', False) is not (pending != effective)
-            or value.get('mode') != (MODE if effective == LOCAL else EXTERNAL_MODE)):
+            or value.get('mode') != (MODE if effective in (LOCAL, SCARAB) else EXTERNAL_MODE)):
         raise ValueError('콤마 분산 처리 버전을 확인하세요.')
-    if effective != LOCAL:
+    if effective == SCARAB:
+        if value.get('sha256') != SCARAB_SHA256:
+            raise ValueError(INCOMPATIBLE)
+        value['effective_name'] = SCARAB_NAME
+    elif effective != LOCAL:
         value['effective_name'] = identity(effective, value.get('sha256'))['name']
     return value
 
@@ -101,8 +111,10 @@ def _check_library(response, current, key, expected):
     if len(entries) != 1:
         raise ValueError(INCOMPATIBLE)
     entry = entries[0]
-    if key == LOCAL:
-        if entry.get('internal') is not True:
+    if key in (LOCAL, SCARAB):
+        if key == SCARAB and (key not in choices(current) or entry.get('sha256') != SCARAB_SHA256):
+            raise ValueError(INCOMPATIBLE)
+        if entry.get('internal') is not True or entry.get('jetson_only'):
             raise ValueError(INCOMPATIBLE)
     elif entry.get('jetson_only') is not True or entry.get('jetson_sha256') != MODELS[key][1]:
         raise ValueError(INCOMPATIBLE)

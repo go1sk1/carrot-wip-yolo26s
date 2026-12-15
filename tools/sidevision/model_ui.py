@@ -32,6 +32,8 @@ def vision_status(root):
 
 def model_name(key):
     # The USB bridge has checked both IDs and verified the effective external model's hash.
+    if key == bridge.SCARAB:
+        return bridge.SCARAB_NAME
     return '콤마 내장' if key == bridge.LOCAL else MODELS[key][0]
 
 
@@ -43,7 +45,8 @@ def selection(current):
             'reboot_required': current.get('reboot_required', False),
             'reboot_supported': current.get('reboot_protocol') == bridge.REBOOT_PROTOCOL,
             'reboot_requested': requested,
-            'models': [{'id': key, 'name': model_name(key)} for key in bridge.CHOICES],
+            'models': [{'id': key, 'name': model_name(key)} for key in bridge.choices(current)],
+            'scarab_failed': bool(current.get('scarab_error')),
             'selection_revision': bridge.revision(current), 'read_only': not writable,
             'reason': '콤마 재부팅 요청을 전달했습니다.' if requested else '' if writable else current.get('reason') or '콤마 연결과 정차·주행보조 해제 상태를 확인하세요.'}
 

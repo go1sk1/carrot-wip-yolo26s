@@ -12,7 +12,7 @@ from pathlib import Path
 import time
 import aiohttp
 from .gpu_schedule import MODE
-from .driving_models import identity
+from .driving_models import SCARAB, SCARAB_NAME, SCARAB_SHA256, identity
 
 SCHEMA='sidevision-cd210-trial-v1'
 MODEL_SCHEMA='sidevision-driving-model-trial-v2'
@@ -40,6 +40,10 @@ def selected_model(model):
     library=model.get('library',{});link=model.get('jetlink',{})
     if not isinstance(library,dict) or not isinstance(link,dict):return None
     if library.get('mode')==MODE:
+        if (library.get('effective')==SCARAB and library.get('local_running') is True
+                and link.get('fresh') is True and link.get('auxiliary_only') is True
+                and library.get('sha256')==SCARAB_SHA256):
+            return {'id':SCARAB,'name':SCARAB_NAME,'sha256':SCARAB_SHA256}
         if (library.get('effective')=='comma-internal' and library.get('local_running') is True
                 and link.get('fresh') is True and link.get('auxiliary_only') is True
                 and library.get('sha256')=='f73a9e535523d5e9acb9e642c64e33d631825dc8ba74123757d107cedd047bb5'):

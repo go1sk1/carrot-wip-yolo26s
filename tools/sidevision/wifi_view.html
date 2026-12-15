@@ -683,7 +683,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.15.38';
+const UI_VERSION='2026.12.16.2';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -1668,6 +1668,8 @@ function renderModelPicker(d){
  setText('drivingModelSummary','현재 '+d.effective_name+(d.reboot_required?'  →  재부팅 후 '+d.selected_name:''));
  if(d.reboot_requested)modelMessage('콤마 재부팅 요청이 전달됐습니다. 젯슨 상태도 확인하세요.');
  else if(d.read_only)modelMessage(d.reason||'정차 후 주행보조를 해제하세요.');
+ else if(d.scarab_failed)modelMessage('Scarab 실행에 실패해 이번 부팅은 콤마 기본 모델을 사용합니다.');
+ else if((!previous||changed||previous.read_only)&&modelSelect.value==='scarab')modelMessage('콤마 내장용입니다. 첫 부팅 때 모델을 준비하며 내비게이션 경로 입력은 지원하지 않습니다.',true);
  else if(!previous||changed||previous.read_only)modelMessage('');
  modelControls();
 }
@@ -1683,7 +1685,7 @@ async function drivingModelStatus(){
   renderModelPicker(d);
   const local=d.local_running===true?'실행 중':d.vehicle_mode==='offroad'?'정차 대기':'출력 대기';
   const yolo=d.jetson_prepared===true?'준비 완료':'준비 확인 필요';
-  const driving=d.mode==='jetson-driving-v1'?'젯슨 '+d.effective_name+' '+(d.external_active?'실행 중':d.local_running?'대기 · 콤마 내장 실행 중':'대기'):'콤마 주행 모델 '+local;
+  const driving=d.mode==='jetson-driving-v1'?'젯슨 '+d.effective_name+' '+(d.external_active?'실행 중':d.local_running?'대기 · 콤마 내장 실행 중':'대기'):(d.effective==='scarab'?'콤마 Scarab ':'콤마 주행 모델 ')+local;
   $('drivingModelStatus').textContent=driving+' · 젯슨 YOLO '+yolo+' · USB '+(d.paired===true?'연결됨':'연결 대기')+(d.reboot_required?' · 모델 변경 예약됨':'');
  }catch(e){
   if(epoch!==modelEpoch)return;
@@ -1725,7 +1727,10 @@ $('drivingModelHeader').addEventListener('click',openModelPicker);
 $('drivingModelHeader').addEventListener('keydown',event=>{
  if(event.key==='Enter'||event.key===' '){event.preventDefault();openModelPicker()}
 });
-modelSelect.addEventListener('change',()=>{modelMessage('');modelControls()});
+modelSelect.addEventListener('change',()=>{
+ modelMessage(modelSelect.value==='scarab'?'Scarab은 콤마 내장용으로, 첫 부팅 때 모델을 준비합니다. 내비게이션 경로 입력은 지원하지 않습니다.':'',true);
+ modelControls();
+});
 modelSave.addEventListener('click',saveDrivingModel);
 modelApply.addEventListener('click',askModelReboot);
 $('cancelModelReboot').addEventListener('click',()=>{cancelModelReboot();modelApply.focus()});

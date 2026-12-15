@@ -4,6 +4,11 @@ The four signed Carrot runtime archives were SHA256-verified against the
 comma catalog. Their server.py and Session._infer sources are byte-identical
 to the installed CD210 runtime; the existing cooperative pins stay enforced.
 """
+SCARAB = 'scarab'
+SCARAB_NAME = 'Scarab · openpilot 1.0 (콤마 내장)'
+SCARAB_SHA256 = '586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c'
+
+# Only external policies belong to the Jetson host installer.
 MODELS = {
     'cd210-research': ('CD210', '9fcb367ed46e9da9fb73dfbd6c9ebf73a7fc6457dd5bafcb15b5fd96e816bbcc', '2fded84a84b10ffebf898a7c3f467b741997cd19'),
     'n16': ('N16 Nav', '01effc679eb46d6036ce0302673a87fe2dcfcc95a679daeeb929679e53c3647a', '0cb67d46cc4ac448326cc9b272ebfebdc6fde797'),
