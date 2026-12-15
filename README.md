@@ -4,6 +4,12 @@
 
 Use [carrot-wip-hybrid](https://github.com/go1sk1/carrot-wip-yolo26s/tree/carrot-wip-hybrid) on comma for the local driving model paired with YOLO on Jetson. See the [split SSD instructions](updates/ssd/README.md) for installation and recovery.
 
+## 캐롯 가상 주행 · Windows
+
+[PC용 가상 주행 프로그램 받기](https://github.com/go1sk1/carrot-wip-yolo26s/releases/tag/carrot-virtual-v1.0.0) · [사용법과 소스](tools/carrot_virtual/README.md)
+
+두 기기가 없어도 예제 또는 녹화 자료로 재생할 수 있습니다. 차량과 분리한 장비의 USB 왕복과 젯슨 추론은 기기 연결에서 별도 시험합니다.
+
 ---
 
 ## 이전 원본 설치 안내 · Legacy upstream installer
