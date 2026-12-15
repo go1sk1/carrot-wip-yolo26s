@@ -1,4 +1,6 @@
 """Final planner/controller consumers, before the existing vehicle/Panda limits."""
+from types import SimpleNamespace
+
 from .application import ApplicationMetrics
 from .runtime import (MAX_AGE_NS, MAX_DECEL, SteeringSample, brake_steering_available, curvature_delta_limit,
                       curve_acceleration_limit, driver_override, finite, standalone_lateral_allowed, turn_block_reason, turn_steering_speed_ok)
@@ -99,6 +101,37 @@ class LateralAssist:
       step *= response_scale(getattr(track, 'steeringStrength', 0))
     self.delta = max(-limit, min(limit, max(self.delta-step, min(self.delta+step, target))))
     return native+self.delta
+
+
+def visual_cutin_model(model, cs, now_ns, follow, comfort_brake, stop_distance, gap_for_speed):
+  """Evaluate camera contacts against the native following rule before lead selection.
+
+  Do not read leadOne, radar, or a displayed target distance belonging to
+  another vehicle. Leave the shared model message and lateral request intact.
+  """
+  track = model.sidevisionTrack
+  if (not track.sessionId or track.standaloneLateral or not current_request(model, now_ns)
+      or driver_override(cs, steering=False) or not all(finite(v) for v in (cs.vEgo, follow, comfort_brake, stop_distance))
+      or not (0. < cs.vEgo and 0. < follow <= 5. and .5 <= comfort_brake <= 6. and 0. <= stop_distance <= 20.)):
+    return model
+  bound = None
+  for item in track.visualEntries:
+    distance, closing = item.distance, item.closingSpeed
+    if (not finite(distance) or not finite(closing) or not .4 <= closing <= cs.vEgo
+        or not 3. <= distance < min(45., max(8., cs.vEgo*2.5))):
+      continue
+    desired = gap_for_speed(cs.vEgo, cs.vEgo-closing, comfort_brake, stop_distance, follow)
+    if finite(desired) and distance < desired:
+      bound = min(bound or 0., -MAX_DECEL/2 if item.clipped else -MAX_DECEL)
+  if bound is None or (track.longitudinalActive and track.accelerationLimit <= bound):
+    return model
+  # Only the planner sees this copy. Reuse the existing authority, rate,
+  # age, override, final-target and application logging checks unchanged.
+  effective = track.as_builder() if hasattr(track, 'as_builder') else track.copy()
+  effective.active = effective.longitudinalActive = True
+  effective.curveSpeedActive = False
+  effective.reason, effective.accelerationLimit = 'confirmed_cutin', bound
+  return SimpleNamespace(sidevisionTrack=effective, timestampEof=model.timestampEof, frameId=model.frameId, action=model.action)
 
 
 class LongitudinalAssist:

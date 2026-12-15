@@ -10,7 +10,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
-from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, N
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, N, desired_follow_distance
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan, is_volkswagen_meb
 from openpilot.selfdrive.controls.lib.cutin_predecel import (
@@ -32,7 +32,7 @@ from openpilot.selfdrive.carrot.carrot_man_input import get_carrot_man
 from openpilot.selfdrive.carrot.signal_stop_prepare import PrepareAccel
 from openpilot.selfdrive.controls.lib.cruise_coasting import CruiseCoastingPlan, coasting_percent, no_coasting_lead
 from openpilot.selfdrive.controls.lib.tesla_traffic_stop import STOP_BUFFER, create_tesla_traffic_stop
-from openpilot.selfdrive.modeld.sidevision_track.control import LongitudinalAssist
+from openpilot.selfdrive.modeld.sidevision_track.control import LongitudinalAssist, visual_cutin_model
 from openpilot.selfdrive.modeld.sidevision_track.runtime import clock_ns as track_clock_ns
 
 
@@ -425,9 +425,9 @@ class LongitudinalPlanner:
     self.apply_signal_start_guard(carrot, v_ego)
     if getattr(self, 'tesla_traffic_decision', None) is not None:
       self.apply_tesla_traffic_stop()
-    self.apply_sidevision_track(sm, reset_state)
+    self.apply_sidevision_track(sm, reset_state, carrot)
 
-  def apply_sidevision_track(self, sm, reset_state):
+  def apply_sidevision_track(self, sm, reset_state, carrot=None):
     # Apply after mode selection, coasting and other assistants, including ACC.
     # Existing model/radar braking, stopping and vehicle/Panda gates retain priority.
     native = self.output_a_target
@@ -435,12 +435,16 @@ class LongitudinalPlanner:
     track_healthy = sm.all_checks(['modelV2', 'carState', 'carControl', 'selfdriveState', 'controlsState'])
     track_active = (not reset_state and self.CP.openpilotLongitudinalControl and sm['selfdriveState'].active
                     and sm['carControl'].longActive and not sm['modelV2'].sidevisionTrack.standaloneLateral)
-    candidate, applied = self.sidevision_track.apply(native, sm['modelV2'], sm['carState'], track_now,
+    model = sm['modelV2']
+    if track_active and track_healthy and carrot is not None and getattr(model.sidevisionTrack, 'visualEntries', ()):
+      model = visual_cutin_model(model, sm['carState'], track_now, self.mpc.t_follow,
+                                 carrot.comfort_brake, carrot.stop_distance, desired_follow_distance)
+    candidate, applied = self.sidevision_track.apply(native, model, sm['carState'], track_now,
       active=track_active,
       healthy=track_healthy, dt=self.dt)
     if applied:
       finished = track_clock_ns()
-      applied = self.sidevision_track.finish(native, sm['modelV2'], track_now, finished)
+      applied = self.sidevision_track.finish(native, model, track_now, finished)
       track_now = finished
     self.output_a_target = candidate if applied else native
     if applied:
@@ -449,8 +453,8 @@ class LongitudinalPlanner:
       self.a_desired = min(self.a_desired, self.output_a_target)
       self.output_v_target_now = min(self.output_v_target_now, max(0., sm['carState'].vEgo+self.output_a_target*self.dt))
       self.output_j_target_now = min(self.output_j_target_now, (self.output_a_target-native)/self.dt)
-    self.sidevision_track.application.capture(sm['modelV2'], sm['carState'], track_now, before=native, after=self.output_a_target,
-      requested_active=sm['modelV2'].sidevisionTrack.longitudinalActive, requested_value=sm['modelV2'].sidevisionTrack.accelerationLimit,
+    self.sidevision_track.application.capture(model, sm['carState'], track_now, before=native, after=self.output_a_target,
+      requested_active=model.sidevisionTrack.longitudinalActive, requested_value=model.sidevisionTrack.accelerationLimit,
       active=track_active, healthy=track_healthy,
       dt=self.dt, unavailable_reason='native_longitudinal_unavailable' if not self.CP.openpilotLongitudinalControl else 'native_control_inactive')
 

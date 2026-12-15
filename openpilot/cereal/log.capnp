@@ -1123,6 +1123,14 @@ struct ModelDataV2 {
     driverTurnSuppressed @22 :Bool; # Confirmed candidate withheld by the driver-turn setting.
     driverTurnCandidateReason @23 :Text; # Boundary evidence for a confirmed candidate, including suppressed ones.
     displayTurnDirection @24 :Int8; # Confirmed maneuver, -1 left, +1 right. Never used by control.
+    # Derived locally from continuous camera tracks, empty on older models.
+    visualEntries @25 :List(VisualEntry);
+    struct VisualEntry {
+      trackId @0 :UInt32;
+      distance @1 :Float32; # projected metres along the road
+      closingSpeed @2 :Float32; # positive m/s, conservative of range and scale
+      clipped @3 :Bool;
+    }
   }
 
   lateralPlannerSolutionDEPRECATED @25: Deprecated.LateralPlannerSolution;

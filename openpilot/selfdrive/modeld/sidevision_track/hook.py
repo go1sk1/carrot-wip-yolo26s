@@ -142,6 +142,8 @@ class TrackHook:
     track.sourceFrameId, track.sourceTimestampNs = decision.source_frame_id, decision.source_timestamp_ns
     track.decisionMonoTime, track.validUntilNs = now_ns, expiry
     track.reason = decision.reason
+    if decision.visual_entries or getattr(track, 'visualEntries', ()):
+      track.visualEntries = list(decision.visual_entries)
     track.lateralReason = decision.lateral_reason
     track.guidanceExpiryNs = guidance_expiry
     track.driverTurnCandidateDelta = driver_candidate
