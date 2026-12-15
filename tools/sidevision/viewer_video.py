@@ -2,8 +2,10 @@
 import asyncio
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+import struct
 import threading
 import time
+import zlib
 
 _converters = threading.local()
 
@@ -63,20 +65,51 @@ class CameraPreview:
             pool.shutdown(wait=True)
 
 
+def _png_chunk(tag, data):
+    crc = zlib.crc32(data, zlib.crc32(tag))
+    return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', crc)
+
+
+def _mask_png(mask, rgb, alpha):
+    """Encode a binary overlay with two palette entries differing only in opacity."""
+    import numpy as np
+
+    height, width = mask.shape
+    # Each PNG row starts with filter 0. Pack the leftmost pixel into the high
+    # bit and pad each row separately when the width is not divisible by 8.
+    rows = np.empty((height, 1 + (width + 7) // 8), dtype=np.uint8)
+    rows[:, 0] = 0
+    rows[:, 1:] = np.packbits(mask, axis=1, bitorder='big')
+    header = struct.pack('>IIBBBBB', width, height, 1, 3, 0, 0, 0)
+    return b''.join((
+        b'\x89PNG\r\n\x1a\n',
+        _png_chunk(b'IHDR', header),
+        _png_chunk(b'PLTE', bytes(rgb) * 2),
+        _png_chunk(b'tRNS', bytes((0, alpha))),
+        _png_chunk(b'IDAT', zlib.compress(rows.tobytes(), 1)),
+        _png_chunk(b'IEND', b''),
+    ))
+
+
 def encode_masks(masks):
     """Color layers from already-restored YOLOP road/lane masks; no inference."""
-    if masks is None:return None
+    if masks is None:
+        return None
     import base64
     import cv2
     import numpy as np
-    if masks.ndim!=3 or masks.shape[0]!=2 or masks.dtype!=np.bool_:raise ValueError('Invalid YOLOP masks')
-    h,w=masks.shape[1:];width=min(640,w);height=max(2,round(h*width/w))
-    result={'width':width,'height':height}
-    for channel,name,color,alpha in [(0,'road',(30,180,20),85),(1,'lane',(0,220,255),220)]:
-        selected=cv2.resize(masks[channel].astype(np.uint8),(width,height),interpolation=cv2.INTER_NEAREST)
-        pixels=np.zeros((height,width,4),np.uint8)
-        pixels[:,:,:3]=color;pixels[:,:,3]=selected*alpha
-        ok,png=cv2.imencode('.png',pixels,[cv2.IMWRITE_PNG_COMPRESSION,1])
-        if not ok or len(png)>512*1024:raise ValueError('Segmentation preview encoding failed')
-        result[name]=base64.b64encode(png).decode('ascii')
+
+    if masks.ndim != 3 or masks.shape[0] != 2 or masks.dtype != np.bool_ or not masks.size:
+        raise ValueError('Invalid YOLOP masks')
+    h, w = masks.shape[1:]
+    width = min(640, w)
+    height = max(2, round(h * width / w))
+    result = {'width': width, 'height': height}
+    # PNG palettes use RGB channel order, unlike OpenCV's BGRA encoder.
+    for channel, name, rgb, alpha in ((0, 'road', (20, 180, 30), 85), (1, 'lane', (255, 220, 0), 220)):
+        selected = cv2.resize(masks[channel].astype(np.uint8), (width, height), interpolation=cv2.INTER_NEAREST)
+        png = _mask_png(selected, rgb, alpha)
+        if len(png) > 512 * 1024:
+            raise ValueError('Segmentation preview encoding failed')
+        result[name] = base64.b64encode(png).decode('ascii')
     return result
