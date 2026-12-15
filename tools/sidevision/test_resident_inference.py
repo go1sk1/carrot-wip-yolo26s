@@ -75,6 +75,86 @@ class FakeDetector:
 def header(now=10):return {'protocol':resident.PROTOCOL,'identity':'models','action':'frame','width':16,'height':16,'session':'s1','received':now}
 
 
+class AutomaticRateTests(unittest.TestCase):
+    def setUp(self):
+        self.c = resident.ControlCadence()
+        self.c.select('s1', True, 20, 20, plan=resident.PLAN)
+        self.c.load.average = Mock(return_value=68.)
+
+    def observe(self, count, wait=4., elapsed=.040, age=.063):
+        for _ in range(count):
+            self.c.observe(elapsed, age, wait_ms=wait)
+
+    def test_sustained_headroom_and_ordered_backoff_recovery(self):
+        c = self.c
+        self.assertEqual((c.limit,c.reason), (12,'balanced'))
+        self.observe(29)
+        self.assertEqual(c.limit, 12)
+        self.observe(1)
+        self.assertEqual((c.limit,c.reason), (16,'headroom'))
+        c.load.average.return_value = 85
+        self.observe(2)
+        self.assertEqual(c.limit, 16)
+        self.observe(10)
+        self.assertEqual((c.limit,c.reason), (12,'balanced'))
+        self.observe(3,wait=43.)
+        self.assertEqual(c.limit, 8)
+        self.assertEqual(c.last_backoff['gpu_wait_over_30ms'], 3)
+        c.load.average.return_value = 73
+        self.observe(90)
+        self.assertEqual(c.limit, 12)
+        c.load.average.return_value = 67
+        self.observe(30)
+        self.assertEqual(c.limit, 16)
+        c.select('s2', True, 20, 20, plan=resident.PLAN)
+        self.assertEqual(c.limit, 12)
+
+    def test_sensor_required_for_upgrade_and_measured_at_more_than_one_instant(self):
+        from .live_protocol import GpuLoad
+        path = Mock()
+        path.read_text.return_value = '699'
+        load = GpuLoad(path)
+        for i in range(40):
+            load.sample(i*.03)
+        self.assertIsNone(load.average(1.2))
+        for i in range(40,60):
+            load.sample(i*.03)
+        self.assertEqual(load.average(1.8), 69.9)
+        path.read_text.side_effect = OSError
+        load.sample(2.1)
+        self.assertIsNone(load.average(2.1))
+        self.observe(30)
+        self.c.load.average.return_value = None
+        self.observe(1)
+        self.assertEqual(self.c.limit,12)
+        self.observe(70)
+        self.assertEqual(self.c.limit,12)
+
+    def test_deferred_frames_do_not_count_as_success_or_authorize_bursts(self):
+        c = self.c
+        self.observe(30)
+        for target in (12,8):
+            for _ in range(2):
+                c.observe(0,0,deferred=True)
+            self.assertEqual(c.limit,target)
+        self.assertFalse(c.completed)
+        for rate, expected in ((8,[0,2]),(12,[0,2,3]),(16,[0,1,2,3])):
+            c.limit = rate
+            tick, ticks = 0.,[]
+            while tick < .9999:
+                ticks.append(round(tick*20))
+                tick = c.next_start(tick,0.,tick+.052)
+            self.assertEqual(ticks, [n*5+s for n in range(4) for s in expected])
+        self.assertGreaterEqual(c.next_start(.15,0.,.29),.29)
+
+    def test_new_plan_cannot_raise_an_older_peer_or_a_recording(self):
+        c=self.c
+        for active,native,worker,limit in [(True,10,20,10),(True,20,10,10),(False,20,20,5)]:
+            c.select('s1',active,native,worker,plan=resident.PLAN)
+            self.assertFalse(c.balanced)
+            self.assertEqual(c.status()['limit_fps'],limit)
+
+
 class CadenceTests(unittest.TestCase):
     def test_rate_is_negotiated_without_borrowing_record_or_legacy_capacity(self):
         proxy = resident.ResidentDetector(SimpleNamespace())
@@ -200,6 +280,26 @@ class CadenceTests(unittest.TestCase):
             for _ in range(3):
                 proxy.cadence.observe(.060,.070)
 
+
+    def test_balanced_wire_negotiation_survives_refresh_and_handles_a_missing_worker(self):
+        proxy = resident.ResidentDetector(SimpleNamespace())
+        status = dict(prepared=True, available=True, worker_pid=1, mode=resident.MODE,
+                      control_max_fps=20, plan=resident.PLAN, signal_ready=True)
+        proxy.request = Mock(return_value=(status,b''))
+        proxy.refresh()
+        proxy.cadence.select('s',True,20,proxy.control_max_fps,plan=proxy.plan)
+        proxy.control_observations = True
+        proxy.refresh()
+        self.assertTrue(proxy.signal_ready)
+        with self.assertRaisesRegex(ValueError,'Invalid inference result'):
+            proxy.process(resident.Pixels(bytes(768),16,16),'s',time.monotonic())
+        sent = proxy.request.call_args.args[0]
+        self.assertEqual((sent['control_fps'],sent['plan']),(12,resident.PLAN))
+        proxy.request.side_effect = OSError
+        proxy.refresh()
+        self.assertIsNone(proxy.plan)
+        self.assertFalse(proxy.signal_ready)
+        self.assertFalse(proxy.available())
 
     def test_no_bonus_under_jitter_missed_slots_or_clients_requesting_old_policy(self):
         detector = FakeDetector()

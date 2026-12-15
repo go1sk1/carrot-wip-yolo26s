@@ -14,8 +14,8 @@ import subprocess
 import time
 from types import SimpleNamespace
 
-from .live_protocol import CONTROL_FPS, LEGACY_FPS, RECORD_FPS, ControlCadence, resident_fps
-from .gpu_schedule import MODE, GpuDeferred, DedicatedVision, GPU_TIMINGS
+from .live_protocol import CONTROL_FPS, LEGACY_FPS, RECORD_FPS, ControlCadence, resident_fps, PLAN, PAIR_SLOTS, SIGNAL_SLOT
+from .gpu_schedule import EXTERNAL_MODE, MODE, GpuDeferred, DedicatedVision, OptionalSchedule, GPU_TIMINGS
 
 UNIT = 'sidevision-review-inference.service'
 PRIMARY = 'carrot-jetlink.service'
@@ -159,6 +159,130 @@ class RoadPixels:
         return self.converter.reformat(self.frame, format='bgr24')
 
 
+def camera_cycle(state):
+    # The pinned host increments 'frames' only AFTER the USB reply. Its
+    # early grant and the final publication belong to the same exposure.
+    frames = state.get('frames')
+    if type(frames) is not int or frames < 0 or not state.get('generation'):
+        return None
+    if not state.get('busy') and not state.get('reply_pending'):
+        frames -= 1
+    return (state['generation'], frames) if frames >= 0 else None
+
+
+class PhaseWindow(OptionalSchedule):
+    """Narrow the existing host grants. Both snapshots include the slot check."""
+    gate = None
+    slot = None
+
+    def snapshot(self):
+        state = super().snapshot()
+        self.slot = camera_cycle(state)
+        if self.gate and not self.gate(self.slot):
+            return {}
+        return state
+
+
+class ResidentSchedule(DedicatedVision):
+    """One CUDA owner. No modification of the primary's pinned scheduler."""
+    pair_slots = last_pair = last_signal = None
+    started_pair = False
+
+    def available(self):
+        if self.shared is None and self.read_state().get('mode') == EXTERNAL_MODE:
+            try:
+                self.shared = PhaseWindow(self.link.parent, self.clock, self.identity)
+            except OSError:
+                return False
+        return super().available()
+
+    def begin_pair(self, slots):
+        self.pair_slots = slots
+        self.started_pair = False
+
+    def _allow_pair(self, slot):
+        if slot is None or self.last_signal == slot:
+            return False
+        # A late second job still needs its own grant. If it spills into the
+        # preview cycle, suppress the signal instead of splitting the frame.
+        return (self.started_pair or self.pair_slots is None or
+                (slot != self.last_pair and slot[1] % 5 in self.pair_slots))
+
+    def _claim(self, operation, signal=False):
+        def run():
+            if signal:
+                self.last_signal = self.shared.slot
+            else:
+                self.last_pair = self.shared.slot
+                self.started_pair = True
+            return operation()
+        return run
+
+    def _external(self):
+        if not self.available():
+            raise GpuDeferred('No verified GPU owner')
+        mode = self.read_state().get('mode')
+        if mode == MODE:
+            return False
+        if mode != EXTERNAL_MODE or not isinstance(self.shared, PhaseWindow):
+            raise GpuDeferred('Primary mode changed')
+        return True
+
+    def _shared(self, operation, budget, alternate=None):
+        window = self.shared
+        window.frame_deadline = self.frame_deadline
+        window.gate = self._allow_pair
+        try:
+            first, result = window.run_first(self._claim(operation), budget, alternate)
+            self.records.append(window.records[-1])
+            if self.frame_deadline is not None and self.clock() >= self.frame_deadline:
+                raise GpuDeferred('Expired camera observation')
+            return first, result
+        finally:
+            window.gate = window.frame_deadline = None
+
+    def run_prepared(self, road, detector, ready):
+        # If a fresh 8-10 ms grant is too narrow for YOLOP, a fully prepared
+        # detector can use it. Never join a CPU future under the primary lock.
+        if self._external():
+            return self._shared(road, .010, (self._claim(detector), .008, ready))
+        return False, self.run(road, budget=.010)
+
+    def run(self, operation, *, budget=.010):
+        if self._external():
+            return self._shared(operation, budget)[1]
+        now = self.clock()
+        slot = ('local', int(now*CONTROL_FPS))
+        if not self._allow_pair(slot) or (self.pair_slots and not self.started_pair and now % .05 > .029):
+            raise GpuDeferred('Local pair slot missed')
+        self.last_pair, self.started_pair = slot, True
+        return super().run(operation, budget=budget)
+
+    def run_signal(self, operation, expires):
+        def allowed(slot):
+            if (slot is None or slot[1] % 5 != SIGNAL_SLOT or
+                    slot in (self.last_pair, self.last_signal)):
+                raise GpuDeferred('Signal slot unavailable')
+            return True
+
+        if self.clock()+.009 >= expires:
+            raise GpuDeferred('Expired signal frame')
+        if self._external():
+            window = self.shared
+            window.frame_deadline, window.gate = expires, allowed
+            try:
+                return window.run(self._claim(operation, True), .009, timeout=.034)
+            finally:
+                window.gate = window.frame_deadline = None
+        now = self.clock()
+        slot = ('local', int(now*CONTROL_FPS))
+        allowed(slot)
+        if now % .05 > .036 or now+.009 >= expires:
+            raise GpuDeferred('Signal slot missed')
+        self.last_signal = slot
+        return operation()
+
+
 class Worker:
     def __init__(self, detector, identity, clock=time.monotonic, sleep=time.sleep):
         self.detector, self.identity, self.clock = detector, identity, clock
@@ -170,13 +294,48 @@ class Worker:
             # Keep the existing BGR protocol if the optional conversion fails.
             self.road_pixels = {}
         self.yuv_frames = self.center_uploads = 0
+        self.signal = None
+        self.signal_frames = self.signal_skips = 0
+
+    def prepare_signal(self, root):
+        # Called only inside the verified before-primary boot barrier. Never
+        # initialize CUDA from a viewer request or a running drive session.
+        from . import signal_worker
+        try:
+            import numpy as np
+            data = signal_worker.engine_bytes(root/'viewer-models')
+            model = signal_worker.Detector(data)
+            model(np.zeros((640,640,3),np.uint8))
+            self.signal = model
+        except Exception as exc:
+            print('Optional signal engine unavailable: '+type(exc).__name__, flush=True)
+
+    def signal_frame(self, header, body, ready):
+        from . import signal_worker
+        received = header.get('received')
+        if (not ready or self.signal is None or not 0 < len(body) <= signal_worker.MAX_JPEG
+                or type(received) not in (int,float) or not 0 <= self.clock()-received < .25):
+            raise GpuDeferred('No fresh signal preview')
+        def predict(tile):
+            self.signal.prepare(tile)
+            return self.detector.scheduler.run_signal(self.signal.run, received+.25)
+        try:
+            result = signal_worker.recognize(body, predict)
+        except GpuDeferred:
+            self.signal_skips += 1
+            raise
+        except Exception as exc:
+            self.signal_skips += 1
+            raise GpuDeferred('Signal preview failed') from exc
+        self.signal_frames += 1
+        return {'protocol':PROTOCOL, 'signal':result}, b''
 
     def ready(self):
         if self.failed:
             return False
         try:
             if self.detector.scheduler is None:
-                self.detector.scheduler = DedicatedVision(
+                self.detector.scheduler = ResidentSchedule(
                     self.detector.args.cooperative_schedule, identity=self.identity)
             return self.detector.cooperative_prepared and self.detector.scheduler.available()
         except (OSError, ValueError):
@@ -193,6 +352,8 @@ class Worker:
         if header.get('protocol') != PROTOCOL or header.get('identity') != self.identity:
             raise ValueError('Inference protocol/model identity mismatch')
         ready = self.ready()
+        if header.get('action') == 'signal':
+            return self.signal_frame(header, body, ready)
         if header.get('action') == 'status' and not body:
             from .viewer_diagnostics import runtime_revision
             schedule = {}
@@ -210,6 +371,8 @@ class Worker:
                     'schedule':schedule,'control_max_fps':CONTROL_FPS,'early_observation_supported':True,
                     'mode':MODE, 'road_pixels':YUV420 if self.road_pixels else None,
                     'yuv_frames':self.yuv_frames, 'center_uploads':self.center_uploads,
+                    'plan':PLAN, 'signal_ready':self.signal is not None,
+                    'signal_frames':self.signal_frames, 'signal_skips':self.signal_skips,
                     'control_cadence':control_cadence()}, b''
         if header.get('action') != 'frame':
             raise ValueError('Unsupported inference request')
@@ -253,7 +416,12 @@ class Worker:
         rate = CONTROL_FPS if type(requested) is int and requested == CONTROL_FPS else LEGACY_FPS
         if not control:
             rate = RECORD_FPS
-        self.next_frame = now + 1 / rate
+        slots = None
+        if control and header.get('plan') == PLAN and type(requested) is int and requested in PAIR_SLOTS:
+            rate, slots = requested, PAIR_SLOTS[requested]
+        # The 12/16 Hz patterns contain adjacent 20 Hz frames. The GPU gate
+        # enforces the permitted slots; this remains the hard wire ceiling.
+        self.next_frame = now + 1 / (CONTROL_FPS if slots else rate)
         observed = None
         def observation_ready(result):
             nonlocal observed
@@ -283,9 +451,12 @@ class Worker:
         schedule = self.detector.scheduler
         if isinstance(schedule, DedicatedVision):
             schedule.frame_deadline = deadline
+            if isinstance(schedule, ResidentSchedule):
+                schedule.begin_pair(slots)
         try:
             if emit is not None and header.get('early_observation') is True:
-                result, jpeg = self.detector.process(frame, session, received, observation_ready=observation_ready)
+                opts = {'parallel_prepare':True} if slots else {}
+                result, jpeg = self.detector.process(frame, session, received, observation_ready=observation_ready, **opts)
             else:
                 result, jpeg = self.detector.process(frame, session, received)
         except GpuDeferred:
@@ -295,6 +466,8 @@ class Worker:
         finally:
             if isinstance(schedule, DedicatedVision):
                 schedule.frame_deadline = None
+                if isinstance(schedule, ResidentSchedule):
+                    schedule.begin_pair(None)
         result = dict(result)
         masks = result.pop('_masks', None)
         packed = b''
@@ -304,6 +477,8 @@ class Worker:
                 raise ValueError('Unexpected segmentation shape')
             packed = np.packbits(masks.reshape(2, -1), axis=1, bitorder='little').tobytes()
         return {'protocol': PROTOCOL, 'result': result, 'next_frame_at': self.next_frame,
+                'gpu_wait_ms':round(sum(getattr(self.detector,'frame_timing',{}).get(k,0.)
+                                         for k in ('road_wait_ms','detector_wait_ms')),3),
                 'control_cadence':control_cadence(rate), 'jpeg_bytes': len(jpeg),
                 'mask_bytes': len(packed)}, jpeg + packed
 
@@ -328,6 +503,9 @@ class ResidentDetector:
         self.next_frame_at = 0.
         self.control_max_fps = RECORD_FPS
         self.cadence = ControlCadence()
+        self.plan = self.last_gpu_wait = None
+        self.signal_ready = False
+        self.signal_frames = self.signal_skips = 0
         self.frame_age_sample = None
         self.early_observation_supported = False
         self.converter = None
@@ -361,7 +539,7 @@ class ResidentDetector:
                     raise ValueError('Duplicate early observation')
         if reply.get('protocol') != PROTOCOL:
             raise ValueError('Unexpected inference protocol')
-        ready_at = reply.get('next_frame_at')
+        ready_at = reply.get('next_frame_at') if header.get('action')=='frame' else None
         now = time.monotonic()
         if type(ready_at) in (int,float) and math.isfinite(ready_at) and 0 <= ready_at-now <= 1:
             self.next_frame_at = ready_at
@@ -374,12 +552,11 @@ class ResidentDetector:
         return self.cadence.status()
 
     def refresh(self):
-        self.yuv_frames = self.center_uploads = None
-        self.road_pixels_supported = False
-        self.control_max_fps = RECORD_FPS
-        self.early_observation_supported = False
+        # Do not briefly advertise recording-only mode while a status
+        # request waits behind a running frame.
         try:
             reply, _ = self.request({'action': 'status'})
+            self.yuv_frames = self.center_uploads = None
             pid=reply.get('worker_pid')
             if type(pid) is not int or pid<=0 or type(reply.get('prepared')) is not bool or type(reply.get('available')) is not bool:
                 raise ValueError('Invalid inference status')
@@ -396,9 +573,12 @@ class ResidentDetector:
             engine_hash = reply.get('engine_sha256')
             self.worker_engine_sha256 = engine_hash if isinstance(engine_hash,str) and len(engine_hash)==64 else None
             limit = reply.get('control_max_fps')
-            if type(limit) is int and limit in (LEGACY_FPS, CONTROL_FPS):
-                self.control_max_fps = limit
+            self.control_max_fps = limit if type(limit) is int and limit in (LEGACY_FPS, CONTROL_FPS) else RECORD_FPS
             self.early_observation_supported=reply.get('early_observation_supported') is True
+            self.plan = PLAN if reply.get('plan') == PLAN else None
+            self.signal_ready = reply.get('signal_ready') is True and self.plan == PLAN
+            self.signal_frames = reply.get('signal_frames', 0)
+            self.signal_skips = reply.get('signal_skips', 0)
             if reply.get('mode') != MODE:
                 raise ValueError('젯슨 분산 처리 업데이트 후 재시작이 필요합니다.')
             self.schedule_state=reply.get('schedule') if isinstance(reply.get('schedule'),dict) else {}
@@ -410,6 +590,10 @@ class ResidentDetector:
                 '객체인식 모델 준비 서비스의 상태를 확인해야 합니다.')
         except (OSError, ValueError, GpuDeferred) as error:
             self.cooperative_prepared = self.available_cached = False
+            self.plan = self.last_gpu_wait = None
+            self.control_max_fps = RECORD_FPS
+            self.road_pixels_supported = self.early_observation_supported = self.signal_ready = False
+            self.yuv_frames = self.center_uploads = None
             self.worker_pid=None;self.worker_revision=None;self.worker_engine_sha256=None;self.worker_profile_sha256=None;self.schedule_state={}
             self.reason = '객체인식 준비 서비스에 연결하지 못했습니다: ' + str(error)[:160]
         self.last_status = time.monotonic()
@@ -420,6 +604,42 @@ class ResidentDetector:
     def read_state(self):
         # The viewer's ordinary diagnostics must never open or initialize CUDA.
         return dict(self.schedule_state) if time.monotonic()-self.last_status<5 else {}
+
+    def phase_anchor(self, now):
+        # A scheduling hint only. The resident always checks the actual
+        # primary lock, owner, generation and remaining budget before work.
+        if self.schedule_state.get('mode') == EXTERNAL_MODE:
+            try:
+                path = self.args.cooperative_schedule/'sidevision-window.json'
+                with path.open('rb') as stream:
+                    state = json.loads(stream.read(4097))
+                cycle = camera_cycle(state)
+                if (cycle and state['schedule_id'] == self.args.cooperative_id
+                        and state['owner_pid'] == self.schedule_state.get('owner_pid')
+                        and 0 <= now-state['updated'] < .100):
+                    # While busy the publication is the actual start. Once
+                    # open, infer the start from the conservative 4 ms cutoff.
+                    start = state['updated'] if state['busy'] else state['deadline'] - .046
+                    if 0 <= now-start < .125:
+                        return start - cycle[1] % 5 * .05
+            except (AttributeError, KeyError, OSError, TypeError, ValueError):
+                pass
+        return 0.
+
+    def pair_anchor(self, now):
+        # JS-69: avoid queuing for the whole primary. Allow ~10 ms for
+        # IPC, pixel conversion and both CPU inputs before a ~24 ms N16.
+        offset = .014 if self.schedule_state.get('mode') == EXTERNAL_MODE else 0.
+        return self.phase_anchor(now) + offset
+
+    def preview_signal(self, jpeg, received):
+        if not self.signal_ready:
+            return None
+        try:
+            reply, _ = self.request({'action':'signal', 'received':received}, jpeg)
+            return reply['signal']
+        except GpuDeferred:
+            return None
 
     def process(self, frame, session, timestamp):
         return self._process(frame, session, timestamp)
@@ -464,6 +684,8 @@ class ResidentDetector:
                 'session': session, 'received': timestamp,
                 'control_observation':self.control_observations,
                 'control_fps':resident_fps(self, self.control_observations)}
+            if self.cadence.balanced and self.control_observations:
+                header['plan'] = PLAN
             if planar:
                 header['road_pixels'] = YUV420
             if callback is not None:
@@ -478,6 +700,8 @@ class ResidentDetector:
             self.available_cached = False
             self.road_pixels_supported = False
             raise GpuDeferred('Resident inference connection interrupted') from error
+        wait = reply.get('gpu_wait_ms')
+        self.last_gpu_wait = wait if type(wait) in (float,int) and 0 <= wait <= 500 else None
         jpeg_size, mask_size = reply.get('jpeg_bytes'), reply.get('mask_bytes')
         expected_mask_size = 2 * ((width * height + 7) // 8)
         if (type(jpeg_size) is not int or not 0 < jpeg_size <= 2 * 1024 * 1024
@@ -527,6 +751,7 @@ def serve(root):
         detector.loaded_profile_sha256 = hashlib.sha256(
             json.dumps(detector.profile, sort_keys=True, ensure_ascii=True, allow_nan=False).encode()).hexdigest()
         worker = Worker(detector, config['identity'])
+        worker.prepare_signal(root)
         listener.listen(2)
         systemd_ready()
         print(json.dumps({'resident_prepared': True, 'mode': mode}), flush=True)

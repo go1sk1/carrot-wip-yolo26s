@@ -204,10 +204,27 @@ class Detector:
         road_transform, prepared = self._prepare_inputs(pixels, parallel_prepare)
         if parallel_prepare:
             self.frame_timing['parallel_prepare_ms'] = (time.monotonic()-start)*1000
+        detector_first = False
         try:
-            road_outputs = infer(self.road_engine)
+            schedule = getattr(self, 'scheduler', None)
+            if parallel_prepare and hasattr(schedule, 'run_prepared'):
+                start = time.monotonic()
+                detector_first, outputs = schedule.run_prepared(
+                    self.road_engine.run, self.engine.run,
+                    lambda: prepared.done() and not prepared.cancelled() and prepared.exception() is None)
+                self._record_gpu_time(self.engine if detector_first else self.road_engine)
+                self.frame_timing['detector_first'] = int(detector_first)
+                if detector_first:
+                    output = next(iter(outputs.values()))
+                    inference_ms = (time.monotonic()-start)*1000
+                else:
+                    road_outputs = outputs
+            else:
+                road_outputs = infer(self.road_engine)
         finally:
             _, transform = prepared.result()
+        if detector_first:
+            road_outputs = infer(self.road_engine)
         # The road stream has synchronized. Its pinned outputs belong to
         # this frame until the next road run. Keep both engines on the owner
         # thread and reuse the idle input helper for CPU-only restoration.
@@ -221,9 +238,10 @@ class Detector:
         restored = self.image_helper.submit(restore)
         try:
             start = time.monotonic()
-            output = next(iter(infer(self.engine).values()))
+            if not detector_first:
+                output = next(iter(infer(self.engine).values()))
+                inference_ms = (time.monotonic()-start)*1000
             end = time.monotonic()
-            inference_ms = (end-start)*1000
             raw = decode(output, transform, self.meta)
             filtered = filter_detections(raw, self.profile['rules'])
         except BaseException:
@@ -538,7 +556,30 @@ class Observer:
             self.disk_bytes += len(jpeg)
             self.write(record)
 
+    async def _sample_load(self, cadence):
+        # Do not alias the 50 ms camera period or block the preview on sysfs.
+        delays = (.029, .037, .021, .033, .026)
+        index = 0
+        while not self.stop.is_set():
+            if cadence.balanced:
+                await asyncio.to_thread(cadence.load.sample, time.monotonic())
+                await asyncio.sleep(delays[index % len(delays)])
+                index += 1
+            else:
+                await asyncio.sleep(.25)
+
     async def _consume_frames(self):
+        cadence = getattr(getattr(self, 'detector', None), 'cadence', None)
+        sampler = (asyncio.create_task(self._sample_load(cadence))
+                   if isinstance(cadence, ControlCadence) else None)
+        try:
+            await self._consume_scheduled()
+        finally:
+            if sampler:
+                sampler.cancel()
+                await asyncio.gather(sampler, return_exceptions=True)
+
+    async def _consume_scheduled(self):
         next_at = 0
         observation_interval = 1/self.args.max_fps if self.args.max_fps > 0 else 0
         loop = asyncio.get_running_loop()
@@ -566,7 +607,8 @@ class Observer:
             cadence = getattr(self.detector, 'cadence', None)
             if isinstance(cadence, ControlCadence):
                 remote = getattr(getattr(self, 'track_bridge', None), 'remote', None) or {}
-                cadence.select(session, control_active, remote.get('observation_max_fps'), self.detector.control_max_fps)
+                cadence.select(session, control_active, remote.get('observation_max_fps'), self.detector.control_max_fps,
+                               plan=getattr(self.detector, 'plan', None))
             else:
                 cadence = None
             rate = resident_fps(self.detector, control_active)
@@ -575,6 +617,9 @@ class Observer:
             cycle_start = time.monotonic()
             if cadence and control_active:
                 # The USB loop may wake before the worker's final reply.
+                if cadence.balanced:
+                    anchor = self.detector.pair_anchor(cycle_start)
+                    frame_interval = cadence.next_start(cycle_start, anchor, 0.) - cycle_start
                 cadence.ready_at = cycle_start + frame_interval
             self.detector.control_observations = control_active
             if control_active and getattr(self,'track_bridge',None) is not None:
@@ -612,7 +657,8 @@ class Observer:
                 self.counts['gpu_deferred']+=1
                 if cadence and control_active:
                     cadence.observe(0, 0, deferred=True)
-                    frame_interval = 1 / resident_fps(self.detector, True)
+                    frame_interval = (cadence.next_start(cycle_start, anchor, self.detector.next_frame_at) - cycle_start
+                                      if cadence.balanced else 1 / resident_fps(self.detector, True))
                 next_at=max(cycle_start+frame_interval,getattr(self.detector,'next_frame_at',0))
                 if cadence and control_active:
                     cadence.ready_at = next_at
@@ -739,9 +785,14 @@ class Observer:
             self.local_latency.append(record['receive_to_result_ms'])
             if cadence:
                 finished = time.monotonic()
-                cadence.observe(finished-cycle_start, finished-received, finished=finished)
+                cadence.observe(finished-cycle_start, finished-received, finished=finished,
+                                wait_ms=getattr(self.detector, 'last_gpu_wait', None))
                 if control_active:
-                    next_at = max(cycle_start+1/resident_fps(self.detector, True), self.detector.next_frame_at)
+                    if cadence.balanced:
+                        next_at = max(cadence.next_start(cycle_start, anchor, self.detector.next_frame_at),
+                                      self.detector.next_frame_at)
+                    else:
+                        next_at = max(cycle_start+1/resident_fps(self.detector, True), self.detector.next_frame_at)
                     cadence.ready_at = next_at
 
     def control_observations_active(self):

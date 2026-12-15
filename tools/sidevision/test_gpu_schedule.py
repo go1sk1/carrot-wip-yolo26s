@@ -11,6 +11,124 @@ from . import gpu_schedule as gpu
 from .gpu_schedule import FrameWindow, admissible
 
 
+class ResidentSlotTests(unittest.TestCase):
+    def setUp(self):
+        from . import resident_inference as resident
+        tmp = tempfile.TemporaryDirectory(dir=os.environ.get('SIDEVISION_TEST_ROOT'))
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.now = 100.
+        self.primary = gpu.PrimarySchedule(self.root, lambda:self.now, 'engines')
+        self.primary.host_revision = 'same'
+        self.addCleanup(os.close, self.primary.lock)
+        gpu.publish_link(self.root,'engines','same',True,external=True)
+        self.gate = resident.ResidentSchedule(self.root,lambda:self.now,identity='engines')
+        self.addCleanup(self.gate.close)
+        for _ in range(10):
+            self.drive()
+        self.assertTrue(self.gate.available())
+        self.gate.shared._wait_for_state = lambda remaining:self.advance(remaining)
+
+    def advance(self, dt, value=None):
+        self.now += dt
+        return value
+
+    def drive(self, work=.024):
+        self.now = 100.+self.primary.count*.05
+        self.primary.run(lambda:self.advance(work))
+
+    def test_twenty_primary_cycles_balanced_frequent_and_overload(self):
+        from .live_protocol import PAIR_SLOTS
+        for rate,slots in PAIR_SLOTS.items():
+            before = self.primary.count
+            pairs = signals = 0
+            for index in range(20):
+                self.drive()
+                tick = index%5
+                if tick in slots:
+                    self.gate.begin_pair(slots)
+                    self.gate.run(lambda:self.advance(.0084),budget=.010)
+                    self.gate.run(lambda:self.advance(.0066),budget=.008)
+                    pairs += 1
+                if tick == 4:
+                    self.gate.run_signal(lambda:self.advance(.006),self.now+.20)
+                    signals += 1
+                with self.assertRaises(gpu.GpuDeferred):
+                    self.gate.run_signal(lambda:self.fail('duplicate or wrong slot'),self.now+.20)
+            self.assertEqual((self.primary.count-before,pairs,signals),(20,rate,4))
+            self.assertEqual((self.primary.max_wait,self.primary.timeouts),(0,0))
+
+    def test_usb_target_tracks_the_driving_clock_but_never_grants_work(self):
+        from types import SimpleNamespace
+        from .resident_inference import ResidentDetector
+        proxy = ResidentDetector(SimpleNamespace(cooperative_schedule=self.root,cooperative_id='engines'))
+        proxy.schedule_state = self.gate.read_state()
+        self.drive()
+        self.assertAlmostEqual(proxy.phase_anchor(self.now),100.50)
+        self.assertAlmostEqual(proxy.pair_anchor(self.now),100.514)
+        self.assertEqual(proxy.phase_anchor(self.now+.200),0.)
+        proxy.args.cooperative_id = 'stale'
+        self.assertEqual(proxy.phase_anchor(self.now),0.)
+        self.assertFalse(self.gate.records)
+
+    def test_same_cycle_during_and_after_primary_reply(self):
+        from .resident_inference import camera_cycle
+        slots=[]
+        def reply():
+            slots.append(camera_cycle(self.gate.shared.read_state()))
+            self.advance(.024)
+            self.primary.begin_reply()
+            slots.append(camera_cycle(self.gate.shared.read_state()))
+        self.now=100.50
+        self.primary.run(reply, stream_ready=lambda:True)
+        slots.append(camera_cycle(self.gate.shared.read_state()))
+        self.assertEqual(slots,[(self.primary.generation,10)]*3)
+
+    def test_short_grant_starts_only_a_prepared_detector_before_road(self):
+        self.drive(.037)
+        self.gate.begin_pair((0,2,3))
+        result = self.gate.run_prepared(lambda:self.fail('road needs 10 ms'),
+            lambda:self.advance(.0066,'detected'),lambda:True)
+        self.assertEqual(result,(True,'detected'))
+        self.assertEqual(self.gate.records[-1]['wait_ms'],0)
+        self.drive()
+        self.assertEqual(self.gate.run(lambda:'road',budget=.010),'road')
+
+    def test_unprepared_detector_and_stale_frame_do_not_start(self):
+        self.drive(.037)
+        self.gate.frame_deadline = self.now+.026
+        self.gate.begin_pair((0,2,3))
+        with self.assertRaises(gpu.GpuDeferred):
+            self.gate.run_prepared(lambda:self.fail(),lambda:self.fail(),lambda:False)
+        self.assertFalse(self.gate.records)
+
+    def test_spill_takes_precedence_and_signal_never_uses_the_same_cycle(self):
+        for _ in range(4):
+            self.drive(.031)
+        self.gate.begin_pair((0,2,3))
+        self.gate.run(lambda:self.advance(.0084),budget=.010)
+        self.gate.shared._wait_for_state = lambda remaining:self.drive()
+        self.assertEqual(self.gate.run(lambda:self.advance(.0066,'second'),budget=.008),'second')
+        with self.assertRaises(gpu.GpuDeferred):
+            self.gate.run_signal(lambda:self.fail(),self.now+.20)
+        self.assertEqual(self.gate.last_pair[1],14)
+        self.assertGreater(self.gate.records[-1]['wait_ms'],20)
+        self.assertEqual(self.primary.timeouts,0)
+
+    def test_slot_changed_under_lock_and_signal_deadline(self):
+        for _ in range(5):
+            self.drive()
+        old = self.gate.shared.read_state()
+        with unittest.mock.patch.object(self.gate.shared,'snapshot',wraps=self.gate.shared.snapshot), \
+             unittest.mock.patch.object(self.gate.shared,'read_state',
+                 side_effect=[old,old,old,dict(old,frames=16)]):
+            with self.assertRaises(gpu.GpuDeferred):
+                self.gate.run_signal(lambda:self.fail(),self.now+.20)
+        self.assertIsNone(self.gate.last_signal)
+        with self.assertRaises(gpu.GpuDeferred):
+            self.gate.run_signal(lambda:self.fail(),self.now+.005)
+
+
 class DedicatedVisionTests(unittest.TestCase):
     def setUp(self):
         workspace = tempfile.TemporaryDirectory(dir=os.environ.get('SIDEVISION_TEST_ROOT'))

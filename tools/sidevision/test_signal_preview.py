@@ -86,6 +86,39 @@ class ViewerTests(unittest.IsolatedAsyncioTestCase):
     def video(self, index=1):
         self.preview.publish_video({'session': self.state['session'], 'index': index, 'received': self.now}, b'jpg')
 
+    async def test_resident_only_one_timer_and_one_attempt_even_when_deferred(self):
+        from unittest.mock import Mock
+        scheduling = self.signal
+        worker = scheduling.resident = Mock(signal_ready=True)
+        worker.phase_anchor.return_value = 1.
+        worker.preview_signal.return_value = None
+        self.video()
+        scheduling.snapshot()
+        timer = scheduling.wake
+        self.assertIsNotNone(timer)
+        for _ in range(10):
+            scheduling.snapshot()
+            self.assertIs(scheduling.wake,timer)
+        timer.cancel()
+        self.now = 1.210
+        self.video(2)
+        scheduling.tick(1.2)
+        await scheduling.task
+        worker.preview_signal.assert_called_once_with(b'jpg', self.now)
+        self.assertEqual((scheduling.completed,scheduling.deferred),(0,1))
+        scheduling.infer.assert_not_called()
+        scheduling.snapshot()
+        worker.preview_signal.return_value = dict(state='empty')
+        scheduling.wake.cancel()
+        self.now = 1.460
+        self.video(3)
+        scheduling.tick(1.45)
+        await scheduling.task
+        self.assertEqual(scheduling.snapshot()['index'],3)
+        self.assertEqual(scheduling.completed,1)
+        await scheduling.close(None)
+        self.assertIsNone(scheduling.wake)
+
     async def test_single_task_across_viewers_no_backlog_no_recording_fallback(self):
         self.assertEqual(self.signal.snapshot(), {'state': 'waiting'})
         self.video()

@@ -187,7 +187,10 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
     from .viewer_stream import add_routes as add_stream_routes
     add_stream_routes(app,preview,status,display_status=display_status)
     from .signal_preview import add_routes as add_signal_routes
-    add_signal_routes(app, preview, display_status or status, installation_root)
+    observer = getattr(track_bridge, 'observer', None)
+    detector = getattr(observer, 'detector', None)
+    signals = add_signal_routes(app, preview, display_status or status, installation_root,
+                                detector if hasattr(detector, 'preview_signal') else None)
 
     async def preview_status(request):
         value=dict(status())
@@ -319,6 +322,11 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
             track['last_cutin_display'] = track_bridge.display_result
         if hasattr(track_bridge, 'input_diagnostics'):
             track['input_diagnostics'] = track_bridge.input_diagnostics()
+            if isinstance(track['input_diagnostics'], dict):
+                track['camera_cadence'] = track['input_diagnostics'].get('camera_cadence')
+        if signals.resident is not None:
+            value = dict(value, signal_cadence=dict(limit_fps=4, completed=signals.completed,
+                                                   deferred=signals.deferred, ready=signals.resident.signal_ready))
         now = time.monotonic()
         comma = dict(value.get('comma') or {})
         comma['hardware'] = comma_display(comma_hardware, now)

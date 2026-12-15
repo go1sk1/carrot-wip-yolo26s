@@ -10,6 +10,7 @@ import sys
 from aiohttp import web
 
 from . import signal_worker
+from .live_protocol import SIGNAL_SLOT, slot_time
 
 MAX_AGE = .75
 PERIOD = .25
@@ -17,12 +18,54 @@ IDLE_SECONDS = 10
 
 
 class SignalPreview:
-    def __init__(self, preview, status, root):
+    def __init__(self, preview, status, root, resident=None):
         self.preview, self.status = preview, status
         self.directory = Path(root) / 'viewer-models' if root else None
         self.process = self.task = self.idle = None
         self.retry_at = self.next_at = 0
         self.last = None
+        self.resident = resident
+        self.wake = self.sent = None
+        self.demand = 0.
+        self.completed = self.deferred = 0
+
+    def schedule(self):
+        if self.wake is not None:
+            return
+        now = self.preview.clock()
+        if now >= self.demand:
+            return
+        # Dispatch after the primary begins. Only the resident may grant GPU
+        # time, even if the latest phase hint is stale or the viewer is late.
+        anchor = self.resident.phase_anchor(now)
+        target = slot_time(anchor, max(now - .016, self.next_at), (SIGNAL_SLOT,))
+        self.wake = asyncio.get_running_loop().call_later(max(0., target+.010-now), self.tick, target)
+
+    def tick(self, target):
+        self.wake = None
+        now = self.preview.clock()
+        if now >= self.demand:
+            return
+        src = self.frame()
+        self.next_at = target + .20
+        if (src and now-target < .030 and (not self.task or self.task.done())
+                and src is not self.sent and now-src['received'] < .20):
+            self.sent = src
+            self.task = asyncio.create_task(self.scheduled_run(src, self.preview.video_jpeg))
+        self.schedule()
+
+    async def scheduled_run(self, src, jpeg):
+        try:
+            result = await asyncio.to_thread(self.resident.preview_signal, jpeg, src['received'])
+            if result is None:
+                self.deferred += 1
+                return
+            current = self.frame()
+            if current and current['session'] == src['session'] and self.preview.clock()-src['received'] < MAX_AGE:
+                self.last = src, result
+                self.completed += 1
+        except (OSError, ValueError, KeyError, RuntimeError):
+            self.deferred += 1
 
     def frame(self):
         # Read the already encoded video without asking the camera to start or
@@ -52,6 +95,10 @@ class SignalPreview:
                 await process.wait()
 
     async def close(self, app):
+        self.demand = 0.
+        if self.wake:
+            self.wake.cancel()
+            self.wake = None
         if self.task and not self.task.done():
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
@@ -95,7 +142,12 @@ class SignalPreview:
         if not self.directory or not (self.directory / signal_worker.ENGINE).is_file():
             return {'state': 'unavailable'}
         # A single in-flight task and at most four inputs/sec across all viewers.
-        if ((not self.task or self.task.done()) and now >= self.next_at and
+        if self.resident is not None:
+            if not self.resident.signal_ready:
+                return {'state':'unavailable'}
+            self.demand = now + .45
+            self.schedule()
+        elif ((not self.task or self.task.done()) and now >= self.next_at and
                 (not self.last or self.last[0] is not src)):
             self.next_at = now + PERIOD
             if self.idle:
@@ -121,7 +173,8 @@ class SignalPreview:
         return web.json_response(value, dumps=lambda d: json.dumps(d, allow_nan=False))
 
 
-def add_routes(app, preview, status, root):
-    signals = SignalPreview(preview, status, root)
+def add_routes(app, preview, status, root, resident=None):
+    signals = SignalPreview(preview, status, root, resident)
     app.router.add_get('/api/traffic-signal', signals.handle)
     app.on_cleanup.append(signals.close)
+    return signals

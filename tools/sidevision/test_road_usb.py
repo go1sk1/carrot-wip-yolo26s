@@ -447,6 +447,29 @@ class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
         _, stats = await self.exchange(fps=20, latest=True, interval=.100, count=6, on_wait=backoff)
         self.assertEqual(stats['aligned_pulls'], 0)
 
+    def test_balanced_pull_matches_primary_with_jitter_and_skips_missed_slots(self):
+        from .live_protocol import PLAN
+        obj = observer()
+        c = ControlCadence()
+        c.select('viewer',True,20,20,plan=PLAN)
+        obj.detector = SimpleNamespace(cadence=c, pair_anchor=lambda now:10.014)
+        feed = road_usb.RoadFeed(obj, 'viewer', 'c'*32)
+        feed.pull_times.extend([.048,.050,.049,.135,.048])
+        feed.pull_slot = 10.014
+        previous = 10.014-.049
+        for slot in (2,3,5,7,8,10):
+            earliest, wake, target = feed.scheduled_pull(previous,12,previous+.049)
+            self.assertGreaterEqual(wake,earliest)
+            self.assertAlmostEqual(target,10.014+slot*.05)
+            self.assertAlmostEqual(wake+.049,target)
+            feed.pull_slot = target
+            previous = wake
+        _, wake, target = feed.scheduled_pull(previous,12,10.699)
+        self.assertGreaterEqual(target,10.764)
+        self.assertGreaterEqual(wake,10.699)
+        c.select('other',True,20,20,plan=PLAN)
+        self.assertIsNone(feed.scheduled_pull(previous,12,10.7)[2])
+
     def test_alignment_never_borrows_from_another_stream_or_recording(self):
         obj = observer()
         cadence = ControlCadence()

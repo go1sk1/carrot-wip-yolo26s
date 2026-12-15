@@ -1,4 +1,4 @@
-"""Viewer-only traffic light crop. Runs in a separate, low-rate process on demand."""
+"""Viewer-only traffic light crop. Runs on demand in a reserved slot or the standalone viewer."""
 import base64
 import hashlib
 import json
@@ -67,9 +67,15 @@ class Detector:
                 raise ValueError('Incompatible signal tensor')
 
     def __call__(self, tile):
+        self.prepare(tile)
+        return self.run()
+
+    def prepare(self, tile):
         import numpy as np
-        from cuda.bindings import runtime as cu
         np.multiply(tile[:, :, ::-1].transpose(2, 0, 1), 1 / 255., out=self.x[0], dtype=np.float32)
+
+    def run(self):
+        from cuda.bindings import runtime as cu
         cuda(cu.cudaMemcpyAsync(self.dx, self.x.ctypes.data, self.x.nbytes,
                                 cu.cudaMemcpyKind.cudaMemcpyHostToDevice, self.stream))
         if not self.context.execute_async_v3(stream_handle=self.stream):

@@ -1,6 +1,7 @@
 """Receive-only Carrot Vision wire protocol and bounded, explicit associations."""
 from collections import OrderedDict, deque
 import math
+from pathlib import Path
 import struct
 import time
 
@@ -12,9 +13,43 @@ CONTROL_FPS = 20
 LEGACY_FPS = 10
 RECORD_FPS = 5
 
+# Keep 20 as the wire capability. A negotiated schedule is a subset of
+# camera exposures, never a change to the primary driving frequency.
+PLAN = 'perception-slots-v1'
+PAIR_SLOTS = {8: (0, 2), 12: (0, 2, 3), 16: (0, 1, 2, 3)}
+SIGNAL_SLOT = 4
+PERIOD = 1 / CONTROL_FPS
+
+
+def slot_time(anchor, earliest, slots):
+    """First eligible time on the same 20 Hz grid, skipping past work."""
+    tick = math.ceil((earliest - anchor) * CONTROL_FPS - 1e-7)
+    return anchor + (tick + min((s - tick) % 5 for s in slots)) * PERIOD
+
+
+class GpuLoad:
+    """Average asynchronous GR3D samples rather than sampling after every inference."""
+    def __init__(self, path=Path('/sys/devices/platform/17000000.gpu/load')):
+        self.path = path
+        self.samples = deque(maxlen=96)
+
+    def sample(self, now):
+        try:
+            value = int(self.path.read_text().strip())
+            if 0 <= value <= 1100:
+                self.samples.append((now, min(value, 1000)/10))
+        except (OSError, ValueError):
+            pass
+
+    def average(self, now):
+        samples = [(t,v) for t,v in tuple(self.samples) if 0 <= now-t <= 2.]
+        if len(samples) < 30 or now-samples[-1][0] > .25 or samples[-1][0]-samples[0][0] < 1.25:
+            return None
+        return round(sum(v for _,v in samples)/len(samples),1)
+
 
 class ControlCadence:
-    """Use elapsed work and frame age, independent of GPU counters or vehicle speed."""
+    """Adapt only optional perception. Preserve previous limits for older peers."""
     def __init__(self):
         self.recent = deque(maxlen=8)
         self.completed = deque(maxlen=41)
@@ -26,14 +61,23 @@ class ControlCadence:
         self.backoffs = self.recoveries = 0
         self.limit = LEGACY_FPS
         self.reason = 'waiting'
+        self.load = GpuLoad()
+        self.gpu = None
+        self.balanced = False
+        self.last_wait_ms = None
 
-    def select(self, session, active, native_limit, worker_limit):
+    def select(self, session, active, native_limit, worker_limit, *, plan=None):
         capable = (type(native_limit) is int and native_limit == CONTROL_FPS
                    and worker_limit == CONTROL_FPS)
-        key = session, active, capable
+        balanced = bool(active and capable and plan == PLAN)
+        key = session, active, capable, balanced
         if self.key == key:
             return
         self.key = key
+        self.balanced = balanced
+        self.load.samples.clear()
+        self.gpu = None
+        self.last_wait_ms = None
         self.completed.clear()
         self.recovery.clear()
         self.good = 0
@@ -44,11 +88,60 @@ class ControlCadence:
         self.limit = CONTROL_FPS if active and capable else LEGACY_FPS
         self.reason = ('camera' if capable else 'compatibility') if active else 'recording'
 
-    def observe(self, elapsed, age, *, deferred=False, finished=None):
+        if balanced:
+            self.limit, self.reason = 12, 'balanced'
+
+    def next_start(self, start, anchor, worker_ready):
+        if self.balanced:
+            # Consume the slot actually used. A delayed frame cannot build
+            # credit, and the worker's minimum separation always wins.
+            return slot_time(anchor, max(start + .022, worker_ready - .008), PAIR_SLOTS[self.limit])
+        return max(start + 1 / self.limit, worker_ready)
+
+    def _adapt(self, elapsed, age, deferred, wait):
+        self.last_wait_ms = wait
+        # 12 -> 16 cost about eight percentage points on the Orin Nano.
+        # Require real sustained headroom. A missing sensor cannot authorize 16.
+        crowded = (self.gpu is not None and self.gpu >= (83 if self.limit == 16 else 89))
+        self.recent.append((deferred, elapsed > .050, age > .100, wait is not None and wait > 30, crowded))
+        bad = sum(map(any, self.recent))
+        if bad >= 3 or (deferred and len(self.recent) >= 2 and self.recent[-2][0]) or (self.limit == 16 and self.gpu is None):
+            if self.limit > 8:
+                missed, slow, late, blocked, loaded = map(sum, zip(*self.recent))
+                self.last_backoff = dict(samples=len(self.recent), deferred=missed,
+                    work_over_50ms=slow, age_over_100ms=late, gpu_wait_over_30ms=blocked, high_load=loaded)
+                self.limit -= 4
+                self.backoffs += 1
+            self.reason = 'busy' if self.limit == 8 else 'balanced'
+            self.good = 0
+            self.recent.clear()
+            self.recovery.clear()
+            return
+        healthy = (not deferred and elapsed <= .045 and age <= .090
+                   and (wait is None or wait <= 22)
+                   and ((self.limit == 8 and (self.gpu is None or self.gpu < 79))
+                        or (self.gpu is not None and self.gpu <= 72)))
+        self.good = self.good+1 if healthy else 0
+        self.recovery.append(healthy)
+        if deferred or elapsed > .075 or age > .100 or (wait is not None and wait > 30):
+            self.recovery.clear()
+        stable = len(self.recovery) == 64 and sum(self.recovery) >= 60 and self.good >= 8
+        if self.limit < 16 and (self.good >= 30 or stable):
+            self.limit += 4
+            self.reason = 'balanced' if self.limit == 12 else 'headroom'
+            self.recoveries += 1
+            self.good = 0
+            self.recent.clear()
+            self.recovery.clear()
+
+    def observe(self, elapsed, age, *, deferred=False, finished=None, wait_ms=None):
         if not deferred and finished is not None:
             if self.completed and finished-self.completed[-1] > .5:
                 self.completed.clear()
             self.completed.append(finished)
+        if self.balanced:
+            self.gpu = self.load.average(finished if finished is not None else time.monotonic())
+            return self._adapt(elapsed, age, deferred, wait_ms)
         if self.reason == 'camera':
             # Preserve the cause of the last slowdown after the timing window rolls off.
             self.recent.append((deferred, elapsed > 1/CONTROL_FPS, age > .100))
@@ -85,6 +178,7 @@ class ControlCadence:
             measured = round((len(times)-1)/(times[-1]-times[0]), 1)
         return dict(limit_fps=RECORD_FPS if self.reason == 'recording' else self.limit,
                     measured_fps=measured, reason=self.reason, recording_fps=RECORD_FPS,
+                    balanced=self.balanced, gpu_wait_ms=self.last_wait_ms, gpu_avg_pct=self.gpu,
                     backoffs=self.backoffs, recoveries=self.recoveries,
                     recovery_frames=self.good, recent_good=sum(self.recovery), last_backoff=self.last_backoff)
 

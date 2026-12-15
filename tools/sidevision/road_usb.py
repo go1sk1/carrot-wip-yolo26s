@@ -8,7 +8,7 @@ import time
 
 import aiohttp
 
-from .live_protocol import CONTROL_FPS, LEGACY_FPS, ControlCadence, resident_fps
+from .live_protocol import CONTROL_FPS, LEGACY_FPS, ControlCadence, PAIR_SLOTS, slot_time, resident_fps
 
 ORIGIN = 'http://192.168.60.1:7000'
 ROAD_URL = 'ws://192.168.60.1:5001/road-usb'
@@ -72,11 +72,31 @@ class RoadFeed:
         self.preview_identity = None
         self.pending_rtp = None
         self.previous = 0
+        self.pull_slot = None
 
     def request_rate(self):
         detector = getattr(self.observer, 'detector', None)
         active = getattr(self.observer, 'control_observations_active', None)
         return resident_fps(detector, active is not None and active())
+
+    def scheduled_pull(self, previous, rate, now):
+        detector = getattr(self.observer, 'detector', None)
+        cadence = getattr(detector, 'cadence', None)
+        if (not isinstance(cadence, ControlCadence) or not cadence.balanced or
+                rate not in PAIR_SLOTS or cadence.key[:2] != (self.session, True)):
+            self.pull_slot = None
+            earliest = previous + 1 / rate
+            return earliest, self.aligned_pull(earliest, rate), None
+        # Stage one fresh image during the driving inference. The GPU worker
+        # still decides admission. Do not queue a burst after a late response.
+        anchor = detector.pair_anchor(now)
+        lead = min(.080, max(.012, median(self.pull_times) if self.pull_times else .035))
+        earliest = previous + 1 / CONTROL_FPS
+        after = self.pull_slot + .025 if self.pull_slot is not None else previous + lead + .025
+        # If a response was late, skip missed slots instead of pulling a
+        # frame that is predicted to miss admission by another whole cycle.
+        target = slot_time(anchor, max(after, max(earliest, now) + lead - .014), PAIR_SLOTS[rate])
+        return earliest, max(earliest, target - lead), target
 
     def aligned_pull(self, earliest, rate):
         """Start one request just ahead of admission. Never shorten the rate limit."""
@@ -236,17 +256,17 @@ class RoadFeed:
                         snapshot[name] = value
                 self.stats['sender_at_connect'] = snapshot
             self.pull_times.clear()
-            previous_start = None
+            previous_start = self.pull_slot = None
             while self.current():
                 # Re-read after waking: both the rate and worker admission may
                 # change while the previous frame finishes processing.
                 paced = aligned = False
                 while previous_start is not None:
                     rate = self.request_rate() or LEGACY_FPS
-                    earliest = previous_start + 1 / rate
                     now = time.monotonic()
-                    wake = self.aligned_pull(earliest, rate)
+                    earliest, wake, target = self.scheduled_pull(previous_start, rate, now)
                     if wake <= now:
+                        self.pull_slot = target
                         break
                     if not paced:
                         self.stats['paced_pulls'] += 1
