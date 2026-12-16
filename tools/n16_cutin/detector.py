@@ -1,0 +1,148 @@
+"""YOLO26 end-to-end ONNX/TensorRT detector. No tracking, networking or actuation here."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .tracking import Box, CLASSES
+
+SIZES = {(384, 256), (512, 320), (640, 448)}
+
+
+def prepare(image, size):
+  width, height = size
+  h, w = image.shape[:2]
+  if size not in SIZES or image.dtype != np.uint8 or image.ndim != 3 or image.shape[-1] != 3 or not h or not w:
+    raise ValueError('bad camera input')
+  scale = min(width / w, height / h)
+  nw, nh = round(w * scale), round(h * scale)
+  dx, dy = (width - nw) // 2, (height - nh) // 2
+  if min(nw, nh) < 2:
+    raise ValueError('bad camera aspect ratio')
+  resized = cv2.resize(image, (nw, nh), interpolation=cv2.INTER_LINEAR) if (w, h) != (nw, nh) else image
+  buffer = np.full((height, width, 3), 114, dtype=np.uint8)
+  buffer[dy : dy + nh, dx : dx + nw] = resized
+  x = np.ascontiguousarray(buffer[:, :, ::-1].transpose(2, 0, 1)[None], dtype=np.float32)
+  x *= np.float32(1 / 255.0)
+  return x, (nw, nh, dx, dy)
+
+
+def decode(prediction, transform):
+  if prediction.shape != (1, 100, 6):
+    raise ValueError('unexpected YOLO26 output')
+  nw, nh, dx, dy = transform
+  boxes = []
+  for x1, y1, x2, y2, score, cls in prediction[0].tolist():
+    if not 0.25 <= score <= 1 or cls not in CLASSES or not all(map(math.isfinite, (x1, y1, x2, y2))):
+      continue
+    box = Box(max(0.0, (x1 - dx) / nw), max(0.0, (y1 - dy) / nh), min(1.0, (x2 - dx) / nw), min(1.0, (y2 - dy) / nh), score, int(cls))
+    if box.valid():
+      boxes.append(box)
+  return boxes
+
+
+class Detector:
+  def __init__(self, model, size):
+    if size not in SIZES:
+      raise ValueError('unsupported resolution')
+    self.model, self.size = model, size
+
+  def __call__(self, image):
+    x, transform = prepare(image, self.size)
+    return decode(self.model(x), transform)
+
+
+def onnx_detector(path, threads=3):
+  import onnxruntime as ort
+
+  opts = ort.SessionOptions()
+  opts.intra_op_num_threads = threads
+  opts.inter_op_num_threads = 1
+  session = ort.InferenceSession(str(path), sess_options=opts, providers=['CPUExecutionProvider'])
+  (inp,) = session.get_inputs()
+  _, _, h, w = inp.shape
+  return Detector(lambda x: session.run(None, {inp.name: x})[0], (w, h))
+
+
+class Trt:
+  """Local fixed-shape engine, one stream and preallocated device buffers."""
+
+  def __init__(self, path: Path):
+    import tensorrt as trt
+
+    try:
+      from cuda.bindings import runtime as cuda
+    except ImportError:
+      from cuda import cudart as cuda
+
+    path = path.resolve(strict=True)
+    body = json.loads(path.with_suffix('.json').read_text())
+    data = path.read_bytes()
+    if body['model'] != 'yolo26s' or body['engine'] != path.name or body['precision'] != 'fp16' or hashlib.sha256(data).hexdigest() != body['sha256']:
+      raise ValueError('Engine identity mismatch')
+    self.cuda = cuda
+    self.logger = trt.Logger(trt.Logger.ERROR)
+    self.runtime = trt.Runtime(self.logger)
+    self.engine = self.runtime.deserialize_cuda_engine(data)
+    if self.engine is None or self.engine.num_io_tensors != 2:
+      raise ValueError('Invalid TensorRT engine')
+    names = [self.engine.get_tensor_name(n) for n in range(2)]
+    (inp,) = (n for n in names if self.engine.get_tensor_mode(n) == trt.TensorIOMode.INPUT)
+    (out,) = (n for n in names if self.engine.get_tensor_mode(n) == trt.TensorIOMode.OUTPUT)
+    self.shape = tuple(self.engine.get_tensor_shape(inp))
+    self.size = self.shape[3], self.shape[2]
+    if (
+      self.size not in SIZES
+      or self.shape[:2] != (1, 3)
+      or tuple(self.engine.get_tensor_shape(out)) != (1, 100, 6)
+      or body['size'] != f'{self.size[0]}x{self.size[1]}'
+      or any(self.engine.get_tensor_dtype(n) != trt.float32 for n in names)
+    ):
+      raise ValueError('Incompatible engine bindings')
+    self.context = self.engine.create_execution_context()
+    self.ptrs = []
+    self.stream = None
+    try:
+      lowest, _ = self.check(cuda.cudaDeviceGetStreamPriorityRange())
+      (self.stream,) = self.check(cuda.cudaStreamCreateWithPriority(1, lowest))
+      self.result = np.empty((1, 100, 6), dtype=np.float32)
+      for name, nbytes in [(inp, math.prod(self.shape) * 4), (out, self.result.nbytes)]:
+        (ptr,) = self.check(cuda.cudaMalloc(nbytes))
+        self.ptrs.append(ptr)
+        if not self.context.set_tensor_address(name, int(ptr)):
+          raise RuntimeError('Unable to bind tensor')
+    except Exception:
+      self.close()
+      raise
+
+  def check(self, status):
+    if status[0] != self.cuda.cudaError_t.cudaSuccess:
+      raise RuntimeError('CUDA operation failed: ' + str(status[0]))
+    return status[1:]
+
+  def __call__(self, x):
+    if x.shape != self.shape or x.dtype != np.float32 or not x.flags.c_contiguous:
+      raise ValueError('Invalid tensor')
+    cu = self.cuda
+    self.check(cu.cudaMemcpyAsync(self.ptrs[0], x.ctypes.data, x.nbytes, cu.cudaMemcpyKind.cudaMemcpyHostToDevice, self.stream))
+    if not self.context.execute_async_v3(stream_handle=int(self.stream)):
+      raise RuntimeError('TensorRT execution failed')
+    r = self.result
+    self.check(cu.cudaMemcpyAsync(r.ctypes.data, self.ptrs[1], r.nbytes, cu.cudaMemcpyKind.cudaMemcpyDeviceToHost, self.stream))
+    self.check(cu.cudaStreamSynchronize(self.stream))
+    return r
+
+  def close(self):
+    if self.stream is not None:
+      self.cuda.cudaStreamSynchronize(self.stream)
+      self.cuda.cudaStreamDestroy(self.stream)
+      self.stream = None
+    for p in self.ptrs:
+      self.cuda.cudaFree(p)
+    self.ptrs.clear()

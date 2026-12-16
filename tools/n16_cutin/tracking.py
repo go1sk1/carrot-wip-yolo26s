@@ -1,0 +1,329 @@
+"""Lane-relative, time-based side entry detection. Coordinates are fractions of full camera FOV."""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+import math
+
+from .camera_entry import Contact, append_contact, visual_entry
+
+CLASSES = {2: 'car', 3: 'motorcycle', 5: 'bus', 7: 'truck'}
+MAX_GAP = 0.27
+
+
+@dataclass(frozen=True)
+class Box:
+  x1: float
+  y1: float
+  x2: float
+  y2: float
+  score: float
+  cls: int
+
+  @property
+  def mid(self):
+    return 0.5 * (self.x1 + self.x2)
+
+  def valid(self):
+    return (
+      self.cls in CLASSES
+      and 0.25 <= self.score <= 1
+      and 0 <= self.x1 < self.x2 <= 1
+      and 0 <= self.y1 < self.y2 <= 1
+      and self.x2 - self.x1 > 0.012
+      and self.y2 - self.y1 > 0.035
+    )
+
+  def overlap(self, b):
+    area = max(0.0, min(self.x2, b.x2) - max(self.x1, b.x1)) * max(0.0, min(self.y2, b.y2) - max(self.y1, b.y1))
+    total = (self.x2 - self.x1) * (self.y2 - self.y1) + (b.x2 - b.x1) * (b.y2 - b.y1)
+    return area / max(1e-8, total - area)
+
+
+@dataclass(frozen=True)
+class Lane:
+  # Each polyline stores (image row, image column, forward range). Closest point first.
+  left: tuple
+  right: tuple
+  path: tuple
+  focal: float = 0.0
+
+  @staticmethod
+  def at(points, y):
+    for (y0, x0, d0), (y1, x1, d1) in zip(points, points[1:], strict=False):
+      if y0 >= y >= y1 and y0 - y1 > 1e-5:
+        t = (y0 - y) / (y0 - y1)
+        return x0 + (x1 - x0) * t, d0 + (d1 - d0) * t
+    return None
+
+  def measure(self, box):
+    if box.y2 >= 0.985:
+      return None
+    left, right, path = (self.at(points, box.y2) for points in (self.left, self.right, self.path))
+    if left is None or right is None or path is None:
+      return None
+    w = right[0] - left[0]
+    d = (left[1] + right[1]) / 2
+    if not (0.055 <= w <= 2.5 and 2.5 <= d < 55 and abs(left[1] - right[1]) < max(1.0, 0.25 * d)):
+      return None
+    center = (left[0] + right[0]) / 2
+    if abs(path[0] - center) > 0.38 * w:
+      return None
+    width_m = w * d / self.focal if self.focal > 0.0 else None
+    return (box.mid - center) / w, (box.x2 - box.x1) / (2 * w), d, (path[0] - center) / w, width_m
+
+
+def _rotation(angles):
+  roll, pitch, yaw = angles
+  cr, cp, cy = map(math.cos, (roll, pitch, yaw))
+  sr, sp, sy = map(math.sin, (roll, pitch, yaw))
+
+  def rotate(x, y, z):
+    a, b = cr * y - sr * z, sr * y + cr * z
+    ahead, down = cp * x + sp * b, -sp * x + cp * b
+    return cy * ahead - sy * a, sy * ahead + cy * a, down
+
+  return rotate
+
+
+def project(model, calibration, sensor, shape, wide=False):
+  """Rotate modelV2's calibrated device-frame points into the selected full camera.
+
+  The road lines already include camera height in z. Position uses their mean ground
+  height at the same forward distance. Never substitute a fixed pixel lane.
+  """
+  configs = {'ox03c10': (1928, 1208, 2648.0), 'ar0231': (1928, 1208, 2648.0), 'os04c10': (1344, 760, 1141.5)}
+  if sensor not in configs or tuple(shape) != configs[sensor][:2] or calibration.get('calStatus') != 'calibrated':
+    return None
+  w, h, f = configs[sensor]
+  roll, pitch, yaw = calibration['rpyCalib']
+  if not (abs(roll) < 0.25 and abs(pitch) < 0.25 and abs(yaw) < 0.3):
+    return None
+  device = _rotation((roll, pitch, yaw))
+  if wide:
+    # Same order as the onroad projection. The wide pinhole approximation
+    # is unsuitable for feeding a vehicle controller near the fisheye edges.
+    angles = calibration.get('wideFromDeviceEuler', [])
+    if len(angles) != 3 or not all(abs(a) < 0.25 for a in angles):
+      return None
+    wide_from_device = _rotation(angles)
+    f = 425.25 if sensor == 'os04c10' else 567.0
+  lines = model['laneLines']
+  if len(lines) != 4 or len(model['laneLineProbs']) != 4 or not all(0.35 <= p <= 1 for p in model['laneLineProbs'][1:3]):
+    return None
+
+  def pixels(line, ground=None):
+    points = []
+    xs, ys = line['x'], line['y']
+    zs = line['z'] if ground is None else ground
+    if len(xs) != len(ys) or len(xs) != len(zs) or not 4 <= len(xs) <= 33:
+      return ()
+    for x, y, z in zip(xs, ys, zs, strict=False):
+      if not all(math.isfinite(v) for v in (x, y, z)):
+        return ()
+      if x < 1.5 or x > 65:
+        continue
+      point = device(x, y, z)
+      forward, lateral, down = wide_from_device(*point) if wide else point
+      if forward <= 1:
+        return ()
+      row = 0.5 + f * down / (h * forward)
+      col = 0.5 + f * lateral / (w * forward)
+      if points and (row >= points[-1][0] or x <= points[-1][2]):
+        break
+      points.append((row, col, x))
+    return tuple(points)
+
+  left, right = pixels(lines[1]), pixels(lines[2])
+  if min(len(left), len(right)) < 3:
+    return None
+  ground = []
+  for x in model['position']['x']:
+    if x < 1.5 or x > 65:
+      ground.append(0.0)
+      continue
+    heights = []
+    for line in lines[1:3]:
+      # Lane line x values are not necessarily sampled on the path's time grid.
+      for i, (x0, x1) in enumerate(zip(line['x'], line['x'][1:], strict=False)):
+        if x0 <= x <= x1 and x1 > x0:
+          heights.append(line['z'][i] + (line['z'][i + 1] - line['z'][i]) * (x - x0) / (x1 - x0))
+          break
+    if len(heights) != 2:
+      break
+    ground.append(sum(heights) / 2)
+  pos = {axis: model['position'][axis][: len(ground)] for axis in ('x', 'y')}
+  path = pixels(pos, ground)
+  return Lane(left, right, path, f / w) if len(path) >= 3 else None
+
+
+@dataclass
+class _Track:
+  key: int
+  side: int
+  box: Box
+  last: float
+  state: str = 'adjacent'
+  outside: bool = False
+  entered: float | None = None
+  count: int = 0
+  best: float = 0.0
+  history: deque = field(default_factory=deque)
+  contacts: tuple = ()
+
+  def sample(self, box, measure, now):
+    center, half_width, distance, path, width_m = measure
+    pos = self.side * center
+    # Positive clearance = outside. Negative = near corner over the lane boundary.
+    gap = pos - half_width - 0.5
+    relative = self.side * (center - path)
+    clipped = box.x1 <= 0.004 or box.x2 >= 0.996
+    self.last, self.box = now, box
+    self.best = max(box.score, self.best)
+    history = self.history
+    while history and now - history[0][0] > 1.1:
+      history.popleft()
+    if history and (abs(pos - history[-1][1]) > 0.34 or abs(gap - history[-1][2]) > 0.40):
+      self.outside = False
+      history.clear()
+      self.contacts = ()
+      self.state, self.entered, self.count = 'unknown', None, 0
+    history.append((now, pos, gap, relative, distance))
+    previous = self.state
+    entry = None
+    if width_m is not None and 2.5 <= width_m <= 4.8:
+      inner = box.x1 if self.side > 0 else box.x2
+      point = Contact(
+        round(now * 1e9),
+        box.cls,
+        clipped,
+        self.side,
+        distance,
+        pos * width_m,
+        abs(relative) * width_m,
+        gap * width_m,
+        -self.side * inner,
+        -self.side * (inner if clipped else box.mid),
+        box.y2 - box.y1,
+      )
+      self.contacts = append_contact(self.contacts, point)
+      if gap < 0 and box.score >= 0.35:
+        entry = visual_entry(self.key, self.contacts, width_m)
+    else:
+      self.contacts = ()
+    if gap >= 0.015 and pos > 0.57:
+      self.outside = True
+    past = [p for p in history if now - p[0] >= 0.14]
+    approaching = False
+    velocity = 0.0
+    if past and len(history) >= 3:
+      origin = max(past, key=lambda p: p[2])
+      dt = now - origin[0]
+      velocity = (origin[2] - gap) / dt
+      approaching = (
+        velocity >= 0.10 and origin[2] - gap >= 0.055 and origin[1] - pos >= 0.045 and origin[3] - relative >= 0.025 and gap - history[-2][2] <= 0.025
+      )
+    if self.state == 'confirmed':
+      if gap > 0.07 or pos < -0.5:
+        self.state, self.outside = 'cleared', False
+    elif self.outside and approaching and self.best >= 0.35 and pos >= -0.1:
+      if gap <= -0.015:
+        if self.entered is None:
+          self.entered = now
+        self.count += 1
+        self.state = 'entering'
+        if self.count >= 2 and now - self.entered >= 0.07 and gap <= -0.05 and not clipped and box.score >= 0.35 and pos <= 0.82:
+          self.state = 'confirmed'
+      else:
+        self.state, self.entered, self.count = 'approach', None, 0
+    elif self.state in ('approach', 'entering'):
+      self.entered, self.count = None, 0
+      self.state = 'canceled'
+    elif self.state in ('cleared', 'unknown', 'canceled'):
+      self.state = 'adjacent'
+    if entry is not None and self.outside and pos >= -0.1:
+      self.state = 'confirmed'
+      if self.entered is None:
+        self.entered = now
+    return {
+      'id': self.key,
+      'entry': entry,
+      'side': 'left' if self.side < 0 else 'right',
+      'kind': CLASSES[box.cls],
+      'confidence': round(box.score, 4),
+      'box': [round(v, 5) for v in (box.x1, box.y1, box.x2, box.y2)],
+      'clipped': clipped,
+      'state': self.state,
+      'changed': self.state != previous,
+      'gap': round(gap, 4),
+      'inward': round(velocity, 4),
+      'range_estimate': round(distance, 2),
+      'lateral_lane_widths': round(center, 4),
+      'entered_at': self.entered,
+    }
+
+
+class Tracker:
+  def __init__(self):
+    self.next_key = 1
+    self.clear()
+
+  def clear(self):
+    self.last_time = self.last_frame = None
+    self.tracks = {}
+
+  def observe(self, frame, stamp, boxes, lane, ego_change=False):
+    if not math.isfinite(stamp) or lane is None or ego_change:
+      self.clear()
+      return []
+    if self.last_time is not None:
+      if frame <= self.last_frame or stamp <= self.last_time:
+        return []
+      if stamp - self.last_time > MAX_GAP or frame - self.last_frame > 6:
+        self.clear()
+    self.last_frame, self.last_time = frame, stamp
+    probes, matches = [], []
+    # A single YOLO query can carry both car and truck scores. Nearly identical
+    # geometry must not compete with itself in the one-to-one assignment.
+    unique = []
+    for box in sorted(boxes, key=lambda b: -b.score):
+      if not box.valid() or any(box.overlap(old) > 0.97 for old in unique):
+        continue
+      unique.append(box)
+      measure = lane.measure(box)
+      if not measure:
+        continue
+      for key, tr in self.tracks.items():
+        if stamp - tr.last > MAX_GAP or (tr.box.cls == 3) != (box.cls == 3):
+          continue
+        score = box.overlap(tr.box)
+        if score >= 0.20 and abs(tr.box.mid - box.mid) <= 0.16:
+          matches.append((score, key, len(probes)))
+      probes.append((box, measure))
+    assigned, used, ambiguous = {}, set(), set()
+    for score, key, i in sorted(matches, reverse=True):
+      if i in assigned or key in used or i in ambiguous:
+        continue
+      if any((other_i == i) != (other_key == key) and abs(score - s) <= 0.08 for s, other_key, other_i in matches):
+        ambiguous.add(i)
+        continue
+      assigned[i] = key
+      used.add(key)
+    current = {}
+    observations = []
+    for i, (box, m) in enumerate(probes):
+      if i in ambiguous:
+        continue
+      if i in assigned:
+        tr = self.tracks[assigned[i]]
+      else:
+        if abs(m[0]) < 0.5 or abs(m[0]) > 2.25:
+          continue
+        tr = _Track(self.next_key, -1 if m[0] < 0 else 1, box, stamp)
+        self.next_key += 1
+      current[tr.key] = tr
+      observations.append(tr.sample(box, m, stamp))
+    # A lost target must be reacquired from outside. No coasted confirmations.
+    self.tracks = current
+    return observations

@@ -1,0 +1,110 @@
+"""Timestamped detection and longitudinal replay. Outputs are local observations only."""
+
+from __future__ import annotations
+
+import io
+import time
+
+from .longitudinal import DecelPlan, MAX_AGE_NS
+from .snapshot import Hold, MAX_INPUT, MAX_RESULT
+from .tracking import MAX_GAP, Tracker
+
+
+def decode_jpeg(blob):
+  from PIL import Image
+  import numpy as np
+
+  with Image.open(io.BytesIO(blob), formats=('JPEG',)) as picture:
+    if picture.size != (384, 240) or picture.mode != 'RGB':
+      raise Hold('bad_jpeg')
+    return np.ascontiguousarray(np.asarray(picture)[:, :, ::-1])
+
+
+class Pipeline:
+  """One camera, no frame queue, at most one unconsumed visual measurement."""
+
+  def __init__(self):
+    self.tracker = Tracker()
+    self.decel = DecelPlan()
+    self.clear()
+
+  def clear(self):
+    self.tracker.clear()
+    self.decel.reset()
+    self.pending = None
+    self.previous = None
+
+  def infer(self, sample, detector, clock=time.monotonic):
+    start = clock()
+    if not 0 <= sample.age(start) < MAX_INPUT:
+      self.clear()
+      raise Hold('camera_stale')
+    try:
+      pixels = decode_jpeg(sample.jpeg)
+      if sample.age(clock()) >= MAX_INPUT:
+        raise Hold('decode_late')
+      boxes = detector(pixels)
+      result = self.evaluate(sample, boxes, clock())
+      end = clock()
+      if not 0 <= sample.age(end) < MAX_RESULT or (end - start) >= 0.030:
+        raise Hold('detector_late')
+      if result['plan_age_ms'] + (end - result.pop('_evaluated')) * 1000 >= MAX_AGE_NS * 1e-6:
+        raise Hold('plan_late')
+      result['elapsed_ms'] = round((end - start) * 1000, 3)
+      result['estimated_age_ms'] = round(sample.age(end) * 1000, 3)
+      return result
+    except Exception:
+      self.clear()
+      raise
+
+  def evaluate(self, sample, boxes, now):
+    age = sample.age(now)
+    if not 0 <= age < MAX_RESULT:
+      self.clear()
+      raise Hold('result_expired')
+    car = sample.motion
+    source = sample.source_ns
+    # Convert elapsed time on this device to the source clock. The minimum
+    # one-way transport delay is unknowable from a HUD snapshot.
+    at = source + round(age * 1e9)
+    if self.previous is not None:
+      stream, frame, stamp = self.previous
+      if stream != sample.camera or source - stamp > MAX_GAP * 1e9 or sample.frame - frame > 6:
+        self.clear()
+      elif sample.frame <= frame or source <= stamp:
+        raise Hold('repeated_frame')
+    dt = min(0.1, (source - self.previous[2]) * 1e-9) if self.previous else 0.05
+    self.previous = sample.camera, sample.frame, source
+    tracks = self.tracker.observe(sample.frame, source * 1e-9, boxes, sample.lane, sample.ego_change)
+    confirmed = [t for t in tracks if t['entry'] and t['state'] == 'confirmed']
+    # A preview can arrive before its matching model. Never move the model's
+    # timestamp forward. Only evaluate a deferred measurement once, with fresh
+    # corroboration from the same track and the new driver's inputs.
+    pending, self.pending = self.pending, None
+    selected, stamp = confirmed, source
+    if source > sample.model_ns:
+      selected = []
+      if confirmed and car.active and car.healthy and not car.override and car.gear in ('drive', 'low', 'sport', 'eco'):
+        self.pending = (source, confirmed)
+        if pending is not None:
+          prior, old = pending
+          live = {(t['id'], t['kind'], t['clipped']) for t in confirmed}
+          if prior <= sample.model_ns and 0 < at - prior < MAX_AGE_NS:
+            selected = [t for t in old if (t['id'], t['kind'], t['clipped']) in live]
+            if selected:
+              stamp = prior
+    plan = self.decel.step(car, selected, stamp, sample.model_ns, at, dt)
+    if plan['reason'] == 'stale_or_repeat' and stamp > sample.model_ns:
+      plan['reason'] = 'awaiting_model' if self.pending else 'no_aligned_contact'
+    return {
+      'frame': sample.frame,
+      'camera': sample.camera,
+      'cruise': sample.cruise,
+      'n16_ms': round(sample.model_ms, 3),
+      'boxes': len(boxes),
+      'tracks': tracks,
+      'plan': plan,
+      'plan_age_ms': (at - stamp) * 1e-6,
+      '_evaluated': now,
+      'control_output': False,
+    }

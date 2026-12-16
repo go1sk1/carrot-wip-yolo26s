@@ -1,0 +1,262 @@
+"""Read the existing, atomically replaced Jetlink HUD packet. Never start a camera, USB worker or publisher."""
+
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+import json
+import math
+from pathlib import Path
+import struct
+import time
+
+from .longitudinal import Motion
+from .tracking import project
+
+HUD = Path('/dev/shm/carrot-jetlink-hud.packet')
+HEADER = struct.Struct('<d')
+MAX_BYTES = 512 * 1024
+MAX_RESULT = 0.200
+MAX_INPUT = 0.150
+
+
+class Hold(ValueError):
+  """Input is missing, invalid, expensive or too old."""
+
+
+def read_packet(path=HUD):
+  try:
+    with path.open('rb') as f:
+      data = f.read(HEADER.size + MAX_BYTES + 1)
+  except FileNotFoundError:
+    raise Hold('no_hud') from None
+  if not HEADER.size < len(data) <= MAX_BYTES + HEADER.size:
+    raise Hold('packet_size')
+  (received,) = HEADER.unpack_from(data)
+  if not 0 <= time.monotonic() - received < MAX_RESULT:
+    raise Hold('hud_expired')
+  raw = json.loads(data[HEADER.size :])
+  if raw['version'] != 1:
+    raise Hold('hud_version')
+  return received, raw
+
+
+class Events:
+  # Avoid expanding unneeded arrays, including full model predictions, into
+  # Python objects on the same CPU as Jetlink.
+  FIELDS = {
+    'livePose': ('inputsOK', 'posenetOK', 'sensorsOK'),
+    'cameraOdometry': (),
+    'carState': (
+      'vEgo',
+      'aEgo',
+      'brakePressed',
+      'gasPressed',
+      'steeringPressed',
+      'gearShifter',
+      'canValid',
+      'canTimeout',
+      'leftBlinker',
+      'rightBlinker',
+      'yawRate',
+      'steeringAngleDeg',
+    ),
+    'selfdriveState': ('active', 'enabled', 'alertStatus', 'alertType'),
+    'controlsState': ('longControlState', 'forceDecel'),
+    'carControl': ('longActive',),
+    'longitudinalPlan': ('aTarget', 'tFollow', 'shouldStop', 'vTargetNow', 'jTargetNow'),
+    'roadCameraState': ('frameId', 'sensor', 'timestampEof'),
+    'wideRoadCameraState': ('frameId', 'sensor', 'timestampEof'),
+    'liveCalibration': ('calStatus',),
+    'modelV2': ('frameId', 'timestampEof', 'modelExecutionTime', 'frameDropPerc', 'frameAge'),
+  }
+  ENUMS = frozenset(('gearShifter', 'alertStatus', 'longControlState', 'sensor', 'calStatus'))
+
+  def __init__(self, schema, raw):
+    self.schema = schema
+    self.raw = raw
+    self.sent = float(raw['sent'])
+
+  def get(self, name, limit=0.16):
+    if not (self.raw['alive'].get(name) is True and self.raw['valid'].get(name) is True):
+      raise Hold(name + '_invalid')
+    mono = self.raw['mono'][name]
+    if type(mono) is not int or mono <= 0 or not -0.025 <= self.sent - mono * 1e-9 < limit:
+      raise Hold(name + '_stale')
+    payload = base64.b64decode(self.raw['events'][name], validate=True)
+    if not 0 < len(payload) <= 131072:
+      raise Hold('event_size')
+    with self.schema.Event.from_bytes(payload, traversal_limit_in_words=65536, nesting_limit=32) as msg:
+      if msg.which() != name or not msg.valid or msg.logMonoTime != mono:
+        raise Hold(name + '_mismatch')
+      v = getattr(msg, name)
+      result = {k: str(getattr(v, k)) if k in self.ENUMS else getattr(v, k) for k in self.FIELDS[name]}
+      if name == 'carState':
+        result['cruiseState'] = {'enabled': v.cruiseState.enabled}
+      elif name == 'liveCalibration':
+        result.update(rpyCalib=list(v.rpyCalib), wideFromDeviceEuler=list(v.wideFromDeviceEuler))
+      elif name == 'modelV2':
+        if len(v.laneLines) != 4 or len(v.laneLineProbs) != 4:
+          raise Hold('lane_unavailable')
+        result.update(
+          meta={'laneChangeState': str(v.meta.laneChangeState)},
+          laneLineProbs=list(v.laneLineProbs),
+          laneLines=[{}, _points(v.laneLines[1]), _points(v.laneLines[2]), {}],
+          position=_points(v.position),
+        )
+      return result
+
+
+def _points(line):
+  if max(len(line.x), len(line.y), len(line.z)) > 33:
+    raise Hold('invalid_polyline')
+  return {'x': list(line.x), 'y': list(line.y), 'z': list(line.z)}
+
+
+@dataclass
+class Sample:
+  frame: int
+  source_ns: int
+  model_ns: int
+  arrival: float
+  sent: float
+  transport_excess: float
+  jpeg: bytes
+  lane: object
+  ego_change: bool
+  cruise: bool
+  motion: Motion
+  model_ms: float
+  camera: str = 'road'
+
+  def age(self, now):
+    # The two monotonic clocks have different epochs. Absolute one-way link
+    # latency is unknown. Account for excess above the minimum observed offset.
+    return self.sent - self.source_ns * 1e-9 + now - self.arrival + self.transport_excess
+
+
+def driving_health(get):
+  pose = get('livePose')
+  if any(pose.get(k) is not True for k in ('inputsOK', 'posenetOK', 'sensorsOK')):
+    raise Hold('pose_unhealthy')
+  get('cameraOdometry')
+  sd = get('selfdriveState')
+  if sd.get('alertStatus') in ('critical', 'userPrompt') or str(sd.get('alertType', '')).endswith(('/softDisable', '/immediateDisable', '/warningImmediate')):
+    raise Hold('driving_warning')
+  model = get('modelV2')
+  # Preserve the stock 20 Hz budget; monitor execution time and dropped
+  # camera frames even when a pose error has not yet been reported.
+  # Keep at least 12 ms of each 50 ms interval for postprocessing and jitter.
+  if not (0 < model['modelExecutionTime'] < 0.038 and 0 <= model['frameDropPerc'] < 1.0 and model['frameAge'] == 0):
+    raise Hold('n16_timing')
+  return sd, model
+
+
+def motion(get, cs, sd):
+  # Missing planning data does not prevent visual observation. It disallows
+  # the longitudinal calculation. No defaults can grant control authority.
+  try:
+    plan = get('longitudinalPlan')
+    control = get('carControl')
+    state = get('controlsState')
+  except (Hold, KeyError):
+    plan, control, state = {}, {}, {}
+  active = (
+    sd.get('enabled') is True
+    and sd.get('active') is True
+    and control.get('longActive') is True
+    and state.get('longControlState') in ('pid', 'stopping', 'starting')
+  )
+  override = any(cs.get(key) is not False for key in ('brakePressed', 'gasPressed', 'steeringPressed'))
+  return Motion(
+    cs['vEgo'],
+    cs['aEgo'],
+    plan.get('aTarget'),
+    plan.get('tFollow'),
+    active,
+    override,
+    cs.get('gearShifter'),
+    cs.get('canValid') is True and not cs.get('canTimeout', True) and state.get('forceDecel') is False and plan.get('shouldStop') is False,
+    native_speed=plan.get('vTargetNow'),
+    native_jerk=plan.get('jTargetNow'),
+  )
+
+
+class Input:
+  def __init__(self, schema, camera='road'):
+    if camera not in ('road', 'wide'):
+      raise ValueError('unknown camera')
+    self.camera = camera
+    self.schema = schema
+    self.last_offset = None
+    self.last_sent = 0.0
+    self.last_arrival = 0.0
+    self.previous = None
+
+  def sample(self, received, data, now):
+    events = Events(self.schema, data)
+    sent = events.sent
+    if not math.isfinite(sent) or not 0 <= now - received < MAX_INPUT:
+      raise Hold('hud_expired')
+    offset = received - sent
+    if self.last_offset is None or sent < self.last_sent or received - self.last_arrival > 0.5:
+      self.last_offset = offset
+      self.previous = None
+    self.last_sent, self.last_arrival = sent, received
+    self.last_offset = min(self.last_offset, offset)
+    extra = offset - self.last_offset
+    cam = data.get('cameras', {}).get(self.camera)
+    if not cam:
+      raise Hold('no_' + self.camera + '_preview')
+    capture = float(cam['capture_time'])
+    if not 0 <= sent - capture or not 0 <= sent - capture + now - received + extra < MAX_INPUT:
+      raise Hold('camera_stale')
+    frame = cam['frame']
+    if type(frame) is not int or not 0 < frame < 2**32 or (cam['width'], cam['height']) != (384, 240):
+      raise Hold('camera_shape')
+    sd, model = driving_health(events.get)
+    cs = events.get('carState')
+    wide = self.camera == 'wide'
+    camera = events.get('wideRoadCameraState' if wide else 'roadCameraState')
+    if (
+      not 0 <= sent - model['timestampEof'] * 1e-9 <= 0.165
+      or abs(model['timestampEof'] * 1e-9 - capture) > 0.106
+      or abs(model['frameId'] - frame) > 2
+      or abs(camera['timestampEof'] * 1e-9 - capture) > 0.106
+      or abs(camera['frameId'] - frame) > 2
+    ):
+      raise Hold('unaligned')
+    if self.previous is not None:
+      last_frame, last_ts = self.previous
+      if frame <= last_frame or capture <= last_ts:
+        raise Hold('repeated_frame')
+    self.previous = frame, capture
+    calibration = events.get('liveCalibration', 0.72)
+    lane = project(model, calibration, camera['sensor'], (cam['source_width'], cam['source_height']), wide)
+    if lane is None:
+      raise Hold('lane_unavailable')
+    ego = (
+      cs.get('leftBlinker') is not False
+      or cs.get('rightBlinker') is not False
+      or model.get('meta', {}).get('laneChangeState') != 'off'
+      or not abs(cs['yawRate']) < 0.14
+      or not abs(cs['steeringAngleDeg']) < 20.0
+    )
+    jpeg = base64.b64decode(cam['jpeg'], validate=True)
+    if not 0 < len(jpeg) <= 20480:
+      raise Hold('jpeg_size')
+    return Sample(
+      frame,
+      round(capture * 1e9),
+      model['timestampEof'],
+      received,
+      sent,
+      extra,
+      jpeg,
+      lane,
+      ego,
+      bool(cs['cruiseState']['enabled'] or sd['enabled']),
+      motion(events.get, cs, sd),
+      model['modelExecutionTime'] * 1e3,
+      self.camera,
+    )
