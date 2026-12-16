@@ -698,7 +698,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.16.8';
+const UI_VERSION='2026.12.16.10';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -1237,6 +1237,7 @@ function showCpuTrial(data){
  $('cpuTrialResult').hidden=!data.gpu;
  if(!data.gpu)return;
  const fields=[['YOLO (fps)','yolo_fps'],['전체 CPU (%)','cpu_percent'],['전체 GPU (%)','gpu_percent'],
+  ['USB 원본 (fps)','usb_fps'],['예비 영상 전환 (회)','fallbacks'],
   ['N16 (Hz)','n16_hz'],['N16 평균 (ms)','n16_mean_ms'],['N16 P95 (ms)','n16_p95_ms'],['N16 50ms 이상 (건)','n16_over_50ms'],['N16 측정 수','n16_samples']];
  $('cpuTrialRows').replaceChildren(...fields.map(([label,key])=>{
   const row=document.createElement('tr');

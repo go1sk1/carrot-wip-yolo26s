@@ -18,6 +18,7 @@ from .viewer_monitor import HardwareSampler
 WINDOW = Path('/run/carrot-jetlink/sidevision-window.json')
 LOADED = Path('/opt/carrot-jetlink/cache/last-loaded.json')
 RATE = 12
+USB_MAX_GAP = .6
 BASE_SECONDS, CPU_SECONDS = 10, 60
 
 
@@ -144,7 +145,10 @@ class CpuTrial:
     def abort(self, message='시험을 중단했습니다.'):
         if self.task and not self.task.done() and not self.reason and self.data['phase'] != 'restore':
             self.reason, self.exclusive = message, False
-            self.task.cancel()
+            # A failed check in measure() exits through Blocked. Cancelling that
+            # same task would interrupt its worker cleanup at the next await.
+            if self.task is not asyncio.current_task():
+                self.task.cancel()
 
     async def close(self, app):
         if self.task:
@@ -154,11 +158,18 @@ class CpuTrial:
     def check_session(self):
         obj = self.observer
         feed = getattr(obj, 'road_feed', None)
-        if (obj.stop.is_set() or obj.args.simulation or not obj.args.resident_socket
-                or self.session is None or self.session != obj.session_id or not feed or not feed.key
-                or feed.stats['source'] != 'usb_road' or not obj.last_frame_at
-                or time.monotonic()-obj.last_frame_at > .6):
-            raise Blocked('실시간 콤마 USB 영상과 젯슨 인식기 연결을 확인하세요.')
+        if obj.stop.is_set() or obj.args.simulation or not obj.args.resident_socket:
+            raise Blocked('젯슨의 실시간 차량 인식기를 확인하세요.')
+        if self.session is None or self.session != obj.session_id or not feed or feed.session != self.session:
+            raise Blocked('콤마 영상 세션이 바뀌었습니다. 영상이 안정되면 다시 시작하세요.')
+        if not feed.key:
+            raise Blocked('콤마 USB 원본 영상 연결이 필요합니다.')
+        # A single WebRTC display frame can bridge a normal USB pacing gap.
+        # Never count that frame as a USB arrival or pass it to the CPU worker.
+        if feed.last_usb_at is None:
+            raise Blocked('콤마 USB 첫 원본 프레임을 기다리고 있습니다. 잠시 후 다시 시작하세요.')
+        if not 0 <= time.monotonic()-feed.last_usb_at <= USB_MAX_GAP:
+            raise Blocked('콤마 USB 원본 영상이 0.6초 넘게 수신되지 않았습니다.')
         remote = obj.track_bridge.remote or {}
         if any(remote.get(k) for k in ('control_request','lateral_request','longitudinal_request')):
             raise Blocked('주행보조 요청을 확인했습니다. 시험을 중단합니다.')
@@ -233,6 +244,8 @@ class CpuTrial:
         return self.observer.counts['processed']
 
     async def measure(self, cpu, seconds):
+        stats = self.observer.road_feed.stats
+        initial_usb, initial_fallback = stats['usb_frames'], stats['fallback_count']
         count, start = self.gpu_count(), time.monotonic()
         end = start + seconds
         bins = [0]*seconds
@@ -247,7 +260,7 @@ class CpuTrial:
             if not cpu:
                 continue
             if not self.active(self.session):
-                raise Blocked('CPU 시험을 종료했습니다.')
+                raise Blocked(self.reason or 'CPU 시험을 종료했습니다.')
             remaining = due+period-time.monotonic()
             if remaining <= 0:
                 continue
@@ -268,11 +281,14 @@ class CpuTrial:
                 vehicles += int(row['vehicles'] > 0)
                 self.data['completed'] = len(engine)
         await asyncio.sleep(max(0, end-time.monotonic()))
+        self.check_session()
         delta = self.gpu_count()-count
         finish = end if cpu else time.monotonic()
         self.sampler.check()
         result = self.sampler.summary(start, finish)
         result.update(seconds=round(finish-start, 3), gpu_completed=delta,
+                      usb_fps=round((stats['usb_frames']-initial_usb)/(finish-start), 2),
+                      fallbacks=stats['fallback_count']-initial_fallback,
                       yolo_fps=round((len(engine) if cpu else delta)/(finish-start), 2))
         if not result['n16_hz'] or not result['n16_samples']:
             raise Blocked('N16 처리율 또는 지연 표본이 부족합니다.')

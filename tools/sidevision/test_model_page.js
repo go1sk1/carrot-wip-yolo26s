@@ -167,9 +167,11 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id);
  await e('cpuTrialStop').listeners.click();
  assert(!e('cpuTrialStart').disabled&&e('cpuTrialStop').hidden);
  assert.deepEqual(trialCalls,['get','start','stop']);
- run("showCpuTrial({message:'완료',running:false,gpu_resumed:true,gpu:{yolo_fps:8},cpu:{completed:720,below_12:0,yolo_fps:12,vehicle_frames:350,gpu_completed:0,receipt_p95_ms:73}})");
+ run("showCpuTrial({message:'완료',running:false,gpu_resumed:true,gpu:{yolo_fps:8,usb_fps:8.1,fallbacks:5},cpu:{usb_fps:18.9,fallbacks:2,completed:720,below_12:0,yolo_fps:12,vehicle_frames:350,gpu_completed:0,receipt_p95_ms:73}})");
  assert.match(e('cpuTrialState').textContent,/재개 확인/);
  assert.match(e('cpuTrialDetail').textContent,/720.*미달 0초/);
+ assert.deepEqual(e('cpuTrialRows').children[3].children.map(c=>c.textContent),['USB 원본 (fps)',8.1,18.9]);
+ assert.deepEqual(e('cpuTrialRows').children[4].children.map(c=>c.textContent),['예비 영상 전환 (회)',5,2]);
  assert.deepEqual(e('cpuTrialRows').children[0].children.map(c=>c.textContent),['YOLO (fps)',8,12]);
  console.log(JSON.stringify({passed:true,checks:['CPU trial','headers','pending','fallback','USB loss','legacy status','legacy choices, Scarab and separate Springbok installation',
   'preserve draft','explicit save only','late poll','duplicate tap','vehicle gate','Carrot Web change',

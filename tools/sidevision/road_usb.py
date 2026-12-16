@@ -70,6 +70,9 @@ class RoadFeed:
         self.pull_times = deque(maxlen=5)
         self.latest_started = None
         self.usb_until = time.monotonic() + self.USB_TIMEOUT
+        # Only a fully validated, newer USB exposure refreshes this clock.
+        # The active display source can change several times between checks.
+        self.last_usb_at = None
         self.last_identity = None
         self.preview_identity = None
         self.pending_rtp = None
@@ -270,6 +273,7 @@ class RoadFeed:
         self.last_identity = fid, stamp
         if timing and upper > self.USB_FRAME_BUDGET_MS:
             self.stats['usb_budget_recovered'] += 1
+        self.last_usb_at = received
         self.stats.update(source='usb_road', usb_frames=self.stats['usb_frames']+1, usb_error=None)
         identity = self.observer.sync.add_usb(fid, stamp, received, timing)
         self.publish(frame, received, identity)

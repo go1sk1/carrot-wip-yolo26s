@@ -665,7 +665,7 @@ class CpuTrialTests(unittest.IsolatedAsyncioTestCase):
         obj.args.simulation, obj.args.resident_socket = False, 'test'
         obj.track_bridge = SimpleNamespace(remote={}, offer=Mock())
         obj.wifi_preview = SimpleNamespace(frame='old')
-        obj.last_frame_at = time.monotonic()
+        obj.road_feed.last_usb_at = obj.last_frame_at = time.monotonic()
         self.trial = obj.cpu_trial = CpuTrial(obj, None)
 
     async def asyncTearDown(self):
@@ -718,18 +718,122 @@ class CpuTrialTests(unittest.IsolatedAsyncioTestCase):
             for event in ('session','assist','stale','fallback','timeout'):
                 self.obj.track_bridge.remote={}
                 self.obj.road_feed.stats['source']='usb_road'
-                self.obj.last_frame_at=time.monotonic()
+                self.obj.road_feed.last_usb_at=self.obj.last_frame_at=time.monotonic()
                 self.activate()
                 for i in [1,3,2]:
                     trial.offer('viewer',i,time.monotonic(),642,402,bytes([i]))
                 self.assertEqual(trial.latest[-1],b'\x03')
                 if event=='assist': self.obj.track_bridge.remote['control_request']=True
-                if event=='stale': self.obj.last_frame_at-=2
-                if event=='fallback': self.obj.road_feed.stats['source']='webrtc'
+                if event=='stale': self.obj.road_feed.last_usb_at-=2
+                if event=='fallback':
+                    self.obj.road_feed.stats['source']='webrtc'
+                    self.obj.road_feed.last_usb_at=None
                 if event=='timeout': trial.guard_until-=10
                 self.assertFalse(trial.skip_gpu('other' if event=='session' else 'viewer'))
                 trial.task.cancel.assert_called_once()
                 self.assertFalse(trial.exclusive)
+        finally:
+            trial.task = None
+
+    async def test_short_webrtc_fallback_during_both_phases_uses_only_fresh_usb(self):
+        from . import cpu_trial
+        obj, trial = self.obj, self.trial
+        feed = obj.road_feed
+        clock = SimpleNamespace(monotonic=lambda:now)
+        now = time.monotonic()
+        trial.session = obj.session_id
+        with patch.object(road_usb,'time',clock), patch.object(cpu_trial,'time',clock):
+            try:
+                for i in range(5):
+                    if i == 2:
+                        self.activate()
+                    base = 100+i*3
+                    feed.offer_usb('original', base, base, now, None)
+                    received = now
+                    now += .18
+                    obj.sync.add(struct.pack('>4sIIQ',b'CVF2',base+1,i,base+1),now)
+                    feed.rtp('standby',i)
+                    self.assertEqual(feed.stats['source'],'webrtc')
+                    self.assertEqual(feed.last_usb_at,received)
+                    trial.check_session()
+                    self.assertEqual(trial.skip_gpu(obj.session_id), i>=2)
+                    if i>=2:
+                        self.assertFalse(trial.available.is_set())
+                        self.assertEqual(feed.request_rate(),20)
+                        trial.task.cancel.assert_not_called()
+                    now += .04
+                    feed.offer_usb('back',base+2,base+2,now,None)
+                    self.assertEqual(feed.stats['source'],'usb_road')
+                    self.assertEqual(feed.last_usb_at,now)
+                    now += .05
+                self.assertEqual((feed.stats['fallback_count'],feed.stats['usb_returns']),(5,5))
+                obj.track_bridge.offer.assert_not_called()
+            finally:
+                trial.task = None
+
+    async def test_only_valid_new_usb_exposures_refresh_timeout(self):
+        from . import cpu_trial
+        obj, trial = self.obj, self.trial
+        feed = obj.road_feed
+        now = time.monotonic()
+        clock = SimpleNamespace(monotonic=lambda:now)
+        with patch.object(road_usb,'time',clock), patch.object(cpu_trial,'time',clock):
+            feed.offer_usb('original',1,1,now,None)
+            received = now
+            self.activate()
+            try:
+                now += .20
+                obj.sync.add(struct.pack('>4sIIQ',b'CVF2',2,9,2),now)
+                feed.rtp('standby',9)
+                feed.offer_usb('duplicate',2,2,now,None)
+                feed.offer_usb('late',3,3,now,dict(usb_pull_ms=120,usb_unpack_ms=3,camera_dispatch_ms=45))
+                feed.offer_usb('bad timing',4,4,now,dict(usb_pull_ms=20,usb_service_ms=30))
+                self.assertEqual(feed.last_usb_at,received)
+                self.assertTrue(trial.skip_gpu('viewer'))
+                now = received + cpu_trial.USB_MAX_GAP + .01
+                obj.sync.add(struct.pack('>4sIIQ',b'CVF2',5,10,5),now)
+                feed.rtp('still playing',10)
+                self.assertEqual(obj.last_frame_at,now)
+                self.assertEqual(feed.stats['usb_frames'],1)
+                self.assertFalse(trial.skip_gpu('viewer'))
+                self.assertIn('0.6초',trial.reason)
+                self.assertFalse(trial.exclusive)
+                trial.task.cancel.assert_called_once()
+            finally:
+                trial.task = None
+
+    async def test_initial_rtp_only_and_replaced_session_cannot_start(self):
+        from .cpu_trial import Blocked
+        obj, trial = self.obj, self.trial
+        trial.session = obj.session_id
+        feed = obj.road_feed = road_usb.RoadFeed(obj,obj.session_id,'c'*32)
+        self.assertIsNone(feed.last_usb_at)
+        feed.stats['source']='webrtc'
+        with self.assertRaisesRegex(Blocked,'첫 원본'):
+            trial.check_session()
+        feed.last_usb_at=time.monotonic()
+        feed.session='another'
+        with self.assertRaisesRegex(Blocked,'세션'):
+            trial.check_session()
+
+    async def test_expiry_inside_measurement_preserves_cleanup_and_reason(self):
+        from .cpu_trial import Blocked
+        trial = self.trial
+        self.activate()
+        completed = asyncio.Event()
+        async def measure():
+            trial.task = asyncio.current_task()
+            self.obj.road_feed.last_usb_at = time.monotonic()-1
+            try:
+                with self.assertRaisesRegex(Blocked,'0.6초'):
+                    await trial.measure(True,1)
+            finally:
+                await asyncio.sleep(0)
+                completed.set()
+        try:
+            await asyncio.create_task(measure())
+            self.assertTrue(completed.is_set())
+            self.assertFalse(trial.exclusive)
         finally:
             trial.task = None
 
@@ -808,7 +912,7 @@ class CpuTrialTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(3)
         async def camera():
             while True:
-                self.obj.last_frame_at = time.monotonic()
+                self.obj.road_feed.last_usb_at = self.obj.last_frame_at = time.monotonic()
                 if not trial.skip_gpu('viewer'):
                     self.obj.counts['processed'] += 1
                 await asyncio.sleep(.01)
