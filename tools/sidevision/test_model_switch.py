@@ -4,10 +4,10 @@ import io
 import json
 from pathlib import Path
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from . import mobile_manager, mobile_setup, model_switch as switch, model_ui, trial_capture
+from . import mobile_manager, mobile_setup, mobile_setup_ui, model_switch as switch, model_ui, trial_capture
 
 Response = io.BytesIO
 
@@ -198,8 +198,62 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
             setup.assert_not_called()
             response = await self.client.post('/api/driving-model', json=body, headers=self.origin)
             self.assertEqual(await response.json(), {'ok':True, 'installed':'springbok'})
-            setup.assert_awaited_once_with(Path('/fixture'), 'install-springbok')
+            setup.assert_awaited_once_with(Path('/fixture'), 'install-springbok', on_progress=ANY)
             write.assert_not_called()
+
+    async def test_install_progress_is_live_bounded_and_cleared_on_failure(self):
+        current = dict(status(), eligible=True, vehicle_mode='offroad', boot_id='a')
+        body = dict(action='install', model='springbok', expected=switch.revision(current))
+        url = '/api/driving-model'
+        total = switch.springbok.DOWNLOAD_BYTES
+
+        async def progress():
+            response = await self.client.get(url+'?progress=1')
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
+            return (await response.json())['install_progress']
+
+        async def helper(root, action, *, on_progress):
+            self.assertEqual((await progress())['stage'], 'prepare')
+            on_progress('model', total//2)
+            for phase, count in [('unknown', total), ('model', -1), ('model', True), ('model', 1), ('model', total+1)]:
+                on_progress(phase, count)
+            expected = dict(model='springbok', stage='model', received=total//2, total=total)
+            self.assertEqual(await progress(), expected)
+            read.assert_called_once_with()
+            vision.assert_not_called()
+            other = await (await self.client.get(url)).json()
+            self.assertTrue(other['busy'])
+            self.assertEqual(other['install_progress'], expected)
+            duplicate = await self.client.post(url, json=body, headers=self.origin)
+            self.assertEqual(duplicate.status, 409)
+            on_progress('verify', total)
+            self.assertEqual((await progress())['stage'], 'verify')
+            raise ValueError('SHA-256 mismatch')
+
+        with patch.object(switch, 'request', return_value=current) as read, \
+             patch.object(model_ui, 'vision_status', return_value={}) as vision, \
+             patch.object(model_ui, 'execute', side_effect=helper) as setup:
+            self.assertIsNone(await progress())
+            reply = await self.client.post(url, json=body, headers=self.origin)
+            self.assertEqual(reply.status, 409)
+            self.assertIn('SHA-256', (await reply.json())['error'])
+            setup.await_args.kwargs['on_progress']('register', total)
+            self.assertIsNone(await progress())
+            setup.assert_awaited_once()
+
+    async def test_progress_handles_fragmented_lines_and_preserves_helper_error(self):
+        process = Mock(returncode=1, wait=AsyncMock(return_value=1))
+        process.stdout.read = AsyncMock(side_effect=[
+            b'sudo notice\n{"model_sta', b'ge":"runtime","received":10}\n{"model_stage":"model","received":20}\n',
+            b'{"state":"failed","error":"offline"}\n', b''])
+        events = []
+        with patch.object(mobile_setup_ui, 'fixed_command', return_value=(['fixture'], Path('/fixture'))), \
+             patch.object(asyncio, 'create_subprocess_exec', return_value=process), \
+             patch.object(mobile_setup_ui, 'public_status', return_value={}):
+            with self.assertRaisesRegex(mobile_setup_ui.SetupFailure, 'offline'):
+                await mobile_setup_ui.execute(Path('/fixture'), 'install-springbok',
+                                              on_progress=lambda *event: events.append(event))
+        self.assertEqual(events, [('runtime', 10), ('model', 20)])
 
     async def test_springbok_missing_assets_do_not_save_or_reboot(self):
         current = dict(status(), eligible=True, vehicle_mode='offroad', boot_id='a')
@@ -436,6 +490,33 @@ class SaveTests(unittest.TestCase):
 
 
 class SpringbokInstallationTests(unittest.TestCase):
+    def test_two_downloads_count_written_bytes_and_verify_before_registration(self):
+        import hashlib
+        import tempfile
+        sb = switch.springbok
+        files = [b'r' * (1 << 20) + b'host', b'model' * 320000]
+        archive, model = [dict(size=len(data), sha256=hashlib.sha256(data).hexdigest()) for data in files]
+        total, offset = sum(map(len, files)), len(files[0])
+        responses = [Response(data) for data in files]
+        for response in responses:
+            response.status = 200
+        events = []
+        def compose(source, target):
+            target.write_bytes(b'host')
+            return {}
+        with tempfile.TemporaryDirectory() as d, patch.object(sb, '_owned'), \
+             patch.object(sb.shutil, 'disk_usage', return_value=Mock(free=12 << 30)), \
+             patch.multiple(sb, ARCHIVE=archive, MODEL=model, DOWNLOAD_BYTES=total), \
+             patch.object(sb, 'compose', side_effect=compose), \
+             patch.object(sb.urllib.request, 'build_opener') as opener:
+            opener.return_value.open.side_effect = responses
+            sb.register(Path(d), lambda: None, lambda *event: events.append(event))
+            self.assertEqual(events, [
+                ('runtime', 0), ('runtime', 1 << 20), ('runtime', offset), ('verify', offset),
+                ('compose', offset), ('model', offset), ('model', offset + (1 << 20)),
+                ('model', total), ('verify', total), ('register', total)])
+            self.assertTrue((Path(d)/'local-releases'/sb.PROFILE/'record.json').is_file())
+
     def test_corrupt_base_never_opens_tar_and_redirects_stay_on_https(self):
         import tempfile
         import urllib.request
@@ -462,7 +543,7 @@ class SpringbokInstallationTests(unittest.TestCase):
             keep = parent/'cd210'
             keep.mkdir(parents=True)
             (keep/'record.json').write_text('unchanged')
-            def receive(url, item, path, check):
+            def receive(url, item, path, check, progress, stage, offset):
                 path.write_bytes(b'partial')
                 if item == sb.MODEL:
                     raise OSError('offline')

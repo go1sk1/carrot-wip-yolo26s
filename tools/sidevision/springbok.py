@@ -34,6 +34,7 @@ MODEL_URL = ('https://huggingface.co/commaai/openpilot_driving_models/resolve/'
 BASE = '7c6be06a5b67b49f48b4a68a5a73336ff199c529'
 BASE_URL = f'https://upload.shind0.synology.me/models/jetlink-host-{BASE}/precompiled-runtime.tar.gz'
 ARCHIVE = dict(sha256='026453481bdfa271ff9cd4d96067f49ba4e95a7b4bfb8f131c351556113bf5b2', size=64925178)
+DOWNLOAD_BYTES = ARCHIVE['size'] + MODEL['size']
 PIN = 'openpilot/selfdrive/modeld/jetlink/jetson_model.json'
 BUILDER = 'third_party/jetlink/jetlink/server/backends/trt/build.py'
 
@@ -111,7 +112,8 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def download(url, item, path, check):
+def download(url, item, path, check, progress, stage, offset):
+    progress(stage, offset)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _Redirects())
     count = 0
     with opener.open(url, timeout=25) as source, path.open('xb') as dest:
@@ -123,8 +125,10 @@ def download(url, item, path, check):
             if count > item['size']:
                 raise ValueError('모델 다운로드 크기를 확인하세요.')
             dest.write(chunk)
+            progress(stage, offset + count)
         dest.flush()
         os.fsync(dest.fileno())
+    progress('verify', offset + count)
     if count != item['size'] or _digest(path) != item['sha256']:
         raise ValueError('다운로드한 파일의 크기 또는 SHA-256이 일치하지 않습니다.')
 
@@ -182,17 +186,21 @@ def _sync(directory):
         os.close(fd)
 
 
-def register(host, gate):
+def register(host, gate, progress=None):
+    if progress is None:
+        def progress(stage, received):
+            pass
     _owned(host, True)
     parent = host/'local-releases'
     parent.mkdir(exist_ok=True, mode=0o755)
     _owned(parent, True)
     target = parent/PROFILE
     if target.is_symlink() or target.exists():
+        progress('existing', 0)
         if not registered(host, verify=True):
             raise ValueError('기존 Springbok 파일을 확인하세요. 덮어쓰지 않았습니다.')
         return
-    if shutil.disk_usage(host).free < (2 * (ARCHIVE['size'] + MODEL['size']) + (4 << 30)):
+    if shutil.disk_usage(host).free < (2 * DOWNLOAD_BYTES + (4 << 30)):
         raise ValueError('젯슨 저장 공간을 6GB 이상 확보하세요.')
     last = time.monotonic()
 
@@ -206,10 +214,12 @@ def register(host, gate):
         staging = Path(work)
         candidate = staging/'profile'
         candidate.mkdir(mode=0o755)
-        download(BASE_URL, ARCHIVE, staging/'base.tar.gz', check)
+        download(BASE_URL, ARCHIVE, staging/'base.tar.gz', check, progress, 'runtime', 0)
+        progress('compose', ARCHIVE['size'])
         bundle = compose(staging/'base.tar.gz', candidate/'host.tar.gz')
         gate()
-        download(MODEL_URL, MODEL, candidate/'model.onnx', check)
+        download(MODEL_URL, MODEL, candidate/'model.onnx', check, progress, 'model', ARCHIVE['size'])
+        progress('register', DOWNLOAD_BYTES)
         with (candidate/'record.json').open('x') as stream:
             json.dump(record(bundle), stream)
             stream.flush()
@@ -225,7 +235,7 @@ def register(host, gate):
         _sync(parent)
 
 
-def prepare(root, manager, version):
+def prepare(root, manager, version, progress=None):
     """No user-supplied URL, profile, path, code or reboot parameters."""
     with ExitStack() as stack:
         try:
@@ -243,7 +253,7 @@ def prepare(root, manager, version):
             raise ValueError('지원 대상 젯슨 버전을 확인하세요.')
         gate = manager.MaintenanceGate(sample=lambda: manager.park_sample(allow_offroad=True))
         gate()
-        register(HOST, gate)
+        register(HOST, gate, progress)
         if not registered(HOST, verify=True):
             raise ValueError('Springbok 등록 확인에 실패했습니다.')
         return {'installed': PROFILE}

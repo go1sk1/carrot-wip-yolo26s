@@ -55,8 +55,31 @@ def selection(current):
 def add_routes(app, root, *, detector=None):
     from .cpu_detector import backend_status
     busy = asyncio.Lock()
+    install_progress = None
+
+    async def install_springbok():
+        nonlocal install_progress
+        total = bridge.springbok.DOWNLOAD_BYTES
+        progress = {'model': bridge.SPRINGBOK, 'stage': 'prepare', 'received': 0, 'total': total}
+
+        def report(stage, received):
+            # A delayed pipe reader can only change its own installation.
+            if (stage in ('runtime', 'verify', 'compose', 'model', 'register', 'existing')
+                    and type(received) is int and progress['received'] <= received <= total):
+                progress.update(stage=stage, received=received)
+
+        install_progress = progress
+        try:
+            await execute(root, 'install-springbok', on_progress=report)
+            if not bridge.springbok.ready():
+                raise ValueError('Springbok 설치 결과를 확인하세요.')
+        finally:
+            install_progress = None
 
     async def status(request):
+        # Frequent progress polls need neither a USB request nor a GPU query.
+        if request.query.get('progress') == '1':
+            return web.json_response({'install_progress': install_progress}, headers={'Cache-Control':'no-store'})
         current, vision = await asyncio.gather(asyncio.to_thread(bridge.request),
                                               asyncio.to_thread(vision_status, root), return_exceptions=True)
         if not isinstance(current, dict):
@@ -71,6 +94,7 @@ def add_routes(app, root, *, detector=None):
         paired = (isinstance(link, dict) and link.get('fresh') is True and ready
                   and vision.get('jetson_connected') is True)
         return web.json_response({'ok':True, 'mode':current['mode'], 'paired':paired, 'busy':busy.locked(), **selection(current),
+                                  'install_progress':install_progress,
                                   'external_active':external and link.get('active') is True and link.get('fresh') is True,
                                   'local_running':current['local_running'], 'vehicle_mode':current.get('vehicle_mode'),
                                   **vision}, headers={'Cache-Control':'no-store'})
@@ -94,9 +118,7 @@ def add_routes(app, root, *, detector=None):
                     if (not bridge.eligible(current) or current.get('reboot_requested')
                             or bridge.revision(current) != body['expected'] or bridge.SPRINGBOK not in bridge.choices(current)):
                         raise ValueError('정차 상태와 콤마 업데이트를 확인하세요.')
-                    await execute(root, 'install-springbok')
-                    if not bridge.springbok.ready():
-                        raise ValueError('Springbok 설치 결과를 확인하세요.')
+                    await install_springbok()
                     # No automatic selection: re-read the boot and ask for a separate save.
                     return web.json_response({'ok': True, 'installed': bridge.SPRINGBOK}, headers=headers)
                 if set(body) == {'action', 'model', 'expected'} and body['action'] == 'select':

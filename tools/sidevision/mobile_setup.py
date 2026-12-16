@@ -454,7 +454,9 @@ def main():
             result = data_expand.maintain(ROOT, manager, source.name, expected)
         elif args.action=='install-springbok':
             from . import springbok
-            result=springbok.prepare(ROOT,manager,source.name)
+            def report(stage, received):
+                print(json.dumps({'model_stage':stage, 'received':received}), flush=True)
+            result=springbok.prepare(ROOT,manager,source.name,report)
         elif args.action=='model-reboot':
             raw=sys.stdin.buffer.readline(513)
             if len(raw)>512:raise ValueError('잘못된 재부팅 요청입니다.')

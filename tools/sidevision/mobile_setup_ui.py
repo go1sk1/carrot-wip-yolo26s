@@ -35,7 +35,7 @@ def fixed_command(root, action):
     return args + [str(ROOT/'venv/bin/python'), '-B', '-m', 'tools.sidevision.mobile_setup', action], source
 
 
-async def execute(root, action, payload=None):
+async def execute(root, action, payload=None, *, on_progress=None):
     command, source = fixed_command(root, action)
     # Capture a bounded result in memory. The helper also saves a persistent
     # setup receipt/error on DATA, so reconnecting the phone loses no result.
@@ -48,6 +48,7 @@ async def execute(root, action, payload=None):
         process.stdin.close()
     output = bytearray()
     async def drain():
+        pending = b''
         while True:
             data = await process.stdout.read(4096)
             if not data:
@@ -55,6 +56,18 @@ async def execute(root, action, payload=None):
             output.extend(data)
             if len(output) > 16384:
                 del output[:-16384]
+            if on_progress is not None:
+                # The signed helper flushes one JSON event per line. Pipe reads
+                # can split or combine events, and sudo may also write here.
+                *lines, pending = (pending + data).split(b'\n')
+                pending = pending[-4096:]
+                for line in lines:
+                    try:
+                        event = json.loads(line)
+                    except (ValueError, RecursionError):
+                        continue
+                    if isinstance(event, dict) and 'model_stage' in event:
+                        on_progress(event['model_stage'], event.get('received'))
         return await process.wait()
     reader = asyncio.create_task(drain())
     try:

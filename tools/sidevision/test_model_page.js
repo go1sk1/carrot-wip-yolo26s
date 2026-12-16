@@ -86,11 +86,49 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id);
  await update();assert.equal(select.children.length,8);
  choose('springbok');assert.equal(save.textContent,'Springbok 설치');
  assert.match(e('drivingModelRule').textContent,/831MB/);
- await save.listeners.click();
+ const meter=e('modelInstallMeter'),box=e('modelInstallProgress'),stage=e('modelInstallStage');
+ assert(box.hidden);
+ reject=true;await save.listeners.click();reject=false;
+ assert(box.hidden&&!save.disabled);assert.match(action.textContent,/정차/);assert.equal(posts.pop().action,'install');
+ const progress={model:'springbok',stage:'model',received:415531107,total:831062214};
+ // A reloaded page can follow an active installation without posting again.
+ model.busy=true;model.install_progress=progress;select.value='comma-internal';
+ await update();assert(!box.hidden&&select.disabled&&save.disabled);
+ assert.equal(select.value,'springbok');assert.equal(meter.value,50);
+ model.busy=false;model.install_progress=null;await update();assert(box.hidden&&!save.disabled);
+ assert.match(action.textContent,/완료되지 않/);
+ const normalFetch=ctx.fetch,normalTimer=ctx.setTimeout;
+ let finish,nextPoll,late;
+ ctx.setTimeout=fn=>{nextPoll=fn};
+ ctx.fetch=async(url,opts={})=>{
+  if(opts.method==='POST')await new Promise(resolve=>{finish=resolve});
+  if(url==='/api/driving-model?progress=1'){
+   assert.equal(opts.cache,'no-store');
+   if(offline)throw Error('offline');
+   return {ok:true,json:async()=>({install_progress:{...progress}})};
+  }
+  return normalFetch(url,opts);
+ };
+ const installing=save.listeners.click();
+ assert(!box.hidden&&save.disabled&&select.disabled);assert.equal(meter.value,0);
+ assert.match(stage.textContent,/준비/);await save.listeners.click();
+ await nextPoll();assert.equal(meter.value,50);assert.equal(e('modelInstallPercent').textContent,'50%');
+ assert.equal(e('modelInstallSize').textContent,'415 / 831 MB');assert.match(stage.textContent,/다운로드/);
+ offline=true;await nextPoll();offline=false;
+ assert.equal(meter.value,50);assert.match(stage.textContent,/다시 확인/);
+ progress.stage='verify';progress.received=progress.total;
+ await nextPoll();assert.equal(meter.value,99);assert.match(stage.textContent,/검증/);
+ progress.stage='register';
+ await nextPoll();assert.equal(meter.value,99);assert.match(stage.textContent,/등록/);
+ ctx.fetch=()=>new Promise(resolve=>{late=()=>resolve({ok:true,json:async()=>({install_progress:progress})})});
+ const delayed=nextPoll();ctx.fetch=normalFetch;ctx.setTimeout=normalTimer;
+ finish();await installing;late();await delayed;
+ assert(!box.hidden);assert.equal(meter.value,100);assert.match(stage.textContent,/완료/);
  assert.equal(posts.length,1);assert.equal(posts.pop().action,'install');
  assert.equal(select.value,'springbok');assert.equal(save.textContent,'모델 선택 저장');
  assert.equal(model.selected,'comma-internal');assert(apply.hidden);
  choose('scarab');
+ assert(box.hidden);
  assert.match(action.textContent,/내비게이션 경로 입력/);
  Object.assign(model,{effective:'scarab',effective_name:'Scarab',selected:'scarab',selected_name:'Scarab',selection_revision:'scarab-boot'});
  await update();header('Scarab');assert.match(status(),/콤마 Scarab/);
@@ -160,6 +198,6 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id);
  run("showVehicleProcessor(null)");
  assert.doesNotMatch(e('vehicleProcessor').textContent,/YOLO26s|YOLO26n/);
  console.log(JSON.stringify({passed:true,checks:['CPU live backend','headers','pending','fallback','USB loss','legacy status','legacy choices, Scarab and separate Springbok installation',
-  'preserve draft','explicit save only','late poll','duplicate tap','vehicle gate','Carrot Web change',
+  'install progress, reconnect, verification and late response','preserve draft','explicit save only','late poll','duplicate tap','vehicle gate','Carrot Web change',
   'rejected save','cancel pending','reconnect','no automatic reboot','older comma','cancel','update and USB locks','edited model invalidates confirmation','two-device confirmation','no retry'],real_device:false}));
 })().catch(e=>{console.error(e);process.exitCode=1});
