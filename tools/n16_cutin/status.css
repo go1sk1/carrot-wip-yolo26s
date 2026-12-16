@@ -9,3 +9,4 @@
 #viewerShell #statusBar{display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto auto!important;height:auto!important;flex-shrink:0;gap:3px 12px!important;white-space:normal!important;overflow:visible!important;line-height:1.4;padding-bottom:max(3px,env(safe-area-inset-bottom))!important}
 #statusBar #hardware,#statusBar #commaHardware{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;overflow-wrap:anywhere;min-width:0;height:auto!important;min-height:1.4em}
 @media(max-width:480px){#statusBar{font-size:11px!important;gap:3px 8px!important}}
+@media(max-height:480px){.n16c-bar{margin:2px 0;padding:4px 8px;gap:8px;border-width:1px}.n16c-title{font-size:16px;line-height:1.2}.n16c-detail{display:none}.n16c-side{font-size:14px}.n16c-dot{width:10px;height:10px}}
