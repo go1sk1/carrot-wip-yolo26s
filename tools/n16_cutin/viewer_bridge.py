@@ -40,7 +40,16 @@ class Bridge:
     available = live and 0 <= age < 200.0 and native.get('supported') is True and numbers
     applied = available and native.get('applied') is True and native.get('long_active') is True and after < before
     levels = {'steering': 0, 'curve': 0, 'cutin': link.get('strength', 0), 'entry': True, 'sensitivity': 0, 'side_percent': 25}
-    strength = {'available': live, 'binding': link.get('session'), 'levels': levels}
+    strength = {
+      'available': live,
+      'binding': link.get('session'),
+      'levels': levels,
+      'saved': levels,
+      'session': levels,
+      'editable': live and link.get('parked') is True,
+      'editable_axes': ['cutin'],
+      'entry_supported': True,
+    }
     value.update(
       supported=True,
       connected=live,
@@ -48,7 +57,7 @@ class Bridge:
       armed=live and link.get('control_enabled') is True,
       session_id=link.get('session'),
       manual_session=True,
-      automatic={'enabled': link.get('control_enabled') is True, 'phase': 'connected' if live else 'waiting', 'error': ''},
+      automatic={'enabled': link.get('control_enabled') is True, 'phase': 'active' if live else 'waiting_connection', 'error': ''},
       strength=strength,
       control_request=applied,
       lateral_request=False,
@@ -129,4 +138,6 @@ class Bridge:
     level = levels.get('cutin')
     if type(level) is not int or level not in (-1, 0, 1):
       raise ValueError('잘못된 끼어들기 감속 강도입니다')
+    if any(levels.get(k) != current['levels'].get(k) for k in ('steering', 'curve', 'entry', 'sensitivity', 'side_percent')):
+      raise ValueError('이 구성에서는 끼어들기 감속 강도를 조절합니다. 조향과 커브 판단은 N16이 처리합니다.')
     return await self.send_setting({'strength': level})

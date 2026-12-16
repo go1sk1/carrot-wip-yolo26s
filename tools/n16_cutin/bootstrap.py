@@ -14,7 +14,7 @@ import time
 
 DATA = Path('/run/carrot-data/n16-cutin')
 NAME = 'n16-cutin-bootstrap.service'
-UNITS = ('n16-cutin-network.service', 'n16-cutin-receiver.service', 'n16-cutin-observer.service', 'n16-cutin-viewer.service')
+UNITS = ('n16-cutin-network.service', 'n16-cutin-receiver.service', 'n16-cutin-observer.service', 'n16-cutin-viewer.service', 'n16-cutin-web.service')
 
 
 def run(*args):
@@ -88,6 +88,17 @@ Restart=on-failure
 RestartSec=3
 TimeoutStopSec=10
 """
+  if name == 'web':
+    return (
+      common
+      + f"""ExecStart={python} -B -m tools.n16_cutin.proxy
+MemoryMax=96M
+CPUQuota=15%
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/n16-cutin
+"""
+    )
   if name == 'receiver':
     return (
       common

@@ -24,6 +24,7 @@ SERVICES = (
   'selfdriveState',
   'controlsState',
   'carControl',
+  'carOutput',
   'longitudinalPlan',
   'livePose',
   'cameraOdometry',
@@ -195,12 +196,27 @@ def application_value(sm):
     a = value.n16Cutin.to_dict()
   except AttributeError:
     return {'supported': False}
+  plan_ns = sm.logMonoTime['longitudinalPlan']
+  control_fresh = sm.alive['carControl'] and sm.valid['carControl'] and 0 <= now - sm.logMonoTime['carControl'] < 120_000_000
+  output_fresh = sm.alive['carOutput'] and sm.valid['carOutput'] and 0 <= now - sm.logMonoTime['carOutput'] < 120_000_000
+  selected = (
+    sm.alive['controlsState']
+    and sm.valid['controlsState']
+    and sm['controlsState'].longitudinalPlanMonoTime == plan_ns
+    and sm.logMonoTime['carControl'] >= plan_ns
+    and sm.logMonoTime['carOutput'] >= plan_ns
+  )
+  confirmed = control_fresh and output_fresh and selected
   a.update(
     supported=True,
     age_ms=(now - sm.logMonoTime['longitudinalPlan']) * 1e-6,
     sampled_ns=now,
-    long_active=sm.alive['carControl'] and sm.valid['carControl'] and sm['carControl'].longActive,
-    commanded_acceleration=float(sm['carControl'].actuators.accel),
+    long_active=control_fresh and sm['carControl'].longActive,
+    requested_acceleration=float(sm['carControl'].actuators.accel) if control_fresh else None,
+    commanded_acceleration=float(sm['carOutput'].actuatorsOutput.accel) if confirmed else None,
+    controller_confirmed=confirmed,
+    controller_output_ns=sm.logMonoTime['carOutput'],
+    selected_plan_ns=plan_ns,
     vehicle={
       'fresh': sm.alive['carState'] and sm.valid['carState'],
       'age_ms': (now - sm.logMonoTime['carState']) * 1e-6,

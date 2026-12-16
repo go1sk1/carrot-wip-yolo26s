@@ -13,7 +13,7 @@ import sys
 import time
 from types import SimpleNamespace
 
-from .wire import dumps
+from .wire import atomic, dumps
 
 RUNTIME = Path('/run/n16-cutin')
 ARCHIVE = Path('/run/carrot-data/sidevision-learning')
@@ -242,6 +242,8 @@ def application():
 
   bridge = TrackBridge(ARCHIVE, args)
   from .viewer_bridge import Bridge
+  from . import update as updater
+  from .proxy import same_origin
 
   bridge = Bridge(bridge, read, RUNTIME)
   cutin = SimpleNamespace(enabled=True)
@@ -252,6 +254,35 @@ def application():
 
   @web.middleware
   async def adapt(request, handler):
+    if request.path == '/api/update':
+      if request.method == 'POST':
+        if not same_origin(request):
+          raise web.HTTPForbidden()
+        value = await request.json()
+        action = value.get('action')
+        if action == 'check':
+          try:
+            await asyncio.to_thread(updater.check)
+          except Exception:
+            pass
+        elif action == 'automatic' and type(value.get('enabled')) is bool:
+          atomic(updater.ROOT / 'update-config.json', dumps({'enabled': value['enabled']}))
+        elif action in ('update', 'rollback'):
+          if updater.status()['updating']:
+            return web.json_response({'error': '업데이트 작업을 확인 중입니다'}, status=409)
+          try:
+            await asyncio.to_thread(updater.launch, 'apply' if action == 'update' else 'rollback')
+          except Exception as exc:
+            return web.json_response({'error': str(exc)[:250]}, status=409)
+        else:
+          return web.json_response({'error': '지원하지 않는 요청입니다'}, status=400)
+      return web.json_response(updater.status(), headers={'Cache-Control': 'no-store'})
+    if request.path == '/api/setup' and request.method == 'GET':
+      return web.json_response({
+        'supported': True, 'complete': True, 'busy': False, 'operation': None, 'reboot_required': False,
+        'manager_update_required': False, 'gpu_update_required': False, 'error': None, 'error_code': None,
+        'boot_id': updater.boot_id(), 'version': updater.VIEWER,
+      }, headers={'Cache-Control': 'no-store'})
     if request.path == '/api/traffic-signal' and not secondary_allowed(read('link.json')):
       return web.json_response({'state': 'unavailable', 'reason': 'cutin_priority'})
     response = await handler(request)
@@ -265,6 +296,12 @@ def application():
         .replace("unavailable:['모델 확인 필요','사용 불가']", "unavailable:['끼어들기 감지 우선','보관됨']")
         .replace("reasons.source_path_waiting=", "reasons.preview_only='정차 영상 왕복 시험 · 제동 미적용'; reasons.source_path_waiting=")
       )
+    elif request.path == '/api/driving-model' and response.status == 200:
+      value = json.loads(response.body)
+      link = read('link.json')
+      value['paired'] = fresh(link, 0.3) and link.get('connected') is True
+      value['n16_cutin'] = summary()
+      response.body = dumps(value)
     elif request.path in ('/api/frame', '/api/preview-status') and response.status == 200:
       value = json.loads(response.body)
       info = summary()
@@ -280,7 +317,7 @@ def application():
     return web.json_response(summary(), headers={'Cache-Control': 'no-store'})
 
   async def asset(request):
-    return web.FileResponse(own / ('status.' + request.match_info['suffix']))
+    return web.FileResponse(own / ('status.' + request.match_info['suffix']), headers={'Cache-Control': 'no-store'})
 
   app.router.add_get('/api/n16-cutin/status', current)
   app.router.add_get('/n16-cutin/status.{suffix:css|js}', asset)
@@ -304,6 +341,28 @@ def application():
     await asyncio.gather(task, return_exceptions=True)
 
   app.cleanup_ctx.append(refresher)
+  async def updates(app):
+    async def work():
+      await asyncio.sleep(30)
+      checked = -900.0
+      while True:
+        try:
+          if updater.automatic() and time.monotonic() - checked >= 900:
+            updater.parked()
+            checked = time.monotonic()
+            await asyncio.to_thread(updater.check)
+            if updater.status()['available'] and not updater.status()['updating']:
+              await asyncio.to_thread(updater.launch, 'apply')
+        except Exception:
+          pass
+        await asyncio.sleep(30)
+
+    task = asyncio.create_task(work())
+    yield
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+  app.cleanup_ctx.append(updates)
   return app
 
 

@@ -6,3 +6,6 @@
 .n16c-bar[data-phase="braking"]{border-color:#ff6373;background:#471e28}.n16c-bar[data-phase="braking"] .n16c-dot{background:#ff6373}
 .n16c-bar[data-phase="hold"]{border-color:#d9ab69}.n16c-bar[data-phase="stopped"]{opacity:.8}
 @media(max-width:480px){.n16c-bar{padding:11px 12px;gap:9px;grid-template-columns:12px 1fr}.n16c-side{grid-column:2}.n16c-dot{width:12px;height:12px}}
+#statusBar{display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:3px 12px!important;white-space:normal!important;overflow:visible!important;line-height:1.4;padding-bottom:max(3px,env(safe-area-inset-bottom))!important}
+#hardware,#commaHardware{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;overflow-wrap:anywhere;min-width:0}
+@media(max-width:480px){#statusBar{font-size:11px!important;gap:3px 8px!important}}

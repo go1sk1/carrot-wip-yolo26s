@@ -1,0 +1,318 @@
+"""Parked source updates for the new detector. Engine, viewer archive and keys stay separate."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+import urllib.request
+import uuid
+
+from .wire import atomic, dumps, N16
+
+ROOT = Path('/run/carrot-data/n16-cutin')
+CHANNEL = 'https://raw.githubusercontent.com/go1sk1/carrot-wip-yolo26s/jetson-updates/updates/n16-cutin/channel.json'
+RAW = 'https://raw.githubusercontent.com/go1sk1/carrot-wip-yolo26s/'
+ENGINE = '6d92d8853731f78395f1ff8f0f2fe0406f6072ef88cae725f057ba6653d67033'
+VIEWER = '2026.12.16.16'
+HEX = re.compile('[a-f0-9]{40}\\Z')
+DIGEST = re.compile('[a-f0-9]{64}\\Z')
+
+
+def wall_stamp():
+  return time.time()  # noqa: TID251  Persistent update audit timestamps displayed as calendar time.
+
+
+def boot_id():
+  return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+
+
+def read(path, default=None):
+  try:
+    return json.loads(path.read_bytes())
+  except (OSError, ValueError):
+    return default
+
+
+def validate(value, complete=True):
+  if not isinstance(value, dict) or value.get('schema') != 1 or value.get('model') != N16 or value.get('engine_sha256') != ENGINE:
+    raise ValueError('Incompatible detector release')
+  commit, files = value.get('source_commit'), value.get('files')
+  if not isinstance(commit, str) or not HEX.fullmatch(commit) or not isinstance(files, dict) or not 20 <= len(files) <= 50:
+    raise ValueError('Invalid source manifest')
+  if not isinstance(value.get('version'), str) or not re.fullmatch(r'[0-9.]{8,40}', value['version']):
+    raise ValueError('Invalid release version')
+  for name, digest in files.items():
+    if (
+      not isinstance(name, str)
+      or not re.fullmatch(r'tools/n16_cutin/[A-Za-z0-9_.-]+', name)
+      or '..' in name
+      or Path(name).suffix not in ('.py', '.css', '.js', '.sh', '.md')
+      or not isinstance(digest, str)
+      or not DIGEST.fullmatch(digest)
+    ):
+      raise ValueError('Invalid source member')
+  for needed in ('bootstrap.py', 'observe.py', 'wire.py', 'comma.py', 'consumer.py', 'viewer.py') + (('update.py', 'proxy.py') if complete else ()):
+    if 'tools/n16_cutin/' + needed not in files:
+      raise ValueError('Incomplete release')
+  return value
+
+
+def parked(root=Path('/run/n16-cutin'), clock=time.monotonic):
+  value = read(root / 'link.json', {})
+  stamp = value.get('updated')
+  if not (value.get('connected') is True and value.get('parked') is True and type(stamp) in (int, float) and 0 <= clock() - stamp < 0.3):
+    raise ValueError('시동을 끄고 콤마 연결을 확인해 주세요')
+
+
+def stable_parked():
+  for _ in range(30):
+    parked()
+    time.sleep(0.1)
+
+
+def fetch(url, maximum):
+  if not url.startswith(RAW) or not url.startswith('https://'):
+    raise ValueError('Untrusted release origin')
+  request = urllib.request.Request(url, headers={'User-Agent': 'Carrot-N16-Cutin', 'Accept-Encoding': 'identity'})
+  with urllib.request.urlopen(request, timeout=8) as response:
+    if not response.url.startswith(RAW):
+      raise ValueError('Unexpected release redirect')
+    data = response.read(maximum + 1)
+  if len(data) > maximum:
+    raise ValueError('Source exceeds limit')
+  return data
+
+
+def installed(root=ROOT):
+  return read(root / 'install.json', {})
+
+
+def check(root=ROOT, download=fetch):
+  try:
+    value = validate(json.loads(download(CHANNEL, 32 * 1024)))
+    atomic(root / 'update-check.json', dumps({'checked_at': wall_stamp(), 'release': value, 'error': None}))
+    return value
+  except Exception as exc:
+    atomic(root / 'update-check.json', dumps({'checked_at': wall_stamp(), 'release': None, 'error': str(exc)[:250]}))
+    raise
+
+
+def automatic(root=ROOT):
+  return read(root / 'update-config.json', {'enabled': True}).get('enabled') is True
+
+
+def status(root=ROOT):
+  current = installed(root)
+  checked = read(root / 'update-check.json', {})
+  release = checked.get('release') or {}
+  job = read(root / 'update-job.json', {})
+  history = read(root / 'update-history.json', {})
+  latest = release.get('source_commit')
+  native = current.get('component_version') or (release.get('version') if latest == current.get('source_commit') else current.get('source_commit', '')[:12])
+  return {
+    'installed': VIEWER,
+    'version': VIEWER,
+    'native_installed': native,
+    'native_latest': release.get('version'),
+    'source_commit': current.get('source_commit'),
+    'notes': 'YOLO26s 감지·뷰어 연결 프로그램 업데이트',
+    'available': bool(latest and latest != current.get('source_commit')),
+    'unavailable': False,
+    'updating': job.get('state') in ('queued', 'running') and job.get('boot_id') == boot_id() and 0 <= time.monotonic() - job.get('updated', 0) < 180,
+    'check': checked,
+    'operation': job,
+    'last_result': job if job.get('state') == 'complete' else None,
+    'rollback_available': bool(history.get('previous')),
+    'restart_required': False,
+    'perception_updates_supported': True,
+    'perception': {'version': 'YOLO26s FP16'},
+    'automatic': {'enabled': automatic(root), 'message': '시동을 끈 뒤 연결이 확인되면 새 감지기 구성을 적용합니다.'},
+    'activation_policy': 'n16_authenticated_offroad',
+    'completion_supported': False,
+    'n16_component': True,
+  }
+
+
+def job_state(root, state, action, **extra):
+  value = {'state': state, 'action': action, 'time': wall_stamp(), 'updated': time.monotonic(), 'boot_id': boot_id(), 'version': VIEWER, **extra}
+  atomic(root / 'update-job.json', dumps(value))
+
+
+def verify_release(path, body):
+  if not path.is_dir() or path.is_symlink() or path.resolve() != path:
+    raise ValueError('Invalid release directory')
+  validate(dict(body, schema=1, model=N16, version=body.get('component_version', '2026.12.16.00')), complete=False)
+  for name, expected in body['files'].items():
+    file = path / name
+    if file.is_symlink() or not file.is_file() or file.resolve() != file or hashlib.sha256(file.read_bytes()).hexdigest() != expected:
+      raise ValueError('Installed source verification failed')
+
+
+def switch(root, destination):
+  target = root / 'current.new'
+  if target.exists() or target.is_symlink():
+    raise ValueError('A release switch is pending')
+  target.symlink_to(destination)
+  os.replace(target, root / 'current')
+
+
+def restart_release(directory):
+  subprocess.run(['sudo', '-n', '/usr/bin/python3', '-B', str(directory / 'tools/n16_cutin/bootstrap.py'), 'restore'], check=True, timeout=20)
+  units = ['n16-cutin-receiver', 'n16-cutin-observer', 'n16-cutin-viewer']
+  if (directory / 'tools/n16_cutin/proxy.py').is_file():
+    units.append('n16-cutin-web')
+  subprocess.run(['sudo', '-n', 'systemctl', 'restart', *units], check=True, timeout=35)
+  began = time.monotonic()
+  while time.monotonic() - began < 12:
+    parked()
+    state = read(Path('/run/n16-cutin/status.json'), {})
+    if state.get('engine_ready') is True and state.get('updated', 0) >= began:
+      response = json.loads(urllib.request.urlopen('http://127.0.0.1:8787/api/n16-cutin/status', timeout=2).read(65536))
+      if response.get('engine_running') is True:
+        return
+    time.sleep(0.1)
+  raise RuntimeError('New detector did not become ready')
+
+
+def apply(root=ROOT, download=fetch, restart=True):
+  stable_parked()
+  previous = installed(root)
+  value = check(root, download)
+  if value['source_commit'] == previous.get('source_commit'):
+    job_state(root, 'complete', 'update', source=value['source_commit'])
+    return
+  root = root.resolve(strict=True)
+  if root != ROOT:
+    raise ValueError('Unrecognized installation root')
+  release = value['source_commit'][:12]
+  directory = root / 'releases' / release
+  stage = root / 'releases' / ('.download-' + uuid.uuid4().hex)
+  stage.mkdir(mode=0o700)
+  owned = []
+  switched = False
+  try:
+    job_state(root, 'running', 'update', source=value['source_commit'])
+    if directory.exists():
+      verify_release(directory, value)
+    else:
+      total = 0
+      for name, expected in value['files'].items():
+        parked()
+        data = download(RAW + value['source_commit'] + '/' + name, 256 * 1024)
+        total += len(data)
+        if total > 2 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != expected:
+          raise ValueError('Downloaded source verification failed')
+        if name.endswith('.py'):
+          compile(data, name, 'exec')
+        path = stage / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('xb') as f:
+          f.write(data)
+          f.flush()
+          os.fsync(f.fileno())
+        path.chmod(0o600)
+        owned.append(path)
+      manifest = {
+        'format': 1, 'release': release, 'source_commit': value['source_commit'], 'component_version': value['version'],
+        'engine_sha256': ENGINE, 'files': value['files'],
+      }
+      atomic(stage / 'manifest.json', dumps(manifest))
+      owned.append(stage / 'manifest.json')
+      verify_release(stage, value)
+      stage.rename(directory)
+      owned.clear()
+    stable_parked()
+    switch(root, directory)
+    switched = True
+    if restart:
+      restart_release(directory)
+    atomic(root / 'update-history.json', dumps({'previous': previous['source_commit'], 'current': value['source_commit']}))
+    job_state(root, 'complete', 'update', source=value['source_commit'])
+  except Exception as exc:
+    recovered = False
+    if switched:
+      # Do not restart either optional GPU pipeline if vehicle state changed.
+      # Reverting the link still selects the previous verified code next boot.
+      old = root / 'releases' / previous['source_commit'][:12]
+      verify_release(old, previous)
+      switch(root, old)
+      atomic(root / 'update-config.json', dumps({'enabled': False}))
+      try:
+        parked()
+        if restart:
+          restart_release(old)
+        recovered = True
+      except Exception:
+        pass
+    job_state(root, 'failed', 'update', error=str(exc)[:250], recovered=recovered)
+    raise
+  finally:
+    # Only files created inside this exclusive task staging directory are removed.
+    if stage.exists() and stage.resolve() == stage and stage.parent == root / 'releases':
+      for path in reversed(owned):
+        if path.is_file() and not path.is_symlink():
+          path.unlink()
+      for path in (stage / 'tools/n16_cutin', stage / 'tools', stage):
+        if path.is_dir() and not path.is_symlink():
+          try:
+            path.rmdir()
+          except OSError:
+            pass
+
+
+def rollback(root=ROOT):
+  stable_parked()
+  if root.resolve(strict=True) != ROOT:
+    raise ValueError('Unrecognized installation root')
+  history = read(root / 'update-history.json', {})
+  sha = history.get('previous', '')
+  if not HEX.fullmatch(sha):
+    raise ValueError('복구할 이전 버전이 없습니다')
+  directory = root / 'releases' / sha[:12]
+  body = read(directory / 'manifest.json', {})
+  verify_release(directory, body)
+  current = installed(root)
+  atomic(root / 'update-config.json', dumps({'enabled': False}))
+  atomic(root / 'update-history.json', dumps({'previous': current['source_commit'], 'current': sha}))
+  switch(root, directory)
+  restart_release(directory)
+  job_state(root, 'complete', 'rollback', source=sha)
+
+
+def launch(action):
+  if action not in ('apply', 'rollback'):
+    raise ValueError('Invalid update action')
+  parked()
+  job_state(ROOT, 'queued', 'update' if action == 'apply' else action)
+  try:
+    subprocess.run([
+    'sudo', '-n', 'systemd-run', '--collect', '--unit=n16-cutin-update-job',
+    '--property=User=jetlink', '--property=WorkingDirectory=' + str(ROOT / 'current'),
+    '--property=Nice=19', '--property=CPUQuota=20%', '--property=MemoryMax=256M',
+    '/opt/carrot-jetlink/venv/bin/python', '-B', '-m', 'tools.n16_cutin.update', action,
+    ], check=True, timeout=5)
+  except Exception as exc:
+    job_state(ROOT, 'failed', 'update' if action == 'apply' else action, error=str(exc)[:250])
+    raise
+
+
+def main():
+  p = argparse.ArgumentParser()
+  p.add_argument('action', choices=('check', 'apply', 'rollback'))
+  args = p.parse_args()
+  if args.action == 'check':
+    check()
+  elif args.action == 'apply':
+    apply()
+  else:
+    rollback()
+
+
+if __name__ == '__main__':
+  main()

@@ -9,11 +9,42 @@ from unittest.mock import patch  # noqa: TID251  No processes are started.
 from openpilot.cereal import log
 from openpilot.system.manager.process_config import managed_processes
 from .consumer import Consumer
+from .comma import application_value
+from . import comma as comma_module
 from .test_links import packet
 from .wire import dumps
 
 
 class NativeTest(unittest.TestCase):
+  def test_viewer_brake_confirmation_requires_matching_native_plan_and_output(self):
+    class SM(dict):
+      pass
+
+    sm = SM()
+    for name in ('longitudinalPlan', 'carControl', 'carOutput', 'controlsState', 'carState'):
+      event = log.Event.new_message()
+      event.init(name)
+      sm[name] = getattr(event, name)
+    sm.alive = sm.valid = dict.fromkeys(sm, True)
+    sm.logMonoTime = {'longitudinalPlan': 1_000_000_000, 'controlsState': 1_010_000_000,
+                         'carControl': 1_010_000_000, 'carOutput': 1_020_000_000, 'carState': 1_020_000_000}
+    sm['controlsState'].longitudinalPlanMonoTime = sm.logMonoTime['longitudinalPlan']
+    sm['carControl'].longActive = True
+    sm['carControl'].actuators.accel = -0.2
+    sm['carOutput'].actuatorsOutput.accel = -0.15
+    with patch.object(comma_module, 'source_clock_ns', return_value=1_050_000_000):
+      value = application_value(sm)
+      self.assertTrue(value['controller_confirmed'])
+      self.assertAlmostEqual(value['commanded_acceleration'], -0.15, places=5)
+      sm['controlsState'].longitudinalPlanMonoTime -= 50_000_000
+      self.assertIsNone(application_value(sm)['commanded_acceleration'])
+      sm['controlsState'].longitudinalPlanMonoTime = sm.logMonoTime['longitudinalPlan']
+      sm.logMonoTime['carOutput'] = 999_000_000
+      self.assertFalse(application_value(sm)['controller_confirmed'])
+      sm.logMonoTime['carOutput'] = 1_020_000_000
+    with patch.object(comma_module, 'source_clock_ns', return_value=1_160_000_000):
+      self.assertIsNone(application_value(sm)['commanded_acceleration'])
+
   def test_only_auxiliary_process_is_optional_and_restartable(self):
     dead = NS(pid=123, exitcode=1, is_alive=lambda: False)
     auxiliary = managed_processes['n16cutind']

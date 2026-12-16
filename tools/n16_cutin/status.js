@@ -24,7 +24,43 @@
   else target.prepend(bar);
   let lastGood = 0, count = null, at = 0, fps = null;
   const number = value => typeof value === 'number' && Number.isFinite(value);
+  let webConnected = false;
   let disks = {};
+  function decorateControls(value) {
+    if (!webConnected) {
+      const original = document.getElementById('openCarrotWeb');
+      if (original) {
+        const button = original.cloneNode(true);
+        original.replaceWith(button);
+        button.disabled = false;
+        button.textContent = '당근웹 · 깃·브랜치 관리';
+        button.addEventListener('click', () => window.open('http://'+location.hostname+':7000/', '_blank', 'noopener'));
+        webConnected = true;
+      }
+    }
+    for (const key of ['steering','curve','sensitivity']) {
+      for (let i=0;i<3;i++) {
+        const node=document.getElementById('strength-'+key+'-'+i);
+        if(node)node.disabled=true;
+      }
+    }
+    for(const id of ['cutinEnabled','sidePercent','sideSave','driverTurn']) {
+      const node=document.getElementById(id);
+      if(node)node.disabled=true;
+    }
+    const set=(id,text)=>{const node=document.getElementById(id);if(node&&node.textContent!==text)node.textContent=text};
+    set('entryScope','YOLO26s 측면 끼어들기 감지 · 감속은 크루즈에서 작동');
+    set('senseHint','차량 진입과 현재 차간거리·접근 속도로 판단');
+    set('vehicleProcessor',value.engine_running?'YOLO26s 준비 완료 · 콤마 영상 자동 수신':'YOLO26s 준비 확인 중');
+    set('drivingModelStatus',(value.video_connected?'콤마 USB 연결됨':'콤마 USB 연결 대기')+' · '+(value.engine_running?'YOLO26s 준비 완료':'YOLO26s 준비 중'));
+    set('driverTurnStatus','N16 기본 판단 · 기본 조향 설정을 사용합니다');
+    set('driverTurnHelp','이전 YOLO 조향 보정은 보관 상태입니다. 주행·회전 판단은 N16이 담당합니다.');
+    set('carrotWebHint','젯슨과 연결된 콤마의 당근웹을 엽니다. 같은 핫스팟에서 깃·브랜치를 관리할 수 있습니다.');
+    const v=value.application?.vehicle;
+    if(v?.fresh===true&&number(v.aEgo)&&number(v.age_ms)&&v.age_ms<150) {
+      set('appliedResponse','실측 차량 가속도 '+v.aEgo.toFixed(2)+'m/s² · 조향각 '+v.steeringAngleDeg.toFixed(1)+'°');
+    }
+  }
   function decorateHardware() {
     for (const [id, disk] of Object.entries(disks)) {
       const node = document.getElementById(id);
@@ -55,6 +91,7 @@
   function render(value) {
     disks = {hardware:value.jetson_disk, commaHardware:value.hardware};
     decorateHardware();
+    decorateControls(value);
     const now = performance.now();
     if (number(value.processed) && number(count) && now - at >= 1000) {
       fps = Math.max(0, (value.processed-count)*1000/(now-at));
