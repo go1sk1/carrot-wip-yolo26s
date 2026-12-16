@@ -52,6 +52,11 @@
         button.disabled = false;
         button.textContent = '당근웹 · 깃·브랜치 관리';
         button.addEventListener('click', () => { location.href='http://'+location.hostname+':7000/'; });
+        for(const note of document.querySelectorAll('#trackPanel p.note')) {
+          if(note.textContent.startsWith('콤마 연결은 Offroad에서도 가능합니다.')) {
+            note.textContent='감지는 크루즈와 무관하게 유지됩니다. 추가 감속은 크루즈와 차량 제어가 활성화된 동안만 적용합니다. 감속 사용 여부와 강도는 주차 후 바꿀 수 있습니다.';
+          }
+        }
         webConnected = true;
       }
     }
@@ -66,6 +71,11 @@
       if(node)node.disabled=true;
     }
     const set=(id,text)=>{const node=document.getElementById(id);if(node&&node.textContent!==text)node.textContent=text};
+    const empty=document.getElementById('empty');
+    if(empty&&!empty.hidden) {
+      set('emptyTitle',value.video_connected?'콤마 카메라 영상 대기':'콤마 연결 대기');
+      set('emptyDetail',value.video_connected?'주행을 시작해 영상이 들어오면 자동으로 표시합니다.':'두 기기가 연결되면 영상 상태를 자동으로 확인합니다.');
+    }
     set('entryScope','YOLO26s 측면 끼어들기 감지 · 감속은 크루즈에서 작동');
     set('senseHint','차량 진입과 현재 차간거리·접근 속도로 판단');
     set('vehicleProcessor',value.engine_running?'YOLO26s 준비 완료 · 콤마 영상 자동 수신':'YOLO26s 준비 확인 중');
