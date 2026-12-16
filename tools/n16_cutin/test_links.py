@@ -295,6 +295,21 @@ class ConsumerTest(unittest.TestCase):
       with self.assertRaises(ValueError):
         c.read(2_100_000_000)
 
+  def test_invalid_frame_metadata_is_rejected_before_planner_publication(self):
+    with tempfile.TemporaryDirectory() as t:
+      root = Path(t)
+      state, enabled = root / 'state', root / 'enabled'
+      enabled.write_bytes(b'1')
+      c = Consumer(state, enabled)
+      for frame in ('invalid', -1, 0x100000000, True, 1.5, [], {}, None):
+        with self.subTest(frame=frame):
+          state.write_bytes(dumps(dict(packet(), frame=frame)))
+          with self.assertRaises(ValueError):
+            c.read(1_060_000_000)
+      for frame in (0, 0xffffffff):
+        state.write_bytes(dumps(dict(packet(), frame=frame)))
+        self.assertEqual(c.read(1_060_000_000)['frame'], frame)
+
   def test_finish_expiry_restores_native_and_no_override(self):
     class SM(dict):
       def all_checks(self, names):

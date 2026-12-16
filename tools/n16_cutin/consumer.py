@@ -46,6 +46,8 @@ class Consumer:
     if (
       packet.get('schema') != SCHEMA
       or packet.get('model') != N16
+      or type(packet.get('frame')) is not int
+      or not 0 <= packet['frame'] <= 0xffffffff
       or type(stamp) is not int
       or not 0 < stamp <= now_ns
       or now_ns - stamp >= AGE_NS
