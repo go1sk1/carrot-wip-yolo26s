@@ -58,6 +58,7 @@ GPU_HELPERS = {
         '7546071995e2dbc473ce35d9bde1a2e856aad3d0b53893f20b590c0bdf73522e',
     )),
     'tools/sidevision/cooperative_host.py': frozenset((
+        'e6136aba4f59c16d443de4adb12f70cd59e4ea16141ba90b0153b974c361de7f',
         '754ed23656ed8e35acd6e07fd19d7665ba70fb184b776aa8c8632e01beee6976',
         'fee82c3784efbb3497bc5b665e4081c6120a6e733a87aac413e416d5deedb6ed',
         'ecd8740efed120c4120ee202c50ce84cb778c40885281c330946a0e6fe42caca',
@@ -422,7 +423,7 @@ def shutdown(root,manager):
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('action',choices=('install','reboot','shutdown','check','auto-manager','model-reboot'))
+    parser=argparse.ArgumentParser();parser.add_argument('action',choices=('install','reboot','shutdown','check','auto-manager','model-reboot','install-springbok'))
     args=parser.parse_args()
     if os.geteuid()!=0:raise PermissionError('This fixed action needs the installed owner sudo authorization')
     def interrupted(*_):raise KeyboardInterrupt('Setup service was interrupted')
@@ -439,6 +440,9 @@ def main():
             progress=manager.Progress(ROOT,'setup')
             result=install(ROOT,source,body,files,manager,progress=progress,manager_only=args.action=='auto-manager')
             progress.finish()
+        elif args.action=='install-springbok':
+            from . import springbok
+            result=springbok.prepare(ROOT,manager,source.name)
         elif args.action=='model-reboot':
             raw=sys.stdin.buffer.readline(513)
             if len(raw)>512:raise ValueError('잘못된 재부팅 요청입니다.')
@@ -455,12 +459,15 @@ def main():
         elif args.action=='model-reboot':
             code='model_reboot_failed'
             message=str(error)[:160] if isinstance(error,ValueError) else '재부팅 요청을 확인하지 못했습니다. 두 기기 상태를 확인하세요.'
+        elif args.action=='install-springbok':
+            code='model_install_failed'
+            message=str(error)[:160] if isinstance(error,ValueError) else 'Springbok 설치에 실패했습니다. 인터넷 연결과 저장 공간을 확인하세요.'
         elif args.action=='reboot':code,message='reboot_failed','젯슨 재부팅 요청을 완료하지 못했습니다. 상태를 확인한 뒤 다시 시도하세요.'
         elif args.action=='shutdown':code,message='shutdown_failed','젯슨 종료 요청을 완료하지 못했습니다. 상태를 확인한 뒤 다시 시도하세요.'
         else:code,message='setup_failed','설정을 완료하지 못했습니다. 기존 파일을 보존했습니다. 진단 기록을 확인해 주세요.'
         if code=='comma_update_required':message='콤마의 sidevision-review도 최신으로 업데이트한 뒤 다시 누르세요. 지금은 실제 Offroad 대기 화면에서도 설정할 수 있습니다.'
         record={'state':'failed','error_code':code,'error':message,'detail':type(error).__name__+': '+str(error)[:400],'time':time.time()}
-        if manager is not None and code!='update_in_progress' and args.action!='model-reboot':
+        if manager is not None and code!='update_in_progress' and args.action not in ('model-reboot','install-springbok'):
             if args.action=='shutdown':
                 manager.durable(ROOT/'mobile-shutdown.json',{**record,'boot_id':manager.boot_id()})
             else:manager.durable(ROOT/'mobile-setup-error.json',record)

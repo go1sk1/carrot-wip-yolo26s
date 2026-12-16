@@ -9,7 +9,8 @@ import urllib.request
 import uuid
 
 from .gpu_schedule import MODE, EXTERNAL_MODE
-from .driving_models import MODELS, SCARAB, SCARAB_NAME, SCARAB_SHA256, identity
+from .driving_models import MODELS, SCARAB, SCARAB_NAME, SCARAB_SHA256, SPRINGBOK, SPRINGBOK_SHA256, identity
+from . import springbok
 
 URL = 'http://192.168.60.1:7000/api/sidevision/model'
 LIBRARY = 'http://192.168.60.1:7000/api/egpu/model'
@@ -22,7 +23,9 @@ CHOICES = (LOCAL, SCARAB, *MODELS)
 
 def choices(current):
     # Backward-compatible with a comma that has not pulled the new policy yet.
-    return CHOICES if current.get('scarab_sha256') == SCARAB_SHA256 else (LOCAL, *MODELS)
+    return tuple(key for key in CHOICES
+                 if (key != SCARAB or current.get('scarab_sha256') == SCARAB_SHA256)
+                 and (key != SPRINGBOK or current.get('springbok_sha256') == SPRINGBOK_SHA256))
 
 CHANGED = '모델 선택 또는 콤마 부팅 상태가 바뀌었습니다. 다시 확인하세요.'
 INCOMPATIBLE = '콤마와 젯슨의 주행 모델 목록이 다릅니다. 업데이트를 확인하세요.'
@@ -132,6 +135,8 @@ def save(key, expected):
             raise ValueError(CHANGED)
         if not eligible(current):
             raise ValueError(current.get('reason') or '정차 후 주행보조를 해제하세요.')
+        if key == SPRINGBOK and (key not in choices(current) or not springbok.ready()):
+            raise ValueError('젯슨뷰어에서 Springbok 설치를 먼저 완료하세요.')
         _check_library(_exchange(LIBRARY), current, key, current['selected'])
         # select_guarded on comma rechecks fresh vehicle state under the catalog lock.
         data = json.dumps({'action': 'select', 'model': key}).encode()
@@ -160,6 +165,8 @@ def pending(current, key, expected):
 
 def request_pair(manager, key, expected, started):
     """Sample comma throughout the hold. Never wait for a moving vehicle to stop."""
+    if key == SPRINGBOK and not springbok.ready():
+        raise ValueError('Springbok 설치와 젯슨 업데이트 상태를 확인하세요.')
     current = pending(request(), key, expected)
     last = time.monotonic()
     _check_library(_exchange(LIBRARY), current, key, key)

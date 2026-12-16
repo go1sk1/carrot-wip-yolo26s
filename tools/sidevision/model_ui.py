@@ -46,6 +46,7 @@ def selection(current):
             'reboot_supported': current.get('reboot_protocol') == bridge.REBOOT_PROTOCOL,
             'reboot_requested': requested,
             'models': [{'id': key, 'name': model_name(key)} for key in bridge.choices(current)],
+            'springbok_ready': bridge.SPRINGBOK in bridge.choices(current) and bridge.springbok.ready(),
             'scarab_failed': bool(current.get('scarab_error')),
             'selection_revision': bridge.revision(current), 'read_only': not writable,
             'reason': '콤마 재부팅 요청을 전달했습니다.' if requested else '' if writable else current.get('reason') or '콤마 연결과 정차·주행보조 해제 상태를 확인하세요.'}
@@ -84,6 +85,17 @@ def add_routes(app, root):
             if busy.locked():
                 raise ValueError('모델 저장 또는 재부팅을 확인하고 있습니다.')
             async with busy:
+                if (set(body) == {'action', 'model', 'expected'} and body['action'] == 'install'
+                        and body['model'] == bridge.SPRINGBOK):
+                    current = await asyncio.to_thread(bridge.request)
+                    if (not bridge.eligible(current) or current.get('reboot_requested')
+                            or bridge.revision(current) != body['expected'] or bridge.SPRINGBOK not in bridge.choices(current)):
+                        raise ValueError('정차 상태와 콤마 업데이트를 확인하세요.')
+                    await execute(root, 'install-springbok')
+                    if not bridge.springbok.ready():
+                        raise ValueError('Springbok 설치 결과를 확인하세요.')
+                    # No automatic selection: re-read the boot and ask for a separate save.
+                    return web.json_response({'ok': True, 'installed': bridge.SPRINGBOK}, headers=headers)
                 if set(body) == {'action', 'model', 'expected'} and body['action'] == 'select':
                     saved = await asyncio.to_thread(bridge.save, body['model'], body['expected'])
                     return web.json_response({'ok': True, **selection(saved)}, headers=headers)

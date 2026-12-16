@@ -13,7 +13,7 @@ Response = io.BytesIO
 
 
 def status():
-    return dict(protocol=switch.PROTOCOL,ok=True,mode=switch.MODE,selected='comma-internal',
+    return dict(springbok_sha256=switch.SPRINGBOK_SHA256,protocol=switch.PROTOCOL,ok=True,mode=switch.MODE,selected='comma-internal',
                 effective='comma-internal',read_only=True,local_running=True,
                 jetlink={'fresh':True,'auxiliary_only':True},
                 sha256='f73a9e535523d5e9acb9e642c64e33d631825dc8ba74123757d107cedd047bb5')
@@ -182,6 +182,37 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse((await reply.json())['ok'])
                 send.assert_not_called()
 
+    async def test_springbok_install_is_explicit_parked_and_never_saves(self):
+        current = dict(status(), reboot_required=False, eligible=True, vehicle_mode='offroad', boot_id='a')
+        body = dict(action='install', model='springbok', expected=switch.revision(current))
+        with patch.object(switch, 'request', return_value=current), patch.object(model_ui, 'execute') as setup, \
+             patch.object(switch.springbok, 'ready', return_value=True), patch.object(switch, '_exchange') as write:
+            for change in (dict(eligible=False), dict(boot_id='b'), dict(springbok_sha256=None),
+                           dict(springbok_sha256='0'*64), dict(reboot_requested=True)):
+                with patch.dict(current, change):
+                    response = await self.client.post('/api/driving-model', json=body, headers=self.origin)
+                    self.assertEqual(response.status, 409)
+            for change in (dict(url='https://other.invalid'), dict(model='n16'), dict(expected=None)):
+                response = await self.client.post('/api/driving-model', json={**body, **change}, headers=self.origin)
+                self.assertEqual(response.status, 409)
+            setup.assert_not_called()
+            response = await self.client.post('/api/driving-model', json=body, headers=self.origin)
+            self.assertEqual(await response.json(), {'ok':True, 'installed':'springbok'})
+            setup.assert_awaited_once_with(Path('/fixture'), 'install-springbok')
+            write.assert_not_called()
+
+    async def test_springbok_missing_assets_do_not_save_or_reboot(self):
+        current = dict(status(), eligible=True, vehicle_mode='offroad', boot_id='a')
+        with patch.object(switch, 'request', return_value=current), patch.object(switch, '_exchange') as send, \
+             patch.object(switch.springbok,'ready',return_value=False):
+            with self.assertRaisesRegex(ValueError,'Springbok'):
+                switch.save('springbok', switch.revision(current))
+            with self.assertRaisesRegex(ValueError,'Springbok'):
+                switch.request_pair(mobile_manager,'springbok', switch.revision(current),0)
+            send.assert_not_called()
+            self.assertNotIn('springbok', switch.choices(dict(current, springbok_sha256=None)))
+            self.assertIn('springbok', switch.choices(current))
+
     async def test_all_choices_share_carrot_web_save_then_require_usb_readback(self):
         current = dict(status(), reboot_required=False, eligible=True, vehicle_mode='stationary_disengaged', boot_id='boot-a')
         models = [{'id':switch.LOCAL, 'internal':True}] + [
@@ -204,7 +235,7 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
                 data = dict(ok=True, library=dict(current, read_only=False, models=models))
             return Response(json.dumps(data).encode())
 
-        with patch.object(switch.urllib.request, 'build_opener') as factory:
+        with patch.object(switch.urllib.request, 'build_opener') as factory, patch.object(switch.springbok, 'ready', return_value=True):
             factory.return_value.open.side_effect=respond
             for key in (*switch.MODELS, switch.LOCAL):
                 before = switch.revision(current)
@@ -402,3 +433,47 @@ class SaveTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 switch.save('n16', self.token)
             call.assert_not_called()
+
+
+class SpringbokInstallationTests(unittest.TestCase):
+    def test_corrupt_base_never_opens_tar_and_redirects_stay_on_https(self):
+        import tempfile
+        import urllib.request
+        sb = switch.springbok
+        with tempfile.TemporaryDirectory() as d:
+            bad = Path(d)/'base.tar.gz'
+            bad.write_bytes(b'bad')
+            with self.assertRaises(ValueError):
+                sb.compose(bad,Path(d)/'candidate')
+            self.assertFalse((Path(d)/'candidate').exists())
+        for url in ('https://hf.co.bad.invalid/model','http://us.aws.cdn.hf.co/model',
+                    'https://user@us.aws.cdn.hf.co/model','file:///tmp/file','https://127.0.0.1/'):
+            with self.assertRaises(ValueError):
+                sb._Redirects().redirect_request(urllib.request.Request(sb.MODEL_URL),None,302,'',{},url)
+
+    def test_partial_download_or_gate_rejection_preserves_installed_profiles(self):
+        import tempfile
+        from types import SimpleNamespace
+        sb = switch.springbok
+        with tempfile.TemporaryDirectory() as d, patch.object(sb,'_owned'), \
+             patch.object(sb.shutil,'disk_usage',return_value=SimpleNamespace(free=12 << 30)):
+            host = Path(d)
+            parent = host/'local-releases'
+            keep = parent/'cd210'
+            keep.mkdir(parents=True)
+            (keep/'record.json').write_text('unchanged')
+            def receive(url, item, path, check):
+                path.write_bytes(b'partial')
+                if item == sb.MODEL:
+                    raise OSError('offline')
+            with patch.object(sb,'download',side_effect=receive), patch.object(sb,'compose',return_value={}):
+                with self.assertRaisesRegex(OSError,'offline'):
+                    sb.register(host, lambda:None)
+                with self.assertRaisesRegex(RuntimeError,'moving'):
+                    sb.register(host, Mock(side_effect=RuntimeError('moving')))
+            self.assertEqual(list(parent.iterdir()), [keep])
+            self.assertEqual((keep/'record.json').read_text(),'unchanged')
+            (parent/sb.PROFILE).symlink_to(keep)
+            with self.assertRaises(ValueError), patch.object(sb,'registered',return_value=False):
+                sb.register(host, lambda: None)
+            self.assertTrue((parent/sb.PROFILE).is_symlink())

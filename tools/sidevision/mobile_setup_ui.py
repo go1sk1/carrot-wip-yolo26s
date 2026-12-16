@@ -23,7 +23,7 @@ RETRYABLE={'update_in_progress','stale_vehicle_state','vehicle_moving','accelera
 
 
 def fixed_command(root, action):
-    if Path(root) != ROOT or action not in ('install', 'reboot', 'shutdown', 'auto-manager', 'model-reboot'):
+    if Path(root) != ROOT or action not in ('install', 'reboot', 'shutdown', 'auto-manager', 'model-reboot', 'install-springbok'):
         raise ValueError('Unsupported setup request')
     source = plain(Path(__file__).absolute().parents[2])
     if source.parent != plain(ROOT/'app-updater/releases'):
@@ -55,7 +55,7 @@ async def execute(root, action, payload=None):
         return await process.wait()
     reader = asyncio.create_task(drain())
     try:
-        rc = await asyncio.wait_for(asyncio.shield(reader), 120)
+        rc = await asyncio.wait_for(asyncio.shield(reader), 1800 if action == 'install-springbok' else 120)
     except BaseException:
         # SIGTERM invokes the helper's rollback. Never kill any other process
         # or try a different privilege route if sudo refuses this action.

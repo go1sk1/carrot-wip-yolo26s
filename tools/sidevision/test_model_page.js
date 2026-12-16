@@ -25,6 +25,10 @@ const ctx={document:{getElementById:id=>{assert(elements.has(id),id);return elem
    const body=JSON.parse(options.body);posts.push(body);
    assert.equal(body.expected,model.selection_revision);
    if(reject)return{ok:false,json:async()=>({ok:false,error:'정차 필요'})};
+   if(body.action==='install'){
+    model.springbok_ready=true;
+    return {ok:true,json:async()=>({ok:true,installed:'springbok'})};
+   }
    if(body.action==='reboot')return{ok:true,json:async()=>({ok:true,reboot_requested:true})};
    Object.assign(model,{selected:body.model,selected_name:models.find(m=>m.id===body.model).name,
     selection_revision:model.selection_revision+'x',reboot_required:body.model!==model.effective});
@@ -78,6 +82,14 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id);
  model.models=[...models,{id:'scarab',name:'Scarab'}];
  await update();
  assert.equal(select.children.length,7);
+ model.models.push({id:'springbok',name:'Springbok'});
+ await update();assert.equal(select.children.length,8);
+ choose('springbok');assert.equal(save.textContent,'Springbok 설치');
+ assert.match(e('drivingModelRule').textContent,/831MB/);
+ await save.listeners.click();
+ assert.equal(posts.length,1);assert.equal(posts.pop().action,'install');
+ assert.equal(select.value,'springbok');assert.equal(save.textContent,'모델 선택 저장');
+ assert.equal(model.selected,'comma-internal');assert(apply.hidden);
  choose('scarab');
  assert.match(action.textContent,/내비게이션 경로 입력/);
  Object.assign(model,{effective:'scarab',effective_name:'Scarab',selected:'scarab',selected_name:'Scarab',selection_revision:'scarab-boot'});
@@ -140,7 +152,7 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id);
  assert.equal(posts.length,6);
  assert.deepEqual(posts[5],{action:'reboot',model:'n16',expected,confirm:'both'});
  assert.match(action.textContent,/두 기기에 재부팅을 요청/);assert(ok.disabled&&apply.disabled);
- console.log(JSON.stringify({passed:true,checks:['headers','pending','fallback','USB loss','legacy status','six legacy choices and local Scarab',
+ console.log(JSON.stringify({passed:true,checks:['headers','pending','fallback','USB loss','legacy status','legacy choices, Scarab and separate Springbok installation',
   'preserve draft','explicit save only','late poll','duplicate tap','vehicle gate','Carrot Web change',
   'rejected save','cancel pending','reconnect','no automatic reboot','older comma','cancel','update and USB locks','edited model invalidates confirmation','two-device confirmation','no retry'],real_device:false}));
 })().catch(e=>{console.error(e);process.exitCode=1});
