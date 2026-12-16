@@ -331,14 +331,12 @@ function renderGitPullStatus(status = {}) {
 async function refreshGitPullStatus(options = {}) {
   const force = options.force === true;
   const ttlMs = Number.isFinite(options.ttlMs) ? options.ttlMs : 60000;
-  if (gitPullStatusPromise) return gitPullStatusPromise;
+  if (!force && gitPullStatusPromise) return gitPullStatusPromise;
   if (!force && hasFreshPageData(gitPullStatusLoadedAt, ttlMs)) return null;
 
   const url = `/api/tools/git_status${force ? "?force=1" : ""}`;
-  if (force && !gitPullStatusLoadedAt) renderGitPullStatus({ state: "busy" });
   gitPullStatusPromise = getJson(url)
     .then((status) => {
-      if (!status?.state) throw new Error("Missing Git status");
       gitPullStatusLoadedAt = Date.now();
       renderGitPullStatus(status);
       if (typeof handleWebAutoUpdateStatus === "function") handleWebAutoUpdateStatus(status);
@@ -346,7 +344,7 @@ async function refreshGitPullStatus(options = {}) {
     })
     .catch((error) => {
       console.log("[GitStatus] check failed:", error);
-      renderGitPullStatus({ state: "error", error: error?.message });
+      renderGitPullStatus({ behind: 0 });
       return null;
     })
     .finally(() => {
@@ -364,7 +362,6 @@ function startGitPullStatusPolling() {
   }
 
   if (gitPullStatusTimer) return;
-  if (!document.hidden) refreshGitPullStatus({ force: true }).catch(() => {});
   gitPullStatusTimer = window.setInterval(() => {
     if (!document.hidden) refreshGitPullStatus({ ttlMs: 0 }).catch(() => {});
   }, GIT_PULL_STATUS_CLIENT_INTERVAL_MS);
@@ -801,6 +798,7 @@ function runUiWarmup() {
     loadCurrentCar({ resetRetry: false, ttlMs: PAGE_DATA_TTL_MS }),
     loadRecordState({ ttlMs: PAGE_DATA_TTL_MS }),
     refreshToolsMetaInfo({ silent: true, ttlMs: PAGE_DATA_TTL_MS }),
+    refreshGitPullStatus({ ttlMs: 600000 }),
     typeof updateQuickLink === "function" ? updateQuickLink({ silent: true, ttlMs: PAGE_DATA_TTL_MS }) : Promise.resolve(),
     ensureCarsLoaded(),
   ]);
@@ -816,14 +814,15 @@ function scheduleUiWarmup(delay = 140) {
   }, Math.max(0, delay));
 }
 
-if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", startGitPullStatusPolling, { once: true });
-} else {
+if (document.readyState === "complete") {
+  scheduleUiWarmup(120);
   startGitPullStatusPolling();
+} else {
+  window.addEventListener("load", () => {
+    scheduleUiWarmup(120);
+    startGitPullStatusPolling();
+  }, { once: true });
 }
-
-if (document.readyState === "complete") scheduleUiWarmup(120);
-else window.addEventListener("load", () => scheduleUiWarmup(120), { once: true });
 
 window.addEventListener("resize", requestToolsMetaTickerSync, { passive: true });
 
@@ -1116,7 +1115,7 @@ function initToolsPage() {
   renderToolsShortcuts();
   toolsProgressSet(null, { active: false });
   refreshToolsMetaInfo().catch(() => {});
-  startGitPullStatusPolling();
+  refreshGitPullStatus({ force: true }).catch(() => {});
   initToolsGroups();
   initToolsLogPanel();
   globalThis.CarrotEgpuModel?.init?.();

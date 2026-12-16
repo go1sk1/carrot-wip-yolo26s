@@ -5,7 +5,7 @@ import math
 from typing import Any
 
 
-MAX_ROUTE_POINTS = 4096
+MAX_ROUTE_POINTS = 256
 MAX_ROAD_LIMIT_KPH = 200
 ROAD_LIMIT_STEP_KPH = 10
 
@@ -66,7 +66,6 @@ class NaviRouteControl:
   remaining_distance_m: int = 0
   remaining_time_sec: int = 0
   polyline: tuple[tuple[float, float], ...] = ()
-  window: tuple[int, int, int] | None = None  # original offset, total, current index
 
 
 @dataclass(frozen=True)
@@ -91,8 +90,6 @@ class CarrotNaviControl:
   traffic: NaviTrafficControl
   off_route: bool = False
   guidance_active: bool = False
-  navigation_status_present: bool = False
-  noo_snapshot_coherent: bool = True
   road_category: int | None = None
 
 
@@ -180,33 +177,20 @@ def _route(data: Any) -> NaviRouteControl:
   points: list[tuple[float, float]] = []
   if present:
     try:
-      values = tuple(_get(item, "polyline", ()) or ())
-      if not 2 <= len(values) <= MAX_ROUTE_POINTS:
-        values = ()
+      values = tuple(_get(item, "polyline", ()) or ())[:MAX_ROUTE_POINTS]
     except Exception:
       values = ()
     for point in values:
       latitude = _float(point, "latitude", math.nan)
       longitude = _float(point, "longitude", math.nan)
-      if not (-85.05112878 <= latitude <= 85.05112878 and -180.0 <= longitude <= 180.0) or (latitude == 0 and longitude == 0):
-        points = []
-        break
-      points.append((latitude, longitude))
-  window = None
-  if points and bool(_get(item, "polylineWindowValid", False)):
-    offset, total, index = (_get(item, key) for key in ("polylineOffset", "polylineTotal", "polylineIndex"))
-    if (all(type(value) is int for value in (offset, total, index)) and
-        2 <= total <= 262144 and 0 <= offset <= index < offset + len(points) <= total):
-      window = (offset, total, index)
-    else:
-      points = []
+      if -90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0:
+        points.append((latitude, longitude))
   return NaviRouteControl(
     present=present,
     sequence=sequence,
     remaining_distance_m=max(0, _int(item, "remainingDistanceM")) if present else 0,
     remaining_time_sec=max(0, _int(item, "remainingTimeSec")) if present else 0,
     polyline=tuple(points),
-    window=window,
   )
 
 
@@ -232,24 +216,6 @@ def _traffic(data: Any) -> NaviTrafficControl:
     lamp=lamp,
     remain_sec=remain_sec,
   )
-
-
-def _noo_snapshot_coherent(data: Any, route: NaviRouteControl) -> bool:
-  if route.window is None:
-    return True  # legacy senders publish independent streams, without an atomic window contract
-  # CommaPatch54 stamps every present item of a source sample identically.
-  # Separate WebSockets can arrive in either order. Do not pair a new turn
-  # with an older route (or the reverse) while that sample is being delivered.
-  stamp = _int(_get(_get(data, 'route'), 'meta'), 'sourceTimestampMillis')
-  status = _get(data, 'navigationStatus')
-  if stamp <= 0 or not _meta(status)[0] or _int(_get(status, 'meta'), 'sourceTimestampMillis') != stamp:
-    return False
-  for name in ('guidanceCurrent', 'guidanceNext'):
-    item = _get(data, name)
-    item_stamp = _int(_get(item, 'meta'), 'sourceTimestampMillis')
-    if (_meta(item)[0] and item_stamp != stamp) or item_stamp > stamp:
-      return False
-  return True
 
 
 def parse_carrot_navi_control(data: Any) -> CarrotNaviControl | None:
@@ -314,18 +280,15 @@ def parse_carrot_navi_control(data: Any) -> CarrotNaviControl | None:
   lane_present, _ = _meta(lane)
   road_category = _int(lane, "roadCategory") if lane_present else None
 
-  route = _route(data)
   return CarrotNaviControl(
     session_id=_text(data, "sessionId"),
     vehicle=_vehicle(data),
     speed=speed,
     current=_guidance(_get(data, "guidanceCurrent"), not off_route),
     next=_guidance(_get(data, "guidanceNext"), not off_route),
-    route=route,
+    route=_route(data),
     traffic=_traffic(data),
     off_route=off_route,
     guidance_active=guidance_active,
-    navigation_status_present=status_present,
-    noo_snapshot_coherent=_noo_snapshot_coherent(data, route),
     road_category=road_category,
   )

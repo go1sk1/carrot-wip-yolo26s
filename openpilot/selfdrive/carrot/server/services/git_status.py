@@ -19,7 +19,7 @@ _lock: asyncio.Lock | None = None
 
 
 def _now() -> float:
-  return time.time()  # noqa: TID251 -- checked_at is a wall-clock timestamp in the web API
+  return time.time()
 
 
 def _lock_for_loop() -> asyncio.Lock:
@@ -43,17 +43,17 @@ def _error_state(message: str, **extra: Any) -> dict[str, Any]:
   }
 
 
-async def _git(args: list[str], timeout: float = GIT_TIMEOUT) -> tuple[int, str]:  # noqa: ASYNC109 -- run_process also stops the child group
+async def _git(args: list[str], timeout: float = GIT_TIMEOUT) -> tuple[int, str]:
   try:
     return await run_process(["git", *args], cwd=REPO_DIR, timeout=timeout)
-  except TimeoutError:
+  except asyncio.TimeoutError:
     return 124, "timeout"
   except Exception as exc:
     return 1, str(exc)
 
 
-async def _git_text(args: list[str]) -> str:
-  rc, out = await _git(args)
+async def _git_text(args: list[str], timeout: float = GIT_TIMEOUT) -> str:
+  rc, out = await _git(args, timeout=timeout)
   return out if rc == 0 else ""
 
 
@@ -110,12 +110,7 @@ async def _read_status() -> dict[str, Any]:
   fetch_out = ""
   if remote and remote_branch:
     refspec = f"+refs/heads/{remote_branch}:refs/remotes/{remote}/{remote_branch}"
-    # A few objects can include a large ONNX model. Keep the received pack
-    # instead of inflating and recompressing it during a status check.
-    fetch_rc, fetch_out = await _git([
-      "-c", "fetch.unpackLimit=1", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
-      "--no-write-fetch-head", "--no-auto-maintenance", "--", remote, refspec,
-    ], timeout=FETCH_TIMEOUT)
+    fetch_rc, fetch_out = await _git(["fetch", "--quiet", remote, refspec], timeout=FETCH_TIMEOUT)
 
   if not upstream:
     return {
@@ -161,14 +156,11 @@ async def _read_status() -> dict[str, Any]:
 
 async def get_git_status(force: bool = False) -> dict[str, Any]:
   global _cache
-  observed = _cache
-  if observed and not force and (_now() - float(observed.get("checked_at", 0))) < GIT_STATUS_TTL:
-    return dict(observed)
+  if _cache and not force and (_now() - float(_cache.get("checked_at", 0))) < GIT_STATUS_TTL:
+    return dict(_cache)
 
   async with _lock_for_loop():
-    # A concurrent refresh already checked the remote for this caller. This
-    # includes forced requests from other tabs and the periodic status task.
-    if _cache is not None and _cache is not observed:
+    if _cache and not force and (_now() - float(_cache.get("checked_at", 0))) < GIT_STATUS_TTL:
       return dict(_cache)
     try:
       with repo_lock():
@@ -176,16 +168,6 @@ async def get_git_status(force: bool = False) -> dict[str, Any]:
     except RepoBusyError:
       return {**_error_state("Build or another Git operation is running"), "state": "busy"}
     return dict(_cache)
-
-
-async def wait_for_git_status() -> None:
-  """Let a running status check finish before the tool takes its own flock.
-
-  Only status readers hold this asyncio lock. Never queue behind a build,
-  a second tool or an updater, and never unlock another owner's descriptor.
-  """
-  async with _lock_for_loop():
-    pass
 
 
 def clear_git_status_cache() -> None:

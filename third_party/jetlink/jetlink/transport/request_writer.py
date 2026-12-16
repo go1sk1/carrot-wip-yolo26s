@@ -2,39 +2,10 @@
 import ctypes
 from functools import lru_cache
 from pathlib import Path
-from typing import NamedTuple
 import shutil
 import subprocess
 import sys
 import tempfile
-import zlib
-
-from jetlink import request_chunks
-
-
-def _checksum(lib):
-  if lib.jetlink_has_crc32():
-    crc = lib.jetlink_crc32
-    crc.argtypes = (ctypes.c_char_p, ctypes.c_size_t)
-    crc.restype = ctypes.c_uint32
-    probe = bytes(range(251))
-    if crc(probe, len(probe)) == zlib.crc32(probe):
-      return lambda data: crc(data, len(data))
-  return zlib.crc32
-
-
-@lru_cache(maxsize=32)
-def _lengths(quantum, sizes):
-  if not sizes or len(sizes) > 34 or any(not 0 < size <= 32768 for size in sizes):
-    raise ValueError('bounded USB packet sizes')
-  lengths = [min(quantum, size-at) for size in sizes for at in range(0, size, quantum)]
-  return (ctypes.c_uint32 * len(lengths))(*lengths)
-
-
-class _Batch(NamedTuple):
-  data: bytes
-  sizes: tuple[int, ...]
-
 
 @lru_cache(maxsize=1)
 def library():
@@ -69,28 +40,19 @@ class Writer:
     self.lib = lib
     self.deferred = deferred
     self.quantum = quantum
-    self.checksum = _checksum(lib)
     self.context = lib.jetlink_writer_create(fd, regular, deferred, quantum)
     if not self.context:
       raise OSError(ctypes.get_errno(), 'bounded USB writer unavailable')
 
-  def prepare(self, kind, seq, parts, flags):
-    # Join once, without first copying each envelope into a temporary bytes
-    # object. Keep every boundary: partial writes must never cross envelopes.
-    pieces, sizes = [], []
-    for packet in request_chunks.packet_parts(kind, seq, parts, flags, self.checksum):
-      pieces.extend(packet)
-      sizes.append(sum(map(len, packet)))
-    return _Batch(b''.join(pieces), tuple(sizes))
-
   def send(self, packets, budget):
     if self.context is None:
       raise RuntimeError('bounded USB writer closed')
-    batch = isinstance(packets, _Batch)
-    sizes = packets.sizes if batch else tuple(map(len, packets))
-    lengths = _lengths(self.quantum, sizes)
-    data = packets.data if batch else b''.join(packets)
-    result = self.lib.jetlink_writer_send(self.context, data, len(data), lengths, len(lengths), budget)
+    if not packets or len(packets) > 34 or any(not 0 < len(p) <= 32768 for p in packets):
+      raise ValueError('bounded USB packet sizes')
+    data = b''.join(packets)
+    sizes = [min(self.quantum, len(p)-at) for p in packets for at in range(0, len(p), self.quantum)]
+    lengths = (ctypes.c_uint32 * len(sizes))(*sizes)
+    result = self.lib.jetlink_writer_send(self.context, data, len(data), lengths, len(sizes), budget)
     if result < 0:
       raise OSError(-result, 'bounded USB write failed')
 

@@ -131,39 +131,3 @@ def test_interrupted_finalization_never_marks_update_ready():
   with pytest.raises(KeyboardInterrupt):
     ns["finalize_update"]()
   assert ns["flags"] == [False]
-
-
-def test_current_paired_checkout_fetches_only_its_own_branch():
-  source = Path(__file__).parents[1] / "updated.py"
-  updater = next(n for n in ast.parse(source.read_text()).body if isinstance(n, ast.ClassDef) and n.name == "Updater")
-  methods = [n for n in updater.body if isinstance(n, ast.FunctionDef) and n.name in ("fetch_update", "check_for_update")]
-  branch, sha = "carrot-wip-hybrid", "a" * 40
-  commands, flags = [], []
-
-  def record(cmd, cwd):
-    assert cwd == "overlay"
-    commands.append(cmd)
-    if cmd == ["git", "ls-remote", "--heads", "go1sk1"]:
-      return f"{sha}\trefs/heads/{branch}\n"
-    if cmd == ["git", "rev-parse", "FETCH_HEAD"]:
-      return sha
-    assert cmd in (["git", "ls-remote", "go1sk1", "HEAD"], ["git", "fetch", "go1sk1", branch])
-    return ""
-
-  import re
-  from collections import defaultdict
-  def noop(*args):
-    return None
-
-  ns = {"OVERLAY_MERGED":"overlay", "BASEDIR":"base", "run":record, "setup_git_options":noop,
-        "update_remote":lambda cwd, target:"go1sk1", "cloudlog":SimpleNamespace(info=noop),
-        "set_consistent_flag":flags.append, "defaultdict":defaultdict, "re":re, "subprocess":subprocess}
-  exec(compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"), ns)
-  obj = SimpleNamespace(params=SimpleNamespace(put=noop, put_bool=noop), target_branch=branch,
-                        get_branch=lambda cwd:branch, get_commit_hash=lambda cwd:sha)
-  ns["check_for_update"](obj)
-  assert obj.branches[branch] == sha
-  ns["fetch_update"](obj)
-  assert ["git", "fetch", "go1sk1", branch] in commands
-  assert commands[-1] == ["git", "rev-parse", "FETCH_HEAD"]
-  assert flags == [False]

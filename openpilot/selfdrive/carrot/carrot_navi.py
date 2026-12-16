@@ -1104,8 +1104,7 @@ async def ws_control(request: web.Request) -> web.WebSocketResponse:
   )
   await ws.prepare(request)
   _track_websocket(request, ws)
-  # A new socket has no authority over the last session's cached guidance.
-  admitted = False
+  receiver.control_connected()
   print(f"[carrot_navi][WS] control connected peer={peer} app={app_version}", flush=True)
   try:
     async for message in ws:
@@ -1127,11 +1126,6 @@ async def ws_control(request: web.Request) -> web.WebSocketResponse:
             break
           manifest = receiver.negotiate(payload, app_version)
           owner.socket = ws
-          # negotiate() resets all old items under the receiver lock. Count
-          # this publisher once, even if it renegotiates on the same socket.
-          if not admitted:
-            receiver.control_connected()
-            admitted = True
           if not await _safe_send_json(ws, manifest):
             break
         else:
@@ -1146,16 +1140,8 @@ async def ws_control(request: web.Request) -> web.WebSocketResponse:
   finally:
     if owner.socket is ws:
       owner.socket = None
-    if admitted:
-      receiver.control_disconnected()
+    receiver.control_disconnected()
     _untrack_websocket(request, ws)
-    if admitted:
-      # Keep only the close status in rlog, without peer, session ID or route.
-      with suppress(Exception):
-        from openpilot.common.swaglog import cloudlog
-        error = ws.exception()
-        cloudlog.event("carrotNaviControlClosed", code=ws.close_code,
-                       exception_type=type(error).__name__ if error is not None else "")
     print(f"[carrot_navi][WS] control disconnected peer={peer} app={app_version}", flush=True)
   return ws
 

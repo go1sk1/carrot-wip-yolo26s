@@ -14,6 +14,7 @@
   },
   "md-v3": {
     "name": "MD v3",
+    "retired": true,
     "manifest_url": "https://upload.shind0.synology.me/models/comma4-big-md-v3-1365126a/manifest.json",
     "egpu": {
       "model_id": "comma-pr39087-md-v3-e86b58dc-d4c7a3fc",
@@ -23,9 +24,7 @@
       "url": "https://upload.shind0.synology.me/models/comma4-big-md-v3-1365126a/big_driving_tinygrad.pkl"
     },
     "jetson_spec": "md-v3.json",
-    "jetson_release": "md-v3-release.json",
-    "research_excluded": true,
-    "retired": true
+    "jetson_release": "md-v3-release.json"
   },
   "flip-flop": {
     "name": "Flip Flop",
@@ -65,22 +64,5 @@
     },
     "jetson_spec": "light-speed-2.json",
     "jetson_release": "light-speed-2-release.json"
-  },
-  "cd210-research": {
-    "name": "CD210 · Jetson research",
-    "manifest_url": null,
-    "egpu": null,
-    "jetson_only": true,
-    "research": true,
-    "jetson_spec": "cd210-research.json",
-    "jetson_release": "cd210-research-release.json"
-  },
-  "springbok": {
-    "name": "Springbok · openpilot 1.0",
-    "manifest_url": null,
-    "egpu": null,
-    "jetson_only": true,
-    "jetson_spec": "springbok.json",
-    "jetson_release": "springbok-release.json"
   }
 }

@@ -1,4 +1,3 @@
-import hashlib
 import io
 import json
 from pathlib import Path
@@ -80,7 +79,6 @@ def test_refresh_selects_committed_release_and_repairs_hud(base, tmp_path, monke
   assert (root / 'usr/lib/carrot-jetlink-power/power_setup.py').is_file()
   assert marker['root_start'] == 3188736
   assert (runtime/'current/SOURCE_COMMIT').read_text().strip() == commit
-  assert (runtime/'current/.bundle-sha256').read_text() == hashlib.sha256(bundle.read_bytes()).hexdigest()
   assert (runtime/'updater/boot_update.py').read_bytes() == Path(__file__).with_name('boot_update.py').read_bytes()
   assert (runtime/'updater/wifi_protocol.py').read_bytes() == Path(__file__).with_name('wifi_protocol.py').read_bytes()
   assert (runtime/'boot-update-required').read_text() == 'next-boot\n'

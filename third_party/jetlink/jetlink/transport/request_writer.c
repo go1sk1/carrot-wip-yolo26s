@@ -7,30 +7,6 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
-// IEEE CRC-32, identical to zlib.crc32. Keep non-CRC CPUs on zlib, even
-// when the build machine has the extension. No special flags for the writer.
-#if defined(__aarch64__) && defined(__AARCH64EL__)
-#include <asm/hwcap.h>
-#include <sys/auxv.h>
-#include <arm_acle.h>
-int jetlink_has_crc32(void) { return (getauxval(AT_HWCAP) & HWCAP_CRC32) != 0; }
-__attribute__((target("+crc")))
-uint32_t jetlink_crc32(const unsigned char *data, size_t size) {
-  uint32_t crc = UINT32_MAX;
-  while (size >= 8) {
-    uint64_t word;
-    memcpy(&word, data, sizeof(word));
-    crc = __crc32d(crc, word);
-    data += 8;
-    size -= 8;
-  }
-  while (size--) crc = __crc32b(crc, *data++);
-  return ~crc;
-}
-#else
-int jetlink_has_crc32(void) { return 0; }
-#endif
-
 #define DEPTH 128
 #define CHUNK 32768
 #define MAX_FRAMES 136

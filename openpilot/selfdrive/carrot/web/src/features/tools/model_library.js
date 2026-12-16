@@ -1,13 +1,9 @@
 ﻿"use strict";
 const EN = {
-  title: "Driving model", internal: "The default runs on comma. Connect Jetson to use YOLO alongside it.",
-  springbok: "Install and select Springbok in the Jetson viewer. It runs alongside YOLO on Jetson without navigation input.",
-  scarab: "Scarab runs on comma and is prepared on first boot. It has no navigation input.",
-  scarab_failed: "Scarab failed to start or run. Using the original local model for this boot.",
-  help: "Park and disengage before choosing. Reboot comma and Jetson with ignition off to apply. External models run on Jetson and may require internet for first use.",
+  title: "External driving model", internal: "Internal model: CD210 (fixed)",
+  help: "One choice for eGPU and Jetson. Choosing saves the next-boot selection. Reboot comma and Jetson while parked with ignition off and internet available. First use downloads files; Jetson also prepares its engine.",
   change: "Change model", close: "Close", pending_apply: "Apply after restart",
   current: "This boot", next: "Next boot", saved: "Saved. Reboot comma and Jetson to apply.",
-  jetson_only: "Jetson only", research: "Research model",
   noo: "NOO supported", no_noo: "NOO not supported", shared: "N16 supports navigation inputs. Flip Flop, Light speed and Light speed 2 do not.",
 
 };
@@ -26,7 +22,7 @@ async function action(kind, model) {
   }
 }
 export function renderLibrary(library, force = false) {
-  if (!library?.models?.length) return;
+  if (!library?.models) return;
   const root = document.getElementById("externalModelLibrary");
   if (!root) return;
   root.hidden = false;
@@ -53,8 +49,7 @@ export function renderLibrary(library, force = false) {
   }
   root.querySelector("strong").textContent = selected?.name || library.selected;
   const card = document.getElementById("egpuModelCard");
-  const state = library.scarab_error ? t("scarab_failed") : library.effective === "scarab" ? t("scarab")
-    : card && !card.hidden ? document.getElementById("egpuModelState").textContent : t("internal");
+  const state = card && !card.hidden ? document.getElementById("egpuModelState").textContent : t("internal");
   const amount = card && !card.hidden ? document.getElementById("egpuModelAmount").textContent : "";
   root.querySelector("p").textContent = library.reboot_required
     ? `${t("pending_apply")} · ${t("current")} ${effectiveName} · ${state}`
@@ -64,22 +59,17 @@ export function renderLibrary(library, force = false) {
   document.getElementById("modelLibraryTitle").textContent = t("title");
   document.getElementById("btnCloseModelLibrary").textContent = t("close");
   const signature = JSON.stringify([library.models, library.selected, library.effective,
-    library.effective_name, library.effective_noo, library.reboot_required, library.scarab_error, t("title")]);
+    library.effective_name, library.effective_noo, library.reboot_required, t("title")]);
   if (!force && editor.dataset.signature === signature) return;
   editor.dataset.signature = signature;
   editor.replaceChildren(text("p", t("internal")), text("p", t("help")));
   editor.append(text("p", `${t("current")} ${effectiveName} · ${t((effective?.noo ?? library.effective_noo) ? "noo" : "no_noo")}`));
-  if (library.scarab_error) editor.append(text("p", t("scarab_failed")));
-  if (library.models.some(m => m.id === "scarab")) editor.append(text("p", t("scarab")));
-  if (library.models.some(m => m.id === "springbok")) editor.append(text("p", t("springbok")));
   const label = text("label", t("next"));
   const select = document.createElement("select");
   select.setAttribute("aria-label", t("next"));
   for (const model of library.models) {
-    const scope = [model.jetson_only ? t("jetson_only") : "", model.research ? t("research") : ""].filter(Boolean);
-    const option = text("option", model.internal ? model.name : [model.name, t(model.noo ? "noo" : "no_noo"), ...scope].join(" · "));
+    const option = text("option", `${model.name} · ${t(model.noo ? "noo" : "no_noo")}`);
     option.value = model.id;
-    if (model.id === "springbok") option.disabled = true;
     select.append(option);
   }
   select.value = library.selected;
@@ -89,6 +79,6 @@ export function renderLibrary(library, force = false) {
     if (!await action("select", select.value)) renderLibrary(library, true);
     select.disabled = false;
   });
-  editor.append(label);
+  editor.append(label, text("p", t("shared")));
   if (library.reboot_required) editor.append(text("p", t("saved")));
 }

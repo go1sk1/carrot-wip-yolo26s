@@ -4,7 +4,6 @@ import numpy as np
 CAPABILITY = 'carrot_nav_u8_v1'
 FLAG = 1 << 3
 MAP_PIXELS = 256 * 256
-_ZERO_MAP = bytes(MAP_PIXELS)
 
 
 def _layout(spec):
@@ -24,10 +23,6 @@ def encode(packed, spec):
   if raw.nbytes != spec.packed_nbytes:
     raise ValueError('Invalid navigation context size')
   pixels = np.frombuffer(raw, np.float32, MAP_PIXELS, offset)
-  # A missing route clears this entire input. Test all bits of the current
-  # frame (including the sign of zero) before skipping the float round trip.
-  if not pixels.view(np.uint32).any():
-    return b''.join((raw[:offset], _ZERO_MAP, raw[offset + MAP_PIXELS * 4:])), True
   if not np.isfinite(pixels).all() or np.any(pixels < 0) or np.any(pixels > 255):
     return raw, False
   compact = pixels.astype(np.uint8)

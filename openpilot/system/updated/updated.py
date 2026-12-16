@@ -20,7 +20,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
 from openpilot.system.hardware import AGNOS, HARDWARE
 from openpilot.system.version import get_build_metadata
-from openpilot.system.updated.process import run, update_remote
+from openpilot.system.updated.process import run
 
 LOCK_FILE = os.getenv("UPDATER_LOCK_FILE", "/tmp/safe_staging_overlay.lock")
 STAGING_ROOT = os.getenv("UPDATER_STAGING_ROOT", "/data/safe_staging")
@@ -230,6 +230,7 @@ def handle_agnos_update() -> None:
       print(f"[agnos] manifest_path: {manifest_path}", flush=True)
   except OSError as e:
     print(f"[agnos] model read failed: {e}", flush=True)
+    pass
   target_slot_number = get_target_slot_number()
   flash_agnos_update(manifest_path, target_slot_number, cloudlog)
   set_offroad_alert("Offroad_NeosUpdate", False)
@@ -362,15 +363,14 @@ class Updater:
 
     excluded_branches = ('release2', 'release2-staging')
 
-    remote = update_remote(OVERLAY_MERGED, self.target_branch)
     try:
-      run(["git", "ls-remote", remote, "HEAD"], OVERLAY_MERGED)
+      run(["git", "ls-remote", "origin", "HEAD"], OVERLAY_MERGED)
       self._has_internet = True
     except subprocess.CalledProcessError:
       self._has_internet = False
 
     setup_git_options(OVERLAY_MERGED)
-    output = run(["git", "ls-remote", "--heads", remote], OVERLAY_MERGED)
+    output = run(["git", "ls-remote", "--heads"], OVERLAY_MERGED)
 
     self.branches = defaultdict(lambda: None)
     for line in output.split('\n'):
@@ -399,23 +399,16 @@ class Updater:
 
     setup_git_options(OVERLAY_MERGED)
 
-    branch = self.target_branch
-    remote = update_remote(OVERLAY_MERGED, branch)
-    if remote == "origin":
-      run(["git", "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], OVERLAY_MERGED)
+    run(["git", "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], OVERLAY_MERGED)
 
-    git_fetch_output = run(["git", "fetch", remote, branch], OVERLAY_MERGED)
-    if remote == "go1sk1":
-      fetched = run(["git", "rev-parse", "FETCH_HEAD"], OVERLAY_MERGED).strip()
-      if self.get_branch(BASEDIR) == branch and self.get_commit_hash(BASEDIR) == fetched:
-        cloudlog.info("Paired checkout is current, no staging swap needed")
-        return
+    branch = self.target_branch
+    git_fetch_output = run(["git", "fetch", "origin", branch], OVERLAY_MERGED)
     cloudlog.info("git fetch success: %s", git_fetch_output)
 
     cloudlog.info("git reset in progress")
     cmds = [
       ["git", "checkout", "--force", "--no-recurse-submodules", "-B", branch, "FETCH_HEAD"],
-      ["git", "branch", "--set-upstream-to", f"{remote}/{branch}"],
+      ["git", "branch", "--set-upstream-to", f"origin/{branch}"],
       ["git", "reset", "--hard"],
       ["git", "clean", "-xdff"],
       ["git", "submodule", "sync"],

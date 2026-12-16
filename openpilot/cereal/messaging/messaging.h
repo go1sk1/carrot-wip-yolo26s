@@ -43,7 +43,6 @@ private:
 class MessageBuilder : public capnp::MallocMessageBuilder {
 public:
   MessageBuilder() = default;
-  explicit MessageBuilder(unsigned int first_segment_words) : capnp::MallocMessageBuilder(first_segment_words) {}
 
   cereal::Event::Builder initEvent(bool valid = true) {
     cereal::Event::Builder event = initRoot<cereal::Event>();

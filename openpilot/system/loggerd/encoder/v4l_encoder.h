@@ -16,8 +16,6 @@ public:
   void encoder_open();
   void encoder_close();
   void set_idle(bool is_idle) override;
-  size_t pending_frames() const { return extras.size(); }
-  bool has_free_input() const { return !free_buf_in.empty(); }
 
 private:
   int fd;

@@ -496,8 +496,7 @@ class FfsTransport(StreamTransport):
       if self.protocol_version != 2 or self.tx_align != request_chunks.P.GADGET_TX_ALIGN:
         raise LinkError('bounded native requests require protocol-2 gadget framing')
       self._lock_protocol_version()
-      prepare = getattr(writer, 'prepare', request_chunks.packets)
-      packets = prepare(msg_type, seq, parts, flags)
+      packets = request_chunks.packets(msg_type, seq, parts, flags)
       budget = deadline - time.monotonic()
       if budget <= 0:
         raise LinkTimeout('bounded request preparation deadline exceeded')

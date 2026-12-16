@@ -13,38 +13,21 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 DIRECTORY = ROOT / 'openpilot/selfdrive/modeld/model_catalog'
-DEFAULT = 'cd210-research'
-# Keep original Carrot preferences intact across project checkout/reboot.
-PREFERENCE_FILE = 'cd210-research-selection.json'
-BOOT_SELECTION_FILE = 'cd210-research-boot-selection.json'
-HYBRID_BOOT_FILE = 'hybrid-boot-selection.json'
-DELETE_QUEUE_FILE = 'cd210-research-delete.json'
-HOST_INVENTORY_FILE = 'cd210-research-host-inventory.json'
+DEFAULT = 'n16'
 
 
 _LOCK = threading.RLock()
-_LOCK_OWNER = threading.local()
 
 
 @contextmanager
 def library_lock():
   with _LOCK:
-    # flock belongs to an open file description, not the Python thread. Opening
-    # the lock file again inside select_guarded -> select deadlocks on Linux,
-    # even though RLock permits that same thread to enter twice.
-    if getattr(_LOCK_OWNER, 'held', False):
-      yield
-      return
     storage().mkdir(parents=True, exist_ok=True)
     with (storage() / '.library.lock').open('a') as f:
       if os.name != 'nt':
         import fcntl
         fcntl.flock(f, fcntl.LOCK_EX)
-      _LOCK_OWNER.held = True
-      try:
-        yield
-      finally:
-        _LOCK_OWNER.held = False
+      yield
 
 
 def synchronized(fn):
@@ -61,7 +44,7 @@ def catalog():
 
 def available():
   """Curator-owned choices; retired metadata stays for safe cache cleanup."""
-  models = {key: entry for key, entry in catalog().items() if entry.get('retired') is not True and entry.get('research_excluded') is not True}
+  models = {key: entry for key, entry in catalog().items() if entry.get('retired') is not True}
   if DEFAULT not in models:
     raise ValueError('catalog must retain an available default model')
   return models
@@ -90,14 +73,6 @@ def atomic_json(path, value):
       f.flush()
       os.fsync(f.fileno())
     os.replace(name, path)
-    # A successful save must survive the explicit device reboot, including the
-    # directory entry created by replace().
-    if os.name != 'nt':
-      directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-      try:
-        os.fsync(directory)
-      finally:
-        os.close(directory)
   finally:
     if os.path.exists(name):
       os.unlink(name)
@@ -111,39 +86,23 @@ def boot_id():
 
 
 def preferences():
-  path = storage() / PREFERENCE_FILE
-  # Fresh CD210 lineage: never import an upstream or earlier research choice.
-  # Both namespaces remain untouched for a deliberate project rollback.
-  value = read_json(path)
+  value = read_json(storage() / 'selection.json')
   models = available()
   return {'selected': value.get('selected') if isinstance(value.get('selected'), str) and value['selected'] in models else DEFAULT}
 
 
-def hybrid_external():
-  value = read_json(storage() / HYBRID_BOOT_FILE)
-  key = value.get('selected')
-  if value.get('boot') == boot_id() and isinstance(key, str) and key in available():
-    return key
-  return None
-
-
 def effective_id():
-  # The external loader is also used by legacy tools. Override its pin only
-  # for an explicitly selected Jetson model, never with the local model ID.
-  chosen = hybrid_external()
-  if chosen:
-    return chosen
-  value = read_json(storage() / BOOT_SELECTION_FILE)
+  value = read_json(storage() / 'boot-selection.json')
   # Missing/corrupt boot state always keeps the branch's known default. Only
   # launch, before delivery/modeld/jetlinkd, may accept the pending preference.
-  return value['selected'] if value.get('boot') == boot_id() and isinstance(value.get('selected'), str) and value['selected'] in available() else DEFAULT
+  return value['selected'] if value.get('boot') == boot_id() and isinstance(value.get('selected'), str) and value['selected'] in catalog() else DEFAULT
 
 
 @synchronized
 def freeze_boot():
-  path = storage() / BOOT_SELECTION_FILE
+  path = storage() / 'boot-selection.json'
   value = read_json(path)
-  if value.get('boot') != boot_id() or not isinstance(value.get('selected'), str) or value['selected'] not in available():
+  if value.get('boot') != boot_id() or not isinstance(value.get('selected'), str) or value['selected'] not in catalog():
     value = {'boot': boot_id(), 'selected': preferences()['selected']}
     atomic_json(path, value)
   return value['selected']
@@ -159,7 +118,7 @@ def select(key):
     raise ValueError('model is not available')
   value = preferences()
   value['selected'] = key
-  atomic_json(storage() / PREFERENCE_FILE, value)
+  atomic_json(storage() / 'selection.json', value)
 
 
 def model_spec(key):

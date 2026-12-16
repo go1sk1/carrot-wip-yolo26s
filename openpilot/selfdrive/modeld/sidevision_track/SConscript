@@ -1,3 +1,0 @@
-Import('envCython')
-
-envCython.Program('_session_io_pyx.so', '_session_io_pyx.pyx')

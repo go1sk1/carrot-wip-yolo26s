@@ -260,38 +260,6 @@ def test_invalid_context_closes_reserved_slot_without_a_request():
       client.close()
 
 
-@pytest.mark.parametrize('paired', [False, True])
-@pytest.mark.parametrize('current', [False, True])
-@pytest.mark.parametrize('legacy_engine', [False, True])
-def test_hybrid_daemon_only_serves_auxiliary_transport(monkeypatch, paired, current, legacy_engine):
-  import sys
-  from types import SimpleNamespace as NS
-  from openpilot.selfdrive.modeld.jetlink import daemon
-  from openpilot.common.sidevision_split import MODE
-
-  # Old shared-input options must never start a driving model session on hybrid.
-  monkeypatch.setenv('JETLINK_RAM_INPUT', '1')
-  monkeypatch.setenv('JETLINK_DEFER_NAV', '1')
-  changes, statuses = [], []
-  params = NS(put_bool_nonblocking=lambda name, value: changes.append((name, value)))
-  attached = iter([True, False])
-  monkeypatch.setitem(sys.modules, 'openpilot.common.params', NS(Params=lambda: params))
-  monkeypatch.setattr(daemon, 'host_attached', lambda: next(attached))
-  monkeypatch.setattr(daemon, 'display_publisher', lambda *args: None)
-  monkeypatch.setattr('blink_protocol.Sender', lambda *args: NS(enabled=False, close=lambda: None))
-  monkeypatch.setattr(daemon, 'publish', lambda name, **kw: statuses.append((name, kw['telemetry'])))
-  peer = {'carrot_host': 'jetson', 'sidevision_mode': MODE if paired else None}
-  state = {'sidevision_mode': MODE if current else None, 'loaded': 'cd210' if legacy_engine else None,
-           'carrot_hud_connected': True}
-  client = NS(state=lambda: state)
-  daemon.serve_auxiliary(client, peer, None)
-  assert client.last_state is state
-  assert changes == [('ClusterHudConnected', True)]
-  expected = 'auxiliary' if paired and current and not legacy_engine else 'incompatible'
-  assert statuses == [(expected, state)]
-  assert not daemon.EXTERNAL
-
-
 @pytest.mark.parametrize('deferred', [False, True])
 @pytest.mark.parametrize('shared_enabled', [False, True])
 @pytest.mark.parametrize('projected', [False, True])

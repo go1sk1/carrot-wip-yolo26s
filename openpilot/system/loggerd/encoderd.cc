@@ -3,7 +3,6 @@
 #include "common/params.h"
 #include "system/loggerd/loggerd.h"
 #include "system/loggerd/encoder/jpeg_encoder.h"
-#include "system/loggerd/encoder/stream_pacing.h"
 
 #ifdef __TICI__
 #include "system/loggerd/encoder/v4l_encoder.h"
@@ -51,10 +50,7 @@ void encoder_thread(EncoderdState *s, const LogCameraInfo &cam_info, bool encode
   util::set_thread_name(cam_info.thread_name);
 
   std::vector<std::unique_ptr<Encoder>> encoders;
-  // Only the dedicated Carrot Vision preview may conflate. Draining a FIFO
-  // of old camera buffers makes the optional standby useless for recovery.
-  VisionIpcClient vipc_client = VisionIpcClient("camerad", cam_info.stream_type, encode_on_demand);
-  RoadStreamPacer stream_pacer;
+  VisionIpcClient vipc_client = VisionIpcClient("camerad", cam_info.stream_type, false);
   Params params;
 
   std::unique_ptr<JpegEncoder> jpeg_encoder;
@@ -115,18 +111,6 @@ void encoder_thread(EncoderdState *s, const LogCameraInfo &cam_info, bool encode
       }
       if (idle) {
         continue;
-      }
-
-      if (encode_on_demand && !prewarm_pending) {
-        size_t pending = 0;
-        bool available = true;
-#ifdef __TICI__
-        pending = encoders.front()->pending_frames();
-        available = encoders.front()->has_free_input();
-#endif
-        if (!stream_pacer.accept(extra.frame_id, extra.timestamp_eof, nanos_since_boot(), pending, available)) {
-          continue;
-        }
       }
 
       // do rotation if required

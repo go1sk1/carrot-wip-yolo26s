@@ -6,15 +6,13 @@ from dataclasses import dataclass
 from typing import Optional
 from openpilot.common.constants import CV
 from openpilot.selfdrive.carrot.deceleration_source import (
-  CURVE_SLOT_LABELS,
   deceleration_source_presentation,
   external_navigation_connected,
   format_vehicle_navi_junction,
   navigation_status_presentation,
 )
 # from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar # 아이콘에 토크 적용: 토크바 미사용
-from openpilot.selfdrive.ui.mici.onroad import blend_colors, noo_frame
-from openpilot.selfdrive.ui.onroad.sidevision_hud import SidevisionHud
+from openpilot.selfdrive.ui.mici.onroad import blend_colors
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.hardware.usbgpu import usbgpu_badge_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight
@@ -194,15 +192,12 @@ class HudRenderer(Widget):
     self._engaged: bool = False
 
     self._can_draw_top_icons = True
-    self.noo_badge_top, self.noo_badge_height, _ = noo_frame.placement(61, 91)
-    self._wheel_scale = 1.
     self._show_wheel_critical = False
 
     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
     self._font_medium: rl.Font = gui_app.font(FontWeight.MEDIUM)
     self._font_semi_bold: rl.Font = gui_app.font(FontWeight.SEMI_BOLD)
     self._font_display: rl.Font = gui_app.font(FontWeight.DISPLAY)
-    self._sidevision = SidevisionHud()
 
     self._turn_intent = TurnIntent()
     # self._torque_bar = TorqueBar() # 아이콘에 토크 적용: 토크바 미사용
@@ -315,14 +310,11 @@ class HudRenderer(Widget):
     badge_width = min(500, rect.width * .62)
     draw_indicator(rect.x + (rect.width-badge_width)/2, rect.y+rect.height*.16,
                    badge_width, self._font_display, 26 if rect.width > 1200 else 19)
-    self._sidevision.draw(ui_state.sm, rect, self._font_display, rect.x + rect.width - 24, compact=True)
 
   def _paint(self, rect: rl.Rectangle) -> None:
 
     # self._torque_bar.render(rect) # 아이콘에 토크 적용: 토크바 미사용
 
-    # Keep the badge, mode label and wheel in the same cached HUD frame.
-    self._wheel_scale = float(np.interp(abs(self._torque_filter.x), [0.5, 1.0], [1.0, 1.5]))
     # bottom-left panel (speed_bg)
     self._draw_set_speed(rect)
 
@@ -459,7 +451,7 @@ class HudRenderer(Widget):
 
     torque_val = abs(self._torque_filter.x)
     # 토크가 0.5 넘어가면 휠 아이콘을 서서히 1.5배까지 키우기
-    scale = self._wheel_scale
+    scale = float(np.interp(torque_val, [0.5, 1.0], [1.0, 1.5]))
     scaled_width = wheel_txt.width * scale
     scaled_height = wheel_txt.height * scale
 
@@ -804,22 +796,13 @@ class HudRenderer(Widget):
       mode_text = "safe"
       mode_color = rl.Color(0, 255, 0, 230)
 
-    mode_font = 25
-    mode_size = measure_text_cached(self._font_semi_bold, mode_text or "D", mode_font)
-    mode_x = panel_x + 5
-    mode_y = int(panel_y + panel_h * 0.05 - mode_size.y * 0.5 - 15)
-    if self._can_draw_top_icons:
-      # Visible lower edge of the 50 px wheel and cap, including the transparent texture padding.
-      angle = abs(float(ui_state.sm['carState'].steeringAngleDeg)) % 180
-      radius = float(np.interp(min(angle, 180 - angle), [0, 15, 30, 45], [18, 21, 23, 25]))
-      drop = radius * self._wheel_scale
-      bottom = 43 + (round(drop) if np.isfinite(drop) else 25)
-      if self._debug_speed_panel or ui_state.sm['controlsState'].activeLaneLine:
-        bottom = max(bottom, 64)
-      self.noo_badge_top, self.noo_badge_height, mode_top = noo_frame.placement(bottom, round(mode_y - rect.y))
-      mode_y = rect.y + mode_top
-
     if mode_text:
+      mode_font = 25
+      mode_size = measure_text_cached(self._font_semi_bold, mode_text, mode_font)
+
+      mode_x = panel_x + 5
+      mode_y = int(panel_y + panel_h * 0.05 - mode_size.y * 0.5 - 15)
+
       draw_text_ui_style(mode_text, mode_x, mode_y, mode_font, mode_color, font=self._font_display, border_width=1.0, shadow_offset=3.0, align="left_top", y_offset=0.0)
 
     # ----- set speed (center, smaller) -----
@@ -843,7 +826,9 @@ class HudRenderer(Widget):
       set_x = int(panel_x + panel_w * 0.76 - set_size.x * 0.5)
       set_y = int(panel_y + panel_h * 0.33 - set_size.y * 0.5)
       draw_text_ui_style(set_text, set_x, set_y, set_font, set_color, font=self._font_display, border_width=1.0, shadow_offset=3.0, align="left_top", y_offset=0.0)
-      ov_is_curve = ov.active and ov.label in CURVE_SLOT_LABELS
+      # Curve-family values (vNAVI curve/ramp, vision vturn) always occupy the right-hand curve slot so the number does
+      # not hop between the override slot and the preview slot as the deciding source changes.
+      ov_is_curve = ov.active and ov.label in ("curve", "ramp", "vturn")
       set_text = set_label_text = ""
       set_color = rl.Color(0, 255, 0, 230)
       if ov.active:
@@ -899,7 +884,7 @@ class HudRenderer(Widget):
       curve_slot = None
       if ov_is_curve:
         curve_slot = (set_text, set_label_text, set_color)
-      elif ov.label != "vturn" and 0.0 < curve_speed < 250.0:
+      elif 0.0 < curve_speed < 250.0:
         disp_curve = curve_speed if ui_state.is_metric else curve_speed * KM_TO_MILE
         curve_slot = (str(int(round(disp_curve))), "ramp" if curve_is_ramp else "curve", navi_lavender)
       if curve_slot is not None:

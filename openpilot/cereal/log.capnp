@@ -855,44 +855,6 @@ struct SelfdriveState {
   }
 }
 
-# Published at the real consumers. Delta is a target contribution, not physical-force attribution.
-struct SidevisionApplication {
-  formatVersion @0 :UInt16;
-  scope @1 :Text;
-  sessionId @2 :Text;
-  summarySessionId @3 :Text;
-  sampleMonoTime @4 :UInt64;
-  modelFrameId @5 :UInt32;
-  modelTimestampNs @6 :UInt64;
-  sourceFrameId @7 :UInt32;
-  sourceTimestampNs @8 :UInt64;
-  decisionMonoTime @9 :UInt64;
-  requested @10 :Bool;
-  requestedValue @11 :Float64;
-  valid @12 :Bool;
-  nativeValue @13 :Float64;
-  finalValue @14 :Float64;
-  deltaValue @15 :Float64;
-  applied @16 :Bool;
-  reason @17 :Text;
-  requestReason @18 :Text;
-  speedMps @19 :Float64;
-  lateralAccelerationDelta @20 :Float64;
-  sampleCount @21 :UInt64;
-  appliedSampleCount @22 :UInt64;
-  observedSeconds @23 :Float64;
-  appliedSeconds @24 :Float64;
-  peakAbsDelta @25 :Float64;
-  nativeControlActive @26 :Bool;
-  sourceHealthy @27 :Bool;
-  # Session-scoped display history. These never extend a request's validity.
-  lastAppliedMonoTime @28 :UInt64;
-  lastAppliedSourceNs @29 :UInt64;
-  lastAppliedKind @30 :Text;
-  lastCutinMonoTime @31 :UInt64;
-  lastAppliedTurnDirection @32 :Int8; # Display only, tied to the last changed lateral target.
-}
-
 struct ControlsState @0x97ff69c53601abf1 {
   longitudinalPlanMonoTime @28 :UInt64;
   lateralPlanMonoTime @50 :UInt64;
@@ -906,7 +868,6 @@ struct ControlsState @0x97ff69c53601abf1 {
   forceDecel @51 :Bool;
 
   activeLaneLine @67 : Bool;
-  sidevisionApplication @68 :SidevisionApplication;
 
   lateralControlState :union {
     pidState @53 :LateralPIDState;
@@ -1094,44 +1055,6 @@ struct ModelDataV2 {
 
   # e2e lateral planner
   action @26: Action;
-  sidevisionTrack @27 :SidevisionTrack; # Opt-in closed-track assistance; native action/plan stay intact.
-
-  struct SidevisionTrack {
-    active @0 :Bool;
-    lateralActive @1 :Bool;
-    longitudinalActive @2 :Bool;
-    curvatureDelta @3 :Float32; # 1/m; added before ordinary curvature/vehicle limits
-    accelerationLimit @4 :Float32; # m/s^2; never weakens native braking
-    sourceFrameId @5 :UInt32;
-    sourceTimestampNs @6 :UInt64; # Original comma camera clock, not Jetson receipt time
-    decisionMonoTime @7 :UInt64;
-    validUntilNs @8 :UInt64;
-    reason @9 :Text;
-    sessionId @10 :Text; # Explicit boot-bound arm epoch; empty outside an armed session.
-    lateralReason @11 :Text; # Preserve the steering decision even when a simultaneous cut-in owns reason.
-    guidanceExpiryNs @12 :UInt64; # Additional local turn/map deadline. Zero for unguided corrections.
-    steeringSpeedLimited @13 :Bool; # Unguided single stripe or physical lever turn. Recheck the speed at the consumer.
-    curveSpeedActive @14 :Bool; # Acceleration limit depends on this turn. Independent cut-ins leave it false.
-    # Frozen on arm. -1 weak, 0 original (also legacy logs), +1 strong.
-    steeringStrength @15 :Int8;
-    curveStrength @16 :Int8;
-    cutinStrength @17 :Int8;
-    standaloneLateral @18 :Bool; # Steering-only decision. Recheck native lateral authority before use.
-    driverTurnDirection @19 :Int8; # -1 left, +1 right. Zero for all other steering sources.
-    driverTurnPress @20 :UInt8; # Counter of the physical press, rechecked before use.
-    driverTurnCandidateDelta @21 :Float32; # 1/m before the checkbox and consumer limits. Telemetry only.
-    driverTurnSuppressed @22 :Bool; # Confirmed candidate withheld by the driver-turn setting.
-    driverTurnCandidateReason @23 :Text; # Boundary evidence for a confirmed candidate, including suppressed ones.
-    displayTurnDirection @24 :Int8; # Confirmed maneuver, -1 left, +1 right. Never used by control.
-    # Derived locally from continuous camera tracks, empty on older models.
-    visualEntries @25 :List(VisualEntry);
-    struct VisualEntry {
-      trackId @0 :UInt32;
-      distance @1 :Float32; # projected metres along the road
-      closingSpeed @2 :Float32; # positive m/s, conservative of range and scale
-      clipped @3 :Bool;
-    }
-  }
 
   lateralPlannerSolutionDEPRECATED @25: Deprecated.LateralPlannerSolution;
 
@@ -1359,7 +1282,6 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
   signalDetectionSuspended @64 :Bool; # fresh vNavi motorway/urban expressway classification
   signalObservationColor @65 :UInt8; # helper current evidence: 0 unknown, 1 red, 2 green, 3 mixed
   signalAssistAction @66 :UInt8; # actual helper action: 0 none, 1 departure veto, 2 preparation, 3 confirmed green transition
-  sidevisionApplication @67 :SidevisionApplication;
 
   solverExecutionTime @35 :Float32;
 
@@ -2620,7 +2542,6 @@ struct NavInstruction {
   speedLimitSign @11 :SpeedLimitSign;
 
   allManeuvers @12 :List(Maneuver);
-  carrotRouteId @13 :UInt64;  # navInstructionCarrot: matches the selected navRoute, never a receipt timestamp
 
   struct Lane {
     directions @0 :List(Direction);
@@ -2652,11 +2573,6 @@ struct NavInstruction {
 struct NavRoute {
   coordinates @0 :List(Coordinate);
   carrotRouteId @1 :UInt64;  # stable across route heartbeats; changes on source/geometry replacement
-  carrotRouteSource @2 :Text;
-  carrotRouteWindowValid @3 :Bool;
-  carrotRouteOffset @4 :UInt32;
-  carrotRouteTotal @5 :UInt32;
-  carrotRouteIndex @6 :UInt32;  # original route index; subtract offset for the local vertex
 
   struct Coordinate {
     latitude @0 :Float32;

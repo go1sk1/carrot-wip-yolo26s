@@ -5,5 +5,3 @@ envCython.Program(
   ['compact_state_pyx.pyx', 'compact_state_native.cc'],
   LIBS=envCython['LIBS'] + [cereal, 'capnp', 'kj'],
 )
-
-envCython.Program('shadow_json_pyx.so', 'shadow_json_pyx.pyx')

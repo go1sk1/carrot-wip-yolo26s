@@ -3,9 +3,6 @@ EXTERNAL_NAVI_SOURCES = frozenset((
 ))
 VEHICLE_NAVI_SOURCES = frozenset(("hda", "hda_section", "hda_bump", "hda_curve", "hda_ramp", "hda_atc", "school"))
 
-# Only navigation curves and ramps use the preview slot. Vision vturn stays next to the set speed.
-CURVE_SLOT_LABELS = ("curve", "ramp")
-
 DECELERATION_SOURCE_LABELS = {
   "cam": "cam",
   "section": "section",

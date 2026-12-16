@@ -297,7 +297,7 @@ def test_route_source_stock_navi_priority_and_map_input_handshake(monkeypatch):
   )
   sm.valid = {'carrotMan': True, 'carrotNavi': True, 'navInstructionCarrot': True, 'navRoute': True}
   sm.alive = {'carrotMan': True, 'carrotNavi': True}
-  sm.recv_time = {'navInstructionCarrot': 9.9, 'navRoute': 9.9}
+  sm.recv_time = {'navInstructionCarrot': 9.9}
 
   assert stock_navi_map_active(sm, route_id=777, tracker=None, fresh_tbt=True, enabled=True)
   assert not stock_navi_map_active(sm, route_id=777, tracker=None, fresh_tbt=True, enabled=False)
@@ -329,9 +329,6 @@ def test_route_source_stock_navi_priority_and_map_input_handshake(monkeypatch):
   client.image = np.full((SIZE, SIZE), 128, np.uint8)
   client.image_time = 9.9
   client.route_time = 777
-  # A reconnected source must identify the current route before the model can use the map.
-  assert client.update(NS(views={'nav_map': None}), sm, 10.0) == {}
-  sm['navInstructionCarrot'].carrotRouteId = sm['navRoute'].carrotRouteId
   out_zero = client.update(NS(views={'nav_map': None}), sm, 10.0)
   assert 'nav_map' in out_zero and 'navigation' in out_zero
   assert not out_zero['navigation'].any()

@@ -27,8 +27,6 @@ from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.controls.lib.steer_ratio import resolve_vehicle_model_steer_ratio
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
-from openpilot.selfdrive.modeld.sidevision_track.control import LateralAssist
-from openpilot.selfdrive.modeld.sidevision_track.runtime import clock_ns as track_clock_ns
 
 
 from openpilot.common.realtime import DT_CTRL, DT_MDL
@@ -79,7 +77,6 @@ class Controls:
     self.desired_curvature = 0.0
     self.lateral_startup = LateralStartupGate()
     self.lateral_started = False
-    self.sidevision_track = LateralAssist()
 
     # VW MEB(ID.4/ID.5)에서만 사용. infiniteCable2 LatControlCurvature 정확 복제:
     # EnableCurvatureController=1(기본 ON) 상태의 곡률 폐루프 PID + useCarSteerCurvature 보정
@@ -93,7 +90,7 @@ class Controls:
 
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
-
+    
     self.side_state = {
         "left":  {"main": {"dRel": None, "lat": None}, "sub": {"dRel": None, "lat": None}},
         "right": {"main": {"dRel": None, "lat": None}, "sub": {"dRel": None, "lat": None}},
@@ -202,7 +199,7 @@ class Controls:
       steer_actuator_delay = self.params.get_float("SteerActuatorDelay") * 0.01
       if steer_actuator_delay == 0.0:
         steer_actuator_delay = self.sm['liveDelay'].lateralDelay
-
+    
     def smooth_value(val, prev_val, tau):
       alpha = 1 - np.exp(-DT_CTRL / tau) if tau > 0 else 1
       return alpha * val + (1 - alpha) * prev_val
@@ -230,35 +227,7 @@ class Controls:
       laneless_tau = laneless_curvature_smooth_tau(CS.vEgo, target_curvature, self.desired_curvature)
       new_desired_curvature = smooth_value(target_curvature, self.desired_curvature, laneless_tau)
 
-    native_target_curvature = new_desired_curvature
-    track_now = track_clock_ns()
-    track_healthy = self.sm.all_checks(['modelV2', 'carState', 'selfdriveState'])
-    # Never engage steering here. The native, independently enabled controller must already own it.
-    if model_v2.sidevisionTrack.standaloneLateral:
-      brake_lateral = False
-      track_lat_active = self.sidevision_track.standalone_active(self.sm, CS, CC, model_v2, track_now,
-                                                                enabled=lateral_enabled, healthy=track_healthy)
-    else:
-      brake_lateral = (CS.brakePressed and CC.latActive and lateral_enabled and track_healthy
-                       and self.sidevision_track.brake_continuation(self.sm, CS, model_v2, track_now))
-      track_lat_active = CC.latActive and (self.sm['selfdriveState'].active or brake_lateral)
-    new_desired_curvature = self.sidevision_track.apply(new_desired_curvature, model_v2, CS, track_now,
-      active=track_lat_active, healthy=track_healthy, dt=DT_CTRL, brake_lateral=brake_lateral)
-    # Reuse the native clip when there is no adjustment. A descheduling
-    # during the second clip must not carry an expired correction forward.
-    native_limited_curvature, native_limited = clip_curvature(CS.vEgo, self.desired_curvature, native_target_curvature, lp.roll)
-    chosen, curvature_limited = native_limited_curvature, native_limited
-    if new_desired_curvature != native_target_curvature:
-      candidate, limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
-      finished = track_clock_ns()
-      if self.sidevision_track.finish(model_v2, track_now, finished):
-        chosen, curvature_limited = candidate, limited
-      track_now = finished
-    self.desired_curvature = chosen
-    self.sidevision_track.remember_target(model_v2, track_now, native_limited_curvature, self.desired_curvature)
-    self.sidevision_track.application.capture(model_v2, CS, track_now, before=native_limited_curvature, after=self.desired_curvature,
-      requested_active=model_v2.sidevisionTrack.lateralActive, requested_value=model_v2.sidevisionTrack.curvatureDelta,
-      active=track_lat_active, healthy=track_healthy, dt=DT_CTRL, brake_lateral=brake_lateral)
+    self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
 
     actuators.curvature = float(self.desired_curvature)
 
@@ -493,7 +462,6 @@ class Controls:
     cs.longitudinalPlanMonoTime = self.sm.logMonoTime['longitudinalPlan']
     cs.lateralPlanMonoTime = self.sm.logMonoTime['modelV2']
     cs.desiredCurvature = self.desired_curvature
-    cs.sidevisionApplication = self.sidevision_track.application.value
     cs.longControlState = self.LoC.long_control_state
     cs.upAccelCmd = float(self.LoC.pid.p)
     cs.uiAccelCmd = float(self.LoC.pid.i)

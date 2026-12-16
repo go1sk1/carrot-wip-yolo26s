@@ -71,31 +71,3 @@ def test_simultaneous_processes_choose_exactly_one_output(tmp_path):
       if process.is_alive():
         process.kill()
         process.join()
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Real fcntl ownership')
-@pytest.mark.parametrize('action', ['acquire', 'renew', 'release'])
-def test_busy_indicator_lock_never_blocks_or_transfers_permission(tmp_path, action):
-  import fcntl
-  from concurrent.futures import ThreadPoolExecutor
-
-  now = [10.]
-  owner = Owner('CANFD Kick', tmp_path, lambda: now[0])
-  peer = Owner('USB CAN', tmp_path, lambda: now[0])
-  lease = tmp_path/'indicator-owner.json'
-  if action != 'acquire':
-    assert owner.acquire(True)
-  before = lease.read_bytes() if lease.exists() else None
-  now[0] += .05
-  with ThreadPoolExecutor(max_workers=1) as pool:
-    # The old blocking path must also unwind if this assertion times out.
-    with (tmp_path/'indicator-owner.lock').open('a') as holder:
-      fcntl.flock(holder, fcntl.LOCK_EX)
-      assert pool.submit(owner.acquire, action != 'release').result(timeout=.5) is False
-      assert not owner.held
-      assert (lease.read_bytes() if lease.exists() else None) == before
-  if before:
-    assert not peer.acquire(True)
-    now[0] += GRACE
-  assert peer.acquire(True)
-  assert not owner.acquire(True)

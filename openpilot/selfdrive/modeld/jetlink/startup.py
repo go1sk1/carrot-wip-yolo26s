@@ -12,36 +12,6 @@ class RuntimeHandoff(ConnectionError):
   """The boot gate deliberately handed its transport to the selected runtime."""
 
 
-class ParkedUsbRetry:
-  """One recovery per daemon lifetime for a previously working Jetson link."""
-  DEFAULT_SECONDS = 30.
-
-  def __init__(self):
-    self.had_jetson = False
-    self.consumed = False
-    self.since = None
-
-  def begin_selection(self):
-    self.since = None
-
-  def due(self, owner, *, now, tcp_seen, parked):
-    # A Jetson can still show configuration 1 after the comma controller
-    # falls back to "default". Waiting for ENABLE alone can then last forever.
-    # Do not touch a configured owner, an NCM session or an unknown peer.
-    if not self.had_jetson or self.consumed or tcp_seen or owner._udc_state() != 'default':
-      self.since = None
-      return False
-    if self.since is None:
-      self.since = now
-    if now - self.since < self.DEFAULT_SECONDS or not parked():
-      return False
-    if owner._udc_state() != 'default':
-      self.since = None
-      return False
-    self.consumed = True
-    return True
-
-
 class ConnectionStartup:
   """Bounded handshake grace for an attachment after confirmed offroad absence."""
   def __init__(self):

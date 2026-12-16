@@ -16,7 +16,7 @@ PUBLISH_COALESCE_SECONDS = 0.05
 MEDIA_REQUEST_POLL_SECONDS = 0.25
 MAX_AHEAD_LANES = 8
 MAX_LANE_VALUES = 16
-MAX_ROUTE_POINTS = 4096
+MAX_ROUTE_POINTS = 256
 MAX_ROAD_LIMIT_KPH = 200
 ROAD_LIMIT_STEP_KPH = 10
 WEB_BOOTSTRAP_KIND = "web_render"
@@ -33,39 +33,6 @@ def _dict(value: Any) -> dict[str, Any]:
 
 def _list(value: Any) -> list[Any]:
   return value if isinstance(value, list) else []
-
-
-def _route_polyline(route: dict[str, Any]) -> list[dict[str, float]]:
-  """Keep an entire bounded source window; never truncate or join malformed points."""
-  points = route.get("polyline")
-  if not isinstance(points, list) or not 2 <= len(points) <= MAX_ROUTE_POINTS:
-    return []
-  metadata = ("polyline_offset", "polyline_total", "polyline_index")
-  if any(key in route for key in metadata):
-    if any(type(route.get(key)) is not int for key in metadata):
-      return []
-    offset, total, index = (route[key] for key in metadata)
-    if not (2 <= total <= 262144 and 0 <= offset <= index < offset + len(points) <= total):
-      return []
-  result = []
-  distinct = False
-  previous = None
-  for point in points:
-    if not isinstance(point, dict):
-      return []
-    lat, lon = point.get("lat"), point.get("lon")
-    if (type(lat) not in (int, float) or type(lon) not in (int, float) or
-        not math.isfinite(lat) or not math.isfinite(lon) or
-        abs(lat) > 85.05112878 or abs(lon) > 180 or (lat == 0 and lon == 0)):
-      return []
-    if previous is not None:
-      distinct |= (lat, lon) != previous
-      if math.hypot((lat - previous[0]) * 111320,
-                    (lon - previous[1]) * 111320 * math.cos(math.radians(lat))) > 20000:
-        return []
-    result.append({"latitude": float(lat), "longitude": float(lon)})
-    previous = (lat, lon)
-  return result if distinct else []
 
 
 def _finite(value: Any, default: float = 0.0,
@@ -207,7 +174,15 @@ def build_carrot_navi_payload(snapshot: dict[str, Any], publish_mono_ns: int | N
 
   route_record = _record(snapshot, "route")
   route = _dict(route_record.get("value")) if route_record.get("present") else {}
-  polyline = _route_polyline(route)
+  polyline = []
+  for point_value in _list(route.get("polyline"))[:MAX_ROUTE_POINTS]:
+    point = _dict(point_value)
+    if point.get("lat") is None or point.get("lon") is None:
+      continue
+    polyline.append({
+      "latitude": _finite(point.get("lat"), minimum=-90.0, maximum=90.0),
+      "longitude": _finite(point.get("lon"), minimum=-180.0, maximum=180.0),
+    })
 
   status_record = _record(snapshot, "navigation_status")
   status = _dict(status_record.get("value")) if status_record.get("present") else {}
@@ -304,10 +279,6 @@ def build_carrot_navi_payload(snapshot: dict[str, Any], publish_mono_ns: int | N
       "movedTimeSec": _integer(route.get("moved_time_sec"), minimum=0, maximum=604_800),
       "totalDistanceM": _integer(route.get("total_distance_m"), minimum=0, maximum=2_000_000),
       "polyline": polyline,
-      "polylineWindowValid": bool(polyline) and "polyline_index" in route,
-      "polylineOffset": route["polyline_offset"] if polyline and "polyline_offset" in route else 0,
-      "polylineTotal": route["polyline_total"] if polyline and "polyline_total" in route else 0,
-      "polylineIndex": route["polyline_index"] if polyline and "polyline_index" in route else 0,
     },
     "navigationStatus": {
       "meta": _meta(status_record),
@@ -337,29 +308,6 @@ def build_carrot_navi_media_payload(record: Any, session_id: str) -> dict[str, A
     "reason": _text(record.reason, 64),
     "payload": record.payload or b"",
   }
-
-
-def _partial_route_received_ns(snapshot: dict[str, Any]) -> int:
-  """Return the newest receipt only for a split fix from a windowed direct source."""
-  if not snapshot.get("connected") or not snapshot.get("session_id"):
-    return 0
-  status = _record(snapshot, "navigation_status")
-  value = _dict(status.get("value"))
-  if (not status.get("present") or value.get("source_package") not in ("com.nhn.android.nmap", "com.skt.tmap.ku")
-      or value.get("guidance_active") is not True or value.get("route_present") is not True or value.get("off_route") is not False):
-    return 0
-  route = _record(snapshot, "route")
-  line = _dict(route.get("value"))
-  if (not route.get("present") or not 2 <= len(_list(line.get("polyline"))) <= MAX_ROUTE_POINTS
-      or not all(type(line.get(k)) is int for k in ("polyline_offset", "polyline_total", "polyline_index"))):
-    return 0
-  # An absent next turn also carries this fix's timestamp. Never pair it
-  # with an older route, or retimestamp a record to make it look current.
-  records = (route, status, _record(snapshot, "guidance_current"), _record(snapshot, "guidance_next"))
-  stamp = route.get("source_timestamp_ms")
-  if not stamp or all(record.get("source_timestamp_ms") == stamp for record in records):
-    return 0
-  return max(record.get("received_mono_ns", 0) for record in records)
 
 
 class CarrotNaviCerealPublisher:
@@ -396,30 +344,9 @@ class CarrotNaviCerealPublisher:
       thread.join(timeout=1.0)
     self._thread = None
 
-  def _snapshot_for_publish(self) -> dict[str, Any]:
-    snapshot = self.receiver.cereal_snapshot()
-    received_ns = _partial_route_received_ns(snapshot)
-    if not received_ns:
-      return snapshot
-    # Independent WebSockets can straddle the first wake after an idle period.
-    # Use at most one coalescing interval from receipt, never from each wake.
-    # No locks are held while waiting. On timeout publish the actual state;
-    # the existing coherence check will reject any mixed navigation data.
-    deadline = received_ns + int(PUBLISH_COALESCE_SECONDS * 1e9)
-    session = snapshot["session_id"]
-    while not self._stop.is_set():
-      remaining = deadline - time.monotonic_ns()
-      if remaining <= 0:
-        break
-      changed = self.receiver.wait_for_state_change(remaining / 1e9)
-      snapshot = self.receiver.cereal_snapshot()
-      if not changed or snapshot.get("session_id") != session or not _partial_route_received_ns(snapshot):
-        break
-    return snapshot
-
   def publish_once(self, snapshot: dict[str, Any] | None = None) -> int:
     if snapshot is None:
-      snapshot = self._snapshot_for_publish()
+      snapshot = self.receiver.cereal_snapshot()
     message = self.messaging.new_message("carrotNavi", valid=True)
     message.carrotNavi = build_carrot_navi_payload(snapshot)
     self.pm.send("carrotNavi", message)
@@ -462,7 +389,7 @@ class CarrotNaviCerealPublisher:
       if elapsed < PUBLISH_COALESCE_SECONDS and self._stop.wait(PUBLISH_COALESCE_SECONDS - elapsed):
         return
 
-      snapshot = self._snapshot_for_publish()
+      snapshot = self.receiver.cereal_snapshot()
       media_updates = self.receiver.drain_media_updates()
       try:
         media_request_before = self._media_request

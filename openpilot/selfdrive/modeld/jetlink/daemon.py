@@ -13,8 +13,6 @@ import numpy as np
 
 from openpilot.common.jetlink_peer import classify_auto_peer, may_provision
 from openpilot.common.jetson_model import is_jetson
-from openpilot.common.big_model_catalog import hybrid_external
-from openpilot.common.sidevision_split import MODE, EXTERNAL_MODE
 from openpilot.selfdrive.modeld.jetlink import VENDOR
 from openpilot.selfdrive.modeld.jetlink.link import (SOCKET, STATUS, REQUEST, REPLY, PacketReader, send, send_parts)
 from openpilot.selfdrive.modeld.jetlink.phase import Publisher as PhasePublisher
@@ -25,7 +23,7 @@ from openpilot.selfdrive.modeld.jetlink.power import UsbInputPower
 from openpilot.selfdrive.modeld.jetlink.scheduling import UsbCompletionPriority
 from openpilot.selfdrive.modeld.jetlink.contracts import JETSON_SPEC, model_name
 from openpilot.selfdrive.modeld.jetlink.selection import ModelChanged, check_loaded
-from openpilot.selfdrive.modeld.jetlink.startup import (CAPABILITY as BOOT_UPDATE_CAPABILITY, ParkedUsbRetry, wait_for_boot_update,
+from openpilot.selfdrive.modeld.jetlink.startup import (CAPABILITY as BOOT_UPDATE_CAPABILITY, wait_for_boot_update,
                                                        RuntimeHandoff, ConnectionStartup)
 from jetlink.client import JetlinkClient
 from jetlink.transport.base import LinkError, LinkTimeout
@@ -40,7 +38,6 @@ ACTIVE_UDC = None
 SESSION_DETACHED = False
 log = logging.getLogger('carrot.jetlink')
 LAST_STATUS_EVENT = None
-EXTERNAL = False
 sys.path.insert(0, str(VENDOR.parents[1] / 'tools/jetlink'))
 from hud_protocol import Publisher, HUD_MESSAGE
 from hud_wifi import publisher as display_publisher, USB_CAPABILITY as HUD_USB_CAPABILITY
@@ -137,8 +134,7 @@ def _role_attached():
 
 def publish(status, spec=None, **extra):
   global LAST_STATUS_EVENT
-  record = dict(state=status, updated=time.monotonic(), model=model_name(spec) if spec else ('Jetson' if EXTERNAL else 'comma-internal'),
-                mode=EXTERNAL_MODE if EXTERNAL else MODE,
+  record = dict(state=status, updated=time.monotonic(), model=model_name(spec) if spec else 'App selection',
                 sha256=spec.sha256 if spec else None,
                 transport=SESSION_MODE if TRANSPORT_MODE == 'auto' else TRANSPORT_MODE,
                 configured_transport=TRANSPORT_MODE, **extra)
@@ -150,7 +146,7 @@ def publish(status, spec=None, **extra):
   event = dict(state=status, stage=preparation.get('stage'), detail=str(extra.get('error') or '')[:300],
                message=str(preparation.get('message') or '')[:300], transport=record['transport'],
                host=peer.get('carrot_host'), source_commit=peer.get('carrot_source_commit'),
-               loaded_sha256=peer.get('loaded'), requested_sha256=JETSON_SPEC.sha256 if EXTERNAL and is_jetson(peer) else record['sha256'])
+               loaded_sha256=peer.get('loaded'), requested_sha256=JETSON_SPEC.sha256 if is_jetson(peer) else record['sha256'])
   if event != LAST_STATUS_EVENT:
     from openpilot.common.swaglog import cloudlog
     # SwagLogger treats the presence of "error" as ERROR, even an empty string.
@@ -250,53 +246,6 @@ class CarrotTransport(FfsTransport):
     os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(1))
 
 
-def wait_for_companion_update(client, peer):
-  # A local-only Jetson accepts STATE even from an unpaired client. Keep
-  # NCM up for its guarded updater, otherwise a reconnect loop interrupts
-  # every parked vehicle check before the signed update can finish.
-  while host_attached():
-    client.last_state = client.state()
-    publish('incompatible', peer=peer, telemetry=client.last_state, telemetry_updated=time.monotonic())
-    time.sleep(.5)
-
-
-def serve_auxiliary(client, peer, wifi):
-  """A slow or absent auxiliary device cannot delay the local driving loop."""
-  from openpilot.common.params import Params
-  from blink_protocol import Sender as BlinkerSender
-  params = Params()
-  publisher = display_publisher(client, peer, Publisher)
-  blinker = None
-  last_state = last_status = -10.
-  connected = None
-  try:
-    blinker = BlinkerSender(client, peer)
-    while host_attached():
-      now = time.monotonic()
-      if now - last_state >= (.2 if blinker.enabled else 1.):
-        client.last_state = client.state()
-        last_state = time.monotonic()
-        current = bool(client.last_state.get('carrot_hud_connected'))
-        if current != connected:
-          params.put_bool_nonblocking('ClusterHudConnected', current)
-          connected = current
-      if now - last_status >= 1.:
-        confirmed = (peer.get('sidevision_mode') == MODE and client.last_state.get('sidevision_mode') == MODE
-                     and client.last_state.get('loaded', False) is None)
-        publish('auxiliary' if confirmed else 'incompatible', peer=peer, telemetry=client.last_state,
-                telemetry_updated=last_state, navigation_tail=getattr(publisher, 'tail_stats', {}))
-        last_status = now
-      if blinker.enabled:
-        blinker.send(client)
-      if wifi is not None:
-        wifi.send(client)
-      if peer.get(HUD_USB_CAPABILITY) is True:
-        publish_hud(client, publisher)
-      time.sleep(max(.001, .05 - (time.monotonic() - now)))
-  finally:
-    close_resources(blinker, publisher)
-
-
 def serve_local(listener, client, peer, wifi=None):
   from blink_protocol import Sender as BlinkerSender
   publisher = display_publisher(client, peer, Publisher)
@@ -321,6 +270,8 @@ def _serve_local(listener, client, peer, publisher, phase, wifi=None, blinker=No
   diagnostics = RuntimeDiagnostics('jetlinkd', cloudlog.event, peak_metric='usb_exchange_ms')
   from openpilot.selfdrive.modeld.jetlink.performance_log import PerformanceLog
   performance_log = PerformanceLog(cloudlog.event, peer, getattr(client.spec, 'sha256', None))
+  from tools.jetlink.model_library import Client as ModelLibrary  # noqa: TID251 -- shared standalone host protocol
+  library = ModelLibrary(peer)
   last_status = 0.
   last_ping = time.monotonic()
   telemetry_updated = 0.
@@ -344,6 +295,7 @@ def _serve_local(listener, client, peer, publisher, phase, wifi=None, blinker=No
     try:
       connection, _ = listener.accept()
     except TimeoutError:
+      library.idle(client, params)
       if time.monotonic() - last_ping > (.2 if blinker is not None else 2):
         client.last_state = client.state()
         check_loaded(client, client.last_state)
@@ -537,19 +489,8 @@ def _serve_local(listener, client, peer, publisher, phase, wifi=None, blinker=No
     last_ping = time.monotonic()
 
 
-def parked_for_usb_retry():
-  from openpilot.common.params import Params
-  try:
-    params = Params()
-    return params.get('IsOffroad') is True and params.get('IsOnroad') is False
-  except Exception:
-    return False
-
-
 def main():
-  global TRANSPORT_MODE, SESSION_MODE, ACTIVE_UDC, SESSION_DETACHED, EXTERNAL
-  chosen = hybrid_external()
-  EXTERNAL = chosen is not None
+  global TRANSPORT_MODE, SESSION_MODE, ACTIVE_UDC, SESSION_DETACHED
   logging.basicConfig(level=logging.INFO)
   TRANSPORT_MODE = transport_mode()
   SESSION_MODE = TRANSPORT_MODE
@@ -572,16 +513,11 @@ def main():
   lock = open('/dev/shm/carrot-jetlink.lock', 'w')
   fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
   Path(SOCKET).unlink(missing_ok=True)
-  listener = None
-  if EXTERNAL:
-    from openpilot.common.big_model_catalog import model_spec
-    if JETSON_SPEC.sha256 != model_spec(chosen)['sha256']:
-      raise RuntimeError('Jetson model pin disagrees with boot selection')
-    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(SOCKET)
-    os.chmod(SOCKET, 0o600)
-    listener.listen(1)
-    listener.settimeout(.05)
+  listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+  listener.bind(SOCKET)
+  os.chmod(SOCKET, 0o600)
+  listener.listen(1)
+  listener.settimeout(.05)
   peer = None
   owner = cable = None
   cleanup_error = None
@@ -590,13 +526,11 @@ def main():
   tcp_seen = False
   mobile_unavailable = False
   startup = ConnectionStartup()
-  parked_retry = ParkedUsbRetry()
   usb_power = UsbInputPower()
   try:
     while True:
       usb_power.step()
-      if EXTERNAL:
-        update_affinity()
+      update_affinity()
       if cleanup_error:
         publish('blocked', peer=None, error=cleanup_error)
         time.sleep(1)
@@ -605,8 +539,6 @@ def main():
         from openpilot.common.params import Params
         road_params = Params()
         startup.absent(offroad=road_params.get_bool('IsOffroad'), onroad=road_params.get_bool('IsOnroad'))
-        if parked_retry.had_jetson and not _role_attached():
-          parked_retry.had_jetson = False
         if owner is not None or cable is not None:
           cleanup_error = close_resources(cable, owner)
           owner = cable = None
@@ -624,18 +556,13 @@ def main():
         hint = {}
         if TRANSPORT_MODE in ('auto', 'ios', 'android'):
           hint['preparation'] = {'stage': 'usb-role', 'message': 'Phone must host USB; use a powered USB 3 hub or adapter'}
-        if TRANSPORT_MODE == 'auto' and parked_retry.had_jetson:
-          # The data role is still present after a UDC reset. This is a
-          # reconnect, never permission to keep using the previous session.
-          publish('connecting', peer=None, preparation={'stage': 'usb-reenumerating'})
-        else:
-          publish('waiting', peer=peer, **hint)
+        publish('waiting', peer=peer, **hint)
         time.sleep(1)
         continue
       client = None
       wifi = None
       transport = None
-      usb_priority = UsbCompletionPriority() if EXTERNAL else None
+      usb_priority = UsbCompletionPriority()
       preparing = False
       startup.begin(time.monotonic())
       try:
@@ -664,7 +591,6 @@ def main():
           arbitration = (AutoTransport(owner, cable, allow_usb=not tcp_seen,
                                        grace=AutoTransport.RETRY_GRACE if usb_probes >= limit else None)
                          if TRANSPORT_MODE == 'auto' else None)
-          parked_retry.begin_selection()
           while host_attached():
             try:
               if arbitration is not None:
@@ -681,10 +607,6 @@ def main():
             except (TimeoutError, LinkTimeout):
               message = ''
               if arbitration:
-                if parked_retry.due(owner, now=time.monotonic(), tcp_seen=tcp_seen, parked=parked_for_usb_retry):
-                  # Leave via the standard cleanup path. Failure to prove
-                  # release blocks any new owner, just as for a failed HELLO.
-                  raise LinkError('Jetson USB controller remained in default state; retrying once offroad') from None
                 message = ('NCM selected; waiting for the App to redial, without USB probing' if tcp_seen else
                            arbitration.fallback_diagnostic if usb_probes >= limit else arbitration.diagnostic)
               hint = {'preparation': {'stage': 'transport-selection', 'message': message}} if arbitration else {}
@@ -697,11 +619,8 @@ def main():
             raise ValueError('Selected iOS cable requires protocol 3')
           wire_protocol = ProtocolChoice('3')
         transport.protocol_version = wire_protocol.version
-        if EXTERNAL:
-          client = JetlinkClient(transport, name='carrot-sidevision-external:' + JETSON_SPEC.sha256, allow_output_projection=True,
-                                 allow_request_chunks=os.getenv('JETLINK_REQUEST_CHUNKS', '1') != '0')
-        else:
-          client = JetlinkClient(transport, name='carrot-sidevision-local')
+        client = JetlinkClient(transport, name='carrot-jetlink', allow_output_projection=True,
+                               allow_request_chunks=os.getenv('JETLINK_REQUEST_CHUNKS', '1') != '0')
         if TRANSPORT_MODE == 'auto' and transport is owner and usb_mode is None and not mobile_unavailable:
           usb_probes += 1
           publish('connecting', peer=None, preparation={'stage': 'usb-probe',
@@ -722,23 +641,12 @@ def main():
         speed = (Path('/sys/class/udc') / udc / 'current_speed').read_text().strip()
         validate_speed(speed, TRANSPORT_MODE, peer=peer, selected=session_mode())
         ACTIVE_UDC = udc
-        if EXTERNAL and is_jetson(peer) and peer.get('sidevision_mode') == MODE and not peer.get(BOOT_UPDATE_CAPABILITY):
-          wait_for_companion_update(client, peer)
-          continue
         if peer.get(WIFI_CAPABILITY) is True:
           wifi = WifiPublisher()
           # Provision before ensure_engine: a new host may need Internet to
           # fetch its first model. This is outside every model frame deadline.
           wifi.send(client, initial=True)
         wait_for_boot_update(client, peer, wifi, host_attached, publish)
-        if not is_jetson(peer):
-          raise LinkError('A Jetson companion is required')
-        if not EXTERNAL:
-          startup.ready_once = True
-          serve_auxiliary(client, peer, wifi)
-          continue
-        if peer.get('sidevision_mode') != EXTERNAL_MODE:
-          raise PreparationDeferred('Update Jetson for external driving models')
         publish('loading', peer=peer)
         from openpilot.common.params import Params
         params = Params()
@@ -766,7 +674,6 @@ def main():
         for frame in range(10):
           client.infer(np.zeros(spec.warped_shape, np.uint8), np.zeros(spec.packed_nelem, np.float32), frame, reset=True)
         log.info('Jetlink ready: %s', peer)
-        parked_retry.had_jetson = TRANSPORT_MODE == 'auto' and transport is owner and is_jetson(peer)
         startup.ready_once = True
         serve_local(listener, client, peer, wifi)
       except RuntimeHandoff as exc:
@@ -845,7 +752,7 @@ def legacy_usb_peer(peer):
     return False
   # The signed-update bootstrap intentionally has no inference backend/device.
   # It must reach Wi-Fi provisioning and wait_for_boot_update before model setup.
-  if peer.get('carrot_host') == 'jetson' and (peer.get(BOOT_UPDATE_CAPABILITY) is True or peer.get('sidevision_mode') in (MODE, EXTERNAL_MODE)):
+  if peer.get('carrot_host') == 'jetson' and peer.get(BOOT_UPDATE_CAPABILITY) is True:
     return True
   return (peer.get('carrot_host') in (None, 'jetson') and peer.get('backend') == 'trt'
           and isinstance(peer.get('device'), str) and 'orin' in peer['device'].lower())

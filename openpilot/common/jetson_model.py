@@ -57,15 +57,7 @@ def selected_release(path, required=False):
     return value
   local = Path(path).with_name('local_host_release.json')
   if not local.is_file():
-    # Local research releases are pinned per catalog entry, so selecting N16
-    # again cannot accidentally keep a global CD210 override.
-    try:
-      candidate = json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-      candidate = {}
-    if candidate.get('delivery') != 'local':
-      return matching_release(path, required)
-    local = Path(path)
+    return matching_release(path, required)
   value, spec = json.loads(local.read_text()), read_spec()
   if (not isinstance(value, dict) or set(value) != {'format', 'delivery', 'profile', 'model'} or
       value['format'] != 1 or value['delivery'] != 'local' or

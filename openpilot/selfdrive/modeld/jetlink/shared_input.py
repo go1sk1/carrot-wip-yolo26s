@@ -138,8 +138,7 @@ class Writer(Mapping):
   def token(self, image, packed, frame, flags, source_sof):
     if self.closed or not self.busy or image is not self.image:
       raise ValueError('shared input does not own this frame')
-    if packed is not self.packed:
-      np.copyto(self.packed, packed)
+    np.copyto(self.packed, packed)
     self.generation += 1
     return TOKEN.pack(MAGIC, self.nonce, self.generation, time.monotonic_ns(), frame, flags, source_sof)
 

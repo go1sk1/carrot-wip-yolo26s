@@ -6,9 +6,8 @@ import vm from "node:vm";
 const source = await readFile(new URL("../js/pages/navigation_map.js", import.meta.url), "utf8");
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-async function page(responses, language = "en", destinations = [{ destination: null }]) {
-  const elements = new Map(), timers = [], revoked = [], requests = [];
-  let destination;
+async function page(responses, language = "en") {
+  const elements = new Map(), timers = [], revoked = [];
   let blobs = 0;
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, {
@@ -23,11 +22,7 @@ async function page(responses, language = "en", destinations = [{ destination: n
     URL: { createObjectURL: () => `blob:${++blobs}`, revokeObjectURL: (url) => revoked.push(url) },
     setTimeout: (callback) => timers.push(callback),
     fetch: async (url) => {
-      requests.push(url);
-      if (url.endsWith("destination")) {
-        destination = destinations.shift() || destination;
-        return { ok: true, json: async () => destination };
-      }
+      if (url.endsWith("destination")) return { ok: true, json: async () => ({ destination: null }) };
       const response = responses.shift();
       if (response instanceof Error) throw response;
       assert.ok(response, "unexpected map request");
@@ -35,7 +30,7 @@ async function page(responses, language = "en", destinations = [{ destination: n
     },
   });
   await settle();
-  return { element, revoked, requests, blobs: () => blobs, next: async () => { await timers.shift()(); } };
+  return { element, revoked, blobs: () => blobs, next: async () => { await timers.shift()(); } };
 }
 
 test("keys without a route show destination instructions instead of a black image", async () => {
@@ -43,7 +38,7 @@ test("keys without a route show destination instructions instead of a black imag
   assert.equal(p.element("map").hidden, true);
   assert.equal(p.element("mapStatus").hidden, false);
   assert.match(p.element("mapStatus").textContent, /select a destination below/);
-  assert.match(p.element("mapStatus").textContent, /original route automatically/);
+  assert.match(p.element("mapStatus").textContent, /Saving keys alone/);
   assert.equal(p.blobs(), 0);
 });
 
@@ -72,22 +67,4 @@ test("network failure displays a localized connection message", async () => {
   assert.equal(p.element("map").hidden, true);
   assert.equal(p.element("mapStatus").hidden, false);
   assert.match(p.element("mapStatus").textContent, /차량과의 연결/);
-});
-
-test("phone route appears and clears automatically without a destination search", async () => {
-  const p = await page([
-    { status: 200, reason: "ready" }, { status: 200, reason: "ready" },
-    { status: 200, reason: "ready" }, { status: 200, reason: "route" },
-  ], "ko", [
-    { destination: null, route: { source: "carrot_navi", points: 4096 } },
-    { destination: null, route: { source: "carrot_navi", points: 0 } },
-  ]);
-  assert.match(p.element("current").textContent, /원본 경로 수신/);
-  assert.equal(p.element("map").hidden, false);
-  assert.match(p.element("note").textContent, /다시 검색할 필요가 없습니다/);
-  assert.match(p.element("note").textContent, /N16 Nav/);
-  await p.next(); await p.next(); await p.next();
-  assert.doesNotMatch(p.element("current").textContent, /원본 경로 수신/);
-  assert.equal(p.element("map").hidden, true);
-  assert.ok(p.requests.every((url) => !url.includes("search")));
 });

@@ -1,9 +1,0 @@
-{
-  "format": 1,
-  "delivery": "local",
-  "profile": "springbok-32768-v1",
-  "model": {
-    "sha256": "833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432",
-    "size": 766137036
-  }
-}

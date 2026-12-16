@@ -108,7 +108,6 @@ class JetlinkClient:
     # Keep exact map packing; full-block compression requires an explicit trial.
     self._allow_block_compression = allow_block_compression
     self._lz4 = False
-    self._zero_map_lz4 = False
     self.last_request_bytes = 0
     self._allow_request_chunks = allow_request_chunks
     self._allow_output_projection = allow_output_projection
@@ -240,7 +239,6 @@ class JetlinkClient:
     self._stateful_v2 = False
     self._nav_u8 = False
     self._lz4 = False
-    self._zero_map_lz4 = False
     self._deferred_map = False
     self.map_sender = None
     for layer in _transport_layers(self.t):
@@ -291,10 +289,6 @@ class JetlinkClient:
       if hasattr(type(layer), '_send_bounded_request'):
         layer.request_chunks_enabled = enabled and layer._prepare_bounded_requests()
     response['carrot_request_chunks_active'] = any(getattr(layer, 'request_chunks_enabled', False) for layer in _transport_layers(self.t))
-    # Inline empty maps can use the existing decoder without running a
-    # full image compressor. Only on the CRC-checked Jetson USB transport.
-    self._zero_map_lz4 = (self._deferred_map and response.get(LZ4_CAPABILITY) is True and
-                          enabled and response['carrot_request_chunks_active'])
     response['carrot_tx_completion_deferred'] = any(
       getattr(getattr(layer, '_request_writer', None), 'deferred', False) for layer in _transport_layers(self.t))
     response['carrot_tx_write_bytes'] = next((layer._request_writer.quantum for layer in _transport_layers(self.t)
@@ -482,9 +476,7 @@ class JetlinkClient:
       self._infer_started = time.monotonic()
       self._infer_frame_id = frame_id
       self.last_map_used = False
-      zero_map_offset = None
       if nav_metadata is not None:
-        from jetlink import packed_codec
         from jetlink.deferred_map import Sender
         if not self.deferred_map_available or version != 2:
           raise LinkError('deferred map was not negotiated')
@@ -493,10 +485,6 @@ class JetlinkClient:
         packed, map_flags = self.map_sender.prepare(packed, frame_id, reset, nav_metadata)
         flags |= map_flags
         self.last_map_used = self.map_sender.used
-        if self._zero_map_lz4 and map_flags == packed_codec.FLAG:
-          # Only the exact N16 Sender can supply an inline u8 map. References
-          # carry a separate flag and non-canonical floats are uncompressed.
-          zero_map_offset = self.map_sender.offset
       else:
         self.map_sender = None
       if nav_metadata is None and version == 2 and self._nav_u8 and 'nav_map' in self.spec.packed_shapes:
@@ -511,12 +499,6 @@ class JetlinkClient:
         if block is not None:
           flags |= LZ4_FLAG
           parts = (block,)
-      elif zero_map_offset is not None:
-        from jetlink import block_codec
-        empty = block_codec.zero_map_parts(warped, packed, zero_map_offset)
-        if empty is not None:
-          flags |= block_codec.FLAG
-          parts = empty
       self._infer_flags = flags
       self.last_request_bytes = P.INFER_REQ_SIZE + sum(memoryview(p).nbytes for p in parts)
       self.t.send(P.Msg.INFER_REQ, seq, (P.pack_infer_req(frame_id, flags), *parts),

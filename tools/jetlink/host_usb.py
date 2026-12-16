@@ -1,5 +1,5 @@
 """Keep a USB IN request pending while idle; cancel only when closing the link."""
-from ctypes import byref, c_int
+import threading
 
 from jetlink.transport.base import LinkError
 
@@ -11,15 +11,7 @@ class BulkInput:
     self.transport = transport
     self.stopped = stopped
     self.transfer = transport.handle.getTransfer()
-    # Synchronous bulkWrite on this same context can dispatch our IN callback.
-    # libusb must check the flag under its event lock, not only in Python
-    # before polling. The reader is joined before the context can be closed.
-    self.completed = c_int()
-    lib = getattr(usb1, 'libusb1', None)
-    self.context_p = getattr(transport.context, '_USBContext__context_p', None)
-    self.wait_completed = getattr(lib, 'libusb_handle_events_timeout_completed', None) if self.context_p else None
-    if self.wait_completed is not None:
-      self.poll_timeout = lib.timeval(0, 50_000)
+    self.completed = threading.Event()
     self.raw_read_limit = getattr(transport, '_read_limit', None)
     self.prefetch_remaining = 0
     self.prefetch_seq = None
@@ -51,9 +43,6 @@ class BulkInput:
       wire += -(-(P.HEADER_SIZE + C.HEADER.size + tail) // P.GADGET_TX_ALIGN) * P.GADGET_TX_ALIGN
     self.prefetch_seq, self.prefetch_remaining = msg.seq, wire
 
-  def _complete(self, transfer):
-    self.completed.value = 1
-
   def read(self, dest, timeout):
     # The consumer's queue and C4 model IPC enforce their own deadlines. An
     # idle USB poll must not cancel/repost the physical transfer every 100 ms.
@@ -62,12 +51,12 @@ class BulkInput:
     n = self.transport._clamp_read(dest)
     if not n:
       return 0
-    self.completed.value = 0
+    self.completed.clear()
     self.transfer.setBulk(self.transport.ep_in, dest[:n],
-                          callback=self._complete, timeout=0)
+                          callback=lambda transfer: self.completed.set(), timeout=0)
     self.transfer.submit()
     cancelled = False
-    while not self.completed.value:
+    while not self.completed.is_set():
       if self.stopped.is_set() and not cancelled:
         try:
           self.transfer.cancel()
@@ -75,11 +64,7 @@ class BulkInput:
           pass  # Completion may have won the race with close().
         cancelled = True
       try:
-        if self.wait_completed is not None:
-          self.usb.mayRaiseUSBError(self.wait_completed(self.context_p, byref(self.poll_timeout), byref(self.completed)))
-        elif not self.completed.value:
-          # Bound the missed wakeup on bindings without the completion API.
-          self.transport.context.handleEventsTimeout(tv=.002)
+        self.transport.context.handleEventsTimeout(tv=.05)
       except self.usb.USBErrorInterrupted:
         continue
     status = self.transfer.getStatus()

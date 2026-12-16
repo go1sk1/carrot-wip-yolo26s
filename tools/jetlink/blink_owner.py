@@ -55,10 +55,7 @@ class Owner:
     self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = self.directory/'indicator-owner.json'
     with (self.directory/'indicator-owner.lock').open('a') as lock:
-      # card and the model bridge renew here. A descheduled peer must
-      # never stop either loop. On contention the caller drops permission
-      # without writing a lease; the existing on-disk expiry still applies.
-      fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+      fcntl.flock(lock, fcntl.LOCK_EX)
       now = self.clock()
       try:
         record = json.loads(path.read_text())

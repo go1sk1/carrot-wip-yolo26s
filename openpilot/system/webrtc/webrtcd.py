@@ -38,15 +38,12 @@ def _set_carrot_vision_active(active: bool) -> None:
   if not _carrot_vision_mode or _carrot_vision_params is None:
     return
   active = bool(active)
+  if _carrot_vision_active == active:
+    return
+  _carrot_vision_active = active
   try:
-    # Offroad/manager transitions can clear this runtime Param. A cached True
-    # alone must not leave the encoder idle while a session is still present.
-    if _carrot_vision_active == active and _carrot_vision_params.get_bool(CARROT_VISION_ACTIVE_PARAM) == active:
-      return
     _carrot_vision_params.put_bool_nonblocking(CARROT_VISION_ACTIVE_PARAM, active)
-    _carrot_vision_active = active
   except Exception:
-    _carrot_vision_active = None
     cloudlog.exception("[webrtcd] failed updating %s=%s", CARROT_VISION_ACTIVE_PARAM, active)
 
 
@@ -173,23 +170,18 @@ class StreamSession:
   shared_pub_master = DynamicPubMaster([])
   FRAME_SYNC_PACKET = struct.Struct(">4sII")
   FRAME_SYNC_MAGIC = b"CVF1"
-  FRAME_SOURCE_PACKET = struct.Struct(">4sIIQ")
   FRAME_SYNC_MAX_BUFFERED_BYTES = 4096
 
   def __init__(self, sdp: str, cameras: list[str], incoming_services: list[str], outgoing_services: list[str],
                debug_mode: bool = False, client_key: str = "", carrot_state: bool = False):
     from aiortc.mediastreams import VideoStreamTrack
-    from aiortc import RTCConfiguration
     from openpilot.system.webrtc.device.video import LiveStreamVideoStreamTrack
     from teleoprtc import WebRTCAnswerBuilder
     from teleoprtc.info import parse_info_from_offer
 
     self.logger = logging.getLogger("webrtcd")
     config = parse_info_from_offer(sdp)
-    # Carrot Vision peers connect over local USB/Wi-Fi. Default public STUN
-    # gathering takes five seconds without Internet, racing the HTTP proxy and
-    # abandoning otherwise usable local camera sessions.
-    builder = WebRTCAnswerBuilder(sdp, configuration=RTCConfiguration(iceServers=[])) if _carrot_vision_mode else WebRTCAnswerBuilder(sdp)
+    builder = WebRTCAnswerBuilder(sdp)
 
     self._video_tracks = []
     self.carrot_state = _carrot_vision_mode and bool(carrot_state)
@@ -212,7 +204,7 @@ class StreamSession:
     self.identifier = str(uuid.uuid4())
     self.client_key = client_key
     self.stream = builder.stream()
-    self.stream.session_identifier = self.identifier
+    setattr(self.stream, "session_identifier", self.identifier)
 
     self.incoming_bridge: CerealIncomingMessageProxy | None = None
     self.incoming_bridge_services = incoming_services
@@ -262,7 +254,7 @@ class StreamSession:
         _sync_carrot_vision_active(self.stream_dict)
     except Exception:
       self.logger.exception("Failed removing session from streams in stop()")
-
+    
 
   async def get_answer(self):
     webrtcd_log("info", "Stream session (%s) building answer", self.identifier)
@@ -282,7 +274,7 @@ class StreamSession:
       if sender is not None and hasattr(track, "bind_frame_sync"):
         track.bind_frame_sync(sender, self._send_frame_sync)
 
-  def _send_frame_sync(self, frame_id: int, rtp_timestamp: int, timestamp_eof_ns: int | None = None) -> None:
+  def _send_frame_sync(self, frame_id: int, rtp_timestamp: int) -> None:
     if not self.stream.has_messaging_channel():
       return
     channel = self.stream.get_messaging_channel()
@@ -293,13 +285,6 @@ class StreamSession:
       int(frame_id) & 0xFFFFFFFF,
       int(rtp_timestamp) & 0xFFFFFFFF,
     ))
-    # Keep CVF1 for existing viewers. The paired observer needs the exact
-    # camera timestamp, not the roadCameraState display stream throttled to 4 Hz.
-    # The native ingress independently verifies both against its own camera/model.
-    if type(timestamp_eof_ns) is int and 0 < timestamp_eof_ns < 2**64:
-      channel.send(self.FRAME_SOURCE_PACKET.pack(
-        b"CVF2", int(frame_id) & 0xFFFFFFFF, int(rtp_timestamp) & 0xFFFFFFFF, timestamp_eof_ns,
-      ))
 
   async def message_handler(self, message: bytes):
     assert self.incoming_bridge is not None
@@ -341,7 +326,7 @@ class StreamSession:
           _sync_carrot_vision_active(self.stream_dict)
       except Exception:
         self.logger.exception("Failed removing session from streams")
-
+      
   async def post_run_cleanup(self):
     await self.stream.stop()
     if self.outgoing_bridge is not None:
@@ -518,7 +503,7 @@ def webrtcd_thread(host: str, port: int, debug: bool):
 
   app = web.Application(middlewares=[cors_middleware])
 
-  app['streams'] = {}
+  app['streams'] = dict()
   app['stream_lock'] = asyncio.Lock()
   app['debug'] = debug
   app.on_shutdown.append(on_shutdown)
@@ -526,7 +511,7 @@ def webrtcd_thread(host: str, port: int, debug: bool):
   app.router.add_post("/notify", post_notify)
   app.router.add_get("/schema", get_schema)
   app.router.add_route('OPTIONS', '/{tail:.*}', handle_cors_preflight)
-
+  
   web.run_app(app, host=host, port=port)
 
 
