@@ -171,7 +171,7 @@ class JoiningModel:
     if now >= self.next_status:
       self.ready = state().get('state') == 'ready'
       record = {'active': self.active, 'ready': self.ready, 'model': model_name(self.spec), 'sha256': self.spec.sha256,
-                'nav_model': 'nav_map' in self.spec.input_shapes,
+                'nav_model': bool(getattr(self.client, 'jetson', False)) and 'nav_map' in self.spec.input_shapes,
                 'error': self.error, 'updated': now, 'warp_preparing': self.preparation is not None,
                 'execution': {'cpu_overlap': os.getenv('JETLINK_CPU_OVERLAP', '1') != '0',
                               'shared_input': getattr(self.client, 'shared', None) is not None,

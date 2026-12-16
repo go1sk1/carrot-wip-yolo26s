@@ -146,6 +146,9 @@ class Client:
       self.sock.connect(path)
       hello = json.loads(receive(self.sock, time.monotonic() + timeout))
       self.spec = validate_model_spec(ModelSpec.from_dict(hello['spec']))
+      # Tie navigation permission to this inference socket, never a cached UI label.
+      peer = hello.get('peer')
+      self.jetson = isinstance(peer, dict) and peer.get('carrot_host') == 'jetson' and peer.get('backend') == 'trt'
       self.project_output = (os.getenv('JETLINK_COMPACT_REPLY', '1') != '0' and
                              not os.getenv('SEND_RAW_PRED') and projection.eligible(self.spec) and
                              projection.matches(hello.get(projection.IPC_CAPABILITY)))

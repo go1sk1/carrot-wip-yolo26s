@@ -166,6 +166,7 @@ def test_model_status_publishes_nav_demand_and_releases_it_on_fallback(monkeypat
   m.spec = SPEC
   m.phase_enabled = False
   m.active = True
+  m.client = NS(jetson=True, spec=SPEC)
   path = tmp_path / 'status.json'
   monkeypatch.setattr(model, 'MODEL_STATUS', path)
   monkeypatch.setattr(model, 'state', lambda: {'state': 'ready'})
@@ -176,6 +177,10 @@ def test_model_status_publishes_nav_demand_and_releases_it_on_fallback(monkeypat
   sm = SM.fromkeys(SM.valid, NS())
   m.update(sm, NS(timestamp_sof=0))
   assert jetlink_map_demand(path)
+  m.client.jetson, m.next_status = False, 0
+  m.update(sm, NS(timestamp_sof=0))
+  assert not jetlink_map_demand(path)
+  m.client.jetson = True
   m.active, m.next_status = False, 0
   m.update(sm, NS(timestamp_sof=0))
   assert not jetlink_map_demand(path)
