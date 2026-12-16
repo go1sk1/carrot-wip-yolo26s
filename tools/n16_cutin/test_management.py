@@ -25,6 +25,24 @@ def release(sha='a' * 40):
 
 
 class ManagementTest(unittest.TestCase):
+  def test_restart_waits_for_a_new_receiver_connection_but_rejects_onroad(self):
+    now = [10.0]
+
+    def sleep(seconds):
+      now[0] += seconds
+
+    response = NS(read=lambda maximum: b'{"engine_running":true}')
+    with patch.object(update.subprocess, 'run'), patch.object(update.time, 'monotonic', side_effect=lambda: now[0]), patch.object(
+      update.time, 'sleep', side_effect=sleep
+    ), patch.object(update, 'parking_state', side_effect=[None, True]), patch.object(
+      update, 'read', return_value={'engine_ready': True, 'updated': 10.1}
+    ), patch.object(update.urllib.request, 'urlopen', return_value=response):
+      update.restart_release(Path('/verified-release'))
+      self.assertGreater(now[0], 10.0)
+    with patch.object(update.subprocess, 'run'), patch.object(update, 'parking_state', return_value=False):
+      with self.assertRaises(ValueError):
+        update.restart_release(Path('/verified-release'))
+
   def test_in_image_braking_notice_requires_recent_negative_controller_output(self):
     link = {'updated': time.monotonic(), 'connected': True, 'control_enabled': True, 'session': 'a' * 32,
             'application': {'supported': True, 'applied': True, 'long_active': True, 'beforeAcceleration': .1,

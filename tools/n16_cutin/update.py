@@ -64,10 +64,16 @@ def validate(value, complete=True):
   return value
 
 
-def parked(root=Path('/run/n16-cutin'), clock=time.monotonic):
+def parking_state(root=Path('/run/n16-cutin'), clock=time.monotonic):
   value = read(root / 'link.json', {})
   stamp = value.get('updated')
-  if not (value.get('connected') is True and value.get('parked') is True and type(stamp) in (int, float) and 0 <= clock() - stamp < 0.3):
+  if not (value.get('connected') is True and type(stamp) in (int, float) and 0 <= clock() - stamp < 0.3):
+    return None
+  return value.get('parked') is True
+
+
+def parked(root=Path('/run/n16-cutin'), clock=time.monotonic):
+  if parking_state(root, clock) is not True:
     raise ValueError('시동을 끄고 콤마 연결을 확인해 주세요')
 
 
@@ -172,12 +178,20 @@ def restart_release(directory):
   subprocess.run(['sudo', '-n', 'systemctl', 'restart', *units], check=True, timeout=35)
   began = time.monotonic()
   while time.monotonic() - began < 12:
-    parked()
+    state = parking_state()
+    if state is False:
+      raise ValueError('Vehicle left the confirmed parked state')
+    if state is None:
+      time.sleep(0.05)
+      continue
     state = read(Path('/run/n16-cutin/status.json'), {})
     if state.get('engine_ready') is True and state.get('updated', 0) >= began:
-      response = json.loads(urllib.request.urlopen('http://127.0.0.1:8787/api/n16-cutin/status', timeout=2).read(65536))
-      if response.get('engine_running') is True:
-        return
+      try:
+        response = json.loads(urllib.request.urlopen('http://127.0.0.1:8787/api/n16-cutin/status', timeout=2).read(65536))
+        if response.get('engine_running') is True:
+          return
+      except (OSError, ValueError):
+        pass
     time.sleep(0.1)
   raise RuntimeError('New detector did not become ready')
 
