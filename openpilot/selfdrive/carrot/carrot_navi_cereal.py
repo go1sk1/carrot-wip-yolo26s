@@ -339,6 +339,29 @@ def build_carrot_navi_media_payload(record: Any, session_id: str) -> dict[str, A
   }
 
 
+def _partial_route_received_ns(snapshot: dict[str, Any]) -> int:
+  """Return the newest receipt only for a split fix from a windowed direct source."""
+  if not snapshot.get("connected") or not snapshot.get("session_id"):
+    return 0
+  status = _record(snapshot, "navigation_status")
+  value = _dict(status.get("value"))
+  if (not status.get("present") or value.get("source_package") not in ("com.nhn.android.nmap", "com.skt.tmap.ku")
+      or value.get("guidance_active") is not True or value.get("route_present") is not True or value.get("off_route") is not False):
+    return 0
+  route = _record(snapshot, "route")
+  line = _dict(route.get("value"))
+  if (not route.get("present") or not 2 <= len(_list(line.get("polyline"))) <= MAX_ROUTE_POINTS
+      or not all(type(line.get(k)) is int for k in ("polyline_offset", "polyline_total", "polyline_index"))):
+    return 0
+  # An absent next turn also carries this fix's timestamp. Never pair it
+  # with an older route, or retimestamp a record to make it look current.
+  records = (route, status, _record(snapshot, "guidance_current"), _record(snapshot, "guidance_next"))
+  stamp = route.get("source_timestamp_ms")
+  if not stamp or all(record.get("source_timestamp_ms") == stamp for record in records):
+    return 0
+  return max(record.get("received_mono_ns", 0) for record in records)
+
+
 class CarrotNaviCerealPublisher:
   def __init__(self, receiver: CarrotNaviReceiver, messaging_module: Any | None = None,
                params: Any | None = None) -> None:
@@ -373,9 +396,30 @@ class CarrotNaviCerealPublisher:
       thread.join(timeout=1.0)
     self._thread = None
 
+  def _snapshot_for_publish(self) -> dict[str, Any]:
+    snapshot = self.receiver.cereal_snapshot()
+    received_ns = _partial_route_received_ns(snapshot)
+    if not received_ns:
+      return snapshot
+    # Independent WebSockets can straddle the first wake after an idle period.
+    # Use at most one coalescing interval from receipt, never from each wake.
+    # No locks are held while waiting. On timeout publish the actual state;
+    # the existing coherence check will reject any mixed navigation data.
+    deadline = received_ns + int(PUBLISH_COALESCE_SECONDS * 1e9)
+    session = snapshot["session_id"]
+    while not self._stop.is_set():
+      remaining = deadline - time.monotonic_ns()
+      if remaining <= 0:
+        break
+      changed = self.receiver.wait_for_state_change(remaining / 1e9)
+      snapshot = self.receiver.cereal_snapshot()
+      if not changed or snapshot.get("session_id") != session or not _partial_route_received_ns(snapshot):
+        break
+    return snapshot
+
   def publish_once(self, snapshot: dict[str, Any] | None = None) -> int:
     if snapshot is None:
-      snapshot = self.receiver.cereal_snapshot()
+      snapshot = self._snapshot_for_publish()
     message = self.messaging.new_message("carrotNavi", valid=True)
     message.carrotNavi = build_carrot_navi_payload(snapshot)
     self.pm.send("carrotNavi", message)
@@ -418,7 +462,7 @@ class CarrotNaviCerealPublisher:
       if elapsed < PUBLISH_COALESCE_SECONDS and self._stop.wait(PUBLISH_COALESCE_SECONDS - elapsed):
         return
 
-      snapshot = self.receiver.cereal_snapshot()
+      snapshot = self._snapshot_for_publish()
       media_updates = self.receiver.drain_media_updates()
       try:
         media_request_before = self._media_request
