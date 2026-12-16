@@ -55,6 +55,10 @@ class WireTest(unittest.TestCase):
     self.assertNotIn('After=carrot-protected-storage.service carrot-jetlink.service', startup)
     self.assertIn('After=carrot-protected-storage.service carrot-jetlink-performance.service', startup)
     self.assertIn('--startup-before-host', startup)
+    self.assertEqual(
+      next(line for line in normal.splitlines() if line.startswith('ExecStart=')),
+      next(line for line in startup.splitlines() if line.startswith('ExecStart=')),
+    )
     with tempfile.TemporaryDirectory() as t:
       root = Path(t)
       link = root / 'link.json'

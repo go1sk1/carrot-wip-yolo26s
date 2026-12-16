@@ -286,6 +286,9 @@ def capture_loop(relay, stop):
 def serve(relay, stop, port=7018):
   class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+    # Headers and the small result acknowledgement are separate writes.
+    # Waiting for a delayed ACK here needlessly blocks the next camera poll.
+    disable_nagle_algorithm = True
 
     def log_message(self, *_):
       pass

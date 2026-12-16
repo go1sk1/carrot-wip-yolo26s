@@ -105,8 +105,10 @@ ReadWritePaths=/run/n16-cutin
         'After=carrot-protected-storage.service carrot-jetlink.service',
         'After=carrot-protected-storage.service carrot-jetlink-performance.service',
       )
-    command = f'{python} -B -m tools.n16_cutin.observe --engine {DATA}/models/cutin-384x256.plan --camera wide --input /run/n16-cutin/input.packet' + (
-      ' --startup-before-host' if startup else ''
+    common += 'Environment=N16_CUTIN_STARTUP=' + ('--startup-before-host' if startup else '') + '\n'
+    command = (
+      f'{python} -B -m tools.n16_cutin.observe --engine {DATA}/models/cutin-384x256.plan'
+      + ' --camera wide --input /run/n16-cutin/input.packet $N16_CUTIN_STARTUP'
     )
     return (
       common
