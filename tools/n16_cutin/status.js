@@ -25,6 +25,7 @@
   let lastGood = 0, count = null, at = 0, fps = null;
   const number = value => typeof value === 'number' && Number.isFinite(value);
   let webConnected = false;
+  let sourceUpdate = null;
   let disks = {};
   function decorateControls(value) {
     if (!webConnected) {
@@ -59,6 +60,11 @@
     set('loopHelp','기존 저장 자료와 USB 백업 기능을 보존합니다. 새 감지기는 최신 영상만 메모리에 보관하며 이전 순환 녹화를 자동으로 시작하지 않습니다.');
     set('perceptionUpdateDetail','YOLO26s FP16 · 새 감지기 소스 업데이트 · 학습 가중치는 별도 검증 후 적용');
     set('maintenanceRule','콤마 연결과 시동 꺼짐을 3초간 확인한 뒤 감지기·뷰어 연결 프로그램만 갱신합니다.');
+    set('trackStatus',value.control_enabled?'끼어들기 감속 사용 · 크루즈 활성 상태에서만 제어':'끼어들기 감지·표시 · 추가 감속 꺼짐');
+    if(sourceUpdate?.n16_component) {
+      set('updateTitle',sourceUpdate.updating?'YOLO26s 연결 프로그램 업데이트 중':sourceUpdate.available?'새 연결 프로그램이 있습니다':'YOLO26s 연결 프로그램');
+      set('updateDetail','보존 뷰어 0.1.19 · 감지기 '+(sourceUpdate.native_installed||'확인 중')+' · '+(sourceUpdate.check?.error||'기기 설치·연결 상태 확인됨'));
+    }
     const repair=document.getElementById('repairManager');
     if(repair)repair.hidden=true;
     const v=value.application?.vehicle;
@@ -149,5 +155,13 @@
       setTimeout(poll, 250);
     }
   }
+  async function pollUpdate() {
+    try {
+      const response=await fetch('/api/update',{cache:'no-store',signal:AbortSignal.timeout(1500)});
+      if(response.ok)sourceUpdate=await response.json();
+    } catch {}
+    setTimeout(pollUpdate,3000);
+  }
+  pollUpdate();
   poll();
 })();
