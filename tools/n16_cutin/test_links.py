@@ -8,7 +8,7 @@ import threading
 import time
 from types import SimpleNamespace as NS
 import unittest  # noqa: TID251  Also runnable in the stock Jetlink Python environment.
-from unittest.mock import patch  # noqa: TID251  Standard-library on-device harness.
+from unittest.mock import Mock, patch  # noqa: TID251  Standard-library on-device harness.
 
 from .comma import Relay, serve
 from .consumer import Consumer
@@ -18,6 +18,7 @@ from .wire import N16, SCHEMA, Receipt, dumps, entries, mac, verify
 from . import viewer
 from .feedback import Feedback
 from . import network
+from . import bootstrap, observe
 
 KEY = b'x' * 32
 SESSION = 'a' * 32
@@ -46,6 +47,35 @@ def car(**values):
 
 
 class WireTest(unittest.TestCase):
+  def test_startup_warm_and_restart_have_separate_conditions(self):
+    normal = bootstrap.unit('observer')
+    startup = bootstrap.unit('observer', startup=True)
+    self.assertIn('After=carrot-protected-storage.service carrot-jetlink.service', normal)
+    self.assertNotIn('--startup-before-host', normal)
+    self.assertNotIn('After=carrot-protected-storage.service carrot-jetlink.service', startup)
+    self.assertIn('After=carrot-protected-storage.service carrot-jetlink-performance.service', startup)
+    self.assertIn('--startup-before-host', startup)
+    with tempfile.TemporaryDirectory() as t:
+      root = Path(t)
+      link = root / 'link.json'
+      link.write_bytes(dumps({'connected': True, 'parked': True, 'updated': time.monotonic()}))
+      with patch.object(observe, 'STATUS', root / 'status.json'):
+        self.assertIsNotNone(observe.parked_stamp(root / 'input.packet'))
+        link.write_bytes(dumps({'connected': True, 'parked': False, 'updated': time.monotonic()}))
+        self.assertIsNone(observe.parked_stamp(root / 'input.packet'))
+        link.write_bytes(dumps({'connected': True, 'parked': True, 'updated': time.monotonic() - 1}))
+        self.assertIsNone(observe.parked_stamp(root / 'input.packet'))
+
+  def test_unavailable_thermal_zone_does_not_abort_cold_start(self):
+    unavailable = Mock()
+    unavailable.read_text.side_effect = TypeError('temporary empty sysfs read')
+    cpu = Mock()
+    cpu.read_text.return_value = '45000'
+    with patch.object(observe.Path, 'read_text', return_value='MemAvailable: 3000000 kB'), patch.object(
+      observe.Path, 'glob', return_value=[unavailable, cpu]
+    ):
+      observe.boot_resources()
+
   def test_preview_measures_return_time_without_issuing_brake_authority(self):
     with tempfile.TemporaryDirectory() as t:
       root = Path(t)

@@ -8,6 +8,7 @@ from collections import Counter, deque
 import json
 import os
 from pathlib import Path
+import subprocess
 import time
 
 from .build_engine import N16, idle
@@ -81,24 +82,69 @@ def preview_infer(frame, received, data, detector):
   }
 
 
-def warm(path):
+def host_inactive():
+  try:
+    value = subprocess.check_output(['systemctl', 'show', 'carrot-jetlink.service', '-p', 'MainPID', '--value'], text=True, timeout=1)
+    return value.strip() == '0'
+  except (OSError, subprocess.SubprocessError):
+    return False
+
+
+def parked_stamp(input_path):
+  if input_path is None:
+    return idle(None)
+  try:
+    with (STATUS.parent / 'link.json').open('rb') as f:
+      raw = f.read(65537)
+    if len(raw) > 65536:
+      return None
+    link = json.loads(raw)
+    if link.get('connected') is True and link.get('parked') is True and 0 <= time.monotonic() - link['updated'] < 0.3:
+      return link['updated']
+  except (OSError, ValueError, KeyError, TypeError):
+    pass
+  return None
+
+
+def boot_resources():
+  available = int(Path('/proc/meminfo').read_text().split('MemAvailable:')[1].split()[0])
+  temperatures = []
+  for path in Path('/sys/class/thermal').glob('thermal_zone*/temp'):
+    try:
+      value = float(path.read_text()) / 1000
+      if 0 < value < 150:
+        temperatures.append(value)
+    except (OSError, ValueError, TypeError):
+      pass
+  if available < 1800 * 1024 or not temperatures or max(temperatures) >= 78:
+    raise Hold('host_health')
+
+
+def warm(path, input_path=None, startup_before_host=False):
   # Costly initialization must never occur at engagement. No live runtime build.
   from .detector import Detector, Trt
   import numpy as np
   from PIL import Image
 
   Image.init()
-  resources()
-  parked = idle(None)
-  if parked is None or time.monotonic() - parked >= 2:
-    raise Hold('waiting_for_parked')
+
+  def check():
+    if startup_before_host:
+      if not host_inactive():
+        raise Hold('waiting_for_parked')
+      boot_resources()
+    else:
+      resources()
+      parked = parked_stamp(input_path)
+      if parked is None or time.monotonic() - parked >= 2:
+        raise Hold('waiting_for_parked')
+
+  check()
   engine = Trt(path)
   try:
     detector = Detector(engine, engine.size)
     for _ in range(3):
-      parked = idle(parked)
-      if parked is None:
-        raise Hold('vehicle_state_changed')
+      check()
       detector(np.zeros((240, 384, 3), dtype=np.uint8))
     return detector
   except Exception:
@@ -110,7 +156,7 @@ class Status:
   def __init__(self, camera, engine):
     self.counts = Counter()
     self.history = deque(maxlen=24)
-    self.info = {'camera': camera, 'engine': engine.name, 'control_output': False, 'pid': os.getpid()}
+    self.info = {'camera': camera, 'engine': engine.name, 'control_output': False, 'pid': os.getpid(), 'started_at': time.monotonic()}
     self.last = None
     self.written = 0.0
 
@@ -139,7 +185,7 @@ class Status:
     self.last, self.written = state, now
 
 
-def observe(path, camera, input_path=None):
+def observe(path, camera, input_path=None, startup_before_host=False):
   os.umask(0o077)
   status = Status(camera, path)
   status.update('initializing')
@@ -147,8 +193,10 @@ def observe(path, camera, input_path=None):
   pipeline = Pipeline()
   while True:
     try:
-      detector = warm(path)
+      detector = warm(path, input_path, startup_before_host)
       status.info['engine_ready'] = True
+      status.info['ready_at'] = time.monotonic()
+      status.info['startup_before_host'] = startup_before_host
       break
     except Hold as exc:
       status.update(str(exc))
@@ -249,8 +297,9 @@ def main():
   parser.add_argument('--engine', type=Path, required=True)
   parser.add_argument('--camera', choices=('wide', 'road'), default='wide')
   parser.add_argument('--input', type=Path)
+  parser.add_argument('--startup-before-host', action='store_true')
   args = parser.parse_args()
-  observe(args.engine, args.camera, args.input)
+  observe(args.engine, args.camera, args.input, args.startup_before_host)
 
 
 if __name__ == '__main__':

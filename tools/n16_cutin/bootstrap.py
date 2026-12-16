@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 DATA = Path('/run/carrot-data/n16-cutin')
 NAME = 'n16-cutin-bootstrap.service'
@@ -34,7 +35,7 @@ def check_install():
   return source
 
 
-def unit(name):
+def unit(name, startup=False):
   python = '/opt/carrot-jetlink/venv/bin/python'
   if name == 'network':
     return f"""[Unit]
@@ -99,9 +100,17 @@ ReadWritePaths=/run/n16-cutin
 """
     )
   if name == 'observer':
+    if startup:
+      common = common.replace(
+        'After=carrot-protected-storage.service carrot-jetlink.service',
+        'After=carrot-protected-storage.service carrot-jetlink-performance.service',
+      )
+    command = f'{python} -B -m tools.n16_cutin.observe --engine {DATA}/models/cutin-384x256.plan --camera wide --input /run/n16-cutin/input.packet' + (
+      ' --startup-before-host' if startup else ''
+    )
     return (
       common
-      + f"""ExecStart={python} -B -m tools.n16_cutin.observe --engine {DATA}/models/cutin-384x256.plan --camera wide --input /run/n16-cutin/input.packet
+      + f"""ExecStart={command}
 MemoryMax=1400M
 CPUQuota=75%
 NoNewPrivileges=yes
@@ -139,6 +148,28 @@ def restore():
       raise ValueError('Unexpected existing service link')
     path.write_bytes(body)
   run('systemctl', 'daemon-reload')
+  # Prime the optional GPU context before native inference starts at boot.
+  # A missing/broken observer must not prevent or repeatedly interrupt N16.
+  if run('systemctl', 'show', 'carrot-jetlink.service', '-p', 'MainPID', '--value') == '0':
+    observer = units / 'n16-cutin-observer.service'
+    observer.write_text(unit('observer', startup=True))
+    run('systemctl', 'daemon-reload')
+    began = time.monotonic()
+    run('systemctl', 'start', '--no-block', 'n16-cutin-observer.service')
+    ready = False
+    while time.monotonic() - began < 5:
+      try:
+        state = json.loads(Path('/run/n16-cutin/status.json').read_bytes())
+        ready = state.get('engine_ready') is True and state.get('updated', 0) >= began
+      except (OSError, ValueError, TypeError):
+        pass
+      if ready:
+        break
+      time.sleep(0.05)
+    if not ready:
+      subprocess.run(['systemctl', 'stop', 'n16-cutin-observer.service'], check=False, timeout=12)
+    observer.write_text(unit('observer'))
+    run('systemctl', 'daemon-reload')
   run('systemctl', 'start', '--no-block', *UNITS)
   return source
 
@@ -150,7 +181,8 @@ def register():
     raise ValueError('Unrecognized protected system partition')
   body = f"""[Unit]
 Description=Restore N16 YOLO26s camera and viewer connections
-After=carrot-protected-storage.service
+After=carrot-protected-storage.service carrot-jetlink-performance.service
+Before=carrot-jetlink.service
 RequiresMountsFor={DATA}
 ConditionPathExists={DATA}/install.json
 [Service]
@@ -163,7 +195,9 @@ WantedBy=multi-user.target
 """.encode()
   directory = Path('/usr/lib/systemd/system')
   path, link = directory / NAME, directory / 'multi-user.target.wants' / NAME
-  if path.is_symlink() or path.exists() and path.read_bytes() != body:
+  previous = body.replace(b' carrot-jetlink-performance.service', b'')
+  original = previous.replace(b'Before=carrot-jetlink.service\n', b'')
+  if path.is_symlink() or path.exists() and path.read_bytes() not in (body, previous, original):
     raise FileExistsError('Different bootstrap already registered')
   if link.is_symlink() and os.readlink(link) != '../' + NAME or link.exists() and not link.is_symlink():
     raise FileExistsError('Different bootstrap startup link')
@@ -172,11 +206,16 @@ WantedBy=multi-user.target
   from tools.sidevision.boot import temporary_writable  # noqa: TID251  Existing protected-OS installer.
 
   with temporary_writable('/', device):
-    if not path.exists():
-      with path.open('xb') as f:
+    if not path.exists() or path.read_bytes() != body:
+      temporary = path.with_suffix('.update')
+      if temporary.exists() or temporary.is_symlink():
+        raise FileExistsError('Bootstrap update already exists')
+      with temporary.open('xb') as f:
         f.write(body)
         f.flush()
         os.fsync(f.fileno())
+      temporary.chmod(0o644)
+      temporary.replace(path)
     if not link.is_symlink():
       link.symlink_to('../' + NAME)
   run('systemctl', 'daemon-reload')
