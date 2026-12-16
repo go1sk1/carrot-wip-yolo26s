@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import struct
 import time
 
@@ -17,6 +18,9 @@ from .feedback import Feedback
 RUNTIME = Path('/run/n16-cutin')
 DATA = Path('/run/carrot-data/n16-cutin')
 HEADER = struct.Struct('<d')
+IO_TIMEOUT = 0.070
+IDLE_POLL = 0.040
+RETRY_DELAYS = (0.005, 0.010, 0.020, 0.040, 0.080, 0.160, 0.250)
 
 
 class Receiver:
@@ -33,11 +37,33 @@ class Receiver:
     self.received = 0
     self.state = 'camera_waiting'
     self.feedback = Feedback()
+    self.next_poll = 0.0
+    self.failures = 0
+    self.reconnects = 0
+    self.last_comma_ns = 0
+    self.discard_through_ns = 0
+
+  def post(self, body):
+    if self.connection is None:
+      self.connection = http.client.HTTPConnection(self.host, self.port, timeout=IO_TIMEOUT)
+    conn = self.connection
+    headers = {'Content-Type': 'application/json', 'X-N16-MAC': mac(self.key, body)}
+    # On Jetson, flush the short HTTP header and JSON together before reading the reply.
+    cork = getattr(socket, 'TCP_CORK', None)
+    if cork is None:
+      conn.request('POST', '/n16-cutin/exchange', body, headers)
+      return
+    if conn.sock is None:
+      conn.connect()
+    sock = conn.sock
+    sock.setsockopt(socket.IPPROTO_TCP, cork, 1)
+    try:
+      conn.request('POST', '/n16-cutin/exchange', body, headers)
+    finally:
+      sock.setsockopt(socket.IPPROTO_TCP, cork, 0)
 
   def exchange(self, want_snapshot=True):
     started = self.clock()
-    if self.connection is None:
-      self.connection = http.client.HTTPConnection(self.host, self.port, timeout=0.18)
     request_id = secrets.token_hex(16)
     result = None
     path = self.root / 'outbound.json'
@@ -45,37 +71,45 @@ class Receiver:
     setting = None
     try:
       value = json.loads((self.root / 'settings.json').read_bytes())
-      if value.get('id') != getattr(self, 'settings_done', None):
+      if isinstance(value, dict) and value.get('id') != getattr(self, 'settings_done', None):
         setting = value
     except (OSError, ValueError, TypeError):
       pass
     try:
       result_tag = path.stat().st_mtime_ns
-      if result_tag != self.sent_result:
+      if self.session is not None and not self.failures and result_tag != self.sent_result:
         with path.open('rb') as f:
           raw = f.read(8193)
         if len(raw) <= 8192:
           value = json.loads(raw)
-          if value.get('session') == self.session:
+          stamp = value.get('source_ns') if isinstance(value, dict) else None
+          if isinstance(value, dict) and value.get('session') == self.session and (
+            (stamp is None and value.get('available') is False) or (type(stamp) is int and stamp > self.discard_through_ns)
+          ):
             result = value
     except (OSError, ValueError, TypeError):
       pass
     body = dumps(
       {'request_id': request_id, 'result': result, 'snapshot': want_snapshot, 'settings': setting, 'session': self.session, 'snapshot_since': self.snapshot_seq}
     )
-    self.connection.request('POST', '/n16-cutin/exchange', body, {'Content-Type': 'application/json', 'X-N16-MAC': mac(self.key, body)})
+    self.post(body)
     response = self.connection.getresponse()
     raw = response.read(MAX_SNAPSHOT + 1)
     arrival = self.clock()
+    if arrival - started >= IO_TIMEOUT:
+      raise TimeoutError('Late camera response')
     if response.status != 200 or len(raw) > MAX_SNAPSHOT or not verify(self.key, raw, response.getheader('X-N16-MAC')):
       raise ValueError('Unauthenticated camera response')
     value = json.loads(raw)
     if (
-      value.get('schema') != SCHEMA
+      not isinstance(value, dict)
+      or value.get('schema') != SCHEMA
       or value.get('request_id') != request_id
       or value.get('model') != N16
       or not isinstance(value.get('session'), str)
       or len(value['session']) != 32
+      or type(value.get('now_ns')) is not int
+      or value['now_ns'] <= 0
     ):
       raise ValueError('Invalid camera response')
     if self.session != value['session']:
@@ -83,12 +117,14 @@ class Receiver:
       self.sent_result = None
       self.feedback.reset(value['session'])
       self.snapshot_seq = None
+      self.discard_through_ns = 0
     elif result is not None:
       self.sent_result = result_tag
       self.feedback.detection(result, arrival)
     if result_tag is not None and result is None:
       self.sent_result = result_tag
     self.session = value['session']
+    self.last_comma_ns = value['now_ns']
     self.feedback.observe(value.get('application', {}), arrival)
     packet = value.get('snapshot')
     if packet:
@@ -114,6 +150,7 @@ class Receiver:
       'roundtrip_ms': (arrival - started) * 1000,
       'session': self.session,
       'received': self.received,
+      'reconnects': self.reconnects,
       'hardware': hardware,
       'application': value.get('application', {}),
       'control_enabled': value.get('control_enabled') is True,
@@ -132,32 +169,50 @@ class Receiver:
       self.connection.close()
       self.connection = None
 
+  def pending(self):
+    try:
+      if self.root.joinpath('outbound.json').stat().st_mtime_ns != self.sent_result:
+        return True
+    except FileNotFoundError:
+      pass
+    try:
+      setting = json.loads((self.root / 'settings.json').read_bytes())
+      return isinstance(setting, dict) and setting.get('id') != getattr(self, 'settings_done', None)
+    except (OSError, ValueError, TypeError):
+      return False
+
+  def step(self):
+    start = self.clock()
+    poll = start >= self.next_poll
+    try:
+      if poll or self.pending():
+        reply = self.exchange(poll)
+        self.failures = 0
+        idle = reply['parked'] and reply['state'] == 'camera_waiting'
+        interval = max(IDLE_POLL, self.poll_interval) if idle else self.poll_interval
+        self.next_poll = start + interval if poll else min(self.next_poll, start + interval)
+    except (OSError, ValueError, http.client.HTTPException) as error:
+      self.close()
+      self.root.joinpath('input.packet').unlink(missing_ok=True)
+      # Keep the authenticated sequence so a reconnect cannot refresh the last frame.
+      # Also reject an inference still running on that frame when the socket failed.
+      self.discard_through_ns = self.last_comma_ns
+      self.feedback.observe({}, self.clock())
+      self.state = 'camera_waiting'
+      delay = RETRY_DELAYS[min(self.failures, len(RETRY_DELAYS) - 1)]
+      self.failures += 1
+      self.reconnects += 1
+      self.next_poll = 0.0
+      atomic(self.root / 'link.json', dumps({
+        'connected': False, 'updated': self.clock(), 'state': 'connecting', 'session': None,
+        'reconnects': self.reconnects, 'failures': self.failures, 'error': type(error).__name__, 'retry_ms': round(delay * 1000),
+      }))
+      return delay
+    return 0.002
+
   def run(self):
-    next_poll = 0.0
-    next_attempt = 0.0
     while True:
-      start = self.clock()
-      if start < next_attempt:
-        time.sleep(0.03)
-        continue
-      try:
-        dirty = self.root.joinpath('outbound.json').stat().st_mtime_ns != self.sent_result if self.root.joinpath('outbound.json').exists() else False
-        try:
-          setting_dirty = json.loads((self.root / 'settings.json').read_bytes()).get('id') != getattr(self, 'settings_done', None)
-        except (OSError, ValueError, TypeError):
-          setting_dirty = False
-        if dirty or setting_dirty or start >= next_poll:
-          poll = start >= next_poll
-          self.exchange(poll)
-          if poll:
-            next_poll = start + self.poll_interval
-      except (OSError, ValueError, http.client.HTTPException):
-        self.close()
-        self.root.joinpath('input.packet').unlink(missing_ok=True)
-        atomic(self.root / 'link.json', dumps({'connected': False, 'updated': self.clock(), 'state': 'connecting', 'session': None}))
-        next_poll = self.clock() + 0.2
-        next_attempt = next_poll
-      time.sleep(0.002)
+      time.sleep(self.step())
 
 
 def main():

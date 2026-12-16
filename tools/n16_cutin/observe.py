@@ -185,6 +185,21 @@ class Status:
     self.last, self.written = state, now
 
 
+def wait_for_packet(path, previous_tag, clock=time.monotonic, sleep=time.sleep):
+  """Keep the 100 ms idle reporting interval but wake as soon as the receiver replaces the packet."""
+  if path is None:
+    sleep(0.1)
+    return
+  until = clock() + 0.1
+  while clock() < until:
+    try:
+      if path.stat().st_mtime_ns != previous_tag:
+        return
+      sleep(0.002)
+    except FileNotFoundError:
+      sleep(0.005)
+
+
 def observe(path, camera, input_path=None, startup_before_host=False):
   os.umask(0o077)
   status = Status(camera, path)
@@ -291,7 +306,11 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         ):
           next_allowed = time.monotonic() + 1.0
         status.update(state)
-        time.sleep(0.10 if state in ('no_hud', 'hud_expired') else 0.015)
+        if state in ('no_hud', 'hud_expired'):
+          link = {}  # Already invalidated. Do not resend the same idle state.
+          wait_for_packet(input_path, last_file)
+        else:
+          time.sleep(0.015)
       except Exception as exc:
         pipeline.clear()
         status.update('fault_' + type(exc).__name__)

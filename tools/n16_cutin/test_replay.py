@@ -168,8 +168,11 @@ class IndexTests(unittest.TestCase):
 
   def test_model_timing_and_id(self):
     r = self.fixture()
-    r.frames['modelV2'][800][1]['modelExecutionTime'] = 0.045
-    self.assertEqual(r.scene(index(0)).hold, 'n16_timing')
+    with patch(Recording.__module__ + '.project', return_value=LANE):
+      for elapsed, hold in ((0.045, None), (0.0499, None), (0.050, 'n16_timing'), (0.051, 'n16_timing')):
+        with self.subTest(elapsed=elapsed):
+          r.frames['modelV2'][800][1]['modelExecutionTime'] = elapsed
+          self.assertEqual(r.scene(index(0)).hold, hold)
     r.frames['modelV2'].clear()
     self.assertEqual(r.scene(index(0)).hold, 'modelV2_missing_or_invalid')
 

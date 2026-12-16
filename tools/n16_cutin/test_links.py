@@ -385,6 +385,99 @@ class HttpTest(unittest.TestCase):
     f.reset('b' * 32)
     self.assertEqual(f.status()['events'], [])
 
+  def test_idle_wait_interrupts_on_the_first_new_packet(self):
+    def run_wait(missing):
+      now = [0.0]
+
+      def stat():
+        if now[0] < 0.00362 and missing:
+          raise FileNotFoundError
+        return NS(st_mtime_ns=555 if now[0] < 0.00362 else 558)
+
+      def sleep(delay):
+        now[0] += delay
+
+      # Packet 558 arrived 3.62 ms after expiry in the recorded 555 -> 558 gap.
+      observe.wait_for_packet(NS(stat=stat), 555, lambda: now[0], sleep)
+      self.assertTrue(0.00362 <= now[0] <= 0.005)
+      observe.wait_for_packet(NS(stat=stat), 558, lambda: now[0], sleep)
+      self.assertTrue(0.1 <= now[0] < 0.11)
+
+    for missing in (False, True):
+      with self.subTest(missing=missing):
+        run_wait(missing)
+
+  def test_only_parked_empty_stream_slows_down_and_writes_are_immediate(self):
+    with tempfile.TemporaryDirectory() as folder:
+      root = Path(folder)
+      now = [1.0]
+      receiver = Receiver(KEY, root=root, clock=lambda: now[0])
+      reply = {'parked': True, 'state': 'camera_waiting'}
+      with patch.object(receiver, 'exchange', return_value=reply) as exchange:
+        receiver.step()
+        self.assertAlmostEqual(receiver.next_poll, 1.040)
+        now[0] = 1.006
+        receiver.step()
+        self.assertEqual(exchange.call_count, 1)
+        for file in ('settings.json', 'outbound.json'):
+          path = root / file
+          path.write_bytes(dumps({'id': 'fresh'}))
+          receiver.step()
+          exchange.assert_called_with(False)
+          path.unlink()
+        self.assertEqual(exchange.call_count, 3)
+        for parked, state in ((False, 'camera_waiting'), (True, 'receiving'), (False, 'receiving')):
+          reply.update(parked=parked, state=state)
+          now[0] += 0.050
+          receiver.step()
+          exchange.assert_called_with(True)
+          self.assertAlmostEqual(receiver.next_poll - now[0], 0.005)
+
+  def test_reconnect_is_bounded_and_cannot_reissue_an_old_frame(self):
+    with tempfile.TemporaryDirectory() as folder:
+      root = Path(folder)
+      receiver = Receiver(KEY, root=root)
+      receiver.session, receiver.snapshot_seq = SESSION, 12
+      receiver.last_comma_ns = 1_060_000_000
+      root.joinpath('input.packet').write_bytes(b'old')
+      outbound = root / 'outbound.json'
+      outbound.write_bytes(dumps(result()))
+      with patch.object(receiver, 'post', side_effect=TimeoutError):
+        for delay in (5, 10, 20, 40, 80, 160, 250, 250):
+          self.assertAlmostEqual(receiver.step() * 1000, delay)
+          self.assertFalse(root.joinpath('input.packet').exists())
+          self.assertFalse(json.loads(root.joinpath('link.json').read_bytes())['connected'])
+      requests = []
+
+      def post(body):
+        request = json.loads(body)
+        requests.append(request)
+        reply = dumps({
+          'schema': SCHEMA, 'model': N16, 'request_id': request['request_id'], 'session': SESSION,
+          'now_ns': 1_090_000_000, 'camera_unchanged': True, 'snapshot_seq': 12,
+        })
+        response = NS(status=200, read=lambda _: reply, getheader=lambda _: mac(KEY, reply))
+        receiver.connection = NS(getresponse=lambda: response, close=lambda: None)
+
+      with patch.object(receiver, 'post', side_effect=post):
+        receiver.step()
+        self.assertEqual(receiver.failures, 0)
+        self.assertEqual(requests[-1]['snapshot_since'], 12)
+        self.assertIsNone(requests[-1]['result'])
+        self.assertFalse(root.joinpath('input.packet').exists())
+        # A late inference from before the socket failure must also be dropped.
+        receiver.sent_result = None
+        outbound.write_bytes(dumps(result()))
+        receiver.exchange(False)
+        self.assertIsNone(requests[-1]['result'])
+        receiver.sent_result = None
+        outbound.write_bytes(dumps(result(1_080_000_000)))
+        receiver.exchange(False)
+        self.assertEqual(requests[-1]['result']['source_ns'], 1_080_000_000)
+      with patch.object(receiver, 'post', side_effect=TimeoutError):
+        receiver.next_poll = 0.0
+        self.assertAlmostEqual(receiver.step(), 0.005)
+
   def test_authenticated_camera_measurement_application_exchange(self):
     import socket
 
