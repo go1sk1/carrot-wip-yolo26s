@@ -382,8 +382,8 @@ class Observer:
         self.counts['gpu_deferred'] = 0
         self.executor = ThreadPoolExecutor(max_workers=1,thread_name_prefix='sidevision-detector')
         if getattr(args,'resident_socket',None):
-            from .resident_inference import ResidentDetector
-            self.detector = ResidentDetector(args)
+            from .cpu_detector import make_detector
+            self.detector = make_detector(args, self.executor)
         else:
             self.detector = Detector(args)
         self.preparation_error = None
@@ -414,6 +414,9 @@ class Observer:
                                          for name in ('aiortc','aiohttp','av','cryptography','pyopenssl')},
                      'timing_note':'receive-to-result is Jetson local time; not camera-to-result latency',
                      'state_note':'compact state omits cereal valid/alive/logMonoTime; display evidence only'}
+        if getattr(self.detector,'cpu_yolo',False):
+            self.meta.update(vehicle_backend='cpu', vehicle_model='YOLO26n', input_size=[512,320],
+                             metadata_sha256=self.detector.metadata_hash, gpu_policy='cpu-vehicle-inference')
         atomic_json(args.output/'meta.json',self.meta)
         self.recorder = None
         if getattr(args, 'review_spool', None):
@@ -625,9 +628,6 @@ class Observer:
             frame,received,session,rtp = item
             if session != self.session_id or time.monotonic()-received > .25:
                 self.counts['stale_dropped'] += 1
-                continue
-            cpu_trial = getattr(self, 'cpu_trial', None)
-            if cpu_trial is not None and cpu_trial.skip_gpu(session):
                 continue
             control_active = self.control_observations_active()
             if not self.gpu_allowed():

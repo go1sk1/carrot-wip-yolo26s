@@ -184,6 +184,8 @@ class ControlCadence:
 
 
 def resident_fps(detector, active):
+    if getattr(detector,'cpu_yolo',False) is True:
+        return detector.cadence.limit
     limit = getattr(detector, 'control_max_fps', None)
     if limit is None:
         return None  # Standalone observer with its own explicit rate.

@@ -655,292 +655,114 @@ class PacedFreshPullTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sent, [b'next']+[wire]*3)
 
 
-class CpuTrialTests(unittest.IsolatedAsyncioTestCase):
+class LiveCpuVehicleTests(unittest.TestCase):
     def setUp(self):
-        from .cpu_trial import CpuTrial
-        self.obj = obj = observer()
-        obj.road_feed = road_usb.RoadFeed(obj, obj.session_id, 'd'*32)
-        obj.road_feed.stats['source'] = 'usb_road'
-        obj.counts['processed'] = 0
-        obj.args.simulation, obj.args.resident_socket = False, 'test'
-        obj.track_bridge = SimpleNamespace(remote={}, offer=Mock())
-        obj.wifi_preview = SimpleNamespace(frame='old')
-        obj.road_feed.last_usb_at = obj.last_frame_at = time.monotonic()
-        self.trial = obj.cpu_trial = CpuTrial(obj, None)
+        from . import cpu_detector, profile
+        self.args = SimpleNamespace(native_road=True,road_engine=None,cooperative_schedule='verified',
+                                    simulation=False,installation_root='test',review_spool='candidates',engine='original.plan')
+        self.engine = Mock(graph_exec=None)
+        self.engine.host_input.return_value = np.zeros((1,3,320,512),np.float32)
+        self.engine.run.return_value = {'detections':np.array([[[100,80,200,160,.88,2]]],np.float32)}
+        self.detector = cpu_detector.CpuResidentDetector(self.args,self.engine,profile.defaults())
+        self.detector.request = Mock(side_effect=AssertionError('Unexpected GPU vehicle inference'))
 
-    async def asyncTearDown(self):
-        await self.trial.close(None)
+    def test_camera_reuses_original_yuv_tracks_and_publishes_a_regular_frame(self):
+        import cv2
+        from . import cpu_detector, track_bridge
+        from .resident_inference import Pixels
+        detector=self.detector
+        callback=Mock()
+        yuv,_,_=road_usb.unpack_road(raw(642,402),0)
+        # Include the normal decoded standby path in the same running session.
+        bgr=Pixels(np.zeros((604,964,3),np.uint8),964,604)
+        detector.control_observations=True
+        for frame in [yuv,bgr]:
+            received=time.monotonic()
+            detector.frame_age_sample=('standard',received,20.)
+            result,jpeg=detector.process_early(frame,'standard',received,callback)
+            self.assertEqual(result['road_source'],track_bridge.NATIVE_ROAD)
+            self.assertEqual((result['width'],result['height']),(964,604))
+            self.assertEqual(result['detections'],callback.call_args.args[0]['detections'])
+            self.assertEqual(result['detections'][0]['class_id'],2)
+            self.assertEqual(result['vehicle_engine_sha256'],cpu_detector.MODEL)
+            self.assertEqual(cv2.imdecode(np.frombuffer(jpeg,np.uint8),1).shape,(604,964,3))
+        self.assertEqual(callback.call_count,2)
+        self.assertEqual(detector.cpu_frames,2)
+        self.assertEqual(self.engine.run.call_count,2)
+        self.assertEqual(len(result['detections'][0]['trail']),2)
+        detector.request.assert_not_called()
 
-    def activate(self):
-        trial = self.trial
-        trial.exclusive = True
-        trial.guard_until = trial.expires = time.monotonic()+5
-        trial.session = self.obj.session_id
-        trial.entered, trial.available = asyncio.Event(), asyncio.Event()
-        trial.last_stamp = 0
-        trial.task = Mock()
-        trial.task.done.return_value = False
-        trial.reason = None
-
-    async def test_only_one_accepted_nv12_without_timing_trailer_or_extra_pull(self):
-        obj, trial, calls = self.obj, self.trial, []
-        self.activate()
-        packet = raw(642,402)
-        class Camera:
-            def ws_connect(self,*args,**kwargs):return self
-            async def __aenter__(self):return self
-            async def __aexit__(self,*args):pass
-            async def receive_json(self,**kwargs):
-                return {'timing':'usb-age-v1','service_time':'us-v1'}
-            async def send_bytes(self,value):calls.append(value)
-            async def receive(self,**kwargs):
-                if len(calls)>1:
-                    return SimpleNamespace(type=aiohttp.WSMsgType.CLOSED,data=None)
-                data = b'CVN3'+packet[4:]+road_usb.SERVICE_TIMING.pack(10,20,30)
-                return SimpleNamespace(type=aiohttp.WSMsgType.BINARY,data=data)
-        try:
-            self.assertEqual(obj.road_feed.request_rate(),20)
-            await obj.road_feed.receive_usb(Camera())
-            self.assertEqual(obj.road_feed.stats['usb_frames'],1)
-            self.assertEqual(calls,[b'next',b'next'])
-            self.assertEqual(trial.latest[1:3],(642,402))
-            self.assertEqual(trial.latest[3], packet[road_usb.HEADER.size:])
-            self.assertTrue(trial.skip_gpu('viewer'))
-            self.assertIsNone(obj.wifi_preview.frame)
-            self.assertTrue(trial.entered.is_set())
-            obj.track_bridge.offer.assert_not_called()
-        finally:
-            trial.task = None
-
-    async def test_newest_only_and_expired_or_unsafe_gate_immediately_releases(self):
-        trial=self.trial
-        try:
-            for event in ('session','assist','stale','fallback','timeout'):
-                self.obj.track_bridge.remote={}
-                self.obj.road_feed.stats['source']='usb_road'
-                self.obj.road_feed.last_usb_at=self.obj.last_frame_at=time.monotonic()
-                self.activate()
-                for i in [1,3,2]:
-                    trial.offer('viewer',i,time.monotonic(),642,402,bytes([i]))
-                self.assertEqual(trial.latest[-1],b'\x03')
-                if event=='assist': self.obj.track_bridge.remote['control_request']=True
-                if event=='stale': self.obj.road_feed.last_usb_at-=2
-                if event=='fallback':
-                    self.obj.road_feed.stats['source']='webrtc'
-                    self.obj.road_feed.last_usb_at=None
-                if event=='timeout': trial.guard_until-=10
-                self.assertFalse(trial.skip_gpu('other' if event=='session' else 'viewer'))
-                trial.task.cancel.assert_called_once()
-                self.assertFalse(trial.exclusive)
-        finally:
-            trial.task = None
-
-    async def test_short_webrtc_fallback_during_both_phases_uses_only_fresh_usb(self):
-        from . import cpu_trial
-        obj, trial = self.obj, self.trial
-        feed = obj.road_feed
-        clock = SimpleNamespace(monotonic=lambda:now)
-        now = time.monotonic()
-        trial.session = obj.session_id
-        with patch.object(road_usb,'time',clock), patch.object(cpu_trial,'time',clock):
-            try:
-                for i in range(5):
-                    if i == 2:
-                        self.activate()
-                    base = 100+i*3
-                    feed.offer_usb('original', base, base, now, None)
-                    received = now
-                    now += .18
-                    obj.sync.add(struct.pack('>4sIIQ',b'CVF2',base+1,i,base+1),now)
-                    feed.rtp('standby',i)
-                    self.assertEqual(feed.stats['source'],'webrtc')
-                    self.assertEqual(feed.last_usb_at,received)
-                    trial.check_session()
-                    self.assertEqual(trial.skip_gpu(obj.session_id), i>=2)
-                    if i>=2:
-                        self.assertFalse(trial.available.is_set())
-                        self.assertEqual(feed.request_rate(),20)
-                        trial.task.cancel.assert_not_called()
-                    now += .04
-                    feed.offer_usb('back',base+2,base+2,now,None)
-                    self.assertEqual(feed.stats['source'],'usb_road')
-                    self.assertEqual(feed.last_usb_at,now)
-                    now += .05
-                self.assertEqual((feed.stats['fallback_count'],feed.stats['usb_returns']),(5,5))
-                obj.track_bridge.offer.assert_not_called()
-            finally:
-                trial.task = None
-
-    async def test_only_valid_new_usb_exposures_refresh_timeout(self):
-        from . import cpu_trial
-        obj, trial = self.obj, self.trial
-        feed = obj.road_feed
-        now = time.monotonic()
-        clock = SimpleNamespace(monotonic=lambda:now)
-        with patch.object(road_usb,'time',clock), patch.object(cpu_trial,'time',clock):
-            feed.offer_usb('original',1,1,now,None)
-            received = now
-            self.activate()
-            try:
-                now += .20
-                obj.sync.add(struct.pack('>4sIIQ',b'CVF2',2,9,2),now)
-                feed.rtp('standby',9)
-                feed.offer_usb('duplicate',2,2,now,None)
-                feed.offer_usb('late',3,3,now,dict(usb_pull_ms=120,usb_unpack_ms=3,camera_dispatch_ms=45))
-                feed.offer_usb('bad timing',4,4,now,dict(usb_pull_ms=20,usb_service_ms=30))
-                self.assertEqual(feed.last_usb_at,received)
-                self.assertTrue(trial.skip_gpu('viewer'))
-                now = received + cpu_trial.USB_MAX_GAP + .01
-                obj.sync.add(struct.pack('>4sIIQ',b'CVF2',5,10,5),now)
-                feed.rtp('still playing',10)
-                self.assertEqual(obj.last_frame_at,now)
-                self.assertEqual(feed.stats['usb_frames'],1)
-                self.assertFalse(trial.skip_gpu('viewer'))
-                self.assertIn('0.6초',trial.reason)
-                self.assertFalse(trial.exclusive)
-                trial.task.cancel.assert_called_once()
-            finally:
-                trial.task = None
-
-    async def test_initial_rtp_only_and_replaced_session_cannot_start(self):
-        from .cpu_trial import Blocked
-        obj, trial = self.obj, self.trial
-        trial.session = obj.session_id
-        feed = obj.road_feed = road_usb.RoadFeed(obj,obj.session_id,'c'*32)
-        self.assertIsNone(feed.last_usb_at)
-        feed.stats['source']='webrtc'
-        with self.assertRaisesRegex(Blocked,'첫 원본'):
-            trial.check_session()
-        feed.last_usb_at=time.monotonic()
-        feed.session='another'
-        with self.assertRaisesRegex(Blocked,'세션'):
-            trial.check_session()
-
-    async def test_expiry_inside_measurement_preserves_cleanup_and_reason(self):
-        from .cpu_trial import Blocked
-        trial = self.trial
-        self.activate()
-        completed = asyncio.Event()
-        async def measure():
-            trial.task = asyncio.current_task()
-            self.obj.road_feed.last_usb_at = time.monotonic()-1
-            try:
-                with self.assertRaisesRegex(Blocked,'0.6초'):
-                    await trial.measure(True,1)
-            finally:
-                await asyncio.sleep(0)
-                completed.set()
-        try:
-            await asyncio.create_task(measure())
-            self.assertTrue(completed.is_set())
-            self.assertFalse(trial.exclusive)
-        finally:
-            trial.task = None
-
-    async def test_park_check_and_model_are_required(self):
-        from . import cpu_trial, mobile_manager
-        with patch.object(mobile_manager,'maintenance_sample',return_value='offroad') as check:
-            with self.assertRaises(cpu_trial.Blocked):
-                cpu_trial.check_parked()
-            check.assert_called_once_with(True,park_only=True)
-        with patch.object(mobile_manager,'maintenance_sample',return_value='parked_gear'), patch.object(cpu_trial,'LOADED') as path:
-            path.read_bytes.return_value = b'{"backend":"trt","sha256":"wrong"}'
-            with self.assertRaises(cpu_trial.Blocked):
-                cpu_trial.check_parked()
-            path.read_bytes.return_value=json.dumps(dict(backend='trt',sha256=cpu_trial.MODELS['n16'][1]))
-            cpu_trial.check_parked()
-
-    async def test_handoff_is_not_a_second_completion_and_restarts_fail_closed(self):
-        from .cpu_trial import Sampler
-        sample = Sampler()
-        for t,n,busy,pending in [(0,0,True,False),(.018,0,False,True),(.033,1,False,False),
-                                (.05,1,True,False),(.08,2,False,False),(.10,2,True,False)]:
-            sample.observe(dict(owner_pid=4,generation='a',updated=t,frames=n,busy=busy,reply_pending=pending))
-        result=sample.summary(0,.10)
-        self.assertEqual((result['n16_samples'],result['n16_mean_ms'],result['n16_p95_ms'],result['n16_hz']),
-                         (2,31.5,33,20))
-        sample.observe(dict(owner_pid=4,generation='b'))
-        self.assertTrue(sample.fault)
-
-    async def test_no_implicit_start_duplicate_or_cross_site_post(self):
-        from aiohttp.test_utils import TestClient
-        from .cpu_trial import add_routes
-        app = web.Application()
-        trial = Mock()
-        trial.close = self.trial.close
-        trial.status.return_value = dict(running=False)
-        add_routes(app,trial)
-        async with TestClient(TestServer(app)) as client:
-            api='/api/cpu-trial'
-            self.assertEqual((await client.get(api)).status,200)
-            self.assertEqual((await client.post(api,json={'action':'start'})).status,403)
-            head={'Origin':str(client.make_url('/')).rstrip('/')}
-            self.assertEqual((await client.post(api,json={'action':'start','url':'extra'},headers=head)).status,400)
-            trial.start.assert_not_called()
-            self.assertEqual((await client.post(api,json={'action':'start'},headers=head)).status,200)
-            trial.start.return_value=False
-            self.assertEqual((await client.post(api,json={'action':'start'},headers=head)).status,409)
-            self.assertEqual((await client.post(api,json={'action':'stop'},headers=head)).status,200)
-            trial.abort.assert_called_once()
-
-    async def test_cancel_before_first_schedule_is_reusable(self):
-        trial = self.trial
-        self.assertTrue(trial.start())
-        self.assertFalse(trial.start())
-        await trial.close(None)
-        self.assertFalse(trial.status()['running'])
-        self.assertFalse(trial.exclusive)
-
-    async def test_missing_usb_never_suspends_gpu_or_downloads(self):
+    def test_ordinary_unarmed_viewer_also_processes_on_cpu(self):
         from . import cpu_detector
-        self.obj.road_feed = None
-        with patch.object(cpu_detector,'prepare_files') as setup:
-            self.trial.start()
-            await self.trial.task
-            setup.assert_not_called()
-            self.assertEqual(self.trial.data['phase'],'stopped')
-            self.assertFalse(self.trial.exclusive)
+        frame,_,_=road_usb.unpack_road(raw(),0)
+        result,jpeg=self.detector.process(frame,'camera',time.monotonic())
+        self.assertTrue(jpeg)
+        self.assertEqual(result['vehicle_backend'],'cpu')
+        self.assertEqual(cpu_detector.backend_status(self.detector)['frames'],1)
+        self.detector.request.assert_not_called()
 
-    async def test_worker_failure_or_stop_releases_gpu_and_verifies_new_completion(self):
-        from unittest.mock import AsyncMock
-        from . import cpu_trial
-        import tempfile
-        trial=self.trial
-        async def measure(cpu,seconds):
-            if cpu:
-                if failed: raise cpu_trial.Blocked('failed')
-                await asyncio.sleep(3)
-        async def camera():
-            while True:
-                self.obj.road_feed.last_usb_at = self.obj.last_frame_at = time.monotonic()
-                if not trial.skip_gpu('viewer'):
-                    self.obj.counts['processed'] += 1
-                await asyncio.sleep(.01)
-        trial.measure=measure
-        task=asyncio.create_task(camera())
-        try:
-            for failed in (True,False):
-                worker=Mock(returncode=None)
-                worker.stdout.readline=AsyncMock(return_value=b'READY\n')
-                worker.wait=AsyncMock()
-                trial.open_worker=AsyncMock(return_value=worker)
-                with tempfile.TemporaryDirectory() as root, patch.object(cpu_trial.cpu_detector,'prepare_files',return_value=root), \
-                      patch.object(cpu_trial,'check_parked'),patch.object(cpu_trial,'Sampler'):
-                    self.assertTrue(trial.start())
-                    await asyncio.wait_for(trial.entered.wait(),1)
-                    if not failed: trial.abort()
-                    await asyncio.wait_for(trial.task,1)
-                    self.assertFalse(trial.exclusive)
-                    self.assertTrue(trial.data['gpu_resumed'])
-                    self.assertEqual(trial.data['phase'],'stopped')
-                    worker.kill.assert_called_once()
-        finally:
-            task.cancel()
-            await asyncio.gather(task,return_exceptions=True)
+    def test_native_limit_and_12fps_target_independent_of_gpu_slots(self):
+        from .live_protocol import resident_fps, PLAN
+        detector=self.detector
+        obj=observer()
+        obj.detector=detector
+        feed=road_usb.RoadFeed(obj,'viewer','d'*32)
+        for active,peer,rate in [(True,20,12),(False,None,12),(True,10,10),(True,8,8),(True,None,10)]:
+            detector.cadence.select('camera',active,peer,20,plan=PLAN)
+            self.assertEqual(resident_fps(detector,active),rate)
+            self.assertEqual(feed.request_rate(),20)
+            self.assertFalse(detector.cadence.balanced)
+            self.assertEqual(detector.control_cadence['reason'],'cpu')
 
-    async def test_cache_rejects_bad_hash_and_symlink(self):
+    def test_expired_and_inconsistent_camera_times_never_trigger_inference(self):
+        from .gpu_schedule import GpuDeferred
+        detector=self.detector
+        detector.control_observations=True
+        for latency,age in ((.22,0.),(.10,110.),(0,float('nan')),(-1,0.)):
+            ts=time.monotonic()-latency
+            detector.frame_age_sample=('s',ts,age)
+            with self.assertRaises(GpuDeferred):
+                detector.process_early(None,'s',ts,Mock())
+        self.engine.run.assert_not_called()
+        detector.request.assert_not_called()
+
+    def test_boot_failure_uses_backup_without_relabelling_model(self):
+        from . import cpu_detector
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(1) as pool, patch.object(cpu_detector,'load_cpu',side_effect=ValueError()), self.assertLogs(level='ERROR'):
+            detector=cpu_detector.make_detector(self.args,pool)
+            self.assertEqual(self.args.engine,'original.plan')
+            self.assertEqual(cpu_detector.backend_status(detector)['device'],'gpu')
+            self.assertEqual(cpu_detector.backend_status(detector)['fallback'],'ValueError')
+
+    def test_simulation_and_old_road_engine_do_not_switch(self):
+        from . import cpu_detector
+        for kind in ('simulation','road_engine'):
+            opts=SimpleNamespace(**vars(self.args))
+            setattr(opts,kind,True)
+            executor=Mock()
+            detector=cpu_detector.make_detector(opts,executor)
+            executor.submit.assert_not_called()
+            self.assertFalse(getattr(detector,'cpu_yolo',False))
+
+    def test_repeated_errors_end_session_before_model_change(self):
+        from . import cpu_detector
+        from .gpu_schedule import GpuDeferred
+        with patch.object(cpu_detector,'mark_failed') as mark:
+            self.engine.run.side_effect=RuntimeError('simulated engine fault')
+            frame,_,_=road_usb.unpack_road(raw(),0)
+            for _ in range(2):
+                with self.assertRaises(GpuDeferred):
+                    self.detector.process(frame,'s',time.monotonic())
+            mark.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError,'failed repeatedly'):
+                self.detector.process(frame,'s',time.monotonic())
+            mark.assert_called_once()
+            self.detector.request.assert_not_called()
+
+    def test_cached_model_bytes_checked_again_before_initialization(self):
+        import hashlib,tempfile
         from .cpu_detector import asset,cache_directory
-        import tempfile,hashlib
         with tempfile.TemporaryDirectory() as root:
             cache=cache_directory(root)
             digest=hashlib.sha256(b'model').hexdigest()
@@ -953,23 +775,3 @@ class CpuTrialTests(unittest.IsolatedAsyncioTestCase):
             link=cache/'unsafe'
             link.symlink_to(path)
             with self.assertRaises(ValueError):asset(cache,('unsafe',5,'unused'))
-
-    async def test_live_consumer_skips_gpu_before_every_observation_then_resumes(self):
-        from . import live
-        from .test_observer_shadow_logging import consume_frames
-        calls = []
-        async def setup(obj, preview):
-            def gate(session):
-                self.assertEqual(session, obj.session_id)
-                calls.append(session)
-                if len(calls) == 1:
-                    obj.frame_queue.put_nowait((object(),time.monotonic(),session,101))
-                    return True
-                return False
-            obj.cpu_trial=SimpleNamespace(skip_gpu=gate)
-            obj.detector.process=Mock(wraps=obj.detector.process)
-        obj,shown,results,_ = await consume_frames(live.Observer.consume,on_ready=setup)
-        self.assertEqual(len(calls),2)
-        obj.detector.process.assert_called_once()
-        self.assertEqual([r['source_frame_id'] for r in shown],[101])
-        self.assertEqual(len(results),1)

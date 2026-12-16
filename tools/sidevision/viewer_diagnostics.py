@@ -113,7 +113,9 @@ def snapshot(observer, clock=time.monotonic):
     detections = getattr(observer,'detection_counts',None)
     recorder = getattr(getattr(observer,'recorder',None),'state',{})
     camera_session = getattr(observer,'session_id',None)
+    from .cpu_detector import backend_status
     return {
+        'vehicle_detector':backend_status(detector) if detector is not None else None,
         'pipeline':{'receive_to_result':timing_summary(getattr(observer,'local_latency',[])),
                     'perception_processing':timing_summary(getattr(observer,'processing',[])),
                     'camera_preview':dict(getattr(getattr(observer,'camera_preview',None),'metrics',{})),

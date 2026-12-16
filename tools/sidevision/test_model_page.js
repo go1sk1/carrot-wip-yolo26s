@@ -152,28 +152,14 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id);
  assert.equal(posts.length,6);
  assert.deepEqual(posts[5],{action:'reboot',model:'n16',expected,confirm:'both'});
  assert.match(action.textContent,/두 기기에 재부팅을 요청/);assert(ok.disabled&&apply.disabled);
- const trialCalls=[];
- ctx.document.createElement=()=>({children:[],appendChild(x){this.children.push(x)}});
- ctx.fetch=async (url,opts)=>{
-  assert.equal(url,'/api/cpu-trial');
-  const action=opts.body?JSON.parse(opts.body).action:'get';
-  trialCalls.push(action);
-  return {ok:true,json:async()=>({running:action==='start',message:'시험',phase:'gpu',elapsed:1,seconds:10})};
- };
- await run('refreshCpuTrial()');
- assert.deepEqual(trialCalls,['get']);
- await e('cpuTrialStart').listeners.click();
- assert(e('cpuTrialStart').disabled&&!e('cpuTrialStop').hidden);
- await e('cpuTrialStop').listeners.click();
- assert(!e('cpuTrialStart').disabled&&e('cpuTrialStop').hidden);
- assert.deepEqual(trialCalls,['get','start','stop']);
- run("showCpuTrial({message:'완료',running:false,gpu_resumed:true,gpu:{yolo_fps:8,usb_fps:8.1,fallbacks:5},cpu:{usb_fps:18.9,fallbacks:2,completed:720,below_12:0,yolo_fps:12,vehicle_frames:350,gpu_completed:0,receipt_p95_ms:73}})");
- assert.match(e('cpuTrialState').textContent,/재개 확인/);
- assert.match(e('cpuTrialDetail').textContent,/720.*미달 0초/);
- assert.deepEqual(e('cpuTrialRows').children[3].children.map(c=>c.textContent),['USB 원본 (fps)',8.1,18.9]);
- assert.deepEqual(e('cpuTrialRows').children[4].children.map(c=>c.textContent),['예비 영상 전환 (회)',5,2]);
- assert.deepEqual(e('cpuTrialRows').children[0].children.map(c=>c.textContent),['YOLO (fps)',8,12]);
- console.log(JSON.stringify({passed:true,checks:['CPU trial','headers','pending','fallback','USB loss','legacy status','legacy choices, Scarab and separate Springbok installation',
+ assert(!html.includes('cpuTrialStart')&&!html.includes('/api/cpu-trial'));
+ run("showVehicleProcessor({device:'cpu',measured_fps:11.8,limit_fps:12})");
+ assert.match(e('vehicleProcessor').textContent,/YOLO26n.*CPU 4스레드.*512×320.*11.8fps.*12fps/);
+ run("showVehicleProcessor({device:'gpu',fallback:'ImportError'})");
+ assert.match(e('vehicleProcessor').textContent,/YOLO26s.*GPU.*CPU 준비 실패/);
+ run("showVehicleProcessor(null)");
+ assert.doesNotMatch(e('vehicleProcessor').textContent,/YOLO26s|YOLO26n/);
+ console.log(JSON.stringify({passed:true,checks:['CPU live backend','headers','pending','fallback','USB loss','legacy status','legacy choices, Scarab and separate Springbok installation',
   'preserve draft','explicit save only','late poll','duplicate tap','vehicle gate','Carrot Web change',
   'rejected save','cancel pending','reconnect','no automatic reboot','older comma','cancel','update and USB locks','edited model invalidates confirmation','two-device confirmation','no retry'],real_device:false}));
 })().catch(e=>{console.error(e);process.exitCode=1});

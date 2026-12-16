@@ -70,9 +70,6 @@ class RoadFeed:
         self.pull_times = deque(maxlen=5)
         self.latest_started = None
         self.usb_until = time.monotonic() + self.USB_TIMEOUT
-        # Only a fully validated, newer USB exposure refreshes this clock.
-        # The active display source can change several times between checks.
-        self.last_usb_at = None
         self.last_identity = None
         self.preview_identity = None
         self.pending_rtp = None
@@ -80,10 +77,11 @@ class RoadFeed:
         self.pull_slot = None
 
     def request_rate(self):
-        trial = getattr(self.observer, 'cpu_trial', None)
-        if trial is not None and trial.active(self.session):
-            return CONTROL_FPS
         detector = getattr(self.observer, 'detector', None)
+        if getattr(detector, 'cpu_yolo', False) is True:
+            # One camera stream, one freshest-frame queue. The local CPU
+            # consumes up to 12 Hz independently of the GPU admission slots.
+            return CONTROL_FPS
         active = getattr(self.observer, 'control_observations_active', None)
         return resident_fps(detector, active is not None and active())
 
@@ -273,7 +271,6 @@ class RoadFeed:
         self.last_identity = fid, stamp
         if timing and upper > self.USB_FRAME_BUDGET_MS:
             self.stats['usb_budget_recovered'] += 1
-        self.last_usb_at = received
         self.stats.update(source='usb_road', usb_frames=self.stats['usb_frames']+1, usb_error=None)
         identity = self.observer.sync.add_usb(fid, stamp, received, timing)
         self.publish(frame, received, identity)
@@ -372,12 +369,6 @@ class RoadFeed:
                 self.offer_usb(frame, fid, stamp, now, timing)
                 if self.stats['usb_frames'] > before:
                     self.pull_times.append(now - start)
-                    # Only accepted USB exposures. Exclude the optional timing trailer.
-                    trial = getattr(self.observer, 'cpu_trial', None)
-                    if trial is not None and trial.active(self.session):
-                        _, _, _, w, h = HEADER.unpack_from(message.data)
-                        pixels = memoryview(message.data)[HEADER.size:HEADER.size+w*h*3//2]
-                        trial.offer(self.session, stamp, now, w, h, pixels)
 
     async def recover(self, http, pc):
         while self.key and self.current():

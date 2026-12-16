@@ -143,7 +143,7 @@ def comma_display(sample, now):
 
 
 def application(preview, status, installation_root=None, *, comma_endpoint=None, viewer_port=8787, diagnostics=None,
-                diagnostic_details=None, track_bridge=None, cutin=None, display_status=None, cpu_trial=None):
+                diagnostic_details=None, track_bridge=None, cutin=None, display_status=None):
     html = Path(__file__).with_suffix('.html').read_text(encoding='utf-8')
 
     @web.middleware
@@ -455,10 +455,7 @@ def application(preview, status, installation_root=None, *, comma_endpoint=None,
         add_routes(app, installation_root, diagnostics=diagnostics)
         add_setup_routes(app, installation_root)
         from .model_ui import add_routes as add_model_routes
-        add_model_routes(app, installation_root)
-    if cpu_trial is not None:
-        from .cpu_trial import add_routes as add_cpu_routes
-        add_cpu_routes(app, cpu_trial)
+        add_model_routes(app, installation_root, detector=detector)
     if track_bridge is not None:
         from .track_ui import add_routes as add_track_routes
         add_track_routes(app, track_bridge)
@@ -490,8 +487,6 @@ def main():
             from .track_bridge import TrackBridge
             self.track_bridge = TrackBridge(settings_root(args), args)
             self.track_bridge.observer = self
-            from .cpu_trial import CpuTrial
-            self.cpu_trial = CpuTrial(self, settings_root(args))
 
         def offer_camera_preview(self,frame,received,session):
             self.camera_preview.offer(frame,received,session)
@@ -575,7 +570,7 @@ def main():
                 runner = web.AppRunner(application(self.wifi_preview, status, settings_root(self.args),
                                        comma_endpoint=self.args.endpoint, viewer_port=config['port'], diagnostics=diagnostics,
                                        diagnostic_details=diagnostic_details, track_bridge=self.track_bridge, cutin=self.cutin,
-                                       display_status=display_status, cpu_trial=self.cpu_trial),
+                                       display_status=display_status),
                                        access_log=None, shutdown_timeout=2)
                 await runner.setup()
                 await web.TCPSite(runner, '0.0.0.0', config['port']).start()

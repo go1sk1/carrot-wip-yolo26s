@@ -52,7 +52,8 @@ def selection(current):
             'reason': '콤마 재부팅 요청을 전달했습니다.' if requested else '' if writable else current.get('reason') or '콤마 연결과 정차·주행보조 해제 상태를 확인하세요.'}
 
 
-def add_routes(app, root):
+def add_routes(app, root, *, detector=None):
+    from .cpu_detector import backend_status
     busy = asyncio.Lock()
 
     async def status(request):
@@ -63,6 +64,8 @@ def add_routes(app, root):
                                       else '콤마 연결을 확인하세요.'}, status=503, headers={'Cache-Control':'no-store'})
         link = current.get('jetlink') if isinstance(current.get('jetlink'), dict) else {}
         vision = vision if isinstance(vision, dict) else {}
+        if detector is not None:
+            vision['vehicle_detector'] = backend_status(detector)
         external = current['mode'] == EXTERNAL_MODE
         ready = link.get('state') == 'ready' if external else link.get('auxiliary_only') is True
         paired = (isinstance(link, dict) and link.get('fresh') is True and ready
