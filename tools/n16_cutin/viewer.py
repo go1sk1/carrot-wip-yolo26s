@@ -230,10 +230,26 @@ class AdaptedPreview:
 
   async def next_snapshot(self, *args, **kwargs):
     await self.refresh()
-    return await self.original.next_snapshot(*args, **kwargs)
+    return self.with_lanes(await self.original.next_snapshot(*args, **kwargs))
 
   def snapshot(self, *args, **kwargs):
-    return self.original.snapshot(*args, **kwargs)
+    return self.with_lanes(self.original.snapshot(*args, **kwargs))
+
+  def with_lanes(self, value):
+    # 0.1.19 reduces display packets to a fixed set of native fields.
+    # Restore only the geometry belonging to the exact returned recognition.
+    frame = value.get('frame') if isinstance(value, dict) else None
+    original = self.original.frame
+    if (
+      not isinstance(frame, dict) or not original or 'native_comparison' not in frame
+      or frame.get('session') != original.get('session')
+      or frame.get('source_frame_id') != original.get('source_frame_id')
+    ):
+      return value
+    lanes = (original.get('native_comparison') or {}).get('lanes_pixels')
+    if lanes is not None:
+      return dict(value, frame=dict(frame, native_comparison=dict(frame['native_comparison'], lanes_pixels=lanes)))
+    return value
 
 
 def status():

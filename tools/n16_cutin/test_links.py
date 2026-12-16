@@ -474,6 +474,13 @@ class DisplayTest(unittest.TestCase):
       video['frame']['frame'] = 14
       asyncio.run(adapted.refresh())
       self.assertEqual(len(published), 2)
+      original.snapshot = lambda *_a, **_k: {'frame': {
+        'session': SESSION, 'source_frame_id': original.frame['source_frame_id'], 'native_comparison': {'available': True}}}
+      packet = adapted.snapshot({})
+      self.assertEqual(packet['frame']['native_comparison']['lanes_pixels'], first['native_comparison']['lanes_pixels'])
+      original.snapshot = lambda *_a, **_k: {'frame': {
+        'session': SESSION, 'source_frame_id': 99, 'native_comparison': {'available': True}}}
+      self.assertNotIn('lanes_pixels', adapted.snapshot({})['frame']['native_comparison'])
 
   def test_secondary_inference_requires_fresh_parking_confirmation(self):
     live = {'updated': time.monotonic(), 'connected': True, 'parked': True}
