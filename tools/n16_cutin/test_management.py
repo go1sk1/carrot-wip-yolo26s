@@ -25,6 +25,74 @@ def release(sha='a' * 40):
 
 
 class ManagementTest(unittest.TestCase):
+  def test_springbok_uses_catalog_identity_and_never_legacy_install(self):
+    from . import viewer
+    bridge = NS(MODELS={}, CHOICES=('n16', 'springbok'), SPRINGBOK='springbok')
+    viewer.configure_models(bridge)
+    viewer.configure_models(bridge)
+    self.assertEqual(bridge.CHOICES, ('n16', 'springbock'))
+    self.assertEqual(bridge.MODELS['springbock'][1:], (viewer.SPRINGBOK_SHA, viewer.SPRINGBOK_HOST))
+    n16 = {'effective': 'n16', 'selected': 'n16', 'models': [{'id': key} for key in bridge.CHOICES], 'reboot_supported': True}
+    with patch.object(viewer, 'springbok_prepared', return_value=False):
+      self.assertEqual(viewer.adapt_selection(dict(n16))['models'], [{'id': 'n16'}])
+      for key in ('effective', 'selected'):
+        value = viewer.adapt_selection(dict(n16, **{key: 'springbock'}))
+        self.assertFalse(value['reboot_supported'])
+        self.assertEqual(len(value['models']), 2)
+    with patch.object(viewer, 'springbok_prepared', return_value=True):
+      self.assertEqual(viewer.adapt_selection(dict(n16)), n16)
+    markup = viewer.model_markup('주행 모델 · YOLO 결합\nconst rule=installing?\nmodelApply.hidden=!pending||')
+    self.assertIn('YOLO를 사용하지 않습니다', markup)
+    self.assertIn('!d.reboot_supported', markup)
+
+  def test_springbok_defers_optional_gpu_until_current_boot_confirms_n16(self):
+    from . import bootstrap, viewer
+    with tempfile.TemporaryDirectory() as t:
+      root = Path(t)
+      for name in ('cache/engines', 'cache/models', 'current', 'updates'):
+        (root / name).mkdir(parents=True)
+      (root / 'boot-update-required').touch()
+      ready = root / 'ready.json'
+      self.assertTrue(bootstrap.prewarm_allowed(root, ready))
+      base = root / 'cache/engines' / (viewer.SPRINGBOK_SHA[:16] + '.trt10.3.0.Orin-sm87')
+      Path(str(base) + '.plan').write_bytes(b'engine')
+      self.assertFalse(viewer.springbok_prepared(root))
+      self.assertFalse(bootstrap.prewarm_allowed(root, ready))
+      (root / 'cache/models' / (viewer.SPRINGBOK_SHA[:16] + '.onnx')).write_bytes(b'x')
+      with (root / 'updates' / (viewer.SPRINGBOK_HOST + '.tar.gz')).open('wb') as f:
+        f.truncate(67228304)
+      meta = {'spec': {'sha256': viewer.SPRINGBOK_SHA, 'nbytes': 1}, 'fp16': True, 'device': 'Orin-sm87', 'trt_version': '10.3.0'}
+      Path(str(base) + '.json').write_bytes(dumps(meta))
+      self.assertTrue(viewer.springbok_prepared(root))
+      Path(str(base) + '.json').write_bytes(dumps(dict(meta, fp16=False)))
+      self.assertFalse(viewer.springbok_prepared(root))
+      for commit in (viewer.SPRINGBOK_HOST, '0cb67d46cc4ac448326cc9b272ebfebdc6fde797'):
+        (root / 'current/SOURCE_COMMIT').write_text(commit)
+        ready.write_bytes(dumps({'source_commit': commit, 'boot_id': 'old'}))
+        self.assertFalse(bootstrap.prewarm_allowed(root, ready))
+        ready.write_bytes(dumps({'source_commit': commit, 'boot_id': update.boot_id()}))
+        self.assertEqual(bootstrap.prewarm_allowed(root, ready), commit != viewer.SPRINGBOK_HOST)
+
+  def test_springbok_idle_needs_both_host_and_model_identity(self):
+    from . import viewer
+    with tempfile.TemporaryDirectory() as t:
+      host = Path(t)
+      (host / 'cache').mkdir()
+      (host / 'current').mkdir()
+      (host / 'current/SOURCE_COMMIT').write_text(viewer.SPRINGBOK_HOST)
+      for sha in (N16, viewer.SPRINGBOK_SHA):
+        (host / 'cache/last-loaded.json').write_bytes(dumps({'sha256': sha}))
+        self.assertEqual(viewer.springbok_loaded(host), sha == viewer.SPRINGBOK_SHA)
+      (host / 'current/SOURCE_COMMIT').write_text('a' * 40)
+      self.assertFalse(viewer.springbok_loaded(host))
+    response = NS(read=lambda maximum: dumps({'state': 'wrong_model', 'engine_running': False}))
+    with patch.object(update.subprocess, 'run'), patch.object(update, 'parking_state', return_value=True), patch.object(
+      viewer, 'springbok_loaded', return_value=True
+    ), patch.object(update, 'read', side_effect=lambda *_: {'state': 'wrong_model', 'updated': time.monotonic()}), patch.object(
+      update.urllib.request, 'urlopen', return_value=response
+    ):
+      update.restart_release(Path('/verified-release'))
+
   def test_restart_waits_for_a_new_receiver_connection_but_rejects_onroad(self):
     now = [10.0]
 

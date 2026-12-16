@@ -171,6 +171,8 @@ def switch(root, destination):
 
 
 def restart_release(directory):
+  from .viewer import springbok_loaded
+
   subprocess.run(['sudo', '-n', '/usr/bin/python3', '-B', str(directory / 'tools/n16_cutin/bootstrap.py'), 'restore'], check=True, timeout=20)
   units = ['n16-cutin-network', 'n16-cutin-receiver', 'n16-cutin-observer', 'n16-cutin-viewer']
   if (directory / 'tools/n16_cutin/proxy.py').is_file():
@@ -185,10 +187,15 @@ def restart_release(directory):
       time.sleep(0.05)
       continue
     state = read(Path('/run/n16-cutin/status.json'), {})
-    if state.get('engine_ready') is True and state.get('updated', 0) >= began:
+    # A verified Springbok host intentionally keeps the N16 detector idle.
+    # Require both fresh observer and HTTP confirmation before accepting it.
+    idle = state.get('state') == 'wrong_model' and springbok_loaded()
+    if (idle or state.get('engine_ready') is True) and state.get('updated', 0) >= began:
       try:
         response = json.loads(urllib.request.urlopen('http://127.0.0.1:8787/api/n16-cutin/status', timeout=2).read(65536))
-        if response.get('engine_running') is True:
+        if idle and response.get('state') == 'wrong_model' and response.get('engine_running') is False:
+          return
+        if not idle and response.get('engine_running') is True:
           return
       except (OSError, ValueError):
         pass

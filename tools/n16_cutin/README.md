@@ -75,3 +75,17 @@ python -B -m tools.n16_cutin.comma --request-preview-seconds 30
 가중치는 [공식 YOLO26s](https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26s.pt)의 SHA-256을 고정한다. PC의 별도 작업 폴더에서 Ultralytics 8.4.240, PyTorch 2.6.0과 ONNX 1.16.2로 내보냈다. 기기별 FP16 빌드는 정차 상태에서만 `build_engine.py`로 수행한다. 저장 영상 재생과 정차 시험을 실차 주행 검증으로 해석하면 안 된다.
 
 PC 전용 `learning.py`는 이벤트 원본을 보존하고 중복 이미지를 제외한 추가 학습 후보를 만든다. `prepare --source <원본> --dataset <새 폴더> --teacher <공식 pt> --train-route <구간> --validation-route <다른 구간>`으로 먼저 주행별 분리를 지정한다. `--exclude-segment ROUTE:SEGMENT`로 기존 검증 구간을 제외한다. 라벨은 공식 모델이 생성한 후보이며 사람이 검증한 정답과 구분한다. `train --dataset <폴더> --teacher <공식 pt> --output <새 후보> --epochs 12`는 원본·라벨·체크포인트의 해시와 계보를 기록한다. 학습 점수만으로 기기의 엔진을 교체하지 않는다.
+
+### Springbok 주행 모델
+
+당근파일럿의 서명된 카탈로그 ID는 `springbock`이다. 이전 뷰어의 로컬 설치 항목 `springbok`과 호스트가 다르다. 젯슨뷰어는 현재 Orin용 캐시와 호스트 패키지가 있을 때 선택 항목을 보여 준다. 실제 선택은 콤마의 정차 확인과 모델 해시 검사를 거친다. 저장 후 시동을 끄고 콤마와 젯슨을 모두 재부팅해야 한다. 복구할 때는 N16 Nav를 선택하고 같은 절차를 따른다.
+
+Springbok에는 N16의 내비게이션 경로 입력과 YOLO 끼어들기 보조가 없다. Springbok 엔진이 있는 USB 부팅 환경에서는 호스트가 확정되기 전 감지기의 GPU 선점을 보류한다. N16이 선택되면 기존 정차 확인 경로에서도 감지기를 준비할 수 있다. Springbok을 사용하면 감지기가 대기하며 당근파일럿의 조향과 종방향 계획 로직은 유지된다.
+
+Orin sm87, L4T 36.4.7, TensorRT 10.3.0 환경에서 오프라인 변환을 재현하려면 추론과 감지기가 중지된 별도 작업 환경에서 Jetlink 가상환경으로 다음 명령을 실행한다. 입력 파일은 저장소의 `springbock-release.json`에 서명된 두 파일이다. 출력은 새 디렉터리에만 만든다.
+
+```sh
+python -m tools.jetlink.prepare_springbok --onnx big_driving_supercombo.onnx --bundle precompiled-runtime.tar.gz --output springbok-orin
+```
+
+같은 장치의 기존 TensorRT 타이밍 캐시는 선택적으로 `--timing-cache`로 넘길 수 있다. 변환기는 입력 해시와 출력 계약, 서명된 호스트의 실행 검사를 확인한다. 모델 선택이나 부팅 상태를 쓰지 않는다. 실제 기기에서는 기존 서명 검증 및 부팅 검사를 유지한다.

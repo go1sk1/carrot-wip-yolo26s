@@ -19,6 +19,66 @@ RUNTIME = Path('/run/n16-cutin')
 ARCHIVE = Path('/run/carrot-data/sidevision-learning')
 CLASSES = {2: '승용차', 3: '오토바이', 5: '버스', 7: '트럭'}
 
+# Carrot's current catalog spelling is part of its signed-release selection.
+# The archived "springbok" entry refers to a different, local installer.
+SPRINGBOCK = 'springbock'
+SPRINGBOK_SHA = '833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432'
+SPRINGBOK_HOST = '9d4b76f8127d789e5e8bf35bac7902a37349630c'
+
+
+def springbok_prepared(host=Path('/opt/carrot-jetlink')):
+  # Cheap availability check only. The signed updater still re-hashes both
+  # source files and probes the engine before the host can become active.
+  base = SPRINGBOK_SHA[:16] + '.trt10.3.0.Orin-sm87'
+  engines = host / 'cache/engines'
+  try:
+    meta = json.loads((engines / (base + '.json')).read_bytes())
+    return (meta['spec']['sha256'] == SPRINGBOK_SHA and meta['trt_version'] == '10.3.0'
+            and meta['device'] == 'Orin-sm87' and meta['fp16'] is True
+            and (engines / (base + '.plan')).stat().st_size > 0
+            and (host / 'cache/models' / (SPRINGBOK_SHA[:16] + '.onnx')).stat().st_size == meta['spec']['nbytes']
+            and (host / 'updates' / (SPRINGBOK_HOST + '.tar.gz')).stat().st_size == 67228304)
+  except (OSError, ValueError, KeyError, TypeError):
+    return False
+
+
+def springbok_loaded(host=Path('/opt/carrot-jetlink')):
+  try:
+    return ((host / 'current/SOURCE_COMMIT').read_text().strip() == SPRINGBOK_HOST
+            and json.loads((host / 'cache/last-loaded.json').read_bytes())['sha256'] == SPRINGBOK_SHA)
+  except (OSError, ValueError, KeyError, TypeError):
+    return False
+
+
+def configure_models(bridge):
+  # Only the viewer process imports this adapter. Keep the bridge's nonce,
+  # revision, parked-state and library hash checks on every save.
+  bridge.MODELS[SPRINGBOCK] = ('Springbok · openpilot 1.0', SPRINGBOK_SHA, SPRINGBOK_HOST)
+  bridge.CHOICES = tuple(key for key in bridge.CHOICES if key not in (bridge.SPRINGBOK, SPRINGBOCK)) + (SPRINGBOCK,)
+
+
+def adapt_selection(value):
+  # Keep the current and pending choices visible even during recovery.
+  if 'models' in value and SPRINGBOCK not in (value.get('selected'), value.get('effective')) and not springbok_prepared():
+    value['models'] = [entry for entry in value['models'] if entry['id'] != SPRINGBOCK]
+  if SPRINGBOCK in (value.get('effective'), value.get('selected')):
+    # The archived privileged helper cannot verify this host ID. Preserve
+    # next-boot selection, but don't offer an unsupported paired reboot.
+    value['reboot_supported'] = False
+  return value
+
+
+def model_markup(markup):
+  return (
+    markup.replace('주행 모델 · YOLO 결합', '주행 모델')
+    .replace('modelApply.hidden=!pending||', 'modelApply.hidden=!pending||!d.reboot_supported||')
+    .replace("driving+' · 젯슨 YOLO '+yolo", "driving+(d.effective==='springbock'?' · YOLO 미사용':' · 젯슨 YOLO '+yolo)")
+    .replace("const rule=installing?", """const rule=modelSelect.value==='springbock'?
+  'Springbok은 내비 경로 입력과 YOLO를 사용하지 않습니다. 정차·주행보조 해제 후 저장하고 시동을 끈 상태에서 두 기기를 재부팅하세요.':
+  pending&&d.effective==='springbock'&&saved?'시동을 끈 상태에서 콤마와 젯슨을 재부팅하세요.':
+  installing?""")
+  )
+
 
 def read(name, limit=262144):
   try:
@@ -287,6 +347,7 @@ def application():
   sys.path.insert(0, str(source))
   sys.modules['tools'].__path__.append(str(source / 'tools'))
   legacy = importlib.import_module('tools.sidevision.wifi_view')
+  configure_models(importlib.import_module('tools.sidevision.model_switch'))
   from aiohttp import web
 
   preview = AdaptedPreview(legacy.Preview())
@@ -351,9 +412,18 @@ def application():
         return web.json_response({'error': '새 감지기 설정이 설치되어 있습니다. 새 버전 확인 메뉴를 사용해 주세요.'}, status=409)
     if request.path == '/api/traffic-signal' and not secondary_allowed(read('link.json')):
       return web.json_response({'state': 'unavailable', 'reason': 'cutin_priority'})
+    if request.path == '/api/driving-model' and request.method == 'POST' and 0 < (request.content_length or 0) <= 256:
+      if not same_origin(request):
+        raise web.HTTPForbidden()
+      try:
+        action = await asyncio.wait_for(request.json(), 0.5)
+      except (ValueError, TypeError, asyncio.TimeoutError):  # noqa: UP041  Jetson Python 3.10.
+        return web.json_response({'error': '잘못된 요청입니다.'}, status=400)
+      if isinstance(action, dict) and action.get('action') == 'select' and action.get('model') == SPRINGBOCK and not springbok_prepared():
+        return web.json_response({'error': '젯슨에 검증된 Springbok 엔진을 먼저 준비하세요.'}, status=409)
     response = await handler(request)
     if request.path == '/' and response.status == 200:
-      markup = response.text
+      markup = model_markup(response.text)
       add = '<link rel="stylesheet" href="/n16-cutin/status.css"><script defer src="/n16-cutin/status.js"></script>'
       response.text = (
         markup.replace('</head>', add + '</head>', 1)
@@ -384,6 +454,7 @@ def application():
     elif request.path == '/api/driving-model' and response.status == 200:
       value = json.loads(response.body)
       link = read('link.json')
+      adapt_selection(value)
       value['paired'] = fresh(link, 0.3) and link.get('connected') is True
       value['n16_cutin'] = summary()
       response.body = dumps(value)

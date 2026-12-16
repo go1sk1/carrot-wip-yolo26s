@@ -149,6 +149,22 @@ CPUQuota=75%
   raise ValueError(name)
 
 
+def prewarm_allowed(host=Path('/opt/carrot-jetlink'), ready=Path('/run/carrot-jetlink-boot-ready.json')):
+  # With a Springbok plan installed, the previous boot's N16 selection is
+  # insufficient. Let the USB gate choose the host before allocating GPU RAM.
+  # The ordinary observer path can still warm N16 on a fresh parked link.
+  plan = host / 'cache/engines/833d8f965c5db6dc.trt10.3.0.Orin-sm87.plan'
+  if not plan.is_file() or not (host / 'boot-update-required').is_file():
+    return True
+  try:
+    gate = json.loads(ready.read_bytes())
+    return (gate['boot_id'] == Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+            and gate['source_commit'] == (host / 'current/SOURCE_COMMIT').read_text().strip()
+            and gate['source_commit'] == '0cb67d46cc4ac448326cc9b272ebfebdc6fde797')
+  except (OSError, ValueError, KeyError, TypeError):
+    return False
+
+
 def restore():
   source = check_install()
   units = Path('/run/systemd/system')
@@ -163,7 +179,7 @@ def restore():
   run('systemctl', 'daemon-reload')
   # Prime the optional GPU context before native inference starts at boot.
   # A missing/broken observer must not prevent or repeatedly interrupt N16.
-  if run('systemctl', 'show', 'carrot-jetlink.service', '-p', 'MainPID', '--value') == '0':
+  if run('systemctl', 'show', 'carrot-jetlink.service', '-p', 'MainPID', '--value') == '0' and prewarm_allowed():
     observer = units / 'n16-cutin-observer.service'
     observer.write_text(unit('observer', startup=True))
     run('systemctl', 'daemon-reload')

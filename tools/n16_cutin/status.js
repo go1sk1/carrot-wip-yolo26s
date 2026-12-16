@@ -43,6 +43,7 @@
   let webConnected = false;
   let sourceUpdate = null;
   let disks = {};
+  const springbok = () => typeof modelState !== 'undefined' && modelState?.effective === 'springbock';
   function decorateControls(value) {
     if (!webConnected) {
       const original = document.getElementById('openCarrotWeb');
@@ -76,17 +77,27 @@
       set('emptyTitle',value.video_connected?'콤마 카메라 영상 대기':'콤마 연결 대기');
       set('emptyDetail',value.video_connected?'주행을 시작해 영상이 들어오면 자동으로 표시합니다.':'두 기기가 연결되면 영상 상태를 자동으로 확인합니다.');
     }
-    set('entryScope','YOLO26s 측면 끼어들기 감지 · 감속은 크루즈에서 작동');
-    set('senseHint','차량 진입과 현재 차간거리·접근 속도로 판단');
-    set('vehicleProcessor',value.engine_running?'YOLO26s 준비 완료 · 콤마 영상 자동 수신':'YOLO26s 준비 확인 중');
-    set('drivingModelStatus',(value.video_connected?'콤마 USB 연결됨':'콤마 USB 연결 대기')+' · '+(value.engine_running?'YOLO26s 준비 완료':'YOLO26s 준비 중'));
-    set('driverTurnStatus','N16 기본 판단 · 기본 조향 설정을 사용합니다');
-    set('driverTurnHelp','이전 YOLO 조향 보정은 보관 상태입니다. 주행·회전 판단은 N16이 담당합니다.');
+    if (springbok()) {
+      const active = value.video_connected && modelState.external_active === true;
+      set('entryScope','Springbok · openpilot 1.0');
+      set('senseHint','YOLO 끼어들기 보조 미사용');
+      set('vehicleProcessor','Springbok · 주행 모델 전용');
+      set('drivingModelStatus',(value.video_connected?'콤마 USB 연결됨':'콤마 USB 연결 대기')+' · '+(active?'Springbok 추론 중':'Springbok 추론 대기'));
+      set('driverTurnStatus','당근파일럿 기본 조향 설정 사용');
+      set('driverTurnHelp','Springbok은 내비게이션 경로 입력을 사용하지 않습니다.');
+    } else {
+      set('entryScope','YOLO26s 측면 끼어들기 감지 · 감속은 크루즈에서 작동');
+      set('senseHint','차량 진입과 현재 차간거리·접근 속도로 판단');
+      set('vehicleProcessor',value.engine_running?'YOLO26s 준비 완료 · 콤마 영상 자동 수신':'YOLO26s 준비 확인 중');
+      set('drivingModelStatus',(value.video_connected?'콤마 USB 연결됨':'콤마 USB 연결 대기')+' · '+(value.engine_running?'YOLO26s 준비 완료':'YOLO26s 준비 중'));
+      set('driverTurnStatus','N16 기본 판단 · 기본 조향 설정을 사용합니다');
+      set('driverTurnHelp','이전 YOLO 조향 보정은 보관 상태입니다. 주행·회전 판단은 N16이 담당합니다.');
+    }
     set('carrotWebHint','젯슨과 연결된 콤마의 당근웹을 엽니다. 같은 핫스팟에서 깃·브랜치를 관리할 수 있습니다.');
     set('loopHelp','기존 저장 자료와 USB 백업 기능을 보존합니다. 새 감지기는 최신 영상만 메모리에 보관하며 이전 순환 녹화를 자동으로 시작하지 않습니다.');
     set('perceptionUpdateDetail','YOLO26s FP16 · 새 감지기 소스 업데이트 · 학습 가중치는 별도 검증 후 적용');
     set('maintenanceRule','콤마 연결과 시동 꺼짐을 3초간 확인한 뒤 감지기·뷰어 연결 프로그램만 갱신합니다.');
-    set('trackStatus',value.control_enabled?'끼어들기 감속 사용 · 크루즈 활성 상태에서만 제어':'끼어들기 감지·표시 · 추가 감속 꺼짐');
+    set('trackStatus',springbok()?'Springbok · YOLO 미사용':value.control_enabled?'끼어들기 감속 사용 · 크루즈 활성 상태에서만 제어':'끼어들기 감지·표시 · 추가 감속 꺼짐');
     if(sourceUpdate?.n16_component) {
       set('updateTitle',sourceUpdate.updating?'YOLO26s 연결 프로그램 업데이트 중':sourceUpdate.available?'새 연결 프로그램이 있습니다':'YOLO26s 연결 프로그램');
       set('updateDetail','보존 뷰어 0.1.19 · 감지기 '+(sourceUpdate.native_installed||'확인 중')+' · '+(sourceUpdate.check?.error||'기기 설치·연결 상태 확인됨'));
@@ -119,7 +130,7 @@
   const lateral = document.getElementById('appliedLateral');
   if (lateral) {
     const decorate = () => {
-      const text = '조향: N16 기본 판단';
+      const text = springbok() ? '조향: 당근파일럿 기본 설정' : '조향: N16 기본 판단';
       if (lateral.textContent !== text) lateral.textContent = text;
     };
     new MutationObserver(decorate).observe(lateral, {childList:true,subtree:true,characterData:true});
@@ -129,6 +140,14 @@
     disks = {hardware:value.jetson_disk, commaHardware:value.hardware};
     decorateHardware();
     decorateControls(value);
+    if (springbok()) {
+      bar.dataset.phase = 'waiting';
+      title.textContent = 'Springbok · openpilot 1.0';
+      detail.textContent = value.video_connected ? '콤마 USB 연결됨 · YOLO 미사용' : '콤마 USB 연결 대기';
+      side.textContent = '';
+      lastGood = performance.now();
+      return;
+    }
     const now = performance.now();
     if (number(value.processed) && number(count) && now - at >= 1000) {
       fps = Math.max(0, (value.processed-count)*1000/(now-at));
@@ -172,7 +191,7 @@
     } catch {
       if (performance.now()-lastGood > 400) {
         bar.dataset.phase = 'stopped';
-        title.textContent = 'YOLO26s 상태 확인 대기';
+        title.textContent = springbok() ? 'Springbok 상태 확인 대기' : 'YOLO26s 상태 확인 대기';
         detail.textContent = '새 상태를 받으면 자동으로 갱신합니다';
         side.textContent = '';
       }

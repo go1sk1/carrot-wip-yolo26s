@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -183,7 +185,7 @@ def build_engine(onnx_path: str | Path, out_path: str | Path,
                  fp16: bool = True, optimization_level: int = 3,
                  workspace: int | None = None,
                  meta_extra: dict | None = None,
-                 timing_cache: str | Path | None = None) -> Path:
+                 timing_cache: str | Path | None = None, *, isolate_patch: bool = False) -> Path:
   """Patch, parse and build. Writes the plan atomically.
 
   `meta_extra` lands in the sidecar json next to the plan; the server keeps
@@ -201,14 +203,22 @@ def build_engine(onnx_path: str | Path, out_path: str | Path,
   if init_plugins is not None:
     init_plugins(logger, '')
 
-  # Not at module scope: pulls in the onnx package, which a comma running the
-  # tests does not have.
-  from jetlink.onnx_patch import patch_file
-
   with tempfile.TemporaryDirectory(dir=str(out_path.parent)) as tmp:
     report('patch', 0.0, 'retyping uint8 image inputs to fp16')
     patched = Path(tmp) / 'patched.onnx'
-    patch_file(str(onnx_path), str(patched))
+    if isolate_patch:
+      # On shared-memory Jetsons, release all protobuf/ONNX allocations
+      # before allocating the TensorRT parser, tactics and plan.
+      script = Path(__file__).resolve().parents[3] / 'onnx_patch.py'
+      subprocess.run([sys.executable, '-B', str(script), str(onnx_path), str(patched)], check=True, timeout=300)
+      # Avoid retaining a second copy of this 730 MiB graph in shared RAM.
+      for path in (onnx_path, patched):
+        with path.open('rb') as stream:
+          os.fsync(stream.fileno())
+          os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    else:
+      from jetlink.onnx_patch import patch_file
+      patch_file(str(onnx_path), str(patched))
     report('patch', 1.0, 'patched')
 
     builder = trt.Builder(logger)
@@ -218,6 +228,9 @@ def build_engine(onnx_path: str | Path, out_path: str | Path,
     if not parser.parse_from_file(str(patched)):
       errs = [str(parser.get_error(i)) for i in range(parser.num_errors)]
       raise RuntimeError("onnx parse failed:\n" + "\n".join(errs))
+    if isolate_patch:
+      with patched.open('rb') as stream:
+        os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
     report('parse', 1.0, f'{network.num_layers} layers')
 
     config = builder.create_builder_config()
