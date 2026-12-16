@@ -56,6 +56,9 @@ async def admission(request):
 async def select_guarded(request, key):
   if not valid_choice(key):
     raise ValueError('unknown_model')
+  if key == 'springbok':
+    # Only the paired viewer can check the local release registration before saving.
+    private_usb(request)
   async with request.app['sidevision_model_lock']:
     if request.app['sidevision_model_reboot']['requested']:
       raise ValueError('reboot_in_progress')

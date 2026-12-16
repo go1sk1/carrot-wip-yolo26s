@@ -1,6 +1,7 @@
 ﻿"use strict";
 const EN = {
   title: "Driving model", internal: "The default runs on comma. Connect Jetson to use YOLO alongside it.",
+  springbok: "Install and select Springbok in the Jetson viewer. It runs alongside YOLO on Jetson without navigation input.",
   scarab: "Scarab runs on comma and is prepared on first boot. It has no navigation input.",
   scarab_failed: "Scarab failed to start or run. Using the original local model for this boot.",
   help: "Park and disengage before choosing. Reboot comma and Jetson with ignition off to apply. External models run on Jetson and may require internet for first use.",
@@ -70,6 +71,7 @@ export function renderLibrary(library, force = false) {
   editor.append(text("p", `${t("current")} ${effectiveName} · ${t((effective?.noo ?? library.effective_noo) ? "noo" : "no_noo")}`));
   if (library.scarab_error) editor.append(text("p", t("scarab_failed")));
   if (library.models.some(m => m.id === "scarab")) editor.append(text("p", t("scarab")));
+  if (library.models.some(m => m.id === "springbok")) editor.append(text("p", t("springbok")));
   const label = text("label", t("next"));
   const select = document.createElement("select");
   select.setAttribute("aria-label", t("next"));
@@ -77,6 +79,7 @@ export function renderLibrary(library, force = false) {
     const scope = [model.jetson_only ? t("jetson_only") : "", model.research ? t("research") : ""].filter(Boolean);
     const option = text("option", model.internal ? model.name : [model.name, t(model.noo ? "noo" : "no_noo"), ...scope].join(" · "));
     option.value = model.id;
+    if (model.id === "springbok") option.disabled = true;
     select.append(option);
   }
   select.value = library.selected;

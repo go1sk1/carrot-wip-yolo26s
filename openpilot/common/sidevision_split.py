@@ -92,6 +92,7 @@ def library(*, editable=False):
     'effective_name': entries[external]['name'] if external else SCARAB_NAME if scarab else NAME,
     'sha256': catalog.model_spec(external)['sha256'] if external else SCARAB_SHA256 if scarab else MODEL_SHA256,
     'scarab_sha256': SCARAB_SHA256,
+    'springbok_sha256': catalog.model_spec('springbok')['sha256'] if 'springbok' in entries else None,
     'scarab_error': boot.get('scarab_error') if boot.get('boot') == catalog.boot_id() else None,
     'local_running': local_running(), 'effective_noo': catalog.noo(external) if external else False,
     'reboot_required': pending != effective, 'internal': SCARAB_NAME if scarab else NAME, 'read_only': not editable,

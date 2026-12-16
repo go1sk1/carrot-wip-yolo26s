@@ -38,7 +38,7 @@ def test_only_reviewed_models_selectable(store, key):
 
 
 def test_official_inputs_and_retired_legacy_alias():
-  assert set(C.available()) == {'cd210-research', 'n16', 'flip-flop', 'light-speed', 'light-speed-2'}
+  assert set(C.available()) == {'cd210-research', 'n16', 'flip-flop', 'light-speed', 'light-speed-2', 'springbok'}
   assert C.catalog()['md-v3']['retired']
   assert C.noo('n16')
   assert not C.noo('md-v3') and not C.noo('flip-flop') and not C.noo('light-speed') and not C.noo('light-speed-2')
@@ -51,7 +51,7 @@ def test_official_inputs_and_retired_legacy_alias():
   for key in C.catalog():
     spec = ModelSpec.from_dict(C.model_spec(key))
     assert validate_model_spec(spec) is spec
-    names = {'n16': 'N16 Nav (96244b1f)', 'light-speed-2': 'Light speed 2 (ea2f516f)',
+    names = {'springbok': 'Springbok · openpilot 1.0 (96459b27)', 'n16': 'N16 Nav (96244b1f)', 'light-speed-2': 'Light speed 2 (ea2f516f)',
              'light-speed': 'Light speed (f22b8b34)', 'cd210-research': 'CD210 · Jetson research (6a7d09ad)'}
     assert model_name(spec) == names.get(key, 'Flip Flop (1365126a)')
   from openpilot.selfdrive.modeld.generic_model_runtime import model_metadata
@@ -188,9 +188,9 @@ def test_catalog_releases_are_signed_and_match_exact_onnx_contracts():
   from update_host import validate_manifest, verify_signature
   for key, entry in C.catalog().items():
     release = json.loads((C.DIRECTORY / entry['jetson_release']).read_text())
-    if key == 'cd210-research':
+    if key in ('cd210-research', 'springbok'):
       from local_release import validate_selection
-      assert validate_selection(release)['profile'] == 'cd210-fp32-boundaries-v1'
+      assert validate_selection(release)['profile'] == ('springbok-32768-v1' if key == 'springbok' else 'cd210-fp32-boundaries-v1')
     else:
       validate_manifest(release)
       verify_signature(release)

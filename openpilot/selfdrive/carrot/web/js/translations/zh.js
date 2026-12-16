@@ -1501,6 +1501,7 @@ window.CarrotTranslations.register("zh", {
     egpu_model_waiting_for_network: "正在等待网络 / 自动重试",
     egpu_model_waiting_for_network_detail: "请保持网络连接可用，系统每 30 秒自动重试安装。",
     model_library_confirm: "确定删除此未使用模型的缓存并从列表中隐藏吗？再次选择时会重新下载。",
+    model_library_springbok: "请在 Jetson 查看器中安装并选择 Springbok。它与 YOLO 在 Jetson 上协同运行，不支持导航路线输入。",
     model_library_scarab: "Scarab 在逗号设备上运行，首次启动时编译，不支持导航路线输入。",
     model_library_scarab_failed: "Scarab 运行失败，本次启动使用原内置模型。",
     model_library_help: "请停车并退出驾驶辅助后选择。熄火并重启逗号和 Jetson 后生效。外部模型在 Jetson 上运行，首次使用可能需要联网。",

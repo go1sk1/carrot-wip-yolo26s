@@ -74,5 +74,13 @@
     "research": true,
     "jetson_spec": "cd210-research.json",
     "jetson_release": "cd210-research-release.json"
+  },
+  "springbok": {
+    "name": "Springbok · openpilot 1.0",
+    "manifest_url": null,
+    "egpu": null,
+    "jetson_only": true,
+    "jetson_spec": "springbok.json",
+    "jetson_release": "springbok-release.json"
   }
 }

@@ -106,7 +106,7 @@ with (c.storage()/'.library.lock').open('a') as f:
   def test_all_models_keep_cd210_default_and_only_change_on_new_boot(self):
     with tempfile.TemporaryDirectory() as temp, patch.dict('os.environ', CARROT_BIG_MODEL_DIR=temp), patch.object(C, 'boot_id', return_value='boot-a') as boot:
       self.assertEqual(C.freeze_boot(), 'cd210-research')
-      self.assertEqual(set(C.available()), {'cd210-research', 'n16', 'flip-flop', 'light-speed', 'light-speed-2'})
+      self.assertEqual(set(C.available()), {'cd210-research', 'n16', 'flip-flop', 'light-speed', 'light-speed-2', 'springbok'})
       for index, key in enumerate(C.available()):
         before = C.effective_id()
         C.select(key)
@@ -133,7 +133,7 @@ with (c.storage()/'.library.lock').open('a') as f:
         self.assertEqual(result['plan'].shape, (1, 33, 15))
         self.assertTrue(np.isfinite(result['plan']).all())
         manifest = json.loads((C.DIRECTORY/entry['jetson_release']).read_text())
-        if key == 'cd210-research': validate_selection(manifest)
+        if key in ('cd210-research', 'springbok'): validate_selection(manifest)
         else: validate_manifest(manifest); verify_signature(manifest)
         self.assertEqual(manifest['model']['sha256'], spec.sha256)
 
@@ -214,6 +214,25 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
   async def post(self, action='select', model='n16', **changes):
     value = dict(schema=1, nonce='a'*32, action=action, model=model, boot_id='boot-a', selected=C.preferences()['selected'])
     return await self.client.post('/api/sidevision/model', json={**value, **changes})
+
+  async def test_springbok_requires_private_viewer_and_matching_local_release(self):
+    from openpilot.common import sidevision_split as split
+    self.assertEqual(split.freeze_boot(), split.LOCAL_ID)
+    with patch.object(api, 'private_usb', side_effect=web.HTTPForbidden()):
+      self.assertEqual((await self.choose('springbok')).status, 403)
+      self.assertEqual(split.selected(), split.LOCAL_ID)
+    self.assertEqual(split.library()['springbok_sha256'], C.model_spec('springbok')['sha256'])
+    self.assertEqual((await self.choose('springbok')).status, 200)
+    self.assertEqual(split.freeze_boot(), split.LOCAL_ID)
+    C.boot_id.return_value = 'new-boot'
+    self.assertEqual(split.freeze_boot(), 'springbok')
+    from openpilot.common import jetson_model
+    original = Path.is_file
+    with patch.object(Path, 'is_file', lambda path: path.as_posix() == '/TICI' or original(path)):
+      release = jetson_model.selected_release(C.DIRECTORY / '../jetlink/host_release.json', required=True)
+      self.assertEqual(release['profile'], 'springbok-32768-v1')
+      self.assertEqual(release['model']['sha256'], split.library()['sha256'])
+      self.assertEqual(release['model']['size'], jetson_model.read_spec()['nbytes'])
 
   async def choose(self, key, **kwargs):
     return await self.client.post('/api/egpu/model/library', json={'action': 'select', 'model': key}, **kwargs)

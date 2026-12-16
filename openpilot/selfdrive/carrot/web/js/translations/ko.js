@@ -65,6 +65,7 @@ window.CarrotTranslations.register("ko", {
     model_library_research: "연구용",
     model_library_title: "주행 모델",
     model_library_internal: "기본값은 콤마 내장 주행 모델입니다. 젯슨이 연결되면 YOLO를 함께 사용할 수 있습니다.",
+    model_library_springbok: "Springbok은 젯슨뷰어에서 먼저 설치하고 선택하세요. YOLO와 함께 젯슨에서 실행하며 내비게이션 경로 입력은 지원하지 않습니다.",
     model_library_scarab: "Scarab은 콤마에서 실행합니다. 첫 부팅 때 모델을 준비하며, 내비게이션 경로 입력은 지원하지 않습니다.",
     model_library_scarab_failed: "Scarab 실행에 실패해 이번 부팅은 콤마 기본 모델을 사용합니다.",
     model_library_help: "정차 후 주행보조를 해제하고 선택하세요. 변경하려면 시동을 끈 상태에서 콤마와 젯슨을 재부팅하세요. 외부 모델은 젯슨에서 실행되며 처음 준비할 때 인터넷 연결이 필요할 수 있습니다.",
