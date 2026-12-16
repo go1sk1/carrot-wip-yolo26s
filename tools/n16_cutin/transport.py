@@ -20,7 +20,7 @@ HEADER = struct.Struct('<d')
 
 
 class Receiver:
-  def __init__(self, key, host='192.168.60.1', port=7018, root=RUNTIME, clock=time.monotonic, poll_ms=50):
+  def __init__(self, key, host='192.168.60.1', port=7018, root=RUNTIME, clock=time.monotonic, poll_ms=5):
     if poll_ms not in (5, 10, 20, 50):
       raise ValueError('Unsupported camera poll interval')
     self.key, self.host, self.port = key, host, port
@@ -163,7 +163,7 @@ class Receiver:
 def main():
   parser = argparse.ArgumentParser()
   parser.add_argument('--key', type=Path, default=DATA / 'link.key')
-  parser.add_argument('--poll-ms', type=int, choices=(5, 10, 20, 50), default=50)
+  parser.add_argument('--poll-ms', type=int, choices=(5, 10, 20, 50), default=5)
   args = parser.parse_args()
   os.umask(0o077)
   Receiver(read_key(args.key), poll_ms=args.poll_ms).run()
