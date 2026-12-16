@@ -429,6 +429,20 @@ class HttpTest(unittest.TestCase):
 
 
 class DisplayTest(unittest.TestCase):
+  def test_native_setup_keeps_android_boot_handshake_and_live_power_errors(self):
+    original = {'complete': False, 'busy': False, 'error': 'obsolete installer state',
+                'viewer_id': 'v1', 'nonce': 'a' * 32, 'viewer_park': True}
+    value = viewer.setup_status(original, '2026.12.17.04', 'boot-now')
+    self.assertTrue(value['complete'])
+    self.assertIsNone(value['error'])
+    self.assertEqual(value['viewer_id'], 'v1')
+    self.assertEqual(value['nonce'], 'a' * 32)
+    self.assertTrue(value['viewer_park'])
+    original.update(operation={'action': 'reboot', 'state': 'failed', 'error': 'power request failed'})
+    self.assertEqual(viewer.setup_status(original, '2026.12.17.04', 'boot-now')['error'], 'power request failed')
+    original.update(busy=True, operation={'action': 'shutdown', 'state': 'running'})
+    self.assertTrue(viewer.setup_status(original, '2026.12.17.04', 'boot-now')['busy'])
+
   def test_stalled_observer_does_not_keep_a_current_detection(self):
     at = time.monotonic()
     observer = {'updated': at - .4, 'state': 'observing', 'engine_ready': True,

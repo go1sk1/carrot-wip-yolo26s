@@ -265,6 +265,20 @@ def status():
   }
 
 
+def setup_status(value, version, boot):
+  operation = value.get('operation')
+  power = isinstance(operation, dict) and operation.get('action') in ('reboot', 'shutdown')
+  result = dict(value, supported=True, complete=True, reboot_required=False, manager_update_required=False,
+                gpu_update_required=False, boot_id=boot, version=version, error=None, error_code=None,
+                detail='N16 YOLO26s 연결 프로그램이 설치되어 있습니다.')
+  if not power:
+    result.update(busy=False, operation=None)
+  elif operation.get('state') == 'failed':
+    error = operation.get('error', '전원 요청을 확인해 주세요')
+    result.update(error=error, detail=error, error_code='power_failed')
+  return result
+
+
 def application():
   # The signed viewer source and every existing route stay in its original tree.
   # A dedicated process loads them, so no namespace collision affects inference.
@@ -283,6 +297,16 @@ def application():
   from .viewer_bridge import Bridge
   from . import update as updater
   from .proxy import same_origin
+  from tools.sidevision import mobile_setup_ui  # noqa: TID251  Preserved parked power controls.
+
+  async def maintenance_worker(root, value):
+    if value != {'action': 'status'}:
+      raise ValueError('Unsupported maintenance query')
+    return {'updating': updater.status()['updating']}
+
+  # The archived updater's control socket stays stopped. Power actions retain
+  # their original exclusive locks, USB backup and current vehicle-state gates.
+  mobile_setup_ui.worker = maintenance_worker
 
   bridge = Bridge(bridge, read, RUNTIME)
   cutin = SimpleNamespace(enabled=True)
@@ -316,12 +340,15 @@ def application():
         else:
           return web.json_response({'error': '지원하지 않는 요청입니다'}, status=400)
       return web.json_response(updater.status(), headers={'Cache-Control': 'no-store'})
-    if request.path == '/api/setup' and request.method == 'GET':
-      return web.json_response({
-        'supported': True, 'complete': True, 'busy': False, 'operation': None, 'reboot_required': False,
-        'manager_update_required': False, 'gpu_update_required': False, 'error': None, 'error_code': None,
-        'boot_id': updater.boot_id(), 'version': updater.status()['installed'],
-      }, headers={'Cache-Control': 'no-store'})
+    if request.path == '/api/setup' and request.method == 'POST':
+      if not same_origin(request):
+        raise web.HTTPForbidden()
+      try:
+        value = await request.json()
+      except (ValueError, TypeError):
+        return web.json_response({'error': '잘못된 요청입니다.'}, status=400)
+      if isinstance(value, dict) and value.get('action') == 'install':
+        return web.json_response({'error': '새 감지기 설정이 설치되어 있습니다. 새 버전 확인 메뉴를 사용해 주세요.'}, status=409)
     if request.path == '/api/traffic-signal' and not secondary_allowed(read('link.json')):
       return web.json_response({'state': 'unavailable', 'reason': 'cutin_priority'})
     response = await handler(request)
@@ -351,6 +378,9 @@ def application():
         .replace("unavailable:['모델 확인 필요','사용 불가']", "unavailable:['끼어들기 감지 우선','보관됨']")
         .replace("reasons.source_path_waiting=", "reasons.preview_only='정차 영상 왕복 시험 · 제동 미적용'; reasons.source_path_waiting=")
       )
+    elif request.path == '/api/setup' and request.method == 'GET' and response.status == 200:
+      value = setup_status(json.loads(response.body), updater.status()['installed'], updater.boot_id())
+      response.body = dumps(value)
     elif request.path == '/api/driving-model' and response.status == 200:
       value = json.loads(response.body)
       link = read('link.json')
