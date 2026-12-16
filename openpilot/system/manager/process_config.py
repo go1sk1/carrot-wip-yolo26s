@@ -63,6 +63,10 @@ def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started
 
 
+def n16_cutin_camera(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return os.path.isfile('/data/n16-cutin/link.key')
+
+
 def signal_color_observer(started: bool, params: Params, CP: car.CarParams) -> bool:
   from openpilot.selfdrive.modeld.signal_color_shadow import requested
   return started and requested()
@@ -160,6 +164,7 @@ procs = [
   PythonProcess("ubloxd", "openpilot.system.ubloxd.ubloxd", ublox, enabled=TICI),
   PythonProcess("pigeond", "openpilot.system.ubloxd.pigeond", ublox, enabled=TICI),
   PythonProcess("plannerd", "openpilot.selfdrive.controls.plannerd", not_long_maneuver),
+  PythonProcess("n16cutind", "tools.n16_cutin.comma", n16_cutin_camera, enabled=TICI, restart_if_crash=True),
   PythonProcess("maneuversd", "openpilot.tools.longitudinal_maneuvers.maneuversd", long_maneuver),
   PythonProcess("lateral_maneuversd", "openpilot.tools.lateral_maneuvers.lateral_maneuversd", lat_maneuver),
   PythonProcess("radard", "openpilot.selfdrive.carrot.radar.radard_dpath", only_onroad),

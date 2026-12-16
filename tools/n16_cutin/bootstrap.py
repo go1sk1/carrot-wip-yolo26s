@@ -1,0 +1,162 @@
+"""Restore only the new detector, receiver and preserved viewer after protected-OS boot."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+DATA = Path('/run/carrot-data/n16-cutin')
+NAME = 'n16-cutin-bootstrap.service'
+UNITS = ('n16-cutin-receiver.service', 'n16-cutin-observer.service', 'n16-cutin-viewer.service')
+
+
+def run(*args):
+  return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT).strip()
+
+
+def check_install():
+  if os.geteuid() != 0 or DATA.resolve(strict=True) != DATA:
+    raise PermissionError('Root or data directory mismatch')
+  manifest = json.loads((DATA / 'install.json').read_bytes())
+  source = (DATA / 'current').resolve(strict=True)
+  if not source.is_relative_to(DATA / 'releases') or source.name != manifest['release']:
+    raise ValueError('Unrecognized detector release')
+  for name, expected in manifest['files'].items():
+    path = source / name
+    if path.is_symlink() or not path.is_file() or path.resolve() != path or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+      raise ValueError('Detector source verification failed')
+  return source
+
+
+def unit(name):
+  python = '/opt/carrot-jetlink/venv/bin/python'
+  common = f"""[Unit]
+Description=N16 YOLO26s {name}
+After=carrot-protected-storage.service carrot-jetlink.service
+RequiresMountsFor={DATA}
+[Service]
+User=jetlink
+WorkingDirectory={DATA}/current
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+Environment=CUDA_CACHE_DISABLE=1
+UMask=0077
+RuntimeDirectory=n16-cutin
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+LimitCORE=0
+Nice=15
+CPUWeight=10
+OOMScoreAdjust=700
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+"""
+  if name == 'receiver':
+    return (
+      common
+      + f"""ExecStart={python} -B -m tools.n16_cutin.transport
+MemoryMax=128M
+CPUQuota=40%
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/n16-cutin
+"""
+    )
+  if name == 'observer':
+    return (
+      common
+      + f"""ExecStart={python} -B -m tools.n16_cutin.observe --engine {DATA}/models/cutin-384x256.plan --camera wide --input /run/n16-cutin/input.packet
+MemoryMax=1400M
+CPUQuota=75%
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/dev/shm
+InaccessiblePaths=-/run/carrot-data/sidevision-learning
+ReadWritePaths=/run/n16-cutin
+"""
+    )
+  if name == 'viewer':
+    # Keep the preserved signed updater/network/settings management available.
+    # These actions already have their own same-origin and parking checks.
+    return (
+      common
+      + f"""ExecStart={python} -B -m tools.n16_cutin.viewer
+MemoryHigh=384M
+MemoryMax=640M
+CPUQuota=75%
+"""
+    )
+  raise ValueError(name)
+
+
+def restore():
+  source = check_install()
+  units = Path('/run/systemd/system')
+  if units.resolve() != units:
+    raise ValueError('Unexpected runtime unit directory')
+  for name in UNITS:
+    path = units / name
+    body = unit(name.removeprefix('n16-cutin-').removesuffix('.service')).encode()
+    if path.is_symlink():
+      raise ValueError('Unexpected existing service link')
+    path.write_bytes(body)
+  run('systemctl', 'daemon-reload')
+  run('systemctl', 'start', '--no-block', *UNITS)
+  return source
+
+
+def register():
+  source = check_install()
+  device = run('findmnt', '-n', '-o', 'SOURCE', '--target', '/')
+  if not re.fullmatch(r'/dev/(nvme\d+n\d+|mmcblk\d+)p1', device) or run('findmnt', '-n', '-o', 'FSTYPE', '--target', '/') != 'ext4':
+    raise ValueError('Unrecognized protected system partition')
+  body = f"""[Unit]
+Description=Restore N16 YOLO26s camera and viewer connections
+After=carrot-protected-storage.service
+RequiresMountsFor={DATA}
+ConditionPathExists={DATA}/install.json
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B {DATA}/current/tools/n16_cutin/bootstrap.py restore
+RemainAfterExit=yes
+TimeoutStartSec=30
+[Install]
+WantedBy=multi-user.target
+""".encode()
+  directory = Path('/usr/lib/systemd/system')
+  path, link = directory / NAME, directory / 'multi-user.target.wants' / NAME
+  if path.is_symlink() or path.exists() and path.read_bytes() != body:
+    raise FileExistsError('Different bootstrap already registered')
+  if link.is_symlink() and os.readlink(link) != '../' + NAME or link.exists() and not link.is_symlink():
+    raise FileExistsError('Different bootstrap startup link')
+  # Reuse the already installed, verified read-only protection restoration code.
+  sys.path.insert(0, '/run/carrot-data/sidevision-learning')
+  from tools.sidevision.boot import temporary_writable  # noqa: TID251  Existing protected-OS installer.
+
+  with temporary_writable('/', device):
+    if not path.exists():
+      with path.open('xb') as f:
+        f.write(body)
+        f.flush()
+        os.fsync(f.fileno())
+    if not link.is_symlink():
+      link.symlink_to('../' + NAME)
+  run('systemctl', 'daemon-reload')
+  return source
+
+
+if __name__ == '__main__':
+  parser = argparse.ArgumentParser()
+  parser.add_argument('action', choices=('register', 'restore'))
+  args = parser.parse_args()
+  register() if args.action == 'register' else restore()

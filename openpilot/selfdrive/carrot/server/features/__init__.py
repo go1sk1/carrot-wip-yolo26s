@@ -19,6 +19,10 @@ from . import (
   setting_favorites,
   setting_popular_values,
   setting_profiles,
+  sidevision_connect,
+  sidevision_maintenance,
+  sidevision_model,
+  sidevision_update,
   ssh_keys,
   static,
   stream,
@@ -59,6 +63,10 @@ def register_all(app: web.Application) -> None:
   terminal.register(app)
   dashcam.register(app)
   egpu_model.register(app)
+  sidevision_connect.register(app)
+  sidevision_maintenance.register(app)
+  sidevision_model.register(app)
+  sidevision_update.register(app)
   screenrecord.register(app)
   tools.register(app)
   xiaoge.register(app)

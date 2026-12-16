@@ -1,0 +1,340 @@
+"""Camera and measurement relay, outside modeld, over the existing private USB network."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import shutil
+from pathlib import Path
+import secrets
+import signal
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from .wire import SCHEMA, N16, MAX_RESULT, MAX_SNAPSHOT, Receipt, atomic, dumps, mac, read_key, verify, source_clock_ns
+
+ROOT = Path('/data/n16-cutin')
+OBSERVATION = Path('/dev/shm/n16-cutin-observations.json')
+CAPTURE = Path('/dev/shm/n16-cutin-capture.json')
+SERVICES = (
+  'carState',
+  'modelV2',
+  'selfdriveState',
+  'controlsState',
+  'carControl',
+  'longitudinalPlan',
+  'livePose',
+  'cameraOdometry',
+  'liveCalibration',
+  'roadCameraState',
+  'wideRoadCameraState',
+  'deviceState',
+)
+
+
+class Relay:
+  def __init__(self, key, clock_ns=source_clock_ns, target=OBSERVATION, control_path=None, parked=lambda: False):
+    self.key, self.clock_ns, self.target = key, clock_ns, Path(target)
+    self.session = secrets.token_hex(16)
+    self.receipt = Receipt(self.session, clock_ns)
+    self.snapshot = None
+    self.lock = threading.Lock()
+    self.application = {}
+    self.metrics = {}
+    self.last_request = ''
+    self.last_result = None
+    self.control_path = Path(control_path) if control_path is not None else None
+    self.parked = parked
+    self.enable_floor = 0
+    self.settings_ack = {}
+
+  def enabled(self):
+    return self.control_path is None or self.control_path.is_file() and self.control_path.read_bytes() == b'1'
+
+  def configure(self, value):
+    if self.control_path is None:
+      raise ValueError('Control configuration unavailable')
+    if not isinstance(value, dict) or set(value) not in ({'id', 'enabled'}, {'id', 'strength'}):
+      raise ValueError('Invalid control setting')
+    setting_id = value['id']
+    if not isinstance(setting_id, str) or len(setting_id) != 32:
+      raise ValueError('Invalid control setting identity')
+    if 'enabled' in value:
+      enabled = value['enabled']
+      if type(enabled) is not bool or enabled and not self.parked():
+        raise ValueError('Enable only while parked')
+      self.target.unlink(missing_ok=True)
+      atomic(self.control_path, b'1' if enabled else b'0')
+      self.enable_floor = self.clock_ns()
+    else:
+      strength = value['strength']
+      if type(strength) is not int or strength not in (-1, 0, 1) or not self.parked():
+        raise ValueError('Change response only while parked')
+      atomic(self.control_path.with_name('strength'), str(strength).encode())
+    self.settings_ack = {'id': setting_id, 'ok': True}
+
+  def publish(self, packet, metrics, application):
+    with self.lock:
+      self.snapshot = packet
+      self.metrics, self.application = metrics, application
+
+  def exchange(self, raw, signature):
+    if len(raw) > MAX_RESULT or not verify(self.key, raw, signature):
+      raise ValueError('Authentication failed')
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+      raise ValueError('Invalid request container')
+    poll = value.get('snapshot', True)
+    if type(poll) is not bool:
+      raise ValueError('Invalid snapshot request')
+    request_id = value.get('request_id')
+    if not isinstance(request_id, str) or len(request_id) != 32:
+      raise ValueError('Invalid exchange identity')
+    with self.lock:
+      if request_id == self.last_request:
+        raise ValueError('Repeated request')
+      self.last_request = request_id
+      setting = value.get('settings')
+      if setting is not None and not isinstance(setting, dict):
+        raise ValueError('Invalid setting container')
+      if setting is not None and setting.get('id') != self.settings_ack.get('id'):
+        try:
+          self.configure(setting)
+        except (OSError, ValueError, TypeError):
+          self.settings_ack = {'id': setting.get('id'), 'ok': False, 'error': '정차 상태와 연결 설정을 확인해 주세요'}
+      result = value.get('result')
+      if result is not None and self.last_result != dumps(result):
+        try:
+          accepted = self.receipt.accept(result)
+          if accepted is None or not self.enabled() or accepted['source_ns'] <= self.enable_floor:
+            self.target.unlink(missing_ok=True)
+          else:
+            atomic(self.target, dumps(accepted))
+          self.last_result = dumps(result)
+        except (ValueError, TypeError, KeyError):
+          self.target.unlink(missing_ok=True)
+      now = self.clock_ns()
+      packet = self.snapshot if poll else None
+      if packet is not None:
+        # Never renew the capture timestamp or send a cached camera after a stop.
+        if not 0 <= now * 1e-9 - packet['sent'] < 0.2:
+          packet = None
+      if packet and packet.get('n16_ready') is True:
+        for name, camera in packet.get('cameras', {}).items():
+          self.receipt.issue(camera['frame'], camera.get('capture_ns', round(camera['capture_time'] * 1e9)), name)
+      application = dict(self.application)
+      if type(application.get('sampled_ns')) is int and type(application.get('age_ms')) in (int, float):
+        application['age_ms'] += max(0, now - application['sampled_ns']) * 1e-6
+      reply = {
+        'schema': SCHEMA,
+        'request_id': request_id,
+        'session': self.session,
+        'model': N16,
+        'now_ns': now,
+        'snapshot': packet,
+        'camera_polled': poll,
+        'control_enabled': self.enabled(),
+        'settings_ack': self.settings_ack,
+        'strength': int(self.control_path.with_name('strength').read_bytes()) if self.control_path and self.control_path.with_name('strength').is_file() else 0,
+        'hardware': self.metrics,
+        'application': application,
+      }
+      body = dumps(reply)
+      if len(body) > MAX_SNAPSHOT:
+        raise ValueError('Camera packet exceeds budget')
+      return body, mac(self.key, body)
+
+
+def application_value(sm):
+  now = source_clock_ns()
+  if not sm.alive['longitudinalPlan'] or not sm.valid['longitudinalPlan']:
+    return {}
+  value = sm['longitudinalPlan']
+  try:
+    a = value.n16Cutin.to_dict()
+  except AttributeError:
+    return {'supported': False}
+  a.update(
+    supported=True,
+    age_ms=(now - sm.logMonoTime['longitudinalPlan']) * 1e-6,
+    sampled_ns=now,
+    long_active=sm.alive['carControl'] and sm.valid['carControl'] and sm['carControl'].longActive,
+    commanded_acceleration=float(sm['carControl'].actuators.accel),
+  )
+  return a
+
+
+def performance(sm):
+  now = source_clock_ns() * 1e-9
+  if not sm.alive['deviceState'] or not sm.valid['deviceState'] or not 0 <= now - sm.logMonoTime['deviceState'] * 1e-9 < 5:
+    return {}
+  value = sm['deviceState']
+  cpu = list(value.cpuUsagePercent)
+  temperatures = list(value.cpuTempC) + list(value.gpuTempC)
+  disk = shutil.disk_usage('/data')
+  return {
+    'cpu_percent': sum(cpu) / len(cpu) if cpu else None,
+    'gpu_percent': value.gpuUsagePercent,
+    'ram_percent': value.memoryUsagePercent,
+    'temperature_c': max(temperatures, default=None),
+    'disk_free_percent': value.freeSpacePercent,
+    'disk_total_bytes': disk.total,
+    'disk_used_bytes': disk.used,
+    'disk_free_bytes': disk.free,
+    'sampled_ns': sm.logMonoTime['deviceState'],
+  }
+
+
+def capture_loop(relay, stop):
+  from openpilot.cereal import log, messaging
+  from openpilot.common.params import Params
+  from tools.jetlink.hud_camera import CameraPublisher  # noqa: TID251  Standalone, shared camera worker.
+
+  params = Params()
+  sm = messaging.SubMaster(list(SERVICES), ignore_avg_freq=['liveCalibration'])
+  camera = None
+  cache = {}
+  try:
+    while not stop.is_set():
+      start = time.monotonic()
+      sm.update(0)
+      onroad = params.get_bool('IsOnroad')
+      try:
+        until = float(Path('/dev/shm/n16-cutin-preview-until').read_bytes())
+        preview_only = not onroad and params.get_bool('IsOffroad') and 0 < until - start <= 60
+      except (OSError, ValueError):
+        preview_only = False
+      if onroad or preview_only:
+        if camera is None:
+          camera = CameraPublisher(only_wide=True)
+        for name in SERVICES:
+          if sm.updated[name] and name != 'deviceState':
+            event = log.Event.new_message(logMonoTime=sm.logMonoTime[name], valid=sm.valid[name])
+            setattr(event, name, sm[name])
+            cache[name] = base64.b64encode(event.to_bytes()).decode()
+        frames = camera.latest
+        # Capture identity is retained. Views and detections have separate expiry.
+        try:
+          link = json.loads(Path('/dev/shm/carrot-jetlink.json').read_bytes())
+          n16 = not preview_only and link.get('state') == 'ready' and link.get('sha256') == N16 and 0 <= start - link['updated'] < 2.0
+        except (OSError, ValueError, KeyError, TypeError):
+          n16 = False
+        packet = {
+          'version': 1,
+          'sent': source_clock_ns() * 1e-9,
+          'events': cache.copy(),
+          'alive': dict(sm.alive),
+          'valid': dict(sm.valid),
+          'mono': dict(sm.logMonoTime),
+          'cameras': frames,
+          'n16_ready': n16,
+          'preview_only': preview_only,
+        }
+        relay.publish(packet, performance(sm), application_value(sm))
+      else:
+        if camera:
+          camera.close()
+          camera = None
+        cache.clear()
+        relay.publish(None, performance(sm), application_value(sm))
+        relay.target.unlink(missing_ok=True)
+      stop.wait(max(0.01, start + 0.05 - time.monotonic()))
+  finally:
+    if camera:
+      camera.close()
+    relay.target.unlink(missing_ok=True)
+
+
+def serve(relay, stop, port=7018):
+  class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, *_):
+      pass
+
+    def do_POST(self):
+      self.connection.settimeout(0.35)
+      if self.path != '/n16-cutin/exchange':
+        self.send_error(404)
+        return
+      try:
+        size = int(self.headers.get('Content-Length', '-1'))
+        if not 0 < size <= MAX_RESULT or self.headers.get('Transfer-Encoding'):
+          raise ValueError('Invalid body size')
+        body = self.rfile.read(size)
+        if len(body) != size:
+          raise ValueError('Truncated request')
+        result, signature = relay.exchange(body, self.headers.get('X-N16-MAC'))
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(result)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-N16-MAC', signature)
+        self.end_headers()
+        self.wfile.write(result)
+      except (OSError, ValueError, TypeError, KeyError):
+        self.close_connection = True
+        self.send_error(400)
+
+  class Server(ThreadingHTTPServer):
+    slots = threading.BoundedSemaphore(2)
+
+    def process_request(self, request, address):
+      if not self.slots.acquire(blocking=False):
+        request.close()
+        return
+      try:
+        super().process_request(request, address)
+      except Exception:
+        self.slots.release()
+        raise
+
+    def process_request_thread(self, request, address):
+      try:
+        super().process_request_thread(request, address)
+      finally:
+        self.slots.release()
+
+  server = Server(('0.0.0.0', port), Handler)
+  server.daemon_threads = True
+  server.timeout = 0.2
+  try:
+    while not stop.is_set():
+      server.handle_request()
+  finally:
+    server.server_close()
+
+
+def main():
+  import argparse
+
+  parser = argparse.ArgumentParser()
+  parser.add_argument('--request-preview-seconds', type=int)
+  args = parser.parse_args()
+  os.umask(0o077)
+  os.nice(10)
+  from openpilot.common.params import Params
+
+  params = Params()
+  if args.request_preview_seconds is not None:
+    if not params.get_bool('IsOffroad') or params.get_bool('IsOnroad') or not 1 <= args.request_preview_seconds <= 60:
+      raise ValueError('Preview requires a parked vehicle and a duration up to 60 seconds')
+    atomic(Path('/dev/shm/n16-cutin-preview-until'), str(time.monotonic() + args.request_preview_seconds).encode())
+    return
+  relay = Relay(read_key(ROOT / 'link.key'), control_path=ROOT / 'enabled', parked=lambda: params.get_bool('IsOffroad') and not params.get_bool('IsOnroad'))
+  stop = threading.Event()
+  for signum in (signal.SIGINT, signal.SIGTERM):
+    signal.signal(signum, lambda *_: stop.set())
+  worker = threading.Thread(target=serve, args=(relay, stop), name='n16-cutin-http', daemon=True)
+  worker.start()
+  try:
+    capture_loop(relay, stop)
+  finally:
+    stop.set()
+    worker.join(timeout=1)
+
+
+if __name__ == '__main__':
+  main()

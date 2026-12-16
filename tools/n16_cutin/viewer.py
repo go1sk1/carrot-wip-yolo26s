@@ -1,0 +1,294 @@
+"""Serve the preserved 0.1.19 viewer with matched new camera/results and live telemetry."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import importlib
+import json
+import os
+import shutil
+from pathlib import Path
+import sys
+import time
+from types import SimpleNamespace
+
+from .wire import dumps
+
+RUNTIME = Path('/run/n16-cutin')
+ARCHIVE = Path('/run/carrot-data/sidevision-learning')
+CLASSES = {2: '승용차', 3: '오토바이', 5: '버스', 7: '트럭'}
+
+
+def read(name, limit=262144):
+  try:
+    with (RUNTIME / name).open('rb') as f:
+      b = f.read(limit + 1)
+    if len(b) > limit:
+      return {}
+    value = json.loads(b)
+    return value if isinstance(value, dict) else {}
+  except (OSError, ValueError, TypeError):
+    return {}
+
+
+def fresh(value, limit=1.0):
+  stamp = value.get('updated', value.get('received'))
+  return type(stamp) in (float, int) and 0 <= time.monotonic() - stamp <= limit
+
+
+def summary():
+  observer, link = read('status.json'), read('link.json')
+  engine_live, link_live = fresh(observer, 2.0), fresh(link, 2.0)
+  current = observer.get('current') if engine_live and observer.get('state') in ('observing', 'preview_observing') else None
+  source = int(current.get('source_ns', 0)) if current else 0
+  application = link.get('application', {}) if link_live else {}
+  application_age = application.get('age_ms')
+  if type(application_age) in (int, float):
+    application_age += (time.monotonic() - link.get('updated', 0)) * 1000 + link.get('roundtrip_ms', 0)
+  applied = (
+    application.get('supported') is True
+    and application.get('applied') is True
+    and application.get('long_active') is True
+    and type(application_age) in (int, float)
+    and 0 <= application_age < 200
+    and application.get('sourceTimestampNs', 0) > 0
+  )
+  braking = (
+    applied
+    and type(application.get('commanded_acceleration')) in (int, float)
+    and application['commanded_acceleration'] < -0.01
+    and application.get('afterAcceleration', 0) < -0.01
+  )
+  tracks = current.get('tracks', []) if current else []
+  confirmed = [t for t in tracks if t['state'] == 'confirmed']
+  approach = [t for t in tracks if t['state'] in ('approach', 'entering')]
+  state = observer.get('state', 'stopped') if engine_live else 'stopped'
+  reasons = {
+    'n16_timing': '주행 모델 처리 지연',
+    'pose_unhealthy': '위치 입력 확인 중',
+    'livePose_invalid': '위치 입력 확인 중',
+    'cameraOdometry_invalid': '카메라 이동량 확인 중',
+    'driving_warning': '주행보조 경고 확인 중',
+    'lane_unavailable': '차선 확인 중',
+    'unaligned': '영상과 주행 결과 시각 확인 중',
+    'n16_not_ready': 'N16 연결 준비 중',
+    'host_health': '젯슨 상태 확인 중',
+    'detector_late': '감지 처리 지연',
+  }
+  if state == 'preview_observing':
+    phase, label = 'running', '정차 영상 객체인식 시험 · 제동 미적용'
+    braking = False
+  elif braking:
+    phase, label = 'braking', '끼어들기 감속'
+  elif confirmed:
+    phase, label = 'confirmed', '끼어들기 감지'
+  elif approach:
+    phase, label = 'approach', '옆 차로 차량 접근'
+  elif state == 'observing' and current:
+    phase, label = 'running', 'YOLO26s 감지 중'
+  elif state in ('initializing', 'waiting_for_parked'):
+    phase, label = 'warming', 'YOLO26s 준비 중'
+  elif state in ('no_hud', 'hud_expired') and engine_live:
+    phase, label = 'waiting', 'YOLO26s 준비 · 콤마 영상 대기'
+  else:
+    phase, label = 'hold', '감지 보류'
+  try:
+    disk = shutil.disk_usage('/run/carrot-data')
+    jetson_disk = {'disk_total_bytes': disk.total, 'disk_used_bytes': disk.used, 'disk_free_bytes': disk.free}
+  except OSError:
+    jetson_disk = {}
+  return {
+    'phase': phase,
+    'label': label,
+    'state': state,
+    'reason': reasons.get(state, '영상과 주행 입력 확인 중'),
+    'engine_running': engine_live,
+    'video_connected': link_live and link.get('connected') is True,
+    'frame': current.get('frame') if current else None,
+    'tracks': tracks,
+    'detections': current.get('detections', []) if current else [],
+    'elapsed_ms': current.get('elapsed_ms') if current else None,
+    'application': application,
+    'control_applied': bool(braking),
+    'acceleration_trim': bool(applied and not braking),
+    'source_ns': source,
+    'hardware': link.get('hardware', {}) if link_live else {},
+    'jetson_disk': jetson_disk,
+    'processed': observer.get('counts', {}).get('observing', 0) + observer.get('counts', {}).get('preview_observing', 0),
+  }
+
+
+def preserved_source():
+  selection = json.loads((ARCHIVE / 'app-updater/selection.json').read_bytes())
+  version = selection['active']
+  if not isinstance(version, str) or any(c not in '0123456789.' for c in version):
+    raise ValueError('Invalid viewer release')
+  source = ARCHIVE / 'app-updater/releases' / version
+  if source.resolve(strict=True) != source or not (source / 'tools/sidevision/wifi_view.py').is_file():
+    raise ValueError('Missing preserved viewer release')
+  return source
+
+
+class AdaptedPreview:
+  def __init__(self, original):
+    self.original = original
+
+  def __getattr__(self, name):
+    return getattr(self.original, name)
+
+  async def refresh(self):
+    video = read('video.json')
+    state = read('status.json')
+    if not fresh(video, 0.75):
+      return
+    frame, session = video.get('frame', {}), video.get('session')
+    if not session or (frame.get('width'), frame.get('height')) != (384, 240):
+      return
+    try:
+      jpeg = base64.b64decode(frame['jpeg'], validate=True)
+    except (KeyError, ValueError):
+      return
+    if len(jpeg) > 20480:
+      return
+    if self.original.video is None or self.original.video.get('source_frame_id') != frame['frame']:
+      self.original.publish_video(
+        {
+          'session': session,
+          'index': 'video-' + str(frame['frame']),
+          'width': 384,
+          'height': 240,
+          'received': video['received'],
+          'source_frame_id': frame['frame'],
+          'detections': [],
+          'processing_ms': None,
+          'receive_to_result_ms': None,
+        },
+        jpeg,
+      )
+    current = state.get('current')
+    if not fresh(state, 0.25) or state.get('state') not in ('observing', 'preview_observing') or not current or current['frame'] != frame['frame']:
+      return
+    if self.original.frame is not None and self.original.frame.get('source_frame_id') == frame['frame']:
+      return
+    detections = [
+      {
+        'box': [v * s for v, s in zip(d['box'], (384, 240, 384, 240), strict=True)],
+        'label': CLASSES.get(d['kind'], '차량'),
+        'confidence': d['confidence'],
+        'track_id': 0,
+      }
+      for d in current.get('detections', [])
+    ]
+    self.original.publish(
+      {
+        'session': session,
+        'index': frame['frame'],
+        'width': 384,
+        'height': 240,
+        'received_monotonic_s': video['received'],
+        'source_frame_id': frame['frame'],
+        'detections': detections,
+        'processing_ms': current['elapsed_ms'],
+        'receive_to_result_ms': current['elapsed_ms'],
+        'cutin_observation': {'available': True, 'tracks': current['tracks']},
+        'native_comparison': {'available': True, 'path_pixels': [[x * 384, y * 240] for x, y in current.get('native_path', [])], 'driving_model': 'N16'},
+      },
+      jpeg,
+    )
+
+  async def next_snapshot(self, *args, **kwargs):
+    await self.refresh()
+    return await self.original.next_snapshot(*args, **kwargs)
+
+  def snapshot(self, *args, **kwargs):
+    return self.original.snapshot(*args, **kwargs)
+
+
+def status():
+  video = read('video.json')
+  info = summary()
+  return {
+    'state': 'receiving' if fresh(video, 0.75) else 'camera_waiting',
+    'session': video.get('session') if fresh(video, 0.75) else None,
+    'simulation': False,
+    'reason': info['label'],
+    'trial_capture': {'enabled': False},
+    'n16_cutin': info,
+  }
+
+
+def application():
+  # The signed viewer source and every existing route stay in its original tree.
+  # A dedicated process loads them, so no namespace collision affects inference.
+  source = preserved_source()
+  own = Path(__file__).parent
+  sys.path.insert(0, str(source))
+  sys.modules['tools'].__path__.append(str(source / 'tools'))
+  legacy = importlib.import_module('tools.sidevision.wifi_view')
+  from aiohttp import web
+
+  preview = AdaptedPreview(legacy.Preview())
+  args = SimpleNamespace(output=None, simulation=False)
+  from tools.sidevision.track_bridge import TrackBridge  # noqa: TID251  Preserved viewer interface.
+
+  bridge = TrackBridge(ARCHIVE, args)
+  from .viewer_bridge import Bridge
+
+  bridge = Bridge(bridge, read, RUNTIME)
+  cutin = SimpleNamespace(enabled=True)
+  app = legacy.application(
+    preview, status, installation_root=ARCHIVE, comma_endpoint='http://192.168.60.1:7000', viewer_port=8787, track_bridge=bridge, cutin=cutin
+  )
+
+  @web.middleware
+  async def adapt(request, handler):
+    response = await handler(request)
+    if request.path == '/' and response.status == 200:
+      markup = response.text
+      add = '<link rel="stylesheet" href="/n16-cutin/status.css"><script defer src="/n16-cutin/status.js"></script>'
+      response.text = markup.replace('</head>', add + '</head>', 1)
+    elif request.path in ('/api/frame', '/api/preview-status') and response.status == 200:
+      value = json.loads(response.body)
+      info = summary()
+      value['n16_cutin'] = info
+      if info['hardware']:
+        value['comma_hardware'] = info['hardware']
+      response.body = dumps(value)
+    return response
+
+  app.middlewares.append(adapt)
+
+  async def current(request):
+    return web.json_response(summary(), headers={'Cache-Control': 'no-store'})
+
+  async def asset(request):
+    return web.FileResponse(own / ('status.' + request.match_info['suffix']))
+
+  app.router.add_get('/api/n16-cutin/status', current)
+  app.router.add_get('/n16-cutin/status.{suffix:css|js}', asset)
+
+  async def refresher(app):
+    async def work():
+      while True:
+        await preview.refresh()
+        await asyncio.sleep(0.035)
+
+    task = asyncio.create_task(work())
+    yield
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+  app.cleanup_ctx.append(refresher)
+  return app
+
+
+def main():
+  from aiohttp import web
+
+  os.umask(0o077)
+  web.run_app(application(), host='0.0.0.0', port=8787, access_log=None, print=None)
+
+
+if __name__ == '__main__':
+  main()

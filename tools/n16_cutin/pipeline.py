@@ -45,6 +45,7 @@ class Pipeline:
         raise Hold('decode_late')
       boxes = detector(pixels)
       result = self.evaluate(sample, boxes, clock())
+      result['detections'] = [{'box': [b.x1, b.y1, b.x2, b.y2], 'confidence': b.score, 'kind': b.cls} for b in boxes]
       end = clock()
       if not 0 <= sample.age(end) < MAX_RESULT or (end - start) >= 0.030:
         raise Hold('detector_late')
@@ -103,6 +104,9 @@ class Pipeline:
       'n16_ms': round(sample.model_ms, 3),
       'boxes': len(boxes),
       'tracks': tracks,
+      'native_path': [[p[1], p[0]] for p in sample.lane.path if 0 <= p[0] <= 1 and 0 <= p[1] <= 1],
+      'source_ns': source,
+      'measurements': [t['entry'] for t in confirmed] if car.healthy and not car.override else [],
       'plan': plan,
       'plan_age_ms': (at - stamp) * 1e-6,
       '_evaluated': now,

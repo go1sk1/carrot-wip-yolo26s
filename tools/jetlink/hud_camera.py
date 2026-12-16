@@ -51,9 +51,10 @@ def preview_nv12(frame):
 
 
 class CameraPublisher:
-  def __init__(self):
+  def __init__(self, only_wide=False):
     self.path = Path(f'/dev/shm/carrot-jetlink-cameras-{os.getpid()}.json')
-    self.process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--publish', str(self.path)],
+    self.process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--publish', str(self.path),
+                                    *(['--wide'] if only_wide else [])],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 
   @property
@@ -67,7 +68,7 @@ class CameraPublisher:
     return {}
 
   @staticmethod
-  def run(path):
+  def run(path, only_wide=False):
     from msgq.visionipc import VisionIpcClient, VisionStreamType
     from openpilot.common.display_scheduling import DisplayScheduler
     from openpilot.common.params import Params
@@ -80,6 +81,8 @@ class CameraPublisher:
     params = Params()
     clients = {name: VisionIpcClient('camerad', stream, conflate=True) for name, stream in (
       ('road', VisionStreamType.VISION_STREAM_ROAD), ('wide', VisionStreamType.VISION_STREAM_WIDE_ROAD))}
+    if only_wide:
+      clients.pop('road')
     while True:
       start = time.monotonic()
       scheduler.update(params.get_bool('IsOnroad'))
@@ -94,12 +97,14 @@ class CameraPublisher:
                             'time': time.monotonic(),
                             'source_width': int(frame.width), 'source_height': int(frame.height),
                             'capture_time': client.timestamp_eof / 1e9, 'jpeg': base64.b64encode(jpeg_preview(preview_nv12(frame))).decode()}
+            if only_wide:
+              result[name]['capture_ns'] = int(client.timestamp_eof)
         except Exception:
           continue  # Missing previews never affect inference or vehicle state.
       temporary = path.with_suffix('.tmp')
       temporary.write_text(json.dumps({'updated': time.monotonic(), 'cameras': result}))
       os.replace(temporary, path)
-      time.sleep(max(0, start + .1 - time.monotonic()))
+      time.sleep(max(0, start + (.05 if only_wide else .1) - time.monotonic()))
 
   def close(self):
     self.process.terminate()
@@ -197,5 +202,5 @@ class RemoteRoadCamera:
       self.texture = None
 
 
-if __name__ == '__main__' and len(sys.argv) == 3 and sys.argv[1] == '--publish':
-  CameraPublisher.run(Path(sys.argv[2]))
+if __name__ == '__main__' and len(sys.argv) >= 3 and sys.argv[1] == '--publish':
+  CameraPublisher.run(Path(sys.argv[2]), only_wide='--wide' in sys.argv[3:])

@@ -1238,6 +1238,15 @@ struct LateralManeuverPlan {
   desiredCurvature @0 :Float32;  # 1/m
 }
 
+struct N16CutinApplication {
+  applied @0 :Bool;
+  frameId @1 :UInt32;
+  sourceTimestampNs @2 :UInt64;
+  beforeAcceleration @3 :Float32;
+  afterAcceleration @4 :Float32;
+  reason @5 :Text;
+}
+
 struct LongitudinalPlan @0xe00b5b3eba12876c {
   modelMonoTime @9 :UInt64;
   hasLead @7 :Bool;
@@ -1290,6 +1299,7 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
   signalDetectionSuspended @64 :Bool; # fresh vNavi motorway/urban expressway classification
   signalObservationColor @65 :UInt8; # helper current evidence: 0 unknown, 1 red, 2 green, 3 mixed
   signalAssistAction @66 :UInt8; # actual helper action: 0 none, 1 departure veto, 2 preparation, 3 confirmed green transition
+  n16Cutin @67 :N16CutinApplication;
 
   solverExecutionTime @35 :Float32;
 

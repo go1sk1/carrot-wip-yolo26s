@@ -1,0 +1,158 @@
+"""Final longitudinal consumer. Recheck contacts with the current native follow settings."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from .longitudinal import Motion, target_limit, finite
+from .wire import AGE_NS, N16, SCHEMA, entries, source_clock_ns
+
+OBSERVATION = Path('/dev/shm/n16-cutin-observations.json')
+ACTIVATION = Path('/data/n16-cutin/enabled')
+
+
+class Consumer:
+  def __init__(self, path=OBSERVATION, enabled=ACTIVATION):
+    self.path, self.enabled_path = Path(path), Path(enabled)
+    self.previous = None
+    self.override_ns = 0
+    self.last_source = 0
+    self.session = None
+    self.active_config = False
+    self.strength = 0
+    self.config_at = -1.0
+    self.last_tick = None
+    self.value = {'applied': False, 'reason': 'initializing'}
+
+  def read(self, now_ns):
+    now = now_ns * 1e-9
+    if now - self.config_at >= 1.0 or now < self.config_at:
+      self.active_config = self.enabled_path.read_bytes() == b'1' if self.enabled_path.is_file() else False
+      level = self.enabled_path.with_name('strength')
+      self.strength = int(level.read_bytes()) if level.is_file() else 0
+      if self.strength not in (-1, 0, 1):
+        raise ValueError('Invalid response setting')
+      self.config_at = now
+    if not self.active_config:
+      raise ValueError('disabled')
+    with self.path.open('rb') as f:
+      raw = f.read(8193)
+    if len(raw) > 8192:
+      raise ValueError('invalid_size')
+    packet = json.loads(raw)
+    stamp = packet.get('source_ns')
+    if (
+      packet.get('schema') != SCHEMA
+      or packet.get('model') != N16
+      or type(stamp) is not int
+      or not 0 < stamp <= now_ns
+      or now_ns - stamp >= AGE_NS
+      or packet.get('expires_ns') != stamp + AGE_NS
+      or type(packet.get('received_ns')) is not int
+      or not stamp <= packet['received_ns'] <= now_ns
+      or not isinstance(packet.get('session'), str)
+      or len(packet['session']) != 32
+    ):
+      raise ValueError('expired_or_invalid')
+    packet['entries'] = entries(packet.get('entries'))
+    return packet
+
+  def step(self, native, car, packet, model_ns, now_ns, dt, *, allowed=True, reason='inactive'):
+    self.value = {'applied': False, 'reason': reason, 'at_ns': now_ns, 'before': native, 'after': native}
+    if car.override:
+      self.override_ns = max(self.override_ns, now_ns)
+      allowed, reason = False, 'driver_override'
+    stamp = packet.get('source_ns', 0) if packet else 0
+    if packet and packet.get('session') != self.session:
+      self.session = packet['session']
+      self.previous = None
+      self.last_source = 0
+    valid = (
+      allowed
+      and car.active
+      and car.healthy
+      and car.gear in ('drive', 'low', 'sport', 'eco')
+      and type(stamp) is int
+      and 0 < stamp
+      and self.override_ns < stamp
+      and self.last_source <= stamp <= model_ns <= now_ns
+      and 0 <= now_ns - stamp < AGE_NS
+      and 0 < dt <= 0.1
+      and finite(native)
+      and finite(car.accel)
+    )
+    # Repeated planner ticks use the same fresh capture without renewing its expiry.
+    limits = [v for e in packet['entries'] if (v := target_limit(e, car)) is not None] if valid else []
+    output = native
+    if limits:
+      previous = self.previous if self.previous is not None else car.accel
+      output = min(native, max(min(limits), previous - 0.5 * dt * {-1: 0.9, 1: 1.1}.get(self.strength, 1.0)))
+      self.last_source = stamp
+      reason = 'confirmed_cutin' if output < native else 'native_stronger'
+    elif valid:
+      reason = 'adequate_gap'
+    elif packet and allowed and not car.override:
+      reason = 'stale_or_unaligned'
+    self.previous = output if finite(output) else None
+    self.value.update(
+      applied=output < native,
+      reason=reason,
+      before=native,
+      after=output,
+      source_ns=stamp,
+      frame=packet.get('frame') if packet else None,
+      session=packet.get('session') if packet else None,
+    )
+    return output, output < native
+
+  def apply(self, planner, sm, reset_state, carrot, clock_ns=source_clock_ns):
+    native = planner.output_a_target
+    now = clock_ns()
+    dt = min(planner.dt, (now - self.last_tick) * 1e-9) if self.last_tick is not None else planner.dt
+    self.last_tick = now
+    try:
+      packet = self.read(now)
+    except (OSError, ValueError, TypeError, KeyError):
+      packet = None
+    cs, sd, control = sm['carState'], sm['selfdriveState'], sm['carControl']
+    services = ['modelV2', 'carState', 'carControl', 'selfdriveState', 'controlsState', 'livePose', 'cameraOdometry']
+    healthy = (
+      sm.all_checks(services)
+      and sm['livePose'].inputsOK
+      and sm['livePose'].posenetOK
+      and sm['livePose'].sensorsOK
+      and sd.alertStatus == 'normal'
+      and not sm['controlsState'].forceDecel
+      and sm['modelV2'].frameAge == 0
+      and 0 <= sm['modelV2'].frameDropPerc < 1.0
+      and 0 < sm['modelV2'].modelExecutionTime < 0.038
+    )
+    active = not reset_state and planner.CP.openpilotLongitudinalControl and sd.active and sd.enabled and control.longActive
+    car = Motion(
+      cs.vEgo,
+      cs.aEgo,
+      native,
+      planner.mpc.t_follow,
+      active,
+      cs.gasPressed or cs.brakePressed or cs.steeringPressed,
+      str(cs.gearShifter),
+      healthy,
+      carrot.comfort_brake,
+      carrot.stop_distance,
+    )
+    candidate, using = self.step(native, car, packet, sm['modelV2'].timestampEof, now, dt, allowed=packet is not None)
+    # Confirm the deadline again after file parsing, planning and Python scheduling.
+    final = clock_ns()
+    if using and (final < now or final - packet['source_ns'] >= AGE_NS):
+      candidate, using = native, False
+      self.previous = native
+      self.value.update(applied=False, after=native, reason='expired_at_apply')
+    if using:
+      planner.coasting_target = 0.0
+      planner.coasting.reset()
+      planner.output_a_target = candidate
+      planner.a_desired = min(planner.a_desired, candidate)
+      planner.output_v_target_now = min(planner.output_v_target_now, max(0.0, cs.vEgo + candidate * planner.dt))
+      planner.output_j_target_now = min(planner.output_j_target_now, (candidate - native) / planner.dt)
+    return self.value

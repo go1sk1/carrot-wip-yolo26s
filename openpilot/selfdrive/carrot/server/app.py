@@ -10,7 +10,6 @@ Wires the aiohttp Application together:
 from __future__ import annotations
 
 import asyncio
-import time
 import traceback
 
 from aiohttp import ClientSession, web
@@ -35,9 +34,6 @@ VISION_DIAG_UPLOAD_MAX_BYTES = 16 * 1024 * 1024
 # ===== request log middleware =====
 @web.middleware
 async def log_mw(request, handler):
-  ua = request.headers.get("User-Agent", "")
-  ip = request.remote
-  t0 = time.time()
   try:
     resp = await handler(request)
     return resp
@@ -97,7 +93,7 @@ async def on_startup(app: web.Application) -> None:
       repo_flavor="c3",
       include_optional=("navInstructionCarrot", "navRoute"),
       exclude_services=(
-        "carState", "controlsState", "longitudinalPlan",
+        "controlsState", "longitudinalPlan",
         "liveCalibration", "modelV2", "roadCameraState", "deviceState",
       ),
     )

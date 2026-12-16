@@ -13,7 +13,7 @@ MAX_DECEL = 0.5
 
 
 def finite(value):
-  return type(value) in (float, int) and math.isfinite(value)
+  return isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 @dataclass(frozen=True)

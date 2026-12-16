@@ -245,9 +245,12 @@ class Input:
     jpeg = base64.b64decode(cam['jpeg'], validate=True)
     if not 0 < len(jpeg) <= 20480:
       raise Hold('jpeg_size')
+    capture_ns = cam.get('capture_ns', round(capture * 1e9))
+    if type(capture_ns) is not int or abs(capture_ns - capture * 1e9) > 2:
+      raise Hold('camera_timestamp')
     return Sample(
       frame,
-      round(capture * 1e9),
+      capture_ns,
       model['timestampEof'],
       received,
       sent,

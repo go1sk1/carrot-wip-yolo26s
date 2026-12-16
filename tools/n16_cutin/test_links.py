@@ -1,0 +1,308 @@
+"""Connection and actuation regressions with no CAN interface or running car."""
+
+import http.client
+import json
+from pathlib import Path
+import tempfile
+import threading
+import time
+from types import SimpleNamespace as NS
+import unittest  # noqa: TID251  Also runnable in the stock Jetlink Python environment.
+from unittest.mock import patch  # noqa: TID251  Standard-library on-device harness.
+
+from .comma import Relay, serve
+from .consumer import Consumer
+from .longitudinal import Motion
+from .transport import Receiver
+from .wire import N16, SCHEMA, Receipt, dumps, entries, mac, verify
+from . import viewer
+
+KEY = b'x' * 32
+SESSION = 'a' * 32
+
+
+def result(stamp=1_000_000_000):
+  return {
+    'schema': SCHEMA,
+    'model': N16,
+    'session': SESSION,
+    'available': True,
+    'source_ns': stamp,
+    'frame': 25,
+    'camera': 'wide',
+    'entries': [{'trackId': 3, 'distance': 11.0, 'closingSpeed': 2.5, 'clipped': False}],
+  }
+
+
+def packet(stamp=1_000_000_000):
+  return dict(result(stamp), received_ns=stamp + 35_000_000, expires_ns=stamp + 200_000_000)
+
+
+def car(**values):
+  data = {'speed': 18.0, 'accel': 0.0, 'native': 0.0, 'follow': 1.2, 'active': True, 'override': False, 'gear': 'drive', 'healthy': True}
+  return Motion(**dict(data, **values))
+
+
+class WireTest(unittest.TestCase):
+  def test_settings_require_parking_and_disarm_revokes(self):
+    with tempfile.TemporaryDirectory() as t:
+      root = Path(t)
+      enabled = root / 'enabled'
+      enabled.write_bytes(b'1')
+      now = [1_060_000_000]
+      relay = Relay(KEY, lambda: now[0], root / 'accepted', enabled, lambda: False)
+      relay.receipt.issue(25, 1_000_000_000)
+      p = dict(result(), session=relay.session)
+      serial = [0]
+
+      def send(**value):
+        serial[0] += 1
+        body = dumps(dict(request_id=f'{serial[0]:032x}', snapshot=False, **value))
+        return json.loads(relay.exchange(body, mac(KEY, body))[0])
+
+      send(result=p)
+      self.assertTrue((root / 'accepted').exists())
+      send(settings={'id': 'b' * 32, 'enabled': False})
+      self.assertFalse((root / 'accepted').exists())
+      self.assertEqual(enabled.read_bytes(), b'0')
+      denied = send(settings={'id': 'c' * 32, 'enabled': True})
+      self.assertFalse(denied['settings_ack']['ok'])
+      relay.parked = lambda: True
+      now[0] = 1_100_000_000
+      send(settings={'id': 'd' * 32, 'enabled': True})
+      self.assertEqual(enabled.read_bytes(), b'1')
+      send(result=p)
+      self.assertFalse((root / 'accepted').exists())
+      now[0] = 1_160_000_000
+      relay.receipt.issue(26, 1_120_000_000)
+      send(result=dict(p, source_ns=1_120_000_000, frame=26))
+      self.assertTrue((root / 'accepted').exists())
+
+  def test_signature_size_and_contacts(self):
+    b = dumps(result())
+    self.assertTrue(verify(KEY, b, mac(KEY, b)))
+    self.assertFalse(verify(KEY, b + b' ', mac(KEY, b)))
+    self.assertFalse(verify(b'q' * 32, b, mac(KEY, b)))
+    for bad in (
+      None,
+      [{'trackId': 1, 'distance': float('nan'), 'closingSpeed': 2.0, 'clipped': False}],
+      [{'trackId': True, 'distance': 10.0, 'closingSpeed': 2.0, 'clipped': False}],
+    ):
+      with self.assertRaises(ValueError):
+        entries(bad)
+    with self.assertRaises(ValueError):
+      entries(result()['entries'] * 2)
+
+  def test_only_issued_capture(self):
+    now = [1_060_000_000]
+    receipt = Receipt(SESSION, lambda: now[0])
+    p = result()
+    with self.assertRaises(ValueError):
+      receipt.accept(p)
+    receipt.issue(25, p['source_ns'])
+    accepted = receipt.accept(p)
+    self.assertEqual(accepted['expires_ns'], 1_200_000_000)
+    for change in ({}, {'frame': 26}, {'session': 'b' * 32}, {'source_ns': 2_000_000_000}):
+      with self.assertRaises(ValueError):
+        receipt.accept(dict(p, **change))
+    self.assertIsNone(receipt.accept(dict(p, available=False)))
+    now[0] = 1_200_000_000
+    with self.assertRaises(ValueError):
+      receipt.accept(p)
+
+  def test_unready_camera_grants_no_contact(self):
+    with tempfile.TemporaryDirectory() as t:
+      relay = Relay(KEY, lambda: 1_060_000_000, Path(t) / 'received')
+      relay.session = SESSION
+      relay.receipt.session = SESSION
+      cam = {'frame': 25, 'capture_time': 1.0}
+      relay.publish({'sent': 1.04, 'cameras': {'wide': cam}, 'n16_ready': False}, {}, {})
+      raw = dumps({'request_id': '0' * 32, 'result': None})
+      relay.exchange(raw, mac(KEY, raw))
+      self.assertFalse(relay.receipt.issued)
+      relay.snapshot['n16_ready'] = True
+      raw = dumps({'request_id': '1' * 32, 'result': None})
+      relay.exchange(raw, mac(KEY, raw))
+      self.assertIn(1_000_000_000, relay.receipt.issued)
+
+
+class ConsumerTest(unittest.TestCase):
+  def test_detection_with_steering_only_has_no_ungranted_brake(self):
+    from dataclasses import replace
+    from .pipeline import Pipeline
+    from .test_cutin import sample, box
+
+    pipeline = Pipeline()
+    states = []
+    for i in range(9):
+      frame = sample(i)
+      frame = replace(frame, cruise=False, motion=replace(frame.motion, active=False))
+      r = pipeline.evaluate(frame, [box(i)], frame.arrival + 0.005)
+      states.append(r['tracks'][0]['state'])
+      self.assertFalse(r['plan']['would_decelerate'])
+    self.assertIn('confirmed', states)
+
+  def test_native_numpy_targets(self):
+    import numpy as np
+
+    state = car(native=np.float64(0.1), follow=np.float64(1.2))
+    target, applied = Consumer().step(np.float64(0.1), state, packet(), 1_050_000_000, 1_060_000_000, 0.05)
+    self.assertTrue(applied)
+    self.assertLess(target, 0.1)
+
+  def test_current_headway_and_native_priority(self):
+    p = packet()
+    p['entries'][0]['distance'] = 30.0
+    d = Consumer()
+    small = d.step(0.0, car(follow=0.1), p, 1_050_000_000, 1_060_000_000, 0.05)[0]
+    d = Consumer()
+    large = d.step(0.0, car(follow=1.8), p, 1_050_000_000, 1_060_000_000, 0.05)[0]
+    self.assertEqual(small, 0.0)
+    self.assertLess(large, 0.0)
+    self.assertEqual(d.step(-1.0, car(native=-1.0), p, 1_050_000_000, 1_070_000_000, 0.05), (-1.0, False))
+
+  def test_repeated_planner_tick_has_original_expiry(self):
+    d = Consumer()
+    p = packet()
+    a1, first = d.step(0.0, car(), p, 1_050_000_000, 1_060_000_000, 0.05)
+    a2, second = d.step(0.0, car(), p, 1_100_000_000, 1_110_000_000, 0.05)
+    self.assertTrue(first and second)
+    self.assertAlmostEqual((a1, a2)[0], -0.025)
+    self.assertAlmostEqual(a2, -0.05)
+    self.assertFalse(d.step(0.0, car(), p, 1_200_000_000, 1_200_000_000, 0.05)[1])
+
+  def test_override_stale_pose_reverse_and_clock(self):
+    p = packet()
+    for opts in ({'override': True}, {'gear': 'reverse'}, {'healthy': False}, {'active': False}):
+      self.assertFalse(Consumer().step(0.0, car(**opts), p, 1_050_000_000, 1_060_000_000, 0.05)[1])
+    for model, now in ((999_000_000, 1_060_000_000), (1_300_000_000, 1_060_000_000), (1_200_000_000, 1_200_000_000)):
+      self.assertFalse(Consumer().step(0.0, car(), p, model, now, 0.05)[1])
+    d = Consumer()
+    d.step(0.0, car(override=True), p, 1_050_000_000, 1_060_000_000, 0.05)
+    self.assertFalse(d.step(0.0, car(), p, 1_100_000_000, 1_110_000_000, 0.05)[1])
+
+  def test_read_configuration_and_no_lifetime_renewal(self):
+    with tempfile.TemporaryDirectory() as t:
+      root = Path(t)
+      state, enabled = root / 'state', root / 'enabled'
+      state.write_bytes(dumps(packet()))
+      enabled.write_bytes(b'1')
+      c = Consumer(state, enabled)
+      self.assertEqual(c.read(1_060_000_000)['source_ns'], 1_000_000_000)
+      with self.assertRaises(ValueError):
+        c.read(1_200_000_000)
+      enabled.write_bytes(b'0')
+      with self.assertRaises(ValueError):
+        c.read(2_100_000_000)
+
+  def test_finish_expiry_restores_native_and_no_override(self):
+    class SM(dict):
+      def all_checks(self, names):
+        return all(n in self for n in names)
+
+    sm = SM(
+      carState=NS(vEgo=18.0, aEgo=0.0, gasPressed=False, brakePressed=False, steeringPressed=False, gearShifter='drive'),
+      selfdriveState=NS(active=True, enabled=True, alertStatus='normal'),
+      carControl=NS(longActive=True),
+      controlsState=NS(forceDecel=False),
+      livePose=NS(inputsOK=True, posenetOK=True, sensorsOK=True),
+      cameraOdometry=NS(),
+      modelV2=NS(timestampEof=1_050_000_000, frameAge=0, frameDropPerc=0.0, modelExecutionTime=0.025),
+    )
+    planner = NS(output_a_target=0.1, CP=NS(openpilotLongitudinalControl=True), mpc=NS(t_follow=1.2), dt=0.05)
+    carrot = NS(comfort_brake=2.5, stop_distance=6.0)
+    c = Consumer()
+    tick = iter((1_060_000_000, 1_200_000_000))
+    with patch.object(c, 'read', return_value=packet()):
+      v = c.apply(planner, sm, False, carrot, lambda: next(tick))
+    self.assertEqual(planner.output_a_target, 0.1)
+    self.assertFalse(v['applied'])
+    self.assertEqual(v['reason'], 'expired_at_apply')
+
+
+class HttpTest(unittest.TestCase):
+  def test_authenticated_camera_measurement_application_exchange(self):
+    import socket
+
+    with tempfile.TemporaryDirectory() as t:
+      root = Path(t)
+      root.joinpath('runtime').mkdir()
+      clock = [1_060_000_000]
+      relay = Relay(KEY, lambda: clock[0], root / 'accepted')
+      cam = {'frame': 25, 'capture_time': 1.0, 'width': 384, 'height': 240, 'jpeg': 'AA=='}
+      relay.publish({'sent': 1.04, 'cameras': {'wide': cam}, 'n16_ready': True}, {'cpu_percent': 30.0}, {})
+      sock = socket.socket()
+      sock.bind(('127.0.0.1', 0))
+      port = sock.getsockname()[1]
+      sock.close()
+      stop = threading.Event()
+      thread = threading.Thread(target=serve, args=(relay, stop, port), daemon=True)
+      thread.start()
+      receiver = Receiver(KEY, '127.0.0.1', port, root / 'runtime')
+      try:
+        for _ in range(30):
+          try:
+            receiver.exchange()
+            break
+          except (OSError, http.client.HTTPException):
+            receiver.close()
+            time.sleep(0.01)
+        self.assertIsNotNone(receiver.session)
+        self.assertTrue((root / 'runtime/input.packet').is_file())
+        p = dict(result(), session=receiver.session)
+        root.joinpath('runtime/outbound.json').write_bytes(dumps(p))
+        receiver.exchange(False)
+        self.assertEqual(json.loads((root / 'accepted').read_bytes())['entries'], p['entries'])
+        self.assertTrue((root / 'runtime/input.packet').is_file())
+        received = json.loads((root / 'accepted').read_bytes())
+        receiver.exchange(False)
+        self.assertEqual(json.loads((root / 'accepted').read_bytes()), received)
+        clock[0] = 1_250_000_000
+        receiver.exchange()
+        self.assertFalse((root / 'runtime/input.packet').exists())
+      finally:
+        receiver.close()
+        stop.set()
+        thread.join(1.0)
+      self.assertFalse(thread.is_alive())
+
+
+class DisplayTest(unittest.TestCase):
+  def test_detection_is_not_presented_as_braking(self):
+    at = time.monotonic()
+    observation = {
+      'updated': at,
+      'state': 'observing',
+      'counts': {'observing': 20},
+      'current': {'source_ns': 10, 'frame': 25, 'elapsed_ms': 7.0, 'tracks': [{'state': 'confirmed', 'side': 'right'}], 'detections': []},
+    }
+    link = {'updated': at, 'connected': True, 'application': {}}
+
+    def read(name):
+      return observation if name == 'status.json' else link
+
+    with patch.object(viewer, 'read', side_effect=read):
+      self.assertEqual(viewer.summary()['phase'], 'confirmed')
+      link['application'] = {
+        'supported': True,
+        'applied': True,
+        'long_active': True,
+        'age_ms': 2.0,
+        'sourceTimestampNs': 10,
+        'commanded_acceleration': -0.3,
+        'afterAcceleration': -0.2,
+      }
+      self.assertEqual(viewer.summary()['phase'], 'braking')
+      link['application']['age_ms'] = 200.0
+      self.assertEqual(viewer.summary()['phase'], 'confirmed')
+      link['application']['age_ms'] = 2.0
+      link['application']['commanded_acceleration'] = 0.1
+      self.assertFalse(viewer.summary()['control_applied'])
+      self.assertTrue(viewer.summary()['acceleration_trim'])
+      observation.update(state='no_hud', current=None)
+      link['updated'] = at - 10
+      self.assertEqual(viewer.summary()['phase'], 'waiting')
+
+
+if __name__ == '__main__':
+  unittest.main()

@@ -117,8 +117,9 @@ def status():
                  'protected': key in protected, 'egpu_bytes': cached_bytes(key),
                  'download_bytes': entry['egpu']['size'], 'jetson_sha256': sha,
                  'jetson_bytes': host.get('models', {}).get(sha) if host_fresh else None,
-                 'delete_pending': key in queue})
+                 'delete_pending': key in queue, 'jetson_only': True})
   return {'models': rows, 'effective': C.effective_id(), 'selected': prefs['selected'],
           'reboot_required': C.effective_id() != prefs['selected'], 'internal': 'CD210',
           'effective_name': C.catalog()[C.effective_id()]['name'], 'effective_noo': C.noo(C.effective_id()),
-          'jetson_inventory_fresh': host_fresh}
+          'jetson_inventory_fresh': host_fresh, 'mode': 'jetson-driving-v1', 'read_only': False,
+          'sha256': C.model_spec(C.effective_id())['sha256']}

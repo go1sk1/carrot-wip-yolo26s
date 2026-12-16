@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from collections import Counter, deque
 import json
 import os
@@ -10,8 +11,9 @@ from pathlib import Path
 import time
 
 from .build_engine import N16, idle
-from .pipeline import Pipeline
+from .pipeline import Pipeline, decode_jpeg
 from .snapshot import Hold, Input, read_packet
+from .wire import SCHEMA, N16 as MODEL, atomic, dumps
 
 JETLINK = Path('/opt/carrot-jetlink')
 HEALTH = Path('/dev/shm/carrot-jetlink-health.json')
@@ -50,6 +52,35 @@ def load_schema():
   return capnp.load(str(cereal / 'log.capnp'), imports=[str(f) for f in (cereal, cereal / 'include', car, car / 'include')])
 
 
+def preview_infer(frame, received, data, detector):
+  started = time.monotonic()
+  if (frame.get('width'), frame.get('height')) != (384, 240) or not 0 <= started - received < 0.15 or not 0 <= data['sent'] - frame['capture_time'] < 0.15:
+    raise Hold('preview_stale')
+  blob = base64.b64decode(frame['jpeg'], validate=True)
+  if len(blob) > 20480:
+    raise Hold('jpeg_size')
+  boxes = detector(decode_jpeg(blob))
+  elapsed = (time.monotonic() - started) * 1000
+  if elapsed >= 30:
+    raise Hold('detector_late')
+  return {
+    'frame': frame['frame'],
+    'camera': 'wide',
+    'cruise': False,
+    'n16_ms': None,
+    'preview_only': True,
+    'boxes': len(boxes),
+    'detections': [{'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': b.score} for b in boxes],
+    'tracks': [],
+    'measurements': [],
+    'native_path': [],
+    'elapsed_ms': elapsed,
+    'estimated_age_ms': (time.monotonic() - received) * 1000,
+    'plan': {'would_decelerate': False, 'planned_a': None, 'native_a': None, 'reason': 'parked_camera_test'},
+    'control_output': False,
+  }
+
+
 def warm(path):
   # Costly initialization must never occur at engagement. No live runtime build.
   from .detector import Detector, Trt
@@ -84,6 +115,8 @@ class Status:
     self.written = 0.0
 
   def update(self, state, result=None):
+    if state in ('repeated_frame', 'cooldown'):
+      return
     self.counts[state] += 1
     now = time.monotonic()
     if result is not None:
@@ -106,7 +139,7 @@ class Status:
     self.last, self.written = state, now
 
 
-def observe(path, camera):
+def observe(path, camera, input_path=None):
   os.umask(0o077)
   status = Status(camera, path)
   status.update('initializing')
@@ -115,31 +148,58 @@ def observe(path, camera):
   while True:
     try:
       detector = warm(path)
+      status.info['engine_ready'] = True
       break
     except Hold as exc:
       status.update(str(exc))
       time.sleep(0.4)
   last_packet = None
+  link = {}
   next_allowed = 0.0
   try:
     while True:
       try:
         start = time.monotonic()
-        received, data = read_packet()
+        received, data = read_packet(input_path) if input_path else read_packet()
         if received == last_packet:
           time.sleep(0.016)
           continue
         last_packet = received
+        frame = data.get('cameras', {}).get(camera)
+        link = data.get('cutin_link', {})
+        if frame:
+          atomic(STATUS.parent / 'video.json', dumps({'frame': frame, 'received': received, 'session': link.get('session', 'hud'), 'camera': camera}))
+        if frame and data.get('preview_only') is True:
+          result = preview_infer(frame, received, data, detector)
+          atomic(STATUS.parent / 'outbound.json', dumps({'schema': SCHEMA, 'model': MODEL, 'session': link.get('session'), 'available': False}))
+          status.update('preview_observing', result)
+          continue
+        if input_path and data.get('n16_ready') is not True:
+          raise Hold('n16_not_ready')
         sample = ready(samples, received, data, start)
         if time.monotonic() < next_allowed:
           raise Hold('cooldown')
         # The source is already rate limited. Skip bursts instead of queuing.
-        next_allowed = time.monotonic() + 0.075
+        next_allowed = time.monotonic() + 0.040
         result = pipeline.infer(sample, detector)
+        if input_path:
+          packet = {
+            'schema': SCHEMA,
+            'model': MODEL,
+            'session': link.get('session'),
+            'available': True,
+            'camera': camera,
+            'source_ns': sample.source_ns,
+            'frame': sample.frame,
+            'entries': result['measurements'],
+          }
+          atomic(STATUS.parent / 'outbound.json', dumps(packet))
         status.update('observing', result)
       except Hold as exc:
         state = str(exc)
-        if state != 'repeated_frame':
+        if input_path and state not in ('repeated_frame', 'cooldown') and link.get('session'):
+          atomic(STATUS.parent / 'outbound.json', dumps({'schema': SCHEMA, 'model': MODEL, 'session': link.get('session'), 'available': False}))
+        if state not in ('repeated_frame', 'cooldown'):
           pipeline.clear()
         if state in (
           'n16_timing',
@@ -169,8 +229,9 @@ def main():
   parser = argparse.ArgumentParser()
   parser.add_argument('--engine', type=Path, required=True)
   parser.add_argument('--camera', choices=('wide', 'road'), default='wide')
+  parser.add_argument('--input', type=Path)
   args = parser.parse_args()
-  observe(args.engine, args.camera)
+  observe(args.engine, args.camera, args.input)
 
 
 if __name__ == '__main__':
