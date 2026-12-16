@@ -159,6 +159,7 @@ class JoiningModel:
     self.next_join = 0.
     self.next_status = 0.
     self.ready = False
+    self.link_reconnecting = False
     self.reset = True
     self.error = ''
     self.small_runs = 0
@@ -170,7 +171,9 @@ class JoiningModel:
     self.join_allowed = may_join(now, {k: sm[k] for k in ('carState', 'selfdriveState', 'carControl')},
                                 {k: sm.valid[k] and sm.alive[k] for k in ('carState', 'selfdriveState', 'carControl')}, sm.recv_time)
     if now >= self.next_status:
-      self.ready = state().get('state') == 'ready'
+      link_state = state().get('state')
+      self.ready = link_state == 'ready'
+      self.link_reconnecting = link_state in ('connecting', 'loading', 'retrying')
       record = {'active': self.active, 'ready': self.ready, 'model': model_name(self.spec), 'sha256': self.spec.sha256,
                 'nav_model': 'nav_map' in self.spec.input_shapes,
                 'error': self.error, 'updated': now, 'warp_preparing': self.preparation is not None,
@@ -203,7 +206,11 @@ class JoiningModel:
 
   def run(self, bufs, transforms, inputs, prepare_only, *, navigation=None, poll_camera=None):
     from openpilot.common.swaglog import cloudlog
-    if self.preparation is not None and not self.ready:
+    # A USB re-enumeration must not keep discarding a device-local compile.
+    # No client, model state or image is used by this worker. A confirmed
+    # detach or stale daemon still cancels it. Installation and the client
+    # connection below always require a ready peer and current join permission.
+    if self.preparation is not None and not self.ready and not self.link_reconnecting:
       self.preparation.close()
       self.preparation = None
     if self.warp is None and self.small_runs >= 3 and self.ready and self.join_allowed and time.monotonic() >= self.next_join:

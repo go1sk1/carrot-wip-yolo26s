@@ -47,6 +47,7 @@ def joining_model(monkeypatch):
   m.warp_inputs = object()
   m.small_runs = 3
   m.ready = m.join_allowed = True
+  m.link_reconnecting = False
   m.next_join = m.next_status = 0
   m.active = False
   m.error = ''

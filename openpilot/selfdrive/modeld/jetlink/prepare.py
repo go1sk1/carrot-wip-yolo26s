@@ -11,23 +11,51 @@ import time
 from openpilot.selfdrive.modeld.jetlink.warp_cache import CACHE_REJECTED, CachedWarpRejected, prepare_cached
 
 PREPARE_TIMEOUT = 60
+MAX_PREPARE_WALL = 180
+
+
+def runqueue_wait(process, elapsed):
+  """Only credit time the low-priority worker was runnable but not scheduled."""
+  pid = getattr(process, 'pid', None)
+  if not isinstance(pid, int) or pid <= 0:
+    return 0.
+  try:
+    cpu, waited, switches = map(int, Path(f'/proc/{pid}/schedstat').read_text().split())
+    # Reject missing accounting, invalid samples and implausible durations.
+    # schedstat reports the main thread in ns. I/O and sleep earn no credit.
+    if min(cpu, waited, switches) <= 0 or cpu + waited > (elapsed + .1) * 1e9:
+      return 0.
+    return min(waited * 1e-9, elapsed)
+  except (OSError, ValueError, OverflowError):
+    return 0.
 
 
 def run_preparation(command, directory, env, output, cancelled, started):
+  # A cache rejection and its isolated retry share both deadlines.
+  credit = 0.
   for rebuild in (False, True):
+    previous_credit = credit
     process = None
     try:
       if cancelled.is_set():
         raise InterruptedError('Jetlink adapter preparation cancelled')
-      if time.monotonic() - started > PREPARE_TIMEOUT:
+      elapsed = time.monotonic() - started
+      if elapsed > min(PREPARE_TIMEOUT + credit, MAX_PREPARE_WALL):
         raise TimeoutError('Jetlink adapter preparation timed out')
       process = subprocess.Popen(command + (['--rebuild'] if rebuild else []),
                                  cwd=directory, env=env, stdout=output, stderr=subprocess.STDOUT)
       while process.poll() is None:
         if cancelled.wait(.05):
           raise InterruptedError('Jetlink adapter preparation cancelled')
-        if time.monotonic() - started > PREPARE_TIMEOUT:
+        elapsed = time.monotonic() - started
+        if elapsed > MAX_PREPARE_WALL:
           raise TimeoutError('Jetlink adapter preparation timed out')
+        if elapsed > PREPARE_TIMEOUT + credit:
+          # Sample only at a deadline. Repeated samples are cumulative for
+          # this PID, so never add the same scheduling delay twice.
+          credit = previous_credit + runqueue_wait(process, elapsed)
+          if elapsed > PREPARE_TIMEOUT + credit:
+            raise TimeoutError('Jetlink adapter preparation timed out')
       if not process.returncode:
         return
       if not rebuild and process.returncode == CACHE_REJECTED:

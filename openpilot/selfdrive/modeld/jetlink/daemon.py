@@ -25,7 +25,7 @@ from openpilot.selfdrive.modeld.jetlink.power import UsbInputPower
 from openpilot.selfdrive.modeld.jetlink.scheduling import UsbCompletionPriority
 from openpilot.selfdrive.modeld.jetlink.contracts import JETSON_SPEC, model_name
 from openpilot.selfdrive.modeld.jetlink.selection import ModelChanged, check_loaded
-from openpilot.selfdrive.modeld.jetlink.startup import (CAPABILITY as BOOT_UPDATE_CAPABILITY, wait_for_boot_update,
+from openpilot.selfdrive.modeld.jetlink.startup import (CAPABILITY as BOOT_UPDATE_CAPABILITY, ParkedUsbRetry, wait_for_boot_update,
                                                        RuntimeHandoff, ConnectionStartup)
 from jetlink.client import JetlinkClient
 from jetlink.transport.base import LinkError, LinkTimeout
@@ -537,6 +537,15 @@ def _serve_local(listener, client, peer, publisher, phase, wifi=None, blinker=No
     last_ping = time.monotonic()
 
 
+def parked_for_usb_retry():
+  from openpilot.common.params import Params
+  try:
+    params = Params()
+    return params.get('IsOffroad') is True and params.get('IsOnroad') is False
+  except Exception:
+    return False
+
+
 def main():
   global TRANSPORT_MODE, SESSION_MODE, ACTIVE_UDC, SESSION_DETACHED, EXTERNAL
   chosen = hybrid_external()
@@ -581,6 +590,7 @@ def main():
   tcp_seen = False
   mobile_unavailable = False
   startup = ConnectionStartup()
+  parked_retry = ParkedUsbRetry()
   usb_power = UsbInputPower()
   try:
     while True:
@@ -595,6 +605,8 @@ def main():
         from openpilot.common.params import Params
         road_params = Params()
         startup.absent(offroad=road_params.get_bool('IsOffroad'), onroad=road_params.get_bool('IsOnroad'))
+        if parked_retry.had_jetson and not _role_attached():
+          parked_retry.had_jetson = False
         if owner is not None or cable is not None:
           cleanup_error = close_resources(cable, owner)
           owner = cable = None
@@ -612,7 +624,12 @@ def main():
         hint = {}
         if TRANSPORT_MODE in ('auto', 'ios', 'android'):
           hint['preparation'] = {'stage': 'usb-role', 'message': 'Phone must host USB; use a powered USB 3 hub or adapter'}
-        publish('waiting', peer=peer, **hint)
+        if TRANSPORT_MODE == 'auto' and parked_retry.had_jetson:
+          # The data role is still present after a UDC reset. This is a
+          # reconnect, never permission to keep using the previous session.
+          publish('connecting', peer=None, preparation={'stage': 'usb-reenumerating'})
+        else:
+          publish('waiting', peer=peer, **hint)
         time.sleep(1)
         continue
       client = None
@@ -647,6 +664,7 @@ def main():
           arbitration = (AutoTransport(owner, cable, allow_usb=not tcp_seen,
                                        grace=AutoTransport.RETRY_GRACE if usb_probes >= limit else None)
                          if TRANSPORT_MODE == 'auto' else None)
+          parked_retry.begin_selection()
           while host_attached():
             try:
               if arbitration is not None:
@@ -663,6 +681,10 @@ def main():
             except (TimeoutError, LinkTimeout):
               message = ''
               if arbitration:
+                if parked_retry.due(owner, now=time.monotonic(), tcp_seen=tcp_seen, parked=parked_for_usb_retry):
+                  # Leave via the standard cleanup path. Failure to prove
+                  # release blocks any new owner, just as for a failed HELLO.
+                  raise LinkError('Jetson USB controller remained in default state; retrying once offroad') from None
                 message = ('NCM selected; waiting for the App to redial, without USB probing' if tcp_seen else
                            arbitration.fallback_diagnostic if usb_probes >= limit else arbitration.diagnostic)
               hint = {'preparation': {'stage': 'transport-selection', 'message': message}} if arbitration else {}
@@ -744,6 +766,7 @@ def main():
         for frame in range(10):
           client.infer(np.zeros(spec.warped_shape, np.uint8), np.zeros(spec.packed_nelem, np.float32), frame, reset=True)
         log.info('Jetlink ready: %s', peer)
+        parked_retry.had_jetson = TRANSPORT_MODE == 'auto' and transport is owner and is_jetson(peer)
         startup.ready_once = True
         serve_local(listener, client, peer, wifi)
       except RuntimeHandoff as exc:
