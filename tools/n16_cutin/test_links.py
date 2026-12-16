@@ -10,7 +10,7 @@ from types import SimpleNamespace as NS
 import unittest  # noqa: TID251  Also runnable in the stock Jetlink Python environment.
 from unittest.mock import Mock, patch  # noqa: TID251  Standard-library on-device harness.
 
-from .comma import Relay, serve
+from .comma import Relay, serve, native_ready, preview_phase
 from .consumer import Consumer
 from .longitudinal import Motion
 from .transport import Receiver
@@ -47,6 +47,25 @@ def car(**values):
 
 
 class WireTest(unittest.TestCase):
+  def test_native_selection_requires_an_active_recent_n16_model(self):
+    link = {'state': 'ready', 'sha256': N16, 'updated': 10.0}
+    model = {'active': True, 'sha256': N16, 'updated': 10.0}
+    self.assertTrue(native_ready(link, model, 10.01))
+    for changes in ({'active': False}, {'sha256': 'another-model'}, {'updated': 7.0}, {'updated': 11.0}):
+      self.assertFalse(native_ready(link, dict(model, **changes), 10.01))
+    self.assertFalse(native_ready(link, [], 10.01))
+
+  def test_benchmark_phase_is_bound_to_the_current_preview_deadline(self):
+    with tempfile.TemporaryDirectory() as t:
+      path = Path(t) / 'phase'
+      self.assertIsNone(preview_phase(20.0, 10.0, path))
+      path.write_bytes(dumps({'preview_until': 20.0, 'sequence': 5, 'finished_ns': 10_000_000_000}))
+      self.assertEqual(preview_phase(20.0, 10.005, path), 5)
+      self.assertEqual(preview_phase(20.0, 10.030, path), 0)
+      self.assertEqual(preview_phase(21.0, 10.005, path), 0)
+      path.write_bytes(b'x' * 1025)
+      self.assertEqual(preview_phase(20.0, 10.005, path), 0)
+
   def test_startup_warm_and_restart_have_separate_conditions(self):
     normal = bootstrap.unit('observer')
     startup = bootstrap.unit('observer', startup=True)
@@ -377,6 +396,18 @@ class HttpTest(unittest.TestCase):
             time.sleep(0.01)
         self.assertIsNotNone(receiver.session)
         self.assertTrue((root / 'runtime/input.packet').is_file())
+        original = (root / 'runtime/input.packet').read_bytes()
+        original_tag = (root / 'runtime/input.packet').stat().st_mtime_ns
+        receiver.exchange()
+        self.assertEqual((root / 'runtime/input.packet').read_bytes(), original)
+        self.assertEqual((root / 'runtime/input.packet').stat().st_mtime_ns, original_tag)
+        # A new server session cannot acknowledge an old sequence without
+        # delivering its own snapshot, even if the counters happen to match.
+        relay.session = 'b' * 32
+        relay.receipt.session = relay.session
+        receiver.exchange()
+        self.assertEqual(receiver.session, relay.session)
+        self.assertNotEqual((root / 'runtime/input.packet').read_bytes(), original)
         p = dict(result(), session=receiver.session)
         root.joinpath('runtime/outbound.json').write_bytes(dumps(p))
         receiver.exchange(False)

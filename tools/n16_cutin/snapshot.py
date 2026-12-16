@@ -12,6 +12,7 @@ import time
 
 from .longitudinal import Motion
 from .tracking import project
+from .wire import MODEL_SECONDS
 
 HUD = Path('/dev/shm/carrot-jetlink-hud.packet')
 HEADER = struct.Struct('<d')
@@ -146,8 +147,7 @@ def driving_health(get):
   model = get('modelV2')
   # Preserve the stock 20 Hz budget; monitor execution time and dropped
   # camera frames even when a pose error has not yet been reported.
-  # Keep at least 12 ms of each 50 ms interval for postprocessing and jitter.
-  if not (0 < model['modelExecutionTime'] < 0.038 and 0 <= model['frameDropPerc'] < 1.0 and model['frameAge'] == 0):
+  if not (0 < model['modelExecutionTime'] < MODEL_SECONDS and 0 <= model['frameDropPerc'] < 1.0 and model['frameAge'] == 0):
     raise Hold('n16_timing')
   return sd, model
 

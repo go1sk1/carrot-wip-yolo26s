@@ -13,7 +13,7 @@ import time
 
 from .build_engine import N16, idle
 from .pipeline import Pipeline, decode_jpeg
-from .snapshot import Hold, Input, read_packet
+from .snapshot import Hold, Input, MAX_INPUT, read_packet
 from .wire import SCHEMA, N16 as MODEL, atomic, dumps
 
 JETLINK = Path('/opt/carrot-jetlink')
@@ -202,6 +202,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
       status.update(str(exc))
       time.sleep(0.4)
   last_packet = None
+  last_file = None
   last_preview = None
   link = {}
   next_allowed = 0.0
@@ -209,9 +210,20 @@ def observe(path, camera, input_path=None, startup_before_host=False):
     while True:
       try:
         start = time.monotonic()
+        if input_path:
+          try:
+            tag = input_path.stat().st_mtime_ns
+          except FileNotFoundError:
+            raise Hold('no_hud') from None
+          if tag == last_file:
+            if last_packet is not None and start - last_packet >= MAX_INPUT:
+              raise Hold('hud_expired')
+            time.sleep(0.002)
+            continue
+          last_file = tag
         received, data = read_packet(input_path) if input_path else read_packet()
         if received == last_packet:
-          time.sleep(0.016)
+          time.sleep(0.002)
           continue
         last_packet = received
         frame = data.get('cameras', {}).get(camera)
@@ -266,10 +278,9 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         state = str(exc)
         if input_path and state not in ('repeated_frame', 'cooldown') and link.get('session'):
           atomic(STATUS.parent / 'outbound.json', dumps({'schema': SCHEMA, 'model': MODEL, 'session': link.get('session'), 'available': False}))
-        if state not in ('repeated_frame', 'cooldown'):
+        if state not in ('repeated_frame', 'cooldown', 'n16_timing'):
           pipeline.clear()
         if state in (
-          'n16_timing',
           'pose_unhealthy',
           'driving_warning',
           'host_health',

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from .longitudinal import Motion, target_limit, finite
-from .wire import AGE_NS, N16, SCHEMA, entries, source_clock_ns
+from .wire import AGE_NS, MODEL_SECONDS, N16, SCHEMA, entries, source_clock_ns
 
 OBSERVATION = Path('/dev/shm/n16-cutin-observations.json')
 ACTIVATION = Path('/data/n16-cutin/enabled')
@@ -154,7 +154,7 @@ class Consumer:
       and not sm['controlsState'].forceDecel
       and sm['modelV2'].frameAge == 0
       and 0 <= sm['modelV2'].frameDropPerc < 1.0
-      and 0 < sm['modelV2'].modelExecutionTime < 0.038
+      and 0 < sm['modelV2'].modelExecutionTime < MODEL_SECONDS
     )
     active = not reset_state and planner.CP.openpilotLongitudinalControl and sd.active and sd.enabled and control.longActive
     car = Motion(

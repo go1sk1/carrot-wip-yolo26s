@@ -198,11 +198,14 @@ class InputTest(unittest.TestCase):
       'modelV2': {'modelExecutionTime': 0.028, 'frameDropPerc': 0.0, 'frameAge': 0},
     }
     self.assertTrue(driving_health(data.__getitem__)[0]['enabled'])
+    data['modelV2']['modelExecutionTime'] = 0.0499
+    self.assertTrue(driving_health(data.__getitem__)[0]['enabled'])
+    data['modelV2']['modelExecutionTime'] = 0.028
     for key, name, val in [
       ('livePose', 'inputsOK', False),
       ('selfdriveState', 'alertType', 'locationdTemporaryError/softDisable'),
       ('modelV2', 'frameDropPerc', 1.0),
-      ('modelV2', 'modelExecutionTime', 0.038),
+      ('modelV2', 'modelExecutionTime', 0.050),
       ('modelV2', 'frameAge', 1),
     ]:
       before = data[key][name]

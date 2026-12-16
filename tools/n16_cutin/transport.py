@@ -20,10 +20,14 @@ HEADER = struct.Struct('<d')
 
 
 class Receiver:
-  def __init__(self, key, host='192.168.60.1', port=7018, root=RUNTIME, clock=time.monotonic):
+  def __init__(self, key, host='192.168.60.1', port=7018, root=RUNTIME, clock=time.monotonic, poll_ms=50):
+    if poll_ms not in (5, 10, 20, 50):
+      raise ValueError('Unsupported camera poll interval')
     self.key, self.host, self.port = key, host, port
+    self.poll_interval = poll_ms * 0.001
     self.root, self.clock = Path(root), clock
     self.session = None
+    self.snapshot_seq = None
     self.connection = None
     self.sent_result = None
     self.received = 0
@@ -56,7 +60,9 @@ class Receiver:
             result = value
     except (OSError, ValueError, TypeError):
       pass
-    body = dumps({'request_id': request_id, 'result': result, 'snapshot': want_snapshot, 'settings': setting})
+    body = dumps(
+      {'request_id': request_id, 'result': result, 'snapshot': want_snapshot, 'settings': setting, 'session': self.session, 'snapshot_since': self.snapshot_seq}
+    )
     self.connection.request('POST', '/n16-cutin/exchange', body, {'Content-Type': 'application/json', 'X-N16-MAC': mac(self.key, body)})
     response = self.connection.getresponse()
     raw = response.read(MAX_SNAPSHOT + 1)
@@ -76,6 +82,7 @@ class Receiver:
       self.root.joinpath('outbound.json').unlink(missing_ok=True)
       self.sent_result = None
       self.feedback.reset(value['session'])
+      self.snapshot_seq = None
     elif result is not None:
       self.sent_result = result_tag
       self.feedback.detection(result, arrival)
@@ -89,9 +96,11 @@ class Receiver:
       atomic(self.root / 'input.packet', HEADER.pack(arrival) + dumps(packet))
       self.received += 1
       self.state = 'receiving'
-    elif want_snapshot:
+      self.snapshot_seq = value.get('snapshot_seq')
+    elif want_snapshot and value.get('camera_unchanged') is not True:
       self.root.joinpath('input.packet').unlink(missing_ok=True)
       self.state = 'camera_waiting'
+      self.snapshot_seq = value.get('snapshot_seq')
     hardware = value.get('hardware', {})
     sampled = hardware.get('sampled_ns') if isinstance(hardware, dict) else None
     if type(sampled) is int and 0 <= value['now_ns'] - sampled < 7_000_000_000:
@@ -141,22 +150,23 @@ class Receiver:
           poll = start >= next_poll
           self.exchange(poll)
           if poll:
-            next_poll = start + 0.05
+            next_poll = start + self.poll_interval
       except (OSError, ValueError, http.client.HTTPException):
         self.close()
         self.root.joinpath('input.packet').unlink(missing_ok=True)
         atomic(self.root / 'link.json', dumps({'connected': False, 'updated': self.clock(), 'state': 'connecting', 'session': None}))
         next_poll = self.clock() + 0.2
         next_attempt = next_poll
-      time.sleep(0.008)
+      time.sleep(0.002)
 
 
 def main():
   parser = argparse.ArgumentParser()
   parser.add_argument('--key', type=Path, default=DATA / 'link.key')
+  parser.add_argument('--poll-ms', type=int, choices=(5, 10, 20, 50), default=50)
   args = parser.parse_args()
   os.umask(0o077)
-  Receiver(read_key(args.key)).run()
+  Receiver(read_key(args.key), poll_ms=args.poll_ms).run()
 
 
 if __name__ == '__main__':

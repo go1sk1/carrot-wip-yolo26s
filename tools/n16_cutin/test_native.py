@@ -49,8 +49,9 @@ class NativeTest(unittest.TestCase):
       enabled, observation = root / 'enabled', root / 'observation'
       enabled.write_bytes(b'1')
       observation.write_bytes(dumps(packet()))
-      for cruise in (False, True):
+      for cruise, elapsed in ((False, 0.04), (True, 0.04), (True, 0.0499), (True, 0.05), (True, 0.06)):
         sm['carControl'].longActive = cruise
+        sm['modelV2'].modelExecutionTime = elapsed
         c = Consumer(observation, enabled)
         planner = NS(
           output_a_target=0.1,
@@ -64,9 +65,10 @@ class NativeTest(unittest.TestCase):
           coasting=NS(reset=lambda: None),
         )
         value = c.apply(planner, sm, False, NS(comfort_brake=2.5, stop_distance=6.0), lambda: 1_060_000_000)
-        self.assertEqual(value['applied'], cruise)
+        allowed = cruise and elapsed < 0.05
+        self.assertEqual(value['applied'], allowed)
         self.assertEqual(c.faults, 0)
-        self.assertEqual(planner.output_a_target < 0.1, cruise)
+        self.assertEqual(planner.output_a_target < 0.1, allowed)
 
   def test_n16_default_and_noo_inputs(self):
     from openpilot.common import big_model_catalog as models

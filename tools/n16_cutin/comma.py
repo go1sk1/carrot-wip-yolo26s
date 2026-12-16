@@ -40,6 +40,7 @@ class Relay:
     self.session = secrets.token_hex(16)
     self.receipt = Receipt(self.session, clock_ns)
     self.snapshot = None
+    self.snapshot_seq = 0
     self.lock = threading.Lock()
     self.application = {}
     self.metrics = {}
@@ -78,6 +79,8 @@ class Relay:
 
   def publish(self, packet, metrics, application):
     with self.lock:
+      if packet is not None or self.snapshot is not None:
+        self.snapshot_seq += 1
       self.snapshot = packet
       self.metrics, self.application = metrics, application
 
@@ -91,6 +94,9 @@ class Relay:
     poll = value.get('snapshot', True)
     if type(poll) is not bool:
       raise ValueError('Invalid snapshot request')
+    since = value.get('snapshot_since')
+    if since is not None and (type(since) is not int or since < 0):
+      raise ValueError('Invalid snapshot sequence')
     request_id = value.get('request_id')
     if not isinstance(request_id, str) or len(request_id) != 32:
       raise ValueError('Invalid exchange identity')
@@ -147,6 +153,9 @@ class Relay:
         # Never renew the capture timestamp or send a cached camera after a stop.
         if not 0 <= now * 1e-9 - packet['sent'] < 0.2:
           packet = None
+      unchanged = packet is not None and value.get('session') == self.session and since == self.snapshot_seq
+      if unchanged:
+        packet = None
       if packet and packet.get('n16_ready') is True and packet.get('preview_only') is not True:
         for name, camera in packet.get('cameras', {}).items():
           self.receipt.issue(camera['frame'], camera.get('capture_ns', round(camera['capture_time'] * 1e9)), name)
@@ -161,6 +170,8 @@ class Relay:
         'now_ns': now,
         'snapshot': packet,
         'camera_polled': poll,
+        'camera_unchanged': unchanged,
+        'snapshot_seq': self.snapshot_seq,
         'control_enabled': self.enabled(),
         'parked': bool(self.parked()),
         'settings_ack': self.settings_ack,
@@ -221,19 +232,73 @@ def performance(sm):
   }
 
 
+def native_ready(link, model, now):
+  if not isinstance(link, dict) or not isinstance(model, dict):
+    return False
+  try:
+    return (
+      link.get('state') == 'ready'
+      and link.get('sha256') == N16
+      and 0 <= now - link['updated'] < 2.0
+      and model.get('active') is True
+      and model.get('sha256') == N16
+      and 0 <= now - model['updated'] < 2.0
+    )
+  except (KeyError, TypeError):
+    return False
+
+
+def n16_active(now):
+  try:
+    return native_ready(
+      json.loads(Path('/dev/shm/carrot-jetlink.json').read_bytes()),
+      json.loads(Path('/dev/shm/carrot-jetlink-model.json').read_bytes()),
+      now,
+    )
+  except (OSError, ValueError, TypeError):
+    return False
+
+
+def preview_phase(until, now, path=Path('/dev/shm/n16-cutin-preview-phase.json')):
+  # Offroad diagnostic only. It aligns camera-only tests with a non-publishing
+  # N16 benchmark; preview frames still receive no observation authority.
+  try:
+    with path.open('rb') as f:
+      raw = f.read(1025)
+  except FileNotFoundError:
+    return None
+  except OSError:
+    return 0
+  try:
+    value = json.loads(raw)
+    if (
+      len(raw) <= 1024
+      and value['preview_until'] == until
+      and type(value['sequence']) is int
+      and value['sequence'] > 0
+      and 0 <= now - value['finished_ns'] * 1e-9 < 0.020
+    ):
+      return value['sequence']
+  except (OSError, ValueError, TypeError, KeyError):
+    pass
+  return 0
+
+
 def capture_loop(relay, stop):
   from openpilot.cereal import log, messaging
   from openpilot.common.params import Params
   from tools.jetlink.hud_camera import CameraPublisher  # noqa: TID251  Standalone, shared camera worker.
 
   params = Params()
-  sm = messaging.SubMaster(list(SERVICES), ignore_avg_freq=['liveCalibration'])
+  sm = messaging.SubMaster(list(SERVICES), poll='modelV2', ignore_avg_freq=['liveCalibration'])
   camera = None
   cache = {}
+  last_frame, last_phase = None, None
   try:
     while not stop.is_set():
       start = time.monotonic()
-      sm.update(0)
+      sm.update(5)
+      start = time.monotonic()
       onroad = params.get_bool('IsOnroad')
       try:
         until = float(Path('/dev/shm/n16-cutin-preview-until').read_bytes())
@@ -245,18 +310,29 @@ def capture_loop(relay, stop):
           raise RuntimeError('Independent camera worker stopped')
         if camera is None:
           camera = CameraPublisher(only_wide=True)
+        frames = camera.latest
+        wide = frames.get('wide', {})
+        frame_tag = (wide.get('frame'), wide.get('capture_ns'))
+        n16 = not preview_only and n16_active(start)
+        if n16 and onroad:
+          # Publish after native model completion, rather than on an unrelated
+          # 50 ms timer that could start YOLO in the middle of the next N16 run.
+          fresh = sm.updated['modelV2']
+        elif preview_only:
+          phase = preview_phase(until, start)
+          fresh = frame_tag != last_frame if phase is None else phase > 0 and phase != last_phase
+          last_phase = phase
+        else:
+          fresh = frame_tag != last_frame
+        if not fresh:
+          continue
+        last_frame = frame_tag
         for name in SERVICES:
-          if sm.updated[name] and name != 'deviceState':
+          if sm.seen[name] and name != 'deviceState':
             event = log.Event.new_message(logMonoTime=sm.logMonoTime[name], valid=sm.valid[name])
             setattr(event, name, sm[name])
             cache[name] = base64.b64encode(event.to_bytes()).decode()
-        frames = camera.latest
         # Capture identity is retained. Views and detections have separate expiry.
-        try:
-          link = json.loads(Path('/dev/shm/carrot-jetlink.json').read_bytes())
-          n16 = not preview_only and link.get('state') == 'ready' and link.get('sha256') == N16 and 0 <= start - link['updated'] < 2.0
-        except (OSError, ValueError, KeyError, TypeError):
-          n16 = False
         packet = {
           'version': 1,
           'sent': source_clock_ns() * 1e-9,
@@ -274,9 +350,10 @@ def capture_loop(relay, stop):
           camera.close()
           camera = None
         cache.clear()
+        last_frame, last_phase = None, None
         relay.publish(None, performance(sm), application_value(sm))
         relay.target.unlink(missing_ok=True)
-      stop.wait(max(0.01, start + 0.05 - time.monotonic()))
+        stop.wait(max(0.01, start + 0.05 - time.monotonic()))
   finally:
     if camera:
       camera.close()
