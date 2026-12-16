@@ -304,6 +304,128 @@ def test_manual_git_waits_while_build_owns_checkout(web_dispatcher, api):
   assert commands == []
 
 
+@pytest.fixture
+def git_routes(web_dispatcher, monkeypatch):
+  from openpilot.selfdrive.carrot.server.services import git_status
+
+  dispatcher, device, _ = web_dispatcher
+  monkeypatch.setattr(git_status, "_lock", None)
+  monkeypatch.setattr(git_status, "_cache", None)
+  monkeypatch.setattr(git_status, "REPO_DIR", str(device))
+  monkeypatch.setattr(dispatcher.jobs, "_loaded", True)
+  monkeypatch.setattr(dispatcher.jobs, "persist_now", lambda: None)
+  name = dispatcher.__package__ + ".routes"
+  spec = importlib.util.spec_from_file_location(name, Path(dispatcher.__file__).with_name("routes.py"))
+  routes = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(routes)
+  return routes, git_status
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+@pytest.mark.parametrize("action", ["git_pull", "git_sync", "git_reset"])
+def test_tools_during_status_wait_only_for_one_fetch(git_routes, web_dispatcher, monkeypatch, api, action):
+  routes, status = git_routes
+  _, device, commands = web_dispatcher
+  original_read = status._read_status
+  old = git(device, "rev-parse", "HEAD")
+  fetch_head = device / ".git/FETCH_HEAD"
+  fetch_head.write_text("another caller\n")
+  reads = []
+
+  async def exercise():
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_read():
+      reads.append(1)
+      started.set()
+      await release.wait()
+      result = await original_read()
+      assert fetch_head.read_text() == "another caller\n"
+      assert git(device, "rev-parse", "HEAD") == old
+      return result
+
+    async def body():
+      return {"action": action}
+
+    monkeypatch.setattr(status, "_read_status", slow_read)
+    checks = [asyncio.create_task(status.get_git_status(force=True)) for _ in range(4)]
+    await asyncio.wait_for(started.wait(), 2)
+    if api == "job":
+      job_id = routes.start_job(await body())
+      task, = routes._running_tasks
+    else:
+      task = asyncio.create_task(routes.api_tools(types.SimpleNamespace(json=body)))
+    await asyncio.sleep(0)
+    assert not task.done() and not commands
+    release.set()
+    results = await asyncio.gather(*checks)
+    response = await task
+    result = routes.jobs.jobs()[job_id]["result"] if api == "job" else json.loads(response.text)
+    assert result["ok"], result
+    assert len(reads) == 1
+    assert all(item["state"] == "ok" and item["behind"] == 1 and item["ahead"] == 0 for item in results)
+    assert (git(device, "rev-parse", "HEAD") != old) is (action == "git_pull")
+
+  asyncio.run(exercise())
+
+
+def test_timed_out_status_does_not_block_manual_pull(git_routes, web_dispatcher, monkeypatch):
+  routes, status = git_routes
+  _, device, _ = web_dispatcher
+  original_run = status.run_process
+  calls = []
+
+  async def exercise():
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def offline_fetch(argv, **kwargs):
+      if "fetch" in argv:
+        calls.append(argv)
+        started.set()
+        await release.wait()
+        raise TimeoutError
+      return await original_run(argv, **kwargs)
+
+    monkeypatch.setattr(status, "run_process", offline_fetch)
+    checks = [asyncio.create_task(status.get_git_status(force=True)) for _ in range(3)]
+    await asyncio.wait_for(started.wait(), 5)
+    job_id = routes.start_job({"action": "git_pull"})
+    task, = routes._running_tasks
+    await asyncio.sleep(0)
+    release.set()
+    results = await asyncio.gather(*checks)
+    await task
+    assert len(calls) == 1
+    assert all(item["state"] == "fetch_error" and not item["available"] for item in results)
+    assert routes.jobs.jobs()[job_id]["result"]["ok"]
+    assert (device / "version.txt").read_text() == "new\n"
+
+  asyncio.run(exercise())
+
+
+def test_status_wait_rechecks_guard_before_running_tool(git_routes, web_dispatcher):
+  routes, status = git_routes
+  _, _, commands = web_dispatcher
+  allowed = True
+
+  def guard():
+    if not allowed:
+      raise ValueError("permission expired")
+
+  async def exercise():
+    nonlocal allowed
+    async with status._lock_for_loop():
+      job_id = routes.start_job({"action": "git_pull"}, guard)
+      task, = routes._running_tasks
+      await asyncio.sleep(0)
+      allowed = False
+    await task
+    assert routes.jobs.jobs()[job_id]["error"] == "permission expired"
+    assert not commands
+
+  asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("api", ["job", "sync"])
 @pytest.mark.parametrize("mode", ["hard", "mixed", "soft"])
 def test_web_reset_repairs_migration_before_requested_reset(web_dispatcher, api, mode):

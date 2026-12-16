@@ -5,13 +5,18 @@ import uuid
 from aiohttp import web
 
 from ...services.git_state import read_auto_update_state
-from ...services.git_status import get_git_status
+from ...services.git_status import get_git_status, wait_for_git_status
 from ...services.device_info import get_tools_device_info
 from . import jobs
-from .actions import validate_action
+from .actions import normalize_action, validate_action
 from .dispatcher import dispatch_sync, run_tool_job
 
 _running_tasks = set()
+
+
+async def _wait_for_status_check(action) -> None:
+  if normalize_action(action) in {"git_pull", "git_sync", "git_reset"}:
+    await wait_for_git_status()
 
 
 async def api_tools_start(request: web.Request) -> web.Response:
@@ -60,6 +65,7 @@ def start_job(body, guard=None):
   jobs.persist_now()
   async def run():
     try:
+      await _wait_for_status_check(action)
       if guard:
         guard()
       await run_tool_job(job)
@@ -115,6 +121,7 @@ async def api_tools(request: web.Request) -> web.Response:
     body = await request.json()
   except Exception:
     return web.json_response({"ok": False, "error": "invalid json"}, status=400)
+  await _wait_for_status_check(body.get("action"))
   return await dispatch_sync(request, body)
 
 

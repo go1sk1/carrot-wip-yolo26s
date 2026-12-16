@@ -51,3 +51,67 @@ test("Git contention shows waiting without a false error or up-to-date badge", (
   render({ state: "ok", behind: 0, auto_update: { status: "idle" } });
   assert.equal(elements.get("gitPullBadge").dataset.state, "current");
 });
+
+function statusPage(getJson, hidden = false) {
+  const listeners = {};
+  const document = {
+    hidden,
+    addEventListener(name, fn) { listeners[name] = fn; },
+  };
+  const window = { setInterval(fn) { listeners.poll = fn; return 1; } };
+  const states = [];
+  const start = toolsRuntimeSource.indexOf("async function refreshGitPullStatus(");
+  const end = toolsRuntimeSource.indexOf("function getToolCommandPreview(", start);
+  const init = new Function("getJson", "document", "window", "renderGitPullStatus", "hasFreshPageData", `
+    let gitPullStatusPromise = null, gitPullStatusTimer = null, gitPullStatusLoadedAt = 0;
+    let gitPullStatusVisibilityBound = false;
+    const GIT_PULL_STATUS_CLIENT_INTERVAL_MS = 10000;
+    ${toolsRuntimeSource.slice(start, end)}
+    return { start: startGitPullStatusPolling, refresh: refreshGitPullStatus };
+  `);
+  return { document, listeners, states, ...init(getJson, document, window, s => states.push(s), () => false) };
+}
+
+test("opening Carrot Web checks the remote once, even when Tools opens at the same time", async () => {
+  assert.match(toolsRuntimeSource, /addEventListener\("DOMContentLoaded", startGitPullStatusPolling/);
+  const urls = [];
+  const page = statusPage(async url => {
+    urls.push(url);
+    return { state: "ok", behind: 3 };
+  });
+  page.start();
+  page.start();
+  page.listeners.visibilitychange();
+  assert.equal(page.states[0].state, "busy");
+  await page.refresh({ force: true });
+  assert.deepEqual(urls, ["/api/tools/git_status?force=1"]);
+  assert.equal(page.states.at(-1).behind, 3);
+  page.listeners.poll();
+  await page.refresh();
+  assert.equal(urls.at(-1), "/api/tools/git_status");
+  page.document.hidden = true;
+  page.listeners.poll();
+  page.listeners.visibilitychange();
+  assert.equal(urls.length, 2);
+  page.document.hidden = false;
+  page.listeners.visibilitychange();
+  await page.refresh();
+  assert.equal(urls[2], "/api/tools/git_status?force=1");
+});
+
+test("a hidden launch waits for visibility and a failed check never reports up to date", async () => {
+  let requests = 0;
+  const page = statusPage(async () => {
+    requests++;
+    if (requests === 1) throw new Error("offline");
+    return { state: "ok", behind: 0 };
+  }, true);
+  page.start();
+  assert.equal(requests, 0);
+  page.document.hidden = false;
+  page.listeners.visibilitychange();
+  await page.refresh();
+  assert.equal(page.states.at(-1).state, "error");
+  await page.refresh({ force: true });
+  assert.equal(page.states.at(-1).state, "ok");
+});
