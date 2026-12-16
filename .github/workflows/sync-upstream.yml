@@ -10,7 +10,9 @@ on:
       - '.github/workflows/sync-upstream.yml'
       - 'sync_upstream.py'
       - 'test_sync_upstream.py'
-      - 'sidevision_sync/**'
+      - 'hybrid_sync.py'
+      - 'test_hybrid_sync.py'
+      - 'askpass.sh'
 
 permissions:
   contents: read
@@ -46,8 +48,9 @@ jobs:
             echo 'available=true' >> "$GITHUB_OUTPUT"
           else
             echo 'available=false' >> "$GITHUB_OUTPUT"
-            echo '::notice::Waiting for UPSTREAM_SYNC_TOKEN in upstream-sync; no branches changed.'
+            echo '::error::UPSTREAM_SYNC_TOKEN is unavailable; no branches changed.'
             echo '## Waiting for the existing sync credential' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
       - name: Sync only carrot and carrot-wip refs
         if: steps.credential.outputs.available == 'true'
@@ -59,70 +62,32 @@ jobs:
     needs: sync
     if: needs.sync.outputs.available == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    # The publisher verifies the branch and tree produced by this job.
-    # Candidate code runs without the upstream-sync environment or credential.
+    timeout-minutes: 15
     outputs:
-      source: ${{ steps.merge.outputs.source }}
-      target: ${{ steps.merge.outputs.target }}
-      tree: ${{ steps.merge.outputs.tree }}
-      state: ${{ steps.merge.outputs.state }}
-      branch: ${{ steps.merge.outputs.branch }}
+      state: ${{ steps.review.outputs.state }}
+      plan: ${{ steps.review.outputs.plan }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          path: controller
-      - name: Verify branch isolation and merge publication contracts
-        run: python3 -B -m unittest discover -s controller/sidevision_sync -p test_merge.py -v
-      - name: Prepare hybrid while preserving custom and upstream changes
-        id: merge
-        run: |
-          python3 -B controller/sidevision_sync/merge.py prepare --branch carrot-wip-hybrid \
-            --repo "$RUNNER_TEMP/candidate" --checkout --report "$RUNNER_TEMP/merge.json"
-      - name: Install isolated CPU test dependencies
-        if: steps.merge.outputs.state == 'candidate' || github.event_name != 'schedule'
-        run: |
-          python3 -m venv "$RUNNER_TEMP/testenv"
-          "$RUNNER_TEMP/testenv/bin/python" -B -m pip install --no-cache-dir --no-compile --only-binary=:all: -r controller/sidevision_sync/requirements.txt
-      - name: Build the native observation reader in the isolated candidate
-        if: steps.merge.outputs.state == 'candidate' || github.event_name != 'schedule'
-        working-directory: ${{ runner.temp }}/candidate
-        run: |
-          export PATH="$RUNNER_TEMP/testenv/bin:$PATH"
-          scons -f tools/sidevision_track/SConstruct -j2
-          python -B -c "from openpilot.selfdrive.modeld.sidevision_track import _session_io_pyx"
-      - name: Check local driving, USB observations, updater routing and legacy model recovery
-        if: steps.merge.outputs.state == 'candidate' || github.event_name != 'schedule'
-        run: |
-          "$RUNNER_TEMP/testenv/bin/python" -B controller/sidevision_sync/validate.py --branch carrot-wip-hybrid \
-            --repo "$RUNNER_TEMP/candidate" --out "$RUNNER_TEMP/results" \
-            --tmp /tmp/hybrid-ci --git-fixtures "$RUNNER_TEMP/git-fixtures"
-      - name: Explain a held hybrid update
-        if: failure()
-        run: |
-          echo '## carrot-wip-hybrid was not updated' >> "$GITHUB_STEP_SUMMARY"
-          echo 'A merge or regression check failed. Existing custom code remains unchanged; review this job log.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Test reset lineage, future edits, conflict holds and restricted publication locally
+        run: python3 -B -m unittest -v test_hybrid_sync.py
+      - name: Compare the two upstream refs and build a candidate without running its code
+        id: review
+        run: python3 -B hybrid_sync.py
 
   publish-hybrid:
-    needs: [sync, validate-hybrid]
-    if: ${{ !cancelled() && needs.validate-hybrid.result == 'success' && (needs.validate-hybrid.outputs.state == 'candidate' || github.event_name != 'schedule') }}
+    needs: validate-hybrid
+    if: needs.validate-hybrid.outputs.state == 'candidate'
     runs-on: ubuntu-24.04
     environment: upstream-sync
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Reconstruct the tested hybrid tree and use normal fast-forward publication
+      - name: Rebuild, compare and update only carrot-wip-hybrid using a regular push
         env:
+          VERIFIED_PLAN: ${{ needs.validate-hybrid.outputs.plan }}
           UPSTREAM_SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
-          VALIDATED_SOURCE: ${{ needs.validate-hybrid.outputs.source }}
-          VALIDATED_TARGET: ${{ needs.validate-hybrid.outputs.target }}
-          VALIDATED_TREE: ${{ needs.validate-hybrid.outputs.tree }}
-          VALIDATED_STATE: ${{ needs.validate-hybrid.outputs.state }}
-          VALIDATED_BRANCH: ${{ needs.validate-hybrid.outputs.branch }}
-        run: |
-          chmod 700 sidevision_sync/askpass.sh
-          python3 -B sidevision_sync/merge.py publish --branch carrot-wip-hybrid \
-            --repo "$RUNNER_TEMP/publication" --report "$RUNNER_TEMP/publication.json"
+        run: python3 -B hybrid_sync.py --publish
