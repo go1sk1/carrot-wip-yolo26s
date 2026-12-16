@@ -16,6 +16,14 @@ except ModuleNotFoundError:
 WEBCAM = os.getenv("USE_WEBCAM") is not None
 CARROT_WEB_EXTERNAL = os.getenv("CARROT_WEB_EXTERNAL") == "1"
 
+class CutinObserverProcess(PythonProcess):
+  # This independent observer may withdraw while native driving continues.
+  # Its health is visible in the viewer; it is not a required driving service.
+  def get_process_state_msg(self):
+    state = super().get_process_state_msg()
+    state.shouldBeRunning = False
+    return state
+
 def driverview(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started or params.get_bool("IsDriverViewEnabled")
 
@@ -164,7 +172,7 @@ procs = [
   PythonProcess("ubloxd", "openpilot.system.ubloxd.ubloxd", ublox, enabled=TICI),
   PythonProcess("pigeond", "openpilot.system.ubloxd.pigeond", ublox, enabled=TICI),
   PythonProcess("plannerd", "openpilot.selfdrive.controls.plannerd", not_long_maneuver),
-  PythonProcess("n16cutind", "tools.n16_cutin.comma", n16_cutin_camera, enabled=TICI, restart_if_crash=True),
+  CutinObserverProcess("n16cutind", "tools.n16_cutin.comma", n16_cutin_camera, enabled=TICI, restart_if_crash=True, spawn=True),
   PythonProcess("maneuversd", "openpilot.tools.longitudinal_maneuvers.maneuversd", long_maneuver),
   PythonProcess("lateral_maneuversd", "openpilot.tools.lateral_maneuvers.lateral_maneuversd", lat_maneuver),
   PythonProcess("radard", "openpilot.selfdrive.carrot.radar.radard_dpath", only_onroad),

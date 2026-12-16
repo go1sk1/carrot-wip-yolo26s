@@ -43,6 +43,15 @@
     const node = document.getElementById(id);
     if (node) new MutationObserver(decorateHardware).observe(node, {childList:true,subtree:true,characterData:true});
   }
+  const lateral = document.getElementById('appliedLateral');
+  if (lateral) {
+    const decorate = () => {
+      const text = '조향: N16 기본 판단';
+      if (lateral.textContent !== text) lateral.textContent = text;
+    };
+    new MutationObserver(decorate).observe(lateral, {childList:true,subtree:true,characterData:true});
+    decorate();
+  }
   function render(value) {
     disks = {hardware:value.jetson_disk, commaHardware:value.hardware};
     decorateHardware();
@@ -70,7 +79,11 @@
       parts.push('끼어들기 감지 ✓ → 감속 적용 ✓');
       parts.push(number(a) ? '적용 목표 '+a.toFixed(2)+'m/s²' : '감속 목표 적용');
     } else if (value.acceleration_trim) parts.push('가속 억제');
-    else if (entering.length) parts.push('끼어들기 감지 → 감속 판단 중');
+    else if (entering.length) {
+      parts.push(value.application.long_active ? '끼어들기 감지 → 감속 판단 중' : '크루즈 해제 · 감지·표시 유지');
+    }
+    const recent = (value.recent_events || []).filter(e => e.kind === 'braking').slice(-1)[0];
+    if (recent && !value.control_applied) parts.push('직전 기록: 끼어들기 감지 → 감속 적용');
     if (value.phase === 'hold') parts.push(value.reason || '주행 입력 확인 중');
     detail.textContent = parts.join(' · ');
     lastGood = now;

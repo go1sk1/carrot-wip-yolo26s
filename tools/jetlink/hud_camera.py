@@ -77,7 +77,7 @@ class CameraPublisher:
     ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0)
     if os.getppid() == 1:
       return
-    scheduler = DisplayScheduler(7, enabled=True)
+    scheduler = DisplayScheduler(3 if only_wide else 7, enabled=True, include_little=only_wide)
     params = Params()
     clients = {name: VisionIpcClient('camerad', stream, conflate=True) for name, stream in (
       ('road', VisionStreamType.VISION_STREAM_ROAD), ('wide', VisionStreamType.VISION_STREAM_WIDE_ROAD))}
@@ -101,10 +101,13 @@ class CameraPublisher:
               result[name]['capture_ns'] = int(client.timestamp_eof)
         except Exception:
           continue  # Missing previews never affect inference or vehicle state.
-      temporary = path.with_suffix('.tmp')
-      temporary.write_text(json.dumps({'updated': time.monotonic(), 'cameras': result}))
-      os.replace(temporary, path)
-      time.sleep(max(0, start + (.05 if only_wide else .1) - time.monotonic()))
+      if result or not only_wide:
+        temporary = path.with_suffix('.tmp')
+        temporary.write_text(json.dumps({'updated': time.monotonic(), 'cameras': result}))
+        os.replace(temporary, path)
+      # Poll cheaply between wide frames. An empty poll cannot erase the last
+      # capture; its original timestamp and the 300 ms reader bound stay intact.
+      time.sleep(max(0, start + (.01 if only_wide else .1) - time.monotonic()))
 
   def close(self):
     self.process.terminate()

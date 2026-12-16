@@ -136,6 +136,7 @@ class Relay:
         'snapshot': packet,
         'camera_polled': poll,
         'control_enabled': self.enabled(),
+        'parked': bool(self.parked()),
         'settings_ack': self.settings_ack,
         'strength': int(self.control_path.with_name('strength').read_bytes()) if self.control_path and self.control_path.with_name('strength').is_file() else 0,
         'hardware': self.metrics,
@@ -162,6 +163,12 @@ def application_value(sm):
     sampled_ns=now,
     long_active=sm.alive['carControl'] and sm.valid['carControl'] and sm['carControl'].longActive,
     commanded_acceleration=float(sm['carControl'].actuators.accel),
+    vehicle={
+      'fresh': sm.alive['carState'] and sm.valid['carState'],
+      'age_ms': (now - sm.logMonoTime['carState']) * 1e-6,
+      'steeringAngleDeg': float(sm['carState'].steeringAngleDeg),
+      'aEgo': float(sm['carState'].aEgo),
+    },
   )
   return a
 
@@ -207,6 +214,8 @@ def capture_loop(relay, stop):
       except (OSError, ValueError):
         preview_only = False
       if onroad or preview_only:
+        if camera is not None and camera.process.poll() is not None:
+          raise RuntimeError('Independent camera worker stopped')
         if camera is None:
           camera = CameraPublisher(only_wide=True)
         for name in SERVICES:
@@ -315,6 +324,7 @@ def main():
   args = parser.parse_args()
   os.umask(0o077)
   os.nice(10)
+  os.sched_setaffinity(0, {0, 1, 2, 3})
   from openpilot.common.params import Params
 
   params = Params()
@@ -327,7 +337,13 @@ def main():
   stop = threading.Event()
   for signum in (signal.SIGINT, signal.SIGTERM):
     signal.signal(signum, lambda *_: stop.set())
-  worker = threading.Thread(target=serve, args=(relay, stop), name='n16-cutin-http', daemon=True)
+  def http_worker():
+    try:
+      serve(relay, stop)
+    finally:
+      stop.set()
+
+  worker = threading.Thread(target=http_worker, name='n16-cutin-http', daemon=True)
   worker.start()
   try:
     capture_loop(relay, stop)

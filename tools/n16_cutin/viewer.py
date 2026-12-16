@@ -37,6 +37,10 @@ def fresh(value, limit=1.0):
   return type(stamp) in (float, int) and 0 <= time.monotonic() - stamp <= limit
 
 
+def secondary_allowed(link):
+  return fresh(link, 0.3) and link.get('connected') is True and link.get('parked') is True
+
+
 def summary():
   observer, link = read('status.json'), read('link.json')
   engine_live, link_live = fresh(observer, 2.0), fresh(link, 2.0)
@@ -75,6 +79,7 @@ def summary():
     'n16_not_ready': 'N16 연결 준비 중',
     'host_health': '젯슨 상태 확인 중',
     'detector_late': '감지 처리 지연',
+    'auxiliary_fault': '감지 보조 연결 확인 · 기본 주행 판단 유지',
   }
   if state == 'preview_observing':
     phase, label = 'running', '정차 영상 객체인식 시험 · 제동 미적용'
@@ -112,6 +117,8 @@ def summary():
     'application': application,
     'control_applied': bool(braking),
     'acceleration_trim': bool(applied and not braking),
+    'control_enabled': link_live and link.get('control_enabled') is True,
+    'recent_events': [e for e in link.get('feedback', {}).get('events', []) if 0 <= time.monotonic() - e.get('at', -10) < 5] if link_live else [],
     'source_ns': source,
     'hardware': link.get('hardware', {}) if link_live else {},
     'jetson_disk': jetson_disk,
@@ -240,14 +247,22 @@ def application():
   app = legacy.application(
     preview, status, installation_root=ARCHIVE, comma_endpoint='http://192.168.60.1:7000', viewer_port=8787, track_bridge=bridge, cutin=cutin
   )
+  signal_preview = next((getattr(route.handler, '__self__', None) for route in app.router.routes() if route.resource.canonical == '/api/traffic-signal'), None)
 
   @web.middleware
   async def adapt(request, handler):
+    if request.path == '/api/traffic-signal' and not secondary_allowed(read('link.json')):
+      return web.json_response({'state': 'unavailable', 'reason': 'cutin_priority'})
     response = await handler(request)
     if request.path == '/' and response.status == 200:
       markup = response.text
       add = '<link rel="stylesheet" href="/n16-cutin/status.css"><script defer src="/n16-cutin/status.js"></script>'
-      response.text = markup.replace('</head>', add + '</head>', 1)
+      response.text = (
+        markup.replace('</head>', add + '</head>', 1)
+        .replace('세션 개입 · ', '수신 확인 구간 · ')
+        .replace('YOLO11n · 2차 학습', 'YOLO11n · 정차 미리보기')
+        .replace("unavailable:['모델 확인 필요','사용 불가']", "unavailable:['끼어들기 감지 우선','보관됨']")
+      )
     elif request.path in ('/api/frame', '/api/preview-status') and response.status == 200:
       value = json.loads(response.body)
       info = summary()
@@ -271,6 +286,13 @@ def application():
   async def refresher(app):
     async def work():
       while True:
+        if signal_preview is not None and not secondary_allowed(read('link.json')):
+          task = signal_preview.task
+          if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+          if signal_preview.process is not None:
+            await signal_preview.stop()
         await preview.refresh()
         await asyncio.sleep(0.035)
 

@@ -2,10 +2,12 @@
 import ctypes
 import ctypes.util
 from functools import lru_cache
+from .packed_codec import MAP_PIXELS
 
 CAPABILITY = 'carrot_lz4_v1'
 FLAG = 1 << 4
 MAX_BYTES = 2 * 1024 * 1024
+_ZERO_MAP = bytes(MAP_PIXELS)
 
 
 @lru_cache(maxsize=1)
@@ -24,6 +26,33 @@ def library():
     return lib
   except (OSError, AttributeError):
     return None
+
+
+def _extension(length):
+  # A saturated 4-bit length is extended with 255s and a final byte,
+  # including a zero terminator for an exact multiple.
+  count, tail = divmod(length - 15, 255)
+  return b'\xff' * count + bytes([tail])
+
+
+@lru_cache(maxsize=1)
+def _zero_map_sequences(literals, pixels, tail):
+  # Standard LZ4 block. Leave the camera, scalar prefix and first zero
+  # literal. Copy the remaining zeros from offset 1 (minimum match 4).
+  # End with a literal-only sequence containing this frame's navigation.
+  return (b'\xff' + _extension(literals),
+          b'\x01\x00' + _extension(pixels - 1 - 4) + b'\xf0' + _extension(tail))
+
+
+def zero_map_parts(warped, packed, offset):
+  """Only encode a verified all-zero inline u8 map. Never scan the image."""
+  end = offset + MAP_PIXELS
+  size = memoryview(warped).nbytes
+  if (not isinstance(packed, bytes) or offset < 0 or size < 15 or len(packed) - end < 15 or
+      size + len(packed) > MAX_BYTES or not packed.startswith(_ZERO_MAP, offset)):
+    return None
+  first, last = _zero_map_sequences(size + offset + 1, MAP_PIXELS, len(packed) - end)
+  return first, warped, packed[:offset + 1], last, packed[end:]
 
 
 def encode(parts):

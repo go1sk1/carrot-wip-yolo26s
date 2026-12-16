@@ -23,6 +23,7 @@ class Consumer:
     self.strength = 0
     self.config_at = -1.0
     self.last_tick = None
+    self.faults = 0
     self.value = {'applied': False, 'reason': 'initializing'}
 
   def read(self, now_ns):
@@ -107,6 +108,33 @@ class Consumer:
     return output, output < native
 
   def apply(self, planner, sm, reset_state, carrot, clock_ns=source_clock_ns):
+    fields = ('output_a_target', 'a_desired', 'output_v_target_now', 'output_j_target_now', 'coasting_target')
+    original = {name: getattr(planner, name) for name in fields if hasattr(planner, name)}
+    coasting = getattr(planner, 'coasting', None)
+    saved_coasting = coasting.__dict__.copy() if coasting is not None else None
+    try:
+      return self._apply(planner, sm, reset_state, carrot, clock_ns)
+    except Exception as exc:
+      # An auxiliary implementation/device fault cannot terminate plannerd or
+      # leave a partly applied target. Stock planner faults remain stock faults.
+      for name, value in original.items():
+        setattr(planner, name, value)
+      if saved_coasting is not None:
+        coasting.__dict__.clear()
+        coasting.__dict__.update(saved_coasting)
+      self.previous = None
+      self.faults += 1
+      self.value = {
+        'applied': False,
+        'reason': 'auxiliary_fault',
+        'before': original['output_a_target'],
+        'after': original['output_a_target'],
+        'fault_type': type(exc).__name__,
+        'fault_count': self.faults,
+      }
+      return self.value
+
+  def _apply(self, planner, sm, reset_state, carrot, clock_ns):
     native = planner.output_a_target
     now = clock_ns()
     dt = min(planner.dt, (now - self.last_tick) * 1e-9) if self.last_tick is not None else planner.dt

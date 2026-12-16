@@ -12,6 +12,7 @@ import struct
 import time
 
 from .wire import N16, SCHEMA, MAX_SNAPSHOT, atomic, dumps, mac, read_key, verify
+from .feedback import Feedback
 
 RUNTIME = Path('/run/n16-cutin')
 DATA = Path('/run/carrot-data/n16-cutin')
@@ -27,6 +28,7 @@ class Receiver:
     self.sent_result = None
     self.received = 0
     self.state = 'camera_waiting'
+    self.feedback = Feedback()
 
   def exchange(self, want_snapshot=True):
     started = self.clock()
@@ -73,11 +75,14 @@ class Receiver:
     if self.session != value['session']:
       self.root.joinpath('outbound.json').unlink(missing_ok=True)
       self.sent_result = None
+      self.feedback.reset(value['session'])
     elif result is not None:
       self.sent_result = result_tag
+      self.feedback.detection(result, arrival)
     if result_tag is not None and result is None:
       self.sent_result = result_tag
     self.session = value['session']
+    self.feedback.observe(value.get('application', {}), arrival)
     packet = value.get('snapshot')
     if packet:
       packet['cutin_link'] = {'session': self.session, 'received': arrival, 'now_ns': value['now_ns']}
@@ -103,8 +108,10 @@ class Receiver:
       'hardware': hardware,
       'application': value.get('application', {}),
       'control_enabled': value.get('control_enabled') is True,
+      'parked': value.get('parked') is True,
       'settings_ack': value.get('settings_ack', {}),
       'strength': value.get('strength', 0),
+      'feedback': self.feedback.status(),
     }
     self.settings_done = value.get('settings_ack', {}).get('id')
     atomic(self.root / 'link.json', dumps(public))

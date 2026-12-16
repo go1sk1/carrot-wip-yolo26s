@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from pathlib import Path
 import secrets
 import time
@@ -28,16 +29,16 @@ class Bridge:
   def status(self):
     value = self.legacy.status()
     link = self.link()
-    if not link:
-      return value
     live = link.get('connected') is True
     native = link.get('application', {})
     age = native.get('age_ms', 10000.0)
     if type(age) not in (int, float):
       age = 10000.0
-    age += (time.monotonic() - link['updated']) * 1000 + link.get('roundtrip_ms', 0.0)
-    available = live and 0 <= age < 200.0 and native.get('supported') is True
-    applied = available and native.get('applied') is True and native.get('long_active') is True
+    age += (time.monotonic() - link.get('updated', time.monotonic())) * 1000 + link.get('roundtrip_ms', 0.0)
+    before, after = native.get('beforeAcceleration'), native.get('afterAcceleration')
+    numbers = all(type(v) in (int, float) and math.isfinite(v) for v in (before, after))
+    available = live and 0 <= age < 200.0 and native.get('supported') is True and numbers
+    applied = available and native.get('applied') is True and native.get('long_active') is True and after < before
     levels = {'steering': 0, 'curve': 0, 'cutin': link.get('strength', 0), 'entry': True, 'sensitivity': 0, 'side_percent': 25}
     strength = {'available': live, 'binding': link.get('session'), 'levels': levels}
     value.update(
@@ -46,6 +47,7 @@ class Bridge:
       paired=live,
       armed=live and link.get('control_enabled') is True,
       session_id=link.get('session'),
+      manual_session=True,
       automatic={'enabled': link.get('control_enabled') is True, 'phase': 'connected' if live else 'waiting', 'error': ''},
       strength=strength,
       control_request=applied,
@@ -53,14 +55,33 @@ class Bridge:
       longitudinal_request=applied,
       error='',
     )
-    value['application'] = dict(
-      value.get('application', {}),
-      available=available,
-      reason=native.get('reason', 'native_waiting'),
-      n16_cutin=native,
-      longitudinal={'applied': bool(applied), 'before': native.get('beforeAcceleration'), 'after': native.get('afterAcceleration')},
-      input={'fresh': available, 'freshness_limit_ms': 200, 'source_age_ms': age},
-    )
+    feedback = link.get('feedback', {})
+    sample = {
+      'formatVersion': 1,
+      'valid': available,
+      'scope': 'longitudinal_target',
+      'nativeValue': before,
+      'finalValue': after,
+      'deltaValue': after - before if numbers else None,
+      'applied': bool(applied),
+      'requested': bool(applied),
+      'reason': 'applied_to_control_target' if applied else 'native_control_inactive' if native.get('long_active') is not True else 'no_request',
+      'sessionId': link.get('session'),
+      'summarySessionId': feedback.get('session'),
+      'observedSeconds': feedback.get('observed_seconds'),
+      'appliedSeconds': feedback.get('applied_seconds'),
+      'peakAbsDelta': feedback.get('peak_delta'),
+    }
+    value['application'] = {
+      'schema': 'sidevision-control-application-v1',
+      'available': available,
+      'armed': value['armed'],
+      'session_id': link.get('session'),
+      'n16_cutin': native,
+      'longitudinal': {'fresh': available, 'age_ms': age, 'sample': sample},
+      'input': {'fresh': False, 'reason': 'session_not_armed' if not value['armed'] else 'source_path_waiting'},
+      'vehicle': native.get('vehicle', {}),
+    }
     return value
 
   async def send_setting(self, setting):

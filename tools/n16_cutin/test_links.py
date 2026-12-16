@@ -16,6 +16,7 @@ from .longitudinal import Motion
 from .transport import Receiver
 from .wire import N16, SCHEMA, Receipt, dumps, entries, mac, verify
 from . import viewer
+from .feedback import Feedback
 
 KEY = b'x' * 32
 SESSION = 'a' * 32
@@ -219,8 +220,57 @@ class ConsumerTest(unittest.TestCase):
     self.assertFalse(v['applied'])
     self.assertEqual(v['reason'], 'expired_at_apply')
 
+  def test_auxiliary_fault_restores_partial_planner_changes(self):
+    class Coasting:
+      def __init__(self):
+        self.target = 12.0
+
+      def reset(self):
+        self.target = 0.0
+        raise RuntimeError('injected optional fault')
+
+    planner = NS(output_a_target=0.1, a_desired=0.1, output_v_target_now=18.0, output_j_target_now=0.0, coasting_target=12.0, coasting=Coasting())
+    c = Consumer()
+
+    def fail(*_):
+      planner.output_a_target = -0.2
+      planner.coasting.reset()
+
+    with patch.object(c, '_apply', side_effect=fail):
+      value = c.apply(planner, None, False, None)
+    self.assertFalse(value['applied'])
+    self.assertEqual(value['reason'], 'auxiliary_fault')
+    self.assertEqual(planner.output_a_target, 0.1)
+    self.assertEqual(planner.a_desired, 0.1)
+    self.assertEqual(planner.coasting.target, 12.0)
+    self.assertEqual(c.faults, 1)
+
 
 class HttpTest(unittest.TestCase):
+  def test_feedback_counts_adjacent_confirmations_and_preserves_event_order(self):
+    f = Feedback()
+    f.reset(SESSION)
+    f.detection(result(), 2.0)
+    v = {
+      'sampled_ns': 1_000_000_000,
+      'age_ms': 5,
+      'supported': True,
+      'beforeAcceleration': 0.1,
+      'afterAcceleration': -0.1,
+      'applied': True,
+      'long_active': True,
+      'commanded_acceleration': -0.15,
+    }
+    f.observe(v, 2.02)
+    f.observe(dict(v, sampled_ns=1_050_000_000), 2.07)
+    f.observe(dict(v, sampled_ns=2_000_000_000), 3.02)
+    self.assertAlmostEqual(f.status()['applied_seconds'], 0.05)
+    self.assertEqual([e['kind'] for e in f.status()['events']], ['detected', 'braking'])
+    f.observe(dict(v, sampled_ns=2_050_000_000, age_ms=200), 3.07)
+    self.assertIsNone(f.previous)
+    f.reset('b' * 32)
+    self.assertEqual(f.status()['events'], [])
+
   def test_authenticated_camera_measurement_application_exchange(self):
     import socket
 
@@ -268,6 +318,12 @@ class HttpTest(unittest.TestCase):
 
 
 class DisplayTest(unittest.TestCase):
+  def test_secondary_inference_requires_fresh_parking_confirmation(self):
+    live = {'updated': time.monotonic(), 'connected': True, 'parked': True}
+    self.assertTrue(viewer.secondary_allowed(live))
+    for changes in ({'parked': False}, {'connected': False}, {'updated': time.monotonic() - 1.0}):
+      self.assertFalse(viewer.secondary_allowed(dict(live, **changes)))
+
   def test_detection_is_not_presented_as_braking(self):
     at = time.monotonic()
     observation = {
