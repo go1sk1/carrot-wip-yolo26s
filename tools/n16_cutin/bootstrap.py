@@ -184,6 +184,35 @@ def restore():
     observer.write_text(unit('observer'))
     run('systemctl', 'daemon-reload')
   run('systemctl', 'start', '--no-block', *UNITS)
+  # Viewer-only utilities do not restore any old inference or collection unit.
+  archive = Path('/run/carrot-data/sidevision-learning')
+  expected = {
+    'systemd/sidevision-review-usb.service': 'bb0c93b2bdf7e4a9b5c77751eb8e44d131f5a39adf836d25259de7e3590429c9',
+    'systemd/sidevision-review-diagnostics.service': '95f6aa2697c4a07539830c94b944ff9a171433a60a6010eaf99d762e568fd642',
+    'app-updater/recording_worker.py': '68f13cf12767ed86020f0b7499a19134ec52fca196ef0847e6bcc7eb34127409',
+    'app-updater/app_updater.py': '7c7d77e2b39746dbf1ca54049b334505f7cadd1d8c9e810a3a0b44e900cd9c46',
+  }
+  try:
+    for name, digest in expected.items():
+      path = archive / name
+      if path.resolve(strict=True) != path or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise ValueError('Preserved viewer utility changed')
+    helpers = []
+    for worker in ('usb', 'diagnostics'):
+      name = 'sidevision-review-' + worker + '.service'
+      path = units / name
+      if path.is_symlink():
+        raise ValueError('Unexpected utility service link')
+      body = (archive / 'systemd' / name).read_text()
+      body = '\n'.join(line for line in body.splitlines() if not line.startswith('ExecStartPost=')) + '\n'
+      body = body.replace('Nice=10', 'Nice=19').replace('MemoryHigh=768M', 'MemoryHigh=128M').replace('MemoryMax=1200M', 'MemoryMax=256M')
+      body = body.replace('[Service]\n', '[Service]\nCPUWeight=1\nCPUQuota=15%\nOOMScoreAdjust=800\n')
+      path.write_text(body)
+      helpers.append(name)
+    run('systemctl', 'daemon-reload')
+    run('systemctl', 'start', '--no-block', *helpers)
+  except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    print('Viewer utility unavailable: ' + str(exc)[:180], file=sys.stderr)
   return source
 
 

@@ -34,7 +34,7 @@
         original.replaceWith(button);
         button.disabled = false;
         button.textContent = '당근웹 · 깃·브랜치 관리';
-        button.addEventListener('click', () => window.open('http://'+location.hostname+':7000/', '_blank', 'noopener'));
+        button.addEventListener('click', () => { location.href='http://'+location.hostname+':7000/'; });
         webConnected = true;
       }
     }
@@ -56,6 +56,11 @@
     set('driverTurnStatus','N16 기본 판단 · 기본 조향 설정을 사용합니다');
     set('driverTurnHelp','이전 YOLO 조향 보정은 보관 상태입니다. 주행·회전 판단은 N16이 담당합니다.');
     set('carrotWebHint','젯슨과 연결된 콤마의 당근웹을 엽니다. 같은 핫스팟에서 깃·브랜치를 관리할 수 있습니다.');
+    set('loopHelp','기존 저장 자료와 USB 백업 기능을 보존합니다. 새 감지기는 최신 영상만 메모리에 보관하며 이전 순환 녹화를 자동으로 시작하지 않습니다.');
+    set('perceptionUpdateDetail','YOLO26s FP16 · 새 감지기 소스 업데이트 · 학습 가중치는 별도 검증 후 적용');
+    set('maintenanceRule','콤마 연결과 시동 꺼짐을 3초간 확인한 뒤 감지기·뷰어 연결 프로그램만 갱신합니다.');
+    const repair=document.getElementById('repairManager');
+    if(repair)repair.hidden=true;
     const v=value.application?.vehicle;
     if(v?.fresh===true&&number(v.aEgo)&&number(v.age_ms)&&v.age_ms<150) {
       set('appliedResponse','실측 차량 가속도 '+v.aEgo.toFixed(2)+'m/s² · 조향각 '+v.steeringAngleDeg.toFixed(1)+'°');
