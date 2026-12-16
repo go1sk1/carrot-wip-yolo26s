@@ -38,7 +38,11 @@ class Bridge:
     before, after = native.get('beforeAcceleration'), native.get('afterAcceleration')
     numbers = all(type(v) in (int, float) and math.isfinite(v) for v in (before, after))
     available = live and 0 <= age < 200.0 and native.get('supported') is True and numbers
-    applied = available and native.get('applied') is True and native.get('long_active') is True and after < before
+    source = native.get('sourceTimestampNs')
+    applied = (
+      available and native.get('applied') is True and native.get('long_active') is True and after < before
+      and type(source) is int and source > 0
+    )
     levels = {'steering': 0, 'curve': 0, 'cutin': link.get('strength', 0), 'entry': True, 'sensitivity': 0, 'side_percent': 25}
     strength = {
       'available': live,
@@ -105,6 +109,9 @@ class Bridge:
       'input': input_value,
       'vehicle': native.get('vehicle', {}),
     }
+    command = native.get('commanded_acceleration')
+    if applied and after < -0.01 and type(command) in (int, float) and math.isfinite(command) and command < -0.01:
+      value['application']['notice'] = {'session_id': link.get('session'), 'label': '끼어들기 감속', 'age_ms': age}
     return value
 
   async def send_setting(self, setting):

@@ -105,6 +105,7 @@ class Pipeline:
       'boxes': len(boxes),
       'tracks': tracks,
       'native_path': [[p[1], p[0]] for p in sample.lane.path if 0 <= p[0] <= 1 and 0 <= p[1] <= 1],
+      'native_lanes': [[[p[1], p[0]] for p in line] for line in (sample.lane.left, sample.lane.right)],
       'source_ns': source,
       'measurements': [t['entry'] for t in confirmed] if car.healthy and not car.override else [],
       'plan': plan,

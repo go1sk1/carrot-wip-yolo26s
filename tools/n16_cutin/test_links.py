@@ -1,6 +1,8 @@
 """Connection and actuation regressions with no CAN interface or running car."""
 
 import http.client
+import asyncio
+import base64
 import json
 from pathlib import Path
 import tempfile
@@ -427,6 +429,52 @@ class HttpTest(unittest.TestCase):
 
 
 class DisplayTest(unittest.TestCase):
+  def test_stalled_observer_does_not_keep_a_current_detection(self):
+    at = time.monotonic()
+    observer = {'updated': at - .4, 'state': 'observing', 'engine_ready': True,
+                'current': {'frame': 12, 'source_ns': 10, 'tracks': [{'state': 'confirmed'}]}}
+    link = {'updated': at, 'connected': True, 'application': {}}
+    with patch.object(viewer, 'read', side_effect=lambda name: observer if name == 'status.json' else link):
+      info = viewer.summary()
+      self.assertTrue(info['engine_running'])
+      self.assertEqual(info['phase'], 'hold')
+      self.assertEqual(info['tracks'], [])
+
+  def test_preserved_preview_binds_lanes_notices_and_boxes_to_the_same_frame(self):
+    at = time.monotonic()
+    video = {'received': at - .1, 'session': SESSION, 'frame': {'frame': 12, 'width': 384, 'height': 240,
+                                                        'jpeg': base64.b64encode(b'upstream validated jpeg').decode()}}
+    current = {'frame': 12, 'source_ns': 1_100_000_000, 'elapsed_ms': 6,
+               'tracks': [{'id': 4, 'state': 'confirmed', 'entered_at': 1.0}],
+               'native_lanes': [[[.3, .9], [.4, .6], [.45, .5]], [[.7, .9], [.6, .6], [.55, .5]]]}
+    state = {'updated': at, 'state': 'observing', 'current': current}
+    published = []
+    original = NS(video=None, frame=None)
+
+    def publish_video(value, jpeg):
+      original.video = value
+
+    def publish(value, jpeg):
+      original.frame = value
+      published.append(value)
+
+    original.publish_video, original.publish = publish_video, publish
+    adapted = viewer.AdaptedPreview(original)
+    with patch.object(viewer, 'read', side_effect=lambda name: video if name == 'video.json' else state):
+      asyncio.run(adapted.refresh())
+      first = published[-1]
+      self.assertEqual(first['native_comparison']['lanes_pixels'][0][0], [.3 * 384, .9 * 240])
+      self.assertEqual(first['cutin_observation']['session'], SESSION)
+      confirmed = first['cutin_observation']['confirmed_s']
+      video['frame']['frame'] = current['frame'] = 13
+      video['received'] += .05
+      current['source_ns'] += 50_000_000
+      asyncio.run(adapted.refresh())
+      self.assertEqual(published[-1]['cutin_observation']['confirmed_s'], confirmed)
+      video['frame']['frame'] = 14
+      asyncio.run(adapted.refresh())
+      self.assertEqual(len(published), 2)
+
   def test_secondary_inference_requires_fresh_parking_confirmation(self):
     live = {'updated': time.monotonic(), 'connected': True, 'parked': True}
     self.assertTrue(viewer.secondary_allowed(live))

@@ -57,7 +57,8 @@ def validate(value, complete=True):
       or not DIGEST.fullmatch(digest)
     ):
       raise ValueError('Invalid source member')
-  for needed in ('bootstrap.py', 'observe.py', 'wire.py', 'comma.py', 'consumer.py', 'viewer.py') + (('update.py', 'proxy.py') if complete else ()):
+  required = ('bootstrap.py', 'observe.py', 'wire.py', 'comma.py', 'consumer.py', 'viewer.py')
+  for needed in required + (('update.py', 'proxy.py', 'network.py') if complete else ()):
     if 'tools/n16_cutin/' + needed not in files:
       raise ValueError('Incomplete release')
   return value
@@ -116,8 +117,8 @@ def status(root=ROOT):
   latest = release.get('source_commit')
   native = current.get('component_version') or (release.get('version') if latest == current.get('source_commit') else current.get('source_commit', '')[:12])
   return {
-    'installed': VIEWER,
-    'version': VIEWER,
+    'installed': current.get('component_version') or VIEWER,
+    'version': current.get('component_version') or VIEWER,
     'native_installed': native,
     'native_latest': release.get('version'),
     'source_commit': current.get('source_commit'),
@@ -140,7 +141,8 @@ def status(root=ROOT):
 
 
 def job_state(root, state, action, **extra):
-  value = {'state': state, 'action': action, 'time': wall_stamp(), 'updated': time.monotonic(), 'boot_id': boot_id(), 'version': VIEWER, **extra}
+  version = installed(root).get('component_version') or VIEWER
+  value = {'state': state, 'action': action, 'time': wall_stamp(), 'updated': time.monotonic(), 'boot_id': boot_id(), 'version': version, **extra}
   atomic(root / 'update-job.json', dumps(value))
 
 
@@ -164,7 +166,7 @@ def switch(root, destination):
 
 def restart_release(directory):
   subprocess.run(['sudo', '-n', '/usr/bin/python3', '-B', str(directory / 'tools/n16_cutin/bootstrap.py'), 'restore'], check=True, timeout=20)
-  units = ['n16-cutin-receiver', 'n16-cutin-observer', 'n16-cutin-viewer']
+  units = ['n16-cutin-network', 'n16-cutin-receiver', 'n16-cutin-observer', 'n16-cutin-viewer']
   if (directory / 'tools/n16_cutin/proxy.py').is_file():
     units.append('n16-cutin-web')
   subprocess.run(['sudo', '-n', 'systemctl', 'restart', *units], check=True, timeout=35)
@@ -213,11 +215,11 @@ def apply(root=ROOT, download=fetch, restart=True):
         path = stage / name
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open('xb') as f:
+          owned.append(path)
           f.write(data)
           f.flush()
           os.fsync(f.fileno())
         path.chmod(0o600)
-        owned.append(path)
       manifest = {
         'format': 1, 'release': release, 'source_commit': value['source_commit'], 'component_version': value['version'],
         'engine_sha256': ENGINE, 'files': value['files'],
@@ -279,9 +281,27 @@ def rollback(root=ROOT):
   verify_release(directory, body)
   current = installed(root)
   atomic(root / 'update-config.json', dumps({'enabled': False}))
+  job_state(root, 'running', 'rollback', source=sha)
+  switched = False
+  try:
+    switch(root, directory)
+    switched = True
+    restart_release(directory)
+  except Exception as exc:
+    recovered = False
+    if switched:
+      previous = root / 'releases' / current['source_commit'][:12]
+      verify_release(previous, current)
+      switch(root, previous)
+      try:
+        parked()
+        restart_release(previous)
+        recovered = True
+      except Exception:
+        pass
+    job_state(root, 'failed', 'rollback', error=str(exc)[:250], recovered=recovered)
+    raise
   atomic(root / 'update-history.json', dumps({'previous': current['source_commit'], 'current': sha}))
-  switch(root, directory)
-  restart_release(directory)
   job_state(root, 'complete', 'rollback', source=sha)
 
 
@@ -308,10 +328,13 @@ def main():
   args = p.parse_args()
   if args.action == 'check':
     check()
-  elif args.action == 'apply':
-    apply()
   else:
-    rollback()
+    try:
+      apply() if args.action == 'apply' else rollback()
+    except Exception as exc:
+      if read(ROOT / 'update-job.json', {}).get('state') != 'failed':
+        job_state(ROOT, 'failed', args.action, error=str(exc)[:250])
+      raise
 
 
 if __name__ == '__main__':

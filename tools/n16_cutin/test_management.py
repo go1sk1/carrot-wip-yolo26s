@@ -17,7 +17,7 @@ from .wire import N16, dumps
 
 
 def release(sha='a' * 40):
-  names = ['bootstrap', 'update', 'proxy', 'observe', 'wire', 'comma', 'consumer', 'viewer'] + [f'part{i}' for i in range(12)]
+  names = ['bootstrap', 'update', 'proxy', 'network', 'observe', 'wire', 'comma', 'consumer', 'viewer'] + [f'part{i}' for i in range(12)]
   data = {f'tools/n16_cutin/{name}.py': b'# verified source\n' for name in names}
   body = {'schema': 1, 'model': N16, 'engine_sha256': update.ENGINE, 'version': '2026.12.17.01', 'source_commit': sha,
               'files': {name: hashlib.sha256(value).hexdigest() for name, value in data.items()}}
@@ -25,6 +25,30 @@ def release(sha='a' * 40):
 
 
 class ManagementTest(unittest.TestCase):
+  def test_in_image_braking_notice_requires_recent_negative_controller_output(self):
+    link = {'updated': time.monotonic(), 'connected': True, 'control_enabled': True, 'session': 'a' * 32,
+            'application': {'supported': True, 'applied': True, 'long_active': True, 'beforeAcceleration': .1,
+                            'afterAcceleration': -.2, 'age_ms': 2., 'commanded_acceleration': .1, 'sourceTimestampNs': 10}}
+    bridge = Bridge(NS(status=dict), lambda name: link, Path('.'))
+    self.assertNotIn('notice', bridge.status()['application'])
+    link['application']['commanded_acceleration'] = -.15
+    self.assertEqual(bridge.status()['application']['notice']['label'], '끼어들기 감속')
+    link['application']['age_ms'] = 201.
+    self.assertNotIn('notice', bridge.status()['application'])
+    link['application'].update(age_ms=2., long_active=False)
+    self.assertNotIn('notice', bridge.status()['application'])
+
+  def test_running_web_version_matches_the_component_and_update_result(self):
+    with tempfile.TemporaryDirectory() as directory:
+      root = Path(directory)
+      (root / 'install.json').write_bytes(dumps({'source_commit': 'a' * 40, 'component_version': '2026.12.17.02'}))
+      with patch.object(update, 'boot_id', return_value='test-boot'):
+        update.job_state(root, 'complete', 'update')
+        value = update.status(root)
+        self.assertEqual(value['installed'], '2026.12.17.02')
+        self.assertEqual(value['version'], value['installed'])
+        self.assertEqual(value['last_result']['version'], value['installed'])
+
   def test_fixed_release_members_and_model_identity(self):
     body, _ = release()
     self.assertEqual(update.validate(body), body)
@@ -76,7 +100,11 @@ class ManagementTest(unittest.TestCase):
   def test_restart_failure_restores_verified_previous_source(self):
     self.transaction(corrupt=False)
 
-  def transaction(self, corrupt):
+  @unittest.skipIf(os.name == 'nt', 'Deployment transaction uses Linux symlinks')
+  def test_failed_rollback_restores_the_running_source(self):
+    self.transaction(corrupt=False, rollback=True)
+
+  def transaction(self, corrupt, rollback=False):
     with tempfile.TemporaryDirectory() as directory:
       root = Path(directory).resolve()
       (root / 'releases').mkdir()
@@ -91,6 +119,14 @@ class ManagementTest(unittest.TestCase):
       (root / 'current').symlink_to(old_dir)
       (root / 'install.json').symlink_to('current/manifest.json')
       new, new_data = release('b' * 40)
+      if rollback:
+        target = root / 'releases' / new['source_commit'][:12]
+        for name, data in new_data.items():
+          path = target / name
+          path.parent.mkdir(parents=True, exist_ok=True)
+          path.write_bytes(data)
+        (target / 'manifest.json').write_bytes(dumps(dict(new, format=1, release=target.name, component_version=new['version'])))
+        (root / 'update-history.json').write_bytes(dumps({'previous': new['source_commit'], 'current': old['source_commit']}))
 
       def download(url, maximum):
         if url == update.CHANNEL:
@@ -101,7 +137,7 @@ class ManagementTest(unittest.TestCase):
         update, 'restart_release', side_effect=[RuntimeError('injected restart failure'), None]
       ):
         with self.assertRaises((ValueError, RuntimeError)):
-          update.apply(root, download)
+          update.rollback(root) if rollback else update.apply(root, download)
       self.assertEqual((root / 'current').resolve(), old_dir)
       self.assertFalse(list((root / 'releases').glob('.download-*')))
       job = json.loads((root / 'update-job.json').read_bytes())

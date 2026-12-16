@@ -44,7 +44,7 @@ def secondary_allowed(link):
 def summary():
   observer, link = read('status.json'), read('link.json')
   engine_live, link_live = fresh(observer, 2.0), fresh(link, 2.0)
-  current = observer.get('current') if engine_live and observer.get('state') in ('observing', 'preview_observing') else None
+  current = observer.get('current') if fresh(observer, 0.25) and observer.get('state') in ('observing', 'preview_observing') else None
   source = int(current.get('source_ns', 0)) if current else 0
   application = link.get('application', {}) if link_live else {}
   application_age = application.get('age_ms')
@@ -108,7 +108,7 @@ def summary():
     'label': label,
     'state': state,
     'reason': reasons.get(state, '영상과 주행 입력 확인 중'),
-    'engine_running': engine_live,
+    'engine_running': engine_live and observer.get('engine_ready') is True,
     'video_connected': link_live and link.get('connected') is True,
     'frame': current.get('frame') if current else None,
     'tracks': tracks,
@@ -141,6 +141,8 @@ def preserved_source():
 class AdaptedPreview:
   def __init__(self, original):
     self.original = original
+    self.notice_session = None
+    self.confirmations = {}
 
   def __getattr__(self, name):
     return getattr(self.original, name)
@@ -188,6 +190,22 @@ class AdaptedPreview:
       }
       for d in current.get('detections', [])
     ]
+    if session != self.notice_session:
+      self.notice_session, self.confirmations = session, {}
+    tracks = current.get('tracks', [])
+    confirmed = [t for t in tracks if t.get('state') == 'confirmed' and type(t.get('entered_at')) in (int, float)]
+    observation = {'available': True, 'tracks': tracks, 'session': session, 'observed_s': video['received']}
+    if confirmed:
+      track = confirmed[0]
+      key = (track['id'], track['entered_at'])
+      if key not in self.confirmations:
+        self.confirmations[key] = video['received'] - max(0, current['source_ns'] * 1e-9 - track['entered_at'])
+      observation['confirmed_s'] = self.confirmations[key]
+    elif any(t.get('state') in ('approach', 'entering') for t in tracks):
+      observation['stage'] = 'approach'
+    if len(self.confirmations) > 64:
+      oldest = min(self.confirmations, key=self.confirmations.get)
+      self.confirmations.pop(oldest)
     self.original.publish(
       {
         'session': session,
@@ -199,8 +217,13 @@ class AdaptedPreview:
         'detections': detections,
         'processing_ms': current['elapsed_ms'],
         'receive_to_result_ms': current['elapsed_ms'],
-        'cutin_observation': {'available': True, 'tracks': current['tracks']},
-        'native_comparison': {'available': True, 'path_pixels': [[x * 384, y * 240] for x, y in current.get('native_path', [])], 'driving_model': 'N16'},
+        'cutin_observation': observation,
+        'native_comparison': {
+          'available': True,
+          'path_pixels': [[x * 384, y * 240] for x, y in current.get('native_path', [])],
+          'lanes_pixels': [[[x * 384, y * 240] for x, y in line] for line in current.get('native_lanes', [])],
+          'driving_model': 'N16',
+        },
       },
       jpeg,
     )
@@ -281,7 +304,7 @@ def application():
       return web.json_response({
         'supported': True, 'complete': True, 'busy': False, 'operation': None, 'reboot_required': False,
         'manager_update_required': False, 'gpu_update_required': False, 'error': None, 'error_code': None,
-        'boot_id': updater.boot_id(), 'version': updater.VIEWER,
+        'boot_id': updater.boot_id(), 'version': updater.status()['installed'],
       }, headers={'Cache-Control': 'no-store'})
     if request.path == '/api/traffic-signal' and not secondary_allowed(read('link.json')):
       return web.json_response({'state': 'unavailable', 'reason': 'cutin_priority'})
@@ -291,6 +314,11 @@ def application():
       add = '<link rel="stylesheet" href="/n16-cutin/status.css"><script defer src="/n16-cutin/status.js"></script>'
       response.text = (
         markup.replace('</head>', add + '</head>', 1)
+        .replace(updater.VIEWER, updater.status()['installed'])
+        .replace('const current=valid&&n.age_ms+elapsed<3000;', 'const current=valid&&n.age_ms+elapsed<300;')
+        .replace('250-(performance.now()-started)', '100-(performance.now()-started)')
+        .replace('function paintNativePath(c,f,w,h){',
+                 "function paintNativePath(c,f,w,h){if(typeof window.n16PaintLanes==='function')window.n16PaintLanes(c,f,w,h);")
         .replace('트랙 주행 보조', '측면 끼어들기 보조')
         .replace('자동 연결·트랙 세션 시작', '크루즈에서 끼어들기 감속 사용')
         .replace('콤마 내장 주행 모델을 기본으로 끼어들기 감속·회전 조향을 보조합니다. 별도의 속도 상한·10분 타이머는 없습니다. '
@@ -317,8 +345,7 @@ def application():
       value = json.loads(response.body)
       info = summary()
       value['n16_cutin'] = info
-      if info['hardware']:
-        value['comma_hardware'] = info['hardware']
+      value['comma_hardware'] = info['hardware'] or None
       response.body = dumps(value)
     return response
 

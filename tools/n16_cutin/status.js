@@ -24,6 +24,22 @@
   else target.prepend(bar);
   let lastGood = 0, count = null, at = 0, fps = null;
   const number = value => typeof value === 'number' && Number.isFinite(value);
+  window.n16PaintLanes=(ctx,frame,width,height)=>{
+    const lanes=frame.native_comparison?.lanes_pixels;
+    if(ctx.canvas.id!=='roadOverlay'||!Array.isArray(lanes)||lanes.length!==2||lanes.some(line=>line.length<3))return;
+    if(!lanes.every(line=>line.every(p=>p.length===2&&p.every(number))))return;
+    ctx.save();ctx.scale(width/frame.width,height/frame.height);
+    const line=points=>{points.forEach(([x,y],i)=>{if(i)ctx.lineTo(x,y);else ctx.moveTo(x,y)})};
+    if(document.getElementById('showRoad')?.checked){
+      ctx.beginPath();line([...lanes[0],...lanes[1].slice().reverse()]);
+      ctx.closePath();ctx.fillStyle='rgba(66,221,143,.20)';ctx.fill();
+    }
+    if(document.getElementById('showLane')?.checked){
+      ctx.strokeStyle='#ffe26b';ctx.lineWidth=2;
+      for(const points of lanes){ctx.beginPath();line(points);ctx.stroke()}
+    }
+    ctx.restore();
+  };
   let webConnected = false;
   let sourceUpdate = null;
   let disks = {};
@@ -138,13 +154,13 @@
   }
   async function poll() {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 800);
+    const timer = setTimeout(() => controller.abort(), 500);
     try {
       const response = await fetch('/api/n16-cutin/status', {cache:'no-store', signal:controller.signal});
       if (!response.ok) throw Error('status');
       render(await response.json());
     } catch {
-      if (performance.now()-lastGood > 1000) {
+      if (performance.now()-lastGood > 400) {
         bar.dataset.phase = 'stopped';
         title.textContent = 'YOLO26s 상태 확인 대기';
         detail.textContent = '새 상태를 받으면 자동으로 갱신합니다';
@@ -152,7 +168,7 @@
       }
     } finally {
       clearTimeout(timer);
-      setTimeout(poll, 250);
+      setTimeout(poll, 100);
     }
   }
   async function pollUpdate() {
