@@ -4,6 +4,8 @@
 
 Use [carrot-wip-hybrid](https://github.com/go1sk1/carrot-wip-yolo26s/tree/carrot-wip-hybrid) on comma for the local driving model paired with YOLO on Jetson. See the [split SSD instructions](updates/ssd/README.md) for installation and recovery.
 
+[젯슨 SSD 저장 공간 확장 방법과 지원 조건](docs/jetson_storage_expansion.md) · 업데이트 후 정차 상태에서 직접 확인하고 실행합니다.
+
 ## 캐롯 가상 주행 · Windows
 
 [PC용 가상 주행 프로그램 받기](https://github.com/go1sk1/carrot-wip-yolo26s/releases/tag/carrot-virtual-v1.0.0) · [사용법과 소스](tools/carrot_virtual/README.md)

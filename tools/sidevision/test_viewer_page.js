@@ -111,6 +111,35 @@ async function show(data){context.frameData=data;context.arrival=clock;await run
  assert.match(e('usbBackupState').textContent,/백업 완료.*2개/);
  assert.equal(usbPosts.length,1);e('management').hidden=oldHidden;
  record('Only an explicit click starts one manual USB backup, with no automatic retry');
+ const growthRequests=[];
+ e('management').hidden=false;
+ const prevUsbHidden=e('usbBackup').hidden;
+ e('usbBackup').hidden=true;
+ let growthCase='ready';
+ context.fetch=async(url,opts={})=>{
+  if(url==='/api/storage/expand'){
+   const body=JSON.parse(opts.body);growthRequests.push(body);
+   return {ok:true,json:async()=>({state:body.action==='expand'?'complete':growthCase,free:214e9,current:17e9,target:230e9,ticket:'one-use'})};
+  }
+  return {ok:true,json:async()=>({backup:{state:'idle'},policy:{},usb_backup_active:false})};
+ };
+ await run('storageStatus()');
+ assert.deepEqual(growthRequests,[]);
+ await e('checkStorageGrowth').listeners.click();
+ assert.deepEqual(growthRequests,[{action:'check'}]);assert(!e('growthConfirm').hidden);
+ assert(e('growStorage').disabled);assert.match(e('growthStatus').textContent,/17.00GB.*230.00GB/);
+ await e('growStorage').listeners.click();assert.equal(growthRequests.length,1);
+ e('growthConsent').checked=true;e('growthConsent').listeners.change();assert(!e('growStorage').disabled);
+ e('cancelGrowth').listeners.click();assert(e('growthConfirm').hidden);assert(e('growStorage').disabled);
+ await e('checkStorageGrowth').listeners.click();
+ e('growthConsent').checked=true;e('growthConsent').listeners.change();
+ await Promise.all([e('growStorage').listeners.click(),e('growStorage').listeners.click()]);
+ assert.deepEqual(growthRequests.filter(r=>r.action==='expand'),[{action:'expand',confirm:'expand-data',ticket:'one-use'}]);
+ assert.match(e('growthStatus').textContent,/확장 완료.*214.00GB/);assert(e('growthConfirm').hidden);
+ growthCase='full';await e('checkStorageGrowth').listeners.click();
+ assert(e('growthConfirm').hidden);assert.match(e('growthStatus').textContent,/이미 최대/);
+ e('management').hidden=oldHidden;e('usbBackup').hidden=prevUsbHidden;
+ record('Manual SSD preview, consent, cancel, single submission and fully expanded state');
  const originalTimeout=context.setTimeout;
  const gitInfo={branch:'example',head:'a'.repeat(40),target:'b'.repeat(40),behind:2},gitCalls=[];
  const gitDialog=e('commaGitDialog'),prompts=[],answers=[],rid='c'.repeat(32);

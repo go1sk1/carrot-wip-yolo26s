@@ -23,13 +23,16 @@ RETRYABLE={'update_in_progress','stale_vehicle_state','vehicle_moving','accelera
 
 
 def fixed_command(root, action):
-    if Path(root) != ROOT or action not in ('install', 'reboot', 'shutdown', 'auto-manager', 'model-reboot', 'install-springbok'):
+    if Path(root) != ROOT or action not in ('install', 'reboot', 'shutdown', 'auto-manager', 'model-reboot', 'install-springbok', 'storage-plan', 'storage-grow'):
         raise ValueError('Unsupported setup request')
     source = plain(Path(__file__).absolute().parents[2])
     if source.parent != plain(ROOT/'app-updater/releases'):
         raise ValueError('Setup requires the installed signed application')
-    return ['sudo', '-n', str(ROOT/'venv/bin/python'), '-B', '-m',
-            'tools.sidevision.mobile_setup', action], source
+    args = ['sudo', '-n']
+    if action == 'storage-grow':
+        args += ['/usr/bin/systemd-run', '--quiet', '--wait', '--pipe', '--collect',
+                 '--unit=carrot-storage-grow', '--working-directory='+str(source)]
+    return args + [str(ROOT/'venv/bin/python'), '-B', '-m', 'tools.sidevision.mobile_setup', action], source
 
 
 async def execute(root, action, payload=None):
@@ -55,7 +58,7 @@ async def execute(root, action, payload=None):
         return await process.wait()
     reader = asyncio.create_task(drain())
     try:
-        rc = await asyncio.wait_for(asyncio.shield(reader), 1800 if action == 'install-springbok' else 120)
+        rc = await asyncio.wait_for(asyncio.shield(reader), 1800 if action in ('install-springbok', 'storage-grow') else 120)
     except BaseException:
         # SIGTERM invokes the helper's rollback. Never kill any other process
         # or try a different privilege route if sudo refuses this action.
@@ -89,6 +92,13 @@ async def execute(root, action, payload=None):
             else:
                 message = '설정 확인 또는 실행에 실패했습니다. 설정 진단 파일을 확인해 주세요.'
         raise SetupFailure(message,code)
+    if action in ('storage-plan', 'storage-grow'):
+        result = json.loads(output.decode('utf-8').strip().splitlines()[-1] if output.strip() else '{}')
+        if (not isinstance(result, dict) or result.get('state') not in ('full','small','ready','resume','complete')
+                or not isinstance(result.get('revision'), str) or len(result['revision']) != 64
+                or not all(type(result.get(k)) is int for k in ('current', 'target', 'free'))):
+            raise SetupFailure('변경 결과를 확인할 수 없습니다. 확장 가능 여부를 다시 확인하세요.')
+        return result
     return {'complete': True, 'action': action}
 
 
@@ -201,6 +211,68 @@ def add_routes(app, root):
         except (OSError,ValueError):pass
         return web.json_response(result)
 
+    # Pending approvals live only in this viewer process. The unprivileged client
+    # gets a one-use nonce, never a path, command or writable size parameter.
+    pending_growth = None
+    growth_after = 0.0
+
+    async def storage_expand(request):
+        nonlocal task, operation, pending_growth, growth_after
+        if not same_origin(request):
+            raise web.HTTPForbidden()
+        if not request.content_length or request.content_length > 192:
+            raise web.HTTPBadRequest()
+        try:
+            data = await asyncio.wait_for(request.json(), 2)
+        except (ValueError, asyncio.TimeoutError):
+            raise web.HTTPBadRequest()
+        if task and not task.done():
+            return web.json_response({'error':'다른 관리 작업이 진행 중입니다.'}, status=409)
+        peer = (request.remote, request.host)
+        now = time.monotonic()
+        payload = None
+        if data == {'action':'check'}:
+            if now < growth_after:
+                return web.json_response({'error':'잠시 후 다시 확인하세요.'}, status=429)
+            growth_after = now + 2
+            pending_growth = None
+            name = 'storage-plan'
+        elif (isinstance(data, dict) and set(data) == {'action','ticket','confirm'}
+              and data['action'] == 'expand' and data['confirm'] == 'expand-data'
+              and isinstance(data['ticket'], str)):
+            if (not pending_growth or pending_growth['peer'] != peer or pending_growth['expires'] <= now
+                    or pending_growth['ticket'] != data['ticket']):
+                return web.json_response({'error':'확장 승인 시간이 지났습니다. 용량을 다시 확인하세요.'}, status=409)
+            payload = {'revision':pending_growth['revision']}
+            pending_growth = None
+            name = 'storage-grow'
+        else:
+            raise web.HTTPBadRequest()
+
+        async def run():
+            nonlocal operation
+            try:
+                result = await execute(root, name, payload)
+                operation = {'action':name, 'state':'complete', 'time':time.time()}
+                return result
+            except (OSError, ValueError, RuntimeError, asyncio.TimeoutError) as exc:
+                message = str(exc) if isinstance(exc, SetupFailure) else '저장 공간 확인에 실패했습니다. 젯슨 연결을 확인하세요.'
+                operation = {'action':name, 'state':'failed', 'time':time.time(), 'error':message}
+                return {'error':message}
+        # Claim the setup slot before the next await. Closing the WebView cannot
+        # cancel the fixed system service partway through a disk update.
+        operation = {'action':name, 'state':'running', 'time':time.time()}
+        task = asyncio.create_task(run())
+        result = await asyncio.shield(task)
+        if 'error' in result:
+            return web.json_response(result, status=409)
+        reply = {k:result[k] for k in ('state', 'current', 'target', 'free')}
+        if name == 'storage-plan' and result['state'] in ('ready', 'resume'):
+            reply['ticket'] = uuid.uuid4().hex
+            pending_growth = dict(ticket=reply['ticket'], revision=result['revision'],
+                                  peer=peer, expires=time.monotonic()+120)
+        return web.json_response(reply, headers={'Cache-Control':'no-store'})
+
     async def viewer_ready(request):
         if not same_origin(request):
             return web.json_response({'error':'origin'},status=403)
@@ -269,4 +341,5 @@ def add_routes(app, root):
     app.on_startup.append(start_automatic)
     app.router.add_get('/api/setup', status)
     app.router.add_post('/api/setup', action)
+    app.router.add_post('/api/storage/expand', storage_expand)
     app.router.add_post('/api/setup/viewer-ready', viewer_ready)

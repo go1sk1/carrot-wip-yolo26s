@@ -235,6 +235,12 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  #signalState{font-size:10px;letter-spacing:-.4px}#signalScore{font-size:9px;letter-spacing:-.25px}
 }
 #viewerShell #statusBar{position:relative}
+#storageGrowth{border-top:1px solid #3b5461;padding-top:12px;margin-top:14px}
+#storageGrowth button{padding:9px 14px;min-height:44px;white-space:normal}
+#storageGrowth button:disabled{opacity:.5}
+#growthStatus{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#growthConfirm .note{color:#ffd596}
+#growStorage{background:#155344;border:1px solid #52be9a;color:#fff}
 #storagePolicyPanel .backupRow{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 #startUsbBackup{min-height:44px;padding:8px 16px;background:#124536;border:1px solid #3d9678;color:#c2ffde;font-weight:700}
 #startUsbBackup:disabled{opacity:.62}
@@ -408,6 +414,15 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  <label class="option"><input type="checkbox" id="deleteAfterUsb" disabled>USB 복사 검증 후 젯슨 원본 삭제</label>
  <p class="note" id="loopHelp">순환 녹화는 항상 켜져 있습니다. 공간이 부족하면 주행 중에도 저장을 마친 가장 오래된 기록부터 교체합니다. USB에 백업하지 않은 영상과 로그도 삭제됩니다.</p>
  <p class="note" id="storageError" role="alert" hidden></p>
+ <div id="storageGrowth">
+  <div class="backupRow"><strong>젯슨 SSD</strong><button id="checkStorageGrowth" type="button">확장 가능 여부 확인</button></div>
+  <p class="note" id="growthStatus" role="status" aria-live="polite">P단 정차·주행보조 해제 또는 오프로드에서 SSD의 남은 영역을 확인할 수 있습니다.</p>
+  <div id="growthConfirm" hidden>
+   <p class="note">기존 데이터 영역을 SSD 끝까지 늘립니다. 되돌리기 어렵고 전원이 끊기면 데이터가 손상될 수 있습니다. 중요한 기록은 먼저 백업하세요.</p>
+   <label class="option"><input type="checkbox" id="growthConsent">백업을 확인했고 완료될 때까지 정차와 전원을 유지합니다.</label>
+   <div class="backupRow"><button id="cancelGrowth" type="button">취소</button><button id="growStorage" type="button" disabled>저장 공간 확장</button></div>
+  </div>
+ </div>
 </section>
 <section class="panel" id="trialPanel"><strong>주행 모델 시험 기록 · 원본 판단 보존</strong><p id="trialState">기록 상태 확인 중</p><p id="trialCount">영상·로그는 검토 후 학습에 사용합니다.</p><a href="/replay" target="_blank" rel="noopener">저장된 주행 영상·YOLO·모델 경로 비교 재생</a></section>
 <details id="diagnosticPanel" class="panel"><summary>인식 대기 원인 · 진단 정보</summary>
@@ -698,7 +713,7 @@ h1{font-size:19px;margin:0;white-space:nowrap}#toolbar nav{display:flex;align-it
  root.SidevisionStream={unpack,connect,transferClock};
 })(globalThis);
 /* END PREVIEW STREAM JS */
-const UI_VERSION='2026.12.16.10';
+const UI_VERSION='2026.12.16.12';
 const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:false}),overlay=$('overlay'),boxes=overlay.getContext('2d');
 $('openCarrotWeb').onclick=()=>{
  if(!navigator.userAgent.includes('CarrotWeb/1')){ $('carrotWebHint').textContent='자동 검색은 젯슨뷰어 안드로이드 앱 0.1.11 이상에서 사용할 수 있습니다. 앱을 업데이트해 주세요.';return; }
@@ -1276,7 +1291,7 @@ async function refreshCpuTrial(action){
 }
 $('cpuTrialStart').addEventListener('click',()=>refreshCpuTrial('start'));
 $('cpuTrialStop').addEventListener('click',()=>refreshCpuTrial('stop'));
-function setManagement(open){if(open)refreshCpuTrial();if(!open){cancelModelReboot();if($('commaGitDialog').open)$('commaGitDialog').close('cancel')}$('management').hidden=!open;$('openSettings').setAttribute('aria-expanded',String(open));(open?$('closeSettings'):$('openSettings')).focus()}
+function setManagement(open){if(open)refreshCpuTrial();if(!open){if(growthTicket){clearGrowth();$('growthStatus').textContent='확장 가능 여부를 다시 확인하세요.'}cancelModelReboot();if($('commaGitDialog').open)$('commaGitDialog').close('cancel')}$('management').hidden=!open;$('openSettings').setAttribute('aria-expanded',String(open));(open?$('closeSettings'):$('openSettings')).focus()}
 $('fullscreen').addEventListener('click',toggleFullscreen);
 $('openSettings').addEventListener('click',()=>setManagement(true));$('closeSettings').addEventListener('click',()=>setManagement(false));
 $('management').addEventListener('click',event=>{if(event.target===$('management'))setManagement(false)});
@@ -2182,6 +2197,48 @@ setInterval(renderTrack,250);void pollTrack();
 
 let storageBusy=false,storageRequest=0;
 let backupPosting=false,backupRunning=false;
+let growthTicket=null,growthBusy=false,growthTimer=null;
+function clearGrowth(){
+ clearTimeout(growthTimer);growthTicket=null;
+ $('growthConfirm').hidden=true;$('growthConsent').checked=false;$('growStorage').disabled=true;
+}
+function growthBlocked(){
+ return growthBusy||backupPosting||backupRunning||!$('usbBackup').hidden||updateBusy||setupBusy||completionPending;
+}
+function growthButtons(){
+ $('checkStorageGrowth').disabled=growthBlocked();
+ $('growStorage').disabled=!growthTicket||!$('growthConsent').checked||growthBlocked();
+}
+async function storageGrowth(apply){
+ if(growthBlocked()||(apply&&(!growthTicket||!$('growthConsent').checked)))return;
+ const body=apply?{action:'expand',confirm:'expand-data',ticket:growthTicket}:{action:'check'};
+ clearGrowth();growthBusy=true;growthButtons();
+ const output=$('growthStatus'),gb=v=>(v/1e9).toFixed(2)+'GB';
+ output.textContent=apply?'정차와 전원을 확인한 뒤 확장합니다. 완료될 때까지 전원을 유지하세요.':'SSD 구성과 사용 가능한 공간을 확인하고 있습니다.';
+ try{
+  const r=await fetch('/api/storage/expand',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const result=await r.json();
+  if(!r.ok){output.textContent=result.error||'작업이 보류됐습니다. 다시 확인하세요.';return}
+  if(result.state==='complete'||result.state==='full'){
+   output.textContent=(result.state==='complete'?'확장 완료':'이미 최대 크기입니다.')+' · 현재 여유 '+gb(result.free);
+   await storageStatus();return;
+  }
+  if(result.state==='small'){output.textContent='추가로 사용할 수 있는 공간이 1GiB 미만입니다.';return}
+  if(apply||!['ready','resume'].includes(result.state)||!result.ticket||result.target<=result.current)throw Error();
+  if($('management').hidden){output.textContent='확장 가능 여부를 다시 확인하세요.';return}
+  const verb=result.state==='resume'?'남은 확장 마무리':'데이터 파티션 확장';
+  output.textContent=verb+' · '+gb(result.current)+' → '+gb(result.target)+' (파일 시스템 관리 공간 포함)';
+  growthTicket=result.ticket;$('growthConfirm').hidden=false;
+  growthTimer=setTimeout(()=>{clearGrowth();output.textContent='확인 시간이 지났습니다. 확장 가능 여부를 다시 확인하세요.'},120000);
+ }catch{
+  output.textContent=apply?'결과 수신이 끊겼습니다. 전원을 유지하고 연결 후 확장 가능 여부를 다시 확인하세요.':'SSD 정보를 받지 못했습니다. 젯슨 연결을 확인하세요.';
+ }finally{growthBusy=false;growthButtons()}
+}
+$('checkStorageGrowth').addEventListener('click',()=>storageGrowth(false));
+$('growStorage').addEventListener('click',()=>storageGrowth(true));
+$('growthConsent').addEventListener('change',growthButtons);
+$('cancelGrowth').addEventListener('click',()=>{clearGrowth();$('growthStatus').textContent='확장을 취소했습니다.'});
+
 function backupState(job){
  const state=job?.state;
  const total=Number.isInteger(job?.copied)?job.copied:0;
@@ -2196,12 +2253,12 @@ function backupState(job){
   unavailable:'백업 서비스에 연결할 수 없습니다. 젯슨 업데이트와 재부팅 상태를 확인하세요.'
  };
  backupRunning=state==='running';
- $('startUsbBackup').disabled=backupPosting||backupRunning||!messages[state]||state==='unavailable';
+ $('startUsbBackup').disabled=growthBusy||backupPosting||backupRunning||!messages[state]||state==='unavailable';
  $('startUsbBackup').textContent=backupRunning?'백업 중…':'USB 백업';
  $('usbBackupState').textContent=messages[state]||messages.unavailable;
 }
 $('startUsbBackup').addEventListener('click',async()=>{
- if(backupPosting||backupRunning||$('startUsbBackup').disabled)return;
+ if(growthBusy||backupPosting||backupRunning||$('startUsbBackup').disabled)return;
  backupPosting=true;++storageRequest;$('startUsbBackup').disabled=true;
  try{
   const r=await fetch('/api/usb-backup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'start'}),signal:AbortSignal.timeout(3500)});
@@ -2224,6 +2281,7 @@ async function storageStatus(){
   if(request!==storageRequest||storageBusy)return;
   showUsbBackup(d.usb_backup_active===true);
   if(checkBackup&&!backupPosting)backupState(d.backup);
+  growthButtons();
   const n=d.notice?.reason?.startsWith('low_space')&&!d.low_space?null:d.notice;
   const show=Boolean(n||d.low_space||d.error);
   $('deleteAfterUsb').checked=d.policy?.delete_after_usb===true;

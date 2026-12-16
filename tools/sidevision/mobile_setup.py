@@ -424,7 +424,7 @@ def shutdown(root,manager):
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('action',choices=('install','reboot','shutdown','check','auto-manager','model-reboot','install-springbok'))
+    parser=argparse.ArgumentParser();parser.add_argument('action',choices=('install','reboot','shutdown','check','auto-manager','model-reboot','install-springbok','storage-plan','storage-grow'))
     args=parser.parse_args()
     if os.geteuid()!=0:raise PermissionError('This fixed action needs the installed owner sudo authorization')
     def interrupted(*_):raise KeyboardInterrupt('Setup service was interrupted')
@@ -441,6 +441,17 @@ def main():
             progress=manager.Progress(ROOT,'setup')
             result=install(ROOT,source,body,files,manager,progress=progress,manager_only=args.action=='auto-manager')
             progress.finish()
+        elif args.action in ('storage-plan', 'storage-grow'):
+            from . import data_expand
+            expected = None
+            if args.action == 'storage-grow':
+                raw = sys.stdin.buffer.readline(129)
+                request = json.loads(raw)
+                if (len(raw) > 128 or not isinstance(request, dict) or set(request) != {'revision'}
+                        or not isinstance(request['revision'], str) or len(request['revision']) != 64):
+                    raise ValueError('확장 확인 정보가 만료됐습니다.')
+                expected = request['revision']
+            result = data_expand.maintain(ROOT, manager, source.name, expected)
         elif args.action=='install-springbok':
             from . import springbok
             result=springbok.prepare(ROOT,manager,source.name)
@@ -460,6 +471,10 @@ def main():
         elif args.action=='model-reboot':
             code='model_reboot_failed'
             message=str(error)[:160] if isinstance(error,ValueError) else '재부팅 요청을 확인하지 못했습니다. 두 기기 상태를 확인하세요.'
+        elif args.action in ('storage-plan', 'storage-grow'):
+            code = 'storage_failed'
+            message = (str(error)[:160] if isinstance(error, ValueError) else
+                       'SSD 상태를 확인하지 못했습니다. 전원을 유지하고 확장 가능 여부를 다시 확인하세요.')
         elif args.action=='install-springbok':
             code='model_install_failed'
             message=str(error)[:160] if isinstance(error,ValueError) else 'Springbok 설치에 실패했습니다. 인터넷 연결과 저장 공간을 확인하세요.'
@@ -468,7 +483,7 @@ def main():
         else:code,message='setup_failed','설정을 완료하지 못했습니다. 기존 파일을 보존했습니다. 진단 기록을 확인해 주세요.'
         if code=='comma_update_required':message='콤마의 sidevision-review도 최신으로 업데이트한 뒤 다시 누르세요. 지금은 실제 Offroad 대기 화면에서도 설정할 수 있습니다.'
         record={'state':'failed','error_code':code,'error':message,'detail':type(error).__name__+': '+str(error)[:400],'time':time.time()}
-        if manager is not None and code!='update_in_progress' and args.action not in ('model-reboot','install-springbok'):
+        if manager is not None and code!='update_in_progress' and args.action not in ('model-reboot','install-springbok','storage-plan','storage-grow'):
             if args.action=='shutdown':
                 manager.durable(ROOT/'mobile-shutdown.json',{**record,'boot_id':manager.boot_id()})
             else:manager.durable(ROOT/'mobile-setup-error.json',record)
