@@ -1,5 +1,9 @@
+from types import SimpleNamespace
+
+import pytest
+
 from openpilot.selfdrive.modeld.camera_gap import CameraGapTrace
-from openpilot.selfdrive.modeld.camera_sync import receive_camera_pair
+from openpilot.selfdrive.modeld.camera_sync import MainLookahead, receive_camera_pair
 from openpilot.selfdrive.modeld.tests.test_camera_sync import Camera
 
 
@@ -48,3 +52,107 @@ def test_trace_is_bounded_and_logging_failure_cannot_stop_inference():
   assert len(recorder.received) <= 12
   recorder.record(20, 1, 'JoiningModel', loop=100.)
   assert recorder.previous['frame_id'] == 20
+
+
+class Latest:
+  def __init__(self, clock, frames):
+    self.clock = clock
+    self.frames = list(frames)
+    self.polls = 0
+
+  def recv(self, timeout_ms=100):
+    assert timeout_ms in (0, 100)
+    self.polls += int(timeout_ms == 0)
+    latest = None
+    while self.frames and self.frames[0][0] <= self.clock[0]:
+      _, self.frame_id, self.timestamp_sof = self.frames.pop(0)
+      self.timestamp_eof = self.timestamp_sof + 1_000_000
+      latest = SimpleNamespace(frame_id=self.frame_id)
+    return latest
+
+
+def ns(ms):
+  return 1_000_000_000 + round(ms * 1e6)
+
+
+@pytest.mark.parametrize('prev,eof,arrival,next_eof,next_arrival,start,done,finish', [
+  (143442, 39.700, 50.135, 92.452, 88.699, 43.501, 87.975, 93.838),
+  (143516, 50.024, 53.266, 103.604, 103.000, 50.150, 103.428, 108.402),
+  (143556, 51.983, 52.932, 99.920, 102.829, 52.896, 98.948, 103.512),
+  (143935, 48.339, 58.061, 102.846, 105.633, 57.667, 102.417, 106.973),
+])
+def test_n16_late_loop_single_successor(monkeypatch, prev, eof, arrival, next_eof, next_arrival, start, done, finish):
+  # Replay four gap windows. CameraState is an arrival proxy. USB dispatch
+  # is modeled at +4 ms and reply at the recorded end of inference.
+  clock = [ns(finish)]
+  monkeypatch.setattr('openpilot.selfdrive.modeld.camera_sync.time.monotonic_ns', lambda: clock[0])
+  times = [(ns(arrival), prev+1, ns(eof-1)), (ns(next_arrival), prev+2, ns(next_eof-1))]
+  wide_frames = [(fid, stamp+10_000) for _, fid, stamp in times]
+  assert receive_camera_pair(Latest(clock, times), Camera(wide_frames))[1].frame_id == prev+2
+  main, wide = Latest(clock, times), Camera(wide_frames)
+  ahead = MainLookahead(main)
+  for t in (start+4, done):
+    clock[0] = ns(t)
+    ahead.poll()
+  clock[0] = ns(finish)
+  previous = SimpleNamespace(frame_id=prev, timestamp_sof=ns(-1), timestamp_eof=ns(0))
+  trace = []
+  reserved = ahead.take(previous)
+  assert reserved is not None and ahead.take(previous) is None
+  _, a, _, b = receive_camera_pair(main, wide, trace=trace, reserved=reserved)
+  assert a.frame_id == b.frame_id == prev+1 and a.timestamp_eof == ns(eof)
+  assert trace[0]['lookahead']
+  assert receive_camera_pair(main, wide)[1].frame_id == prev+2
+
+
+@pytest.mark.parametrize('fault', ['old', 'late', 'overwrite', 'repeated', 'backwards', 'future', 'fallback'])
+def test_lookahead_drops_unusable_slot(monkeypatch, fault):
+  clock = [ns(45)]
+  monkeypatch.setattr('openpilot.selfdrive.modeld.camera_sync.time.monotonic_ns', lambda: clock[0])
+  main = Latest(clock, [(ns(44), 7, ns(39))])
+  ahead = MainLookahead(main)
+  ahead.poll()
+  ahead.poll()
+  assert main.polls == 1
+  buf, _, _ = ahead.pending
+  previous = SimpleNamespace(frame_id=6, timestamp_sof=ns(0), timestamp_eof=ns(1))
+  if fault == 'old':
+    clock[0] = ns(100.001)
+    ahead.pending = buf, ahead.pending[1], ns(70)
+  elif fault == 'late':
+    clock[0] = ns(105.001)
+    ahead.pending[1].timestamp_eof = ns(46)
+  elif fault == 'overwrite':
+    buf.frame_id += 1
+  elif fault == 'repeated':
+    previous.frame_id = 7
+  elif fault == 'backwards':
+    previous.timestamp_sof = ns(41)
+  elif fault == 'future':
+    ahead.pending[1].timestamp_eof = ns(46)
+  else:
+    previous = None
+  assert ahead.take(previous) is None and ahead.pending is None
+
+
+@pytest.mark.parametrize('fault', ['missing', 'wide_ahead', 'expired_while_pairing'])
+def test_lookahead_does_not_hide_actual_gap_or_mispair(monkeypatch, fault):
+  clock = [ns(50)]
+  monkeypatch.setattr('openpilot.selfdrive.modeld.camera_sync.time.monotonic_ns', lambda: clock[0])
+  frames = [(ns(50), 8, ns(49)), (ns(100), 9, ns(99))]
+  main = Latest(clock, frames)
+  ahead = MainLookahead(main)
+  ahead.poll()
+  previous = SimpleNamespace(frame_id=6, timestamp_sof=ns(-50), timestamp_eof=ns(-49))
+  reserved = ahead.take(previous)
+  assert reserved is not None
+  if fault == 'expired_while_pairing':
+    clock[0] = ns(111)
+    assert receive_camera_pair(main, Camera([(8, ns(49))]), reserved=reserved) is None
+    return
+  expected = 9 if fault == 'wide_ahead' else 8
+  clock[0] = ns(100)
+  wide = Camera([(expected, ns(99 if expected == 9 else 49))])
+  _, a, _, b = receive_camera_pair(main, wide, reserved=reserved)
+  assert a.frame_id == b.frame_id == expected
+  assert a.frame_id - previous.frame_id - 1 > 0
