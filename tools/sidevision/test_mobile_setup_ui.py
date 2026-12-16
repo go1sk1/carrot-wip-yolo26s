@@ -276,6 +276,17 @@ class BootHelperMigrationTests(unittest.TestCase):
                 self.assertTrue(all(call.args[1]=='show' for call in api.command.call_args_list))
                 self.assertEqual({k:(root/k).read_bytes() for k in files}, files)
 
+    def test_hybrid_boot_helper_from_both_previous_channels_is_migratable(self):
+        from . import mobile_setup as setup, mobile_manager as manager
+        root = Path(__file__).resolve().parents[2]
+        path = 'tools/sidevision/cooperative_host.py'
+        for version in ('2026.12.16.3','2026.12.16.4'):
+            data = (root/'updates/releases'/(version+'.json.gz')).read_bytes()
+            _, files = manager.validate_release(manager.decode_release(data))
+            prior = files[path].replace(b'\r\n', b'\n')
+            self.assertIn(setup.digest(prior), setup.GPU_HELPERS[path])
+            self.assertNotIn(setup.digest(prior+b'# changed'), setup.GPU_HELPERS[path])
+
     def test_released_predecessors_are_known_and_other_helpers_are_not(self):
         from . import mobile_setup as setup, mobile_manager as manager
         root = Path(__file__).resolve().parents[2]

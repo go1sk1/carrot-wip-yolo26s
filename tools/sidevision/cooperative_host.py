@@ -215,6 +215,10 @@ def companion_type(runtime, publish, activate=None):
                 if engine is None:
                     engine = activate(sha)
                 self.host = engine
+                # CarrotSession wrapped the USB placeholder's raw sensors before
+                # the engine was selected. Use the engine's bounded background
+                # cache for board sensors only. HUD and blinker status stay live.
+                self.telemetry.original = engine.telemetry
                 self.driving = sha
                 super().on_hello(msg)
                 publish(True, external=True)

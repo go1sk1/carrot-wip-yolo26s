@@ -149,6 +149,29 @@ class HybridBootTests(unittest.TestCase):
         self.assertEqual(self.errors, ['unsupported','incompatible'])
         self.activate.assert_not_called()
 
+    def test_external_handshake_reuses_engine_cache_inside_live_display_telemetry(self):
+        from . import cooperative_host as hook
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        sha = next(iter(hook.DRIVING))
+        peer = self.make_peer(sha)
+        raw = Mock()
+        raw.read.side_effect = AssertionError('blocking sensor read during inference')
+        cached = self.activate.return_value.telemetry
+        cached.read.side_effect = [{'temp_c': 47}, {}]  # An expired sample must stay unavailable.
+        for sample in ({'temp_c': 47}, {}):
+            receiver = Mock()
+            receiver.telemetry.return_value = {'ready': True}
+            display = SimpleNamespace(original=raw, blinker=receiver)
+            peer.telemetry = display
+            self.hello('carrot-sidevision-external:'+sha)
+            self.assertIs(peer.telemetry, display)
+            self.assertIs(display.blinker, receiver)
+            self.assertIs(display.original, cached)
+            self.assertEqual(display.original.read(), sample)
+        self.activate.assert_called_once_with(sha)
+        raw.read.assert_not_called()
+
     def test_only_exact_paired_boot_can_use_the_pinned_engine(self):
         from . import cooperative_host as hook
         from .gpu_schedule import EXTERNAL_MODE

@@ -58,6 +58,7 @@ GPU_HELPERS = {
         '7546071995e2dbc473ce35d9bde1a2e856aad3d0b53893f20b590c0bdf73522e',
     )),
     'tools/sidevision/cooperative_host.py': frozenset((
+        '08c6a40039c7dbb882b216fe5e13054d0c54ddfedcac48d634747af42aa7a1ba',
         'e6136aba4f59c16d443de4adb12f70cd59e4ea16141ba90b0153b974c361de7f',
         '754ed23656ed8e35acd6e07fd19d7665ba70fb184b776aa8c8632e01beee6976',
         'fee82c3784efbb3497bc5b665e4081c6120a6e733a87aac413e416d5deedb6ed',
