@@ -77,6 +77,9 @@ class RoadFeed:
         self.pull_slot = None
 
     def request_rate(self):
+        trial = getattr(self.observer, 'cpu_trial', None)
+        if trial is not None and trial.active(self.session):
+            return CONTROL_FPS
         detector = getattr(self.observer, 'detector', None)
         active = getattr(self.observer, 'control_observations_active', None)
         return resident_fps(detector, active is not None and active())
@@ -365,6 +368,12 @@ class RoadFeed:
                 self.offer_usb(frame, fid, stamp, now, timing)
                 if self.stats['usb_frames'] > before:
                     self.pull_times.append(now - start)
+                    # Only accepted USB exposures. Exclude the optional timing trailer.
+                    trial = getattr(self.observer, 'cpu_trial', None)
+                    if trial is not None and trial.active(self.session):
+                        _, _, _, w, h = HEADER.unpack_from(message.data)
+                        pixels = memoryview(message.data)[HEADER.size:HEADER.size+w*h*3//2]
+                        trial.offer(self.session, stamp, now, w, h, pixels)
 
     async def recover(self, http, pc):
         while self.key and self.current():

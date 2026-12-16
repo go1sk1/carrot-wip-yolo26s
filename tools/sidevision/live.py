@@ -626,6 +626,9 @@ class Observer:
             if session != self.session_id or time.monotonic()-received > .25:
                 self.counts['stale_dropped'] += 1
                 continue
+            cpu_trial = getattr(self, 'cpu_trial', None)
+            if cpu_trial is not None and cpu_trial.skip_gpu(session):
+                continue
             control_active = self.control_observations_active()
             if not self.gpu_allowed():
                 self.last_gpu_deferred={'reason':self.gpu_reason(),'elapsed_s':round(time.monotonic()-self.started,3),'stage':'admission'}

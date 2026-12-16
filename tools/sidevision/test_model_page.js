@@ -152,7 +152,26 @@ const run=s=>vm.runInContext(s,ctx),e=id=>elements.get(id);
  assert.equal(posts.length,6);
  assert.deepEqual(posts[5],{action:'reboot',model:'n16',expected,confirm:'both'});
  assert.match(action.textContent,/두 기기에 재부팅을 요청/);assert(ok.disabled&&apply.disabled);
- console.log(JSON.stringify({passed:true,checks:['headers','pending','fallback','USB loss','legacy status','legacy choices, Scarab and separate Springbok installation',
+ const trialCalls=[];
+ ctx.document.createElement=()=>({children:[],appendChild(x){this.children.push(x)}});
+ ctx.fetch=async (url,opts)=>{
+  assert.equal(url,'/api/cpu-trial');
+  const action=opts.body?JSON.parse(opts.body).action:'get';
+  trialCalls.push(action);
+  return {ok:true,json:async()=>({running:action==='start',message:'시험',phase:'gpu',elapsed:1,seconds:10})};
+ };
+ await run('refreshCpuTrial()');
+ assert.deepEqual(trialCalls,['get']);
+ await e('cpuTrialStart').listeners.click();
+ assert(e('cpuTrialStart').disabled&&!e('cpuTrialStop').hidden);
+ await e('cpuTrialStop').listeners.click();
+ assert(!e('cpuTrialStart').disabled&&e('cpuTrialStop').hidden);
+ assert.deepEqual(trialCalls,['get','start','stop']);
+ run("showCpuTrial({message:'완료',running:false,gpu_resumed:true,gpu:{yolo_fps:8},cpu:{completed:720,below_12:0,yolo_fps:12,vehicle_frames:350,gpu_completed:0,receipt_p95_ms:73}})");
+ assert.match(e('cpuTrialState').textContent,/재개 확인/);
+ assert.match(e('cpuTrialDetail').textContent,/720.*미달 0초/);
+ assert.deepEqual(e('cpuTrialRows').children[0].children.map(c=>c.textContent),['YOLO (fps)',8,12]);
+ console.log(JSON.stringify({passed:true,checks:['CPU trial','headers','pending','fallback','USB loss','legacy status','legacy choices, Scarab and separate Springbok installation',
   'preserve draft','explicit save only','late poll','duplicate tap','vehicle gate','Carrot Web change',
   'rejected save','cancel pending','reconnect','no automatic reboot','older comma','cancel','update and USB locks','edited model invalidates confirmation','two-device confirmation','no retry'],real_device:false}));
 })().catch(e=>{console.error(e);process.exitCode=1});
