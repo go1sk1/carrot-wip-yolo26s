@@ -119,6 +119,7 @@ def summary():
     'acceleration_trim': bool(applied and not braking),
     'control_enabled': link_live and link.get('control_enabled') is True,
     'recent_events': [e for e in link.get('feedback', {}).get('events', []) if 0 <= time.monotonic() - e.get('at', -10) < 5] if link_live else [],
+    'receipt': link.get('receipt', {}) if link_live else {},
     'source_ns': source,
     'hardware': link.get('hardware', {}) if link_live else {},
     'jetson_disk': jetson_disk,
@@ -262,6 +263,7 @@ def application():
         .replace('세션 개입 · ', '수신 확인 구간 · ')
         .replace('YOLO11n · 2차 학습', 'YOLO11n · 정차 미리보기')
         .replace("unavailable:['모델 확인 필요','사용 불가']", "unavailable:['끼어들기 감지 우선','보관됨']")
+        .replace("reasons.source_path_waiting=", "reasons.preview_only='정차 영상 왕복 시험 · 제동 미적용'; reasons.source_path_waiting=")
       )
     elif request.path in ('/api/frame', '/api/preview-status') and response.status == 200:
       value = json.loads(response.body)

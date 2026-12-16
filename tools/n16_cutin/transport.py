@@ -112,6 +112,7 @@ class Receiver:
       'settings_ack': value.get('settings_ack', {}),
       'strength': value.get('strength', 0),
       'feedback': self.feedback.status(),
+      'receipt': value.get('receipt', {}),
     }
     self.settings_done = value.get('settings_ack', {}).get('id')
     atomic(self.root / 'link.json', dumps(public))

@@ -154,6 +154,7 @@ def observe(path, camera, input_path=None):
       status.update(str(exc))
       time.sleep(0.4)
   last_packet = None
+  last_preview = None
   link = {}
   next_allowed = 0.0
   try:
@@ -170,8 +171,26 @@ def observe(path, camera, input_path=None):
         if frame:
           atomic(STATUS.parent / 'video.json', dumps({'frame': frame, 'received': received, 'session': link.get('session', 'hud'), 'camera': camera}))
         if frame and data.get('preview_only') is True:
+          identity = (link.get('session'), frame['frame'], frame.get('capture_ns'))
+          if identity == last_preview:
+            raise Hold('repeated_frame')
           result = preview_infer(frame, received, data, detector)
-          atomic(STATUS.parent / 'outbound.json', dumps({'schema': SCHEMA, 'model': MODEL, 'session': link.get('session'), 'available': False}))
+          last_preview = identity
+          atomic(
+            STATUS.parent / 'outbound.json',
+            dumps(
+              {
+                'schema': SCHEMA,
+                'model': MODEL,
+                'session': link.get('session'),
+                'available': False,
+                'preview_only': True,
+                'source_ns': frame['capture_ns'],
+                'frame': frame['frame'],
+                'camera': camera,
+              }
+            ),
+          )
           status.update('preview_observing', result)
           continue
         if input_path and data.get('n16_ready') is not True:

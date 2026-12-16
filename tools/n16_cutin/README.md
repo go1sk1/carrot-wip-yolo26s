@@ -31,6 +31,10 @@
 
 젯슨의 부팅 서비스는 검증된 `install.json`과 `current`의 파일 해시를 확인하고 수신기, 감지기, 기존 뷰어를 시작한다. readonly OS에는 이 전용 부팅 서비스만 등록한다. 기존 뷰어 설치 표지와 구형 추론 서비스는 복원하지 않는다.
 
+전용 USB 네트워크 서비스는 VID 1209/PID 0001의 CDC-NCM 인터페이스만 확인한다. 해당 인터페이스에 주소가 없으면 전용 192.168.60.2/24를 추가하며 기존 주소·게이트웨이·DNS·핫스팟 설정을 바꾸지 않는다. 이 서비스에는 네트워크 관리 권한만 부여한다. 릴리스마다 검증된 manifest를 두고 `current` 전환과 설치 정보가 함께 바뀌도록 한다.
+
+정차 카메라 시험에서도 결과의 촬영 시각을 콤마로 되돌려 보내 촬영부터 결과 검사까지의 왕복 경로 지연을 콤마의 같은 시계로 측정한다. 시험 프레임과 결과에는 제동 권한을 발급하지 않는다. 같은 결과를 재전송해도 최초 검사 시각과 원래 유효시간은 갱신하지 않는다.
+
 ```sh
 sudo /usr/bin/python3 -B /run/carrot-data/n16-cutin/current/tools/n16_cutin/bootstrap.py register
 sudo /usr/bin/python3 -B /run/carrot-data/n16-cutin/current/tools/n16_cutin/bootstrap.py restore

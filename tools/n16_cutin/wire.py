@@ -107,6 +107,8 @@ class Receipt:
       raise ValueError('Session or model mismatch')
     if not packet['available']:
       return None
+    if packet.get('preview_only') is True:
+      raise ValueError('Preview cannot grant control authority')
     stamp, frame = packet.get('source_ns'), packet.get('frame')
     if (
       type(stamp) is not int

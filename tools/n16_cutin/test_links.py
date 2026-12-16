@@ -17,6 +17,7 @@ from .transport import Receiver
 from .wire import N16, SCHEMA, Receipt, dumps, entries, mac, verify
 from . import viewer
 from .feedback import Feedback
+from . import network
 
 KEY = b'x' * 32
 SESSION = 'a' * 32
@@ -45,6 +46,49 @@ def car(**values):
 
 
 class WireTest(unittest.TestCase):
+  def test_preview_measures_return_time_without_issuing_brake_authority(self):
+    with tempfile.TemporaryDirectory() as t:
+      root = Path(t)
+      enabled = root / 'enabled'
+      enabled.write_bytes(b'1')
+      now = [1_060_000_000]
+      relay = Relay(KEY, lambda: now[0], root / 'accepted', enabled, lambda: True)
+      preview = dict(result(), session=relay.session, available=False, preview_only=True)
+      request = dumps({'request_id': 'c' * 32, 'snapshot': False, 'result': preview})
+      value = json.loads(relay.exchange(request, mac(KEY, request))[0])
+      self.assertFalse((root / 'accepted').exists())
+      self.assertFalse(value['receipt']['accepted'])
+      self.assertAlmostEqual(value['receipt']['check_age_ms'], 60.0)
+      now[0] += 20_000_000
+      request = dumps({'request_id': 'd' * 32, 'snapshot': False, 'result': preview})
+      duplicate = json.loads(relay.exchange(request, mac(KEY, request))[0])
+      self.assertEqual(duplicate['receipt']['checked_ns'], value['receipt']['checked_ns'])
+      self.assertAlmostEqual(duplicate['receipt']['age_ms'], 20.0)
+      relay.receipt.issue(25, 1_000_000_000)
+      preview['available'] = True
+      request = dumps({'request_id': 'e' * 32, 'snapshot': False, 'result': preview})
+      relay.exchange(request, mac(KEY, request))
+      self.assertFalse((root / 'accepted').exists())
+
+  def test_network_setup_ignores_other_usb_and_rebinds(self):
+    with tempfile.TemporaryDirectory() as t:
+      net = Path(t) / 'other'
+      (net / 'device').mkdir(parents=True)
+      (net / 'idVendor').write_text('ffff')
+      (net / 'idProduct').write_text('0001')
+      calls = []
+
+      def run(args, **kwargs):
+        calls.append(args)
+        return NS(stdout=json.dumps([{'ifindex': 17, 'flags': ['UP'], 'addr_info': []}]))
+
+      self.assertFalse(network.configure(net, run))
+      self.assertEqual(calls, [])
+      with patch.object(network, 'identity', side_effect=[(17, net), (18, net)]):
+        self.assertFalse(network.configure(net, run))
+      self.assertEqual(len(calls), 1)
+      self.assertEqual(calls[0][:3], ['ip', '-j', 'address'])
+
   def test_settings_require_parking_and_disarm_revokes(self):
     with tempfile.TemporaryDirectory() as t:
       root = Path(t)

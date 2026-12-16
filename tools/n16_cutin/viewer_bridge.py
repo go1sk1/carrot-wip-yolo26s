@@ -56,6 +56,20 @@ class Bridge:
       error='',
     )
     feedback = link.get('feedback', {})
+    receipt = link.get('receipt', {})
+    receipt_age = receipt.get('age_ms', 10000)
+    if type(receipt_age) not in (int, float):
+      receipt_age = 10000
+    receipt_age += (time.monotonic() - link.get('updated', time.monotonic())) * 1000 + link.get('roundtrip_ms', 0.0)
+    input_value = dict(
+      receipt,
+      fresh=live and 0 <= receipt_age < 200,
+      age_ms=receipt_age,
+      source_age_ms=receipt.get('check_age_ms'),
+      accepted=None if receipt.get('preview_only') else receipt.get('accepted'),
+      transport='http',
+      round_trip_ms=link.get('roundtrip_ms'),
+    )
     sample = {
       'formatVersion': 1,
       'valid': available,
@@ -79,7 +93,7 @@ class Bridge:
       'session_id': link.get('session'),
       'n16_cutin': native,
       'longitudinal': {'fresh': available, 'age_ms': age, 'sample': sample},
-      'input': {'fresh': False, 'reason': 'session_not_armed' if not value['armed'] else 'source_path_waiting'},
+      'input': input_value,
       'vehicle': native.get('vehicle', {}),
     }
     return value

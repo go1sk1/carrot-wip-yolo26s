@@ -45,6 +45,7 @@ class Relay:
     self.metrics = {}
     self.last_request = ''
     self.last_result = None
+    self.last_receipt = {}
     self.control_path = Path(control_path) if control_path is not None else None
     self.parked = parked
     self.enable_floor = 0
@@ -81,6 +82,7 @@ class Relay:
       self.metrics, self.application = metrics, application
 
   def exchange(self, raw, signature):
+    arrived = self.clock_ns()
     if len(raw) > MAX_RESULT or not verify(self.key, raw, signature):
       raise ValueError('Authentication failed')
     value = json.loads(raw)
@@ -106,22 +108,46 @@ class Relay:
           self.settings_ack = {'id': setting.get('id'), 'ok': False, 'error': '정차 상태와 연결 설정을 확인해 주세요'}
       result = value.get('result')
       if result is not None and self.last_result != dumps(result):
+        stamp = result.get('source_ns') if isinstance(result, dict) else None
+        timed = type(stamp) is int and 0 < stamp <= arrived
+        receipt = {
+          'source_ns': stamp if timed else None,
+          'accepted': False,
+          'preview_only': isinstance(result, dict) and result.get('preview_only') is True,
+          'ingress_age_ms': (arrived - stamp) * 1e-6 if timed else None,
+          'reason': 'invalid_receipt',
+        }
         try:
           accepted = self.receipt.accept(result)
-          if accepted is None or not self.enabled() or accepted['source_ns'] <= self.enable_floor:
+          enabled = self.enabled()
+          admitted = accepted is not None and enabled and accepted['source_ns'] > self.enable_floor
+          if not admitted:
             self.target.unlink(missing_ok=True)
           else:
             atomic(self.target, dumps(accepted))
+          receipt.update(
+            accepted=admitted,
+            reason='receiving'
+            if admitted
+            else 'preview_only'
+            if receipt['preview_only']
+            else 'session_not_armed'
+            if not enabled
+            else 'observation_unavailable',
+          )
           self.last_result = dumps(result)
         except (ValueError, TypeError, KeyError):
           self.target.unlink(missing_ok=True)
+        checked = self.clock_ns()
+        receipt.update(checked_ns=checked, check_age_ms=(checked - stamp) * 1e-6 if timed else None)
+        self.last_receipt = receipt
       now = self.clock_ns()
       packet = self.snapshot if poll else None
       if packet is not None:
         # Never renew the capture timestamp or send a cached camera after a stop.
         if not 0 <= now * 1e-9 - packet['sent'] < 0.2:
           packet = None
-      if packet and packet.get('n16_ready') is True:
+      if packet and packet.get('n16_ready') is True and packet.get('preview_only') is not True:
         for name, camera in packet.get('cameras', {}).items():
           self.receipt.issue(camera['frame'], camera.get('capture_ns', round(camera['capture_time'] * 1e9)), name)
       application = dict(self.application)
@@ -141,6 +167,7 @@ class Relay:
         'strength': int(self.control_path.with_name('strength').read_bytes()) if self.control_path and self.control_path.with_name('strength').is_file() else 0,
         'hardware': self.metrics,
         'application': application,
+        'receipt': dict(self.last_receipt, age_ms=(now - self.last_receipt['checked_ns']) * 1e-6) if self.last_receipt else {},
       }
       body = dumps(reply)
       if len(body) > MAX_SNAPSHOT:
@@ -337,6 +364,7 @@ def main():
   stop = threading.Event()
   for signum in (signal.SIGINT, signal.SIGTERM):
     signal.signal(signum, lambda *_: stop.set())
+
   def http_worker():
     try:
       serve(relay, stop)

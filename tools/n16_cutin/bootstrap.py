@@ -13,7 +13,7 @@ import sys
 
 DATA = Path('/run/carrot-data/n16-cutin')
 NAME = 'n16-cutin-bootstrap.service'
-UNITS = ('n16-cutin-receiver.service', 'n16-cutin-observer.service', 'n16-cutin-viewer.service')
+UNITS = ('n16-cutin-network.service', 'n16-cutin-receiver.service', 'n16-cutin-observer.service', 'n16-cutin-viewer.service')
 
 
 def run(*args):
@@ -36,6 +36,34 @@ def check_install():
 
 def unit(name):
   python = '/opt/carrot-jetlink/venv/bin/python'
+  if name == 'network':
+    return f"""[Unit]
+Description=Restore verified comma USB companion network
+After=carrot-protected-storage.service
+RequiresMountsFor={DATA}
+[Service]
+User=jetlink
+WorkingDirectory={DATA}/current
+ExecStart=/usr/bin/python3 -B -m tools.n16_cutin.network
+Environment=PYTHONDONTWRITEBYTECODE=1
+RuntimeDirectory=n16-cutin-network
+RuntimeDirectoryMode=0755
+UMask=0022
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ReadWritePaths=/run/n16-cutin-network
+MemoryMax=48M
+CPUQuota=10%
+Nice=19
+OOMScoreAdjust=700
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=5
+"""
   common = f"""[Unit]
 Description=N16 YOLO26s {name}
 After=carrot-protected-storage.service carrot-jetlink.service
