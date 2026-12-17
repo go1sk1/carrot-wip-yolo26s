@@ -156,6 +156,10 @@ def prewarm_allowed(host=Path('/opt/carrot-jetlink'), ready=Path('/run/carrot-je
   plan = host / 'cache/engines/833d8f965c5db6dc.trt10.3.0.Orin-sm87.plan'
   if not plan.is_file() or not (host / 'boot-update-required').is_file():
     return True
+  return verified_n16_boot(host, ready)
+
+
+def verified_n16_boot(host, ready):
   try:
     gate = json.loads(ready.read_bytes())
     return (gate['boot_id'] == Path('/proc/sys/kernel/random/boot_id').read_text().strip()

@@ -360,6 +360,48 @@ class ConsumerTest(unittest.TestCase):
     self.assertEqual(c.faults, 1)
 
 
+class RebootTest(unittest.TestCase):
+  def test_new_boot_warm_is_independent_of_gear_and_engagement(self):
+    # The observer sees a new release decision before it has any car packets.
+    # Nothing is written to the driving model or to an actuator.
+    with tempfile.TemporaryDirectory() as t:
+      root = Path(t)
+      gate, health = root / 'ready', root / 'health'
+      (root / 'boot-update-required').touch()
+      with patch.object(bootstrap, 'verified_n16_boot', return_value=True), patch.object(observe, 'boot_resources'):
+        window = observe.BootWindow(root, gate, health)
+        with self.assertRaisesRegex(observe.Hold, 'waiting_for_boot_model'):
+          window.claim()
+        gate.touch()
+        self.assertTrue(window.claim())
+        window.check()
+        self.assertFalse(observe.BootWindow(root, gate, health).claim())
+        health.touch()
+        with self.assertRaises(observe.Hold):
+          window.check()
+        self.assertFalse(window.claim())
+
+  def test_boot_window_rejects_late_wrong_or_live_host(self):
+    with tempfile.TemporaryDirectory() as t:
+      root = Path(t)
+      (root / 'boot-update-required').touch()
+      for i, reason in enumerate(('late', 'wrong_release', 'health', 'native_session')):
+        gate, health = root / str(i), root / ('health' + str(i))
+        with patch.object(bootstrap, 'verified_n16_boot', return_value=reason != 'wrong_release'):
+          window = observe.BootWindow(root, gate, health)
+          with self.assertRaises(observe.Hold):
+            window.claim()
+          gate.touch()
+          if reason == 'late':
+            window.last_wait -= 2
+          if reason == 'health':
+            health.touch()
+          if reason == 'native_session':
+            health.with_name('carrot-jetlink-bootstrap.json').touch()
+          self.assertFalse(window.claim(), reason)
+          self.assertFalse(window.claim(), reason)
+
+
 class PoweredStartupTest(unittest.TestCase):
   def test_camera_precedes_detector_and_does_not_renew_a_frozen_image(self):
     with tempfile.TemporaryDirectory() as name:

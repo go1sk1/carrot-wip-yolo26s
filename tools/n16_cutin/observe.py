@@ -168,6 +168,45 @@ def startup_session(input_path, schema):
   return None
 
 
+class BootWindow:
+  """Observe this boot's USB release decision before the native server takes work.
+
+  No gear or control dependencies. A running server, an observer restart or a
+  stale boot marker cannot open this one-shot path. Never wait in the host.
+  """
+  def __init__(self, host=JETLINK, ready=Path('/run/carrot-jetlink-boot-ready.json'), health=HEALTH):
+    self.host, self.ready, self.health = host, ready, health
+    self.last_wait = None
+    self.consumed = False
+    self.loading = False
+
+  def native_started(self):
+    return self.health.exists() or self.health.with_name('carrot-jetlink-bootstrap.json').exists()
+
+  def claim(self):
+    from .bootstrap import verified_n16_boot
+    if self.consumed:
+      return False
+    self.consumed = True
+    if self.native_started() or not (self.host / 'boot-update-required').is_file():
+      return False
+    now = time.monotonic()
+    if not self.ready.exists():
+      self.last_wait = now
+      self.consumed = False
+      raise Hold('waiting_for_boot_model')
+    if self.last_wait is None or not 0 <= now - self.last_wait < 0.75:
+      return False
+    self.loading = verified_n16_boot(self.host, self.ready) and not self.native_started()
+    return self.loading
+
+  def check(self):
+    from .bootstrap import verified_n16_boot
+    if not self.loading or self.native_started() or not verified_n16_boot(self.host, self.ready):
+      raise Hold('host_health')
+    boot_resources()
+
+
 class StartupWindow:
   def __init__(self, input_path, schema):
     self.input_path, self.schema = input_path, schema
@@ -187,7 +226,7 @@ class StartupWindow:
       raise Hold('waiting_for_parked')
 
 
-def warm(path, input_path=None, startup_before_host=False, window=None):
+def warm(path, input_path=None, startup_before_host=False, window=None, boot=None):
   # Costly initialization must never occur at engagement. No live runtime build.
   from .detector import Detector, Trt
   import numpy as np
@@ -202,6 +241,8 @@ def warm(path, input_path=None, startup_before_host=False, window=None):
       if not host_inactive():
         raise Hold('waiting_for_parked')
       boot_resources()
+    elif boot is not None:
+      boot.check()
     else:
       resources()
       gate.check(loading=loading)
@@ -275,16 +316,19 @@ def observe(path, camera, input_path=None, startup_before_host=False):
   samples = Input(schema, camera)
   window = StartupWindow(input_path, schema)
   pipeline = Pipeline()
+  boot = BootWindow() if input_path and not startup_before_host else None
   while True:
     try:
-      detector = warm(path, input_path, startup_before_host, window)
+      early = boot if boot and boot.claim() else None
+      detector = warm(path, input_path, startup_before_host, window, early)
+      status.info['startup_at_boot_gate'] = early is not None
       status.info['engine_ready'] = True
       status.info['ready_at'] = time.monotonic()
       status.info['startup_before_host'] = startup_before_host
       break
     except Hold as exc:
       status.update(str(exc))
-      time.sleep(0.4)
+      time.sleep(0.1 if str(exc) == 'waiting_for_boot_model' else 0.4)
   last_packet = None
   last_file = None
   last_preview = None
