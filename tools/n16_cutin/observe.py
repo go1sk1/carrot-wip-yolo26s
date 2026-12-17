@@ -181,7 +181,9 @@ class BootWindow:
     self.loading = False
 
   def native_started(self):
-    return self.health.exists() or self.health.with_name('carrot-jetlink-bootstrap.json').exists()
+    # The boot gate also writes carrot-jetlink-bootstrap.json on receipt
+    # of Wi-Fi provisioning, before the inference server has even loaded.
+    return self.health.exists() or (self.ready.parent / 'carrot-jetlink/control.sock').exists()
 
   def claim(self):
     from .bootstrap import verified_n16_boot
@@ -320,6 +322,9 @@ def observe(path, camera, input_path=None, startup_before_host=False):
   while True:
     try:
       early = boot if boot and boot.claim() else None
+      if early:
+        status.info['boot_warm_started_at'] = time.monotonic()
+        status.update('initializing')
       detector = warm(path, input_path, startup_before_host, window, early)
       status.info['startup_at_boot_gate'] = early is not None
       status.info['engine_ready'] = True

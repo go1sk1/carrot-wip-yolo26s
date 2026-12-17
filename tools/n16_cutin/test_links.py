@@ -372,6 +372,9 @@ class RebootTest(unittest.TestCase):
         window = observe.BootWindow(root, gate, health)
         with self.assertRaisesRegex(observe.Hold, 'waiting_for_boot_model'):
           window.claim()
+        # This packet is written by boot_update.receive_wifi even with a
+        # car in D. It is not an inference session.
+        (root / 'carrot-jetlink-bootstrap.json').write_bytes(dumps({'onroad': True}))
         gate.touch()
         self.assertTrue(window.claim())
         window.check()
@@ -397,7 +400,8 @@ class RebootTest(unittest.TestCase):
           if reason == 'health':
             health.touch()
           if reason == 'native_session':
-            health.with_name('carrot-jetlink-bootstrap.json').touch()
+            (root / 'carrot-jetlink').mkdir()
+            (root / 'carrot-jetlink/control.sock').touch()
           self.assertFalse(window.claim(), reason)
           self.assertFalse(window.claim(), reason)
 
