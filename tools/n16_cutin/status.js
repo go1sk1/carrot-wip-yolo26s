@@ -91,7 +91,7 @@
       set('entryScope','YOLO26s 측면 끼어들기 감지 · 감속은 크루즈에서 작동');
       set('senseHint','차량 진입과 현재 차간거리·접근 속도로 판단');
       set('vehicleProcessor',value.engine_running?'YOLO26s 준비 완료 · 콤마 영상 자동 수신':'YOLO26s 준비 확인 중');
-      set('drivingModelStatus',(value.comma_connected?'콤마 USB 연결됨':'콤마 USB 연결 대기')+' · '+(value.engine_running?'YOLO26s 준비 완료':value.state==='waiting_for_parked'?'YOLO26s 정차 준비 대기':'YOLO26s 준비 중'));
+      set('drivingModelStatus',(value.comma_connected?'콤마 USB 연결됨':'콤마 USB 연결 대기')+' · '+(value.engine_running?'YOLO26s 준비 완료':value.state==='recovering'?'YOLO26s 재준비 중':'YOLO26s 준비 중'));
       set('driverTurnStatus','N16 기본 판단 · 기본 조향 설정을 사용합니다');
       set('driverTurnHelp','이전 YOLO 조향 보정은 보관 상태입니다. 주행·회전 판단은 N16이 담당합니다.');
     }

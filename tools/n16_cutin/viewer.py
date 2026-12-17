@@ -141,7 +141,8 @@ def summary():
       speed = vehicle.get('speed_kph')
   reasons = {
     'waiting_for_boot_model': '젯슨 부팅 중 · 콤마의 N16 선택 확인 대기',
-    'waiting_for_parked': '주행 모델 우선 · 감지기 준비 대기',
+    'recovering': '주행 모델을 우선하며 감지기를 다시 준비합니다.',
+    'awaiting_new_frame': '감지기 준비 완료 · 새 광각 영상 대기',
     'n16_timing': '주행 모델 처리 지연',
     'pose_unhealthy': '위치 입력 확인 중',
     'livePose_invalid': '위치 입력 확인 중',
@@ -165,8 +166,8 @@ def summary():
     phase, label = 'approach', '옆 차로 차량 접근'
   elif state == 'observing' and current:
     phase, label = 'running', 'YOLO26s 감지 중'
-  elif state == 'waiting_for_parked':
-    phase, label = 'hold', 'YOLO26s 정차 준비 대기'
+  elif state == 'recovering':
+    phase, label = 'warming', 'YOLO26s 재준비 중'
   elif state in ('initializing', 'waiting_for_boot_model'):
     phase, label = 'warming', 'YOLO26s 준비 중'
   elif state in ('no_hud', 'hud_expired') and engine_live:

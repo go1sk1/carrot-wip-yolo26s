@@ -80,16 +80,6 @@ class WireTest(unittest.TestCase):
       next(line for line in normal.splitlines() if line.startswith('ExecStart=')),
       next(line for line in startup.splitlines() if line.startswith('ExecStart=')),
     )
-    with tempfile.TemporaryDirectory() as t:
-      root = Path(t)
-      link = root / 'link.json'
-      link.write_bytes(dumps({'connected': True, 'parked': True, 'updated': time.monotonic()}))
-      with patch.object(observe, 'STATUS', root / 'status.json'):
-        self.assertIsNotNone(observe.parked_stamp(root / 'input.packet'))
-        link.write_bytes(dumps({'connected': True, 'parked': False, 'updated': time.monotonic()}))
-        self.assertIsNone(observe.parked_stamp(root / 'input.packet'))
-        link.write_bytes(dumps({'connected': True, 'parked': True, 'updated': time.monotonic() - 1}))
-        self.assertIsNone(observe.parked_stamp(root / 'input.packet'))
 
   def test_unavailable_thermal_zone_does_not_abort_cold_start(self):
     unavailable = Mock()
@@ -429,12 +419,12 @@ class PoweredStartupTest(unittest.TestCase):
   def test_viewer_separates_gear_video_usb_and_engine(self):
     link = {'connected': True, 'updated': 10., 'video_at': 9.9, 'video_frames': 17,
             'application': {'vehicle': {'gear': 'drive', 'fresh': True, 'speed_kph': 0.8, 'age_ms': 30.}}}
-    status = {'updated': 10., 'state': 'waiting_for_parked'}
+    status = {'updated': 10., 'state': 'recovering'}
     with patch.object(viewer, 'read', side_effect={'link.json': link, 'status.json': status}.get), patch.object(time, 'monotonic', return_value=10.05):
       view = viewer.summary()
       self.assertTrue(view['comma_connected'] and view['video_connected'])
       self.assertFalse(view['engine_running'] or view['control_applied'])
-      self.assertEqual((view['gear'], view['speed_kph'], view['phase']), ('D', 0.8, 'hold'))
+      self.assertEqual((view['gear'], view['speed_kph'], view['phase']), ('D', 0.8, 'warming'))
       link['video_at'] = 9.
       link['application']['vehicle']['age_ms'] = 250.
       view = viewer.summary()
@@ -443,30 +433,59 @@ class PoweredStartupTest(unittest.TestCase):
       self.assertIsNone(view['gear'])
       self.assertIsNone(view['speed_kph'])
 
-  def test_startup_requires_park_can_and_all_controls_inactive(self):
-    facts = {'carState': dict(gearShifter='park', standstill=True, canValid=True, canTimeout=False, gasPressed=False, vEgo=0.),
-             'selfdriveState': dict(enabled=False, active=False), 'carControl': dict(enabled=False, latActive=False, longActive=False)}
-    self.assertTrue(observe.stationary_startup(facts))
-    for event, values in facts.items():
-      for field, value in values.items():
-        for bad in (None, not value if type(value) is bool else 'drive' if isinstance(value, str) else 0.1):
-          changed = {**facts, event: {**values, field: bad}}
-          self.assertFalse(observe.stationary_startup(changed), (event, field))
+  def test_recovery_uses_model_boundaries_and_never_requires_parking(self):
+    with tempfile.TemporaryDirectory() as name:
+      packet_path = Path(name) / 'input.packet'
+      with patch.object(observe, 'resources') as health, patch.object(bootstrap, 'prewarm_allowed', return_value=True), \
+          patch.object(observe, 'wait_for_packet') as wait, patch.object(time, 'sleep') as sleep, \
+          patch.object(time, 'monotonic', return_value=10.), patch.object(observe, 'read_packet', side_effect=AssertionError('no car signals')):
+        pacer = observe.RecoveryPacer(packet_path)
+        pacer.slot()  # Can recover even before a camera connection exists.
+        self.assertFalse(wait.called)
+        for gear in ('park', 'drive', 'neutral', 'reverse', 'unknown'):
+          packet_path.write_bytes(dumps({'gear': gear, 'n16_ready': True, 'longActive': True, 'vEgo': 19.}))
+          pacer.slot()
+          wait.assert_called_with(packet_path, packet_path.stat().st_mtime_ns)
+        self.assertEqual((health.call_count, wait.call_count, sleep.call_count), (6, 5, 5))
+        self.assertAlmostEqual(sleep.call_args.args[0], 0.040)
 
-  def test_startup_requires_continuous_session_and_checks_during_load(self):
-    window = observe.StartupWindow(Path('input.packet'), None)
-    with patch.object(observe, 'parked_stamp', return_value=None), patch.object(observe, 'startup_session', return_value=SESSION) as get, \
-        patch.object(time, 'monotonic') as clock:
-      for clock.return_value in (0., 0.4, 0.8):
-        with self.assertRaises(observe.Hold):
-          window.check()
-      clock.return_value = 1.2
-      window.check()
-      clock.return_value = 3.5
-      window.check(loading=True)
-      for get.return_value in ('b' * 32, None, SESSION):
-        with self.assertRaises(observe.Hold):
-          window.check(loading=True)
+  def test_recovery_still_requires_healthy_n16_and_verified_boot(self):
+    pacer = observe.RecoveryPacer(None)
+    with patch.object(observe, 'resources') as health, patch.object(bootstrap, 'prewarm_allowed', return_value=False):
+      with self.assertRaisesRegex(observe.Hold, 'waiting_for_boot_model'):
+        pacer.slot()
+      for reason in ('wrong_model', 'host_health', 'host_memory'):
+        health.side_effect = observe.Hold(reason)
+        with self.assertRaisesRegex(observe.Hold, reason):
+          pacer.slot()
+
+  def test_restart_warms_once_in_three_passes_without_measurements(self):
+    # Keep this unit test GPU-free even in Jetson's production venv.
+    import sys
+    fake = Mock()
+    engine = fake.Trt.return_value
+    engine.size = (384, 256)
+    fake.Trt.side_effect = lambda path, before_load: (before_load(), engine)[1]
+    with patch.dict(sys.modules, {'tools.n16_cutin.detector': fake, 'PIL': Mock(), 'numpy': Mock()}), patch.object(observe, 'resources') as health, \
+        patch.object(bootstrap, 'prewarm_allowed', return_value=True), patch.object(observe, 'atomic') as send, \
+        patch.object(time, 'sleep'), patch.object(observe, 'read_packet', side_effect=AssertionError('no vehicle subscription')):
+      result = observe.warm(Path('test.plan'), Path('disconnected/input.packet'))
+      self.assertIs(result, fake.Detector.return_value)
+      self.assertEqual((fake.Trt.call_count, result.call_count, health.call_count), (1, 3, 6))
+      send.assert_not_called()
+      engine.close.assert_not_called()
+      health.side_effect = [None, None, None, observe.Hold('host_health')]
+      with self.assertRaisesRegex(observe.Hold, 'host_health'):
+        observe.warm(Path('test.plan'))
+      engine.close.assert_called_once()
+      send.assert_not_called()
+
+  def test_recovery_drops_measurements_received_while_loading(self):
+    with self.assertRaisesRegex(observe.Hold, 'awaiting_new_frame'):
+      observe.require_new_frame(12., 12.)
+    with self.assertRaises(observe.Hold):
+      observe.require_new_frame(11.9, 12.)
+    observe.require_new_frame(12.01, 12.)
 
 
 class HttpTest(unittest.TestCase):

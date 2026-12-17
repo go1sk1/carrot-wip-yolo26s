@@ -73,7 +73,7 @@ def onnx_detector(path, threads=3):
 class Trt:
   """Local fixed-shape engine, one stream and preallocated device buffers."""
 
-  def __init__(self, path: Path):
+  def __init__(self, path: Path, *, before_load=None):
     import tensorrt as trt
 
     try:
@@ -89,6 +89,8 @@ class Trt:
     self.cuda = cuda
     self.logger = trt.Logger(trt.Logger.ERROR)
     self.runtime = trt.Runtime(self.logger)
+    if before_load is not None:
+      before_load()
     self.engine = self.runtime.deserialize_cuda_engine(data)
     if self.engine is None or self.engine.num_io_tensors != 2:
       raise ValueError('Invalid TensorRT engine')

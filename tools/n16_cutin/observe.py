@@ -11,9 +11,9 @@ from pathlib import Path
 import subprocess
 import time
 
-from .build_engine import N16, idle
+from .build_engine import N16
 from .pipeline import Pipeline, decode_jpeg
-from .snapshot import Events, Hold, Input, MAX_INPUT, read_packet
+from .snapshot import Hold, Input, MAX_INPUT, read_packet
 from .wire import SCHEMA, N16 as MODEL, atomic, dumps
 
 JETLINK = Path('/opt/carrot-jetlink')
@@ -90,22 +90,6 @@ def host_inactive():
     return False
 
 
-def parked_stamp(input_path):
-  if input_path is None:
-    return idle(None)
-  try:
-    with (STATUS.parent / 'link.json').open('rb') as f:
-      raw = f.read(65537)
-    if len(raw) > 65536:
-      return None
-    link = json.loads(raw)
-    if link.get('connected') is True and link.get('parked') is True and 0 <= time.monotonic() - link['updated'] < 0.3:
-      return link['updated']
-  except (OSError, ValueError, KeyError, TypeError):
-    pass
-  return None
-
-
 def boot_resources():
   available = int(Path('/proc/meminfo').read_text().split('MemAvailable:')[1].split()[0])
   temperatures = []
@@ -118,54 +102,6 @@ def boot_resources():
       pass
   if available < 1800 * 1024 or not temperatures or max(temperatures) >= 78:
     raise Hold('host_health')
-
-
-class StartupEvents(Events):
-  # Evaluate only the three authenticated, original comma events. Fields
-  # for maintenance, steering and longitudinal control are never modified.
-  FIELDS = {
-    'carState': ('gearShifter', 'standstill', 'canValid', 'canTimeout', 'gasPressed', 'vEgo'),
-    'selfdriveState': ('enabled', 'active'),
-    'carControl': ('enabled', 'latActive', 'longActive'),
-  }
-
-
-def stationary_startup(events):
-  car = events.get('carState')
-  drive = events.get('selfdriveState')
-  control = events.get('carControl')
-  speed = car.get('vEgo')
-  return (car.get('gearShifter') == 'park' and car.get('standstill') is True
-          and type(speed) in (float, int) and abs(speed) < 0.01
-          and car.get('canValid') is True and car.get('canTimeout') is False and car.get('gasPressed') is False
-          and drive.get('enabled') is False and drive.get('active') is False
-          and all(control.get(key) is False for key in ('enabled', 'latActive', 'longActive')))
-
-
-def startup_session(input_path, schema):
-  # Allow an already-powered car in P during the local-model startup window.
-  # No engine build or new GPU context during live N16, D, R, or steering.
-  from .bootstrap import prewarm_allowed
-  try:
-    received, raw = read_packet(input_path)
-    link = raw['cutin_link']
-    session = link['session']
-    if (not isinstance(session, str) or len(session) != 32 or raw.get('preview_only') is not False
-        or raw.get('n16_ready') is not False or not 0 <= time.monotonic() - received < MAX_INPUT):
-      return None
-    sent = link['now_ns']
-    if type(sent) is not int or not 0 <= sent * 1e-9 - raw['sent'] < MAX_INPUT:
-      return None
-    for key in StartupEvents.FIELDS:
-      stamp = raw['mono'][key]
-      if type(stamp) is not int or stamp > sent or (sent - stamp) * 1e-9 + time.monotonic() - received >= MAX_INPUT:
-        return None
-    if stationary_startup(StartupEvents(schema, raw)) and prewarm_allowed():
-      return session
-  except Exception:
-    # Any unavailable or malformed event closes the optional startup window.
-    return None
-  return None
 
 
 class BootWindow:
@@ -209,53 +145,64 @@ class BootWindow:
     boot_resources()
 
 
-class StartupWindow:
-  def __init__(self, input_path, schema):
-    self.input_path, self.schema = input_path, schema
-    self.session, self.begin, self.previous = None, 0., 0.
+class RecoveryPacer:
+  """Stagger optional GPU work without polling vehicle state or blocking modeld."""
 
-  def check(self, *, loading=False):
-    now = time.monotonic()
-    stamp = parked_stamp(self.input_path)
-    if stamp is not None and 0 <= now - stamp < 2:
-      self.session = None
-      return
-    session = startup_session(self.input_path, self.schema) if self.input_path else None
-    if not session or session != self.session or (not loading and now - self.previous > 0.85):
-      self.session, self.begin = session, now
-    self.previous = now
-    if not session or now - self.begin < 1.0:
-      raise Hold('waiting_for_parked')
+  def __init__(self, input_path):
+    self.input_path = input_path
+    self.next_at = 0.
+
+  def slot(self):
+    from .bootstrap import prewarm_allowed
+
+    delay = self.next_at - time.monotonic()
+    if delay > 0:
+      time.sleep(delay)
+    if self.input_path:
+      # During N16 inference the relay replaces this file after modelV2.
+      # Wait for the next boundary, never for a particular gear, camera or
+      # cruise mode. The bounded wait also permits a disconnected restart.
+      try:
+        tag = self.input_path.stat().st_mtime_ns
+      except FileNotFoundError:
+        pass
+      else:
+        wait_for_packet(self.input_path, tag)
+    resources()
+    if not prewarm_allowed():
+      raise Hold('waiting_for_boot_model')
+    self.next_at = time.monotonic() + 0.040
 
 
-def warm(path, input_path=None, startup_before_host=False, window=None, boot=None):
-  # Costly initialization must never occur at engagement. No live runtime build.
+def warm(path, input_path=None, startup_before_host=False, boot=None):
+  # Only deserialize the existing verified plan. Building stays offroad-only.
   from .detector import Detector, Trt
   import numpy as np
   from PIL import Image
 
   Image.init()
+  pacer = RecoveryPacer(input_path) if not startup_before_host and boot is None else None
 
-  gate = window or StartupWindow(input_path, None)
-
-  def check(*, loading=False):
+  def check():
     if startup_before_host:
       if not host_inactive():
-        raise Hold('waiting_for_parked')
+        raise Hold('host_health')
       boot_resources()
     elif boot is not None:
       boot.check()
     else:
-      resources()
-      gate.check(loading=loading)
+      pacer.slot()
 
   check()
-  engine = Trt(path)
+  engine = Trt(path, before_load=check if pacer else None)
   try:
     detector = Detector(engine, engine.size)
+    blank = np.zeros((240, 384, 3), dtype=np.uint8)
     for _ in range(3):
-      check(loading=True)
-      detector(np.zeros((240, 384, 3), dtype=np.uint8))
+      check()
+      detector(blank)
+    if pacer:
+      resources()
     return detector
   except Exception:
     engine.close()
@@ -310,13 +257,18 @@ def wait_for_packet(path, previous_tag, clock=time.monotonic, sleep=time.sleep):
       sleep(0.005)
 
 
+def require_new_frame(received, ready_at):
+  # Pre-restart packets must never seed a new track or become measurements.
+  if not received > ready_at:
+    raise Hold('awaiting_new_frame')
+
+
 def observe(path, camera, input_path=None, startup_before_host=False):
   os.umask(0o077)
   status = Status(camera, path)
   status.update('initializing')
   schema = load_schema()
   samples = Input(schema, camera)
-  window = StartupWindow(input_path, schema)
   pipeline = Pipeline()
   boot = BootWindow() if input_path and not startup_before_host else None
   while True:
@@ -325,11 +277,15 @@ def observe(path, camera, input_path=None, startup_before_host=False):
       if early:
         status.info['boot_warm_started_at'] = time.monotonic()
         status.update('initializing')
-      detector = warm(path, input_path, startup_before_host, window, early)
+      before_host = startup_before_host and host_inactive()
+      if not before_host and not early and 'recovery_started_at' not in status.info:
+        status.info['recovery_started_at'] = time.monotonic()
+        status.update('recovering')
+      detector = warm(path, input_path, before_host, early)
       status.info['startup_at_boot_gate'] = early is not None
       status.info['engine_ready'] = True
       status.info['ready_at'] = time.monotonic()
-      status.info['startup_before_host'] = startup_before_host
+      status.info['startup_before_host'] = before_host
       break
     except Hold as exc:
       status.update(str(exc))
@@ -359,6 +315,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           time.sleep(0.002)
           continue
         last_packet = received
+        require_new_frame(received, status.info['ready_at'])
         frame = data.get('cameras', {}).get(camera)
         link = data.get('cutin_link', {})
         if frame and not input_path:
