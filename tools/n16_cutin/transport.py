@@ -20,7 +20,27 @@ DATA = Path('/run/carrot-data/n16-cutin')
 HEADER = struct.Struct('<d')
 IO_TIMEOUT = 0.070
 IDLE_POLL = 0.040
+# The next 20 Hz model output is normally 50 ms away. Resume the fast
+# search early, and charge the packet's current age against this allowance.
+FRAME_HEAD_START = 0.030
 RETRY_DELAYS = (0.005, 0.010, 0.020, 0.040, 0.080, 0.160, 0.250)
+
+
+def camera_poll_delay(packet, now_ns):
+  # Both timestamps come from the comma. No subtraction across USB clocks.
+  # A late model or camera must neither delay a catch-up frame nor renew
+  # the timer on an unchanged reply. Preview has no live model publisher.
+  sent = packet.get('sent')
+  if type(sent) not in (int, float) or not 0 < sent <= now_ns * 1e-9:
+    return 0.0
+  if packet.get('preview_only') is not True:
+    mono = packet.get('mono')
+    stamp = mono.get('modelV2') if isinstance(mono, dict) else None
+    if packet.get('n16_ready') is not True or type(stamp) is not int or not 0 < stamp <= now_ns:
+      return 0.0
+    sent = min(sent, stamp * 1e-9)
+  age = now_ns * 1e-9 - sent
+  return FRAME_HEAD_START - age if 0 <= age < FRAME_HEAD_START else 0.0
 
 
 class Receiver:
@@ -38,6 +58,7 @@ class Receiver:
     self.state = 'camera_waiting'
     self.feedback = Feedback()
     self.next_poll = 0.0
+    self.camera_due = 0.0
     self.failures = 0
     self.reconnects = 0
     self.last_comma_ns = 0
@@ -86,6 +107,8 @@ class Receiver:
 
   def exchange(self, want_snapshot=True):
     started = self.clock()
+    if want_snapshot:
+      self.camera_due = 0.0
     request_id = secrets.token_hex(16)
     result = None
     path = self.root / 'outbound.json'
@@ -134,7 +157,8 @@ class Receiver:
       or value['now_ns'] <= 0
     ):
       raise ValueError('Invalid camera response')
-    if self.session != value['session']:
+    same_session = self.session == value['session']
+    if not same_session:
       self.root.joinpath('outbound.json').unlink(missing_ok=True)
       self.sent_result = None
       self.feedback.reset(value['session'])
@@ -159,7 +183,10 @@ class Receiver:
     if packet:
       packet['cutin_link'] = {'session': self.session, 'received': arrival, 'now_ns': value['now_ns']}
       atomic(self.root / 'input.packet', HEADER.pack(arrival) + dumps(packet))
+      previous_video = self.video_frames
       self.publish_video(packet, value['now_ns'], arrival)
+      if want_snapshot and same_session and not self.failures and self.video_frames > previous_video:
+        self.camera_due = started + camera_poll_delay(packet, value['now_ns'])
       self.received += 1
       self.state = 'receiving'
       self.snapshot_seq = value.get('snapshot_seq')
@@ -222,7 +249,10 @@ class Receiver:
         self.failures = 0
         idle = reply['parked'] and reply['state'] == 'camera_waiting'
         interval = max(IDLE_POLL, self.poll_interval) if idle else self.poll_interval
-        self.next_poll = start + interval if poll else min(self.next_poll, start + interval)
+        # Outbound results and settings always interrupt a quiet interval.
+        # A write-only acknowledgment cannot postpone the next camera poll.
+        due = max(start + interval, self.camera_due)
+        self.next_poll = due if poll else min(self.next_poll, due)
     except (OSError, ValueError, http.client.HTTPException) as error:
       self.close()
       self.root.joinpath('input.packet').unlink(missing_ok=True)
@@ -235,6 +265,7 @@ class Receiver:
       self.failures += 1
       self.reconnects += 1
       self.next_poll = 0.0
+      self.camera_due = 0.0
       atomic(self.root / 'link.json', dumps({
         'connected': False, 'updated': self.clock(), 'state': 'connecting', 'session': None,
         'reconnects': self.reconnects, 'failures': self.failures, 'error': type(error).__name__, 'retry_ms': round(delay * 1000),
