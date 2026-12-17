@@ -200,6 +200,8 @@ def summary():
     'recovering': '주행 모델을 우선하며 감지기를 다시 준비합니다.',
     'awaiting_new_frame': '감지기 준비 완료 · 새 광각 영상 대기',
     'n16_timing': '주행 모델 처리 지연',
+    'n16_gap': 'N16 입력 간격 확인 중 · 감지 일시 중지',
+    'n16_recovery': 'N16 우선 · 정상 입력 3장 확인 중',
     'pose_unhealthy': '위치 입력 확인 중',
     'livePose_invalid': '위치 입력 확인 중',
     'cameraOdometry_invalid': '카메라 이동량 확인 중',

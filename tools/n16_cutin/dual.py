@@ -71,6 +71,10 @@ class DualCamera:
       return self._skip('off')
     if self.fault:
       return self._skip('road_fault')
+    # Leave the last 5 ms of the 20 Hz cycle to the driving model. The
+    # optional road view cannot delay the primary wide measurement.
+    if wide is not None and not 0 < wide.model_ms < 45.0:
+      return self._skip('n16_priority')
     cameras = data.get('cameras', {})
     frame = cameras.get('road')
     if not paired(cameras.get('wide'), frame):

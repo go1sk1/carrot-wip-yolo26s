@@ -14,7 +14,7 @@ import time
 from .build_engine import N16
 from .dual import DualCamera
 from .pipeline import Pipeline, decode_jpeg
-from .snapshot import Events, Hold, Input, MAX_INPUT, read_packet
+from .snapshot import Events, Hold, Input, MAX_INPUT, driving_health, read_packet
 from .wire import SCHEMA, N16 as MODEL, atomic, dumps
 
 JETLINK = Path('/opt/carrot-jetlink')
@@ -43,6 +43,38 @@ def ready(samples, received, data, start, clock=time.monotonic, *, events=None):
   if clock() - start >= 0.018:
     raise Hold('late_input')
   return s
+
+
+class ModelPriority:
+  """Only admit optional GPU work after consecutive healthy N16 outputs."""
+  def __init__(self):
+    self.reset()
+
+  def reset(self):
+    self.last = None
+    self.streak = 0
+
+  def check(self, events, session):
+    try:
+      _, model = driving_health(events.get)
+      frame, eof, drop = model['frameId'], model['timestampEof'], model['frameDropPerc']
+      if type(frame) is not int or type(eof) is not int or frame < 0 or eof <= 0:
+        raise Hold('n16_timing')
+    except (ValueError, KeyError, TypeError):
+      self.reset()
+      raise
+    previous = self.last
+    self.last = session, frame, eof, drop
+    if previous is None or session != previous[0]:
+      self.streak = 0
+    elif frame != previous[1] + 1 or not 0 < eof - previous[2] < 75_000_000 or drop > previous[3]:
+      # A gap in this observer's stream may also be a missed USB snapshot.
+      # Yield conservatively without fabricating a native camera fault.
+      self.streak = 0
+      raise Hold('n16_gap')
+    self.streak = min(self.streak + 1, 3)
+    if self.streak < 3:
+      raise Hold('n16_recovery')
 
 
 def load_schema():
@@ -149,8 +181,9 @@ class BootWindow:
 class RecoveryPacer:
   """Stagger optional GPU work without polling vehicle state or blocking modeld."""
 
-  def __init__(self, input_path):
+  def __init__(self, input_path, schema=None):
     self.input_path = input_path
+    self.schema = schema
     self.next_at = 0.
 
   def slot(self):
@@ -169,20 +202,32 @@ class RecoveryPacer:
         pass
       else:
         wait_for_packet(self.input_path, tag)
+        if self.schema is not None:
+          try:
+            received, data = read_packet(self.input_path)
+            if data.get('n16_ready') is True and not data.get('preview_only'):
+              if time.monotonic() - received >= MAX_INPUT:
+                raise Hold('hud_expired')
+              driving_health(Events(self.schema, data).get)
+          except Hold as exc:
+            if str(exc) != 'no_hud':
+              raise
+          except (KeyError, ValueError, TypeError):
+            raise Hold('n16_timing') from None
     resources()
     if not prewarm_allowed():
       raise Hold('waiting_for_boot_model')
     self.next_at = time.monotonic() + 0.040
 
 
-def warm(path, input_path=None, startup_before_host=False, boot=None):
+def warm(path, input_path=None, startup_before_host=False, boot=None, *, schema=None):
   # Only deserialize the existing verified plan. Building stays offroad-only.
   from .detector import Detector, Trt
   import numpy as np
   from PIL import Image
 
   Image.init()
-  pacer = RecoveryPacer(input_path) if not startup_before_host and boot is None else None
+  pacer = RecoveryPacer(input_path, schema) if not startup_before_host and boot is None else None
 
   def check():
     if startup_before_host:
@@ -273,6 +318,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
   schema = load_schema()
   samples = Input(schema, camera)
   pipeline = Pipeline()
+  priority = ModelPriority()
   boot = BootWindow() if input_path and not startup_before_host else None
   while True:
     try:
@@ -284,7 +330,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
       if not before_host and not early and 'recovery_started_at' not in status.info:
         status.info['recovery_started_at'] = time.monotonic()
         status.update('recovering')
-      detector = warm(path, input_path, before_host, early)
+      detector = warm(path, input_path, before_host, early, schema=schema)
       status.info['startup_at_boot_gate'] = early is not None
       status.info['engine_ready'] = True
       status.info['ready_at'] = time.monotonic()
@@ -325,6 +371,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         if frame and not input_path:
           atomic(STATUS.parent / 'video.json', dumps({'frame': frame, 'received': received, 'session': link.get('session', 'hud'), 'camera': camera}))
         if frame and data.get('preview_only') is True:
+          priority.reset()
           identity = (link.get('session'), frame['frame'], frame.get('capture_ns'))
           if identity == last_preview:
             raise Hold('repeated_frame')
@@ -353,7 +400,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           continue
         if input_path and data.get('n16_ready') is not True:
           raise Hold('n16_not_ready')
-        events = Events(schema, data) if camera == 'wide' and data.get('dual_camera') is True else None
+        events = Events(schema, data)
+        priority.check(events, link.get('session'))
         sample = ready(samples, received, data, start, events=events)
         if time.monotonic() < next_allowed:
           raise Hold('cooldown')
@@ -382,7 +430,9 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         state = str(exc)
         if input_path and state not in ('repeated_frame', 'cooldown') and link.get('session'):
           atomic(STATUS.parent / 'outbound.json', dumps({'schema': SCHEMA, 'model': MODEL, 'session': link.get('session'), 'available': False}))
-        if state not in ('repeated_frame', 'cooldown', 'n16_timing'):
+        if state not in ('repeated_frame', 'cooldown', 'n16_recovery', 'n16_gap'):
+          priority.reset()
+        if state not in ('repeated_frame', 'cooldown'):
           pipeline.clear()
           dual.clear()
         if state in (
@@ -402,6 +452,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         else:
           time.sleep(0.015)
       except Exception as exc:
+        priority.reset()
         pipeline.clear()
         dual.clear()
         status.update('fault_' + type(exc).__name__)

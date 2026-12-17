@@ -8,7 +8,30 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 import hud_protocol as p
-from hud_camera import preview_nv12, WIDTH, HEIGHT
+from hud_camera import jpeg_preview, preview_nv12, WIDTH, HEIGHT
+
+
+def test_tizi_preview_matches_floor_sampling_and_jpeg_with_padding():
+  from io import BytesIO
+  from PIL import Image
+
+  width, height = 1928, 1208
+  for stride, uv_row in ((1928, 1208), (1984, 1216), (2048, 1248)):
+    data = np.random.default_rng(stride).integers(0, 112, (uv_row + height // 2, stride), dtype=np.uint8)
+    frame = SimpleNamespace(width=width, height=height, stride=stride, uv_offset=uv_row * stride, data=data)
+    y = data[np.ix_(np.arange(HEIGHT) * height // HEIGHT, np.arange(WIDTH) * width // WIDTH)]
+    uv = data[uv_row:].reshape(height // 2, stride // 2, 2)[np.ix_(
+      np.arange(HEIGHT // 2) * height // HEIGHT, np.arange(WIDTH // 2) * width // WIDTH)]
+    packed = preview_nv12(frame)
+    assert packed == y.tobytes() + uv.tobytes()
+    pixels = np.dstack((y, uv.repeat(2, axis=0).repeat(2, axis=1)))
+    image = Image.fromarray(pixels, 'YCbCr')
+    for quality in (50, 35, 20):
+      output = BytesIO()
+      image.save(output, format='JPEG', quality=quality)
+      if len(output.getvalue()) <= 20 * 1024:
+        break
+    assert jpeg_preview(packed) == output.getvalue()
 
 
 def test_preview_preserves_full_camera_field_and_uv_order():

@@ -22,8 +22,11 @@ def jpeg_preview(nv12):
   uv = raw[WIDTH * HEIGHT:].reshape(HEIGHT // 2, WIDTH)
   yuv = np.empty((HEIGHT, WIDTH, 3), np.uint8)
   yuv[:, :, 0] = y
-  yuv[:, :, 1] = uv[:, 0::2].repeat(2, axis=0).repeat(2, axis=1)
-  yuv[:, :, 2] = uv[:, 1::2].repeat(2, axis=0).repeat(2, axis=1)
+  # Fill each phase of the 2x2 chroma block without two full-size repeats.
+  for row in (0, 1):
+    for col in (0, 1):
+      yuv[row::2, col::2, 1] = uv[:, 0::2]
+      yuv[row::2, col::2, 2] = uv[:, 1::2]
   image = Image.fromarray(yuv, 'YCbCr')
   for quality in (50, 35, 20):
     output = BytesIO()
@@ -38,6 +41,16 @@ def preview_nv12(frame):
   raw = np.frombuffer(frame.data, np.uint8)
   y = raw[:frame.uv_offset].reshape(-1, frame.stride)
   uv = raw[frame.uv_offset:frame.uv_offset + (frame.height // 2) * frame.stride].reshape(-1, frame.stride)
+  if (frame.width, frame.height, WIDTH, HEIGHT) == (1928, 1208, 384, 240) and frame.stride % 2 == 0:
+    # Exactly the floor sampling below: x -> 5*x + x//48, y -> 5*y + y//30.
+    # Each 241x151 block contributes 48x30 samples. Treat UV pairs as opaque
+    # two-byte pixels so both phases use the same indices and preserve order.
+    small = np.empty((HEIGHT + HEIGHT // 2, WIDTH), np.uint8)
+    for plane, dest in ((y, small[:HEIGHT]), (uv.view(np.uint16), small[HEIGHT:].view(np.uint16))):
+      rows, cols = dest.shape[0] // 30, dest.shape[1] // 48
+      blocks = plane[:rows * 151, :cols * 241].reshape(rows, 151, cols, 241)
+      dest.reshape(rows, 30, cols, 48)[:] = blocks[:, :150:5, :, :240:5]
+    return small.tobytes()
   # Preserve the entire camera field of view, independent of the model warp.
   yi = np.arange(HEIGHT) * frame.height // HEIGHT
   xi = np.arange(WIDTH) * frame.width // WIDTH
