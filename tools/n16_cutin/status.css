@@ -43,8 +43,8 @@
   word-break:keep-all;
 }
 .n16c-bar[data-phase="running"] { --accent:#4bd8ac; --surface:#102c29 }
-.n16c-bar[data-phase="approach"] { --accent:#ffcc66; --surface:#342811 }
-.n16c-bar[data-phase="confirmed"] { --accent:#ff934d; --surface:#432514 }
+.n16c-bar[data-phase="approach"],
+.n16c-bar[data-phase="confirmed"] { --accent:#ffcc66; --surface:#342811 }
 .n16c-bar[data-phase="braking"] { --accent:#ff6373; --surface:#471e28 }
 .n16c-bar[data-phase="hold"] { --accent:#d9ab69 }
 #screenDetails .n16c-bar {

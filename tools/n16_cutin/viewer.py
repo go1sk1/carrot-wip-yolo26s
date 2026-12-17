@@ -82,6 +82,22 @@ def model_markup(markup):
   )
 
 
+def cutin_markup(markup):
+  # Preserve the two observation timers and the higher priority of braking.
+  # Show one approach notice, with the entry distinction on the vehicle itself.
+  return (
+    markup.replace("detected?'끼어들기 감지':approaching?'끼어들기 접근':''", "(detected||approaching)?'끼어들기 접근':''")
+    .replace("text==='끼어들기 감지'?'detection':", '')
+    .replace("cutinBadge.dataset.kind=detected?'detection':'approach'", "cutinBadge.dataset.kind='approach'")
+    .replace('data-kind="detection" hidden>끼어들기 감지', 'data-kind="approach" hidden>끼어들기 접근')
+    .replace('노란색 ‘끼어들기 접근’ → 진입 확인 시 ‘끼어들기 감지’ → 가속도 목표를 낮추면 ‘끼어들기 감속’',
+             '‘끼어들기 접근’은 노란색 박스로 표시하고, 진입이 확인되면 박스가 빨간색으로 바뀝니다. 추가 감속을 적용하면 ‘끼어들기 감속’이 표시됩니다.')
+    .replace('끼어들기 감지', '끼어들기 접근')
+    .replace('for(const d of f.detections||[]){',
+             'for(const d of f.detections||[]){if(window.n16PaintCutinBox?.(boxes,d,f.width))continue;', 1)
+  )
+
+
 def read(name, limit=262144):
   try:
     with (RUNTIME / name).open('rb') as f:
@@ -187,10 +203,9 @@ def summary():
     braking = False
   elif braking:
     phase, label = 'braking', '끼어들기 감속'
-  elif confirmed:
-    phase, label = 'confirmed', '끼어들기 감지'
-  elif approach:
-    phase, label = 'approach', '옆 차로 차량 접근'
+  elif confirmed or approach:
+    phase = 'confirmed' if confirmed else 'approach'
+    label = '끼어들기 접근'
   elif state == 'observing' and current:
     phase, label = 'running', 'YOLO26s 감지 중'
   elif state == 'recovering':
@@ -475,7 +490,7 @@ def application():
         return web.json_response({'error': '젯슨에 검증된 Springbok 엔진을 먼저 준비하세요.'}, status=409)
     response = await handler(request)
     if request.path == '/' and response.status == 200:
-      markup = model_markup(response.text)
+      markup = cutin_markup(model_markup(response.text))
       add = '<link rel="stylesheet" href="/n16-cutin/status.css"><script defer src="/n16-cutin/status.js"></script>'
       response.text = (
         markup.replace('</head>', add + '</head>', 1)
@@ -484,8 +499,6 @@ def application():
         .replace('250-(performance.now()-started)', '100-(performance.now()-started)')
         .replace('function paintNativePath(c,f,w,h){',
                  "function paintNativePath(c,f,w,h){if(typeof window.n16PaintLanes==='function')window.n16PaintLanes(c,f,w,h);")
-        .replace('for(const d of f.detections||[]){',
-                 'for(const d of f.detections||[]){if(window.n16PaintCutinBox?.(boxes,d,f.width))continue;', 1)
         .replace('트랙 주행 보조', '측면 끼어들기 보조')
         .replace('자동 연결·트랙 세션 시작', '크루즈에서 끼어들기 감속 사용')
         .replace('콤마 내장 주행 모델을 기본으로 끼어들기 감속·회전 조향을 보조합니다. 별도의 속도 상한·10분 타이머는 없습니다. '
@@ -499,7 +512,7 @@ def application():
         .replace('저장한 값은 다음 트랙 보조 시작부터 적용됩니다.', '저장한 끼어들기 감속 강도는 콤마 확인 후 적용됩니다.')
         .replace('세션 개입 · ', '수신 확인 구간 · ')
         .replace('YOLO11n · 2차 학습', 'YOLO11n · 정차 미리보기')
-        .replace("unavailable:['모델 확인 필요','사용 불가']", "unavailable:['끼어들기 감지 우선','보관됨']")
+        .replace("unavailable:['모델 확인 필요','사용 불가']", "unavailable:['차량 인식 우선','보관됨']")
         .replace("reasons.source_path_waiting=", "reasons.preview_only='정차 영상 왕복 시험 · 제동 미적용'; reasons.source_path_waiting=")
       )
     elif request.path == '/api/setup' and request.method == 'GET' and response.status == 200:

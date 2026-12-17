@@ -110,7 +110,7 @@
       set('driverTurnStatus','당근파일럿 기본 조향 설정 사용');
       set('driverTurnHelp','Springbok은 내비게이션 경로 입력을 사용하지 않습니다.');
     } else {
-      set('entryScope','YOLO26s 측면 끼어들기 감지 · 감속은 크루즈에서 작동');
+      set('entryScope','YOLO26s 측면 차량 인식 · 감속은 크루즈에서 작동');
       set('senseHint','차량 진입과 현재 차간거리·접근 속도로 판단');
       set('vehicleProcessor',value.engine_running?'YOLO26s 준비 완료 · 콤마 영상 자동 수신':'YOLO26s 준비 확인 중');
       set('drivingModelStatus',(value.comma_connected?'콤마 USB 연결됨':'콤마 USB 연결 대기')+' · '+(value.engine_running?'YOLO26s 준비 완료':value.state==='recovering'?'YOLO26s 재준비 중':'YOLO26s 준비 중'));
@@ -121,7 +121,7 @@
     set('loopHelp','기존 저장 자료와 USB 백업 기능을 보존합니다. 새 감지기는 최신 영상만 메모리에 보관하며 이전 순환 녹화를 자동으로 시작하지 않습니다.');
     set('perceptionUpdateDetail','YOLO26s FP16 · 새 감지기 소스 업데이트 · 학습 가중치는 별도 검증 후 적용');
     set('maintenanceRule','콤마 연결과 시동 꺼짐을 3초간 확인한 뒤 감지기·뷰어 연결 프로그램만 갱신합니다.');
-    set('trackStatus',springbok()?'Springbok · YOLO 미사용':value.control_enabled?'끼어들기 감속 사용 · 크루즈 활성 상태에서만 제어':'끼어들기 감지·표시 · 추가 감속 꺼짐');
+    set('trackStatus',springbok()?'Springbok · YOLO 미사용':value.control_enabled?'끼어들기 감속 사용 · 크루즈 활성 상태에서만 제어':'끼어들기 접근 표시 · 추가 감속 꺼짐');
     if(sourceUpdate?.n16_component) {
       set('updateTitle',sourceUpdate.updating?'YOLO26s 연결 프로그램 업데이트 중':sourceUpdate.available?'새 연결 프로그램이 있습니다':'YOLO26s 연결 프로그램');
       set('updateDetail','보존 뷰어 0.1.19 · 감지기 '+(sourceUpdate.native_installed||'확인 중')+' · '+(sourceUpdate.check?.error||'기기 설치·연결 상태 확인됨'));
@@ -195,14 +195,14 @@
     }
     if (value.control_applied) {
       const a = value.application.afterAcceleration;
-      parts.push('끼어들기 감지 ✓ → 감속 적용 ✓');
+      parts.push('감속 적용 ✓');
       parts.push(number(a) ? '적용 목표 '+a.toFixed(2)+'m/s²' : '감속 목표 적용');
     } else if (value.acceleration_trim) parts.push('가속 억제');
     else if (entering.length) {
-      parts.push(value.application.long_active ? '끼어들기 감지 → 감속 판단 중' : '크루즈 해제 · 감지·표시 유지');
+      parts.push(value.application.long_active ? '감속 판단 중' : '크루즈 해제 · 접근 표시 유지');
     }
     const recent = (value.recent_events || []).filter(e => e.kind === 'braking').slice(-1)[0];
-    if (recent && !value.control_applied) parts.push('직전 기록: 끼어들기 감지 → 감속 적용');
+    if (recent && !value.control_applied) parts.push('직전 기록 · 끼어들기 감속 적용');
     if (value.phase === 'hold') parts.push(value.reason || '주행 입력 확인 중');
     detail.textContent = parts.join(' · ');
     lastGood = now;

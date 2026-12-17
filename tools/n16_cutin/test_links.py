@@ -792,6 +792,22 @@ class DisplayTest(unittest.TestCase):
     for changes in ({'parked': False}, {'connected': False}, {'updated': time.monotonic() - 1.0}):
       self.assertFalse(viewer.secondary_allowed(dict(live, **changes)))
 
+  def test_preserved_viewer_uses_one_approach_notice(self):
+    markup = viewer.cutin_markup(
+      """<strong data-kind="detection" hidden>끼어들기 감지</strong>
+      const alert=detected?'끼어들기 감지':approaching?'끼어들기 접근':'';
+      const text=current?n.label:speed||alert;
+      cutinBadge.dataset.kind=detected?'detection':'approach';
+      const kind=text==='끼어들기 접근'?'approach':text==='끼어들기 감지'?'detection':'applied';
+      for(const d of f.detections||[]){draw(d);}"""
+    )
+    self.assertNotIn('끼어들기 감지', markup)
+    self.assertIn("const alert=(detected||approaching)?'끼어들기 접근':'';", markup)
+    self.assertIn('const text=current?n.label:speed||alert;', markup)
+    self.assertIn("cutinBadge.dataset.kind='approach';", markup)
+    self.assertIn("const kind=text==='끼어들기 접근'?'approach':'applied';", markup)
+    self.assertEqual(markup.count('window.n16PaintCutinBox?.(boxes,d,f.width)'), 1)
+
   def test_detection_is_not_presented_as_braking(self):
     at = time.monotonic()
     observation = {
@@ -806,7 +822,13 @@ class DisplayTest(unittest.TestCase):
       return observation if name == 'status.json' else link
 
     with patch.object(viewer, 'read', side_effect=read):
-      self.assertEqual(viewer.summary()['phase'], 'confirmed')
+      for state in ('approach', 'entering', 'confirmed'):
+        with self.subTest(state=state):
+          observation['current']['tracks'][0]['state'] = state
+          info = viewer.summary()
+          self.assertEqual(info['phase'], 'confirmed' if state == 'confirmed' else 'approach')
+          self.assertEqual(info['label'], '끼어들기 접근')
+          self.assertFalse(info['control_applied'])
       link['application'] = {
         'supported': True,
         'applied': True,
@@ -816,7 +838,9 @@ class DisplayTest(unittest.TestCase):
         'commanded_acceleration': -0.3,
         'afterAcceleration': -0.2,
       }
-      self.assertEqual(viewer.summary()['phase'], 'braking')
+      info = viewer.summary()
+      self.assertEqual(info['phase'], 'braking')
+      self.assertEqual(info['label'], '끼어들기 감속')
       link['application']['age_ms'] = 200.0
       self.assertEqual(viewer.summary()['phase'], 'confirmed')
       link['application']['age_ms'] = 2.0
