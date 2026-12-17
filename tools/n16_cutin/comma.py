@@ -198,6 +198,7 @@ class Relay:
         'camera_unchanged': unchanged,
         'snapshot_seq': self.snapshot_seq,
         'control_enabled': self.enabled(),
+        'strength_limits': True,
         'dual_camera': self.dual_camera,
         'parked': bool(self.parked()),
         'settings_ack': self.settings_ack,

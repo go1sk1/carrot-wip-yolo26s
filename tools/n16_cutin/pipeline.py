@@ -94,7 +94,7 @@ class Pipeline:
             selected = [t for t in old if (t['id'], t['kind'], t['clipped']) in live]
             if selected:
               stamp = prior
-    plan = self.decel.step(car, selected, stamp, sample.model_ns, at, dt)
+    plan = self.decel.step(car, selected, stamp, sample.model_ns, at, dt, strength=sample.strength)
     if plan['reason'] == 'stale_or_repeat' and stamp > sample.model_ns:
       plan['reason'] = 'awaiting_model' if self.pending else 'no_aligned_contact'
     return {

@@ -112,8 +112,18 @@
       showCamera(dualStatus);
     }
   });
+  function showStrength(value) {
+    const hint = document.getElementById('cutinStrengthHint');
+    const info = document.getElementById('cutinStrengthInfo');
+    const limits = value?.comma_connected && value.strength_limits === true;
+    if (info) info.hidden = !limits;
+    const text = !value?.comma_connected ? '콤마 연결 확인 중' :
+      limits ? '가속도 감소율과 최대 감속 목표' : '감소율만 조절됨 · 최대 감속 변경은 콤마 업데이트 필요';
+    if (hint && hint.textContent !== text) hint.textContent = text;
+  }
   function decorateControls(value) {
     showCamera(value);
+    showStrength(value);
     if (!webConnected) {
       const original = document.getElementById('openCarrotWeb');
       if (original) {
@@ -266,6 +276,7 @@
     } catch {
       if (performance.now()-lastGood > 400) {
         showCamera(null);
+        showStrength(null);
         bar.dataset.phase = 'stopped';
         title.textContent = springbok() ? 'Springbok 상태 확인 대기' : 'YOLO26s 상태 확인 대기';
         detail.textContent = '새 상태를 받으면 자동으로 갱신합니다';

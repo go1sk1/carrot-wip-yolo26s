@@ -135,6 +135,7 @@ class Sample:
   camera: str = 'road'
   shape: tuple = ()
   wide_rotation: tuple = ()
+  strength: int = 0
 
   def age(self, now):
     # The two monotonic clocks have different epochs. Absolute one-way link
@@ -270,4 +271,5 @@ class Input:
       self.camera,
       (cam['source_width'], cam['source_height']),
       tuple(calibration.get('wideFromDeviceEuler', ())) if wide else (),
+      strength=data.get('cutin_link', {}).get('strength', 0),
     )

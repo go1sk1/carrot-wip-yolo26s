@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .longitudinal import Motion, target_limit, finite
+from .longitudinal import PROFILES, Motion, cutin_target, finite
 from .wire import AGE_NS, MODEL_SECONDS, N16, SCHEMA, entries, source_clock_ns
 
 OBSERVATION = Path('/dev/shm/n16-cutin-observations.json')
@@ -32,7 +32,7 @@ class Consumer:
       self.active_config = self.enabled_path.read_bytes() == b'1' if self.enabled_path.is_file() else False
       level = self.enabled_path.with_name('strength')
       self.strength = int(level.read_bytes()) if level.is_file() else 0
-      if self.strength not in (-1, 0, 1):
+      if self.strength not in PROFILES:
         raise ValueError('Invalid response setting')
       self.config_at = now
     if not self.active_config:
@@ -86,11 +86,10 @@ class Consumer:
       and finite(car.accel)
     )
     # Repeated planner ticks use the same fresh capture without renewing its expiry.
-    limits = [v for e in packet['entries'] if (v := target_limit(e, car)) is not None] if valid else []
+    candidate = cutin_target(native, car, packet['entries'], self.previous, dt, self.strength) if valid else None
     output = native
-    if limits:
-      previous = self.previous if self.previous is not None else car.accel
-      output = min(native, max(min(limits), previous - 0.5 * dt * {-1: 0.9, 1: 1.1}.get(self.strength, 1.0)))
+    if candidate is not None:
+      output = candidate
       self.last_source = stamp
       reason = 'confirmed_cutin' if output < native else 'native_stronger'
     elif valid:

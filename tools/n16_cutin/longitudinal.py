@@ -1,4 +1,4 @@
-"""Re-evaluate the 20387709 visual entry response against the observed native plan.
+"""Shared cut-in response for the native planner and observation replay.
 
 Pure calculation only. This module cannot publish to the vehicle.
 """
@@ -9,7 +9,19 @@ from dataclasses import dataclass
 import math
 
 MAX_AGE_NS = 200_000_000
-MAX_DECEL = 0.5
+
+
+@dataclass(frozen=True)
+class CutinProfile:
+  rate: float  # Acceleration reduction per second (m/s³).
+  limit: float  # Most negative target requested by this feature (m/s²).
+
+
+PROFILES = {
+  -1: CutinProfile(rate=0.4, limit=-0.4),
+  0: CutinProfile(rate=0.5, limit=-0.5),
+  1: CutinProfile(rate=0.6, limit=-0.6),
+}
 
 
 def finite(value):
@@ -32,7 +44,7 @@ class Motion:
   native_jerk: float | None = None
 
 
-def target_limit(entry, car):
+def target_limit(entry, car, profile=PROFILES[0]):
   # Same gap equation as longitudinal_mpc_lib/long_mpc.desired_follow_distance.
   # The stopped-lead equivalence term uses the stock COMFORT_BRAKE constant.
   v, b, f, d = car.speed, car.comfort_brake, car.follow, car.stop_distance
@@ -50,7 +62,17 @@ def target_limit(entry, car):
   gap = v * v / (2 * b) + f * v + d - (v - closing) ** 2 / 5.0
   if distance >= gap:
     return None
-  return -MAX_DECEL / 2 if entry['clipped'] else -MAX_DECEL
+  return profile.limit / 2 if entry['clipped'] else profile.limit
+
+
+def cutin_target(native, car, entries, previous, dt, strength):
+  profile = PROFILES[strength] if type(strength) is int and strength in PROFILES else PROFILES[0]
+  limits = [v for entry in entries if (v := target_limit(entry, car, profile)) is not None]
+  if not limits:
+    return None
+  start = previous if previous is not None else car.accel
+  # Only bound the auxiliary request. Never weaken a stronger native plan.
+  return min(native, max(min(limits), start - profile.rate * dt))
 
 
 class DecelPlan:
@@ -98,12 +120,9 @@ class DecelPlan:
     if not all(finite(x) for x in (native, car.accel, car.speed)):
       return decline('invalid_motion')
     entries = [o['entry'] for o in observations if o.get('state') == 'confirmed' and o.get('entry') is not None]
-    limits = [v for x in entries if (v := target_limit(x, car)) is not None]
-    if not limits:
+    candidate = cutin_target(native, car, entries, self.previous, dt, strength)
+    if candidate is None:
       return decline('adequate_gap' if entries else 'no_crossing')
-    previous = self.previous if self.previous is not None else car.accel
-    scale = {-1: 0.90, 1: 1.10}.get(strength, 1.0) if type(strength) is int else 1.0
-    candidate = min(native, max(min(limits), previous - 0.5 * dt * scale))
     self.previous = candidate
     if candidate >= native:
       return decline('native_stronger')

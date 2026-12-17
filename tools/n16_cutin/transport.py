@@ -182,7 +182,7 @@ class Receiver:
     self.feedback.observe(value.get('application', {}), arrival)
     packet = value.get('snapshot')
     if packet:
-      packet['cutin_link'] = {'session': self.session, 'received': arrival, 'now_ns': value['now_ns']}
+      packet['cutin_link'] = {'session': self.session, 'received': arrival, 'now_ns': value['now_ns'], 'strength': value.get('strength', 0)}
       atomic(self.root / 'input.packet', HEADER.pack(arrival) + dumps(packet))
       previous_video = self.video_frames
       self.publish_video(packet, value['now_ns'], arrival)
@@ -214,6 +214,7 @@ class Receiver:
       'hardware': hardware,
       'application': value.get('application', {}),
       'control_enabled': value.get('control_enabled') is True,
+      'strength_limits': value.get('strength_limits') is True,
       'dual_supported': type(value.get('dual_camera')) is bool,
       'dual_camera': value.get('dual_camera') is True,
       'parked': value.get('parked') is True,

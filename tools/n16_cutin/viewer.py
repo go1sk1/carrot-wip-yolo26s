@@ -13,6 +13,7 @@ import sys
 import time
 from types import SimpleNamespace
 
+from .longitudinal import PROFILES
 from .tracking import Box
 from .wire import atomic, dumps
 
@@ -20,6 +21,11 @@ RUNTIME = Path('/run/n16-cutin')
 ARCHIVE = Path('/run/carrot-data/sidevision-learning')
 CLASSES = {2: '승용차', 3: '오토바이', 5: '버스', 7: '트럭'}
 DISPLAY_DUPLICATE_IOU = 0.90
+STRENGTH_HELP = (
+  '약·기본·강 순으로 가속도 감소율은 ' + ' / '.join(f'{PROFILES[i].rate:.1f}' for i in (-1, 0, 1)) + ' m/s³, '
+  '최대 감속 목표는 ' + ' / '.join(f'{PROFILES[i].limit:.1f}' for i in (-1, 0, 1)) + ' m/s²입니다. '
+  '화면 가장자리에 일부만 보이면 최대 감속 목표를 절반으로 제한합니다.'
+)
 
 # Carrot's current catalog spelling is part of its signed-release selection.
 # The archived "springbok" entry refers to a different, local installer.
@@ -106,6 +112,7 @@ def cutin_markup(markup):
     .replace('노란색 ‘끼어들기 접근’ → 진입 확인 시 ‘끼어들기 감지’ → 가속도 목표를 낮추면 ‘끼어들기 감속’',
              '‘끼어들기 접근’은 노란색 박스로 표시하고, 진입이 확인되면 박스가 빨간색으로 바뀝니다. 추가 감속을 적용하면 ‘끼어들기 감속’이 표시됩니다.')
     .replace('끼어들기 감지', '끼어들기 접근')
+    .replace('<small>가속도 목표를 낮추는 속도</small>', '<small id="cutinStrengthHint">콤마 연결 확인 중</small>', 1)
     .replace('for(const d of f.detections||[]){',
              'for(const d of f.detections||[]){if(window.n16PaintCutinBox?.(boxes,d,f.width))continue;', 1)
   )
@@ -255,6 +262,7 @@ def summary():
     'control_applied': bool(braking),
     'acceleration_trim': bool(applied and not braking),
     'control_enabled': link_live and link.get('control_enabled') is True,
+    'strength_limits': connected and link.get('strength_limits') is True,
     'dual_supported': connected and link.get('dual_supported') is True,
     'dual_camera': connected and link.get('dual_camera') is True,
     'dual_editable': secondary_allowed(link) and link.get('dual_supported') is True,
@@ -530,7 +538,7 @@ def application():
                  + '크루즈의 종방향 제어가 켜진 경우에만 감속합니다. 촬영 후 200ms가 지난 결과와 무효 입력은 사용하지 않습니다.')
         .replace('커브 보조는 주행 모델의 경로와 양쪽 차선을 사용합니다. 약·기본·강은 보정 속도 90·100·110%에 해당하며 최대 보정량은 같습니다. '
                  + '통행을 차단한 트랙에서만 사용하세요.',
-                 '조향과 커브 판단은 N16의 기본 기능을 사용합니다. 여기서는 새 측면 끼어들기 감속 강도만 조절합니다.')
+                 '조향과 커브 판단은 N16의 기본 기능을 사용합니다. <span id="cutinStrengthInfo" hidden>' + STRENGTH_HELP + '</span>')
         .replace('저장한 값은 다음 트랙 보조 시작부터 적용됩니다.', '저장한 끼어들기 감속 강도는 콤마 확인 후 적용됩니다.')
         .replace('세션 개입 · ', '수신 확인 구간 · ')
         .replace('YOLO11n · 2차 학습', 'YOLO11n · 정차 미리보기')

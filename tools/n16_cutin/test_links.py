@@ -49,6 +49,37 @@ def car(**values):
 
 
 class WireTest(unittest.TestCase):
+  def test_parked_strength_reaches_the_authenticated_camera_packet(self):
+    from .snapshot import read_packet
+
+    with tempfile.TemporaryDirectory() as folder:
+      root = Path(folder)
+      relay = Relay(KEY, lambda: 1_050_000_000, root / 'out', root / 'enabled', lambda: True)
+      rx = Receiver(KEY, root=root, clock=lambda: 1.1)
+
+      def exchange(body):
+        data, signature = relay.exchange(body, mac(KEY, body))
+        response = NS(status=200, read=lambda _: data, getheader=lambda _: signature)
+        rx.connection = NS(getresponse=lambda: response, close=lambda: None)
+
+      rx.post = exchange
+      rx.exchange()
+      for index, level in enumerate((-1, 0, 1), 1):
+        (root / 'settings.json').write_bytes(dumps({'id': str(index) * 32, 'strength': level}))
+        cam = dict(frame=index, capture_time=1.0, capture_ns=1_000_000_000, width=384, height=240, jpeg='AA==')
+        relay.publish(dict(version=1, sent=1.03, cameras={'wide': cam}, n16_ready=True), {}, {})
+        reply = rx.exchange()
+        self.assertTrue(reply['settings_ack']['ok'])
+        self.assertTrue(reply['strength_limits'])
+        self.assertEqual(reply['strength'], level)
+        with patch('tools.n16_cutin.snapshot.time.monotonic', return_value=1.105):
+          self.assertEqual(read_packet(root / 'input.packet')[1]['cutin_link']['strength'], level)
+        self.assertFalse(reply['control_enabled'])
+      relay.parked = lambda: False
+      with self.assertRaises(ValueError):
+        relay.configure({'id': '4' * 32, 'strength': -1})
+      self.assertEqual((root / 'strength').read_bytes(), b'1')
+
   def test_native_selection_requires_an_active_recent_n16_model(self):
     link = {'state': 'ready', 'sha256': N16, 'updated': 10.0}
     model = {'active': True, 'sha256': N16, 'updated': 10.0}
@@ -217,6 +248,50 @@ class WireTest(unittest.TestCase):
 
 
 class ConsumerTest(unittest.TestCase):
+  def test_saved_strength_sets_both_ramp_and_limit_in_planner_and_replay(self):
+    from .longitudinal import DecelPlan
+
+    with tempfile.TemporaryDirectory() as folder:
+      root = Path(folder)
+      (root / 'enabled').write_bytes(b'1')
+      for level, rate in ((-1, 0.4), (0, 0.5), (1, 0.6)):
+        (root / 'strength').write_text(str(level))
+        for clipped in (False, True):
+          with self.subTest(level=level, clipped=clipped):
+            consumer = Consumer(root / 'state', root / 'enabled')
+            replay = DecelPlan()
+            vehicle = car(speed=60 / 3.6)
+            cap = rate / 2 if clipped else rate
+            for tick in range(1, 26):
+              stamp = 1_000_000_000 + tick * 50_000_000
+              model, now = stamp + 40_000_000, stamp + 60_000_000
+              p = packet(stamp)
+              p['frame'] = tick
+              entry = p['entries'][0]
+              entry.update(distance=20.0, closingSpeed=15 / 3.6, clipped=clipped)
+              (root / 'state').write_bytes(dumps(p))
+              actual, applied = consumer.step(0.0, vehicle, consumer.read(now), model, now, 0.05)
+              predicted = replay.step(vehicle, [{'state': 'confirmed', 'entry': entry}], stamp, model, now, 0.05, strength=level)
+              expected = -min(tick * 0.05 * rate, cap)
+              self.assertTrue(applied)
+              self.assertAlmostEqual(actual, expected)
+              self.assertAlmostEqual(predicted['planned_a'], expected)
+            self.assertEqual(consumer.step(-1.0, car(native=-1.0), p, model, now, 0.05), (-1.0, False))
+
+  def test_strong_does_not_bypass_control_guards(self):
+    consumer = Consumer()
+    consumer.strength = 1
+    for changes in ({'active': False}, {'override': True}, {'healthy': False}, {'gear': 'reverse'}):
+      with self.subTest(**changes):
+        self.assertEqual(consumer.step(0.0, car(**changes), packet(), 1_040_000_000, 1_060_000_000, 0.05), (0.0, False))
+    consumer = Consumer()
+    consumer.strength = 1
+    for change in ({'distance': 45.0}, {'closingSpeed': 0.39}):
+      p = packet()
+      p['entries'][0].update(change)
+      self.assertEqual(consumer.step(0.0, car(), p, 1_040_000_000, 1_060_000_000, 0.05), (0.0, False))
+    self.assertEqual(consumer.step(0.0, car(), packet(), 1_040_000_000, 1_200_000_000, 0.05), (0.0, False))
+
   def test_detection_with_steering_only_has_no_ungranted_brake(self):
     from dataclasses import replace
     from .pipeline import Pipeline
@@ -665,6 +740,17 @@ class HttpTest(unittest.TestCase):
 
 
 class DisplayTest(unittest.TestCase):
+  def test_strength_help_requires_a_connected_profile_aware_comma(self):
+    link = {'connected': True, 'updated': time.monotonic()}
+    with patch.object(viewer, 'read', side_effect=lambda name: link if name == 'link.json' else {}):
+      self.assertFalse(viewer.summary()['strength_limits'])
+      link['strength_limits'] = True
+      self.assertTrue(viewer.summary()['strength_limits'])
+      link['connected'] = False
+      self.assertFalse(viewer.summary()['strength_limits'])
+    self.assertIn('0.4 / 0.5 / 0.6 m/s³', viewer.STRENGTH_HELP)
+    self.assertIn('-0.4 / -0.5 / -0.6 m/s²', viewer.STRENGTH_HELP)
+
   def test_single_label_and_state_per_vehicle(self):
     # Two class scores from one query, plus a different vehicle on the same side.
     box = [.58235677, .43463542, .72981771, .5984375]

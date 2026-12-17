@@ -45,6 +45,20 @@ def run_clip(n=9, right=False, clipped=False, lag=0, pipeline=None):
 
 
 class CrossingTest(unittest.TestCase):
+  def test_preview_uses_the_reported_strength_without_changing_observations(self):
+    measurements = []
+    for level, expected in ((-1, -0.04), (0, -0.05), (1, -0.06)):
+      p = Pipeline()
+      for i in range(5):
+        s = replace(sample(i), strength=level)
+        row = p.evaluate(s, [box(i)], s.arrival + 0.005)
+      self.assertAlmostEqual(row['plan']['planned_a'], expected)
+      self.assertFalse(row['control_output'])
+      self.assertTrue(row['measurements'])
+      measurements.append(row['measurements'])
+    self.assertEqual(measurements[0], measurements[1])
+    self.assertEqual(measurements[1], measurements[2])
+
   def test_cruise_transition_does_not_drop_tracks(self):
     for right in [False, True]:
       rows = run_clip(right=right)
@@ -139,7 +153,7 @@ class PlannerTest(unittest.TestCase):
     return DecelPlan().step(car, [{'entry': entry, 'state': 'confirmed'}], 10**9, 10**9, 10**9 + age * 10**6, dt, **kwargs)
 
   def test_restore_rate(self):
-    for level, expected in [(-1, -0.045), (0, -0.05), (1, -0.055)]:
+    for level, expected in [(-1, -0.04), (0, -0.05), (1, -0.06)]:
       self.assertAlmostEqual(self.step(strength=level)['planned_a'], expected)
     self.assertEqual(self.step(replace(CAR, native=-1.0))['planned_a'], -1.0)
     r = self.step(replace(CAR, native_speed=17.0, native_jerk=-0.9))
