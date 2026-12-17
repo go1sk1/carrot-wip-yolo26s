@@ -13,11 +13,13 @@ import sys
 import time
 from types import SimpleNamespace
 
+from .tracking import Box
 from .wire import atomic, dumps
 
 RUNTIME = Path('/run/n16-cutin')
 ARCHIVE = Path('/run/carrot-data/sidevision-learning')
 CLASSES = {2: '승용차', 3: '오토바이', 5: '버스', 7: '트럭'}
+DISPLAY_DUPLICATE_IOU = 0.90
 
 # Carrot's current catalog spelling is part of its signed-release selection.
 # The archived "springbok" entry refers to a different, local installer.
@@ -99,6 +101,31 @@ def fresh(value, limit=1.0):
 
 def secondary_allowed(link):
   return fresh(link, 0.3) and link.get('connected') is True and link.get('parked') is True
+
+
+def display_detections(current):
+  """Resolve competing class scores for the viewer only, using this frame's tracks."""
+  # Tracker.sample stores the original normalized detection rounded to five places.
+  # A session-wide alert or the side of the road cannot identify an individual car.
+  tracks = {tuple(t['box']): t for t in current.get('tracks', []) if t.get('box')}
+  kept = []
+  for d in sorted(current.get('detections', []), key=lambda item: -item['confidence']):
+    box = Box(*d['box'], d['confidence'], d['kind'])
+    track = tracks.get(tuple(round(v, 5) for v in d['box']), {})
+    track_id = track.get('id', 0)
+    state = track.get('state')
+    alert = state if state in ('approach', 'entering', 'confirmed') else None
+    for other, row in kept:
+      if track_id and row['track_id'] and track_id != row['track_id']:
+        continue
+      if box.overlap(other) >= DISPLAY_DUPLICATE_IOU:
+        # Keep the strongest label, even when the tracker matched a second proposal.
+        if track_id and not row['track_id']:
+          row.update(track_id=track_id, cutin_state=alert)
+        break
+    else:
+      kept.append((box, dict(d, track_id=track_id, cutin_state=alert)))
+  return [row for _, row in kept]
 
 
 def summary():
@@ -192,7 +219,7 @@ def summary():
     'speed_kph': speed,
     'frame': current.get('frame') if current else None,
     'tracks': tracks,
-    'detections': current.get('detections', []) if current else [],
+    'detections': display_detections(current) if current else [],
     'elapsed_ms': current.get('elapsed_ms') if current else None,
     'application': application,
     'control_applied': bool(braking),
@@ -260,16 +287,20 @@ class AdaptedPreview:
     current = state.get('current')
     if not fresh(state, 0.25) or state.get('state') not in ('observing', 'preview_observing') or not current or current['frame'] != frame['frame']:
       return
-    if self.original.frame is not None and self.original.frame.get('source_frame_id') == frame['frame']:
+    if current.get('source_ns') and frame.get('capture_ns') and current['source_ns'] != frame['capture_ns']:
+      return
+    if (self.original.frame is not None and self.original.frame.get('session') == session
+        and self.original.frame.get('source_frame_id') == frame['frame']):
       return
     detections = [
       {
         'box': [v * s for v, s in zip(d['box'], (384, 240, 384, 240), strict=True)],
         'label': CLASSES.get(d['kind'], '차량'),
         'confidence': d['confidence'],
-        'track_id': 0,
+        'track_id': d['track_id'],
+        'cutin_state': d['cutin_state'],
       }
-      for d in current.get('detections', [])
+      for d in display_detections(current)
     ]
     if session != self.notice_session:
       self.notice_session, self.confirmations = session, {}
@@ -453,6 +484,8 @@ def application():
         .replace('250-(performance.now()-started)', '100-(performance.now()-started)')
         .replace('function paintNativePath(c,f,w,h){',
                  "function paintNativePath(c,f,w,h){if(typeof window.n16PaintLanes==='function')window.n16PaintLanes(c,f,w,h);")
+        .replace('for(const d of f.detections||[]){',
+                 'for(const d of f.detections||[]){if(window.n16PaintCutinBox?.(boxes,d,f.width))continue;', 1)
         .replace('트랙 주행 보조', '측면 끼어들기 보조')
         .replace('자동 연결·트랙 세션 시작', '크루즈에서 끼어들기 감속 사용')
         .replace('콤마 내장 주행 모델을 기본으로 끼어들기 감속·회전 조향을 보조합니다. 별도의 속도 상한·10분 타이머는 없습니다. '

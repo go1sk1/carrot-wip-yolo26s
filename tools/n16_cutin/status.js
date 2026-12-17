@@ -26,6 +26,28 @@
   if (details) new MutationObserver(placeStatus).observe(details, {attributes:true, attributeFilter:['hidden']});
   let lastGood = 0, count = null, at = 0, fps = null;
   const number = value => typeof value === 'number' && Number.isFinite(value);
+  // The preserved page paints ordinary detections. Highlight only the matching
+  // vehicle in this overlay, independently of the longer-lived notice above it.
+  window.n16PaintCutinBox = (ctx, detection, width) => {
+    const state = detection.cutin_state;
+    const confirmed = state === 'confirmed';
+    if (!confirmed && state !== 'approach' && state !== 'entering') return false;
+    const [x, y, right, bottom] = detection.box;
+    const label = detection.label + ' ' + Math.round(detection.confidence * 100) + '%';
+    const labelWidth = ctx.measureText(label).width + 8;
+    const left = Math.max(0, Math.min(x, width - labelWidth));
+    const baseline = Math.max(25, y - 6);
+    ctx.save();
+    ctx.strokeStyle = confirmed ? '#ff3535' : '#ffeb3b';
+    ctx.lineWidth = Math.max(3, width / 320);
+    ctx.strokeRect(x, y, right - x, bottom - y);
+    ctx.fillStyle = confirmed ? '#921b23' : '#372e00';
+    ctx.fillRect(left, baseline - 25, labelWidth, 30);
+    ctx.fillStyle = confirmed ? '#ffffff' : '#ffeb3b';
+    ctx.fillText(label, left + 4, baseline);
+    ctx.restore();
+    return true;
+  };
   window.n16PaintLanes=(ctx,frame,width,height)=>{
     const lanes=frame.native_comparison?.lanes_pixels;
     if(ctx.canvas.id!=='roadOverlay'||!Array.isArray(lanes)||lanes.length!==2||lanes.some(line=>line.length<3))return;

@@ -665,6 +665,45 @@ class HttpTest(unittest.TestCase):
 
 
 class DisplayTest(unittest.TestCase):
+  def test_single_label_and_state_per_vehicle(self):
+    # Two class scores from one query, plus a different vehicle on the same side.
+    box = [.58235677, .43463542, .72981771, .5984375]
+    sedan = {'box': box, 'kind': 2, 'confidence': .5137}
+    truck = dict(sedan, kind=7, confidence=.3521)
+    neighbor = dict(truck, box=[.71, .41, .89, .68], confidence=.94)
+    track = {'id': 4, 'state': 'entering', 'side': 'right', 'box': [round(x, 5) for x in box]}
+    for order in ([truck, neighbor, sedan], [sedan, truck, neighbor]):
+      current = {'detections': order, 'tracks': [track]}
+      before = dumps(current)
+      rows = viewer.display_detections(current)
+      self.assertEqual([(r['kind'], r['confidence'], r['track_id'], r['cutin_state']) for r in rows],
+                       [(7, .94, 0, None), (2, .5137, 4, 'entering')])
+      self.assertEqual(dumps(current), before)
+
+  def test_near_duplicates_preserve_distinct_tracks_and_untracked_preview(self):
+    a = {'box': [.20, .30, .40, .60], 'kind': 7, 'confidence': .81}
+    b = {'box': [.21, .30, .40, .60], 'kind': 2, 'confidence': .58}
+    current = {'detections': [b, a], 'tracks': []}
+    rows = viewer.display_detections(current)
+    self.assertEqual(len(rows), 1)
+    self.assertEqual((rows[0]['kind'], rows[0]['cutin_state']), (7, None))
+    current['tracks'] = [{'id': 1, 'box': b['box'], 'state': 'confirmed'}]
+    rows = viewer.display_detections(current)
+    self.assertEqual([(r['kind'], r['track_id'], r['cutin_state']) for r in rows], [(7, 1, 'confirmed')])
+    current['tracks'].append({'id': 2, 'box': a['box'], 'state': 'approach'})
+    rows = viewer.display_detections(current)
+    self.assertEqual([(r['track_id'], r['cutin_state']) for r in rows], [(2, 'approach'), (1, 'confirmed')])
+
+  def test_only_current_box_gets_the_warning(self):
+    d = {'box': [.60, .41, .76, .58], 'kind': 2, 'confidence': .9}
+    t = {'id': 9, 'box': d['box']}
+    for state in ('adjacent', 'approach', 'entering', 'confirmed', 'canceled', 'cleared', 'unknown'):
+      row, = viewer.display_detections({'detections': [d], 'tracks': [dict(t, state=state)]})
+      self.assertEqual(row['cutin_state'], state if state in ('approach', 'entering', 'confirmed') else None)
+    other = dict(t, state='confirmed', box=[.51, .41, .67, .58])
+    row, = viewer.display_detections({'detections': [d], 'tracks': [other]})
+    self.assertEqual((row['track_id'], row['cutin_state']), (0, None))
+
   def test_native_setup_keeps_android_boot_handshake_and_live_power_errors(self):
     original = {'complete': False, 'busy': False, 'error': 'obsolete installer state',
                 'viewer_id': 'v1', 'nonce': 'a' * 32, 'viewer_park': True}
@@ -694,8 +733,10 @@ class DisplayTest(unittest.TestCase):
     at = time.monotonic()
     video = {'received': at - .1, 'session': SESSION, 'frame': {'frame': 12, 'width': 384, 'height': 240,
                                                         'jpeg': base64.b64encode(b'upstream validated jpeg').decode()}}
+    box = [.56, .44, .72, .61]
     current = {'frame': 12, 'source_ns': 1_100_000_000, 'elapsed_ms': 6,
-               'tracks': [{'id': 4, 'state': 'confirmed', 'entered_at': 1.0}],
+               'detections': [{'box': box, 'kind': 7, 'confidence': .32}, {'box': box, 'kind': 2, 'confidence': .82}],
+               'tracks': [{'id': 4, 'box': box, 'state': 'confirmed', 'entered_at': 1.0}],
                'native_lanes': [[[.3, .9], [.4, .6], [.45, .5]], [[.7, .9], [.6, .6], [.55, .5]]]}
     state = {'updated': at, 'state': 'observing', 'current': current}
     published = []
@@ -713,6 +754,9 @@ class DisplayTest(unittest.TestCase):
     with patch.object(viewer, 'read', side_effect=lambda name: video if name == 'video.json' else state):
       asyncio.run(adapted.refresh())
       first = published[-1]
+      detection, = first['detections']
+      self.assertEqual((detection['label'], detection['track_id'], detection['cutin_state']), ('승용차', 4, 'confirmed'))
+      self.assertEqual(len(viewer.summary()['detections']), 1)
       self.assertEqual(first['native_comparison']['lanes_pixels'][0][0], [.3 * 384, .9 * 240])
       self.assertEqual(first['cutin_observation']['session'], SESSION)
       confirmed = first['cutin_observation']['confirmed_s']
@@ -731,6 +775,16 @@ class DisplayTest(unittest.TestCase):
       original.snapshot = lambda *_a, **_k: {'frame': {
         'session': SESSION, 'source_frame_id': 99, 'native_comparison': {'available': True}}}
       self.assertNotIn('lanes_pixels', adapted.snapshot({})['frame']['native_comparison'])
+      # A restarted camera can reuse the old frame number. Wait for its own result.
+      video['frame'].update(frame=13, capture_ns=current['source_ns'] + 1_000_000)
+      video['session'] = 'b' * 32
+      asyncio.run(adapted.refresh())
+      self.assertEqual(len(published), 2)
+      current.update(source_ns=video['frame']['capture_ns'], tracks=[])
+      asyncio.run(adapted.refresh())
+      self.assertEqual(published[-1]['session'], video['session'])
+      self.assertIsNone(published[-1]['detections'][0]['cutin_state'])
+      self.assertNotIn('confirmed_s', published[-1]['cutin_observation'])
 
   def test_secondary_inference_requires_fresh_parking_confirmation(self):
     live = {'updated': time.monotonic(), 'connected': True, 'parked': True}
