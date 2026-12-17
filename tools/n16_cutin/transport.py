@@ -136,7 +136,7 @@ class Receiver:
       pass
     body = dumps(
       {'request_id': request_id, 'result': result, 'snapshot': want_snapshot, 'settings': setting,
-       'session': self.session, 'snapshot_since': self.snapshot_seq, 'dual_capable': True}
+       'session': self.session, 'snapshot_since': self.snapshot_seq, 'dual_capable': True, 'pair_entry': True}
     )
     self.post(body)
     response = self.connection.getresponse()
@@ -216,6 +216,7 @@ class Receiver:
       'control_enabled': value.get('control_enabled') is True,
       'strength_limits': value.get('strength_limits') is True,
       'dual_supported': type(value.get('dual_camera')) is bool,
+      'pair_entry_supported': value.get('pair_entry_supported') is True,
       'dual_camera': value.get('dual_camera') is True,
       'parked': value.get('parked') is True,
       'settings_ack': value.get('settings_ack', {}),

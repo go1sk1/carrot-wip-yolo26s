@@ -10,6 +10,8 @@ import time
 from pathlib import Path
 
 SCHEMA = 'n16-cutin-link-v1'
+PAIR_SCHEMA = 'n16-cutin-pair-v1'
+MAX_SKEW_NS = 8_000_000
 N16 = '01effc679eb46d6036ce0302673a87fe2dcfcc95a679daeeb929679e53c3647a'
 MAX_RESULT = 8192
 MAX_SNAPSHOT = 256 * 1024
@@ -70,6 +72,28 @@ def entries(value):
   return clean
 
 
+def paired(wide, road):
+  if not isinstance(wide, dict) or not isinstance(road, dict):
+    return False
+  for v in (wide, road):
+    if (type(v.get('frame')) is not int or not 0 < v['frame'] <= 0xffffffff or
+        type(v.get('capture_ns')) is not int or v['capture_ns'] <= 0):
+      return False
+  return wide['frame'] == road['frame'] and abs(wide['capture_ns'] - road['capture_ns']) <= MAX_SKEW_NS
+
+
+def pair_times(packet, contacts):
+  # Both captures expire with the older one. The planner must cover the newer one.
+  wide, road = packet.get('wide_ns'), packet.get('road_ns')
+  ids = packet.get('road_ids')
+  if (packet.get('camera') != 'dual' or type(wide) is not int or type(road) is not int
+      or min(wide, road) <= 0 or abs(wide - road) > MAX_SKEW_NS or packet.get('source_ns') != min(wide, road)
+      or not isinstance(ids, list) or not ids or any(type(k) is not int for k in ids)
+      or len(set(ids)) != len(ids) or not set(ids) <= {e['trackId'] for e in contacts}):
+    raise ValueError('Invalid paired observation')
+  return wide, road
+
+
 def atomic(path, data):
   path = Path(path)
   if path.is_symlink() or path.with_suffix('.tmp').is_symlink():
@@ -88,13 +112,24 @@ class Receipt:
     self.session = session
     self.clock_ns = clock_ns
     self.issued = {}
+    self.pairs = {}
     self.previous = 0
 
   def issue(self, frame, stamp, camera='wide'):
     now = self.clock_ns()
     self.issued = {k: v for k, v in self.issued.items() if 0 <= now - k < AGE_NS}
+    self.pairs = {k: v for k, v in self.pairs.items() if k in self.issued and 0 <= now - v < AGE_NS}
     if type(stamp) is int and type(frame) is int and 0 < stamp <= now and now - stamp < AGE_NS and camera in ('road', 'wide'):
       self.issued[stamp] = (frame, camera)
+
+  def issue_pair(self, wide, road):
+    if not paired(wide, road):
+      return
+    w, r = wide['capture_ns'], road['capture_ns']
+    now = self.clock_ns()
+    if (self.issued.get(w) == (wide['frame'], 'wide') and self.previous < min(w, r)
+        and max(w, r) <= now and now - min(w, r) < AGE_NS):
+      self.pairs[w] = r
 
   def accept(self, packet):
     now = self.clock_ns()
@@ -116,13 +151,24 @@ class Receipt:
       or type(frame) is not int
       or not self.previous < stamp <= now
       or now - stamp >= AGE_NS
-      or self.issued.get(stamp) != (frame, packet.get('camera'))
     ):
-      raise ValueError('Unissued, repeated or stale camera frame')
+      raise ValueError('Repeated or stale camera frame')
     accepted = entries(packet.get('entries'))
-    self.previous = stamp
+    extra = {}
+    newest = stamp
+    if packet.get('camera') == 'dual':
+      w, r = pair_times(packet, accepted)
+      if self.issued.get(w) != (frame, 'wide') or self.pairs.get(w) != r or max(w, r) > now:
+        raise ValueError('Unissued camera pair')
+      newest = max(w, r)
+      extra = {'wide_ns': w, 'road_ns': r, 'road_ids': packet['road_ids']}
+    elif packet.get('camera') != 'wide' or self.issued.get(stamp) != (frame, 'wide'):
+      raise ValueError('Unissued wide camera frame')
+    # Consume both together. A delayed second result cannot apply the same frame twice.
+    self.previous = newest
     return {
-      'schema': SCHEMA,
+      **extra,
+      'schema': PAIR_SCHEMA if extra else SCHEMA,
       'session': self.session,
       'model': N16,
       'frame': frame,

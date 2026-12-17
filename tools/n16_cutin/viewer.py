@@ -91,7 +91,7 @@ def model_markup(markup):
 CAMERA_OPTION = '''<div id="dualCameraOption">
   <label class="option"><input type="checkbox" role="switch" id="dualCamera" disabled
     aria-describedby="dualHelp dualState"><span>광각 + 일반 카메라 동시 감지</span></label>
-  <p class="note" id="dualHelp">두 카메라로 각각 초당 20장씩 끼어들기를 감지합니다. 같은 차량은 한 번만 표시합니다.</p>
+  <p class="note" id="dualHelp">두 카메라가 각각 20fps로 감지합니다. 끼어들기 감속을 켜면 진입을 먼저 확인한 카메라를 기준으로 판단하며, 같은 차에 감속을 중복 적용하지 않습니다.</p>
   <p class="note" id="dualState" role="status">기본값 꺼짐 · 광각만 사용</p>
 </div>'''
 
@@ -264,6 +264,7 @@ def summary():
     'control_enabled': link_live and link.get('control_enabled') is True,
     'strength_limits': connected and link.get('strength_limits') is True,
     'dual_supported': connected and link.get('dual_supported') is True,
+    'pair_entry_supported': connected and link.get('pair_entry_supported') is True,
     'dual_camera': connected and link.get('dual_camera') is True,
     'dual_editable': secondary_allowed(link) and link.get('dual_supported') is True,
     'dual_binding': link.get('session') if connected else None,

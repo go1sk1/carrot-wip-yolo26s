@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from .longitudinal import PROFILES, Motion, cutin_target, finite
-from .wire import AGE_NS, MODEL_SECONDS, N16, SCHEMA, entries, source_clock_ns
+from .wire import AGE_NS, MODEL_SECONDS, N16, PAIR_SCHEMA, SCHEMA, entries, pair_times, source_clock_ns
 
 OBSERVATION = Path('/dev/shm/n16-cutin-observations.json')
 ACTIVATION = Path('/data/n16-cutin/enabled')
@@ -44,7 +44,7 @@ class Consumer:
     packet = json.loads(raw)
     stamp = packet.get('source_ns')
     if (
-      packet.get('schema') != SCHEMA
+      packet.get('schema') not in (SCHEMA, PAIR_SCHEMA)
       or packet.get('model') != N16
       or type(packet.get('frame')) is not int
       or not 0 <= packet['frame'] <= 0xffffffff
@@ -59,6 +59,12 @@ class Consumer:
     ):
       raise ValueError('expired_or_invalid')
     packet['entries'] = entries(packet.get('entries'))
+    if packet['schema'] == PAIR_SCHEMA:
+      if (self.enabled_path.with_name('dual-camera').read_bytes() != b'1'
+          or max(pair_times(packet, packet['entries'])) > packet['received_ns']):
+        raise ValueError('disabled_or_invalid_pair')
+    elif packet.get('camera') != 'wide':
+      raise ValueError('unpaired_camera')
     return packet
 
   def step(self, native, car, packet, model_ns, now_ns, dt, *, allowed=True, reason='inactive'):
@@ -71,6 +77,7 @@ class Consumer:
       self.session = packet['session']
       self.previous = None
       self.last_source = 0
+    latest = max(packet['wide_ns'], packet['road_ns']) if packet and packet.get('schema') == PAIR_SCHEMA else stamp
     valid = (
       allowed
       and car.active
@@ -79,7 +86,7 @@ class Consumer:
       and type(stamp) is int
       and 0 < stamp
       and self.override_ns < stamp
-      and self.last_source <= stamp <= model_ns <= now_ns
+      and self.last_source <= stamp <= latest <= model_ns <= now_ns
       and 0 <= now_ns - stamp < AGE_NS
       and 0 < dt <= 0.1
       and finite(native)

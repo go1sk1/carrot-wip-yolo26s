@@ -84,6 +84,7 @@
     else if (!ready) note = '콤마 업데이트 후 사용할 수 있습니다.';
     else {
       note = dual.checked ? '켜짐 · 광각 + 일반 각 20fps' : '꺼짐 · 광각만 사용 (기본)';
+      if (dual.checked && !value.pair_entry_supported) note += ' · 콤마 업데이트 전까지 광각만 감속 판단';
       if (!value.dual_editable) note += ' · 시동을 끈 뒤 변경 가능';
     }
     if (dualState.textContent !== note) dualState.textContent = note;

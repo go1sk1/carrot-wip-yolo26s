@@ -1,8 +1,4 @@
-"""Synchronize independently tracked cameras in the calibrated wide view.
-
-Only the wide pipeline can produce longitudinal measurements. Fusion operates
-on copies of this frame's visible objects, never on the control inputs.
-"""
+"""Associate vehicles in the calibrated wide view and select one fresh contact per track."""
 
 from __future__ import annotations
 
@@ -10,19 +6,10 @@ import math
 from dataclasses import dataclass, replace
 
 from .tracking import Box, _rotation
+from .wire import MAX_SKEW_NS, entries, finite, paired as paired
 
-MAX_SKEW_NS = 8_000_000
 RANK = {'approach': 1, 'entering': 2, 'confirmed': 3}
 ROAD_ID = 1 << 30
-
-
-def paired(wide, road):
-  if not isinstance(wide, dict) or not isinstance(road, dict):
-    return False
-  for v in (wide, road):
-    if type(v.get('frame')) is not int or type(v.get('capture_ns')) is not int or v['capture_ns'] <= 0:
-      return False
-  return wide['frame'] == road['frame'] and abs(wide['capture_ns'] - road['capture_ns']) <= MAX_SKEW_NS
 
 
 def projection(wide, road):
@@ -136,6 +123,70 @@ def similarity(wide, road):
   return overlap + .25 * cover
 
 
+class FrameContacts:
+  """Associate current measurements only. Keep the first eligible frame per continuous track."""
+
+  def __init__(self, result, other, previous, candidates, matches, road):
+    self.frame = result['frame']
+    self.primary = {e['trackId']: e for e in result['measurements']}
+    self.speed = other['speed']
+    self.previous = previous
+    self.first = {}
+    self.covered = set()
+    self.selected = []
+    self.road_ids = []
+    # A competing match can affect the display but may not replace a wide contact.
+    ambiguous = set()
+    for score, i, j in candidates:
+      if score > 0 and matches.get(i) != j:
+        ambiguous.add(j)
+        if i in matches:
+          ambiguous.add(matches[i])
+    self.uncertain = {road[j].track['id'] for j in ambiguous if road[j].track}
+
+  def add(self, uid, visible):
+    choices = []
+    for camera, track in visible:
+      tid = track['id']
+      if track['state'] != 'confirmed' or not track.get('entry'):
+        continue
+      if camera == 'wide':
+        entry = self.primary.get(tid)
+        if entry is None:
+          continue
+        self.covered.add(tid)
+      elif tid in self.uncertain:
+        continue
+      else:
+        entry = track['entry']
+      try:
+        entries([entry])
+      except ValueError:
+        continue
+      if entry['trackId'] != tid or not finite(self.speed) or entry['closingSpeed'] > self.speed:
+        continue
+      key = camera, tid
+      self.first[key] = self.previous.get(key, self.frame)
+      choices.append((self.first[key], camera, entry))
+    if choices:
+      # Do not race CUDA completion times. Same capture frame means a tie.
+      _, camera, entry = min(choices, key=lambda item: (item[0], item[1] != 'wide'))
+      self.selected.append(dict(entry, trackId=uid))
+      if camera == 'road':
+        self.road_ids.append(uid)
+
+  def apply(self, output, road_ns):
+    # Missing primary association or too many contacts: keep the original wide result.
+    if self.covered != self.primary.keys() or len(self.selected) > 16:
+      return
+    if self.road_ids:
+      output.update(measurements=entries(self.selected), road_ids=self.road_ids, road_ns=road_ns)
+    elif self.primary and len(self.selected) == len(self.primary):
+      # Preserve the fused ID when a road-first vehicle passes to wide.
+      # Only the ID changes. No secondary timestamp or data is carried over.
+      output['measurements'] = entries(self.selected)
+
+
 class Fusion:
   def __init__(self):
     self.clear()
@@ -143,6 +194,7 @@ class Fusion:
   def clear(self):
     self.alias = {}
     self.entered = {}
+    self.first = {}
 
   def merge(self, result, other, transform):
     wide, road = objects(result), objects(other, transform)
@@ -155,6 +207,9 @@ class Fusion:
     groups = [(obj, road[matches[i]] if i in matches else None) for i, obj in enumerate(wide)]
     groups.extend((None, obj) for j, obj in enumerate(road) if j not in used)
     aliases, entered, ids = {}, {}, set()
+    contacts = None
+    if other.get('pair_entry') is True:
+      contacts = FrameContacts(result, other, self.first, candidates, matches, road)
     tracks, detections = [], []
     for a, b in groups:
       box = (a or b).box
@@ -178,7 +233,13 @@ class Fusion:
       tr = dict(chosen, id=uid, box=[round(v, 5) for v in coords], camera=origin, entry=None)
       if tr['state'] == 'confirmed' and tr.get('entered_at') is not None:
         tr['entered_at'] = entered[uid] = self.entered.get(uid, tr['entered_at'])
+      if contacts is not None:
+        contacts.add(uid, visible)
       tracks.append(tr)
     self.alias, self.entered = aliases, entered
-    return dict(result, detections=detections, boxes=len(detections), tracks=tracks, dual_active=True,
-                matched_vehicles=len(matches), road_frame=other['frame'])
+    self.first = contacts.first if contacts is not None else {}
+    output = dict(result, detections=detections, boxes=len(detections), tracks=tracks, dual_active=True,
+                  matched_vehicles=len(matches), road_frame=other['frame'])
+    if contacts is not None:
+      contacts.apply(output, other['source_ns'])
+    return output

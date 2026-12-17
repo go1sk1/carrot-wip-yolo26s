@@ -1,4 +1,4 @@
-"""One optional camera worker. The primary detector never waits to send its result."""
+"""Optional synchronized camera worker with a bounded deadline and wide-only fallback."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ class Job:
   sample: object
   transform: object
   received: float
+  pair_entry: bool = False
 
 
 class DualCamera:
@@ -37,6 +38,10 @@ class DualCamera:
   def clear(self):
     self.tracker.clear()
     self.fusion.clear()
+
+  @property
+  def has_road_contact(self):
+    return any(camera == 'road' for camera, _ in self.fusion.first)
 
   def close(self):
     if self.pool is not None:
@@ -106,7 +111,11 @@ class DualCamera:
       if self.pool is None:
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='road')
       self.pending = self.pool.submit(self._detect, jpeg)
-      return Job(self.pending, start, sample, transform, received)
+      grant = (sample is not None and data.get('pair_entry') is True and data.get('n16_ready') is True
+               and data.get('preview_only') is False and sample.motion.active and sample.motion.healthy
+               and not sample.motion.override and not sample.ego_change
+               and sample.motion.gear in ('drive', 'low', 'sport', 'eco'))
+      return Job(self.pending, start, sample, transform, received, grant)
     except (ValueError, KeyError, TypeError, ArithmeticError):
       return self._skip('road_input')
     except (RuntimeError, MemoryError):
@@ -134,7 +143,8 @@ class DualCamera:
           raise Hold('road_expired')
         tracks = self.tracker.observe(s.frame, s.source_ns * 1e-9, boxes, s.lane, s.ego_change)
         detections = [{'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': b.score} for b in boxes]
-        other = {'frame': s.frame, 'tracks': tracks, 'detections': detections}
+        other = {'frame': s.frame, 'tracks': tracks, 'detections': detections, 'source_ns': s.source_ns,
+                 'pair_entry': job.pair_entry, 'speed': s.motion.speed}
         fused = self.fusion.merge(result, other, job.transform)
       end = self.clock()
       if end - job.start >= .030 or (s is not None and s.age(end) >= MAX_RESULT):

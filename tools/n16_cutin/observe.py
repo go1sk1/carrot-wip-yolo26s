@@ -311,6 +311,30 @@ def require_new_frame(received, ready_at):
     raise Hold('awaiting_new_frame')
 
 
+def observation(sample, result, session):
+  packet = {'schema': SCHEMA, 'model': MODEL, 'session': session, 'available': True,
+            'camera': sample.camera, 'source_ns': sample.source_ns, 'frame': sample.frame,
+            'entries': result['measurements']}
+  if result.get('road_ids'):
+    packet.update(camera='dual', wide_ns=sample.source_ns, road_ns=result['road_ns'],
+                  source_ns=min(sample.source_ns, result['road_ns']), road_ids=result['road_ids'])
+  return packet
+
+
+def finish_frame(dual, job, sample, result, session, outbound=None):
+  # Exactly one observation per capture. Keep the fast path for unpaired,
+  # display-only, and first wide contacts when the other worker is still busy.
+  paired = job is not None and job.pair_entry
+  if paired and result['measurements'] and not job.future.done() and not dual.has_road_contact:
+    paired = False
+    job.pair_entry = False
+  if paired:
+    result = dual.finish(job, result)
+  if outbound is not None:
+    atomic(outbound, dumps(observation(sample, result, session)))
+  return result if paired else dual.finish(job, result)
+
+
 def observe(path, camera, input_path=None, startup_before_host=False):
   os.umask(0o077)
   status = Status(camera, path)
@@ -409,21 +433,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         next_allowed = time.monotonic() + 0.040
         job = dual.begin(data, received, sample, events) if camera == 'wide' else None
         result = pipeline.infer(sample, detector)
-        if input_path:
-          packet = {
-            'schema': SCHEMA,
-            'model': MODEL,
-            'session': link.get('session'),
-            'available': True,
-            'camera': camera,
-            'source_ns': sample.source_ns,
-            'frame': sample.frame,
-            'entries': result['measurements'],
-          }
-          atomic(STATUS.parent / 'outbound.json', dumps(packet))
-        # The wide result has already been sent. A late/missing second image
-        # cannot authorize, cancel or delay the longitudinal measurement.
-        result = dual.finish(job, result)
+        outbound = STATUS.parent / 'outbound.json' if input_path else None
+        result = finish_frame(dual, job, sample, result, link.get('session'), outbound)
         status.info['road_state'] = dual.reason
         status.update('observing', result)
       except Hold as exc:

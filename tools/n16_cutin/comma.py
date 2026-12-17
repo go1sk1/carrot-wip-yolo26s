@@ -14,7 +14,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .wire import SCHEMA, N16, MAX_RESULT, MAX_SNAPSHOT, Receipt, atomic, dumps, mac, read_key, verify, source_clock_ns
+from .wire import SCHEMA, N16, MAX_RESULT, MAX_SNAPSHOT, Receipt, atomic, dumps, mac, paired, read_key, verify, source_clock_ns
 
 ROOT = Path('/data/n16-cutin')
 OBSERVATION = Path('/dev/shm/n16-cutin-observations.json')
@@ -83,6 +83,9 @@ class Relay:
         raise ValueError('Camera setting requires the current parked session')
       atomic(self.control_path.with_name('dual-camera'), b'1' if dual else b'0')
       self.dual_camera = dual
+      self.receipt.pairs.clear()
+      self.enable_floor = self.clock_ns()
+      self.target.unlink(missing_ok=True)
       self.snapshot = None
       self.snapshot_seq += 1
     elif 'enabled' in value:
@@ -127,6 +130,7 @@ class Relay:
         raise ValueError('Repeated request')
       self.last_request = request_id
       self.dual_capable = value.get('dual_capable') is True
+      peer = self.dual_capable and value.get('pair_entry') is True and value.get('session') == self.session
       setting = value.get('settings')
       if setting is not None and not isinstance(setting, dict):
         raise ValueError('Invalid setting container')
@@ -135,6 +139,11 @@ class Relay:
           self.configure(setting)
         except (OSError, ValueError, TypeError):
           self.settings_ack = {'id': setting.get('id'), 'ok': False, 'error': '정차 상태와 연결 설정을 확인해 주세요'}
+      parked = bool(self.parked())
+      enabled = self.enabled()
+      can_pair = peer and self.dual and enabled and not parked
+      if not can_pair:
+        self.receipt.pairs.clear()
       result = value.get('result')
       if result is not None and self.last_result != dumps(result):
         stamp = result.get('source_ns') if isinstance(result, dict) else None
@@ -148,7 +157,6 @@ class Relay:
         }
         try:
           accepted = self.receipt.accept(result)
-          enabled = self.enabled()
           admitted = accepted is not None and enabled and accepted['source_ns'] > self.enable_floor
           if not admitted:
             self.target.unlink(missing_ok=True)
@@ -180,10 +188,15 @@ class Relay:
       if unchanged:
         packet = None
       if packet and packet.get('n16_ready') is True and packet.get('preview_only') is not True:
-        # Only the existing wide path may supply longitudinal measurements.
+        # A wide capture remains independently usable if its peer drops out.
         camera = packet.get('cameras', {}).get('wide')
         if camera:
           self.receipt.issue(camera['frame'], camera.get('capture_ns', round(camera['capture_time'] * 1e9)), 'wide')
+      if (can_pair and packet and packet.get('n16_ready') is True and packet.get('dual_camera') is True
+          and packet.get('preview_only') is False):
+        cams = packet.get('cameras', {})
+        if paired(cams.get('wide'), cams.get('road')):
+          packet = dict(packet, pair_entry=True)
       application = dict(self.application)
       if type(application.get('sampled_ns')) is int and type(application.get('age_ms')) in (int, float):
         application['age_ms'] += max(0, now - application['sampled_ns']) * 1e-6
@@ -197,10 +210,11 @@ class Relay:
         'camera_polled': poll,
         'camera_unchanged': unchanged,
         'snapshot_seq': self.snapshot_seq,
-        'control_enabled': self.enabled(),
+        'control_enabled': enabled,
         'strength_limits': True,
         'dual_camera': self.dual_camera,
-        'parked': bool(self.parked()),
+        'pair_entry_supported': peer,
+        'parked': parked,
         'settings_ack': self.settings_ack,
         'strength': int(self.control_path.with_name('strength').read_bytes()) if self.control_path and self.control_path.with_name('strength').is_file() else 0,
         'hardware': self.metrics,
@@ -212,10 +226,13 @@ class Relay:
         # Secondary video must never displace a valid primary in a large snapshot.
         wide = packet.get('cameras', {}).get('wide')
         if wide:
-          reply['snapshot'] = dict(packet, cameras={'wide': wide})
+          reply['snapshot'] = dict(packet, cameras={'wide': wide}, pair_entry=False)
           body = dumps(reply)
       if len(body) > MAX_SNAPSHOT:
         raise ValueError('Camera packet exceeds budget')
+      sent = reply['snapshot']
+      if can_pair and sent and sent.get('pair_entry') is True:
+        self.receipt.issue_pair(sent['cameras']['wide'], sent['cameras']['road'])
       return body, mac(self.key, body)
 
 
