@@ -12,6 +12,8 @@ from openpilot.selfdrive.modeld.jetlink.prepare import WarpPreparation
 from openpilot.selfdrive.modeld.jetlink.contracts import model_name, parse_outputs
 from openpilot.selfdrive.modeld.jetlink.inputs import fill_inputs
 from openpilot.selfdrive.modeld.model_join import may_join
+from openpilot.selfdrive.navigation.noo import nav_inputs
+from jetlink import output_projection
 
 MODEL_STATUS = Path('/dev/shm/carrot-jetlink-model.json')
 
@@ -181,6 +183,7 @@ class JoiningModel:
     self.next_join = 0.
     self.next_status = 0.
     self.ready = False
+    self.link_reconnecting = False
     self.reset = True
     self.error = ''
     self.small_runs = 0
@@ -192,7 +195,9 @@ class JoiningModel:
     self.join_allowed = may_join(now, {k: sm[k] for k in ('carState', 'selfdriveState', 'carControl')},
                                 {k: sm.valid[k] and sm.alive[k] for k in ('carState', 'selfdriveState', 'carControl')}, sm.recv_time)
     if now >= self.next_status:
-      self.ready = state().get('state') == 'ready'
+      link_state = state().get('state')
+      self.ready = link_state == 'ready'
+      self.link_reconnecting = link_state in ('connecting', 'loading', 'retrying')
       record = {'active': self.active, 'ready': self.ready, 'model': model_name(self.spec), 'sha256': self.spec.sha256,
                 'nav_model': bool(getattr(self.client, 'jetson', False)) and 'nav_map' in self.spec.input_shapes,
                 'error': self.error, 'updated': now, 'warp_preparing': self.preparation is not None,
@@ -203,6 +208,10 @@ class JoiningModel:
       tmp.write_text(json.dumps(record))
       os.replace(tmp, MODEL_STATUS)
       self.next_status = now + 1
+
+  def overlap_navigation(self):
+    return (self.active and getattr(self.client, 'jetson', False) is True and
+            self.spec.sha256 == output_projection.MODEL_SHA256 and os.getenv('JETLINK_CPU_OVERLAP', '1') != '0')
 
   def set_nav_metadata(self, value):
     self.nav_metadata = value
@@ -219,9 +228,13 @@ class JoiningModel:
       if name.endswith('_q'):
         tensor._buffer().copyin(memoryview(bytearray(tensor.numel() * tensor.dtype.itemsize)))
 
-  def run(self, bufs, transforms, inputs, prepare_only):
+  def run(self, bufs, transforms, inputs, prepare_only, *, navigation=None, poll_camera=None):
     from openpilot.common.swaglog import cloudlog
-    if self.preparation is not None and not self.ready:
+    # A USB re-enumeration must not keep discarding a device-local compile.
+    # No client, model state or image is used by this worker. A confirmed
+    # detach or stale daemon still cancels it. Installation and the client
+    # connection below always require a ready peer and current join permission.
+    if self.preparation is not None and not self.ready and not self.link_reconnecting:
       self.preparation.close()
       self.preparation = None
     if self.warp is None and self.small_runs >= 3 and self.ready and self.join_allowed and time.monotonic() >= self.next_join:
@@ -255,7 +268,13 @@ class JoiningModel:
           self.client = self.connection.future.result()
           self.connection = None
           self.spec = self.client.spec
-          self.packed = np.zeros(self.spec.packed_nelem, np.float32)
+          # The stateful N16 context has no feedback stored in this slot.
+          # Pack directly during the warp, after this connection owns it.
+          shared = getattr(self.client, 'shared', None)
+          if shared is not None and output_projection.eligible(self.spec):
+            self.packed = shared.packed
+          else:
+            self.packed = np.zeros(self.spec.packed_nelem, np.float32)
           self.views = {name: a.reshape(shape) for (name, shape), a in zip(
             self.spec.packed_shapes.items(), np.split(self.packed, np.cumsum(self.spec.packed_sizes[:-1])), strict=True)}
           self.prev_desire[:] = 0
@@ -270,16 +289,27 @@ class JoiningModel:
         started = time.monotonic()
         # Same-frame CPU context only; Warp drains this submission even if
         # preparation fails, before the existing local-model fallback runs.
-        prepare = lambda: fill_inputs(self.views, inputs, self.prev_desire)
-        if os.getenv('JETLINK_CPU_OVERLAP', '1') == '0':
+        output_buffer = self.client.image_buffer()
+
+        def prepare():
+          if navigation is not None:
+            source, sm, speed = navigation
+            inputs.update(nav_inputs(source, self, sm, speed))
+          fill_inputs(self.views, inputs, self.prev_desire)
+
+        overlap = os.getenv('JETLINK_CPU_OVERLAP', '1') != '0'
+        if not overlap:
           prepare()
-          prepare = None
-        images = self.warp(bufs, transforms, prepare=prepare,
-                           output_buffer=self.client.image_buffer())
+        images = self.warp(bufs, transforms, prepare=prepare if overlap else None, output_buffer=output_buffer)
         warped = time.monotonic()
-        map_options = {'nav_metadata': getattr(self, 'nav_metadata', None)} if getattr(self.client, 'deferred_nav', False) else {}
-        result = self.client.infer(images, self.packed, self.frame, self.reset, source_sof=self.source_sof, **map_options)
+        options = {'nav_metadata': getattr(self, 'nav_metadata', None)} if getattr(self.client, 'deferred_nav', False) else {}
+        if poll_camera is not None:
+          options['after_send'] = poll_camera
+        result = self.client.infer(images, self.packed, self.frame, self.reset, source_sof=self.source_sof, **options)
         replied = time.monotonic()
+        if poll_camera is not None:
+          # If nothing was ready at dispatch, try once before postprocessing.
+          poll_camera()
         self.reset = False
         if 'prev_feat' in self.views:
           self.views['prev_feat'][:] = result[self.spec.output_slices['hidden_state']]

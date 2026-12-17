@@ -1,11 +1,12 @@
 """Offline same-frame preparation order, exact bytes and failure drain."""
+from concurrent.futures import Future
 import sys
 from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
 
-from openpilot.selfdrive.modeld.jetlink import model
+from openpilot.selfdrive.modeld.jetlink import contracts, model, shared_input
 from openpilot.selfdrive.modeld.jetlink.inputs import fill_inputs
 from test_nav_rl import buffers, frame_inputs
 from test_nav_rl import SPEC
@@ -169,3 +170,181 @@ def test_same_submission_copyout_uses_reserved_buffer_and_keeps_fence(monkeypatc
     assert warp(bufs, transforms, prepare=prepare, output_buffer=target) is target
   assert calls == ['submit', 'prepare', 'read']
   assert target.tobytes() == np.arange(16, dtype=np.uint8).tobytes()
+
+
+@pytest.mark.parametrize('overlap', [False, True])
+def test_n16_join_packs_owned_slot_and_polls_this_frames_map_once(monkeypatch, overlap):
+  monkeypatch.setenv('JETLINK_CPU_OVERLAP', str(int(overlap)))
+  m = joining_model(monkeypatch)
+  calls = []
+  m.warp, bufs, transforms = fake_warp(monkeypatch, calls)
+  packed, _ = buffers()
+  packed.fill(np.nan)
+  observed = []
+  def borrow():
+    calls.append('own')
+    return None
+
+  def infer(image, actual, frame, reset, source_sof):
+    assert actual is packed
+    observed.append(actual.copy())
+    calls.append('usb')
+    return np.zeros(SPEC.output_nelem, np.float32)
+
+  m.connection = NS(future=Future())
+  m.connection.future.set_result(NS(spec=SPEC, jetson=True, shared=NS(packed=packed), image_buffer=borrow, infer=infer,
+                                    timings=(0, 0, 0), close=lambda: pytest.fail('unexpected fallback')))
+  assert not m.overlap_navigation()
+  first = frame_inputs()
+  assert m.run(bufs, transforms, first, False) == 'external'
+  assert m.overlap_navigation() == overlap
+  expected, views = buffers()
+  prev = np.zeros(8, np.float32)
+  fill_inputs(views, first, prev)
+  assert observed[0].tobytes() == expected.tobytes()
+  sm = object()
+  for present in (True, False, True):
+    inputs = frame_inputs()
+    packet = {k:inputs.pop(k) for k in ('nav_map', 'navigation')}
+    packet['nav_map'][0, 0] = 221
+    def read_map(runner, messages, speed, result=packet if present else None):
+      assert runner is m and messages is sm and speed == 10.
+      calls.append('map')
+      return result or {}
+
+    calls.clear()
+    nav = None
+    if m.overlap_navigation():
+      nav = NS(update=read_map), sm, 10.
+    else:
+      inputs.update(read_map(m, sm, 10.))
+    assert m.run(bufs, transforms, inputs, False, navigation=nav) == 'external'
+    assert calls == (['own','submit','map','read','usb'] if overlap else ['map','own','submit','read','usb'])
+    fill_inputs(views, inputs, prev)
+    assert expected.tobytes() == observed[-1].tobytes()
+    assert ('nav_map' in inputs) == present
+    assert observed[-1][12] == (221 if present else 0)
+
+
+def test_map_failure_drains_warp_before_fault_without_sending(monkeypatch, tmp_path):
+  monkeypatch.setenv('JETLINK_CPU_OVERLAP', '1')
+  m = joining_model(monkeypatch)
+  m.active = True
+  m.spec = SPEC
+  m.packed, m.views = buffers()
+  calls = []
+  m.warp, bufs, transforms = fake_warp(monkeypatch, calls)
+  def lookup(*args):
+    calls.append('map')
+    raise ValueError('invalid navigation context')
+
+  m.client = NS(spec=SPEC, jetson=True, image_buffer=lambda: None, close=lambda: calls.append('closed'),
+                infer=lambda *a, **kw: pytest.fail('invalid context submitted'))
+  m.small.reset = lambda: calls.append('reset')
+  monkeypatch.setattr(model, 'FAULT', tmp_path/'failure')
+  assert m.run(bufs, transforms, frame_inputs(), False, navigation=(NS(update=lookup), object(), 1.)) == 'local'
+  assert calls == ['submit','map','read','closed','reset']
+  assert (tmp_path/'failure').exists() and not m.active
+
+
+def test_shared_input_only_skips_copy_for_exact_slot(monkeypatch):
+  writer = shared_input.Writer(bytearray(shared_input.size_for(SPEC)), SPEC, b'a'*16)
+  writer.busy = False
+  data = np.arange(SPEC.packed_nelem, dtype=np.float32)
+  real_copy = np.copyto
+  copies = []
+  monkeypatch.setattr(np, 'copyto', lambda a, b: (copies.append(b is data), real_copy(a, b))[1])
+  for i, source in enumerate((data, writer.packed, data)):
+    image = writer.begin()
+    writer.token(image, source, i, 0, 0)
+    assert writer.packed.tobytes() == data.tobytes()
+    with pytest.raises(ConnectionError):
+      writer.begin()
+    writer.complete()
+  assert copies == [True, True]
+
+
+def test_only_badge_text_is_cached(monkeypatch):
+  from openpilot.common import big_model_catalog as catalog
+  read = catalog.model_spec
+  calls = []
+  def count(name):
+    calls.append(name)
+    return read(name)
+
+  monkeypatch.setattr(catalog, 'model_spec', count)
+  contracts._display_name.cache_clear()
+  try:
+    initial = contracts.model_name(SPEC)
+    assert calls and initial.startswith('N16')
+    calls.clear()
+    assert contracts.model_name(SPEC) == initial
+    assert not calls
+    assert contracts.model_name(model.SPEC) != initial
+    assert calls
+  finally:
+    contracts._display_name.cache_clear()
+
+
+def test_camera_poll_between_dispatch_and_reply_keeps_one_deadline(monkeypatch):
+  from openpilot.selfdrive.modeld.jetlink import link
+  calls = []
+  client = object.__new__(link.Client)
+  client.spec, client.timeout = SPEC, .15
+  client.shared, client.deferred_nav, client.project_output = None, False, False
+  client.sock = NS(settimeout=lambda t: None)
+  def receive(sock, deadline):
+    calls.append(('reply', deadline))
+    return link.REPLY.pack(7, 0, 0, 0) + bytes(SPEC.output_nbytes)
+
+  client.reader = NS(receive=receive)
+  monkeypatch.setattr(link, 'send_parts', lambda *args, deadline: calls.append(('send', deadline)))
+  client.infer(np.zeros(SPEC.warped_shape, np.uint8), buffers()[0], 7, after_send=lambda: calls.append(('poll', 0)))
+  assert [c[0] for c in calls] == ['send', 'poll', 'reply']
+  assert calls[0][1] == calls[2][1]
+
+
+@pytest.mark.parametrize('disconnected', [False, True])
+def test_inflight_poll_precedes_reply_and_cannot_skip_fault(monkeypatch, tmp_path, disconnected):
+  m = joining_model(monkeypatch)
+  m.active = True
+  m.spec = SPEC
+  m.packed, m.views = buffers()
+  calls = []
+  m.warp, bufs, transforms = fake_warp(monkeypatch, calls)
+  def infer(image, actual, frame, reset, source_sof, *, after_send):
+    calls.append('dispatch')
+    after_send()
+    if disconnected:
+      raise TimeoutError('no reply')
+    calls.append('reply')
+    return np.zeros(SPEC.output_nelem, np.float32)
+
+  m.client = NS(image_buffer=lambda: None, infer=infer, timings=(0, 0, 0), close=lambda: calls.append('closed'))
+  m.small.reset = lambda: calls.append('reset')
+  monkeypatch.setattr(model, 'FAULT', tmp_path/'fault')
+  result = m.run(bufs, transforms, frame_inputs(), False, poll_camera=lambda: calls.append('poll'))
+  assert calls[:4] == ['submit', 'read', 'dispatch', 'poll']
+  if disconnected:
+    assert calls[4:] == ['closed', 'reset']
+    assert not m.active and result == 'local' and model.FAULT.exists()
+  else:
+    assert calls[4:] == ['reply', 'poll']
+    assert m.active and result == 'external' and not model.FAULT.exists()
+
+
+@pytest.mark.parametrize('active,jetson,match,enabled,expected', [
+  (True, True, True, True, True),
+  (False, True, True, True, False),
+  (True, False, True, True, False),
+  (True, True, False, True, False),
+  (True, True, True, False, False),
+])
+def test_overlap_requires_live_n16_and_current_jetson(monkeypatch, active, jetson, match, enabled, expected):
+  m = joining_model(monkeypatch)
+  monkeypatch.setenv('JETLINK_CPU_OVERLAP', str(int(enabled)))
+  m.active, m.client = active, NS(jetson=jetson)
+  m.spec = SPEC if match else NS(sha256='different-model')
+  assert m.overlap_navigation() is expected
+  m.client = None
+  assert not m.overlap_navigation()

@@ -193,3 +193,72 @@ def test_small_physical_writes_preserve_framed_bytes_and_bounded_ownership(fault
       assert lib.queued_byte(i,offset)==expected[i*8192+offset]
     assert lib.queued_byte(i,8192)==-1
   lib.set_mode(0); writer.close()
+
+
+@pytest.mark.parametrize('quantum', [8192, 32768])
+def test_prepared_requests_match_framing_and_keep_current_inputs(tmp_path, quantum):
+  from jetlink import protocol as p, request_chunks as chunks
+  with (tmp_path / 'frames').open('w+b') as f:
+    writer = Writer(f.fileno(), library(), regular=True, deferred=True, quantum=quantum)
+    expected = bytearray()
+    try:
+      for seq, size in enumerate((32721, 65536, 458996, 458996, 655608, 1048576), 11):
+        source = bytearray((i + seq) % 251 for i in range(size))
+        parts = (source[:8], memoryview(source)[8:393224], source[393224:])
+        ref = chunks.packets(p.Msg.INFER_REQ, seq, parts)
+        batch = writer.prepare(p.Msg.INFER_REQ, seq, parts, 0)
+        source[:] = b'X' * size
+        assert batch.sizes == tuple(map(len, ref))
+        assert batch.data == b''.join(ref)
+        writer.send(batch, .5)
+        expected.extend(batch.data)
+    finally:
+      writer.close()
+    f.seek(0)
+    assert f.read() == expected
+
+
+def test_prepared_ffs_request_keeps_one_watchdog_and_late_error(fault_library):
+  from types import SimpleNamespace as NS
+  from jetlink import protocol as p, request_chunks as chunks
+  from jetlink.transport.base import LinkError, StreamTransport
+  from jetlink.transport.ffs import FfsTransport
+  lib = fault_library
+  lib.configure(3)
+  writer = Writer(1, lib, deferred=True, quantum=8192)
+  tx = object.__new__(FfsTransport)
+  StreamTransport.__init__(tx)
+  tx.request_chunks_enabled, tx._request_writer = True, writer
+  calls = []
+  tx._write_guard = NS(arm=lambda budget: calls.append(budget) or True, disarm=lambda: calls.append('done') or True)
+  sample = bytes(range(256)) * 1793
+  try:
+    tx.send(p.Msg.INFER_REQ, 8, (sample,), timeout=.15)
+    wire = b''.join(chunks.packets(p.Msg.INFER_REQ, 8, (sample,)))
+    assert 0 < calls[0] <= .15 and calls[1:] == ['done']
+    assert lib.queued_count() == len(wire) // 8192
+    for i in range(lib.queued_count()):
+      for at in (0, 31, 46, 48, 8191):
+        assert lib.queued_byte(i, at) == wire[i * 8192 + at]
+    lib.set_mode(6)
+    with pytest.raises(LinkError, match='completion failed'):
+      tx.send(p.Msg.INFER_REQ, 9, (sample,), timeout=.15)
+    assert len(calls) == 2
+  finally:
+    lib.set_mode(0)
+    writer.close()
+
+
+def test_crc_feature_check_and_known_answer_fallback():
+  import zlib
+  from types import SimpleNamespace as NS
+  from jetlink.transport.request_writer import _checksum
+  lib = NS(jetlink_has_crc32=lambda: False)
+  assert _checksum(lib) is zlib.crc32
+  lib.jetlink_has_crc32 = lambda: True
+  lib.jetlink_crc32 = lambda data, n: 0
+  assert _checksum(lib) is zlib.crc32
+  lib.jetlink_crc32 = lambda data, n: zlib.crc32(data[:n])
+  crc = _checksum(lib)
+  assert crc is not zlib.crc32
+  assert crc(bytes(range(256)) * 1900) == zlib.crc32(bytes(range(256)) * 1900)

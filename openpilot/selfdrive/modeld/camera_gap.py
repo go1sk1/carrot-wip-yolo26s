@@ -11,9 +11,9 @@ class CameraGapTrace:
     self.previous = None
     self.next_emit = 0.
 
-  def receive(self, main, extra):
+  def receive(self, main, extra, *, reserved=None):
     self.received = []
-    return receive_camera_pair(main, extra, trace=self.received)
+    return receive_camera_pair(main, extra, trace=self.received, reserved=reserved)
 
   def record(self, frame_id, dropped, backend, **timings):
     current = {'frame_id': frame_id, 'backend': backend, 'received': self.received,

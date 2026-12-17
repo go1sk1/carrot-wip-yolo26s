@@ -28,7 +28,7 @@ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.compile_modeld import make_input_queues, WARP_INPUTS, POLICY_INPUTS
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.common.file_chunker import open_file_chunked
-from openpilot.selfdrive.modeld.camera_sync import FrameMeta
+from openpilot.selfdrive.modeld.camera_sync import FrameMeta, MainLookahead
 from openpilot.selfdrive.modeld.camera_gap import CameraGapTrace
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.navigation.map_client import MapInput
@@ -438,6 +438,11 @@ def main(demo=False):
   lat_delay_dynamic = lat_smooth_seconds
   diagnostics = RuntimeDiagnostics('modeld', cloudlog.event)
   camera_gap = CameraGapTrace(cloudlog.event)
+  # Only the Jetlink wrapper with two real streams can reserve a successor.
+  remote = model if hasattr(model, 'overlap_navigation') else None
+  lookahead = MainLookahead(vipc_client_main) if (remote is not None and use_extra_client and
+                                                 os.getenv('JETLINK_CAMERA_LOOKAHEAD', '1') != '0') else None
+  previous_main = None
   while True:
     loop_start, cpu_start = time.monotonic(), time.thread_time()
     frame += 1
@@ -455,11 +460,14 @@ def main(demo=False):
         params.put_bool_nonblocking("UsbGpuHardwareSeen", True)
       params.put_bool_nonblocking("UsbGpuCompiled", usbgpu_compiled_path() is not None)
 
-    frames = camera_gap.receive(vipc_client_main, vipc_client_extra if use_extra_client else None)
+    reserved = lookahead.take(previous_main if model is remote and remote.active else None) if lookahead is not None else None
+    frames = camera_gap.receive(vipc_client_main, vipc_client_extra if use_extra_client else None, reserved=reserved)
+    reserved = None
     if frames is None:
       cloudlog.debug("camera pair unavailable or out of sync")
       continue
     buf_main, meta_main, buf_extra, meta_extra = frames
+    previous_main = meta_main
 
     camera_ready = time.monotonic()
     sm.update(0)
@@ -517,14 +525,21 @@ def main(demo=False):
       'action_t': np.array([lat_action_t, long_action_t], dtype=np.float32),
     }
 
-    inputs.update(nav_inputs(nav_input, model, sm, v_ego))
+    overlap_nav = model is remote and remote is not None and remote.overlap_navigation()
+    if not overlap_nav:
+      inputs.update(nav_inputs(nav_input, model, sm, v_ego))
 
     inference_started = time.monotonic()
     mt1 = time.perf_counter()
     camera_age_at_run_ms = (inference_started - meta_main.timestamp_eof * 1e-9) * 1000
     inference_cpu_start = time.thread_time()
     try:
-      model_output = model.run(bufs, transforms, inputs, prepare_only)
+      if overlap_nav:
+        # Never wait for a second frame. Only poll late N16 calls, keeping both original deadlines.
+        poll = lookahead.poll if lookahead is not None and camera_age_at_run_ms >= (DT_MDL * 1000) / 2 else None
+        model_output = remote.run(bufs, transforms, inputs, prepare_only, navigation=(nav_input, sm, v_ego), poll_camera=poll)
+      else:
+        model_output = model.run(bufs, transforms, inputs, prepare_only)
     except Exception as exc:
       if not params.get_bool("UsbGpuActive") or small_model is None:
         raise
@@ -715,6 +730,7 @@ def main(demo=False):
       context={'backend': inference_backend, 'usbgpu': inference_usbgpu, 'frame_id': meta_main.frame_id},
       camera_wait_ms=(camera_ready - loop_start) * 1000,
       camera_age_at_run_ms=camera_age_at_run_ms,
+      camera_lookahead=int(bool(camera_gap.received and camera_gap.received[0].get('lookahead'))),
       inference_ms=model_execution_time * 1000, inference_thread_cpu_ms=inference_cpu_ms,
       postprocess_ms=(time.perf_counter() - mt2) * 1000,
       loop_ms=(time.monotonic() - loop_start) * 1000, thread_cpu_ms=(time.thread_time() - cpu_start) * 1000,

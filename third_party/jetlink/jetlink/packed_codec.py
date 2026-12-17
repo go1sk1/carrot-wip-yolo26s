@@ -4,6 +4,8 @@ import numpy as np
 CAPABILITY = 'carrot_nav_u8_v1'
 FLAG = 1 << 3
 MAP_PIXELS = 256 * 256
+_ZERO_MAP = bytes(MAP_PIXELS)
+_MAX_PIXEL_BITS = np.float32(255).view(np.uint32)
 
 
 def _layout(spec):
@@ -23,8 +25,14 @@ def encode(packed, spec):
   if raw.nbytes != spec.packed_nbytes:
     raise ValueError('Invalid navigation context size')
   pixels = np.frombuffer(raw, np.float32, MAP_PIXELS, offset)
-  if not np.isfinite(pixels).all() or np.any(pixels < 0) or np.any(pixels > 255):
+  # Nonnegative binary32 values are ordered by their unsigned bits. A single
+  # maximum rejects NaNs, infinity, negatives (including -0) and values >255.
+  # Exactly zero also proves every bit of every pixel in this frame is zero.
+  upper = pixels.view(np.uint32).max()
+  if upper > _MAX_PIXEL_BITS:
     return raw, False
+  if upper == 0:
+    return b''.join((raw[:offset], _ZERO_MAP, raw[offset + MAP_PIXELS * 4:])), True
   compact = pixels.astype(np.uint8)
   # Preserve every bit, including negative zero; fractional/non-canonical
   # inputs use the original float32 packet. No quantization or model change.
