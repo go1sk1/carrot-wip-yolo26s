@@ -42,6 +42,28 @@ class Receiver:
     self.reconnects = 0
     self.last_comma_ns = 0
     self.discard_through_ns = 0
+    self.last_video_ns = 0
+    self.video_at = None
+    self.video_frames = 0
+
+  def publish_video(self, packet, now_ns, arrival):
+    # One writer on the private receiver. The detector can be parked, waiting
+    # on a model or stopped. A camera never authorizes an observation.
+    cameras = packet.get('cameras')
+    frame = cameras.get('wide') if isinstance(cameras, dict) else None
+    if not isinstance(frame, dict) or (frame.get('width'), frame.get('height')) != (384, 240):
+      return
+    capture, index = frame.get('capture_ns'), frame.get('frame')
+    if (type(capture) is not int or not self.last_video_ns < capture <= now_ns or now_ns - capture >= 200_000_000
+        or type(index) is not int or index < 0 or not isinstance(frame.get('jpeg'), str) or not 0 < len(frame['jpeg']) <= 27308):
+      return
+    try:
+      atomic(self.root / 'video.json', dumps({'frame': frame, 'received': arrival, 'session': self.session, 'camera': 'wide'}))
+    except OSError:
+      return  # A display write must not break the existing authenticated input stream.
+    self.last_video_ns = capture
+    self.video_at = arrival
+    self.video_frames += 1
 
   def post(self, body):
     if self.connection is None:
@@ -116,6 +138,13 @@ class Receiver:
       self.root.joinpath('outbound.json').unlink(missing_ok=True)
       self.sent_result = None
       self.feedback.reset(value['session'])
+      self.video_at = None
+      self.last_video_ns = 0
+      self.video_frames = 0
+      try:
+        self.root.joinpath('video.json').unlink(missing_ok=True)
+      except OSError:
+        pass
       self.snapshot_seq = None
       self.discard_through_ns = 0
     elif result is not None:
@@ -130,6 +159,7 @@ class Receiver:
     if packet:
       packet['cutin_link'] = {'session': self.session, 'received': arrival, 'now_ns': value['now_ns']}
       atomic(self.root / 'input.packet', HEADER.pack(arrival) + dumps(packet))
+      self.publish_video(packet, value['now_ns'], arrival)
       self.received += 1
       self.state = 'receiving'
       self.snapshot_seq = value.get('snapshot_seq')
@@ -150,6 +180,8 @@ class Receiver:
       'roundtrip_ms': (arrival - started) * 1000,
       'session': self.session,
       'received': self.received,
+      'video_frames': self.video_frames,
+      'video_at': self.video_at,
       'reconnects': self.reconnects,
       'hardware': hardware,
       'application': value.get('application', {}),

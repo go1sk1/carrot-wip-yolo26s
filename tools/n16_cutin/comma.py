@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import shutil
 from pathlib import Path
@@ -207,6 +208,7 @@ def application_value(sm):
     and sm.logMonoTime['carOutput'] >= plan_ns
   )
   confirmed = control_fresh and output_fresh and selected
+  speed = float(sm['carState'].vEgo) * 3.6
   a.update(
     supported=True,
     age_ms=(now - sm.logMonoTime['longitudinalPlan']) * 1e-6,
@@ -220,6 +222,8 @@ def application_value(sm):
     vehicle={
       'fresh': sm.alive['carState'] and sm.valid['carState'],
       'age_ms': (now - sm.logMonoTime['carState']) * 1e-6,
+      'gear': str(sm['carState'].gearShifter),
+      'speed_kph': round(speed, 1) if math.isfinite(speed) else None,
       'steeringAngleDeg': float(sm['carState'].steeringAngleDeg),
       'aEgo': float(sm['carState'].aEgo),
     },

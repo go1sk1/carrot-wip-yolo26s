@@ -26,6 +26,24 @@ class Bridge:
       return {}
     return value
 
+  def input_diagnostics(self):
+    # The retired camera collector cannot describe the new USB stream.
+    link = self.link()
+    status = self.read('status.json')
+    age = time.monotonic() - status.get('updated', -10.)
+    stamp = link.get('video_at')
+    age_ms = (time.monotonic() - stamp) * 1000 if type(stamp) in (float, int) else None
+    samples = link.get('video_frames', 0)
+    return {
+      'schema': 1, 'samples': samples,
+      'camera_cadence': {'samples': samples, 'age_ms': age_ms},
+      'n16': {'connected': link.get('connected') is True, 'receiver': link.get('state'),
+              'packets': link.get('received'), 'reconnects': link.get('reconnects'),
+              'engine_ready': 0 <= age < 2 and status.get('engine_ready') is True,
+              'observer': status.get('state') if 0 <= age < 2 else 'stopped',
+              'counts': status.get('counts', {}) if 0 <= age < 2 else {}},
+    }
+
   def status(self):
     value = self.legacy.status()
     link = self.link()

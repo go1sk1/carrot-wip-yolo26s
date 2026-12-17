@@ -91,7 +91,7 @@ async def on_startup(app: web.Application) -> None:
   try:
     broker = RealtimeBroker(
       repo_flavor="c3",
-      include_optional=("navInstructionCarrot", "navRoute"),
+      include_optional=("navInstructionCarrot", "navRoute", "carControl"),
       exclude_services=(
         "controlsState", "longitudinalPlan",
         "liveCalibration", "modelV2", "roadCameraState", "deviceState",

@@ -74,22 +74,22 @@
     const set=(id,text)=>{const node=document.getElementById(id);if(node&&node.textContent!==text)node.textContent=text};
     const empty=document.getElementById('empty');
     if(empty&&!empty.hidden) {
-      set('emptyTitle',value.video_connected?'콤마 카메라 영상 대기':'콤마 연결 대기');
-      set('emptyDetail',value.video_connected?'주행을 시작해 영상이 들어오면 자동으로 표시합니다.':'두 기기가 연결되면 영상 상태를 자동으로 확인합니다.');
+      set('emptyTitle',value.comma_connected?'콤마 카메라 영상 대기':'콤마 연결 대기');
+      set('emptyDetail',value.comma_connected?'콤마에서 새 광각 영상을 받으면 자동으로 표시합니다.':'두 기기가 연결되면 영상 상태를 확인합니다.');
     }
     if (springbok()) {
-      const active = value.video_connected && modelState.external_active === true;
+      const active = value.comma_connected && modelState.external_active === true;
       set('entryScope','Springbok · openpilot 1.0');
       set('senseHint','YOLO 끼어들기 보조 미사용');
       set('vehicleProcessor','Springbok · 주행 모델 전용');
-      set('drivingModelStatus',(value.video_connected?'콤마 USB 연결됨':'콤마 USB 연결 대기')+' · '+(active?'Springbok 추론 중':'Springbok 추론 대기'));
+      set('drivingModelStatus',(value.comma_connected?'콤마 USB 연결됨':'콤마 USB 연결 대기')+' · '+(active?'Springbok 추론 중':'Springbok 추론 대기'));
       set('driverTurnStatus','당근파일럿 기본 조향 설정 사용');
       set('driverTurnHelp','Springbok은 내비게이션 경로 입력을 사용하지 않습니다.');
     } else {
       set('entryScope','YOLO26s 측면 끼어들기 감지 · 감속은 크루즈에서 작동');
       set('senseHint','차량 진입과 현재 차간거리·접근 속도로 판단');
       set('vehicleProcessor',value.engine_running?'YOLO26s 준비 완료 · 콤마 영상 자동 수신':'YOLO26s 준비 확인 중');
-      set('drivingModelStatus',(value.video_connected?'콤마 USB 연결됨':'콤마 USB 연결 대기')+' · '+(value.engine_running?'YOLO26s 준비 완료':'YOLO26s 준비 중'));
+      set('drivingModelStatus',(value.comma_connected?'콤마 USB 연결됨':'콤마 USB 연결 대기')+' · '+(value.engine_running?'YOLO26s 준비 완료':value.state==='waiting_for_parked'?'YOLO26s 정차 준비 대기':'YOLO26s 준비 중'));
       set('driverTurnStatus','N16 기본 판단 · 기본 조향 설정을 사용합니다');
       set('driverTurnHelp','이전 YOLO 조향 보정은 보관 상태입니다. 주행·회전 판단은 N16이 담당합니다.');
     }
@@ -143,7 +143,7 @@
     if (springbok()) {
       bar.dataset.phase = 'waiting';
       title.textContent = 'Springbok · openpilot 1.0';
-      detail.textContent = value.video_connected ? '콤마 USB 연결됨 · YOLO 미사용' : '콤마 USB 연결 대기';
+      detail.textContent = value.comma_connected ? '콤마 USB 연결됨 · YOLO 미사용' : '콤마 USB 연결 대기';
       side.textContent = '';
       lastGood = performance.now();
       return;
@@ -162,7 +162,9 @@
     const tracks = Array.isArray(value.tracks) ? value.tracks : [];
     const entering = tracks.filter(t => ['approach','entering','confirmed'].includes(t.state));
     side.textContent = [...new Set(entering.map(t => t.side))].map(s => s === 'left' ? '← 왼쪽 차량' : '오른쪽 차량 →').join(' · ');
-    const parts = [value.video_connected ? '콤마 연결' : '콤마 연결 대기'];
+    const parts = [value.comma_connected ? '콤마 연결' : '콤마 연결 대기'];
+    if (value.gear) parts.push(value.gear + '단' + (number(value.speed_kph) ? ' ' + value.speed_kph.toFixed(1) + ' km/h' : ''));
+    if (value.comma_connected) parts.push(value.video_connected ? '광각 영상 수신 중' : '광각 영상 대기');
     if (value.phase === 'running' || entering.length) {
       if (number(fps)) parts.push(fps.toFixed(1)+'회/초');
       if (number(value.elapsed_ms)) parts.push('감지 처리 '+value.elapsed_ms.toFixed(1)+'ms');

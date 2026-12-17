@@ -360,6 +360,69 @@ class ConsumerTest(unittest.TestCase):
     self.assertEqual(c.faults, 1)
 
 
+class PoweredStartupTest(unittest.TestCase):
+  def test_camera_precedes_detector_and_does_not_renew_a_frozen_image(self):
+    with tempfile.TemporaryDirectory() as name:
+      root = Path(name)
+      rx = Receiver(KEY, root=root)
+      rx.session = SESSION
+      image = {'width': 384, 'height': 240, 'capture_ns': 995000000, 'frame': 5, 'jpeg': '/9j/2Q=='}
+      packet = {'cameras': {'wide': image}, 'n16_ready': False}
+      rx.publish_video(packet, 1000000000, 10.)
+      video = json.loads((root / 'video.json').read_bytes())
+      self.assertEqual((video['session'], video['received'], video['frame']), (SESSION, 10., image))
+      for change in ({}, {'capture_ns': 999000000}, {'capture_ns': 1300000001}, {'capture_ns': 1290000000, 'width': 1}):
+        rx.publish_video({'cameras': {'wide': dict(image, **change)}}, 1300000000, 10.3)
+      self.assertEqual(rx.video_frames, 1)
+      self.assertEqual(rx.video_at, 10.)
+      self.assertFalse((root / 'outbound.json').exists())
+      with patch('tools.n16_cutin.transport.atomic', side_effect=OSError):
+        rx.publish_video({'cameras': {'wide': dict(image, capture_ns=1290000000)}}, 1300000000, 10.3)
+      self.assertEqual(rx.video_frames, 1)
+
+  def test_viewer_separates_gear_video_usb_and_engine(self):
+    link = {'connected': True, 'updated': 10., 'video_at': 9.9, 'video_frames': 17,
+            'application': {'vehicle': {'gear': 'drive', 'fresh': True, 'speed_kph': 0.8, 'age_ms': 30.}}}
+    status = {'updated': 10., 'state': 'waiting_for_parked'}
+    with patch.object(viewer, 'read', side_effect={'link.json': link, 'status.json': status}.get), patch.object(time, 'monotonic', return_value=10.05):
+      view = viewer.summary()
+      self.assertTrue(view['comma_connected'] and view['video_connected'])
+      self.assertFalse(view['engine_running'] or view['control_applied'])
+      self.assertEqual((view['gear'], view['speed_kph'], view['phase']), ('D', 0.8, 'hold'))
+      link['video_at'] = 9.
+      link['application']['vehicle']['age_ms'] = 250.
+      view = viewer.summary()
+      self.assertTrue(view['comma_connected'])
+      self.assertFalse(view['video_connected'])
+      self.assertIsNone(view['gear'])
+      self.assertIsNone(view['speed_kph'])
+
+  def test_startup_requires_park_can_and_all_controls_inactive(self):
+    facts = {'carState': dict(gearShifter='park', standstill=True, canValid=True, canTimeout=False, gasPressed=False, vEgo=0.),
+             'selfdriveState': dict(enabled=False, active=False), 'carControl': dict(enabled=False, latActive=False, longActive=False)}
+    self.assertTrue(observe.stationary_startup(facts))
+    for event, values in facts.items():
+      for field, value in values.items():
+        for bad in (None, not value if type(value) is bool else 'drive' if isinstance(value, str) else 0.1):
+          changed = {**facts, event: {**values, field: bad}}
+          self.assertFalse(observe.stationary_startup(changed), (event, field))
+
+  def test_startup_requires_continuous_session_and_checks_during_load(self):
+    window = observe.StartupWindow(Path('input.packet'), None)
+    with patch.object(observe, 'parked_stamp', return_value=None), patch.object(observe, 'startup_session', return_value=SESSION) as get, \
+        patch.object(time, 'monotonic') as clock:
+      for clock.return_value in (0., 0.4, 0.8):
+        with self.assertRaises(observe.Hold):
+          window.check()
+      clock.return_value = 1.2
+      window.check()
+      clock.return_value = 3.5
+      window.check(loading=True)
+      for get.return_value in ('b' * 32, None, SESSION):
+        with self.assertRaises(observe.Hold):
+          window.check(loading=True)
+
+
 class HttpTest(unittest.TestCase):
   def test_feedback_counts_adjacent_confirmations_and_preserves_event_order(self):
     f = Feedback()

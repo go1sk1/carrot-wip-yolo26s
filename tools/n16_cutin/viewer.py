@@ -104,6 +104,9 @@ def secondary_allowed(link):
 def summary():
   observer, link = read('status.json'), read('link.json')
   engine_live, link_live = fresh(observer, 2.0), fresh(link, 2.0)
+  connected = link_live and link.get('connected') is True
+  video_at = link.get('video_at')
+  video_live = connected and type(video_at) in (float, int) and 0 <= time.monotonic() - video_at < 0.75
   current = observer.get('current') if fresh(observer, 0.25) and observer.get('state') in ('observing', 'preview_observing') else None
   source = int(current.get('source_ns', 0)) if current else 0
   application = link.get('application', {}) if link_live else {}
@@ -128,7 +131,16 @@ def summary():
   confirmed = [t for t in tracks if t['state'] == 'confirmed']
   approach = [t for t in tracks if t['state'] in ('approach', 'entering')]
   state = observer.get('state', 'stopped') if engine_live else 'stopped'
+  vehicle = application.get('vehicle') or {}
+  gear = None
+  speed = None
+  age = vehicle.get('age_ms')
+  if connected and type(age) in (float, int) and 0 <= age + (time.monotonic() - link['updated']) * 1000 + link.get('roundtrip_ms', 0) < 250:
+    if vehicle.get('fresh') is True:
+      gear = {'drive': 'D', 'park': 'P', 'neutral': 'N', 'reverse': 'R'}.get(vehicle.get('gear'))
+      speed = vehicle.get('speed_kph')
   reasons = {
+    'waiting_for_parked': '시동 직후 P단 정차 및 주행보조 해제 상태에서 감지기를 준비합니다.',
     'n16_timing': '주행 모델 처리 지연',
     'pose_unhealthy': '위치 입력 확인 중',
     'livePose_invalid': '위치 입력 확인 중',
@@ -152,7 +164,9 @@ def summary():
     phase, label = 'approach', '옆 차로 차량 접근'
   elif state == 'observing' and current:
     phase, label = 'running', 'YOLO26s 감지 중'
-  elif state in ('initializing', 'waiting_for_parked'):
+  elif state == 'waiting_for_parked':
+    phase, label = 'hold', 'YOLO26s 정차 준비 대기'
+  elif state == 'initializing':
     phase, label = 'warming', 'YOLO26s 준비 중'
   elif state in ('no_hud', 'hud_expired') and engine_live:
     phase, label = 'waiting', 'YOLO26s 준비 · 콤마 영상 대기'
@@ -169,7 +183,11 @@ def summary():
     'state': state,
     'reason': reasons.get(state, '영상과 주행 입력 확인 중'),
     'engine_running': engine_live and observer.get('engine_ready') is True,
-    'video_connected': link_live and link.get('connected') is True,
+    'comma_connected': connected,
+    'video_connected': video_live,
+    'video_frames': link.get('video_frames', 0) if connected else 0,
+    'gear': gear,
+    'speed_kph': speed,
     'frame': current.get('frame') if current else None,
     'tracks': tracks,
     'detections': current.get('detections', []) if current else [],
@@ -221,7 +239,8 @@ class AdaptedPreview:
       return
     if len(jpeg) > 20480:
       return
-    if self.original.video is None or self.original.video.get('source_frame_id') != frame['frame']:
+    if (self.original.video is None or self.original.video.get('session') != session
+        or self.original.video.get('source_frame_id') != frame['frame']):
       self.original.publish_video(
         {
           'session': session,
