@@ -5,10 +5,6 @@
   bar.dataset.phase = 'waiting';
   bar.setAttribute('role', 'status');
   bar.setAttribute('aria-live', 'polite');
-  const dot = document.createElement('span');
-  dot.className = 'n16c-dot';
-  dot.setAttribute('aria-hidden', 'true');
-  const text = document.createElement('div');
   const title = document.createElement('strong');
   title.className = 'n16c-title';
   title.textContent = 'YOLO26s 연결 확인 중';
@@ -16,12 +12,18 @@
   detail.className = 'n16c-detail';
   const side = document.createElement('span');
   side.className = 'n16c-side';
-  text.append(title, detail);
-  bar.append(dot, text, side);
-  const target = document.querySelector('main') || document.body;
-  const header = target.querySelector('header');
-  if (header) header.insertAdjacentElement('afterend', bar);
-  else target.prepend(bar);
+  bar.append(title, side, detail);
+
+  // The archived viewer restores the details preference before this deferred script runs.
+  // Keep one live region, even when the user gives both cameras the full width.
+  const details = document.getElementById('screenDetails');
+  const footerState = document.getElementById('state');
+  function placeStatus() {
+    if (details && !details.hidden) details.prepend(bar);
+    else if (footerState) footerState.after(bar);
+  }
+  placeStatus();
+  if (details) new MutationObserver(placeStatus).observe(details, {attributes:true, attributeFilter:['hidden']});
   let lastGood = 0, count = null, at = 0, fps = null;
   const number = value => typeof value === 'number' && Number.isFinite(value);
   window.n16PaintLanes=(ctx,frame,width,height)=>{

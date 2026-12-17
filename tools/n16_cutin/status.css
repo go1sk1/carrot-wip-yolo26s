@@ -1,12 +1,189 @@
-.n16c-bar{display:grid;grid-template-columns:14px 1fr auto;align-items:center;gap:12px;margin:10px 0 14px;padding:14px 16px;border:2px solid #4d6175;border-radius:12px;background:#122333;color:#f5f9ff;text-align:left;box-shadow:0 3px 14px #0004;font-family:system-ui,"Malgun Gothic",sans-serif}
-.n16c-dot{width:14px;height:14px;border-radius:50%;background:#9eb0c1}.n16c-title{display:block;font-size:clamp(17px,2.5vw,24px);font-weight:800;line-height:1.3}.n16c-detail{display:block;font-size:12px;line-height:1.5;color:#c5d1dd;margin-top:3px}.n16c-side{font-size:clamp(15px,2vw,20px);font-weight:800}
-.n16c-bar[data-phase="running"]{border-color:#4bd8ac;background:#102c29}.n16c-bar[data-phase="running"] .n16c-dot{background:#4bd8ac}
-.n16c-bar[data-phase="approach"]{border-color:#ffcc66;background:#342811}.n16c-bar[data-phase="approach"] .n16c-dot{background:#ffcc66}
-.n16c-bar[data-phase="confirmed"]{border-color:#ff934d;background:#432514}.n16c-bar[data-phase="confirmed"] .n16c-dot{background:#ff934d}
-.n16c-bar[data-phase="braking"]{border-color:#ff6373;background:#471e28}.n16c-bar[data-phase="braking"] .n16c-dot{background:#ff6373}
-.n16c-bar[data-phase="hold"]{border-color:#d9ab69}.n16c-bar[data-phase="stopped"]{opacity:.8}
-@media(max-width:480px){.n16c-bar{padding:11px 12px;gap:9px;grid-template-columns:12px 1fr}.n16c-side{grid-column:2}.n16c-dot{width:12px;height:12px}}
-#viewerShell #statusBar{display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto auto!important;height:auto!important;flex-shrink:0;gap:3px 12px!important;white-space:normal!important;overflow:visible!important;line-height:1.4;padding-bottom:max(3px,env(safe-area-inset-bottom))!important}
-#statusBar #hardware,#statusBar #commaHardware{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;overflow-wrap:anywhere;min-width:0;height:auto!important;min-height:1.4em}
-@media(max-width:480px){#statusBar{font-size:11px!important;gap:3px 8px!important}}
-@media(max-height:480px){.n16c-bar{margin:2px 0;padding:4px 8px;gap:8px;border-width:1px}.n16c-title{font-size:16px;line-height:1.2}.n16c-detail{display:none}.n16c-side{font-size:14px}.n16c-dot{width:10px;height:10px}}
+/* Override both the archived page and Android WebView grids. The page keeps
+   each 8:5 frame and its overlays aligned using object-fit:contain. */
+#viewerShell #screen {
+  grid-template-columns:clamp(142px,18vw,264px) repeat(2,minmax(0,1fr));
+  grid-template-rows:minmax(0,1fr);
+  gap:4px;
+}
+#viewerShell #screen.detailsHidden { grid-template-columns:repeat(2,minmax(0,1fr)) }
+#screen #screenDetails {
+  display:flex;
+  flex-direction:column;
+  gap:7px;
+  padding:7px;
+  min-height:0;
+  overflow:auto;
+  overflow-anchor:none;
+  overscroll-behavior:contain;
+}
+#screen #screenDetails > * { flex:none }
+#screen #screenDetails > span:empty { display:none }
+#screen #trackBadge { word-break:keep-all; overflow-wrap:anywhere }
+#screen #screenDetails #screenDetail { text-wrap:wrap; overflow-wrap:anywhere }
+#screen #empty, #screen #holdNotice { grid-column:2/-1; grid-row:1/-1; pointer-events:none }
+#screen.detailsHidden #empty, #screen.detailsHidden #holdNotice { grid-column:1/-1 }
+#screen #holdNotice { top:50%; bottom:auto; transform:translate(-50%,-50%) }
+#screen #empty {
+  place-self:center;
+  inset:auto;
+  max-width:100%;
+  background:#030609;
+  border-radius:8px;
+  word-break:keep-all;
+  overflow-wrap:anywhere;
+}
+
+.n16c-bar {
+  --accent:#9eb0c1;
+  --surface:#122333;
+  color:#f5f9ff;
+  font-variant-numeric:tabular-nums;
+  line-height:1.35;
+  overflow-wrap:anywhere;
+  word-break:keep-all;
+}
+.n16c-bar[data-phase="running"] { --accent:#4bd8ac; --surface:#102c29 }
+.n16c-bar[data-phase="approach"] { --accent:#ffcc66; --surface:#342811 }
+.n16c-bar[data-phase="confirmed"] { --accent:#ff934d; --surface:#432514 }
+.n16c-bar[data-phase="braking"] { --accent:#ff6373; --surface:#471e28 }
+.n16c-bar[data-phase="hold"] { --accent:#d9ab69 }
+#screenDetails .n16c-bar {
+  position:sticky;
+  top:0;
+  z-index:1;
+  background:var(--surface);
+  border:1px solid var(--accent);
+  border-radius:6px;
+  padding:6px 8px;
+  max-height:70%;
+  overflow:auto;
+}
+#screen #screenDetails .n16c-title {
+  display:block;
+  font-size:clamp(14px,1.45vw,19px);
+  color:inherit;
+  font-weight:800;
+}
+.n16c-title::before {
+  content:"";
+  display:inline-block;
+  background:var(--accent);
+  width:.55em;
+  height:.55em;
+  border-radius:50%;
+  margin:0 .4em .1em 0;
+}
+.n16c-side { color:var(--accent); font-weight:750; font-size:13px }
+.n16c-detail { color:#c5d1dd; font-size:12px; margin-top:3px; text-wrap:balance }
+#screen #screenDetails .n16c-bar span:empty { display:none }
+
+/* The application panel reserves the same rows for waiting and active data.
+   On wide displays, use its free horizontal space instead of stacking rows. */
+@media (min-width:601px) and (orientation:landscape) {
+  #viewerShell { gap:3px }
+  #viewerShell > #appliedPanel {
+    --signal-width:clamp(196px,24%,380px);
+    display:grid;
+    grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);
+    grid-template-rows:repeat(3,minmax(0,1fr)) 15px;
+    grid-template-areas:"state axes" "input axes" "totals response" "note note";
+    align-items:center;
+    column-gap:12px;
+    height:clamp(80px,15vh,108px);
+    min-height:0;
+    padding-block:4px;
+    line-height:1.35;
+  }
+  #viewerShell #appliedPanel > #appliedState { grid-area:state; height:auto }
+  #viewerShell #appliedInput { grid-area:input; height:auto }
+  #viewerShell #appliedTotals { grid-area:totals; height:auto }
+  #viewerShell #appliedResponse { grid-area:response; height:auto }
+  #viewerShell #appliedPanel small { grid-area:note; height:auto; white-space:nowrap; text-overflow:ellipsis }
+  #viewerShell #appliedPanel .appliedGrid {
+    grid-area:axes;
+    margin:0;
+    gap:6px;
+    grid-template-columns:minmax(0,1fr) minmax(0,2.5fr);
+  }
+  #viewerShell #appliedPanel .appliedGrid,
+  #viewerShell #appliedPanel .appliedGrid > div { min-height:0; height:100%; min-width:0 }
+  #signalPanel { top:3px; bottom:3px; grid-template-rows:16px minmax(0,1fr); gap:1px }
+  #signalBody { grid-template-columns:minmax(0,1fr) minmax(122px,1.35fr); gap:8px }
+  #signalBlank { white-space:normal; word-break:keep-all; text-align:center }
+  #signalInfo {
+    height:100%;
+    grid-template-columns:minmax(0,1fr) 48px;
+    grid-template-rows:repeat(3,minmax(0,1fr));
+    font-size:11px;
+  }
+  #signalInfo b, #signalInfo #signalState { font-size:12px }
+  #signalInfo #signalModel { grid-area:2/1/3/-1; font-size:11px }
+  #signalLamps { grid-area:1/2; height:16px }
+  #signalInfo #signalScore { text-align:right }
+}
+
+@media (min-width:601px) and (max-width:1100px) and (orientation:landscape) {
+  #viewerShell > #appliedPanel {
+    grid-template-columns:minmax(0,61fr) minmax(0,39fr);
+    grid-template-areas:"state axes" "input axes" "totals axes" "response axes" "note note";
+    grid-template-rows:repeat(4,minmax(0,1fr)) 13px;
+    height:84px;
+    font-size:11px;
+    line-height:1.25;
+  }
+  #viewerShell #appliedPanel .appliedGrid {
+    grid-template-columns:1fr;
+    grid-template-rows:16px minmax(0,1fr);
+    gap:0;
+  }
+  #viewerShell #appliedPanel .appliedGrid > div { white-space:pre-wrap }
+  #viewerShell #appliedInput, #viewerShell #appliedTotals { overflow-x:auto; text-overflow:clip }
+  #signalInfo b { font-size:11px }
+  #signalBlank { font-size:10px }
+}
+
+@media (max-width:600px) and (orientation:landscape) {
+  #viewerShell > #appliedPanel { height:84px; min-height:0; overflow:auto }
+  #viewerShell #screen { grid-template-columns:112px repeat(2,minmax(0,1fr)) }
+}
+
+#viewerShell #statusBar {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  grid-template-rows:auto auto;
+  height:auto;
+  min-height:0;
+  gap:2px 12px;
+  line-height:1.35;
+  padding:1px 3px max(2px,env(safe-area-inset-bottom));
+}
+#statusBar #hardware, #statusBar #commaHardware {
+  white-space:normal!important;
+  overflow-wrap:anywhere;
+  min-height:1.35em;
+}
+#statusBar .n16c-bar { display:inline; margin-inline-start:10px }
+#statusBar .n16c-detail { display:none }
+#statusBar .n16c-side { margin-inline-start:6px }
+
+@media (max-width:960px), (max-height:420px) {
+  #screen #screenDetails { padding:4px; gap:4px }
+  #screen #screenDetails #trackBadge { font-size:12px }
+  #screenDetails .n16c-bar { padding:4px 5px }
+  .n16c-detail { font-size:11px }
+  #screen #empty { gap:5px; padding:6px }
+  #screen #empty strong { font-size:17px }
+  #screen #empty span { font-size:13px }
+  #viewerShell #statusBar { font-size:11px; column-gap:8px }
+  #statusBar #hardware, #statusBar #commaHardware { font-size:11px }
+}
+
+/* On a tall browser window each camera gets a row next to the details. */
+@media (max-aspect-ratio:4/5) {
+  #viewerShell #screen {
+    grid-template-columns:clamp(112px,29vw,202px) minmax(0,1fr);
+    grid-template-rows:repeat(2,minmax(0,1fr));
+  }
+  #viewerShell #screen.detailsHidden { grid-template-columns:minmax(0,1fr) }
+  #screen #screenDetails { grid-row:1/-1 }
+}
