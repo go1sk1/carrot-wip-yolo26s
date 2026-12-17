@@ -68,7 +68,52 @@
   let sourceUpdate = null;
   let disks = {};
   const springbok = () => typeof modelState !== 'undefined' && modelState?.effective === 'springbock';
+  const dual = document.getElementById('dualCamera');
+  const dualState = document.getElementById('dualState');
+  let dualBusy = false, dualStatus = null, dualErrorUntil = 0;
+  function showCamera(value) {
+    if (!dual || dualBusy) return;
+    dualStatus = value;
+    const ready = value?.dual_supported === true && !springbok();
+    dual.disabled = !ready || !value.dual_editable || !value.dual_binding;
+    if (value?.dual_supported) dual.checked = value.dual_camera === true;
+    if (performance.now() < dualErrorUntil) return;
+    let note;
+    if (springbok()) note = 'Springbok에서는 YOLO를 사용하지 않습니다.';
+    else if (!value?.comma_connected) note = '콤마 연결 대기 중';
+    else if (!ready) note = '콤마 업데이트 후 사용할 수 있습니다.';
+    else {
+      note = dual.checked ? '켜짐 · 광각 + 일반 각 20fps' : '꺼짐 · 광각만 사용 (기본)';
+      if (!value.dual_editable) note += ' · 시동을 끈 뒤 변경 가능';
+    }
+    if (dualState.textContent !== note) dualState.textContent = note;
+  }
+  dual?.addEventListener('change', async () => {
+    if (dualBusy || dual.disabled || !dualStatus?.dual_editable) return;
+    const previous = dualStatus;
+    const body = {enabled:dual.checked,expected:previous.dual_camera,binding:previous.dual_binding};
+    dualBusy = dual.disabled = true;
+    dualState.textContent = '콤마에 저장 중…';
+    try {
+      const response = await fetch('/api/n16-cutin/dual-camera', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body),
+        signal:AbortSignal.timeout(5000)
+      });
+      const value = await response.json();
+      if (!response.ok || value.dual_camera !== body.enabled) throw Error(value.error || '저장 상태를 확인해 주세요.');
+      dualErrorUntil = 0;
+      dualStatus = value;
+    } catch (err) {
+      dual.checked = previous.dual_camera;
+      dualState.textContent = err.message || '저장 실패 · 콤마 연결을 확인해 주세요.';
+      dualErrorUntil = performance.now()+3200;
+    } finally {
+      dualBusy = false;
+      showCamera(dualStatus);
+    }
+  });
   function decorateControls(value) {
+    showCamera(value);
     if (!webConnected) {
       const original = document.getElementById('openCarrotWeb');
       if (original) {
@@ -188,7 +233,11 @@
     side.textContent = [...new Set(entering.map(t => t.side))].map(s => s === 'left' ? '← 왼쪽 차량' : '오른쪽 차량 →').join(' · ');
     const parts = [value.comma_connected ? '콤마 연결' : '콤마 연결 대기'];
     if (value.gear) parts.push(value.gear + '단' + (number(value.speed_kph) ? ' ' + value.speed_kph.toFixed(1) + ' km/h' : ''));
-    if (value.comma_connected) parts.push(value.video_connected ? '광각 영상 수신 중' : '광각 영상 대기');
+    if (value.comma_connected) {
+      const fallback = value.road_state === 'road_fault' ? '광각 수신 · 일반 감지 오류' : '광각 수신 · 일반 감지 대기';
+      const mode = value.dual_active ? '광각 + 일반 감지 중' : value.dual_camera ? fallback : '광각 영상 수신 중';
+      parts.push(value.video_connected ? mode : '광각 영상 대기');
+    }
     if (value.phase === 'running' || entering.length) {
       if (number(fps)) parts.push(fps.toFixed(1)+'회/초');
       if (number(value.elapsed_ms)) parts.push('감지 처리 '+value.elapsed_ms.toFixed(1)+'ms');
@@ -216,6 +265,7 @@
       render(await response.json());
     } catch {
       if (performance.now()-lastGood > 400) {
+        showCamera(null);
         bar.dataset.phase = 'stopped';
         title.textContent = springbok() ? 'Springbok 상태 확인 대기' : 'YOLO26s 상태 확인 대기';
         detail.textContent = '새 상태를 받으면 자동으로 갱신합니다';

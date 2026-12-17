@@ -53,6 +53,17 @@ class Relay:
     self.parked = parked
     self.enable_floor = 0
     self.settings_ack = {}
+    self.dual_capable = False
+    self.dual_camera = False
+    if self.control_path is not None:
+      try:
+        self.dual_camera = self.control_path.with_name('dual-camera').read_bytes() == b'1'
+      except OSError:
+        pass  # Missing or unreadable option is wide-only.
+
+  @property
+  def dual(self):
+    return self.dual_camera and self.dual_capable
 
   def enabled(self):
     return self.control_path is None or self.control_path.is_file() and self.control_path.read_bytes() == b'1'
@@ -60,12 +71,21 @@ class Relay:
   def configure(self, value):
     if self.control_path is None:
       raise ValueError('Control configuration unavailable')
-    if not isinstance(value, dict) or set(value) not in ({'id', 'enabled'}, {'id', 'strength'}):
+    if not isinstance(value, dict) or set(value) not in ({'id', 'enabled'}, {'id', 'strength'}, {'id', 'dual_camera', 'session', 'expected'}):
       raise ValueError('Invalid control setting')
     setting_id = value['id']
     if not isinstance(setting_id, str) or len(setting_id) != 32:
       raise ValueError('Invalid control setting identity')
-    if 'enabled' in value:
+    if 'dual_camera' in value:
+      dual = value['dual_camera']
+      if (type(dual) is not bool or not self.dual_capable or not self.parked() or
+          value['session'] != self.session or value['expected'] is not self.dual_camera):
+        raise ValueError('Camera setting requires the current parked session')
+      atomic(self.control_path.with_name('dual-camera'), b'1' if dual else b'0')
+      self.dual_camera = dual
+      self.snapshot = None
+      self.snapshot_seq += 1
+    elif 'enabled' in value:
       enabled = value['enabled']
       if type(enabled) is not bool or enabled and not self.parked():
         raise ValueError('Enable only while parked')
@@ -106,6 +126,7 @@ class Relay:
       if request_id == self.last_request:
         raise ValueError('Repeated request')
       self.last_request = request_id
+      self.dual_capable = value.get('dual_capable') is True
       setting = value.get('settings')
       if setting is not None and not isinstance(setting, dict):
         raise ValueError('Invalid setting container')
@@ -159,8 +180,10 @@ class Relay:
       if unchanged:
         packet = None
       if packet and packet.get('n16_ready') is True and packet.get('preview_only') is not True:
-        for name, camera in packet.get('cameras', {}).items():
-          self.receipt.issue(camera['frame'], camera.get('capture_ns', round(camera['capture_time'] * 1e9)), name)
+        # Only the existing wide path may supply longitudinal measurements.
+        camera = packet.get('cameras', {}).get('wide')
+        if camera:
+          self.receipt.issue(camera['frame'], camera.get('capture_ns', round(camera['capture_time'] * 1e9)), 'wide')
       application = dict(self.application)
       if type(application.get('sampled_ns')) is int and type(application.get('age_ms')) in (int, float):
         application['age_ms'] += max(0, now - application['sampled_ns']) * 1e-6
@@ -175,6 +198,7 @@ class Relay:
         'camera_unchanged': unchanged,
         'snapshot_seq': self.snapshot_seq,
         'control_enabled': self.enabled(),
+        'dual_camera': self.dual_camera,
         'parked': bool(self.parked()),
         'settings_ack': self.settings_ack,
         'strength': int(self.control_path.with_name('strength').read_bytes()) if self.control_path and self.control_path.with_name('strength').is_file() else 0,
@@ -183,6 +207,12 @@ class Relay:
         'receipt': dict(self.last_receipt, age_ms=(now - self.last_receipt['checked_ns']) * 1e-6) if self.last_receipt else {},
       }
       body = dumps(reply)
+      if len(body) > MAX_SNAPSHOT and packet and packet.get('dual_camera') is True:
+        # Secondary video must never displace a valid primary in a large snapshot.
+        wide = packet.get('cameras', {}).get('wide')
+        if wide:
+          reply['snapshot'] = dict(packet, cameras={'wide': wide})
+          body = dumps(reply)
       if len(body) > MAX_SNAPSHOT:
         raise ValueError('Camera packet exceeds budget')
       return body, mac(self.key, body)
@@ -312,6 +342,7 @@ def capture_loop(relay, stop):
   params = Params()
   sm = messaging.SubMaster(list(SERVICES), poll='modelV2', ignore_avg_freq=['liveCalibration'])
   camera = None
+  camera_dual = False
   cache = {}
   last_frame, last_phase = None, None
   try:
@@ -328,8 +359,14 @@ def capture_loop(relay, stop):
       if onroad or preview_only:
         if camera is not None and camera.process.poll() is not None:
           raise RuntimeError('Independent camera worker stopped')
+        requested = relay.dual
+        if camera is not None and requested != camera_dual:
+          camera.close()
+          camera = None
+          last_frame = None
         if camera is None:
-          camera = CameraPublisher(only_wide=True)
+          camera_dual = requested
+          camera = CameraPublisher(dual=True) if requested else CameraPublisher(only_wide=True)
         frames = camera.latest
         wide = frames.get('wide', {})
         frame_tag = (wide.get('frame'), wide.get('capture_ns'))
@@ -361,6 +398,7 @@ def capture_loop(relay, stop):
           'valid': dict(sm.valid),
           'mono': dict(sm.logMonoTime),
           'cameras': frames,
+          'dual_camera': camera_dual,
           'n16_ready': n16,
           'preview_only': preview_only,
         }

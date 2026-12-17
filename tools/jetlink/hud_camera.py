@@ -50,11 +50,30 @@ def preview_nv12(frame):
   return small_y.tobytes() + small_uv.tobytes()
 
 
+class PreviewPair:
+  """Publish a matching pair or release wide alone after a short, bounded wait."""
+  def __init__(self):
+    self.pending = {}
+
+  def push(self, frames, now):
+    self.pending.update(frames)
+    wide, road = (self.pending.get(k) for k in ('wide', 'road'))
+    if not wide:
+      return {}
+    if road and road['frame'] == wide['frame'] and abs(road['capture_ns'] - wide['capture_ns']) <= 8_000_000:
+      self.pending.clear()
+      return {'wide': wide, 'road': road}
+    if now - wide['time'] < .012:
+      return {}
+    self.pending.pop('wide')
+    return {'wide': wide}
+
+
 class CameraPublisher:
-  def __init__(self, only_wide=False):
+  def __init__(self, only_wide=False, *, dual=False):
     self.path = Path(f'/dev/shm/carrot-jetlink-cameras-{os.getpid()}.json')
     self.process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--publish', str(self.path),
-                                    *(['--wide'] if only_wide else [])],
+                                    *(['--dual'] if dual else ['--wide'] if only_wide else [])],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 
   @property
@@ -68,7 +87,7 @@ class CameraPublisher:
     return {}
 
   @staticmethod
-  def run(path, only_wide=False):
+  def run(path, only_wide=False, *, dual=False):
     from msgq.visionipc import VisionIpcClient, VisionStreamType
     from openpilot.common.display_scheduling import DisplayScheduler
     from openpilot.common.params import Params
@@ -77,11 +96,13 @@ class CameraPublisher:
     ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0)
     if os.getppid() == 1:
       return
-    scheduler = DisplayScheduler(3 if only_wide else 7, enabled=True, include_little=only_wide)
+    detector = only_wide or dual
+    pair = PreviewPair() if dual else None
+    scheduler = DisplayScheduler(3 if detector else 7, enabled=True, include_little=detector)
     params = Params()
     clients = {name: VisionIpcClient('camerad', stream, conflate=True) for name, stream in (
       ('road', VisionStreamType.VISION_STREAM_ROAD), ('wide', VisionStreamType.VISION_STREAM_WIDE_ROAD))}
-    if only_wide:
+    if only_wide and not dual:
       clients.pop('road')
     while True:
       start = time.monotonic()
@@ -97,17 +118,19 @@ class CameraPublisher:
                             'time': time.monotonic(),
                             'source_width': int(frame.width), 'source_height': int(frame.height),
                             'capture_time': client.timestamp_eof / 1e9, 'jpeg': base64.b64encode(jpeg_preview(preview_nv12(frame))).decode()}
-            if only_wide:
+            if detector:
               result[name]['capture_ns'] = int(client.timestamp_eof)
         except Exception:
           continue  # Missing previews never affect inference or vehicle state.
-      if result or not only_wide:
+      if pair:
+        result = pair.push(result, time.monotonic())
+      if result or not detector:
         temporary = path.with_suffix('.tmp')
         temporary.write_text(json.dumps({'updated': time.monotonic(), 'cameras': result}))
         os.replace(temporary, path)
       # Poll cheaply between wide frames. An empty poll cannot erase the last
       # capture; its original timestamp and the 300 ms reader bound stay intact.
-      time.sleep(max(0, start + (.01 if only_wide else .1) - time.monotonic()))
+      time.sleep(max(0, start + (.004 if dual else .01 if only_wide else .1) - time.monotonic()))
 
   def close(self):
     self.process.terminate()
@@ -206,4 +229,4 @@ class RemoteRoadCamera:
 
 
 if __name__ == '__main__' and len(sys.argv) >= 3 and sys.argv[1] == '--publish':
-  CameraPublisher.run(Path(sys.argv[2]), only_wide='--wide' in sys.argv[3:])
+  CameraPublisher.run(Path(sys.argv[2]), only_wide='--wide' in sys.argv[3:], dual='--dual' in sys.argv[3:])

@@ -77,6 +77,7 @@ class Events:
     self.schema = schema
     self.raw = raw
     self.sent = float(raw['sent'])
+    self.cache = {}
 
   def get(self, name, limit=0.16):
     if not (self.raw['alive'].get(name) is True and self.raw['valid'].get(name) is True):
@@ -84,6 +85,8 @@ class Events:
     mono = self.raw['mono'][name]
     if type(mono) is not int or mono <= 0 or not -0.025 <= self.sent - mono * 1e-9 < limit:
       raise Hold(name + '_stale')
+    if name in self.cache:
+      return self.cache[name]
     payload = base64.b64decode(self.raw['events'][name], validate=True)
     if not 0 < len(payload) <= 131072:
       raise Hold('event_size')
@@ -105,6 +108,7 @@ class Events:
           laneLines=[{}, _points(v.laneLines[1]), _points(v.laneLines[2]), {}],
           position=_points(v.position),
         )
+      self.cache[name] = result
       return result
 
 
@@ -129,6 +133,8 @@ class Sample:
   motion: Motion
   model_ms: float
   camera: str = 'road'
+  shape: tuple = ()
+  wide_rotation: tuple = ()
 
   def age(self, now):
     # The two monotonic clocks have different epochs. Absolute one-way link
@@ -193,8 +199,8 @@ class Input:
     self.last_arrival = 0.0
     self.previous = None
 
-  def sample(self, received, data, now):
-    events = Events(self.schema, data)
+  def sample(self, received, data, now, *, events=None):
+    events = events or Events(self.schema, data)
     sent = events.sent
     if not math.isfinite(sent) or not 0 <= now - received < MAX_INPUT:
       raise Hold('hud_expired')
@@ -262,4 +268,6 @@ class Input:
       motion(events.get, cs, sd),
       model['modelExecutionTime'] * 1e3,
       self.camera,
+      (cam['source_width'], cam['source_height']),
+      tuple(calibration.get('wideFromDeviceEuler', ())) if wide else (),
     )

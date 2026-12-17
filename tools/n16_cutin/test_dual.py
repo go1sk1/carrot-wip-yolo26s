@@ -1,0 +1,275 @@
+"""Camera option, independent histories and same-vehicle association."""
+
+import asyncio
+from concurrent.futures import Future
+from dataclasses import replace
+import itertools
+import json
+from pathlib import Path
+import tempfile
+import time
+from types import SimpleNamespace as NS
+import unittest  # noqa: TID251
+from unittest.mock import AsyncMock, patch  # noqa: TID251
+
+from .comma import Relay
+from .dual import DualCamera, Job
+from .fusion import Fusion, paired, projection
+from .test_cutin import box, sample
+from .tracking import Box
+from .transport import Receiver
+from .viewer import display_detections
+from .viewer_bridge import Bridge
+from .wire import dumps, mac
+
+
+def image(index=20, ns=1_000_000_000):
+  return {'frame': index, 'capture_time': ns * 1e-9, 'capture_ns': ns}
+
+
+class OptionTest(unittest.TestCase):
+  @unittest.skipUnless((Path(__file__).parents[1]/'jetlink/hud_camera.py').is_file(), 'Camera publisher is installed on the comma')
+  def test_publisher_pairs_once_and_falls_back(self):
+    from tools.jetlink.hud_camera import PreviewPair
+    q = PreviewPair()
+    a = dict(image(), time=1.)
+    self.assertEqual(q.push({'road': image()}, 1.), {})
+    self.assertEqual(set(q.push({'wide': a}, 1.001)), {'wide', 'road'})
+    self.assertEqual(q.push({}, 1.005), {})
+    self.assertEqual(q.push({'wide': a, 'road': image(21)}, 1.005), {})
+    self.assertEqual(q.push({}, 1.014), {'wide': a})
+    self.assertEqual(q.push({}, 1.015), {})
+    self.assertEqual(q.push({'wide': a, 'road': image(20, 1_009_000_000)}, 1.015), {'wide': a})
+
+  def test_park_and_session_bound_setting_does_not_arm(self):
+    with tempfile.TemporaryDirectory() as temp:
+      control = Path(temp) / 'enabled'
+      key = b'a' * 32
+      off = False
+      relay = Relay(key, lambda: 1_050_000_000, Path(temp) / 'out', control, lambda: off)
+      seq = 0
+
+      def send(setting=None, capable=True):
+        nonlocal seq
+        seq += 1
+        raw = dumps({'request_id': str(seq).zfill(32), 'dual_capable': capable, 'settings': setting})
+        return json.loads(relay.exchange(raw, mac(key, raw))[0])
+
+      def change(enabled, expected=False, binding=relay.session):
+        return send({'id': str(seq).zfill(32), 'dual_camera': enabled, 'expected': expected, 'session': binding})
+
+      self.assertFalse(send()['dual_camera'])
+      self.assertFalse(change(True)['settings_ack']['ok'])
+      off = True
+      for args in ((1,), (True, True), (True, False, 'old')):
+        self.assertFalse(change(*args)['settings_ack']['ok'])
+      self.assertTrue(change(True)['dual_camera'])
+      self.assertTrue(relay.dual)
+      self.assertTrue(Relay(key, control_path=control).dual_camera)
+      send(capable=False)
+      self.assertFalse(relay.dual)
+      send()
+      self.assertTrue(relay.dual)
+      relay.publish({'sent': 1.04, 'cameras': {'wide': image(), 'road': image(20, 1_000_010_000)}, 'n16_ready': True}, {}, {})
+      send()
+      self.assertEqual(relay.receipt.issued, {1_000_000_000: (20, 'wide')})
+      self.assertFalse(change(False, True)['dual_camera'])
+      self.assertFalse(Relay(key, control_path=control).dual_camera)
+      self.assertFalse(control.exists())
+
+  def test_packet_budget_never_discards_wide_to_fit_road(self):
+    relay = Relay(b'x'*32, lambda: 1_050_000_000)
+    cams = {k: dict(image(), jpeg='A'*4000) for k in ('wide','road')}
+    relay.publish(dict(sent=1.04, cameras=cams, n16_ready=True, dual_camera=True), {}, {})
+    raw = dumps(dict(request_id='b'*32, dual_capable=True))
+    with patch('tools.n16_cutin.comma.MAX_SNAPSHOT', 6500):
+      data = json.loads(relay.exchange(raw, mac(relay.key, raw))[0])
+    self.assertEqual(set(data['snapshot']['cameras']), {'wide'})
+    self.assertEqual(set(relay.snapshot['cameras']), {'road', 'wide'})
+
+  def test_signed_roundtrip_toggle_reaches_packet_and_status(self):
+    with tempfile.TemporaryDirectory() as folder:
+      root = Path(folder)
+      key = bytes(range(32))
+      relay = Relay(key, lambda: 1_050_000_000, root/'out', root/'enabled', lambda: True)
+      rx = Receiver(key, root=root, clock=lambda: 1.1)
+
+      def exchange(body):
+        data, signature = relay.exchange(body, mac(key, body))
+        response = NS(status=200, read=lambda _: data, getheader=lambda _: signature)
+        rx.connection = NS(getresponse=lambda: response, close=lambda: None)
+
+      rx.post = exchange
+      self.assertFalse(rx.exchange()['dual_camera'])
+      self.assertTrue(rx.exchange()['dual_supported'])
+      setting = dict(id='p'*32, session=relay.session, expected=False, dual_camera=True)
+      (root/'settings.json').write_bytes(dumps(setting))
+      reply = rx.exchange()
+      self.assertTrue(reply['dual_camera'] and reply['settings_ack']['ok'])
+      self.assertTrue(relay.dual)
+      cams = {name: dict(image(), width=384, height=240, jpeg='AA==') for name in ('road', 'wide')}
+      relay.publish(dict(sent=1.03, cameras=cams, n16_ready=True, dual_camera=relay.dual), {}, {})
+      rx.exchange()
+      packet = json.loads((root/'input.packet').read_bytes()[8:])
+      self.assertTrue(packet['dual_camera'])
+      self.assertEqual(set(packet['cameras']), {'road', 'wide'})
+      self.assertEqual(json.loads((root/'video.json').read_bytes())['camera'], 'wide')
+
+  def test_shared_weights_have_independent_binding_and_stream_ownership(self):
+    from .detector import Trt
+    sequence = itertools.count(1)
+    frees = []
+    cuda = NS(cudaError_t=NS(cudaSuccess=0), cudaDeviceGetStreamPriorityRange=lambda: (0, 1, 0),
+              cudaStreamCreateWithPriority=lambda *_: (0, next(sequence)), cudaMalloc=lambda *_: (0, next(sequence)),
+              cudaStreamSynchronize=lambda _: None, cudaStreamDestroy=lambda _: None, cudaFree=frees.append)
+    engine = NS(create_execution_context=lambda: NS(set_tensor_address=lambda *_: True))
+    primary = object.__new__(Trt)
+    primary.logger = primary.runtime = None
+    primary.engine, primary.cuda = engine, cuda
+    primary.shape, primary.size = (1, 3, 256, 384), (384, 256)
+    primary._allocate('image', 'detections')
+    peer = primary.new_context()
+    self.assertIs(primary.engine, peer.engine)
+    self.assertIsNot(primary.context, peer.context)
+    self.assertNotEqual(primary.stream, peer.stream)
+    self.assertTrue(set(primary.ptrs).isdisjoint(peer.ptrs))
+    peer.close()
+    self.assertTrue(set(primary.ptrs).isdisjoint(frees))
+    primary.close()
+    self.assertEqual(len(set(frees)), 4)
+
+  def test_bridge_requires_current_parked_peer(self):
+    link = dict(session='j'*32, updated=time.monotonic(), connected=True, parked=True, dual_camera=False, dual_supported=True)
+    b = Bridge(NS(status=dict), lambda _: link, Path('.'))
+    request = dict(enabled=True, expected=False, binding=link['session'])
+
+    async def apply(cmd):
+      link['dual_camera'] = cmd['dual_camera']
+
+    with patch.object(b, 'send_setting', new_callable=AsyncMock, side_effect=apply) as send:
+      for field in ('parked', 'connected', 'dual_supported'):
+        with patch.dict(link, {field: False}), self.assertRaises(ValueError):
+          asyncio.run(b.set_dual_camera(request))
+      for change in ({'binding': 'stale'}, {'expected': True}, {'enabled': 1}, {'enabled': 'false'}, {'arm': True}):
+        with self.assertRaises(ValueError):
+          asyncio.run(b.set_dual_camera(dict(request, **change)))
+      send.assert_not_called()
+      asyncio.run(b.set_dual_camera(request))
+      send.assert_awaited_once_with(dict(dual_camera=True, expected=False, session=link['session']))
+
+
+def result(*items):
+  dets, tracks = [], []
+  for b, key, state in items:
+    corners = [b.x1, b.y1, b.x2, b.y2]
+    dets.append(dict(box=corners, confidence=b.score, kind=b.cls))
+    if key:
+      tracks.append(dict(id=key, side='right', state=state, range_estimate=12, box=[round(v, 5) for v in corners],
+                         entered_at=12.3 if state == 'confirmed' else None, entry=None))
+  return dict(frame=20, detections=dets, tracks=tracks, measurements=[], camera='wide')
+
+
+class AssociationTest(unittest.TestCase):
+  def setUp(self):
+    frame = sample(0)
+    self.wide = replace(frame, shape=(1928, 1208), wide_rotation=(0., 0., 0.), lane=replace(frame.lane, focal=567/1928))
+    self.road = replace(frame, camera='road', shape=(1928, 1208), lane=replace(frame.lane, focal=2648/1928))
+    self.project = projection(self.wide, self.road)
+    self.car = Box(.66, .42, .85, .64, .92, 2)
+    self.small = self.project(self.car)
+
+  def test_partially_clipped_duplicate_different_vehicle_classes(self):
+    truck = replace(self.car, x2=1., cls=7)
+    wide = replace(self.project(truck), cls=2, x2=.648)
+    primary = result((wide, 31, 'adjacent'))
+    primary['measurements'] = [{'trackId': 31}]
+    other = result((truck, 98, 'confirmed'), (replace(truck, cls=5, score=.37), None, None))
+    merged = Fusion().merge(primary, other, self.project)
+    self.assertEqual(merged['boxes'], 1)
+    self.assertEqual(len(merged['tracks']), 1)
+    self.assertEqual(merged['tracks'][0]['state'], 'confirmed')
+    self.assertEqual(display_detections(merged)[0]['track_id'], 31)
+    self.assertEqual(display_detections(merged)[0]['cutin_state'], 'confirmed')
+    self.assertEqual(merged['measurements'], [{'trackId': 31}])
+    self.assertEqual(primary['tracks'][0]['state'], 'adjacent')
+
+  def test_inner_edge_of_an_entering_sliver_in_both_orientations(self):
+    for right in (True, False):
+      a = Box(.601, .46, .771, .576, .87, 2)
+      b = Box(.946, .554, .9993, .972, .44, 2)
+      if not right:
+        a, b = (replace(x, x1=1-x.x2, x2=1-x.x1) for x in (a, b))
+      rot = (.0, .0264, -.0167 if right else .0167)
+      project = projection(replace(self.wide, wide_rotation=rot), self.road)
+      output = Fusion().merge(result((a, 1, 'adjacent')), result((b, 3, 'approach')), project)
+      self.assertEqual(output['boxes'], 1)
+      self.assertEqual(output['matched_vehicles'], 1)
+      distractor = replace(b, y1=.28, y2=.56)
+      self.assertEqual(Fusion().merge(result((a, 1, 'adjacent')), result((distractor, 3, 'approach')), project)['boxes'], 2)
+
+  def test_two_nearby_cars_and_reversed_detection_order(self):
+    other = replace(self.car, x1=.45, x2=.63)
+    a = result((self.small, 1, 'confirmed'), (self.project(other), 2, 'adjacent'))
+    b = result((other, 1, 'adjacent'), (self.car, 2, 'entering'))
+    merged = Fusion().merge(a, b, self.project)
+    self.assertEqual(merged['boxes'], 2)
+    self.assertEqual([t['id'] for t in merged['tracks']], [1, 2])
+    self.assertEqual([d['cutin_state'] for d in display_detections(merged)], ['confirmed', None])
+
+  def test_handoff_and_road_only_do_not_create_control_contacts(self):
+    f = Fusion()
+    b = result((self.car, 2, 'confirmed'))
+    b['measurements'] = [{'trackId': 2}]
+    rows = [f.merge(a, b, self.project) for a in (result(), result((self.small, 3, 'entering')), result())]
+    self.assertEqual(len({r['tracks'][0]['id'] for r in rows}), 1)
+    self.assertTrue(all(r['measurements'] == [] and r['boxes'] == 1 for r in rows))
+    self.assertAlmostEqual(rows[0]['detections'][0]['box'][0], .5 + .16 * 567/2648)
+    self.assertEqual(f.merge(result(), result(), self.project)['tracks'], [])
+
+  def test_sync_and_rotation(self):
+    self.assertTrue(paired(image(), image(20, 1_000_100_000)))
+    for img in [None, image(21), image(20, 1_030_000_000), {'frame': 20}]:
+      self.assertFalse(paired(image(), img))
+    for bad in (replace(self.road, frame=90), replace(self.road, model_ns=123), replace(self.road, source_ns=9)):
+      with self.assertRaises(ValueError):
+        projection(self.wide, bad)
+    turn = projection(replace(self.wide, wide_rotation=(0., 0., .035)), self.road)
+    self.assertGreater(turn(self.car).mid, self.small.mid)
+
+  def test_different_sides_and_ranges_are_not_collapsed(self):
+    a = result((self.small, 1, 'approach'))
+    for fields in ({'side': 'left'}, {'range_estimate': 25}):
+      b = result((self.car, 2, 'approach'))
+      b['tracks'][0].update(fields)
+      self.assertEqual(Fusion().merge(a, b, self.project)['boxes'], 2)
+
+  def test_regular_camera_can_confirm_when_wide_cannot_see_the_car(self):
+    clock = [0.]
+    worker = DualCamera(None, None, clock=lambda: clock[0])
+    rows = []
+    for i in range(9):
+      s = replace(sample(i), camera='road')
+      clock[0] = s.arrival + .001
+      task = Future()
+      task.set_result([box(i, right=True)])
+      job = Job(task, clock[0], s, self.project, s.arrival)
+      rows.append(worker.finish(job, dict(result(), frame=s.frame)))
+    self.assertEqual(rows[4]['tracks'][0]['state'], 'confirmed')
+    self.assertFalse(any(r['measurements'] for r in rows))
+    self.assertEqual(len({r['tracks'][0]['id'] for r in rows}), 1)
+
+  def test_disabled_missing_late_and_failed_road_never_block_wide(self):
+    worker = DualCamera(None, None, clock=lambda: 1.05)
+    self.assertIsNone(worker.begin({}, 1.))
+    self.assertIsNone(worker.pool)
+    self.assertIsNone(worker.begin({'dual_camera': True, 'cameras': {'wide': image()}}, 1.))
+    base = result((self.small, 1, 'approach'))
+    self.assertIs(worker.finish(None, base), base)
+    stale = Future()
+    stale.set_result([self.car])
+    self.assertIs(worker.finish(Job(stale, 1., self.road, self.project, 1.), base), base)
+    fault = Future()
+    fault.set_exception(RuntimeError('test'))
+    self.assertIs(worker.finish(Job(fault, 1.05, self.road, self.project, 1.), base), base)
+    self.assertTrue(worker.fault)
+    worker.close()

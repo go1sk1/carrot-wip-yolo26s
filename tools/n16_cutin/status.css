@@ -187,3 +187,13 @@
   #viewerShell #screen.detailsHidden { grid-template-columns:minmax(0,1fr) }
   #screen #screenDetails { grid-row:1/-1 }
 }
+
+#trackPanel #dualCameraOption {border-block:1px solid #345260;margin:10px 0;padding:10px 0}
+#trackPanel #dualCameraOption label {display:flex;align-items:center;gap:10px;margin:0;word-break:keep-all}
+#trackPanel #dualCamera {width:40px;height:23px;flex:none;appearance:none;border:1px solid #7b92a2;border-radius:14px;
+  background:radial-gradient(circle at 11px 50%,#dae7ef 7px,transparent 8px),#28404e;cursor:pointer;margin:0}
+#trackPanel #dualCamera:checked {background:radial-gradient(circle at 27px 50%,#092e32 7px,transparent 8px),#70e5cd;border-color:#70e5cd}
+#trackPanel #dualCamera:disabled {opacity:.55;cursor:default}
+#trackPanel #dualCamera:focus-visible {outline:2px solid white;outline-offset:3px}
+#trackPanel #dualCameraOption p {margin:5px 0 0;line-height:1.45;font-size:13px;word-break:keep-all;overflow-wrap:anywhere}
+#trackPanel #dualState {color:#86e6d6}

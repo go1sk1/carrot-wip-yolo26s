@@ -82,6 +82,19 @@ def model_markup(markup):
   )
 
 
+CAMERA_OPTION = '''<div id="dualCameraOption">
+  <label class="option"><input type="checkbox" role="switch" id="dualCamera" disabled
+    aria-describedby="dualHelp dualState"><span>광각 + 일반 카메라 동시 감지</span></label>
+  <p class="note" id="dualHelp">두 카메라로 각각 초당 20장씩 끼어들기를 감지합니다. 같은 차량은 한 번만 표시합니다.</p>
+  <p class="note" id="dualState" role="status">기본값 꺼짐 · 광각만 사용</p>
+</div>'''
+
+
+def camera_markup(markup):
+  marker = '<label class="option"><input type="checkbox" id="trackAutomatic"'
+  return markup.replace(marker, CAMERA_OPTION + marker, 1)
+
+
 def cutin_markup(markup):
   # Preserve the two observation timers and the higher priority of braking.
   # Show one approach notice, with the entry distinction on the vehicle itself.
@@ -240,6 +253,13 @@ def summary():
     'control_applied': bool(braking),
     'acceleration_trim': bool(applied and not braking),
     'control_enabled': link_live and link.get('control_enabled') is True,
+    'dual_supported': connected and link.get('dual_supported') is True,
+    'dual_camera': connected and link.get('dual_camera') is True,
+    'dual_editable': secondary_allowed(link) and link.get('dual_supported') is True,
+    'dual_binding': link.get('session') if connected else None,
+    'dual_active': bool(current and current.get('dual_active') and connected and link.get('dual_camera')),
+    'dual_frames': observer.get('counts', {}).get('dual_frames', 0),
+    'road_state': observer.get('road_state') if engine_live else None,
     'recent_events': [e for e in link.get('feedback', {}).get('events', []) if 0 <= time.monotonic() - e.get('at', -10) < 5] if link_live else [],
     'receipt': link.get('receipt', {}) if link_live else {},
     'source_ns': source,
@@ -490,7 +510,7 @@ def application():
         return web.json_response({'error': '젯슨에 검증된 Springbok 엔진을 먼저 준비하세요.'}, status=409)
     response = await handler(request)
     if request.path == '/' and response.status == 200:
-      markup = cutin_markup(model_markup(response.text))
+      markup = camera_markup(cutin_markup(model_markup(response.text)))
       add = '<link rel="stylesheet" href="/n16-cutin/status.css"><script defer src="/n16-cutin/status.js"></script>'
       response.text = (
         markup.replace('</head>', add + '</head>', 1)
@@ -537,6 +557,20 @@ def application():
 
   async def current(request):
     return web.json_response(summary(), headers={'Cache-Control': 'no-store'})
+
+  async def camera_setting(request):
+    if not same_origin(request):
+      raise web.HTTPForbidden()
+    if not 0 < (request.content_length or 0) <= 256 or request.content_type != 'application/json':
+      raise web.HTTPBadRequest()
+    try:
+      body = await asyncio.wait_for(request.json(), 0.5)
+      await bridge.set_dual_camera(body)
+    except (ValueError, TypeError, OSError, asyncio.TimeoutError) as exc:
+      return web.json_response({'error': str(exc) if isinstance(exc, ValueError) else '카메라 설정을 저장하지 못했습니다.'}, status=409)
+    return web.json_response(summary(), headers={'Cache-Control': 'no-store'})
+
+  app.router.add_post('/api/n16-cutin/dual-camera', camera_setting)
 
   async def asset(request):
     return web.FileResponse(own / ('status.' + request.match_info['suffix']), headers={'Cache-Control': 'no-store'})

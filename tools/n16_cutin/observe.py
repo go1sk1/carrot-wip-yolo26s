@@ -12,8 +12,9 @@ import subprocess
 import time
 
 from .build_engine import N16
+from .dual import DualCamera
 from .pipeline import Pipeline, decode_jpeg
-from .snapshot import Hold, Input, MAX_INPUT, read_packet
+from .snapshot import Events, Hold, Input, MAX_INPUT, read_packet
 from .wire import SCHEMA, N16 as MODEL, atomic, dumps
 
 JETLINK = Path('/opt/carrot-jetlink')
@@ -36,8 +37,8 @@ def resources():
     raise Hold('host_memory')
 
 
-def ready(samples, received, data, start, clock=time.monotonic):
-  s = samples.sample(received, data, clock())
+def ready(samples, received, data, start, clock=time.monotonic, *, events=None):
+  s = samples.sample(received, data, clock(), events=events) if events is not None else samples.sample(received, data, clock())
   resources()
   if clock() - start >= 0.018:
     raise Hold('late_input')
@@ -223,6 +224,8 @@ class Status:
     self.counts[state] += 1
     now = time.monotonic()
     if result is not None:
+      if result.get('dual_active'):
+        self.counts['dual_frames'] += 1
       if result['cruise']:
         self.counts['cruise_frames'] += 1
       changed = [(t['side'], t['kind'], t['state']) for t in result['tracks'] if t['changed']]
@@ -290,6 +293,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
     except Hold as exc:
       status.update(str(exc))
       time.sleep(0.1 if str(exc) == 'waiting_for_boot_model' else 0.4)
+  dual = DualCamera(schema, detector)
   last_packet = None
   last_file = None
   last_preview = None
@@ -324,7 +328,11 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           identity = (link.get('session'), frame['frame'], frame.get('capture_ns'))
           if identity == last_preview:
             raise Hold('repeated_frame')
-          result = preview_infer(frame, received, data, detector)
+          if data.get('dual_camera') is True:
+            resources()
+          job = dual.begin(data, received)
+          result = dual.finish(job, preview_infer(frame, received, data, detector))
+          status.info['road_state'] = dual.reason
           last_preview = identity
           atomic(
             STATUS.parent / 'outbound.json',
@@ -345,11 +353,13 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           continue
         if input_path and data.get('n16_ready') is not True:
           raise Hold('n16_not_ready')
-        sample = ready(samples, received, data, start)
+        events = Events(schema, data) if camera == 'wide' and data.get('dual_camera') is True else None
+        sample = ready(samples, received, data, start, events=events)
         if time.monotonic() < next_allowed:
           raise Hold('cooldown')
         # The source is already rate limited. Skip bursts instead of queuing.
         next_allowed = time.monotonic() + 0.040
+        job = dual.begin(data, received, sample, events) if camera == 'wide' else None
         result = pipeline.infer(sample, detector)
         if input_path:
           packet = {
@@ -363,6 +373,10 @@ def observe(path, camera, input_path=None, startup_before_host=False):
             'entries': result['measurements'],
           }
           atomic(STATUS.parent / 'outbound.json', dumps(packet))
+        # The wide result has already been sent. A late/missing second image
+        # cannot authorize, cancel or delay the longitudinal measurement.
+        result = dual.finish(job, result)
+        status.info['road_state'] = dual.reason
         status.update('observing', result)
       except Hold as exc:
         state = str(exc)
@@ -370,6 +384,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           atomic(STATUS.parent / 'outbound.json', dumps({'schema': SCHEMA, 'model': MODEL, 'session': link.get('session'), 'available': False}))
         if state not in ('repeated_frame', 'cooldown', 'n16_timing'):
           pipeline.clear()
+          dual.clear()
         if state in (
           'pose_unhealthy',
           'driving_warning',
@@ -388,12 +403,14 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           time.sleep(0.015)
       except Exception as exc:
         pipeline.clear()
+        dual.clear()
         status.update('fault_' + type(exc).__name__)
         # A device/runtime fault must end this process, never retry CUDA in a loop.
         if isinstance(exc, (RuntimeError, MemoryError)):
           raise
         time.sleep(0.25)
   finally:
+    dual.close()
     detector.model.close()
 
 

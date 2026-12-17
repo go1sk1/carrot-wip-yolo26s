@@ -107,7 +107,22 @@ class Trt:
       or any(self.engine.get_tensor_dtype(n) != trt.float32 for n in names)
     ):
       raise ValueError('Incompatible engine bindings')
+    self._allocate(inp, out)
+
+  def new_context(self):
+    # Share immutable weights only. Each worker owns its stream, bindings and results.
+    peer = object.__new__(type(self))
+    peer.logger, peer.runtime, peer.cuda = self.logger, self.runtime, self.cuda
+    peer.engine, peer.shape, peer.size = self.engine, self.shape, self.size
+    peer._allocate(*self.names)
+    return peer
+
+  def _allocate(self, inp, out):
+    cuda = self.cuda
+    self.names = inp, out
     self.context = self.engine.create_execution_context()
+    if self.context is None:
+      raise RuntimeError('Cannot allocate detector context')
     self.ptrs = []
     self.stream = None
     try:

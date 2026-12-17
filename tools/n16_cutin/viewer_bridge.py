@@ -16,6 +16,7 @@ class Bridge:
 
   def __init__(self, legacy, read, root):
     self.legacy, self.read, self.root = legacy, read, Path(root)
+    self.setting_lock = asyncio.Lock()
 
   def __getattr__(self, name):
     return getattr(self.legacy, name)
@@ -132,7 +133,27 @@ class Bridge:
       value['application']['notice'] = {'session_id': link.get('session'), 'label': '끼어들기 감속', 'age_ms': age}
     return value
 
+  async def set_dual_camera(self, value):
+    if (not isinstance(value, dict) or set(value) != {'enabled', 'expected', 'binding'}
+        or type(value['enabled']) is not bool or type(value['expected']) is not bool):
+      raise ValueError('카메라 설정값을 확인해 주세요.')
+    link = self.link()
+    if not (link.get('connected') is True and link.get('dual_supported') is True and link.get('parked') is True
+            and isinstance(value['binding'], str) and value['binding'] == link.get('session')
+            and value['expected'] is link.get('dual_camera') and time.monotonic() - link['updated'] < 0.3):
+      raise ValueError('시동을 끄고 콤마 연결과 현재 설정을 확인해 주세요.')
+    await self.send_setting({'dual_camera': value['enabled'], 'session': value['binding'], 'expected': value['expected']})
+    saved = self.link()
+    if saved.get('session') != value['binding'] or saved.get('dual_camera') is not value['enabled']:
+      raise ValueError('카메라 설정을 다시 확인해 주세요.')
+
   async def send_setting(self, setting):
+    if self.setting_lock.locked():
+      raise ValueError('앞선 설정을 저장한 뒤 다시 시도해 주세요.')
+    async with self.setting_lock:
+      return await self._send_setting(setting)
+
+  async def _send_setting(self, setting):
     command = dict(id=secrets.token_hex(16), **setting)
     atomic(self.root / 'settings.json', dumps(command))
     for _ in range(45):

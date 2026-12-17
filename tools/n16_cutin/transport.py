@@ -135,7 +135,8 @@ class Receiver:
     except (OSError, ValueError, TypeError):
       pass
     body = dumps(
-      {'request_id': request_id, 'result': result, 'snapshot': want_snapshot, 'settings': setting, 'session': self.session, 'snapshot_since': self.snapshot_seq}
+      {'request_id': request_id, 'result': result, 'snapshot': want_snapshot, 'settings': setting,
+       'session': self.session, 'snapshot_since': self.snapshot_seq, 'dual_capable': True}
     )
     self.post(body)
     response = self.connection.getresponse()
@@ -213,6 +214,8 @@ class Receiver:
       'hardware': hardware,
       'application': value.get('application', {}),
       'control_enabled': value.get('control_enabled') is True,
+      'dual_supported': type(value.get('dual_camera')) is bool,
+      'dual_camera': value.get('dual_camera') is True,
       'parked': value.get('parked') is True,
       'settings_ack': value.get('settings_ack', {}),
       'strength': value.get('strength', 0),
