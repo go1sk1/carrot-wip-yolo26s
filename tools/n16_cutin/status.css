@@ -45,7 +45,10 @@
 .n16c-bar[data-phase="running"] { --accent:#4bd8ac; --surface:#102c29 }
 .n16c-bar[data-phase="approach"],
 .n16c-bar[data-phase="confirmed"] { --accent:#ffcc66; --surface:#342811 }
-.n16c-bar[data-phase="braking"] { --accent:#ff6373; --surface:#471e28 }
+.n16c-bar[data-phase="braking"] { --accent:#ff4747; --surface:#260405 }
+#statusBar .n16c-bar[data-phase="braking"] .n16c-title,
+#screen #screenDetails .n16c-bar[data-phase="braking"] .n16c-title { color:var(--accent) }
+#targetNotices [data-kind="braking"] { color:#ff4747; background:#260405fa }
 .n16c-bar[data-phase="hold"] { --accent:#d9ab69 }
 #screenDetails .n16c-bar {
   position:sticky;

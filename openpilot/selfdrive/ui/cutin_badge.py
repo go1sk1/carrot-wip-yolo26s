@@ -62,7 +62,7 @@ def draw(rect, label, *, inset=24, min_top=0, compact=False):
   if top + height > rect.y + rect.height:
     return
   if label == BRAKING:
-    accent, fill = rl.Color(118, 255, 195, 255), rl.Color(3, 47, 38, 250)
+    accent, fill = rl.Color(255, 71, 71, 255), rl.Color(38, 4, 5, 250)
   else:
     accent, fill = rl.Color(255, 235, 59, 255), rl.Color(44, 38, 2, 250)
   box = rl.Rectangle(right - width, top, width, height)

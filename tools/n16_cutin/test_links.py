@@ -1139,6 +1139,7 @@ class DisplayTest(unittest.TestCase):
       """<strong data-kind="detection" hidden>끼어들기 감지</strong>
       const alert=detected?'끼어들기 감지':approaching?'끼어들기 접근':'';
       const text=current?n.label:speed||alert;
+      if(extra.textContent!==secondary)extra.textContent=secondary;
       cutinBadge.dataset.kind=detected?'detection':'approach';
       const kind=text==='끼어들기 접근'?'approach':text==='끼어들기 감지'?'detection':'applied';
       for(const d of f.detections||[]){draw(d);}"""
@@ -1147,7 +1148,10 @@ class DisplayTest(unittest.TestCase):
     self.assertIn("const alert=(detected||approaching)?'끼어들기 접근':'';", markup)
     self.assertIn('const text=current?n.label:speed||alert;', markup)
     self.assertIn("cutinBadge.dataset.kind='approach';", markup)
-    self.assertIn("const kind=text==='끼어들기 접근'?'approach':'applied';", markup)
+    self.assertIn("const kind=text==='끼어들기 감속'?'braking':text==='끼어들기 접근'?'approach':'applied';", markup)
+    self.assertIn("extra.dataset.kind=secondary==='끼어들기 감속'?'braking':'applied';", markup)
+    css = Path(viewer.__file__).with_name('status.css').read_text(encoding='utf-8')
+    self.assertIn('#targetNotices [data-kind="braking"] { color:#ff4747;', css)
     self.assertEqual(markup.count('window.n16PaintCutinBox?.(boxes,d,f.width)'), 1)
 
   def test_detection_is_not_presented_as_braking(self):

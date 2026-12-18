@@ -156,6 +156,9 @@ def cutin_markup(markup):
   return (
     markup.replace("detected?'끼어들기 감지':approaching?'끼어들기 접근':''", "(detected||approaching)?'끼어들기 접근':''")
     .replace("text==='끼어들기 감지'?'detection':", '')
+    .replace("const kind=text==='끼어들기 접근'?", "const kind=text==='끼어들기 감속'?'braking':text==='끼어들기 접근'?", 1)
+    .replace('if(extra.textContent!==secondary)extra.textContent=secondary;',
+             "if(extra.textContent!==secondary){extra.textContent=secondary;extra.dataset.kind=secondary==='끼어들기 감속'?'braking':'applied';}", 1)
     .replace("cutinBadge.dataset.kind=detected?'detection':'approach'", "cutinBadge.dataset.kind='approach'")
     .replace('data-kind="detection" hidden>끼어들기 감지', 'data-kind="approach" hidden>끼어들기 접근')
     .replace('노란색 ‘끼어들기 접근’ → 진입 확인 시 ‘끼어들기 감지’ → 가속도 목표를 낮추면 ‘끼어들기 감속’',

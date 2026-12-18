@@ -48,7 +48,7 @@ def test_hide_previous_drive_offroad_and_malformed_input(screen):
 
 @pytest.mark.parametrize('width,height,compact', [(2100, 1020, False), (1800, 1020, False), (1400, 1020, False),
                                                    (1050, 1020, False), (476, 240, True)])
-@pytest.mark.parametrize('label,color', [('끼어들기 접근', (255, 235, 59)), ('끼어들기 감속', (118, 255, 195))])
+@pytest.mark.parametrize('label,color', [('끼어들기 접근', (255, 235, 59)), ('끼어들기 감속', (255, 71, 71))])
 def test_notice_stays_clear_of_top_controls_and_indicator(monkeypatch, width, height, compact, label, color):
   boxes, texts = [], []
   rl = NS(Rectangle=lambda x, y, w, h: NS(x=x, y=y, width=w, height=h), Vector2=lambda *a: a, Color=lambda *a: a,
