@@ -120,13 +120,13 @@ Ignoring `x0.01`, `x0.001`, `cm`, `km/h`, or `%` can make a value appear one hun
 
 ## Settings map
 
-The current `carrot_settings.json` contains **232 parameters**. The driver-monitoring exception and `NNFF` are search only; the remaining entries appear in these menus:
+The current `carrot_settings.json` contains **233 parameters**. The driver-monitoring exception and `NNFF` are search only; the remaining entries appear in these menus:
 
 | Category | Count | Groups |
 |---|---:|---|
-| Driving control | 143 | Startup and auto, Tesla, buttons and presets, steering, speed and deceleration, Stock Navi (vNAVI), cruise and following gap |
-| ATC · Auto Turn | 14 | General ATC, Stock Navi ATC |
-| Vehicle and hardware | 32 | Hyundai/Kia, CAN FD/HDA, radar, driver monitoring, vehicle assistance, device hardware |
+| Driving control | 144 | Startup and auto, Tesla, buttons and presets, steering, speed and deceleration, Stock Navi (vNAVI), cruise and following gap |
+| ATC · Auto Turn | 16 | General ATC, Stock Navi ATC |
+| Vehicle and hardware | 30 | Hyundai/Kia, CAN FD/HDA, radar, driver monitoring, vehicle assistance, device hardware |
 | Display | 34 | Information, path, brightness/on-road view, external HUD |
 | System | 9 | Recording/power, network/map, sound, software |
 
@@ -136,14 +136,16 @@ Open either card directly under **ATC · Auto Turn** at the top of the first set
 
 | Menu | Settings |
 |---|---|
-| General ATC | `AutoTurnControl`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange`; `AutoTurnControlRightLaneChange` remains in the `AutoTurnControl` detail screen |
-| Stock Navi ATC | `VehicleNaviRouteDrive`, `VehicleNaviAtcSeparateSettings`, `VehicleNaviAtcMode`, `VehicleNaviAtcTurnSpeed`, `VehicleNaviAtcHighwaySpeed`, `UseHiPass`, `VehicleNaviAtcTurnEnd`, `VehicleNaviAtcMapChange`, `VehicleNaviAtcRightLaneChange` |
+| General ATC | `AutoTurnControl`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange`, `AtcPreLaneChange`. `AutoTurnControlRightLaneChange` remains in the `AutoTurnControl` detail screen |
+| Stock Navi ATC | `VehicleNaviRouteDrive`, `VehicleNaviAtcSeparateSettings`, `VehicleNaviAtcMode`, `VehicleNaviAtcTurnSpeed`, `VehicleNaviAtcHighwaySpeed`, `UseHiPass`, `VehicleNaviAtcTurnEnd`, `VehicleNaviAtcMapChange`, `VehicleNaviAtcRightLaneChange`, `VehicleNaviAtcPreLaneChange` |
 
 With **ATC Settings Source** off, stock navigation follows General ATC values; with it on, dedicated stock-navigation values apply. Ordinary lane-change torque, delay, lane-line and BSD settings remain under **Driving → Steering → Lane Change**. See [ATC behavior and limits](lane-change.md).
 
+Both **pre-lane move** switches default to off. Enabling the switch for the active navigation source permits early lane changes and automatic left lane changes in ATC modes 1 and 2. Review the [conditions by road type](lane-change.md#atc-preparation).
+
 ## Driving control
 
-These 131 top-level settings (143 including detail and search-only entries) can affect driving behavior. Change one item at a time.
+These 132 top-level settings (144 including detail and search-only entries) can affect driving behavior. Change one item at a time.
 
 <a id="start-auto"></a>
 ### Startup and auto — 9 settings; Tesla — 6 settings

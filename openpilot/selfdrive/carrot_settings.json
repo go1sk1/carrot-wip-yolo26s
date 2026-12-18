@@ -17,7 +17,8 @@
             "AutoTurnControlRightLaneChange",
             "AutoTurnControlSpeedTurn",
             "AutoTurnControlTurnEnd",
-            "AutoTurnMapChange"
+            "AutoTurnMapChange",
+            "AtcPreLaneChange"
           ]
         },
         {
@@ -48,7 +49,8 @@
                 "UseHiPass",
                 "VehicleNaviAtcTurnEnd",
                 "VehicleNaviAtcMapChange",
-                "VehicleNaviAtcRightLaneChange"
+                "VehicleNaviAtcRightLaneChange",
+                "VehicleNaviAtcPreLaneChange"
               ]
             }
           ]
@@ -1898,6 +1900,51 @@
       "control": "slider",
       "risk": "high",
       "display_unit": "distanceM"
+    },
+    {
+      "group": "순정 내비 (vNAVI)",
+      "name": "VehicleNaviAtcPreLaneChange",
+      "title": "vNAVI ATC 분기 사전 차로 이동",
+      "descr": "순정 내비 전용 ATC 설정 사용 시 적용. 분기 전 한 차로씩 이동하고 좌측 ATC 자동 변경도 허용함. 기본 꺼짐.\n고속도로·자동차전용도로 2km 이내. 일반도로 회전 준비는 500m 이내로 현재·전체 차로 정보 필요(현재 EV4).\nATC 1·2에서 최신 입력, 점선, 전방 간격과 후측방 상태를 연속 확인해야 함. 운전자 감독 필요.",
+      "related": [
+        "VehicleNaviAtcSeparateSettings",
+        "VehicleNaviAtcMode",
+        "LaneChangeNeedTorque"
+      ],
+      "egroup": "Stock Navi (vNAVI)",
+      "etitle": "vNAVI ATC pre-lane move before forks",
+      "edescr": "Applies when separate stock ATC settings are active. Moves one lane at a time before a fork and permits automatic left ATC lane changes. Off by default.\nWithin 2 km on controlled-access roads. City turn preparation requires current lane and lane count (currently EV4) within 500 m.\nATC modes 1 and 2 require sustained checks of fresh inputs, a dashed line, front gap and rear blind spots. Driver supervision required.",
+      "cgroup": "原车导航 (vNAVI)",
+      "ctitle": "vNAVI ATC 分岔提前变道",
+      "cdescr": "仅在使用原车导航专用ATC设置时生效。分岔前逐条变道，也允许ATC自动向左变道。默认关闭。\n高速公路和汽车专用道限2公里内。普通道路转弯准备限500米内，须有当前车道和总车道数（目前为EV4）。\nATC模式1和2须持续确认数据有效、虚线、前方间距和后侧盲区状态。驾驶员须全程监督。",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "toggle",
+      "risk": "high"
+    },
+    {
+      "group": "조향일반",
+      "name": "AtcPreLaneChange",
+      "title": "ATC 분기 사전 차로 이동(0)",
+      "descr": "분기 전 한 차로씩 이동하고 좌측 ATC 자동 변경도 허용함. 기본 꺼짐.\n고속도로·자동차전용도로 2km 이내. 일반도로 회전 준비는 500m 이내로 현재·전체 차로 정보 필요(현재 EV4).\nATC 1·2에서 최신 입력, 점선, 전방 간격과 후측방 상태를 연속 확인해야 함. 운전자 감독 필요.",
+      "related": [
+        "AutoTurnControl",
+        "LaneChangeNeedTorque"
+      ],
+      "egroup": "LATSET",
+      "etitle": "ATC pre-lane move before forks(0)",
+      "edescr": "Moves one lane at a time before a fork and permits automatic left ATC lane changes. Off by default.\nWithin 2 km on controlled-access roads. City turn preparation requires current lane and lane count (currently EV4) within 500 m.\nATC modes 1 and 2 require sustained checks of fresh inputs, a dashed line, front gap and rear blind spots. Driver supervision required.",
+      "cgroup": "转向设置",
+      "ctitle": "ATC 分岔提前变道(0)",
+      "cdescr": "分岔前逐条变道，也允许ATC自动向左变道。默认关闭。\n高速公路和汽车专用道限2公里内。普通道路转弯准备限500米内，须有当前车道和总车道数（目前为EV4）。\nATC模式1和2须持续确认数据有效、虚线、前方间距和后侧盲区状态。驾驶员须全程监督。",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "toggle",
+      "risk": "high"
     },
     {
       "group": "조향일반",

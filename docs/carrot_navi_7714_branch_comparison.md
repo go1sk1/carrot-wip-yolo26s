@@ -166,6 +166,12 @@ bump ...` 구조라서, 적용 가능한 primary camera 또는 section이 있으
 검증: `test_curve_speed.py`, `test_carrot_navi_serv.py`의 모드별 속도 선택 및 기존
 `test_vehicle_speed_camera_control.py`.
 
+### carrot-wip-hybrid의 비전 커브 속도 표시
+
+일반형과 소형 HUD에서 `vturn` 표시와 목표 속도는 `cam`과 같은 위치에 주황색으로 표시한다.
+이때 순정 내비 커브·램프 미리보기는 중복 표시하지 않는다. 순정 내비의 `curve`와 `ramp`가
+감속 원인이면 오른쪽 칸을 사용한다. 속도 선택과 7713/7714 입력 처리는 동일하다.
+
 ### carrotMan 미수신·중단 시 속도 적용 방어 (2026-09-10)
 
 `carrot-wip`의 플래너·크루즈·제어 출력은 `carrotMan`을 실제 수신했고, 메시지가 valid/alive이며,

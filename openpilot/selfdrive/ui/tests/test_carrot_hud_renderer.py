@@ -49,6 +49,7 @@ def hud_module(monkeypatch):
     "draw_rectangle_rounded",
     "draw_rectangle_rounded_lines_ex",
     "draw_text_ex",
+    "draw_texture",
     "draw_texture_pro",
   ):
     setattr(raylib, name, lambda *args, **kwargs: None)
@@ -648,7 +649,60 @@ def test_vehicle_navigation_profile_does_not_force_speed_with_cruise_off(hud_mod
   assert not override.force_persist
 
 
-@pytest.mark.parametrize("desired_source", ["hda", "hda_curve", "hda_ramp", "vturn"])
+@pytest.mark.parametrize("source", ["vturn", "vturn:v", "vturn:c"])
+@pytest.mark.parametrize(("metric", "speed"), [(True, "70"), (False, "43")])
+@pytest.mark.parametrize("noo", [None, "ACTIVE", "INACTIVE"])
+def test_mici_vturn_uses_cam_position_without_a_second_preview(hud_module, monkeypatch, source, metric, speed, noo):
+  _, state = hud_module
+  path = HUD_RENDERER_PATH.parents[1] / "mici" / "onroad" / "hud_renderer.py"
+  monkeypatch.setitem(sys.modules, "openpilot.common.params", SimpleNamespace(Params=FakeParams))
+  spec = importlib.util.spec_from_file_location("_test_mici_hud", path)
+  module = importlib.util.module_from_spec(spec)
+  monkeypatch.setitem(sys.modules, spec.name, module)
+  spec.loader.exec_module(module)
+  renderer = object.__new__(module.HudRenderer)
+  renderer._set_speed_override = module.SetSpeedOverride()
+  renderer.noo_status = module.noo_badge.NooState[noo] if noo else None
+  renderer._wheel_scale = 1.0
+  renderer._txt_speed_bg = SimpleNamespace(width=307, height=115)
+  renderer._font_display = renderer._font_semi_bold = object()
+  renderer._debug_speed_panel = False
+  renderer._engaged = renderer.is_cruise_set = True
+  renderer.speed, renderer.set_speed = 80.0, 100.0
+  renderer._get_driving_mode_text_and_color = lambda: ("", None)
+  renderer._get_cruise_gap = lambda: 2
+  renderer._get_gear_text = lambda: "D"
+  state.is_metric = metric
+  nav = SimpleNamespace(desiredSpeed=70.0, vehicleNaviCurveCurrentSpeed=85.0, vehicleNaviCurveIsRamp=True)
+  state.sm = {"carrotMan": nav, "longitudinalPlan": SimpleNamespace(cruiseTarget=100.0),
+              "carState": SimpleNamespace(steeringAngleDeg=0.0), "controlsState": SimpleNamespace(activeLaneLine=True)}
+  draws, labels = [], []
+  monkeypatch.setattr(module.rl, "draw_text_ex", lambda font, text, *args: labels.append(text))
+
+  def capture(text, x, y, size, color, **kwargs):
+    width = module.measure_text_cached(renderer._font_display, text, size).x
+    draws.append((text, x + width / 2, y, size, color))
+
+  monkeypatch.setattr(module, "draw_text_ui_style", capture)
+
+  def render(reason):
+    draws.clear()
+    labels.clear()
+    nav.desiredSource = reason
+    renderer._draw_set_speed(module.rl.Rectangle(0, 0, 960, 540))
+    assert ("NOO" in labels) == bool(noo)
+    return {row[0]: row[1:] for row in draws}
+
+  cam = render("hda")
+  turn = render(source)
+  assert "ramp" in cam and "ramp" not in turn
+  assert turn[speed][:3] == cam[speed][:3]
+  assert turn["vturn"][:3] == cam["cam"][:3]
+  assert turn[speed][3] == turn["vturn"][3] == module.rl.Color(255, 165, 0, 230)
+  assert render("hda_ramp")[speed][:3] != cam[speed][:3]
+
+
+@pytest.mark.parametrize("desired_source", ["hda", "hda_curve", "hda_ramp", "vturn", "vturn:v", "vturn:c"])
 @pytest.mark.parametrize(
   ("curve_speed_kph", "is_ramp", "is_metric", "jtype", "jside", "jdist", "expected_label", "expected_text", "expected_badge"),
   (
@@ -697,19 +751,27 @@ def test_conditional_curve_ramp_and_junction_hud_draws(
 
   preview_draws = [args for args in draws if args[1] == 485]
   override_draws = [args for args in draws if args[1] == 390 and args[2] in (555, 500)]
-  curve_source = desired_source in ("hda_curve", "hda_ramp", "vturn")
-  if curve_source:
-    # Curve-family overrides always render in the right-hand curve slot (one number, fixed position), never at x=390.
-    assert not any(args[0] in ("curve", "ramp", "vturn") for args in override_draws)
-    assert len([args for args in preview_draws if args[2] == 555]) == 1
-    assert any(args[0] in ("curve", "ramp", "vturn") and args[2] == 504 for args in preview_draws)
-  elif expected_text is None:
+  speed = "70" if is_metric else "43"
+  if desired_source in ("hda_curve", "hda_ramp"):
+    assert override_draws == []
+    expected_text = speed
+    expected_label = desired_source.removeprefix("hda_")
+  else:
+    if desired_source == "hda":
+      label, color = "cam", module.COLORS.VEHICLE_NAVI_LAVENDER
+    else:
+      label, color = "vturn", module.COLORS.ORANGE_230
+      # Keep a single turn speed even when a navigation preview is available.
+      expected_text = None
+    assert override_draws == [(speed, 390, 555, 50, color), (label, 390, 500, 30, color)]
+
+  if expected_text is None:
     assert preview_draws == []
   else:
-    speed_draw = next(args for args in preview_draws if args[0] == expected_text)
-    label_draw = next(args for args in preview_draws if args[0] == expected_label)
-    assert speed_draw[2:5] == (555, 44, module.COLORS.VEHICLE_NAVI_LAVENDER)
-    assert label_draw[2:5] == (504, 26, module.COLORS.VEHICLE_NAVI_LAVENDER)
+    assert preview_draws == [
+      (expected_text, 485, 555, 44, module.COLORS.VEHICLE_NAVI_LAVENDER),
+      (expected_label, 485, 504, 26, module.COLORS.VEHICLE_NAVI_LAVENDER),
+    ]
 
   if expected_badge is None:
     assert not any("FORK" in args[0] or "MERGE" in args[0] for args in draws)

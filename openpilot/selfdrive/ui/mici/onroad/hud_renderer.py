@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Optional
 from openpilot.common.constants import CV
 from openpilot.selfdrive.carrot.deceleration_source import (
+  CURVE_SLOT_LABELS,
   deceleration_source_presentation,
   external_navigation_connected,
   format_vehicle_navi_junction,
@@ -838,9 +839,7 @@ class HudRenderer(Widget):
       set_x = int(panel_x + panel_w * 0.76 - set_size.x * 0.5)
       set_y = int(panel_y + panel_h * 0.33 - set_size.y * 0.5)
       draw_text_ui_style(set_text, set_x, set_y, set_font, set_color, font=self._font_display, border_width=1.0, shadow_offset=3.0, align="left_top", y_offset=0.0)
-      # Curve-family values (vNAVI curve/ramp, vision vturn) always occupy the right-hand curve slot so the number does
-      # not hop between the override slot and the preview slot as the deciding source changes.
-      ov_is_curve = ov.active and ov.label in ("curve", "ramp", "vturn")
+      ov_is_curve = ov.active and ov.label in CURVE_SLOT_LABELS
       set_text = set_label_text = ""
       set_color = rl.Color(0, 255, 0, 230)
       if ov.active:
@@ -896,7 +895,7 @@ class HudRenderer(Widget):
       curve_slot = None
       if ov_is_curve:
         curve_slot = (set_text, set_label_text, set_color)
-      elif 0.0 < curve_speed < 250.0:
+      elif ov.label != "vturn" and 0.0 < curve_speed < 250.0:
         disp_curve = curve_speed if ui_state.is_metric else curve_speed * KM_TO_MILE
         curve_slot = (str(int(round(disp_curve))), "ramp" if curve_is_ramp else "curve", navi_lavender)
       if curve_slot is not None:

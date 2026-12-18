@@ -4,6 +4,7 @@ import pyray as rl
 from dataclasses import dataclass
 from openpilot.common.constants import CV
 from openpilot.selfdrive.carrot.deceleration_source import (
+  CURVE_SLOT_LABELS,
   deceleration_source_presentation,
   external_navigation_connected,
   format_vehicle_navi_junction,
@@ -159,9 +160,6 @@ class SetSpeedOverride:
       speed_color_mode=0,
       force_persist=False,
     )
-
-
-CURVE_SLOT_LABELS = ("curve", "ramp", "vturn")
 
 
 class HudRenderer(Widget):
@@ -731,8 +729,6 @@ class HudRenderer(Widget):
       align="center_bottom",
     )
 
-    # Curve-family values (vNAVI curve/ramp, vision vturn) always occupy the right-hand curve slot so the number does
-    # not hop between the override slot and the preview slot as the deciding source changes.
     ov_is_curve = ov.active and ov.label in CURVE_SLOT_LABELS
     ov_color = rl.GREEN
     ov_text = ov_label = ""
@@ -792,7 +788,7 @@ class HudRenderer(Widget):
     curve_slot = None
     if ov_is_curve:
       curve_slot = (ov_text, ov_label, ov_color)
-    elif 0.0 < curve_speed < 250.0:
+    elif ov.label != "vturn" and 0.0 < curve_speed < 250.0:
       disp_curve = curve_speed if ui_state.is_metric else curve_speed * KM_TO_MILE
       curve_slot = (str(int(round(disp_curve))), "ramp" if curve_is_ramp else "curve", COLORS.VEHICLE_NAVI_LAVENDER)
     if curve_slot is not None:

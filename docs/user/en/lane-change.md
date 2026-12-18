@@ -100,7 +100,7 @@ The right-turn distance add-on supplies a physical right-indicator request durin
 
 While a right ATC lane change is waiting, white/blue ordinary dashed lines and composite markings whose crossing side is dashed, available space, nearby vehicles and BSD are continuously rechecked. With valid lane-type, vehicle, navigation and radar inputs, conditions held for about 0.2 seconds allow entry without steering torque when `LaneChangeNeedTorque=0`. This includes yellow-dashed to white-dashed transitions and clearance after an obstruction. Each subsequent lane requires the previous boundary crossing and maneuver end to be observed, followed by a fresh condition check. An unconfirmed crossing does not permit another automatic lane change.
 
-This automatic recheck retains torque confirmation with `LaneChangeNeedTorque=1`, manual confirmation for left ATC, and repeat confirmation for driver-operated blinkers. It requires valid rear BSD inputs with no warning even when BSD-ignore is selected, plus the current/projected three-second 5m front-gap check over the entire right-target list. Vehicles without lane-type or BSD inputs do not use this dashed-line recheck.
+This automatic recheck retains torque confirmation with `LaneChangeNeedTorque=1`, manual confirmation for left ATC when lane preparation is off, and repeat confirmation for driver-operated blinkers. It requires valid rear BSD inputs with no warning even when BSD-ignore is selected, plus the current/projected three-second 5m front-gap check over the entire right-target list. Vehicles without lane-type or BSD inputs do not use this dashed-line recheck.
 
 The lane-change announcement plays once when an ATC lane change actually starts, including each subsequent lane, instead of at the navigation preparation transition. Navigation countdown waits for the sentence to finish once; vehicle alerts, including urgent warnings, can still interrupt immediately. This announcement does not play for a lane change initiated by the driver's ordinary turn signal, even when navigation points in the same direction.
 
@@ -253,4 +253,14 @@ This fallback covers 45–135-degree left/right turns on ordinary roads. It does
 
 Hyundai/Kia CAN-FD can receive compatible 24-byte TBT without a model whitelist, checking length, bus, CRC, reserved fields and freshness. Existing 32-byte camera decoding is preserved. Synthetic CAN checks passed for Ioniq 5, EV6 and EV9; reception of this message on those actual vehicles is not confirmed. EV4 current/total lane decoding and empirical distance corrections remain vehicle-specific.
 
-Enable `VehicleNaviAtcSeparateSettings` to use the stock-specific ATC values; otherwise `AutoTurnControl*` applies. Restart after updating and first verify instruction direction, distance and lane indications. Automated checks do not replace vehicle validation.
+Enable `VehicleNaviAtcSeparateSettings` to use the stock-specific ATC values; otherwise `AutoTurnControl*` and `AtcPreLaneChange` apply. Restart after updating and first verify instruction direction, distance and lane indications. Automated checks do not replace vehicle validation.
+
+<a id="atc-preparation"></a>
+### ATC lane preparation
+
+Both General ATC `AtcPreLaneChange` and Stock Navi ATC `VehicleNaviAtcPreLaneChange` default to off. The stock switch applies only during stock guidance with separate settings enabled. Otherwise the general switch applies. In ATC modes 1 and 2 the selected switch also permits automatic left ATC lane changes.
+
+- On controlled-access roads, preparation begins within 2 km of a fork and targets one lane at a time. It stops at the outermost lane and avoids a detected earlier exit in the same direction.
+- City turn preparation requires a turn within 500 m and valid vehicle data for the current lane and lane count. These inputs have been verified on the EV4. A repeat in the same direction requires progress in the reported lane number.
+
+Preparation and automatic left changes require sustained confirmation of fresh vehicle, guidance, lane and radar data, a known dashed boundary, front clearance and rear blind-spot status. A detected solid line blocks automatic entry on that side for one second. Torque confirmation settings and cancellation by countersteering still apply. Check your surroundings and stay ready to take over.
