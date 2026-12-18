@@ -100,6 +100,11 @@ class CameraPublisher:
     self.process.stdin.write(bytes([ord('0') + int(enabled) + 2 * int(wide_640)]))
     self.process.stdin.flush()
 
+  def set_display(self, *, wide_640=False):
+    # Wide stays primary. In this mode a missing road image never holds it.
+    self.process.stdin.write(b'5' if wide_640 else b'4')
+    self.process.stdin.flush()
+
   @property
   def latest(self):
     try:
@@ -125,6 +130,7 @@ class CameraPublisher:
     if switchable:
       os.set_blocking(0, False)
     pair = PreviewPair() if dual else None
+    display = False
     scheduler = DisplayScheduler(3 if detector else 7, enabled=True, include_little=detector)
     params = Params()
     clients = {name: VisionIpcClient('camerad', stream, conflate=True) for name, stream in (
@@ -139,18 +145,26 @@ class CameraPublisher:
         command = sys.stdin.buffer.read1(4096)
         if command:
           dual = command[-1:] in (b'1', b'3')
-          wide_640 = command[-1:] in (b'2', b'3')
+          wide_640 = command[-1:] in (b'2', b'3', b'5')
+          display = command[-1:] in (b'4', b'5')
           pair = PreviewPair() if dual else None
       scheduler.update(params.get_bool('IsOnroad'))
       result = {}
-      for name, client in clients.items():
-        if switchable and name == 'road' and not dual:
+      streams = ('wide', 'road') if display else clients.keys()
+      for name in streams:
+        client = clients[name]
+        if switchable and name == 'road' and not dual and not display:
+          continue
+        if display and name == 'road' and ('wide' not in result or result['wide']['frame'] % 4):
           continue
         try:
           if not client.is_connected() and not client.connect(False):
             continue
           frame = client.recv(timeout_ms=0)
           if frame is not None:
+            if display and name == 'road' and (client.frame_id != result['wide']['frame'] or
+                abs(client.timestamp_eof - result['wide']['capture_ns']) > 8_000_000):
+              continue
             size = WIDE_SIZE if name == 'wide' and wide_640 else (WIDTH, HEIGHT)
             result[name] = {'width': size[0], 'height': size[1], 'frame': client.frame_id,
                             'time': time.monotonic(),

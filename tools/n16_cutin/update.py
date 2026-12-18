@@ -115,11 +115,13 @@ def automatic(root=ROOT):
 
 
 def status(root=ROOT):
+  from .checkpoint import pinned
+  pin = pinned(root)
   current = installed(root)
   checked = read(root / 'update-check.json', {})
   release = checked.get('release') or {}
   job = read(root / 'update-job.json', {})
-  history = read(root / 'update-history.json', {})
+  link = read(Path('/run/n16-cutin/link.json'), {})
   latest = release.get('source_commit')
   native = current.get('component_version') or (release.get('version') if latest == current.get('source_commit') else current.get('source_commit', '')[:12])
   return {
@@ -135,7 +137,9 @@ def status(root=ROOT):
     'check': checked,
     'operation': job,
     'last_result': job if job.get('state') == 'complete' else None,
-    'rollback_available': bool(history.get('previous')),
+    'checkpoint': {k: pin[k] for k in ('id', 'saved', 'version', 'jetson', 'comma')} if pin else None,
+    'rollback_available': bool(pin),
+    'restore_ready': bool(pin and link.get('checkpoint_id') == pin['id'] and parking_state() is True),
     'restart_required': False,
     'perception_updates_supported': True,
     'perception': {'version': 'YOLO26s FP16'},
@@ -326,10 +330,14 @@ def rollback(root=ROOT):
   job_state(root, 'complete', 'rollback', source=sha)
 
 
-def launch(action):
+def launch(action, checkpoint=None):
   if action not in ('apply', 'rollback'):
     raise ValueError('Invalid update action')
   parked()
+  if action == 'rollback':
+    active = status()
+    if not active['restore_ready'] or checkpoint != active['checkpoint']['id']:
+      raise ValueError('정차 후 두 기기의 저장 지점을 다시 확인해 주세요.')
   job_state(ROOT, 'queued', 'update' if action == 'apply' else action)
   try:
     subprocess.run([
@@ -337,6 +345,7 @@ def launch(action):
     '--property=User=jetlink', '--property=WorkingDirectory=' + str(ROOT / 'current'),
     '--property=Nice=19', '--property=CPUQuota=20%', '--property=MemoryMax=256M',
     '/opt/carrot-jetlink/venv/bin/python', '-B', '-m', 'tools.n16_cutin.update', action,
+    *(['--checkpoint', checkpoint] if action == 'rollback' else []),
     ], check=True, timeout=5)
   except Exception as exc:
     job_state(ROOT, 'failed', 'update' if action == 'apply' else action, error=str(exc)[:250])
@@ -346,12 +355,17 @@ def launch(action):
 def main():
   p = argparse.ArgumentParser()
   p.add_argument('action', choices=('check', 'apply', 'rollback'))
+  p.add_argument('--checkpoint')
   args = p.parse_args()
   if args.action == 'check':
     check()
   else:
     try:
-      apply() if args.action == 'apply' else rollback()
+      if args.action == 'apply':
+        apply()
+      else:
+        from .checkpoint import restore
+        restore(ROOT, args.checkpoint)
     except Exception as exc:
       if read(ROOT / 'update-job.json', {}).get('state') != 'failed':
         job_state(ROOT, 'failed', args.action, error=str(exc)[:250])

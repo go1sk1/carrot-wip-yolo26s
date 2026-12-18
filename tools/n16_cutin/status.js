@@ -75,6 +75,110 @@
     }
     ctx.restore();
   };
+  // The narrow image, boxes and projected geometry are a single display unit.
+  // Paint it only after its own JPEG decodes. Newer frames supersede slow decodes.
+  const road = document.getElementById('roadCanvas');
+  const layer = document.getElementById('roadOverlay');
+  const ageLabel = document.getElementById('overlayAge');
+  let epoch = 0, activeRoad = null, clearTimer, roadSession;
+  function clearRoad(){
+    epoch++;
+    clearTimeout(clearTimer);
+    activeRoad = null;
+    if(!road || !layer)return;
+    road.hidden = layer.hidden = true;
+    layer.style.opacity = '0';
+    if(ageLabel)ageLabel.textContent = '일반 영상 대기 · 주행모델 우선';
+  }
+  function paintRoad(){
+    if(!activeRoad || !layer)return;
+    if(performance.now() >= activeRoad.expires){clearRoad();return}
+    const r=activeRoad.data, w=layer.width, h=layer.height;
+    const c=layer.getContext('2d');
+    c.clearRect(0,0,w,h);
+    window.n16PaintLanes(c,{width:384,height:240,native_comparison:r},w,h);
+    c.save();
+    c.scale(w/384,h/240);
+    if(r.path_pixels?.length>1){
+      c.lineWidth=2.7;c.strokeStyle='#6ed2ff';c.beginPath();
+      r.path_pixels.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));
+      c.stroke();
+    }
+    c.lineWidth=1.8;
+    for(const d of r.detections||[]){
+      const [x,y,right,bottom]=d.box;
+      if(!d.box.every(number)||right<=x||bottom<=y)continue;
+      c.clearRect(x,y,right-x,bottom-y);
+      c.strokeStyle='#8df9ae';c.strokeRect(x,y,right-x,bottom-y);
+      if(right-x<44)continue;
+      const label=d.label+' '+Math.round(d.confidence*100)+'%';
+      c.font='bold 12px sans-serif';
+      const length=c.measureText(label).width+8;
+      const left=Math.max(0,Math.min(x,384-length)), top=Math.max(0,y-18);
+      c.fillStyle='#0d2a20e8';c.fillRect(left,top,length,17);
+      c.fillStyle='#b7ffd5';c.fillText(label,left+4,top+13);
+    }
+    c.restore();
+    layer.hidden=false;layer.style.opacity='1';
+  }
+  window.n16ClearRoad=clearRoad;
+  window.n16RepaintRoad=paintRoad;
+  window.n16Road=async(f,age)=>{
+    if(!road||!layer)return;
+    if(f.session!==roadSession){clearRoad();roadSession=f.session}
+    const r=f.road_view;
+    if(!r||r.frame!==f.source_frame_id||typeof r.jpeg!=='string'||r.jpeg.length>27308||
+        !Number.isFinite(age)||age<0||age>=300||document.hidden)return;
+    const mine=++epoch, expires=performance.now()+350-age;
+    const image=new Image();
+    image.src='data:image/jpeg;base64,'+r.jpeg;
+    try{await image.decode()}catch{return}
+    if(mine!==epoch||performance.now()>=expires||image.naturalWidth!==384||image.naturalHeight!==240)return;
+    if(road.width!==384||road.height!==240||layer.width!==384||layer.height!==240){
+      road.width=layer.width=384;road.height=layer.height=240;
+    }
+    road.getContext('2d',{alpha:false}).drawImage(image,0,0,384,240);
+    activeRoad={data:r,expires};
+    road.hidden=false;
+    paintRoad();
+    if(ageLabel)ageLabel.textContent=r.lanes_pixels?.length===2?
+      (r.mode==='dual'?'두 카메라 감지':'일반 카메라 · 표시 전용'):'차량 감지 · 차선 정보 대기';
+    clearTimeout(clearTimer);
+    clearTimer=setTimeout(clearRoad,Math.max(0,expires-performance.now()));
+  };
+  clearRoad();
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)clearRoad()});
+  let restore, armedAt=0;
+  window.n16Checkpoint=(data,blocked)=>{
+    const button=document.getElementById('rollbackUpdate'),info=document.getElementById('pairInfo');
+    if(!button||!info)return;
+    if(restore?.id!==data.checkpoint?.id||blocked||!data.restore_ready)armedAt=0;
+    restore=data.checkpoint;
+    button.hidden=false;
+    button.disabled=blocked||!restore||!data.restore_ready;
+    const armed=armedAt&&performance.now()-armedAt<12000;
+    button.textContent=armed?'확인 · 두 기기 코드 복구':'저장한 상태 복구';
+    const saved=restore?new Date(restore.saved*1000).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}):'';
+    info.textContent=restore?saved+' 저장 · 젯슨 '+restore.version+' · 콤마 '+restore.comma.slice(0,8)+
+      (armed?' · 코드 복구 후 콤마를 재부팅합니다. 젯슨 자동 업데이트는 꺼집니다.':
+        data.restore_ready?'':' · 정차 및 콤마 연결 확인 필요'):'기기에 저장된 복구 지점이 없습니다.';
+  };
+  window.n16ConfirmRestore=action=>{
+    if(!restore||document.getElementById('rollbackUpdate').disabled)return;
+    const now=performance.now();
+    if(!armedAt||now-armedAt>=12000){
+      armedAt=now;
+      const armed=restore.id;
+      window.n16Checkpoint({checkpoint:restore,restore_ready:true},false);
+      setTimeout(()=>{if(armedAt===now&&restore?.id===armed){
+        armedAt=0;document.getElementById('rollbackUpdate').textContent='저장한 상태 복구';
+      }},12000);
+      return;
+    }
+    window.n16RestoreId=restore.id;armedAt=0;
+    document.getElementById('rollbackUpdate').disabled=true;
+    action();
+  };
   let webConnected = false;
   let sourceUpdate = null;
   let disks = {};
@@ -160,7 +264,7 @@
     if (!value?.comma_connected) note = '콤마 연결 대기 중';
     else if (!ready) note = '콤마 업데이트 후 사용할 수 있습니다.';
     else {
-      note = dual.checked ? '켜짐 · 광각 + 일반 각 20fps' : '꺼짐 · 광각만 사용 (기본)';
+      note = dual.checked ? '감속 판단에 두 카메라 사용 가능 · 최대 20fps' : '끼어들기 판단은 광각만 · 일반은 표시 전용';
       if (springbok()) note += ' · Springbok에서는 YOLO 미사용';
       else if (dual.checked && !value.pair_entry_supported) note += ' · 콤마 업데이트 전까지 광각만 감속 판단';
     }
@@ -321,7 +425,7 @@
     if (value.gear) parts.push(value.gear + '단' + (number(value.speed_kph) ? ' ' + value.speed_kph.toFixed(1) + ' km/h' : ''));
     if (value.comma_connected) {
       const fallback = value.road_state === 'road_fault' ? '광각 수신 · 일반 감지 오류' : '광각 수신 · 일반 감지 대기';
-      const mode = value.dual_active ? '광각 + 일반 감지 중' : value.dual_camera ? fallback : '광각 영상 수신 중';
+      const mode = value.dual_active ? '광각 + 일반 감지 중' : value.dual_camera ? fallback : '광각 감지 · 일반 화면 전용';
       parts.push(value.video_connected ? mode : '광각 영상 대기');
     }
     if (value.phase === 'running' || entering.length) {
@@ -346,7 +450,8 @@
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 500);
     try {
-      const response = await fetch('/api/n16-cutin/status', {cache:'no-store', signal:controller.signal});
+      const response = await fetch('/api/n16-cutin/status', {cache:'no-store', signal:controller.signal,
+        headers:document.hidden ? {} : {'X-N16-View':'pair'}});
       if (!response.ok) throw Error('status');
       render(await response.json());
     } catch {

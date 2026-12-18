@@ -21,6 +21,8 @@ class Job:
   transform: object
   received: float
   pair_entry: bool = False
+  display_only: bool = False
+  view: dict | None = None
 
 
 class DualCamera:
@@ -69,7 +71,16 @@ class DualCamera:
       self.reader = Input(self.reader.schema, 'road')
       self.session = session
       self.clear()
-    if data.get('dual_camera') is not True:
+    displaying = data.get('road_view') is True
+    display_only = displaying and data.get('dual_camera') is not True
+    if display_only:
+      # Display alone must never start or advance the secondary entry tracker.
+      self.clear()
+    if not displaying and data.get('dual_camera') is not True:
+      if data.get('view_paused') is True:
+        # A transient model delay must not repeatedly free and allocate a
+        # TensorRT context. No work is submitted while the view is paused.
+        return self._skip('n16_priority')
       if self.pool and (self.pending is None or self.pending.done()):
         self.close()
       self.fault = False
@@ -97,7 +108,8 @@ class DualCamera:
     try:
       if wide is not None:
         sample = self.reader.sample(received, data, start, events=events)
-        transform = projection(wide, sample)
+        if not display_only:
+          transform = projection(wide, sample)
         jpeg = sample.jpeg
       elif data.get('preview_only') is True:
         if ((frame['width'], frame['height']) != (384, 240) or not 0 <= start - received < MAX_INPUT or
@@ -111,11 +123,11 @@ class DualCamera:
       if self.pool is None:
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='road')
       self.pending = self.pool.submit(self._detect, jpeg)
-      grant = (sample is not None and data.get('pair_entry') is True and data.get('n16_ready') is True
+      grant = (not display_only and sample is not None and data.get('pair_entry') is True and data.get('n16_ready') is True
                and data.get('preview_only') is False and sample.motion.active and sample.motion.healthy
                and not sample.motion.override and not sample.ego_change
                and sample.motion.gear in ('drive', 'low', 'sport', 'eco'))
-      return Job(self.pending, start, sample, transform, received, grant)
+      return Job(self.pending, start, sample, transform, received, grant, display_only, frame if displaying else None)
     except (ValueError, KeyError, TypeError, ArithmeticError):
       return self._skip('road_input')
     except (RuntimeError, MemoryError):
@@ -133,7 +145,10 @@ class DualCamera:
       if now - job.start >= .030 or not 0 <= now - job.received < MAX_RESULT:
         raise Hold('road_late')
       s = job.sample
-      if s is None:
+      if job.display_only:
+        # finish_frame has already handed the unchanged wide sample to the relay.
+        fused = dict(result)
+      elif s is None:
         # Parked previews have no verified calibration. Never paint road
         # coordinates directly on a wide image or issue a measurement.
         fused = dict(result, dual_active=True, road_boxes=len(boxes))
@@ -149,6 +164,17 @@ class DualCamera:
       end = self.clock()
       if end - job.start >= .030 or (s is not None and s.age(end) >= MAX_RESULT):
         raise Hold('road_late')
+      if job.view and result['frame'] == job.view['frame']:
+        # Never transfer the fused (wide) boxes to the narrower camera.
+        def pixels(line):
+          return [[round(x * 384, 2), round(y * 240, 2)] for y, x, _ in line]
+        road = {'frame': result['frame'], 'capture_ns': job.view['capture_ns'], 'jpeg': job.view['jpeg'],
+                'mode': 'display' if job.display_only else 'dual',
+                'detections': [{'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': b.score} for b in boxes],
+                'lanes_pixels': [pixels(s.lane.left), pixels(s.lane.right)] if s else [],
+                'path_pixels': pixels(s.lane.path) if s else []}
+        fused['road_view'] = road
+        fused['wide_view'] = {'detections': result['detections'], 'tracks': result.get('tracks', [])}
       self.reason = 'paired'
       fused['elapsed_ms'] = round((end - job.start) * 1000, 3)
       return fused

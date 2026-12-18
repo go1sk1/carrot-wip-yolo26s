@@ -202,3 +202,8 @@
   width:max-content;max-width:90%;text-align:center;word-break:keep-all;padding:9px 16px;border-radius:12px;
   color:#0a2624;background:#9bead5;box-shadow:0 4px 18px #0007;font-size:15px;font-weight:700;line-height:20px}
 #n16Notice:empty {display:none}
+#updateButtons{flex-wrap:wrap}
+#pairInfo{display:block;flex-basis:100%;line-height:1.5;font-size:13px;word-break:keep-all;color:#b7d9e8}
+#roadPane .paneTitle,#objectTitle{font-size:clamp(10px,1.55vw,14px)}
+#roadPane canvas[hidden]{display:none!important}
+#roadPane:has(#roadCanvas[hidden]) #overlayAge{bottom:45%;text-align:center}

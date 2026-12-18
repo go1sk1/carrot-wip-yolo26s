@@ -68,6 +68,7 @@ class Receiver:
     self.last_video_ns = 0
     self.video_at = None
     self.video_frames = 0
+    self.view_check = self.view_until = 0.
     self.wide_640 = False
     self.check_engine_at = 0.
 
@@ -124,6 +125,13 @@ class Receiver:
 
   def exchange(self, want_snapshot=True):
     started = self.clock()
+    if started >= self.view_check:
+      self.view_check = started + .3
+      try:
+        stamp = float((self.root / 'view.lease').read_bytes())
+        self.view_until = stamp + 1.5 if 0 <= started - stamp < 1.5 else 0.
+      except (OSError, ValueError):
+        self.view_until = 0.
     if want_snapshot:
       self.camera_due = 0.0
     request_id = secrets.token_hex(16)
@@ -160,7 +168,7 @@ class Receiver:
     body = dumps(
       {'request_id': request_id, 'result': result, 'snapshot': want_snapshot, 'settings': setting,
        'session': self.session, 'snapshot_since': self.snapshot_seq, 'dual_capable': True, 'pair_entry': True,
-       'wide_640': self.high_resolution(started)}
+       'wide_640': self.high_resolution(started), 'road_view': started < self.view_until}
     )
     self.post(body)
     response = self.connection.getresponse()
@@ -234,6 +242,8 @@ class Receiver:
       'roundtrip_ms': (arrival - started) * 1000,
       'session': self.session,
       'received': self.received,
+      'peer_ns': value['now_ns'],
+      'checkpoint_id': value.get('checkpoint_id'),
       'video_frames': self.video_frames,
       'video_at': self.video_at,
       'reconnects': self.reconnects,

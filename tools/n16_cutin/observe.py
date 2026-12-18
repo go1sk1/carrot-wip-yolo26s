@@ -15,7 +15,7 @@ from .build_engine import N16
 from .display_tracks import DisplayTracker
 from .dual import DualCamera
 from .pipeline import Pipeline, decode_jpeg, filter_hood
-from .snapshot import Events, Hold, Input, MAX_INPUT, WIDE_SIZE, camera_size, driving_health, read_packet
+from .snapshot import Events, Hold, Input, MAX_INPUT, OPTIONAL_LIMIT_MS, SD_SIZE, WIDE_SIZE, camera_size, driving_health, read_packet
 from .wire import HOLD_REASONS, SCHEMA, N16 as MODEL, atomic, dumps
 
 JETLINK = Path('/opt/carrot-jetlink')
@@ -407,6 +407,44 @@ def finish_frame(dual, job, sample, result, session, outbound=None):
   return result if paired else dual.finish(job, result)
 
 
+class ViewBudget:
+  """Keep the existing small engine briefly after a slow model frame.
+
+  Only the additional two-pane display uses this cooldown. The JPEG on
+  screen is always the original wide image. Never alter a driving sample,
+  the user's dual-camera mode or the engine when the viewer is closed.
+  """
+  def __init__(self):
+    self.until = 0.
+    self.limited = False
+
+  def select(self, detector, packet, model_ms, now):
+    viewing = packet.get('road_view') is True or packet.get('view_paused') is True
+    if not viewing or packet.get('dual_camera') is True:
+      self.until = 0.
+    elif model_ms is None or model_ms >= OPTIONAL_LIMIT_MS:
+      self.until = now + .75
+    self.limited = now < self.until and detector.wide is not None
+    if not self.limited:
+      return detector
+
+    def small(image):
+      if image.shape[:2] == WIDE_SIZE[::-1]:
+        import cv2
+        image = cv2.resize(image, SD_SIZE, interpolation=cv2.INTER_AREA)
+      return detector(image)
+    return small
+
+
+def wide_display(result):
+  # The display tracker always follows the wide sensor's own boxes.
+  # Leave the previously published observation and fused contacts intact.
+  wide = result.pop('wide_view', None)
+  if wide is None:
+    return result
+  return dict(wide, frame=result['frame'], source_ns=result.get('source_ns'))
+
+
 def observe(path, camera, input_path=None, startup_before_host=False):
   os.umask(0o077)
   status = Status(camera, path)
@@ -415,6 +453,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
   samples = Input(schema, camera)
   pipeline = Pipeline()
   display = DisplayTracker()
+  budget = ViewBudget()
   priority = ModelPriority()
   boot = BootWindow() if input_path and not startup_before_host else None
   while True:
@@ -475,10 +514,14 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           identity = (link.get('session'), frame['frame'], frame.get('capture_ns'))
           if identity == last_preview:
             raise Hold('repeated_frame')
-          if data.get('dual_camera') is True:
+          if data.get('dual_camera') is True or data.get('road_view') is True:
             resources()
           job = dual.begin(data, received)
-          result = dual.finish(job, preview_infer(frame, received, data, detector, camera))
+          # Parked camera previews have no live driving model timing.
+          selected = budget.select(detector, data, None, time.monotonic())
+          result = dual.finish(job, preview_infer(frame, received, data, selected, camera))
+          if budget.limited:
+            result['wide_limited'] = True
           status.info['road_state'] = dual.reason
           last_preview = identity
           atomic(
@@ -496,7 +539,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
               }
             ),
           )
-          result['display'] = display.update(result, (link.get('session'), camera, 'preview', frame['width'], data.get('dual_camera')))
+          result['display'] = display.update(wide_display(result), (link.get('session'), camera, 'preview', frame['width'], data.get('dual_camera')))
           status.update('preview_observing', result)
           continue
         if input_path and data.get('n16_ready') is not True:
@@ -506,13 +549,16 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         sample = ready(samples, received, data, start, events=events)
         next_allowed = inference_slot(next_allowed, start, sample, input_path, last_file)
         job = dual.begin(data, received, sample, events) if camera == 'wide' else None
-        result = pipeline.infer(sample, detector)
+        selected = budget.select(detector, data, sample.model_ms, time.monotonic())
+        result = pipeline.infer(sample, selected)
+        if budget.limited:
+          result['wide_limited'] = True
         outbound = STATUS.parent / 'outbound.json' if input_path else None
         result = finish_frame(dual, job, sample, result, link.get('session'), outbound)
         # Only the viewer receives gap predictions. Keep them after observation()
         # and out of both camera trackers, their alerts and all braking decisions.
         stream = (link.get('session'), camera, 'road', sample.preview_size, data.get('dual_camera'))
-        result['display'] = display.update(result, stream, turning=sample.ego_change)
+        result['display'] = display.update(wide_display(result), stream, turning=sample.ego_change)
         status.info['road_state'] = dual.reason
         status.update('observing', result)
       except Hold as exc:

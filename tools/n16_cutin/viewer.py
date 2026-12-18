@@ -92,7 +92,7 @@ def model_markup(markup):
 CAMERA_OPTION = '''<div id="dualCameraOption">
   <label class="option"><input type="checkbox" role="switch" id="dualCamera" disabled
     aria-describedby="dualHelp dualState"><span>광각 + 일반 카메라 동시 감지</span></label>
-  <p class="note" id="dualHelp">두 카메라가 각각 20fps로 감지합니다. 끼어들기 감속을 켜면 진입을 먼저 확인한 카메라를 기준으로 판단하며, 같은 차에 감속을 중복 적용하지 않습니다. 스위치를 바꾸면 바로 전환됩니다.</p>
+  <p class="note" id="dualHelp">꺼도 일반 카메라 영상과 차량이 오른쪽에 표시되며 끼어들기는 광각으로 판단합니다. 켜면 두 카메라가 각각 최대 20fps로 감지합니다. 감속을 켰을 때 진입을 먼저 확인한 카메라를 사용하며 같은 차에 감속을 중복 적용하지 않습니다.</p>
   <p class="note" id="dualState" role="status">기본값 꺼짐 · 광각만 사용</p>
 </div>'''
 
@@ -165,6 +165,32 @@ def cutin_markup(markup):
     .replace('for(const d of f.detections||[]){',
              'for(const d of f.detections||[]){if(window.n16PaintCutinBox?.(boxes,d,f.width))continue;', 1)
   )
+
+
+def split_markup(markup):
+  """Keep the two video surfaces independent, including the HTTP fallback."""
+  return (markup
+          .replace('id="objectTitle" class="paneTitle">객체인식', 'id="objectTitle" class="paneTitle">광각 · 측면 끼어들기')
+          .replace('class="paneTitle">도로 · 차선인식', 'class="paneTitle">일반 · 차량과 차선')
+          .replace('roadCtx.drawImage(image,0,0,width,height);', '')
+          .replace('sizeCanvas(roadCanvas,width,height);', '')
+          .replace('sizeCanvas(roadOverlay,w,h);', '')
+          .replace('roadBoxes.clearRect(0,0,w,h);', '')
+          .replace('roadCanvas.hidden=false;', '')
+          .replace('roadOverlay.hidden=false;', '')
+          .replace("roadOverlay.style.opacity='1';", '')
+          .replace("roadOverlay.style.opacity='0';", 'window.n16ClearRoad?.();')
+          .replace("for(const [name,id] of [['road','showRoad'],['lane','showLane']])if($(id).checked&&overlayImages[name])roadBoxes.drawImage(overlayImages[name],0,0,w,h);", '')
+          .replace('paintNativePath(boxes,f,w,h);paintNativePath(roadBoxes,f,w,h);', 'window.n16RepaintRoad?.();')
+          .replace("setText('overlayAge',overlayRecord?", "if(!window.n16Road)setText('overlayAge',overlayRecord?")
+          .replace('recognitionKey=key;overlayImages=images;', 'window.n16Road?.(f,age+performance.now()-arrived);recognitionKey=key;overlayImages=images;')
+          .replace('이전 버전 복구', '저장한 상태 복구')
+          .replace('id="rollbackUpdate" type="button" hidden>저장한 상태 복구</button>',
+                   'id="rollbackUpdate" type="button" hidden>저장한 상태 복구</button><span id="pairInfo" role="status"></span>')
+          .replace("$('rollbackUpdate').hidden=!data.rollback_available;$('rollbackUpdate').disabled=blocked;",
+                   "window.n16Checkpoint?.(data,blocked);")
+          .replace("()=>updateAction('rollback')", "()=>window.n16ConfirmRestore?.(()=>updateAction('rollback'))")
+          .replace("JSON.stringify({action,...(action==='update'?", "JSON.stringify({action,...(action==='rollback'?{checkpoint:window.n16RestoreId}:{}),...(action==='update'?"))
 
 
 def read(name, limit=262144):
@@ -381,6 +407,13 @@ class AdaptedPreview:
       }
       for d in display_detections(current)
     ]
+    road = current.get('road_view')
+    self.road = None
+    if (road and road.get('frame') == frame['frame'] and type(frame.get('capture_ns')) is int and
+        type(road.get('capture_ns')) is int and abs(road['capture_ns'] - frame['capture_ns']) <= 8_000_000):
+      cars = [{'box': [round(v * s, 2) for v, s in zip(d['box'], (384, 240, 384, 240), strict=True)],
+               'label': CLASSES.get(d['kind'], '차량'), 'confidence': d['confidence']} for d in display_detections(road)]
+      self.road = (session, frame['frame'], dict(road, detections=cars))
     if session != self.notice_session:
       self.notice_session, self.confirmations = session, {}
     tracks = current.get('tracks', [])
@@ -438,6 +471,10 @@ class AdaptedPreview:
     ):
       return value
     lanes = (original.get('native_comparison') or {}).get('lanes_pixels')
+    road = getattr(self, 'road', None)
+    if road and road[:2] == (frame.get('session'), frame.get('source_frame_id')):
+      frame = dict(frame, road_view=road[2])
+      value = dict(value, frame=frame)
     if lanes is not None:
       return dict(value, frame=dict(frame, native_comparison=dict(frame['native_comparison'], lanes_pixels=lanes)))
     return value
@@ -525,7 +562,10 @@ def application():
           if updater.status()['updating']:
             return web.json_response({'error': '업데이트 작업을 확인 중입니다'}, status=409)
           try:
-            await asyncio.to_thread(updater.launch, 'apply' if action == 'update' else 'rollback')
+            if action == 'rollback':
+              await asyncio.to_thread(updater.launch, 'rollback', value.get('checkpoint'))
+            else:
+              await asyncio.to_thread(updater.launch, 'apply')
           except Exception as exc:
             return web.json_response({'error': str(exc)[:250]}, status=409)
         else:
@@ -553,7 +593,7 @@ def application():
         return web.json_response({'error': '젯슨에 검증된 Springbok 엔진을 먼저 준비하세요.'}, status=409)
     response = await handler(request)
     if request.path == '/' and response.status == 200:
-      markup = control_markup(strength_markup(camera_markup(cutin_markup(model_markup(response.text)))))
+      markup = split_markup(control_markup(strength_markup(camera_markup(cutin_markup(model_markup(response.text))))))
       add = '<link rel="stylesheet" href="/n16-cutin/status.css"><script defer src="/n16-cutin/status.js"></script>'
       response.text = (
         markup.replace('</head>', add + '</head>', 1)
@@ -597,7 +637,14 @@ def application():
 
   app.middlewares.append(adapt)
 
+  last_view = 0.
+
   async def current(request):
+    nonlocal last_view
+    now = time.monotonic()
+    if request.headers.get('X-N16-View') == 'pair' and now - last_view >= .4:
+      atomic(RUNTIME / 'view.lease', str(now).encode())
+      last_view = now
     return web.json_response(summary(), headers={'Cache-Control': 'no-store'})
 
   async def camera_setting(request):
