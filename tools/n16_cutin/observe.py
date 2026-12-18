@@ -13,7 +13,7 @@ import time
 
 from .build_engine import N16
 from .dual import DualCamera
-from .pipeline import Pipeline, decode_jpeg
+from .pipeline import Pipeline, decode_jpeg, filter_hood
 from .snapshot import Events, Hold, Input, MAX_INPUT, driving_health, read_packet
 from .wire import SCHEMA, N16 as MODEL, atomic, dumps
 
@@ -86,20 +86,21 @@ def load_schema():
   return capnp.load(str(cereal / 'log.capnp'), imports=[str(f) for f in (cereal, cereal / 'include', car, car / 'include')])
 
 
-def preview_infer(frame, received, data, detector):
+def preview_infer(frame, received, data, detector, camera):
   started = time.monotonic()
   if (frame.get('width'), frame.get('height')) != (384, 240) or not 0 <= started - received < 0.15 or not 0 <= data['sent'] - frame['capture_time'] < 0.15:
     raise Hold('preview_stale')
   blob = base64.b64decode(frame['jpeg'], validate=True)
   if len(blob) > 20480:
     raise Hold('jpeg_size')
-  boxes = detector(decode_jpeg(blob))
+  shape = (frame.get('source_width'), frame.get('source_height'))
+  boxes = filter_hood(detector(decode_jpeg(blob)), camera, shape, preview=True)
   elapsed = (time.monotonic() - started) * 1000
   if elapsed >= 30:
     raise Hold('detector_late')
   return {
     'frame': frame['frame'],
-    'camera': 'wide',
+    'camera': camera,
     'cruise': False,
     'n16_ms': None,
     'preview_only': True,
@@ -402,7 +403,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           if data.get('dual_camera') is True:
             resources()
           job = dual.begin(data, received)
-          result = dual.finish(job, preview_infer(frame, received, data, detector))
+          result = dual.finish(job, preview_infer(frame, received, data, detector, camera))
           status.info['road_state'] = dual.reason
           last_preview = identity
           atomic(

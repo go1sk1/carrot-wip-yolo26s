@@ -10,7 +10,7 @@ import unittest  # noqa: TID251  On-device tests run in the stock Jetlink venv w
 from unittest.mock import patch  # noqa: TID251  Same standard-library harness.
 
 from .longitudinal import DecelPlan, Motion
-from .pipeline import Pipeline
+from .pipeline import Pipeline, filter_hood
 from .snapshot import HEADER, MAX_BYTES, Hold, Input, driving_health, motion, read_packet
 from .tracking import Box, Lane, Tracker, project
 
@@ -145,6 +145,95 @@ class CrossingTest(unittest.TestCase):
     self.assertAlmostEqual(wide.left[2][1], 0.5 - 567.0 * 0.18 / 1928)
     model['laneLineProbs'][2] = 0.01
     self.assertIsNone(project(*args, wide=True))
+
+
+class HoodTest(unittest.TestCase):
+  shape = (1928, 1208)
+  reflection = Box(0.344, 0.523, 0.679, 0.852, 0.683, 2)
+  sedan = Box(0.165, 0.451, 0.380, 0.612, 0.775, 2)
+
+  @staticmethod
+  def wide_lane():
+    def scale(points):
+      return tuple((0.8 * y, x, d) for y, x, d in points)
+
+    return Lane(scale(LANE.left), scale(LANE.right), scale(LANE.path), LANE.focal)
+
+  def test_filter_before_tracking_and_display_only_on_wide(self):
+    original = [self.sedan, self.reflection]
+    for camera, expected in [('wide', [self.sedan]), ('road', original)]:
+      p = Pipeline()
+      s = replace(sample(0), camera=camera, shape=self.shape, lane=self.wide_lane())
+      with patch('tools.n16_cutin.pipeline.decode_jpeg', return_value=object()), patch.object(p.tracker, 'observe', return_value=[]) as track:
+        result = p.infer(s, lambda _: original, lambda: s.arrival + 0.004)
+      self.assertEqual(track.call_args.args[2], expected)
+      self.assertEqual(result['boxes'], len(expected))
+      self.assertEqual([d['confidence'] for d in result['detections']], [b.score for b in expected])
+      self.assertEqual(original, [self.sedan, self.reflection])
+
+  def test_keep_uncertain_geometry_and_real_vehicle_candidates(self):
+    b = self.reflection
+    lane = self.wide_lane()
+    self.assertIsNotNone(LANE.measure(b))
+    for other in (None, LANE, replace(lane, left=()), replace(lane, right=LANE.right), replace(lane, left=LANE.left)):
+      self.assertEqual(filter_hood([b], 'wide', self.shape, other), [b])
+    for shape in ((), (1344, 760), (384, 240)):
+      self.assertEqual(filter_hood([b], 'wide', shape, lane), [b])
+    keep = [
+      self.sedan, replace(b, score=0.75), replace(b, y1=0.29), replace(b, y2=0.81),
+      replace(b, x1=0.0, x2=0.34), replace(b, x1=0.66, x2=1.0),
+      replace(b, x1=0.12, x2=0.48), replace(b, x1=0.52, x2=0.88),
+      replace(b, x1=0.42, x2=0.58), replace(b, x1=0.2, x2=0.8),
+      *(replace(b, cls=c) for c in (3, 5, 7)),
+    ]
+    self.assertEqual(filter_hood([b, *keep, replace(b, y2=0.94)], 'wide', self.shape, lane), keep)
+
+  def test_both_side_entries_and_clipped_contacts_keep_first_frame(self):
+    lane = self.wide_lane()
+    for right in (False, True):
+      for clipped in (False, True):
+        before, after = Pipeline(), Pipeline()
+        rows = []
+        for i in range(9):
+          s = replace(sample(i), shape=self.shape, lane=lane)
+          b = box(i, right, clipped)
+          vehicle = replace(b, y1=b.y1 * 0.8, y2=b.y2 * 0.8)
+          raw = [vehicle, self.reflection]
+          control = before.evaluate(s, raw, s.arrival + 0.004)
+          with patch('tools.n16_cutin.pipeline.decode_jpeg', return_value=object()):
+            result = after.infer(s, lambda _: raw, lambda: s.arrival + 0.004)
+          for field in ('tracks', 'measurements', 'plan', 'native_path', 'native_lanes'):
+            self.assertEqual(result[field], control[field])
+          self.assertEqual(result['boxes'], 1)
+          rows.append(result)
+        self.assertEqual(rows[2]['tracks'][0]['state'], 'approach')
+        self.assertTrue(rows[4]['measurements'])
+
+  def test_parked_preview_respects_camera_and_has_no_control_output(self):
+    from .observe import preview_infer
+
+    frame = dict(width=384, height=240, source_width=1928, source_height=1208, capture_time=1., jpeg='YQ==', frame=3)
+    for camera, count in [('wide', 1), ('road', 2)]:
+      with patch('tools.n16_cutin.observe.time.monotonic', return_value=1.), patch('tools.n16_cutin.observe.decode_jpeg'):
+        result = preview_infer(frame, 1., {'sent': 1.}, lambda _: [self.sedan, self.reflection], camera)
+      self.assertEqual(result['camera'], camera)
+      self.assertEqual(result['boxes'], count)
+      self.assertEqual(len(result['detections']), count)
+      self.assertEqual(result['measurements'], [])
+      self.assertFalse(result['control_output'])
+
+  def test_road_only_detection_survives_dual_merge(self):
+    from .fusion import Fusion
+
+    s = replace(sample(0), shape=self.shape, lane=self.wide_lane())
+    with patch('tools.n16_cutin.pipeline.decode_jpeg', return_value=object()):
+      primary = Pipeline().infer(s, lambda _: [self.reflection], lambda: s.arrival + 0.004)
+    self.assertFalse(primary['detections'])
+    b = self.reflection
+    other = dict(frame=s.frame, tracks=[], detections=[dict(box=[b.x1, b.y1, b.x2, b.y2], kind=b.cls, confidence=b.score)])
+    merged = Fusion().merge(primary, other, lambda road: road)
+    self.assertEqual([d['source'] for d in merged['detections']], ['road'])
+    self.assertFalse(merged['measurements'])
 
 
 class PlannerTest(unittest.TestCase):

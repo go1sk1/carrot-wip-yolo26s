@@ -10,6 +10,27 @@ from .snapshot import Hold, MAX_INPUT, MAX_RESULT
 from .tracking import MAX_GAP, Tracker
 
 
+def filter_hood(boxes, camera, shape, lane=None, *, preview=False):
+  """Reject only low, central passenger-car reflections in the verified wide FOV."""
+  if camera != 'wide' or shape != (1928, 1208) or not boxes:
+    return boxes
+  # Normalized full-frame coordinates, after undoing the detector's letterbox.
+  # On the road require the bottom to be below BOTH closest projected lane
+  # points. This excludes only boxes the tracker cannot measure, with a margin
+  # for the tracker's near-duplicate check. Parked previews have no lane data.
+  bottom = 0.80
+  if not preview:
+    if lane is None or not lane.left or not lane.right:
+      return boxes
+    bottom = max(bottom, lane.left[0][0] + 0.02, lane.right[0][0] + 0.02)
+  return [
+    b for b in boxes if not (
+      b.cls == 2 and b.y2 >= bottom and b.score < 0.75 and 0.44 <= b.y1 <= 0.56
+      and 0.30 <= b.x2 - b.x1 <= 0.50 and 0.39 <= b.mid <= 0.61
+    )
+  ]
+
+
 def decode_jpeg(blob):
   from PIL import Image
   import numpy as np
@@ -43,7 +64,7 @@ class Pipeline:
       pixels = decode_jpeg(sample.jpeg)
       if sample.age(clock()) >= MAX_INPUT:
         raise Hold('decode_late')
-      boxes = detector(pixels)
+      boxes = filter_hood(detector(pixels), sample.camera, sample.shape, sample.lane)
       result = self.evaluate(sample, boxes, clock())
       result['detections'] = [{'box': [b.x1, b.y1, b.x2, b.y2], 'confidence': b.score, 'kind': b.cls} for b in boxes]
       end = clock()
