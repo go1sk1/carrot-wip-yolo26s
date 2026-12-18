@@ -29,6 +29,17 @@
   // The preserved page paints ordinary detections. Highlight only the matching
   // vehicle in this overlay, independently of the longer-lived notice above it.
   window.n16PaintCutinBox = (ctx, detection, width) => {
+    // Short display-only bridge. Never paint a previous alert or confidence.
+    if (detection.estimated === true) {
+      const [x, y, right, bottom] = detection.box;
+      ctx.save();
+      ctx.setLineDash([5, 3]);
+      ctx.strokeStyle = '#a1e6c1';
+      ctx.lineWidth = Math.max(2, width / 320);
+      ctx.strokeRect(x, y, right - x, bottom - y);
+      ctx.restore();
+      return true;
+    }
     const state = detection.cutin_state;
     const confirmed = state === 'confirmed';
     if (!confirmed && state !== 'approach' && state !== 'entering') return false;

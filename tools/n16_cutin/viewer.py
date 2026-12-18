@@ -14,14 +14,14 @@ import time
 from types import SimpleNamespace
 
 from .longitudinal import PROFILES
-from .tracking import Box
+from .snapshot import camera_size
+from .display_tracks import measured
 from .viewer_bridge import Bridge, settings_editable
 from .wire import atomic, dumps
 
 RUNTIME = Path('/run/n16-cutin')
 ARCHIVE = Path('/run/carrot-data/sidevision-learning')
 CLASSES = {2: '승용차', 3: '오토바이', 5: '버스', 7: '트럭'}
-DISPLAY_DUPLICATE_IOU = 0.90
 STRENGTH_HELP = (
   '약·기본·강 순으로 가속도 감소율은 ' + ' / '.join(f'{PROFILES[i].rate:.1f}' for i in (-1, 0, 1)) + ' m/s³, '
   '최대 감속 목표는 ' + ' / '.join(f'{PROFILES[i].limit:.1f}' for i in (-1, 0, 1)) + ' m/s²입니다. '
@@ -189,28 +189,7 @@ def secondary_allowed(link):
 
 
 def display_detections(current):
-  """Resolve competing class scores for the viewer only, using this frame's tracks."""
-  # Tracker.sample stores the original normalized detection rounded to five places.
-  # A session-wide alert or the side of the road cannot identify an individual car.
-  tracks = {tuple(t['box']): t for t in current.get('tracks', []) if t.get('box')}
-  kept = []
-  for d in sorted(current.get('detections', []), key=lambda item: -item['confidence']):
-    box = Box(*d['box'], d['confidence'], d['kind'])
-    track = tracks.get(tuple(round(v, 5) for v in d['box']), {})
-    track_id = track.get('id', 0)
-    state = track.get('state')
-    alert = state if state in ('approach', 'entering', 'confirmed') else None
-    for other, row in kept:
-      if track_id and row['track_id'] and track_id != row['track_id']:
-        continue
-      if box.overlap(other) >= DISPLAY_DUPLICATE_IOU:
-        # Keep the strongest label, even when the tracker matched a second proposal.
-        if track_id and not row['track_id']:
-          row.update(track_id=track_id, cutin_state=alert)
-        break
-    else:
-      kept.append((box, dict(d, track_id=track_id, cutin_state=alert)))
-  return [row for _, row in kept]
+  return current['display'] if 'display' in current else measured(current)
 
 
 def summary():
@@ -298,6 +277,7 @@ def summary():
     'state': state,
     'reason': reasons.get(state, '영상과 주행 입력 확인 중'),
     'engine_running': engine_live and observer.get('engine_ready') is True,
+    'wide_640': engine_live and observer.get('wide_640') is True,
     'comma_connected': connected,
     'video_connected': video_live,
     'video_frames': link.get('video_frames', 0) if connected else 0,
@@ -356,8 +336,10 @@ class AdaptedPreview:
     if not fresh(video, 0.75):
       return
     frame, session = video.get('frame', {}), video.get('session')
-    if not session or (frame.get('width'), frame.get('height')) != (384, 240):
+    size = camera_size(frame, 'wide')
+    if not session or size is None:
       return
+    width, height = size
     try:
       jpeg = base64.b64decode(frame['jpeg'], validate=True)
     except (KeyError, ValueError):
@@ -370,8 +352,8 @@ class AdaptedPreview:
         {
           'session': session,
           'index': 'video-' + str(frame['frame']),
-          'width': 384,
-          'height': 240,
+          'width': width,
+          'height': height,
           'received': video['received'],
           'source_frame_id': frame['frame'],
           'detections': [],
@@ -390,10 +372,11 @@ class AdaptedPreview:
       return
     detections = [
       {
-        'box': [v * s for v, s in zip(d['box'], (384, 240, 384, 240), strict=True)],
+        'box': [v * s for v, s in zip(d['box'], size * 2, strict=True)],
         'label': CLASSES.get(d['kind'], '차량'),
         'confidence': d['confidence'],
-        'track_id': d['track_id'],
+        'track_id': d.get('visual_id', d['track_id']),
+        'estimated': d.get('estimated', False),
         'cutin_state': d['cutin_state'],
       }
       for d in display_detections(current)
@@ -418,8 +401,8 @@ class AdaptedPreview:
       {
         'session': session,
         'index': frame['frame'],
-        'width': 384,
-        'height': 240,
+        'width': width,
+        'height': height,
         'received_monotonic_s': video['received'],
         'source_frame_id': frame['frame'],
         'detections': detections,
@@ -428,8 +411,8 @@ class AdaptedPreview:
         'cutin_observation': observation,
         'native_comparison': {
           'available': True,
-          'path_pixels': [[x * 384, y * 240] for x, y in current.get('native_path', [])],
-          'lanes_pixels': [[[x * 384, y * 240] for x, y in line] for line in current.get('native_lanes', [])],
+          'path_pixels': [[x * width, y * height] for x, y in current.get('native_path', [])],
+          'lanes_pixels': [[[x * width, y * height] for x, y in line] for line in current.get('native_lanes', [])],
           'driving_model': 'N16',
         },
       },

@@ -55,6 +55,7 @@ class Relay:
     self.camera_floor = 0
     self.settings_ack = {}
     self.dual_capable = False
+    self.wide_640 = False
     self.dual_camera = False
     if self.control_path is not None:
       try:
@@ -154,6 +155,7 @@ class Relay:
         raise ValueError('Repeated request')
       self.last_request = request_id
       self.dual_capable = value.get('dual_capable') is True
+      self.wide_640 = value.get('wide_640') is True and value.get('session') == self.session
       peer = self.dual_capable and value.get('pair_entry') is True and value.get('session') == self.session
       setting = value.get('settings')
       if setting is not None and not isinstance(setting, dict):
@@ -396,6 +398,7 @@ def capture_loop(relay, stop):
   sm = messaging.SubMaster(list(SERVICES), poll='modelV2', ignore_avg_freq=['liveCalibration'])
   camera = None
   camera_dual = False
+  wide_640 = False
   cache = {}
   last_frame, last_phase = None, None
   try:
@@ -416,11 +419,14 @@ def capture_loop(relay, stop):
         if camera is None:
           camera = CameraPublisher(only_wide=not requested, dual=requested, switchable=True)
           camera_dual = requested
-        elif requested != camera_dual:
-          camera.set_dual(requested)
-          camera_dual = requested
+          wide_640 = False
+        if requested != camera_dual or wide_640 != relay.wide_640:
+          camera_dual, wide_640 = requested, relay.wide_640
+          camera.set_dual(camera_dual, wide_640=wide_640)
         frames = camera.latest
         wide = frames.get('wide', {})
+        if wide and wide.get('width') != (640 if wide_640 else 384):
+          continue
         frame_tag = (wide.get('frame'), wide.get('capture_ns'))
         n16 = not preview_only and n16_active(start)
         if n16 and onroad:

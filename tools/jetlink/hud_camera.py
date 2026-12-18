@@ -13,14 +13,16 @@ import time
 import numpy as np
 
 WIDTH, HEIGHT = 384, 240
+WIDE_SIZE = (640, 400)
 
 
-def jpeg_preview(nv12):
+def jpeg_preview(nv12, size=(WIDTH, HEIGHT)):
   from PIL import Image
+  width, height = size
   raw = np.frombuffer(nv12, np.uint8)
-  y = raw[:WIDTH * HEIGHT].reshape(HEIGHT, WIDTH)
-  uv = raw[WIDTH * HEIGHT:].reshape(HEIGHT // 2, WIDTH)
-  yuv = np.empty((HEIGHT, WIDTH, 3), np.uint8)
+  y = raw[:width * height].reshape(height, width)
+  uv = raw[width * height:].reshape(height // 2, width)
+  yuv = np.empty((height, width, 3), np.uint8)
   yuv[:, :, 0] = y
   # Fill each phase of the 2x2 chroma block without two full-size repeats.
   for row in (0, 1):
@@ -37,27 +39,30 @@ def jpeg_preview(nv12):
   raise ValueError('display preview exceeds its USB budget')
 
 
-def preview_nv12(frame):
+def preview_nv12(frame, size=(WIDTH, HEIGHT)):
+  width, height = size
+  if size not in ((WIDTH, HEIGHT), WIDE_SIZE):
+    raise ValueError('unknown preview geometry')
   raw = np.frombuffer(frame.data, np.uint8)
   y = raw[:frame.uv_offset].reshape(-1, frame.stride)
   uv = raw[frame.uv_offset:frame.uv_offset + (frame.height // 2) * frame.stride].reshape(-1, frame.stride)
-  if (frame.width, frame.height, WIDTH, HEIGHT) == (1928, 1208, 384, 240) and frame.stride % 2 == 0:
-    # Exactly the floor sampling below: x -> 5*x + x//48, y -> 5*y + y//30.
-    # Each 241x151 block contributes 48x30 samples. Treat UV pairs as opaque
-    # two-byte pixels so both phases use the same indices and preserve order.
-    small = np.empty((HEIGHT + HEIGHT // 2, WIDTH), np.uint8)
-    for plane, dest in ((y, small[:HEIGHT]), (uv.view(np.uint16), small[HEIGHT:].view(np.uint16))):
-      rows, cols = dest.shape[0] // 30, dest.shape[1] // 48
+  if (frame.width, frame.height) == (1928, 1208) and frame.stride % 2 == 0:
+    # Every 241x151 source block contributes 80x50 or 48x30 samples.
+    # This is exactly the full-FOV floor mapping below, also for UV pairs.
+    step, bw, bh = (3, 80, 50) if size == WIDE_SIZE else (5, 48, 30)
+    small = np.empty((height + height // 2, width), np.uint8)
+    for plane, dest in ((y, small[:height]), (uv.view(np.uint16), small[height:].view(np.uint16))):
+      rows, cols = dest.shape[0] // bh, dest.shape[1] // bw
       blocks = plane[:rows * 151, :cols * 241].reshape(rows, 151, cols, 241)
-      dest.reshape(rows, 30, cols, 48)[:] = blocks[:, :150:5, :, :240:5]
+      dest.reshape(rows, bh, cols, bw)[:] = blocks[:, :150:step, :, :240:step]
     return small.tobytes()
   # Preserve the entire camera field of view, independent of the model warp.
-  yi = np.arange(HEIGHT) * frame.height // HEIGHT
-  xi = np.arange(WIDTH) * frame.width // WIDTH
-  uyi = np.arange(HEIGHT // 2) * (frame.height // 2) // (HEIGHT // 2)
-  uxi = np.arange(WIDTH // 2) * (frame.width // 2) // (WIDTH // 2)
+  yi = np.arange(height) * frame.height // height
+  xi = np.arange(width) * frame.width // width
+  uyi = np.arange(height // 2) * (frame.height // 2) // (height // 2)
+  uxi = np.arange(width // 2) * (frame.width // 2) // (width // 2)
   small_y = y[np.ix_(yi, xi)]
-  small_uv = np.empty((HEIGHT // 2, WIDTH), np.uint8)
+  small_uv = np.empty((height // 2, width), np.uint8)
   small_uv[:, 0::2] = uv[np.ix_(uyi, uxi * 2)]
   small_uv[:, 1::2] = uv[np.ix_(uyi, uxi * 2 + 1)]
   return small_y.tobytes() + small_uv.tobytes()
@@ -90,9 +95,9 @@ class CameraPublisher:
                                     *(['--dual'] if dual else ['--wide'] if only_wide else [])],
                                     stdin=subprocess.PIPE if switchable else subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 
-  def set_dual(self, enabled):
+  def set_dual(self, enabled, *, wide_640=False):
     # Only the auxiliary preview worker reads this private one-byte command.
-    self.process.stdin.write(b'1' if enabled else b'0')
+    self.process.stdin.write(bytes([ord('0') + int(enabled) + 2 * int(wide_640)]))
     self.process.stdin.flush()
 
   @property
@@ -116,6 +121,7 @@ class CameraPublisher:
     if os.getppid() == 1:
       return
     detector = only_wide or dual or switchable
+    wide_640 = False
     if switchable:
       os.set_blocking(0, False)
     pair = PreviewPair() if dual else None
@@ -132,7 +138,8 @@ class CameraPublisher:
         # change. Never wait for an instruction in the camera loop.
         command = sys.stdin.buffer.read1(4096)
         if command:
-          dual = command[-1:] == b'1'
+          dual = command[-1:] in (b'1', b'3')
+          wide_640 = command[-1:] in (b'2', b'3')
           pair = PreviewPair() if dual else None
       scheduler.update(params.get_bool('IsOnroad'))
       result = {}
@@ -144,10 +151,11 @@ class CameraPublisher:
             continue
           frame = client.recv(timeout_ms=0)
           if frame is not None:
-            result[name] = {'width': WIDTH, 'height': HEIGHT, 'frame': client.frame_id,
+            size = WIDE_SIZE if name == 'wide' and wide_640 else (WIDTH, HEIGHT)
+            result[name] = {'width': size[0], 'height': size[1], 'frame': client.frame_id,
                             'time': time.monotonic(),
                             'source_width': int(frame.width), 'source_height': int(frame.height),
-                            'capture_time': client.timestamp_eof / 1e9, 'jpeg': base64.b64encode(jpeg_preview(preview_nv12(frame))).decode()}
+                            'capture_time': client.timestamp_eof / 1e9, 'jpeg': base64.b64encode(jpeg_preview(preview_nv12(frame, size), size)).decode()}
             if detector:
               result[name]['capture_ns'] = int(client.timestamp_eof)
         except Exception:

@@ -19,6 +19,14 @@ HEADER = struct.Struct('<d')
 MAX_BYTES = 512 * 1024
 MAX_RESULT = 0.200
 MAX_INPUT = 0.150
+SD_SIZE = (384, 240)
+WIDE_SIZE = (640, 400)
+OPTIONAL_LIMIT_MS = 45.0
+
+
+def camera_size(frame, camera):
+  size = (frame.get('width'), frame.get('height'))
+  return size if size == SD_SIZE or (camera == 'wide' and size == WIDE_SIZE) else None
 
 
 class Hold(ValueError):
@@ -136,6 +144,7 @@ class Sample:
   shape: tuple = ()
   wide_rotation: tuple = ()
   strength: int = 0
+  preview_size: tuple = SD_SIZE
 
   def age(self, now):
     # The two monotonic clocks have different epochs. Absolute one-way link
@@ -219,7 +228,8 @@ class Input:
     if not 0 <= sent - capture or not 0 <= sent - capture + now - received + extra < MAX_INPUT:
       raise Hold('camera_stale')
     frame = cam['frame']
-    if type(frame) is not int or not 0 < frame < 2**32 or (cam['width'], cam['height']) != (384, 240):
+    size = camera_size(cam, self.camera)
+    if type(frame) is not int or not 0 < frame < 2**32 or size is None:
       raise Hold('camera_shape')
     sd, model = driving_health(events.get)
     cs = events.get('carState')
@@ -272,4 +282,5 @@ class Input:
       (cam['source_width'], cam['source_height']),
       tuple(calibration.get('wideFromDeviceEuler', ())) if wide else (),
       strength=data.get('cutin_link', {}).get('strength', 0),
+      preview_size=size,
     )

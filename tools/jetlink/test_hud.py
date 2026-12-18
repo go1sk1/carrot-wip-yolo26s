@@ -8,7 +8,26 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 import hud_protocol as p
-from hud_camera import jpeg_preview, preview_nv12, WIDTH, HEIGHT
+from hud_camera import jpeg_preview, preview_nv12, WIDTH, HEIGHT, WIDE_SIZE
+
+
+def test_wide_preview_preserves_floor_mapping_and_paired_chroma():
+  from io import BytesIO
+  from PIL import Image
+
+  w, h = WIDE_SIZE
+  for stride, offset in ((1928, 1208), (1984, 1216), (2048, 1248)):
+    pixels = np.random.default_rng(stride).integers(64, 112, (offset + 604, stride), dtype=np.uint8)
+    frame = SimpleNamespace(width=1928, height=1208, stride=stride, uv_offset=offset * stride, data=pixels)
+    y = pixels[np.ix_(np.arange(h) * 1208 // h, np.arange(w) * 1928 // w)]
+    uv = pixels[offset:].reshape(604, stride // 2, 2)[np.ix_(
+      np.arange(h // 2) * 1208 // h, np.arange(w // 2) * 1928 // w)]
+    packed = preview_nv12(frame, WIDE_SIZE)
+    assert packed == y.tobytes() + uv.tobytes()
+    jpeg = jpeg_preview(packed, WIDE_SIZE)
+    assert len(jpeg) <= 20 * 1024
+    with Image.open(BytesIO(jpeg)) as image:
+      assert image.size == (640, 400)
 
 
 def test_tizi_preview_matches_floor_sampling_and_jpeg_with_padding():

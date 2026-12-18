@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from .fusion import Fusion, paired, projection
 from .pipeline import decode_jpeg
-from .snapshot import Hold, Input, MAX_INPUT, MAX_RESULT
+from .snapshot import Hold, Input, MAX_INPUT, MAX_RESULT, OPTIONAL_LIMIT_MS
 from .tracking import Tracker
 
 
@@ -78,7 +78,7 @@ class DualCamera:
       return self._skip('road_fault')
     # Leave the last 5 ms of the 20 Hz cycle to the driving model. The
     # optional road view cannot delay the primary wide measurement.
-    if wide is not None and not 0 < wide.model_ms < 45.0:
+    if wide is not None and not 0 < wide.model_ms < OPTIONAL_LIMIT_MS:
       return self._skip('n16_priority')
     cameras = data.get('cameras', {})
     frame = cameras.get('road')

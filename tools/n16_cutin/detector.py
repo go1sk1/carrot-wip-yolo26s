@@ -13,6 +13,26 @@ import numpy as np
 from .tracking import Box, CLASSES
 
 SIZES = {(384, 256), (512, 320), (640, 448)}
+WIDE_EXPORT_SHA256 = '011af087c2cb7655cc2b4c0484292bbf8843a05aab80ca0667e489d0b38813a5'
+
+
+def wide_plan(base):
+  """Optional device-local sibling. Never replace or resize the fallback engine."""
+  if base.name != 'cutin-384x256.plan':
+    return None
+  plan = base.with_name('cutin-640x448.plan')
+  meta = plan.with_suffix('.json')
+  try:
+    if plan.is_symlink() or meta.is_symlink() or not plan.is_file():
+      return None
+    info = json.loads(meta.read_bytes())
+    if (info.get('source_sha256') == WIDE_EXPORT_SHA256 and info.get('size') == '640x448'
+        and info.get('model') == 'yolo26s' and info.get('engine') == plan.name and info.get('precision') == 'fp16'
+        and hashlib.sha256(plan.read_bytes()).hexdigest() == info.get('sha256')):
+      return plan
+  except (OSError, AttributeError, ValueError):
+    pass
+  return None
 
 
 def prepare(image, size):
@@ -52,10 +72,18 @@ class Detector:
     if size not in SIZES:
       raise ValueError('unsupported resolution')
     self.model, self.size = model, size
+    self.wide = None
 
   def __call__(self, image):
+    if self.wide is not None and image.shape[:2] == (400, 640):
+      return self.wide(image)
     x, transform = prepare(image, self.size)
     return decode(self.model(x), transform)
+
+  def close(self):
+    if self.wide is not None:
+      self.wide.model.close()
+    self.model.close()
 
 
 def onnx_detector(path, threads=3):

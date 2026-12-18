@@ -12,9 +12,10 @@ import subprocess
 import time
 
 from .build_engine import N16
+from .display_tracks import DisplayTracker
 from .dual import DualCamera
 from .pipeline import Pipeline, decode_jpeg, filter_hood
-from .snapshot import Events, Hold, Input, MAX_INPUT, driving_health, read_packet
+from .snapshot import Events, Hold, Input, MAX_INPUT, WIDE_SIZE, camera_size, driving_health, read_packet
 from .wire import HOLD_REASONS, SCHEMA, N16 as MODEL, atomic, dumps
 
 JETLINK = Path('/opt/carrot-jetlink')
@@ -114,18 +115,20 @@ def load_schema():
 
 def preview_infer(frame, received, data, detector, camera):
   started = time.monotonic()
-  if (frame.get('width'), frame.get('height')) != (384, 240) or not 0 <= started - received < 0.15 or not 0 <= data['sent'] - frame['capture_time'] < 0.15:
+  size = camera_size(frame, camera)
+  if not size or not 0 <= started - received < 0.15 or not 0 <= data['sent'] - frame['capture_time'] < 0.15:
     raise Hold('preview_stale')
   blob = base64.b64decode(frame['jpeg'], validate=True)
   if len(blob) > 20480:
     raise Hold('jpeg_size')
   shape = (frame.get('source_width'), frame.get('source_height'))
-  boxes = filter_hood(detector(decode_jpeg(blob)), camera, shape, preview=True)
+  boxes = filter_hood(detector(decode_jpeg(blob, size)), camera, shape, preview=True)
   elapsed = (time.monotonic() - started) * 1000
   if elapsed >= 30:
     raise Hold('detector_late')
   return {
     'frame': frame['frame'],
+    'source_ns': frame.get('capture_ns'),
     'camera': camera,
     'cruise': False,
     'n16_ms': None,
@@ -249,7 +252,7 @@ class RecoveryPacer:
 
 def warm(path, input_path=None, startup_before_host=False, boot=None, *, schema=None):
   # Only deserialize the existing verified plan. Building stays offroad-only.
-  from .detector import Detector, Trt
+  from .detector import Detector, Trt, wide_plan
   import numpy as np
   from PIL import Image
 
@@ -268,16 +271,36 @@ def warm(path, input_path=None, startup_before_host=False, boot=None, *, schema=
 
   check()
   engine = Trt(path, before_load=check if pacer else None)
+  large = None
   try:
     detector = Detector(engine, engine.size)
     blank = np.zeros((240, 384, 3), dtype=np.uint8)
     for _ in range(3):
       check()
       detector(blank)
+    extra = wide_plan(path) if path.name == 'cutin-384x256.plan' else None
+    if extra is not None:
+      check()
+      try:
+        large = Trt(extra, before_load=check)
+      except Hold:
+        raise
+      except (ValueError, OSError):
+        # A device-local plan can become incompatible after a runtime update.
+        # Keep the verified small engine. CUDA faults still stop the process.
+        large = None
+    if large is not None:
+      detector.wide = Detector(large, large.size)
+      blank = np.zeros((WIDE_SIZE[1], WIDE_SIZE[0], 3), dtype=np.uint8)
+      for _ in range(3):
+        check()
+        detector(blank)
     if pacer:
       resources()
     return detector
   except Exception:
+    if large is not None:
+      large.close()
     engine.close()
     raise
 
@@ -297,6 +320,8 @@ class Status:
     self.counts[state] += 1
     now = time.monotonic()
     if result is not None:
+      if result.get('wide_limited'):
+        self.counts['wide_limited'] += 1
       if result.get('dual_active'):
         self.counts['dual_frames'] += 1
       if result['cruise']:
@@ -389,6 +414,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
   schema = load_schema()
   samples = Input(schema, camera)
   pipeline = Pipeline()
+  display = DisplayTracker()
   priority = ModelPriority()
   boot = BootWindow() if input_path and not startup_before_host else None
   while True:
@@ -404,6 +430,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
       detector = warm(path, input_path, before_host, early, schema=schema)
       status.info['startup_at_boot_gate'] = early is not None
       status.info['engine_ready'] = True
+      status.info['wide_640'] = camera == 'wide' and detector.wide is not None
       status.info['ready_at'] = time.monotonic()
       status.info['startup_before_host'] = before_host
       break
@@ -439,6 +466,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         require_new_frame(received, status.info['ready_at'])
         frame = data.get('cameras', {}).get(camera)
         link = data.get('cutin_link', {})
+        if frame and camera_size(frame, camera) == WIDE_SIZE and not status.info['wide_640']:
+          raise Hold('wide_engine_unavailable')
         if frame and not input_path:
           atomic(STATUS.parent / 'video.json', dumps({'frame': frame, 'received': received, 'session': link.get('session', 'hud'), 'camera': camera}))
         if frame and data.get('preview_only') is True:
@@ -467,6 +496,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
               }
             ),
           )
+          result['display'] = display.update(result, (link.get('session'), camera, 'preview', frame['width'], data.get('dual_camera')))
           status.update('preview_observing', result)
           continue
         if input_path and data.get('n16_ready') is not True:
@@ -479,6 +509,10 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         result = pipeline.infer(sample, detector)
         outbound = STATUS.parent / 'outbound.json' if input_path else None
         result = finish_frame(dual, job, sample, result, link.get('session'), outbound)
+        # Only the viewer receives gap predictions. Keep them after observation()
+        # and out of both camera trackers, their alerts and all braking decisions.
+        stream = (link.get('session'), camera, 'road', sample.preview_size, data.get('dual_camera'))
+        result['display'] = display.update(result, stream, turning=sample.ego_change)
         status.info['road_state'] = dual.reason
         status.update('observing', result)
       except Hold as exc:
@@ -494,6 +528,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         if state not in ('repeated_frame', 'cooldown'):
           pipeline.clear()
           dual.clear()
+          display.clear()
         if state in (
           'pose_unhealthy',
           'driving_warning',
@@ -514,6 +549,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         priority.reset()
         pipeline.clear()
         dual.clear()
+        display.clear()
         status.update('fault_' + type(exc).__name__)
         # A device/runtime fault must end this process, never retry CUDA in a loop.
         if isinstance(exc, (RuntimeError, MemoryError)):
@@ -521,7 +557,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         time.sleep(0.25)
   finally:
     dual.close()
-    detector.model.close()
+    detector.close()
 
 
 def main():

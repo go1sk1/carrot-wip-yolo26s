@@ -6,7 +6,7 @@ import io
 import time
 
 from .longitudinal import DecelPlan, MAX_AGE_NS
-from .snapshot import Hold, MAX_INPUT, MAX_RESULT
+from .snapshot import Hold, MAX_INPUT, MAX_RESULT, OPTIONAL_LIMIT_MS, SD_SIZE, WIDE_SIZE
 from .tracking import MAX_GAP, Tracker
 
 
@@ -31,14 +31,25 @@ def filter_hood(boxes, camera, shape, lane=None, *, preview=False):
   ]
 
 
-def decode_jpeg(blob):
+def decode_jpeg(blob, expected=SD_SIZE):
   from PIL import Image
   import numpy as np
 
   with Image.open(io.BytesIO(blob), formats=('JPEG',)) as picture:
-    if picture.size != (384, 240) or picture.mode != 'RGB':
+    if expected not in (SD_SIZE, WIDE_SIZE) or picture.size != expected or picture.mode != 'RGB':
       raise Hold('bad_jpeg')
     return np.ascontiguousarray(np.asarray(picture)[:, :, ::-1])
+
+
+def detection_input(sample):
+  pixels = decode_jpeg(sample.jpeg, sample.preview_size)
+  # Yield the larger engine on the same frames that already skip road work.
+  # Keep full FOV and the original capture identity and viewer image.
+  limited = sample.preview_size == WIDE_SIZE and sample.model_ms >= OPTIONAL_LIMIT_MS
+  if limited:
+    import cv2
+    pixels = cv2.resize(pixels, SD_SIZE, interpolation=cv2.INTER_AREA)
+  return pixels, limited
 
 
 class Pipeline:
@@ -61,11 +72,12 @@ class Pipeline:
       self.clear()
       raise Hold('camera_stale')
     try:
-      pixels = decode_jpeg(sample.jpeg)
+      pixels, limited = detection_input(sample)
       if sample.age(clock()) >= MAX_INPUT:
         raise Hold('decode_late')
       boxes = filter_hood(detector(pixels), sample.camera, sample.shape, sample.lane)
       result = self.evaluate(sample, boxes, clock())
+      result['wide_limited'] = limited
       result['detections'] = [{'box': [b.x1, b.y1, b.x2, b.y2], 'confidence': b.score, 'kind': b.cls} for b in boxes]
       end = clock()
       if not 0 <= sample.age(end) < MAX_RESULT or (end - start) >= 0.030:

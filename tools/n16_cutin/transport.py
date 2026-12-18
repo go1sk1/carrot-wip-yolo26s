@@ -14,6 +14,7 @@ import time
 
 from .wire import N16, SCHEMA, MAX_SNAPSHOT, atomic, dumps, mac, read_key, verify
 from .feedback import Feedback
+from .snapshot import camera_size
 
 RUNTIME = Path('/run/n16-cutin')
 DATA = Path('/run/carrot-data/n16-cutin')
@@ -67,13 +68,28 @@ class Receiver:
     self.last_video_ns = 0
     self.video_at = None
     self.video_frames = 0
+    self.wide_640 = False
+    self.check_engine_at = 0.
+
+  def high_resolution(self, now):
+    # Do not ask a new comma for 640 until this observer has warmed the
+    # matching plan. Old receivers omit this capability and stay at 384.
+    if now >= self.check_engine_at:
+      self.check_engine_at = now + .5
+      try:
+        status = json.loads((self.root / 'status.json').read_bytes())
+        self.wide_640 = (status.get('wide_640') is True and status.get('engine_ready') is True
+                         and -.05 <= now - status['updated'] < 2.)
+      except (AttributeError, KeyError, OSError, ValueError, TypeError):
+        self.wide_640 = False
+    return self.wide_640
 
   def publish_video(self, packet, now_ns, arrival):
     # One writer on the private receiver. The detector can be parked, waiting
     # on a model or stopped. A camera never authorizes an observation.
     cameras = packet.get('cameras')
     frame = cameras.get('wide') if isinstance(cameras, dict) else None
-    if not isinstance(frame, dict) or (frame.get('width'), frame.get('height')) != (384, 240):
+    if not isinstance(frame, dict) or camera_size(frame, 'wide') is None:
       return
     capture, index = frame.get('capture_ns'), frame.get('frame')
     if (type(capture) is not int or not self.last_video_ns < capture <= now_ns or now_ns - capture >= 200_000_000
@@ -143,7 +159,8 @@ class Receiver:
       pass
     body = dumps(
       {'request_id': request_id, 'result': result, 'snapshot': want_snapshot, 'settings': setting,
-       'session': self.session, 'snapshot_since': self.snapshot_seq, 'dual_capable': True, 'pair_entry': True}
+       'session': self.session, 'snapshot_since': self.snapshot_seq, 'dual_capable': True, 'pair_entry': True,
+       'wide_640': self.high_resolution(started)}
     )
     self.post(body)
     response = self.connection.getresponse()
