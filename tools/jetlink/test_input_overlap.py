@@ -1,5 +1,6 @@
 """Offline same-frame preparation order, exact bytes and failure drain."""
 from concurrent.futures import Future
+import json
 import sys
 from types import SimpleNamespace as NS
 
@@ -348,3 +349,36 @@ def test_overlap_requires_live_n16_and_current_jetson(monkeypatch, active, jetso
   assert m.overlap_navigation() is expected
   m.client = None
   assert not m.overlap_navigation()
+
+
+@pytest.mark.parametrize('overlap', [False, True])
+def test_parallax_join_keeps_motion_separate_from_n16_shared_fields(monkeypatch, overlap):
+  from openpilot.common import big_model_catalog as catalog
+  from jetlink import parallax_wire as px
+
+  monkeypatch.setenv('JETLINK_CPU_OVERLAP', str(int(overlap)))
+  data = json.loads((catalog.DIRECTORY / 'parallax.json').read_text())
+  spec = contracts.validate_model_spec(contracts.ModelSpec.from_dict(data))
+  assert contracts.model_name(spec) == 'Springbock + Parallax V3'
+  m = joining_model(monkeypatch)
+  m.warp, bufs, transforms = fake_warp(monkeypatch, [])
+  observed = []
+  shared = NS(packed=np.full(spec.wire_packed_nelem, np.nan, np.float32))
+
+  def infer(image, packed, frame, reset, source_sof):
+    assert packed is not shared.packed
+    assert packed.size == spec.wire_packed_nelem
+    observed.append(packed.copy())
+    return np.zeros(spec.wire_output_nelem, np.float32)
+
+  m.connection = NS(future=Future())
+  m.connection.future.set_result(NS(spec=spec, jetson=True, shared=shared, image_buffer=lambda: None, infer=infer,
+                                    timings=(0, 0, 0), close=lambda: pytest.fail('unexpected fallback')))
+  sample = px.motion(2, 20., .001, True, False, 7, 1234567890)
+  m.parallax_input = sample
+  assert m.run(bufs, transforms, frame_inputs(), False) == 'external'
+  assert m.parallax_input is None and not m.overlap_navigation()
+  assert sum(v.size for v in m.views.values()) == spec.packed_nelem
+  np.testing.assert_array_equal(observed[0][spec.packed_nelem:], sample)
+  assert m.run(bufs, transforms, frame_inputs(), False) == 'external'
+  np.testing.assert_array_equal(observed[1][spec.packed_nelem:], np.zeros(px.MOTION, np.float32))

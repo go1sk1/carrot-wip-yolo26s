@@ -146,6 +146,9 @@ class Client:
       self.sock.connect(path)
       hello = json.loads(receive(self.sock, time.monotonic() + timeout))
       self.spec = validate_model_spec(ModelSpec.from_dict(hello['spec']))
+      from jetlink import parallax_wire as px
+      if self.spec.sha256 == px.MODEL_SHA and hello.get(px.CAPABILITY) != px.SPEC_SHA:
+        raise ValueError('Jetlink daemon lacks Parallax support')
       # Tie navigation permission to this inference socket, never a cached UI label.
       peer = hello.get('peer')
       self.jetson = isinstance(peer, dict) and peer.get('carrot_host') == 'jetson' and peer.get('backend') == 'trt'
@@ -162,7 +165,7 @@ class Client:
       self.sock.close()
       raise
     self.timings = (0, 0, 0)
-    self.reader = PacketReader(REPLY.size + self.spec.output_nbytes)
+    self.reader = PacketReader(REPLY.size + self.spec.wire_output_nelem * 4)
 
   def image_buffer(self):
     return self.shared.begin() if self.shared is not None else None
@@ -178,7 +181,7 @@ class Client:
   def _infer(self, image, packed, frame, reset=False, source_sof=0, nav_metadata=None, *, after_send=None):
     if image.dtype != np.uint8 or image.shape != self.spec.warped_shape or not image.flags.c_contiguous:
       raise ValueError('invalid warped image')
-    if packed.dtype != np.float32 or packed.size != self.spec.packed_nelem or not packed.flags.c_contiguous or not np.all(np.isfinite(packed)):
+    if packed.dtype != np.float32 or packed.size != self.spec.wire_packed_nelem or not packed.flags.c_contiguous or not np.all(np.isfinite(packed)):
       raise ValueError('invalid recurrent input')
     deadline = time.monotonic() + self.timeout
     self.sock.settimeout(self.timeout)
@@ -196,7 +199,7 @@ class Client:
     if after_send is not None:
       after_send()
     reply = self.reader.receive(self.sock, deadline)
-    count = projection.COUNT if self.project_output else self.spec.output_nelem
+    count = projection.COUNT if self.project_output else self.spec.wire_output_nelem
     if len(reply) != REPLY.size + count * 4:
       raise ValueError('invalid inference reply size')
     fid, *self.timings = REPLY.unpack_from(reply)
