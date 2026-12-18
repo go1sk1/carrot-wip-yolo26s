@@ -32,7 +32,7 @@ from openpilot.selfdrive.modeld.camera_sync import FrameMeta, MainLookahead
 from openpilot.selfdrive.modeld.camera_gap import CameraGapTrace
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.navigation.map_client import MapInput
-from openpilot.selfdrive.navigation.noo import nav_inputs, output_backend
+from openpilot.selfdrive.navigation.noo import fill_noo_metadata, nav_inputs
 from openpilot.selfdrive.modeld.signal_shadow import ShadowClient
 from openpilot.selfdrive.modeld.helpers import (get_tg_input_devices, load_oob, modeld_pkl_path,
                                                 refresh_usbgpu_device_cache, select_vision_streams, usbgpu_compiled_path,
@@ -667,7 +667,7 @@ def main(demo=False):
       drivingdata_send.drivingModelData.meta.laneChangeDirection = DH.lane_change_direction
 
       # Classify the actual published frame after a possible same-frame fallback.
-      modelv2_send.modelV2.meta.nooBackend = output_backend(model)
+      fill_noo_metadata(modelv2_send.modelV2.meta, model, inputs)
       modelv2_send.modelV2.meta.laneWidthLeft = float(DH.left.lane_width)
       modelv2_send.modelV2.meta.laneWidthRight = float(DH.right.lane_width)
       modelv2_send.modelV2.meta.distanceToRoadEdgeLeft = float(DH.left.dist_to_edge)

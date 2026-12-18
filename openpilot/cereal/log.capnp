@@ -1126,6 +1126,7 @@ struct ModelDataV2 {
     laneChangeDouble @37 :Bool; # joongyu01: a double one-touch queued a second lane change (until it starts); cluster message
     atcLaneChange @38 :Bool; # Latched at maneuver start for ATC audio only; never steering/lamp admission.
     nooBackend @39 :NooBackend; # Capability of this output, not evidence of valid map input or actuation.
+    nooMapPresent @40 :Bool; # HUD only. Non-blank route image in the local input for this native output.
 
     enum NooBackend {
       unknown @0;

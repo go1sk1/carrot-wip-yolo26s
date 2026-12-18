@@ -16,7 +16,12 @@ class CameraBase:
 
 
 @pytest.fixture
-def screen():
+def noo():
+  return Mock()
+
+
+@pytest.fixture
+def screen(noo):
   tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
   cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "AugmentedRoadView")
   cls.bases = [ast.Name(id="CameraBase", ctx=ast.Load())]
@@ -27,6 +32,7 @@ def screen():
   rl.Rectangle.side_effect = lambda x, y, width, height: SimpleNamespace(x=x, y=y, width=width, height=height)
   namespace = {
     "CameraBase": CameraBase, "ui_state": state, "rl": rl, "SIDE_PANEL_WIDTH": 80,
+    "noo_badge": noo,
     "time": SimpleNamespace(monotonic=lambda: 100.0),
     "gui_app": SimpleNamespace(is_recording=lambda: False), "messaging": Mock(),
     "native_draw": SimpleNamespace(active=lambda: False),
@@ -86,7 +92,7 @@ def test_out_of_range_values_are_bounded(screen, stored, expected):
 
 @pytest.mark.parametrize("mode,camera,model", ((0, True, True), (1, True, False), (2, False, True), (3, False, False)))
 @pytest.mark.parametrize("connected,show_camera", ((False, False), (True, False), (True, True)))
-def test_render_combinations_preserve_alerts_and_cluster_preference(screen, mode, camera, model, connected, show_camera):
+def test_render_combinations_preserve_alerts_and_cluster_preference(screen, noo, mode, camera, model, connected, show_camera):
   view, state, rl = screen
   state.show_model_view = mode
   view.set_cluster_hud_connected(connected, show_camera)
@@ -98,3 +104,6 @@ def test_render_combinations_preserve_alerts_and_cluster_preference(screen, mode
   view._hud_renderer.render.assert_called_once()
   view._alert_renderer.render.assert_called_once()
   view._driver_state_renderer.draw_onroad.assert_called_once()
+  noo.status.assert_called_once_with(state, alert=False)
+  assert view._hud_renderer.noo_status is noo.status.return_value
+  noo.draw_c4_frame.assert_called_once_with(view.rect, view._hud_renderer.noo_status)

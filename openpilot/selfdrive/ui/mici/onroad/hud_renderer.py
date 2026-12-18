@@ -12,6 +12,7 @@ from openpilot.selfdrive.carrot.deceleration_source import (
   navigation_status_presentation,
 )
 # from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar # 아이콘에 토크 적용: 토크바 미사용
+from openpilot.selfdrive.ui import noo_badge
 from openpilot.selfdrive.ui.mici.onroad import blend_colors
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.hardware.usbgpu import usbgpu_badge_state
@@ -191,6 +192,8 @@ class HudRenderer(Widget):
     self.v_ego_cluster_seen: bool = False
     self._engaged: bool = False
 
+    self.noo_status: noo_badge.NooState | None = None
+    self._wheel_scale = 1.
     self._can_draw_top_icons = True
     self._show_wheel_critical = False
 
@@ -302,7 +305,7 @@ class HudRenderer(Widget):
   def _render(self, rect: rl.Rectangle) -> None:
     """Render HUD elements to the screen."""
     state = self._overlay_state
-    key = (state.key if state else None, self._traffic_light_info, self._can_draw_top_icons, self._show_wheel_critical)
+    key = (state.key if state else None, self._traffic_light_info, self._can_draw_top_icons, self._show_wheel_critical, self.noo_status)
     self._overlay.draw(rect, self._paint, key, enabled=state is not None and state.enabled,
                        urgent=state is not None and state.urgent)
     self._draw_cruise_speed_animation(rect)
@@ -315,6 +318,8 @@ class HudRenderer(Widget):
 
     # self._torque_bar.render(rect) # 아이콘에 토크 적용: 토크바 미사용
 
+    # Use the same wheel size for the NOO tag and wheel in this cached HUD.
+    self._wheel_scale = float(np.interp(abs(self._torque_filter.x), [0.5, 1.0], [1.0, 1.5]))
     # bottom-left panel (speed_bg)
     self._draw_set_speed(rect)
 
@@ -451,7 +456,7 @@ class HudRenderer(Widget):
 
     torque_val = abs(self._torque_filter.x)
     # 토크가 0.5 넘어가면 휠 아이콘을 서서히 1.5배까지 키우기
-    scale = float(np.interp(torque_val, [0.5, 1.0], [1.0, 1.5]))
+    scale = self._wheel_scale
     scaled_width = wheel_txt.width * scale
     scaled_height = wheel_txt.height * scale
 
@@ -796,14 +801,21 @@ class HudRenderer(Widget):
       mode_text = "safe"
       mode_color = rl.Color(0, 255, 0, 230)
 
-    if mode_text:
+    if mode_text or self.noo_status is not None:
       mode_font = 25
-      mode_size = measure_text_cached(self._font_semi_bold, mode_text, mode_font)
-
+      mode_size = measure_text_cached(self._font_semi_bold, mode_text or "D", mode_font)
       mode_x = panel_x + 5
       mode_y = int(panel_y + panel_h * 0.05 - mode_size.y * 0.5 - 15)
+      if self.noo_status is not None:
+        top, height, mode_top = noo_badge.c4_placement(
+          ui_state.sm['carState'].steeringAngleDeg, self._wheel_scale,
+          self._debug_speed_panel or ui_state.sm['controlsState'].activeLaneLine, round(mode_y - rect.y))
+        mode_y = rect.y + mode_top
+        noo_badge.draw_c4(rect, self.noo_status, self._font_display, top, height)
 
-      draw_text_ui_style(mode_text, mode_x, mode_y, mode_font, mode_color, font=self._font_display, border_width=1.0, shadow_offset=3.0, align="left_top", y_offset=0.0)
+      if mode_text:
+        draw_text_ui_style(mode_text, mode_x, mode_y, mode_font, mode_color, font=self._font_display,
+                           border_width=1.0, shadow_offset=3.0, align="left_top", y_offset=0.0)
 
     # ----- set speed (center, smaller) -----
     show_set = self._engaged and self.is_cruise_set

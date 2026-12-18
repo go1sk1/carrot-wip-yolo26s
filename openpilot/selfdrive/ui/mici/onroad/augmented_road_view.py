@@ -3,6 +3,7 @@ import numpy as np
 import pyray as rl
 from openpilot.cereal import messaging, car, log
 from msgq.visionipc import VisionStreamType
+from openpilot.selfdrive.ui import noo_badge
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.render_diagnostics import RenderDiagnostics
 from openpilot.selfdrive.ui.overlay_state import OverlayState
@@ -277,6 +278,8 @@ class AugmentedRoadView(CameraView):
     alert_to_render, not_animating_out = self._alert_renderer.will_render()
     alert_ms += (time.monotonic() - _t) * 1000.0
 
+    noo = noo_badge.status(ui_state, alert=alert_to_render is not None)
+    self._hud_renderer.noo_status = noo
     self._hud_renderer.set_can_draw_top_icons(alert_to_render is None)
     self._hud_renderer.set_wheel_critical_icon(alert_to_render is not None and not not_animating_out and
                                                alert_to_render.visual_alert == car.CarControl.HUDControl.VisualAlert.steerRequired)
@@ -304,11 +307,13 @@ class AugmentedRoadView(CameraView):
     self._driver_state_renderer.draw_onroad(self.rect, alert_to_render is not None)
     ds_ms = (time.monotonic() - _t) * 1000.0
     _t = time.monotonic()
-    self._traffic_light.render(self.rect)
+    panel_rect = noo_badge.c4_panel_rect(self.rect, noo)
+    self._traffic_light.render(panel_rect)
     if not self._traffic_light.is_visible():
-      self._confidence_ball.render(self.rect)
+      self._confidence_ball.render(panel_rect)
 
     self._bookmark_icon.render(self.rect)
+    noo_badge.draw_c4_frame(self.rect, noo)
 
     # Draw darkened background and text if not onroad
     if not ui_state.started:

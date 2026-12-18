@@ -23,6 +23,14 @@ def output_backend(model):
   return 'nativeBlocked'
 
 
+def fill_noo_metadata(meta, model, inputs):
+  # Check the owner after inference. A failed Jetlink call can leave its map
+  # in inputs even though the internal model supplied this frame.
+  backend = output_backend(model)
+  meta.nooBackend = backend
+  meta.nooMapPresent = backend == 'jetsonNative' and 'nav_map' in inputs and bool(inputs['nav_map'].any())
+
+
 def nav_inputs(tracker, model, sm, speed):
   if output_backend(model) == 'jetsonNative':
     return tracker.update(model, sm, speed)

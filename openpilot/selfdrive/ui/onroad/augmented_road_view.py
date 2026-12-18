@@ -3,7 +3,7 @@ import numpy as np
 import pyray as rl
 from openpilot.cereal import log, messaging
 from msgq.visionipc import VisionStreamType
-from openpilot.selfdrive.ui import UI_BORDER_SIZE
+from openpilot.selfdrive.ui import UI_BORDER_SIZE, noo_badge
 from openpilot.selfdrive.ui.carrot_param_cache import BorderParamSnapshot, TimedSnapshotCache, read_border_params
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.onroad.alert_renderer import AlertRenderer
@@ -138,12 +138,11 @@ class AugmentedRoadView(CameraView):
     timing.call('alert', self.alert_renderer.render, self._content_rect)
     alert_ms = (time.monotonic() - _t) * 1000.0
     _t = time.monotonic()
-    timing.call('driver_state', self.driver_state_renderer.draw_onroad, self._content_rect,
-                self.alert_renderer.get_alert(ui_state.sm) is not None)
+    alert_visible = self.alert_renderer.get_alert(ui_state.sm) is not None
+    timing.call('driver_state', self.driver_state_renderer.draw_onroad, self._content_rect, alert_visible)
     ds_ms = (time.monotonic() - _t) * 1000.0
 
-    # Custom UI extension point - add custom overlays here
-    # Use self._content_rect for positioning within camera bounds
+    noo_badge.draw_c3x(self._content_rect, noo_badge.status(ui_state, alert=alert_visible))
 
     # End clipping region
     rl.end_scissor_mode()
