@@ -102,6 +102,33 @@ def camera_markup(markup):
   return markup.replace(marker, CAMERA_OPTION + marker, 1)
 
 
+def control_markup(markup):
+  # Keep the archived telemetry and polling. The checkbox and both former
+  # session buttons now represent the same persistent cut-in setting.
+  def replace_section(start, end, replacement):
+    nonlocal markup
+    left = markup.index(start)
+    right = markup.index(end, left)
+    markup = markup[:left] + replacement + markup[right:]
+
+  replace_section(' const auto=d.automatic||{},autoLabels=', ' const elapsed=Math.max(0,performance.now()-trackReceivedAt);', '')
+  replace_section(" $('trackArm').disabled=trackBusy||", " setText('trackBadge',", ' window.n16RenderControl?.(d,linked);\n')
+  replace_section(" if(held){\n  $('trackStatus')", '}\nasync function trackStatus()', '')
+  replace_section("$('trackArm').addEventListener('click'", 'async function pollTrack(){', '')
+  replace_section('<p class="note">콤마 연결은 Offroad에서도 가능합니다.', '</p>',
+                  '<p class="note">끼어들기 감속을 꺼도 차량 감지와 접근 표시는 계속됩니다.</p>')
+  return (
+    markup.replace('id="trackAutomatic" disabled', 'id="trackAutomatic" role="switch" aria-describedby="trackAutoStatus" disabled')
+    .replace('자동 연결·시작 설정 확인 중', '끼어들기 감속 설정 확인 중')
+    .replace('콤마 연결 및 트랙 보조', '콤마 연결 및 끼어들기 감속')
+    .replace('>트랙 보조 시작</button>', '>감속 켜기</button>')
+    .replace('>트랙 보조 종료</button>', '>감속 끄기</button>')
+    .replace('인식 상세 · 트랙 보조 세션', '인식 상세 · 끼어들기 감속 켜짐')
+    .replace('인식 상세 · 트랙 보조 꺼짐', '인식 상세 · 끼어들기 감속 꺼짐')
+    .replace('if(strengthSaving||driverTurnSaving)return;', 'if(trackBusy||strengthSaving||driverTurnSaving)return;')
+  )
+
+
 def strength_markup(markup):
   # The preserved editor confirms the same session and saved values before
   # notifying. The live level applies independently of cruise activation.
@@ -543,7 +570,7 @@ def application():
         return web.json_response({'error': '젯슨에 검증된 Springbok 엔진을 먼저 준비하세요.'}, status=409)
     response = await handler(request)
     if request.path == '/' and response.status == 200:
-      markup = strength_markup(camera_markup(cutin_markup(model_markup(response.text))))
+      markup = control_markup(strength_markup(camera_markup(cutin_markup(model_markup(response.text)))))
       add = '<link rel="stylesheet" href="/n16-cutin/status.css"><script defer src="/n16-cutin/status.js"></script>'
       response.text = (
         markup.replace('</head>', add + '</head>', 1)

@@ -62,6 +62,7 @@ class Receiver:
     self.failures = 0
     self.reconnects = 0
     self.last_comma_ns = 0
+    self.control_start_ns = 0
     self.discard_through_ns = 0
     self.last_video_ns = 0
     self.video_at = None
@@ -114,9 +115,15 @@ class Receiver:
     path = self.root / 'outbound.json'
     result_tag = None
     setting = None
+    interrupted = None
     try:
       value = json.loads((self.root / 'settings.json').read_bytes())
-      if isinstance(value, dict) and value.get('id') != getattr(self, 'settings_done', None):
+      # A lost acknowledgement may already have reached the comma. Ask for
+      # its actual state on reconnect, never replay an unconfirmed enable.
+      if (isinstance(value, dict) and value.get('enabled') is True
+          and (not self.session or self.failures or type(value.get('sample_ns')) is not int or value['sample_ns'] < self.control_start_ns)):
+        interrupted = value.get('id')
+      elif isinstance(value, dict) and value.get('id') != getattr(self, 'settings_done', None):
         setting = value
     except (OSError, ValueError, TypeError):
       pass
@@ -159,6 +166,8 @@ class Receiver:
     ):
       raise ValueError('Invalid camera response')
     same_session = self.session == value['session']
+    if not same_session or self.failures:
+      self.control_start_ns = value['now_ns']
     if not same_session:
       self.root.joinpath('outbound.json').unlink(missing_ok=True)
       self.sent_result = None
@@ -214,6 +223,7 @@ class Receiver:
       'hardware': hardware,
       'application': value.get('application', {}),
       'control_enabled': value.get('control_enabled') is True,
+      'control_sample_ns': value['now_ns'] if value.get('live_control') is True and type(value.get('control_enabled')) is bool else None,
       'strength_limits': value.get('strength_limits') is True,
       'live_settings': value.get('live_settings') is True,
       'dual_supported': type(value.get('dual_camera')) is bool,
@@ -225,7 +235,9 @@ class Receiver:
       'feedback': self.feedback.status(),
       'receipt': value.get('receipt', {}),
     }
-    self.settings_done = value.get('settings_ack', {}).get('id')
+    if interrupted and public['settings_ack'].get('id') != interrupted:
+      public['settings_ack'] = {'id': interrupted, 'ok': False, 'error': '연결이 끊겼습니다. 설정을 다시 확인해 주세요.'}
+    self.settings_done = public['settings_ack'].get('id')
     atomic(self.root / 'link.json', dumps(public))
     return public
 

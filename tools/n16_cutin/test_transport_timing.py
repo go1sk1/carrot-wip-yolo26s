@@ -56,6 +56,30 @@ class TestCameraPollTiming(unittest.TestCase):
     self.assertAlmostEqual(self.rx.next_poll, 1.032)
     self.assertEqual(self.rx.video_frames, 1)
 
+  def test_interrupted_enable_is_not_retried_even_after_a_brief_disconnect(self):
+    self.rx.step()
+    request = dict(id='b'*32, enabled=True, expected=False, session=self.session, sample_ns=self.rx.last_comma_ns)
+    path = self.rx.root / 'settings.json'
+    path.write_bytes(dumps(request))
+    self.now += .005
+    def timeout(body):
+      raise TimeoutError
+
+    self.rx.post = timeout
+    self.rx.step()
+    self.rx.post = self.respond
+    for _ in range(3):
+      self.now += .05
+      self.rx.step()
+      self.assertIsNone(self.calls[-1]['settings'])
+      ack = json.loads((self.rx.root/'link.json').read_bytes())['settings_ack']
+      self.assertEqual(ack['id'], request['id'])
+      self.assertFalse(ack['ok'])
+    fresh = dict(request, id='c'*32, sample_ns=self.rx.last_comma_ns)
+    path.write_bytes(dumps(fresh))
+    self.rx.step()
+    self.assertEqual(self.calls[-1]['settings'], fresh)
+
   def test_no_slowdown_on_reconnect_replay_or_error(self):
     self.rx.step()
     self.now += .05

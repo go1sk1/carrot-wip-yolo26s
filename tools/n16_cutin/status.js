@@ -79,6 +79,62 @@
     notice.textContent = message;
     if (message) noticeTimer = setTimeout(() => { notice.textContent = ''; }, 3000);
   };
+  const control = document.getElementById('trackAutomatic');
+  const controlHint = document.getElementById('trackAutoStatus');
+  const arm = document.getElementById('trackArm');
+  const stop = document.getElementById('trackStop');
+  let controlSaving = false, controlError = '', errorUntil = 0;
+  window.n16RenderControl = (data, linked) => {
+    const value = data.automatic;
+    const ready = linked && value?.editable === true;
+    if (!controlSaving && linked) control.checked = value?.enabled === true;
+    control.disabled = trackBusy || !ready;
+    arm.disabled = control.disabled || control.checked;
+    stop.disabled = control.disabled || !control.checked;
+    const hint = controlSaving ? '콤마에 저장 중…' : performance.now() < errorUntil ? controlError :
+      !linked ? '콤마 연결 대기 중' : !ready ? '콤마 연결과 업데이트 상태를 확인해 주세요.' :
+      '주행 중에도 바로 켜고 끌 수 있습니다. 크루즈의 종방향 제어가 활성화된 동안만 감속합니다.';
+    if (controlHint.textContent !== hint) controlHint.textContent = hint;
+    const status = document.getElementById('trackStatus');
+    const label = springbok() ? 'Springbok · YOLO 미사용' : !linked ? '콤마 연결 확인 중' :
+      value?.enabled ? '끼어들기 감속 켜짐' : '끼어들기 감속 꺼짐 · 접근 표시 유지';
+    if (status.textContent !== label) status.textContent = label;
+  };
+  async function changeControl(enabled) {
+    if (trackBusy || control.disabled) return;
+    const session = trackData.session_id;
+    control.checked = enabled;
+    errorUntil = 0;
+    window.n16Notice('');
+    controlSaving = trackBusy = true;
+    renderTrack();
+    try {
+      // Drain the previous GET so its reply cannot undo the new display.
+      if (trackPolling) await trackPolling;
+      if (trackData?.session_id !== session || !trackData.automatic?.editable || performance.now()-trackReceivedAt > 1500)
+        throw Error('콤마 연결을 확인한 뒤 다시 시도해 주세요.');
+      const r = await fetch('/api/track', {
+        method:'POST', headers:{'Content-Type':'application/json'}, signal:AbortSignal.timeout(5000),
+        body:JSON.stringify({action:'automatic',enabled})
+      });
+      const data = await r.json();
+      if (!r.ok || data.session_id !== session || data.automatic?.enabled !== enabled)
+        throw Error(data.error || '콤마에서 설정을 확인하지 못했습니다.');
+      trackData = data;
+      trackReceivedAt = performance.now();
+      window.n16Notice(enabled ? '끼어들기 감속을 켰습니다' : '끼어들기 감속을 껐습니다');
+    } catch (err) {
+      control.checked = !enabled;
+      controlError = '저장 실패 · ' + (err.message || '콤마 연결을 확인해 주세요.');
+      errorUntil = performance.now()+3500;
+    } finally {
+      controlSaving = trackBusy = false;
+      renderTrack();
+    }
+  }
+  control.addEventListener('change', () => changeControl(control.checked));
+  arm.addEventListener('click', () => changeControl(true));
+  stop.addEventListener('click', () => changeControl(false));
   const dual = document.getElementById('dualCamera');
   const dualState = document.getElementById('dualState');
   let dualBusy = false, dualStatus = null, dualErrorUntil = 0;
@@ -147,11 +203,6 @@
         button.disabled = false;
         button.textContent = '당근웹 · 깃·브랜치 관리';
         button.addEventListener('click', () => { location.href='http://'+location.hostname+':7000/'; });
-        for(const note of document.querySelectorAll('#trackPanel p.note')) {
-          if(note.textContent.startsWith('콤마 연결은 Offroad에서도 가능합니다.')) {
-            note.textContent='감지는 크루즈와 무관하게 유지됩니다. 추가 감속은 크루즈와 차량 제어가 활성화된 동안만 적용합니다. 감속 기능을 켜려면 시동을 꺼야 합니다.';
-          }
-        }
         webConnected = true;
       }
     }
@@ -191,7 +242,6 @@
     set('loopHelp','기존 저장 자료와 USB 백업 기능을 보존합니다. 새 감지기는 최신 영상만 메모리에 보관하며 이전 순환 녹화를 자동으로 시작하지 않습니다.');
     set('perceptionUpdateDetail','YOLO26s FP16 · 새 감지기 소스 업데이트 · 학습 가중치는 별도 검증 후 적용');
     set('maintenanceRule','콤마 연결과 시동 꺼짐을 3초간 확인한 뒤 감지기·뷰어 연결 프로그램만 갱신합니다.');
-    set('trackStatus',springbok()?'Springbok · YOLO 미사용':value.control_enabled?'끼어들기 감속 사용 · 크루즈 활성 상태에서만 제어':'끼어들기 접근 표시 · 추가 감속 꺼짐');
     if(sourceUpdate?.n16_component) {
       set('updateTitle',sourceUpdate.updating?'YOLO26s 연결 프로그램 업데이트 중':sourceUpdate.available?'새 연결 프로그램이 있습니다':'YOLO26s 연결 프로그램');
       set('updateDetail','보존 뷰어 0.1.19 · 감지기 '+(sourceUpdate.native_installed||'확인 중')+' · '+(sourceUpdate.check?.error||'기기 설치·연결 상태 확인됨'));

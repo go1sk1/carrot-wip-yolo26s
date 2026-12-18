@@ -17,6 +17,11 @@ def settings_editable(link):
           and 0 <= time.monotonic() - link.get('updated', -10.) < 0.3)
 
 
+def control_editable(link):
+  return (settings_editable(link) and type(link.get('control_sample_ns')) is int
+          and link['control_sample_ns'] > 0 and type(link.get('control_enabled')) is bool)
+
+
 class Bridge:
   cutin_managed = True
 
@@ -86,7 +91,8 @@ class Bridge:
       armed=live and link.get('control_enabled') is True,
       session_id=link.get('session'),
       manual_session=True,
-      automatic={'enabled': link.get('control_enabled') is True, 'phase': 'active' if live else 'waiting_connection', 'error': ''},
+      automatic={'enabled': link.get('control_enabled') is True, 'editable': control_editable(link),
+                 'phase': 'active' if live else 'waiting_connection', 'error': ''},
       strength=strength,
       control_request=applied,
       lateral_request=False,
@@ -176,11 +182,20 @@ class Bridge:
         raise ValueError('콤마 연결 대기 중입니다')
       return self.status()
     if action in ('arm', 'disarm'):
-      return await self.send_setting({'enabled': action == 'arm'})
+      return await self.set_automatic(action == 'arm')
     raise ValueError('지원하지 않는 요청입니다')
 
   async def set_automatic(self, enabled):
-    return await self.send_setting({'enabled': bool(enabled)})
+    link = self.link()
+    if type(enabled) is not bool or not control_editable(link):
+      raise ValueError('콤마 연결과 최신 설정을 확인해 주세요.')
+    if enabled is link['control_enabled']:
+      return self.status()
+    saved = await self.send_setting({'enabled': enabled, 'session': link['session'],
+                                     'expected': link['control_enabled'], 'sample_ns': link['control_sample_ns']})
+    if saved.get('session_id') != link['session'] or not saved.get('connected') or saved.get('armed') is not enabled:
+      raise ValueError('끼어들기 감속 설정을 다시 확인해 주세요.')
+    return saved
 
   async def set_strength(self, binding, expected, levels):
     current = self.status().get('strength') or {}

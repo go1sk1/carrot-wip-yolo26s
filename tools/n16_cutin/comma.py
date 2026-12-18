@@ -77,7 +77,8 @@ class Relay:
     if self.control_path is None:
       raise ValueError('Control configuration unavailable')
     if not isinstance(value, dict) or set(value) not in (
-      {'id', 'enabled'}, {'id', 'strength', 'session', 'expected'}, {'id', 'dual_camera', 'session', 'expected'}
+      {'id', 'enabled', 'session', 'expected', 'sample_ns'},
+      {'id', 'strength', 'session', 'expected'}, {'id', 'dual_camera', 'session', 'expected'}
     ):
       raise ValueError('Invalid control setting')
     setting_id = value['id']
@@ -98,10 +99,16 @@ class Relay:
       self.snapshot_seq += 1
     elif 'enabled' in value:
       enabled = value['enabled']
-      if type(enabled) is not bool or enabled and not self.parked():
-        raise ValueError('Enable only while parked')
+      sample = value['sample_ns']
+      # A queued settings file can outlive the USB connection. Bind requests
+      # to our own recent timestamp, session and last confirmed switch state.
+      if (type(enabled) is not bool or value['session'] != self.session or value['expected'] is not self.enabled()
+          or type(sample) is not int or sample <= 0 or sample < self.enable_floor or not 0 <= self.clock_ns() - sample < 1_000_000_000):
+        raise ValueError('Stale or invalid cut-in switch request')
       self.target.unlink(missing_ok=True)
       atomic(self.control_path, b'1' if enabled else b'0')
+      self.receipt.issued.clear()
+      self.receipt.pairs.clear()
       self.enable_floor = self.clock_ns()
     else:
       strength = value['strength']
@@ -155,8 +162,7 @@ class Relay:
         try:
           self.configure(setting)
         except (OSError, ValueError, TypeError):
-          error = '정차 상태와 연결 설정을 확인해 주세요' if 'enabled' in setting else '콤마 연결과 최신 설정을 확인해 주세요.'
-          self.settings_ack = {'id': setting.get('id'), 'ok': False, 'error': error}
+          self.settings_ack = {'id': setting.get('id'), 'ok': False, 'error': '콤마 연결과 최신 설정을 확인해 주세요.'}
       parked = bool(self.parked())
       enabled = self.enabled()
       can_pair = peer and self.dual and enabled and not parked
@@ -229,6 +235,7 @@ class Relay:
         'camera_unchanged': unchanged,
         'snapshot_seq': self.snapshot_seq,
         'control_enabled': enabled,
+        'live_control': True,
         'strength_limits': True,
         'dual_camera': self.dual_camera,
         'pair_entry_supported': peer,

@@ -159,6 +159,34 @@ class ManagementTest(unittest.TestCase):
       (root / 'link.json').write_bytes(dumps({'connected': True, 'parked': True, 'updated': 9.9}))
       update.parked(root, lambda: 10.0)
 
+  def test_live_switch_and_buttons_require_fresh_confirmed_peer(self):
+    now = time.monotonic()
+    link = dict(updated=now, connected=True, parked=False, session='a'*32, live_settings=True, control_sample_ns=123, control_enabled=False)
+    bridge = Bridge(NS(status=dict), lambda name: link, Path('.'))
+
+    def save(request):
+      self.assertEqual(request, dict(session=link['session'], expected=link['control_enabled'], sample_ns=123, enabled=not link['control_enabled']))
+      link['control_enabled'] = request['enabled']
+      return bridge.status()
+
+    with patch.object(bridge, 'send_setting', side_effect=save) as send:
+      self.assertTrue(bridge.status()['automatic']['editable'])
+      self.assertTrue(asyncio.run(bridge.set_automatic(True))['armed'])
+      self.assertFalse(asyncio.run(bridge.command('disarm'))['armed'])
+      self.assertTrue(asyncio.run(bridge.command('arm'))['armed'])
+      link['parked'] = True
+      self.assertFalse(asyncio.run(bridge.set_automatic(False))['armed'])
+      self.assertFalse(asyncio.run(bridge.set_automatic(False))['armed'])
+      for invalid in (dict(connected=False), dict(updated=now-1), dict(live_settings=False), dict(control_sample_ns=None)):
+        with patch.dict(link, invalid), self.assertRaises(ValueError):
+          asyncio.run(bridge.command('arm'))
+      with self.assertRaises(ValueError):
+        asyncio.run(bridge.set_automatic(1))
+      self.assertEqual(send.await_count, 4)
+    for reply in (bridge.status(), dict(bridge.status(), armed=True, session_id='x'*32), dict(bridge.status(), armed=True, connected=False)):
+      with patch.object(bridge, 'send_setting', return_value=reply), self.assertRaises(ValueError):
+        asyncio.run(bridge.set_automatic(True))
+
   def test_original_strength_widget_binding_and_unsupported_edits(self):
     now = time.monotonic()
     link = {'updated': now, 'connected': True, 'parked': False, 'session': 'a' * 32, 'strength': 0, 'live_settings': True}

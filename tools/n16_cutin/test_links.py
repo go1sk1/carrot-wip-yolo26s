@@ -72,6 +72,7 @@ class WireTest(unittest.TestCase):
         relay.publish(dict(version=1, sent=1.03, cameras={'wide': cam}, n16_ready=True), {}, {})
         reply = rx.exchange()
         self.assertTrue(reply['settings_ack']['ok'])
+        self.assertEqual(reply['control_sample_ns'], 1_050_000_000)
         self.assertTrue(reply['strength_limits'])
         self.assertEqual(reply['strength'], level)
         with patch('tools.n16_cutin.snapshot.time.monotonic', return_value=1.105):
@@ -194,7 +195,7 @@ class WireTest(unittest.TestCase):
       self.assertEqual(len(calls), 1)
       self.assertEqual(calls[0][:3], ['ip', '-j', 'address'])
 
-  def test_settings_require_parking_and_disarm_revokes(self):
+  def test_switch_on_road_revokes_old_inputs_and_requires_new_capture(self):
     with tempfile.TemporaryDirectory() as t:
       root = Path(t)
       enabled = root / 'enabled'
@@ -210,23 +211,53 @@ class WireTest(unittest.TestCase):
         body = dumps(dict(request_id=f'{serial[0]:032x}', snapshot=False, **value))
         return json.loads(relay.exchange(body, mac(KEY, body))[0])
 
-      send(result=p)
+      state = send(result=p)
+      self.assertTrue(state['live_control'])
       self.assertTrue((root / 'accepted').exists())
-      send(settings={'id': 'b' * 32, 'enabled': False})
+      setting = dict(id='b'*32, enabled=False, expected=True, session=relay.session, sample_ns=state['now_ns'])
+      off = send(settings=setting)
+      self.assertTrue(off['settings_ack']['ok'])
+      self.assertFalse(off['control_enabled'])
       self.assertFalse((root / 'accepted').exists())
       self.assertEqual(enabled.read_bytes(), b'0')
-      denied = send(settings={'id': 'c' * 32, 'enabled': True})
-      self.assertFalse(denied['settings_ack']['ok'])
-      relay.parked = lambda: True
       now[0] = 1_100_000_000
-      send(settings={'id': 'd' * 32, 'enabled': True})
+      on = dict(setting, enabled=True, expected=False, id='d'*32, sample_ns=off['now_ns'])
+      for invalid in (dict(id='c'*32, enabled=True), dict(on, session='x'*32), dict(on, enabled=1),
+                      dict(on, expected=0), dict(on, expected=True), dict(on, sample_ns=now[0]+1),
+                      dict(on, sample_ns=1_050_000_000), dict(on, sample_ns=True)):
+        with self.assertRaises(ValueError):
+          relay.configure(invalid)
+      with patch.object(relay, 'clock_ns', return_value=on['sample_ns']+1_000_000_000), self.assertRaises(ValueError):
+        relay.configure(on)
+      self.assertEqual(enabled.read_bytes(), b'0')
+      relay.receipt.issue(26, 1_080_000_000)
+      self.assertTrue(send(settings=on)['settings_ack']['ok'])
       self.assertEqual(enabled.read_bytes(), b'1')
-      send(result=p)
+      self.assertFalse(relay.receipt.issued)
+      send(result=dict(p, source_ns=1_080_000_000, frame=26))
       self.assertFalse((root / 'accepted').exists())
       now[0] = 1_160_000_000
-      relay.receipt.issue(26, 1_120_000_000)
-      send(result=dict(p, source_ns=1_120_000_000, frame=26))
+      relay.receipt.issue(27, 1_120_000_000)
+      send(result=dict(p, source_ns=1_120_000_000, frame=27))
       self.assertTrue((root / 'accepted').exists())
+
+  def test_planner_reads_live_switch_on_every_fresh_tick(self):
+    with tempfile.TemporaryDirectory() as folder:
+      root = Path(folder)
+      target, switch = root/'out', root/'enabled'
+      consumer = Consumer(target, switch)
+      target.write_bytes(dumps(packet()))
+      for index, enabled in enumerate((True, False, True)):
+        now = 1_040_000_000 + index*50_000_000
+        switch.write_bytes(b'1' if enabled else b'0')
+        if not enabled:
+          with self.assertRaisesRegex(ValueError, 'disabled'):
+            consumer.read(now)
+          continue
+        data = consumer.read(now)
+        for state in (car(active=False), car(healthy=False), car(gear='park')):
+          self.assertEqual(consumer.step(0., state, data, now, now, .05), (0., False))
+        self.assertTrue(consumer.step(0., car(), data, now, now, .05)[1])
 
   def test_signature_size_and_contacts(self):
     b = dumps(result())
