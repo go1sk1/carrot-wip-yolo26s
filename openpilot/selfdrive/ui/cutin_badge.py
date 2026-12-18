@@ -36,25 +36,24 @@ def current(ui, *, alert):
   return None
 
 
-def draw(rect, label, *, inset=24, compact=False):
+def draw(rect, label, *, inset=24, min_top=0, compact=False):
   if label is None:
     return
   import pyray as rl
   from openpilot.system.ui.lib.application import FontWeight, gui_app
   from openpilot.system.ui.lib.text_measure import measure_text_cached
 
-  # Clear the NOO and turn indicators, link status and mode button. On
-  # narrower layouts place the notice below the centre indicator.
-  wide = not compact and rect.width >= 1800
-  pad = 10 if compact else 16
-  left = rect.x + (rect.width / 2 + 300 if wide else 16)
+  # C3X uses the space below the top controls, including TPMS, so a
+  # full-size Korean label fits without extending into the road centre.
+  pad = 10 if compact else 24
+  left = rect.x + (16 if compact else rect.width / 2 + 24)
   right = rect.x + rect.width - inset
   available = right - left - 2 * pad
   if available < 80:
     return
-  top = rect.y + (100 if wide else rect.height * .16 + 78)
+  top = rect.y + max(min_top, rect.height * .16 + (78 if compact else 90))
   font = gui_app.font(FontWeight.DISPLAY)
-  size = 23 if compact else 46 if wide else 34
+  size = 23 if compact else 88
   extent = measure_text_cached(font, label, size)
   if extent.x > available:
     size = max(1, int(size * available / extent.x))
@@ -68,5 +67,5 @@ def draw(rect, label, *, inset=24, compact=False):
     accent, fill = rl.Color(255, 235, 59, 255), rl.Color(44, 38, 2, 250)
   box = rl.Rectangle(right - width, top, width, height)
   rl.draw_rectangle_rounded(box, .45, 8, fill)
-  rl.draw_rectangle_rounded_lines_ex(box, .45, 8, 3, accent)
+  rl.draw_rectangle_rounded_lines_ex(box, .45, 8, 3 if compact else 5, accent)
   rl.draw_text_ex(font, label, rl.Vector2(box.x + pad, top + pad / 2), size, 0, accent)

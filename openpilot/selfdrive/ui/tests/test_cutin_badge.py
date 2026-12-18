@@ -46,7 +46,8 @@ def test_hide_previous_drive_offroad_and_malformed_input(screen):
   assert badge.current(ui, alert=False) is None
 
 
-@pytest.mark.parametrize('width,height,compact', [(2100, 1020, False), (1400, 1020, False), (476, 240, True)])
+@pytest.mark.parametrize('width,height,compact', [(2100, 1020, False), (1800, 1020, False), (1400, 1020, False),
+                                                   (1050, 1020, False), (476, 240, True)])
 @pytest.mark.parametrize('label,color', [('끼어들기 접근', (255, 235, 59)), ('끼어들기 감속', (118, 255, 195))])
 def test_notice_stays_clear_of_top_controls_and_indicator(monkeypatch, width, height, compact, label, color):
   boxes, texts = [], []
@@ -58,13 +59,21 @@ def test_notice_stays_clear_of_top_controls_and_indicator(monkeypatch, width, he
   monkeypatch.setitem(sys.modules, 'openpilot.system.ui.lib.text_measure',
                       NS(measure_text_cached=lambda _, s, size: NS(x=len(s)*size, y=size)))
   rect = rl.Rectangle(30, 30, width, height)
-  inset = 24 if compact else 246
+  inset = 24 if compact else 30
   badge.draw(rect, None)
   assert not texts and not boxes
-  badge.draw(rect, label, inset=inset, compact=compact)
+  badge.draw(rect, label, inset=inset, min_top=0 if compact else 246, compact=compact)
   box, = boxes
   text, = texts
   assert text[1] == label and text[-1] == (*color, 255)
   assert rect.x <= box.x < box.x + box.width <= rect.x + width - inset
   assert rect.y + 80 <= box.y < box.y + box.height < rect.y + height
-  assert box.x >= rect.x + width / 2 + 300 or box.y >= rect.y + height * .16 + 71
+  assert box.y >= rect.y + height * .16 + 71
+  if compact:
+    assert text[3] == 23
+  else:
+    assert box.x >= rect.x + width / 2 + 24 and box.y >= rect.y + 246
+    if width >= 1800:
+      assert text[3] == 88
+    else:
+      assert text[3] >= (80 if width >= 1400 else 58)

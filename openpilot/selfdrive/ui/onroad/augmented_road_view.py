@@ -144,7 +144,7 @@ class AugmentedRoadView(CameraView):
 
     noo_badge.draw_c3x(self._content_rect, noo_badge.status(ui_state, alert=alert_visible))
     cutin_badge.draw(self._content_rect, cutin_badge.current(ui_state, alert=alert_visible),
-                     inset=UI_CONFIG.border_size + UI_CONFIG.button_size + 24)
+                     inset=UI_CONFIG.border_size, min_top=UI_CONFIG.border_size + UI_CONFIG.button_size + 24)
 
     # End clipping region
     rl.end_scissor_mode()
