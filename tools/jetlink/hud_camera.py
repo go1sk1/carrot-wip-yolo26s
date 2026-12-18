@@ -83,11 +83,17 @@ class PreviewPair:
 
 
 class CameraPublisher:
-  def __init__(self, only_wide=False, *, dual=False):
+  def __init__(self, only_wide=False, *, dual=False, switchable=False):
     self.path = Path(f'/dev/shm/carrot-jetlink-cameras-{os.getpid()}.json')
     self.process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--publish', str(self.path),
+                                    *(['--switchable'] if switchable else []),
                                     *(['--dual'] if dual else ['--wide'] if only_wide else [])],
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+                                    stdin=subprocess.PIPE if switchable else subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+
+  def set_dual(self, enabled):
+    # Only the auxiliary preview worker reads this private one-byte command.
+    self.process.stdin.write(b'1' if enabled else b'0')
+    self.process.stdin.flush()
 
   @property
   def latest(self):
@@ -100,7 +106,7 @@ class CameraPublisher:
     return {}
 
   @staticmethod
-  def run(path, only_wide=False, *, dual=False):
+  def run(path, only_wide=False, *, dual=False, switchable=False):
     from msgq.visionipc import VisionIpcClient, VisionStreamType
     from openpilot.common.display_scheduling import DisplayScheduler
     from openpilot.common.params import Params
@@ -109,19 +115,30 @@ class CameraPublisher:
     ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0)
     if os.getppid() == 1:
       return
-    detector = only_wide or dual
+    detector = only_wide or dual or switchable
+    if switchable:
+      os.set_blocking(0, False)
     pair = PreviewPair() if dual else None
     scheduler = DisplayScheduler(3 if detector else 7, enabled=True, include_little=detector)
     params = Params()
     clients = {name: VisionIpcClient('camerad', stream, conflate=True) for name, stream in (
       ('road', VisionStreamType.VISION_STREAM_ROAD), ('wide', VisionStreamType.VISION_STREAM_WIDE_ROAD))}
-    if only_wide and not dual:
+    if only_wide and not dual and not switchable:
       clients.pop('road')
     while True:
       start = time.monotonic()
+      if switchable:
+        # Keep wide connected and discard the old pairing window on a mode
+        # change. Never wait for an instruction in the camera loop.
+        command = sys.stdin.buffer.read1(4096)
+        if command:
+          dual = command[-1:] == b'1'
+          pair = PreviewPair() if dual else None
       scheduler.update(params.get_bool('IsOnroad'))
       result = {}
       for name, client in clients.items():
+        if switchable and name == 'road' and not dual:
+          continue
         try:
           if not client.is_connected() and not client.connect(False):
             continue
@@ -143,7 +160,7 @@ class CameraPublisher:
         os.replace(temporary, path)
       # Poll cheaply between wide frames. An empty poll cannot erase the last
       # capture; its original timestamp and the 300 ms reader bound stay intact.
-      time.sleep(max(0, start + (.004 if dual else .01 if only_wide else .1) - time.monotonic()))
+      time.sleep(max(0, start + (.004 if dual else .01 if detector else .1) - time.monotonic()))
 
   def close(self):
     self.process.terminate()
@@ -152,6 +169,8 @@ class CameraPublisher:
     except subprocess.TimeoutExpired:
       self.process.kill()
       self.process.wait(timeout=1)
+    if self.process.stdin:
+      self.process.stdin.close()
     self.path.unlink(missing_ok=True)
     self.path.with_suffix('.tmp').unlink(missing_ok=True)
 
@@ -242,4 +261,5 @@ class RemoteRoadCamera:
 
 
 if __name__ == '__main__' and len(sys.argv) >= 3 and sys.argv[1] == '--publish':
-  CameraPublisher.run(Path(sys.argv[2]), only_wide='--wide' in sys.argv[3:], dual='--dual' in sys.argv[3:])
+  CameraPublisher.run(Path(sys.argv[2]), only_wide='--wide' in sys.argv[3:], dual='--dual' in sys.argv[3:],
+                      switchable='--switchable' in sys.argv[3:])

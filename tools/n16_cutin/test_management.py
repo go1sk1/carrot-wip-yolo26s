@@ -161,7 +161,7 @@ class ManagementTest(unittest.TestCase):
 
   def test_original_strength_widget_binding_and_unsupported_edits(self):
     now = time.monotonic()
-    link = {'updated': now, 'connected': True, 'parked': True, 'session': 'a' * 32, 'strength': 0}
+    link = {'updated': now, 'connected': True, 'parked': False, 'session': 'a' * 32, 'strength': 0, 'live_settings': True}
     bridge = Bridge(NS(status=dict), lambda name: link, Path('.'))
     value = bridge.status()['strength']
     self.assertTrue(value['editable'])
@@ -170,13 +170,16 @@ class ManagementTest(unittest.TestCase):
     self.assertEqual(value['editable_axes'], ['cutin'])
     with patch.object(bridge, 'send_setting', new_callable=AsyncMock) as send:
       asyncio.run(bridge.set_strength(value['binding'], value['levels'], dict(value['levels'], cutin=1)))
-      send.assert_awaited_once_with({'strength': 1})
+      send.assert_awaited_once_with({'strength': 1, 'session': link['session'], 'expected': 0})
       with self.assertRaises(ValueError):
         asyncio.run(bridge.set_strength(value['binding'], value['levels'], dict(value['levels'], curve=1)))
       with self.assertRaises(ValueError):
         asyncio.run(bridge.set_strength('old-session', value['levels'], value['levels']))
-    link['parked'] = False
-    self.assertFalse(bridge.status()['strength']['editable'])
+    link['parked'] = True
+    self.assertTrue(bridge.status()['strength']['editable'])
+    for invalid in ({'connected': False}, {'updated': now-1}, {'live_settings': False}, {'strength': 1}):
+      with patch.dict(link, invalid), self.assertRaises(ValueError):
+        asyncio.run(bridge.set_strength(value['binding'], value['levels'], dict(value['levels'], cutin=-1)))
 
   @unittest.skipIf(os.name == 'nt', 'Deployment transaction uses Linux symlinks')
   def test_corrupted_download_keeps_old_release_and_cleans_owned_stage(self):

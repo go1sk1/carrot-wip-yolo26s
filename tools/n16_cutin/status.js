@@ -68,24 +68,34 @@
   let sourceUpdate = null;
   let disks = {};
   const springbok = () => typeof modelState !== 'undefined' && modelState?.effective === 'springbock';
+  const notice = document.createElement('div');
+  notice.id = 'n16Notice';
+  notice.setAttribute('role', 'status');
+  notice.setAttribute('aria-live', 'polite');
+  (document.querySelector('#management .sheet') || document.body).append(notice);
+  let noticeTimer;
+  window.n16Notice = message => {
+    clearTimeout(noticeTimer);
+    notice.textContent = message;
+    if (message) noticeTimer = setTimeout(() => { notice.textContent = ''; }, 3000);
+  };
   const dual = document.getElementById('dualCamera');
   const dualState = document.getElementById('dualState');
   let dualBusy = false, dualStatus = null, dualErrorUntil = 0;
   function showCamera(value) {
     if (!dual || dualBusy) return;
     dualStatus = value;
-    const ready = value?.dual_supported === true && !springbok();
+    const ready = value?.dual_supported === true && value.live_settings === true;
     dual.disabled = !ready || !value.dual_editable || !value.dual_binding;
     if (value?.dual_supported) dual.checked = value.dual_camera === true;
     if (performance.now() < dualErrorUntil) return;
     let note;
-    if (springbok()) note = 'Springbok에서는 YOLO를 사용하지 않습니다.';
-    else if (!value?.comma_connected) note = '콤마 연결 대기 중';
+    if (!value?.comma_connected) note = '콤마 연결 대기 중';
     else if (!ready) note = '콤마 업데이트 후 사용할 수 있습니다.';
     else {
       note = dual.checked ? '켜짐 · 광각 + 일반 각 20fps' : '꺼짐 · 광각만 사용 (기본)';
-      if (dual.checked && !value.pair_entry_supported) note += ' · 콤마 업데이트 전까지 광각만 감속 판단';
-      if (!value.dual_editable) note += ' · 시동을 끈 뒤 변경 가능';
+      if (springbok()) note += ' · Springbok에서는 YOLO 미사용';
+      else if (dual.checked && !value.pair_entry_supported) note += ' · 콤마 업데이트 전까지 광각만 감속 판단';
     }
     if (dualState.textContent !== note) dualState.textContent = note;
   }
@@ -93,6 +103,7 @@
     if (dualBusy || dual.disabled || !dualStatus?.dual_editable) return;
     const previous = dualStatus;
     const body = {enabled:dual.checked,expected:previous.dual_camera,binding:previous.dual_binding};
+    window.n16Notice('');
     dualBusy = dual.disabled = true;
     dualState.textContent = '콤마에 저장 중…';
     try {
@@ -101,9 +112,11 @@
         signal:AbortSignal.timeout(5000)
       });
       const value = await response.json();
-      if (!response.ok || value.dual_camera !== body.enabled) throw Error(value.error || '저장 상태를 확인해 주세요.');
+      if (!response.ok || value.dual_binding !== body.binding || value.dual_camera !== body.enabled)
+        throw Error(value.error || '저장 상태를 확인해 주세요.');
       dualErrorUntil = 0;
       dualStatus = value;
+      window.n16Notice(body.enabled ? '동시 감지를 켰습니다' : '동시 감지를 껐습니다');
     } catch (err) {
       dual.checked = previous.dual_camera;
       dualState.textContent = err.message || '저장 실패 · 콤마 연결을 확인해 주세요.';
@@ -119,6 +132,7 @@
     const limits = value?.comma_connected && value.strength_limits === true;
     if (info) info.hidden = !limits;
     const text = !value?.comma_connected ? '콤마 연결 확인 중' :
+      !value.live_settings ? '저장하려면 콤마를 업데이트해 주세요.' :
       limits ? '가속도 감소율과 최대 감속 목표' : '감소율만 조절됨 · 최대 감속 변경은 콤마 업데이트 필요';
     if (hint && hint.textContent !== text) hint.textContent = text;
   }
@@ -135,7 +149,7 @@
         button.addEventListener('click', () => { location.href='http://'+location.hostname+':7000/'; });
         for(const note of document.querySelectorAll('#trackPanel p.note')) {
           if(note.textContent.startsWith('콤마 연결은 Offroad에서도 가능합니다.')) {
-            note.textContent='감지는 크루즈와 무관하게 유지됩니다. 추가 감속은 크루즈와 차량 제어가 활성화된 동안만 적용합니다. 감속 사용 여부와 강도는 주차 후 바꿀 수 있습니다.';
+            note.textContent='감지는 크루즈와 무관하게 유지됩니다. 추가 감속은 크루즈와 차량 제어가 활성화된 동안만 적용합니다. 감속 기능을 켜려면 시동을 꺼야 합니다.';
           }
         }
         webConnected = true;

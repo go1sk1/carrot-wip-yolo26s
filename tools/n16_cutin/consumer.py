@@ -21,6 +21,7 @@ class Consumer:
     self.session = None
     self.active_config = False
     self.strength = 0
+    self.strength_path = self.enabled_path.with_name('strength')
     self.config_at = -1.0
     self.last_tick = None
     self.faults = 0
@@ -30,10 +31,6 @@ class Consumer:
     now = now_ns * 1e-9
     if now - self.config_at >= 1.0 or now < self.config_at:
       self.active_config = self.enabled_path.read_bytes() == b'1' if self.enabled_path.is_file() else False
-      level = self.enabled_path.with_name('strength')
-      self.strength = int(level.read_bytes()) if level.is_file() else 0
-      if self.strength not in PROFILES:
-        raise ValueError('Invalid response setting')
       self.config_at = now
     if not self.active_config:
       raise ValueError('disabled')
@@ -65,6 +62,15 @@ class Consumer:
         raise ValueError('disabled_or_invalid_pair')
     elif packet.get('camera') != 'wide':
       raise ValueError('unpaired_camera')
+    # The enable switch retains its own checks. Read the atomically replaced
+    # level on each valid observation, including a repeated fresh planner tick.
+    try:
+      level = int(self.strength_path.read_bytes())
+    except FileNotFoundError:
+      level = 0
+    if level not in PROFILES:
+      raise ValueError('Invalid response setting')
+    self.strength = level
     return packet
 
   def step(self, native, car, packet, model_ns, now_ns, dt, *, allowed=True, reason='inactive'):

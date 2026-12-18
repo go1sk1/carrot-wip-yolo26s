@@ -41,7 +41,7 @@ class OptionTest(unittest.TestCase):
     self.assertEqual(q.push({}, 1.015), {})
     self.assertEqual(q.push({'wide': a, 'road': image(20, 1_009_000_000)}, 1.015), {'wide': a})
 
-  def test_park_and_session_bound_setting_does_not_arm(self):
+  def test_live_session_bound_setting_does_not_arm(self):
     with tempfile.TemporaryDirectory() as temp:
       control = Path(temp) / 'enabled'
       key = b'a' * 32
@@ -59,20 +59,25 @@ class OptionTest(unittest.TestCase):
         return send({'id': str(seq).zfill(32), 'dual_camera': enabled, 'expected': expected, 'session': binding})
 
       self.assertFalse(send()['dual_camera'])
-      self.assertFalse(change(True)['settings_ack']['ok'])
-      off = True
       for args in ((1,), (True, True), (True, False, 'old')):
         self.assertFalse(change(*args)['settings_ack']['ok'])
       self.assertTrue(change(True)['dual_camera'])
+      self.assertFalse(change(True)['settings_ack']['ok'])  # Stale expected state.
       self.assertTrue(relay.dual)
       self.assertTrue(Relay(key, control_path=control).dual_camera)
       send(capable=False)
       self.assertFalse(relay.dual)
       send()
       self.assertTrue(relay.dual)
-      relay.publish({'sent': 1.04, 'cameras': {'wide': image(), 'road': image(20, 1_000_010_000)}, 'n16_ready': True}, {}, {})
+      relay.publish({'sent': 1.04, 'cameras': {'wide': image(), 'road': image()}, 'n16_ready': True}, {}, {})
+      self.assertIsNone(send()['snapshot'])
+      self.assertFalse(relay.receipt.issued)
+      relay.clock_ns = relay.receipt.clock_ns = lambda: 1_110_000_000
+      cams = {'wide': image(21, 1_100_000_000), 'road': image(21, 1_100_010_000)}
+      relay.publish(dict(sent=1.105, cameras=cams, n16_ready=True, dual_camera=True), {}, {})
       send()
-      self.assertEqual(relay.receipt.issued, {1_000_000_000: (20, 'wide')})
+      self.assertEqual(relay.receipt.issued, {1_100_000_000: (21, 'wide')})
+      off = True
       self.assertFalse(change(False, True)['dual_camera'])
       self.assertFalse(Relay(key, control_path=control).dual_camera)
       self.assertFalse(control.exists())
@@ -91,7 +96,7 @@ class OptionTest(unittest.TestCase):
     with tempfile.TemporaryDirectory() as folder:
       root = Path(folder)
       key = bytes(range(32))
-      relay = Relay(key, lambda: 1_050_000_000, root/'out', root/'enabled', lambda: True)
+      relay = Relay(key, lambda: 1_050_000_000, root/'out', root/'enabled', lambda: False)
       rx = Receiver(key, root=root, clock=lambda: 1.1)
 
       def exchange(body):
@@ -107,13 +112,57 @@ class OptionTest(unittest.TestCase):
       reply = rx.exchange()
       self.assertTrue(reply['dual_camera'] and reply['settings_ack']['ok'])
       self.assertTrue(relay.dual)
-      cams = {name: dict(image(), width=384, height=240, jpeg='AA==') for name in ('road', 'wide')}
-      relay.publish(dict(sent=1.03, cameras=cams, n16_ready=True, dual_camera=relay.dual), {}, {})
+      self.assertTrue(reply['live_settings'])
+      relay.clock_ns = relay.receipt.clock_ns = lambda: 1_090_000_000
+      cams = {name: dict(image(21, 1_070_000_000), width=384, height=240, jpeg='AA==') for name in ('road', 'wide')}
+      relay.publish(dict(sent=1.08, cameras=cams, n16_ready=True, dual_camera=relay.dual), {}, {})
       rx.exchange()
       packet = json.loads((root/'input.packet').read_bytes()[8:])
       self.assertTrue(packet['dual_camera'])
       self.assertEqual(set(packet['cameras']), {'road', 'wide'})
       self.assertEqual(json.loads((root/'video.json').read_bytes())['camera'], 'wide')
+
+  def test_live_switch_discards_prior_pairs_and_only_grants_fresh_captures(self):
+    with tempfile.TemporaryDirectory() as folder:
+      root = Path(folder)
+      control, target = root/'enabled', root/'out'
+      control.write_bytes(b'1')
+      now = 1_040_000_000
+      relay = Relay(b'x'*32, lambda: now, target, control, lambda: False)
+      seq = itertools.count()
+
+      def exchange(**fields):
+        raw = dumps(dict(request_id=str(next(seq)).zfill(32), session=relay.session, dual_capable=True, pair_entry=True, **fields))
+        return json.loads(relay.exchange(raw, mac(relay.key, raw))[0])
+
+      def switch(enabled):
+        setting = dict(id=str(next(seq)).zfill(32), session=relay.session, expected=not enabled, dual_camera=enabled)
+        response = exchange(settings=setting)
+        self.assertTrue(response['settings_ack']['ok'])
+        self.assertEqual(response['dual_camera'], enabled)
+        self.assertIsNone(response['snapshot'])
+        self.assertFalse(target.exists() or relay.receipt.pairs or relay.receipt.issued)
+        self.assertTrue(response['control_enabled'])
+
+      def publish(wide, road):
+        relay.publish(dict(sent=now*1e-9, cameras={'wide': image(42, wide), 'road': image(42, road)},
+                           n16_ready=True, dual_camera=True, preview_only=False), {}, {})
+        return exchange()['snapshot']
+
+      target.write_bytes(b'old')
+      switch(True)
+      now += 50_000_000
+      self.assertEqual(set(publish(1_041_000_000, 1_039_000_000)['cameras']), {'wide'})
+      self.assertFalse(relay.receipt.pairs)
+      self.assertTrue(publish(1_060_000_000, 1_061_000_000)['pair_entry'])
+      self.assertTrue(relay.receipt.pairs)
+      switch(False)
+      self.assertIsNone(publish(1_060_000_000, 1_061_000_000))
+      now += 50_000_000
+      new = publish(1_110_000_000, 1_111_000_000)
+      self.assertFalse(new['dual_camera'] or new.get('pair_entry'))
+      self.assertEqual(set(new['cameras']), {'wide'})
+      self.assertEqual(relay.receipt.issued, {1_110_000_000: (42, 'wide')})
 
   def test_shared_weights_have_independent_binding_and_stream_ownership(self):
     from .detector import Trt
@@ -138,8 +187,8 @@ class OptionTest(unittest.TestCase):
     primary.close()
     self.assertEqual(len(set(frees)), 4)
 
-  def test_bridge_requires_current_parked_peer(self):
-    link = dict(session='j'*32, updated=time.monotonic(), connected=True, parked=True, dual_camera=False, dual_supported=True)
+  def test_bridge_requires_current_live_peer(self):
+    link = dict(session='j'*32, updated=time.monotonic(), connected=True, parked=False, dual_camera=False, dual_supported=True, live_settings=True)
     b = Bridge(NS(status=dict), lambda _: link, Path('.'))
     request = dict(enabled=True, expected=False, binding=link['session'])
 
@@ -147,8 +196,8 @@ class OptionTest(unittest.TestCase):
       link['dual_camera'] = cmd['dual_camera']
 
     with patch.object(b, 'send_setting', new_callable=AsyncMock, side_effect=apply) as send:
-      for field in ('parked', 'connected', 'dual_supported'):
-        with patch.dict(link, {field: False}), self.assertRaises(ValueError):
+      for invalid in ({'updated': time.monotonic()-1}, {'connected': False}, {'dual_supported': False}, {'live_settings': False}):
+        with patch.dict(link, invalid), self.assertRaises(ValueError):
           asyncio.run(b.set_dual_camera(request))
       for change in ({'binding': 'stale'}, {'expected': True}, {'enabled': 1}, {'enabled': 'false'}, {'arm': True}):
         with self.assertRaises(ValueError):

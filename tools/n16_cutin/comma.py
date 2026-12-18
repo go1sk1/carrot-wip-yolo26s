@@ -52,6 +52,7 @@ class Relay:
     self.control_path = Path(control_path) if control_path is not None else None
     self.parked = parked
     self.enable_floor = 0
+    self.camera_floor = 0
     self.settings_ack = {}
     self.dual_capable = False
     self.dual_camera = False
@@ -68,23 +69,30 @@ class Relay:
   def enabled(self):
     return self.control_path is None or self.control_path.is_file() and self.control_path.read_bytes() == b'1'
 
+  def strength(self):
+    level = self.control_path.with_name('strength') if self.control_path else None
+    return int(level.read_bytes()) if level and level.is_file() else 0
+
   def configure(self, value):
     if self.control_path is None:
       raise ValueError('Control configuration unavailable')
-    if not isinstance(value, dict) or set(value) not in ({'id', 'enabled'}, {'id', 'strength'}, {'id', 'dual_camera', 'session', 'expected'}):
+    if not isinstance(value, dict) or set(value) not in (
+      {'id', 'enabled'}, {'id', 'strength', 'session', 'expected'}, {'id', 'dual_camera', 'session', 'expected'}
+    ):
       raise ValueError('Invalid control setting')
     setting_id = value['id']
     if not isinstance(setting_id, str) or len(setting_id) != 32:
       raise ValueError('Invalid control setting identity')
     if 'dual_camera' in value:
       dual = value['dual_camera']
-      if (type(dual) is not bool or not self.dual_capable or not self.parked() or
+      if (type(dual) is not bool or not self.dual_capable or
           value['session'] != self.session or value['expected'] is not self.dual_camera):
-        raise ValueError('Camera setting requires the current parked session')
+        raise ValueError('Stale or invalid camera setting')
       atomic(self.control_path.with_name('dual-camera'), b'1' if dual else b'0')
       self.dual_camera = dual
+      self.receipt.issued.clear()
       self.receipt.pairs.clear()
-      self.enable_floor = self.clock_ns()
+      self.camera_floor = self.enable_floor = self.clock_ns()
       self.target.unlink(missing_ok=True)
       self.snapshot = None
       self.snapshot_seq += 1
@@ -97,8 +105,9 @@ class Relay:
       self.enable_floor = self.clock_ns()
     else:
       strength = value['strength']
-      if type(strength) is not int or strength not in (-1, 0, 1) or not self.parked():
-        raise ValueError('Change response only while parked')
+      if (type(strength) is not int or strength not in (-1, 0, 1) or value['session'] != self.session
+          or type(value['expected']) is not int or value['expected'] != self.strength()):
+        raise ValueError('Stale or invalid strength setting')
       atomic(self.control_path.with_name('strength'), str(strength).encode())
     self.settings_ack = {'id': setting_id, 'ok': True}
 
@@ -106,6 +115,14 @@ class Relay:
     with self.lock:
       if packet is not None or self.snapshot is not None:
         self.snapshot_seq += 1
+      # The capture thread can finish a packet after the switch. Do not
+      # publish cached pairs or reissue a capture from the previous mode.
+      if packet and self.camera_floor:
+        cameras = packet.get('cameras', {})
+        if cameras.get('wide', {}).get('capture_ns', 0) <= self.camera_floor:
+          packet = None
+        elif not self.dual or cameras.get('road', {}).get('capture_ns', 0) <= self.camera_floor:
+          packet = dict(packet, cameras={'wide': cameras['wide']}, dual_camera=self.dual)
       self.snapshot = packet
       self.metrics, self.application = metrics, application
 
@@ -138,7 +155,8 @@ class Relay:
         try:
           self.configure(setting)
         except (OSError, ValueError, TypeError):
-          self.settings_ack = {'id': setting.get('id'), 'ok': False, 'error': '정차 상태와 연결 설정을 확인해 주세요'}
+          error = '정차 상태와 연결 설정을 확인해 주세요' if 'enabled' in setting else '콤마 연결과 최신 설정을 확인해 주세요.'
+          self.settings_ack = {'id': setting.get('id'), 'ok': False, 'error': error}
       parked = bool(self.parked())
       enabled = self.enabled()
       can_pair = peer and self.dual and enabled and not parked
@@ -216,7 +234,8 @@ class Relay:
         'pair_entry_supported': peer,
         'parked': parked,
         'settings_ack': self.settings_ack,
-        'strength': int(self.control_path.with_name('strength').read_bytes()) if self.control_path and self.control_path.with_name('strength').is_file() else 0,
+        'strength': self.strength(),
+        'live_settings': True,
         'hardware': self.metrics,
         'application': application,
         'receipt': dict(self.last_receipt, age_ms=(now - self.last_receipt['checked_ns']) * 1e-6) if self.last_receipt else {},
@@ -378,13 +397,12 @@ def capture_loop(relay, stop):
         if camera is not None and camera.process.poll() is not None:
           raise RuntimeError('Independent camera worker stopped')
         requested = relay.dual
-        if camera is not None and requested != camera_dual:
-          camera.close()
-          camera = None
-          last_frame = None
         if camera is None:
+          camera = CameraPublisher(only_wide=not requested, dual=requested, switchable=True)
           camera_dual = requested
-          camera = CameraPublisher(dual=True) if requested else CameraPublisher(only_wide=True)
+        elif requested != camera_dual:
+          camera.set_dual(requested)
+          camera_dual = requested
         frames = camera.latest
         wide = frames.get('wide', {})
         frame_tag = (wide.get('frame'), wide.get('capture_ns'))

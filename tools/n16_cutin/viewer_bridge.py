@@ -11,6 +11,12 @@ import time
 from .wire import atomic, dumps
 
 
+def settings_editable(link):
+  return (link.get('connected') is True and link.get('live_settings') is True
+          and isinstance(link.get('session'), str) and len(link['session']) == 32
+          and 0 <= time.monotonic() - link.get('updated', -10.) < 0.3)
+
+
 class Bridge:
   cutin_managed = True
 
@@ -69,7 +75,7 @@ class Bridge:
       'levels': levels,
       'saved': levels,
       'session': levels,
-      'editable': live and link.get('parked') is True,
+      'editable': settings_editable(link),
       'editable_axes': ['cutin'],
       'entry_supported': True,
     }
@@ -138,10 +144,9 @@ class Bridge:
         or type(value['enabled']) is not bool or type(value['expected']) is not bool):
       raise ValueError('카메라 설정값을 확인해 주세요.')
     link = self.link()
-    if not (link.get('connected') is True and link.get('dual_supported') is True and link.get('parked') is True
-            and isinstance(value['binding'], str) and value['binding'] == link.get('session')
-            and value['expected'] is link.get('dual_camera') and time.monotonic() - link['updated'] < 0.3):
-      raise ValueError('시동을 끄고 콤마 연결과 현재 설정을 확인해 주세요.')
+    if not (settings_editable(link) and link.get('dual_supported') is True
+            and value['binding'] == link['session'] and value['expected'] is link.get('dual_camera')):
+      raise ValueError('콤마 연결과 현재 설정을 확인해 주세요.')
     await self.send_setting({'dual_camera': value['enabled'], 'session': value['binding'], 'expected': value['expected']})
     saved = self.link()
     if saved.get('session') != value['binding'] or saved.get('dual_camera') is not value['enabled']:
@@ -179,11 +184,12 @@ class Bridge:
 
   async def set_strength(self, binding, expected, levels):
     current = self.status().get('strength') or {}
-    if binding != current.get('binding') or expected != current.get('levels') or not isinstance(levels, dict):
+    if (not current.get('editable') or binding != current.get('binding') or expected != current.get('levels')
+        or not isinstance(levels, dict) or set(levels) != set(current['levels'])):
       raise ValueError('최신 설정을 다시 읽어 주세요')
     level = levels.get('cutin')
     if type(level) is not int or level not in (-1, 0, 1):
       raise ValueError('잘못된 끼어들기 감속 강도입니다')
     if any(levels.get(k) != current['levels'].get(k) for k in ('steering', 'curve', 'entry', 'sensitivity', 'side_percent')):
       raise ValueError('이 구성에서는 끼어들기 감속 강도를 조절합니다. 조향과 커브 판단은 N16이 처리합니다.')
-    return await self.send_setting({'strength': level})
+    return await self.send_setting({'strength': level, 'session': binding, 'expected': current['levels']['cutin']})

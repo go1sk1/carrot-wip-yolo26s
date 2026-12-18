@@ -215,6 +215,7 @@ class Receiver:
       'application': value.get('application', {}),
       'control_enabled': value.get('control_enabled') is True,
       'strength_limits': value.get('strength_limits') is True,
+      'live_settings': value.get('live_settings') is True,
       'dual_supported': type(value.get('dual_camera')) is bool,
       'pair_entry_supported': value.get('pair_entry_supported') is True,
       'dual_camera': value.get('dual_camera') is True,

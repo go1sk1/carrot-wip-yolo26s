@@ -49,7 +49,7 @@ def car(**values):
 
 
 class WireTest(unittest.TestCase):
-  def test_parked_strength_reaches_the_authenticated_camera_packet(self):
+  def test_live_strength_reaches_the_authenticated_camera_packet(self):
     from .snapshot import read_packet
 
     with tempfile.TemporaryDirectory() as folder:
@@ -63,9 +63,11 @@ class WireTest(unittest.TestCase):
         rx.connection = NS(getresponse=lambda: response, close=lambda: None)
 
       rx.post = exchange
-      rx.exchange()
+      expected = rx.exchange()['strength']
       for index, level in enumerate((-1, 0, 1), 1):
-        (root / 'settings.json').write_bytes(dumps({'id': str(index) * 32, 'strength': level}))
+        relay.parked = lambda parked=index == 2: parked
+        (root / 'settings.json').write_bytes(dumps(dict(id=str(index)*32, strength=level, session=relay.session, expected=expected)))
+        expected = level
         cam = dict(frame=index, capture_time=1.0, capture_ns=1_000_000_000, width=384, height=240, jpeg='AA==')
         relay.publish(dict(version=1, sent=1.03, cameras={'wide': cam}, n16_ready=True), {}, {})
         reply = rx.exchange()
@@ -75,10 +77,37 @@ class WireTest(unittest.TestCase):
         with patch('tools.n16_cutin.snapshot.time.monotonic', return_value=1.105):
           self.assertEqual(read_packet(root / 'input.packet')[1]['cutin_link']['strength'], level)
         self.assertFalse(reply['control_enabled'])
-      relay.parked = lambda: False
-      with self.assertRaises(ValueError):
-        relay.configure({'id': '4' * 32, 'strength': -1})
+      for invalid in ({'strength': -1}, {'strength': True, 'expected': 1, 'session': relay.session},
+                      {'strength': 2, 'expected': 1, 'session': relay.session},
+                      {'strength': 0, 'expected': True, 'session': relay.session},
+                      {'strength': 0, 'expected': 0, 'session': relay.session},
+                      {'strength': -1, 'expected': 1, 'session': 'x'*32}):
+        with self.assertRaises(ValueError):
+          relay.configure(dict(id='4'*32, **invalid))
       self.assertEqual((root / 'strength').read_bytes(), b'1')
+
+  def test_strength_applies_on_next_fresh_tick_without_reset_or_arming(self):
+    with tempfile.TemporaryDirectory() as folder:
+      root = Path(folder)
+      control, target = root/'enabled', root/'out'
+      control.write_bytes(b'1')
+      relay = Relay(KEY, target=target, control_path=control, parked=lambda: False)
+      consumer = Consumer(target, control)
+      target.write_bytes(dumps(packet()))
+      before = target.read_bytes()
+      expected = 0
+      for index, (level, output) in enumerate(((0, -.025), (1, -.055), (-1, -.075), (0, -.100))):
+        if index:
+          relay.configure(dict(id=str(index)*32, session=relay.session, expected=expected, strength=level))
+        now = 1_040_000_000 + index*50_000_000
+        value, applied = consumer.step(0., car(), consumer.read(now), 1_040_000_000, now, .05)
+        self.assertTrue(applied and relay.enabled())
+        self.assertAlmostEqual(value, output)
+        self.assertEqual(consumer.strength, level)
+        self.assertEqual(target.read_bytes(), before)
+        expected = level
+      with self.assertRaises(ValueError):
+        consumer.read(1_200_000_000)
 
   def test_native_selection_requires_an_active_recent_n16_model(self):
     link = {'state': 'ready', 'sha256': N16, 'updated': 10.0}

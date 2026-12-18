@@ -197,3 +197,8 @@
 #trackPanel #dualCamera:focus-visible {outline:2px solid white;outline-offset:3px}
 #trackPanel #dualCameraOption p {margin:5px 0 0;line-height:1.45;font-size:13px;word-break:keep-all;overflow-wrap:anywhere}
 #trackPanel #dualState {color:#86e6d6}
+#management .sheet {position:relative}
+#n16Notice {position:absolute;top:8px;left:8px;z-index:5;pointer-events:none;
+  width:max-content;max-width:90%;text-align:center;word-break:keep-all;padding:9px 16px;border-radius:12px;
+  color:#0a2624;background:#9bead5;box-shadow:0 4px 18px #0007;font-size:15px;font-weight:700;line-height:20px}
+#n16Notice:empty {display:none}

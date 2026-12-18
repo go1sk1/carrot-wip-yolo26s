@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 from .longitudinal import PROFILES
 from .tracking import Box
+from .viewer_bridge import Bridge, settings_editable
 from .wire import atomic, dumps
 
 RUNTIME = Path('/run/n16-cutin')
@@ -91,7 +92,7 @@ def model_markup(markup):
 CAMERA_OPTION = '''<div id="dualCameraOption">
   <label class="option"><input type="checkbox" role="switch" id="dualCamera" disabled
     aria-describedby="dualHelp dualState"><span>광각 + 일반 카메라 동시 감지</span></label>
-  <p class="note" id="dualHelp">두 카메라가 각각 20fps로 감지합니다. 끼어들기 감속을 켜면 진입을 먼저 확인한 카메라를 기준으로 판단하며, 같은 차에 감속을 중복 적용하지 않습니다.</p>
+  <p class="note" id="dualHelp">두 카메라가 각각 20fps로 감지합니다. 끼어들기 감속을 켜면 진입을 먼저 확인한 카메라를 기준으로 판단하며, 같은 차에 감속을 중복 적용하지 않습니다. 스위치를 바꾸면 바로 전환됩니다.</p>
   <p class="note" id="dualState" role="status">기본값 꺼짐 · 광각만 사용</p>
 </div>'''
 
@@ -99,6 +100,27 @@ CAMERA_OPTION = '''<div id="dualCameraOption">
 def camera_markup(markup):
   marker = '<label class="option"><input type="checkbox" id="trackAutomatic"'
   return markup.replace(marker, CAMERA_OPTION + marker, 1)
+
+
+def strength_markup(markup):
+  # The preserved editor confirms the same session and saved values before
+  # notifying. The live level applies independently of cruise activation.
+  return (
+    markup.replace('오프로드 또는 P단 정차·주행보조 해제 후 저장할 수 있습니다. 저장한 값은 다음 트랙 보조 시작부터 적용됩니다.',
+                   '강도를 선택하고 설정 저장을 누르면 바로 적용됩니다.')
+    .replace("inUse?'현재 세션 · '+strengthText(s.session):d.armed?'현재 세션 강도 확인 중':'트랙 보조 대기 · 다음 시작부터 적용'",
+             "validStrength(s.session)?'현재 끼어들기 감속 강도 · '+strengthLabels[s.session.cutin+1]:'현재 강도 확인 중'")
+    .replace("'콤마 저장값 · '+strengthText(s.saved)", "'콤마 저장값 · '+strengthLabels[s.saved.cutin+1]")
+    .replace("pending?'다음 시작 시 적용'", "pending?'적용 확인 중'")
+    .replace('현재 세션은 그대로 유지됩니다. 다음 트랙 보조 시작 시 저장값을 사용합니다.', '콤마 적용 상태 확인 중입니다.')
+    .replace('strengthSaving=trackBusy=true;', "window.n16Notice?.('');strengthSaving=trackBusy=true;")
+    .replace("strengthMessage='콤마 저장 완료';",
+             "strengthMessage='강도가 적용되었습니다.';window.n16Notice?.('강도가 적용되었습니다');")
+    .replace('b.disabled=Boolean(locked||invalid||', "b.disabled=Boolean(k!=='cutin'||locked||invalid||")
+    .replace('entry.disabled=Boolean(locked||invalid);', 'entry.disabled=true;')
+    .replace("slider.disabled=Boolean(locked||invalid||!extended||!choice?.entry);", 'slider.disabled=true;')
+    .replace("$('sideSave').disabled=$('strengthSave').disabled||!extended;", "$('sideSave').disabled=true;")
+  )
 
 
 def cutin_markup(markup):
@@ -266,7 +288,8 @@ def summary():
     'dual_supported': connected and link.get('dual_supported') is True,
     'pair_entry_supported': connected and link.get('pair_entry_supported') is True,
     'dual_camera': connected and link.get('dual_camera') is True,
-    'dual_editable': secondary_allowed(link) and link.get('dual_supported') is True,
+    'live_settings': connected and link.get('live_settings') is True,
+    'dual_editable': connected and settings_editable(link) and link.get('dual_supported') is True,
     'dual_binding': link.get('session') if connected else None,
     'dual_active': bool(current and current.get('dual_active') and connected and link.get('dual_camera')),
     'dual_frames': observer.get('counts', {}).get('dual_frames', 0),
@@ -453,7 +476,6 @@ def application():
   from tools.sidevision.track_bridge import TrackBridge  # noqa: TID251  Preserved viewer interface.
 
   bridge = TrackBridge(ARCHIVE, args)
-  from .viewer_bridge import Bridge
   from . import update as updater
   from .proxy import same_origin
   from tools.sidevision import mobile_setup_ui  # noqa: TID251  Preserved parked power controls.
@@ -521,7 +543,7 @@ def application():
         return web.json_response({'error': '젯슨에 검증된 Springbok 엔진을 먼저 준비하세요.'}, status=409)
     response = await handler(request)
     if request.path == '/' and response.status == 200:
-      markup = camera_markup(cutin_markup(model_markup(response.text)))
+      markup = strength_markup(camera_markup(cutin_markup(model_markup(response.text))))
       add = '<link rel="stylesheet" href="/n16-cutin/status.css"><script defer src="/n16-cutin/status.js"></script>'
       response.text = (
         markup.replace('</head>', add + '</head>', 1)
@@ -540,7 +562,6 @@ def application():
         .replace('커브 보조는 주행 모델의 경로와 양쪽 차선을 사용합니다. 약·기본·강은 보정 속도 90·100·110%에 해당하며 최대 보정량은 같습니다. '
                  + '통행을 차단한 트랙에서만 사용하세요.',
                  '조향과 커브 판단은 N16의 기본 기능을 사용합니다. <span id="cutinStrengthInfo" hidden>' + STRENGTH_HELP + '</span>')
-        .replace('저장한 값은 다음 트랙 보조 시작부터 적용됩니다.', '저장한 끼어들기 감속 강도는 콤마 확인 후 적용됩니다.')
         .replace('세션 개입 · ', '수신 확인 구간 · ')
         .replace('YOLO11n · 2차 학습', 'YOLO11n · 정차 미리보기')
         .replace("unavailable:['모델 확인 필요','사용 불가']", "unavailable:['차량 인식 우선','보관됨']")
