@@ -171,6 +171,15 @@ def verified_n16_boot(host, ready):
 
 def restore():
   source = check_install()
+  # The boot reservation is consumed as the unprivileged viewer owner. Opening
+  # the app or restarting services in the scheduling boot cannot activate it.
+  if (DATA / 'restore-on-boot.json').is_file():
+    try:
+      subprocess.run(['/usr/bin/python3', '-B', '-m', 'tools.n16_cutin.checkpoint', 'jetson'],
+                     cwd=source, user='jetlink', group='jetlink', extra_groups=[], check=True, timeout=12)
+    except (OSError, subprocess.SubprocessError) as exc:
+      print('Viewer boot restore deferred: ' + str(exc)[:140], file=sys.stderr)
+    source = check_install()
   units = Path('/run/systemd/system')
   if units.resolve() != units:
     raise ValueError('Unexpected runtime unit directory')

@@ -115,101 +115,191 @@ def checkout(previous, target, guard):
     raise ValueError('콤마 복구 결과 확인 실패')
 
 
-def check_ignition():
-  from openpilot.cereal import log, messaging
-  sm = messaging.SubMaster(['pandaStates', 'deviceState'], poll='pandaStates')
-  until = time.monotonic() + 4
-  since = None
-  while time.monotonic() < until:
-    sm.update(200)
-    if not sm.updated['pandaStates'] or not sm.valid['pandaStates'] or not len(sm['pandaStates']):
-      since = None
-      continue
-    if any(p.ignitionLine or p.ignitionCan or p.pandaType == log.PandaState.PandaType.unknown for p in sm['pandaStates']):
-      raise ValueError('시동 상태를 확인해 주세요.')
-    now = time.monotonic()
-    if since is None:
-      since = now
-    if sm.seen['deviceState'] and sm.valid['deviceState'] and sm['deviceState'].started:
-      raise ValueError('콤마가 주행 상태입니다.')
-    if (now - since >= .5 and sm.valid['deviceState'] and sm.seen['deviceState'] and
-        0 <= now - sm.logMonoTime['deviceState'] * 1e-9 < 3 and
-        0 <= now - sm.logMonoTime['pandaStates'] * 1e-9 < .4):
-      return
-  raise ValueError('시동 및 콤마 상태 확인 시간 초과')
+# The only commands accepted from the live link write a small signed intention.
+# No pack hashing, Git checkout, service restart or power operation runs there.
+TICKET = 'restore-on-boot.json'
+SIGN = b'carrot-pair-startup-v1\0'
+TOKEN = re.compile('[a-f0-9]{32}')
 
 
-def parked_comma(relay):
-  def param(key):
-    return (PARAMS / key).read_bytes()
-  if (not relay.parked() or param('IsOffroad') != b'1' or param('IsOnroad') != b'0'
-      or param('IsEngaged') != b'0' or param('UpdaterState') != b'idle'
-      or Path('/dev/shm/n16-cutin-preview-until').exists()):
-    raise ValueError('시동과 주행보조를 끄고 콤마 업데이트 종료 후 다시 시도해 주세요.')
-  check_ignition()
+def boot():
+  return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+
+
+def ticket(root):
+  path = root / TICKET
+  if not path.exists():
+    return {}
+  data = json.loads(plain(path).read_bytes())
+  sig = data.pop('mac', None)
+  if not verify(read_key(root / 'link.key'), SIGN + dumps(data), sig):
+    raise ValueError('재부팅 복구 기록 확인 실패')
+  if (data.get('state') not in ('scheduled', 'cancelled', 'restored', 'failed', 'requesting', 'cancelling')
+      or not TOKEN.fullmatch(data.get('token', '')) or not data.get('boot')):
+    raise ValueError('잘못된 복구 예약')
+  return data
+
+
+def persist(root, data, state, **fields):
+  value = dict(data, state=state, **fields)
+  store(root / TICKET, dict(value, mac=mac(read_key(root / 'link.key'), SIGN + dumps(value))))
+  return value
+
+
+def reservation(root, pin):
+  try:
+    job = ticket(root)
+    if not job or job['state'] in ('restored', 'cancelled'):
+      return None
+    if job.get('pin') != pin:
+      return 'changed'
+    return job['state']
+  except (OSError, TypeError, KeyError, ValueError):
+    return 'invalid'
 
 
 def local_restore(relay, request):
-  from openpilot.common.repo_update import repo_lock
-  with repo_lock():
-    return restore_locked(relay, request)
+  import fcntl
+  # Serialize only booking and cancellation. The driving socket never waits
+  # on Git, the startup repository lock or the other device's reply.
+  with (COMMA / '.reservation.lock').open('a') as fd:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return reserve_comma(request)
 
 
-def restore_locked(relay, request):
-  action = request['action']
+def reserve_comma(request):
   pin = pinned(COMMA)
-  if not pin or request.get('pin') != pin:
+  action, token = request.get('action'), request.get('token')
+  if not pin or pin != request.get('pin') or not TOKEN.fullmatch(token or ''):
     raise ValueError('콤마 저장 지점 불일치')
-  token = request['token']
-  if not re.fullmatch('[a-f0-9]{32}', token):
-    raise ValueError('복구 번호 확인 실패')
-  guard = lambda: parked_comma(relay)
-  if action not in ('prepare', 'commit', 'abort', 'finish'):
-    raise ValueError('지원하지 않는 복구 명령입니다.')
-  guard()
+  if action not in ('reserve', 'cancel'):
+    raise ValueError('복구 예약과 취소만 가능합니다.')
   folder, state = record(COMMA, pin, 'comma')
-  head, target = clean_head(), state['source']
-  receipt = COMMA / 'restore-job.json'
-  if action == 'prepare':
-    if head != (PARAMS / 'GitCommit').read_text().strip():
-      raise ValueError('콤마에 재부팅 대기 중인 코드가 있습니다.')
-    pack = plain(folder / 'source.pack')
-    if digest(pack) != state['pack_sha256']:
-      raise ValueError('콤마 소스 백업 해시 불일치')
-    try:
-      git('cat-file', '-e', target + '^{commit}')
-    except subprocess.CalledProcessError:
-      with pack.open('rb') as f:
-        git('index-pack', '--stdin', stdin=f)
-    if git('rev-parse', target + '^{tree}') != state['tree']:
-      raise ValueError('콤마 저장 소스 트리 불일치')
-    if head != target:
-      git('read-tree', '--dry-run', '-m', '-u', head, target)
-    guard()
-    git('update-ref', 'refs/n16-recovery/' + token, head)
-    store(receipt, {'id': pin['id'], 'session': relay.session, 'token': token, 'previous': head,
-                    'state': 'prepared', 'expires': time.monotonic() + 120})
+  if plain(folder / 'source.pack').stat().st_size != state['pack_size']:
+    raise ValueError('콤마 복구본 크기 불일치')
+  job = ticket(COMMA)
+  if job.get('state') == 'scheduled' and job['pin'] == pin:
+    if job['token'] != token or job['boot'] != boot():
+      raise ValueError('기존 복구 예약을 확인해 주세요.')
+  if action == 'cancel':
+    if job and (job['token'] != token or job['pin'] != pin or job['state'] not in ('scheduled', 'cancelled')):
+      raise ValueError('기존 복구 예약을 확인해 주세요.')
+    status = 'cancelled'
   else:
-    job = json.loads(plain(receipt).read_bytes())
-    if (job['id'] != pin['id'] or job['session'] != relay.session or job['token'] != token
-        or time.monotonic() >= job['expires']):
-      raise ValueError('복구 요청이 만료됐습니다.')
-    old = job['previous']
-    if action == 'commit' and job['state'] in ('prepared', 'committed'):
-      if head != target:
-        checkout(old, target, guard)
-      job['state'] = 'committed'
-    elif action == 'abort' and job['state'] in ('prepared', 'committed', 'cancelled'):
-      if head != old:
-        checkout(target, old, guard)
-      job['state'] = 'cancelled'
-    elif action == 'finish' and head == target and job['state'] == 'committed':
-      guard()
-      job['state'] = 'reboot'
-    else:
-      raise ValueError('복구 순서 확인 실패')
-    store(receipt, job)
-  return {'head': clean_head(), 'id': pin['id'], 'state': json.loads(receipt.read_bytes())['state']}
+    if job.get('token') == token and job['state'] != 'scheduled':
+      raise ValueError('끝난 복구 요청입니다.')
+    status = 'scheduled'
+  persist(COMMA, dict(pin=pin, token=token, boot=boot(), device='comma'), status)
+  return {'token': token, 'id': pin['id'], 'state': status}
+
+
+def schedule(root, expected, cancel=False):
+  import fcntl
+  with (root / '.reservation.lock').open('a') as fd:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    pin = pinned(root)
+    if not pin or pin['id'] != expected:
+      raise ValueError('저장 지점이 변경됐습니다. 화면을 새로 열어 주세요.')
+    folder, state = record(root, pin, 'jetson')
+    if digest(plain(folder / 'source/manifest.json')) != state['files']['source/manifest.json']:
+      raise ValueError('젯슨 저장 기록을 확인해 주세요.')
+    job = ticket(root)
+    same = job.get('pin') == pin and job.get('state') in ('requesting', 'scheduled', 'cancelling')
+    if cancel and not same:
+      raise ValueError('취소할 예약이 없습니다.')
+    if same and job['state'] == 'cancelling' and not cancel:
+      raise ValueError('예약 취소를 완료해 주세요.')
+    if not same:
+      job = dict(pin=pin, token=secrets.token_hex(16), boot=boot(), device='jetson')
+    if job['boot'] != boot():
+      # Never activate an unacknowledged request. An explicit retry after
+      # a Jetson restart needs a new boot boundary, with the same peer token.
+      if job['state'] not in ('requesting', 'cancelling'):
+        raise ValueError('이전 부팅의 복구 기록을 확인해 주세요.')
+      job = dict(job, boot=boot())
+    pending, final, command = ('cancelling', 'cancelled', 'cancel') if cancel else ('requesting', 'scheduled', 'reserve')
+    if job.get('state') == final:
+      return
+    # Reuse a durable transaction ID if an acknowledgement was lost.
+    persist(root, job, pending)
+    last = None
+    for _ in range(2):
+      try:
+        reply = peer(root, pin, job['token'], command)
+        if reply.get('state') != final or reply.get('token') != job['token']:
+          raise ValueError('복구 예약 응답 불일치')
+        if pinned(root) != pin:
+          raise ValueError('저장 지점 변경')
+        persist(root, job, final)
+        return
+      except (OSError, ValueError, http.client.HTTPException) as exc:
+        last = exc
+        time.sleep(.12)
+    raise ValueError('양쪽 확인 미완료 · 재부팅 전 다시 눌러 주세요. ' + str(last)[:95])
+
+
+def comma_at_boot(pin, guard):
+  folder, state = record(COMMA, pin, 'comma')
+  pack = plain(folder / 'source.pack')
+  if digest(pack) != state['pack_sha256']:
+    raise ValueError('콤마 소스 백업 해시 불일치')
+  old, target = clean_head(), state['source']
+  try:
+    git('cat-file', '-e', target + '^{commit}')
+  except subprocess.CalledProcessError:
+    with pack.open('rb') as stream:
+      git('index-pack', '--stdin', stdin=stream)
+  if git('rev-parse', target + '^{tree}') != state['tree']:
+    raise ValueError('콤마 저장 소스 트리 불일치')
+  guard()
+  git('update-ref', 'refs/n16-recovery/before-boot-' + pin['id'] + '-' + old[:12], old)
+  checkout(old, target, guard)
+  return old
+
+
+def jetson_at_boot(root, pin, guard):
+  from . import update
+  target = destination(root, pin)
+  current = (root / 'current').resolve(strict=True)
+  if current.parent != root / 'releases':
+    raise ValueError('잘못된 설치 경로')
+  update.verify_release(current, update.installed(root))
+  config = update.read(root / 'update-config.json', {'enabled': update.automatic(root)})
+  guard()
+  store(root / 'update-config.json', {'enabled': False})
+  try:
+    if current != target:
+      update.switch(root, target)
+    if update.installed(root).get('source_commit') != pin['jetson']:
+      raise ValueError('젯슨 복구 확인 실패')
+  except Exception:
+    if (root / 'current').resolve() == target and target != current:
+      update.switch(root, current)
+    store(root / 'update-config.json', config)
+    raise
+  return current.name
+
+
+def activate(root, device):
+  """Called by the existing startup path before the manager or viewer starts."""
+  job = ticket(root)
+  if not job or job['state'] != 'scheduled' or job['boot'] == boot():
+    return False
+  pin = job['pin']
+
+  def guard():
+    if (job.get('device') != device or job != ticket(root) or pin != pinned(root)
+        or job['boot'] == boot() or device not in ('comma', 'jetson')):
+      raise ValueError('저장 지점 또는 부팅 기록 불일치')
+
+  try:
+    guard()
+    previous = comma_at_boot(pin, guard) if device == 'comma' else jetson_at_boot(root, pin, guard)
+  except Exception as exc:
+    persist(root, job, 'failed', error=type(exc).__name__)
+    raise
+  persist(root, job, 'restored', previous=previous, applied_boot=boot())
+  return True
 
 
 def handle(relay, raw, signature):
@@ -229,23 +319,17 @@ def handle(relay, raw, signature):
   except (ValueError, OSError, KeyError, RuntimeError, subprocess.SubprocessError, TypeError) as exc:
     answer = {'error': str(exc)[:150] if isinstance(exc, ValueError) else '콤마 복구 검증 실패 · 변경 파일과 저장소 잠금 확인'}
   payload = dumps(dict(answer, nonce=q['nonce']))
-  return payload, mac(relay.key, DOMAIN + payload), answer.get('state') == 'reboot'
-
-
-def reboot_after_reply(relay):
-  from openpilot.common.params import Params
-  parked_comma(relay)
-  Params().put_bool('DoReboot', True)
+  return payload, mac(relay.key, DOMAIN + payload)
 
 
 def peer(root, pin, token, action):
   link = json.loads((RUNTIME / 'link.json').read_bytes())
-  if not (link.get('connected') and link.get('parked') and 0 <= time.monotonic() - link['updated'] < .5 and link.get('checkpoint_id') == pin['id']):
+  if not (link.get('connected') and 0 <= time.monotonic() - link['updated'] < .5 and link.get('checkpoint_id') == pin['id']):
     raise ValueError('연결된 콤마의 저장 지점을 확인해 주세요.')
   secret = read_key(root / 'link.key')
   nonce = secrets.token_hex(16)
   raw = dumps(dict(session=link['session'], at=link['peer_ns'], nonce=nonce, pin=pin, token=token, action=action))
-  conn = http.client.HTTPConnection('192.168.60.1', 7018, timeout=48)
+  conn = http.client.HTTPConnection('192.168.60.1', 7018, timeout=2)
   try:
     conn.request('POST', '/n16-cutin/checkpoint', raw, {'X-N16-MAC': mac(secret, DOMAIN + raw)})
     response = conn.getresponse()
@@ -253,7 +337,7 @@ def peer(root, pin, token, action):
     if response.status != 200 or len(data) > 4096 or not verify(secret, DOMAIN + data, response.getheader('X-N16-MAC')):
       raise ValueError('콤마 복구 응답 검증 실패')
     result = json.loads(data)
-    if result.get('nonce') != nonce or result.get('id') != pin['id'] or not result.get('head'):
+    if result.get('nonce') != nonce or result.get('id') != pin['id'] or result.get('token') != token:
       raise ValueError(result.get('error') or '다른 복구 요청의 응답입니다.')
     return result
   finally:
@@ -290,77 +374,20 @@ def destination(root, pin):
   return target
 
 
-def restore(root, expected):
-  from . import update
-  if root.resolve(strict=True) != update.ROOT:
-    raise ValueError('Unexpected restore directory')
-  update.stable_parked()
-  pin = pinned(root)
-  if not pin or pin['id'] != expected:
-    raise ValueError('저장 지점이 달라졌습니다.')
-  target = destination(root, pin)
-  current = (root / 'current').resolve(strict=True)
-  update.verify_release(current, update.installed(root))
-  if current.parent != root / 'releases':
-    raise ValueError('Unexpected previous release')
-  token = secrets.token_hex(16)
-  update.job_state(root, 'running', 'rollback', checkpoint=expected)
-  prev = peer(root, pin, token, 'prepare')
-  if prev.get('state') != 'prepared' or not HEX.fullmatch(prev.get('head', '')):
-    raise ValueError('콤마 복구 준비 확인 실패')
-  update.stable_parked()
-  if pin != pinned(root):
-    raise ValueError('저장 지점이 변경됐습니다.')
-  journal = root / 'restore-job.json'
-  old_session = json.loads((RUNTIME / 'link.json').read_bytes())['session']
-  note = dict(checkpoint=pin, token=token, previous=current.name, comma_before=prev['head'])
-  store(journal, dict(note, state='prepared'))
-  config = update.read(root / 'update-config.json', {'enabled': update.automatic(root)})
-  store(root / 'update-config.json', {'enabled': False})
-  try:
-    update.parked()
-    applied = peer(root, pin, token, 'commit')
-    if applied['head'] != pin['comma'] or applied['state'] != 'committed':
-      raise ValueError('콤마 커밋 확인 실패')
-    update.parked()
-    update.switch(root, target)
-    if update.installed(root).get('source_commit') != pin['jetson']:
-      raise ValueError('젯슨 복구 확인 실패')
-    store(journal, dict(note, state='committed'))
-  except Exception as exc:
-    recovered = False
-    try:
-      if (root / 'current').resolve() == target and current != target:
-        update.switch(root, current)
-      old = peer(root, pin, token, 'abort')
-      recovered = old['head'] == prev['head']
-      if recovered:
-        store(root / 'update-config.json', config)
-    finally:
-      store(journal, dict(note, state='cancelled' if recovered else 'needs_review'))
-      update.job_state(root, 'failed', 'rollback', error=str(exc)[:200], recovered=recovered)
-    raise
-  # Restart only after both exact checkouts have been verified. A lost final
-  # acknowledgement is not authority to undo either checkout during reboot.
-  try:
-    update.parked()
-    result = peer(root, pin, token, 'finish')
-    if result.get('state') != 'reboot':
-      raise ValueError('콤마 재부팅 확인 필요')
-  except Exception as exc:
-    store(journal, dict(note, state='restart_required'))
-    raise ValueError('저장 코드 확인 완료 · 시동을 끈 상태에서 콤마와 젯슨 재부팅 필요') from exc
-  # Expect USB to disappear during the comma reboot.
-  until = time.monotonic() + 95
-  while time.monotonic() < until:
-    link = update.read(RUNTIME / 'link.json', {})
-    if link.get('session') and link['session'] != old_session and update.parking_state() is True:
-      break
-    time.sleep(.5)
+if __name__ == '__main__':
+  import sys
+  if sys.argv[1:] == ['comma']:
+    # launch_chffrplus owns the startup flock before performing an overlay swap.
+    lock = os.environ.get('CARROT_REPO_LOCK_PATH', '')
+    if (os.environ.get('CARROT_BOOT_LOCK_FD') != '9' or not os.path.samestat(os.fstat(9), os.stat(lock))
+        or Path.cwd() != REPO):
+      raise RuntimeError('Missing startup lock')
+    if activate(COMMA, 'comma'):
+      print('reload-launcher')
+  elif sys.argv[1:] == ['jetson']:
+    from .update import ROOT
+    if Path.cwd() != (ROOT / 'current').resolve() or os.geteuid() != ROOT.stat().st_uid:
+      raise RuntimeError('Unexpected viewer startup')
+    activate(ROOT, 'jetson')
   else:
-    store(journal, dict(note, state='restart_required'))
-    raise ValueError('콤마 재연결을 확인하지 못했습니다. 정차 후 두 기기를 재부팅해 주세요.')
-  update.stable_parked()
-  update.restart_release(target)
-  store(journal, dict(note, state='restored'))
-  update.job_state(root, 'complete', 'rollback', source=pin['jetson'], checkpoint=expected)
+    raise SystemExit(2)

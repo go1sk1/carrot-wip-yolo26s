@@ -176,13 +176,14 @@ def split_markup(markup):
           .replace('id="objectTitle" class="paneTitle">객체인식', 'id="objectTitle" class="paneTitle">광각 · 측면 끼어들기')
           .replace('class="paneTitle">도로 · 차선인식', 'class="paneTitle">일반 · 차량과 차선')
           .replace('roadCtx.drawImage(image,0,0,width,height);', '')
+          .replace('lastFrameKey=key;lastImageAt=', 'window.n16RoadVideo?.(f,(data.age_ms||0)+performance.now()-arrived);lastFrameKey=key;lastImageAt=')
           .replace('sizeCanvas(roadCanvas,width,height);', '')
           .replace('sizeCanvas(roadOverlay,w,h);', '')
           .replace('roadBoxes.clearRect(0,0,w,h);', '')
           .replace('roadCanvas.hidden=false;', '')
           .replace('roadOverlay.hidden=false;', '')
           .replace("roadOverlay.style.opacity='1';", '')
-          .replace("roadOverlay.style.opacity='0';", 'window.n16ClearRoad?.();')
+          .replace("roadOverlay.style.opacity='0';", 'window.n16ClearRoadMarks?.();')
           .replace("for(const [name,id] of [['road','showRoad'],['lane','showLane']])if($(id).checked&&overlayImages[name])roadBoxes.drawImage(overlayImages[name],0,0,w,h);", '')
           .replace('paintNativePath(boxes,f,w,h);paintNativePath(roadBoxes,f,w,h);', 'window.n16RepaintRoad?.();')
           .replace("setText('overlayAge',overlayRecord?", "if(!window.n16Road)setText('overlayAge',overlayRecord?")
@@ -192,8 +193,8 @@ def split_markup(markup):
                    'id="rollbackUpdate" type="button" hidden>저장한 상태 복구</button><span id="pairInfo" role="status"></span>')
           .replace("$('rollbackUpdate').hidden=!data.rollback_available;$('rollbackUpdate').disabled=blocked;",
                    "window.n16Checkpoint?.(data,blocked);")
-          .replace("()=>updateAction('rollback')", "()=>window.n16ConfirmRestore?.(()=>updateAction('rollback'))")
-          .replace("JSON.stringify({action,...(action==='update'?", "JSON.stringify({action,...(action==='rollback'?{checkpoint:window.n16RestoreId}:{}),...(action==='update'?"))
+          .replace("()=>updateAction('rollback')", "()=>window.n16ConfirmRestore?.()"))
+
 
 
 def read(name, limit=262144):
@@ -381,6 +382,7 @@ class AdaptedPreview:
         {
           'session': session,
           'index': 'video-' + str(frame['frame']),
+          'road_video': video.get('road_video'),
           'width': width,
           'height': height,
           'received': video['received'],
@@ -561,12 +563,13 @@ def application():
             pass
         elif action == 'automatic' and type(value.get('enabled')) is bool:
           atomic(updater.ROOT / 'update-config.json', dumps({'enabled': value['enabled']}))
-        elif action in ('update', 'rollback'):
+        elif action in ('update', 'schedule_restore', 'cancel_restore'):
           if updater.status()['updating']:
             return web.json_response({'error': '업데이트 작업을 확인 중입니다'}, status=409)
           try:
-            if action == 'rollback':
-              await asyncio.to_thread(updater.launch, 'rollback', value.get('checkpoint'))
+            if action != 'update':
+              from .checkpoint import schedule
+              await asyncio.to_thread(schedule, updater.ROOT, value.get('checkpoint'), action == 'cancel_restore')
             else:
               await asyncio.to_thread(updater.launch, 'apply')
           except Exception as exc:
@@ -699,7 +702,7 @@ def application():
             updater.parked()
             checked = time.monotonic()
             await asyncio.to_thread(updater.check)
-            if updater.status()['available'] and not updater.status()['updating']:
+            if updater.status()['available'] and not updater.status()['updating'] and not updater.status().get('restore_reservation'):
               await asyncio.to_thread(updater.launch, 'apply')
         except Exception:
           pass

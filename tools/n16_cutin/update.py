@@ -115,8 +115,9 @@ def automatic(root=ROOT):
 
 
 def status(root=ROOT):
-  from .checkpoint import pinned
+  from .checkpoint import pinned, reservation
   pin = pinned(root)
+  booking = reservation(root, pin)
   current = installed(root)
   checked = read(root / 'update-check.json', {})
   release = checked.get('release') or {}
@@ -139,7 +140,9 @@ def status(root=ROOT):
     'last_result': job if job.get('state') == 'complete' else None,
     'checkpoint': {k: pin[k] for k in ('id', 'saved', 'version', 'jetson', 'comma')} if pin else None,
     'rollback_available': bool(pin),
-    'restore_ready': bool(pin and link.get('checkpoint_id') == pin['id'] and parking_state() is True),
+    'restore_ready': bool(pin and link.get('connected') and link.get('checkpoint_id') == pin['id']
+                          and 0 <= time.monotonic() - link.get('updated', 0) < 2),
+    'restore_reservation': booking,
     'restart_required': False,
     'perception_updates_supported': True,
     'perception': {'version': 'YOLO26s FP16'},
@@ -208,6 +211,8 @@ def restart_release(directory):
 
 
 def apply(root=ROOT, download=fetch, restart=True):
+  if status(root).get('restore_reservation') in ('scheduled', 'requesting', 'cancelling'):
+    raise ValueError('복구 예약을 취소하거나 재부팅 후 업데이트해 주세요.')
   stable_parked()
   previous = installed(root)
   value = check(root, download)
@@ -330,22 +335,19 @@ def rollback(root=ROOT):
   job_state(root, 'complete', 'rollback', source=sha)
 
 
-def launch(action, checkpoint=None):
-  if action not in ('apply', 'rollback'):
+def launch(action):
+  if action != 'apply':
     raise ValueError('Invalid update action')
   parked()
-  if action == 'rollback':
-    active = status()
-    if not active['restore_ready'] or checkpoint != active['checkpoint']['id']:
-      raise ValueError('정차 후 두 기기의 저장 지점을 다시 확인해 주세요.')
-  job_state(ROOT, 'queued', 'update' if action == 'apply' else action)
+  if status().get('restore_reservation') in ('scheduled', 'requesting', 'cancelling'):
+    raise ValueError('저장 상태 복구가 예약되어 있습니다.')
+  job_state(ROOT, 'queued', 'update')
   try:
     subprocess.run([
     'sudo', '-n', 'systemd-run', '--collect', '--unit=n16-cutin-update-job',
     '--property=User=jetlink', '--property=WorkingDirectory=' + str(ROOT / 'current'),
     '--property=Nice=19', '--property=CPUQuota=20%', '--property=MemoryMax=256M',
     '/opt/carrot-jetlink/venv/bin/python', '-B', '-m', 'tools.n16_cutin.update', action,
-    *(['--checkpoint', checkpoint] if action == 'rollback' else []),
     ], check=True, timeout=5)
   except Exception as exc:
     job_state(ROOT, 'failed', 'update' if action == 'apply' else action, error=str(exc)[:250])
@@ -354,18 +356,13 @@ def launch(action, checkpoint=None):
 
 def main():
   p = argparse.ArgumentParser()
-  p.add_argument('action', choices=('check', 'apply', 'rollback'))
-  p.add_argument('--checkpoint')
+  p.add_argument('action', choices=('check', 'apply'))
   args = p.parse_args()
   if args.action == 'check':
     check()
   else:
     try:
-      if args.action == 'apply':
-        apply()
-      else:
-        from .checkpoint import restore
-        restore(ROOT, args.checkpoint)
+      apply()
     except Exception as exc:
       if read(ROOT / 'update-job.json', {}).get('state') != 'failed':
         job_state(ROOT, 'failed', args.action, error=str(exc)[:250])

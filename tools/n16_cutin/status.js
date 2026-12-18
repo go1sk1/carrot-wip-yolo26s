@@ -75,24 +75,34 @@
     }
     ctx.restore();
   };
-  // The narrow image, boxes and projected geometry are a single display unit.
-  // Paint it only after its own JPEG decodes. Newer frames supersede slow decodes.
+  // The video clock belongs to the camera. Recognition can arrive earlier or later.
   const road = document.getElementById('roadCanvas');
   const layer = document.getElementById('roadOverlay');
   const ageLabel = document.getElementById('overlayAge');
-  let epoch = 0, activeRoad = null, clearTimer, roadSession;
+  let epoch=0, roadSession, roadIndex=-1, newest=-1, activeRoad=null, waiting=null, clearTimer, marksTimer;
+  function clearMarks(){
+    clearTimeout(marksTimer);
+    activeRoad=null;
+    if(layer){layer.hidden=true;layer.style.opacity='0';layer.getContext('2d').clearRect(0,0,layer.width,layer.height)}
+    if(ageLabel)ageLabel.textContent='일반 영상 · 인식 대기';
+  }
   function clearRoad(){
-    epoch++;
+    ++epoch;
     clearTimeout(clearTimer);
-    activeRoad = null;
-    if(!road || !layer)return;
-    road.hidden = layer.hidden = true;
-    layer.style.opacity = '0';
-    if(ageLabel)ageLabel.textContent = '일반 영상 대기 · 주행모델 우선';
+    waiting=null;roadIndex=newest=-1;
+    clearMarks();
+    if(road)road.hidden=true;
+    if(ageLabel)ageLabel.textContent='일반 영상 대기 · 주행모델 우선';
   }
   function paintRoad(){
-    if(!activeRoad || !layer)return;
-    if(performance.now() >= activeRoad.expires){clearRoad();return}
+    if(!layer||!road||road.hidden)return;
+    const now=performance.now();
+    if(waiting && waiting.data.frame<=roadIndex){
+      activeRoad=waiting;waiting=null;
+      clearTimeout(marksTimer);
+      marksTimer=setTimeout(clearMarks,Math.max(0,activeRoad.expires-now));
+    }
+    if(!activeRoad || now>=activeRoad.expires || roadIndex-activeRoad.data.frame>4){clearMarks();return}
     const r=activeRoad.data, w=layer.width, h=layer.height;
     const c=layer.getContext('2d');
     c.clearRect(0,0,w,h);
@@ -120,64 +130,111 @@
     }
     c.restore();
     layer.hidden=false;layer.style.opacity='1';
+    if(ageLabel){
+      const lag=roadIndex-r.frame;
+      const label=r.lanes_pixels?.length===2?(r.mode==='dual'?'두 카메라 감지':'일반 카메라 · 표시 전용'):'차량 감지 · 차선 정보 대기';
+      ageLabel.textContent=lag?'인식 '+lag+'프레임 전':label;
+    }
   }
   window.n16ClearRoad=clearRoad;
+  window.n16ClearRoadMarks=()=>{waiting=null;clearMarks()};
   window.n16RepaintRoad=paintRoad;
-  window.n16Road=async(f,age)=>{
-    if(!road||!layer)return;
-    if(f.session!==roadSession){clearRoad();roadSession=f.session}
+  window.n16Road=(f,age)=>{
     const r=f.road_view;
-    if(!r||r.frame!==f.source_frame_id||typeof r.jpeg!=='string'||r.jpeg.length>27308||
-        !Number.isFinite(age)||age<0||age>=300||document.hidden)return;
-    const mine=++epoch, expires=performance.now()+350-age;
+    if(document.hidden||!r||!Number.isInteger(r.frame)||r.frame!==f.source_frame_id||
+        !Number.isFinite(age)||age<0||age>=240||!f.session)return;
+    if(roadSession && f.session!==roadSession)return;
+    if(r.frame<=Math.max(activeRoad?.data.frame??-1,waiting?.data.frame??-1)||roadIndex-r.frame>4)return;
+    // A delayed recognition must never rewind the image.
+    waiting={data:r,session:f.session,expires:performance.now()+240-age};
+    paintRoad();
+  };
+  window.n16RoadVideo=async(f,age)=>{
+    if(!road||!layer||!f.session||document.hidden)return;
+    if(f.session!==roadSession){
+      const first=!roadSession&&waiting?.session===f.session?waiting:null;
+      clearRoad();roadSession=f.session;waiting=first;
+    }
+    const r=f.road_video;
+    if(!r||!Number.isInteger(r.frame)||r.frame!==f.source_frame_id||r.frame<=newest||
+        typeof r.jpeg!=='string'||!r.jpeg.length||r.jpeg.length>27308||!Number.isFinite(age)||age<0||age>=300)return;
+    newest=r.frame;
+    const mine=epoch,expires=performance.now()+350-age;
     const image=new Image();
     image.src='data:image/jpeg;base64,'+r.jpeg;
     try{await image.decode()}catch{return}
-    if(mine!==epoch||performance.now()>=expires||image.naturalWidth!==384||image.naturalHeight!==240)return;
+    if(mine!==epoch||document.hidden||r.frame<=roadIndex||performance.now()>=expires||
+       image.naturalWidth!==384||image.naturalHeight!==240)return;
     if(road.width!==384||road.height!==240||layer.width!==384||layer.height!==240){
       road.width=layer.width=384;road.height=layer.height=240;
     }
     road.getContext('2d',{alpha:false}).drawImage(image,0,0,384,240);
-    activeRoad={data:r,expires};
-    road.hidden=false;
-    paintRoad();
-    if(ageLabel)ageLabel.textContent=r.lanes_pixels?.length===2?
-      (r.mode==='dual'?'두 카메라 감지':'일반 카메라 · 표시 전용'):'차량 감지 · 차선 정보 대기';
+    roadIndex=r.frame;road.hidden=false;
     clearTimeout(clearTimer);
     clearTimer=setTimeout(clearRoad,Math.max(0,expires-performance.now()));
+    paintRoad();
   };
   clearRoad();
   document.addEventListener('visibilitychange',()=>{if(document.hidden)clearRoad()});
-  let restore, armedAt=0;
+  let restore, booking, saving=false, armedAt=0, feedback='';
+  const rollbackButton=document.getElementById('rollbackUpdate');
+  const pairInfo=document.getElementById('pairInfo');
+  function bookingAction(){
+    return ['scheduled','cancelling'].includes(booking)?'cancel_restore':'schedule_restore';
+  }
   window.n16Checkpoint=(data,blocked)=>{
-    const button=document.getElementById('rollbackUpdate'),info=document.getElementById('pairInfo');
-    if(!button||!info)return;
-    if(restore?.id!==data.checkpoint?.id||blocked||!data.restore_ready)armedAt=0;
+    if(!rollbackButton||!pairInfo)return;
+    if(restore?.id!==data.checkpoint?.id || booking!==data.restore_reservation || blocked || !data.restore_ready)armedAt=0;
     restore=data.checkpoint;
-    button.hidden=false;
-    button.disabled=blocked||!restore||!data.restore_ready;
-    const armed=armedAt&&performance.now()-armedAt<12000;
-    button.textContent=armed?'확인 · 두 기기 코드 복구':'저장한 상태 복구';
+    booking=data.restore_reservation;
+    rollbackButton.hidden=false;
+    rollbackButton.disabled=!!(saving||blocked||!restore||!data.restore_ready||booking==='invalid');
+    const armed=armedAt && performance.now()-armedAt<12000;
+    const cancel=bookingAction()==='cancel_restore';
+    rollbackButton.textContent=cancel?(armed?'확인 · 예약 취소':'복구 예약 취소'):
+      armed?'확인 · 다음 부팅에 복구':booking==='requesting'?'예약 확인 재시도':'저장한 상태 복구';
     const saved=restore?new Date(restore.saved*1000).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}):'';
-    info.textContent=restore?saved+' 저장 · 젯슨 '+restore.version+' · 콤마 '+restore.comma.slice(0,8)+
-      (armed?' · 코드 복구 후 콤마를 재부팅합니다. 젯슨 자동 업데이트는 꺼집니다.':
-        data.restore_ready?'':' · 정차 및 콤마 연결 확인 필요'):'기기에 저장된 복구 지점이 없습니다.';
+    let note='지금은 예약만 합니다. 두 기기를 각각 재부팅하면 적용됩니다.';
+    if(booking==='scheduled')note='복구 예약됨 · 안전하게 정차한 뒤 젯슨과 콤마를 모두 재부팅하세요.';
+    if(booking==='requesting'||booking==='cancelling')note='양쪽 확인 미완료 · 재부팅 전에 다시 눌러 주세요.';
+    if(booking==='failed'||booking==='invalid')note='복구 확인 실패 · 두 기기 버전을 확인하세요.';
+    if(booking==='changed')note='저장 지점이 변경되어 이전 예약을 적용할 수 없습니다.';
+    if(!data.restore_ready)note='두 기기의 연결과 저장 지점을 확인하세요.';
+    if(armed)note=cancel?'12초 안에 다시 누르면 복구 예약을 취소합니다.':
+      '다시 누르면 다음 재부팅에 두 기기 코드를 복구합니다. 복구 후 젯슨 자동 업데이트는 꺼집니다.';
+    if(saving)note='두 기기에 예약 상태를 확인하고 있습니다.';
+    pairInfo.textContent=restore?saved+' 저장 · 젯슨 '+restore.version+' · 콤마 '+restore.comma.slice(0,8)+
+      ' · '+(feedback||note):'기기에 저장된 복구 지점이 없습니다.';
   };
-  window.n16ConfirmRestore=action=>{
-    if(!restore||document.getElementById('rollbackUpdate').disabled)return;
+  window.n16ConfirmRestore=async()=>{
+    if(saving||!restore||!rollbackButton||rollbackButton.disabled)return;
+    feedback='';
     const now=performance.now();
+    const current={checkpoint:restore,restore_ready:true,restore_reservation:booking};
     if(!armedAt||now-armedAt>=12000){
       armedAt=now;
-      const armed=restore.id;
-      window.n16Checkpoint({checkpoint:restore,restore_ready:true},false);
-      setTimeout(()=>{if(armedAt===now&&restore?.id===armed){
-        armedAt=0;document.getElementById('rollbackUpdate').textContent='저장한 상태 복구';
-      }},12000);
+      window.n16Checkpoint(current,false);
+      setTimeout(()=>{if(armedAt===now){armedAt=0;window.n16Checkpoint(current,rollbackButton.disabled)}},12000);
       return;
     }
-    window.n16RestoreId=restore.id;armedAt=0;
-    document.getElementById('rollbackUpdate').disabled=true;
-    action();
+    const body=JSON.stringify({action:bookingAction(),checkpoint:restore.id});
+    armedAt=0;saving=true;
+    window.n16Checkpoint(current,false);
+    let next=current;
+    try{
+      const response=await fetch('/api/update',{method:'POST',headers:{'Content-Type':'application/json'},
+        body,signal:AbortSignal.timeout(9000)});
+      const result=await response.json();
+      if(!response.ok||result.error)throw Error(result.error||'예약 실패');
+      next=result;
+    }catch(err){
+      feedback=err.message+' · 두 기기의 예약 상태를 확인하세요.';
+      setTimeout(()=>{feedback=''},7000);
+    }finally{
+      saving=false;
+      window.n16Checkpoint(next,!!next.updating);
+      if(typeof updateStatus==='function')void updateStatus();
+    }
   };
   let webConnected = false;
   let sourceUpdate = null;

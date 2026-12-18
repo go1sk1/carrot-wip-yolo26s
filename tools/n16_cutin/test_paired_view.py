@@ -111,6 +111,38 @@ class DisplayTest(unittest.TestCase):
     self.assertIn('n16ConfirmRestore', html)
 
 
+  def test_smooth_stream_never_multiplies_detection(self):
+    from .transport import detector_packet, Receiver
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      receiver = Receiver(b'a'*32, root=root)
+      receiver.session='current'
+      detected = []
+      for fid in range(1, 21):
+        frame = dict(frame=fid, capture_ns=1000000000+fid*50000000, width=384,height=240,jpeg='YQ==')
+        packet = dict(cameras=dict(wide=frame,road=dict(frame,jpeg='Yg==')),road_view=True,dual_camera=False)
+        detector = detector_packet(packet)
+        if 'road' in detector['cameras']:
+          detected.append(fid)
+        receiver.publish_video(packet,frame['capture_ns']+1,1.)
+        video=json.loads((root/'video.json').read_bytes())
+        self.assertEqual(video['road_video']['frame'],fid)
+        self.assertEqual(video['road_video']['jpeg'],'Yg==')
+        self.assertEqual(video['frame']['jpeg'],'YQ==')
+        both=dict(packet,dual_camera=True)
+        self.assertIs(detector_packet(both),both)
+      self.assertEqual(detected,[4,8,12,16,20])
+      for fid in (21,22,23):
+        frame=dict(frame,frame=fid,capture_ns=1000000000+fid*50000000)
+        wrong=dict(frame)
+        if fid==21:
+          wrong['frame']-=1
+        elif fid==22:
+          wrong['capture_ns']-=8000001
+        receiver.publish_video(dict(cameras=dict(wide=frame,road=wrong),road_view=fid!=23),frame['capture_ns']+1,1.)
+        self.assertNotIn('road_video',json.loads((root/'video.json').read_bytes()))
+
+
 class RecoveryTest(unittest.TestCase):
   def setUp(self):
     d = tempfile.TemporaryDirectory()
@@ -136,14 +168,13 @@ class RecoveryTest(unittest.TestCase):
       cp.record(self.root,self.pin,'comma')
 
   @unittest.skipUnless(shutil.which('git'), 'Requires Git')
-  def test_saved_tree_prepare_switch_abort_and_finish(self):
+  def test_comma_switch_only_after_boot_and_never_at_booking(self):
     repo = self.root / 'repo'
     repo.mkdir()
+    (self.root/'link.key').write_bytes(b'k'*32)
     entry = self.root / 'checkpoints' / self.pin['id']
     entry.mkdir(parents=True)
-    relay = NS(session='usb')
-    with (patch.object(cp, 'REPO', repo), patch.object(cp, 'PARAMS', self.root),
-          patch.object(cp, 'COMMA', self.root), patch.object(cp, 'parked_comma') as guard):
+    with patch.object(cp, 'REPO', repo), patch.object(cp, 'COMMA', self.root), patch.object(cp, 'boot', return_value='one') as boot:
       cp.git('init', '-b', 'carrot-wip-hybrid')
       def commit(code):
         (repo / 'file').write_text(code)
@@ -154,58 +185,102 @@ class RecoveryTest(unittest.TestCase):
       pack = entry / 'source.pack'
       pack.write_bytes(subprocess.check_output(['git','pack-objects','--stdout','--all'], cwd=repo, input=b''))
       state = dict(device='comma', source=saved, tree=cp.git('rev-parse', 'HEAD^{tree}'),
-                   pack_sha256=cp.digest(pack), id=self.pin['id'])
-      cp.store(entry / 'state.json', state)
+                   pack_size=pack.stat().st_size, pack_sha256=cp.digest(pack), id=self.pin['id'])
+      cp.store(entry/'state.json', state)
       pin = dict(self.pin, comma=saved, comma_hash=cp.digest(entry / 'state.json'))
-      cp.store(self.root / 'checkpoint.json', pin)
+      cp.store(self.root/'checkpoint.json', pin)
       new = commit('latest')
-      (self.root / 'GitCommit').write_text(new)
-      (self.root / 'enabled').write_text('1')
-      def request(action, token='a'*32):
-        return cp.restore_locked(relay, dict(pin=pin, token=token, action=action))
-      self.assertEqual(request('prepare')['head'], new)
-      with self.assertRaises(ValueError):
-        request('commit', 'b'*32)
-      guard.side_effect = ValueError('ignition')
-      with self.assertRaises(ValueError):
-        request('commit')
+      (self.root/'enabled').write_text('1')
+      q=dict(pin=pin,token='a'*32,action='reserve')
+      with patch.object(cp, 'git', side_effect=AssertionError), patch.object(cp, 'checkout', side_effect=AssertionError):
+        self.assertEqual(cp.reserve_comma(q)['state'],'scheduled')
+        self.assertEqual(cp.reserve_comma(q)['state'],'scheduled')
+        self.assertFalse(cp.activate(self.root,'comma'))
+        for action in ('commit', 'prepare', 'finish', 'abort'):
+          with self.assertRaises(ValueError):
+            cp.reserve_comma(dict(q,action=action))
+        with self.assertRaises(ValueError):
+          cp.reserve_comma(dict(q,action='cancel',token='b'*32))
+        cp.reserve_comma(dict(q,action='cancel'))
+        boot.return_value='two'
+        self.assertFalse(cp.activate(self.root, 'comma'))
       self.assertEqual(cp.clean_head(), new)
-      guard.side_effect = None
-      self.assertEqual(request('commit')['head'], saved)
-      self.assertEqual(request('abort')['head'], new)
-      self.assertEqual(request('prepare')['state'], 'prepared')
-      self.assertEqual(request('commit')['head'], saved)
-      self.assertEqual(request('finish')['state'], 'reboot')
-      self.assertEqual((repo / 'file').read_text(), 'saved')
-      self.assertEqual((self.root / 'enabled').read_text(), '1')
-      with self.assertRaises(ValueError):
-        request('abort')
+      q['token']='c'*32
+      cp.reserve_comma(q)
+      boot.return_value='three'
+      self.assertTrue(cp.activate(self.root,'comma'))
+      self.assertEqual(cp.clean_head(), saved)
+      self.assertFalse(cp.activate(self.root,'comma'))
+      self.assertEqual((repo/'file').read_text(), 'saved')
+      self.assertEqual((self.root/'enabled').read_text(),'1')
 
-  @unittest.skipUnless(cp.os.name == 'posix', 'The Jetson uses symbolic links')
-  def test_jetson_compensates_on_switch_failure(self):
-    old, target = [self.root / 'releases' / name for name in ('old', 'saved')]
+  @unittest.skipUnless(cp.os.name == 'posix','Symlinked release')
+  def test_jetson_request_while_driving_never_switches_or_reboots(self):
+    old, target = [self.root/'releases'/n for n in ('old','saved')]
     old.mkdir(parents=True)
     target.mkdir()
-    (self.root / 'current').symlink_to(old)
-    cp.store(self.root / 'link.json', {'session': 'usb'})
-    events = []
-    def peer(root, pin, token, action):
-      events.append(action)
-      if action == 'commit':
-        return dict(state='committed', head=self.pin['comma'])
-      return dict(state='prepared' if action=='prepare' else 'cancelled',head='f'*40)
-    with (patch.object(cp,'RUNTIME',self.root), patch.object(update,'ROOT',self.root),
-          patch.object(update,'stable_parked'), patch.object(update, 'parked'),
-          patch.object(cp,'destination',return_value=target), patch.object(update,'verify_release'),
-          patch.object(cp,'peer',side_effect=peer), patch.object(update,'restart_release') as restart):
-      with self.assertRaises(ValueError):
-        cp.restore(self.root, self.pin['id'])
-      self.assertEqual(events, ['prepare', 'commit', 'abort'])
-      self.assertEqual((self.root/'current').resolve(), old)
+    cp.store(old/'manifest.json',dict(source_commit='c'*40))
+    cp.store(target/'manifest.json',dict(source_commit=self.pin['jetson']))
+    (self.root/'current').symlink_to(old)
+    (self.root/'install.json').symlink_to('current/manifest.json')
+    (self.root/'link.key').write_bytes(b'k'*32)
+    entry=self.root/'checkpoints'/self.pin['id']
+    (entry/'source').mkdir(parents=True)
+    f=entry/'source/manifest.json'
+    f.write_text('{}')
+    cp.store(entry/'state.json',dict(source=self.pin['jetson'],device='jetson',id=self.pin['id'],files={'source/manifest.json':cp.digest(f)}))
+    pin=dict(self.pin,jetson_hash=cp.digest(entry/'state.json'))
+    cp.store(self.root/'checkpoint.json',pin)
+    def peer(root,p,t,a):
+      return dict(token=t,id=p['id'],state='scheduled' if a=='reserve' else 'cancelled')
+    with (patch.object(cp,'boot',return_value='one') as boot, patch.object(cp,'peer',side_effect=peer),
+          patch.object(cp,'destination',return_value=target),patch.object(update,'verify_release'),
+          patch.object(update,'parked',side_effect=AssertionError),patch.object(update,'restart_release',side_effect=AssertionError)):
+      with patch.object(cp, 'peer', side_effect=OSError('link lost')), patch.object(cp.time, 'sleep'):
+        with self.assertRaises(ValueError):
+          cp.schedule(self.root,pin['id'])
+      pending = cp.ticket(self.root)
+      self.assertEqual(pending['state'], 'requesting')
+      boot.return_value = 'one-restarted'
+      self.assertFalse(cp.activate(self.root,'jetson'))
+      cp.schedule(self.root,pin['id'])
+      self.assertEqual(cp.ticket(self.root)['token'], pending['token'])
+      self.assertEqual(update.status(self.root)['restore_reservation'],'scheduled')
+      self.assertFalse(cp.activate(self.root,'jetson'))
       self.assertTrue(update.automatic(self.root))
-      restart.assert_not_called()
+      cp.schedule(self.root,pin['id'],True)
+      boot.return_value='two'
+      self.assertFalse(cp.activate(self.root,'jetson'))
+      cp.schedule(self.root,pin['id'])
+      self.assertEqual((self.root/'current').resolve(),old)
+      boot.return_value='three'
+      with patch.object(update,'switch',side_effect=OSError('failed switch')):
+        with self.assertRaises(OSError):
+          cp.activate(self.root,'jetson')
+      self.assertTrue(update.automatic(self.root))
+      self.assertEqual((self.root/'current').resolve(),old)
+      cp.schedule(self.root,pin['id'])
+      boot.return_value='four'
+      self.assertTrue(cp.activate(self.root,'jetson'))
+      self.assertEqual((self.root/'current').resolve(),target)
+      self.assertFalse(update.automatic(self.root))
+      self.assertFalse(cp.activate(self.root,'jetson'))
 
-  def test_authenticated_parked_request_not_replayable(self):
+  def test_changed_pin_and_bad_signature_block_startup(self):
+    (self.root/'link.key').write_bytes(b'x'*32)
+    job = dict(device='comma', token='e'*32, boot='old', pin=self.pin)
+    with patch.object(cp, 'boot', return_value='new'),patch.object(cp,'comma_at_boot',side_effect=AssertionError):
+      cp.persist(self.root,job,'scheduled')
+      cp.store(self.root/'checkpoint.json',dict(self.pin, comma='d'*40))
+      with self.assertRaises(ValueError):
+        cp.activate(self.root,'comma')
+      self.assertEqual(cp.ticket(self.root)['state'],'failed')
+      cp.store(self.root/cp.TICKET,dict(job,state='scheduled',mac='0'*64))
+      with self.assertRaises(ValueError):
+        cp.activate(self.root,'comma')
+
+
+  def test_authenticated_booking_not_replayable(self):
     r=Relay(b'k'*32,clock_ns=lambda:5_000_000_000)
     q={'session':r.session,'nonce':'b'*32,'at':4_999_000_000}
     raw=dumps(q)

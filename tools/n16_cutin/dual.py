@@ -76,6 +76,8 @@ class DualCamera:
     if display_only:
       # Display alone must never start or advance the secondary entry tracker.
       self.clear()
+      if data.get('road_interval') is True:
+        return self._skip('display_interval')
     if not displaying and data.get('dual_camera') is not True:
       if data.get('view_paused') is True:
         # A transient model delay must not repeatedly free and allocate a
@@ -168,7 +170,7 @@ class DualCamera:
         # Never transfer the fused (wide) boxes to the narrower camera.
         def pixels(line):
           return [[round(x * 384, 2), round(y * 240, 2)] for y, x, _ in line]
-        road = {'frame': result['frame'], 'capture_ns': job.view['capture_ns'], 'jpeg': job.view['jpeg'],
+        road = {'frame': result['frame'], 'capture_ns': job.view['capture_ns'],
                 'mode': 'display' if job.display_only else 'dual',
                 'detections': [{'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': b.score} for b in boxes],
                 'lanes_pixels': [pixels(s.lane.left), pixels(s.lane.right)] if s else [],

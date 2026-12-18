@@ -12,7 +12,7 @@ import socket
 import struct
 import time
 
-from .wire import N16, SCHEMA, MAX_RESULT, MAX_SNAPSHOT, atomic, dumps, mac, read_key, verify
+from .wire import N16, SCHEMA, MAX_RESULT, MAX_SNAPSHOT, atomic, dumps, mac, paired, read_key, verify
 from .feedback import Feedback
 from .snapshot import camera_size
 
@@ -25,6 +25,17 @@ IDLE_POLL = 0.040
 # search early, and charge the packet's current age against this allowance.
 FRAME_HEAD_START = 0.030
 RETRY_DELAYS = (0.005, 0.010, 0.020, 0.040, 0.080, 0.160, 0.250)
+
+
+def detector_packet(packet):
+  """Discard extra display JPEGs before writing the inference mailbox."""
+  if packet.get('road_view') is True and packet.get('dual_camera') is False:
+    cameras = packet.get('cameras') or {}
+    wide = cameras.get('wide') or {}
+    index = wide.get('frame')
+    if type(index) is int and index % 4:
+      return dict(packet, cameras={'wide': wide}, road_interval=True)
+  return packet
 
 
 def camera_poll_delay(packet, now_ns):
@@ -97,8 +108,14 @@ class Receiver:
     if (type(capture) is not int or not self.last_video_ns < capture <= now_ns or now_ns - capture >= 200_000_000
         or type(index) is not int or index < 0 or not isinstance(frame.get('jpeg'), str) or not 0 < len(frame['jpeg']) <= 27308):
       return
+    video = {'frame': frame, 'received': arrival, 'session': self.session, 'camera': 'wide'}
+    road = cameras.get('road')
+    if (packet.get('road_view') is True and paired(frame, road) and camera_size(road, 'road')
+        and 0 <= now_ns - road['capture_ns'] < 200_000_000 and isinstance(road.get('jpeg'), str)
+        and 0 < len(road['jpeg']) <= 27308):
+      video['road_video'] = {'frame': index, 'jpeg': road['jpeg'], 'capture_ns': road['capture_ns']}
     try:
-      atomic(self.root / 'video.json', dumps({'frame': frame, 'received': arrival, 'session': self.session, 'camera': 'wide'}))
+      atomic(self.root / 'video.json', dumps(video))
     except OSError:
       return  # A display write must not break the existing authenticated input stream.
     self.last_video_ns = capture
@@ -131,7 +148,9 @@ class Receiver:
       return None
     path = self.root / 'approach.json'
     try:
-      tag = path.stat().st_mtime_ns
+      # Atomic replacements may share a timestamp on tmpfs.
+      info = path.stat()
+      tag = (info.st_ino, info.st_mtime_ns)
       if tag == self.approach_tag:
         return None
       self.approach_tag = tag
@@ -189,7 +208,7 @@ class Receiver:
       pass
     request = {'request_id': request_id, 'result': result, 'snapshot': want_snapshot, 'settings': setting,
                'session': self.session, 'snapshot_since': self.snapshot_seq, 'dual_capable': True, 'pair_entry': True,
-               'wide_640': self.high_resolution(started), 'road_view': started < self.view_until}
+               'wide_640': self.high_resolution(started), 'road_view': started < self.view_until, 'road_video': True}
     approach = self.new_approach()
     body = dumps(dict(request, approach=approach)) if approach else dumps(request)
     if approach and len(body) > MAX_RESULT:
@@ -241,7 +260,7 @@ class Receiver:
     packet = value.get('snapshot')
     if packet:
       packet['cutin_link'] = {'session': self.session, 'received': arrival, 'now_ns': value['now_ns'], 'strength': value.get('strength', 0)}
-      atomic(self.root / 'input.packet', HEADER.pack(arrival) + dumps(packet))
+      atomic(self.root / 'input.packet', HEADER.pack(arrival) + dumps(detector_packet(packet)))
       previous_video = self.video_frames
       self.publish_video(packet, value['now_ns'], arrival)
       if want_snapshot and same_session and not self.failures and self.video_frames > previous_video:

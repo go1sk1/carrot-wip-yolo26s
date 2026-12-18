@@ -76,6 +76,7 @@ class Relay:
     self.dual_capable = False
     self.wide_640 = False
     self.display_until = 0
+    self.smooth = False
     self.checkpoint_id = None
     self.dual_camera = False
     if self.control_path is not None:
@@ -199,6 +200,7 @@ class Relay:
       self.dual_capable = value.get('dual_capable') is True
       self.wide_640 = value.get('wide_640') is True and value.get('session') == self.session
       peer = self.dual_capable and value.get('pair_entry') is True and value.get('session') == self.session
+      self.smooth = peer and value.get('road_video') is True
       if peer and value.get('road_view') is True:
         self.display_until = arrived + 1_500_000_000
       setting = value.get('settings')
@@ -303,7 +305,7 @@ class Relay:
         'dual_camera': self.dual_camera,
         'pair_entry_supported': peer,
         'parked': parked,
-        'checkpoint_id': self.checkpoint_id if parked else None,
+        'checkpoint_id': self.checkpoint_id,
         'settings_ack': self.settings_ack,
         'strength': self.strength(),
         'live_settings': True,
@@ -461,7 +463,7 @@ def capture_loop(relay, stop):
       sm.update(5)
       start = time.monotonic()
       onroad = params.get_bool('IsOnroad')
-      if not onroad and start >= next_checkpoint:
+      if start >= next_checkpoint:
         from .checkpoint import pinned
         relay.checkpoint_id = (pinned(ROOT) or {}).get('id')
         next_checkpoint = start + 2.
@@ -482,15 +484,15 @@ def capture_loop(relay, stop):
           model = sm['modelV2']
           display = (sm.valid['modelV2'] and sm.alive['modelV2'] and model.frameAge == 0 and
                      0 < model.modelExecutionTime < .045 and model.frameDropPerc < 1.)
-        mode = 'dual' if requested else 'display' if display else 'wide'
+        mode = 'dual' if requested else ('smooth' if relay.smooth else 'display') if display else 'wide'
         if camera is None:
           camera = CameraPublisher(only_wide=not requested, dual=requested, switchable=True)
           camera_dual = 'dual' if requested else 'wide'
           wide_640 = False
         if mode != camera_dual or wide_640 != relay.wide_640:
           wide_640 = relay.wide_640
-          if mode == 'display':
-            camera.set_display(wide_640=wide_640)
+          if mode in ('display', 'smooth'):
+            camera.set_display(wide_640=wide_640, smooth=mode == 'smooth')
           else:
             camera.set_dual(requested, wide_640=wide_640)
           camera_dual = mode
@@ -571,7 +573,7 @@ def serve(relay, stop, port=7018):
         self.send_error(404)
         return
       if restoring and (self.connection.getsockname()[0] != '192.168.60.1' or
-                        not self.client_address[0].startswith('192.168.60.') or self.headers.get('Origin') or not relay.parked()):
+                        not self.client_address[0].startswith('192.168.60.') or self.headers.get('Origin')):
         self.send_error(403)
         return
       try:
@@ -581,10 +583,9 @@ def serve(relay, stop, port=7018):
         body = self.rfile.read(size)
         if len(body) != size:
           raise ValueError('Truncated request')
-        reboot = False
         if restoring:
           from . import checkpoint
-          result, signature, reboot = checkpoint.handle(relay, body, self.headers.get('X-N16-MAC'))
+          result, signature = checkpoint.handle(relay, body, self.headers.get('X-N16-MAC'))
         else:
           result, signature = relay.exchange(body, self.headers.get('X-N16-MAC'))
         self.send_response(200)
@@ -594,9 +595,6 @@ def serve(relay, stop, port=7018):
         self.send_header('X-N16-MAC', signature)
         self.end_headers()
         self.wfile.write(result)
-        if reboot:
-          self.wfile.flush()
-          checkpoint.reboot_after_reply(relay)
       except (OSError, ValueError, TypeError, KeyError):
         self.close_connection = True
         self.send_error(400)
