@@ -151,6 +151,9 @@ def strength_markup(markup):
 
 
 def cutin_markup(markup):
+  # The archived renderer uses this predicate for the live label, warning
+  # colour and inactive status. A hold has no observation to reject.
+  markup = markup.replace('input.accepted===false', "(input.accepted===false&&input.reason!=='observation_unavailable')")
   # Preserve the two observation timers and the higher priority of braking.
   # Show one approach notice, with the entry distinction on the vehicle itself.
   return (

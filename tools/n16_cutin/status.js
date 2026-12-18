@@ -79,23 +79,50 @@
   const road = document.getElementById('roadCanvas');
   const layer = document.getElementById('roadOverlay');
   const ageLabel = document.getElementById('overlayAge');
+  // Only the last *already displayed* picture may bridge a short gap.
+  // Both deadlines include transport and decode time. Marks expire separately.
+  const roadLiveMs=350, roadBlankMs=1500;
+  let roadHeld=false;
   let epoch=0, roadSession, roadIndex=-1, newest=-1, activeRoad=null, waiting=null, clearTimer, marksTimer;
   function clearMarks(){
     clearTimeout(marksTimer);
     activeRoad=null;
-    if(layer){layer.hidden=true;layer.style.opacity='0';layer.getContext('2d').clearRect(0,0,layer.width,layer.height)}
-    if(ageLabel)ageLabel.textContent='일반 영상 · 인식 대기';
+    if(layer&&!layer.hidden){
+      layer.hidden=true;layer.style.opacity='0';
+      layer.getContext('2d').clearRect(0,0,layer.width,layer.height);
+    }
+    const text='일반 영상 · 인식 대기';
+    if(ageLabel&&!roadHeld&&!road?.hidden&&ageLabel.textContent!==text)ageLabel.textContent=text;
+  }
+  function blankRoad(){
+    clearTimeout(clearTimer);
+    waiting=null;roadIndex=newest=-1;
+    roadHeld=false;
+    if(road)road.hidden=true;
+    clearMarks();
+    if(ageLabel){
+      ageLabel.removeAttribute('data-held');
+      ageLabel.textContent='일반 영상 대기 · 주행모델 우선';
+    }
   }
   function clearRoad(){
     ++epoch;
-    clearTimeout(clearTimer);
-    waiting=null;roadIndex=newest=-1;
+    blankRoad();
+  }
+  function holdRoad(blankAt){
+    const remaining=blankAt-performance.now();
+    if(remaining<=0){blankRoad();return}
+    roadHeld=true;
     clearMarks();
-    if(road)road.hidden=true;
-    if(ageLabel)ageLabel.textContent='일반 영상 대기 · 주행모델 우선';
+    if(ageLabel){
+      ageLabel.setAttribute('data-held','');
+      ageLabel.textContent='일반 영상 멈춤 · 마지막 화면';
+    }
+    // Timing out the old picture must not cancel a fresh decode in progress.
+    clearTimer=setTimeout(blankRoad,remaining);
   }
   function paintRoad(){
-    if(!layer||!road||road.hidden)return;
+    if(!layer||!road||road.hidden||roadHeld)return;
     const now=performance.now();
     if(waiting && waiting.data.frame<=roadIndex){
       activeRoad=waiting;waiting=null;
@@ -144,6 +171,7 @@
     if(document.hidden||!r||!Number.isInteger(r.frame)||r.frame!==f.source_frame_id||
         !Number.isFinite(age)||age<0||age>=240||!f.session)return;
     if(roadSession && f.session!==roadSession)return;
+    if(roadHeld&&r.frame<=roadIndex)return;
     if(r.frame<=Math.max(activeRoad?.data.frame??-1,waiting?.data.frame??-1)||roadIndex-r.frame>4)return;
     // A delayed recognition must never rewind the image.
     waiting={data:r,session:f.session,expires:performance.now()+240-age};
@@ -159,7 +187,7 @@
     if(!r||!Number.isInteger(r.frame)||r.frame!==f.source_frame_id||r.frame<=newest||
         typeof r.jpeg!=='string'||!r.jpeg.length||r.jpeg.length>27308||!Number.isFinite(age)||age<0||age>=300)return;
     newest=r.frame;
-    const mine=epoch,expires=performance.now()+350-age;
+    const mine=epoch,frameAt=performance.now()-age,expires=frameAt+roadLiveMs;
     const image=new Image();
     image.src='data:image/jpeg;base64,'+r.jpeg;
     try{await image.decode()}catch{return}
@@ -169,9 +197,11 @@
       road.width=layer.width=384;road.height=layer.height=240;
     }
     road.getContext('2d',{alpha:false}).drawImage(image,0,0,384,240);
+    newest=Math.max(newest,r.frame);
     roadIndex=r.frame;road.hidden=false;
+    if(roadHeld){roadHeld=false;ageLabel?.removeAttribute('data-held')}
     clearTimeout(clearTimer);
-    clearTimer=setTimeout(clearRoad,Math.max(0,expires-performance.now()));
+    clearTimer=setTimeout(()=>holdRoad(frameAt+roadBlankMs),Math.max(0,expires-performance.now()));
     paintRoad();
   };
   clearRoad();

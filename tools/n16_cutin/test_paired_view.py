@@ -16,11 +16,22 @@ from .comma import Relay
 from .dual import DualCamera, Job
 from .observe import ViewBudget, finish_frame, wide_display
 from .test_cutin import sample, box
-from .viewer import AdaptedPreview, split_markup
+from .viewer import AdaptedPreview, cutin_markup, split_markup
 from .wire import dumps, mac
 
 
 class DisplayTest(unittest.TestCase):
+  def test_no_observation_is_waiting_in_live_and_inactive_views(self):
+    html = cutin_markup("""
+      if(input.accepted===false){detail='거절 · '+detail;}
+      result.inputWarning=input.accepted===false;
+      if(!active&&!requested&&input.accepted===false){result.state='YOLO 입력 거절 · '+reasonText(input.reason);}
+      if(input.accepted===true&&input.reason==='receiving')detail='수락';
+    """)
+    self.assertEqual(html.count("input.accepted===false&&input.reason!=='observation_unavailable'"), 3)
+    self.assertIn("if(input.accepted===true&&input.reason==='receiving')detail='수락'", html)
+    self.assertIn("detail='거절 · '+detail", html)
+
   def test_pressure_only_affects_additional_display(self):
     budget = ViewBudget()
     detector = NS(wide=object())
