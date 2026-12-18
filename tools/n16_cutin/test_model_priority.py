@@ -22,6 +22,39 @@ def events(frame, ms=39, drop=0., age=0, pose=True, eof=None):
 
 
 class PriorityTest(unittest.TestCase):
+  def test_early_optional_input_waits_at_most_one_poll_then_rechecks(self):
+    now = [10.]
+    sample = NS(age=lambda at: at - 9.92)
+    path = NS(stat=lambda: NS(st_mtime_ns=23))
+    def sleep(d):
+      self.assertLessEqual(d, .005)
+      now[0] += d
+    def slot(due, start=9.998, file=path):
+      return observe.inference_slot(due, start, sample, file, 23, lambda: now[0], sleep)
+    self.assertAlmostEqual(slot(10.004), 10.044)
+    self.assertAlmostEqual(now[0], 10.004)
+    self.assertAlmostEqual(slot(10.000), 10.044)
+    for due, start in ((10.011, 10.), (11., 10.), (10.008, 9.989)):
+      with self.assertRaisesRegex(Hold, 'cooldown'):
+        slot(due, start)
+    self.assertAlmostEqual(now[0], 10.004)
+    with self.assertRaisesRegex(Hold, 'cooldown'):
+      slot(10.007, file=NS(stat=lambda: NS(st_mtime_ns=24)))
+    self.assertAlmostEqual(now[0], 10.007)
+
+  def test_jitter_does_not_accept_expiry_disconnect_or_scheduler_stall(self):
+    sample = NS(age=lambda at: at - 9.852)
+    path = NS(stat=lambda: NS(st_mtime_ns=23))
+    with self.assertRaisesRegex(Hold, 'cooldown'):
+      observe.inference_slot(10.004, 10., sample, path, 23, lambda: 10., self.fail)
+    def missing():
+      raise FileNotFoundError
+    for f, wake, reason in ((NS(stat=missing), 10.001, 'no_hud'),
+                            (path, 10.0001, 'cooldown'), (path, 10.003, 'camera_stale'), (path, 10.025, 'late_input')):
+      clock = iter((10., wake))
+      with self.assertRaisesRegex(Hold, reason):
+        observe.inference_slot(10.001, 10., sample, f, 23, lambda: next(clock), lambda d: None)
+
   def setUp(self):
     self.guard = observe.ModelPriority()
     self.resume(1)

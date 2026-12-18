@@ -48,6 +48,8 @@ def joining_model(monkeypatch):
   m.small_runs = 3
   m.ready = m.join_allowed = True
   m.link_reconnecting = False
+  m.paired_observer = m.prepare_early = False
+  m.compile_until = 0.
   m.next_join = m.next_status = 0
   m.active = False
   m.error = ''

@@ -17,6 +17,11 @@ from openpilot.selfdrive.navigation.noo import nav_inputs
 from jetlink import output_projection
 
 MODEL_STATUS = Path('/dev/shm/carrot-jetlink-model.json')
+OBSERVER_KEY = Path('/data/n16-cutin/link.key')
+# A bulk USB probe plus runtime handoff can outlast the daemon's 3 s
+# status lifetime. This allowance is ONLY for an already running local
+# compiler. It cannot open a connection or grant a live model switch.
+PREPARE_SILENCE = 12.
 
 
 def make_warp_inputs():
@@ -160,8 +165,8 @@ class JoiningModel:
   def __init__(self, small, width, height):
     from openpilot.selfdrive.modeld.parse_model_outputs import Parser
     from openpilot.system.hardware import HARDWARE
-    self.warp_cache_enabled = HARDWARE.get_device_type() == 'mici' and os.getenv('JETLINK_WARP_CACHE', '1') == '1'
-    self.phase_enabled = HARDWARE.get_device_type() == 'mici'
+    device = HARDWARE.get_device_type()
+    self.phase_enabled = device == 'mici'
     self.source_sof = 0
     self.small = small
     self.warp = None
@@ -189,6 +194,15 @@ class JoiningModel:
     self.next_status = 0.
     self.ready = False
     self.link_reconnecting = False
+    try:
+      self.paired_observer = OBSERVER_KEY.is_file()
+    except OSError:
+      self.paired_observer = False
+    self.paired_observer = self.paired_observer and device == 'tizi'
+    # Reuse only the sealed slot with per-device identity and pixel checks.
+    self.warp_cache_enabled = (device == 'mici' or self.paired_observer) and os.getenv('JETLINK_WARP_CACHE', '1') == '1'
+    self.prepare_early = False
+    self.compile_until = 0.
     self.reset = True
     self.error = ''
     self.small_runs = 0
@@ -203,6 +217,11 @@ class JoiningModel:
       link_state = state().get('state')
       self.ready = link_state == 'ready'
       self.link_reconnecting = link_state in ('connecting', 'loading', 'retrying')
+      self.prepare_early = self.paired_observer and link_state in ('connecting', 'loading')
+      if self.prepare_early:
+        self.compile_until = now + PREPARE_SILENCE
+      elif link_state != 'unavailable' or now >= self.compile_until:
+        self.compile_until = 0.
       record = {'active': self.active, 'ready': self.ready, 'model': model_name(self.spec), 'sha256': self.spec.sha256,
                 'nav_model': bool(getattr(self.client, 'jetson', False)) and 'nav_map' in self.spec.input_shapes,
                 'error': self.error, 'updated': now, 'warp_preparing': self.preparation is not None,
@@ -235,20 +254,22 @@ class JoiningModel:
 
   def run(self, bufs, transforms, inputs, prepare_only, *, navigation=None, poll_camera=None):
     from openpilot.common.swaglog import cloudlog
-    # A USB re-enumeration must not keep discarding a device-local compile.
-    # No client, model state or image is used by this worker. A confirmed
-    # detach or stale daemon still cancels it. Installation and the client
-    # connection below always require a ready peer and current join permission.
-    if self.preparation is not None and not self.ready and not self.link_reconnecting:
+    # Only synthetic inputs are used in the existing low-priority subprocess.
+    # Overlap that work with the paired device's USB handshake. A reported
+    # detach cancels immediately. A silent handshake has a bounded grace.
+    if (self.preparation is not None and not self.ready and not self.link_reconnecting and
+        time.monotonic() >= self.compile_until):
       self.preparation.close()
       self.preparation = None
-    if self.warp is None and self.small_runs >= 3 and self.ready and self.join_allowed and time.monotonic() >= self.next_join:
+    if (self.warp is None and self.small_runs >= 3 and self.join_allowed and
+        (self.ready or self.prepare_early) and time.monotonic() >= self.next_join):
       try:
         if self.preparation is None:
           cloudlog.warning('Jetlink warp preparation starting after %d internal outputs', self.small_runs)
           self.preparation = WarpPreparation(*self.warp_size, use_cache=self.warp_cache_enabled,
                                             refresh_cache=self.refresh_warp_cache)
-        if self.preparation.future.done():
+        # Preparing locally confers no authority to install or connect.
+        if self.ready and self.preparation.future.done():
           prepared, seconds = self.preparation.future.result()
           started = time.monotonic()
           self.warp = Warp(*self.warp_size, prepared=prepared, input_buffers=self.warp_inputs)

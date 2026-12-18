@@ -15,7 +15,7 @@ from .build_engine import N16
 from .dual import DualCamera
 from .pipeline import Pipeline, decode_jpeg, filter_hood
 from .snapshot import Events, Hold, Input, MAX_INPUT, driving_health, read_packet
-from .wire import SCHEMA, N16 as MODEL, atomic, dumps
+from .wire import HOLD_REASONS, SCHEMA, N16 as MODEL, atomic, dumps
 
 JETLINK = Path('/opt/carrot-jetlink')
 HEALTH = Path('/dev/shm/carrot-jetlink-health.json')
@@ -43,6 +43,32 @@ def ready(samples, received, data, start, clock=time.monotonic, *, events=None):
   if clock() - start >= 0.018:
     raise Hold('late_input')
   return s
+
+
+def inference_slot(next_allowed, start, sample, path, tag, clock=time.monotonic, sleep=time.sleep):
+  """Absorb one short arrival jitter without a frame queue or GPU burst."""
+  now = clock()
+  delay = next_allowed - now
+  if delay > 0:
+    # Do not wait through a fault cooldown, or spend the 18 ms input budget
+    # on a capture that would already be too old on waking.
+    if (delay > .005 or next_allowed - start >= .018 or
+        not 0 <= sample.age(next_allowed) < MAX_INPUT or path is None):
+      raise Hold('cooldown')
+    sleep(delay)
+    try:
+      if path.stat().st_mtime_ns != tag:
+        raise Hold('cooldown')
+    except FileNotFoundError:
+      raise Hold('no_hud') from None
+    now = clock()
+    if now < next_allowed:
+      raise Hold('cooldown')
+    if now - start >= .018:
+      raise Hold('late_input')
+    if not 0 <= sample.age(now) < MAX_INPUT:
+      raise Hold('camera_stale')
+  return now + .040
 
 
 class ModelPriority:
@@ -266,6 +292,7 @@ class Status:
 
   def update(self, state, result=None):
     if state in ('repeated_frame', 'cooldown'):
+      self.counts[state] += 1
       return
     self.counts[state] += 1
     now = time.monotonic()
@@ -316,6 +343,20 @@ def observation(sample, result, session):
   packet = {'schema': SCHEMA, 'model': MODEL, 'session': session, 'available': True,
             'camera': sample.camera, 'source_ns': sample.source_ns, 'frame': sample.frame,
             'entries': result['measurements']}
+  if not packet['entries'] and 'boxes' in result:
+    if 'sent_empty_reason' in result:
+      reason = result['sent_empty_reason']
+    elif sample.motion.override:
+      reason = 'driver_override'
+    elif not sample.motion.healthy:
+      reason = 'motion_unavailable'
+    elif sample.ego_change:
+      reason = 'ego_change'
+    elif not result['boxes'] and not result.get('road_boxes'):
+      reason = 'no_boxes'
+    else:
+      reason = 'no_crossing' if result.get('tracks') else 'no_track'
+    packet['empty_reason'] = reason
   if result.get('road_ids'):
     packet.update(camera='dual', wide_ns=sample.source_ns, road_ns=result['road_ns'],
                   source_ns=min(sample.source_ns, result['road_ns']), road_ids=result['road_ids'])
@@ -332,7 +373,12 @@ def finish_frame(dual, job, sample, result, session, outbound=None):
   if paired:
     result = dual.finish(job, result)
   if outbound is not None:
-    atomic(outbound, dumps(observation(sample, result, session)))
+    packet = observation(sample, result, session)
+    atomic(outbound, dumps(packet))
+    # A late display-only road result must not rewrite the reason that
+    # accompanied the already transmitted wide observation.
+    if not paired and job is not None and 'empty_reason' in packet:
+      result['sent_empty_reason'] = packet['empty_reason']
   return result if paired else dual.finish(job, result)
 
 
@@ -428,10 +474,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         events = Events(schema, data)
         priority.check(events, link.get('session'))
         sample = ready(samples, received, data, start, events=events)
-        if time.monotonic() < next_allowed:
-          raise Hold('cooldown')
-        # The source is already rate limited. Skip bursts instead of queuing.
-        next_allowed = time.monotonic() + 0.040
+        next_allowed = inference_slot(next_allowed, start, sample, input_path, last_file)
         job = dual.begin(data, received, sample, events) if camera == 'wide' else None
         result = pipeline.infer(sample, detector)
         outbound = STATUS.parent / 'outbound.json' if input_path else None
@@ -441,7 +484,11 @@ def observe(path, camera, input_path=None, startup_before_host=False):
       except Hold as exc:
         state = str(exc)
         if input_path and state not in ('repeated_frame', 'cooldown') and link.get('session'):
-          atomic(STATUS.parent / 'outbound.json', dumps({'schema': SCHEMA, 'model': MODEL, 'session': link.get('session'), 'available': False}))
+          unavailable = {'schema': SCHEMA, 'model': MODEL, 'session': link.get('session'), 'available': False}
+          if state in HOLD_REASONS:
+            unavailable['hold'] = state
+            unavailable['frame'] = priority.last[1] if priority.last is not None else None
+          atomic(STATUS.parent / 'outbound.json', dumps(unavailable))
         if state not in ('repeated_frame', 'cooldown', 'n16_recovery', 'n16_gap'):
           priority.reset()
         if state not in ('repeated_frame', 'cooldown'):

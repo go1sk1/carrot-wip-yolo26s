@@ -49,6 +49,65 @@ def car(**values):
 
 
 class WireTest(unittest.TestCase):
+  def test_diagnostics_revoke_measurements_without_granting_authority(self):
+    with tempfile.TemporaryDirectory() as directory:
+      path = Path(directory) / 'observation'
+      enabled = path.with_name('enabled')
+      enabled.write_bytes(b'1')
+      now = 1_065_000_000
+      relay = Relay(KEY, lambda: now, target=path, control_path=enabled)
+      consumer = Consumer(path, enabled)
+      def send(i, **fields):
+        payload = dict(result(), session=relay.session, **fields)
+        body = dumps(dict(request_id=f'{i:032x}', snapshot=False, result=payload))
+        return json.loads(relay.exchange(body, mac(KEY, body))[0])['receipt']
+      relay.receipt.issue(25, 1_000_000_000)
+      self.assertTrue(send(1)['accepted'])
+      self.assertTrue(consumer.read(now)['entries'])
+      self.assertFalse(send(2, available=False, hold='lane_unavailable')['accepted'])
+      self.assertEqual(json.loads(path.read_bytes()), {'hold': 'lane_unavailable', 'checked_ns': now})
+      with self.assertRaisesRegex(ValueError, 'lane_unavailable'):
+        consumer.read(now)
+      with self.assertRaisesRegex(ValueError, 'input_missing'):
+        consumer.read(now + 200_000_000)
+      path.write_bytes(dumps(packet()))
+      with patch('tools.n16_cutin.comma.atomic', side_effect=OSError('no space')):
+        self.assertFalse(send(25, available=False, hold='n16_gap')['accepted'])
+      self.assertFalse(path.exists())
+      self.assertFalse(send(3, available=False, hold='confirmed_cutin')['accepted'])
+      self.assertFalse(path.exists())
+      self.assertFalse(send(4, available=False, hold='no_hud', preview_only=True)['accepted'])
+      self.assertFalse(path.exists())
+      path.write_bytes(dumps(dict(packet(), hold='no_hud', checked_ns=now)))
+      with self.assertRaises(ValueError):
+        consumer.read(now)
+
+  def test_empty_frame_and_unaligned_frame_are_not_adequate_gap(self):
+    for tag, expected in [('no_boxes', 'no_boxes'), ('no_track', 'no_track'), ('confirmed_cutin', 'no_crossing'), ([], 'no_crossing')]:
+      receipt = Receipt(SESSION, lambda: 1_060_000_000)
+      receipt.issue(25, 1_000_000_000)
+      p = receipt.accept(dict(result(), entries=[], empty_reason=tag))
+      self.assertEqual(p['schema'], SCHEMA)
+      c = Consumer()
+      self.assertEqual(c.step(0., car(), p, 1_050_000_000, 1_060_000_000, .05), (0., False))
+      self.assertEqual(c.value['reason'], expected)
+    p = packet()
+    c = Consumer()
+    self.assertEqual(c.step(0., car(), p, p['source_ns'] - 1, 1_060_000_000, .05), (0., False))
+    self.assertEqual(c.value['reason'], 'awaiting_model')
+    self.assertTrue(c.step(0., car(), p, p['source_ns'], 1_100_000_000, .05)[1])
+    self.assertFalse(c.step(0., car(), p, p['source_ns'], 1_200_000_000, .05)[1])
+
+  def test_observer_reports_empty_stage_separately_from_confirmed_contacts(self):
+    s = NS(camera='wide', source_ns=1_000_000_000, frame=25, motion=car(), ego_change=False)
+    for boxes, tracks, reason in ((0, [], 'no_boxes'), (1, [], 'no_track'), (1, [{}], 'no_crossing')):
+      v = observe.observation(s, dict(measurements=[], boxes=boxes, tracks=tracks), SESSION)
+      self.assertEqual(v['empty_reason'], reason)
+      self.assertEqual(v['entries'], [])
+    s.ego_change = True
+    self.assertEqual(observe.observation(s, dict(measurements=[], boxes=1), SESSION)['empty_reason'], 'ego_change')
+    self.assertNotIn('empty_reason', observe.observation(s, dict(measurements=result()['entries'], boxes=1), SESSION))
+
   def test_live_strength_reaches_the_authenticated_camera_packet(self):
     from .snapshot import read_packet
 
@@ -458,6 +517,22 @@ class ConsumerTest(unittest.TestCase):
     self.assertEqual(planner.output_a_target, 0.1)
     self.assertFalse(v['applied'])
     self.assertEqual(v['reason'], 'expired_at_apply')
+
+    with tempfile.TemporaryDirectory() as folder:
+      path = Path(folder) / 'input'
+      reader = Consumer(path, path.with_name('enabled'))
+      for payload, expected in (
+        (None, 'input_missing'), (b'[]', 'invalid_input'),
+        (dumps(dict(hold='n16_recovery', checked_ns=1_150_000_000)), 'n16_recovery'),
+        (dumps(packet()), 'input_expired'),
+      ):
+        if payload is not None:
+          path.write_bytes(payload)
+        result = reader.apply(planner, sm, False, carrot, lambda: 1_200_000_000)
+        self.assertEqual(result['reason'], expected)
+        self.assertFalse(result['applied'])
+        self.assertEqual(result['source_ns'], 0)
+        self.assertEqual(planner.output_a_target, .1)
 
   def test_auxiliary_fault_restores_partial_planner_changes(self):
     class Coasting:

@@ -6,10 +6,14 @@ import json
 from pathlib import Path
 
 from .longitudinal import PROFILES, Motion, cutin_target, finite
-from .wire import AGE_NS, MODEL_SECONDS, N16, PAIR_SCHEMA, SCHEMA, entries, pair_times, source_clock_ns
+from .wire import AGE_NS, EMPTY_REASONS, HOLD_REASONS, MODEL_SECONDS, N16, PAIR_SCHEMA, SCHEMA, entries, pair_times, source_clock_ns
 
 OBSERVATION = Path('/dev/shm/n16-cutin-observations.json')
 ACTIVATION = Path('/data/n16-cutin/enabled')
+
+
+class Unavailable(ValueError):
+  """Known non-authorizing reason for this planner tick."""
 
 
 class Consumer:
@@ -31,7 +35,17 @@ class Consumer:
     if len(raw) > 8192:
       raise ValueError('invalid_size')
     packet = json.loads(raw)
+    if not isinstance(packet, dict):
+      raise ValueError('invalid_packet')
+    if 'hold' in packet:
+      checked, reason = packet.get('checked_ns'), packet['hold']
+      if (set(packet) == {'hold', 'checked_ns'} and type(checked) is int and 0 < checked <= now_ns
+          and now_ns - checked < AGE_NS and isinstance(reason, str) and reason in HOLD_REASONS):
+        raise Unavailable(reason)
+      raise Unavailable('input_missing')
     stamp = packet.get('source_ns')
+    if type(stamp) is int and 0 < stamp <= now_ns - AGE_NS:
+      raise Unavailable('input_expired')
     if (
       packet.get('schema') not in (SCHEMA, PAIR_SCHEMA)
       or packet.get('model') != N16
@@ -57,7 +71,7 @@ class Consumer:
     # Only a fresh observation needs a settings read. Honor a switch change
     # on the next planner tick, even within the same second.
     if self.enabled_path.read_bytes() != b'1':
-      raise ValueError('disabled')
+      raise Unavailable('disabled')
     try:
       level = int(self.strength_path.read_bytes())
     except FileNotFoundError:
@@ -100,9 +114,24 @@ class Consumer:
       self.last_source = stamp
       reason = 'confirmed_cutin' if output < native else 'native_stronger'
     elif valid:
-      reason = 'adequate_gap'
+      empty = packet.get('empty_reason')
+      if packet['entries']:
+        reason = 'adequate_gap'
+      else:
+        reason = empty if isinstance(empty, str) and empty in EMPTY_REASONS else 'no_crossing'
     elif packet and allowed and not car.override:
-      reason = 'stale_or_unaligned'
+      if not car.active:
+        reason = 'inactive'
+      elif not car.healthy:
+        reason = 'unhealthy'
+      elif car.gear not in ('drive', 'low', 'sport', 'eco'):
+        reason = 'gear'
+      elif stamp <= self.override_ns:
+        reason = 'before_override'
+      elif latest > model_ns and 0 <= now_ns - stamp < AGE_NS:
+        reason = 'awaiting_model'
+      else:
+        reason = 'stale_or_unaligned'
     self.previous = output if finite(output) else None
     self.value.update(
       applied=output < native,
@@ -147,10 +176,15 @@ class Consumer:
     now = clock_ns()
     dt = min(planner.dt, (now - self.last_tick) * 1e-9) if self.last_tick is not None else planner.dt
     self.last_tick = now
+    reason = 'inactive'
     try:
       packet = self.read(now)
+    except Unavailable as exc:
+      packet, reason = None, str(exc)
+    except FileNotFoundError:
+      packet, reason = None, 'input_missing'
     except (OSError, ValueError, TypeError, KeyError):
-      packet = None
+      packet, reason = None, 'invalid_input'
     cs, sd, control = sm['carState'], sm['selfdriveState'], sm['carControl']
     services = ['modelV2', 'carState', 'carControl', 'selfdriveState', 'controlsState', 'livePose', 'cameraOdometry']
     healthy = (
@@ -177,7 +211,7 @@ class Consumer:
       carrot.comfort_brake,
       carrot.stop_distance,
     )
-    candidate, using = self.step(native, car, packet, sm['modelV2'].timestampEof, now, dt, allowed=packet is not None)
+    candidate, using = self.step(native, car, packet, sm['modelV2'].timestampEof, now, dt, allowed=packet is not None, reason=reason)
     # Confirm the deadline again after file parsing, planning and Python scheduling.
     final = clock_ns()
     if using and (final < now or final - packet['source_ns'] >= AGE_NS):

@@ -18,6 +18,17 @@ MAX_SNAPSHOT = 256 * 1024
 AGE_NS = 200_000_000
 MODEL_SECONDS = 0.050
 
+# Bounded diagnostic codes only. Never accept arbitrary remote text in a
+# longitudinalPlan, and never interpret a diagnostic as a measurement.
+HOLD_REASONS = frozenset({
+  'n16_not_ready', 'n16_timing', 'n16_gap', 'n16_recovery', 'lane_unavailable',
+  'unaligned', 'no_wide_preview', 'camera_stale', 'hud_expired', 'no_hud',
+  'late_input', 'pose_unhealthy', 'driving_warning', 'host_memory', 'host_health',
+  'result_expired', 'decode_late', 'detector_late', 'plan_late', 'awaiting_new_frame',
+  'livePose_invalid', 'cameraOdometry_invalid', 'liveCalibration_invalid', 'liveCalibration_stale',
+})
+EMPTY_REASONS = frozenset({'no_boxes', 'no_track', 'no_crossing', 'ego_change', 'motion_unavailable', 'driver_override'})
+
 
 def source_clock_ns():
   # Match cereal/camerad nanos_since_boot, including time spent suspended.
@@ -165,10 +176,13 @@ class Receipt:
     elif packet.get('camera') != 'wide' or self.issued.get(stamp) != (frame, 'wide'):
       raise ValueError('Unissued wide camera frame')
     # Consume both together. A delayed second result cannot apply the same frame twice.
+    reason = packet.get('empty_reason')
+    if not accepted and isinstance(reason, str) and reason in EMPTY_REASONS:
+      extra['empty_reason'] = reason
     self.previous = newest
     return {
       **extra,
-      'schema': PAIR_SCHEMA if extra else SCHEMA,
+      'schema': PAIR_SCHEMA if packet['camera'] == 'dual' else SCHEMA,
       'session': self.session,
       'model': N16,
       'frame': frame,

@@ -13,7 +13,7 @@ def adapter(monkeypatch, tmp_path):
   m.warp = None
   m.phase_enabled = False
   closed = []
-  m.preparation = NS(future=Future(), close=lambda: closed.append(True))
+  m.preparation = NS(future=Future(), cache_status='disabled', close=lambda: closed.append(True))
   monkeypatch.setattr(model, 'MODEL_STATUS', tmp_path/'model.json')
   monkeypatch.setattr(model, 'may_join', lambda *args: True)
   monkeypatch.setattr(model, 'WarpPreparation', lambda *a: pytest.fail('restarted compile'))
@@ -59,3 +59,48 @@ def test_absence_and_unknown_status_still_cancel(monkeypatch, tmp_path, state):
   update(monkeypatch, m, state)
   assert m.run({}, {}, {}, False) == 'local'
   assert closed == [True] and not m.preparation and not m.active and not m.client
+
+
+@pytest.mark.parametrize('stage', ['connecting', 'loading'])
+def test_paired_observer_overlaps_only_local_compile(monkeypatch, tmp_path, stage):
+  m, closed = adapter(monkeypatch, tmp_path)
+  m.preparation = None
+  pending = NS(future=Future(), cache_status='rebuilt', close=lambda: closed.append(True))
+  starts, installs, requests = [], [], []
+  monkeypatch.setattr(model, 'WarpPreparation', lambda *a, **kw: starts.append(a) or pending)
+  monkeypatch.setattr(model, 'Warp', lambda *a, **kw: installs.append(kw['prepared']) or object())
+  monkeypatch.setattr(model, 'ClientConnection', lambda: requests.append(True) or NS(future=Future()))
+  update(monkeypatch, m, stage)
+  assert m.run({}, {}, {}, False) == 'local' and not starts
+  m.paired_observer = True
+  update(monkeypatch, m, stage)
+  m.small_runs = 2
+  assert m.run({}, {}, {}, False) == 'local' and not starts
+  m.join_allowed = False
+  assert m.run({}, {}, {}, False) == 'local' and not starts
+  m.join_allowed = True
+  assert m.run({}, {}, {}, False) == 'local'
+  assert starts == [m.warp_size]
+  pending.future.set_result((b'validated', 30.959))
+  for state in (stage, 'unavailable', 'loading', 'ready'):
+    update(monkeypatch, m, state)
+    if state == 'ready':
+      m.join_allowed = False
+    assert m.run({}, {}, {}, False) == 'local'
+    assert not installs and not requests and not closed and not m.active
+  update(monkeypatch, m, 'ready')
+  assert m.run({}, {}, {}, False) == 'local'
+  assert installs == [b'validated'] and requests == [True] and len(starts) == 1
+
+
+@pytest.mark.parametrize('state', ['waiting', 'blocked', 'unavailable'])
+def test_preparation_grace_never_authorizes_work_or_survives_detach(monkeypatch, tmp_path, state):
+  m, closed = adapter(monkeypatch, tmp_path)
+  m.paired_observer = True
+  update(monkeypatch, m, 'connecting')
+  if state == 'unavailable':
+    m.compile_until = model.time.monotonic() - .01
+  update(monkeypatch, m, state)
+  assert m.run({}, {}, {}, False) == 'local'
+  assert closed == [True] and not m.preparation and not m.connection and not m.active
+  assert m.run({}, {}, {}, False) == 'local'

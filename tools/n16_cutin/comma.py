@@ -14,7 +14,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .wire import SCHEMA, N16, MAX_RESULT, MAX_SNAPSHOT, Receipt, atomic, dumps, mac, paired, read_key, verify, source_clock_ns
+from .wire import HOLD_REASONS, SCHEMA, N16, MAX_RESULT, MAX_SNAPSHOT, Receipt, atomic, dumps, mac, paired, read_key, verify, source_clock_ns
 
 ROOT = Path('/data/n16-cutin')
 OBSERVATION = Path('/dev/shm/n16-cutin-observations.json')
@@ -182,7 +182,16 @@ class Relay:
         try:
           accepted = self.receipt.accept(result)
           admitted = accepted is not None and enabled and accepted['source_ns'] > self.enable_floor
-          if not admitted:
+          hold = result.get('hold')
+          if (accepted is None and enabled and not parked and not receipt['preview_only']
+              and isinstance(hold, str) and hold in HOLD_REASONS):
+            # Atomically revoke any previous measurement. This marker carries
+            # neither a source timestamp nor contacts, even for legacy readers.
+            try:
+              atomic(self.target, dumps({'hold': hold, 'checked_ns': arrived}))
+            except OSError:
+              self.target.unlink(missing_ok=True)
+          elif not admitted:
             self.target.unlink(missing_ok=True)
           else:
             atomic(self.target, dumps(accepted))
@@ -429,14 +438,19 @@ def capture_loop(relay, stop):
         last_frame = frame_tag
         for name in SERVICES:
           if sm.seen[name] and name != 'deviceState':
+            # 20 Hz camera publications frequently share slow services
+            # (notably calibration). Reuse only the very same cereal event.
+            identity = sm.logMonoTime[name], sm.valid[name]
+            if name in cache and cache[name][0] == identity:
+              continue
             event = log.Event.new_message(logMonoTime=sm.logMonoTime[name], valid=sm.valid[name])
             setattr(event, name, sm[name])
-            cache[name] = base64.b64encode(event.to_bytes()).decode()
+            cache[name] = identity, base64.b64encode(event.to_bytes()).decode()
         # Capture identity is retained. Views and detections have separate expiry.
         packet = {
           'version': 1,
           'sent': source_clock_ns() * 1e-9,
-          'events': cache.copy(),
+          'events': {name: value for name, (_, value) in cache.items()},
           'alive': dict(sm.alive),
           'valid': dict(sm.valid),
           'mono': dict(sm.logMonoTime),

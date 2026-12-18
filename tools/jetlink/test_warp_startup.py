@@ -26,6 +26,20 @@ def test_constructor_never_prepares_gpu_or_connects(monkeypatch):
   assert not model.JoiningModel(NS(), 1344, 760).warp_cache_enabled
 
 
+@pytest.mark.parametrize('device,paired,enabled', [('tizi', True, True), ('tizi', False, False), ('tici', True, False)])
+def test_paired_c3x_uses_only_the_verified_warp_cache(monkeypatch, device, paired, enabled):
+  monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.modeld.parse_model_outputs', NS(Parser=lambda: None))
+  monkeypatch.setitem(sys.modules, 'openpilot.system.hardware', NS(HARDWARE=NS(get_device_type=lambda: device)))
+  monkeypatch.setattr(model, 'OBSERVER_KEY', NS(is_file=lambda: paired))
+  monkeypatch.setattr(model, 'make_warp_inputs', lambda: ({}, {}))
+  monkeypatch.delenv('JETLINK_WARP_CACHE', raising=False)
+  m = model.JoiningModel(NS(), 1928, 1208)
+  assert m.warp_cache_enabled == enabled and m.paired_observer == enabled
+  assert m.warp is m.preparation is m.connection is None and not m.ready
+  monkeypatch.setenv('JETLINK_WARP_CACHE', '0')
+  assert not model.JoiningModel(NS(), 1928, 1208).warp_cache_enabled
+
+
 def test_isolated_worker_primes_parent_before_first_local_output(monkeypatch):
   monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.modeld.parse_model_outputs', NS(Parser=lambda: None))
   monkeypatch.setitem(sys.modules, 'openpilot.system.hardware', NS(HARDWARE=NS(get_device_type=lambda: 'mici')))
