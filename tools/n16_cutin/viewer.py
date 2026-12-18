@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 from .longitudinal import PROFILES
 from .snapshot import camera_size
-from .display_tracks import measured
+from .display_tracks import measured, road_estimates
 from .viewer_bridge import Bridge, settings_editable
 from .wire import atomic, dumps
 
@@ -225,9 +225,16 @@ def display_detections(current):
   return current['display'] if 'display' in current else measured(current)
 
 
-def road_boxes(road):
-  return [{'box': [round(v * s, 2) for v, s in zip(d['box'], (384, 240, 384, 240), strict=True)],
-           'label': CLASSES.get(d['kind'], '차량'), 'confidence': d['confidence']} for d in display_detections(road)]
+def road_boxes(road, image=None):
+  rows = display_detections(road) if image is None else road_estimates(road, image)
+  boxes = []
+  for d in rows:
+    box = [round(v * s, 2) for v, s in zip(d['box'], (384, 240, 384, 240), strict=True)]
+    if d.get('estimated'):
+      boxes.append({'box': box, 'estimated': True, 'age_ms': d['age_ms'], 'age_frames': d['age_frames']})
+    else:
+      boxes.append({'box': box, 'label': CLASSES.get(d['kind'], '차량'), 'confidence': d['confidence']})
+  return boxes
 
 
 def screen_result(observer, session):
@@ -251,6 +258,13 @@ def screen_boxes(observer, video):
     return None
   result = {'frame': road['frame'], 'mode': 'vehicles', 'detections': road_boxes(road),
             'age_ms': max(0., (video['received'] - road['received']) * 1000)}
+  if 'display' in road:
+    result['tracked'] = True
+    result['age_ms'] = max(result['age_ms'], delta * 1e-6)
+  if lag and 'anchors' in road:
+    # Preserve the detector's frame number and the age of its geometry.
+    # Only this newer video exposure may use the projected coordinates.
+    result['projection'] = {'frame': image['frame'], 'detections': road_boxes(road, image)}
   if road.get('lanes_pixels'):
     result.update(mode=road.get('mode', 'display'), lanes_pixels=road['lanes_pixels'], path_pixels=road.get('path_pixels', []))
   return result
@@ -500,7 +514,9 @@ class AdaptedPreview:
     self.road = None
     if (road and road.get('frame') == frame['frame'] and type(frame.get('capture_ns')) is int and
         type(road.get('capture_ns')) is int and abs(road['capture_ns'] - frame['capture_ns']) <= 8_000_000):
-      self.road = (session, frame['frame'], dict(road, detections=road_boxes(road)))
+      view = dict(road, detections=road_boxes(road), tracked='display' in road)
+      view.pop('display', None)
+      self.road = (session, frame['frame'], view)
     if session != self.notice_session:
       self.notice_session, self.confirmations = session, {}
     tracks = current.get('tracks', [])

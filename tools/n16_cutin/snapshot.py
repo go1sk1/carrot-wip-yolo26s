@@ -108,13 +108,13 @@ class Events:
       elif name == 'liveCalibration':
         result.update(rpyCalib=list(v.rpyCalib), wideFromDeviceEuler=list(v.wideFromDeviceEuler))
       elif name == 'modelV2':
+        result['meta'] = {'laneChangeState': str(v.meta.laneChangeState)}
         if len(v.laneLines) != 4 or len(v.laneLineProbs) != 4:
-          # Keep only verified timing for the independent viewer. Never
+          # Keep timing and the turn veto for the independent viewer. Never
           # cache an incomplete model as a valid driving event.
           self.timing_only = result
           raise Hold('lane_unavailable')
         result.update(
-          meta={'laneChangeState': str(v.meta.laneChangeState)},
           laneLineProbs=list(v.laneLineProbs),
           laneLines=[{}, _points(v.laneLines[1]), _points(v.laneLines[2]), {}],
           position=_points(v.position),
@@ -201,6 +201,16 @@ def motion(get, cs, sd):
   )
 
 
+def ego_changing(cs, model):
+  return (
+    cs.get('leftBlinker') is not False
+    or cs.get('rightBlinker') is not False
+    or model.get('meta', {}).get('laneChangeState') != 'off'
+    or not abs(cs['yawRate']) < 0.14
+    or not abs(cs['steeringAngleDeg']) < 20.0
+  )
+
+
 class Input:
   def __init__(self, schema, camera='road'):
     if camera not in ('road', 'wide'):
@@ -255,13 +265,7 @@ class Input:
     lane = project(model, calibration, camera['sensor'], (cam['source_width'], cam['source_height']), wide)
     if lane is None:
       raise Hold('lane_unavailable')
-    ego = (
-      cs.get('leftBlinker') is not False
-      or cs.get('rightBlinker') is not False
-      or model.get('meta', {}).get('laneChangeState') != 'off'
-      or not abs(cs['yawRate']) < 0.14
-      or not abs(cs['steeringAngleDeg']) < 20.0
-    )
+    ego = ego_changing(cs, model)
     jpeg = base64.b64decode(cam['jpeg'], validate=True)
     if not 0 < len(jpeg) <= 20480:
       raise Hold('jpeg_size')

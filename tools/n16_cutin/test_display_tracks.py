@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import tempfile
@@ -11,7 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from .display_tracks import DisplayTracker
-from .observe import observation
+from .observe import Status, observation, road_turning
 from .snapshot import Hold, SD_SIZE, WIDE_SIZE, camera_size
 from .transport import Receiver
 
@@ -91,6 +92,139 @@ class DisplayTest(unittest.TestCase):
     direct, estimated = self.tracker.update(sample(3, car(.46)), 'a')
     self.assertEqual(direct['visual_id'], b['visual_id'])
     self.assertEqual(estimated['visual_id'], a['visual_id'])
+
+
+class RoadOverlayTest(unittest.TestCase):
+  def setUp(self):
+    stack = ExitStack()
+    self.addCleanup(stack.close)
+    self.path = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'status.json'
+    stack.enter_context(patch('tools.n16_cutin.observe.STATUS', self.path))
+    self.now = 10.
+    stack.enter_context(patch('time.monotonic', side_effect=lambda: self.now))
+    self.status = Status('wide', Path('engine'))
+
+  def feed(self, frame, *detections, session='s', mode='vehicles', preview=False, turning=False, paired=False):
+    self.now = 10. + frame * .05
+    road = {'frame': frame, 'capture_ns': frame * 50_000_000, 'detections': list(detections), 'mode': mode, 'lanes_pixels': []}
+    screen = dict(road, session=session, received=self.now, independent=True)
+    current = None
+    if paired:
+      current = dict(sample(frame, car(.17)), cruise=False, elapsed_ms=4., road_view=road,
+                     source_ns=road['capture_ns'] + 1, plan={'would_decelerate': False})
+    stream = (session, preview, mode == 'dual', True)
+    state = 'preview_observing' if preview else 'observing' if paired else 'lane_unavailable'
+    self.status.update(state, current, screen=screen, stream=stream, turning=turning)
+    self.assertNotIn('display', road)
+    self.assertNotIn('display', screen)
+    return json.loads(self.path.read_bytes())
+
+  def render(self, state, frame, delta_ns=0):
+    from .viewer import screen_boxes
+    self.now = 10. + frame * .05
+    image = {'frame': frame, 'capture_ns': frame * 50_000_000 + delta_ns}
+    return screen_boxes(state, {'received': self.now, 'session': 's', 'road_video': image})
+
+  def test_independent_five_hz_projects_three_video_frames_without_renewing(self):
+    first = self.feed(1, car())
+    self.assertFalse(self.render(first, 2)['projection']['detections'])
+    state = self.feed(5, car(.42))
+    measured, = self.render(state, 5)['detections']
+    self.assertEqual(measured['confidence'], .9)
+    previous = measured['box'][0]
+    for gap in (1, 2, 3):
+      view = self.render(state, 5 + gap)
+      self.assertEqual(view['frame'], 5)
+      self.assertEqual(view['projection']['frame'], 5 + gap)
+      row, = view['projection']['detections']
+      self.assertEqual(set(row), {'box', 'estimated', 'age_ms', 'age_frames'})
+      self.assertEqual((row['estimated'], row['age_frames'], row['age_ms']), (True, gap, gap * 50))
+      self.assertGreater(row['box'][0], previous)
+      previous = row['box'][0]
+      self.assertEqual(self.render(state, 5 + gap), view)
+    self.assertFalse(self.render(state, 8, 10_000_001)['projection']['detections'])
+    self.assertFalse(self.render(state, 9)['projection']['detections'])
+    self.assertFalse(self.feed(9)['road_display']['display'])
+    self.assertEqual(self.status.counts['road_display_boxes'], 2)
+    self.assertEqual(self.status.counts['road_display_frames'], 3)
+
+  def test_paired_missing_car_reacquires_without_a_second_hit_or_control(self):
+    from . import viewer
+    def paired(i, *cars):
+      return self.feed(i, *cars, paired=True, mode='dual')
+    first = paired(1, car())
+    self.assertFalse(first['road_display']['anchors'])
+    actual = paired(2, car(.41))
+    uid = actual['road_display']['display'][0]['visual_id']
+    for frame in (3, 4, 5):
+      state = paired(frame)
+      current = state['current']
+      self.assertEqual(current['road_view']['detections'], [])
+      self.assertEqual(current['detections'], [car(.17)])
+      self.assertEqual(state['counts']['road_display_boxes'], 2)
+      self.assertEqual(state['last_events'], [])
+      packet = observation(NS(camera='wide', source_ns=current['source_ns'], frame=frame), current, 's')
+      self.assertEqual(packet['entries'], [])
+      self.assertNotIn('road_view', packet)
+      row, = self.render(state, frame)['detections']
+      self.assertTrue(row['estimated'])
+      self.assertAlmostEqual(row['box'][0], (.41 + (frame - 2) * .0035) * 384, places=2)
+      video = {'received': self.now, 'session': 's',
+               'frame': {'frame': frame, 'width': 640, 'height': 400, 'capture_ns': current['source_ns'], 'jpeg': 'YQ=='}}
+      original = NS(video=None, frame=None, publish_video=Mock(), publish=Mock())
+      adapted = viewer.AdaptedPreview(original)
+      with patch.object(viewer, 'read', side_effect=[video, state]):
+        asyncio.run(adapted.refresh())
+      self.assertEqual(adapted.road[2]['detections'], [row])
+      self.assertNotIn('display', adapted.road[2])
+    self.assertFalse(self.render(state, 6)['projection']['detections'])
+    found = paired(6, car(.43))['road_display']['display']
+    self.assertEqual(len(found), 1)
+    self.assertEqual(found[0]['visual_id'], uid)
+    self.assertNotIn('estimated', found[0])
+
+  def test_no_prediction_across_reset_turn_stale_gap_and_clipping(self):
+    for changes in [{'session': 'new'}, {'preview': True}, {'mode': 'dual'}, {'turning': True}]:
+      self.feed(1, car())
+      self.feed(2, car())
+      self.assertFalse(self.feed(3, **changes)['road_display']['display'])
+      self.status = Status('wide', Path('engine'))
+    self.feed(1, car())
+    self.assertFalse(self.feed(6, car())['road_display']['anchors'])
+    state = self.feed(7, car())
+    self.status.update('n16_gap', stream=self.status.road_stream)
+    self.assertFalse(self.feed(8)['road_display']['display'])
+    self.feed(9, car(0.))
+    edge = self.feed(13, car(0.))
+    self.assertFalse(self.render(edge, 14)['projection']['detections'])
+    self.assertIsNone(self.render(state, 14))
+
+  def test_preview_keeps_real_anchor_between_inferences_and_drops_it_on_turn(self):
+    self.feed(1, car(), preview=True)
+    self.feed(5, car(), preview=True)
+    self.status.update('preview_observing', stream=self.status.road_stream)
+    self.assertTrue(self.render(json.loads(self.path.read_bytes()), 6)['projection']['detections'])
+    self.status.update('observing', stream=self.status.road_stream, turning=True)
+    self.assertNotIn('road_display', self.status.info)
+    self.assertFalse(self.feed(7, preview=True)['road_display']['display'])
+
+  def test_lane_free_road_uses_same_turn_veto(self):
+    car_state = {'leftBlinker': False, 'rightBlinker': False, 'yawRate': .0, 'steeringAngleDeg': 0.}
+    events = NS(timing_only={'meta': {'laneChangeState': 'off'}}, get=lambda name: car_state)
+    self.assertFalse(road_turning(events))
+    for key, value in [('leftBlinker', True), ('rightBlinker', True), ('yawRate', -.14), ('steeringAngleDeg', 20.)]:
+      with patch.dict(car_state, {key: value}):
+        self.assertTrue(road_turning(events))
+    events.timing_only['meta']['laneChangeState'] = 'laneChangeStarting'
+    self.assertTrue(road_turning(events))
+    self.assertTrue(road_turning({}))
+
+  def test_turn_while_waiting_for_next_detection_invalidates_the_published_road_view(self):
+    self.feed(1, car())
+    self.feed(5, car())
+    self.status.update('lane_unavailable', stream=self.status.road_stream, turning=True)
+    self.assertNotIn('road_display', json.loads(self.path.read_bytes()))
+    self.assertFalse(self.feed(9, car())['road_display']['anchors'])
 
 
 class WideTest(unittest.TestCase):

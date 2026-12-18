@@ -4,6 +4,73 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const {chromium} = require('playwright');
 
+test('road detections and short predictions share the wide dash style and expire independently', async t => {
+  const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  t.after(() => browser.close());
+  const page = await browser.newPage({offline:true});
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.setContent(`
+    <button id="trackArm"></button><button id="trackStop"></button><input id="trackAutomatic">
+    <div id="roadPane"><canvas id="roadCanvas" hidden></canvas>
+    <canvas id="roadOverlay" hidden></canvas><span id="overlayAge"></span></div>`);
+  await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+  await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await page.evaluate(() => { window.fetch = () => new Promise(() => {}); });
+  await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
+  const measured={box:[60,80,160,154],label:'승용차',confidence:.91};
+  const predicted={box:[66,80,166,154],estimated:true,age_frames:1,age_ms:50};
+  const draw = (frame, data, session='s') => page.evaluate(async ({frame,data,session})=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=384;canvas.height=240;
+    const jpeg=canvas.toDataURL('image/jpeg').split(',')[1];
+    await window.n16RoadVideo({session,source_frame_id:frame,road_video:{frame,jpeg,capture_ns:frame*5e7},
+                               road_display:data},0);
+  },{frame,data,session});
+  const pixels = () => page.evaluate(()=>{
+    const c=roadOverlay.getContext('2d');
+    return [0,1,2,3,4,5,6,7,8,9,10,11,12].map(i=>c.getImageData(66+i,80,1,1).data[3]);
+  });
+  const real={mode:'vehicles',frame:1,age_ms:0,tracked:true,detections:[measured]};
+  await draw(1,real);
+  assert.ok((await pixels()).every(alpha=>alpha>180));
+  await page.clock.runFor(50);
+  await draw(2,{...real,age_ms:50,projection:{frame:2,detections:[predicted]}});
+  const matches = () => page.evaluate(d=>{
+    const wide=document.createElement('canvas');
+    wide.width=384;wide.height=240;
+    const c=wide.getContext('2d');
+    window.n16PaintCutinBox(c,d,384);
+    return wide.toDataURL()===roadOverlay.toDataURL();
+  },predicted);
+  assert.ok(await matches());
+  assert.ok((await pixels()).includes(0));
+  await page.clock.runFor(50);
+  await draw(3,{...real,age_ms:100,projection:{frame:3,detections:[{...predicted,age_frames:2,age_ms:100}]}});
+  assert.ok(await matches());
+  await page.clock.runFor(61);
+  await page.evaluate(()=>window.n16RepaintRoad());
+  assert.ok((await pixels()).every(alpha=>!alpha));
+  await draw(5,{...real,frame:5});
+  assert.ok((await pixels()).every(alpha=>alpha>180));
+  // The paired recognition can also arrive over the original wide stream.
+  await draw(6,null);
+  await page.evaluate(d=>window.n16Road({session:'s',source_frame_id:6,
+    road_view:{frame:6,mode:'dual',tracked:true,detections:[{...d,cutin_state:'confirmed',confidence:.99}]}
+  },0),predicted);
+  assert.ok(await matches());
+  await draw(7,null);
+  assert.ok((await pixels()).every(alpha=>!alpha));
+  await draw(8,{...real,frame:8,detections:[{...predicted,age_frames:4}]});
+  assert.ok((await pixels()).every(alpha=>!alpha));
+  await draw(9,{...real,frame:9,detections:[{...predicted,age_ms:161}]});
+  assert.ok((await pixels()).every(alpha=>!alpha));
+  await draw(10,{...real,frame:10,detections:[predicted]});
+  await draw(1,null,'other');
+  assert.ok((await pixels()).every(alpha=>!alpha));
+  assert.deepEqual(errors,[]);
+});
+
 test('a gap can hold the last road image, never stale marks or another session', async t => {
   const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
   t.after(() => browser.close());

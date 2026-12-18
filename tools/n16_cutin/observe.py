@@ -16,7 +16,7 @@ from .build_engine import N16
 from .display_tracks import DisplayTracker
 from .dual import DualCamera
 from .pipeline import Pipeline, decode_jpeg, filter_hood
-from .snapshot import Events, Hold, Input, MAX_INPUT, OPTIONAL_LIMIT_MS, SD_SIZE, WIDE_SIZE, camera_size, driving_health, read_packet
+from .snapshot import Events, Hold, Input, MAX_INPUT, OPTIONAL_LIMIT_MS, SD_SIZE, WIDE_SIZE, camera_size, driving_health, ego_changing, read_packet
 from .wire import HOLD_REASONS, SCHEMA, N16 as MODEL, atomic, dumps
 
 JETLINK = Path('/opt/carrot-jetlink')
@@ -499,6 +499,17 @@ def warm(path, input_path=None, startup_before_host=False, boot=None, *, schema=
     raise
 
 
+def road_turning(events):
+  # The independent feed also runs without a wide sample or usable lanes.
+  try:
+    model = events.timing_only if hasattr(events, 'timing_only') else events.get('modelV2')
+    return ego_changing(events.get('carState'), model)
+  except Exception:
+    # Unreadable optional metadata, including a malformed Cap'n Proto
+    # message, must only suppress estimates inside the hold handler.
+    return True
+
+
 class Status:
   def __init__(self, camera, engine):
     self.counts = Counter()
@@ -506,19 +517,37 @@ class Status:
     self.info = {'camera': camera, 'engine': engine.name, 'control_output': False, 'pid': os.getpid(), 'started_at': time.monotonic()}
     self.last = None
     self.written = 0.0
+    self.road_tracker = DisplayTracker()
+    self.road_stream = None
 
-  def update(self, state, result=None, *, screen=None):
-    if state in ('repeated_frame', 'cooldown') and screen is None:
+  def update(self, state, result=None, *, screen=None, stream=None, turning=False):
+    # This runs after publishing the observation. A reused dual result has
+    # two display routes but counts as only one camera exposure.
+    had_screen = 'road_display' in self.info
+    reset = stream != self.road_stream or turning
+    self.road_stream = stream
+    if reset:
+      self.road_tracker.clear()
+      self.info.pop('road_display', None)
+    if state in ('repeated_frame', 'cooldown') and screen is None and not (reset and had_screen):
       self.counts[state] += 1
       return
     self.counts[state] += 1
     now = time.monotonic()
+    paired = (result or {}).get('road_view')
+    road = screen if screen is not None else paired
+    if road is not None:
+      road = self.road_tracker.road_view(road, stream, turning=turning)
+      if paired is not None and paired['frame'] == road['frame'] and paired['capture_ns'] == road['capture_ns']:
+        result = dict(result, road_view=dict(paired, display=road['display']))
     if screen is not None:
       self.counts['road_display_frames'] += 1
       self.counts['road_display_boxes'] += len(screen['detections'])
-      self.info['road_display'] = screen
-    elif ((state not in ('lane_unavailable', 'n16_recovery') and state not in RoadDisplay.INDEPENDENT)
-          or now - self.info.get('road_display', {}).get('received', -1.) >= .240):
+      self.info['road_display'] = road
+    elif state not in ('lane_unavailable', 'n16_recovery', 'preview_observing', 'cooldown') and state not in RoadDisplay.INDEPENDENT:
+      self.road_tracker.clear()
+      self.info.pop('road_display', None)
+    elif now - self.info.get('road_display', {}).get('received', -1.) >= .240:
       self.info.pop('road_display', None)
     if result is not None:
       if result.get('wide_limited'):
@@ -535,7 +564,7 @@ class Status:
         self.history.append(
           {'frame': result['frame'], 'at': now, 'changes': changed, 'planned_a': plan['planned_a'], 'native_a': plan['native_a'], 'reason': plan['reason']}
         )
-    elif screen is None and state == self.last and now - self.written < 1.0:
+    elif screen is None and state == self.last and now - self.written < 1.0 and not (reset and had_screen):
       return
     body = dict(self.info, updated=now, state=state, counts=dict(self.counts), last_events=list(self.history), current=result)
     tmp = STATUS.with_suffix('.tmp')
@@ -699,6 +728,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
     while True:
       try:
         events = None
+        road_stream = None
         start = time.monotonic()
         if input_path:
           try:
@@ -719,6 +749,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         require_new_frame(received, status.info['ready_at'])
         frame = data.get('cameras', {}).get(camera)
         link = data.get('cutin_link', {})
+        road_stream = (link.get('session'), data.get('preview_only'), data.get('dual_camera'), data.get('road_stream'))
         if frame and camera_size(frame, camera) == WIDE_SIZE and not status.info['wide_640']:
           raise Hold('wide_engine_unavailable')
         if frame and not input_path:
@@ -760,7 +791,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
             screen = dict(result['road_view'], received=received, session=link.get('session'))
           if screen:
             screen['independent'] = True
-          status.update('preview_observing', result, screen=screen)
+          status.update('preview_observing', result, screen=screen, stream=road_stream)
           continue
         if input_path and data.get('n16_ready') is not True:
           raise Hold('n16_not_ready')
@@ -791,7 +822,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         stream = (link.get('session'), camera, 'road', sample.preview_size, data.get('dual_camera'))
         result['display'] = display.update(wide_display(result), stream, turning=sample.ego_change)
         status.info['road_state'] = dual.reason
-        status.update('observing', result, screen=screen)
+        status.update('observing', result, screen=screen, stream=road_stream, turning=sample.ego_change)
       except Hold as exc:
         state = str(exc)
         if input_path and state not in ('repeated_frame', 'cooldown') and link.get('session'):
@@ -827,7 +858,9 @@ def observe(path, camera, input_path=None, startup_before_host=False):
             screen['independent'] = True
         else:
           road_display.reset()
-        status.update(state, screen=screen)
+        check_turn = screen is not None or bool(status.road_tracker.live)
+        status.update(state, screen=screen, stream=road_stream,
+                      turning=check_turn and events is not None and road_turning(events))
         if state in ('no_hud', 'hud_expired'):
           link = {}  # Already invalidated. Do not resend the same idle state.
           wait_for_packet(input_path, last_file)

@@ -8,6 +8,8 @@ from .tracking import Box
 
 DISPLAY_DUPLICATE_IOU = 0.90
 MAX_TRACKS = 32
+MAX_PREDICT_FRAMES = 3
+MAX_MATCH_FRAMES = MAX_PREDICT_FRAMES + 1
 MAX_PREDICT_NS = 160_000_000  # three missing 20 Hz exposures, with clock jitter
 MAX_MATCH_NS = 210_000_000    # the following real observation can recover the ID
 
@@ -38,13 +40,24 @@ class VisualTrack:
     self.box, self.frame, self.stamp = box, frame, stamp
     self.hits += 1
 
+  def estimate(self, frame, stamp, box, occupied):
+    frames, age = frame - self.frame, stamp - self.stamp
+    if (self.hits < 2 or not 0 < frames <= MAX_PREDICT_FRAMES or not 0 < age <= MAX_PREDICT_NS
+        or not inside(self.box) or not inside(box)):
+      return None
+    if any(box.overlap(other) > .06 or self.box.overlap(other) > .12 for other in occupied):
+      return None
+    return {'box': [box.x1, box.y1, box.x2, box.y2], 'kind': box.cls, 'confidence': 0.,
+            'visual_id': self.uid, 'track_id': 0, 'cutin_state': None,
+            'estimated': True, 'age_ms': round(age * 1e-6, 1), 'age_frames': frames}
+
 
 def inside(box):
   return .004 < box.x1 and box.x2 < .996 and .004 < box.y1 and box.y2 < .996
 
 
 class DisplayTracker:
-  """Match the merged camera view. Never insert a prediction into either camera tracker."""
+  """Match one camera for display only. Each view owns its own history."""
   def __init__(self):
     self.next_id = 1
     self.clear()
@@ -53,7 +66,7 @@ class DisplayTracker:
     self.stream = self.previous = None
     self.live = []
 
-  def update(self, result, stream, *, turning=False):
+  def update(self, result, stream, *, turning=False, sparse=False):
     rows = measured(result)
     frame, stamp = result['frame'], result.get('source_ns')
     if (turning or type(stamp) is not int or stamp <= 0 or len(rows) > MAX_TRACKS):
@@ -65,11 +78,14 @@ class DisplayTracker:
       last, previous = self.previous
       if frame <= last or stamp <= previous:
         return rows
-      if frame - last > 3 or stamp - previous > MAX_PREDICT_NS:
+      # At 5 Hz two real road detections are four exposures apart. Allow
+      # matching that next observation without extending any estimate.
+      stride = sparse and frame - last == MAX_MATCH_FRAMES and stamp - previous <= MAX_MATCH_NS
+      if not stride and (frame - last > MAX_PREDICT_FRAMES or stamp - previous > MAX_PREDICT_NS):
         self.clear()
     self.stream, self.previous = stream, (frame, stamp)
     boxes = [Box(*d['box'], d['confidence'], d['kind']) for d in rows]
-    prior = [t for t in self.live if frame - t.frame <= 4 and stamp - t.stamp <= MAX_MATCH_NS]
+    prior = [t for t in self.live if frame - t.frame <= MAX_MATCH_FRAMES and stamp - t.stamp <= MAX_MATCH_NS]
     predicted = [t.position(stamp) for t in prior]
     matches = {}
     for i, a in enumerate(predicted):
@@ -101,18 +117,41 @@ class DisplayTracker:
         active.append(VisualTrack(self.next_id, box, frame, stamp))
         self.next_id += 1
     for i, (track, b) in enumerate(zip(prior, predicted, strict=True)):
-      if (i in used or track.hits < 2 or frame - track.frame > 3 or stamp - track.stamp > MAX_PREDICT_NS
-          or not inside(track.box) or not inside(b) or len(active) >= MAX_TRACKS):
+      if i in used or len(active) >= MAX_TRACKS:
         continue
-      if any(b.overlap(real) > .06 or track.box.overlap(real) > .12 for real in boxes):
+      row = track.estimate(frame, stamp, b, boxes)
+      if row is None:
         continue
       active.append(track)  # Do not renew the timestamp or velocity on predicted boxes.
       boxes.append(b)
-      rows.append({'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': 0.,
-                   'visual_id': track.uid, 'track_id': 0, 'cutin_state': None,
-                   'estimated': True, 'age_ms': round((stamp - track.stamp) * 1e-6, 1)})
+      rows.append(row)
     self.live = active
     return rows
+
+  def road_view(self, road, stream, *, turning=False):
+    """One update per actual road inference, including an empty result."""
+    source = dict(road, source_ns=road['capture_ns'])
+    rows = self.update(source, stream, turning=turning, sparse=road.get('mode') != 'dual')
+    # The independent video feed can advance between detector runs. Hand
+    # the viewer only real anchors. A repaint must never add a hit or renew one.
+    anchors = []
+    if self.previous == (road['frame'], road['capture_ns']):
+      anchors = [dict(vars(t), box=vars(t.box)) for t in self.live if t.hits >= 2]
+    return dict(road, display=rows, anchors=anchors)
+
+
+def road_estimates(road, image):
+  """Project only onto a received road image, without advancing the tracker."""
+  frame, stamp = image['frame'], image['capture_ns']
+  occupied, rows = [], []
+  for a in road['anchors']:
+    track = VisualTrack(**dict(a, box=Box(**a['box'])))
+    box = track.position(stamp)
+    row = track.estimate(frame, stamp, box, occupied)
+    if row is not None:
+      occupied.append(box)
+      rows.append(row)
+  return rows
 
 
 def measured(current):

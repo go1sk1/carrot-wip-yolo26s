@@ -26,18 +26,21 @@
   if (details) new MutationObserver(placeStatus).observe(details, {attributes:true, attributeFilter:['hidden']});
   let lastGood = 0, count = null, at = 0, fps = null;
   const number = value => typeof value === 'number' && Number.isFinite(value);
+  function paintEstimate(ctx, box, width) {
+    const [x, y, right, bottom] = box;
+    ctx.save();
+    ctx.setLineDash([5, 3]);
+    ctx.strokeStyle = '#a1e6c1';
+    ctx.lineWidth = Math.max(2, width / 320);
+    ctx.strokeRect(x, y, right - x, bottom - y);
+    ctx.restore();
+  }
   // The preserved page paints ordinary detections. Highlight only the matching
   // vehicle in this overlay, independently of the longer-lived notice above it.
   window.n16PaintCutinBox = (ctx, detection, width) => {
     // Short display-only bridge. Never paint a previous alert or confidence.
     if (detection.estimated === true) {
-      const [x, y, right, bottom] = detection.box;
-      ctx.save();
-      ctx.setLineDash([5, 3]);
-      ctx.strokeStyle = '#a1e6c1';
-      ctx.lineWidth = Math.max(2, width / 320);
-      ctx.strokeRect(x, y, right - x, bottom - y);
-      ctx.restore();
+      paintEstimate(ctx, detection.box, width);
       return true;
     }
     const state = detection.cutin_state;
@@ -84,8 +87,11 @@
   const roadLiveMs=350, roadBlankMs=1500;
   let roadHeld=false;
   let epoch=0, roadSession, roadIndex=-1, newest=-1, activeRoad=null, waiting=null, clearTimer, marksTimer;
+  let projection=null, estimateTimer;
   function clearMarks(){
     clearTimeout(marksTimer);
+    clearTimeout(estimateTimer);
+    projection=null;
     activeRoad=null;
     if(layer&&!layer.hidden){
       layer.hidden=true;layer.style.opacity='0';
@@ -126,6 +132,7 @@
     const now=performance.now();
     if(waiting && waiting.data.frame<=roadIndex){
       activeRoad=waiting;waiting=null;
+      activeRoad.shown=roadIndex;
       clearTimeout(marksTimer);
       marksTimer=setTimeout(clearMarks,Math.max(0,activeRoad.expires-now));
     }
@@ -142,9 +149,25 @@
       c.stroke();
     }
     c.lineWidth=1.8;
-    for(const d of r.detections||[]){
+    // A fresh detection may first arrive one exposure behind the video.
+    // On subsequent images use only the projection for that exact capture.
+    const between=r.tracked && (roadIndex!==activeRoad.shown || roadIndex-r.frame>1);
+    const projected=between && projection?.from===r.frame && projection.frame===roadIndex;
+    const rows=between ? (projected ? projection.detections : []) : r.detections;
+    let nextExpiry=Infinity;
+    clearTimeout(estimateTimer);
+    for(const d of rows||[]){
       const [x,y,right,bottom]=d.box;
       if(!d.box.every(number)||right<=x||bottom<=y)continue;
+      if(d.estimated===true){
+        const frames=d.age_frames+(projected?0:roadIndex-r.frame);
+        const until=(projected?projection.at:activeRoad.at)+160-d.age_ms;
+        if(!Number.isInteger(frames)||frames<1||frames>3||!number(d.age_ms)||d.age_ms<=0||now>=until)continue;
+        nextExpiry=Math.min(nextExpiry,until);
+        c.clearRect(x,y,right-x,bottom-y);
+        paintEstimate(c,d.box,384);
+        continue;
+      }
       c.clearRect(x,y,right-x,bottom-y);
       c.strokeStyle='#8df9ae';c.strokeRect(x,y,right-x,bottom-y);
       if(right-x<44)continue;
@@ -155,6 +178,7 @@
       c.fillStyle='#0d2a20e8';c.fillRect(left,top,length,17);
       c.fillStyle='#b7ffd5';c.fillText(label,left+4,top+13);
     }
+    if(nextExpiry<activeRoad.expires)estimateTimer=setTimeout(paintRoad,Math.ceil(nextExpiry-now));
     c.restore();
     layer.hidden=false;layer.style.opacity='1';
     if(ageLabel){
@@ -176,7 +200,8 @@
     if(roadHeld&&r.frame<=roadIndex)return;
     if(r.frame<=Math.max(activeRoad?.data.frame??-1,waiting?.data.frame??-1)||roadIndex-r.frame>4)return;
     // A delayed recognition must never rewind the image.
-    waiting={data:r,session:f.session,expires:performance.now()+240-age};
+    const at=performance.now()-age;
+    waiting={data:r,session:f.session,at,expires:at+240};
     paintRoad();
   };
   window.n16RoadVideo=async(f,age)=>{
@@ -208,7 +233,11 @@
     clearTimeout(clearTimer);
     clearTimer=setTimeout(()=>holdRoad(frameAt+roadBlankMs),Math.max(0,expires-performance.now()));
     const marks=f.road_display;
+    projection=null;
     if(marks&&['vehicles','display','dual'].includes(marks.mode)&&marks.frame<=r.frame&&marks.age_ms>=0){
+      if(marks.projection?.frame===r.frame && r.frame>marks.frame && r.frame-marks.frame<=3){
+        projection={from:marks.frame,frame:r.frame,at:frameAt,detections:marks.projection.detections};
+      }
       window.n16Road({session:f.session,source_frame_id:marks.frame,road_view:marks},
                      performance.now()-frameAt+marks.age_ms);
     }
