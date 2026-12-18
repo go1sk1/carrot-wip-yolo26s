@@ -109,6 +109,9 @@ class Events:
         result.update(rpyCalib=list(v.rpyCalib), wideFromDeviceEuler=list(v.wideFromDeviceEuler))
       elif name == 'modelV2':
         if len(v.laneLines) != 4 or len(v.laneLineProbs) != 4:
+          # Keep only verified timing for the independent viewer. Never
+          # cache an incomplete model as a valid driving event.
+          self.timing_only = result
           raise Hold('lane_unavailable')
         result.update(
           meta={'laneChangeState': str(v.meta.laneChangeState)},

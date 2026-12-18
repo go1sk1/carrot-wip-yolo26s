@@ -1,4 +1,5 @@
 """Replay timing faults without driving publishers, actuators or a GPU."""
+import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace as NS
@@ -19,6 +20,93 @@ def events(frame, ms=39, drop=0., age=0, pose=True, eof=None):
                     modelExecutionTime=ms / 1000, frameDropPerc=drop, frameAge=age),
   }
   return values
+
+
+class RoadDisplayTest(unittest.TestCase):
+  def setUp(self):
+    self.now = 1.
+    self.calls = []
+    self.screen = observe.RoadDisplay(lambda: self.now)
+    for name in ('resources', 'decode_jpeg'):
+      mock = patch.object(observe, name)
+      self.addCleanup(mock.stop)
+      setattr(self, name, mock.start())
+
+  def step(self, i, *, state='lane_unavailable', session='usb', ms=39, busy=False, cooldown=0., delay=0.,
+           age=0., slow=0., pose=True, stale=False, independent=False, **fields):
+    self.now = 1. + i * .05
+    values = events(i, ms=ms, pose=pose)
+    stamp = i * 50_000_000
+    values['roadCameraState'] = dict(frameId=i, timestampEof=stamp)
+    road = dict(frame=i, width=384, height=240, capture_ns=stamp, capture_time=stamp * 1e-9, jpeg='YQ==')
+    packet = dict(n16_ready=True, preview_only=False, road_view=True, dual_camera=True, pair_entry=True,
+                  sent=stamp * 1e-9 + (.16 if stale else .043), mono=dict(modelV2=stamp+40_000_000),
+                  cutin_link=dict(session=session, now_ns=stamp+42_000_000, roundtrip_ms=delay),
+                  cameras={'road':road})
+    if independent:
+      packet['display_road'] = packet['cameras'].pop('road')
+    packet.update(fields)
+    def detect(_):
+      self.calls.append(i)
+      self.now += slow
+      return [NS(x1=.1, y1=.1, x2=.3, y2=.3, score=.72, cls=2)]
+    return self.screen.on_hold(state, values, packet, self.now - age, detect, busy, cooldown)
+
+  def test_three_healthy_inputs_then_only_screen_boxes_at_most_five_per_second(self):
+    for i in range(1, 41):
+      result = self.step(i, state='lane_unavailable' if i % 3 == 0 else 'n16_recovery')
+      if result:
+        self.assertEqual(set(result), {'session','received','frame','capture_ns','elapsed_ms','detections'})
+        self.assertEqual(len(result['detections']), 1)
+    self.assertTrue(8 <= len(self.calls) <= 10)
+    self.assertEqual(self.calls[0], 3)
+    self.assertTrue(all(b-a >= 4 for a, b in zip(self.calls, self.calls[1:])))
+    self.assertEqual(self.resources.call_count, len(self.calls))
+    self.assertEqual(self.decode_jpeg.call_count, len(self.calls))
+
+  def test_faults_cooldown_and_late_input_do_not_launch_yolo(self):
+    for fault in (dict(ms=45.), dict(ms=51.), dict(pose=False), dict(busy=True), dict(cooldown=2.),
+                  dict(age=.019), dict(delay=17.), dict(stale=True), dict(view_paused=True), dict(road_view=False),
+                  dict(n16_ready=False), dict(preview_only=True), dict(state='n16_gap'), dict(state='camera_stale'),
+                  dict(session='changed'), dict(cameras={}), dict(state='driving_warning')):
+      self.screen.reset()
+      self.step(1)
+      self.step(2)
+      self.assertIsNone(self.step(3, **fault), fault)
+    self.assertFalse(self.calls)
+    self.screen.reset()
+    self.step(1)
+    self.step(2)
+    self.resources.side_effect = Hold('host_memory')
+    self.assertIsNone(self.step(3))
+    self.assertFalse(self.calls)
+
+  def test_no_startup_inference_and_no_reuse_after_late_result(self):
+    for i in (1, 2, 3):
+      self.assertIsNone(self.step(i, state='n16_recovery'))
+    self.assertIsNone(self.step(4, independent=True, slow=.031))
+    self.assertEqual(self.calls, [4])
+    for i in range(5, 25):
+      self.assertIsNone(self.step(i))
+    self.assertEqual(self.calls, [4])
+    self.assertEqual(self.step(25, independent=True)['frame'], 25)
+
+  def test_display_result_is_not_an_observation_or_a_control_event(self):
+    with tempfile.TemporaryDirectory() as folder:
+      path = Path(folder) / 'status.json'
+      with patch.object(observe, 'STATUS', path), patch.object(observe.time, 'monotonic', side_effect=lambda: self.now):
+        status = observe.Status('wide', Path('cutin-384x256.plan'))
+        for i in (1, 2, 3):
+          status.update('lane_unavailable', screen=self.step(i))
+        body = json.loads(path.read_bytes())
+        self.assertEqual(body['counts'], dict(lane_unavailable=3, road_display_frames=1, road_display_boxes=1))
+        self.assertIsNone(body['current'])
+        self.assertFalse(body['control_output'])
+        self.assertFalse(body['last_events'])
+        self.assertEqual(body['road_display']['frame'], 3)
+        status.update('n16_timing')
+        self.assertNotIn('road_display', json.loads(path.read_bytes()))
+        self.assertEqual(list(path.parent.iterdir()), [path])
 
 
 class PriorityTest(unittest.TestCase):

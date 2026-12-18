@@ -151,6 +151,9 @@ class Relay:
         cameras = packet.get('cameras', {})
         if cameras.get('wide', {}).get('capture_ns', 0) <= self.camera_floor:
           packet = None
+        elif ('road_preview' in cameras and cameras['road_preview'].get('capture_ns', 0) > self.camera_floor
+              and (packet.get('road_view') or packet.get('view_paused'))):
+          packet = dict(packet, cameras={'wide': cameras['wide'], 'road_preview': cameras['road_preview']}, dual_camera=self.dual)
         elif (not self.dual and not packet.get('road_view')) or cameras.get('road', {}).get('capture_ns', 0) <= self.camera_floor:
           packet = dict(packet, cameras={'wide': cameras['wide']}, dual_camera=self.dual)
         elif not self.dual:
@@ -314,12 +317,17 @@ class Relay:
         'receipt': dict(self.last_receipt, age_ms=(now - self.last_receipt['checked_ns']) * 1e-6) if self.last_receipt else {},
       }
       body = dumps(reply)
-      if len(body) > MAX_SNAPSHOT and packet and (packet.get('dual_camera') is True or packet.get('road_view') is True):
+      if len(body) > MAX_SNAPSHOT and packet and (packet.get('dual_camera') is True or packet.get('road_view') is True
+                                                  or packet.get('view_paused') is True):
         # Secondary video must never displace a valid primary in a large snapshot.
         wide = packet.get('cameras', {}).get('wide')
         if wide:
-          reply['snapshot'] = dict(packet, cameras={'wide': wide}, pair_entry=False)
+          reply['snapshot'] = dict(packet, cameras={'wide': wide}, pair_entry=False, road_omitted=True)
           body = dumps(reply)
+          if len(body) > MAX_SNAPSHOT:
+            # Even the diagnostic marker yields to the original wide budget.
+            reply['snapshot'].pop('road_omitted')
+            body = dumps(reply)
       if len(body) > MAX_SNAPSHOT:
         raise ValueError('Camera packet exceeds budget')
       sent = reply['snapshot']
@@ -444,6 +452,20 @@ def preview_phase(until, now, path=Path('/dev/shm/n16-cutin-preview-phase.json')
   return 0
 
 
+def screen_cameras(frames, dual, display, video):
+  """Keep only authorized streams. Never put an asynchronous JPEG into a pair."""
+  if not video and 'road_preview' in frames:
+    frames = {k: v for k, v in frames.items() if k != 'road_preview'}
+  if not dual and not display and 'road' in frames:
+    # The mode command gates the NEXT capture. This JPEG was already
+    # encoded under the preceding grant. Retire it to the screen only.
+    frames = dict(frames)
+    road = frames.pop('road')
+    if video:
+      frames['road_preview'] = road
+  return frames
+
+
 def capture_loop(relay, stop):
   from openpilot.cereal import log, messaging
   from openpilot.common.params import Params
@@ -480,10 +502,13 @@ def capture_loop(relay, stop):
         # dual setting and the planner's eligibility checks independent.
         viewing = source_clock_ns() < relay.display_until
         display = viewing
+        video = viewing and relay.smooth
         if display and onroad and not requested:
           model = sm['modelV2']
-          display = (sm.valid['modelV2'] and sm.alive['modelV2'] and model.frameAge == 0 and
-                     0 < model.modelExecutionTime < .045 and model.frameDropPerc < 1.)
+          healthy = (sm.valid['modelV2'] and sm.alive['modelV2'] and model.frameAge == 0 and
+                     0 < model.modelExecutionTime < .050 and model.frameDropPerc < 1.)
+          video = video and healthy
+          display = healthy and model.modelExecutionTime < .045
         mode = 'dual' if requested else ('smooth' if relay.smooth else 'display') if display else 'wide'
         if camera is None:
           camera = CameraPublisher(only_wide=not requested, dual=requested, switchable=True)
@@ -496,16 +521,18 @@ def capture_loop(relay, stop):
           else:
             camera.set_dual(requested, wide_640=wide_640)
           camera_dual = mode
-        frames = camera.latest
+        # Polling modelV2 every 5 ms must not reread and parse both JPEGs
+        # between model completions. Keep the same model-paced publication.
+        n16 = not preview_only and n16_active(start)
+        if n16 and onroad and not sm.updated['modelV2']:
+          continue
+        frames = screen_cameras(camera.latest, requested, display, video)
         wide = frames.get('wide', {})
         if wide and wide.get('width') != (640 if wide_640 else 384):
           continue
         frame_tag = (wide.get('frame'), wide.get('capture_ns'))
-        n16 = not preview_only and n16_active(start)
         if n16 and onroad:
-          # Publish after native model completion, rather than on an unrelated
-          # 50 ms timer that could start YOLO in the middle of the next N16 run.
-          fresh = sm.updated['modelV2']
+          fresh = True
         elif preview_only:
           phase = preview_phase(until, start)
           fresh = frame_tag != last_frame if phase is None else phase > 0 and phase != last_phase

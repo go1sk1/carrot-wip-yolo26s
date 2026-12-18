@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import http.client
 import json
 import os
@@ -27,10 +28,26 @@ FRAME_HEAD_START = 0.030
 RETRY_DELAYS = (0.005, 0.010, 0.020, 0.040, 0.080, 0.160, 0.250)
 
 
+def independent_road(wide, road):
+  return (isinstance(wide, dict) and isinstance(road, dict)
+          and all(type(v.get('frame')) is int and 0 < v['frame'] <= 0xffffffff
+                  and type(v.get('capture_ns')) is int and v['capture_ns'] > 0 for v in (wide, road))
+          and abs(road['frame'] - wide['frame']) <= 2 and abs(road['capture_ns'] - wide['capture_ns']) <= 100_000_000)
+
+
 def detector_packet(packet):
   """Discard extra display JPEGs before writing the inference mailbox."""
+  cameras = packet.get('cameras') or {}
+  if 'road_preview' in cameras:
+    # A late picture cannot appear as cameras.road, even at an inference
+    # boundary. Only the isolated lane-free viewer can read display_road.
+    road = cameras['road_preview']
+    cameras = {k: v for k, v in cameras.items() if k != 'road_preview'}
+    packet = dict(packet, cameras=cameras)
+    if (packet.get('road_view') is True and not packet.get('view_paused')
+        and independent_road(cameras.get('wide'), road) and not road['frame'] % 4):
+      packet['display_road'] = road
   if packet.get('road_view') is True and packet.get('dual_camera') is False:
-    cameras = packet.get('cameras') or {}
     wide = cameras.get('wide') or {}
     index = wide.get('frame')
     if type(index) is int and index % 4:
@@ -80,6 +97,9 @@ class Receiver:
     self.last_video_ns = 0
     self.video_at = None
     self.video_frames = 0
+    self.road_at = None
+    self.last_road_ns = 0
+    self.road_stats = Counter()
     self.view_check = self.view_until = 0.
     self.wide_640 = False
     self.check_engine_at = 0.
@@ -109,16 +129,41 @@ class Receiver:
         or type(index) is not int or index < 0 or not isinstance(frame.get('jpeg'), str) or not 0 < len(frame['jpeg']) <= 27308):
       return
     video = {'frame': frame, 'received': arrival, 'session': self.session, 'camera': 'wide'}
-    road = cameras.get('road')
-    if (packet.get('road_view') is True and paired(frame, road) and camera_size(road, 'road')
+    separate = 'road_preview' in cameras
+    road = cameras.get('road_preview') if separate else cameras.get('road')
+    active = packet.get('road_view') is True
+    paused = packet.get('view_paused') is True
+    if not active and not paused:
+      self.road_at = None
+    elif packet.get('road_omitted') is True:
+      self.road_stats['oversize'] += 1
+    elif not road:
+      self.road_stats['paused' if paused else 'missing'] += 1
+    elif ((independent_road(frame, road) if separate else active and paired(frame, road))
+        and camera_size(road, 'road') and road['capture_ns'] > self.last_road_ns
         and 0 <= now_ns - road['capture_ns'] < 200_000_000 and isinstance(road.get('jpeg'), str)
         and 0 < len(road['jpeg']) <= 27308):
-      video['road_video'] = {'frame': index, 'jpeg': road['jpeg'], 'capture_ns': road['capture_ns']}
+      video['road_video'] = {'frame': road['frame'], 'jpeg': road['jpeg'], 'capture_ns': road['capture_ns']}
+      if separate:
+        video['road_video']['independent'] = True
+    else:
+      self.road_stats['invalid_or_repeat'] += 1
     try:
       atomic(self.root / 'video.json', dumps(video))
     except OSError:
       return  # A display write must not break the existing authenticated input stream.
     self.last_video_ns = capture
+    if 'road_video' in video:
+      if self.road_at is not None:
+        gap = (arrival - self.road_at) * 1000
+        self.road_stats['max_gap_ms'] = max(self.road_stats['max_gap_ms'], round(gap, 1))
+        if gap >= 350:
+          self.road_stats['gaps_350ms'] += 1
+      self.road_stats['frames'] += 1
+      if separate:
+        self.road_stats['drained' if paused else 'independent'] += 1
+      self.road_at = arrival
+      self.last_road_ns = road['capture_ns']
     self.video_at = arrival
     self.video_frames += 1
 
@@ -243,6 +288,9 @@ class Receiver:
       self.video_at = None
       self.last_video_ns = 0
       self.video_frames = 0
+      self.road_at = None
+      self.last_road_ns = 0
+      self.road_stats.clear()
       try:
         self.root.joinpath('video.json').unlink(missing_ok=True)
       except OSError:
@@ -259,7 +307,8 @@ class Receiver:
     self.feedback.observe(value.get('application', {}), arrival)
     packet = value.get('snapshot')
     if packet:
-      packet['cutin_link'] = {'session': self.session, 'received': arrival, 'now_ns': value['now_ns'], 'strength': value.get('strength', 0)}
+      packet['cutin_link'] = {'session': self.session, 'received': arrival, 'now_ns': value['now_ns'],
+                              'roundtrip_ms': (arrival - started) * 1000, 'strength': value.get('strength', 0)}
       atomic(self.root / 'input.packet', HEADER.pack(arrival) + dumps(detector_packet(packet)))
       previous_video = self.video_frames
       self.publish_video(packet, value['now_ns'], arrival)
@@ -289,6 +338,7 @@ class Receiver:
       'checkpoint_id': value.get('checkpoint_id'),
       'video_frames': self.video_frames,
       'video_at': self.video_at,
+      'road_video': dict(self.road_stats),
       'reconnects': self.reconnects,
       'hardware': hardware,
       'application': value.get('application', {}),

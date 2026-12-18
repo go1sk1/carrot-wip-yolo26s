@@ -104,6 +104,87 @@ class ModelPriority:
       raise Hold('n16_recovery')
 
 
+class RoadDisplay:
+  """Use an idle lane hold for one small viewer inference, never a measurement."""
+  def __init__(self, clock=time.monotonic):
+    self.clock = clock
+    self.priority = ModelPriority()
+    self.starts = deque(maxlen=5)
+    self.until = 0.
+    self.reset()
+
+  def reset(self):
+    self.priority.reset()
+    self.session = None
+    self.lanes_missing = False
+    self.last_frame = self.last_ns = 0
+
+  def on_hold(self, state, events, packet, received, detector, busy, next_allowed):
+    if state not in ('lane_unavailable', 'n16_recovery') or events is None:
+      self.reset()
+      return None
+    session = packet.get('cutin_link', {}).get('session')
+    if (not session or packet.get('n16_ready') is not True or packet.get('preview_only') is not False
+        or packet.get('road_view') is not True or packet.get('view_paused')):
+      self.reset()
+      return None
+    if self.session != session:
+      self.reset()
+      self.session = session
+    self.lanes_missing |= state == 'lane_unavailable'
+    # The driving streak still restarts on every lane hold. This separate
+    # streak can only admit display work after three healthy N16 completions.
+    try:
+      health = dict(events.cache, modelV2=events.timing_only) if hasattr(events, 'timing_only') else events
+      self.priority.check(health, session)
+      model = health.get('modelV2')
+      now = self.clock()
+      if (not self.lanes_missing or busy or now < max(self.until, next_allowed)
+          or not 0 < model['modelExecutionTime'] * 1000 < OPTIONAL_LIMIT_MS
+          or not 0 <= now - received < .018 or (len(self.starts) == 5 and now - self.starts[0] < 1.)):
+        return None
+      cameras = packet.get('cameras', {})
+      road = cameras.get('road') or packet.get('display_road')
+      if not road or camera_size(road, 'road') != SD_SIZE:
+        return None
+      index, stamp = road['frame'], road['capture_ns']
+      sent = packet['sent']
+      # Measure publication-to-send on the comma's clock. A late USB
+      # snapshot must not start more work mid-cycle on the Jetson.
+      link = packet['cutin_link']
+      queued = (link['now_ns'] - packet['mono']['modelV2']) * 1e-9
+      transport = link['roundtrip_ms'] * .001
+      if (type(index) is not int or not 0 < index < 2**32 or type(stamp) is not int or stamp <= self.last_ns
+          or (self.last_frame and index < self.last_frame + 4)
+          or not abs(stamp - road['capture_time'] * 1e9) <= 2
+          or not 0 <= queued < .018 or not 0 <= transport < .018 or not 0 <= sent - stamp * 1e-9 < MAX_INPUT
+          or not 0 <= sent - model['timestampEof'] * 1e-9 < MAX_INPUT):
+        return None
+      camera = events.get('roadCameraState')
+      if any(abs(v['frameId'] - index) > 2 or abs(v['timestampEof'] - stamp) > 106_000_000 for v in (camera, model)):
+        return None
+      blob = base64.b64decode(road['jpeg'], validate=True)
+      if not 0 < len(blob) <= 20480:
+        return None
+      resources()
+      image = decode_jpeg(blob)
+      start = self.clock()
+      if queued + transport + start - received >= .018 or sent - stamp * 1e-9 + transport + start - received >= MAX_INPUT:
+        return None
+      self.last_frame, self.last_ns = index, stamp
+      self.starts.append(start)
+      boxes = detector(image)  # Reuse the warmed low-priority 384 engine. No new worker or queue.
+      end = self.clock()
+      if end - start >= .030 or sent - stamp * 1e-9 + transport + end - received >= MAX_INPUT:
+        self.until = end + 1.
+        return None
+      return {'frame': index, 'capture_ns': stamp, 'session': session, 'received': received,
+              'elapsed_ms': round((end - start) * 1000, 2),
+              'detections': [{'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': b.score} for b in boxes]}
+    except (ValueError, KeyError, TypeError, ArithmeticError, OSError):
+      return None
+
+
 def load_schema():
   import capnp
 
@@ -313,12 +394,18 @@ class Status:
     self.last = None
     self.written = 0.0
 
-  def update(self, state, result=None):
+  def update(self, state, result=None, *, screen=None):
     if state in ('repeated_frame', 'cooldown'):
       self.counts[state] += 1
       return
     self.counts[state] += 1
     now = time.monotonic()
+    if screen is not None:
+      self.counts['road_display_frames'] += 1
+      self.counts['road_display_boxes'] += len(screen['detections'])
+      self.info['road_display'] = screen
+    elif state not in ('lane_unavailable', 'n16_recovery') or now - self.info.get('road_display', {}).get('received', -1.) >= .240:
+      self.info.pop('road_display', None)
     if result is not None:
       if result.get('wide_limited'):
         self.counts['wide_limited'] += 1
@@ -334,7 +421,7 @@ class Status:
         self.history.append(
           {'frame': result['frame'], 'at': now, 'changes': changed, 'planned_a': plan['planned_a'], 'native_a': plan['native_a'], 'reason': plan['reason']}
         )
-    elif state == self.last and now - self.written < 1.0:
+    elif screen is None and state == self.last and now - self.written < 1.0:
       return
     body = dict(self.info, updated=now, state=state, counts=dict(self.counts), last_events=list(self.history), current=result)
     tmp = STATUS.with_suffix('.tmp')
@@ -465,6 +552,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
   pipeline = Pipeline()
   display = DisplayTracker()
   budget = ViewBudget()
+  road_display = RoadDisplay()
   priority = ModelPriority()
   boot = BootWindow() if input_path and not startup_before_host else None
   while True:
@@ -496,6 +584,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
   try:
     while True:
       try:
+        events = None
         start = time.monotonic()
         if input_path:
           try:
@@ -521,6 +610,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         if frame and not input_path:
           atomic(STATUS.parent / 'video.json', dumps({'frame': frame, 'received': received, 'session': link.get('session', 'hud'), 'camera': camera}))
         if frame and data.get('preview_only') is True:
+          road_display.reset()
           priority.reset()
           identity = (link.get('session'), frame['frame'], frame.get('capture_ns'))
           if identity == last_preview:
@@ -558,6 +648,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         events = Events(schema, data)
         priority.check(events, link.get('session'))
         sample = ready(samples, received, data, start, events=events)
+        road_display.reset()
         next_allowed = inference_slot(next_allowed, start, sample, input_path, last_file)
         job = dual.begin(data, received, sample, events) if camera == 'wide' else None
         selected = budget.select(detector, data, sample.model_ms, time.monotonic())
@@ -598,13 +689,23 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           'host_memory',
         ):
           next_allowed = time.monotonic() + 1.0
-        status.update(state)
+        # The original unavailable reply and all driving resets above must
+        # finish first. Nothing from this path reaches outbound or approach.
+        pause = time.monotonic()
+        screen = None
+        if input_path and camera == 'wide' and events is not None:
+          busy = dual.fault or (dual.pending is not None and not dual.pending.done())
+          screen = road_display.on_hold(state, events, data, received, detector, busy, next_allowed)
+        else:
+          road_display.reset()
+        status.update(state, screen=screen)
         if state in ('no_hud', 'hud_expired'):
           link = {}  # Already invalidated. Do not resend the same idle state.
           wait_for_packet(input_path, last_file)
         else:
-          time.sleep(0.015)
+          time.sleep(max(0., pause + .015 - time.monotonic()) if screen is not None else .015)
       except Exception as exc:
+        road_display.reset()
         priority.reset()
         pipeline.clear()
         dual.clear()

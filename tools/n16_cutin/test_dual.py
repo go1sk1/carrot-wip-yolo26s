@@ -29,6 +29,20 @@ def image(index=20, ns=1_000_000_000):
 
 class OptionTest(unittest.TestCase):
   @unittest.skipUnless((Path(__file__).parents[1]/'jetlink/hud_camera.py').is_file(), 'Camera publisher is installed on the comma')
+  def test_screen_can_recover_late_road_without_extending_pair_window(self):
+    from tools.jetlink.hud_camera import PreviewPair
+    q = PreviewPair(independent=True)
+    wide = dict(image(), time=1.)
+    self.assertFalse(q.push({'wide': wide}, 1.))
+    self.assertEqual(q.push({}, 1.013), {'wide': wide})
+    self.assertFalse(q.push({'road': image()}, 1.020))
+    second = dict(image(21, 1_050_000_000), time=1.05)
+    self.assertEqual(q.push({'wide': second}, 1.063), {'wide': second, 'road_preview': image()})
+    self.assertEqual(q.push({'wide': second}, 1.064), {'wide': second})
+    for ns, key in ((1_058_000_000, 'road'), (1_058_000_001, 'road_preview')):
+      self.assertEqual(set(q.push({'wide': second, 'road': image(21, ns)}, 1.065)), {'wide', key})
+
+  @unittest.skipUnless((Path(__file__).parents[1]/'jetlink/hud_camera.py').is_file(), 'Camera publisher is installed on the comma')
   def test_publisher_pairs_once_and_falls_back(self):
     from tools.jetlink.hud_camera import PreviewPair
     q = PreviewPair()

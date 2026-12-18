@@ -225,6 +225,34 @@ def display_detections(current):
   return current['display'] if 'display' in current else measured(current)
 
 
+def road_boxes(road):
+  return [{'box': [round(v * s, 2) for v, s in zip(d['box'], (384, 240, 384, 240), strict=True)],
+           'label': CLASSES.get(d['kind'], '차량'), 'confidence': d['confidence']} for d in display_detections(road)]
+
+
+def screen_result(observer, session):
+  road = observer.get('road_display')
+  if (session and observer.get('state') in ('lane_unavailable', 'n16_recovery')
+      and isinstance(road, dict) and road.get('session') == session and fresh(road, .240)):
+    return road
+  return None
+
+
+def screen_boxes(observer, video):
+  # A viewer result may finish after the video has already moved on.
+  # Preserve the real road capture and age. Never synthesize a wide result.
+  road = screen_result(observer, video.get('session'))
+  image = video.get('road_video')
+  if not road or not image:
+    return None
+  lag = image['frame'] - road['frame']
+  delta = image['capture_ns'] - road['capture_ns']
+  if not 0 <= lag <= 4 or not 0 <= delta < 240_000_000 or (lag == 0) != (delta == 0):
+    return None
+  return {'frame': road['frame'], 'mode': 'vehicles', 'detections': road_boxes(road),
+          'age_ms': max(0., (video['received'] - road['received']) * 1000)}
+
+
 def summary():
   observer, link = read('status.json'), read('link.json')
   engine_live, link_live = fresh(observer, 2.0), fresh(link, 2.0)
@@ -334,6 +362,8 @@ def summary():
     'dual_active': bool(current and current.get('dual_active') and connected and link.get('dual_camera')),
     'dual_frames': observer.get('counts', {}).get('dual_frames', 0),
     'road_state': observer.get('road_state') if engine_live else None,
+    'road_display': bool(video_live and screen_result(observer, link.get('session'))),
+    'road_display_frames': observer.get('counts', {}).get('road_display_frames', 0),
     'recent_events': [e for e in link.get('feedback', {}).get('events', []) if 0 <= time.monotonic() - e.get('at', -10) < 5] if link_live else [],
     'receipt': link.get('receipt', {}) if link_live else {},
     'source_ns': source,
@@ -386,6 +416,7 @@ class AdaptedPreview:
           'session': session,
           'index': 'video-' + str(frame['frame']),
           'road_video': video.get('road_video'),
+          'road_display': screen_boxes(state, video),
           'width': width,
           'height': height,
           'received': video['received'],
@@ -419,9 +450,7 @@ class AdaptedPreview:
     self.road = None
     if (road and road.get('frame') == frame['frame'] and type(frame.get('capture_ns')) is int and
         type(road.get('capture_ns')) is int and abs(road['capture_ns'] - frame['capture_ns']) <= 8_000_000):
-      cars = [{'box': [round(v * s, 2) for v, s in zip(d['box'], (384, 240, 384, 240), strict=True)],
-               'label': CLASSES.get(d['kind'], '차량'), 'confidence': d['confidence']} for d in display_detections(road)]
-      self.road = (session, frame['frame'], dict(road, detections=cars))
+      self.road = (session, frame['frame'], dict(road, detections=road_boxes(road)))
     if session != self.notice_session:
       self.notice_session, self.confirmations = session, {}
     tracks = current.get('tracks', [])

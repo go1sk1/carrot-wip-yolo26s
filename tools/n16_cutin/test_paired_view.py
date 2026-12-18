@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from . import checkpoint as cp, update
-from .comma import Relay
+from .comma import Relay, screen_cameras
 from .dual import DualCamera, Job
 from .observe import ViewBudget, finish_frame, wide_display
 from .test_cutin import sample, box
@@ -21,6 +21,87 @@ from .wire import dumps, mac
 
 
 class DisplayTest(unittest.TestCase):
+  def test_late_road_is_screen_only_and_is_not_replayed(self):
+    from .transport import Receiver, detector_packet
+    from .wire import paired
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      receiver = Receiver(b'a' * 32, root=root)
+      receiver.session = 'current'
+      def image(i):
+        return dict(frame=i, capture_ns=1_000_000_000 + i * 50_000_000, width=384, height=240, jpeg='YQ==')
+      def send(i, road, **kwargs):
+        wide = image(i)
+        packet = dict(cameras=dict(wide=wide, road_preview=road), dual_camera=True, road_view=True, **kwargs)
+        self.assertFalse(paired(wide, packet['cameras'].get('road')))
+        receiver.publish_video(packet, wide['capture_ns'] + 5_000_000, i * .05)
+        mailbox = detector_packet(packet)
+        self.assertEqual(mailbox['cameras'], {'wide': wide})
+        return json.loads((root/'video.json').read_bytes()).get('road_video'), mailbox
+      late, sample = send(21, image(20))
+      self.assertEqual((late['frame'], late['capture_ns'], late['independent']), (20, 2_000_000_000, True))
+      self.assertEqual(sample['display_road'], image(20))
+      self.assertIsNone(send(22, image(20))[0])
+      self.assertIsNone(send(24, image(21))[0])
+      self.assertIsNone(send(25, dict(image(25), capture_ns=image(25)['capture_ns'] + 10_000_000))[0])
+      self.assertIsNone(send(26, dict(image(26), width=640))[0])
+      fresh, sample = send(29, image(29))
+      self.assertNotIn('display_road', sample)
+      self.assertEqual(fresh['frame'], 29)
+      self.assertEqual(receiver.road_stats['gaps_350ms'], 1)
+      self.assertEqual(receiver.road_stats['frames'], 2)
+
+  def test_pause_drains_only_a_granted_jpeg_without_authorizing_inference(self):
+    from .transport import Receiver, detector_packet
+    wide = dict(frame=20, capture_ns=1_000_000_000, width=384, height=240, jpeg='YQ==')
+    pair = {'wide': wide, 'road': dict(wide, jpeg='Yg==')}
+    drain = screen_cameras(pair, dual=False, display=False, video=True)
+    self.assertEqual(set(drain), {'wide', 'road_preview'})
+    self.assertEqual(screen_cameras(pair, False, False, False), {'wide': wide})
+    self.assertEqual(screen_cameras(drain, True, False, False), {'wide': wide})
+    self.assertIs(screen_cameras(pair, True, False, False), pair)
+    packet = dict(cameras=drain, road_view=False, view_paused=True, dual_camera=False)
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      receiver = Receiver(b'a' * 32, root=root)
+      receiver.publish_video(packet, 1_040_000_000, 3.)
+      self.assertEqual(json.loads((root/'video.json').read_bytes())['road_video']['jpeg'], 'Yg==')
+      self.assertEqual(receiver.road_stats['drained'], 1)
+      sample = detector_packet(packet)
+      self.assertEqual(sample['cameras'], {'wide': wide})
+      self.assertNotIn('display_road', sample)
+      self.assertIsNone(DualCamera(None, None).begin(sample, 3.))
+
+  def test_independent_preview_survives_switch_only_above_floor_and_cannot_issue_pair(self):
+    key = b'a' * 32
+    relay = Relay(key, lambda: 1_050_000_000)
+    relay.dual_capable = relay.dual_camera = True
+    relay.camera_floor = 980_000_000
+    wide = dict(frame=20, capture_ns=1_000_000_000, capture_time=1.)
+    for i, stamp in enumerate((980_000_000, 1_000_000_000)):
+      cameras = dict(wide=wide, road_preview=dict(wide, capture_ns=stamp))
+      relay.publish(dict(cameras=cameras, sent=1., dual_camera=True, n16_ready=True, preview_only=False, road_view=True), {}, {})
+      req = dumps(dict(request_id=str(i) * 32, session=relay.session, dual_capable=True, pair_entry=True, road_view=True, road_video=True))
+      snapshot = json.loads(relay.exchange(req, mac(key, req))[0])['snapshot']
+      self.assertEqual('road_preview' in snapshot['cameras'], i == 1)
+      self.assertFalse(snapshot.get('pair_entry'))
+      self.assertFalse(relay.receipt.pairs)
+
+  def test_lane_free_boxes_are_bound_to_road_capture_and_session(self):
+    from .viewer import screen_boxes
+    road = dict(frame=19, capture_ns=900_000_000, session='s', received=9.8,
+                detections=[dict(box=[.25, .25, .5, .5], confidence=.8, kind=2)])
+    observer = dict(state='lane_unavailable', road_display=road)
+    video = dict(session='s', received=9.95, road_video=dict(frame=22, capture_ns=1_050_000_000))
+    with patch('tools.n16_cutin.viewer.time.monotonic', return_value=10.):
+      result = screen_boxes(observer, video)
+      self.assertEqual(result['detections'][0]['box'], [96, 60, 192, 120])
+      self.assertAlmostEqual(result['age_ms'], 150)
+      self.assertEqual(set(result), {'mode', 'frame', 'age_ms', 'detections'})
+      for change in (dict(session='b'), dict(frame=17), dict(frame=22), dict(capture_ns=1_060_000_000), dict(received=9.7)):
+        self.assertIsNone(screen_boxes(dict(observer, road_display=dict(road, **change)), video))
+      self.assertIsNone(screen_boxes(dict(observer, state='observing'), video))
+
   def test_no_observation_is_waiting_in_live_and_inactive_views(self):
     html = cutin_markup("""
       if(input.accepted===false){detail='거절 · '+detail;}

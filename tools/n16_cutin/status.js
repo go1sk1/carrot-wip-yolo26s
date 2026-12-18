@@ -160,7 +160,9 @@
     if(ageLabel){
       const lag=roadIndex-r.frame;
       const label=r.lanes_pixels?.length===2?(r.mode==='dual'?'두 카메라 감지':'일반 카메라 · 표시 전용'):'차량 감지 · 차선 정보 대기';
-      ageLabel.textContent=lag?'인식 '+lag+'프레임 전':label;
+      ageLabel.textContent=r.mode==='vehicles'
+        ?'차량 인식 · 표시 전용'+(lag?' · '+lag+'프레임 전':'')
+        :lag?'인식 '+lag+'프레임 전':label;
     }
   }
   window.n16ClearRoad=clearRoad;
@@ -184,7 +186,9 @@
       clearRoad();roadSession=f.session;waiting=first;
     }
     const r=f.road_video;
-    if(!r||!Number.isInteger(r.frame)||r.frame!==f.source_frame_id||r.frame<=newest||
+    const independent=r?.independent===true&&Number.isInteger(f.source_frame_id)&&
+      Number.isInteger(r.capture_ns)&&r.capture_ns>0&&Math.abs(r.frame-f.source_frame_id)<=2;
+    if(!r||!Number.isInteger(r.frame)||(!independent&&r.frame!==f.source_frame_id)||r.frame<=newest||
         typeof r.jpeg!=='string'||!r.jpeg.length||r.jpeg.length>27308||!Number.isFinite(age)||age<0||age>=300)return;
     newest=r.frame;
     const mine=epoch,frameAt=performance.now()-age,expires=frameAt+roadLiveMs;
@@ -202,6 +206,11 @@
     if(roadHeld){roadHeld=false;ageLabel?.removeAttribute('data-held')}
     clearTimeout(clearTimer);
     clearTimer=setTimeout(()=>holdRoad(frameAt+roadBlankMs),Math.max(0,expires-performance.now()));
+    const marks=f.road_display;
+    if(marks?.mode==='vehicles'&&marks.frame<=r.frame&&marks.age_ms>=0){
+      window.n16Road({session:f.session,source_frame_id:marks.frame,road_view:marks},
+                     performance.now()-frameAt+marks.age_ms);
+    }
     paintRoad();
   };
   clearRoad();
@@ -504,7 +513,7 @@
       at = now;
     }
     bar.dataset.phase = value.phase;
-    title.textContent = value.label;
+    title.textContent = value.road_display && value.phase==='hold' ? '끼어들기 판단 보류' : value.label;
     const tracks = Array.isArray(value.tracks) ? value.tracks : [];
     const entering = tracks.filter(t => ['approach','entering','confirmed'].includes(t.state));
     side.textContent = [...new Set(entering.map(t => t.side))].map(s => s === 'left' ? '← 왼쪽 차량' : '오른쪽 차량 →').join(' · ');
@@ -512,7 +521,8 @@
     if (value.gear) parts.push(value.gear + '단' + (number(value.speed_kph) ? ' ' + value.speed_kph.toFixed(1) + ' km/h' : ''));
     if (value.comma_connected) {
       const fallback = value.road_state === 'road_fault' ? '광각 수신 · 일반 감지 오류' : '광각 수신 · 일반 감지 대기';
-      const mode = value.dual_active ? '광각 + 일반 감지 중' : value.dual_camera ? fallback : '광각 감지 · 일반 화면 전용';
+      const mode = value.road_display ? '일반 차량 인식 · 표시 전용' :
+        value.dual_active ? '광각 + 일반 감지 중' : value.dual_camera ? fallback : '광각 감지 · 일반 화면 전용';
       parts.push(value.video_connected ? mode : '광각 영상 대기');
     }
     if (value.phase === 'running' || entering.length) {

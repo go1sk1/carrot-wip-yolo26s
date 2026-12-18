@@ -68,10 +68,18 @@ def preview_nv12(frame, size=(WIDTH, HEIGHT)):
   return small_y.tobytes() + small_uv.tobytes()
 
 
+def nearby_road(wide, road):
+  # Screen-only. A late JPEG keeps its own timestamp and sensor frame id.
+  return (abs(road['frame'] - wide['frame']) <= 2 and
+          abs(road['capture_ns'] - wide['capture_ns']) <= 100_000_000)
+
+
 class PreviewPair:
   """Publish a matching pair or release wide alone after a short, bounded wait."""
-  def __init__(self):
+  def __init__(self, *, independent=False):
     self.pending = {}
+    self.independent = independent
+    self.last_preview = 0
 
   def push(self, frames, now):
     self.pending.update(frames)
@@ -80,10 +88,16 @@ class PreviewPair:
       return {}
     if road and road['frame'] == wide['frame'] and abs(road['capture_ns'] - wide['capture_ns']) <= 8_000_000:
       self.pending.clear()
+      self.last_preview = road['capture_ns']
       return {'wide': wide, 'road': road}
     if now - wide['time'] < .012:
       return {}
     self.pending.pop('wide')
+    # A road JPEG arriving after the previous 12 ms window used to be
+    # overwritten on the next poll. Do not consume a potential future pair.
+    if self.independent and road and road['capture_ns'] > self.last_preview and nearby_road(wide, road):
+      self.last_preview = road['capture_ns']
+      return {'wide': wide, 'road_preview': road}
     return {'wide': wide}
 
 
@@ -129,7 +143,7 @@ class CameraPublisher:
     wide_640 = False
     if switchable:
       os.set_blocking(0, False)
-    pair = PreviewPair() if dual else None
+    pair = PreviewPair(independent=switchable) if dual else None
     display = smooth = False
     scheduler = DisplayScheduler(3 if detector else 7, enabled=True, include_little=detector)
     params = Params()
@@ -148,7 +162,7 @@ class CameraPublisher:
           wide_640 = command[-1:] in (b'2', b'3', b'5', b'7')
           smooth = command[-1:] in (b'6', b'7')
           display = smooth or command[-1:] in (b'4', b'5')
-          pair = PreviewPair() if dual else None
+          pair = PreviewPair(independent=True) if dual else None
       scheduler.update(params.get_bool('IsOnroad'))
       result = {}
       streams = ('wide', 'road') if display else clients.keys()
@@ -163,16 +177,19 @@ class CameraPublisher:
             continue
           frame = client.recv(timeout_ms=0)
           if frame is not None:
+            key = name
             if display and name == 'road' and (client.frame_id != result['wide']['frame'] or
                 abs(client.timestamp_eof - result['wide']['capture_ns']) > 8_000_000):
-              continue
+              if not smooth or not nearby_road(result['wide'], {'frame': client.frame_id, 'capture_ns': client.timestamp_eof}):
+                continue
+              key = 'road_preview'
             size = WIDE_SIZE if name == 'wide' and wide_640 else (WIDTH, HEIGHT)
-            result[name] = {'width': size[0], 'height': size[1], 'frame': client.frame_id,
-                            'time': time.monotonic(),
-                            'source_width': int(frame.width), 'source_height': int(frame.height),
-                            'capture_time': client.timestamp_eof / 1e9, 'jpeg': base64.b64encode(jpeg_preview(preview_nv12(frame, size), size)).decode()}
+            result[key] = {'width': size[0], 'height': size[1], 'frame': client.frame_id,
+                           'time': time.monotonic(),
+                           'source_width': int(frame.width), 'source_height': int(frame.height),
+                           'capture_time': client.timestamp_eof / 1e9, 'jpeg': base64.b64encode(jpeg_preview(preview_nv12(frame, size), size)).decode()}
             if detector:
-              result[name]['capture_ns'] = int(client.timestamp_eof)
+              result[key]['capture_ns'] = int(client.timestamp_eof)
         except Exception:
           continue  # Missing previews never affect inference or vehicle state.
       if pair:

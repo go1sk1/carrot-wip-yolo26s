@@ -62,5 +62,20 @@ test('a gap can hold the last road image, never stale marks or another session',
   assert.deepEqual(await state(),[false,false,false]);
   await frame(2,0,'next');
   assert.deepEqual(await state(),[true,false,false]);
+  await page.evaluate(async () => {
+    const c=document.createElement('canvas'); c.width=384; c.height=240;
+    const jpeg=c.toDataURL('image/jpeg').split(',')[1];
+    const road_video={frame:4,jpeg,capture_ns:500000000};
+    const road_display={frame:3,age_ms:50,mode:'vehicles',detections:[{box:[50,50,140,130],label:'차량',confidence:.88}]};
+    const data={session:'next',source_frame_id:5,road_video,road_display};
+    await window.n16RoadVideo(data,30);
+    if(!document.getElementById('roadOverlay').hidden)throw Error('unmarked mismatch');
+    road_video.independent=true;
+    await window.n16RoadVideo(data,30);
+  });
+  assert.deepEqual(await state(),[true,true,false]);
+  assert.match(await page.textContent('#overlayAge'),/표시 전용.*1프레임 전/);
+  await page.clock.runFor(161);
+  assert.deepEqual(await state(),[true,false,false]);
   assert.deepEqual(errors,[]);
 });
