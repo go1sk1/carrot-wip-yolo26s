@@ -1,11 +1,12 @@
 """Keep carrot-wip-hybrid on the clean upstream lineage without checking out candidate code."""
 import argparse
+import ast
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import tempfile
+from pathlib import Path
 
 REPO = 'go1sk1/carrot-wip-yolo26s'
 ORIGIN = 'https://github.com/' + REPO + '.git'
@@ -13,6 +14,24 @@ UPSTREAM = 'https://github.com/ajouatom/openpilot.git'
 SOURCE, TARGET = 'carrot-wip', 'carrot-wip-hybrid'
 BASE = 'c05440c4f45ce72fc77c1cca6fdf06f3070c8807'
 RESET = '45a8547219c265be372a825dfa6bdec00aedd4ba'
+
+# Trusted reference, independent of both moving branch tips. Never import candidate code.
+RESTORED = '319d14636d4e418b6d4d61f5b2557f0c1a15f83b'
+REGISTRY = 'openpilot/common/params_keys.h'
+SETTINGS = 'openpilot/selfdrive/carrot_settings.json'
+DESIRE = 'openpilot/selfdrive/controls/lib/desire_helper.py'
+LABELS = 'openpilot/selfdrive/carrot/deceleration_source.py'
+HUD = 'openpilot/selfdrive/ui/onroad/hud_renderer.py'
+MICI = 'openpilot/selfdrive/ui/mici/onroad/hud_renderer.py'
+PROTECTED = (REGISTRY, SETTINGS, DESIRE, LABELS, HUD, MICI)
+ATC_MENU = {
+    'AtcPreLaneChange': ('ATC_GENERAL',),
+    'VehicleNaviAtcPreLaneChange': ('ATC_VNAVI', 'VNAVI_TBT'),
+}
+
+
+class ProtectionError(ValueError):
+    """Review this change before permitting a hybrid publication."""
 
 
 def git(repo, *args, auth=False):
@@ -49,6 +68,90 @@ def changes(repo, base, rev):
     return {p: header for header, p in zip(data[::2], data[1::2])}
 
 
+def protected_blobs(repo, rev):
+    blobs = {}
+    for record in git(repo, 'ls-tree', '-z', rev, '--', *PROTECTED).split(b'\0'):
+        if record:
+            meta, path = record.split(b'\t', 1)
+            mode, kind, sha = meta.split()
+            if (mode, kind) == (b'100644', b'blob'):
+                blobs[path.decode()] = oid(sha)
+    missing = set(PROTECTED) - blobs.keys()
+    if missing:
+        raise ProtectionError('ATC/vturn protection: missing or non-regular file ' + ', '.join(sorted(missing)))
+    return blobs
+
+
+def atc_settings(text):
+    data = json.loads(text)
+    [card] = [item for item in data['menu'] if item['id'] == 'ATC']
+    selected = {}
+    for key, groups in ATC_MENU.items():
+        group = card
+        for name in groups:
+            [group] = [item for item in group['groups'] if item['id'] == name]
+        if group['params'].count(key) != 1:
+            raise ValueError('Missing or duplicate ATC menu entry')
+        [setting] = [item for item in data['params'] if item['name'] == key]
+        selected[key] = setting
+    return selected
+
+
+def protected_parts(path, text):
+    """Compare just the reviewed portions when the surrounding file has evolved."""
+    if path == SETTINGS:
+        return atc_settings(text)
+    if path == REGISTRY:
+        return [line.strip() for line in text.splitlines() if any(f'"{key}"' in line for key in ATC_MENU)]
+
+    module = ast.parse(text)
+    if path == LABELS:
+        # Includes the slot list, vturn label mapping and source normalization.
+        return ast.dump(module)
+    if path == DESIRE:
+        owner = 'DesireHelper'
+        methods = {'__init__', '_update_params_periodic', '_atc_pre_lane_direction', '_city_pre_lane_direction',
+                   '_update_atc_blinker', 'update'}
+        constants = {'ATC_DASHED_CONFIRM_S', 'ATC_PRE_LANE_SOLID_HOLD_S', 'ATC_PRE_LANE_MAX_DIST_M',
+                     'CITY_PRE_LANE_MAX_DIST_M', 'ATC_LANE_CHANGE_TYPES'}
+    else:
+        owner = 'HudRenderer'
+        methods = {'_draw_carrot_speed_panel' if path == HUD else '_draw_set_speed'}
+        constants = {'CURVE_SLOT_LABELS'}
+    [cls] = [node for node in module.body if isinstance(node, ast.ClassDef) and node.name == owner]
+    parts = [ast.dump(node) for node in cls.body if getattr(node, 'name', None) in methods]
+    for node in module.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and any(
+                isinstance(v, ast.Name) and isinstance(v.ctx, ast.Store) and v.id in constants for v in ast.walk(node)):
+            parts.append(ast.dump(node))
+        if path in (HUD, MICI):
+            if isinstance(node, ast.ClassDef) and node.name == 'SetSpeedOverride':
+                parts.append(ast.dump(node))
+            if isinstance(node, ast.ImportFrom):
+                parts.extend((node.level, node.module, alias.asname) for alias in node.names if alias.name in constants)
+    return parts
+
+
+def read_protected(repo, path, sha):
+    if int(git(repo, 'cat-file', '-s', sha)) > 1024 * 1024:
+        raise ValueError('Oversized protected file')
+    return protected_parts(path, git(repo, 'cat-file', 'blob', sha).decode())
+
+
+def protect(repo, rev):
+    expected = protected_blobs(repo, RESTORED)
+    actual = protected_blobs(repo, rev)
+    for path in PROTECTED:
+        if actual[path] == expected[path]:
+            continue
+        try:
+            if read_protected(repo, path, actual[path]) == read_protected(repo, path, expected[path]):
+                continue
+        except (ValueError, SyntaxError, KeyError, TypeError, AttributeError, RecursionError):
+            raise ProtectionError('ATC/vturn protection: invalid content in ' + path) from None
+        raise ProtectionError('ATC/vturn protection: review changes in ' + path)
+
+
 def plan(repo, source, target, base_sha=BASE, reset_sha=RESET):
     for old, new in [(base_sha, source), (reset_sha, target), (base_sha, reset_sha)]:
         git(repo, 'merge-base', '--is-ancestor', old, new)
@@ -57,20 +160,27 @@ def plan(repo, source, target, base_sha=BASE, reset_sha=RESET):
     base = oid(git(repo, 'merge-base', '--all', source, target))
     git(repo, 'merge-base', '--is-ancestor', base_sha, base)
     current = tree(repo, target)
+    # Check even an unchanged head or a reset to an upstream-identical tree.
+    protect(repo, current)
     if base == source:
-        return dict(state='unchanged', source=source, target=target, tree=current)
+        return {'state': 'unchanged', 'source': source, 'target': target, 'tree': current}
     if current == tree(repo, base):
         result = tree(repo, source)
     else:
         ours = changes(repo, base, target)
         theirs = changes(repo, base, source)
         overlap = set(ours) & set(theirs)
-        if any(ours[k] != theirs[k] for k in overlap):
+        conflicts = [k for k in overlap if ours[k] != theirs[k]]
+        if conflicts:
+            protected = [path for path in PROTECTED if path.encode() in conflicts]
+            if protected:
+                raise ProtectionError('ATC/vturn protection: review upstream overlap in ' + ', '.join(protected))
             raise ValueError('A customized file changed upstream. Review before merging.')
         result = oid(git(repo, 'merge-tree', '--write-tree', target, source))
         if changes(repo, base, result) != {**theirs, **ours}:
             raise ValueError('Unexpected additions, removals or file modes')
-    return dict(state='candidate', source=source, target=target, tree=result)
+    protect(repo, result)
+    return {'state': 'candidate', 'source': source, 'target': target, 'tree': result}
 
 
 def inspect(repo):
@@ -90,6 +200,7 @@ def publish(repo, actual, expected):
     if actual != expected or actual['state'] != 'candidate':
         raise ValueError('The checked candidate changed or is absent')
     source, target, result = (actual[k] for k in ('source', 'target', 'tree'))
+    protect(repo, result)
     commit = oid(git(repo, '-c', 'user.name=Carrot upstream sync', '-c',
                      'user.email=41898282+github-actions[bot]@users.noreply.github.com',
                      'commit-tree', result, '-p', target, '-p', source, '-m',
@@ -109,10 +220,18 @@ def main():
     if os.environ.get('GITHUB_REPOSITORY') != REPO or os.environ.get('GITHUB_REF') != 'refs/heads/sync-maintenance':
         raise SystemExit('Unexpected workflow repository or branch')
     with tempfile.TemporaryDirectory(prefix='hybrid-bare-') as repo:
-        report = inspect(repo)
-        if args.publish:
-            verified = json.loads(os.environ['VERIFIED_PLAN'])
-            report['published'] = publish(repo, report, verified)
+        try:
+            report = inspect(repo)
+            report['atc_vturn_reference'] = RESTORED
+            if args.publish:
+                verified = json.loads(os.environ['VERIFIED_PLAN'])
+                report['published'] = publish(repo, report, verified)
+        except ProtectionError as exc:
+            if 'GITHUB_STEP_SUMMARY' in os.environ:
+                with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as out:
+                    out.write(f'## Hybrid publication blocked\n\n{exc}\n')
+            raise SystemExit(str(exc)) from None
+        print('ATC and vturn checks passed for both HUDs and ATC profiles against ' + RESTORED)
         data = json.dumps(report, separators=(',', ':'))
         print(data)
         if 'GITHUB_OUTPUT' in os.environ:
