@@ -63,7 +63,6 @@ class Relay:
     self.application = {}
     self.hud_path = hud_path
     self.approach_ns = 0
-    self.braking_ns = 0
     self.last_hud = None
     self.metrics = {}
     self.last_request = ''
@@ -159,11 +158,12 @@ class Relay:
       self.metrics, self.application = metrics, application
       if self.hud_path is None:
         return
+      # Braking is a live state. Only the approach notice can outlast a sample.
       if packet and packet.get('n16_ready') is True and packet.get('preview_only') is False:
-        self.braking_ns = max(self.braking_ns, braking_plan(application, self.clock_ns()))
+        events = (self.approach_ns, braking_plan(application, self.clock_ns()))
       else:
-        self.approach_ns = self.braking_ns = 0
-      events = (self.approach_ns, self.braking_ns)
+        self.approach_ns = 0
+        events = (0, 0)
     # Only the camera thread writes this file, outside the exchange lock.
     # The UI ages the original event stamps even if this process stops.
     if events != self.last_hud:

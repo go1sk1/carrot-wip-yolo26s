@@ -985,6 +985,22 @@ class CommaHudTest(unittest.TestCase):
     self.relay.publish(dict(self.packet, n16_ready=False), {}, value)
     self.assertFalse(self.hud.exists())
 
+  def test_braking_ends_on_first_inactive_sample_without_extending_approach(self):
+    value = {'applied': True, 'long_active': True, 'controller_confirmed': True, 'sourceTimestampNs': 1_000_000_000,
+             'selected_plan_ns': 1_040_000_000, 'beforeAcceleration': 0.2, 'afterAcceleration': -0.1, 'commanded_acceleration': -0.2}
+    for change in ({'applied': False}, {'long_active': False}, {'controller_confirmed': False},
+                   {'commanded_acceleration': 0.}, {'afterAcceleration': 0.1}, {'selected_plan_ns': None}):
+      with self.subTest(change=change):
+        self.relay.publish(self.packet, {}, value)
+        self.assertEqual(json.loads(self.hud.read_bytes())['braking'], value['selected_plan_ns'])
+        self.relay.publish(self.packet, {}, dict(value, **change))
+        self.assertFalse(self.hud.exists())
+    self.relay.approach_ns = 1_000_000_000
+    self.relay.publish(self.packet, {}, value)
+    self.assertEqual(json.loads(self.hud.read_bytes())['braking'], value['selected_plan_ns'])
+    self.relay.publish(self.packet, {}, {})
+    self.assertEqual(json.loads(self.hud.read_bytes()), {'approach': 1_000_000_000, 'braking': 0})
+
   def test_hud_io_failure_does_not_break_publication(self):
     self.relay.approach_ns = 1_000_000_000
     with patch('tools.n16_cutin.comma.atomic', side_effect=OSError('full')):
@@ -1187,6 +1203,13 @@ class DisplayTest(unittest.TestCase):
       info = viewer.summary()
       self.assertEqual(info['phase'], 'braking')
       self.assertEqual(info['label'], '끼어들기 감속')
+      link['application']['applied'] = False
+      link['feedback'] = {'events': [{'kind': 'braking', 'at': at}]}
+      info = viewer.summary()
+      self.assertEqual(info['label'], '끼어들기 접근')
+      self.assertFalse(info['control_applied'])
+      self.assertEqual(info['recent_events'], link['feedback']['events'])
+      link['application']['applied'] = True
       link['application']['age_ms'] = 200.0
       self.assertEqual(viewer.summary()['phase'], 'confirmed')
       link['application']['age_ms'] = 2.0

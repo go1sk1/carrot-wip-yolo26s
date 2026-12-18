@@ -119,6 +119,9 @@ class ManagementTest(unittest.TestCase):
     self.assertNotIn('notice', bridge.status()['application'])
     link['application']['commanded_acceleration'] = -.15
     self.assertEqual(bridge.status()['application']['notice']['label'], '끼어들기 감속')
+    link['application']['applied'] = False
+    self.assertNotIn('notice', bridge.status()['application'])
+    link['application']['applied'] = True
     link['application']['age_ms'] = 201.
     self.assertNotIn('notice', bridge.status()['application'])
     link['application'].update(age_ms=2., long_active=False)

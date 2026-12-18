@@ -440,8 +440,6 @@
     else if (entering.length) {
       parts.push(value.application.long_active ? '감속 판단 중' : '크루즈 해제 · 접근 표시 유지');
     }
-    const recent = (value.recent_events || []).filter(e => e.kind === 'braking').slice(-1)[0];
-    if (recent && !value.control_applied) parts.push('직전 기록 · 끼어들기 감속 적용');
     if (value.phase === 'hold') parts.push(value.reason || '주행 입력 확인 중');
     detail.textContent = parts.join(' · ');
     lastGood = now;

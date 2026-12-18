@@ -17,14 +17,14 @@ def screen(tmp_path, monkeypatch):
   return path, NS(started=True, started_time=10.)
 
 
-def test_original_holds_and_deceleration_priority(screen):
+def test_approach_hold_and_live_braking_priority(screen):
   path, ui = screen
   for approach, braking, expected in [
     (549_999_999, None, '끼어들기 접근'),
     (550_000_000, None, None),
-    (0, 2_999_999_999, '끼어들기 감속'),
-    (0, 3_000_000_000, '끼어들기 접근'),
-    (None, 3_000_000_000, None),
+    (0, 199_999_999, '끼어들기 감속'),
+    (0, 200_000_000, '끼어들기 접근'),
+    (None, 200_000_000, None),
     (-1, -1, None),
   ]:
     events = {key: 30_000_000_000 - age for key, age in [('approach', approach), ('braking', braking)] if age is not None}
@@ -39,10 +39,10 @@ def test_hide_previous_drive_offroad_and_malformed_input(screen):
   for data in (b'{}', b'[1]', b'{"braking":true}', b'{"approach":', b'{"braking":30000000000}' + b' ' * 128):
     path.write_bytes(data)
     assert badge.current(ui, alert=False) is None
-  path.write_text('{"braking":29000000000}')
+  path.write_text('{"braking":29900000000}')
   ui.started = False
   assert badge.current(ui, alert=False) is None
-  ui.started, ui.started_time = True, 19.5
+  ui.started, ui.started_time = True, 19.95
   assert badge.current(ui, alert=False) is None
 
 

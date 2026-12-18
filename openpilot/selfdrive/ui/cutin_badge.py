@@ -1,4 +1,4 @@
-"""Display the last confirmed cut-in event outside the cached HUD layers."""
+"""Display current cut-in braking or a recent approach outside the cached HUD layers."""
 
 import json
 from pathlib import Path
@@ -7,7 +7,8 @@ import time
 
 HUD = Path('/dev/shm/n16-cutin-hud.json')
 APPROACH_NS = 550_000_000
-BRAKING_NS = 3_000_000_000
+# The relay clears braking on release. Reject a stale plan if it stops publishing.
+BRAKING_MAX_AGE_NS = 200_000_000
 APPROACH = '끼어들기 접근'
 BRAKING = '끼어들기 감속'
 
@@ -29,9 +30,9 @@ def current(ui, *, alert):
   # on a repeated draw or replay a notice from a previous drive.
   now = time.clock_gettime_ns(time.CLOCK_BOOTTIME) if hasattr(time, 'CLOCK_BOOTTIME') else time.monotonic_ns()
   elapsed = (time.monotonic() - ui.started_time) * 1e9
-  for key, label, hold in (('braking', BRAKING, BRAKING_NS), ('approach', APPROACH, APPROACH_NS)):
+  for key, label, max_age in (('braking', BRAKING, BRAKING_MAX_AGE_NS), ('approach', APPROACH, APPROACH_NS)):
     stamp = events.get(key)
-    if type(stamp) is int and stamp > 0 and 0 <= now - stamp < min(hold, elapsed):
+    if type(stamp) is int and stamp > 0 and 0 <= now - stamp < min(max_age, elapsed):
       return label
   return None
 
