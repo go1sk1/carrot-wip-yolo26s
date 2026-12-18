@@ -32,12 +32,18 @@ class NativeTest(unittest.TestCase):
     sm['carControl'].longActive = True
     sm['carControl'].actuators.accel = -0.2
     sm['carOutput'].actuatorsOutput.accel = -0.15
+    cutin = sm['longitudinalPlan'].n16Cutin
+    cutin.applied = True
+    cutin.sourceTimestampNs = 930_000_000
+    cutin.beforeAcceleration, cutin.afterAcceleration = 0.1, -0.2
     with patch.object(comma_module, 'source_clock_ns', return_value=1_050_000_000):
       value = application_value(sm)
       self.assertTrue(value['controller_confirmed'])
       self.assertAlmostEqual(value['commanded_acceleration'], -0.15, places=5)
+      self.assertEqual(comma_module.braking_plan(value, 1_050_000_000), 1_000_000_000)
       sm['controlsState'].longitudinalPlanMonoTime -= 50_000_000
       self.assertIsNone(application_value(sm)['commanded_acceleration'])
+      self.assertEqual(comma_module.braking_plan(application_value(sm), 1_050_000_000), 0)
       sm['controlsState'].longitudinalPlanMonoTime = sm.logMonoTime['longitudinalPlan']
       sm.logMonoTime['carOutput'] = 999_000_000
       self.assertFalse(application_value(sm)['controller_confirmed'])

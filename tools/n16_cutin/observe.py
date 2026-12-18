@@ -445,6 +445,17 @@ def wide_display(result):
   return dict(wide, frame=result['frame'], source_ns=result.get('source_ns'))
 
 
+def publish_approach(path, sample, result, session):
+  # Run after both views have finished, even when a wide measurement was
+  # already sent. Never wait for the second view in the control path.
+  if sample.camera != 'wide' or not any(t.get('state') in ('approach', 'entering', 'confirmed') for t in result.get('tracks', ())):
+    return
+  try:
+    atomic(path, dumps({'session': session, 'frame': sample.frame, 'source_ns': sample.source_ns}))
+  except (OSError, ValueError):
+    pass  # A failed display write must not interrupt observation.
+
+
 def observe(path, camera, input_path=None, startup_before_host=False):
   os.umask(0o077)
   status = Status(camera, path)
@@ -555,6 +566,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           result['wide_limited'] = True
         outbound = STATUS.parent / 'outbound.json' if input_path else None
         result = finish_frame(dual, job, sample, result, link.get('session'), outbound)
+        if outbound is not None:
+          publish_approach(STATUS.parent / 'approach.json', sample, result, link.get('session'))
         # Only the viewer receives gap predictions. Keep them after observation()
         # and out of both camera trackers, their alerts and all braking decisions.
         stream = (link.get('session'), camera, 'road', sample.preview_size, data.get('dual_camera'))

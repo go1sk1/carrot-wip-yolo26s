@@ -12,7 +12,7 @@ import socket
 import struct
 import time
 
-from .wire import N16, SCHEMA, MAX_SNAPSHOT, atomic, dumps, mac, read_key, verify
+from .wire import N16, SCHEMA, MAX_RESULT, MAX_SNAPSHOT, atomic, dumps, mac, read_key, verify
 from .feedback import Feedback
 from .snapshot import camera_size
 
@@ -55,6 +55,7 @@ class Receiver:
     self.snapshot_seq = None
     self.connection = None
     self.sent_result = None
+    self.approach_tag = None
     self.received = 0
     self.state = 'camera_waiting'
     self.feedback = Feedback()
@@ -123,6 +124,27 @@ class Receiver:
     finally:
       sock.setsockopt(socket.IPPROTO_TCP, cork, 0)
 
+  def new_approach(self):
+    # Piggyback a display event on the next regular request. It cannot
+    # replace a measurement or trigger an extra camera poll.
+    if self.session is None or self.failures:
+      return None
+    path = self.root / 'approach.json'
+    try:
+      tag = path.stat().st_mtime_ns
+      if tag == self.approach_tag:
+        return None
+      self.approach_tag = tag
+      with path.open('rb') as f:
+        value = json.loads(f.read(256))
+      if isinstance(value, dict) and value.get('session') == self.session:
+        stamp, frame = value.get('source_ns'), value.get('frame')
+        if type(stamp) is int and stamp > self.discard_through_ns and type(frame) is int:
+          return {'source_ns': stamp, 'frame': frame}
+    except (OSError, ValueError, TypeError, RecursionError):
+      pass
+    return None
+
   def exchange(self, want_snapshot=True):
     started = self.clock()
     if started >= self.view_check:
@@ -165,11 +187,13 @@ class Receiver:
             result = value
     except (OSError, ValueError, TypeError):
       pass
-    body = dumps(
-      {'request_id': request_id, 'result': result, 'snapshot': want_snapshot, 'settings': setting,
-       'session': self.session, 'snapshot_since': self.snapshot_seq, 'dual_capable': True, 'pair_entry': True,
-       'wide_640': self.high_resolution(started), 'road_view': started < self.view_until}
-    )
+    request = {'request_id': request_id, 'result': result, 'snapshot': want_snapshot, 'settings': setting,
+               'session': self.session, 'snapshot_since': self.snapshot_seq, 'dual_capable': True, 'pair_entry': True,
+               'wide_640': self.high_resolution(started), 'road_view': started < self.view_until}
+    approach = self.new_approach()
+    body = dumps(dict(request, approach=approach)) if approach else dumps(request)
+    if approach and len(body) > MAX_RESULT:
+      body = dumps(request)
     self.post(body)
     response = self.connection.getresponse()
     raw = response.read(MAX_SNAPSHOT + 1)

@@ -14,10 +14,11 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .wire import HOLD_REASONS, SCHEMA, N16, MAX_RESULT, MAX_SNAPSHOT, Receipt, atomic, dumps, mac, paired, read_key, verify, source_clock_ns
+from .wire import AGE_NS, HOLD_REASONS, SCHEMA, N16, MAX_RESULT, MAX_SNAPSHOT, Receipt, atomic, dumps, finite, mac, paired, read_key, verify, source_clock_ns
 
 ROOT = Path('/data/n16-cutin')
 OBSERVATION = Path('/dev/shm/n16-cutin-observations.json')
+HUD = Path('/dev/shm/n16-cutin-hud.json')
 CAPTURE = Path('/dev/shm/n16-cutin-capture.json')
 SERVICES = (
   'carState',
@@ -36,8 +37,23 @@ SERVICES = (
 )
 
 
+def braking_plan(application, now):
+  # This is the local application_value, never a request from the detector.
+  plan = application.get('selected_plan_ns')
+  source = application.get('sourceTimestampNs')
+  before, after = application.get('beforeAcceleration'), application.get('afterAcceleration')
+  command = application.get('commanded_acceleration')
+  if (application.get('applied') is True and application.get('long_active') is True
+      and application.get('controller_confirmed') is True
+      and type(plan) is int and type(source) is int and 0 < source <= plan <= now
+      and now - plan < AGE_NS and finite(before) and finite(after) and after < min(before, -0.01)
+      and finite(command) and command < -0.01):
+    return plan
+  return 0
+
+
 class Relay:
-  def __init__(self, key, clock_ns=source_clock_ns, target=OBSERVATION, control_path=None, parked=lambda: False):
+  def __init__(self, key, clock_ns=source_clock_ns, target=OBSERVATION, control_path=None, parked=lambda: False, hud_path=None):
     self.key, self.clock_ns, self.target = key, clock_ns, Path(target)
     self.session = secrets.token_hex(16)
     self.receipt = Receipt(self.session, clock_ns)
@@ -45,6 +61,10 @@ class Relay:
     self.snapshot_seq = 0
     self.lock = threading.Lock()
     self.application = {}
+    self.hud_path = hud_path
+    self.approach_ns = 0
+    self.braking_ns = 0
+    self.last_hud = None
     self.metrics = {}
     self.last_request = ''
     self.last_result = None
@@ -137,6 +157,24 @@ class Relay:
           packet = dict(packet, dual_camera=False)
       self.snapshot = packet
       self.metrics, self.application = metrics, application
+      if self.hud_path is None:
+        return
+      if packet and packet.get('n16_ready') is True and packet.get('preview_only') is False:
+        self.braking_ns = max(self.braking_ns, braking_plan(application, self.clock_ns()))
+      else:
+        self.approach_ns = self.braking_ns = 0
+      events = (self.approach_ns, self.braking_ns)
+    # Only the camera thread writes this file, outside the exchange lock.
+    # The UI ages the original event stamps even if this process stops.
+    if events != self.last_hud:
+      try:
+        if any(events):
+          atomic(self.hud_path, dumps({'approach': events[0], 'braking': events[1]}))
+        else:
+          self.hud_path.unlink(missing_ok=True)
+        self.last_hud = events
+      except (OSError, ValueError):
+        pass
 
   def exchange(self, raw, signature):
     arrived = self.clock_ns()
@@ -172,6 +210,14 @@ class Relay:
         except (OSError, ValueError, TypeError):
           self.settings_ack = {'id': setting.get('id'), 'ok': False, 'error': '콤마 연결과 최신 설정을 확인해 주세요.'}
       parked = bool(self.parked())
+      # An authenticated display hint names a previously issued wide frame.
+      # Do not consume the receipt or add anything to the planner's input.
+      hint = value.get('approach')
+      if not parked and isinstance(hint, dict) and value.get('session') == self.session:
+        stamp, frame = hint.get('source_ns'), hint.get('frame')
+        if (type(stamp) is int and type(frame) is int and self.approach_ns < stamp <= arrived
+            and arrived - stamp < AGE_NS and self.receipt.issued.get(stamp) == (frame, 'wide')):
+          self.approach_ns = stamp
       enabled = self.enabled()
       can_pair = peer and self.dual and enabled and not parked
       if not can_pair:
@@ -601,7 +647,8 @@ def main():
       raise ValueError('Preview requires a parked vehicle and a duration up to 60 seconds')
     atomic(Path('/dev/shm/n16-cutin-preview-until'), str(time.monotonic() + args.request_preview_seconds).encode())
     return
-  relay = Relay(read_key(ROOT / 'link.key'), control_path=ROOT / 'enabled', parked=lambda: params.get_bool('IsOffroad') and not params.get_bool('IsOnroad'))
+  relay = Relay(read_key(ROOT / 'link.key'), control_path=ROOT / 'enabled', hud_path=HUD,
+                parked=lambda: params.get_bool('IsOffroad') and not params.get_bool('IsOnroad'))
   stop = threading.Event()
   for signum in (signal.SIGINT, signal.SIGTERM):
     signal.signal(signum, lambda *_: stop.set())

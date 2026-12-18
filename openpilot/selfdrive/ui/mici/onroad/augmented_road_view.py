@@ -3,7 +3,7 @@ import numpy as np
 import pyray as rl
 from openpilot.cereal import messaging, car, log
 from msgq.visionipc import VisionStreamType
-from openpilot.selfdrive.ui import noo_badge
+from openpilot.selfdrive.ui import cutin_badge, noo_badge
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.render_diagnostics import RenderDiagnostics
 from openpilot.selfdrive.ui.overlay_state import OverlayState
@@ -287,6 +287,7 @@ class AugmentedRoadView(CameraView):
     _t = time.monotonic()
     self._hud_renderer.render(self._content_rect)
     self._vision_renderer.render(self._content_rect)
+    cutin_badge.draw(self._content_rect, cutin_badge.current(ui_state, alert=alert_to_render is not None), compact=True)
     hud_ms = (time.monotonic() - _t) * 1000.0
     if ui_state.started:
       _t = time.monotonic()

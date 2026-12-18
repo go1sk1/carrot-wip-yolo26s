@@ -874,6 +874,127 @@ class HttpTest(unittest.TestCase):
       self.assertFalse(thread.is_alive())
 
 
+class CommaHudTest(unittest.TestCase):
+  def setUp(self):
+    directory = tempfile.TemporaryDirectory()
+    self.addCleanup(directory.cleanup)
+    self.root = Path(directory.name)
+    self.hud = self.root / 'hud.json'
+    self.control = self.root / 'enabled'
+    self.control.write_bytes(b'0')
+    self.hint = self.root / 'approach.json'
+    self.now = 1_060_000_000
+    self.parked = False
+    self.relay = Relay(KEY, lambda: self.now, self.root / 'accepted', self.control, lambda: self.parked, self.hud)
+    self.camera = {'frame': 25, 'capture_ns': 1_000_000_000, 'capture_time': 1., 'width': 384, 'height': 240, 'jpeg': 'AA=='}
+    self.packet = {'sent': 1.05, 'cameras': {'wide': self.camera}, 'n16_ready': True, 'preview_only': False}
+    self.rx = Receiver(KEY, root=self.root, clock=lambda: self.now * 1e-9)
+    self.requests = []
+
+    def post(body):
+      self.requests.append(json.loads(body))
+      data, signature = self.relay.exchange(body, mac(KEY, body))
+      reply = NS(status=200, read=lambda _: data, getheader=lambda _: signature)
+      self.rx.connection = NS(getresponse=lambda: reply)
+
+    self.rx.post = post
+    self.relay.publish(self.packet, {}, {})
+    self.rx.exchange()
+
+  def test_tracks_cross_signed_link_even_with_deceleration_off(self):
+    for state in ('approach', 'entering', 'confirmed'):
+      with self.subTest(state=state):
+        self.camera['frame'] += 1
+        self.camera['capture_ns'] += 10_000_000
+        self.relay.publish(self.packet, {}, {})
+        self.rx.exchange()
+        sample = NS(camera='wide', frame=self.camera['frame'], source_ns=self.camera['capture_ns'])
+        tracks = [{'state': state, 'camera': 'road'}]
+        observe.publish_approach(self.hint, sample, {'tracks': tracks, 'wide_view': {'tracks': []}}, self.rx.session)
+        self.rx.exchange(False)
+        self.assertIsNone(self.requests[-1]['result'])
+        self.relay.publish(self.packet, {}, {})
+        self.assertEqual(json.loads(self.hud.read_bytes()), {'approach': sample.source_ns, 'braking': 0})
+        self.rx.exchange(False)
+        self.assertNotIn('approach', self.requests[-1])
+        self.assertFalse(self.relay.target.exists())
+        self.assertEqual(self.relay.receipt.previous, 0)
+
+  def test_unissued_stale_preview_parked_or_disconnected_hints_are_ignored(self):
+    def send(**updates):
+      hint = {'frame': 25, 'source_ns': 1_000_000_000}
+      req = {'request_id': f'{len(self.requests):032x}', 'session': self.rx.session, 'snapshot': False, 'approach': hint}
+      self.rx.post(dumps(dict(req, **updates)))
+      self.relay.publish(self.packet, {}, {})
+      self.assertFalse(self.hud.exists())
+
+    send(session='0'*32)
+    send(approach={'frame': 24, 'source_ns': 1_000_000_000})
+    send(approach={'frame': 25, 'source_ns': 1_000_000_001})
+    send(approach={'frame': 25, 'source_ns': True})
+    self.parked = True
+    send()
+    self.parked = False
+    self.hint.write_bytes(dumps({'session': self.rx.session, 'frame': 25, 'source_ns': 1_000_000_000}))
+    self.rx.discard_through_ns = self.now
+    self.rx.exchange(False)
+    self.assertNotIn('approach', self.requests[-1])
+    self.now = 1_200_000_000
+    send()
+    self.packet.update(preview_only=True, sent=1.19)
+    self.camera.update(frame=26, capture_ns=1_190_000_000)
+    self.relay.publish(self.packet, {}, {})
+    self.rx.exchange()
+    send(approach={'frame': 26, 'source_ns': 1_190_000_000})
+    self.assertEqual(self.relay.approach_ns, 0)
+
+  def test_display_hint_never_changes_same_frame_measurement_or_grants_braking(self):
+    self.control.write_bytes(b'1')
+    p = dict(result(), session=self.rx.session)
+    sample = NS(camera='wide', source_ns=p['source_ns'], frame=p['frame'])
+    observe.publish_approach(self.hint, sample, {'tracks': [], 'display': [{'estimated': True, 'cutin_state': 'confirmed'}]}, self.rx.session)
+    self.assertFalse(self.hint.exists())
+    observe.publish_approach(self.hint, sample, {'tracks': [{'state': 'confirmed'}]}, self.rx.session)
+    (self.root / 'outbound.json').write_bytes(dumps(p))
+    self.rx.exchange(False)
+    self.assertEqual(self.requests[-1]['result'], p)
+    expected = Receipt(self.rx.session, lambda: self.now)
+    expected.issue(25, p['source_ns'])
+    self.assertEqual(json.loads(self.relay.target.read_bytes()), expected.accept(p))
+    self.relay.publish(self.packet, {}, {})
+    self.assertEqual(json.loads(self.hud.read_bytes())['braking'], 0)
+    self.relay.publish(None, {}, {})
+    self.assertFalse(self.hud.exists())
+
+  def test_braking_requires_local_confirmed_negative_output_and_fresh_selected_plan(self):
+    value = {'applied': True, 'long_active': True, 'controller_confirmed': True, 'sourceTimestampNs': 1_000_000_000,
+             'selected_plan_ns': 1_040_000_000, 'beforeAcceleration': 0.2, 'afterAcceleration': -0.1, 'commanded_acceleration': -0.2}
+    for change in ({'applied': False}, {'long_active': False}, {'controller_confirmed': False}, {'sourceTimestampNs': 0},
+                   {'beforeAcceleration': -0.2}, {'afterAcceleration': 0.1}, {'commanded_acceleration': -0.01},
+                   {'commanded_acceleration': None}, {'selected_plan_ns': self.now + 1}):
+      self.relay.publish(self.packet, {}, dict(value, **change))
+      self.assertFalse(self.hud.exists())
+    self.now += 180_000_000
+    self.relay.publish(self.packet, {}, value)
+    self.assertFalse(self.hud.exists())
+    self.now -= 180_000_000
+    self.relay.publish(self.packet, {}, value)
+    self.now += 50_000_000
+    self.relay.publish(self.packet, {}, value)
+    self.assertEqual(json.loads(self.hud.read_bytes()), {'approach': 0, 'braking': 1_040_000_000})
+    self.relay.publish(dict(self.packet, n16_ready=False), {}, value)
+    self.assertFalse(self.hud.exists())
+
+  def test_hud_io_failure_does_not_break_publication(self):
+    self.relay.approach_ns = 1_000_000_000
+    with patch('tools.n16_cutin.comma.atomic', side_effect=OSError('full')):
+      self.relay.publish(self.packet, {}, {})
+    self.assertIs(self.relay.snapshot, self.packet)
+    self.assertFalse(self.hud.exists())
+    self.relay.publish(self.packet, {}, {})
+    self.assertTrue(self.hud.exists())
+
+
 class DisplayTest(unittest.TestCase):
   def test_strength_help_requires_a_connected_profile_aware_comma(self):
     link = {'connected': True, 'updated': time.monotonic()}
