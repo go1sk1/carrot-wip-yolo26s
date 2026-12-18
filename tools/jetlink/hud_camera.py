@@ -104,6 +104,7 @@ class PreviewPair:
 class CameraPublisher:
   def __init__(self, only_wide=False, *, dual=False, switchable=False):
     self.path = Path(f'/dev/shm/carrot-jetlink-cameras-{os.getpid()}.json')
+    self.road_tag = self.road_cache = None
     self.process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--publish', str(self.path),
                                     *(['--switchable'] if switchable else []),
                                     *(['--dual'] if dual else ['--wide'] if only_wide else [])],
@@ -118,6 +119,25 @@ class CameraPublisher:
     # Wide stays primary. In this mode a missing road image never holds it.
     self.process.stdin.write(bytes([ord('4') + int(wide_640) + 2 * int(smooth)]))
     self.process.stdin.flush()
+
+  def set_stream(self, *, dual, viewing, wide_640):
+    # Separate latest-image mailbox. In dual mode the very same JPEG is
+    # also offered to the unmodified strict camera pairing window.
+    code = ord('C' if dual else 'A' if viewing else '8')
+    self.process.stdin.write(bytes([code + int(wide_640)]))
+    self.process.stdin.flush()
+
+  @property
+  def latest_road(self):
+    path = self.path.with_suffix('.road')
+    try:
+      tag = path.stat().st_mtime_ns
+      if tag != self.road_tag:
+        self.road_cache = json.loads(path.read_bytes())
+        self.road_tag = tag
+      return self.road_cache
+    except (OSError, ValueError):
+      return None
 
   @property
   def latest(self):
@@ -144,7 +164,7 @@ class CameraPublisher:
     if switchable:
       os.set_blocking(0, False)
     pair = PreviewPair(independent=switchable) if dual else None
-    display = smooth = False
+    display = smooth = stream = False
     scheduler = DisplayScheduler(3 if detector else 7, enabled=True, include_little=detector)
     params = Params()
     clients = {name: VisionIpcClient('camerad', stream, conflate=True) for name, stream in (
@@ -158,17 +178,19 @@ class CameraPublisher:
         # change. Never wait for an instruction in the camera loop.
         command = sys.stdin.buffer.read1(4096)
         if command:
-          dual = command[-1:] in (b'1', b'3')
-          wide_640 = command[-1:] in (b'2', b'3', b'5', b'7')
-          smooth = command[-1:] in (b'6', b'7')
-          display = smooth or command[-1:] in (b'4', b'5')
-          pair = PreviewPair(independent=True) if dual else None
+          mode = command[-1:]
+          stream = mode in (b'8', b'9', b'A', b'B', b'C', b'D')
+          dual = mode in (b'1', b'3', b'C', b'D')
+          wide_640 = mode in (b'2', b'3', b'5', b'7', b'9', b'B', b'D')
+          smooth = mode in (b'6', b'7', b'A', b'B')
+          display = not stream and mode in (b'4', b'5', b'6', b'7')
+          pair = PreviewPair(independent=not stream) if dual else None
       scheduler.update(params.get_bool('IsOnroad'))
       result = {}
-      streams = ('wide', 'road') if display else clients.keys()
+      streams = ('wide', 'road') if display or (stream and not dual) else clients.keys()
       for name in streams:
         client = clients[name]
-        if switchable and name == 'road' and not dual and not display:
+        if switchable and name == 'road' and not dual and not display and not stream:
           continue
         if display and name == 'road' and ('wide' not in result or (not smooth and result['wide']['frame'] % 4)):
           continue
@@ -177,6 +199,8 @@ class CameraPublisher:
             continue
           frame = client.recv(timeout_ms=0)
           if frame is not None:
+            if stream and name == 'road' and not dual and not smooth and client.frame_id % 4:
+              continue  # Skip the copy, colour conversion and JPEG at the source.
             key = name
             if display and name == 'road' and (client.frame_id != result['wide']['frame'] or
                 abs(client.timestamp_eof - result['wide']['capture_ns']) > 8_000_000):
@@ -192,12 +216,24 @@ class CameraPublisher:
               result[key]['capture_ns'] = int(client.timestamp_eof)
         except Exception:
           continue  # Missing previews never affect inference or vehicle state.
+      road = result.get('road') if stream else None
+      if road and not dual:
+        result.pop('road')
       if pair:
         result = pair.push(result, time.monotonic())
       if result or not detector:
         temporary = path.with_suffix('.tmp')
         temporary.write_text(json.dumps({'updated': time.monotonic(), 'cameras': result}))
         os.replace(temporary, path)
+      if road:
+        # No wide frame, matching ID or pending-pair timeout is required.
+        # A display write must never prevent publication of a driving pair.
+        try:
+          temporary = path.with_suffix('.road-tmp')
+          temporary.write_text(json.dumps(road, separators=(',', ':')))
+          os.replace(temporary, path.with_suffix('.road'))
+        except OSError:
+          pass
       # Poll cheaply between wide frames. An empty poll cannot erase the last
       # capture; its original timestamp and the 300 ms reader bound stay intact.
       time.sleep(max(0, start + (.004 if dual else .01 if detector else .1) - time.monotonic()))
@@ -213,6 +249,8 @@ class CameraPublisher:
       self.process.stdin.close()
     self.path.unlink(missing_ok=True)
     self.path.with_suffix('.tmp').unlink(missing_ok=True)
+    self.path.with_suffix('.road').unlink(missing_ok=True)
+    self.path.with_suffix('.road-tmp').unlink(missing_ok=True)
 
 
 class RemoteRoadCamera:

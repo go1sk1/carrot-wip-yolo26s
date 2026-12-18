@@ -232,8 +232,8 @@ def road_boxes(road):
 
 def screen_result(observer, session):
   road = observer.get('road_display')
-  if (session and observer.get('state') in ('lane_unavailable', 'n16_recovery')
-      and isinstance(road, dict) and road.get('session') == session and fresh(road, .240)):
+  if (session and isinstance(road, dict) and road.get('session') == session and fresh(road, .240)
+      and (road.get('independent') is True or observer.get('state') in ('lane_unavailable', 'n16_recovery'))):
     return road
   return None
 
@@ -249,8 +249,54 @@ def screen_boxes(observer, video):
   delta = image['capture_ns'] - road['capture_ns']
   if not 0 <= lag <= 4 or not 0 <= delta < 240_000_000 or (lag == 0) != (delta == 0):
     return None
-  return {'frame': road['frame'], 'mode': 'vehicles', 'detections': road_boxes(road),
-          'age_ms': max(0., (video['received'] - road['received']) * 1000)}
+  result = {'frame': road['frame'], 'mode': 'vehicles', 'detections': road_boxes(road),
+            'age_ms': max(0., (video['received'] - road['received']) * 1000)}
+  if road.get('lanes_pixels'):
+    result.update(mode=road.get('mode', 'display'), lanes_pixels=road['lanes_pixels'], path_pixels=road.get('path_pixels', []))
+  return result
+
+
+class RoadFeed:
+  """Latest only. Never wait for the archived wide viewer's video event."""
+  def __init__(self):
+    self.video = {}
+    self.tag = None
+
+  def next_frame(self, after):
+    try:
+      tag = (RUNTIME / 'road-video.json').stat().st_mtime_ns
+    except OSError:
+      return None
+    if tag != self.tag:
+      self.video, self.tag = read('road-video.json'), tag
+    video = self.video
+    image = video.get('road_video')
+    session = video.get('session')
+    if not image or not session or not fresh(video, .300):
+      return None
+    cursor = session + ':' + str(image['capture_ns'])
+    if after == cursor:
+      return None
+    link = read('link.json')
+    if not (link.get('connected') and link.get('session') == session and link.get('road_stream') and fresh(link, .5)):
+      return None
+    frame = {'session': session, 'source_frame_id': image['frame'], 'road_video': image,
+             'road_display': screen_boxes(read('status.json'), video)}
+    return {'cursor': cursor, 'frame': frame, 'age_ms': (time.monotonic() - video['received']) * 1000}
+
+  async def get(self, request):
+    from aiohttp import web
+    if request.headers.get('X-N16-View') != 'pair' or request.headers.get('Sec-Fetch-Site') == 'cross-site':
+      raise web.HTTPForbidden()
+    after = request.query.get('after', '')
+    start = time.monotonic()
+    while time.monotonic() - start < .25:
+      value = self.next_frame(after)
+      if value:
+        value['wait_ms'] = (time.monotonic() - start) * 1000
+        return web.json_response(value, headers={'Cache-Control': 'no-store'})
+      await asyncio.sleep(.010)
+    return web.Response(status=204, headers={'Cache-Control': 'no-store'})
 
 
 def summary():
@@ -259,6 +305,8 @@ def summary():
   connected = link_live and link.get('connected') is True
   video_at = link.get('video_at')
   video_live = connected and type(video_at) in (float, int) and 0 <= time.monotonic() - video_at < 0.75
+  road_at = link.get('road_at')
+  road_live = connected and type(road_at) in (float, int) and 0 <= time.monotonic() - road_at < .35
   current = observer.get('current') if fresh(observer, 0.25) and observer.get('state') in ('observing', 'preview_observing') else None
   source = int(current.get('source_ns', 0)) if current else 0
   application = link.get('application', {}) if link_live else {}
@@ -341,6 +389,8 @@ def summary():
     'wide_640': engine_live and observer.get('wide_640') is True,
     'comma_connected': connected,
     'video_connected': video_live,
+    'road_stream': connected and link.get('road_stream') is True,
+    'road_connected': road_live,
     'video_frames': link.get('video_frames', 0) if connected else 0,
     'gear': gear,
     'speed_kph': speed,
@@ -362,7 +412,7 @@ def summary():
     'dual_active': bool(current and current.get('dual_active') and connected and link.get('dual_camera')),
     'dual_frames': observer.get('counts', {}).get('dual_frames', 0),
     'road_state': observer.get('road_state') if engine_live else None,
-    'road_display': bool(video_live and screen_result(observer, link.get('session'))),
+    'road_display': bool((road_live or video_live) and screen_result(observer, link.get('session'))),
     'road_display_frames': observer.get('counts', {}).get('road_display_frames', 0),
     'recent_events': [e for e in link.get('feedback', {}).get('events', []) if 0 <= time.monotonic() - e.get('at', -10) < 5] if link_live else [],
     'receipt': link.get('receipt', {}) if link_live else {},
@@ -703,6 +753,7 @@ def application():
     return web.FileResponse(own / ('status.' + request.match_info['suffix']), headers={'Cache-Control': 'no-store'})
 
   app.router.add_get('/api/n16-cutin/status', current)
+  app.router.add_get('/api/n16-cutin/road', RoadFeed().get)
   app.router.add_get('/n16-cutin/status.{suffix:css|js}', asset)
 
   async def refresher(app):

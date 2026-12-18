@@ -29,6 +29,86 @@ def image(index=20, ns=1_000_000_000):
 
 class OptionTest(unittest.TestCase):
   @unittest.skipUnless((Path(__file__).parents[1]/'jetlink/hud_camera.py').is_file(), 'Camera publisher is installed on the comma')
+  def test_capture_without_wide_uses_live_health_and_view_lease(self):
+    import sys
+    from . import comma
+    from tools.jetlink import hud_camera as hud
+    with tempfile.TemporaryDirectory() as folder:
+      relay = Relay(b'a'*32, target=Path(folder)/'test')
+      relay.road_stream = relay.smooth = relay.dual_capable = True
+      modes, packets = [], []
+      camera = NS(latest={}, process=NS(poll=lambda:None), close=lambda:None,
+                  set_stream=lambda **kw:modes.append('dual' if kw['dual'] else 'live' if kw['viewing'] else 'low'),
+                  set_dual=lambda enabled, **kw:modes.append('wide'))
+      class Subscriber(dict):
+        seen = dict.fromkeys(comma.SERVICES,False)
+        valid = alive = updated = {'modelV2':True}
+        logMonoTime = {}
+        def update(self, timeout):
+          i = len(packets)
+          relay.display_until = 100 if i in (1,2) else 0
+          relay.dual_camera = i == 4
+          self['modelV2'] = NS(frameAge=0, frameDropPerc=0., modelExecutionTime=.045 if i in (2,3) else .039)
+      modules = {'openpilot.cereal':NS(log=None, messaging=NS(SubMaster=lambda *a,**kw:Subscriber())),
+                 'openpilot.common.params':NS(Params=lambda:NS(get_bool=lambda name:name=='IsOnroad'))}
+      def publish(packet, *args):
+        packets.append((packet, relay.road_source is camera))
+      with (patch.dict(sys.modules, modules), patch.object(hud, 'CameraPublisher', return_value=camera),
+            patch.object(comma, 'source_clock_ns', return_value=50), patch.object(comma, 'n16_active', return_value=True),
+            patch.object(comma, 'performance'), patch.object(comma, 'application_value'),
+            patch.object(relay, 'publish', side_effect=publish), patch('tools.n16_cutin.checkpoint.pinned', return_value=None)):
+        comma.capture_loop(relay, NS(is_set=lambda:len(packets)>=6))
+      self.assertEqual(modes, ['low','live','low','wide','dual','low'])
+      self.assertEqual([active for _, active in packets], [True,True,True,False,True,True])
+      self.assertTrue(all(p['road_stream'] and not p['cameras'] for p,_ in packets))
+      self.assertEqual([p['road_view'] for p,_ in packets], [False,True,False,False,False,False])
+      self.assertEqual([p['dual_camera'] for p,_ in packets], [False]*4+[True,False])
+      self.assertIsNone(relay.road_source)
+
+  @unittest.skipUnless((Path(__file__).parents[1]/'jetlink/hud_camera.py').is_file(), 'Camera publisher is installed on the comma')
+  def test_real_camera_worker_polls_road_without_wide_or_duplicate_encodes(self):
+    import sys
+    from tools.jetlink import hud_camera as hud
+    class Done(BaseException):
+      pass
+    seen = []
+    class Client:
+      def __init__(self, name, stream, conflate):
+        self.road = stream == 'road'
+        self.frame_id = 0
+      def is_connected(self):
+        return True
+      def recv(self, timeout_ms):
+        if not self.road:
+          return None
+        self.frame_id += 1
+        if self.frame_id == 21:
+          raise Done
+        self.timestamp_eof = 1_000_000_000 + self.frame_id * 50_000_000
+        return NS(width=1928, height=1208, index=self.frame_id)
+    ipc = NS(VisionIpcClient=Client, VisionStreamType=NS(VISION_STREAM_ROAD='road', VISION_STREAM_WIDE_ROAD='wide'))
+    modules = {'msgq.visionipc':ipc,
+               'openpilot.common.display_scheduling':NS(DisplayScheduler=lambda *a, **kw:NS(update=lambda _:None)),
+               'openpilot.common.params':NS(Params=lambda:NS(get_bool=lambda _:True))}
+    for mode, step in ((b'8',4), (b'A',1), (b'C',1)):
+      with tempfile.TemporaryDirectory() as folder:
+        camera = object.__new__(hud.CameraPublisher)
+        camera.path = Path(folder)/'test.json'
+        camera.road_tag = camera.road_cache = None
+        commands = iter([mode] + [b'']*21)
+        seen.clear()
+        with (patch.dict(sys.modules, modules), patch.object(hud.sys,'stdin',NS(buffer=NS(read1=lambda _:next(commands)))),
+              patch.object(hud.os,'set_blocking'), patch.object(hud.os,'getppid',return_value=2),
+              patch.object(hud.ctypes,'CDLL'), patch.object(hud.time,'sleep'),
+              patch.object(hud,'preview_nv12',side_effect=lambda f,s:seen.append(f.index)),
+              patch.object(hud,'jpeg_preview',return_value=b'road')):
+          with self.assertRaises(Done):
+            hud.CameraPublisher.run(camera.path, switchable=True)
+        self.assertEqual(seen, list(range(step,21,step)))
+        self.assertEqual(camera.latest_road['frame'],20)
+        self.assertFalse(camera.path.exists())
+
+  @unittest.skipUnless((Path(__file__).parents[1]/'jetlink/hud_camera.py').is_file(), 'Camera publisher is installed on the comma')
   def test_screen_can_recover_late_road_without_extending_pair_window(self):
     from tools.jetlink.hud_camera import PreviewPair
     q = PreviewPair(independent=True)

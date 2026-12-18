@@ -22,6 +22,8 @@
 #screen #screenDetails #screenDetail { text-wrap:wrap; overflow-wrap:anywhere }
 #screen #empty, #screen #holdNotice { grid-column:2/-1; grid-row:1/-1; pointer-events:none }
 #screen.detailsHidden #empty, #screen.detailsHidden #holdNotice { grid-column:1/-1 }
+/* A stalled wide camera must not cover a working road camera. */
+#screen #roadPane:has(#roadCanvas:not([hidden])) ~ :is(#empty,#holdNotice) { grid-column-end:-2 }
 #screen #holdNotice { top:50%; bottom:auto; transform:translate(-50%,-50%) }
 #screen #empty {
   place-self:center;
@@ -189,6 +191,7 @@
   }
   #viewerShell #screen.detailsHidden { grid-template-columns:minmax(0,1fr) }
   #screen #screenDetails { grid-row:1/-1 }
+  #screen #roadPane:has(#roadCanvas:not([hidden])) ~ :is(#empty,#holdNotice) { grid-column-end:-1; grid-row-end:2 }
 }
 
 #trackPanel #dualCameraOption {border-block:1px solid #345260;margin:10px 0;padding:10px 0}

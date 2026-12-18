@@ -38,6 +38,12 @@ def independent_road(wide, road):
 def detector_packet(packet):
   """Discard extra display JPEGs before writing the inference mailbox."""
   cameras = packet.get('cameras') or {}
+  if packet.get('road_stream') is True:
+    # Keep the strict dual image exactly as supplied by the relay. A screen
+    # frame can only be read through display_road, never cameras.road.
+    if packet.get('dual_camera') is not True and 'road' in cameras:
+      return dict(packet, cameras={k: v for k, v in cameras.items() if k != 'road'})
+    return packet
   if 'road_preview' in cameras:
     # A late picture cannot appear as cameras.road, even at an inference
     # boundary. Only the isolated lane-free viewer can read display_road.
@@ -99,6 +105,10 @@ class Receiver:
     self.video_frames = 0
     self.road_at = None
     self.last_road_ns = 0
+    self.road_stream = False
+    self.latest_road = None
+    self.offered_ns = 0
+    self.offered_frame = 0
     self.road_stats = Counter()
     self.view_check = self.view_until = 0.
     self.wide_640 = False
@@ -117,6 +127,41 @@ class Receiver:
         self.wide_640 = False
     return self.wide_640
 
+  def accept_road(self, road, now_ns, arrival):
+    if not isinstance(road, dict):
+      return False
+    stamp = road.get('capture_ns')
+    if (type(stamp) is not int or not self.last_road_ns < stamp <= now_ns or now_ns - stamp >= 200_000_000
+        or type(road.get('frame')) is not int or not 0 < road['frame'] < 2**32 or not camera_size(road, 'road')
+        or not isinstance(road.get('jpeg'), str) or not 0 < len(road['jpeg']) <= 27308):
+      self.road_stats['invalid_or_repeat'] += 1
+      return False
+    self.latest_road = road
+    self.record_road(stamp, arrival)
+    self.road_stats['stream'] += 1
+    return True
+
+  def record_road(self, stamp, arrival):
+    if self.road_at is not None:
+      gap = (arrival - self.road_at) * 1000
+      self.road_stats['max_gap_ms'] = max(self.road_stats['max_gap_ms'], round(gap, 1))
+      if gap >= 350:
+        self.road_stats['gaps_350ms'] += 1
+    self.road_stats['frames'] += 1
+    self.road_at, self.last_road_ns = arrival, stamp
+
+  def observer_input(self, packet):
+    sample = detector_packet(packet)
+    road = self.latest_road
+    if (packet.get('road_stream') is True and road and self.last_road_ns > max(self.offered_ns, packet.get('road_floor', 0))
+        and not (sample.get('cameras') or {}).get('road')
+        and (not self.offered_frame or road['frame'] >= self.offered_frame + 4 or road['frame'] < self.offered_frame)
+        and 0 <= packet['sent'] - self.last_road_ns * 1e-9 < .150):
+      self.offered_ns = self.last_road_ns
+      self.offered_frame = road['frame']
+      return dict(sample, display_road=road)
+    return sample
+
   def publish_video(self, packet, now_ns, arrival):
     # One writer on the private receiver. The detector can be parked, waiting
     # on a model or stopped. A camera never authorizes an observation.
@@ -133,7 +178,9 @@ class Receiver:
     road = cameras.get('road_preview') if separate else cameras.get('road')
     active = packet.get('road_view') is True
     paused = packet.get('view_paused') is True
-    if not active and not paused:
+    if packet.get('road_stream') is True:
+      pass  # Published from its own cursor, including when wide is absent.
+    elif not active and not paused:
       self.road_at = None
     elif packet.get('road_omitted') is True:
       self.road_stats['oversize'] += 1
@@ -154,16 +201,9 @@ class Receiver:
       return  # A display write must not break the existing authenticated input stream.
     self.last_video_ns = capture
     if 'road_video' in video:
-      if self.road_at is not None:
-        gap = (arrival - self.road_at) * 1000
-        self.road_stats['max_gap_ms'] = max(self.road_stats['max_gap_ms'], round(gap, 1))
-        if gap >= 350:
-          self.road_stats['gaps_350ms'] += 1
-      self.road_stats['frames'] += 1
+      self.record_road(road['capture_ns'], arrival)
       if separate:
         self.road_stats['drained' if paused else 'independent'] += 1
-      self.road_at = arrival
-      self.last_road_ns = road['capture_ns']
     self.video_at = arrival
     self.video_frames += 1
 
@@ -253,7 +293,8 @@ class Receiver:
       pass
     request = {'request_id': request_id, 'result': result, 'snapshot': want_snapshot, 'settings': setting,
                'session': self.session, 'snapshot_since': self.snapshot_seq, 'dual_capable': True, 'pair_entry': True,
-               'wide_640': self.high_resolution(started), 'road_view': started < self.view_until, 'road_video': True}
+               'wide_640': self.high_resolution(started), 'road_view': started < self.view_until, 'road_video': True,
+               'road_stream': True, 'road_after': self.last_road_ns}
     approach = self.new_approach()
     body = dumps(dict(request, approach=approach)) if approach else dumps(request)
     if approach and len(body) > MAX_RESULT:
@@ -290,8 +331,13 @@ class Receiver:
       self.video_frames = 0
       self.road_at = None
       self.last_road_ns = 0
+      self.road_stream = False
+      self.latest_road = None
+      self.offered_ns = 0
+      self.offered_frame = 0
       self.road_stats.clear()
       try:
+        self.root.joinpath('road-video.json').unlink(missing_ok=True)
         self.root.joinpath('video.json').unlink(missing_ok=True)
       except OSError:
         pass
@@ -306,10 +352,16 @@ class Receiver:
     self.last_comma_ns = value['now_ns']
     self.feedback.observe(value.get('application', {}), arrival)
     packet = value.get('snapshot')
+    if want_snapshot:
+      self.road_stream = value.get('road_stream') is True or (packet or {}).get('road_stream') is True
+    new_road = False
+    if self.road_stream and want_snapshot:
+      road = (packet or {}).get('cameras', {}).get('road') or value.get('road_frame')
+      new_road = self.accept_road(road, value['now_ns'], arrival)
     if packet:
       packet['cutin_link'] = {'session': self.session, 'received': arrival, 'now_ns': value['now_ns'],
                               'roundtrip_ms': (arrival - started) * 1000, 'strength': value.get('strength', 0)}
-      atomic(self.root / 'input.packet', HEADER.pack(arrival) + dumps(detector_packet(packet)))
+      atomic(self.root / 'input.packet', HEADER.pack(arrival) + dumps(self.observer_input(packet)))
       previous_video = self.video_frames
       self.publish_video(packet, value['now_ns'], arrival)
       if want_snapshot and same_session and not self.failures and self.video_frames > previous_video:
@@ -321,6 +373,14 @@ class Receiver:
       self.root.joinpath('input.packet').unlink(missing_ok=True)
       self.state = 'camera_waiting'
       self.snapshot_seq = value.get('snapshot_seq')
+    if new_road:
+      # Preserve the original clock even on a road-only poll. No writes to
+      # input.packet, no fake wide frame and no control receipt for video.
+      try:
+        atomic(self.root / 'road-video.json', dumps({'session': self.session, 'received': arrival,
+                                                    'road_video': {k: road[k] for k in ('frame', 'capture_ns', 'jpeg')}}))
+      except OSError:
+        self.road_stats['write_failed'] += 1
     hardware = value.get('hardware', {})
     sampled = hardware.get('sampled_ns') if isinstance(hardware, dict) else None
     if type(sampled) is int and 0 <= value['now_ns'] - sampled < 7_000_000_000:
@@ -339,6 +399,8 @@ class Receiver:
       'video_frames': self.video_frames,
       'video_at': self.video_at,
       'road_video': dict(self.road_stats),
+      'road_at': self.road_at,
+      'road_stream': self.road_stream,
       'reconnects': self.reconnects,
       'hardware': hardware,
       'application': value.get('application', {}),

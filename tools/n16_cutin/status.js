@@ -166,7 +166,7 @@
     }
   }
   window.n16ClearRoad=clearRoad;
-  window.n16ClearRoadMarks=()=>{waiting=null;clearMarks()};
+  window.n16ClearRoadMarks=()=>{if(!roadEnabled){waiting=null;clearMarks()}};
   window.n16RepaintRoad=paintRoad;
   window.n16Road=(f,age)=>{
     const r=f.road_view;
@@ -181,6 +181,7 @@
   };
   window.n16RoadVideo=async(f,age)=>{
     if(!road||!layer||!f.session||document.hidden)return;
+    if(roadEnabled&&!f.road_video)return;
     if(f.session!==roadSession){
       const first=!roadSession&&waiting?.session===f.session?waiting:null;
       clearRoad();roadSession=f.session;waiting=first;
@@ -207,14 +208,42 @@
     clearTimeout(clearTimer);
     clearTimer=setTimeout(()=>holdRoad(frameAt+roadBlankMs),Math.max(0,expires-performance.now()));
     const marks=f.road_display;
-    if(marks?.mode==='vehicles'&&marks.frame<=r.frame&&marks.age_ms>=0){
+    if(marks&&['vehicles','display','dual'].includes(marks.mode)&&marks.frame<=r.frame&&marks.age_ms>=0){
       window.n16Road({session:f.session,source_frame_id:marks.frame,road_view:marks},
                      performance.now()-frameAt+marks.age_ms);
     }
     paintRoad();
   };
   clearRoad();
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)clearRoad()});
+  // One outstanding read with a road-only cursor. Wide decodes, overlays and
+  // frame numbers cannot block this loop. Never queue old video for playback.
+  let roadFetch=null, roadCursor='', roadEnabled=false;
+  async function readRoad(){
+    if(!roadEnabled||document.hidden||roadFetch||!road)return;
+    const controller=roadFetch=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),1100), start=performance.now();
+    let retry=0;
+    try{
+      const reply=await fetch('/api/n16-cutin/road?after='+encodeURIComponent(roadCursor),
+        {cache:'no-store',headers:{'X-N16-View':'pair'},signal:controller.signal});
+      if(!reply.ok)throw Error('road');
+      if(reply.status===204)return;
+      const data=await reply.json();
+      if(controller.signal.aborted||!roadEnabled||document.hidden)return;
+      roadCursor=data.cursor;
+      const transfer=Math.max(0,performance.now()-start-data.wait_ms);
+      await window.n16RoadVideo(data.frame,data.age_ms+transfer);
+    }catch{retry=180}
+    finally{
+      clearTimeout(timer);
+      if(roadFetch===controller)roadFetch=null;
+      if(roadEnabled&&!document.hidden)setTimeout(readRoad,retry);
+    }
+  }
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden){roadFetch?.abort();roadCursor='';clearRoad()}
+    else readRoad();
+  });
   let restore, booking, saving=false, armedAt=0, feedback='';
   const rollbackButton=document.getElementById('rollbackUpdate');
   const pairInfo=document.getElementById('pairInfo');
@@ -492,6 +521,9 @@
     decorate();
   }
   function render(value) {
+    roadEnabled=value.road_stream===true;
+    if(roadEnabled)readRoad();
+    else if(roadFetch)roadFetch.abort();
     disks = {hardware:value.jetson_disk, commaHardware:value.hardware};
     decorateHardware();
     decorateControls(value);
@@ -521,9 +553,10 @@
     if (value.gear) parts.push(value.gear + '단' + (number(value.speed_kph) ? ' ' + value.speed_kph.toFixed(1) + ' km/h' : ''));
     if (value.comma_connected) {
       const fallback = value.road_state === 'road_fault' ? '광각 수신 · 일반 감지 오류' : '광각 수신 · 일반 감지 대기';
-      const mode = value.road_display ? '일반 차량 인식 · 표시 전용' :
-        value.dual_active ? '광각 + 일반 감지 중' : value.dual_camera ? fallback : '광각 감지 · 일반 화면 전용';
-      parts.push(value.video_connected ? mode : '광각 영상 대기');
+      const mode = value.dual_active ? '광각 + 일반 감지 중' : value.road_display ? '일반 차량 인식 · 표시 전용' :
+        value.dual_camera ? fallback : '광각 감지 · 일반 화면 전용';
+      if(value.video_connected)parts.push(mode);
+      else parts.push(value.road_connected ? (value.road_display?'일반 차량 인식 · 광각 대기':'일반 수신 · 광각 대기') : '광각 영상 대기');
     }
     if (value.phase === 'running' || entering.length) {
       if (number(fps)) parts.push(fps.toFixed(1)+'회/초');

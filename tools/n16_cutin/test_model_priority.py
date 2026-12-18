@@ -1,4 +1,5 @@
 """Replay timing faults without driving publishers, actuators or a GPU."""
+from concurrent.futures import Future
 import json
 from pathlib import Path
 import tempfile
@@ -90,6 +91,72 @@ class RoadDisplayTest(unittest.TestCase):
       self.assertIsNone(self.step(i))
     self.assertEqual(self.calls, [4])
     self.assertEqual(self.step(25, independent=True)['frame'], 25)
+
+  def test_viewer_closed_wide_absent_and_road_id_unrelated(self):
+    for i in range(1, 81):
+      state = 'no_wide_preview' if i % 3 == 0 else 'n16_recovery'
+      if not i % 4:
+        result = self.step(i, state=state, road_view=False, dual_camera=False, road_stream=True, independent=True)
+        self.assertEqual(result['frame'], i)
+      else:
+        self.step(i, state=state, road_view=False, dual_camera=False, road_stream=True, cameras={})
+    self.assertEqual(self.calls, list(range(4, 81, 4)))
+
+  def test_background_only_submits_on_idle_worker_and_never_enters_fusion(self):
+    worker = DualCamera(None, None, clock=lambda: self.now)
+    results = []
+    for i in range(1, 41):
+      self.now = 10. + i * .05
+      stamp = i * 50_000_000
+      values = events(i)
+      values['roadCameraState'] = dict(frameId=i+400, timestampEof=stamp)
+      road = dict(frame=i+400, width=384, height=240, capture_ns=stamp, capture_time=stamp * 1e-9, jpeg='YQ==')
+      data = dict(n16_ready=True, preview_only=False, road_view=False, dual_camera=False, road_stream=True,
+                  sent=stamp * 1e-9 + .043, mono=dict(modelV2=stamp+40_000_000),
+                  cutin_link=dict(session='usb', now_ns=stamp+42_000_000, roundtrip_ms=2.),
+                  cameras={'wide':dict(road, frame=i)}, display_road=road)
+      self.assertIsNone(worker.begin(data, self.now, NS(model_ms=39.), values))
+      future = Future()
+      future.set_result([NS(x1=.2, y1=.1, x2=.6, y2=.4, score=.91, cls=2)])
+      with patch.object(worker, 'submit_display', return_value=future) as submit:
+        # A valid dual detection already in progress takes precedence.
+        work = self.screen.begin(values, data, self.now, worker, object() if i <= 20 else None)
+        if i <= 20:
+          submit.assert_not_called()
+        result = self.screen.finish(work, self.now, values)
+        if result:
+          results.append(result['frame'])
+          self.assertFalse({'measurements', 'entries', 'tracks', 'plan', 'pair_entry'} & result.keys())
+          self.assertFalse(worker.has_road_contact)
+    self.assertEqual(results, [421,425,429,433,437])
+
+  def test_no_optional_work_after_late_decode_or_on_unsafe_n16(self):
+    worker = DualCamera(None, None, clock=lambda: self.now)
+    worker.peer = self.fail
+    with patch('tools.n16_cutin.dual.decode_jpeg', return_value=object()):
+      with self.assertRaisesRegex(Hold, 'late_input'):
+        worker._detect(b'jpeg', self.now)
+    for i in range(1, 41):
+      self.assertIsNone(self.step(i, state='no_wide_preview', road_stream=True, road_view=False, ms=45.))
+    self.assertFalse(self.calls)
+
+  def test_offroad_screen_does_not_grant_a_driving_sample(self):
+    stamp = 980_000_000
+    road = dict(frame=300, width=384, height=240, capture_ns=stamp, jpeg='YQ==')
+    packet = dict(preview_only=True, n16_ready=False, road_stream=True, road_view=True, sent=1.,
+                  display_road=road, cutin_link=dict(session='test'))
+    future = Future()
+    future.set_result([])
+    worker = DualCamera(None, None, clock=lambda: self.now)
+    with patch.object(worker, 'submit_display', return_value=future) as submit:
+      for changes in (dict(preview_only=False), dict(n16_ready=True), dict(road_view=False), dict(sent=2.)):
+        self.assertIsNone(self.screen.preview(dict(packet, **changes), self.now, worker, None))
+      submit.assert_not_called()
+      work = self.screen.preview(packet, self.now, worker, None)
+      self.assertEqual(self.screen.finish(work, self.now, None)['frame'], 300)
+      self.assertIsNone(self.screen.preview(packet, self.now, worker, None))
+      submit.assert_called_once()
+    self.assertFalse(worker.has_road_contact)
 
   def test_display_result_is_not_an_observation_or_a_control_event(self):
     with tempfile.TemporaryDirectory() as folder:
@@ -199,3 +266,22 @@ class PriorityTest(unittest.TestCase):
           patch.object(observe, 'Events', return_value=events(8, 56)):
         with self.assertRaisesRegex(Hold, 'n16_timing'):
           pacer.slot()
+
+  def test_recovery_without_lane_arrays_requires_healthy_timing(self):
+    with tempfile.TemporaryDirectory() as folder:
+      path = Path(folder) / 'input.packet'
+      path.touch()
+      values = events(17)
+      def get(key):
+        if key == 'modelV2':
+          raise Hold('lane_unavailable')
+        return values[key]
+      model = values.pop('modelV2')
+      with patch.object(observe, 'wait_for_packet'), patch.object(observe, 'resources'), \
+          patch('tools.n16_cutin.bootstrap.prewarm_allowed', return_value=True), \
+          patch.object(observe, 'read_packet', return_value=(observe.time.monotonic(), {'n16_ready': True})), \
+          patch.object(observe, 'Events', return_value=NS(cache=values, timing_only=model, get=get)):
+        observe.RecoveryPacer(path, object()).slot()
+        model['frameAge'] = 1
+        with self.assertRaisesRegex(Hold, 'n16_timing'):
+          observe.RecoveryPacer(path, object()).slot()

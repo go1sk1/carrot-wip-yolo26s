@@ -79,3 +79,52 @@ test('a gap can hold the last road image, never stale marks or another session',
   assert.deepEqual(await state(),[true,false,false]);
   assert.deepEqual(errors,[]);
 });
+
+test('the road-only cursor advances without wide video or a wide WebSocket', async t => {
+  const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  t.after(() => browser.close());
+  const page = await browser.newPage({offline:true});
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.setContent(`
+    <button id="trackArm"></button><button id="trackStop"></button>
+    <input id="trackAutomatic">
+    <div id="roadPane"><canvas id="roadCanvas" hidden></canvas>
+    <canvas id="roadOverlay" hidden></canvas><span id="overlayAge"></span></div>`);
+  await page.evaluate(() => {
+    window.reads=[];
+    window.fetch=(url,options)=>{
+      if(url==='/api/n16-cutin/status')return Promise.resolve(Response.json({road_stream:true,road_connected:true}));
+      if(!url.startsWith('/api/n16-cutin/road?'))return new Promise(()=>{});
+      window.reads.push([decodeURIComponent(url.split('after=')[1]),options.headers['X-N16-View']]);
+      const start=performance.now();
+      return new Promise(resolve=>{
+        window.sendRoad=(id,color)=>{
+          const c=document.createElement('canvas');
+          c.width=384;c.height=240;
+          const ctx=c.getContext('2d');
+          ctx.fillStyle=color;ctx.fillRect(0,0,384,240);
+          const jpeg=c.toDataURL('image/jpeg').split(',')[1];
+          resolve(Response.json({cursor:'s:'+id,age_ms:0,wait_ms:performance.now()-start,frame:{
+            session:'s',source_frame_id:id,road_video:{frame:id,jpeg},
+            road_display:{frame:id,mode:'vehicles',age_ms:0,detections:[]}
+          }}));
+        };
+      });
+    };
+  });
+  await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
+  const ready=n=>page.waitForFunction(n=>reads.length===n,n,{polling:5,timeout:3000});
+  await ready(1);
+  await page.evaluate(()=>sendRoad(701,'red'));
+  await ready(2);
+  assert.equal(await page.evaluate(()=>roadCanvas.getContext('2d').getImageData(1,1,1,1).data[0]>235),true);
+  await page.evaluate(()=>sendRoad(717,'blue'));
+  await ready(3);
+  assert.deepEqual(await page.evaluate(async()=>{
+    await window.n16RoadVideo({session:'late-wide',source_frame_id:1},0);
+    window.n16ClearRoadMarks();
+    return [reads,roadCanvas.hidden,roadOverlay.hidden,roadCanvas.getContext('2d').getImageData(1,1,1,1).data[2]>235];
+  }),[[['','pair'],['s:701','pair'],['s:717','pair']],false,false,true]);
+  assert.deepEqual(errors,[]);
+});

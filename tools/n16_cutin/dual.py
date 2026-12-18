@@ -54,16 +54,31 @@ class DualCamera:
       self.peer = None
     self.clear()
 
-  def _detect(self, jpeg):
+  def _detect(self, jpeg, launch=None):
     if self.peer is None:
       from .detector import Detector
       self.peer = Detector(self.primary.model.new_context(), self.primary.size)
-    return self.peer(decode_jpeg(jpeg))
+    image = decode_jpeg(jpeg)
+    if launch is not None and self.clock() >= launch:
+      raise Hold('late_input')
+    return self.peer(image)
 
   def _skip(self, reason):
     self.reason = reason
     self.clear()
     return None
+
+  def submit_display(self, jpeg, launch):
+    """One job on the existing low-priority road worker, without a fusion Job."""
+    if self.fault or (self.pending is not None and not self.pending.done()):
+      return None
+    if self.pending is not None and isinstance(self.pending.exception(), (RuntimeError, MemoryError)):
+      self.fault = True
+      return None
+    if self.pool is None:
+      self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='road')
+    self.pending = self.pool.submit(self._detect, jpeg, launch)
+    return self.pending
 
   def begin(self, data, received, wide=None, events=None):
     session = data.get('cutin_link', {}).get('session')
@@ -72,6 +87,9 @@ class DualCamera:
       self.session = session
       self.clear()
     displaying = data.get('road_view') is True
+    if data.get('road_stream') is True and data.get('dual_camera') is not True:
+      # Independent JPEGs never enter this sample reader or either tracker.
+      return self._skip('independent')
     display_only = displaying and data.get('dual_camera') is not True
     if display_only:
       # Display alone must never start or advance the secondary entry tracker.
@@ -129,7 +147,8 @@ class DualCamera:
                and data.get('preview_only') is False and sample.motion.active and sample.motion.healthy
                and not sample.motion.override and not sample.ego_change
                and sample.motion.gear in ('drive', 'low', 'sport', 'eco'))
-      return Job(self.pending, start, sample, transform, received, grant, display_only, frame if displaying else None)
+      return Job(self.pending, start, sample, transform, received, grant, display_only,
+                 frame if displaying or data.get('road_stream') is True else None)
     except (ValueError, KeyError, TypeError, ArithmeticError):
       return self._skip('road_input')
     except (RuntimeError, MemoryError):

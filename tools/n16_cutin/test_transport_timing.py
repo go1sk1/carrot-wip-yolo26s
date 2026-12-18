@@ -3,11 +3,160 @@
 import json
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest  # noqa: TID251
+from unittest.mock import patch  # noqa: TID251
 
+from .comma import Relay
 from .transport import Receiver, camera_poll_delay
-from .wire import N16, SCHEMA, dumps, mac
+from .wire import N16, SCHEMA, dumps, mac, atomic
+
+
+class TestRoadStream(unittest.TestCase):
+  def setUp(self):
+    tmp = tempfile.TemporaryDirectory()
+    self.addCleanup(tmp.cleanup)
+    self.root = Path(tmp.name)
+    self.now = 2_000_000_000
+    self.key = b'r' * 32
+    self.tx = Relay(self.key, lambda: self.now, self.root / 'measurements')
+    self.tx.road_source = SimpleNamespace(latest_road=None)
+    self.rx = Receiver(self.key, root=self.root)
+    self.rx.session = self.tx.session
+    self.rx.post = self.respond
+    self.replies = []
+
+  def respond(self, body):
+    raw, signature = self.tx.exchange(body, mac(self.key, body))
+    self.replies.append(json.loads(raw))
+    response = SimpleNamespace(status=200, read=lambda _: raw, getheader=lambda _: signature)
+    self.rx.connection = SimpleNamespace(getresponse=lambda: response, close=lambda: None)
+
+  def image(self, i, lag=40_000_000):
+    stamp = self.now - lag
+    return dict(frame=i, capture_ns=stamp, capture_time=stamp * 1e-9, width=384, height=240, jpeg='YQ==')
+
+  def publish(self, cameras, dual=False):
+    self.tx.dual_camera = dual
+    self.tx.publish(dict(sent=self.now * 1e-9, version=1, n16_ready=True, preview_only=False, cameras=cameras,
+                         dual_camera=dual, road_stream=True, road_view=False), {}, {})
+
+  def test_signed_road_only_and_stalled_wide_keep_distinct_clocks(self):
+    from . import viewer
+    feed = viewer.RoadFeed()
+    cursor = ''
+    with patch.object(viewer, 'RUNTIME', self.root):
+      for i in range(1, 21):
+        self.now += 50_000_000
+        self.tx.road_source.latest_road = self.image(300+i)
+        if i == 5:
+          self.publish({'wide': self.image(17)})
+        self.rx.exchange()
+        self.assertTrue(self.rx.road_stream)
+        item = feed.next_frame(cursor)
+        self.assertEqual(item['frame']['source_frame_id'], 300+i)
+        cursor = item['cursor']
+        self.assertIsNone(feed.next_frame(cursor))
+        if i < 5:
+          self.assertFalse((self.root/'input.packet').exists())
+          self.assertFalse((self.root/'video.json').exists())
+      self.assertEqual(self.rx.video_frames, 1)
+      self.assertEqual(self.rx.road_stats['frames'], 20)
+      self.assertFalse(self.tx.receipt.pairs)
+      self.assertFalse((self.root/'measurements').exists())
+      self.assertEqual(self.tx.display_until, 0)
+      self.rx.exchange()
+      self.assertNotIn('road_frame', self.replies[-1])
+      self.assertEqual(self.rx.road_stats['frames'], 20)
+      atomic(self.root/'link.json', dumps(dict(updated=time.monotonic(), connected=True, session='new', road_stream=True)))
+      self.assertIsNone(feed.next_frame(''))
+
+  def test_no_view_no_wide_road_input_cannot_create_a_pair(self):
+    from .transport import HEADER
+    self.tx.road_source.latest_road = self.image(90)
+    self.rx.exchange()
+    self.publish({})
+    self.rx.exchange()
+    packet = json.loads((self.root/'input.packet').read_bytes()[HEADER.size:])
+    self.assertEqual(packet['display_road']['frame'], 90)
+    self.assertFalse(packet['road_view'])
+    self.assertFalse(packet['cameras'])
+    self.assertFalse(self.tx.receipt.issued)
+    self.assertFalse(self.tx.receipt.pairs)
+    self.publish({'wide': self.image(998)})
+    self.rx.exchange()
+    packet = json.loads((self.root/'input.packet').read_bytes()[HEADER.size:])
+    self.assertNotIn('display_road', packet)
+    self.assertNotIn('road', packet['cameras'])
+
+  def test_strict_pair_reuses_one_image_and_budget_protects_primary(self):
+    cam = self.image(11)
+    self.tx.road_source.latest_road = cam
+    self.publish({'wide': cam, 'road': cam}, dual=True)
+    self.rx.exchange()
+    reply = self.replies[-1]
+    self.assertNotIn('road_frame', reply)
+    self.assertTrue(reply['snapshot']['pair_entry'])
+    self.assertEqual(len(self.tx.receipt.pairs), 1)
+    self.assertEqual(self.rx.road_stats['frames'], 1)
+    self.now += 50_000_000
+    self.tx.road_source.latest_road = dict(self.image(78), jpeg='A'*9000)
+    self.publish({'wide': self.image(12)}, dual=True)
+    with patch('tools.n16_cutin.comma.MAX_SNAPSHOT', 4500):
+      self.rx.exchange()
+    reply = self.replies[-1]
+    self.assertNotIn('road_frame', reply)
+    self.assertEqual(set(reply['snapshot']['cameras']), {'wide'})
+    self.assertFalse(reply['snapshot'].get('pair_entry'))
+
+  def test_switch_drops_old_images_but_allows_new_timing_without_wide(self):
+    from .transport import HEADER
+    retired = self.image(40)
+    self.tx.road_source.latest_road = retired
+    self.rx.exchange()
+    self.tx.camera_floor = self.now
+    for i in (1, 2):
+      self.now += 50_000_000
+      if i == 2:
+        self.tx.road_source.latest_road = self.image(108)
+      self.tx.publish(dict(sent=self.now * 1e-9, version=1, n16_ready=True, preview_only=False, road_stream=True,
+                           mono=dict(modelV2=self.now-1_000_000), cameras=dict(wide=retired, road=retired)), {}, {})
+      self.rx.exchange()
+      packet = json.loads((self.root/'input.packet').read_bytes()[HEADER.size:])
+      self.assertFalse(packet['cameras'])
+      self.assertEqual(packet.get('display_road',{}).get('frame'), None if i == 1 else 108)
+      self.assertFalse(self.tx.receipt.issued)
+      self.assertFalse(self.tx.receipt.pairs)
+
+  def test_live_video_full_rate_but_no_backlog_for_observer(self):
+    from .transport import HEADER
+    samples = []
+    for i in range(1, 21):
+      self.now += 50_000_000
+      self.tx.road_source.latest_road = self.image(i)
+      self.publish({})
+      self.rx.exchange()
+      sample = json.loads((self.root/'input.packet').read_bytes()[HEADER.size:])
+      if 'display_road' in sample:
+        samples.append(sample['display_road']['frame'])
+    self.assertEqual(samples, [1,5,9,13,17])
+    self.assertEqual(self.rx.road_stats['frames'], 20)
+
+  def test_road_cannot_replay_stale_corrupt_or_pre_switch_images(self):
+    for lag in (-1, 200_000_000):
+      self.tx.road_source.latest_road = self.image(3, lag)
+      self.rx.exchange()
+      self.assertNotIn('road_frame', self.replies[-1])
+    self.tx.camera_floor = self.now - 39_000_000
+    self.tx.road_source.latest_road = self.image(4)
+    self.rx.exchange()
+    self.assertNotIn('road_frame', self.replies[-1])
+    for change in (dict(width=640), dict(jpeg='x'*27309), dict(frame=-2)):
+      self.tx.road_source.latest_road = dict(self.image(8, 10_000_000), **change)
+      self.rx.exchange()
+    self.assertFalse((self.root/'road-video.json').exists())
+    self.assertEqual(self.rx.road_stats['frames'], 0)
 
 
 class TestCameraPollTiming(unittest.TestCase):

@@ -77,6 +77,8 @@ class Relay:
     self.wide_640 = False
     self.display_until = 0
     self.smooth = False
+    self.road_stream = False
+    self.road_source = None
     self.checkpoint_id = None
     self.dual_camera = False
     if self.control_path is not None:
@@ -150,7 +152,12 @@ class Relay:
       if packet and self.camera_floor:
         cameras = packet.get('cameras', {})
         if cameras.get('wide', {}).get('capture_ns', 0) <= self.camera_floor:
-          packet = None
+          # A switch retires both images, not new N16 timing. Without this
+          # clock the road-only observer would wait forever for wide.
+          if packet.get('road_stream') is True and packet.get('mono', {}).get('modelV2', 0) > self.camera_floor:
+            packet = dict(packet, cameras={}, dual_camera=self.dual)
+          else:
+            packet = None
         elif ('road_preview' in cameras and cameras['road_preview'].get('capture_ns', 0) > self.camera_floor
               and (packet.get('road_view') or packet.get('view_paused'))):
           packet = dict(packet, cameras={'wide': cameras['wide'], 'road_preview': cameras['road_preview']}, dual_camera=self.dual)
@@ -158,6 +165,8 @@ class Relay:
           packet = dict(packet, cameras={'wide': cameras['wide']}, dual_camera=self.dual)
         elif not self.dual:
           packet = dict(packet, dual_camera=False)
+        if packet and packet.get('road_stream') is True:
+          packet = dict(packet, road_floor=self.camera_floor)
       self.snapshot = packet
       self.metrics, self.application = metrics, application
       if self.hud_path is None:
@@ -204,6 +213,7 @@ class Relay:
       self.wide_640 = value.get('wide_640') is True and value.get('session') == self.session
       peer = self.dual_capable and value.get('pair_entry') is True and value.get('session') == self.session
       self.smooth = peer and value.get('road_video') is True
+      self.road_stream = self.smooth and value.get('road_stream') is True
       if peer and value.get('road_view') is True:
         self.display_until = arrived + 1_500_000_000
       setting = value.get('settings')
@@ -316,7 +326,26 @@ class Relay:
         'application': application,
         'receipt': dict(self.last_receipt, age_ms=(now - self.last_receipt['checked_ns']) * 1e-6) if self.last_receipt else {},
       }
+      # Independent cursor on the existing authenticated poll. Never issue a
+      # measurement receipt for this field or wake the observer for video.
+      source = self.road_source
+      if self.road_stream and poll and source is not None:
+        reply['road_stream'] = True
+        after = value.get('road_after', 0)
+        paired_road = (packet or {}).get('cameras', {}).get('road')
+        if not paired_road and type(after) is int and after >= 0:
+          road = source.latest_road
+          if (isinstance(road, dict) and type(road.get('capture_ns')) is int
+              and max(after, self.camera_floor) < road['capture_ns'] <= now
+              and now - road['capture_ns'] < AGE_NS):
+            reply['road_frame'] = road
       body = dumps(reply)
+      if len(body) > MAX_SNAPSHOT and 'road_frame' in reply:
+        reply.pop('road_frame')
+        body = dumps(reply)
+      if len(body) > MAX_SNAPSHOT and 'road_stream' in reply:
+        reply.pop('road_stream')
+        body = dumps(reply)
       if len(body) > MAX_SNAPSHOT and packet and (packet.get('dual_camera') is True or packet.get('road_view') is True
                                                   or packet.get('view_paused') is True):
         # Secondary video must never displace a valid primary in a large snapshot.
@@ -501,35 +530,55 @@ def capture_loop(relay, stop):
         # A screen request is never a pair_entry grant. Keep the actual
         # dual setting and the planner's eligibility checks independent.
         viewing = source_clock_ns() < relay.display_until
+        n16 = not preview_only and n16_active(start)
+        stream = relay.road_stream and (n16 or viewing or requested)
         display = viewing
         video = viewing and relay.smooth
-        if display and onroad and not requested:
+        healthy = False
+        if (display or stream) and onroad and not requested:
           model = sm['modelV2']
           healthy = (sm.valid['modelV2'] and sm.alive['modelV2'] and model.frameAge == 0 and
                      0 < model.modelExecutionTime < .050 and model.frameDropPerc < 1.)
           video = video and healthy
-          display = healthy and model.modelExecutionTime < .045
+          healthy = healthy and model.modelExecutionTime < .045
+          display = viewing and healthy
         mode = 'dual' if requested else ('smooth' if relay.smooth else 'display') if display else 'wide'
+        if stream:
+          # No viewer lease is needed for the one-in-four road sample.
+          # Under pressure reduce visible video first and pause background
+          # encoding. A real dual-camera request keeps its original cadence.
+          if requested:
+            mode = 'stream_dual'
+          elif display:
+            mode = 'stream_live'
+          elif viewing or healthy:
+            mode = 'stream_low'
         if camera is None:
           camera = CameraPublisher(only_wide=not requested, dual=requested, switchable=True)
           camera_dual = 'dual' if requested else 'wide'
           wide_640 = False
         if mode != camera_dual or wide_640 != relay.wide_640:
           wide_640 = relay.wide_640
-          if mode in ('display', 'smooth'):
+          if mode.startswith('stream_'):
+            camera.set_stream(dual=requested, viewing=mode == 'stream_live', wide_640=wide_640)
+          elif mode in ('display', 'smooth'):
             camera.set_display(wide_640=wide_640, smooth=mode == 'smooth')
           else:
             camera.set_dual(requested, wide_640=wide_640)
           camera_dual = mode
+        relay.road_source = camera if mode.startswith('stream_') else None
         # Polling modelV2 every 5 ms must not reread and parse both JPEGs
         # between model completions. Keep the same model-paced publication.
-        n16 = not preview_only and n16_active(start)
         if n16 and onroad and not sm.updated['modelV2']:
           continue
-        frames = screen_cameras(camera.latest, requested, display, video)
+        frames = screen_cameras(camera.latest, requested, display, video and not stream)
+        if stream and not requested and 'road' in frames:
+          frames = {k: v for k, v in frames.items() if k == 'wide'}
         wide = frames.get('wide', {})
         if wide and wide.get('width') != (640 if wide_640 else 384):
-          continue
+          if not stream:
+            continue
+          frames, wide = {}, {}
         frame_tag = (wide.get('frame'), wide.get('capture_ns'))
         if n16 and onroad:
           fresh = True
@@ -563,12 +612,14 @@ def capture_loop(relay, stop):
           'cameras': frames,
           'dual_camera': requested,
           'road_view': display,
+          'road_stream': stream,
           'view_paused': viewing and not display,
           'n16_ready': n16,
           'preview_only': preview_only,
         }
         relay.publish(packet, performance(sm), application_value(sm))
       else:
+        relay.road_source = None
         if camera:
           camera.close()
           camera = None
@@ -578,6 +629,7 @@ def capture_loop(relay, stop):
         relay.target.unlink(missing_ok=True)
         stop.wait(max(0.01, start + 0.05 - time.monotonic()))
   finally:
+    relay.road_source = None
     if camera:
       camera.close()
     relay.target.unlink(missing_ok=True)

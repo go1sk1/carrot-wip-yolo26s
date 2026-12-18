@@ -52,6 +52,7 @@ class Bridge:
       'n16': {'connected': link.get('connected') is True, 'receiver': link.get('state'),
               'packets': link.get('received'), 'reconnects': link.get('reconnects'),
               'road_video': link.get('road_video', {}),
+              'road_stream': link.get('road_stream') is True,
               'engine_ready': 0 <= age < 2 and status.get('engine_ready') is True,
               'observer': status.get('state') if 0 <= age < 2 else 'stopped',
               'counts': status.get('counts', {}) if 0 <= age < 2 else {}},
