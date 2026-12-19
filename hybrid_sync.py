@@ -16,7 +16,8 @@ BASE = 'c05440c4f45ce72fc77c1cca6fdf06f3070c8807'
 RESET = '45a8547219c265be372a825dfa6bdec00aedd4ba'
 
 # Trusted reference, independent of both moving branch tips. Never import candidate code.
-RESTORED = '319d14636d4e418b6d4d61f5b2557f0c1a15f83b'
+# Preserves the 319d1463 ATC and vturn code and adds the reviewed web/USB HUD helper.
+RESTORED = '0d0f568a3b97f3c26b7a39619af06369e56c36c3'
 REGISTRY = 'openpilot/common/params_keys.h'
 SETTINGS = 'openpilot/selfdrive/carrot_settings.json'
 DESIRE = 'openpilot/selfdrive/controls/lib/desire_helper.py'
@@ -170,12 +171,17 @@ def plan(repo, source, target, base_sha=BASE, reset_sha=RESET):
         ours = changes(repo, base, target)
         theirs = changes(repo, base, source)
         overlap = set(ours) & set(theirs)
-        conflicts = [k for k in overlap if ours[k] != theirs[k]]
+        conflicts = sorted(k for k in overlap if ours[k] != theirs[k])
         if conflicts:
-            protected = [path for path in PROTECTED if path.encode() in conflicts]
-            if protected:
-                raise ProtectionError('ATC/vturn protection: review upstream overlap in ' + ', '.join(protected))
-            raise ValueError('A customized file changed upstream. Review before merging.')
+            # Include every affected area even when a protected HUD file also changed.
+            # Quote untrusted paths so a filename cannot add a runner command or a new line.
+            protected = any(path.encode() in conflicts for path in PROTECTED)
+            reason = 'ATC/vturn protection' if protected else 'Hybrid protection'
+            paths = [json.dumps(k.decode('utf-8', 'surrogateescape')) for k in conflicts[:50]]
+            if len(conflicts) > len(paths):
+                paths.append(f'... and {len(conflicts) - len(paths)} more')
+            raise ProtectionError(f'{reason}: review {len(conflicts)} overlapping file(s) '
+                                  f'({target[:12]} vs {source[:12]}): ' + ', '.join(paths))
         result = oid(git(repo, 'merge-tree', '--write-tree', target, source))
         if changes(repo, base, result) != {**theirs, **ours}:
             raise ValueError('Unexpected additions, removals or file modes')
@@ -229,7 +235,7 @@ def main():
         except ProtectionError as exc:
             if 'GITHUB_STEP_SUMMARY' in os.environ:
                 with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as out:
-                    out.write(f'## Hybrid publication blocked\n\n{exc}\n')
+                    out.write(f'## Hybrid publication blocked\n\n    {exc}\n')
             raise SystemExit(str(exc)) from None
         print('ATC and vturn checks passed for both HUDs and ATC profiles against ' + RESTORED)
         data = json.dumps(report, separators=(',', ':'))

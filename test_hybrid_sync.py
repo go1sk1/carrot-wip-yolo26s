@@ -53,9 +53,9 @@ class Integration(unittest.TestCase):
             if data is None:
                 continue
             blob = self.g('hash-object', '-w', '--stdin', data=data.encode())
-            lines.append(f'100644 blob {blob}\t{path}\n')
+            lines.append(f'100644 blob {blob}\t{path}\0')
         self.g('read-tree', '--empty')
-        self.g('update-index', '--index-info', data=''.join(lines).encode())
+        self.g('update-index', '-z', '--index-info', data=''.join(lines).encode())
         tree = self.g('write-tree')
         return self.g('commit-tree', tree, *[a for rev in parents for a in ('-p', rev)], '-m', 'fixture')
 
@@ -85,8 +85,39 @@ class Integration(unittest.TestCase):
     def test_shared_file_held(self):
         target = self.commit({'a': 'local'}, self.anchor)
         source = self.commit({'a': 'different'}, self.src)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(h.ProtectionError, 'Hybrid protection.*"a"'):
             self.check(source, target)
+
+    def test_overlap_report_includes_jetlink_and_protected_files(self):
+        path = 'jetlink/daemon.py'
+        unusual = 'file\n::warning::fake'
+        source = self.commit({path: 'new', unusual: 'upstream', h.LABELS: 'changed'}, self.src)
+        target = self.commit({path: 'custom', unusual: 'hybrid', h.LABELS: self.features[h.LABELS] + '# local\n'}, self.anchor)
+        with self.assertRaisesRegex(h.ProtectionError, 'ATC/vturn protection') as error:
+            self.check(source, target)
+        message = str(error.exception)
+        for part in (path, h.LABELS, json.dumps(unusual), source[:12], target[:12]):
+            self.assertIn(part, message)
+        self.assertNotIn('\n', message)
+
+    def test_reviewed_hud_addition_preserves_both_sides_on_the_next_sync(self):
+        original = self.features[h.LABELS]
+        helper = 'def maneuver_presentation(source): return source\n'
+        source = self.commit({h.LABELS: helper, 'jetlink': 'upstream'}, self.src)
+        merged_files = {h.LABELS: original + helper, 'jetlink': 'merged', 'observer': 'usb'}
+        reviewed = self.commit(merged_files, self.anchor, source)
+        with self.assertRaises(h.ProtectionError):
+            self.check(source, reviewed)
+        with patch.object(h, 'RESTORED', reviewed):
+            self.assertEqual(self.check(source, reviewed)['state'], 'unchanged')
+            future = self.commit({h.LABELS: helper, 'jetlink': 'upstream', 'new': 'update'}, source)
+            result = self.check(future, reviewed)
+            self.assertEqual(result['state'], 'candidate')
+            for path, contents in {**merged_files, 'new': 'update'}.items():
+                self.assertEqual(self.g('show', result['tree'] + ':' + path), contents.strip())
+            for broken in (helper, original, original + helper.replace('return source', 'return None')):
+                with self.subTest(broken=broken), self.assertRaises(h.ProtectionError):
+                    self.check(source, self.commit({h.LABELS: broken}, reviewed))
 
     def test_upstream_missing_features_does_not_remove_hybrid_restoration(self):
         # A reviewed restoration on top of the mirror. No new upstream commit contains the fix.
