@@ -103,7 +103,7 @@ def _display_name(sha256, checkpoint_path):
   # Only the human-readable badge is stable. Never cache readiness, model
   # selection, signature checks or any state from the live connection.
   if sha256 == px.MODEL_SHA:
-    return 'Springbock + Parallax V3'
+    return 'Springbock + Parallax Personal v3.9'
   from openpilot.common.big_model_catalog import available, model_spec
   for key, entry in available().items():
     if sha256 == model_spec(key)['sha256']:

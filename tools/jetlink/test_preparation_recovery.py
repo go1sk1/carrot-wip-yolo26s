@@ -104,3 +104,36 @@ def test_preparation_grace_never_authorizes_work_or_survives_detach(monkeypatch,
   assert m.run({}, {}, {}, False) == 'local'
   assert closed == [True] and not m.preparation and not m.connection and not m.active
   assert m.run({}, {}, {}, False) == 'local'
+
+
+@pytest.mark.parametrize('paired,state,expected', [
+  (True, 'waiting', False), (True, 'unavailable', False), (True, 'blocked', False),
+  (True, 'connecting', True), (True, 'loading', True), (False, 'waiting', True),
+])
+def test_parked_cache_does_not_bypass_paired_handshake(monkeypatch, tmp_path, paired, state, expected):
+  m, closed = adapter(monkeypatch, tmp_path)
+  m.warp_cache_enabled = True
+  m.paired_observer = paired
+  worker, m.preparation = m.preparation, None
+  starts = []
+  monkeypatch.setattr(model, 'WarpPreparation', lambda *a, **kw: starts.append(kw) or worker)
+  monkeypatch.setenv('JETLINK_WARP_EARLY', '1')
+  monkeypatch.setattr(model, 'state', lambda: {'state': state})
+
+  class Parked(dict):
+    recv_time = {}
+    valid = alive = dict.fromkeys(['carState', 'selfdriveState', 'carControl'], True)
+
+  sm = Parked(carState=NS(gearShifter='park', standstill=True, vEgo=0.),
+              carControl=NS(enabled=False, latActive=False, longActive=False),
+              selfdriveState=NS(enabled=False, active=False))
+  m.update(sm, NS())
+  assert m.run({}, {}, {}, False) == 'local'
+  assert bool(starts) is expected and m.prewarming is (not paired)
+  assert m.warp is m.connection is m.client is None
+  if paired and expected:
+    m.next_status = 0
+    monkeypatch.setattr(model, 'state', lambda: {'state': 'waiting'})
+    m.update(sm, NS())
+    assert m.run({}, {}, {}, False) == 'local'
+    assert closed == [True] and m.preparation is None and len(starts) == 1

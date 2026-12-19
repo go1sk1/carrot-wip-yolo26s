@@ -359,7 +359,7 @@ def test_parallax_join_keeps_motion_separate_from_n16_shared_fields(monkeypatch,
   monkeypatch.setenv('JETLINK_CPU_OVERLAP', str(int(overlap)))
   data = json.loads((catalog.DIRECTORY / 'parallax.json').read_text())
   spec = contracts.validate_model_spec(contracts.ModelSpec.from_dict(data))
-  assert contracts.model_name(spec) == 'Springbock + Parallax V3'
+  assert contracts.model_name(spec) == 'Springbock + Parallax Personal v3.9'
   m = joining_model(monkeypatch)
   m.warp, bufs, transforms = fake_warp(monkeypatch, [])
   observed = []

@@ -336,12 +336,14 @@ def test_parallax_motion_and_compact_response(monkeypatch, compressed):
   packed = np.zeros(spec.wire_packed_nelem, np.float32)
   client._lz4 = compressed and client._lz4
   outputs['outputs'][0, :px.PREFIX] = .125
+  packed[8:10] = [0., 1.]
   for i in range(32):
     packed[-px.MOTION:] = px.motion(2, 13., .001, False, True, i, 20_000_000_000 + i * 50_000_000)
     result = client.infer(image, packed, i, reset=(i in (0, 31)), want_state=True)
     assert result.shape == (2070,) and (result[:px.PREFIX] == .125).all()
     assert client.last_state == {'temperature': 42}
     assert (client.last_request_bytes < spec.infer_req_nbytes) == client._lz4
+    assert loaded.policy.runner.context.rhd
     assert result[px.PREFIX] == (2 if i == 30 else 0)
   session._parallax_negotiated = False
   with pytest.raises(LinkError, match='BAD_SHAPE'):
@@ -352,20 +354,21 @@ def test_parallax_motion_and_compact_response(monkeypatch, compressed):
     client.infer(image, packed, 33)
 
 
-@pytest.mark.parametrize('capable', [False, True])
-def test_parallax_daemon_capability_and_jetson_identity(monkeypatch, capable):
+@pytest.mark.parametrize('capability', [None, 'carrot_parallax_v1', 'carrot_parallax_v39'])
+def test_parallax_daemon_capability_and_jetson_identity(monkeypatch, capability):
   from openpilot.common import big_model_catalog as catalog
   from jetlink import parallax_wire as px
 
   hello = {'spec': json.loads((catalog.DIRECTORY / 'parallax.json').read_text()),
            'peer': {'carrot_host': 'jetson', 'backend': 'trt'}, C.IPC_CAPABILITY: C.descriptor()}
-  if capable:
-    hello[px.CAPABILITY] = px.SPEC_SHA
+  # The older policy uses the same ONNX and spec hash. It must not join v3.9.
+  if capability:
+    hello[capability] = px.SPEC_SHA
   sock = NS(settimeout=lambda *a: None, connect=lambda *a: None, close=lambda: None)
   monkeypatch.setattr(link.socket, 'AF_UNIX', 1, raising=False)
   monkeypatch.setattr(link.socket, 'socket', lambda *a: sock)
   monkeypatch.setattr(link, 'receive', lambda *a: json.dumps(hello).encode())
-  if not capable:
+  if capability != 'carrot_parallax_v39':
     with pytest.raises(ValueError, match='Parallax support'):
       link.Client()
     return

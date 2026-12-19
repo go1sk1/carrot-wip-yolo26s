@@ -1,4 +1,7 @@
-"""Parallax V3 both. Personal V3 data, seed 43, 250 ms steering-wheel target, lane-change-only inputs."""
+"""Parallax Personal v3.9. The v3.8.1 recipe with more manual drives in the personal fine-tune (roundabouts, tight turns,
+highway). Wide fleet 20h head, seed 43, 250 ms wheel target, curvature output for low speed, lane-change-only inputs,
+traffic-side input. The motion-token plan in the training rows is Big's plan of the same frame, as the car feeds it. A plan
+branch trained on the head's detached last latent predicts the driver's path for the UI."""
 from functools import lru_cache
 import hashlib
 import io
@@ -7,12 +10,13 @@ from pathlib import Path
 import numpy as np
 
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
-SHA256 = "1bbeab6cc6f97ea9d150ecf917aaee9209701ca0a80a15edc1ef62ceb26751e8"
-SIGNATURE = "c930f74c591f9714784950247b9efe047f36e9ff31ab46c0403fbb18349eb804"
+SHA256 = "5dd532e086f768729ef13bec64e483c72a3287d0cc63330abe5b1b43bfea7ea7"
+SIGNATURE = "8f285332a4fcce5e9e910ea1dc740033ec5bd7042dea9394522c755192f639ae"
 SEEDS = (43,)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
-SHAPES = ((4, 40), (4,), (4, 4), (64,), (32, 512), (6, 72), (6,), (8, 128, 36), (8,))
+SHAPES = ((4, 40), (4,), (4, 5), (64,), (32, 512), (6, 72), (6,), (8, 128, 36), (8,))
+PLAN_CHANNELS = ("x", "y", "speed", "accel", "heading")
 
 
 @lru_cache(maxsize=1)
@@ -77,6 +81,8 @@ class Head:
     self.params = p = {k: v[idx] if k != "scale" and v.ndim and v.shape[0] == len(SEEDS) else v for k, v in p.items()}
     self.linear = {k[:-7]: (v.transpose(0, 2, 1), p.get(k[:-7]+".bias")) for k, v in p.items()
                    if k.endswith(".weight") and v.ndim == 3}
+    self.has_plan = "plan_head.1" in self.linear
+    self.plan = None
 
   def _fc(self, name, x):
     w, b = self.linear[name]
@@ -140,12 +146,31 @@ class Head:
       features, out = self._decode(root + .15 * fc("mix.1", view), signal)
     if not np.isfinite(out).all():
       raise ValueError("Nonfinite Parallax forecast")
+    if self.has_plan:
+      self.plan = fc("plan_head.3", _silu(fc("plan_head.1", self._norm("plan_head.0", features))))[:, 0].mean(axis=0)
     return out[:, 0]
 
   def predict(self, x, valid, sig, summary, grid, older, available, cells, history):
-    """Return float32 [m/s², °/s, m/s², m, m/s, °].
+    """Return float32 [m/s², °/s, 2 x °/m, m, m/s, °].
 
-    Yaw is the wheel-equivalent rate at 250 ms. Other near targets cover 0.5 s, far targets 2 s."""
+    Yaw is the wheel-equivalent rate at 250 ms and column 2 the curvature of the same wheel target. Other near targets cover
+    0.5 s, far targets 2 s."""
     values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
-    raw = self._raw(*values)
-    return (raw[0] if self.n == 1 else raw.mean(axis=0)) * self.scale
+    self.plan = None
+    return self._raw(*values).mean(axis=0) * self.scale
+
+  def path(self, speed):
+    """The last predict() call's plan of the driver's path, or None without plan weights.
+
+    Returns float32 [horizons, 6]: time (s), then x forward (m), y right (m), speed (m/s), accel (m/s²), heading right (°)
+    of the rear axle, in the car frame at the input time. speed is the measured speed given to the context."""
+    if self.plan is None:
+      return None
+    p = self.params
+    horizons = p["plan_horizons"]
+    out = (self.plan * p["plan_std"] + p["plan_mean"]).reshape(len(horizons), len(PLAN_CHANNELS))
+    out[:, 0] += speed * horizons
+    out[:, 2] += speed
+    if not np.isfinite(out).all():
+      raise ValueError("Nonfinite Parallax plan")
+    return np.column_stack((horizons, out)).astype(np.float32)

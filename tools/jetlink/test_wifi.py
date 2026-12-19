@@ -258,3 +258,18 @@ def test_server_accepts_provisioning_without_engine(tmp_path, monkeypatch):
   # Replaying an earlier USB sequence cannot overwrite the current owner.
   session.handle(SimpleNamespace(msg_type=protocol.MESSAGE, seq=1, payload=memoryview(json.dumps(config('b')).encode())))
   assert protocol.read_packet()[1]['owner'] == 'a' * 64
+
+
+@pytest.mark.parametrize('host,bulk,matching,observer,wait', [
+  ('jetson', True, True, True, False),
+  ('jetson', True, False, True, True),
+  ('jetson', False, True, False, False),
+  ('mac', True, True, False, True),
+])
+def test_usb_observer_is_independent_of_network_wait(monkeypatch, host, bulk, matching, observer, wait):
+  from openpilot.selfdrive.modeld.jetlink import daemon, startup
+  release = {'source_commit': 'a' * 40, 'signature': 'example'}
+  monkeypatch.setattr(startup, 'selected_release', lambda *a, **kw: release)
+  monkeypatch.setattr(daemon, 'WifiPublisher', lambda *, usb_n16: usb_n16)
+  peer = {'carrot_host': host, 'carrot_source_commit': 'a' * 40 if matching else 'b' * 40}
+  assert daemon.provisioning(peer, bulk_usb=bulk) == (observer, wait)
