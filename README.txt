@@ -1,6 +1,15 @@
-# 캐롯젯슨뷰어 0.1.19
+# 캐롯젯슨뷰어 0.1.20
 
-[안드로이드 앱 설치](CarrotJetsonViewer-0.1.19.apk) · [소스와 시험](JetsonViewer-0.1.19-source.zip)
+[안드로이드 앱 설치](CarrotJetsonViewer-0.1.20.apk) · [소스와 시험](JetsonViewer-0.1.20-source.zip)
+
+## 당근웹 열기와 복귀
+
+휴대폰을 콤마와 같은 Wi-Fi 또는 핫스팟에 연결하고, 정차한 상태에서 **설정 · 업데이트 → 당근웹 자동 검색 · 열기**를 누르세요. 콤마가 여러 대면 사용할 기기를 선택하세요. 당근웹이 앱 안에서 열립니다.
+
+- 왼쪽 위의 **◀ 젯슨뷰어** 또는 안드로이드 뒤로가기로 당근웹을 닫습니다. 당근웹에서 다른 탭으로 이동하거나 스크롤해도 복귀 버튼은 제자리에 있습니다. 키보드나 확인창이 열려 있으면 뒤로가기로 먼저 닫을 수 있습니다.
+- 원래 젯슨뷰어 설정과 스크롤 위치가 유지됩니다. 주행 화면은 **영상으로**를 누르세요. 젯슨 연결이 끊기거나 앱 자체가 종료되면 다시 연결해야 할 수 있습니다.
+- 당근웹을 불러오지 못하면 **다시 연결**을 누르거나 **◀ 젯슨뷰어**로 돌아가 새로 검색하세요. 이 창에서는 검색된 콤마의 당근웹 주소만 열립니다.
+- 안드로이드 앱만 업데이트하면 됩니다. 이 기능을 위해 젯슨과 콤마를 업데이트하거나 재부팅할 필요는 없습니다.
 
 ## 휴대폰에서 앱만 업데이트하기
 
@@ -32,16 +41,18 @@ project 폴더 옆에 tools 폴더를 만들고 apktool_3.0.3.jar와 json-202505
 
 APK의 서명·패키지·버전을 확인한 뒤 Python cryptography로 두 배포 채널의 공통 channel.json을 생성합니다. installPolicy가 android-only-v1인 본문에 releaseSignature를 발급합니다. 구형 재부팅 요청용 parkSignature는 발급하지 않습니다.
 
-    python project/sign_channel.py build/ipscan/CarrotJetsonViewer-0.1.19.apk 0.1.19 20 channel.json --key <publisher.pem>
+    python project/sign_channel.py build/ipscan/CarrotJetsonViewer-0.1.20.apk 0.1.20 21 channel.json --key <publisher.pem>
 
-시험은 전용 Android 15 에뮬레이터 ViewerPark019를 포트 5634에서 사용합니다. 젯슨 2026.12.14.48의 wifi_view.html을 project 폴더 옆에 둡니다. 0.1.18과 계측용 tests.apk를 설치하고 BootInstrumentation의 seed 단계로 시험용 주소를 저장합니다. 기존 앱 위에 새 APK를 설치해 주소와 설정이 유지되는지 확인합니다.
+전용 Android 15 에뮬레이터 CarrotWeb020을 포트 5656에서 실행합니다. 젯슨 화면 2026.12.16.16의 tools/sidevision/wifi_view.html을 project 폴더 옆에 둡니다. 0.1.19와 build/boot-tests/tests.apk를 설치하고 BootInstrumentation의 seed 단계로 시험용 주소를 저장합니다. 기존 앱 위에 새 APK와 build/version-tests/tests.apk를 설치합니다. 당근웹 시험은 PC 루프백의 8787과 7000 포트에 모의 서버를 열며 에뮬레이터의 자동 검색과 화면 터치로 확인합니다.
 
-    py -3.14 -B project/tests/test_viewer_header.py 960x1920 1920x960
-    py -3.14 -B project/tests/test_update_recovery.py
+    py -3.14 -B project/tests/test_carrot_window.py
+    py -3.14 -B project/tests/test_viewer_header.py 960x1920
 
-독립 설치 시험은 fixture 폴더에 project와 tools를 복사한 뒤 복사본 patch_base.py의 출력 버전과 코드를 0.1.20과 21로 바꿔 같은 키로 빌드합니다. 시험용 채널은 일회용 키로 서명하며 배포하지 않습니다.
+구형 설정 업데이트 복구 시험은 wifi_view.html을 젯슨 화면 2026.12.14.48의 파일로 교체하고 project/tests/test_update_recovery.py를 실행합니다.
 
-    python project/sign_channel.py fixture/build/ipscan/CarrotJetsonViewer-0.1.19.apk 0.1.20 21 fixture/android-only.json --fixture
+독립 설치 시험은 fixture 폴더에 project와 tools를 복사한 뒤 복사본 patch_base.py의 출력 버전과 코드를 0.1.21과 22로 바꿔 같은 키로 빌드합니다. 시험용 채널은 일회용 키로 서명하며 배포하지 않습니다.
+
+    python project/sign_channel.py fixture/build/ipscan/CarrotJetsonViewer-0.1.20.apk 0.1.21 22 fixture/android-only.json --fixture
     py -3.14 -B project/tests/test_boot_install.py
 
 가상의 젯슨은 모든 요청에 HTTP 503을 반환합니다. 자동 다운로드 보류와 파일 준비, 설치 권한, 사용자 설치 요청, 젯슨 부팅 조회·재부팅 요청이 없는지 검사합니다. 시험 기기의 안드로이드 설치 확인 뒤 같은 명령 끝에 updated를 붙여 앱 교체 및 설치 기록 정리를 확인합니다.
