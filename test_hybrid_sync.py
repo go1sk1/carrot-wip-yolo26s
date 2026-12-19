@@ -68,6 +68,165 @@ class Integration(unittest.TestCase):
         self.assertEqual(result['state'], 'candidate')
         self.assertEqual(result['tree'], h.tree(self.repo, source))
 
+    def branches(self, path, original, local, upstream):
+        base = self.commit({path: original}, self.src)
+        target = self.commit({path: local}, self.anchor, base)
+        source = self.commit({path: upstream}, base)
+        return source, target
+
+    def test_real_git_conflict_between_adjacent_methods_publishes_once(self):
+        path = 'openpilot/selfdrive/modeld/jetlink/model.py'
+        text = 'class Model:\n    def observer(self): return 1\n    def network(self): return 2\n'
+        local, upstream = text.replace('return 1', 'return 3'), text.replace('return 2', 'return 4')
+        source, target = self.branches(path, text, local, upstream)
+        with self.assertRaises(subprocess.CalledProcessError) as conflict:
+            self.g('merge-tree', '--write-tree', target, source)
+        self.assertEqual(conflict.exception.returncode, 1)
+        plan = self.check(source, target)
+        self.assertEqual(plan['auto_merged'], [path])
+        self.assertEqual(self.g('show', plan['tree'] + ':' + path), local.replace('return 2', 'return 4').strip())
+        for branch, sha in ((h.SOURCE, source), (h.TARGET, target)):
+            self.g('update-ref', 'refs/heads/' + branch, sha)
+        with patch.object(h, 'ORIGIN', self.repo), patch.object(h, 'UPSTREAM', self.repo):
+            commit = h.publish(self.repo, self.check(source, target), plan)
+        self.assertEqual(self.g('rev-parse', h.TARGET), commit)
+        self.assertEqual(self.g('rev-parse', h.SOURCE), source)
+        self.assertEqual(self.check(source, commit)['state'], 'unchanged')
+
+    def test_simultaneous_distinct_helpers_then_next_sync(self):
+        path = 'tools/jetlink/test_wifi.py'
+        base = 'def common(): return 1\n'
+        local = 'def test_usb(): return 2\n'
+        upstream = 'def test_wifi(): return 3\n'
+        source, target = self.branches(path, base, base + local, base + upstream)
+        plan = self.check(source, target)
+        self.assertEqual(self.g('show', plan['tree'] + ':' + path), (base + local + upstream).strip())
+        target = self.g('commit-tree', plan['tree'], '-p', target, '-p', source, '-m', 'first merge')
+        source = self.commit({path: base + upstream.replace('3', '4')}, source)
+        result = self.check(source, target)
+        self.assertEqual(self.g('show', result['tree'] + ':' + path), (base + local + upstream.replace('3', '4')).strip())
+
+    def test_reviewed_cutin_file_stays_protected_after_upstream_adoption(self):
+        path = 'tools/n16_cutin/usb_session.py'
+        code = 'def connect(): return True\n'
+        original = self.commit({'base': 'v1'}, self.src)
+        reviewed = self.commit({'base': 'v1', path: code}, self.anchor, original)
+        adopted = self.commit({'base': 'v1', path: code}, original)
+        with patch.object(h, 'RESTORED', reviewed):
+            plan = self.check(adopted, reviewed)
+            target = self.g('commit-tree', plan['tree'], '-p', reviewed, '-p', adopted, '-m', 'convergence')
+            for change in [None, code.replace('True', 'False')]:
+                source = self.commit({'base': 'v2', path: change}, adopted)
+                with self.subTest(change=change), self.assertRaisesRegex(h.ProtectionError, path):
+                    self.check(source, target)
+            source = self.commit({'base': 'v2', path: code}, adopted)
+            self.assertEqual(self.check(source, target)['state'], 'candidate')
+
+    def test_source_encoding_cannot_reinterpret_local_definitions(self):
+        path = 'openpilot/labels.py'
+        original = 'def label(): return "default"\n'
+        local = original.replace('default', '감속')
+        upstream = '# coding: latin-1\n' + original
+        with self.assertRaisesRegex(h.ProtectionError, 'labels.py'):
+            self.check(*self.branches(path, original, local, upstream))
+
+    def test_method_edits_cannot_change_the_enclosing_class_or_binding_type(self):
+        path = 'openpilot/controller.py'
+        code = 'class Controller:\n    def plan(self): return 1\n    def stop(self): return 2\n'
+        local = code.replace('return 1', 'return 3')
+        for change in [code.replace('Controller:', 'Controller(Other):'),
+                       code.replace('def stop(self): return 2', 'stop = None')]:
+            with self.subTest(change=change), self.assertRaises(h.ProtectionError):
+                self.check(*self.branches(path, code, local, change))
+        with self.assertRaises(h.ProtectionError):
+            self.check(*self.branches(path, code, code.replace('Controller:', 'Controller(Other):'), local))
+
+    def test_same_function_disjoint_lines_still_require_review(self):
+        code = 'def control(a):\n    speed = 3\n    gap = 4\n    return speed * gap\n'
+        source, target = self.branches('openpilot/control.py', code, code.replace('3', '5'), code.replace('*', '+'))
+        with self.assertRaisesRegex(h.ProtectionError, 'control.py'):
+            self.check(source, target)
+
+    def test_mixed_conflict_never_approves_a_partial_tree(self):
+        ok, bad = 'openpilot/ok.py', 'tools/n16_cutin/usb_session.py'
+        text = 'def a(): return 1\ndef b(): return 2\n'
+        base = self.commit({ok: text, bad: text}, self.src)
+        target = self.commit({ok: text.replace('1', '3'), bad: text.replace('1', '4')}, self.anchor, base)
+        source = self.commit({ok: text.replace('2', '7'), bad: text.replace('1', '6')}, base)
+        with self.assertRaisesRegex(h.ProtectionError, 'usb_session.py') as error:
+            self.check(source, target)
+        self.assertNotIn(ok, str(error.exception))
+        self.assertIn('1 auto-merged', str(error.exception))
+
+    def test_ambiguous_invalid_or_non_text_changes_do_not_pass(self):
+        base = 'def keep(): return 1\n'
+        local = base + 'def local(): return 2\n'
+        for addition in ['def local(): return 3\n', 'from lib import local\n', 'del local\n',
+                         'def invalid(: pass\n', 'x = 1\0\n', 'return 4\n', '<<<<<<< incoming\n',
+                         'def big(): pass\n#' + 'a' * 1048576 + '\n']:
+            with self.subTest(addition=addition[:24]), self.assertRaises(h.ProtectionError):
+                self.check(*self.branches('openpilot/f.py', base, local, base + addition))
+        for path in ['openpilot/cereal/log.capnp', 'deploy.sh', 'openpilot/model.npz', 'openpilot/odd\nname.py']:
+            with self.subTest(path=path), self.assertRaises(h.ProtectionError):
+                self.check(*self.branches(path, base, local, base + 'def extra(): pass\n'))
+
+    def test_compatible_hud_edits_still_check_the_protected_method(self):
+        original = self.features[h.HUD]
+        local = original + '    def cutin(self): return 1\n'
+        upstream = original + '    def details(self): return 2\n'
+        source, target = self.branches(h.HUD, original, local, upstream)
+        result = self.check(source, target)
+        self.assertEqual(result['auto_merged'], [h.HUD])
+        with self.assertRaisesRegex(h.ProtectionError, 'ATC/vturn'):
+            self.check(*self.branches(h.HUD, original, local, upstream.replace('not in', 'in')))
+
+    def test_overlapping_delete_or_file_mode_change_is_held(self):
+        path = 'openpilot/model.py'
+        source, target = self.branches(path, 'x = 1\n', 'x = 2\n', None)
+        with self.assertRaises(h.ProtectionError):
+            self.check(source, target)
+        for mode in ('120000', '100755'):
+            self.g('read-tree', source)
+            self.g('update-index', '--add', '--cacheinfo', mode, self.g('rev-parse', target + ':' + path), path)
+            updated = self.g('commit-tree', self.g('write-tree'), '-p', source, '-m', 'mode')
+            with self.subTest(mode=mode), self.assertRaises(h.ProtectionError):
+                self.check(updated, target)
+
+    def test_registry_accepts_distinct_rows_but_not_duplicate_keys(self):
+        original = self.features[h.REGISTRY]
+        local = original + '{"CutIn", {PERSISTENT, BOOL, "0"}},\n'
+        upstream = '{"Other", {PERSISTENT, INT, "4"}},\n' + original
+        result = self.check(*self.branches(h.REGISTRY, original, local, upstream))
+        self.assertEqual(self.g('show', result['tree'] + ':' + h.REGISTRY), (upstream + local[len(original):]).strip())
+        for bad in (upstream.replace('Other', 'CutIn'), upstream + '#define HIDDEN 1\n'):
+            with self.assertRaises(h.ProtectionError):
+                self.check(*self.branches(h.REGISTRY, original, local, bad))
+
+    def test_catalog_merges_distinct_settings_and_preserves_atc(self):
+        def catalog(*names):
+            data = json.loads(self.features[h.SETTINGS])
+            data['params'].extend({'name': name, 'default': 0} for name in names)
+            return json.dumps(data, indent=2) + '\n'
+        original = catalog('Cruise', 'Observer')
+        local = original.replace('Observer",\n      "default": 0', 'Observer",\n      "default": 1')
+        upstream = original.replace('Cruise",\n      "default": 0', 'Cruise",\n      "default": 2')
+        result = self.check(*self.branches(h.SETTINGS, original, local, upstream))
+        self.assertEqual(result['auto_merged'], [h.SETTINGS])
+        merged = json.loads(self.g('show', result['tree'] + ':' + h.SETTINGS))
+        self.assertEqual([p['default'] for p in merged['params']], [0, 0, 2, 1])
+        for bad in (upstream.replace('Cruise', 'Observer'), upstream.replace('"default": 0', '"default": 1', 1),
+                    upstream.replace('"default": 2', '"default": 2, "default": 0')):
+            with self.subTest(catalog=bad), self.assertRaises(h.ProtectionError):
+                self.check(*self.branches(h.SETTINGS, original, local, bad))
+
+    def test_disjoint_document_changes_and_same_line_hold(self):
+        path = 'docs/a.md'
+        args = self.branches(path, 'old\nmid\nend\n', 'custom\nmid\nend\n', 'old\nmid\nnew\n')
+        result = self.check(*args)
+        self.assertEqual(self.g('show', result['tree'] + ':' + path), 'custom\nmid\nnew')
+        with self.assertRaises(h.ProtectionError):
+            self.check(*self.branches(path, 'old\n', 'custom\n', 'new\n'))
+
     def test_same_head_no_write(self):
         result = self.check(self.src, self.anchor)
         self.assertEqual(result['state'], 'unchanged')
