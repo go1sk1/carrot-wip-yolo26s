@@ -655,7 +655,8 @@ def main():
         validate_speed(speed, TRANSPORT_MODE, peer=peer, selected=session_mode())
         ACTIVE_UDC = udc
         if peer.get(WIFI_CAPABILITY) is True:
-          wifi = WifiPublisher()
+          # Only a direct bulk connection to a Jetson may carry the auxiliary USB session.
+          wifi = WifiPublisher(usb_n16=True) if transport is owner and peer.get('carrot_host') == 'jetson' else WifiPublisher()
           # Provision before ensure_engine: a new host may need Internet to
           # fetch its first model. This is outside every model frame deadline.
           wifi.send(client, initial=True)

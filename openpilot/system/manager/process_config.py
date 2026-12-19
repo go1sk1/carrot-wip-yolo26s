@@ -72,7 +72,8 @@ def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 
 def n16_cutin_camera(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return os.path.isfile('/data/n16-cutin/link.key')
+  return (os.path.islink('/sys/kernel/config/usb_gadget/jetlink/configs/c.1/ncm.jetlink')
+          or os.path.isfile('/data/n16-cutin/link.key'))
 
 
 def signal_color_observer(started: bool, params: Params, CP: car.CarParams) -> bool:

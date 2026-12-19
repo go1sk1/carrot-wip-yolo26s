@@ -99,12 +99,12 @@ def read_packet():
 
 
 class Publisher:
-  def __init__(self):
+  def __init__(self, usb_n16=False):
     self.socket, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     self.socket.setblocking(False)
     try:
       self.process = subprocess.Popen(['chrt', '--other', '0', sys.executable,
-        str(Path(__file__).with_name('wifi_publisher.py')), str(child.fileno())],
+        str(Path(__file__).with_name('wifi_publisher.py')), str(child.fileno()), *(['--n16-usb'] if usb_n16 else [])],
         pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     finally:

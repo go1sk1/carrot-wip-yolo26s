@@ -19,6 +19,25 @@ def config(owner='a', password='synthetic pass'):
                              password=password, hidden=False, active=True)])
 
 
+def test_observer_session_is_private_optional_and_bounded(tmp_path, monkeypatch):
+  from tools.n16_cutin import usb_session  # noqa: TID251  Standalone Jetson package.
+  monkeypatch.setattr(protocol, 'PACKET', tmp_path/'wifi.packet')
+  monkeypatch.setattr(protocol, 'CONTROL', tmp_path/'control.json')
+  value = config()
+  session = os.urandom(32)
+  base = sender.private_payload(value)
+  assert usb_session.FIELD not in json.loads(base)
+  monkeypatch.setattr(usb_session, 'announce', lambda data: False)
+  assert sender.private_payload(value, session) == base
+  monkeypatch.setattr(usb_session, 'announce', lambda data: data == session)
+  protocol.receive(sender.private_payload(value, session))
+  assert protocol.read_packet()[1][usb_session.FIELD] == session.hex()
+  assert usb_session.FIELD not in json.loads(protocol.CONTROL.read_bytes())
+  assert session.hex() not in protocol.CONTROL.read_text()
+  monkeypatch.setattr(sender, 'LIMIT', len(base))
+  assert sender.private_payload(value, session) == base
+
+
 def test_private_channel_excludes_credentials_from_update_control(tmp_path, monkeypatch):
   monkeypatch.setattr(protocol, 'PACKET', tmp_path/'wifi.packet')
   monkeypatch.setattr(protocol, 'CONTROL', tmp_path/'control.json')

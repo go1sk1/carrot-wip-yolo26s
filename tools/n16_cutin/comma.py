@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import json
 import math
 import os
@@ -14,6 +15,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import usb_session  # noqa: TID251  Standalone Jetson package.
 from .wire import AGE_NS, HOLD_REASONS, SCHEMA, N16, MAX_RESULT, MAX_SNAPSHOT, Receipt, atomic, dumps, finite, mac, paired, read_key, verify, source_clock_ns
 
 ROOT = Path('/data/n16-cutin')
@@ -55,6 +57,8 @@ def braking_plan(application, now):
 class Relay:
   def __init__(self, key, clock_ns=source_clock_ns, target=OBSERVATION, control_path=None, parked=lambda: False, hud_path=None):
     self.key, self.clock_ns, self.target = key, clock_ns, Path(target)
+    self.inbox = None
+    self.active_usb = None
     self.session = secrets.token_hex(16)
     self.receipt = Receipt(self.session, clock_ns)
     self.snapshot = None
@@ -189,9 +193,12 @@ class Relay:
       except (OSError, ValueError):
         pass
 
-  def exchange(self, raw, signature):
+  def exchange(self, raw, signature, usb=False):
     arrived = self.clock_ns()
-    if len(raw) > MAX_RESULT or not verify(self.key, raw, signature):
+    secret = self.key
+    if usb:
+      secret = self.inbox.current() if self.inbox is not None else None
+    if secret is None or len(raw) > MAX_RESULT or not verify(secret, raw, signature):
       raise ValueError('Authentication failed')
     value = json.loads(raw)
     if not isinstance(value, dict):
@@ -206,6 +213,26 @@ class Relay:
     if not isinstance(request_id, str) or len(request_id) != 32:
       raise ValueError('Invalid exchange identity')
     with self.lock:
+      if usb and self.inbox.current() != secret:
+        raise ValueError('Expired USB attachment')
+      identity = secret if usb else None
+      if self.active_usb != identity:
+        # Invalidate all issued camera grants and queued settings across a cable change.
+        self.active_usb = identity
+        self.session = secrets.token_hex(16)
+        self.receipt = Receipt(self.session, self.clock_ns)
+        self.last_request = ''
+        self.last_result = None
+        self.last_receipt = {}
+        self.settings_ack = {}
+        self.snapshot = None
+        self.snapshot_seq += 1
+        self.approach_ns = 0
+        self.display_until = 0
+        self.enable_floor = self.camera_floor = arrived
+        self.target.unlink(missing_ok=True)
+        if self.hud_path is not None:
+          self.hud_path.unlink(missing_ok=True)
       if request_id == self.last_request:
         raise ValueError('Repeated request')
       self.last_request = request_id
@@ -318,7 +345,7 @@ class Relay:
         'dual_camera': self.dual_camera,
         'pair_entry_supported': peer,
         'parked': parked,
-        'checkpoint_id': self.checkpoint_id,
+        'checkpoint_id': None if usb else self.checkpoint_id,
         'settings_ack': self.settings_ack,
         'strength': self.strength(),
         'live_settings': True,
@@ -362,7 +389,7 @@ class Relay:
       sent = reply['snapshot']
       if can_pair and sent and sent.get('pair_entry') is True:
         self.receipt.issue_pair(sent['cameras']['wide'], sent['cameras']['road'])
-      return body, mac(self.key, body)
+      return body, mac(secret, body)
 
 
 def application_value(sm):
@@ -523,7 +550,8 @@ def capture_loop(relay, stop):
         preview_only = not onroad and params.get_bool('IsOffroad') and 0 < until - start <= 60
       except (OSError, ValueError):
         preview_only = False
-      if onroad or preview_only:
+      attached = relay.key is not None or (relay.inbox is not None and relay.inbox.current() is not None)
+      if (onroad or preview_only) and attached:
         if camera is not None and camera.process.poll() is not None:
           raise RuntimeError('Independent camera worker stopped')
         requested = relay.dual
@@ -651,6 +679,11 @@ def serve(relay, stop, port=7018):
       if self.path != '/n16-cutin/exchange' and not restoring:
         self.send_error(404)
         return
+      usb = self.headers.get('X-N16-USB') == '1'
+      if (usb and (not usb_session.cable_peer(self.connection) or self.headers.get('Origin'))
+          or restoring and (usb or relay.key is None)):
+        self.send_error(403)
+        return
       if restoring and (self.connection.getsockname()[0] != '192.168.60.1' or
                         not self.client_address[0].startswith('192.168.60.') or self.headers.get('Origin')):
         self.send_error(403)
@@ -666,7 +699,7 @@ def serve(relay, stop, port=7018):
           from . import checkpoint
           result, signature = checkpoint.handle(relay, body, self.headers.get('X-N16-MAC'))
         else:
-          result, signature = relay.exchange(body, self.headers.get('X-N16-MAC'))
+          result, signature = relay.exchange(body, self.headers.get('X-N16-MAC'), usb=usb)
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(result)))
@@ -697,11 +730,22 @@ def serve(relay, stop, port=7018):
       finally:
         self.slots.release()
 
-  server = Server(('0.0.0.0', port), Handler)
+  address = '0.0.0.0' if relay.key is not None else usb_session.HOST
+  while True:
+    try:
+      server = Server((address, port), Handler)
+      break
+    except OSError as exc:
+      if exc.errno != errno.EADDRNOTAVAIL:
+        raise
+      if stop.wait(.25):
+        return  # The manager can start us before NCM finishes enumerating.
   server.daemon_threads = True
   server.timeout = 0.2
   try:
     while not stop.is_set():
+      if relay.inbox is not None:
+        relay.inbox.poll()
       server.handle_request()
   finally:
     server.server_close()
@@ -724,8 +768,11 @@ def main():
       raise ValueError('Preview requires a parked vehicle and a duration up to 60 seconds')
     atomic(Path('/dev/shm/n16-cutin-preview-until'), str(time.monotonic() + args.request_preview_seconds).encode())
     return
-  relay = Relay(read_key(ROOT / 'link.key'), control_path=ROOT / 'enabled', hud_path=HUD,
+  ROOT.mkdir(mode=0o700, exist_ok=True)
+  legacy = ROOT / 'link.key'
+  relay = Relay(read_key(legacy) if legacy.is_file() else None, control_path=ROOT / 'enabled', hud_path=HUD,
                 parked=lambda: params.get_bool('IsOffroad') and not params.get_bool('IsOnroad'))
+  relay.inbox = usb_session.Inbox()
   stop = threading.Event()
   for signum in (signal.SIGINT, signal.SIGTERM):
     signal.signal(signum, lambda *_: stop.set())
@@ -743,6 +790,7 @@ def main():
   finally:
     stop.set()
     worker.join(timeout=1)
+    relay.inbox.close()
 
 
 if __name__ == '__main__':

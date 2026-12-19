@@ -13,6 +13,7 @@ import socket
 import struct
 import time
 
+from . import usb_session  # noqa: TID251  Standalone Jetson package.
 from .wire import N16, SCHEMA, MAX_RESULT, MAX_SNAPSHOT, atomic, dumps, mac, paired, read_key, verify
 from .feedback import Feedback
 from .snapshot import camera_size
@@ -78,11 +79,18 @@ def camera_poll_delay(packet, now_ns):
   return FRAME_HEAD_START - age if 0 <= age < FRAME_HEAD_START else 0.0
 
 
+class UsbConnection(http.client.HTTPConnection):
+  def connect(self):
+    self.sock = usb_session.connect_usb(self.host, self.port, self.timeout)
+
+
 class Receiver:
   def __init__(self, key, host='192.168.60.1', port=7018, root=RUNTIME, clock=time.monotonic, poll_ms=5):
     if poll_ms not in (5, 10, 20, 50):
       raise ValueError('Unsupported camera poll interval')
     self.key, self.host, self.port = key, host, port
+    self.usb = key is None
+    self.next_auth_check = 0.0
     self.poll_interval = poll_ms * 0.001
     self.root, self.clock = Path(root), clock
     self.session = None
@@ -209,9 +217,12 @@ class Receiver:
 
   def post(self, body):
     if self.connection is None:
-      self.connection = http.client.HTTPConnection(self.host, self.port, timeout=IO_TIMEOUT)
+      factory = UsbConnection if self.usb else http.client.HTTPConnection
+      self.connection = factory(self.host, self.port, timeout=IO_TIMEOUT)
     conn = self.connection
     headers = {'Content-Type': 'application/json', 'X-N16-MAC': mac(self.key, body)}
+    if self.usb:
+      headers['X-N16-USB'] = '1'
     # On Jetson, flush the short HTTP header and JSON together before reading the reply.
     cork = getattr(socket, 'TCP_CORK', None)
     if cork is None:
@@ -251,6 +262,19 @@ class Receiver:
 
   def exchange(self, want_snapshot=True):
     started = self.clock()
+    if self.usb and (started >= self.next_auth_check or self.key is None):
+      secret = usb_session.jetson_session()
+      if secret != self.key:
+        self.close()
+        self.session = None
+        self.snapshot_seq = None
+        self.control_start_ns = 0
+        self.sent_result = None
+        self.root.joinpath('input.packet').unlink(missing_ok=True)
+        self.key = secret
+      if self.key is None:
+        raise OSError('Waiting for a direct Jetlink USB session')
+      self.next_auth_check = started + .25
     if started >= self.view_check:
       self.view_check = started + .3
       try:
@@ -480,11 +504,13 @@ class Receiver:
 
 def main():
   parser = argparse.ArgumentParser()
-  parser.add_argument('--key', type=Path, default=DATA / 'link.key')
+  parser.add_argument('--key', type=Path)
   parser.add_argument('--poll-ms', type=int, choices=(5, 10, 20, 50), default=5)
   args = parser.parse_args()
   os.umask(0o077)
-  Receiver(read_key(args.key), poll_ms=args.poll_ms).run()
+  legacy = DATA / 'link.key'
+  path = args.key or (legacy if legacy.is_file() else None)
+  Receiver(read_key(path) if path else None, poll_ms=args.poll_ms).run()
 
 
 if __name__ == '__main__':

@@ -93,7 +93,21 @@ def road_state(raw):
   return None
 
 
-def main(fd):
+def private_payload(value, session=None):
+  basic = json.dumps(value, separators=(',', ':')).encode()
+  if session is not None:
+    # Never truncate provisioning or delay the primary host on an auxiliary error.
+    try:
+      from tools.n16_cutin.usb_session import FIELD, announce  # noqa: TID251  Optional USB observer.
+      extended = json.dumps({**value, FIELD: session.hex()}, separators=(',', ':')).encode()
+      if len(extended) <= LIMIT and announce(session):
+        return extended
+    except (ImportError, AttributeError, OSError):
+      pass
+  return basic
+
+
+def main(fd, usb_n16=False):
   from openpilot.common.params import Params
   params = Params()
   owner = hashlib.sha256(Path('/etc/machine-id').read_bytes()).hexdigest()
@@ -101,6 +115,11 @@ def main(fd):
   manifest = selected_release(release)
   channel = socket.socket(fileno=fd)
   channel.setblocking(False)
+  session = None
+  if usb_n16:
+    # This process is created for one USB attachment and terminated at disconnect.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    session = os.urandom(32)
   profiles = None
   refresh = 0
   next_ap = 0
@@ -127,7 +146,7 @@ def main(fd):
       value = dict(version=1, owner=owner, profiles=profiles, onroad=onroad)
       if manifest is not None:
         value['jetson_release'] = manifest
-      data = json.dumps(value, separators=(',', ':')).encode()
+      data = private_payload(value, session)
       if len(data) <= LIMIT:
         try:
           channel.send(HEADER.pack(time.monotonic()) + data)
@@ -137,4 +156,4 @@ def main(fd):
 
 
 if __name__ == '__main__':
-  main(int(sys.argv[1]))
+  main(int(sys.argv[1]), sys.argv[2:] == ['--n16-usb'])
