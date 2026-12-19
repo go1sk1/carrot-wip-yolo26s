@@ -4,6 +4,8 @@
 
 [Windows 설치 ZIP](https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/ssd-2026.12.19.01/YOLO-SSD-Setup-2026.12.19.01.zip) · [설치 안내 및 검증 범위](2026.12.19.01/README.md) · [버전과 SHA-256](2026.12.19.01/manifest.json)
 
+새로 설치하는 젯슨은 `carrot-jetson-1a2b3c4d`처럼 설치마다 다른 이름을 사용합니다. 기존 기기의 이름은 유지됩니다.
+
 콤마는 [carrot-wip-hybrid](https://github.com/go1sk1/carrot-wip-yolo26s/tree/carrot-wip-hybrid) 77d4289 이상이 필요합니다. 본인 콤마와 젯슨을 USB로 직접 연결합니다. 기존 사용자의 인증 파일과 복구 기록을 복사할 필요가 없습니다. 설치 중 선택한 SSD의 모든 데이터가 지워집니다.
 
 ---

@@ -1,0 +1,15 @@
+{
+  "firstboot_sha256": "0ec786a4d999633d8443be427b2c353e526897f531cf2354d71a3e986d313608",
+  "provisioning": "protected_first_boot.py",
+  "mocked_os": true,
+  "settings": [
+    "hotspot",
+    "wired",
+    "wired"
+  ],
+  "hostname": true,
+  "hosts": true,
+  "setup_result": true,
+  "provisioned": true,
+  "repeated_boot": true
+}

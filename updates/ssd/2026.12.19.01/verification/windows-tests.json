@@ -2,6 +2,7 @@
   "powershell": "5.1.26100.10248",
   "parser_files": 5,
   "disk_guards": 15,
+  "hostnames": "carrot-jetson (8 hex), legacy lookup, 7 invalid inputs",
   "settings": "wired and hotspot",
   "pc_credential_files": 0,
   "disk_write": false,

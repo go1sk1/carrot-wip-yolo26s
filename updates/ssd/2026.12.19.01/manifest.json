@@ -28,11 +28,12 @@
   "physical_ssd_write_tested": false,
   "new_image_physical_boot_tested": false,
   "setup_file": "YOLO-SSD-Setup-2026.12.19.01.zip",
-  "setup_sha256": "5048f9bfd0b07d553dc1a63bba85a93177a92d3693812c2a38276277e8891c33",
-  "setup_bytes": 12700645,
+  "setup_sha256": "e0b7e04c856a0d9c93f38eb6cfad7b4bec40bfdab5d0dcbfe19364a58e3aa6e8",
+  "setup_bytes": 12700882,
   "download_url": "https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/ssd-2026.12.19.01/YOLO-SSD-Setup-2026.12.19.01.zip",
   "release_url": "https://github.com/go1sk1/carrot-wip-yolo26s/releases/tag/ssd-2026.12.19.01",
   "parts": "parts.json",
   "parts_sha256": "d729235702563e972ee1873ce36e8efcb60df867d6096f8780f2d9507b48fd37",
-  "part_count": 19
+  "part_count": 19,
+  "setup_revision": 2
 }
