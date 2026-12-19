@@ -645,6 +645,8 @@ def application():
     preview, status, installation_root=ARCHIVE, comma_endpoint='http://192.168.60.1:7000', viewer_port=8787, track_bridge=bridge, cutin=cutin
   )
   signal_preview = next((getattr(route.handler, '__self__', None) for route in app.router.routes() if route.resource.canonical == '/api/traffic-signal'), None)
+  from . import tailscale_viewer
+  vpn = tailscale_viewer.attach(app)
 
   @web.middleware
   async def adapt(request, handler):
@@ -696,11 +698,18 @@ def application():
       if isinstance(action, dict) and action.get('action') == 'select' and action.get('model') == SPRINGBOCK and not springbok_prepared():
         return web.json_response({'error': '젯슨에 검증된 Springbok 엔진을 먼저 준비하세요.'}, status=409)
     response = await handler(request)
+    if request.path == '/api/network' and response.status == 200:
+      state = json.loads(response.body)
+      state['tailscale'] = vpn.describe()[0]
+      response.body = dumps(state)
+      response.headers['Cache-Control'] = 'no-store'
     if request.path == '/' and response.status == 200:
       markup = split_markup(control_markup(strength_markup(camera_markup(cutin_markup(model_markup(response.text))))))
       add = '<link rel="stylesheet" href="/n16-cutin/status.css"><script defer src="/n16-cutin/status.js"></script>'
+      add += '<script defer src="/n16-cutin/vpn.js"></script>'
       response.text = (
         markup.replace('</head>', add + '</head>', 1)
+        .replace("$('networkStatus').textContent=networkError||name;", "$('networkStatus').textContent=networkError||name;window.n16Vpn?.(networkData);", 1)
         .replace(updater.VIEWER, updater.status()['installed'])
         .replace('const current=valid&&n.age_ms+elapsed<3000;', 'const current=valid&&n.age_ms+elapsed<300;')
         .replace('250-(performance.now()-started)', '100-(performance.now()-started)')
@@ -771,6 +780,11 @@ def application():
   app.router.add_get('/api/n16-cutin/status', current)
   app.router.add_get('/api/n16-cutin/road', RoadFeed().get)
   app.router.add_get('/n16-cutin/status.{suffix:css|js}', asset)
+
+  async def vpn_ui(request):
+    return web.FileResponse(own / 'vpn.js', headers={'Cache-Control': 'no-store'})
+
+  app.router.add_get('/n16-cutin/vpn.js', vpn_ui)
 
   async def refresher(app):
     async def work():
