@@ -1,45 +1,35 @@
 {
-  "version": "0.1.20",
-  "versionCode": 21,
+  "version": "0.1.21",
+  "versionCode": 22,
   "package": "kr.carrot.jetsonviewer",
-  "apk": "CarrotJetsonViewer-0.1.20.apk",
-  "sha256": "b0fc6dc54c396f9f480b22dce640c072c3e84bd58ab8e5ea9c5a9b7ace770cc3",
-  "size": 168540,
-  "source": "JetsonViewer-0.1.20-source.zip",
-  "source_sha256": "f5255188876b97ebf6dabd7d2a9b89f81beea4c119c343dc89b904fff1fb9baa",
-  "source_files": 107,
+  "apk": "CarrotJetsonViewer-0.1.21.apk",
+  "sha256": "5e6aa9712fc7b8d776bde47453fbd26d2c983b7829693a6ecbe987269882e13e",
+  "size": 176732,
+  "source": "JetsonViewer-0.1.21-source.zip",
+  "source_sha256": "d01794e726e6ff90b6cc9dd056e73c9d76869bbe2c13144c31ba36b71d545026",
+  "source_files": 111,
   "signer": "c4d51c757562a088b90ae2626bf3d2cb62e2ffa92b92c84a6e55a973dad784dc",
   "matches_previous_signature": true,
   "apk_signature_verified": true,
   "apk_v2_v3": true,
   "zipaligned": true,
-  "signed_upgrade_from_0_1_19": true,
+  "signed_upgrade_from_0_1_20": true,
   "address_preserved": true,
   "auto_download_preference_preserved": true,
-  "host_checks": 322,
+  "host_checks": 360,
   "jetson_ui": "2026.12.16.16",
   "jetson_ui_sha256": "2c0e6b148778f3b1713c109a9bf17648de34c7056b700338c951861eae2436b0",
-  "platform": "Android 15 AOSP emulator API 35, WebView 124",
+  "jetson_enrollment_version": "2026.12.19.02",
+  "jetson_source": "bc3432c0851efb9e6ec6bf19250d13ad97ffab92",
+  "platform": "Android 15 API 35 emulator",
   "real_device": false,
   "install_policy": "android-only-v1",
   "channel_signature_verified": true,
-  "android_version_checks": "Passed. Version, upgrade, original Jetson bridge, centered toolbar including the driving model badge, update dialogs and HTTPS channel check.",
-  "preview": {
-    "source": "0d0f568a3b97f3c26b7a39619af06369e56c36c3",
-    "screen": "1920x960",
-    "pages": [
-      "drive",
-      "settings",
-      "tools"
-    ],
-    "backend": "loopback fixtures, Korean labels, sample settings and no live car",
-    "exact_viewer_image_before_after": true
-  },
   "tests": [
-    "Verified 7000 service discovered by tapping the actual Jetson button. No external browser launch.",
-    "Native button and Android Back close the window on 1920x960 and 1280x720. Original document, bridge, settings and scroll offset retained.",
-    "Scan cancellation, blocked top-level navigation to a different port, main request HTTP 503 and retry.",
-    "Rebuilt the signed APK payload from this source archive. All 6 non-signature members identical."
+    "Signed update from 0.1.20, verified dialogs, saved settings and immutable payload rebuild from published ZIP.",
+    "Wi-Fi and hotspot discovery retained. VPN direct port 7000 with zero probes, retry after 503, native close and Back.",
+    "Mock hotspot and Wi-Fi serial challenge, intercepted login intent, switch to emulated VPN IPv4, saved address and retained hotspot.",
+    "Jetson viewer Linux tests: 108 passed. Official ARM64 download, checksum verification and rejection of damaged executable. Unprivileged Linux amd64 daemon restart and login URL test."
   ],
-  "changes": "Android app only. No Jetson, Comma, driving settings, checkpoint or firmware changes."
+  "limitations": "No physical Jetson, Comma, real account authorization or live tailnet tested. No vehicle or recovery changes."
 }

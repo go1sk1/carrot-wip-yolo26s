@@ -1,6 +1,22 @@
-# 캐롯젯슨뷰어 0.1.20
+# 캐롯젯슨뷰어 0.1.21
 
-[안드로이드 앱 설치](CarrotJetsonViewer-0.1.20.apk) · [소스와 시험](JetsonViewer-0.1.20-source.zip)
+[안드로이드 앱 설치](CarrotJetsonViewer-0.1.21.apk) · [소스와 시험](JetsonViewer-0.1.21-source.zip)
+
+## 젯슨의 Tailscale 설치 및 사용
+
+캐롯젯슨뷰어 0.1.21과 젯슨 감지기 2026.12.19.02 이상에서 설치할 수 있습니다. 기존 SSD 이미지 2026.12.19.01도 감지기 업데이트 후 사용할 수 있습니다. 감지기를 업데이트할 때는 기존 업데이트 절차와 적용 조건이 유지됩니다.
+
+1. 휴대폰에 Tailscale 앱을 설치하고 본인 계정으로 로그인하세요. 젯슨이 인터넷에 연결된 상태에서 휴대폰 핫스팟이나 같은 Wi-Fi로 젯슨뷰어에 접속하세요.
+2. **설정 · 업데이트 → 접속 주소 전환 → 젯슨에 Tailscale 설치**를 누르세요. 핫스팟을 제공하는 휴대폰에서는 **계속**을 누르세요. 공유기 Wi-Fi 또는 다른 핫스팟 이용 기기에서는 젯슨에 장착한 NVMe SSD의 제품 라벨에 적힌 S/N을 입력하세요. 확인에 실패하면 본인 휴대폰의 핫스팟으로 접속하세요.
+3. **Tailscale 로그인**을 누르고 휴대폰 브라우저에서 젯슨을 등록하세요. 기기 승인을 사용하는 계정에서는 관리자 승인을 받아야 합니다.
+4. 젯슨뷰어로 돌아와 접속 주소 전환에 젯슨의 100.x 주소가 나타날 때까지 기다리세요. 휴대폰 Tailscale을 켜고 **Tailscale VPN으로 접속 → 연결**을 누르세요. 이 주소는 앱의 Tailscale 항목에 저장됩니다. 직접 입력할 때는 휴대폰의 Tailscale 기기 목록에서 젯슨에 할당된 IPv4 주소를 확인하세요. 뷰어 포트는 8787입니다.
+5. VPN으로 접속한 상태에서 **당근웹 바로 열기**를 누르면 같은 젯슨의 7000번 포트에 연결합니다. 젯슨은 USB로 연결된 콤마의 192.168.60.1:7000으로 요청을 전달합니다. 콤마에 Tailscale을 별도로 설치할 필요는 없습니다. 핫스팟과 Wi-Fi를 사용하면 기존 당근웹 자동 검색이 유지됩니다.
+
+설치와 로그인에는 콤마나 차량 상태 신호가 필요하지 않습니다. 설치 중에는 젯슨 전원과 인터넷 연결을 유지하세요. 젯슨 본체 업데이트가 진행 중이면 완료 후 다시 시도하세요. 운전 중에는 휴대폰을 조작하지 마세요.
+
+설치 프로그램과 등록 정보는 젯슨 SSD의 CARROT_DATA 영역에 보관됩니다. 재부팅하면 젯슨 뷰어 서비스가 함께 시작합니다. 기기 키가 만료되거나 등록이 해제되면 로컬로 접속해 다시 로그인하세요. SSD를 새 이미지로 덮어쓰면 다시 설치해야 합니다. 등록한 SSD를 다른 사람에게 넘기기 전에는 Tailscale 관리 페이지에서 해당 기기를 삭제하고 개인 데이터를 지우세요.
+
+신뢰하는 개인 네트워크에서만 처음 등록하세요. 핫스팟 여부는 요청 기기가 젯슨의 Wi-Fi 기본 게이트웨이인지로 판단합니다. 게이트웨이 확인은 기기 소유권을 보증하지 않습니다. 공유기 Wi-Fi에서는 휴대폰이 일회용 확인값을 계산합니다. 앱은 일련번호와 계정 비밀번호를 저장하지 않습니다. 로그인 링크는 등록을 요청한 앱에만 전달됩니다. Tailscale의 기기 공유 및 접근 정책에서 신뢰하는 사용자와 필요한 포트만 허용하세요.
 
 ## 당근웹 열기와 복귀
 
@@ -8,8 +24,8 @@
 
 - 왼쪽 위의 **◀ 젯슨뷰어** 또는 안드로이드 뒤로가기로 당근웹을 닫습니다. 당근웹에서 다른 탭으로 이동하거나 스크롤해도 복귀 버튼은 제자리에 있습니다. 키보드나 확인창이 열려 있으면 뒤로가기로 먼저 닫을 수 있습니다.
 - 원래 젯슨뷰어 설정과 스크롤 위치가 유지됩니다. 주행 화면은 **영상으로**를 누르세요. 젯슨 연결이 끊기거나 앱 자체가 종료되면 다시 연결해야 할 수 있습니다.
-- 당근웹을 불러오지 못하면 **다시 연결**을 누르거나 **◀ 젯슨뷰어**로 돌아가 새로 검색하세요. 이 창에서는 검색된 콤마의 당근웹 주소만 열립니다.
-- 안드로이드 앱만 업데이트하면 됩니다. 이 기능을 위해 젯슨과 콤마를 업데이트하거나 재부팅할 필요는 없습니다.
+- 당근웹을 불러오지 못하면 **다시 연결**을 누르거나 **◀ 젯슨뷰어**로 돌아가 새로 검색하세요. Tailscale에서는 현재 젯슨의 7000번 포트로만 다시 연결하며 휴대폰 주변을 검색하지 않습니다.
+- 기존 Wi-Fi와 핫스팟에서 당근웹을 열고 복귀하는 기능은 앱만 업데이트하면 됩니다.
 
 ## 휴대폰에서 앱만 업데이트하기
 
@@ -41,18 +57,24 @@ project 폴더 옆에 tools 폴더를 만들고 apktool_3.0.3.jar와 json-202505
 
 APK의 서명·패키지·버전을 확인한 뒤 Python cryptography로 두 배포 채널의 공통 channel.json을 생성합니다. installPolicy가 android-only-v1인 본문에 releaseSignature를 발급합니다. 구형 재부팅 요청용 parkSignature는 발급하지 않습니다.
 
-    python project/sign_channel.py build/ipscan/CarrotJetsonViewer-0.1.20.apk 0.1.20 21 channel.json --key <publisher.pem>
+    python project/sign_channel.py build/ipscan/CarrotJetsonViewer-0.1.21.apk 0.1.21 22 channel.json --key <publisher.pem>
 
-전용 Android 15 에뮬레이터 CarrotWeb020을 포트 5656에서 실행합니다. 젯슨 화면 2026.12.16.16의 tools/sidevision/wifi_view.html을 project 폴더 옆에 둡니다. 0.1.19와 build/boot-tests/tests.apk를 설치하고 BootInstrumentation의 seed 단계로 시험용 주소를 저장합니다. 기존 앱 위에 새 APK와 build/version-tests/tests.apk를 설치합니다. 당근웹 시험은 PC 루프백의 8787과 7000 포트에 모의 서버를 열며 에뮬레이터의 자동 검색과 화면 터치로 확인합니다.
+전용 Android 15 에뮬레이터 CarrotVPN021을 포트 5662에서 실행합니다. 젯슨 화면 2026.12.16.16의 tools/sidevision/wifi_view.html을 project 폴더 옆에 둡니다. 0.1.20과 build/boot-tests/tests.apk를 설치하고 BootInstrumentation의 seed 단계로 시험용 주소를 저장합니다. 기존 앱 위에 새 APK와 build/version-tests/tests.apk를 설치합니다. 당근웹 시험은 PC 루프백의 8787과 7000 포트에 모의 서버를 열며 에뮬레이터의 자동 검색과 화면 터치로 확인합니다.
 
+시험 기기의 이름과 Android 에뮬레이터 여부를 확인하세요. 아래 명령은 전용 시험 에뮬레이터에서만 사용합니다. vpn.js는 감지기 2026.12.19.02 소스의 tools/n16_cutin/vpn.js를 사용합니다. 공식 로그인 페이지로 전환하는 요청은 시험 코드가 가로채며 실제 계정은 사용하지 않습니다.
+
+    adb -s emulator-5662 root
+    adb -s emulator-5662 wait-for-device
+    adb -s emulator-5662 shell ip addr add 100.99.7.32/32 dev lo
+    py -3.14 -B project/tests/test_vpn_setup.py <vpn.js>
     py -3.14 -B project/tests/test_carrot_window.py
     py -3.14 -B project/tests/test_viewer_header.py 960x1920
 
 구형 설정 업데이트 복구 시험은 wifi_view.html을 젯슨 화면 2026.12.14.48의 파일로 교체하고 project/tests/test_update_recovery.py를 실행합니다.
 
-독립 설치 시험은 fixture 폴더에 project와 tools를 복사한 뒤 복사본 patch_base.py의 출력 버전과 코드를 0.1.21과 22로 바꿔 같은 키로 빌드합니다. 시험용 채널은 일회용 키로 서명하며 배포하지 않습니다.
+독립 설치 시험은 fixture 폴더에 project와 tools를 복사한 뒤 복사본 patch_base.py의 출력 버전과 코드를 0.1.22와 23로 바꿔 같은 키로 빌드합니다. 시험용 채널은 일회용 키로 서명하며 배포하지 않습니다.
 
-    python project/sign_channel.py fixture/build/ipscan/CarrotJetsonViewer-0.1.20.apk 0.1.21 22 fixture/android-only.json --fixture
+    python project/sign_channel.py fixture/build/ipscan/CarrotJetsonViewer-0.1.22.apk 0.1.22 23 fixture/android-only.json --fixture
     py -3.14 -B project/tests/test_boot_install.py
 
 가상의 젯슨은 모든 요청에 HTTP 503을 반환합니다. 자동 다운로드 보류와 파일 준비, 설치 권한, 사용자 설치 요청, 젯슨 부팅 조회·재부팅 요청이 없는지 검사합니다. 시험 기기의 안드로이드 설치 확인 뒤 같은 명령 끝에 updated를 붙여 앱 교체 및 설치 기록 정리를 확인합니다.
