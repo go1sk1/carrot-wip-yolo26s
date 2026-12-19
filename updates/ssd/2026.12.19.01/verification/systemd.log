@@ -1,0 +1,5 @@
+/etc/systemd/system/nvs-service.service:41: Standard output type syslog is obsolete, automatically updating to journal. Please update your unit file, and consider removing the setting altogether.
+/etc/systemd/system/nvargus-daemon.service:42: Standard output type syslog is obsolete, automatically updating to journal. Please update your unit file, and consider removing the setting altogether.
+nv-l4t-usb-device-mode.service: Failed to open /etc/systemd/system/nv-l4t-usb-device-mode.service: No such file or directory
+l4t-rootfs-validation-config.service: Failed to open /etc/systemd/system/l4t-rootfs-validation-config.service: No such file or directory
+Exit code 0

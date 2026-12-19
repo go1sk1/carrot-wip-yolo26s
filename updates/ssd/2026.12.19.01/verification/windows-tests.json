@@ -1,0 +1,9 @@
+{
+  "powershell": "5.1.26100.10248",
+  "parser_files": 5,
+  "disk_guards": 15,
+  "settings": "wired and hotspot",
+  "pc_credential_files": 0,
+  "disk_write": false,
+  "version": "2026.12.19.01"
+}

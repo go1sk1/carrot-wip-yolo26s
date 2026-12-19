@@ -2,16 +2,16 @@
   "schema": 1,
   "model": "01effc679eb46d6036ce0302673a87fe2dcfcc95a679daeeb929679e53c3647a",
   "engine_sha256": "6d92d8853731f78395f1ff8f0f2fe0406f6072ef88cae725f057ba6653d67033",
-  "version": "2026.12.18.14",
-  "source_commit": "22254cd97669204a467574d8640bc504e4f8013a",
+  "version": "2026.12.19.01",
+  "source_commit": "77d42897c40111b1240d68d504d8330285072456",
   "files": {
-    "tools/n16_cutin/README.md": "869d7f364823f9ac3bd4dc80e8a51ea4a1c600f1122943bc0896bf8c88edd710",
+    "tools/n16_cutin/README.md": "e59a385cb47d8edd31c30da4321edb42f72c376afc831c149de668288b206255",
     "tools/n16_cutin/__init__.py": "ab10cc1b1200bbfb1e6c7477ad0931a54dc188c00d9526b7661a2284ccbd61aa",
     "tools/n16_cutin/bootstrap.py": "5755be3af0a690429b35ed749c241970f94747e07854d01dd4ff139c730a52f9",
     "tools/n16_cutin/build_engine.py": "2c827177342960106a38c2047121caae3ff4e3f108e2ccdca256d21d9d10b9fc",
     "tools/n16_cutin/camera_entry.py": "1d4497944080db6efbfeacb9549d262380e604a25692562e17f62ae1ca6d9287",
     "tools/n16_cutin/checkpoint.py": "281a9238b3674195125d4437b50585342fd6b18db4745b02bdf2db97b53359f7",
-    "tools/n16_cutin/comma.py": "bd52a25cc1307fdbd4b3b5391d8d95e62bb7a51df13f489515751e8906a7ed25",
+    "tools/n16_cutin/comma.py": "6f7187581b6ace5060e7b9ec5d5d1884e7863076789feaf419b3c4a07052d15b",
     "tools/n16_cutin/consumer.py": "6f06d4bea4dca112a1a34768c2683f3b90ef2cfda8b626be3f3099dcaa9a55de",
     "tools/n16_cutin/detector.py": "e80e19aebd18d3dbdd02032a1f870976fcc43fc65f22479e77566c020dad6256",
     "tools/n16_cutin/display_tracks.py": "6354a20d739c90e6a4633a5089bf618b423d9aad702f789daef4d5dd67072ef0",
@@ -40,10 +40,12 @@
     "tools/n16_cutin/test_proxy.py": "47b2efa3b3a291b4c3460fbb1bdcff39a71154bebc810a168aaf13fc7640a7da",
     "tools/n16_cutin/test_transport_timing.py": "1638a28b60f1a2d995673ed08a282d58c9c44c5bc1aa08bf77beab57b8f95ed5",
     "tools/n16_cutin/tracking.py": "1e13952a2e433240001c32b2eec8eb0d57ae91a026290c87c6d778b20add7e90",
-    "tools/n16_cutin/transport.py": "0ef809ff6099abf860200b2fe88700c39a315dd2e6f334f87b101aa4b34906b9",
+    "tools/n16_cutin/transport.py": "f642d09471a38099a61ad791b2a81807770ac39220ffaf2b81a4bbe3ba5ad213",
     "tools/n16_cutin/update.py": "79687dfbf14999002aa394a0794cb8ba14d3f1ef46f5f3c37d392027d91d0343",
     "tools/n16_cutin/viewer.py": "67e7817e86d2623ba4b1ae50297ce95fec5da3739fb1fb543b70edb6807a84d4",
     "tools/n16_cutin/viewer_bridge.py": "af722700aefa29a1c461ab90bc54a399c89c911c6b41083ccab4f330c6dea709",
-    "tools/n16_cutin/wire.py": "a91f23a4f1fe3d74246f611143b8618603e3f51750bf83bfec1a58424b48bea9"
+    "tools/n16_cutin/wire.py": "a91f23a4f1fe3d74246f611143b8618603e3f51750bf83bfec1a58424b48bea9",
+    "tools/n16_cutin/test_usb_session.py": "208b88615357af8fffb6b27132eaac9a3f308c1a0681eeb7a04655f77047b47b",
+    "tools/n16_cutin/usb_session.py": "9a86d5e52a3d0f856cede3e19480b9c2e6b7a46800433f28156a554b5f50300a"
   }
 }

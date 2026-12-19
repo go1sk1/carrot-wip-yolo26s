@@ -1,0 +1,18 @@
+{
+  "version": "2026.12.19.01",
+  "source_commit": "77d42897c40111b1240d68d504d8330285072456",
+  "overlay_files": 3092,
+  "checked_file_bytes": 1468844196,
+  "detector_files": 42,
+  "signed_viewer_files": 137,
+  "verified_host": true,
+  "verified_model": true,
+  "verified_yolo_engine": true,
+  "verified_cd210": true,
+  "os_boot_files_unchanged": 6,
+  "no_user_credentials": true,
+  "no_user_checkpoint": true,
+  "empty_network_profiles": true,
+  "automatic_detector_updates": false,
+  "prepared_ssd_hardware_test": false
+}

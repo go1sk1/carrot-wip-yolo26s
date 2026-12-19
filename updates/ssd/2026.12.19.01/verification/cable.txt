@@ -1,0 +1,3 @@
+PASS 1 bulk packet, USB-bound TCP, HMAC, video, settings on/off, no control sample, no credentials in status
+PASS 2 bulk packet, USB-bound TCP, HMAC, video, settings on/off, no control sample, no credentials in status
+PASS disconnected, two independent sessions, no persistent pairing files

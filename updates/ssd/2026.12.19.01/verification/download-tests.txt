@@ -1,0 +1,1 @@
+PASS resume after partial, offline assembly, damaged chunk rejection, existing files preserved

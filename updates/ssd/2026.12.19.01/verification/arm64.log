@@ -1,0 +1,15 @@
+aarch64 3.10.12 1000
+nvbufsurftransform: Could not get EGL display connection
+Connected packages 1.26.4 4.8.0 3.14.3 2.2.2 12.3.0
+loaded schema <capnp.lib.capnp._StructModule object at 0x40001916e4d0>
+Viewer routes 67
+Signed host matched 0cb67d46cc4ac448326cc9b272ebfebdc6fde797
+PASS ARM64 dependencies and viewer, no GPU emulation
+GET / 200
+GET /api/update 200
+GET /n16-cutin/status.css 200
+GET /n16-cutin/status.js 200
+Public first startup: empty identity, viewer loaded, USB connection waiting, socket binding OK
+Protected storage and setup imports passed
+Signed viewer 2026.12.16.16
+Installed bootstrap emitted 5 active components and 2 viewer helpers in RAM. systemctl mocked, prewarm omitted.

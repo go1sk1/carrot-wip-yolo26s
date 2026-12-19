@@ -1,3 +1,13 @@
+# Jetson Orin Nano Super SSD 설치
+
+## N16 Nav와 YOLO26s 배포판 2026.12.19.01
+
+[Windows 설치 ZIP](https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/ssd-2026.12.19.01/YOLO-SSD-Setup-2026.12.19.01.zip) · [설치 안내 및 검증 범위](2026.12.19.01/README.md) · [버전과 SHA-256](2026.12.19.01/manifest.json)
+
+콤마는 [carrot-wip-hybrid](https://github.com/go1sk1/carrot-wip-yolo26s/tree/carrot-wip-hybrid) 77d4289 이상이 필요합니다. 본인 콤마와 젯슨을 USB로 직접 연결합니다. 기존 사용자의 인증 파일과 복구 기록을 복사할 필요가 없습니다. 설치 중 선택한 SSD의 모든 데이터가 지워집니다.
+
+---
+
 # 젯슨 분산처리 SSD 설치본 2026.12.14.32
 
 새 SSD 설치와 복구에 사용합니다. 현재 젯슨에서 이미 이 버전을 사용 중이면 SSD 재기록을 생략하세요. SSD를 기록하면 선택한 디스크의 데이터가 모두 지워집니다.

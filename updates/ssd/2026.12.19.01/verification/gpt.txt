@@ -1,0 +1,23 @@
+Caution: Partition 3 doesn't end on a 2048-sector boundary. This may
+result in problems with some disk encryption tools.
+
+Caution: Partition 4 doesn't end on a 2048-sector boundary. This may
+result in problems with some disk encryption tools.
+
+Caution: Partition 6 doesn't end on a 2048-sector boundary. This may
+result in problems with some disk encryption tools.
+
+Caution: Partition 7 doesn't end on a 2048-sector boundary. This may
+result in problems with some disk encryption tools.
+
+Caution: Partition 9 doesn't end on a 2048-sector boundary. This may
+result in problems with some disk encryption tools.
+
+Caution: Partition 12 doesn't end on a 2048-sector boundary. This may
+result in problems with some disk encryption tools.
+
+Caution: Partition 15 doesn't end on a 2048-sector boundary. This may
+result in problems with some disk encryption tools.
+
+No problems found. 11709 free sectors (5.7 MiB) available in 10
+segments, the largest of which is 2048 (1024.0 KiB) in size.

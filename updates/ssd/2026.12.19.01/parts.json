@@ -1,0 +1,97 @@
+[
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.001",
+    "size": 536870912,
+    "sha256": "0a719a8cb5242c17cdcbc5cb41770f07addaf31ffd04e1fa65ef2cf6c5dc2204"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.002",
+    "size": 536870912,
+    "sha256": "a15ee6d5fc50f7011189575b931215c47dac22923f065f03269ce5d2fe5a9644"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.003",
+    "size": 536870912,
+    "sha256": "85756ede235741d49b827298756b4fddb0837c353dc01f8122e545be7d8a79b5"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.004",
+    "size": 536870912,
+    "sha256": "9049750b8c969e56f5db1546f029af69f34fc41058e583ef3bca99649f3a7975"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.005",
+    "size": 536870912,
+    "sha256": "f876f9b2b265fc3386c605b4f1d85028f494ff33bcd701844aea78aa09009f8c"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.006",
+    "size": 536870912,
+    "sha256": "3d9a0ce3bc5943941fec9ff2f04040ac252ffac739b148048d99c2e55e7977f8"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.007",
+    "size": 536870912,
+    "sha256": "296afbead102fcb5bd528584ca9e1e470b02015cbf802bdd960e034c64a433ed"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.008",
+    "size": 536870912,
+    "sha256": "00dd7717f04cb22094318e09ff45f005cdb09d542772c6274afbf31978187f84"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.009",
+    "size": 536870912,
+    "sha256": "16000efd05b57deedeb2f734c10c37a44075b9b09323a4ac9a123e9cf584de75"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.010",
+    "size": 536870912,
+    "sha256": "6d5a0b3449056490227dfee469acd2b26f64d74d653ef183b480daadd289c351"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.011",
+    "size": 536870912,
+    "sha256": "8f35057d1e0f4d6468841de1ea040064ee2f4bf34717378044325a106493afc8"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.012",
+    "size": 536870912,
+    "sha256": "0ed41a30c2bbad029272249857e87fd0b75f10d01bfc2ebf65243f94a4287dfd"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.013",
+    "size": 536870912,
+    "sha256": "e965f9396e1c7cde2d3240b3c13ff2c0b9af99e20e99bdefc96914777e1aee17"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.014",
+    "size": 536870912,
+    "sha256": "817ff37b53d8dc37fc2a4213d95049e7938f661099517ea107690bca9821cc86"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.015",
+    "size": 536870912,
+    "sha256": "2bb3712d0e3269e116ab60f2d3620d40b755dee35e333fb386454fc08db4caa9"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.016",
+    "size": 536870912,
+    "sha256": "daf2c0dfcb06172dfcf1e837266190cbca358917cae3dad27066af7ef003496d"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.017",
+    "size": 536870912,
+    "sha256": "5baac31690358cf65ecf1c0cf447ba2b8b540554dc2f7d3ef6f47e8c478ff19e"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.018",
+    "size": 536870912,
+    "sha256": "a25e3796c9f8b18a3f66203f3a5a0a9a590f53b7b2aacf83d0c58c275e0779a2"
+  },
+  {
+    "name": "YOLO-N16-Public-2026.12.19.01.img.zst.019",
+    "size": 271251862,
+    "sha256": "28737bda44a75714289a8f6bb5beb5430f346b786c320ed7350147cfaf3f3391"
+  }
+]
