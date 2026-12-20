@@ -17,7 +17,7 @@ RESET = '45a8547219c265be372a825dfa6bdec00aedd4ba'
 
 # Trusted reference, independent of both moving branch tips. Never import candidate code.
 # Use a reviewed hybrid merge with the upstream mirror as its second parent.
-RESTORED = '72ef2075190e57c55c8125fdd5960002aa91fa7c'
+RESTORED = 'daf7a4b2923159752460642ae5e5684546e6995c'
 REGISTRY = 'openpilot/common/params_keys.h'
 SETTINGS = 'openpilot/selfdrive/carrot_settings.json'
 DESIRE = 'openpilot/selfdrive/controls/lib/desire_helper.py'
@@ -30,6 +30,10 @@ FEATURES = 'openpilot/selfdrive/carrot/server/features/__init__.py'
 PROCESSES = 'openpilot/system/manager/process_config.py'
 N16_RELEASE = 'openpilot/selfdrive/modeld/jetlink/host_release.json'
 SPRING_RELEASE = 'openpilot/selfdrive/modeld/model_catalog/springbock-release.json'
+PARALLAX_RELEASES = {
+    'openpilot/selfdrive/modeld/model_catalog/parallax-release.json': 'PARALLAX_HOST',
+    'openpilot/selfdrive/modeld/model_catalog/noo-release.json': 'NOO_V8_HOST',
+}
 PROTECTED = (REGISTRY, SETTINGS, DESIRE, LABELS, HUD, MICI)
 ATC_MENU = {
     'AtcPreLaneChange': ('ATC_GENERAL',),
@@ -514,6 +518,44 @@ def combine(lines, edits):
     return b''.join(result)
 
 
+def python_lines(repo, ids, data):
+    """Compare uniform CRLF and LF sources without changing any Python tokens."""
+    for i, content in enumerate(data):
+        if b'\r' not in content:
+            continue
+        normalized = content.replace(b'\r\n', b'\n')
+        if b'\r' in normalized or normalized.replace(b'\n', b'\r\n') != content:
+            raise OverlapError('Mixed Python line endings')
+        if ast.dump(ast.parse(content)) != ast.dump(ast.parse(normalized)):
+            raise OverlapError('Line endings changed Python definitions')
+        data[i] = normalized
+        ids[i] = oid(git(repo, 'hash-object', '-w', '--stdin', data=normalized))
+
+
+def combine_imports(lines, left, right):
+    """Only join additions to the same one-line explicit import. verify_units checks the bindings."""
+    imported = re.compile(rb'(from [a-zA-Z_][.a-zA-Z_0-9]* import )([a-zA-Z_]\w*(?:, [a-zA-Z_]\w*)*)\n')
+    replacements = {(a, b): pos for pos, (a, b, _) in enumerate(left) if b == a + 1}
+    remaining = []
+    for start, end, incoming in right:
+        pos = replacements.get((start, end))
+        if pos is None or len(incoming) != 1 or len(left[pos][2]) != 1:
+            remaining.append((start, end, incoming))
+            continue
+        local, = left[pos][2]
+        matches = [imported.fullmatch(row) for row in (lines[start], local, incoming[0])]
+        if not all(matches) or len({m[1] for m in matches}) != 1 or matches[0][1] == b'from __future__ import ':
+            raise OverlapError('Overlapping replacements')
+        original, ours, theirs = (m[2].split(b', ') for m in matches)
+        n = len(original)
+        if (ours[:n] != original or theirs[:n] != original or
+                set(ours[n:]) & set(theirs[n:]) or len(ours) == n or len(theirs) == n):
+            raise OverlapError('Ambiguous import changes')
+        line = matches[0][1] + b', '.join(ours + theirs[n:]) + b'\n'
+        left[pos] = (start, end, (line,))
+    return remaining
+
+
 def resolve_overlap(repo, path, ours, theirs):
     """Return the exact diff-tree record for a verified three-way edit, or hold."""
     before, mode, base, local, action = ours.split()
@@ -543,13 +585,15 @@ def resolve_overlap(repo, path, ours, theirs):
     if any(int(git(repo, 'cat-file', '-s', sha)) > 1024 * 1024 for sha in ids):
         raise OverlapError('Oversized file')
     data = [git(repo, 'cat-file', 'blob', sha) for sha in ids]
+    if reader is python_units:
+        python_lines(repo, ids, data)
     edits = []
     lines = data[0].splitlines(keepends=True)
-    for sha, content in zip(ids, data):
+    for index, (sha, content) in enumerate(zip(ids, data)):
         content.decode('utf-8')
         if b'\0' in content or b'\r' in content or not content.endswith(b'\n'):
             raise OverlapError('Expected newline-terminated UTF-8')
-        if sha != ids[0]:
+        if index:
             patch = list(edit_ranges(repo, ids[0], sha, content.splitlines(keepends=True)))
             if combine(lines, patch) != content:
                 raise OverlapError('Incomplete patch')
@@ -559,7 +603,10 @@ def resolve_overlap(repo, path, ours, theirs):
     both = set(left) & set(right)
     if reader is None and {a for a, b, _ in left if a == b} & {a for a, b, _ in right if a == b}:
         raise OverlapError('Ambiguous document ordering')
-    ordered = sorted(left + [edit for edit in right if edit not in both], key=lambda h: h[:2])
+    right = [edit for edit in right if edit not in both]
+    if reader is python_units and name != FEATURES:
+        right = combine_imports(lines, left, right)
+    ordered = sorted(left + right, key=lambda h: h[:2])
     merged = combine(lines, ordered)
     if len(merged) > 1024 * 1024 or re.search(rb'^(<<<<<<<|=======|>>>>>>>)(?: |$)', merged, re.M):
         raise OverlapError('Invalid merge output')
@@ -620,7 +667,7 @@ def verify_host_pins(repo, changed, result):
                     store_unique(values, name, ast.literal_eval(node.value))
         return tuple(values[name] for name in keys)
 
-    for path in (N16_RELEASE, SPRING_RELEASE):
+    for path in (N16_RELEASE, SPRING_RELEASE, *PARALLAX_RELEASES):
         if path.encode() not in changed:
             continue
         try:
@@ -631,6 +678,12 @@ def verify_host_pins(repo, changed, result):
             if path == N16_RELEASE:
                 hosts, = pins('tools/n16_cutin/bootstrap.py', 'N16_HOSTS')
                 if isinstance(hosts, tuple) and host in hosts:
+                    continue
+            elif path in PARALLAX_RELEASES:
+                # These share an ONNX but have different USB capabilities.
+                expected, = pins('tools/n16_cutin/observe.py', PARALLAX_RELEASES[path])
+                model, = pins('tools/n16_cutin/wire.py', 'PARALLAX')
+                if host == expected and manifest['model']['sha256'] == model and re.fullmatch('[a-f0-9]{64}', model):
                     continue
             else:
                 model, size = manifest['model']['sha256'], manifest['bundle']['size']

@@ -281,6 +281,54 @@ class Integration(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(h.ProtectionError):
                 self.check(*self.branches(h.SCHEMA, base, local, change))
 
+    def test_same_import_line_additions_preserve_both_bindings(self):
+        path = 'openpilot/selfdrive/modeld/jetlink/model.py'
+        base = 'from peer import Client, state\n\ndef ready(): return state()\n'
+        local = base.replace('Client, state', 'Client, state, cached_model_name')
+        incoming = base.replace('Client, state', 'Client, state, navigation')
+        merged = self.merged_text(path, base, local, incoming)
+        self.assertEqual(merged, local.replace('cached_model_name', 'cached_model_name, navigation').strip())
+
+    def test_shared_import_refuses_aliases_removals_and_shadowing(self):
+        path = 'openpilot/selfdrive/modeld/jetlink/model.py'
+        base = 'from peer import Client, state\n\ndef ready(): return state()\n'
+        local = base.replace('Client, state', 'Client, state, badge') + 'def hud(): return label()\n'
+        for changed in ['from peer import Client, state, label', 'from peer import Client, state, ready',
+                        'from other import Client, state, map_image', 'from peer import Client, state, name as badge',
+                        'from peer import Client, name', 'from peer import state, Client, name',
+                        'from peer import Client, state, other  # retain this']:
+            with self.subTest(changed=changed), self.assertRaises(h.ProtectionError):
+                self.check(*self.branches(path, base, local, changed + '\n\n' + base.split('\n\n')[1]))
+
+    def test_uniform_windows_python_lines_do_not_mask_disjoint_edits(self):
+        path = 'openpilot/selfdrive/modeld/model_library.py'
+        base = 'def status(): return 1\n\ndef protected_ids(): return 2\n'
+        local = base.replace('1', '3').replace('\n', '\r\n')
+        upstream = base.replace('2', '4')
+        self.assertEqual(self.merged_text(path, base, local, upstream), upstream.replace('1', '3').strip())
+        self.assertEqual(self.merged_text(path, base, base.replace('\n', '\r\n'), upstream), upstream.strip())
+        for bad in (local.replace('\r\n', '\n', 1), local.replace('\r\n', '\r', 1), local.rstrip()):
+            with self.subTest(bad=bad), self.assertRaises(h.ProtectionError):
+                self.check(*self.branches(path, base, bad, upstream))
+        with self.assertRaises(h.ProtectionError):
+            self.check(*self.branches(path, base, local, base.replace('1', '7')))
+
+    def test_noo_and_standard_hosts_are_not_interchangeable(self):
+        model = 'c' * 64
+        hosts = ['a' * 40, 'b' * 40]
+        tools = {'tools/n16_cutin/observe.py': f'PARALLAX_HOST = "{hosts[0]}"\nNOO_V8_HOST = "{hosts[1]}"\n',
+                 'tools/n16_cutin/wire.py': f'PARALLAX = "{model}"\n'}
+        target = self.commit(tools, self.anchor)
+        for path, host in zip(h.PARALLAX_RELEASES, hosts, strict=True):
+            def release(commit, graph):
+                return self.commit({path: json.dumps({'source_commit': commit, 'model': {'sha256': graph}})}, self.src)
+            self.assertEqual(self.check(release(host, model), target)['state'], 'candidate')
+            for other in set(hosts + ['d' * 40]) - {host}:
+                with self.assertRaisesRegex(h.ProtectionError, 'Jetlink release'):
+                    self.check(release(other, model), target)
+            with self.assertRaisesRegex(h.ProtectionError, 'Jetlink release'):
+                self.check(release(host, 'e' * 64), target)
+
     def test_explicit_imports_for_independent_helpers(self):
         base = 'from lib import main\n\ndef dispatch(): return main()\n'
         local = 'from custom import observer\n' + base + '\ndef watch(): return observer()\n'
