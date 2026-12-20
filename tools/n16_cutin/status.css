@@ -222,17 +222,38 @@
   scrollbar-gutter: stable;
 }
 
-/* Keep a connection/update transition from shifting the settings buttons.
-   Long status messages remain readable by scrolling the relevant slot. */
-#management #strengthPanel :is(#strengthSession,#strengthStored,#strengthFeedback,#cutinStrengthHint) {
+/* The archive disabled scroll anchoring. Keep the visible controls in place
+   when a notice or installation panel changes above the viewport. */
+#management .sheetContent { overflow-anchor:auto }
+
+/* Reserve the lines used by live messages, including the empty state.
+   Let longer errors wrap in the sheet instead of adding scroll areas inside it. */
+#management #drivingModelAction,
+#management #strengthPanel :is(#strengthSession,#strengthStored,#strengthFeedback) {
   display: block;
-  box-sizing: border-box;
-  block-size: 2.65em;
-  line-height: 1.3;
-  overflow: auto;
+  min-block-size: 1lh;
   overflow-wrap: anywhere;
-  scrollbar-gutter: stable;
 }
+#management #strengthStored { box-sizing:content-box }
+#management #strengthFeedback { margin-block:4px }
+#management #strengthPanel .strengthRow > div:first-child { min-width:0 }
+#strengthPanel #cutinStrengthHint { min-block-size:2lh; overflow-wrap:anywhere }
+#trackPanel, #updates, #drivingModelPanel { container-type:inline-size }
+@container (max-width:560px) {
+  #trackPanel :is(#trackAutoStatus,#dualState) { min-block-size:2lh }
+  #management #strengthPanel #strengthFeedback { min-block-size:2lh }
+  #updates #pairInfo[data-saved] { min-block-size:3lh }
+}
+@container (max-width:360px) {
+  #trackPanel #trackStatus { min-block-size:2lh }
+  #trackPanel #dualState { min-block-size:3lh }
+  #drivingModelPanel #drivingModelStatus { min-block-size:calc(2lh + 9px) }
+  #updates #pairInfo[data-saved] { min-block-size:4lh }
+}
+@media (max-width:480px) {
+  #sideSettings #sideState { min-block-size:2lh }
+}
+
 #n16SaveBanner {
   position: fixed;
   inset: max(env(safe-area-inset-top), 10px) 12px auto;

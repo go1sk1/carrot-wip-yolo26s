@@ -82,6 +82,8 @@ def model_markup(markup):
   return (
     markup.replace('주행 모델 · YOLO 결합', '주행 모델')
     .replace('modelApply.hidden=!pending||', 'modelApply.hidden=!pending||!d.reboot_supported||')
+    .replace('renderModelPicker(d);\n  const local=',
+             'renderModelPicker(d);\n  if(d.n16_cutin && window.n16RenderModel)return window.n16RenderModel(d.n16_cutin);\n  const local=', 1)
     .replace("driving+' · 젯슨 YOLO '+yolo", "driving+(d.effective==='springbock'?' · YOLO 미사용':' · 젯슨 YOLO '+yolo)")
     .replace("const rule=installing?", """const rule=modelSelect.value==='springbock'?
   'Springbok은 내비 경로 입력과 YOLO를 사용하지 않습니다. 정차·주행보조 해제 후 저장하고 시동을 끈 상태에서 두 기기를 재부팅하세요.':
@@ -147,7 +149,8 @@ def strength_markup(markup):
     .replace('b.disabled=Boolean(locked||invalid||', "b.disabled=Boolean(k!=='cutin'||locked||invalid||")
     .replace('entry.disabled=Boolean(locked||invalid);', 'entry.disabled=true;')
     .replace("slider.disabled=Boolean(locked||invalid||!extended||!choice?.entry);", 'slider.disabled=true;')
-    .replace("$('sideSave').disabled=$('strengthSave').disabled||!extended;", "$('sideSave').disabled=true;")
+    .replace("$('sideSave').disabled=$('strengthSave').disabled||!extended;",
+             "$('sideSave').disabled=true;window.n16RenderTrackHints?.();")
   )
 
 
@@ -196,12 +199,15 @@ def split_markup(markup):
           .replace('id="rollbackUpdate" type="button" hidden>저장한 상태 복구</button>',
                    'id="rollbackUpdate" type="button" hidden>저장한 상태 복구</button><span id="pairInfo" role="status"></span>')
           .replace("$('rollbackUpdate').hidden=!data.rollback_available;$('rollbackUpdate').disabled=blocked;",
-                   "window.n16Checkpoint?.(data,blocked);")
+                   "window.n16Checkpoint?.(data,blocked);window.n16RenderUpdate?.(data);")
           .replace("()=>updateAction('rollback')", "()=>window.n16ConfirmRestore?.()"))
 
 
 def update_markup(markup):
   return (markup
+    # The first response needs the deferred N16 renderer, just like later polls.
+    .replace("setInterval(updateStatus,3000);updateStatus();",
+             "window.addEventListener('DOMContentLoaded',()=>{setInterval(updateStatus,3000);void updateStatus()},{once:true});", 1)
     .replace("async function updateAction(action){", """async function updateAction(action){
  if(action==='update'&&!confirm('젯슨이 재부팅됩니다\\n업데이트 후 재부팅 중에는 젯슨 영상과 외부 추론이 잠시 중단됩니다. 계속하시겠습니까?'))return;
 """, 1)

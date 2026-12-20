@@ -310,6 +310,7 @@
     if(!rollbackButton||!pairInfo)return;
     if(restore?.id!==data.checkpoint?.id || booking!==data.restore_reservation || blocked || !data.restore_ready)armedAt=0;
     restore=data.checkpoint;
+    pairInfo.toggleAttribute('data-saved', !!restore);
     booking=data.restore_reservation;
     rollbackButton.hidden=false;
     rollbackButton.disabled=!!(saving||blocked||!restore||!data.restore_ready||booking==='invalid');
@@ -361,7 +362,6 @@
     }
   };
   let webConnected = false;
-  let sourceUpdate = null;
   let disks = {};
   const springbok = () => typeof modelState !== 'undefined' && modelState?.effective === 'springbock';
   const notice = document.createElement('div');
@@ -486,6 +486,41 @@
       limits ? '가속도 감소율과 최대 감속 목표' : '감소율만 조절됨 · 최대 감속 변경은 콤마 업데이트 필요';
     if (hint && hint.textContent !== text) hint.textContent = text;
   }
+  function set(id, text) {
+    const node = document.getElementById(id);
+    if (node && node.textContent !== text) node.textContent = text;
+  }
+  // Both a poll and a tap on a strength button render the archived editor.
+  // Replace its hints in the same turn, before the browser lays out the sheet.
+  window.n16RenderTrackHints = () => {
+    const external = springbok();
+    set('entryScope', external ? 'Springbok · openpilot 1.0' : 'YOLO26s 측면 차량 인식 · 감속은 크루즈에서 작동');
+    set('senseHint', external ? 'YOLO 끼어들기 보조 미사용' : '차량 진입과 현재 차간거리·접근 속도로 판단');
+    set('driverTurnStatus', external ? '당근파일럿 기본 조향 설정 사용' : 'N16 기본 판단 · 기본 조향 설정을 사용합니다');
+    set('driverTurnHelp', external ? 'Springbok은 내비게이션 경로 입력을 사용하지 않습니다.' :
+      '이전 YOLO 조향 보정은 보관 상태입니다. 주행·회전 판단은 N16이 담당합니다.');
+  };
+  window.n16RenderModel = value => {
+    const usb = value.comma_connected ? '콤마 USB 연결됨' : '콤마 USB 연결 대기';
+    if (springbok()) {
+      const active = value.comma_connected && modelState.external_active === true;
+      set('vehicleProcessor', 'Springbok · 주행 모델 전용');
+      set('drivingModelStatus', usb + ' · ' + (active ? 'Springbok 추론 중' : 'Springbok 추론 대기'));
+    } else {
+      set('vehicleProcessor', value.engine_running ? 'YOLO26s 준비 완료 · 콤마 영상 자동 수신' : 'YOLO26s 준비 확인 중');
+      set('drivingModelStatus', usb + ' · ' + (value.engine_running ? 'YOLO26s 준비 완료' :
+        value.state === 'recovering' ? 'YOLO26s 재준비 중' : 'YOLO26s 준비 중'));
+    }
+  };
+  window.n16RenderUpdate = sourceUpdate => {
+    if (!sourceUpdate?.n16_component) return;
+    set('perceptionUpdateDetail','YOLO26s FP16 · 새 감지기 소스 업데이트 · 학습 가중치는 별도 검증 후 적용');
+    set('maintenanceRule','시동·기어·주행보조 상태와 관계없이 지금 업데이트할 수 있습니다. 안내를 확인하면 파일 검증 후 젯슨이 재부팅됩니다.');
+    set('applyUpdate','지금 업데이트');
+    if(sourceUpdate.operation?.state==='rebooting')set('updateActionStatus','젯슨이 재부팅됩니다 · 다시 연결될 때까지 기다려 주세요.');
+    set('updateTitle',sourceUpdate.updating?'YOLO26s 연결 프로그램 업데이트 중':sourceUpdate.available?'새 연결 프로그램이 있습니다':'YOLO26s 연결 프로그램');
+    set('updateDetail','보존 뷰어 0.1.19 · 감지기 '+(sourceUpdate.native_installed||'확인 중')+' · '+(sourceUpdate.check?.error||'기기 설치·연결 상태 확인됨'));
+  };
   function decorateControls(value) {
     showCamera(value);
     showStrength(value);
@@ -510,39 +545,15 @@
       const node=document.getElementById(id);
       if(node)node.disabled=true;
     }
-    const set=(id,text)=>{const node=document.getElementById(id);if(node&&node.textContent!==text)node.textContent=text};
     const empty=document.getElementById('empty');
     if(empty&&!empty.hidden) {
       set('emptyTitle',value.comma_connected?'콤마 카메라 영상 대기':'콤마 연결 대기');
       set('emptyDetail',value.comma_connected?'콤마에서 새 광각 영상을 받으면 자동으로 표시합니다.':'두 기기가 연결되면 영상 상태를 확인합니다.');
     }
-    if (springbok()) {
-      const active = value.comma_connected && modelState.external_active === true;
-      set('entryScope','Springbok · openpilot 1.0');
-      set('senseHint','YOLO 끼어들기 보조 미사용');
-      set('vehicleProcessor','Springbok · 주행 모델 전용');
-      set('drivingModelStatus',(value.comma_connected?'콤마 USB 연결됨':'콤마 USB 연결 대기')+' · '+(active?'Springbok 추론 중':'Springbok 추론 대기'));
-      set('driverTurnStatus','당근파일럿 기본 조향 설정 사용');
-      set('driverTurnHelp','Springbok은 내비게이션 경로 입력을 사용하지 않습니다.');
-    } else {
-      set('entryScope','YOLO26s 측면 차량 인식 · 감속은 크루즈에서 작동');
-      set('senseHint','차량 진입과 현재 차간거리·접근 속도로 판단');
-      set('vehicleProcessor',value.engine_running?'YOLO26s 준비 완료 · 콤마 영상 자동 수신':'YOLO26s 준비 확인 중');
-      set('drivingModelStatus',(value.comma_connected?'콤마 USB 연결됨':'콤마 USB 연결 대기')+' · '+(value.engine_running?'YOLO26s 준비 완료':value.state==='recovering'?'YOLO26s 재준비 중':'YOLO26s 준비 중'));
-      set('driverTurnStatus','N16 기본 판단 · 기본 조향 설정을 사용합니다');
-      set('driverTurnHelp','이전 YOLO 조향 보정은 보관 상태입니다. 주행·회전 판단은 N16이 담당합니다.');
-    }
+    window.n16RenderTrackHints();
+    window.n16RenderModel(value);
     set('carrotWebHint','젯슨과 연결된 콤마의 당근웹을 엽니다. 같은 핫스팟에서 깃·브랜치를 관리할 수 있습니다.');
     set('loopHelp','감지·차량 상태를 초당 2회 기록하고 실제 P단 신호가 확인되면 SSD에 자동 저장합니다. 저장 중 상단에 진행률을 표시합니다. 영상은 저장하지 않습니다.');
-    set('perceptionUpdateDetail','YOLO26s FP16 · 새 감지기 소스 업데이트 · 학습 가중치는 별도 검증 후 적용');
-    set('maintenanceRule','시동·기어·주행보조 상태와 관계없이 지금 업데이트할 수 있습니다. 안내를 확인하면 파일 검증 후 젯슨이 재부팅됩니다.');
-    if(sourceUpdate?.n16_component) {
-      const apply=document.getElementById('applyUpdate');
-      if(apply)apply.textContent='지금 업데이트';
-      if(sourceUpdate.operation?.state==='rebooting')set('updateActionStatus','젯슨이 재부팅됩니다 · 다시 연결될 때까지 기다려 주세요.');
-      set('updateTitle',sourceUpdate.updating?'YOLO26s 연결 프로그램 업데이트 중':sourceUpdate.available?'새 연결 프로그램이 있습니다':'YOLO26s 연결 프로그램');
-      set('updateDetail','보존 뷰어 0.1.19 · 감지기 '+(sourceUpdate.native_installed||'확인 중')+' · '+(sourceUpdate.check?.error||'기기 설치·연결 상태 확인됨'));
-    }
     const repair=document.getElementById('repairManager');
     if(repair)repair.hidden=true;
     const v=value.application?.vehicle;
@@ -654,13 +665,5 @@
       setTimeout(poll, 100);
     }
   }
-  async function pollUpdate() {
-    try {
-      const response=await fetch('/api/update',{cache:'no-store',signal:AbortSignal.timeout(1500)});
-      if(response.ok)sourceUpdate=await response.json();
-    } catch {}
-    setTimeout(pollUpdate,3000);
-  }
-  pollUpdate();
   poll();
 })();
