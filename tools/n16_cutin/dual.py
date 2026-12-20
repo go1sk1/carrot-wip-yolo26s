@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from .fusion import Fusion, paired, projection
 from .pipeline import decode_jpeg
 from .snapshot import Hold, Input, MAX_INPUT, MAX_RESULT, OPTIONAL_LIMIT_MS
-from .tracking import Tracker
+from .tracking import ParallelTracker, virtual_view
 
 
 @dataclass
@@ -30,7 +30,7 @@ class DualCamera:
     self.clock = clock
     self.primary = primary
     self.reader = Input(schema, 'road')
-    self.tracker = Tracker()
+    self.tracker = ParallelTracker()
     self.fusion = Fusion()
     self.pool = self.peer = self.pending = None
     self.compact = None
@@ -182,7 +182,7 @@ class DualCamera:
         if (not 0 <= s.age(now) < MAX_RESULT or result['frame'] != s.frame or
             result['camera'] != 'wide'):
           raise Hold('road_expired')
-        tracks = self.tracker.observe(s.frame, s.source_ns * 1e-9, boxes, s.lane, s.ego_change)
+        tracks = self.tracker.observe(s.frame, s.source_ns * 1e-9, boxes, s.lane, s.ego_change, s.virtual_lane)
         detections = [{'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': b.score} for b in boxes]
         other = {'frame': s.frame, 'tracks': tracks, 'detections': detections, 'source_ns': s.source_ns,
                  'pair_entry': job.pair_entry, 'speed': s.motion.speed}
@@ -197,7 +197,8 @@ class DualCamera:
         road = {'frame': result['frame'], 'capture_ns': job.view['capture_ns'],
                 'mode': 'display' if job.display_only else 'dual',
                 'detections': [{'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': b.score} for b in boxes],
-                'lanes_pixels': [pixels(s.lane.left), pixels(s.lane.right)] if s else [],
+                'lanes_pixels': [pixels(s.lane.left), pixels(s.lane.right)] if s and not s.lane.virtual_width else [],
+                'virtual_lane': virtual_view(s.virtual_lane, 384, 240) if s else None,
                 'path_pixels': pixels(s.lane.path) if s else []}
         fused['road_view'] = road
         fused['wide_view'] = {'detections': result['detections'], 'tracks': result.get('tracks', [])}

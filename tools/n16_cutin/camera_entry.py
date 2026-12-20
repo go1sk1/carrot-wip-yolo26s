@@ -74,6 +74,9 @@ def visual_entry(track_id, samples, lane_width):
   # jump, current-vs-median and withdrawal checks above.
   if (dt <= 0. or x0-x1 < max(.25, .018*x0) or xm > x0+.10 or xm-x1 < .10
       or h1 < 1.02*h0 or hm < .99*h0 or h1 < hm or c.distance > x1+.15
+      # Sub-14-row wide boxes require a full row of median height
+      # increase on the 400-row input. Subpixel growth is insufficient.
+      or (h0 <= .035 and h1 - h0 < .0025)
       or c.distance >= p.distance >= samples[-3].distance or c.height < .99*h1):
     return None
   by_range = (x0-x1)/dt

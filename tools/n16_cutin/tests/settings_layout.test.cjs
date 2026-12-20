@@ -167,7 +167,11 @@ test('wide crop excludes sky and dashboard, translates overlays and preserves ro
           if (useBlob) frame.jpeg_blob=blob;
           else frame.jpeg=raw.toDataURL('image/jpeg',1).split(',')[1];
           await draw({frame,fresh:true,age_ms:0},generation,performance.now());
-          overlayRecord={frame}; recognitionUntil=performance.now()+1000; paintOverlays();
+          const virtual_lane={width_m:3.2,range_m:30,lines:[.68,.76].map(fraction=>
+            [1.1,.95,.82].map(y=>[width*fraction,top+rows*y]))};
+          frame.native_comparison={virtual_lane};
+          overlayRecord={frame,age:0,arrived:performance.now()}; recognitionUntil=performance.now()+1000; paintOverlays();
+          const marker=boxes.getImageData(canvas.width*.72,canvas.height*.82,1,1).data;
           const firstRow=ctx.getImageData(50,3,1,1).data;
           const lastRow=ctx.getImageData(50,canvas.height-4,1,1).data;
           const pixel=boxes.getImageData(canvas.width*.375,canvas.height*.75,1,1).data;
@@ -175,6 +179,7 @@ test('wide crop excludes sky and dashboard, translates overlays and preserves ro
           results.push([canvas.height,Math.round(canvas.width*rows/width),overlay.width===canvas.width,
             firstRow[1]>firstRow[2],boxes.getImageData(15,4,1,1).data[3]===0,
             overlay.height===canvas.height,lastRow[1]>lastRow[0],pixel[3]>0,hidden[3]===0,
+            marker[2]>marker[0]&&marker[3]>0,
             fixedRoad[0]===roadCanvas.width && fixedRoad[1]===roadCanvas.height]);
         }
       }

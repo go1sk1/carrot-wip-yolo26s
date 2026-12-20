@@ -89,6 +89,43 @@
     ctx.restore();
     return true;
   };
+  // Both overlays receive full-camera pixels. The wide canvas translates
+  // to the visible band. Never move the 30 m mark to a shorter path.
+  window.n16PaintVirtual=(c,v,w,h,top=0)=>{
+    if(!document.getElementById('showLane')?.checked||!v||!number(v.range_m)||v.range_m<6||v.range_m>30||
+        !Array.isArray(v.lines)||v.lines.length!==2||!v.lines.every(line=>Array.isArray(line)&&line.length>=3&&
+          line.length<=33&&line.every(p=>Array.isArray(p)&&p.length===2&&p.every(number))))return;
+    const [a,b]=v.lines.map(line=>line[line.length-1]);
+    const visible=p=>p[0]>=0&&p[0]<w&&p[1]>=top&&p[1]<h;
+    const mark=v.range_m===30&&visible(a)&&visible(b)&&a[0]<b[0];
+    const scale=w/384;
+    c.save();
+    c.lineJoin='round';
+    for(const [color,weight] of [['rgba(0,30,45,.78)',3.1],['#57e9ff',1.55]]){
+      c.strokeStyle=color;c.lineWidth=weight*scale;c.setLineDash([4*scale,3*scale]);
+      for(const line of v.lines){
+        c.beginPath();
+        for(let i=line.length-1;i>=0;i--){
+          const [x,y]=line[i];
+          if(i===line.length-1)c.moveTo(x,y);else c.lineTo(x,y);
+        }
+        c.stroke();
+      }
+      if(mark){
+        c.setLineDash([]);c.beginPath();c.moveTo(...a);c.lineTo(...b);c.stroke();
+      }
+    }
+    if(mark){
+      const x=b[0]+5*scale,y=b[1];
+      c.font='bold '+(11*scale)+'px sans-serif';
+      c.textBaseline='middle';c.textAlign='left';
+      if(x+33*scale<w){
+        c.fillStyle='rgba(0,26,42,.90)';c.fillRect(x,y-7*scale,33*scale,14*scale);
+        c.fillStyle='#87f3ff';c.fillText('30 m',x+3*scale,y+.5*scale);
+      }
+    }
+    c.restore();
+  };
   window.n16PaintLanes=(ctx,frame,width,height)=>{
     const lanes=frame.native_comparison?.lanes_pixels;
     if(ctx.canvas.id!=='roadOverlay'||!Array.isArray(lanes)||lanes.length!==2||lanes.some(line=>line.length<3))return;
@@ -175,6 +212,7 @@
       r.path_pixels.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));
       c.stroke();
     }
+    if(r.frame===roadIndex)window.n16PaintVirtual(c,r.virtual_lane,384,240);
     c.lineWidth=1.8;
     // A fresh detection may first arrive one exposure behind the video.
     // On subsequent images use only the projection for that exact capture.
@@ -210,7 +248,9 @@
     layer.hidden=false;layer.style.opacity='1';
     if(ageLabel){
       const lag=roadIndex-r.frame;
-      const label=r.lanes_pixels?.length===2?(r.mode==='dual'?'두 카메라 감지':'일반 카메라 · 표시 전용'):'차량 감지 · 차선 정보 대기';
+      const label=number(r.virtual_lane?.width_m)&&!lag
+        ?(r.lanes_pixels?.length===2?'실차선 + 가상차선':'가상차선')+' · '+r.virtual_lane.width_m.toFixed(1)+' m 폭'
+        :r.lanes_pixels?.length===2?(r.mode==='dual'?'두 카메라 감지':'일반 카메라 · 표시 전용'):'차량 감지 · 차선 정보 대기';
       ageLabel.textContent=r.mode==='vehicles'
         ?(r.cpu?'일반 YOLO · CPU 표시 전용':'차량 인식 · 표시 전용')+(lag?' · '+lag+'프레임 전':'')
         :lag?'인식 '+lag+'프레임 전':label;

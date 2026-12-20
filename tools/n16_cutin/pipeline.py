@@ -7,7 +7,7 @@ import time
 
 from .longitudinal import DecelPlan, MAX_AGE_NS
 from .snapshot import Hold, MAX_INPUT, MAX_RESULT, SD_SIZE, WIDE_SIZE
-from .tracking import MAX_GAP, Tracker
+from .tracking import MAX_GAP, ParallelTracker, virtual_view
 
 
 def filter_hood(boxes, camera, shape, lane=None, *, preview=False):
@@ -45,7 +45,7 @@ class Pipeline:
   """One camera, no frame queue, at most one unconsumed visual measurement."""
 
   def __init__(self):
-    self.tracker = Tracker()
+    self.tracker = ParallelTracker()
     self.decel = DecelPlan()
     self.clear()
 
@@ -97,7 +97,7 @@ class Pipeline:
         raise Hold('repeated_frame')
     dt = min(0.1, (source - self.previous[2]) * 1e-9) if self.previous else 0.05
     self.previous = sample.camera, sample.frame, source
-    tracks = self.tracker.observe(sample.frame, source * 1e-9, boxes, sample.lane, sample.ego_change)
+    tracks = self.tracker.observe(sample.frame, source * 1e-9, boxes, sample.lane, sample.ego_change, sample.virtual_lane)
     confirmed = [t for t in tracks if t['entry'] and t['state'] == 'confirmed']
     # A preview can arrive before its matching model. Never move the model's
     # timestamp forward. Only evaluate a deferred measurement once, with fresh
@@ -126,7 +126,8 @@ class Pipeline:
       'boxes': len(boxes),
       'tracks': tracks,
       'native_path': [[p[1], p[0]] for p in sample.lane.path if 0 <= p[0] <= 1 and 0 <= p[1] <= 1],
-      'native_lanes': [[[p[1], p[0]] for p in line] for line in (sample.lane.left, sample.lane.right)],
+      'native_lanes': [] if sample.lane.virtual_width else [[[p[1], p[0]] for p in line] for line in (sample.lane.left, sample.lane.right)],
+      'virtual_lane': virtual_view(sample.virtual_lane, *sample.preview_size),
       'source_ns': source,
       'measurements': [t['entry'] for t in confirmed] if car.healthy and not car.override else [],
       'plan': plan,

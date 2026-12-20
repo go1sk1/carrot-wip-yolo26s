@@ -325,9 +325,14 @@ class RoadDisplay:
       # Geometry is optional decoration, computed after box detection and
       # after transmission of the driving observation.
       try:
-        from .tracking import project
-        lane = project(events.get('modelV2'), events.get('liveCalibration', .72), events.get('roadCameraState')['sensor'],
-                       (road['source_width'], road['source_height']), False)
+        from .tracking import project, virtual_view
+        model, calibration, camera = events.get('modelV2'), events.get('liveCalibration', .72), events.get('roadCameraState')
+        shape = road['source_width'], road['source_height']
+        lane = project(model, calibration, camera['sensor'], shape)
+        corridor = getattr(events, 'corridor', None)
+        if (corridor and abs(model['frameId'] - road['frame']) <= 2 and
+            abs(model['timestampEof'] - road['capture_ns']) <= 106_000_000):
+          screen['virtual_lane'] = virtual_view(corridor.project(calibration, camera['sensor'], shape), 384, 240)
         if lane:
           def pixels(line):
             return [[round(x * 384, 2), round(y * 240, 2)] for y, x, _ in line]

@@ -11,7 +11,7 @@ import struct
 import time
 
 from .longitudinal import Motion
-from .tracking import project
+from .tracking import VirtualPath, project
 from .wire import MODEL_SECONDS
 
 HUD = Path('/dev/shm/carrot-jetlink-hud.packet')
@@ -112,18 +112,27 @@ class Events:
       if name == 'carState':
         result['cruiseState'] = {'enabled': v.cruiseState.enabled}
       elif name == 'liveCalibration':
-        result.update(rpyCalib=list(v.rpyCalib), wideFromDeviceEuler=list(v.wideFromDeviceEuler))
+        result.update(rpyCalib=list(v.rpyCalib), wideFromDeviceEuler=list(v.wideFromDeviceEuler),
+                      height=list(v.height) if len(v.height) == 1 else [])
       elif name == 'modelV2':
         result['meta'] = {'laneChangeState': str(v.meta.laneChangeState)}
-        if len(v.laneLines) != 4 or len(v.laneLineProbs) != 4:
+        counts = len(v.laneLines), len(v.laneLineProbs)
+        if counts not in ((4, 4), (0, 0)):
           # Keep timing and the turn veto for the independent viewer. Never
           # cache an incomplete model as a valid driving event.
           self.timing_only = result
           raise Hold('lane_unavailable')
+        position = _points(v.position)
+        for key in ('t', 'yStd'):
+          values = getattr(v.position, key)
+          position[key] = list(values) if len(values) <= 33 else []
+        if counts == (0, 0) and not all(position.values()):
+          self.timing_only = result
+          raise Hold('lane_unavailable')
         result.update(
           laneLineProbs=list(v.laneLineProbs),
-          laneLines=[{}, _points(v.laneLines[1]), _points(v.laneLines[2]), {}],
-          position=_points(v.position),
+          laneLines=[{}, _points(v.laneLines[1]), _points(v.laneLines[2]), {}] if counts == (4, 4) else [],
+          position=position,
         )
       self.cache[name] = result
       return result
@@ -154,6 +163,7 @@ class Sample:
   wide_rotation: tuple = ()
   strength: int = 0
   preview_size: tuple = SD_SIZE
+  virtual_lane: object = None
 
   def age(self, now):
     # The two monotonic clocks have different epochs. Absolute one-way link
@@ -227,6 +237,7 @@ class Input:
     self.last_sent = 0.0
     self.last_arrival = 0.0
     self.previous = None
+    self.virtual = VirtualPath()
 
   def sample(self, received, data, now, *, events=None):
     events = events or Events(self.schema, data)
@@ -237,6 +248,7 @@ class Input:
     if self.last_offset is None or sent < self.last_sent or received - self.last_arrival > 0.5:
       self.last_offset = offset
       self.previous = None
+      self.virtual = VirtualPath()
     self.last_sent, self.last_arrival = sent, received
     self.last_offset = min(self.last_offset, offset)
     extra = offset - self.last_offset
@@ -268,10 +280,19 @@ class Input:
         raise Hold('repeated_frame')
     self.previous = frame, capture
     calibration = events.get('liveCalibration', 0.72)
-    lane = project(model, calibration, camera['sensor'], (cam['source_width'], cam['source_height']), wide)
-    if lane is None:
-      raise Hold('lane_unavailable')
+    shape = cam['source_width'], cam['source_height']
+    lane = project(model, calibration, camera['sensor'], shape, wide)
     ego = ego_changing(cs, model)
+    # Both cameras must use the same model history and width, even if the
+    # optional road worker only runs on a subset of the selected frames.
+    if not hasattr(events, 'corridor'):
+      link = data.get('cutin_link', {})
+      stream = link.get('session'), link.get('model'), camera['sensor'], shape
+      events.corridor = self.virtual.update(model, calibration, stream, ego)
+    corridor = events.corridor
+    virtual = corridor.project(calibration, camera['sensor'], shape, wide) if corridor else None
+    if lane is None and virtual is None:
+      raise Hold('lane_unavailable')
     jpeg = base64.b64decode(cam['jpeg'], validate=True)
     if not 0 < len(jpeg) <= 20480:
       raise Hold('jpeg_size')
@@ -286,7 +307,7 @@ class Input:
       sent,
       extra,
       jpeg,
-      lane,
+      lane or virtual,
       ego,
       bool(cs['cruiseState']['enabled'] or sd['enabled']),
       motion(events.get, cs, sd),
@@ -296,4 +317,5 @@ class Input:
       tuple(calibration.get('wideFromDeviceEuler', ())) if wide else (),
       strength=data.get('cutin_link', {}).get('strength', 0),
       preview_size=size,
+      virtual_lane=virtual,
     )

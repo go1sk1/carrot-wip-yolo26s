@@ -160,7 +160,7 @@ class Detector:
     for b in net(image[top:end]):
       # The bottom edge can be a crop boundary, not a ground contact.
       box = Box(b.x1, (top + b.y1 * rows) / h, b.x2, (top + b.y2 * rows) / h, b.score, b.cls, bottom_clipped=b.y2 >= .985)
-      if box.valid():
+      if box.valid(virtual_wide=w == 640):
         boxes.append(box)
     return boxes
 

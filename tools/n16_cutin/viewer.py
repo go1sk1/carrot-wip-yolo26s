@@ -212,7 +212,14 @@ def split_markup(markup):
                    'const width=videoWidth(f),height=Math.max(1,Math.round(wideRows(f.height)*width/f.width));', 1)
           .replace('ctx.drawImage(image,0,0,width,height);',
                    'ctx.drawImage(image,0,wideTop(image.height),image.width,wideRows(image.height),0,0,width,height);', 1)
-          .replace('boxes.scale(w/f.width,h/f.height);', 'boxes.scale(w/f.width,h/wideRows(f.height));boxes.translate(0,-wideTop(f.height));', 1)
+          .replace('차선 표시 · 노란색', '실차선 · 노란색 / 가상차선 · 하늘색 점선', 1)
+          .replace('boxes.scale(w/f.width,h/f.height);',
+                   'boxes.scale(w/f.width,h/wideRows(f.height));boxes.translate(0,-wideTop(f.height));'
+                   'if(overlayRecord.age+performance.now()-overlayRecord.arrived<240)'
+                   'window.n16PaintVirtual?.(boxes,f.native_comparison?.virtual_lane,f.width,wideEnd(f.height),wideTop(f.height));', 1)
+          .replace('recognitionUntil=arrived+750-age;', 'recognitionUntil=arrived+750-age;'
+                   'if(f.native_comparison?.virtual_lane)setTimeout(()=>{if(recognitionKey===key)paintOverlays()},'
+                   'Math.max(1,Math.ceil(241-age-performance.now()+arrived)));', 1)
           .replace('for(const d of f.detections||[]){',
                    'for(const d of f.detections||[]){if(d.box?.[3]<=wideTop(f.height)||d.box?.[1]>=wideEnd(f.height))continue;', 1)
           .replace('roadCtx.drawImage(image,0,0,width,height);', '')
@@ -466,6 +473,8 @@ def screen_boxes(observer, video):
     # Preserve the detector's frame number and the age of its geometry.
     # Only this newer video exposure may use the projected coordinates.
     result['projection'] = {'frame': image['frame'], 'detections': road_boxes(road, image)}
+  if not lag and road.get('virtual_lane') and not road.get('cpu'):
+    result.update(mode=road.get('mode', 'display'), virtual_lane=road['virtual_lane'])
   if road.get('lanes_pixels'):
     result.update(mode=road.get('mode', 'display'), lanes_pixels=road['lanes_pixels'], path_pixels=road.get('path_pixels', []))
   return result
@@ -618,7 +627,7 @@ def summary():
     'livePose_invalid': '위치 입력 확인 중',
     'cameraOdometry_invalid': '카메라 이동량 확인 중',
     'driving_warning': '주행보조 경고 확인 중',
-    'lane_unavailable': '차선 확인 중',
+    'lane_unavailable': '차선과 예상 경로 확인 중',
     'unaligned': '영상과 주행 결과 시각 확인 중',
     'n16_not_ready': '주행 모델 연결 준비 중',
     'host_health': '젯슨 상태 확인 중',
@@ -809,6 +818,7 @@ class AdaptedPreview:
           'available': True,
           'path_pixels': [[x * width, y * height] for x, y in current.get('native_path', [])],
           'lanes_pixels': [[[x * width, y * height] for x, y in line] for line in current.get('native_lanes', [])],
+          'virtual_lane': current.get('virtual_lane'),
           'driving_model': MODEL_NAMES.get(current.get('driving_model'), '주행 모델'),
         },
       },
@@ -833,13 +843,17 @@ class AdaptedPreview:
       or frame.get('source_frame_id') != original.get('source_frame_id')
     ):
       return value
-    lanes = (original.get('native_comparison') or {}).get('lanes_pixels')
+    geometry = original.get('native_comparison') or {}
+    lanes = geometry.get('lanes_pixels')
     road = getattr(self, 'road', None)
     if road and road[:2] == (frame.get('session'), frame.get('source_frame_id')):
       frame = dict(frame, road_view=road[2])
       value = dict(value, frame=frame)
     if lanes is not None:
-      return dict(value, frame=dict(frame, native_comparison=dict(frame['native_comparison'], lanes_pixels=lanes)))
+      restored = dict(frame['native_comparison'], lanes_pixels=lanes)
+      if geometry.get('virtual_lane'):
+        restored['virtual_lane'] = geometry['virtual_lane']
+      return dict(value, frame=dict(frame, native_comparison=restored))
     return value
 
 

@@ -26,14 +26,16 @@ class Box:
   def mid(self):
     return 0.5 * (self.x1 + self.x2)
 
-  def valid(self):
+  def valid(self, *, virtual_wide=False):
     return (
       self.cls in CLASSES
       and 0.25 <= self.score <= 1
       and 0 <= self.x1 < self.x2 <= 1
       and 0 <= self.y1 < self.y2 <= 1
       and self.x2 - self.x1 > 0.012
-      and self.y2 - self.y1 > 0.035
+      # At 30 m a typical sedan spans ~10 rows on a 640x400 wide
+      # preview. Only the calibrated virtual tracker uses those boxes.
+      and (self.y2 - self.y1 > .035 or (virtual_wide and self.y2 - self.y1 >= .0225 and self.score >= .60))
     )
 
   def overlap(self, b):
@@ -49,6 +51,7 @@ class Lane:
   right: tuple
   path: tuple
   focal: float = 0.0
+  virtual_width: float = 0.0
 
   @staticmethod
   def at(points, y):
@@ -66,7 +69,15 @@ class Lane:
       return None
     w = right[0] - left[0]
     d = (left[1] + right[1]) / 2
-    if not (0.055 <= w <= 2.5 and 2.5 <= d < 55 and abs(left[1] - right[1]) < max(1.0, 0.25 * d)):
+    if self.virtual_width:
+      # The wide camera spans just ~20 pixels per 3.2 m at 30 m. Only a
+      # calibrated, bounded path can use this smaller angular separation.
+      if not (0 < self.focal and 2.5 <= d <= VIRTUAL_MAX and 0 < w <= 2.5
+              and abs(w * d / self.focal - self.virtual_width) <= .15 * self.virtual_width):
+        return None
+    elif not (0.055 <= w <= 2.5 and 2.5 <= d < 55):
+      return None
+    if not abs(left[1] - right[1]) < max(1.0, 0.25 * d):
       return None
     center = (left[0] + right[0]) / 2
     if abs(path[0] - center) > 0.38 * w:
@@ -88,16 +99,13 @@ def _rotation(angles):
   return rotate
 
 
-def project(model, calibration, sensor, shape, wide=False):
-  """Rotate modelV2's calibrated device-frame points into the selected full camera.
-
-  The road lines already include camera height in z. Position uses their mean ground
-  height at the same forward distance. Never substitute a fixed pixel lane.
-  """
+def _camera(calibration, sensor, shape, wide):
   configs = {'ox03c10': (1928, 1208, 2648.0), 'ar0231': (1928, 1208, 2648.0), 'os04c10': (1344, 760, 1141.5)}
   if sensor not in configs or tuple(shape) != configs[sensor][:2] or calibration.get('calStatus') != 'calibrated':
     return None
   w, h, f = configs[sensor]
+  if len(calibration.get('rpyCalib', ())) != 3:
+    return None
   roll, pitch, yaw = calibration['rpyCalib']
   if not (abs(roll) < 0.25 and abs(pitch) < 0.25 and abs(yaw) < 0.3):
     return None
@@ -110,15 +118,12 @@ def project(model, calibration, sensor, shape, wide=False):
       return None
     wide_from_device = _rotation(angles)
     f = 425.25 if sensor == 'os04c10' else 567.0
-  lines = model['laneLines']
-  if len(lines) != 4 or len(model['laneLineProbs']) != 4 or not all(0.35 <= p <= 1 for p in model['laneLineProbs'][1:3]):
-    return None
 
-  def pixels(line, ground=None):
+  def pixels(line, ground=None, minimum=4):
     points = []
     xs, ys = line['x'], line['y']
     zs = line['z'] if ground is None else ground
-    if len(xs) != len(ys) or len(xs) != len(zs) or not 4 <= len(xs) <= 33:
+    if len(xs) != len(ys) or len(xs) != len(zs) or not minimum <= len(xs) <= 33:
       return ()
     for x, y, z in zip(xs, ys, zs, strict=False):
       if not all(math.isfinite(v) for v in (x, y, z)):
@@ -136,6 +141,23 @@ def project(model, calibration, sensor, shape, wide=False):
       points.append((row, col, x))
     return tuple(points)
 
+  return pixels, f / w
+
+
+def project(model, calibration, sensor, shape, wide=False):
+  """Rotate modelV2's calibrated device-frame points into the selected full camera.
+
+  The road lines already include camera height in z. Position uses their mean ground
+  height at the same forward distance. Never substitute a fixed pixel lane.
+  """
+  lines = model['laneLines']
+  if len(lines) != 4 or len(model['laneLineProbs']) != 4 or not all(0.35 <= p <= 1 for p in model['laneLineProbs'][1:3]):
+    return None
+
+  camera = _camera(calibration, sensor, shape, wide)
+  if camera is None:
+    return None
+  pixels, focal = camera
   left, right = pixels(lines[1]), pixels(lines[2])
   if min(len(left), len(right)) < 3:
     return None
@@ -156,7 +178,123 @@ def project(model, calibration, sensor, shape, wide=False):
     ground.append(sum(heights) / 2)
   pos = {axis: model['position'][axis][: len(ground)] for axis in ('x', 'y')}
   path = pixels(pos, ground)
-  return Lane(left, right, path, f / w) if len(path) >= 3 else None
+  return Lane(left, right, path, focal) if len(path) >= 3 else None
+
+
+VIRTUAL_MAX = 30
+DEFAULT_WIDTH = 3.2  # lane_planner_2 default, in metres
+
+
+def _lane_width(model):
+  lines, probs = model['laneLines'], model['laneLineProbs']
+  if len(lines) != 4 or len(probs) != 4 or not all(.60 <= p <= 1 for p in probs[1:3]):
+    return None
+  left, right = lines[1:3]
+  widths = []
+  for x, xr, l, r in zip(left['x'], right['x'], left['y'], right['y'], strict=False):
+    if 4 <= x <= 16 and abs(x - xr) < .1:
+      if not 2.7 <= r - l <= 4.2 or not l < 0 < r:
+        return None
+      widths.append(r - l)
+  if len(widths) >= 3 and max(widths) - min(widths) <= .4:
+    return sum(widths) / len(widths)
+  return None
+
+
+def _stations(position, height):
+  """Sample only the continuous, time- and uncertainty-bounded part of the plan."""
+  xs, ys, zs, times, std = (position.get(k, ()) for k in ('x', 'y', 'z', 't', 'yStd'))
+  if not (4 <= len(xs) <= 33 and all(len(a) == len(xs) for a in (ys, zs, times, std))
+          and 0 <= times[0] <= .1 and abs(xs[0]) <= .5 and abs(ys[0]) <= .3 and abs(zs[0]) <= .3):
+    return ()
+  samples = []
+  x = 2
+  for i in range(1, len(xs)):
+    a, b = xs[i - 1], xs[i]
+    if not (math.isfinite(a) and math.isfinite(b) and a < b and times[i - 1] < times[i]
+            and 0 < std[i - 1] <= .30 and 0 < std[i] <= .30
+            and abs(ys[i] - ys[i - 1]) <= .35 * (b - a) and abs(zs[i] - zs[i - 1]) <= .25 * (b - a)):
+      break
+    while x <= b and x <= VIRTUAL_MAX:
+      t = (x - a) / (b - a)
+      y, z, seconds = (v[i - 1] + t * (v[i] - v[i - 1]) for v in (ys, zs, times))
+      if not (0 < seconds <= 3.0 and .4 <= z + height <= 3.0):
+        return tuple(samples)
+      samples.append((x, y, z + height))
+      x += 2
+    if x > VIRTUAL_MAX:
+      break
+  return tuple(samples)
+
+
+@dataclass(frozen=True)
+class Corridor:
+  points: tuple
+  width: float
+
+  def project(self, calibration, sensor, shape, wide=False):
+    camera = _camera(calibration, sensor, shape, wide)
+    if camera is None:
+      return None
+    pixels, focal = camera
+    xs, ys, zs = zip(*self.points, strict=True)
+
+    def line(offset):
+      return pixels({'x': xs, 'y': [y + offset for y in ys], 'z': zs}, minimum=3)
+
+    left, right, path = line(-self.width / 2), line(self.width / 2), line(0)
+    n = min(len(left), len(right), len(path))
+    return Lane(left[:n], right[:n], path[:n], focal, self.width) if n >= 3 else None
+
+
+class VirtualPath:
+  """One causal width estimate and one three-model stability window per stream."""
+  def __init__(self):
+    self.previous = self.measured_at = None
+    self.width = DEFAULT_WIDTH
+    self.history = deque(maxlen=3)
+
+  def update(self, model, calibration, stream, changing):
+    frame, stamp = model['frameId'], model['timestampEof']
+    if self.previous:
+      key, last, ts = self.previous
+      if stream != key or frame <= last or stamp <= ts or stamp - ts > 500_000_000:
+        self.width, self.measured_at = DEFAULT_WIDTH, None
+        self.history.clear()
+      elif frame != last + 1 or stamp - ts >= 75_000_000:
+        self.history.clear()
+    self.previous = stream, frame, stamp
+    heights = calibration.get('height', ())
+    if changing or calibration.get('calStatus') != 'calibrated' or len(heights) != 1 or not .7 <= heights[0] <= 2.5:
+      self.history.clear()
+      return None
+    width = _lane_width(model)
+    if width is not None:
+      if self.measured_at is None and not self.history:
+        self.width = width
+      self.measured_at = stamp
+    elif self.measured_at is None or stamp - self.measured_at > 2_000_000_000:
+      width = DEFAULT_WIDTH
+    if width is not None:
+      # A lane-width change must not look like a suddenly moving car.
+      self.width += max(-.01, min(.01, .15 * (width - self.width)))
+    self.history.append(_stations(model['position'], heights[0]))
+    if len(self.history) < 3:
+      return None
+    stable = []
+    for group in zip(*self.history, strict=False):
+      _, ys, zs = zip(*group, strict=True)
+      if max(ys) - min(ys) > .15 or max(zs) - min(zs) > .10:
+        break
+      stable.append(group[-1])
+    return Corridor(tuple(stable), self.width) if len(stable) >= 3 else None
+
+
+def virtual_view(lane, width, height):
+  if lane is None:
+    return None
+  return {'width_m': round(lane.virtual_width, 3), 'range_m': lane.path[-1][2],
+          'lines': [[[round(x * width, 2), round(y * height, 2)] for y, x, _ in p] for p in (lane.left, lane.right)]}
 
 
 @dataclass
@@ -288,8 +426,9 @@ class Tracker:
     # A single YOLO query can carry both car and truck scores. Nearly identical
     # geometry must not compete with itself in the one-to-one assignment.
     unique = []
+    virtual_wide = bool(lane.virtual_width and 0 < lane.focal < .5)
     for box in sorted(boxes, key=lambda b: -b.score):
-      if not box.valid() or any(box.overlap(old) > 0.97 for old in unique):
+      if not box.valid(virtual_wide=virtual_wide) or any(box.overlap(old) > 0.97 for old in unique):
         continue
       unique.append(box)
       measure = lane.measure(box)
@@ -328,3 +467,37 @@ class Tracker:
     # A lost target must be reacquired from outside. No coasted confirmations.
     self.tracks = current
     return observations
+
+
+class ParallelTracker:
+  """Separate continuity and contact evidence. At most one vote per detection."""
+  def __init__(self):
+    self.real = Tracker()
+    self.virtual = Tracker()
+    self.virtual.next_key = 1 << 29  # Below fusion.ROAD_ID. Never reuse a real pending contact.
+
+  def clear(self):
+    self.real.clear()
+    self.virtual.clear()
+
+  def observe(self, frame, stamp, boxes, lane, ego_change=False, virtual=None):
+    real = None if lane is None or lane.virtual_width else lane
+    primary = self.real.observe(frame, stamp, boxes, real, ego_change)
+    extra = self.virtual.observe(frame, stamp, boxes, virtual, ego_change)
+    chosen = {tuple(t['box']): t for t in primary}
+    for t in primary:
+      t['basis'] = 'real'
+    for t in extra:
+      key = tuple(t['box'])
+      prior = chosen.get(key)
+      if prior and (prior['entry'] or prior['side'] != t['side'] or not t['entry']):
+        continue
+      if real and t['state'] in ('entering', 'confirmed'):
+        # Do not report a virtual crossing through a visible line if the
+        # measured vehicle is still outside it, even on a narrow wide view.
+        left, right = real.at(real.left, key[3]), real.at(real.right, key[3])
+        if left and right and (key[2] < left[0] or key[0] > right[0]):
+          continue
+      t['basis'] = 'virtual'
+      chosen[key] = t
+    return list(chosen.values())

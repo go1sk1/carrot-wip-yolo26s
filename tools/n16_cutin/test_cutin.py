@@ -12,7 +12,7 @@ from unittest.mock import patch  # noqa: TID251  Same standard-library harness.
 from .longitudinal import DecelPlan, Motion
 from .pipeline import Pipeline, filter_hood
 from .snapshot import HEADER, MAX_BYTES, Hold, Input, driving_health, motion, read_packet
-from .tracking import Box, Lane, Tracker, project
+from .tracking import Box, Lane, Tracker, VirtualPath, project, virtual_view
 
 LANE = Lane(((1.0, 0.3, 6.0), (0.5, 0.3, 30.0)), ((1.0, 0.7, 6.0), (0.5, 0.7, 30.0)), ((1.0, 0.5, 6.0), (0.5, 0.5, 30.0)), 1.4)
 CAR = Motion(18.0, 0.0, 0.0, 1.2, True, False, 'drive', True)
@@ -145,6 +145,213 @@ class CrossingTest(unittest.TestCase):
     self.assertAlmostEqual(wide.left[2][1], 0.5 - 567.0 * 0.18 / 1928)
     model['laneLineProbs'][2] = 0.01
     self.assertIsNone(project(*args, wide=True))
+
+
+class VirtualLaneTest(unittest.TestCase):
+  calibration = dict(calStatus='calibrated', height=[1.2], rpyCalib=[0.] * 3, wideFromDeviceEuler=[0.] * 3)
+  shape = (1928, 1208)
+
+  @staticmethod
+  def model(i, width=None):
+    xs = [0., 2., 4., 6., 8., 10., 12., 14., 16., 18., 22., 26., 32., 38.]
+
+    def line(y, z=1.2):
+      return dict(x=xs, y=[y] * len(xs), z=[z] * len(xs))
+
+    pos = dict(line(0, 0), yStd=[.10] * len(xs), t=[x / 15. for x in xs])
+    return dict(frameId=i, timestampEof=10_000_000_000 + i * 50_000_000, position=pos,
+                laneLines=[{}, line(-width / 2), line(width / 2), {}] if width else [],
+                laneLineProbs=[0., .9, .9, 0.] if width else [])
+
+  def path(self, width=None):
+    path = VirtualPath()
+    for i in range(3):
+      corridor = path.update(self.model(i, width), self.calibration, 1, False)
+      if i < 2:
+        self.assertIsNone(corridor)
+    self.assertIsNotNone(corridor)
+    return path, corridor
+
+  @staticmethod
+  def car(lane, i, d, right=False):
+    # Ground projection of a 1.8 x 1.6 m car moving inward from the left.
+    f = lane.focal
+    x = .5 - f * (2.18 - .18 * i) / d
+    y = .5 + f * 1928 / 1208 * 1.2 / d
+    x1, x2 = x - f * 1.8 / d, x
+    if right:
+      x1, x2 = 1 - x2, 1 - x1
+    return Box(x1, y - f * 1928 / 1208 * 1.6 / d, x2, y, .90, 2)
+
+  def test_measured_width_hold_slew_and_reset(self):
+    path, corridor = self.path(3.6)
+    self.assertAlmostEqual(corridor.width, 3.6)
+    for i in range(3, 43):
+      self.assertAlmostEqual(path.update(self.model(i), self.calibration, 1, False).width, 3.6)
+    self.assertAlmostEqual(path.update(self.model(43), self.calibration, 1, False).width, 3.59)
+    self.assertIsNone(path.update(self.model(44), self.calibration, 2, False))
+    self.assertEqual(path.width, 3.2)
+    self.assertEqual(self.path(4.9)[1].width, 3.2)
+
+  def test_short_unstable_or_missing_plan_does_not_extend(self):
+    for key, value in [('yStd', .31), ('y', .18), ('z', -.12), ('x', 16.), ('t', 3.2)]:
+      path, _ = self.path()
+      now = self.model(3)
+      now['position'][key][9] = value
+      corridor = path.update(now, self.calibration, 1, False)
+      self.assertIsNotNone(corridor)
+      self.assertLess(corridor.points[-1][0], 18.1, key)
+    for kwargs in ({'height': []}, {'calStatus': 'uncalibrated'}, {'height': [float('nan')]}):
+      path, _ = self.path()
+      self.assertIsNone(path.update(self.model(3), dict(self.calibration, **kwargs), 1, False))
+    for key in ('t', 'yStd', 'z'):
+      path, _ = self.path()
+      now = self.model(3)
+      now['position'][key] = []
+      self.assertIsNone(path.update(now, self.calibration, 1, False))
+    path, corridor = self.path()
+    self.assertIsNone(path.update(self.model(4), self.calibration, 1, False))
+    self.assertIsNone(path.update(self.model(5), self.calibration, 1, True))
+    self.assertIsNone(corridor.project(self.calibration, 'unknown', self.shape, True))
+    self.assertIsNone(corridor.project(dict(self.calibration, wideFromDeviceEuler=[]), 'ox03c10', self.shape, True))
+
+  def test_input_requires_live_aligned_model_even_without_lines(self):
+    from .snapshot import Events
+
+    wide, road = Input(None, 'wide'), Input(None, 'road')
+    for i in range(1, 6):
+      model = self.model(i)
+      stamp = model['timestampEof']
+      capture = stamp * 1e-9
+      sent = capture + .04
+      camera = dict(frameId=i, timestampEof=stamp, sensor='ox03c10')
+      model.update(modelExecutionTime=.03, frameDropPerc=0., frameAge=0, meta={'laneChangeState': 'off'})
+      car = dict(gearShifter='drive', vEgo=15., aEgo=0., yawRate=0., steeringAngleDeg=0.,
+                 leftBlinker=False, rightBlinker=False, cruiseState={'enabled': True})
+      fields = dict(wideRoadCameraState=camera, roadCameraState=camera, modelV2=model, liveCalibration=self.calibration,
+                    carState=car, selfdriveState={'enabled': True}, livePose=dict(inputsOK=True, posenetOK=True, sensorsOK=True),
+                    cameraOdometry={})
+      frame = dict(frame=i, capture_time=capture, capture_ns=stamp, width=384, height=240, jpeg='YQ==',
+                   source_width=1928, source_height=1208)
+      data = dict(sent=sent, cameras=dict(road=frame, wide=frame), cutin_link=dict(session='s'))
+      events = Events(None, data)
+      events.get = lambda name, *args: fields[name]
+      if i < 3:
+        with self.assertRaisesRegex(Hold, 'lane_unavailable'):
+          wide.sample(sent, data, sent, events=events)
+      elif i == 3:
+        a = wide.sample(sent, data, sent, events=events)
+        b = road.sample(sent, data, sent, events=events)
+        self.assertEqual(a.lane.virtual_width, b.lane.virtual_width)
+        self.assertGreater(b.virtual_lane.focal, a.virtual_lane.focal)
+        self.assertIs(a.lane, a.virtual_lane)
+        self.assertFalse(a.motion.healthy)
+      else:
+        if i == 4:
+          model['timestampEof'] -= 150_000_000
+        else:
+          model['frameAge'] = 1
+        with self.assertRaisesRegex(Hold, 'unaligned' if i == 4 else 'n16_timing'):
+          wide.sample(sent, data, sent, events=events)
+
+  def test_short_reliable_path_has_no_30m_extension(self):
+    path, _ = self.path()
+    now = self.model(3)
+    now['position']['yStd'][4] = .45
+    corridor = path.update(now, self.calibration, 1, False)
+    lane = corridor.project(self.calibration, 'ox03c10', self.shape, True)
+    self.assertEqual(virtual_view(lane, 640, 400)['range_m'], 6)
+    self.assertIsNone(lane.measure(self.car(lane, 0, 6.1)))
+
+  def test_visible_limit_in_both_cameras(self):
+    _, corridor = self.path()
+    for wide in (True, False):
+      lane = corridor.project(self.calibration, 'ox03c10', self.shape, wide)
+      self.assertEqual(virtual_view(lane, 384, 240)['range_m'], 30)
+      self.assertAlmostEqual(lane.measure(self.car(lane, 0, 30.))[2], 30.)
+      self.assertIsNone(lane.measure(self.car(lane, 0, 30.01)))
+      self.assertIsNone(lane.measure(replace(self.car(lane, 0, 15.), bottom_clipped=True)))
+      self.assertAlmostEqual(lane.measure(self.car(lane, 0, 30.))[-1], 3.2)
+
+  def test_one_contact_across_loss_and_return_of_lane_lines(self):
+    _, corridor = self.path()
+    lane = corridor.project(self.calibration, 'ox03c10', self.shape, True)
+    real = replace(lane, virtual_width=0.)
+    for mode in ('both', 'loss', 'return', 'virtual'):
+      pipe = Pipeline()
+      for i in range(6):
+        visible = mode == 'both' or (mode == 'loss' and i < 4) or (mode == 'return' and i >= 4)
+        item = replace(sample(i), lane=real if visible else lane, virtual_lane=lane)
+        row = pipe.evaluate(item, [self.car(lane, i, 15. - .3 * i)], item.arrival + .005)
+        self.assertEqual(len(row['tracks']), 1)
+        self.assertEqual(bool(row['native_lanes']), visible)
+        self.assertEqual(row['virtual_lane']['range_m'], 30)
+        self.assertEqual(len(row['measurements']), int(i == 5))
+      self.assertEqual(row['tracks'][0]['basis'], 'real' if mode == 'both' else 'virtual')
+      self.assertAlmostEqual(row['plan']['planned_a'], -.05)
+
+  def test_visible_boundary_can_veto_unconfirmed_virtual_crossing(self):
+    lane = self.path()[1].project(self.calibration, 'ox03c10', self.shape, True)
+    real = self.path(2.7)[1].project(self.calibration, 'ox03c10', self.shape, True)
+    real = replace(real, virtual_width=0., left=tuple((y, x + .01, d) for y, x, d in real.left))
+    pipe = Pipeline()
+    for i in range(6):
+      item = replace(sample(i), lane=real, virtual_lane=lane)
+      row = pipe.evaluate(item, [self.car(lane, i, 15. - .3 * i)], item.arrival + .005)
+      self.assertFalse(row['measurements'])
+
+  def test_small_wide_boxes_are_not_admitted_to_real_tracker(self):
+    from .detector import Detector
+
+    lane = self.path()[1].project(self.calibration, 'ox03c10', self.shape, True)
+    b = self.car(lane, 0, 29.)
+    self.assertFalse(b.valid())
+    self.assertTrue(b.valid(virtual_wide=True))
+    self.assertFalse(replace(b, score=.59).valid(virtual_wide=True))
+    cropped = replace(b, y1=(b.y1 - .12) / .48, y2=(b.y2 - .12) / .48)
+    detector = Detector(None, (384, 256))
+    detector.wide = lambda image: [cropped]
+    import numpy as np
+    self.assertEqual(len(detector.detect_wide(np.zeros((400, 640, 3), dtype=np.uint8))), 1)
+    self.assertFalse(Tracker().observe(1, 1., [b], replace(lane, virtual_width=0.)))
+    for step in (0., .1, .6):
+      pipe = Pipeline()
+      for i in range(7):
+        item = replace(sample(i), lane=lane, virtual_lane=lane)
+        row = pipe.evaluate(item, [self.car(lane, i, 29. - step * i)], item.arrival + .005)
+      self.assertEqual(row['plan']['would_decelerate'], step == .6)
+      self.assertEqual(bool(row['measurements']), step == .6)
+
+  def test_virtual_entry_through_receipt_and_native_consumer(self):
+    from .consumer import Consumer
+    from .observe import observation
+    from .wire import Receipt
+
+    for right in (False, True):
+      lane = self.path()[1].project(self.calibration, 'ox03c10', self.shape, True)
+      pipe = Pipeline()
+      session = 'a' * 32
+      with tempfile.TemporaryDirectory() as directory:
+        consumer = Consumer(Path(directory) / 'test', Path(directory) / 'enabled')
+        for i in range(6):
+          item = replace(sample(i), lane=lane, virtual_lane=lane)
+          row = pipe.evaluate(item, [self.car(lane, i, 15. - .3 * i, right)], item.arrival + .005)
+        msg = observation(item, row, session)
+        self.assertEqual(len(msg['entries']), 1)
+        stamp = item.source_ns
+        receipt = Receipt(session, lambda: stamp + 35_000_000)
+        receipt.issue(item.frame, stamp)
+        packet = receipt.accept(msg)
+        with self.assertRaises(ValueError):
+          receipt.accept(msg)
+        for changes in ({'active': False}, {'healthy': False}, {'gear': 'reverse'}):
+          self.assertFalse(consumer.step(0., replace(CAR, **changes), packet, stamp, stamp + 50_000_000, .05)[1])
+        self.assertFalse(consumer.step(0., CAR, packet, stamp, stamp + 200_000_000, .05)[1])
+        target, applied = consumer.step(0., CAR, packet, stamp, stamp + 50_000_000, .05)
+        self.assertTrue(applied)
+        self.assertAlmostEqual(target, -.025)
+        self.assertEqual(consumer.step(-1., CAR, packet, stamp, stamp + 50_000_000, .05), (-1., False))
+        self.assertFalse(consumer.step(0., replace(CAR, override=True), packet, stamp, stamp + 60_000_000, .05)[1])
 
 
 class HoodTest(unittest.TestCase):

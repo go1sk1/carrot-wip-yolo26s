@@ -251,3 +251,27 @@ test('the road-only cursor advances without wide video or a wide WebSocket', asy
   }),[[['','pair'],['s:701','pair'],['s:717','pair']],false,false,true]);
   assert.deepEqual(errors,[]);
 });
+
+
+test('only a full 30 m virtual path gets an end marker and showLane hides both boundaries', async t => {
+  const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  t.after(() => browser.close());
+  const page = await browser.newPage({offline:true});
+  await page.setContent(`<button id="trackArm"></button><button id="trackStop"></button><input id="trackAutomatic">
+    <input id="showLane" type="checkbox" checked><canvas id="test" width="640" height="240"></canvas>`);
+  await page.evaluate(() => {window.fetch=()=>new Promise(()=>{});});
+  await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
+  const checks = await page.evaluate(() => {
+    const c=document.getElementById('test').getContext('2d');
+    const lines=[[[100,300],[190,218],[200,190]],[[320,300],[230,218],[220,190]]];
+    const paint=(range_m,points=lines)=>{
+      c.clearRect(0,0,640,240);
+      window.n16PaintVirtual(c,{range_m,lines:points,width_m:3.2},640,240);
+      return [200,210,240].map(x=>c.getImageData(x,190,1,1).data[3]>0);
+    };
+    const results=[paint(30),paint(28),paint(31),paint(30,[[],[]])];
+    document.getElementById('showLane').checked=false;
+    return [...results,paint(30)];
+  });
+  assert.deepEqual(checks,[[true,true,true],[true,false,false],...[1,2,3].map(()=>[false,false,false])]);
+});
