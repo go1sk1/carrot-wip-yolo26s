@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import errno
 import json
 import math
@@ -17,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import usb_session  # noqa: TID251  Standalone Jetson package.
 from .wire import LOCAL_MODELS, host_model, supported
-from .wire import AGE_NS, HOLD_REASONS, SCHEMA, N16, MAX_RESULT, MAX_SNAPSHOT, Receipt, atomic, dumps, finite, mac, paired, read_key, verify, source_clock_ns
+from .wire import BINARY_V1, encode_snapshot, AGE_NS, HOLD_REASONS, SCHEMA, N16, MAX_RESULT, MAX_SNAPSHOT, Receipt, atomic, dumps, finite, mac, paired, read_key, verify, source_clock_ns
 
 ROOT = Path('/data/n16-cutin')
 OBSERVATION = Path('/dev/shm/n16-cutin-observations.json')
@@ -383,24 +382,28 @@ class Relay:
               and max(after, self.camera_floor) < road['capture_ns'] <= now
               and now - road['capture_ns'] < AGE_NS):
             reply['road_frame'] = road
-      body = dumps(reply)
+      binary = value.get('binary_v1') is True
+      if binary and packet is None and 'road_frame' not in reply:
+        # Announce capability while parked without reducing the camera budget.
+        reply['binary_v1'] = True
+      body = encode_snapshot(reply, binary)
       if len(body) > MAX_SNAPSHOT and 'road_frame' in reply:
         reply.pop('road_frame')
-        body = dumps(reply)
+        body = encode_snapshot(reply, binary)
       if len(body) > MAX_SNAPSHOT and 'road_stream' in reply:
         reply.pop('road_stream')
-        body = dumps(reply)
+        body = encode_snapshot(reply, binary)
       if len(body) > MAX_SNAPSHOT and packet and (packet.get('dual_camera') is True or packet.get('road_view') is True
                                                   or packet.get('view_paused') is True):
         # Secondary video must never displace a valid primary in a large snapshot.
         wide = packet.get('cameras', {}).get('wide')
         if wide:
           reply['snapshot'] = dict(packet, cameras={'wide': wide}, pair_entry=False, road_omitted=True)
-          body = dumps(reply)
+          body = encode_snapshot(reply, binary)
           if len(body) > MAX_SNAPSHOT:
             # Even the diagnostic marker yields to the original wide budget.
             reply['snapshot'].pop('road_omitted')
-            body = dumps(reply)
+            body = encode_snapshot(reply, binary)
       if len(body) > MAX_SNAPSHOT:
         raise ValueError('Camera packet exceeds budget')
       sent = reply['snapshot']
@@ -650,7 +653,7 @@ def capture_loop(relay, stop):
               continue
             event = log.Event.new_message(logMonoTime=sm.logMonoTime[name], valid=sm.valid[name])
             setattr(event, name, sm[name])
-            cache[name] = identity, base64.b64encode(event.to_bytes()).decode()
+            cache[name] = identity, event.to_bytes()
         # Capture identity is retained. Views and detections have separate expiry.
         packet = {
           'version': 1,
@@ -724,7 +727,7 @@ def serve(relay, stop, port=7018):
         else:
           result, signature = relay.exchange(body, self.headers.get('X-N16-MAC'), usb=usb)
         self.send_response(200)
-        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Type', 'application/octet-stream' if result.startswith(BINARY_V1) else 'application/json')
         self.send_header('Content-Length', str(len(result)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-N16-MAC', signature)

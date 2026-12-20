@@ -14,7 +14,7 @@ import struct
 import time
 
 from . import usb_session  # noqa: TID251  Standalone Jetson package.
-from .wire import supported, SCHEMA, MAX_RESULT, MAX_SNAPSHOT, atomic, dumps, mac, paired, read_key, verify
+from .wire import BINARY_V1, decode_snapshot, supported, SCHEMA, MAX_RESULT, MAX_SNAPSHOT, atomic, dumps, mac, paired, read_key, verify
 from .feedback import Feedback
 from .snapshot import camera_size
 
@@ -319,10 +319,13 @@ class Receiver:
     request = {'request_id': request_id, 'result': result, 'snapshot': want_snapshot, 'settings': setting,
                'session': self.session, 'snapshot_since': self.snapshot_seq, 'dual_capable': True, 'pair_entry': True,
                'wide_640': self.high_resolution(started), 'road_view': started < self.view_until, 'road_video': True,
-               'road_stream': True, 'road_after': self.last_road_ns}
+               'road_stream': True, 'road_after': self.last_road_ns, 'binary_v1': True}
     approach = self.new_approach()
     body = dumps(dict(request, approach=approach)) if approach else dumps(request)
     if approach and len(body) > MAX_RESULT:
+      body = dumps(request)
+    if len(body) > MAX_RESULT:
+      request.pop('binary_v1')
       body = dumps(request)
     self.post(body)
     response = self.connection.getresponse()
@@ -332,7 +335,7 @@ class Receiver:
       raise TimeoutError('Late camera response')
     if response.status != 200 or len(raw) > MAX_SNAPSHOT or not verify(self.key, raw, response.getheader('X-N16-MAC')):
       raise ValueError('Unauthenticated camera response')
-    value = json.loads(raw)
+    value = decode_snapshot(raw)
     if (
       not isinstance(value, dict)
       or value.get('schema') != SCHEMA
@@ -427,6 +430,9 @@ class Receiver:
       'updated': arrival,
       'state': self.state,
       'roundtrip_ms': (arrival - started) * 1000,
+      'binary_v1': raw.startswith(BINARY_V1) or value.get('binary_v1') is True,
+      'binary_response': raw.startswith(BINARY_V1),
+      'response_bytes': len(raw),
       'session': self.session,
       'received': self.received,
       'peer_ns': value['now_ns'],

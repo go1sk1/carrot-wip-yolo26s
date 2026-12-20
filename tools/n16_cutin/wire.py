@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
 import math
+import struct
 import time
 from pathlib import Path
 
@@ -54,6 +56,101 @@ def source_clock_ns():
 
 def dumps(value):
   return json.dumps(value, allow_nan=False, separators=(',', ':')).encode()
+
+
+# Versioned response only. The signed request opts in, and the existing MAC
+# covers the complete header, JSON metadata, lengths and binary payload.
+BINARY_V1 = b'N16B\x01'
+_LENGTH = struct.Struct('!I')
+
+
+def _snapshot_fields(value, convert):
+  """Copy only affected containers. Never mutate the relay's cached frames."""
+  result = value.copy()
+  packet = value.get('snapshot')
+  if packet is not None:
+    result['snapshot'] = packet = packet.copy()
+    if 'events' in packet:
+      packet['events'] = {name: convert(field) for name, field in packet['events'].items()}
+    if 'cameras' in packet:
+      cameras = packet['cameras'] = packet['cameras'].copy()
+      for name in ('wide', 'road', 'road_preview'):
+        if name in cameras and 'jpeg' in cameras[name]:
+          cameras[name] = dict(cameras[name], jpeg=convert(cameras[name]['jpeg']))
+  road = value.get('road_frame')
+  if road is not None and 'jpeg' in road:
+    result['road_frame'] = dict(road, jpeg=convert(road['jpeg']))
+  return result
+
+
+def encode_snapshot(value, binary=False):
+  """Replace blobs with their byte counts in metadata traversal order."""
+  if binary:
+    parts = []
+    adjustment = 0
+
+    def append(field):
+      nonlocal adjustment
+      raw = field if isinstance(field, bytes) else base64.b64decode(field, validate=True)
+      size = len(raw)
+      if not 0 < size <= MAX_SNAPSHOT:
+        raise ValueError('Invalid snapshot field')
+      parts.append(raw)
+      adjustment += 4 * ((size + 2) // 3) + 2 - len(str(size))
+      return size
+
+    try:
+      metadata = _snapshot_fields(value, append)
+    except ValueError:
+      # Preserve the existing field validators, including for an unusable
+      # screen-only JPEG alongside a healthy primary observation.
+      return encode_snapshot(value)
+    header = dumps(metadata)
+    if not parts:
+      return header
+    # Preserve the previous maximum and the relay's wide-first omission rules,
+    # even when binary packing would allow an oversized JSON packet to fit.
+    if len(header) + adjustment <= MAX_SNAPSHOT:
+      return b''.join([BINARY_V1, _LENGTH.pack(len(header)), header, *parts])
+
+  def legacy(field):
+    return base64.b64encode(field).decode('ascii') if isinstance(field, bytes) else field
+
+  return dumps(_snapshot_fields(value, legacy))
+
+
+def decode_snapshot(body):
+  """Called only after authenticating the complete response and checking its size."""
+  if len(body) > MAX_SNAPSHOT:
+    raise ValueError('Camera packet exceeds budget')
+  if not body.startswith(BINARY_V1):
+    return json.loads(body)
+  start = len(BINARY_V1) + _LENGTH.size
+  if len(body) <= start:
+    raise ValueError('Short snapshot header')
+  end = start + _LENGTH.unpack_from(body, len(BINARY_V1))[0]
+  if not start < end < len(body):
+    raise ValueError('Invalid snapshot header')
+  offset = end
+  expanded = end - start
+
+  def restore(size):
+    nonlocal offset, expanded
+    if type(size) is not int or size <= 0 or offset + size > len(body):
+      raise ValueError('Invalid snapshot extent')
+    expanded += 4 * ((size + 2) // 3) + 2 - len(str(size))
+    if expanded > MAX_SNAPSHOT:
+      raise ValueError('Expanded snapshot exceeds budget')
+    offset += size
+    return base64.b64encode(body[offset - size : offset]).decode('ascii')
+
+  try:
+    value = _snapshot_fields(json.loads(body[start:end]), restore)
+  except (TypeError, AttributeError) as exc:
+    raise ValueError('Invalid snapshot metadata') from exc
+  if offset != len(body):
+    raise ValueError('Trailing snapshot data')
+  return value
 
 
 def read_key(path):

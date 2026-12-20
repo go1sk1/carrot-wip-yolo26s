@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import importlib.util
 import json
@@ -102,7 +103,7 @@ def sibling_plan(base, size, expected):
   return None
 
 
-def prepare(image, size):
+def prepare(image, size, out=None):
   width, height = size
   h, w = image.shape[:2]
   if size not in SIZES or image.dtype != np.uint8 or image.ndim != 3 or image.shape[-1] != 3 or not h or not w:
@@ -113,9 +114,12 @@ def prepare(image, size):
   if min(nw, nh) < 2:
     raise ValueError('bad camera aspect ratio')
   resized = cv2.resize(image, (nw, nh), interpolation=cv2.INTER_LINEAR) if (w, h) != (nw, nh) else image
-  buffer = np.full((height, width, 3), 114, dtype=np.uint8)
-  buffer[dy : dy + nh, dx : dx + nw] = resized
-  x = np.ascontiguousarray(buffer[:, :, ::-1].transpose(2, 0, 1)[None], dtype=np.float32)
+  x = np.empty((1, 3, height, width), dtype=np.float32) if out is None else out
+  if (nw, nh) != size:
+    x.fill(114)
+  # The JPEG decoder supplies a BGR view of RGB pixels. Undo the channel
+  # stride while writing directly into the fixed NCHW input.
+  x[0, :, dy : dy + nh, dx : dx + nw] = resized[:, :, ::-1].transpose(2, 0, 1)
   x *= np.float32(1 / 255.0)
   return x, (nw, nh, dx, dy)
 
@@ -145,7 +149,8 @@ class Detector:
   def __call__(self, image):
     if self.wide is not None and image.shape[:2] == (400, 640):
       return self.detect_wide(image)
-    x, transform = prepare(image, self.size)
+    target = getattr(self.model, 'input_buffer', None)
+    x, transform = prepare(image, self.size, target if isinstance(target, np.ndarray) else None)
     return decode(self.model(x), transform)
 
   def detect_wide(self, image):
@@ -238,11 +243,19 @@ class Trt:
     if self.context is None:
       raise RuntimeError('Cannot allocate detector context')
     self.ptrs = []
+    self.host = []
+    self.input_buffer = self.graph = None
+    self.capture_pending = False
     self.stream = None
     try:
       lowest, _ = self.check(cuda.cudaDeviceGetStreamPriorityRange())
       (self.stream,) = self.check(cuda.cudaStreamCreateWithPriority(1, lowest))
-      self.result = np.empty((1, 100, 6), dtype=np.float32)
+      if hasattr(cuda, 'cudaHostAlloc'):
+        self.input_buffer = self._host(self.shape)
+        self.result = self._host((1, 100, 6))
+        self.capture_pending = True
+      else:
+        self.result = np.empty((1, 100, 6), dtype=np.float32)
       for name, nbytes in [(inp, math.prod(self.shape) * 4), (out, self.result.nbytes)]:
         (ptr,) = self.check(cuda.cudaMalloc(nbytes))
         self.ptrs.append(ptr)
@@ -257,23 +270,75 @@ class Trt:
       raise RuntimeError('CUDA operation failed: ' + str(status[0]))
     return status[1:]
 
-  def __call__(self, x):
-    if x.shape != self.shape or x.dtype != np.float32 or not x.flags.c_contiguous:
-      raise ValueError('Invalid tensor')
+  def _host(self, shape):
+    # One stable H2D/D2H pair per context, including the independent road worker.
+    count = math.prod(shape)
+    (ptr,) = self.check(self.cuda.cudaHostAlloc(count * 4, 0))
+    self.host.append(ptr)
+    return np.ctypeslib.as_array((ctypes.c_float * count).from_address(int(ptr))).reshape(shape)
+
+  def _enqueue(self, x):
     cu = self.cuda
     self.check(cu.cudaMemcpyAsync(self.ptrs[0], x.ctypes.data, x.nbytes, cu.cudaMemcpyKind.cudaMemcpyHostToDevice, self.stream))
     if not self.context.execute_async_v3(stream_handle=int(self.stream)):
       raise RuntimeError('TensorRT execution failed')
     r = self.result
     self.check(cu.cudaMemcpyAsync(r.ctypes.data, self.ptrs[1], r.nbytes, cu.cudaMemcpyKind.cudaMemcpyDeviceToHost, self.stream))
-    self.check(cu.cudaStreamSynchronize(self.stream))
-    return r
+
+  def _capture(self):
+    # The first synchronous inference has already initialized TensorRT. Do not
+    # capture a synchronization or share captured pointers with another engine.
+    cu = self.cuda
+    if not hasattr(cu, 'cudaGraphInstantiateWithFlags'):
+      return
+    mode = cu.cudaStreamCaptureMode.cudaStreamCaptureModeThreadLocal
+    start = cu.cudaStreamBeginCapture(self.stream, mode)
+    if start[0] in (cu.cudaError_t.cudaErrorNotSupported, cu.cudaError_t.cudaErrorStreamCaptureUnsupported):
+      cu.cudaGetLastError()
+      return
+    self.check(start)
+    try:
+      self._enqueue(self.input_buffer)
+    except Exception:
+      end = cu.cudaStreamEndCapture(self.stream)
+      if end[0] == cu.cudaError_t.cudaSuccess and end[1]:
+        cu.cudaGraphDestroy(end[1])
+      raise
+    (graph,) = self.check(cu.cudaStreamEndCapture(self.stream))
+    try:
+      (self.graph,) = self.check(cu.cudaGraphInstantiateWithFlags(graph, 0))
+    finally:
+      cu.cudaGraphDestroy(graph)
+
+  def __call__(self, x):
+    if x.shape != self.shape or x.dtype != np.float32 or not x.flags.c_contiguous:
+      raise ValueError('Invalid tensor')
+    if self.input_buffer is not None and x is not self.input_buffer:
+      np.copyto(self.input_buffer, x)
+      x = self.input_buffer
+    if self.graph is None:
+      self._enqueue(x)
+    else:
+      self.check(self.cuda.cudaGraphLaunch(self.graph, self.stream))
+    self.check(self.cuda.cudaStreamSynchronize(self.stream))
+    if self.capture_pending:
+      self.capture_pending = False
+      self._capture()
+    # Do not expose a view of page-locked storage after close().
+    return self.result.copy() if self.host else self.result
 
   def close(self):
     if self.stream is not None:
       self.cuda.cudaStreamSynchronize(self.stream)
+      if self.graph is not None:
+        self.cuda.cudaGraphExecDestroy(self.graph)
+        self.graph = None
       self.cuda.cudaStreamDestroy(self.stream)
       self.stream = None
+    self.input_buffer = self.result = None
+    for p in self.host:
+      self.cuda.cudaFreeHost(p)
+    self.host.clear()
     for p in self.ptrs:
       self.cuda.cudaFree(p)
     self.ptrs.clear()

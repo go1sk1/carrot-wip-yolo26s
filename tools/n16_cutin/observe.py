@@ -817,6 +817,10 @@ def observe(path, camera, input_path=None, startup_before_host=False):
       status.info['wide_640x192'] = status.info['wide_640'] and detector.wide.size == (640, 192)
       status.info['wide_640x256'] = status.info['wide_640'] and detector.wide.size == (640, 256)
       status.info['road_320'] = detector.road_small is not None
+      status.info['cuda_graphs'] = {
+        label: net.model.graph is not None for label, net in
+        [('base', detector), ('wide', detector.wide), ('road_320', detector.road_small)] if net is not None
+      }
       status.info['ready_at'] = time.monotonic()
       status.info['startup_before_host'] = before_host
       break

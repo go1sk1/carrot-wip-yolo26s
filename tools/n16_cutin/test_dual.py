@@ -258,6 +258,36 @@ class OptionTest(unittest.TestCase):
       self.assertEqual(set(new['cameras']), {'wide'})
       self.assertEqual(relay.receipt.issued, {1_110_000_000: (42, 'wide')})
 
+  def test_reused_tensor_matches_bgr_letterbox_with_strided_jpeg_views(self):
+    import cv2
+    import numpy as np
+    from .detector import prepare
+    rng = np.random.default_rng(16)
+    for width, height in ((640, 192), (384, 256), (320, 192), (640, 448)):
+      frame = rng.integers(0, 256, (240, 384, 3), np.uint8)[:, :, ::-1]
+      target = np.full((1, 3, height, width), np.nan, np.float32)
+      for image in (frame, frame[:192], frame[:, :160]):
+        got, (w, h, x, y) = prepare(image, (width, height), target)
+        letterbox = np.full((height, width, 3), 114, dtype=np.uint8)
+        letterbox[y:y+h, x:x+w] = cv2.resize(np.ascontiguousarray(image), (w, h), interpolation=cv2.INTER_LINEAR)
+        expected = np.ascontiguousarray(letterbox[:, :, ::-1].transpose(2, 0, 1)[None], dtype=np.float32)
+        expected *= np.float32(1 / 255.)
+        self.assertIs(got, target)
+        np.testing.assert_array_equal(got, expected)
+
+  def test_graph_and_pinned_storage_are_released_once_after_stream_sync(self):
+    from .detector import Trt
+    log = []
+    def record(name):
+      return lambda arg: log.append((name, arg))
+    net = object.__new__(Trt)
+    net.cuda = NS(cudaStreamSynchronize=record('sync'), cudaGraphExecDestroy=record('graph'),
+                  cudaStreamDestroy=record('stream'), cudaFreeHost=record('host'), cudaFree=record('device'))
+    net.stream, net.graph, net.host, net.ptrs = 1, 2, [3, 4], [5, 6]
+    net.close()
+    net.close()
+    self.assertEqual(log, [('sync', 1), ('graph', 2), ('stream', 1), ('host', 3), ('host', 4), ('device', 5), ('device', 6)])
+
   def test_shared_weights_have_independent_binding_and_stream_ownership(self):
     from .detector import Trt
     sequence = itertools.count(1)

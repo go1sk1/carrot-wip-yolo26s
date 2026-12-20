@@ -10,7 +10,7 @@ from unittest.mock import patch  # noqa: TID251
 
 from .comma import Relay
 from .transport import Receiver, camera_poll_delay
-from .wire import N16, SCHEMA, dumps, mac, atomic
+from .wire import BINARY_V1, N16, SCHEMA, decode_snapshot, encode_snapshot, dumps, mac, atomic, verify
 
 
 class TestRoadStream(unittest.TestCase):
@@ -29,7 +29,8 @@ class TestRoadStream(unittest.TestCase):
 
   def respond(self, body):
     raw, signature = self.tx.exchange(body, mac(self.key, body))
-    self.replies.append(json.loads(raw))
+    self.assertTrue(verify(self.key, raw, signature))
+    self.replies.append(decode_snapshot(raw))
     response = SimpleNamespace(status=200, read=lambda _: raw, getheader=lambda _: signature)
     self.rx.connection = SimpleNamespace(getresponse=lambda: response, close=lambda: None)
 
@@ -41,6 +42,36 @@ class TestRoadStream(unittest.TestCase):
     self.tx.dual_camera = dual
     self.tx.publish(dict(sent=self.now * 1e-9, version=1, n16_ready=True, preview_only=False, cameras=cameras,
                          dual_camera=dual, road_stream=True, road_view=False), {}, {})
+
+  def test_binary_roundtrip_preserves_legacy_and_cached_inputs(self):
+    wide, road = self.image(1), dict(self.image(1), jpeg='AQI=')
+    data = dict(cameras=dict(wide=wide, road=road, road_preview=road), events={'a': b'\x00\xff', 'b': b'abc'})
+    reply = dict(snapshot=data, road_frame=road)
+    legacy = encode_snapshot(reply)
+    raw = encode_snapshot(reply, True)
+    self.assertTrue(raw.startswith(BINARY_V1))
+    self.assertEqual(decode_snapshot(raw), json.loads(legacy))
+    self.assertEqual(decode_snapshot(legacy), json.loads(legacy))
+    self.assertEqual(data['events']['a'], b'\x00\xff')
+    self.assertEqual(road['jpeg'], 'AQI=')
+    self.assertEqual(encode_snapshot(reply), legacy)
+    for bad in (raw[:-1], raw + b'x', raw[:7], raw.replace(b'"a":2', b'"a":0'), raw.replace(b'"a":2', b'"a":9')):
+      with self.assertRaises(ValueError):
+        decode_snapshot(bad)
+    self.assertFalse(verify(self.key, raw[:-1] + b'x', mac(self.key, raw)))
+
+  def test_binary_requires_opt_in_and_does_not_expand_legacy_budget(self):
+    self.publish({'wide': self.image(7)})
+    self.tx.snapshot['events'] = {'modelV2': b'a' * 12000}
+    body = dumps({'request_id': 'a' * 32})
+    legacy, signature = self.tx.exchange(body, mac(self.key, body))
+    self.assertTrue(verify(self.key, legacy, signature))
+    self.assertIn('modelV2', json.loads(legacy)['snapshot']['events'])
+    link = self.rx.exchange()
+    self.assertTrue(link['binary_v1'] and link['binary_response'])
+    self.assertLess(link['response_bytes'], len(legacy))
+    data = dict(snapshot=dict(events={'model': b'a' * 210000}))
+    self.assertEqual(encode_snapshot(data, True), encode_snapshot(data))
 
   def test_local_sequence_tracks_deliveries_separately_from_relay(self):
     from .transport import HEADER

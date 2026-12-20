@@ -38,7 +38,7 @@ def decode_jpeg(blob, expected=SD_SIZE):
   with Image.open(io.BytesIO(blob), formats=('JPEG',)) as picture:
     if expected not in (SD_SIZE, WIDE_SIZE) or picture.size != expected or picture.mode != 'RGB':
       raise Hold('bad_jpeg')
-    return np.ascontiguousarray(np.asarray(picture)[:, :, ::-1])
+    return np.asarray(picture)[:, :, ::-1]
 
 
 class Pipeline:
