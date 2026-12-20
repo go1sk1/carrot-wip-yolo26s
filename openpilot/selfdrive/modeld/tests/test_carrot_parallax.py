@@ -222,6 +222,49 @@ def test_passive_context_never_supplies_control(blocked):
   assert host.runner.context.last_frame_id is None
 
 
+@pytest.mark.parametrize('mode', [1, 2, 3])
+def test_standby_pressure_resets_history_and_keeps_selected_input(mode):
+  sm = state()
+  cs = sm['carState']
+  cs.carrotCruise = cs.parallaxAutoState = 0
+  history = policy.HistoryBudget()
+  spec = ModelSpec.from_dict(json.loads((catalog.DIRECTORY / 'parallax.json').read_text()))
+  host = px.HostPolicy(spec)
+  row = np.zeros(spec.output_nelem, np.float32)
+
+  def push(i, age, valid=True):
+    ts = 20_000_000_000 + i * 50_000_000
+    now = ts * 1e-9 + age * .001
+    sm.tick(now)
+    meta = NS(frame_id=i, timestamp_eof=ts, timestamp_sof=ts)
+    sample = policy.request(mode, sm, meta, meta, valid, now, history=history)
+    packet = np.zeros(px.MOTION, np.float32) if sample is None else sample
+    reply = host.reply(row, packet, np.array([1., 0.]))
+    np.testing.assert_array_equal(reply[:px.PREFIX], row[:px.PREFIX])
+    return (None if sample is None else sample[0]), reply[px.PREFIX]
+
+  for i in range(35):
+    assert push(i, 8) == (0, 0)
+  assert host.runner.context.last_frame_id == 34
+  assert push(35, 26) == (None, 0)
+  assert host.runner.context.last_frame_id is None
+  for i, age in [(36, 8), (37, 8), (38, 15), (39, 8), (41, 8), (42, 8)]:
+    assert push(i, age) == (None, 0)
+  assert push(43, 8) == (0, 0)
+  assert push(44, 58) == (None, 0)
+  cs.carrotCruise = cs.parallaxAutoState = 1
+  cs.brakePressed = True
+  assert push(45, 58) == (0, 0)
+  cs.brakePressed = False
+  assert push(46, 58, valid=False) == (None, 0)
+  wire_mode = 2 if mode == 3 else mode
+  for i in range(47, 77):
+    assert push(i, 58) == (wire_mode, 0)
+  assert push(77, 58) == (wire_mode, wire_mode)
+  assert push(78, 151) == (None, 0)
+  host.close()
+
+
 def test_default_microphone_missing_stale_and_disabled(monkeypatch):
   from unittest.mock import Mock
   from openpilot.selfdrive.modeld.parallax import sensors

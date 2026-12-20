@@ -128,8 +128,9 @@ class AudioBuffer:
       self.times.pop(0)
 
   def _frames(self):
-    """[160, 64] log-mels of the frames ending at total, total - 160, ...; only frames not computed before are new."""
-    ends = self.total-HOP*np.arange(STEPS*PER)[::-1]
+    """Cache only complete windows, aligned to the most recent sample, even while warming up."""
+    count = min(STEPS*PER, max(0, 1+(len(self.pcm)-WIN)//HOP))
+    ends = self.total-HOP*np.arange(count)[::-1]
     known = np.minimum(np.searchsorted(self.frame_end, ends), max(len(self.frame_end)-1, 0))
     have = np.zeros(len(ends), bool)
     if len(self.frame_end):
@@ -138,9 +139,9 @@ class AudioBuffer:
     out[have] = self.frame_mel[known[have]]
     new = np.flatnonzero(~have)
     if len(new):
-      x = self.pcm.astype(np.float32)/32768.
-      start = ends[new]-WIN-(self.total-len(x))
-      out[new] = frame_logmel(x[start[:, None]+np.arange(WIN)[None]])
+      start = ends[new]-WIN-(self.total-len(self.pcm))
+      windows = self.pcm[start[:, None]+np.arange(WIN)[None]]
+      out[new] = frame_logmel(windows.astype(np.float32)/32768.)
     self.frame_end, self.frame_mel = ends, out
     return out
 
@@ -158,6 +159,10 @@ class AudioBuffer:
       k -= 1
       got += self.times[k][1]
     if got < NEED:
+      # After a camera gap the audio history restarts. Spread the first
+      # 160 transforms over incoming mic blocks without publishing early.
+      if got >= WIN and (not len(self.frame_end) or self.frame_end[-1] != self.total):
+        self._frames()
       return mel, ok
     ts = np.array([t for t, _ in self.times[k:]], dtype=np.int64)
     if len(ts) > 1 and np.diff(ts).max() > GAP_NS:

@@ -75,6 +75,25 @@ def ns(ms):
   return 1_000_000_000 + round(ms * 1e6)
 
 
+@pytest.mark.parametrize('present,expected', [(True, 1291), (False, 1292)])
+def test_overrun_poll_before_postprocessing(monkeypatch, present, expected):
+  # An initially fresh call took 95 ms. A second exposure arrived during
+  # postprocessing, before the next ordinary receive on the main stream.
+  clock = [ns(99.683)]
+  monkeypatch.setattr('openpilot.selfdrive.modeld.camera_sync.time.monotonic_ns', lambda: clock[0])
+  frames = [(ns(55.073), 1291, ns(48.982)), (ns(102.359), 1292, ns(99.012))]
+  main = Latest(clock, frames if present else frames[1:])
+  wide = Camera([(i, sof - 10_000) for _, i, sof in frames])
+  ahead = MainLookahead(main)
+  ahead.poll()
+  clock[0] = ns(103.126)
+  previous = SimpleNamespace(frame_id=1290, timestamp_sof=ns(-1), timestamp_eof=ns(0))
+  _, a, _, b = receive_camera_pair(main, wide, reserved=ahead.take(previous))
+  assert a.frame_id == b.frame_id == expected
+  assert main.polls == 1 and ahead.pending is None
+  assert receive_camera_pair(Latest(clock, frames), Camera([(i, sof) for _, i, sof in frames]))[1].frame_id == 1292
+
+
 @pytest.mark.parametrize('prev,eof,arrival,next_eof,next_arrival,start,done,finish', [
   (143442, 39.700, 50.135, 92.452, 88.699, 43.501, 87.975, 93.838),
   (143516, 50.024, 53.266, 103.604, 103.000, 50.150, 103.428, 108.402),

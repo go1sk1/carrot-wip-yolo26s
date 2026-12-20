@@ -35,21 +35,51 @@ def valid_input(mode, sm, main, extra, calibrated, now):
   return True
 
 
+def selected(cs, mode):
+  return getattr(cs, 'parallaxAutoState', 0) == 1 if mode == 3 else cs.carrotCruise > 0
+
+
 def engaged(cs, mode):
-  selected = getattr(cs, 'parallaxAutoState', 0) == 1 if mode == 3 else cs.carrotCruise > 0
-  return selected and not (cs.gasPressed or cs.brakePressed or cs.softHoldActive)
+  return selected(cs, mode) and not (cs.gasPressed or cs.brakePressed or cs.softHoldActive)
+
+
+class HistoryBudget:
+  """Yield optional standby history when the main camera starts to fall behind."""
+  def __init__(self):
+    self.paused = False
+    self.fresh = 0
+    self.previous = None
+
+  def allow(self, frame, age):
+    # Stop at half a model period. Require three consecutive frames
+    # below a quarter period so one short exposure cannot restart work.
+    if age >= FRAME_BUDGET / 2:
+      self.paused = True
+    if self.paused:
+      if self.previous is None or frame != self.previous + 1:
+        self.fresh = 0
+      self.fresh = self.fresh + 1 if age < FRAME_BUDGET / 4 else 0
+      if self.fresh >= 3:
+        self.paused = False
+        self.fresh = 0
+    self.previous = frame
+    return not self.paused
 
 
 def eligible(mode, sm, main, extra, calibrated, now):
   return engaged(sm['carState'], mode) and valid_input(mode, sm, main, extra, calibrated, now)
 
 
-def request(mode, sm, main, extra, calibrated, now):
+def request(mode, sm, main, extra, calibrated, now, *, history=None):
   if not valid_input(mode, sm, main, extra, calibrated, now):
     return None
   from jetlink.parallax_wire import motion
   cs = sm['carState']
   if not engaged(cs, mode):
+    # Never throttle a selected session (including a pedal override).
+    # None sends the existing all-zero extension and clears both histories.
+    if history is not None and not selected(cs, mode) and not history.allow(main.frame_id, now - main.timestamp_eof * 1e-9):
+      return None
     # Valid history only. A zeroed packet still resets the current stream.
     mode = 0
   elif mode == 3:

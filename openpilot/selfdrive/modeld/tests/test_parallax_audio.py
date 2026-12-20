@@ -31,6 +31,26 @@ def audio_params(seed=0):
 
 
 class TestAudioBuffer(unittest.TestCase):
+  def test_partial_history_spreads_first_transform_and_stays_silent(self):
+    from openpilot.selfdrive.modeld.parallax import audio
+    rng = np.random.default_rng(84)
+    b = AudioBuffer()
+    for _ in range(2):
+      b.reset()
+      for i in range(40):
+        t = (i + 1) * 50 * MS
+        b.add_audio(t, rng.integers(-32768, 32768, 800, dtype=np.int16).tobytes())
+        with patch.object(audio, 'frame_logmel', wraps=audio.frame_logmel) as fft:
+          mel, ok = b.features(t)
+        assert sum(len(c.args[0]) for c in fft.call_args_list) <= 5
+        if b.total < NEED:
+          assert not ok.any() and not mel.any()
+        else:
+          ref = audio.logmel(b.pcm[-NEED:].astype(np.float32) / 32768.).astype(np.float32)
+          assert ok.all()
+          np.testing.assert_array_equal(mel, ref)
+        assert len(b.frame_end) <= audio.STEPS * audio.PER
+
   def test_empty_and_short(self):
     b = AudioBuffer()
     self.assertFalse(b.features(10**9)[1].any())

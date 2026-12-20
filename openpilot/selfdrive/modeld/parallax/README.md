@@ -4,6 +4,8 @@ The Jetson uses [V4.0.4](https://github.com/commaai/openpilot/tree/b43d63c744514
 
 While Drive is selected and the inputs are fresh, valid mode 1/2/3 sessions can keep history during disengagement, manual pedals or stationary hold. These history frames cannot emit a control candidate. Missing or stale inputs reset the stream. Filtering residue down to -0.002 m/s counts as zero only at standstill in Drive with exactly zero raw wheel speed. Speed and pedal gates remain in the controller.
 
+If Carrot Cruise has no selected control request, standby history yields when the main image is at least 25 ms old at inference start. It resumes after three consecutive images younger than 12.5 ms. A selected session bypasses this scheduling rule, including during a pedal override. An all-zero extension resets the optional history, so a newly selected session can use standard control until 30 fresh history frames have accumulated. The camera freshness checks and the 50 ms publication deadline still apply.
+
 ## Inputs and heads
 
 The comma extracts two calibrated 80×80 wide-camera luma strips during warp preparation. A single lookup combines 2×2 downsampling and luma conversion. The Jetson encodes the strips from the source frame and ten frames earlier. A missing side token can use the most recent preceding token within four frames. This never reuses a driving command. By default, the comma sends masked log-mel features from the last 1.6 seconds over USB while building Parallax inputs. No raw samples or driver-camera frames are forwarded by this path. Missing, stale or fully masked audio contributes zero. Set CARROT_PARALLAX_AUDIO=0 before modeld starts to disable this input.

@@ -86,9 +86,11 @@ class SideStrips:
       # halve by 2x2 mean (cv2.resize INTER_AREA at exactly 2x) and map to full range in one lookup
       box = luma[rows, cols]
       half = np.add(box[::2], box[1::2], dtype=np.uint16)
-      half = HALF_RANGE[half[:, ::2] + half[:, 1::2]]
+      sums = (half[:, ::2] + half[:, 1::2]).reshape(-1)
       v = np.full(SIZE * SIZE, .5)
       for index, weight in corners:
-        v += half.take(index) * weight
+        # Apply the same 2x2 range conversion only to the sampled
+        # corners. Keep LUT rounding before bilinear interpolation.
+        v += HALF_RANGE[sums[index].astype(np.intp)] * weight
       out[side] = v  # the cast rounds down, v is in [0.5, 255.5]
     return out.reshape(2, SIZE, SIZE)

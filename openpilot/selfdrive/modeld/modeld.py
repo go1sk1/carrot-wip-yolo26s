@@ -396,6 +396,7 @@ def main(demo=False):
   if parallax_enabled:
     from openpilot.selfdrive.modeld.parallax.sensors import Sensors
     px_sensors = Sensors(messaging, cloudlog)
+    px_history = parallax.HistoryBudget()
   extra_services = ["controlsState"] if parallax_enabled else []
   sm = SubMaster(["deviceState", "carState", "roadCameraState", "liveCalibration", "driverMonitoringState", "carControl",
                   "selfdriveState", "livePose", "liveDelay", "carrotMan", "radarState", "navInstructionCarrot", "navRoute", *extra_services])
@@ -542,11 +543,13 @@ def main(demo=False):
       inputs.update(nav_inputs(nav_input, model, sm, v_ego))
 
     inference_started = time.monotonic()
+    px_standby_paused = False
     if parallax_enabled:
       px_mode = params.get_int('CarrotCruiseMode')
       px_calibrated = use_extra_client and calib_done and not prepare_only
       if hasattr(model, 'parallax_input'):
-        sample = parallax.request(px_mode, sm, meta_main, meta_extra, px_calibrated, inference_started)
+        sample = parallax.request(px_mode, sm, meta_main, meta_extra, px_calibrated, inference_started, history=px_history)
+        px_standby_paused = px_history.paused and px_history.previous == meta_main.frame_id
         audio = px_sensors.read_audio(active=sample is not None)
         model.parallax_input = None
         if sample is not None:
@@ -562,6 +565,10 @@ def main(demo=False):
         poll = lookahead.poll if lookahead is not None and late and remote.camera_lookahead() else None
         navigation = (nav_input, sm, v_ego) if overlap_nav else None
         model_output = remote.run(bufs, transforms, inputs, prepare_only, navigation=navigation, poll_camera=poll)
+        # A fresh input can still overrun during inference. Reserve once
+        # before postprocessing can let a second exposure supersede it.
+        if poll is None and lookahead is not None and time.perf_counter() - mt1 >= DT_MDL and remote.camera_lookahead():
+          lookahead.poll()
       else:
         model_output = model.run(bufs, transforms, inputs, prepare_only)
     except Exception as exc:
@@ -750,6 +757,7 @@ def main(demo=False):
           egpu_recovery.task.cancel.set()
         egpu_recovery = None
     camera_gap.record(meta_main.frame_id, vipc_dropped_frames, inference_backend,
+                      age_at_run=camera_age_at_run_ms,
                       camera_wait=(camera_ready - loop_start) * 1000,
                       before_inference=(inference_started - camera_ready) * 1000,
                       inference=model_execution_time * 1000,
@@ -759,6 +767,7 @@ def main(demo=False):
       context={'backend': inference_backend, 'usbgpu': inference_usbgpu, 'frame_id': meta_main.frame_id},
       camera_wait_ms=(camera_ready - loop_start) * 1000,
       camera_age_at_run_ms=camera_age_at_run_ms,
+      parallax_standby_paused=int(px_standby_paused),
       camera_lookahead=int(bool(camera_gap.received and camera_gap.received[0].get('lookahead'))),
       inference_ms=model_execution_time * 1000, inference_thread_cpu_ms=inference_cpu_ms,
       postprocess_ms=(time.perf_counter() - mt2) * 1000,
