@@ -7,7 +7,6 @@ import unittest  # noqa: TID251  Native stock-Python harness.
 from unittest.mock import patch  # noqa: TID251  No processes are started.
 
 from openpilot.cereal import log
-from openpilot.system.manager.process_config import managed_processes
 from .consumer import Consumer
 from .comma import application_value
 from . import comma as comma_module
@@ -17,7 +16,15 @@ from .wire import CD210, LOCAL_MODELS, MODEL_NAMES, N16, SCARAB, SPRINGBOCK, dum
 
 class NativeTest(unittest.TestCase):
   def test_ego_path_with_cereal_pose_and_current_lead_reaches_only_a_mock_planner(self):
+    self.check_ego_path(False)
+
+  def test_cereal_k5_live_tracks_change_only_fresh_camera_confirmed_mock_plans(self):
+    self.check_ego_path(True)
+
+  def check_ego_path(self, radar):
     import base64
+    from openpilot.cereal import car
+    from .radar import RadarFusion, RadarRelay
     from .observe import observation
     from .pipeline import Pipeline
     from .snapshot import Events, Input
@@ -37,8 +44,12 @@ class NativeTest(unittest.TestCase):
     fixture = EgoPathTest()
     fixture.reader = Input(None, 'wide')
     reader, pipe = Input(log, 'wide'), Pipeline()
-    for i in range(1, 15):
-      original, box = fixture.scene(i, yaw=.04)
+    relay, fusion = RadarRelay(), RadarFusion()
+    cp = car.CarParams.new_message(carFingerprint='KIA_K5_DL3_24', radarUnavailable=False, radarDelay=0.)
+    raw_cp = cp.to_bytes()
+    params = NS(get=lambda name: raw_cp, get_int=lambda name: 3 if name == 'EnableRadarTracks' else 0, get_bool=lambda name: False)
+    for i in range(1, 13 if radar else 15):
+      original, box = fixture.scene(i, yaw=0. if radar else .04)
       ev, data = fixture.inputs
       stamp = original.source_ns
       fields = {k: dict(ev.get(k)) for k in Events.FIELDS if k != 'roadCameraState'}
@@ -51,16 +62,39 @@ class NativeTest(unittest.TestCase):
       model['leadsV3'] = [lead, {}, {}]
       data.update(valid=dict.fromkeys(fields, True), alive=dict.fromkeys(fields, True), mono=dict.fromkeys(fields, stamp),
                   events={k: event(k, v, stamp) for k, v in fields.items()})
-      s = reader.sample(data['sent'], data, data['sent'])
+      if radar:
+        radar_ns = stamp-25_000_000
+        msg = log.Event.new_message(logMonoTime=radar_ns, valid=True)
+        p = msg.init('liveTracks').init('points', 1)[0]
+        p.trackId, p.measured, p.radarSource = 37, True, 'frontRadar'
+        p.dRel, p.yRel, p.vRel, p.yvRel = lead['x'][0]-1.52-.8+.095, -lead['y'][0]-.045, -3.8, 1.8
+        with log.Event.from_bytes(msg.to_bytes()) as decoded:
+          stream = SM(liveTracks=decoded.liveTracks)
+          stream.updated = stream.alive = stream.valid = dict(liveTracks=decoded.valid)
+          stream.logMonoTime = dict(liveTracks=decoded.logMonoTime)
+          relay.update(stream, params, fixture.session)
+        data['front_radar_v1'] = relay.packet(stamp)
+      events = Events(log, data)
+      s = reader.sample(data['sent'], data, data['sent'], events=events)
       row = pipe.evaluate(s, [box], s.arrival+.005)
+      if radar:
+        row = fusion.apply(s, row, data, events, fixture.session)
     self.assertEqual(len(row['measurements']), 1)
     now = stamp+90_000_000
     receipt = Receipt(fixture.session, lambda: now)
     receipt.issue(s.frame, stamp)
+    if radar:
+      receipt.issue_radar(data['cameras']['wide'], data['front_radar_v1'])
     packet = receipt.accept(observation(s, row, fixture.session))
     sm = SM({k: NS(**v) for k, v in fields.items()})
     sm['modelV2'].meta = NS(**model['meta'])
     carrot = NS(comfort_brake=2.5, stop_distance=6.)
+    follow = 1.2
+    if radar:
+      self.assertEqual(row['radar']['matches'][0]['decision'], 'refined')
+      optical, = packet['camera_entries']
+      carrot.comfort_brake = 4.5
+      follow = (optical['distance']-.25+(15.-optical['closingSpeed'])**2/5.-31.)/15.
     with tempfile.TemporaryDirectory() as folder:
       source, enabled = Path(folder)/'observations', Path(folder)/'enabled'
       source.write_bytes(dumps(packet))
@@ -70,10 +104,18 @@ class NativeTest(unittest.TestCase):
         sm['carState'].gasPressed = gas
         planner = NS(output_a_target=native, a_desired=native, output_v_target_now=15., output_j_target_now=0.,
                      coasting_target=0., coasting=NS(reset=lambda: None), CP=NS(openpilotLongitudinalControl=True),
-                     mpc=NS(t_follow=1.2), dt=.05)
+                     mpc=NS(t_follow=follow), dt=.05)
         value = Consumer(source, enabled).apply(planner, sm, False, carrot, lambda: now)
         self.assertEqual(value['applied'], expected < native, value)
         self.assertAlmostEqual(planner.output_a_target, expected)
+        if radar and expected == -.025:
+          self.assertEqual(value['reason'], 'radar_gap_brake')
+          # Still inside the camera grant, but the radar scan has expired.
+          planner.output_a_target = planner.a_desired = 0.
+          late = Consumer(source, enabled).apply(planner, sm, False, carrot, lambda: stamp+180_000_000)
+          self.assertEqual(late['reason'], 'adequate_gap')
+          self.assertFalse(late['applied'])
+          self.assertEqual(planner.output_a_target, 0.)
 
   def test_viewer_brake_confirmation_requires_matching_native_plan_and_output(self):
     class SM(dict):
@@ -111,6 +153,7 @@ class NativeTest(unittest.TestCase):
       self.assertIsNone(application_value(sm)['commanded_acceleration'])
 
   def test_only_auxiliary_process_is_optional_and_restartable(self):
+    from openpilot.system.manager.process_config import managed_processes
     dead = NS(pid=123, exitcode=1, is_alive=lambda: False)
     auxiliary = managed_processes['n16cutind']
     planner = managed_processes['plannerd']

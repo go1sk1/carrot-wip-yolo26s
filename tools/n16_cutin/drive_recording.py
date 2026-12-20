@@ -65,6 +65,50 @@ def recovery_totals(observer, now):
   return {'started_at': started, 'updated': observer['updated'], 'counts': filtered}
 
 
+def radar_snapshot(observer, link, now):
+  history = observer.get('radar_history') or {}
+  session = link.get('session')
+  if (not session or history.get('session') != session or not fresh(history.get('updated'), now, 1.5)
+      or history.get('model') != link.get('driving_model')):
+    return {}
+  feedback = link.get('feedback') or {}
+  plans = {}
+  if feedback.get('session') == session:
+    plans = {(p['frame'], p['source_ns']): p for p in feedback.get('plans', ())}
+  events = []
+  for e in history.get('recent', ())[-16:]:
+    age = link.get('peer_ns', 0) - e['source_ns']
+    if 0 <= age < 1_500_000_000:
+      events.append(dict(e, plan=plans.get((e['frame'], e['source_ns']))))
+  return {'radar': dict(frame=history['frame'], state=history['state'], points=history['points'],
+                        counts=history['counts'], sample=history.get('sample'), recent=events)}
+
+
+class RadarJournal:
+  """Emit bounded diagnostic records off the observation and planning threads."""
+  def __init__(self):
+    self.last = -math.inf
+    self.last_event = None
+
+  def emit(self, row, now, version):
+    radar = row.get('radar')
+    if not radar:
+      return
+    recent = radar['recent']
+    event = recent[-1] if recent else None
+    if event == self.last_event and now - self.last < 30.:
+      return
+    payload = dict(event='yolo_radar', version=version, frame=radar['frame'], state=radar['state'],
+                   points=radar['points'], counts=radar['counts'], control_enabled=row['control_enabled'],
+                   strength=row['strength'], contacts=recent[-3:], sample=radar.get('sample'))
+    if len(dumps(payload)) > 6000:
+      payload['contacts'] = recent[-1:]
+    data = dumps(payload)
+    if len(data) <= 6000:
+      print(data.decode('utf-8'), flush=True)
+      self.last, self.last_event = now, event
+
+
 def snapshot(link, observer, now, frame=None, cpu=None):
   if link.get('connected') is not True or not fresh(link.get('updated'), now, .3):
     return None
@@ -83,13 +127,15 @@ def snapshot(link, observer, now, frame=None, cpu=None):
                     and current.get('driving_model') == link.get('driving_model')
                     and frame.get('session') == link.get('session') and current.get('source_ns', 0) > 0)
   result_keys = ('frame', 'camera', 'source_ns', 'driving_model', 'n16_ms', 'elapsed_ms', 'cruise', 'tracks',
-                 'detections', 'display', 'plan', 'measurements', 'dual_active', 'road_view', 'ego_path')
+                 'detections', 'display', 'plan', 'measurements', 'dual_active', 'road_view', 'ego_path',
+                 'radar', 'camera_measurements')
   detection = {k: current[k] for k in result_keys if k in current} if detection_live else None
   if detection and isinstance(detection.get('road_view'), dict):
     road = detection['road_view']
     detection['road_view'] = {k: road[k] for k in ('frame', 'capture_ns', 'detections', 'display') if k in road}
   app_keys = ('sampled_ns', 'age_ms', 'supported', 'applied', 'long_active', 'beforeAcceleration',
-              'afterAcceleration', 'commanded_acceleration', 'frameId', 'sourceTimestampNs')
+              'afterAcceleration', 'commanded_acceleration', 'frameId', 'sourceTimestampNs',
+              'reason', 'controller_confirmed', 'selected_plan_ns')
   # Screen-only boxes are never measurements. Preserve camera identities
   # independently, even when the main observation has been cancelled.
   views = {}
@@ -105,6 +151,10 @@ def snapshot(link, observer, now, frame=None, cpu=None):
           or road.get('capture_ns', 0) <= views.get('road_display', {}).get('capture_ns', 0)):
         continue
       views['road_display'] = {k: road[k] for k in ('frame', 'capture_ns', 'elapsed_ms', 'cpu', 'detections') if k in road}
+  try:
+    views.update(radar_snapshot(observer, link, now))
+  except (KeyError, ValueError, TypeError, AttributeError):
+    pass
   return {**views, 'gear': vehicle['gear'], 'vehicle': dict(vehicle), 'detection_state': observer.get('state'),
           'detection': detection, 'application': {k: app[k] for k in app_keys if k in app},
           'recovery_totals': recovery_totals(observer, now),
@@ -122,6 +172,7 @@ def sync_directory(path):
 class Recorder:
   def __init__(self, root=ROOT, runtime=RUNTIME):
     self.root, self.runtime = Path(root), Path(runtime)
+    self.radar_journal = RadarJournal()
     self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if self.root.resolve() != self.root or self.runtime.resolve() != self.runtime:
       raise ValueError('Unexpected recording directory')
@@ -167,6 +218,10 @@ class Recorder:
     if value is None:
       return None
     gear = value['gear']
+    try:
+      self.radar_journal.emit(value, time.monotonic() if now is None else now, self.install.get('component_version'))
+    except (OSError, ValueError, TypeError, KeyError):
+      pass
     if self.active.exists() and self.active.stat().st_size == 0:
       self.active.unlink()
     if gear == 'park' and not self.active.exists():
@@ -192,6 +247,10 @@ class Recorder:
         row.pop('wide_display', None)
         row.pop('road_display', None)
         row.pop('recovery_totals', None)
+        row.pop('radar', None)
+        if row.get('detection'):
+          row['detection'].pop('radar', None)
+          row['detection'].pop('camera_measurements', None)
         data = dumps(row) + b'\n'
       if len(data) > 65536:
         raise ValueError('Driving sample exceeds size limit')
@@ -289,6 +348,8 @@ def main():
   lock = (ROOT / '.recorder.lock').open('a')
   fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
   recorder = Recorder()
+  print(dumps(dict(event='yolo_radar_ready', version=recorder.install.get('component_version'),
+                   source=recorder.install.get('source_commit'))).decode('utf-8'), flush=True)
   # An interrupted compression never owns the only copy of a trip. Resume
   # pending records and remove only this recorder's incomplete output files.
   for p in ROOT.iterdir():

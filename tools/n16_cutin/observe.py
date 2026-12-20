@@ -17,6 +17,7 @@ from .bootstrap import N16_HOSTS, verified_boot
 from .viewer import SPRINGBOK_HOST
 from .display_tracks import DisplayTracker
 from .dual import DualCamera
+from .radar import RadarFusion
 from .pipeline import Pipeline, decode_jpeg, filter_hood
 from .snapshot import (Events, Hold, Input, MAX_INPUT, OPTIONAL_LIMIT_MS, SD_SIZE, WIDE_SIZE,
                        camera_payload, camera_size, check_alignment, driving_health, ego_changing, read_packet)
@@ -689,6 +690,36 @@ class Status:
     self.road_stream = None
     self.last_hold_model = None
 
+  def note_radar(self, session, model, result):
+    # Run only after the camera packet has been published. Keep short
+    # contact events across the recorder's 500 ms sampling interval.
+    data = result.get('radar')
+    if not data:
+      return
+    summary = self.info.get('radar_history', {})
+    if summary.get('session') != session or summary.get('model') != model:
+      summary = {'session': session, 'model': model, 'counts': {}, 'recent': []}
+      self.info['radar_history'] = summary
+    counts = summary['counts']
+    state = data['state']
+    counts[state] = counts.get(state, 0) + 1
+    summary.update(state=state, updated=time.monotonic(), frame=result['frame'], points=data.get('points', 0))
+    summary['sample'] = dict(age_ms=data.get('age_ms'), scan_ns=data.get('scan_ns'),
+                             matches=data.get('matches', [])[:3])
+    contacts = result.get('camera_measurements', result['measurements'])
+    ids = {e['trackId'] for e in contacts}
+    rows = []
+    for row in data.get('matches', ()):
+      why = row['decision']
+      counts[why] = counts.get(why, 0) + 1
+      if row['track_id'] in ids:
+        rows.append(row)
+    if contacts:
+      stamp = min(result['source_ns'], result.get('road_ns', result['source_ns']))
+      event = dict(frame=result['frame'], source_ns=stamp, state=state, age_ms=data.get('age_ms'),
+                   scan_ns=data.get('scan_ns'), matches=rows[:3], left_bsm=data.get('left_bsm'), right_bsm=data.get('right_bsm'))
+      summary['recent'] = [*summary['recent'][-15:], event]
+
   def note_health_hold(self, state, events, link, previous):
     """One snapshot per fault type, only after the unavailable response. No raw messages or alert text."""
     try:
@@ -845,6 +876,8 @@ def observation(sample, result, session, model=N16):
   packet = {'schema': SCHEMA, 'model': model, 'session': session, 'available': True,
             'camera': sample.camera, 'source_ns': sample.source_ns, 'frame': sample.frame,
             'entries': result['measurements']}
+  if 'camera_measurements' in result:
+    packet.update(camera_entries=result['camera_measurements'], radar_ns=result['radar']['scan_ns'])
   if not packet['entries'] and 'boxes' in result:
     if 'sent_empty_reason' in result:
       reason = result['sent_empty_reason']
@@ -865,7 +898,7 @@ def observation(sample, result, session, model=N16):
   return packet
 
 
-def finish_frame(dual, job, sample, result, session, outbound=None, *, model=N16):
+def finish_frame(dual, job, sample, result, session, outbound=None, *, model=N16, radar=None, events=None):
   # Exactly one observation per capture. Keep the fast path for unpaired,
   # display-only, and first wide contacts when the other worker is still busy.
   paired = job is not None and job.pair_entry
@@ -874,6 +907,10 @@ def finish_frame(dual, job, sample, result, session, outbound=None, *, model=N16
     job.pair_entry = False
   if paired:
     result = dual.finish(job, result)
+  if radar is not None and events is not None:
+    # Process only the selected camera contacts. A late road display can
+    # never contribute evidence to a previously issued wide measurement.
+    result = radar.apply(sample, result, getattr(events, 'raw', {}), events, session)
   if outbound is not None:
     packet = observation(sample, result, session, model)
     atomic(outbound, dumps(packet))
@@ -991,6 +1028,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
   # once for both driving and parked previews. Road workers keep the original.
   detect = detector.detect_wide if camera == 'wide' else detector
   dual = DualCamera(schema, detector)
+  radar = RadarFusion()
   last_packet = None
   last_file = None
   last_preview = None
@@ -1031,6 +1069,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         if frame and not input_path:
           atomic(STATUS.parent / 'video.json', dumps({'frame': frame, 'received': received, 'session': link.get('session', 'hud'), 'camera': camera}))
         if frame and data.get('preview_only') is True:
+          radar.clear()
           priority.reset('preview')
           identity = (link.get('session'), frame['frame'], frame.get('capture_ns'))
           if identity == last_preview:
@@ -1086,10 +1125,15 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           status.counts['road_spaced'] += 1
         result = pipeline.infer(sample, detect)
         outbound = STATUS.parent / 'outbound.json' if input_path else None
-        result = finish_frame(dual, job, sample, result, link.get('session'), outbound, model=driving)
+        result = finish_frame(dual, job, sample, result, link.get('session'), outbound, model=driving,
+                              radar=radar if input_path else None, events=events)
         result['driving_model'] = driving
         if outbound is not None:
           publish_approach(STATUS.parent / 'approach.json', sample, result, link.get('session'))
+          try:
+            status.note_radar(link.get('session'), driving, result)
+          except Exception:
+            status.counts['radar_diagnostic_error'] += 1
         screen = road_display.finish(work, received, events)
         if dual.compact is not None and (screen or result.get('road_view')):
           result['road_limited'] = True
@@ -1120,6 +1164,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         if state == 'n16_timing' and events is not None:
           budget.pressure(data, time.monotonic())
         if state not in ('repeated_frame', 'cooldown'):
+          radar.clear()
           pipeline.clear()
           dual.clear()
           display.clear()
@@ -1181,6 +1226,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
       except Exception as exc:
         road_display.reset()
         priority.reset('fault')
+        radar.clear()
         pipeline.clear()
         dual.clear()
         display.clear()

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from .longitudinal import PROFILES, Motion, cutin_target, finite
-from .wire import AGE_NS, EMPTY_REASONS, HOLD_REASONS, MODEL_SECONDS, PAIR_SCHEMA, SCHEMA, entries, pair_times, source_clock_ns, supported
+from .wire import AGE_NS, EMPTY_REASONS, HOLD_REASONS, MODEL_SECONDS, PAIR_SCHEMA, SCHEMA, entries, pair_times, radar_context, source_clock_ns, supported
 
 OBSERVATION = Path('/dev/shm/n16-cutin-observations.json')
 ACTIVATION = Path('/data/n16-cutin/enabled')
@@ -62,9 +62,10 @@ class Consumer:
     ):
       raise ValueError('expired_or_invalid')
     packet['entries'] = entries(packet.get('entries'))
+    radar_context(packet, packet['entries'])
     if packet['schema'] == PAIR_SCHEMA:
       if (self.enabled_path.with_name('dual-camera').read_bytes() != b'1'
-          or max(pair_times(packet, packet['entries'])) > packet['received_ns']):
+          or max(pair_times(packet, packet.get('camera_entries', packet['entries']))) > packet['received_ns']):
         raise ValueError('disabled_or_invalid_pair')
     elif packet.get('camera') != 'wide':
       raise ValueError('unpaired_camera')
@@ -107,7 +108,13 @@ class Consumer:
       and finite(car.accel)
     )
     # Repeated planner ticks use the same fresh capture without renewing its expiry.
-    candidate = cutin_target(native, car, packet['entries'], self.previous, dt, self.strength) if valid else None
+    contacts = packet['entries'] if valid else []
+    if valid and 'radar_ns' in packet:
+      if now_ns - packet['radar_ns'] >= AGE_NS or packet['radar_ns'] <= self.override_ns:
+        contacts = packet['camera_entries']
+      else:
+        self.value['radar_ns'] = packet['radar_ns']
+    candidate = cutin_target(native, car, contacts, self.previous, dt, self.strength) if valid else None
     output = native
     if candidate is not None:
       output = candidate
@@ -115,7 +122,7 @@ class Consumer:
       reason = 'confirmed_cutin' if output < native else 'native_stronger'
     elif valid:
       empty = packet.get('empty_reason')
-      if packet['entries']:
+      if contacts:
         reason = 'adequate_gap'
       else:
         reason = empty if isinstance(empty, str) and empty in EMPTY_REASONS else 'no_crossing'
@@ -132,6 +139,15 @@ class Consumer:
         reason = 'awaiting_model'
       else:
         reason = 'stale_or_unaligned'
+    if 'radar_ns' in self.value and reason != 'radar_moving_out':
+      # Compare at this planner tick with the same follow settings and history.
+      camera = cutin_target(native, car, packet['camera_entries'], self.previous, dt, self.strength)
+      if output < native and (camera is None or camera >= native):
+        reason = 'radar_gap_brake'
+      elif output == native and camera is not None and camera < native:
+        reason = 'radar_gap_hold'
+      else:
+        reason = 'radar_' + reason
     self.previous = output if finite(output) else None
     self.value.update(
       applied=output < native,
@@ -218,7 +234,7 @@ class Consumer:
     candidate, using = self.step(native, car, packet, sm['modelV2'].timestampEof, now, dt, allowed=packet is not None, reason=reason)
     # Confirm the deadline again after file parsing, planning and Python scheduling.
     final = clock_ns()
-    if using and (final < now or final - packet['source_ns'] >= AGE_NS):
+    if using and (final < now or final - self.value.get('radar_ns', packet['source_ns']) >= AGE_NS):
       candidate, using = native, False
       self.previous = native
       self.value.update(applied=False, after=native, reason='expired_at_apply')

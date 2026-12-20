@@ -111,6 +111,8 @@ class Events:
       result = {k: str(getattr(v, k)) if k in self.ENUMS else getattr(v, k) for k in self.FIELDS[name]}
       if name == 'carState':
         result['cruiseState'] = {'enabled': v.cruiseState.enabled}
+        # Blind spot bits add context, never a range or a brake request.
+        result.update(leftBlindspot=getattr(v, 'leftBlindspot', None), rightBlindspot=getattr(v, 'rightBlindspot', None))
       elif name == 'livePose':
         angular = v.angularVelocityDevice
         if angular.valid and 0 < angular.zStd <= .04:

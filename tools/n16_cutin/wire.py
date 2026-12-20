@@ -24,6 +24,7 @@ MODEL_NAMES = {CD210: 'CD210', N16: 'N16 Nav', SPRINGBOCK: 'Springbok', PARALLAX
 MAX_RESULT = 8192
 MAX_SNAPSHOT = 256 * 1024
 AGE_NS = 200_000_000
+RADAR_SKEW_NS = 90_000_000
 MODEL_SECONDS = 0.050
 
 # Bounded diagnostic codes only. Never accept arbitrary remote text in a
@@ -35,7 +36,7 @@ HOLD_REASONS = frozenset({
   'result_expired', 'decode_late', 'detector_late', 'plan_late', 'awaiting_new_frame',
   'livePose_invalid', 'cameraOdometry_invalid', 'liveCalibration_invalid', 'liveCalibration_stale',
 })
-EMPTY_REASONS = frozenset({'no_boxes', 'no_track', 'no_crossing', 'ego_change', 'motion_unavailable', 'driver_override'})
+EMPTY_REASONS = frozenset({'no_boxes', 'no_track', 'no_crossing', 'ego_change', 'radar_moving_out', 'motion_unavailable', 'driver_override'})
 
 
 def supported(sha):
@@ -205,6 +206,25 @@ def paired(wide, road):
   return wide['frame'] == road['frame'] and abs(wide['capture_ns'] - road['capture_ns']) <= MAX_SKEW_NS
 
 
+def radar_context(packet, contacts):
+  # The original camera grant is always the upper bound on eligible IDs.
+  if 'radar_ns' not in packet and 'camera_entries' not in packet:
+    return {}
+  scan = packet.get('radar_ns')
+  if type(scan) is not int or not 0 < scan <= packet['source_ns'] or not 0 <= packet['source_ns'] - scan < RADAR_SKEW_NS:
+    raise ValueError('Invalid radar time')
+  original = entries(packet.get('camera_entries'))
+  by_id = {e['trackId']: e for e in original}
+  if not original or original == contacts:
+    raise ValueError('Missing camera contacts')
+  for e in contacts:
+    prev = by_id.get(e['trackId'])
+    if (not prev or prev['clipped'] != e['clipped'] or (prev['clipped'] and prev != e)
+        or abs(prev['distance']-e['distance']) > 1.000001 or abs(prev['closingSpeed']-e['closingSpeed']) > .500001):
+      raise ValueError('Invalid radar correction')
+  return {'radar_ns': scan, 'camera_entries': original}
+
+
 def pair_times(packet, contacts):
   # Both captures expire with the older one. The planner must cover the newer one.
   wide, road = packet.get('wide_ns'), packet.get('road_ns')
@@ -239,14 +259,25 @@ class Receipt:
     self.clock_ns = clock_ns
     self.issued = {}
     self.pairs = {}
+    self.radar = {}
     self.previous = 0
 
   def issue(self, frame, stamp, camera='wide'):
     now = self.clock_ns()
     self.issued = {k: v for k, v in self.issued.items() if 0 <= now - k < AGE_NS}
+    self.radar = {k: v for k, v in self.radar.items() if k in self.issued}
     self.pairs = {k: v for k, v in self.pairs.items() if k in self.issued and 0 <= now - v < AGE_NS}
     if type(stamp) is int and type(frame) is int and 0 < stamp <= now and now - stamp < AGE_NS and camera in ('road', 'wide'):
       self.issued[stamp] = (frame, camera)
+
+  def issue_radar(self, wide, evidence):
+    # Only grant a scan that was actually included within the signed size budget.
+    if not isinstance(wide, dict) or not isinstance(evidence, dict) or evidence.get('state') != 'ok':
+      return
+    stamp, scan = wide.get('capture_ns'), evidence.get('scan_ns')
+    if (type(stamp) is int and type(scan) is int and evidence.get('at') == stamp
+        and self.issued.get(stamp) == (wide.get('frame'), 'wide') and 0 < scan <= stamp < scan+RADAR_SKEW_NS):
+      self.radar[stamp] = scan
 
   def issue_pair(self, wide, road):
     if not paired(wide, road):
@@ -280,16 +311,18 @@ class Receipt:
     ):
       raise ValueError('Repeated or stale camera frame')
     accepted = entries(packet.get('entries'))
-    extra = {}
+    extra = radar_context(packet, accepted)
     newest = stamp
     if packet.get('camera') == 'dual':
-      w, r = pair_times(packet, accepted)
+      w, r = pair_times(packet, extra.get('camera_entries', accepted))
       if self.issued.get(w) != (frame, 'wide') or self.pairs.get(w) != r or max(w, r) > now:
         raise ValueError('Unissued camera pair')
       newest = max(w, r)
-      extra = {'wide_ns': w, 'road_ns': r, 'road_ids': packet['road_ids']}
+      extra.update(wide_ns=w, road_ns=r, road_ids=packet['road_ids'])
     elif packet.get('camera') != 'wide' or self.issued.get(stamp) != (frame, 'wide'):
       raise ValueError('Unissued wide camera frame')
+    if 'radar_ns' in extra and self.radar.get(extra.get('wide_ns', stamp)) != extra['radar_ns']:
+      raise ValueError('Unissued radar scan')
     # Consume both together. A delayed second result cannot apply the same frame twice.
     reason = packet.get('empty_reason')
     if not accepted and isinstance(reason, str) and reason in EMPTY_REASONS:

@@ -38,6 +38,43 @@ def check_install():
   return source
 
 
+def radar_journal_unit(body, archive):
+  # The preserved collector owns the rotating, locked SSD spool and USB
+  # snapshot. Extend only its journal allowlist, never edit its installation.
+  collector = archive / 'tools/sidevision/diagnostics.py'
+  expected = '81b785cdba8028beb972d0d11b9f7f6af1257df46a5cba18e5a0846495365fbd'
+  try:
+    if collector.resolve(strict=True) != collector or hashlib.sha256(collector.read_bytes()).hexdigest() != expected:
+      return body
+  except OSError:
+    return body
+  original = '-m tools.sidevision.diagnostics --root /run/carrot-data/sidevision-learning/diagnostics'
+  extension = '''-c "from tools.sidevision import diagnostics as d; d.UNITS += ('n16-cutin-recording.service',); d.run()"'''
+  return body.replace(original, extension)
+
+
+def refresh_radar_logging(source, archive, links=Path('/run/n16-cutin')):
+  # Older updaters only restart the observer/viewer. Pick up both logging
+  # changes on an offroad service update, with no interruption of an active trip.
+  try:
+    link = json.loads((links / 'link.json').read_bytes())
+    rec = json.loads((links / 'recording.json').read_bytes())
+    if (link.get('connected') is not True or link.get('parked') is not True
+        or not 0 <= time.monotonic() - link['updated'] < .3
+        or rec.get('boot_id') != Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        or rec.get('state') not in ('waiting', 'complete') or (DATA / 'driving/.active.jsonl').exists()):
+      return
+    unit = 'n16-cutin-recording.service'
+    pid = int(run('systemctl', 'show', unit, '-p', 'MainPID', '--value'))
+    if pid <= 0 or Path(f'/proc/{pid}/cwd').resolve(strict=True) == source:
+      return
+    if not (archive / 'tools/sidevision/diagnostics.py').is_file():
+      return
+    run('systemctl', 'try-restart', '--no-block', 'sidevision-review-diagnostics.service', unit)
+  except (OSError, TypeError, ValueError, KeyError, AttributeError, subprocess.SubprocessError):
+    return
+
+
 def unit(name, startup=False):
   python = '/opt/carrot-jetlink/venv/bin/python'
   if name == 'recording':
@@ -269,6 +306,7 @@ def restore():
       if path.resolve(strict=True) != path or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
         raise ValueError('Preserved viewer utility changed')
     helpers = []
+    extended = False
     for worker in ('usb', 'diagnostics'):
       name = 'sidevision-review-' + worker + '.service'
       path = units / name
@@ -278,10 +316,16 @@ def restore():
       body = '\n'.join(line for line in body.splitlines() if not line.startswith('ExecStartPost=')) + '\n'
       body = body.replace('Nice=10', 'Nice=19').replace('MemoryHigh=768M', 'MemoryHigh=128M').replace('MemoryMax=1200M', 'MemoryMax=256M')
       body = body.replace('[Service]\n', '[Service]\nCPUWeight=1\nCPUQuota=15%\nOOMScoreAdjust=800\n')
+      if worker == 'diagnostics':
+        updated = radar_journal_unit(body, archive)
+        extended = body != updated
+        body = updated
       path.write_text(body)
       helpers.append(name)
     run('systemctl', 'daemon-reload')
     run('systemctl', 'start', '--no-block', *helpers)
+    if extended:
+      refresh_radar_logging(source, archive)
   except (OSError, ValueError, subprocess.SubprocessError) as exc:
     print('Viewer utility unavailable: ' + str(exc)[:180], file=sys.stderr)
   return source

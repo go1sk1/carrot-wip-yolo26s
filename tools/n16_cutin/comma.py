@@ -14,6 +14,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .radar import RadarRelay
 from . import usb_session  # noqa: TID251  Standalone Jetson package.
 from .wire import LOCAL_MODELS, host_model, supported
 from .wire import BINARY_V1, encode_snapshot, AGE_NS, HOLD_REASONS, SCHEMA, N16, MAX_RESULT, MAX_SNAPSHOT, Receipt, atomic, dumps, finite, mac, paired, read_key, verify, source_clock_ns
@@ -122,6 +123,7 @@ class Relay:
       atomic(self.control_path.with_name('dual-camera'), b'1' if dual else b'0')
       self.dual_camera = dual
       self.receipt.issued.clear()
+      self.receipt.radar.clear()
       self.receipt.pairs.clear()
       self.camera_floor = self.enable_floor = self.clock_ns()
       self.target.unlink(missing_ok=True)
@@ -138,6 +140,7 @@ class Relay:
       self.target.unlink(missing_ok=True)
       atomic(self.control_path, b'1' if enabled else b'0')
       self.receipt.issued.clear()
+      self.receipt.radar.clear()
       self.receipt.pairs.clear()
       self.enable_floor = self.clock_ns()
     else:
@@ -387,6 +390,11 @@ class Relay:
         # Announce capability while parked without reducing the camera budget.
         reply['binary_v1'] = True
       body = encode_snapshot(reply, binary)
+      if len(body) > MAX_SNAPSHOT and packet and 'front_radar_v1' in packet:
+        packet = packet.copy()
+        packet.pop('front_radar_v1')
+        reply['snapshot'] = packet
+        body = encode_snapshot(reply, binary)
       if len(body) > MAX_SNAPSHOT and 'road_frame' in reply:
         reply.pop('road_frame')
         body = encode_snapshot(reply, binary)
@@ -407,6 +415,8 @@ class Relay:
       if len(body) > MAX_SNAPSHOT:
         raise ValueError('Camera packet exceeds budget')
       sent = reply['snapshot']
+      if sent and 'front_radar_v1' in sent:
+        self.receipt.issue_radar(sent.get('cameras', {}).get('wide'), sent['front_radar_v1'])
       if can_pair and sent and sent.get('pair_entry') is True:
         self.receipt.issue_pair(sent['cameras']['wide'], sent['cameras']['road'])
       return body, mac(secret, body)
@@ -552,7 +562,9 @@ def capture_loop(relay, stop):
   from tools.jetlink.hud_camera import CameraPublisher  # noqa: TID251  Standalone, shared camera worker.
 
   params = Params()
-  sm = messaging.SubMaster(list(SERVICES), poll='modelV2', ignore_avg_freq=['liveCalibration'])
+  # Optional radar must never join the camera health or scheduling gates.
+  radar = RadarRelay()
+  sm = messaging.SubMaster([*SERVICES, 'liveTracks'], poll='modelV2', ignore_avg_freq=['liveCalibration'])
   camera = None
   camera_dual = False
   wide_640 = False
@@ -584,6 +596,10 @@ def capture_loop(relay, stop):
         viewing = source_clock_ns() < relay.display_until
         driving = active_model(start, sm['modelV2']) if onroad and sm.alive['modelV2'] and sm.valid['modelV2'] else None
         ready = driving is not None
+        if ready:
+          radar.update(sm, params, relay.session)
+        else:
+          radar.clear()
         stream = relay.road_stream and (ready or viewing or requested)
         display = viewing
         video = viewing and relay.smooth
@@ -671,12 +687,15 @@ def capture_loop(relay, stop):
           'driving_model': driving,
           'preview_only': preview_only,
         }
+        if ready and wide and not preview_only:
+          packet['front_radar_v1'] = radar.packet(wide.get('capture_ns'))
         relay.publish(packet, performance(sm), application_value(sm))
       else:
         relay.road_source = None
         if camera:
           camera.close()
           camera = None
+        radar = RadarRelay()
         cache.clear()
         last_frame, last_phase = None, None
         relay.publish(None, performance(sm), application_value(sm))

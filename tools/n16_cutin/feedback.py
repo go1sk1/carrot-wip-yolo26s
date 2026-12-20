@@ -18,6 +18,7 @@ class Feedback:
     self.observed = self.applied = self.peak = 0.0
     self.events = deque(maxlen=8)
     self.detected_ids = set()
+    self.plans = deque(maxlen=16)
 
   def detection(self, result, at):
     ids = {e['trackId'] for e in result.get('entries', [])} if result and result.get('available') is True else set()
@@ -34,6 +35,23 @@ class Feedback:
       return
     using = value.get('applied') is True and value.get('long_active') is True and after < before
     braking = using and number(value.get('commanded_acceleration')) and value['commanded_acceleration'] < -0.01 and after < -0.01
+    # A recent plan can be correlated to an observer contact only by
+    # both its frame and its original exposure, within this session.
+    frame, source = value.get('frameId'), value.get('sourceTimestampNs')
+    if (type(frame) is int and frame > 0 and type(source) is int and 0 < source <= stamp
+        and stamp-source < 400_000_000 and (using or value.get('reason') in (
+          'radar_moving_out', 'radar_gap_hold', 'radar_adequate_gap', 'radar_native_stronger',
+          'adequate_gap', 'native_stronger', 'expired_at_apply', 'driver_override'))):
+      confirmed = value.get('controller_confirmed') is True and number(value.get('commanded_acceleration'))
+      record = dict(frame=frame, source_ns=source, applied=using, before=before, after=after, reason=value.get('reason'),
+                    plan_ns=value.get('selected_plan_ns'), controller_confirmed=confirmed,
+                    output_ns=value.get('controller_output_ns') if confirmed else None,
+                    command=value.get('commanded_acceleration') if confirmed else None)
+      if self.plans and (frame, source) == (self.plans[-1]['frame'], self.plans[-1]['source_ns']):
+        if (using, confirmed) > (self.plans[-1]['applied'], self.plans[-1]['controller_confirmed']):
+          self.plans[-1] = record
+      else:
+        self.plans.append(record)
     if self.previous and stamp > self.previous['stamp']:
       elapsed = (stamp - self.previous['stamp']) * 1e-9
       # Count only adjacent, fresh confirmations; never fill a network gap.
@@ -56,4 +74,5 @@ class Feedback:
       'applied_seconds': self.applied,
       'peak_delta': self.peak,
       'events': list(self.events),
+      'plans': list(self.plans),
     }
