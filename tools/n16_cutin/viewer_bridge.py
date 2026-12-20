@@ -208,5 +208,5 @@ class Bridge:
     if type(level) is not int or level not in (-1, 0, 1):
       raise ValueError('잘못된 끼어들기 감속 강도입니다')
     if any(levels.get(k) != current['levels'].get(k) for k in ('steering', 'curve', 'entry', 'sensitivity', 'side_percent')):
-      raise ValueError('이 구성에서는 끼어들기 감속 강도를 조절합니다. 조향과 커브 판단은 N16이 처리합니다.')
+      raise ValueError('이 구성에서는 끼어들기 감속 강도를 조절합니다. 조향과 커브 판단은 주행 모델이 처리합니다.')
     return await self.send_setting({'strength': level, 'session': binding, 'expected': current['levels']['cutin']})

@@ -211,6 +211,26 @@ class WireTest(unittest.TestCase):
     for sha in ('', None, [], 'f' * 64):
       self.assertFalse(native_ready(dict(state='ready', sha256=sha, updated=10.), dict(active=True, sha256=sha, updated=10.), 10.01, sha))
 
+  def test_parallax_and_cutin_preserve_the_stronger_plan_and_both_stops(self):
+    from openpilot.selfdrive.controls.lib.carrot_cruise import longitudinal_targets
+    with tempfile.TemporaryDirectory() as t:
+      c = Consumer(Path(t) / 'test', Path(t) / 'enabled')
+      for native in (-1.2, .2):
+        for entry in (False, True):
+          for stop in (False, True):
+            for px in (None, -.8, .3):
+              for request in (False, True):
+                c.previous, c.session = -.5, SESSION
+                p = packet()
+                if not entry:
+                  p['entries'] = []
+                y, _ = c.step(native, car(), p, 1_020_000_000, 1_050_000_000, .05)
+                action = NS(parallaxAcceleration=px, parallaxShouldStop=request) if px is not None else None
+                target, speed, stopping = longitudinal_targets(action, 18., y, 18., stop)
+                self.assertAlmostEqual(target, min([native] + ([-.5] if entry else []) + ([] if px is None else [px])))
+                self.assertLessEqual(speed, 18.)
+                self.assertEqual(stopping, stop or (px is not None and request))
+
   def test_native_selection_requires_an_active_recent_n16_model(self):
     link = {'state': 'ready', 'sha256': N16, 'updated': 10.0}
     model = {'active': True, 'sha256': N16, 'updated': 10.0}

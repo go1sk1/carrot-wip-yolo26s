@@ -124,3 +124,61 @@ test('link and update polling keep the strength editor and address card stationa
     assert.doesNotMatch(mismatch, /준비 완료/);
     assert.deepEqual(errors, []);
   });
+
+// Exercise the archived viewer's two video transports with the same visible
+// landmarks. The detection coordinates still refer to the full wide JPEG.
+test('wide crop clips the dashboard and preserves the video and box scale',
+  {skip: !html && 'requires N16_VIEWER_HTML'}, async t => {
+    const browser = await chromium.launch({channel: process.env.CHROMIUM_CHANNEL || undefined});
+    t.after(() => browser.close());
+    const page = await browser.newPage({viewport:{width:1400,height:820}});
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url()).pathname;
+      if (url === '/') return route.fulfill({path:html});
+      if (/^\/n16-cutin\/(status\.(js|css)|vpn\.js)$/.test(url))
+        return route.fulfill({path:path.join(__dirname, '..', path.basename(url))});
+      return route.abort();
+    });
+    await page.addInitScript(() => {
+      window.fetch = () => new Promise(()=>{});
+      window.WebSocket = class { close() {} addEventListener() {} };
+    });
+    await page.goto('http://127.0.0.1:8787/');
+    const results = await page.evaluate(async () => {
+      const results=[];
+      const fixedRoad = [roadCanvas.width,roadCanvas.height];
+      let index=0;
+      for (const [width,height] of [[640,400],[384,240]]) {
+        const raw=document.createElement('canvas');
+        raw.width=width; raw.height=height;
+        const p=raw.getContext('2d');
+        p.fillStyle='green'; p.fillRect(0,0,width,height);
+        p.fillStyle='red'; p.fillRect(0,height*.6,width,height*.4);
+        const blob=await new Promise(resolve=>raw.toBlob(resolve,'image/jpeg',1));
+        for (const useBlob of [false,true]) {
+          const frame={width,height,session:'a',index:++index,
+            detections:[{box:[width*.25,height*.25,width*.5,height*.5],label:'car',confidence:.9},
+                        {box:[10,height*.61,60,height*.7],label:'hidden',confidence:.9}]};
+          if (useBlob) frame.jpeg_blob=blob;
+          else frame.jpeg=raw.toDataURL('image/jpeg',1).split(',')[1];
+          await draw({frame,fresh:true,age_ms:0},generation,performance.now());
+          overlayRecord={frame}; recognitionUntil=performance.now()+1000; paintOverlays();
+          const lastRow=ctx.getImageData(50,canvas.height-4,1,1).data;
+          const pixel=boxes.getImageData(canvas.width*.375,canvas.height*5/6,1,1).data;
+          const hidden=boxes.getImageData(15,canvas.height-10,1,1).data;
+          results.push([canvas.height,canvas.width*3/8,overlay.width===canvas.width,
+            overlay.height===canvas.height,lastRow[1]>lastRow[0],pixel[3]>0,hidden[3]===0,
+            fixedRoad[0]===roadCanvas.width && fixedRoad[1]===roadCanvas.height]);
+        }
+      }
+      return results;
+    });
+    assert.equal(results.length,4);
+    for(const [height,expected,...checks] of results) {
+      assert.equal(height,expected);
+      assert.ok(checks.every(Boolean), JSON.stringify(results));
+    }
+    assert.deepEqual(errors,[]);
+  });
