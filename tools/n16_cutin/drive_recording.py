@@ -173,6 +173,7 @@ class Recorder:
     stage = self.root / ('.saving-' + uuid.uuid4().hex + '.gz')
     size, done, rows = source.stat().st_size, 0, 0
     digest = hashlib.sha256()
+    began = time.monotonic()
     self.saving = True
     self.report('saving', 0, bytes_done=0, bytes_total=size)
     try:
@@ -221,6 +222,11 @@ class Recorder:
       source.unlink()
       sync_directory(self.root)
       self.last_saved = info
+      # A tiny trip can finish between two viewer polls. Keep the verified
+      # 100% indication visible before acknowledging completion; new driving
+      # samples continue independently during this short feedback interval.
+      self.report('saving', 100, bytes_done=size, bytes_total=size)
+      time.sleep(max(0., 1. - (time.monotonic() - began)))
       self.report('complete', 100, bytes_done=size, bytes_total=size)
       return info
     except Exception as exc:

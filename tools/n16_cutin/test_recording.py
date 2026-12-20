@@ -45,6 +45,7 @@ class RecordingTest(unittest.TestCase):
     self.assertEqual(info['samples'], 1)
     self.assertFalse(frozen.exists())
     self.assertEqual(states[0], ('saving', 0))
+    self.assertIn(('saving', 100), states)
     self.assertEqual(states[-1], ('complete', 100))
     self.assertEqual([s[1] for s in states], sorted(s[1] for s in states))
     self.assertIsNone(recorder.tick(link('park'), {}, 10.01))
