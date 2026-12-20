@@ -10,6 +10,7 @@ from unittest.mock import patch  # noqa: TID251
 from . import observe
 from .dual import DualCamera
 from .snapshot import Hold
+from .viewer_bridge import Bridge
 
 
 def events(frame, ms=39, drop=0., age=0, pose=True, eof=None):
@@ -21,6 +22,85 @@ def events(frame, ms=39, drop=0., age=0, pose=True, eof=None):
                     modelExecutionTime=ms / 1000, frameDropPerc=drop, frameAge=age),
   }
   return values
+
+
+class HealthEvidenceTest(unittest.TestCase):
+  def setUp(self):
+    self.status = observe.Status('wide', Path('example.plan'))
+    self.link = dict(session='x' * 32, model=observe.SPRINGBOCK, driving_model=observe.SPRINGBOCK, connected=True)
+    self.live = events(12, ms=44.25)
+    self.live['selfdriveState'].update(alertType='locationdTemporaryError/softDisable', enabled=True, active=True)
+    self.raw = dict(valid={'cameraOdometry': False}, alive={'cameraOdometry': True},
+                    mono=dict(cameraOdometry=610000000, livePose=611000000, selfdriveState=620000000))
+    self.reader = NS(cache=self.live, raw=self.raw, get=self.live.__getitem__)
+
+  def note(self, reason, previous=None):
+    with patch.object(observe.time, 'monotonic', return_value=10.):
+      self.status.note_health_hold(reason, self.reader, self.link, previous)
+
+  def report(self, now=10.5, updated=None, **kwargs):
+    data = {'link.json': dict(self.link, updated=now, **kwargs),
+            'status.json': dict(self.status.info, updated=now if updated is None else updated)}
+    with patch('tools.n16_cutin.viewer_bridge.time.monotonic', return_value=now):
+      return Bridge(None, data.get, Path('.')).input_diagnostics()['n16']
+
+  def test_reports_model_and_separate_bounded_faults_without_raw_payload(self):
+    self.note('cameraOdometry_invalid', (self.link['session'], 10, 500000000, .2))
+    self.live['livePose']['inputsOK'] = False
+    self.note('pose_unhealthy')
+    self.note('driving_warning')
+    self.live['selfdriveState'].update(enabled=False, active=False)
+    self.note('driving_warning')
+    self.live['selfdriveState']['alertType'] = 'unrelated/softDisable'
+    self.note('driving_warning')
+    for i in range(50):
+      self.live['modelV2']['frameId'] = 13 + i
+      self.note('n16_timing')
+    report = self.report()
+    self.assertEqual(report['model_name'], 'Springbok')
+    rows = report['recent_health_holds']
+    self.assertEqual(set(rows), {'odometry', 'pose', 'location_alert', 'location_alert_enabled', 'timing'})
+    self.assertEqual(rows['odometry']['frame'], 12)
+    self.assertEqual(rows['odometry']['observed_eof_delta_ms'], 100.)
+    self.assertTrue(rows['odometry']['odom_alive'])
+    self.assertFalse(rows['odometry']['odom_valid'])
+    self.assertFalse(rows['pose']['inputs_ok'])
+    self.assertEqual(rows['location_alert']['alert_ns'], 620000000)
+    self.assertFalse(rows['location_alert']['enabled'])
+    self.assertTrue(rows['location_alert_enabled']['enabled'])
+    self.assertEqual(rows['timing']['frame'], 62)
+    self.assertEqual(rows['timing']['age_ms'], 500.)
+    self.assertNotIn(self.link['session'], json.dumps(report))
+    self.assertNotIn('softDisable', json.dumps(report))
+    self.assertNotIn('at', rows['timing'])
+    self.assertFalse(self.status.info['control_output'])
+    self.assertEqual(self.report(11.)['recent_health_holds']['timing']['age_ms'], 1000.)
+
+  def test_does_not_attribute_old_faults_to_another_model_or_session(self):
+    self.note('driving_warning')
+    for change in (dict(driving_model=observe.PARALLAX), dict(session='y' * 32), dict(connected=False),
+                   dict(updated=8.), dict(now=310.), dict(now=9.), dict(driving_model=None)):
+      self.assertEqual(self.report(**change)['recent_health_holds'], {})
+    self.link.update(session='y' * 32)
+    self.note('pose_unhealthy', ('x' * 32, 10, 500000000, .2))
+    rows = self.report()['recent_health_holds']
+    self.assertEqual(set(rows), {'pose'})
+    self.assertNotIn('previous_observed_frame', rows['pose'])
+
+  def test_damaged_or_unrelated_evidence_never_overwrites_a_good_sample(self):
+    self.live['selfdriveState']['alertType'] = 'other/softDisable'
+    self.note('driving_warning')
+    self.assertEqual(self.report()['recent_health_holds'], {})
+    self.note('n16_timing')
+    self.live['modelV2']['modelExecutionTime'] = float('nan')
+    self.note('n16_timing')
+    self.raw['mono']['cameraOdometry'] = 'not numeric'
+    self.note('pose_unhealthy')
+    self.reader.get = lambda _: 1 / 0
+    self.note('n16_timing')
+    rows = self.report()['recent_health_holds']
+    self.assertEqual(set(rows), {'timing'})
+    self.assertEqual(rows['timing']['model_ms'], 44.25)
 
 
 class RoadDisplayTest(unittest.TestCase):

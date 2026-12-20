@@ -18,6 +18,8 @@ from jetlink import output_projection
 
 MODEL_STATUS = Path('/dev/shm/carrot-jetlink-model.json')
 OBSERVER_KEY = Path('/data/n16-cutin/link.key')
+SPRINGBOCK_SHA = '833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432'
+LOOKAHEAD_MODELS = (output_projection.MODEL_SHA256, SPRINGBOCK_SHA, PARALLAX_SHA)
 # A bulk USB probe plus runtime handoff can outlast the daemon's 3 s
 # status lifetime. This allowance is ONLY for an already running local
 # compiler. It cannot open a connection or grant a live model switch.
@@ -242,9 +244,14 @@ class JoiningModel:
       os.replace(tmp, MODEL_STATUS)
       self.next_status = now + 1
 
-  def overlap_navigation(self):
+  def camera_lookahead(self):
+    # The two Springbock profiles also use synchronous Jetson inference.
+    # They can reserve an exposure but do not have N16 navigation inputs.
     return (self.active and getattr(self.client, 'jetson', False) is True and
-            self.spec.sha256 == output_projection.MODEL_SHA256 and os.getenv('JETLINK_CPU_OVERLAP', '1') != '0')
+            self.spec.sha256 in LOOKAHEAD_MODELS and os.getenv('JETLINK_CPU_OVERLAP', '1') != '0')
+
+  def overlap_navigation(self):
+    return self.spec.sha256 == output_projection.MODEL_SHA256 and self.camera_lookahead()
 
   def set_nav_metadata(self, value):
     self.nav_metadata = value

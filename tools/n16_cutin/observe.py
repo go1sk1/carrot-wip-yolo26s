@@ -590,6 +590,58 @@ class Status:
     self.written = 0.0
     self.road_tracker = DisplayTracker()
     self.road_stream = None
+    self.last_hold_model = None
+
+  def note_health_hold(self, state, events, link, previous):
+    """One snapshot per fault type, only after the unavailable response. No raw messages or alert text."""
+    try:
+      session, model = link.get('session'), link.get('model')
+      if not session or not supported(model):
+        return
+      reason = {'cameraOdometry_invalid': 'odometry', 'pose_unhealthy': 'pose', 'n16_timing': 'timing',
+                'driving_warning': 'location_alert'}.get(state)
+      if reason is None:
+        return
+      drive = events.cache.get('selfdriveState', {})
+      if reason == 'location_alert' and not drive.get('alertType', '').startswith('locationdTemporaryError/'):
+        return
+      pose = events.cache.get('livePose', {})
+      raw = events.raw
+      row = {'at': time.monotonic(), 'odom_valid': raw['valid'].get('cameraOdometry') is True,
+             'odom_alive': raw['alive'].get('cameraOdometry') is True,
+             'odom_ns': raw['mono'].get('cameraOdometry'), 'pose_ns': raw['mono'].get('livePose'),
+             'inputs_ok': pose.get('inputsOK'), 'sensors_ok': pose.get('sensorsOK'), 'posenet_ok': pose.get('posenetOK')}
+      if reason == 'location_alert':
+        row.update(alert_ns=raw['mono'].get('selfdriveState'), enabled=drive.get('enabled'), active=drive.get('active'))
+        # An alert can remain visible after disengagement.
+        if row['enabled'] is True:
+          reason = 'location_alert_enabled'
+      try:
+        m = events.get('modelV2')
+      except Hold:
+        m = getattr(events, 'timing_only', None)
+      if m is not None:
+        row.update(frame=m['frameId'], eof_ns=m['timestampEof'], frame_age=m['frameAge'],
+                   model_ms=round(m['modelExecutionTime'] * 1000, 3), drop_pct=round(m['frameDropPerc'], 4))
+        # The observer can miss snapshots. This is not a native camera drop count.
+        # Timing holds reset ModelPriority.last. Keep only diagnostic history
+        # across consecutive holds, never feed it into the admission check.
+        if previous is None and self.last_hold_model and self.last_hold_model[3] == model:
+          previous = self.last_hold_model
+        if previous and previous[0] == session and 0 < m['timestampEof'] - previous[2] <= 500_000_000:
+          row.update(previous_observed_frame=previous[1], observed_eof_delta_ms=round((m['timestampEof'] - previous[2]) * 1e-6, 3))
+      if any(v is not None and type(v) not in (bool, int, float) for v in row.values()) or len(dumps(row)) > 512:
+        return
+      health = self.info.get('health_holds', {})
+      if health.get('session') != session or health.get('model') != model:
+        health = {'session': session, 'model': model, 'samples': {}}
+      health['samples'][reason] = row
+      self.info['health_holds'] = health
+      if m is not None:
+        self.last_hold_model = (session, m['frameId'], m['timestampEof'], model)
+    except Exception:
+      # Missing or malformed optional evidence cannot interfere with recovery.
+      return
 
   def update(self, state, result=None, *, screen=None, stream=None, turning=False):
     # This runs after publishing the observation. A reused dual result has
@@ -911,6 +963,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         if input_path and data.get('n16_ready') is not True:
           raise Hold('n16_not_ready')
         events = Events(schema, data)
+        previous = priority.last
         priority.check(events, link.get('session'), link=link)
         timing_checked = True
         sample = ready(samples, received, data, start, events=events)
@@ -989,6 +1042,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         else:
           road_display.reset()
         check_turn = screen is not None or bool(status.road_tracker.live) or bool(road_stream and road_stream[-1])
+        if events is not None and state in ('cameraOdometry_invalid', 'pose_unhealthy', 'n16_timing', 'driving_warning'):
+          status.note_health_hold(state, events, link, previous)
         status.update(state, screen=screen, stream=road_stream,
                       turning=check_turn and (events is None or road_turning(events)))
         if state in ('no_hud', 'hud_expired'):

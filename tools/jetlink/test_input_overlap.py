@@ -348,6 +348,7 @@ def test_overlap_requires_live_n16_and_current_jetson(monkeypatch, active, jetso
   m.active, m.client = active, NS(jetson=jetson)
   m.spec = SPEC if match else NS(sha256='different-model')
   assert m.overlap_navigation() is expected
+  assert m.camera_lookahead() is expected
   m.client = None
   assert not m.overlap_navigation()
 
@@ -390,6 +391,7 @@ def test_parallax_join_keeps_motion_separate_from_n16_shared_fields(monkeypatch,
   assert m.run(bufs, transforms, frame_inputs(), False) == 'external'
   assert calls == (['submit', 'sensors', 'read'] if overlap else ['sensors', 'submit', 'read'])
   assert m.parallax_input is None and not m.overlap_navigation()
+  assert m.camera_lookahead() is overlap
   assert sum(v.size for v in m.views.values()) == spec.packed_nelem
   payload = observed[0][spec.packed_nelem:]
   np.testing.assert_array_equal(payload, sample)
@@ -422,3 +424,71 @@ def test_parallax_daemon_capability_and_jetson_identity(monkeypatch, capability)
   client = link.Client()
   assert client.jetson and not client.project_output and not client.deferred_nav
   client.close()
+
+
+@pytest.mark.parametrize('profile', ['springbock', 'parallax'])
+@pytest.mark.parametrize('active,peer,overlap,accepted', [
+  (True, True, True, True),
+  (False, True, True, False),
+  (True, False, True, False),
+  (True, True, False, False),
+])
+def test_springbock_lookahead_without_n16_navigation(monkeypatch, profile, active, peer, overlap, accepted):
+  from openpilot.common import big_model_catalog as catalog
+  monkeypatch.setenv('JETLINK_CPU_OVERLAP', str(int(overlap)))
+  m = joining_model(monkeypatch)
+  m.active = active
+  m.spec = contracts.validate_model_spec(contracts.ModelSpec.from_dict(json.loads((catalog.DIRECTORY / f'{profile}.json').read_text())))
+  m.client = NS(spec=m.spec, jetson=peer)
+  assert m.camera_lookahead() is accepted
+  assert not m.overlap_navigation()
+  m.client = None
+  assert not m.camera_lookahead()
+
+
+@pytest.mark.parametrize('profile', ['springbock', 'parallax'])
+@pytest.mark.parametrize('missing,expired,expected', [(False, False, 11), (True, False, 12), (False, True, 12)])
+def test_late_springbock_preserves_pair_or_reports_gap(monkeypatch, profile, missing, expired, expected):
+  from openpilot.common import big_model_catalog as catalog
+  from openpilot.selfdrive.modeld.camera_sync import MainLookahead, receive_camera_pair
+  from openpilot.selfdrive.modeld.tests.test_camera_gap import Latest, ns
+  from openpilot.selfdrive.modeld.tests.test_camera_sync import Camera
+
+  monkeypatch.setenv('JETLINK_CPU_OVERLAP', '1')
+  clock = [ns(54)]
+  monkeypatch.setattr('openpilot.selfdrive.modeld.camera_sync.time.monotonic_ns', lambda: clock[0])
+  times = [(ns(51), 11, ns(49)), (ns(101), 12, ns(99))]
+  main = Latest(clock, times[int(missing):])
+  wide = Camera([(i, sof + 10_000) for _, i, sof in times])
+  ahead = MainLookahead(main)
+  m = joining_model(monkeypatch)
+  m.warp, bufs, transforms = fake_warp(monkeypatch, [])
+  spec = contracts.validate_model_spec(contracts.ModelSpec.from_dict(json.loads((catalog.DIRECTORY / f'{profile}.json').read_text())))
+  m.spec = spec
+  m.active = True
+  m.packed = np.zeros(spec.wire_packed_nelem, np.float32)
+  m.views = {k: part.reshape(shape) for (k, shape), part in zip(
+    spec.packed_shapes.items(), np.split(m.packed[:spec.packed_nelem], np.cumsum(spec.packed_sizes[:-1])), strict=True)}
+  sample = px.motion(1, 10., .001, False, False, 10, ns(0))
+  m.parallax_input = lambda: sample
+
+  def infer(image, actual, frame, reset, source_sof, *, after_send=None):
+    if profile == 'parallax':
+      np.testing.assert_array_equal(actual[spec.packed_nelem:], sample)
+    else:
+      assert actual.size == spec.packed_nelem
+    if after_send is not None:
+      after_send()
+    clock[0] = ns(102)
+    return np.zeros(spec.wire_output_nelem, np.float32)
+
+  m.client = NS(spec=spec, jetson=True, image_buffer=lambda: None, infer=infer, timings=(0, 0, 0),
+                close=lambda: pytest.fail('unexpected fallback'))
+  poll = ahead.poll if m.camera_lookahead() else None
+  assert m.run(bufs, transforms, frame_inputs(), False, poll_camera=poll) == 'external'
+  clock[0] = ns(111 if expired else 107)
+  reserved = ahead.take(NS(frame_id=10, timestamp_sof=ns(-1), timestamp_eof=ns(0)))
+  _, a, _, b = receive_camera_pair(main, wide, reserved=reserved)
+  assert a.frame_id == b.frame_id == expected
+  assert a.timestamp_eof == ns(50 if expected == 11 else 100)
+  assert ahead.pending is None

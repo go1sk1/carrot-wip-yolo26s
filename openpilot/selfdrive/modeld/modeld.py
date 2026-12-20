@@ -555,10 +555,13 @@ def main(demo=False):
     camera_age_at_run_ms = (inference_started - meta_main.timestamp_eof * 1e-9) * 1000
     inference_cpu_start = time.thread_time()
     try:
-      if overlap_nav:
-        # Never wait for a second frame. Only poll late N16 calls, keeping both original deadlines.
-        poll = lookahead.poll if lookahead is not None and camera_age_at_run_ms >= (DT_MDL * 1000) / 2 else None
-        model_output = remote.run(bufs, transforms, inputs, prepare_only, navigation=(nav_input, sm, v_ego), poll_camera=poll)
+      if model is remote and remote is not None:
+        # The main stream conflates while USB is busy. Poll without waiting
+        # on late frames, independently of whether this model uses a map.
+        late = camera_age_at_run_ms >= (DT_MDL * 1000) / 2
+        poll = lookahead.poll if lookahead is not None and late and remote.camera_lookahead() else None
+        navigation = (nav_input, sm, v_ego) if overlap_nav else None
+        model_output = remote.run(bufs, transforms, inputs, prepare_only, navigation=navigation, poll_camera=poll)
       else:
         model_output = model.run(bufs, transforms, inputs, prepare_only)
     except Exception as exc:

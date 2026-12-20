@@ -8,7 +8,7 @@ from pathlib import Path
 import secrets
 import time
 
-from .wire import atomic, dumps
+from .wire import MODEL_NAMES, atomic, dumps, supported
 
 
 def settings_editable(link):
@@ -46,10 +46,25 @@ class Bridge:
     stamp = link.get('video_at')
     age_ms = (time.monotonic() - stamp) * 1000 if type(stamp) in (float, int) else None
     samples = link.get('video_frames', 0)
+    model = link.get('driving_model') if link.get('connected') is True else None
+    health = status.get('health_holds', {})
+    holds = {}
+    if (supported(model) and 0 <= age < 2 and isinstance(health, dict) and health.get('model') == model
+        and isinstance(health.get('samples'), dict)
+        and link.get('session') and health.get('session') == link['session']):
+      now = time.monotonic()
+      for kind in ('odometry', 'pose', 'timing', 'location_alert', 'location_alert_enabled'):
+        sample = health['samples'].get(kind)
+        if (isinstance(sample, dict) and type(sample.get('at')) in (int, float) and 0 <= now - sample['at'] < 300
+            and all(v is None or type(v) in (bool, int, float) for v in sample.values())):
+          item = dict(sample)
+          item['age_ms'] = round((now - item.pop('at')) * 1000, 1)
+          holds[kind] = item
     return {
       'schema': 1, 'samples': samples,
       'camera_cadence': {'samples': samples, 'age_ms': age_ms},
       'n16': {'connected': link.get('connected') is True, 'receiver': link.get('state'),
+              'model_name': MODEL_NAMES[model] if supported(model) else None, 'recent_health_holds': holds,
               'packets': link.get('received'), 'reconnects': link.get('reconnects'),
               'road_video': link.get('road_video', {}),
               'road_stream': link.get('road_stream') is True,
