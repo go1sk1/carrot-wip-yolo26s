@@ -14,14 +14,14 @@ import numpy as np
 from openpilot.common.jetlink_peer import classify_auto_peer, may_provision
 from openpilot.common.jetson_model import is_jetson
 from openpilot.selfdrive.modeld.jetlink import VENDOR
-from openpilot.selfdrive.modeld.jetlink.link import (SOCKET, STATUS, REQUEST, REPLY, PacketReader, send, send_parts)
+from openpilot.selfdrive.modeld.jetlink.link import (SOCKET, STATUS, REQUEST, REPLY, PacketReader, cached_model_name, send, send_parts)
 from openpilot.selfdrive.modeld.jetlink.phase import Publisher as PhasePublisher
 from openpilot.selfdrive.modeld.jetlink.mac import prepare, PreparationDeferred
 from openpilot.selfdrive.modeld.jetlink.compat import ProtocolChoice
 from openpilot.selfdrive.modeld.jetlink.mobile import transport_mode, setup_gadget, MobileCable, AutoTransport, MobileLinkError
 from openpilot.selfdrive.modeld.jetlink.power import UsbInputPower
 from openpilot.selfdrive.modeld.jetlink.scheduling import UsbCompletionPriority
-from openpilot.selfdrive.modeld.jetlink.contracts import JETSON_SPEC, model_name
+from openpilot.selfdrive.modeld.jetlink.contracts import JETSON_SPEC
 from openpilot.selfdrive.modeld.jetlink.selection import ModelChanged, check_loaded
 from openpilot.selfdrive.modeld.jetlink.startup import (CAPABILITY as BOOT_UPDATE_CAPABILITY, wait_for_boot_update,
                                                        RuntimeHandoff, ConnectionStartup, same_signed_release)
@@ -134,7 +134,7 @@ def _role_attached():
 
 def publish(status, spec=None, **extra):
   global LAST_STATUS_EVENT
-  record = dict(state=status, updated=time.monotonic(), model=model_name(spec) if spec else 'App selection',
+  record = dict(state=status, updated=time.monotonic(), model=cached_model_name(spec) if spec else 'App selection',
                 sha256=spec.sha256 if spec else None,
                 transport=SESSION_MODE if TRANSPORT_MODE == 'auto' else TRANSPORT_MODE,
                 configured_transport=TRANSPORT_MODE, **extra)

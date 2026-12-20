@@ -1058,6 +1058,7 @@ struct ModelDataV2 {
 
   # e2e lateral planner
   action @26: Action;
+  parallaxHead @27 :Text; # accepted candidate version, empty for history-only or stock
 
   lateralPlannerSolutionDEPRECATED @25: Deprecated.LateralPlannerSolution;
 
@@ -2803,7 +2804,7 @@ struct Event {
     customReserved16 @142 :Custom.CustomReserved16;
     customReserved17 @143 :Custom.CustomReserved17;
     customReserved18 @144 :Custom.CustomReserved18;
-    customReserved19 @145 :Custom.CustomReserved19;
+    obdData @145 :Custom.ObdData;
 
     # *********** legacy + deprecated ***********
     model @9 :Deprecated.ModelData; # TODO: rename modelV2 and mark this as deprecated

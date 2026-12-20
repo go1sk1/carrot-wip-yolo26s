@@ -1,4 +1,5 @@
 """Bounded local IPC; the USB owner never executes on modeld's realtime thread."""
+from functools import lru_cache
 import json
 from concurrent.futures import Future, InvalidStateError
 import os
@@ -7,6 +8,7 @@ import socket
 import struct
 import time
 import threading
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -15,7 +17,7 @@ from openpilot.selfdrive.modeld.jetlink import VENDOR  # noqa: F401
 from openpilot.common.jetlink_status import badge  # noqa: F401
 from jetlink.spec import ModelSpec
 from jetlink import output_projection as projection, deferred_map
-from openpilot.selfdrive.modeld.jetlink.contracts import DEFAULT_SPEC, validate_model_spec
+from openpilot.selfdrive.modeld.jetlink.contracts import DEFAULT_SPEC, model_name, validate_model_spec
 
 SPEC = DEFAULT_SPEC
 SOCKET = '/dev/shm/carrot-jetlink.sock'
@@ -24,6 +26,17 @@ FAULT = Path('/dev/shm/carrot-jetlink-fault')
 REQUEST = struct.Struct('<IIQ')
 REPLY = struct.Struct('<I3I')
 MAX_PACKET = 1 << 20
+
+
+def cached_model_name(spec):
+  return _display_name(spec.sha256, getattr(spec, 'checkpoint', None) or '')
+
+
+@lru_cache(maxsize=8)
+def _display_name(sha256, checkpoint):
+  # Cache only the badge. Keep version labels in the upstream model contract
+  # and keep peer identity, readiness and signature checks live.
+  return model_name(SimpleNamespace(sha256=sha256, checkpoint=checkpoint))
 
 
 def read_exact(sock, size, deadline=None):

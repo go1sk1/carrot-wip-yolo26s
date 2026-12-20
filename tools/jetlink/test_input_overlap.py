@@ -7,11 +7,12 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
-from openpilot.selfdrive.modeld.jetlink import contracts, model, shared_input
+from openpilot.selfdrive.modeld.jetlink import contracts, link, model, shared_input
 from openpilot.selfdrive.modeld.jetlink.inputs import fill_inputs
 from test_nav_rl import buffers, frame_inputs
 from test_nav_rl import SPEC
 from test_hotplug_resources import joining_model
+from jetlink import parallax_wire as px
 
 
 def fake_warp(monkeypatch, calls, read_error=False):
@@ -274,17 +275,17 @@ def test_only_badge_text_is_cached(monkeypatch):
     return read(name)
 
   monkeypatch.setattr(catalog, 'model_spec', count)
-  contracts._display_name.cache_clear()
+  link._display_name.cache_clear()
   try:
-    initial = contracts.model_name(SPEC)
+    initial = link.cached_model_name(SPEC)
     assert calls and initial.startswith('N16')
     calls.clear()
-    assert contracts.model_name(SPEC) == initial
+    assert link.cached_model_name(SPEC) == initial
     assert not calls
-    assert contracts.model_name(model.SPEC) != initial
+    assert link.cached_model_name(model.SPEC) != initial
     assert calls
   finally:
-    contracts._display_name.cache_clear()
+    link._display_name.cache_clear()
 
 
 def test_camera_poll_between_dispatch_and_reply_keeps_one_deadline(monkeypatch):
@@ -354,14 +355,15 @@ def test_overlap_requires_live_n16_and_current_jetson(monkeypatch, active, jetso
 @pytest.mark.parametrize('overlap', [False, True])
 def test_parallax_join_keeps_motion_separate_from_n16_shared_fields(monkeypatch, overlap):
   from openpilot.common import big_model_catalog as catalog
-  from jetlink import parallax_wire as px
 
   monkeypatch.setenv('JETLINK_CPU_OVERLAP', str(int(overlap)))
   data = json.loads((catalog.DIRECTORY / 'parallax.json').read_text())
   spec = contracts.validate_model_spec(contracts.ModelSpec.from_dict(data))
-  assert contracts.model_name(spec) == 'Springbock + Parallax Personal v3.9'
+  assert link.cached_model_name(NS(sha256=spec.sha256)) == contracts.model_name(spec)
+  assert contracts.model_name(spec).startswith('Springbock + Parallax ')
   m = joining_model(monkeypatch)
-  m.warp, bufs, transforms = fake_warp(monkeypatch, [])
+  calls = []
+  m.warp, bufs, transforms = fake_warp(monkeypatch, calls)
   observed = []
   shared = NS(packed=np.full(spec.wire_packed_nelem, np.nan, np.float32))
 
@@ -375,10 +377,48 @@ def test_parallax_join_keeps_motion_separate_from_n16_shared_fields(monkeypatch,
   m.connection.future.set_result(NS(spec=spec, jetson=True, shared=shared, image_buffer=lambda: None, infer=infer,
                                     timings=(0, 0, 0), close=lambda: pytest.fail('unexpected fallback')))
   sample = px.motion(2, 20., .001, True, False, 7, 1234567890)
-  m.parallax_input = sample
+  strips = np.arange(2 * 80 * 80, dtype=np.uint8).reshape(2, 80, 80)
+  mask = np.arange(16) % 2 == 0
+  mel = np.ones((16, 128), np.float32)
+
+  def prepare_sample():
+    calls.append('sensors')
+    px.add_sensors(sample, strips, (mel, mask))
+    return sample
+
+  m.parallax_input = prepare_sample
   assert m.run(bufs, transforms, frame_inputs(), False) == 'external'
+  assert calls == (['submit', 'sensors', 'read'] if overlap else ['sensors', 'submit', 'read'])
   assert m.parallax_input is None and not m.overlap_navigation()
   assert sum(v.size for v in m.views.values()) == spec.packed_nelem
-  np.testing.assert_array_equal(observed[0][spec.packed_nelem:], sample)
+  payload = observed[0][spec.packed_nelem:]
+  np.testing.assert_array_equal(payload, sample)
+  actual_strips, (actual_mel, actual_mask) = px.sensors(payload)
+  np.testing.assert_array_equal(actual_strips, strips)
+  np.testing.assert_array_equal(actual_mask, mask)
+  np.testing.assert_array_equal(actual_mel, np.where(mask[:, None], mel, 0.))
   assert m.run(bufs, transforms, frame_inputs(), False) == 'external'
   np.testing.assert_array_equal(observed[1][spec.packed_nelem:], np.zeros(px.MOTION, np.float32))
+
+
+@pytest.mark.parametrize('capability', [None, 'carrot_parallax_v1', 'carrot_parallax_v39', 'carrot_parallax_v402', px.CAPABILITY])
+def test_parallax_daemon_capability_and_jetson_identity(monkeypatch, capability):
+  from openpilot.common import big_model_catalog as catalog
+  from jetlink import output_projection as C
+
+  hello = {'spec': json.loads((catalog.DIRECTORY / 'parallax.json').read_text()),
+           'peer': {'carrot_host': 'jetson', 'backend': 'trt'}, C.IPC_CAPABILITY: C.descriptor()}
+  # Older policies can share both the ONNX and spec hash. Require the current handshake.
+  if capability:
+    hello[capability] = px.SPEC_SHA
+  sock = NS(settimeout=lambda *a: None, connect=lambda *a: None, close=lambda: None)
+  monkeypatch.setattr(link.socket, 'AF_UNIX', 1, raising=False)
+  monkeypatch.setattr(link.socket, 'socket', lambda *a: sock)
+  monkeypatch.setattr(link, 'receive', lambda *a: json.dumps(hello).encode())
+  if capability != px.CAPABILITY:
+    with pytest.raises(ValueError, match='Parallax support'):
+      link.Client()
+    return
+  client = link.Client()
+  assert client.jetson and not client.project_output and not client.deferred_nav
+  client.close()

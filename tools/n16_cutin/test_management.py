@@ -25,6 +25,17 @@ def release(sha='a' * 40):
 
 
 class ManagementTest(unittest.TestCase):
+  def test_boot_and_viewer_match_bundled_model_catalog(self):
+    from . import bootstrap, viewer
+    modeld = Path(__file__).resolve().parents[2] / 'openpilot/selfdrive/modeld'
+    n16 = json.loads((modeld / 'jetlink/host_release.json').read_bytes())
+    spring = json.loads((modeld / 'model_catalog/springbock-release.json').read_bytes())
+    self.assertEqual(n16['model']['sha256'], N16)
+    self.assertEqual(n16['source_commit'], bootstrap.N16_HOSTS[0])
+    self.assertEqual(spring['model']['sha256'], viewer.SPRINGBOK_SHA)
+    self.assertEqual(spring['source_commit'], viewer.SPRINGBOK_HOST)
+    self.assertEqual(spring['bundle']['size'], viewer.SPRINGBOK_BUNDLE_SIZE)
+
   def test_springbok_uses_catalog_identity_and_never_legacy_install(self):
     from . import viewer
     bridge = NS(MODELS={}, CHOICES=('n16', 'springbok'), SPRINGBOK='springbok')
@@ -60,18 +71,21 @@ class ManagementTest(unittest.TestCase):
       self.assertFalse(bootstrap.prewarm_allowed(root, ready))
       (root / 'cache/models' / (viewer.SPRINGBOK_SHA[:16] + '.onnx')).write_bytes(b'x')
       with (root / 'updates' / (viewer.SPRINGBOK_HOST + '.tar.gz')).open('wb') as f:
-        f.truncate(67228304)
+        f.truncate(viewer.SPRINGBOK_BUNDLE_SIZE)
       meta = {'spec': {'sha256': viewer.SPRINGBOK_SHA, 'nbytes': 1}, 'fp16': True, 'device': 'Orin-sm87', 'trt_version': '10.3.0'}
       Path(str(base) + '.json').write_bytes(dumps(meta))
       self.assertTrue(viewer.springbok_prepared(root))
       Path(str(base) + '.json').write_bytes(dumps(dict(meta, fp16=False)))
       self.assertFalse(viewer.springbok_prepared(root))
-      for commit in (viewer.SPRINGBOK_HOST, '0cb67d46cc4ac448326cc9b272ebfebdc6fde797'):
+      for commit in (viewer.SPRINGBOK_HOST, 'a' * 40, *bootstrap.N16_HOSTS):
         (root / 'current/SOURCE_COMMIT').write_text(commit)
         ready.write_bytes(dumps({'source_commit': commit, 'boot_id': 'old'}))
         self.assertFalse(bootstrap.prewarm_allowed(root, ready))
         ready.write_bytes(dumps({'source_commit': commit, 'boot_id': update.boot_id()}))
-        self.assertEqual(bootstrap.prewarm_allowed(root, ready), commit != viewer.SPRINGBOK_HOST)
+        self.assertEqual(bootstrap.prewarm_allowed(root, ready), commit in bootstrap.N16_HOSTS)
+      (root / 'current/SOURCE_COMMIT').write_text(bootstrap.N16_HOSTS[0])
+      ready.write_bytes(dumps({'source_commit': bootstrap.N16_HOSTS[1], 'boot_id': update.boot_id()}))
+      self.assertFalse(bootstrap.prewarm_allowed(root, ready))
 
   def test_springbok_idle_needs_both_host_and_model_identity(self):
     from . import viewer

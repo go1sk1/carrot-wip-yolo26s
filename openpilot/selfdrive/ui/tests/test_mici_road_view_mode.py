@@ -54,6 +54,7 @@ def screen(noo, cutin):
   view.rect = SimpleNamespace(x=0, y=0, width=540, height=960)
   view._fade_texture = object()
   view._plot_mode = 0
+  view._side_shown = False
   view._alert_renderer.will_render.return_value = (None, False)
   view._render_diagnostics = Mock()
   view._render_diagnostics.values = {}
@@ -111,6 +112,10 @@ def test_render_combinations_preserve_alerts_and_cluster_preference(screen, noo,
   view._driver_state_renderer.draw_onroad.assert_called_once()
   noo.status.assert_called_once_with(state, alert=False)
   assert view._hud_renderer.noo_status is noo.status.return_value
+  noo.c4_panel_rect.assert_called_once_with(view.rect, noo.status.return_value)
+  view._hud_renderer.show_side_labels.assert_called_once_with()
+  view._hud_renderer.draw_obd_tires_side.assert_called_once_with(noo.c4_panel_rect.return_value)
+  view._traffic_light.render.assert_called_once_with(noo.c4_panel_rect.return_value)
   noo.draw_c4_frame.assert_called_once_with(view.rect, view._hud_renderer.noo_status)
   cutin.current.assert_called_once_with(state, alert=False)
   cutin.draw.assert_called_once_with(view._content_rect, cutin.current.return_value, compact=True)

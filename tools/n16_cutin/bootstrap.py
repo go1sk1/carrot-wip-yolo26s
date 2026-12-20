@@ -14,6 +14,9 @@ import time
 
 DATA = Path('/run/carrot-data/n16-cutin')
 NAME = 'n16-cutin-bootstrap.service'
+# Both signed hosts use the same N16 graph. Keep the previous boot image
+# eligible during a staged update, only after the live USB gate confirms it.
+N16_HOSTS = ('ec383fda99420d6d78427ccdc9b942a6010fb1bc', '0cb67d46cc4ac448326cc9b272ebfebdc6fde797')
 UNITS = ('n16-cutin-network.service', 'n16-cutin-receiver.service', 'n16-cutin-observer.service', 'n16-cutin-viewer.service', 'n16-cutin-web.service', 'n16-cutin-recording.service')
 
 
@@ -191,7 +194,7 @@ def verified_n16_boot(host, ready):
     gate = json.loads(ready.read_bytes())
     return (gate['boot_id'] == Path('/proc/sys/kernel/random/boot_id').read_text().strip()
             and gate['source_commit'] == (host / 'current/SOURCE_COMMIT').read_text().strip()
-            and gate['source_commit'] == '0cb67d46cc4ac448326cc9b272ebfebdc6fde797')
+            and gate['source_commit'] in N16_HOSTS)
   except (OSError, ValueError, KeyError, TypeError):
     return False
 

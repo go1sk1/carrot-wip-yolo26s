@@ -7,9 +7,9 @@ import time
 
 import numpy as np
 
-from openpilot.selfdrive.modeld.jetlink.link import ClientConnection, SPEC, FAULT, state
+from openpilot.selfdrive.modeld.jetlink.link import ClientConnection, SPEC, FAULT, cached_model_name, state
 from openpilot.selfdrive.modeld.jetlink.prepare import WarpPreparation
-from openpilot.selfdrive.modeld.jetlink.contracts import model_name, parse_outputs
+from openpilot.selfdrive.modeld.jetlink.contracts import parse_outputs
 from openpilot.selfdrive.modeld.jetlink.inputs import fill_inputs
 from openpilot.selfdrive.modeld.model_join import may_join
 from openpilot.selfdrive.modeld.parallax import PARALLAX_SHA
@@ -231,7 +231,7 @@ class JoiningModel:
         self.compile_until = now + PREPARE_SILENCE
       elif link_state != 'unavailable' or now >= self.compile_until:
         self.compile_until = 0.
-      record = {'active': self.active, 'ready': self.ready, 'model': model_name(self.spec), 'sha256': self.spec.sha256,
+      record = {'active': self.active, 'ready': self.ready, 'model': cached_model_name(self.spec), 'sha256': self.spec.sha256,
                 'nav_model': bool(getattr(self.client, 'jetson', False)) and 'nav_map' in self.spec.input_shapes,
                 'error': self.error, 'updated': now, 'warp_preparing': self.preparation is not None,
                 'execution': {'cpu_overlap': os.getenv('JETLINK_CPU_OVERLAP', '1') != '0',
@@ -348,9 +348,6 @@ class JoiningModel:
         started = time.monotonic()
         # Same-frame CPU context only; Warp drains this submission even if
         # preparation fails, before the existing local-model fallback runs.
-        if self.spec.sha256 == PARALLAX_SHA:
-          self.packed[self.spec.packed_nelem:] = 0 if self.parallax_input is None else self.parallax_input
-          self.parallax_input = None
         output_buffer = self.client.image_buffer()
 
         def prepare():
@@ -358,6 +355,10 @@ class JoiningModel:
             source, sm, speed = navigation
             inputs.update(nav_inputs(source, self, sm, speed))
           fill_inputs(self.views, inputs, self.prev_desire)
+          if self.spec.sha256 == PARALLAX_SHA:
+            pending, self.parallax_input = self.parallax_input, None
+            sample = pending() if pending is not None else None
+            self.packed[self.spec.packed_nelem:] = 0 if sample is None else sample
 
         overlap = os.getenv('JETLINK_CPU_OVERLAP', '1') != '0'
         if not overlap:
@@ -376,7 +377,7 @@ class JoiningModel:
         if 'prev_feat' in self.views:
           self.views['prev_feat'][:] = result[self.spec.output_slices['hidden_state']]
         if not self.active:
-          cloudlog.warning('Jetlink active: %s %s', model_name(self.spec), self.spec.sha256)
+          cloudlog.warning('Jetlink active: %s %s', cached_model_name(self.spec), self.spec.sha256)
           self.active = True
           self.error = ''
           self.next_status = 0

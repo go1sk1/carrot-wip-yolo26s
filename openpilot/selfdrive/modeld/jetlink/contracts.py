@@ -1,5 +1,4 @@
 """Validate remote driving graphs before allocating IPC or parsing their outputs."""
-from functools import lru_cache
 import json
 import math
 from pathlib import Path
@@ -95,22 +94,16 @@ def validate_model_spec(spec):
 
 
 def model_name(spec):
-  return _display_name(spec.sha256, spec.checkpoint or '')
-
-
-@lru_cache(maxsize=8)
-def _display_name(sha256, checkpoint_path):
-  # Only the human-readable badge is stable. Never cache readiness, model
-  # selection, signature checks or any state from the live connection.
-  if sha256 == px.MODEL_SHA:
-    return 'Springbock + Parallax Personal v3.9'
+  from openpilot.selfdrive.modeld.parallax import PARALLAX_SHA
+  if spec.sha256 == PARALLAX_SHA:
+    return 'Springbock + Parallax V4.0.4'
   from openpilot.common.big_model_catalog import available, model_spec
   for key, entry in available().items():
-    if sha256 == model_spec(key)['sha256']:
-      checkpoint = re.findall(r'(?:^|/)([0-9a-f]{8})-[0-9a-f-]{27}(?=/|$)', checkpoint_path)
+    if spec.sha256 == model_spec(key)['sha256']:
+      checkpoint = re.findall(r'(?:^|/)([0-9a-f]{8})-[0-9a-f-]{27}(?=/|$)', spec.checkpoint or '')
       suffix = f' ({checkpoint[-1]})' if checkpoint else ''
       return entry['name'] + suffix
-  return 'Cinque v2' if sha256 == DEFAULT_SPEC.sha256 else f'App model {sha256[:12]}'
+  return 'Cinque v2' if spec.sha256 == DEFAULT_SPEC.sha256 else f'App model {spec.sha256[:12]}'
 
 
 def parse_outputs(parser, spec, result):

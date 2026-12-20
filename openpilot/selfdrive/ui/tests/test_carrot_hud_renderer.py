@@ -103,7 +103,7 @@ def hud_module(monkeypatch):
       gui_app=gui_app,
       FontWeight=SimpleNamespace(SEMI_BOLD=1, BOLD=2, MEDIUM=3, DISPLAY=4),
     ),
-    "openpilot.system.ui.lib.multilang": SimpleNamespace(tr=lambda text: text),
+    "openpilot.system.ui.lib.multilang": SimpleNamespace(multilang=SimpleNamespace(language="en"), tr=lambda text: text),
     "openpilot.system.ui.lib.text_measure": SimpleNamespace(
       measure_text_cached=lambda font, text, size: Vector2(len(text) * size, size),
     ),
@@ -652,7 +652,8 @@ def test_vehicle_navigation_profile_does_not_force_speed_with_cruise_off(hud_mod
 @pytest.mark.parametrize("source", ["vturn", "vturn:v", "vturn:c"])
 @pytest.mark.parametrize(("metric", "speed"), [(True, "70"), (False, "43")])
 @pytest.mark.parametrize("noo", [None, "ACTIVE", "INACTIVE"])
-def test_mici_vturn_uses_cam_position_without_a_second_preview(hud_module, monkeypatch, source, metric, speed, noo):
+@pytest.mark.parametrize("mode", ["", "PX READY", "당크 작동"])
+def test_mici_vturn_uses_cam_position_without_a_second_preview(hud_module, monkeypatch, source, metric, speed, noo, mode):
   _, state = hud_module
   path = HUD_RENDERER_PATH.parents[1] / "mici" / "onroad" / "hud_renderer.py"
   monkeypatch.setitem(sys.modules, "openpilot.common.params", SimpleNamespace(Params=FakeParams))
@@ -669,7 +670,7 @@ def test_mici_vturn_uses_cam_position_without_a_second_preview(hud_module, monke
   renderer._debug_speed_panel = False
   renderer._engaged = renderer.is_cruise_set = True
   renderer.speed, renderer.set_speed = 80.0, 100.0
-  renderer._get_driving_mode_text_and_color = lambda: ("", None)
+  renderer._get_driving_mode_text_and_color = lambda: (mode, None)
   renderer._get_cruise_gap = lambda: 2
   renderer._get_gear_text = lambda: "D"
   state.is_metric = metric
@@ -695,6 +696,8 @@ def test_mici_vturn_uses_cam_position_without_a_second_preview(hud_module, monke
 
   cam = render("hda")
   turn = render(source)
+  if mode:
+    assert turn[mode][2] == 21
   assert "ramp" in cam and "ramp" not in turn
   assert turn[speed][:3] == cam[speed][:3]
   assert turn["vturn"][:3] == cam["cam"][:3]

@@ -32,7 +32,8 @@ STRENGTH_HELP = (
 # The archived "springbok" entry refers to a different, local installer.
 SPRINGBOCK = 'springbock'
 SPRINGBOK_SHA = '833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432'
-SPRINGBOK_HOST = '9d4b76f8127d789e5e8bf35bac7902a37349630c'
+SPRINGBOK_HOST = 'db046c12b59cd8311471adb6fa7a37c81b0b16e1'
+SPRINGBOK_BUNDLE_SIZE = 68391875
 
 
 def springbok_prepared(host=Path('/opt/carrot-jetlink')):
@@ -46,7 +47,7 @@ def springbok_prepared(host=Path('/opt/carrot-jetlink')):
             and meta['device'] == 'Orin-sm87' and meta['fp16'] is True
             and (engines / (base + '.plan')).stat().st_size > 0
             and (host / 'cache/models' / (SPRINGBOK_SHA[:16] + '.onnx')).stat().st_size == meta['spec']['nbytes']
-            and (host / 'updates' / (SPRINGBOK_HOST + '.tar.gz')).stat().st_size == 67228304)
+            and (host / 'updates' / (SPRINGBOK_HOST + '.tar.gz')).stat().st_size == SPRINGBOK_BUNDLE_SIZE)
   except (OSError, ValueError, KeyError, TypeError):
     return False
 
