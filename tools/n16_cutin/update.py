@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.request
 import uuid
@@ -17,6 +18,7 @@ import uuid
 from .wire import atomic, dumps, N16
 
 ROOT = Path('/run/carrot-data/n16-cutin')
+LAUNCH_LOCK = threading.Lock()
 CHANNEL = 'https://raw.githubusercontent.com/go1sk1/carrot-wip-yolo26s/jetson-updates/updates/n16-cutin/channel.json'
 RAW = 'https://raw.githubusercontent.com/go1sk1/carrot-wip-yolo26s/'
 ENGINE = '6d92d8853731f78395f1ff8f0f2fe0406f6072ef88cae725f057ba6653d67033'
@@ -147,7 +149,8 @@ def status(root=ROOT):
     'restart_required': False,
     'perception_updates_supported': True,
     'perception': {'version': 'YOLO26s FP16'},
-    'automatic': {'enabled': automatic(root), 'message': '인터넷 연결 시 새 버전을 준비하고 시동이 꺼지면 자동 적용합니다. 자동 적용 시 젯슨은 재부팅하지 않습니다.'},
+    'automatic': {'enabled': automatic(root), 'activation_policy': 'n16_authenticated_offroad',
+                  'message': '인터넷 연결 시 새 버전을 준비하고 시동이 꺼지면 젯슨 재부팅 없이 자동 적용합니다.'},
     'activation_policy': 'n16_manual_reboot',
     'reboot_notice': '젯슨이 재부팅됩니다',
     'completion_supported': False,
@@ -341,9 +344,18 @@ def finish_reboot(root=ROOT):
   return True
 
 
+def newer(candidate, current):
+  # A cached channel response after a service reload must never roll back
+  # a newer dated release. Explicit restore and manual updates are separate.
+  def version(value):
+    return tuple(map(int, value.split('.'))) if isinstance(value, str) and re.fullmatch(r'\d{4}\.\d{2}\.\d{2}\.\d{1,5}', value) else ()
+  return version(candidate) > version(current)
+
+
 def auto_ready(root=ROOT):
   current = status(root)
   return (automatic(root) and current['available'] and not current['updating']
+          and newer(current.get('native_latest'), current.get('installed'))
           and not current.get('restore_reservation') and parking_state() is True)
 
 
@@ -360,6 +372,8 @@ def apply(root=ROOT, download=fetch, restart=True, *, background=False):
     automatic_guard(root)
   previous = installed(root)
   value = check(root, download)
+  if background and value['source_commit'] != previous.get('source_commit') and not newer(value['version'], previous.get('component_version')):
+    raise ValueError('자동 업데이트는 새 버전에만 적용됩니다.')
   if value['source_commit'] == previous.get('source_commit'):
     job_state(root, 'complete', 'update', source=value['source_commit'])
     return
@@ -446,11 +460,15 @@ def rollback(root=ROOT):
 def launch(action):
   if action not in ('apply', 'auto'):
     raise ValueError('Invalid update action')
-  if action == 'auto' and not auto_ready():
-    return False
-  if status().get('restore_reservation') in ('scheduled', 'requesting', 'cancelling'):
-    raise ValueError('저장 상태 복구가 예약되어 있습니다.')
-  job_state(ROOT, 'queued', 'update', automatic=action == 'auto')
+  with LAUNCH_LOCK:
+    if action == 'auto' and not auto_ready():
+      return False
+    current = status()
+    if current.get('updating'):
+      raise ValueError('이미 업데이트 중입니다.')
+    if current.get('restore_reservation') in ('scheduled', 'requesting', 'cancelling'):
+      raise ValueError('저장 상태 복구가 예약되어 있습니다.')
+    job_state(ROOT, 'queued', 'update', automatic=action == 'auto')
   try:
     subprocess.run([
     'sudo', '-n', 'systemd-run', '--collect', '--unit=n16-cutin-update-job',

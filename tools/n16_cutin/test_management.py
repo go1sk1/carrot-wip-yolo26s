@@ -238,7 +238,11 @@ class ManagementTest(unittest.TestCase):
   def test_failed_rollback_restores_the_running_source(self):
     self.transaction(corrupt=False, rollback=True)
 
-  def transaction(self, corrupt, rollback=False):
+  @unittest.skipIf(os.name == 'nt', 'Deployment transaction uses Linux symlinks')
+  def test_background_restart_failure_restores_previous_release(self):
+    self.transaction(corrupt=False, background=True)
+
+  def transaction(self, corrupt, rollback=False, background=False):
     with tempfile.TemporaryDirectory() as directory:
       root = Path(directory).resolve()
       (root / 'releases').mkdir()
@@ -253,6 +257,7 @@ class ManagementTest(unittest.TestCase):
       (root / 'current').symlink_to(old_dir)
       (root / 'install.json').symlink_to('current/manifest.json')
       new, new_data = release('b' * 40)
+      new['version'] = '2026.12.17.02'
       if rollback:
         target = root / 'releases' / new['source_commit'][:12]
         for name, data in new_data.items():
@@ -271,7 +276,7 @@ class ManagementTest(unittest.TestCase):
         update, 'restart_release', side_effect=[RuntimeError('injected restart failure'), None]
       ), patch.object(update, 'request_reboot', side_effect=RuntimeError('injected reboot failure')):
         with self.assertRaises((ValueError, RuntimeError)):
-          update.rollback(root) if rollback else update.apply(root, download)
+          update.rollback(root) if rollback else update.apply(root, download, background=background)
       self.assertEqual((root / 'current').resolve(), old_dir)
       self.assertFalse(list((root / 'releases').glob('.download-*')))
       job = json.loads((root / 'update-job.json').read_bytes())

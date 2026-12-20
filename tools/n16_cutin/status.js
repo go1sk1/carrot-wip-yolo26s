@@ -529,7 +529,7 @@
   window.n16RenderUpdate = sourceUpdate => {
     if (!sourceUpdate?.n16_component) return;
     set('perceptionUpdateDetail','YOLO26s FP16 · 새 감지기 소스 업데이트 · 학습 가중치는 별도 검증 후 적용');
-    set('maintenanceRule','시동·기어·주행보조 상태와 관계없이 지금 업데이트할 수 있습니다. 안내를 확인하면 파일 검증 후 젯슨이 재부팅됩니다.');
+    set('maintenanceRule','자동 업데이트는 시동이 꺼지면 적용합니다. ‘지금 업데이트’를 누르고 확인하면 젯슨이 재부팅됩니다.');
     set('applyUpdate','지금 업데이트');
     if(sourceUpdate.operation?.state==='rebooting')set('updateActionStatus','젯슨이 재부팅됩니다 · 다시 연결될 때까지 기다려 주세요.');
     set('updateTitle',sourceUpdate.updating?'YOLO26s 연결 프로그램 업데이트 중':sourceUpdate.available?'새 연결 프로그램이 있습니다':'YOLO26s 연결 프로그램');

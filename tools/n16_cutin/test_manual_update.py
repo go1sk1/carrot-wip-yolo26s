@@ -11,6 +11,69 @@ from .wire import dumps
 
 
 class ManualUpdateTest(unittest.TestCase):
+  def test_auto_launch_is_separate_and_requires_stable_eligibility(self):
+    ready = dict(available=True, updating=False, native_latest='2026.12.20.10', installed='2026.12.20.09')
+    with patch.object(update, 'status', return_value=ready) as status, \
+        patch.object(update, 'parking_state', return_value=True) as park, \
+        patch.object(update, 'automatic', return_value=True) as enabled, \
+        patch.object(update, 'job_state'), patch.object(update.subprocess, 'run') as run:
+      for parked in (None, False):
+        park.return_value = parked
+        self.assertFalse(update.launch('auto'))
+      park.return_value = True
+      enabled.return_value = False
+      self.assertFalse(update.launch('auto'))
+      enabled.return_value = True
+      for reason in ({'restore_reservation': 'scheduled'}, {'updating': True}, {'available': False},
+                     {'native_latest': '2026.12.20.08'}, {'native_latest': ready['installed']}):
+        status.return_value = dict(ready, **reason)
+        self.assertFalse(update.launch('auto'))
+      run.assert_not_called()
+      status.return_value = ready
+      self.assertTrue(update.launch('auto'))
+      self.assertEqual(run.call_args.args[0][-1], 'auto')
+
+  def test_auto_applies_verified_cache_only_offroad_without_reboot(self):
+    with tempfile.TemporaryDirectory() as directory:
+      root = Path(directory)
+      (root/'releases').mkdir()
+      old, source = release()
+      new, changed = release('b'*40)
+      new['version'] = '2026.12.17.02'
+      def download(url, limit):
+        if url == update.CHANNEL:
+          return dumps(new)
+        if old['source_commit'] in url:
+          return source[url.split(old['source_commit']+'/', 1)[1]]
+        return changed[url.split(new['source_commit']+'/', 1)[1]]
+      previous = update.cache_release(root, old, download)
+      (root/'current').symlink_to(previous)
+      (root/'install.json').symlink_to('current/manifest.json')
+      with patch.object(update, 'ROOT', root), patch.object(update, 'request_reboot') as reboot, \
+          patch.object(update, 'stable_parked') as stable, patch.object(update, 'parked') as parked, \
+          patch.object(update, 'restart_release') as restart:
+        update.prefetch(root, download)
+        stable.side_effect = ValueError('offroad signal lost')
+        with self.assertRaisesRegex(ValueError, 'offroad signal lost'):
+          update.apply(root, download, background=True)
+        self.assertEqual((root/'current').resolve(), previous)
+        restart.assert_not_called()
+        config = root/'update-config.json'
+        stable.side_effect = lambda: config.write_bytes(dumps({'enabled': False}))
+        with self.assertRaises(ValueError):
+          update.apply(root, download, background=True)
+        self.assertEqual((root/'current').resolve(), previous)
+        restart.assert_not_called()
+        config.write_bytes(dumps({'enabled': True}))
+        stable.side_effect = None
+        update.apply(root, download, background=True)
+        restart.assert_called_once_with(root/'releases'/('b'*12))
+        self.assertGreaterEqual(parked.call_count, 3)
+        self.assertTrue(update.automatic(root))
+        self.assertEqual(update.installed(root)['source_commit'], new['source_commit'])
+        self.assertEqual(update.read(root/'update-job.json')['state'], 'complete')
+        reboot.assert_not_called()
+
   def test_launch_never_queries_gear_or_engagement(self):
     with patch.object(update, 'parked', side_effect=AssertionError), \
         patch.object(update, 'status', return_value={}), patch.object(update, 'job_state'), \
