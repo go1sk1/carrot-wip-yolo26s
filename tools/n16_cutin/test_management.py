@@ -48,6 +48,8 @@ class ManagementTest(unittest.TestCase):
       self.assertIn(manifest['source_commit'], observe.HOSTS[wire.PARALLAX])
       self.assertNotIn(manifest['source_commit'], observe.HOSTS[wire.N16])
     self.assertIn(observe.PARALLAX_OPTIMIZED_HOST, observe.HOSTS[wire.PARALLAX])
+    self.assertNotIn(observe.PARALLAX_OPTIMIZED_HOST, observe.PARALLAX_410_HOSTS)
+    self.assertIn('daf7a4b2923159752460642ae5e5684546e6995c', observe.PARALLAX_410_HOSTS)
     self.assertTrue(set(observe.PARALLAX_410_HOSTS) <= set(observe.HOSTS[wire.PARALLAX]))
     self.assertFalse(set(observe.PARALLAX_410_HOSTS) & {observe.PARALLAX_HOST, observe.NOO_V8_HOST})
     self.assertTrue(set(observe.PARALLAX_404_HOSTS) <= set(observe.HOSTS[wire.PARALLAX]))

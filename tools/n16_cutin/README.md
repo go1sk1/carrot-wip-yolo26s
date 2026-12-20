@@ -281,6 +281,10 @@ python -m tools.jetlink.prepare_springbok --onnx big_driving_supercombo.onnx --b
 
 기존 V4.0.4 및 V4.1.0 등록은 보존됩니다. V4.1.2에서는 해당 등록을 사용하지 않으며, 일반 Springbock은 일치하는 병렬 호스트를 별도로 등록하기 전까지 서명된 기본 호스트를 사용합니다. NOO v8은 항상 전용 서명 호스트를 사용합니다. 다른 버전의 패키지에서 프로필 이름만 바꾸지 마세요.
 
+### V4.1.2 병렬 호스트
+
+일반 Springbock용 선택 패키지는 [parallax-v412-bsd-parallel-fp16-01](https://github.com/go1sk1/carrot-wip-yolo26s/tree/jetson-updates/updates/jetlink/parallax-v412-bsd-parallel-fp16-01)입니다. 소스 커밋은 `696b0f6b4f15ed4b7adb515184a856e08300bb94`입니다. 이 패키지는 별도 등록이 필요하며, 감지기를 업데이트해도 자동으로 선택되지 않습니다.
+
 ## Paired Parallax V4.1.0 host
 
 아래 절차는 해당 버전으로 고정한 기기 전용입니다.
