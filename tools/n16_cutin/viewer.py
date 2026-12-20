@@ -473,7 +473,7 @@ def screen_boxes(observer, video):
     # Preserve the detector's frame number and the age of its geometry.
     # Only this newer video exposure may use the projected coordinates.
     result['projection'] = {'frame': image['frame'], 'detections': road_boxes(road, image)}
-  if not lag and road.get('virtual_lane') and not road.get('cpu'):
+  if not lag and not road.get('lanes_pixels') and road.get('virtual_lane') and not road.get('cpu'):
     result.update(mode=road.get('mode', 'display'), virtual_lane=road['virtual_lane'])
   if road.get('lanes_pixels'):
     result.update(mode=road.get('mode', 'display'), lanes_pixels=road['lanes_pixels'], path_pixels=road.get('path_pixels', []))
@@ -818,7 +818,7 @@ class AdaptedPreview:
           'available': True,
           'path_pixels': [[x * width, y * height] for x, y in current.get('native_path', [])],
           'lanes_pixels': [[[x * width, y * height] for x, y in line] for line in current.get('native_lanes', [])],
-          'virtual_lane': current.get('virtual_lane'),
+          'virtual_lane': None if current.get('native_lanes') else current.get('virtual_lane'),
           'driving_model': MODEL_NAMES.get(current.get('driving_model'), '주행 모델'),
         },
       },
@@ -851,7 +851,9 @@ class AdaptedPreview:
       value = dict(value, frame=frame)
     if lanes is not None:
       restored = dict(frame['native_comparison'], lanes_pixels=lanes)
-      if geometry.get('virtual_lane'):
+      if lanes:
+        restored.pop('virtual_lane', None)
+      elif geometry.get('virtual_lane'):
         restored['virtual_lane'] = geometry['virtual_lane']
       return dict(value, frame=dict(frame, native_comparison=restored))
     return value

@@ -330,7 +330,7 @@ class RoadDisplay:
         shape = road['source_width'], road['source_height']
         lane = project(model, calibration, camera['sensor'], shape)
         corridor = getattr(events, 'corridor', None)
-        if (corridor and abs(model['frameId'] - road['frame']) <= 2 and
+        if (lane is None and corridor and abs(model['frameId'] - road['frame']) <= 2 and
             abs(model['timestampEof'] - road['capture_ns']) <= 106_000_000):
           screen['virtual_lane'] = virtual_view(corridor.project(calibration, camera['sensor'], shape), 384, 240)
         if lane:

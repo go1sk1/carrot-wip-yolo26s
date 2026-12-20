@@ -102,6 +102,21 @@ class DisplayTest(unittest.TestCase):
         self.assertIsNone(screen_boxes(dict(observer, road_display=dict(road, **change)), video))
       self.assertIsNone(screen_boxes(dict(observer, state='observing'), video))
 
+  def test_real_lines_suppress_stale_virtual_overlay_on_road_view(self):
+    from .viewer import screen_boxes
+
+    virtual = {'width_m': 3.2, 'range_m': 30}
+    lines = [[[1, 2], [2, 3], [3, 4]], [[8, 2], [7, 3], [6, 4]]]
+    road = dict(frame=19, capture_ns=900_000_000, session='s', received=9.9,
+                detections=[], virtual_lane=virtual, lanes_pixels=lines)
+    video = dict(session='s', received=9.95, road_video=dict(frame=19, capture_ns=900_000_000))
+    with patch('tools.n16_cutin.viewer.time.monotonic', return_value=10.):
+      result = screen_boxes(dict(state='lane_unavailable', road_display=road), video)
+      self.assertEqual(result['lanes_pixels'], lines)
+      self.assertNotIn('virtual_lane', result)
+      result = screen_boxes(dict(state='lane_unavailable', road_display=dict(road, lanes_pixels=[])), video)
+      self.assertEqual(result['virtual_lane'], virtual)
+
   def test_no_observation_is_waiting_in_live_and_inactive_views(self):
     html = cutin_markup("""
       if(input.accepted===false){detail='거절 · '+detail;}

@@ -212,7 +212,7 @@
       r.path_pixels.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));
       c.stroke();
     }
-    if(r.frame===roadIndex)window.n16PaintVirtual(c,r.virtual_lane,384,240);
+    if(r.frame===roadIndex && r.lanes_pixels?.length!==2)window.n16PaintVirtual(c,r.virtual_lane,384,240);
     c.lineWidth=1.8;
     // A fresh detection may first arrive one exposure behind the video.
     // On subsequent images use only the projection for that exact capture.
@@ -248,8 +248,8 @@
     layer.hidden=false;layer.style.opacity='1';
     if(ageLabel){
       const lag=roadIndex-r.frame;
-      const label=number(r.virtual_lane?.width_m)&&!lag
-        ?(r.lanes_pixels?.length===2?'실차선 + 가상차선':'가상차선')+' · '+r.virtual_lane.width_m.toFixed(1)+' m 폭'
+      const label=r.lanes_pixels?.length!==2&&number(r.virtual_lane?.width_m)&&!lag
+        ?'가상차선 · '+r.virtual_lane.width_m.toFixed(1)+' m 폭'
         :r.lanes_pixels?.length===2?(r.mode==='dual'?'두 카메라 감지':'일반 카메라 · 표시 전용'):'차량 감지 · 차선 정보 대기';
       ageLabel.textContent=r.mode==='vehicles'
         ?(r.cpu?'일반 YOLO · CPU 표시 전용':'차량 인식 · 표시 전용')+(lag?' · '+lag+'프레임 전':'')

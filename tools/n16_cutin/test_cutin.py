@@ -219,8 +219,8 @@ class VirtualLaneTest(unittest.TestCase):
     from .snapshot import Events
 
     wide, road = Input(None, 'wide'), Input(None, 'road')
-    for i in range(1, 6):
-      model = self.model(i)
+    for i in range(1, 9):
+      model = self.model(i, 3.4 if i in (4, 6) else None)
       stamp = model['timestampEof']
       capture = stamp * 1e-9
       sent = capture + .04
@@ -239,19 +239,20 @@ class VirtualLaneTest(unittest.TestCase):
       if i < 3:
         with self.assertRaisesRegex(Hold, 'lane_unavailable'):
           wide.sample(sent, data, sent, events=events)
-      elif i == 3:
+      elif i <= 6:
         a = wide.sample(sent, data, sent, events=events)
         b = road.sample(sent, data, sent, events=events)
         self.assertEqual(a.lane.virtual_width, b.lane.virtual_width)
-        self.assertGreater(b.virtual_lane.focal, a.virtual_lane.focal)
-        self.assertIs(a.lane, a.virtual_lane)
+        self.assertEqual(bool(a.lane.virtual_width), i in (3, 5))
+        self.assertEqual(hasattr(events, 'corridor'), i in (3, 5))
+        self.assertGreater(b.lane.focal, a.lane.focal)
         self.assertFalse(a.motion.healthy)
       else:
-        if i == 4:
+        if i == 7:
           model['timestampEof'] -= 150_000_000
         else:
           model['frameAge'] = 1
-        with self.assertRaisesRegex(Hold, 'unaligned' if i == 4 else 'n16_timing'):
+        with self.assertRaisesRegex(Hold, 'unaligned' if i == 7 else 'n16_timing'):
           wide.sample(sent, data, sent, events=events)
 
   def test_short_reliable_path_has_no_30m_extension(self):
@@ -277,26 +278,78 @@ class VirtualLaneTest(unittest.TestCase):
     _, corridor = self.path()
     lane = corridor.project(self.calibration, 'ox03c10', self.shape, True)
     real = replace(lane, virtual_width=0.)
-    for mode in ('both', 'loss', 'return', 'virtual'):
+    for mode in ('real', 'loss', 'return', 'virtual'):
       pipe = Pipeline()
       for i in range(6):
-        visible = mode == 'both' or (mode == 'loss' and i < 4) or (mode == 'return' and i >= 4)
-        item = replace(sample(i), lane=real if visible else lane, virtual_lane=lane)
+        visible = mode == 'real' or (mode == 'loss' and i < 4) or (mode == 'return' and i >= 4)
+        item = replace(sample(i), lane=real if visible else lane)
         row = pipe.evaluate(item, [self.car(lane, i, 15. - .3 * i)], item.arrival + .005)
         self.assertEqual(len(row['tracks']), 1)
         self.assertEqual(bool(row['native_lanes']), visible)
-        self.assertEqual(row['virtual_lane']['range_m'], 30)
+        if visible:
+          self.assertIsNone(row['virtual_lane'])
+        else:
+          self.assertEqual(row['virtual_lane']['range_m'], 30)
+        self.assertEqual(row['tracks'][0]['basis'], 'real' if visible else 'virtual')
+        self.assertEqual(row['tracks'][0]['id'], 1)
         self.assertEqual(len(row['measurements']), int(i == 5))
-      self.assertEqual(row['tracks'][0]['basis'], 'real' if mode == 'both' else 'virtual')
       self.assertAlmostEqual(row['plan']['planned_a'], -.05)
 
-  def test_visible_boundary_can_veto_unconfirmed_virtual_crossing(self):
+  def test_no_virtual_geometry_while_visible_then_immediate_loss(self):
+    from . import tracking
+
+    path = VirtualPath()
+    with patch.object(tracking, '_stations', wraps=tracking._stations) as stations:
+      for i in range(6):
+        self.assertIsNone(path.update(self.model(i, 3.6), self.calibration, 1, False, needed=False))
+      stations.assert_not_called()
+      self.assertEqual(len(path.history), 3)
+      corridor = path.update(self.model(6), self.calibration, 1, False)
+      self.assertAlmostEqual(corridor.width, 3.6)
+      self.assertEqual(stations.call_count, 3)
+      path.update(self.model(7), self.calibration, 1, False)
+      self.assertEqual(stations.call_count, 4)
+
+  def test_changed_boundary_cannot_manufacture_crossing(self):
+    lane = self.path()[1].project(self.calibration, 'ox03c10', self.shape, True)
+    real = replace(self.path(2.7)[1].project(self.calibration, 'ox03c10', self.shape, True), virtual_width=0.)
+    pipe = Pipeline()
+    for i in range(6):
+      item = replace(sample(i), lane=real if i < 4 else lane)
+      row = pipe.evaluate(item, [self.car(lane, i, 14. - .3 * i)], item.arrival + .005)
+      self.assertEqual(row['tracks'][0]['id'], 1)
+      self.assertFalse(row['measurements'])
+    self.assertEqual(len(pipe.tracker.tracks[1].contacts), 2)
+    self.assertFalse(pipe.tracker.tracks[1].outside)
+
+  def test_label_change_requires_unambiguous_matching_vehicle(self):
+    lane = self.path()[1].project(self.calibration, 'ox03c10', self.shape, True)
+    b = self.car(lane, 0, 15.)
+    for boxes in ([replace(b, cls=3)], [replace(b, cls=7, x1=b.x1-.011)],
+                  [replace(b, cls=5, x1=b.x1-.012, x2=b.x2-.012)],
+                  [replace(b, cls=5, x1=b.x1-.002), replace(b, cls=7, x2=b.x2+.002)], []):
+      tracker = Tracker()
+      tracker.observe(1, 1., [b], lane)
+      rows = tracker.observe(2, 1.05, boxes, lane)
+      self.assertNotIn(1, tracker.tracks)
+      self.assertTrue(all(not r['entry'] for r in rows))
+
+  def test_pending_contact_follows_same_vehicle_across_labels(self):
+    pipe = Pipeline()
+    for i, kind in enumerate((2, 7, 2, 5, 2, 7)):
+      item = sample(i, 50_000_000)
+      row = pipe.evaluate(item, [replace(box(i), cls=kind)], item.arrival + .005)
+      self.assertEqual(row['tracks'][0]['id'], 1)
+      self.assertEqual(len(pipe.tracker.tracks[1].contacts), i + 1)
+    self.assertAlmostEqual(row['plan']['planned_a'], -.05)
+
+  def test_visible_boundary_excludes_virtual_crossing(self):
     lane = self.path()[1].project(self.calibration, 'ox03c10', self.shape, True)
     real = self.path(2.7)[1].project(self.calibration, 'ox03c10', self.shape, True)
     real = replace(real, virtual_width=0., left=tuple((y, x + .01, d) for y, x, d in real.left))
     pipe = Pipeline()
     for i in range(6):
-      item = replace(sample(i), lane=real, virtual_lane=lane)
+      item = replace(sample(i), lane=real)
       row = pipe.evaluate(item, [self.car(lane, i, 15. - .3 * i)], item.arrival + .005)
       self.assertFalse(row['measurements'])
 
@@ -317,7 +370,7 @@ class VirtualLaneTest(unittest.TestCase):
     for step in (0., .1, .6):
       pipe = Pipeline()
       for i in range(7):
-        item = replace(sample(i), lane=lane, virtual_lane=lane)
+        item = replace(sample(i), lane=lane)
         row = pipe.evaluate(item, [self.car(lane, i, 29. - step * i)], item.arrival + .005)
       self.assertEqual(row['plan']['would_decelerate'], step == .6)
       self.assertEqual(bool(row['measurements']), step == .6)
@@ -334,8 +387,11 @@ class VirtualLaneTest(unittest.TestCase):
       with tempfile.TemporaryDirectory() as directory:
         consumer = Consumer(Path(directory) / 'test', Path(directory) / 'enabled')
         for i in range(6):
-          item = replace(sample(i), lane=lane, virtual_lane=lane)
-          row = pipe.evaluate(item, [self.car(lane, i, 15. - .3 * i, right)], item.arrival + .005)
+          item = replace(sample(i), lane=lane)
+          kind = (2, 7, 2, 5, 7, 2)[i] if right else 2
+          vehicle = replace(self.car(lane, i, 15. - .3 * i, right), cls=kind)
+          row = pipe.evaluate(item, [vehicle], item.arrival + .005)
+          self.assertEqual(len(pipe.tracker.tracks[1].contacts), i + 1)
         msg = observation(item, row, session)
         self.assertEqual(len(msg['entries']), 1)
         stamp = item.source_ns

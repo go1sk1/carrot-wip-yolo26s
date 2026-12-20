@@ -7,7 +7,7 @@ import time
 
 from .longitudinal import DecelPlan, MAX_AGE_NS
 from .snapshot import Hold, MAX_INPUT, MAX_RESULT, SD_SIZE, WIDE_SIZE
-from .tracking import MAX_GAP, ParallelTracker, virtual_view
+from .tracking import MAX_GAP, Tracker, virtual_view
 
 
 def filter_hood(boxes, camera, shape, lane=None, *, preview=False):
@@ -45,7 +45,7 @@ class Pipeline:
   """One camera, no frame queue, at most one unconsumed visual measurement."""
 
   def __init__(self):
-    self.tracker = ParallelTracker()
+    self.tracker = Tracker()
     self.decel = DecelPlan()
     self.clear()
 
@@ -97,7 +97,7 @@ class Pipeline:
         raise Hold('repeated_frame')
     dt = min(0.1, (source - self.previous[2]) * 1e-9) if self.previous else 0.05
     self.previous = sample.camera, sample.frame, source
-    tracks = self.tracker.observe(sample.frame, source * 1e-9, boxes, sample.lane, sample.ego_change, sample.virtual_lane)
+    tracks = self.tracker.observe(sample.frame, source * 1e-9, boxes, sample.lane, sample.ego_change)
     confirmed = [t for t in tracks if t['entry'] and t['state'] == 'confirmed']
     # A preview can arrive before its matching model. Never move the model's
     # timestamp forward. Only evaluate a deferred measurement once, with fresh
@@ -110,9 +110,10 @@ class Pipeline:
         self.pending = (source, confirmed)
         if pending is not None:
           prior, old = pending
-          live = {(t['id'], t['kind'], t['clipped']) for t in confirmed}
+          # IDs survive label flicker only after a strong geometric match.
+          live = {(t['id'], t['clipped']) for t in confirmed}
           if prior <= sample.model_ns and 0 < at - prior < MAX_AGE_NS:
-            selected = [t for t in old if (t['id'], t['kind'], t['clipped']) in live]
+            selected = [t for t in old if (t['id'], t['clipped']) in live]
             if selected:
               stamp = prior
     plan = self.decel.step(car, selected, stamp, sample.model_ns, at, dt, strength=sample.strength)
@@ -127,7 +128,7 @@ class Pipeline:
       'tracks': tracks,
       'native_path': [[p[1], p[0]] for p in sample.lane.path if 0 <= p[0] <= 1 and 0 <= p[1] <= 1],
       'native_lanes': [] if sample.lane.virtual_width else [[[p[1], p[0]] for p in line] for line in (sample.lane.left, sample.lane.right)],
-      'virtual_lane': virtual_view(sample.virtual_lane, *sample.preview_size),
+      'virtual_lane': virtual_view(sample.lane, *sample.preview_size),
       'source_ns': source,
       'measurements': [t['entry'] for t in confirmed] if car.healthy and not car.override else [],
       'plan': plan,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+from functools import cached_property
 import math
 
 from .camera_entry import Contact, append_contact, visual_entry
@@ -247,6 +248,16 @@ class Corridor:
     return Lane(left[:n], right[:n], path[:n], focal, self.width) if n >= 3 else None
 
 
+@dataclass
+class _Prediction:
+  position: dict
+  height: float
+
+  @cached_property
+  def points(self):
+    return _stations(self.position, self.height)
+
+
 class VirtualPath:
   """One causal width estimate and one three-model stability window per stream."""
   def __init__(self):
@@ -254,7 +265,7 @@ class VirtualPath:
     self.width = DEFAULT_WIDTH
     self.history = deque(maxlen=3)
 
-  def update(self, model, calibration, stream, changing):
+  def update(self, model, calibration, stream, changing, *, needed=True):
     frame, stamp = model['frameId'], model['timestampEof']
     if self.previous:
       key, last, ts = self.previous
@@ -278,11 +289,16 @@ class VirtualPath:
     if width is not None:
       # A lane-width change must not look like a suddenly moving car.
       self.width += max(-.01, min(.01, .15 * (width - self.width)))
-    self.history.append(_stations(model['position'], heights[0]))
+    # Keep the last three raw predictions even while paint is visible. Sample
+    # them lazily, so a loss of paint does not incur a three-frame blind spot.
+    self.history.append(_Prediction(model['position'], heights[0]))
+    return self.corridor() if needed else None
+
+  def corridor(self):
     if len(self.history) < 3:
       return None
     stable = []
-    for group in zip(*self.history, strict=False):
+    for group in zip(*(frame.points for frame in self.history), strict=False):
       _, ys, zs = zip(*group, strict=True)
       if max(ys) - min(ys) > .15 or max(zs) - min(zs) > .10:
         break
@@ -291,7 +307,7 @@ class VirtualPath:
 
 
 def virtual_view(lane, width, height):
-  if lane is None:
+  if lane is None or not lane.virtual_width:
     return None
   return {'width_m': round(lane.virtual_width, 3), 'range_m': lane.path[-1][2],
           'lines': [[[round(x * width, 2), round(y * height, 2)] for y, x, _ in p] for p in (lane.left, lane.right)]}
@@ -346,7 +362,9 @@ class _Track:
         -self.side * (inner if clipped else box.mid),
         box.y2 - box.y1,
       )
-      self.contacts = append_contact(self.contacts, point)
+      # Class changes can reach this point on an existing track only
+      # after the one-to-one geometric association below.
+      self.contacts = append_contact(self.contacts, point, same_vehicle=True)
       if gap < 0 and box.score >= 0.35:
         entry = visual_entry(self.key, self.contacts, width_m)
     else:
@@ -403,13 +421,36 @@ class _Track:
     }
 
 
+def _same_vehicle(previous, box):
+  # A changed label needs stronger geometric evidence than an ordinary
+  # same-class match. An occlusion or a different silhouette starts afresh.
+  return (previous.cls in (2, 5, 7) and box.cls in (2, 5, 7)
+          and previous.overlap(box) >= .60
+          and .8 <= (box.x2 - box.x1) / (previous.x2 - previous.x1) <= 1.25
+          and .8 <= (box.y2 - box.y1) / (previous.y2 - previous.y1) <= 1.25)
+
+
+def _compatible_boundary(previous, box, current, side):
+  # Compare the SAME current box in both projections. A boundary moving
+  # through the car must never supply the missing evidence of a crossing.
+  old = previous.measure(box)
+  if old is None:
+    return False
+  a, b = (side * m[0] - m[1] - .5 for m in (old, current))
+  return ((a < 0) == (b < 0) and abs(a - b) <= .02
+          and abs(old[0] - current[0]) <= .04
+          and abs(old[3] - current[3]) <= .04
+          and abs(old[2] - current[2]) <= max(.25, .025 * current[2])
+          and old[4] is not None and current[4] is not None and abs(old[4] - current[4]) <= .15)
+
+
 class Tracker:
   def __init__(self):
     self.next_key = 1
     self.clear()
 
   def clear(self):
-    self.last_time = self.last_frame = None
+    self.last_time = self.last_frame = self.last_lane = None
     self.tracks = {}
 
   def observe(self, frame, stamp, boxes, lane, ego_change=False):
@@ -421,7 +462,9 @@ class Tracker:
         return []
       if stamp - self.last_time > MAX_GAP or frame - self.last_frame > 6:
         self.clear()
-    self.last_frame, self.last_time = frame, stamp
+    previous = self.last_lane
+    switched = previous is not None and bool(previous.virtual_width) != bool(lane.virtual_width)
+    self.last_frame, self.last_time, self.last_lane = frame, stamp, lane
     probes, matches = [], []
     # A single YOLO query can carry both car and truck scores. Nearly identical
     # geometry must not compete with itself in the one-to-one assignment.
@@ -455,49 +498,22 @@ class Tracker:
     for i, (box, m) in enumerate(probes):
       if i in ambiguous:
         continue
-      if i in assigned:
-        tr = self.tracks[assigned[i]]
-      else:
+      tr = self.tracks.get(assigned.get(i))
+      if tr is not None and tr.box.cls != box.cls and not _same_vehicle(tr.box, box):
+        tr = None
+      if tr is None:
         if abs(m[0]) < 0.5 or abs(m[0]) > 2.25:
           continue
         tr = _Track(self.next_key, -1 if m[0] < 0 else 1, box, stamp)
         self.next_key += 1
+      elif switched and (not _compatible_boundary(previous, box, m, tr.side)
+                         or (lane.virtual_width and any(c.distance > VIRTUAL_MAX for c in tr.contacts))):
+        # Physical identity is continuous. Crossing evidence is not comparable.
+        tr = _Track(tr.key, tr.side, box, stamp)
       current[tr.key] = tr
-      observations.append(tr.sample(box, m, stamp))
+      observation = tr.sample(box, m, stamp)
+      observation['basis'] = 'virtual' if lane.virtual_width else 'real'
+      observations.append(observation)
     # A lost target must be reacquired from outside. No coasted confirmations.
     self.tracks = current
     return observations
-
-
-class ParallelTracker:
-  """Separate continuity and contact evidence. At most one vote per detection."""
-  def __init__(self):
-    self.real = Tracker()
-    self.virtual = Tracker()
-    self.virtual.next_key = 1 << 29  # Below fusion.ROAD_ID. Never reuse a real pending contact.
-
-  def clear(self):
-    self.real.clear()
-    self.virtual.clear()
-
-  def observe(self, frame, stamp, boxes, lane, ego_change=False, virtual=None):
-    real = None if lane is None or lane.virtual_width else lane
-    primary = self.real.observe(frame, stamp, boxes, real, ego_change)
-    extra = self.virtual.observe(frame, stamp, boxes, virtual, ego_change)
-    chosen = {tuple(t['box']): t for t in primary}
-    for t in primary:
-      t['basis'] = 'real'
-    for t in extra:
-      key = tuple(t['box'])
-      prior = chosen.get(key)
-      if prior and (prior['entry'] or prior['side'] != t['side'] or not t['entry']):
-        continue
-      if real and t['state'] in ('entering', 'confirmed'):
-        # Do not report a virtual crossing through a visible line if the
-        # measured vehicle is still outside it, even on a narrow wide view.
-        left, right = real.at(real.left, key[3]), real.at(real.right, key[3])
-        if left and right and (key[2] < left[0] or key[0] > right[0]):
-          continue
-      t['basis'] = 'virtual'
-      chosen[key] = t
-    return list(chosen.values())

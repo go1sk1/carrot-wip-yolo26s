@@ -163,7 +163,6 @@ class Sample:
   wide_rotation: tuple = ()
   strength: int = 0
   preview_size: tuple = SD_SIZE
-  virtual_lane: object = None
 
   def age(self, now):
     # The two monotonic clocks have different epochs. Absolute one-way link
@@ -285,12 +284,17 @@ class Input:
     ego = ego_changing(cs, model)
     # Both cameras must use the same model history and width, even if the
     # optional road worker only runs on a subset of the selected frames.
-    if not hasattr(events, 'corridor'):
+    if not hasattr(events, 'path_history'):
       link = data.get('cutin_link', {})
       stream = link.get('session'), link.get('model'), camera['sensor'], shape
-      events.corridor = self.virtual.update(model, calibration, stream, ego)
-    corridor = events.corridor
-    virtual = corridor.project(calibration, camera['sensor'], shape, wide) if corridor else None
+      self.virtual.update(model, calibration, stream, ego, needed=False)
+      events.path_history = self.virtual
+    virtual = None
+    if lane is None:
+      if not hasattr(events, 'corridor'):
+        events.corridor = events.path_history.corridor()
+      if events.corridor:
+        virtual = events.corridor.project(calibration, camera['sensor'], shape, wide)
     if lane is None and virtual is None:
       raise Hold('lane_unavailable')
     jpeg = base64.b64decode(cam['jpeg'], validate=True)
@@ -317,5 +321,4 @@ class Input:
       tuple(calibration.get('wideFromDeviceEuler', ())) if wide else (),
       strength=data.get('cutin_link', {}).get('strength', 0),
       preview_size=size,
-      virtual_lane=virtual,
     )

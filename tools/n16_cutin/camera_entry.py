@@ -25,11 +25,12 @@ class Contact:
   height: float
 
 
-def append_contact(past, point):
+def append_contact(past, point, *, same_vehicle=False):
   """Keep one continuous measurement convention within one camera track."""
   if past:
     p = past[-1]
-    if ((p.kind, p.clipped, p.side) != (point.kind, point.clipped, point.side)
+    compatible = p.kind == point.kind or (same_vehicle and p.kind in (2, 5, 7) and point.kind in (2, 5, 7))
+    if (not compatible or (p.clipped, p.side) != (point.clipped, point.side)
         or not 0 < point.stamp-p.stamp < MAX_AGE_NS
         or abs(point.distance-p.distance) > min(3., .16*p.distance)
         or abs(point.offset-p.offset) > .8 or abs(point.edge-p.edge) > .10
