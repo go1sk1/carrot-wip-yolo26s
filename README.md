@@ -30,7 +30,7 @@
 
 ### ATC와 vturn 보호
 
-[12월 18일 복원본](https://github.com/go1sk1/carrot-wip-yolo26s/commit/319d14636d4e418b6d4d61f5b2557f0c1a15f83b)의 보호 항목을 그대로 유지한 [2026년 12월 19일 병합본](https://github.com/go1sk1/carrot-wip-yolo26s/commit/0d0f568a3b97f3c26b7a39619af06369e56c36c3)을 기준으로 검사합니다. 웹과 USB 화면에 감속 사유를 보여 주는 원본 함수도 함께 검증합니다.
+[12월 19일 병합본](https://github.com/go1sk1/carrot-wip-yolo26s/commit/0d0f568a3b97f3c26b7a39619af06369e56c36c3)의 ATC와 vturn 동작을 유지한 [12월 20일 병합본](https://github.com/go1sk1/carrot-wip-yolo26s/commit/72ef2075190e57c55c8125fdd5960002aa91fa7c)을 기준으로 검사합니다. 소형 화면에서 Parallax 모드 이름의 길이에 따라 글자 크기를 조정합니다. NOO 표시와 OBD 정보는 같은 테두리 안에 그립니다.
 
 - 공통 ATC와 순정 내비 ATC의 분기 사전 차로 이동 메뉴, 두 설정의 정의와 저장 속성, 기본값 꺼짐
 - 설정을 읽고 적용하는 부분, 사전 차로 이동과 자동 좌측 변경 조건, 시작 전 입력 검사
@@ -40,6 +40,6 @@
 
 ### 결과 확인
 
-[실행 요약과 검사 로그](https://github.com/go1sk1/carrot-wip-yolo26s/actions/workflows/sync-upstream.yml)에서 `unchanged`는 새 변경이 없어 게시를 건너뛰었다는 뜻입니다. 게시 후보의 `auto_merged`에는 자동으로 합친 경로가 표시됩니다. 검토가 필요한 충돌은 양쪽 커밋, 미해결 경로와 자동 병합 수를 보고합니다. 대량 변경은 파일별 검사를 시작하기 전에 보류합니다.
+[실행 요약과 검사 로그](https://github.com/go1sk1/carrot-wip-yolo26s/actions/workflows/sync-upstream.yml)에서 `unchanged`는 새 변경이 없어 게시를 건너뛰었다는 뜻입니다. 게시 후보의 `auto_merged`에는 자동으로 합친 경로가 표시됩니다. 검토가 필요한 충돌은 양쪽 커밋, 경로별 보류 사유와 자동 병합 수를 보고합니다. 보호 파일이 목록에 포함됐다는 표시는 해당 경로에 검토가 필요하다는 뜻입니다. ATC 또는 vturn 동작 변경 여부는 별도로 검증합니다. 대량 변경은 파일별 검사를 시작하기 전에 보류합니다.
 
 보호 대상 동작을 의도적으로 바꿀 때는 양쪽 변경과 N16, ATC, 두 화면의 동작을 검토하고 회귀 검사를 진행합니다. `hybrid_sync.py`의 `RESTORED`는 두 번째 부모가 원본 `carrot-wip`인 검토 완료 병합 커밋으로 갱신합니다. 자동화는 `python3 -B -m unittest test_hybrid_sync test_sync_upstream`으로 검증합니다. 정적 검사만으로 주행 모델 성능과 실기기 동작을 확인할 수는 없습니다.

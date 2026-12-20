@@ -144,7 +144,7 @@ class Integration(unittest.TestCase):
     def test_same_function_disjoint_lines_still_require_review(self):
         code = 'def control(a):\n    speed = 3\n    gap = 4\n    return speed * gap\n'
         source, target = self.branches('openpilot/control.py', code, code.replace('3', '5'), code.replace('*', '+'))
-        with self.assertRaisesRegex(h.ProtectionError, 'control.py'):
+        with self.assertRaisesRegex(h.ProtectionError, 'control.py.*Both sides changed the same definition'):
             self.check(source, target)
 
     def test_mixed_conflict_never_approves_a_partial_tree(self):
@@ -169,6 +169,17 @@ class Integration(unittest.TestCase):
         for path in ['openpilot/cereal/log.capnp', 'deploy.sh', 'openpilot/model.npz', 'openpilot/odd\nname.py']:
             with self.subTest(path=path), self.assertRaises(h.ProtectionError):
                 self.check(*self.branches(path, base, local, base + 'def extra(): pass\n'))
+
+    def test_hold_reasons_identify_the_path_without_printing_candidate_text(self):
+        for path, change, detail in [
+            ('openpilot/cereal/log.capnp', 'extra', 'Unsupported file type'),
+            ('openpilot/test.py', 'value = 3', 'Overlapping replacements'),
+            ('openpilot/test.py', 'value = 1\ndef broken(: # UNTRUSTED', 'Invalid or ambiguous content'),
+        ]:
+            with self.subTest(path=path, detail=detail), self.assertRaises(h.ProtectionError) as error:
+                self.check(*self.branches(path, 'value = 1\n', 'value = 2\n', change + '\n'))
+            self.assertIn(json.dumps(path) + ' (' + detail + ')', str(error.exception))
+            self.assertNotIn('UNTRUSTED', str(error.exception))
 
     def test_compatible_hud_edits_still_check_the_protected_method(self):
         original = self.features[h.HUD]

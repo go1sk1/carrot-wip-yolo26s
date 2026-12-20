@@ -17,7 +17,7 @@ RESET = '45a8547219c265be372a825dfa6bdec00aedd4ba'
 
 # Trusted reference, independent of both moving branch tips. Never import candidate code.
 # Use a reviewed hybrid merge with the upstream mirror as its second parent.
-RESTORED = '0d0f568a3b97f3c26b7a39619af06369e56c36c3'
+RESTORED = '72ef2075190e57c55c8125fdd5960002aa91fa7c'
 REGISTRY = 'openpilot/common/params_keys.h'
 SETTINGS = 'openpilot/selfdrive/carrot_settings.json'
 DESIRE = 'openpilot/selfdrive/controls/lib/desire_helper.py'
@@ -155,9 +155,13 @@ def protect(repo, rev):
         raise ProtectionError('ATC/vturn protection: review changes in ' + path)
 
 
+class OverlapError(ValueError):
+    """Fixed review reason safe for the log. Never include candidate file contents."""
+
+
 def store_unique(parts, name, value):
     if name in parts:
-        raise ValueError('Ambiguous definition')
+        raise OverlapError('Ambiguous definition')
     parts[name] = value
 
 
@@ -166,7 +170,7 @@ def python_units(data):
     # Respect Python's source encoding rules as well as the UTF-8 diff.
     module = ast.parse(data)
     if ast.dump(module) != ast.dump(ast.parse(data.decode('utf-8'))):
-        raise ValueError('Ambiguous Python source encoding')
+        raise OverlapError('Ambiguous Python source encoding')
     compile(module, '<hybrid>', 'exec', dont_inherit=True)  # validate scope rules, never execute
     parts = {}
 
@@ -209,7 +213,7 @@ def settings_units(data):
             # Treat a complete menu card as one unit, including all of its groups.
             key = entry[identity]
             if not isinstance(key, str) or not key:
-                raise ValueError('Missing entry name')
+                raise OverlapError('Missing entry name')
             store_unique(parts, (section, key), json.dumps(entry, sort_keys=True, allow_nan=False))
     parts[()] = json.dumps(catalog, sort_keys=True, allow_nan=False)
     return parts
@@ -230,29 +234,29 @@ def registry_units(data):
 def verify_units(reader, base, local, upstream, merged):
     original, custom, incoming, result = map(reader, (base, local, upstream, merged))
     if original.keys() - incoming.keys():
-        raise ValueError('Upstream removed or renamed a definition')
+        raise OverlapError('Upstream removed or renamed a definition')
     expected = dict(custom)
     for key, value in incoming.items():
         if original.get(key) == value:
             continue
         if not key or (reader is python_units and key[-1] == '' and key in original):
-            raise ValueError('Unexpected change outside named definitions')
+            raise OverlapError('Unexpected change outside named definitions')
         if reader is python_units:
             if key in original and (value[0] == 'ClassDef' or value[0] != original[key][0]):
-                raise ValueError('Changed class header or definition type')
+                raise OverlapError('Changed class header or definition type')
             for depth in range(1, len(key)):
                 parent = key[:depth]
                 if parent in original and original[parent] != custom.get(parent):
-                    raise ValueError('Changed enclosing class')
+                    raise OverlapError('Changed enclosing class')
         if custom.get(key) not in (original.get(key), value):
-            raise ValueError('Both sides changed the same definition')
+            raise OverlapError('Both sides changed the same definition')
         expected[key] = value
     if result != expected:
-        raise ValueError('Combined definitions do not match both inputs')
+        raise OverlapError('Combined definitions do not match both inputs')
     # Every retained definition must also keep its relative order on each side.
     for side in (custom, incoming):
         if [k for k in side if k in result] != [k for k in result if k in side]:
-            raise ValueError('Unexpected reordering')
+            raise OverlapError('Unexpected reordering')
 
 
 def edit_ranges(repo, base, side, lines):
@@ -270,7 +274,7 @@ def combine(lines, edits):
     result, cursor = [], 0
     for start, end, replacement in edits:
         if start < cursor or end > len(lines):
-            raise ValueError('Overlapping replacements')
+            raise OverlapError('Overlapping replacements')
         result.extend(lines[cursor:start])
         result.extend(replacement)
         cursor = end
@@ -284,10 +288,10 @@ def resolve_overlap(repo, path, ours, theirs):
     prior, newmode, old, upstream, op = theirs.split()
     if (action != b'M' or op != b'M' or before != prior or before != b':' + mode or
             mode != newmode or mode not in (b'100644', b'100755') or base != old):
-        raise ValueError('Not a regular edit')
+        raise OverlapError('Not a regular edit')
     name = path.decode()
     if len(path) > 240 or not re.fullmatch(r'[a-zA-Z0-9_./-]+', name):
-        raise ValueError('Unusual path')
+        raise OverlapError('Unusual path')
     if name == REGISTRY:
         reader = registry_units
     elif name == SETTINGS:
@@ -297,32 +301,32 @@ def resolve_overlap(repo, path, ours, theirs):
     elif name.startswith('docs/') and name.endswith('.md'):
         reader = None
     else:
-        raise ValueError('Review this file type')
+        raise OverlapError('Unsupported file type')
 
     ids = [oid(x) for x in (base, local, upstream)]
     if any(int(git(repo, 'cat-file', '-s', sha)) > 1024 * 1024 for sha in ids):
-        raise ValueError('Oversized file')
+        raise OverlapError('Oversized file')
     data = [git(repo, 'cat-file', 'blob', sha) for sha in ids]
     edits = []
     lines = data[0].splitlines(keepends=True)
     for sha, content in zip(ids, data):
         content.decode('utf-8')
         if b'\0' in content or b'\r' in content or not content.endswith(b'\n'):
-            raise ValueError('Expected newline-terminated UTF-8')
+            raise OverlapError('Expected newline-terminated UTF-8')
         if sha != ids[0]:
             patch = list(edit_ranges(repo, ids[0], sha, content.splitlines(keepends=True)))
             if combine(lines, patch) != content:
-                raise ValueError('Incomplete patch')
+                raise OverlapError('Incomplete patch')
             edits.append(patch)
     left, right = edits
     # A shared insertion point is only safe when distinct named units can be checked.
     both = set(left) & set(right)
     if reader is None and {a for a, b, _ in left if a == b} & {a for a, b, _ in right if a == b}:
-        raise ValueError('Ambiguous document ordering')
+        raise OverlapError('Ambiguous document ordering')
     ordered = sorted(left + [edit for edit in right if edit not in both], key=lambda h: h[:2])
     merged = combine(lines, ordered)
     if len(merged) > 1024 * 1024 or re.search(rb'^(<<<<<<<|=======|>>>>>>>)(?: |$)', merged, re.M):
-        raise ValueError('Invalid merge output')
+        raise OverlapError('Invalid merge output')
     if reader:
         verify_units(reader, *data, merged)
     sha = oid(git(repo, 'hash-object', '-w', '--stdin', data=merged))
@@ -384,18 +388,22 @@ def plan(repo, source, target, base_sha=BASE, reset_sha=RESET):
     if conflicts or converged:
         if len(conflicts) + len(converged) > 50:
             raise ProtectionError('Review bulk overlap of more than 50 files')
-        held = sorted(converged)
+        held = {path: 'Upstream changed a previously adopted hybrid file' for path in sorted(converged)}
         for path in conflicts:
             try:
                 resolved[path] = resolve_overlap(repo, path, ours[path], theirs[path])
+            except OverlapError as exc:
+                held[path] = str(exc)
             except (ValueError, SyntaxError, KeyError, TypeError, AttributeError, RecursionError):
-                held.append(path)
+                # Parser errors can quote arbitrary strings from the incoming source.
+                held[path] = 'Invalid or ambiguous content'
         if held:
             # Include every affected area even when a protected HUD file also changed.
             # Quote untrusted paths so a filename cannot add a runner command or a new line.
             protected = any(path.encode() in held for path in PROTECTED)
-            reason = 'ATC/vturn protection' if protected else 'Hybrid protection'
-            paths = [json.dumps(k.decode('utf-8', 'surrogateescape')) for k in held]
+            reason = 'Hybrid protection (includes ATC/vturn protection paths)' if protected else 'Hybrid protection'
+            paths = [json.dumps(k.decode('utf-8', 'surrogateescape')) + ' (' + detail + ')'
+                     for k, detail in held.items()]
             raise ProtectionError(f'{reason}: review {len(held)} overlapping file(s), {len(resolved)} auto-merged '
                                   f'({target[:12]} vs {source[:12]}): ' + ', '.join(paths))
     if not ours:
