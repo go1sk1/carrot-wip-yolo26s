@@ -214,3 +214,22 @@
 #roadPane canvas[hidden]{display:none!important}
 #roadPane #overlayAge[data-held]{color:#ffe1a2;background:#221e15ed;text-align:center;font-weight:700;word-break:keep-all}
 #roadPane:has(#roadCanvas[hidden]) #overlayAge{bottom:45%;text-align:center}
+
+/* Live link transitions must not move the adjacent video or the next card. */
+#screen #screenDetails .n16c-bar {
+  box-sizing: border-box;
+  block-size: 7.25em;
+  scrollbar-gutter: stable;
+}
+
+/* Keep a connection/update transition from shifting the settings buttons.
+   Long status messages remain readable by scrolling the relevant slot. */
+#management #strengthPanel :is(#strengthSession,#strengthStored,#strengthFeedback,#cutinStrengthHint) {
+  display: block;
+  box-sizing: border-box;
+  block-size: 2.65em;
+  line-height: 1.3;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scrollbar-gutter: stable;
+}

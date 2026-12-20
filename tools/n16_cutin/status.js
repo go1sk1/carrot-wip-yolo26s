@@ -453,9 +453,7 @@
   });
   function showStrength(value) {
     const hint = document.getElementById('cutinStrengthHint');
-    const info = document.getElementById('cutinStrengthInfo');
     const limits = value?.comma_connected && value.strength_limits === true;
-    if (info) info.hidden = !limits;
     const text = !value?.comma_connected ? '콤마 연결 확인 중' :
       !value.live_settings ? '저장하려면 콤마를 업데이트해 주세요.' :
       limits ? '가속도 감소율과 최대 감속 목표' : '감소율만 조절됨 · 최대 감속 변경은 콤마 업데이트 필요';

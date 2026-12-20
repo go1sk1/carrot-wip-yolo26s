@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import time
 import urllib.request
@@ -153,6 +154,34 @@ def status(root=ROOT):
   }
 
 
+def diagnostic_snapshot(root=ROOT, link_root=Path('/run/n16-cutin'), clock=time.monotonic):
+  """Read-only, bounded diagnostic snapshot; never authorizes an update."""
+  gate = parking_state(link_root, clock)
+  current = installed(root)
+  checked = read(root / 'update-check.json', {})
+  release = checked.get('release') or {}
+  job = read(root / 'update-job.json', {})
+
+  def version(value):
+    return value if isinstance(value, str) and re.fullmatch(r'[0-9.]{8,40}', value) else None
+
+  phase = job.get('state')
+  if phase not in ('queued', 'running', 'failed', 'complete'):
+    phase = None
+  if phase in ('queued', 'running'):
+    updated = job.get('updated')
+    if job.get('boot_id') != boot_id() or type(updated) not in (int, float) or not 0 <= clock() - updated < 180:
+      phase = 'stale'
+  return {
+    'policy': 'n16_authenticated_offroad',
+    'gate': 'confirmed' if gate is True else 'not_confirmed' if gate is False else 'link_unavailable',
+    'installed_version': version(current.get('component_version')),
+    'available_version': version(release.get('version')),
+    'check': 'failed' if checked.get('error') else 'complete' if release else 'not_checked',
+    'phase': phase,
+  }
+
+
 def job_state(root, state, action, **extra):
   version = installed(root).get('component_version') or VIEWER
   value = {'state': state, 'action': action, 'time': wall_stamp(), 'updated': time.monotonic(), 'boot_id': boot_id(), 'version': version, **extra}
@@ -210,32 +239,26 @@ def restart_release(directory):
   raise RuntimeError('New detector did not become ready')
 
 
-def apply(root=ROOT, download=fetch, restart=True):
-  if status(root).get('restore_reservation') in ('scheduled', 'requesting', 'cancelling'):
-    raise ValueError('복구 예약을 취소하거나 재부팅 후 업데이트해 주세요.')
-  stable_parked()
-  previous = installed(root)
-  value = check(root, download)
-  if value['source_commit'] == previous.get('source_commit'):
-    job_state(root, 'complete', 'update', source=value['source_commit'])
-    return
-  root = root.resolve(strict=True)
-  if root != ROOT:
-    raise ValueError('Unrecognized installation root')
+def cache_release(root, value, download=fetch, guard=lambda: None):
+  """Prepare data only. This function cannot select or restart a release."""
+  value = validate(value)
   release = value['source_commit'][:12]
   directory = root / 'releases' / release
+  if directory.exists():
+    verify_release(directory, value)
+    return directory
+  if shutil.disk_usage(root).free < 128 * 1024 * 1024:
+    raise ValueError('Not enough free space to prepare update')
   stage = root / 'releases' / ('.download-' + uuid.uuid4().hex)
   stage.mkdir(mode=0o700)
   owned = []
-  switched = False
   try:
-    job_state(root, 'running', 'update', source=value['source_commit'])
     if directory.exists():
       verify_release(directory, value)
     else:
       total = 0
       for name, expected in value['files'].items():
-        parked()
+        guard()
         data = download(RAW + value['source_commit'] + '/' + name, 256 * 1024)
         total += len(data)
         if total > 2 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != expected:
@@ -257,8 +280,55 @@ def apply(root=ROOT, download=fetch, restart=True):
       atomic(stage / 'manifest.json', dumps(manifest))
       owned.append(stage / 'manifest.json')
       verify_release(stage, value)
-      stage.rename(directory)
-      owned.clear()
+      try:
+        stage.rename(directory)
+        owned.clear()
+      except OSError:
+        # Another updater may have cached the identical release in parallel.
+        if not directory.is_dir():
+          raise
+        verify_release(directory, value)
+    return directory
+  finally:
+    # Only files created inside this exclusive task staging directory are removed.
+    if stage.exists() and stage.resolve() == stage and stage.parent == root / 'releases':
+      for path in reversed(owned):
+        if path.is_file() and not path.is_symlink():
+          path.unlink()
+      for path in (stage / 'tools/n16_cutin', stage / 'tools', stage):
+        if path.is_dir() and not path.is_symlink():
+          try:
+            path.rmdir()
+          except OSError:
+            pass
+
+
+
+def prefetch(root=ROOT, download=fetch):
+  if root.resolve(strict=True) != ROOT or root != ROOT:
+    raise ValueError('Unrecognized installation root')
+  value = check(root, download)
+  if value['source_commit'] != installed(root).get('source_commit'):
+    cache_release(root, value, download)
+  return value
+
+
+def apply(root=ROOT, download=fetch, restart=True):
+  if status(root).get('restore_reservation') in ('scheduled', 'requesting', 'cancelling'):
+    raise ValueError('복구 예약을 취소하거나 재부팅 후 업데이트해 주세요.')
+  stable_parked()
+  previous = installed(root)
+  value = check(root, download)
+  if value['source_commit'] == previous.get('source_commit'):
+    job_state(root, 'complete', 'update', source=value['source_commit'])
+    return
+  root = root.resolve(strict=True)
+  if root != ROOT:
+    raise ValueError('Unrecognized installation root')
+  switched = False
+  try:
+    job_state(root, 'running', 'update', source=value['source_commit'])
+    directory = cache_release(root, value, download, parked)
     stable_parked()
     switch(root, directory)
     switched = True
@@ -284,18 +354,6 @@ def apply(root=ROOT, download=fetch, restart=True):
         pass
     job_state(root, 'failed', 'update', error=str(exc)[:250], recovered=recovered)
     raise
-  finally:
-    # Only files created inside this exclusive task staging directory are removed.
-    if stage.exists() and stage.resolve() == stage and stage.parent == root / 'releases':
-      for path in reversed(owned):
-        if path.is_file() and not path.is_symlink():
-          path.unlink()
-      for path in (stage / 'tools/n16_cutin', stage / 'tools', stage):
-        if path.is_dir() and not path.is_symlink():
-          try:
-            path.rmdir()
-          except OSError:
-            pass
 
 
 def rollback(root=ROOT):

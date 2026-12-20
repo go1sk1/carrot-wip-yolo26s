@@ -639,7 +639,18 @@ def application():
   # their original exclusive locks, USB backup and current vehicle-state gates.
   mobile_setup_ui.worker = maintenance_worker
 
-  bridge = Bridge(bridge, read, RUNTIME)
+  latest_update_request = None
+
+  class DiagnosticBridge(Bridge):
+    def status(self):
+      state = super().status()
+      try:
+        state['jetson_update'] = {**updater.diagnostic_snapshot(), 'last_manual_request': latest_update_request}
+      except (OSError, ValueError, TypeError, AttributeError):
+        state['jetson_update'] = {'snapshot': 'unavailable', 'last_manual_request': latest_update_request}
+      return state
+
+  bridge = DiagnosticBridge(bridge, read, RUNTIME)
   cutin = SimpleNamespace(enabled=True)
   app = legacy.application(
     preview, status, installation_root=ARCHIVE, comma_endpoint='http://192.168.60.1:7000', viewer_port=8787, track_bridge=bridge, cutin=cutin
@@ -650,6 +661,7 @@ def application():
 
   @web.middleware
   async def adapt(request, handler):
+    nonlocal latest_update_request
     if request.path == '/api/update':
       if request.method == 'POST':
         if not same_origin(request):
@@ -665,6 +677,8 @@ def application():
           atomic(updater.ROOT / 'update-config.json', dumps({'enabled': value['enabled']}))
         elif action in ('update', 'schedule_restore', 'cancel_restore'):
           if updater.status()['updating']:
+            if action == 'update':
+              latest_update_request = 'busy'
             return web.json_response({'error': '업데이트 작업을 확인 중입니다'}, status=409)
           try:
             if action != 'update':
@@ -672,7 +686,12 @@ def application():
               await asyncio.to_thread(schedule, updater.ROOT, value.get('checkpoint'), action == 'cancel_restore')
             else:
               await asyncio.to_thread(updater.launch, 'apply')
+              latest_update_request = 'queued'
           except Exception as exc:
+            if action == 'update':
+              latest_update_request = ('parking_not_confirmed' if isinstance(exc, ValueError)
+                                       and str(exc) == '시동을 끄고 콤마 연결을 확인해 주세요'
+                                       else 'failed')
             return web.json_response({'error': str(exc)[:250]}, status=409)
         else:
           return web.json_response({'error': '지원하지 않는 요청입니다'}, status=400)
@@ -724,7 +743,7 @@ def application():
                  + '크루즈의 종방향 제어가 켜진 경우에만 감속합니다. 촬영 후 200ms가 지난 결과와 무효 입력은 사용하지 않습니다.')
         .replace('커브 보조는 주행 모델의 경로와 양쪽 차선을 사용합니다. 약·기본·강은 보정 속도 90·100·110%에 해당하며 최대 보정량은 같습니다. '
                  + '통행을 차단한 트랙에서만 사용하세요.',
-                 '조향과 커브 판단은 N16의 기본 기능을 사용합니다. <span id="cutinStrengthInfo" hidden>' + STRENGTH_HELP + '</span>')
+                 '조향과 커브 판단은 N16의 기본 기능을 사용합니다. <span id="cutinStrengthInfo">지원 버전 기준: ' + STRENGTH_HELP + '</span>')
         .replace('세션 개입 · ', '수신 확인 구간 · ')
         .replace('YOLO11n · 2차 학습', 'YOLO11n · 정차 미리보기')
         .replace("unavailable:['모델 확인 필요','사용 불가']", "unavailable:['차량 인식 우선','보관됨']")
@@ -809,14 +828,21 @@ def application():
     async def work():
       await asyncio.sleep(30)
       checked = -900.0
+      attempted = -900.0
+      prepared = False
       while True:
         try:
-          if updater.automatic() and time.monotonic() - checked >= 900:
-            updater.parked()
-            checked = time.monotonic()
-            await asyncio.to_thread(updater.check)
-            if updater.status()['available'] and not updater.status()['updating'] and not updater.status().get('restore_reservation'):
-              await asyncio.to_thread(updater.launch, 'apply')
+          if updater.automatic():
+            if time.monotonic() - checked >= 900:
+              checked = time.monotonic()
+              prepared = False
+              release = await asyncio.to_thread(updater.prefetch)
+              prepared = release['source_commit'] != updater.installed().get('source_commit')
+            if prepared and time.monotonic() - attempted >= 900:
+              current = updater.status()
+              if current['available'] and not current['updating'] and not current.get('restore_reservation') and updater.parking_state() is True:
+                attempted = time.monotonic()
+                await asyncio.to_thread(updater.launch, 'apply')
         except Exception:
           pass
         await asyncio.sleep(30)
