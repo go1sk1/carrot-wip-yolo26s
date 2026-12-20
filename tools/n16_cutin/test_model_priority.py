@@ -335,6 +335,61 @@ class WideDisplayTest(unittest.TestCase):
     self.now += .05
     self.assertIsNone(self.prepare(*self.packet(9)))
 
+  def check_observer_display(self, preview):
+    """Run past publication into the actual wide display and status update."""
+    from .test_cutin import box, sample
+
+    class End(BaseException):
+      pass
+
+    packets = [self.packet(i) for i in range(1, 7)]
+    pipeline = observe.Pipeline()
+    infer = pipeline.infer
+    def next_frame():
+      if not packets:
+        raise End
+      self.now += .05
+      return NS(st_mtime_ns=len(packets))
+    def read_packet(_):
+      ev, data = packets.pop(0)
+      data.update(preview_only=preview, n16_ready=not preview)
+      data['events'] = ev
+      return self.now, data
+    def ready(reader, received, data, start, *, events):
+      return sample(events.get('modelV2')['frameId'])
+    def detect(s, detector):
+      return infer(s, detector, clock=lambda: s.arrival + .005)
+
+    with tempfile.TemporaryDirectory() as folder:
+      path = Path(folder) / 'status.json'
+      with (patch.object(observe, 'STATUS', path), patch.object(observe.os, 'umask'),
+            patch.object(observe, 'time', NS(monotonic=lambda: self.now, sleep=lambda _: None)),
+            patch.object(observe, 'load_schema'), patch.object(observe, 'host_inactive', return_value=True),
+            patch.object(observe, 'read_packet', read_packet), patch.object(observe, 'pause_after_hold'),
+            patch.object(observe, 'Events', lambda schema, data: data['events']),
+            patch.object(observe, 'ready', ready), patch.object(observe, 'inference_slot', return_value=0.),
+            patch.object(observe, 'Pipeline', return_value=pipeline), patch.object(pipeline, 'infer', detect),
+            patch('tools.n16_cutin.pipeline.decode_jpeg'), patch.object(observe, 'warm') as warm,
+            self.assertRaises(End)):
+        warm.return_value.detect_wide.return_value = [box(0)]
+        observe.observe(Path('dummy.plan'), 'wide', NS(stat=next_frame), startup_before_host=True)
+      status = json.loads(path.read_bytes())
+      packet = json.loads(path.with_name('outbound.json').read_bytes())
+    state = 'preview_observing' if preview else 'observing'
+    self.assertEqual(status['state'], state, status['counts'])
+    self.assertEqual(status['counts'][state], 6 if preview else 4)
+    self.assertEqual(status['current']['display'][0]['visual_id'], 1)
+    self.assertEqual(packet['available'], not preview)
+    self.assertFalse(packet.get('entries'))
+    if not preview:
+      self.assertEqual(status['current']['tracks'][0]['id'], 1)
+
+  def test_driving_observer_keeps_the_same_vehicle_after_publication(self):
+    self.check_observer_display(False)
+
+  def test_parked_preview_is_displayed_without_observation_authority(self):
+    self.check_observer_display(True)
+
   def test_observer_cancels_before_inference_and_clears_display_on_warning(self):
     class End(BaseException):
       pass

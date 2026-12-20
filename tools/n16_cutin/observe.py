@@ -954,7 +954,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
   display = DisplayTracker()
   budget = ViewBudget()
   road_display = RoadDisplay()
-  wide_display = WideDisplay()
+  lane_free_display = WideDisplay()
   priority = ModelPriority()
   boot = BootWindow() if input_path and not startup_before_host else None
   while True:
@@ -1139,7 +1139,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           item = None
           if state == 'lane_unavailable':
             try:
-              item = wide_display.prepare(events, data, received, start, next_allowed, timing_checked)
+              item = lane_free_display.prepare(events, data, received, start, next_allowed, timing_checked)
             except (ValueError, KeyError, TypeError, ArithmeticError, OSError):
               pass
           if item is not None:
@@ -1148,8 +1148,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
             dual.compact = compact
             other = road_display.prepare(state, events, data, received, busy or budget.defer(pause), next_allowed)
             work = road_display.submit(dual, *other) if other else None
-            wide = wide_display.infer(item, detect, driving, received)
-            next_allowed = max(next_allowed, wide_display.until)
+            wide = lane_free_display.infer(item, detect, driving, received)
+            next_allowed = max(next_allowed, lane_free_display.until)
             screen = road_display.finish(work, received, None)
             if wide is not None and time.monotonic() >= item.deadline:
               wide = None
