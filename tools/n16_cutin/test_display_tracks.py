@@ -15,6 +15,7 @@ from .display_tracks import DisplayTracker
 from .observe import Status, observation, road_turning
 from .snapshot import Hold, SD_SIZE, WIDE_SIZE, camera_size
 from .transport import Receiver
+from .wire import N16
 
 
 def car(x=.4, kind=2):
@@ -24,6 +25,152 @@ def car(x=.4, kind=2):
 def sample(i, *dets):
   return dict(frame=i, source_ns=1_000_000_000 + i * 50_000_000,
               detections=list(dets), tracks=[], measurements=[])
+
+
+class RoadFallbackTest(unittest.TestCase):
+  def setUp(self):
+    from . import viewer
+    self.viewer = viewer
+    self.clock = 40.
+    clock = patch.object(viewer.time, 'monotonic', side_effect=lambda: self.clock)
+    clock.start()
+    self.addCleanup(clock.stop)
+    self.detect = Mock(return_value=[NS(cls=2, score=.84, x1=.3, y1=.3, x2=.5, y2=.5)])
+    self.health = Mock()
+    self.worker = viewer.RoadFallback(self.detect, self.health)
+
+  def inputs(self, frame, state='n16_timing', session='a'):
+    link = dict(connected=True, session=session, updated=self.clock, parked=False, road_stream=True, driving_model=N16)
+    video = dict(session=session, received=self.clock, source_age=.050,
+                 road_video=dict(frame=frame, capture_ns=frame * 50_000_000, jpeg='YQ=='))
+    observer = dict(updated=self.clock, state=state, engine_ready=True, current=None, road_turning=False)
+    return video, observer, link
+
+  def test_new_detections_without_model_or_wide_packets(self):
+    frames = []
+    for i in range(1, 42):
+      self.clock += .05
+      args = self.inputs(i, ('n16_timing', 'n16_gap', 'n16_recovery', 'lane_unavailable', 'no_hud')[i % 5])
+      road = self.worker.process(*args)
+      if road:
+        self.assertEqual(road['frame'], i)
+        self.assertTrue(road['cpu'] and road['independent'])
+        self.assertEqual(len(road['detections']), 1)
+        self.assertFalse({'measurements','entries','tracks','plan','lanes_pixels','control_output'} & road.keys())
+        frames.append(i)
+    self.assertEqual(frames, list(range(1, 42, 3)))
+    self.assertEqual(self.detect.call_count, len(frames))
+    self.assertEqual(self.health.call_count, len(frames))
+
+  def test_no_work_without_fresh_session_or_on_health_fault(self):
+    for change in (dict(connected=False), dict(session='other'), dict(parked=True), dict(road_stream=False),
+                   dict(updated=39.), dict(driving_model='unknown')):
+      v, o, l = self.inputs(1)
+      self.assertIsNone(self.worker.process(v, o, dict(l, **change)))
+    for state in ('observing', 'host_memory', 'host_health', 'preview_observing', 'wrong_model'):
+      self.assertIsNone(self.worker.process(*self.inputs(1, state)))
+    for ch in (dict(received=39.), dict(source_age=.151), dict(source_age=-1), dict(source_age=float('nan'))):
+      self.assertIsNone(self.worker.process(dict(v, **ch), o, l))
+    self.health.side_effect = Hold('host_memory')
+    with self.assertRaises(Hold):
+      self.worker.process(v, o, l)
+    self.detect.assert_not_called()
+
+  def test_gpu_result_has_priority_and_cpu_cannot_modify_observation(self):
+    v, o, l = self.inputs(11)
+    cpu = self.worker.process(v, o, l)
+    with patch.object(self.viewer, 'read', return_value=cpu):
+      merged = self.viewer.with_cpu(o, l)
+      self.assertNotIn('road_display', o)
+      self.assertIsNone(merged['current'])
+      self.assertTrue(self.viewer.screen_boxes(merged, v)['cpu'])
+      same = dict(o, road_display=dict(cpu, cpu=False))
+      self.assertIs(self.viewer.with_cpu(same, l), same)
+      future = dict(o, road_display=dict(cpu, cpu=False, frame=12, capture_ns=600_000_000))
+      self.assertIs(self.viewer.with_cpu(future, l), future)
+      self.assertIs(self.viewer.with_cpu(o, dict(l, session='b')), o)
+      self.assertIs(self.viewer.with_cpu(o, dict(l, parked=True)), o)
+      self.clock += .241
+      self.assertIs(self.viewer.with_cpu(o, dict(l, updated=self.clock)), o)
+    self.assertIsNone(self.worker.process(*self.inputs(11)))
+    self.assertIsNotNone(self.worker.process(*self.inputs(1, session='new')))
+
+  def test_late_cpu_result_and_same_frame_are_discarded(self):
+    def slow(_):
+      self.clock += .140
+      return []
+    self.detect.side_effect = slow
+    self.assertIsNone(self.worker.process(*self.inputs(5)))
+    self.clock += .5
+    self.assertIsNone(self.worker.process(*self.inputs(5)))
+    v, o, l = self.inputs(6)
+    o['road_display'] = dict(v['road_video'], session='a', independent=True, received=self.clock)
+    self.assertIsNone(self.worker.process(v, o, l))
+    self.detect.assert_called_once()
+
+  def test_cpu_marks_can_wake_a_road_only_poll_without_a_new_model_packet(self):
+    from .wire import atomic, dumps
+    video, state, link = self.inputs(15)
+    with tempfile.TemporaryDirectory() as t, patch.object(self.viewer, 'RUNTIME', Path(t)):
+      feed = self.viewer.RoadFeed()
+      for name, value in [('link', link), ('road-video', video), ('status', state)]:
+        atomic(Path(t) / (name + '.json'), dumps(value))
+      first = feed.next_frame('', updates=True)
+      self.assertIsNone(first['frame']['road_display'])
+      self.assertIsNone(feed.next_frame(first['cursor'], updates=True))
+      road = self.worker.process(video, state, link)
+      self.clock += .04
+      atomic(Path(t) / 'road-cpu.json', dumps(road))
+      late = feed.next_frame(first['cursor'], updates=True)
+      self.assertTrue(late['frame']['marks_only'])
+      self.assertTrue(late['frame']['road_display']['cpu'])
+      self.assertEqual(late['frame']['road_display']['frame'], 15)
+      self.assertEqual(late['frame']['road_display']['mode'], 'vehicles')
+      self.assertNotIn('road_video', late['frame'])
+      self.assertIsNone(feed.next_frame(late['cursor'], updates=True))
+      self.assertFalse((Path(t) / 'outbound.json').exists())
+      self.assertFalse((Path(t) / 'approach.json').exists())
+      self.assertEqual(self.viewer.read('status.json'), state)
+
+  def test_cpu_decode_and_native_package_integrity(self):
+    import numpy as np
+    from .detector import RoadCPU
+    rows = np.zeros((1260, 84), dtype=np.float32)
+    rows[12, :4] = (32, 20, 240, 112)
+    rows[12, 6] = .88
+    boxes = RoadCPU.decode(rows, (320, 192, 0, 0))
+    self.assertEqual(len(boxes), 1)
+    self.assertAlmostEqual(boxes[0].x1, .1)
+    rows[:100, 4] = .95
+    self.assertEqual(RoadCPU.decode(rows, (320, 192, 0, 0)), [])
+    with self.assertRaises(ValueError):
+      RoadCPU.decode(rows[:3], (320, 192, 0, 0))
+    with tempfile.TemporaryDirectory() as t:
+      with self.assertRaises((ValueError, FileNotFoundError)):
+        RoadCPU(Path(t))
+
+  def test_late_cpu_boxes_do_not_block_same_exposure_gpu_or_rewind_the_feed(self):
+    from .wire import atomic, dumps
+    old, observer, link = self.inputs(20)
+    cpu = self.worker.process(old, observer, link)
+    self.clock += .05
+    current, observer, link = self.inputs(21)
+    with tempfile.TemporaryDirectory() as t, patch.object(self.viewer, 'RUNTIME', Path(t)):
+      for name, obj in [('link', link), ('road-video', current), ('status', observer)]:
+        atomic(Path(t) / (name + '.json'), dumps(obj))
+      feed = self.viewer.RoadFeed()
+      cursor = feed.next_frame('', updates=True)['cursor']
+      atomic(Path(t) / 'road-cpu.json', dumps(cpu))
+      first = feed.next_frame(cursor, updates=True)
+      self.assertEqual(first['frame']['source_frame_id'], 21)
+      self.assertEqual(first['frame']['road_display']['frame'], 20)
+      self.assertTrue(first['frame']['marks_only'])
+      self.assertIsNone(feed.next_frame(first['cursor'], updates=True))
+      gpu = dict(cpu, cpu=False, frame=21, capture_ns=21*50_000_000, received=self.clock)
+      atomic(Path(t) / 'status.json', dumps(dict(observer, road_display=gpu)))
+      exact = feed.next_frame(first['cursor'], updates=True)
+      self.assertEqual(exact['frame']['road_display']['frame'], 21)
+      self.assertIsNone(feed.next_frame(exact['cursor'], updates=True))
 
 
 class DisplayTest(unittest.TestCase):

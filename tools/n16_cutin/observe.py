@@ -590,6 +590,7 @@ class Status:
     # two display routes but counts as only one camera exposure.
     had_screen = 'road_display' in self.info
     reset = stream != self.road_stream or turning
+    self.info['road_turning'] = turning
     self.road_stream = stream
     if reset:
       self.road_tracker.clear()
@@ -976,9 +977,9 @@ def observe(path, camera, input_path=None, startup_before_host=False):
             screen['independent'] = True
         else:
           road_display.reset()
-        check_turn = screen is not None or bool(status.road_tracker.live)
+        check_turn = screen is not None or bool(status.road_tracker.live) or bool(road_stream and road_stream[-1])
         status.update(state, screen=screen, stream=road_stream,
-                      turning=check_turn and events is not None and road_turning(events))
+                      turning=check_turn and (events is None or road_turning(events)))
         if state in ('no_hud', 'hud_expired'):
           link = {}  # Already invalidated. Do not resend the same idle state.
           wait_for_packet(input_path, last_file)

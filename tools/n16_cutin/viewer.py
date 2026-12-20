@@ -15,12 +15,13 @@ from types import SimpleNamespace
 
 from .longitudinal import PROFILES
 from .snapshot import camera_size
-from .display_tracks import measured, road_estimates
+from .display_tracks import DisplayTracker, measured, road_estimates
 from .viewer_bridge import Bridge, settings_editable
-from .wire import MODEL_NAMES, atomic, dumps
+from .wire import HOLD_REASONS, MODEL_NAMES, atomic, dumps, supported
 
 RUNTIME = Path('/run/n16-cutin')
 ARCHIVE = Path('/run/carrot-data/sidevision-learning')
+ROAD_CPU_DIR = Path('/run/carrot-data/n16-cutin/models/road-cpu-320-fp16-v1')
 CLASSES = {2: '승용차', 3: '오토바이', 5: '버스', 7: '트럭'}
 STRENGTH_HELP = (
   '약·기본·강 순으로 가속도 감소율은 ' + ' / '.join(f'{PROFILES[i].rate:.1f}' for i in (-1, 0, 1)) + ' m/s³, '
@@ -276,6 +277,150 @@ def screen_result(observer, session):
   return None
 
 
+def cpu_link(link, session):
+  return bool(session and link.get('session') == session and link.get('connected') is True and link.get('road_stream') is True
+              and link.get('parked') is False and supported(link.get('driving_model')) and fresh(link, .25))
+
+
+def with_cpu(observer, link):
+  """Select a newer real exposure for the viewer only. Never modify the observer's result."""
+  session = link.get('session')
+  if not cpu_link(link, session):
+    return observer
+  road = read('road-cpu.json') or {}
+  if (road.get('session') != session or road.get('driving_model') != link['driving_model']
+      or road.get('independent') is not True or not fresh(road, .240)
+      or type(road.get('capture_ns')) is not int or type(road.get('frame')) is not int):
+    return observer
+  current = screen_result(observer, session)
+  if current and (current['capture_ns'] >= road['capture_ns'] or current['frame'] >= road['frame']):
+    return observer
+  return dict(observer, road_display=road)
+
+
+class RoadFallback:
+  """One newest independent image during a hold. No model packet or control publisher."""
+  HOLDS = (HOLD_REASONS - {'host_health', 'host_memory', 'n16_not_ready', 'awaiting_new_frame'}) | {
+    'wideRoadCameraState_invalid', 'wideRoadCameraState_stale', 'wide_engine_unavailable', 'modelV2_stale', 'modelV2_invalid',
+    'livePose_stale', 'cameraOdometry_stale', 'selfdriveState_stale', 'selfdriveState_invalid', 'carState_stale', 'carState_invalid',
+  }
+
+  def __init__(self, detect, check):
+    self.detect, self.check = detect, check
+    self.tracker = DisplayTracker()
+    self.identity = None
+    self.last_ns = self.last_frame = self.frames = 0
+    self.due = 0.
+
+  def process(self, video, observer, link):
+    session = video.get('session')
+    identity = session, link.get('driving_model')
+    linked = cpu_link(link, session)
+    if not linked or self.identity != identity:
+      self.tracker.clear()
+      self.last_ns = self.last_frame = 0
+      self.identity = identity
+      if not linked:
+        return None
+    start = time.monotonic()
+    if (start < self.due or observer.get('state') not in self.HOLDS
+        or not fresh(observer, 1.5) or observer.get('engine_ready') is not True):
+      return None
+    image = video.get('road_video') or {}
+    frame, stamp = image.get('frame'), image.get('capture_ns')
+    received, age = video.get('received'), video.get('source_age')
+    if (type(frame) is not int or not self.last_frame < frame < 2**32 or type(stamp) is not int or stamp <= self.last_ns
+        or type(received) not in (int, float) or not 0 <= start - received < .085
+        or type(age) not in (int, float) or not 0 <= age < .15 or age + start - received >= .15):
+      return None
+    active = screen_result(observer, session)
+    if active and (active['capture_ns'] >= stamp or active['frame'] >= frame):
+      return None
+    # This is a single synchronous CPU consumer in a different process. No
+    # FIFO, GPU context, duplicate exposure, retries or catch-up bursts.
+    self.last_ns, self.last_frame = stamp, frame
+    self.due = start + .135
+    self.check(link['driving_model'])
+    jpeg = image.get('jpeg')
+    if not isinstance(jpeg, str) or not 0 < len(jpeg) <= 27308:
+      return None
+    blob = base64.b64decode(jpeg, validate=True)
+    if not 0 < len(blob) <= 20480:
+      return None
+    boxes = self.detect(blob)
+    end = time.monotonic()
+    if end - start >= .12 or end - received + age >= .200:
+      self.due = end + .25
+      return None
+    self.frames += 1
+    road = dict(frame=frame, capture_ns=stamp, received=received, session=session, independent=True, cpu=True,
+                driving_model=link['driving_model'], count=self.frames, elapsed_ms=round((end - start) * 1000, 2),
+                detections=[dict(box=[b.x1, b.y1, b.x2, b.y2], kind=b.cls, confidence=b.score) for b in boxes])
+    # Unknown or stale ego motion permits real boxes only.
+    turning = observer.get('road_turning') is not False or not fresh(observer, .18)
+    return self.tracker.road_view(road, identity, turning=turning)
+
+
+def run_road_cpu():
+  # Run inside the viewer CPU/memory limits, outside the driving and GPU
+  # observer processes. This worker writes only its private display result.
+  os.nice(4)
+  import numpy as np
+  from PIL import Image
+  from .detector import RoadCPU
+  from .observe import resources
+  from .pipeline import decode_jpeg
+
+  Image.init()
+  model = RoadCPU()
+  model(np.zeros((240, 384, 3), dtype=np.uint8))
+  worker = RoadFallback(lambda blob: model(decode_jpeg(blob)), resources)
+  heartbeat = 0.
+  while True:
+    try:
+      now = time.monotonic()
+      if now >= heartbeat:
+        atomic(RUNTIME / 'road-cpu-state.json', dumps(dict(updated=now, pid=os.getpid(), frames=worker.frames)))
+        heartbeat = now + 1.
+      link = read('link.json')
+      session = link.get('session')
+      if not cpu_link(link, session):
+        time.sleep(.04)
+        continue
+      status = read('status.json')
+      if status.get('state') in worker.HOLDS and time.monotonic() >= worker.due:
+        road = worker.process(read('road-video.json', 32768), status, link)
+        if road and cpu_link(read('link.json'), session):
+          atomic(RUNTIME / 'road-cpu.json', dumps(road))
+      time.sleep(.008 if status.get('state') in worker.HOLDS else .016)
+    except (ValueError, KeyError, TypeError, OSError, ArithmeticError):
+      time.sleep(.1)
+
+
+async def road_worker(app):
+  async def supervise():
+    while True:
+      try:
+        child = await asyncio.create_subprocess_exec(sys.executable, '-B', '-m', 'tools.n16_cutin.viewer', '--road-cpu')
+        try:
+          await child.wait()
+        finally:
+          if child.returncode is None:
+            child.terminate()
+            await child.wait()
+      except OSError:
+        pass
+      await asyncio.sleep(30)
+
+  task = asyncio.create_task(supervise()) if ROAD_CPU_DIR.is_dir() else None
+  try:
+    yield
+  finally:
+    if task:
+      task.cancel()
+      await asyncio.gather(task, return_exceptions=True)
+
+
 def screen_boxes(observer, video):
   # A viewer result may finish after the video has already moved on.
   # Preserve the real road capture and age. Never synthesize a wide result.
@@ -292,6 +437,8 @@ def screen_boxes(observer, video):
   if 'display' in road:
     result['tracked'] = True
     result['age_ms'] = max(result['age_ms'], delta * 1e-6)
+  if road.get('cpu'):
+    result.update(cpu=True, capture_ns=road['capture_ns'])
   if lag and 'anchors' in road:
     # Preserve the detector's frame number and the age of its geometry.
     # Only this newer video exposure may use the projected coordinates.
@@ -322,26 +469,33 @@ class RoadFeed:
     if not image or not session or not fresh(video, .300):
       return None
     cursor = session + ':' + str(image['capture_ns'])
-    same = after == cursor
+    previous_cpu = after == cursor + ':cpu'
+    same = after == cursor or previous_cpu
     if (same and not updates) or after == cursor + ':done':
       return None
-    # The receiver publishes the JPEG before the detector finishes. On
-    # the next long poll send only that exposure's new marks, never the
-    # JPEG twice. Do not poll the link or parse pixels while waiting.
+    # The receiver publishes the JPEG before the detector finishes. Allow
+    # one CPU overlay arriving a frame late, then the exact result. Always
+    # preserve each source timestamp and never send the same JPEG twice.
     if same:
       try:
         meta = (RUNTIME / 'status.json').stat()
       except OSError:
         return None
-      sample = (tag, meta.st_ino, meta.st_mtime_ns)
+      try:
+        cpu_tag = (RUNTIME / 'road-cpu.json').stat().st_mtime_ns
+      except OSError:
+        cpu_tag = None
+      sample = (tag, meta.st_ino, meta.st_mtime_ns, cpu_tag, previous_cpu)
       if sample == self.pending:
         return None
-    marks = screen_boxes(read('status.json'), video)
-    if same and (not marks or marks['frame'] != image['frame']):
-      self.pending = sample
-      return None
     link = read('link.json')
     if not (link.get('connected') and link.get('session') == session and link.get('road_stream') and fresh(link, .5)):
+      return None
+    marks = screen_boxes(with_cpu(read('status.json'), link), video)
+    late_cpu = (marks and marks.get('cpu') and marks['frame'] == image['frame'] - 1
+                and 0 < image['capture_ns'] - marks['capture_ns'] < 100_000_000)
+    if same and (not marks or (marks['frame'] != image['frame'] and (not late_cpu or previous_cpu))):
+      self.pending = sample
       return None
     frame = {'session': session, 'source_frame_id': image['frame'], 'road_display': marks}
     if same:
@@ -351,6 +505,8 @@ class RoadFeed:
       frame['road_video'] = image
     if updates and marks and marks['frame'] == image['frame']:
       cursor += ':done'
+    elif updates and late_cpu:
+      cursor += ':cpu'
     return {'cursor': cursor, 'frame': frame, 'age_ms': (time.monotonic() - video['received']) * 1000}
 
   async def get(self, request):
@@ -386,6 +542,7 @@ def recording_status():
 
 def summary():
   observer, link = read('status.json'), read('link.json')
+  observer = with_cpu(observer, link)
   engine_live, link_live = fresh(observer, 2.0), fresh(link, 2.0)
   connected = link_live and link.get('connected') is True
   video_at = link.get('video_at')
@@ -504,6 +661,8 @@ def summary():
     'dual_frames': observer.get('counts', {}).get('dual_frames', 0),
     'road_state': observer.get('road_state') if engine_live else None,
     'road_display': bool((road_live or video_live) and screen_result(observer, link.get('session'))),
+    'road_cpu': bool((screen_result(observer, link.get('session')) or {}).get('cpu')),
+    'road_cpu_ready': fresh(read('road-cpu-state.json') or {}, 2.5),
     'road_display_frames': observer.get('counts', {}).get('road_display_frames', 0),
     'recent_events': [e for e in link.get('feedback', {}).get('events', []) if 0 <= time.monotonic() - e.get('at', -10) < 5] if link_live else [],
     'receipt': link.get('receipt', {}) if link_live else {},
@@ -901,6 +1060,7 @@ def application():
     await asyncio.gather(task, return_exceptions=True)
 
   app.cleanup_ctx.append(refresher)
+  app.cleanup_ctx.append(road_worker)
   async def updates(app):
     async def work():
       await asyncio.sleep(5)
@@ -945,4 +1105,7 @@ def main():
 
 
 if __name__ == '__main__':
-  main()
+  if sys.argv[1:] == ['--road-cpu']:
+    run_road_cpu()
+  else:
+    main()

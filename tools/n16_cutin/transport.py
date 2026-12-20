@@ -410,7 +410,9 @@ class Receiver:
       # Preserve the original clock even on a road-only poll. No writes to
       # input.packet, no fake wide frame and no control receipt for video.
       try:
-        atomic(self.root / 'road-video.json', dumps({'session': self.session, 'received': arrival,
+        # Charge the entire USB round trip against the screen-only CPU budget.
+        age = (value['now_ns'] - road['capture_ns']) * 1e-9 + arrival - started
+        atomic(self.root / 'road-video.json', dumps({'session': self.session, 'received': arrival, 'source_age': age,
                                                     'road_video': {k: road[k] for k in ('frame', 'capture_ns', 'jpeg')}}))
       except OSError:
         self.road_stats['write_failed'] += 1

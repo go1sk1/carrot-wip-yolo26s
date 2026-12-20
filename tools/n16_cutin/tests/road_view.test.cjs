@@ -97,7 +97,16 @@ test('late recognition draws on its exact exposure once without extending either
     assert.equal(await deliver(change),false);
   }
   assert.equal(await deliver({},241),false);
-  assert.equal(await deliver(),true);
+  const behind={mode:'vehicles',cpu:true,frame:4,capture_ns:73,age_ms:50,tracked:true,
+    detections:[{box:[60,80,160,154],label:'승용차',confidence:.91}]};
+  assert.equal(await deliver({road_display:{...behind,cpu:false}}),false);
+  assert.equal(await deliver({road_display:{...behind,frame:3}}),false);
+  assert.equal(await deliver({road_display:{...behind,capture_ns:124}}),false);
+  assert.equal(await deliver({road_display:behind}),true);
+  assert.match(await page.textContent('#overlayAge'),/CPU 표시 전용 · 1프레임 전/);
+  assert.equal(await deliver({road_display:{mode:'vehicles',frame:5,age_ms:0,tracked:true,cpu:true,
+    detections:[{box:[60,80,160,154],label:'승용차',confidence:.91}]}}),true);
+  assert.match(await page.textContent('#overlayAge'),/CPU 표시 전용/);
   await page.clock.runFor(160);
   assert.equal(await deliver({},195),true);
   await page.clock.runFor(46);

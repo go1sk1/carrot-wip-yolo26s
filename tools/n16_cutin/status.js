@@ -212,7 +212,7 @@
       const lag=roadIndex-r.frame;
       const label=r.lanes_pixels?.length===2?(r.mode==='dual'?'두 카메라 감지':'일반 카메라 · 표시 전용'):'차량 감지 · 차선 정보 대기';
       ageLabel.textContent=r.mode==='vehicles'
-        ?'차량 인식 · 표시 전용'+(lag?' · '+lag+'프레임 전':'')
+        ?(r.cpu?'일반 YOLO · CPU 표시 전용':'차량 인식 · 표시 전용')+(lag?' · '+lag+'프레임 전':'')
         :lag?'인식 '+lag+'프레임 전':label;
     }
   }
@@ -235,12 +235,14 @@
     if(!road||!layer||!f.session||document.hidden)return;
     if(f.marks_only===true){
       const marks=f.road_display;
+      const lateCPU=marks?.cpu===true&&marks.mode==='vehicles'&&marks.frame===roadIndex-1&&
+        Number.isSafeInteger(marks.capture_ns)&&roadCapture>marks.capture_ns&&roadCapture-marks.capture_ns<100000000;
       if(road.hidden||roadHeld||roadSession!==f.session||roadIndex!==f.source_frame_id||
-          !Number.isSafeInteger(f.capture_ns)||roadCapture!==f.capture_ns||marks?.frame!==roadIndex||
+          !Number.isSafeInteger(f.capture_ns)||roadCapture!==f.capture_ns||(!lateCPU&&marks?.frame!==roadIndex)||
           !Number.isFinite(age)||age<0||!Number.isFinite(marks.age_ms)||marks.age_ms<0)return;
       // Use the original picture age. A late result cannot extend the
       // image deadline, restart a held video or count another exposure.
-      window.n16Road({session:f.session,source_frame_id:roadIndex,road_view:marks},age+marks.age_ms);
+      window.n16Road({session:f.session,source_frame_id:marks.frame,road_view:marks},age+marks.age_ms);
       return;
     }
     if(roadEnabled&&!f.road_video)return;
@@ -621,7 +623,8 @@
     if (value.gear) parts.push(value.gear + '단' + (number(value.speed_kph) ? ' ' + value.speed_kph.toFixed(1) + ' km/h' : ''));
     if (value.comma_connected) {
       const fallback = value.road_state === 'road_fault' ? '광각 수신 · 일반 감지 오류' : '광각 수신 · 일반 감지 대기';
-      const mode = value.dual_active ? '광각 + 일반 감지 중' : value.road_display ? '일반 차량 인식 · 표시 전용' :
+      const mode = value.road_display && value.road_cpu ? '일반 YOLO · CPU 표시 전용' :
+        value.dual_active ? '광각 + 일반 감지 중' : value.road_display ? '일반 차량 인식 · 표시 전용' :
         value.dual_camera ? fallback : '광각 감지 · 일반 화면 전용';
       if(value.video_connected)parts.push(mode);
       else parts.push(value.road_connected ? (value.road_display?'일반 차량 인식 · 광각 대기':'일반 수신 · 광각 대기') : '광각 영상 대기');

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import math
 from pathlib import Path
@@ -16,6 +17,58 @@ SIZES = {(320, 192), (384, 256), (512, 320), (640, 256), (640, 448)}
 ROAD_EXPORT_SHA256 = '7337ce64ab637f5ad50f437aaf477502f637580fcdc7337ad74482785d0e0cd6'
 WIDE_EXPORT_SHA256 = '011af087c2cb7655cc2b4c0484292bbf8843a05aab80ca0667e489d0b38813a5'
 WIDE_CROP_SHA256 = '757485a4f1ea099ce02365b8bb95ce2b59cb975a3f5bc4ec5ab5c4487f3ebf12'
+
+# Optional, device-local CPU export of ROAD_EXPORT_SHA256. The observer never
+# imports the native module or runs this network. Only the viewer child does.
+ROAD_CPU = Path('/run/carrot-data/n16-cutin/models/road-cpu-320-fp16-v1')
+CPU_MODULE = 'ncnn/ncnn.cpython-310-aarch64-linux-gnu.so'
+CPU_FILES = {
+  CPU_MODULE: '3a859c90aa99afab8bdc2629176e5556565aaf5d0d766e87a4be4300d49d4c72',
+  'ncnn.libs/libgomp-dcaa4144.so.1.0.0': '611ff644ca35d5ea3f8442f539fc1e85b396507e4cf04cf2e2518f4d1e207a43',
+  'road.param': 'f64a39d8b9a39a740bf9e01d37f73c7c71e409a001b7d1ff291853a78333fc22',
+  'road.bin': 'bc9b5940f168645c59812d0a6c1dd1e532d4e29991d9cdf4ca56dbcb3f75bc3f',
+}
+
+
+class RoadCPU:
+  """YOLO26s on the CPU only, with the same global top 100 as the road export."""
+  def __init__(self, root=ROAD_CPU):
+    for name, digest in CPU_FILES.items():
+      f = root / name
+      if f.resolve(strict=True) != f or not f.is_file() or hashlib.sha256(f.read_bytes()).hexdigest() != digest:
+        raise ValueError('Unexpected road CPU package')
+    spec = importlib.util.spec_from_file_location('ncnn', root / CPU_MODULE)
+    self.module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(self.module)
+    self.net = net = self.module.Net()
+    net.opt.use_vulkan_compute = False
+    net.opt.num_threads = 2
+    net.opt.openmp_blocktime = 0
+    net.opt.use_fp16_arithmetic = True
+    if net.load_param(str(root / 'road.param')) or net.load_model(str(root / 'road.bin')):
+      raise ValueError('Road CPU load failed')
+
+  @staticmethod
+  def decode(rows, transform):
+    # The CPU export ends just before the ONNX Split/TopK sequence.
+    # Choose across all classes before applying the normal vehicle filter.
+    if rows.shape != (1260, 84) or not np.isfinite(rows).all():
+      raise ValueError('Unexpected road CPU output')
+    scores = rows[:, 4:].ravel()
+    indices = np.argpartition(scores, -100)[-100:]
+    indices = indices[np.argsort(scores[indices])[::-1]]
+    prediction = np.column_stack((rows[indices // 80, :4], scores[indices], indices % 80))
+    return decode(prediction[None], transform)
+
+  def __call__(self, image):
+    tensor, transform = prepare(image, (320, 192))
+    with self.net.create_extractor() as extractor:
+      if extractor.input('in0', self.module.Mat(tensor[0])):
+        raise ValueError('Road CPU input failed')
+      code, result = extractor.extract('out0')
+      if code:
+        raise ValueError('Road CPU inference failed')
+      return self.decode(np.asarray(result), transform)
 
 
 def wide_plan(base):
