@@ -485,14 +485,19 @@ class EngineHost:
     if spec.stateful and hasattr(engine, 'configure_state_feedback'):
       engine.configure_state_feedback(spec.state_pairs)
     host_inputs = {n: engine.host_input(n) for n in engine.inputs}
-    # Only the reviewed N16 model AND full tensor contract default to the new
-    # staging paths. Explicit 0 retains the original diagnostic path.
+    # Keep compact navigation exclusive to N16. Only the pinned N16 and
+    # Parallax graphs default to exact native image conversion.
     from jetlink.output_projection import eligible
-    staging_default = '1' if eligible(spec) else '0'
+    n16 = eligible(spec)
+    if spec.sha256 == px.MODEL_SHA:
+      px.validate(spec)
+    staging_default = '1' if n16 else '0'
+    image_default = '1' if n16 or spec.sha256 == px.MODEL_SHA else '0'
     queues = make_queues(spec, host_inputs, getattr(engine, 'device_state', None),
                          direct_map=os.getenv('CARROT_TRT_DIRECT_MAP', staging_default) == '1'
                          and spec.stateful and 'nav_map' in spec.packed_shapes,
-                         native_image=os.getenv('CARROT_TRT_NATIVE_IMAGE', staging_default) == '1' and spec.stateful)
+                         native_image=os.getenv('CARROT_TRT_NATIVE_IMAGE', image_default) == '1' and spec.stateful)
+    log.info('Exact native image conversion active=%s', getattr(queues, 'input_cast', None) is not None)
     warped = np.zeros(spec.warped_shape, np.uint8)
     packed = np.zeros(spec.packed_nelem, np.float32)
     queues.step_into(warped, packed, host_inputs)
@@ -509,6 +514,8 @@ class EngineHost:
     with self.lock:
       loaded, self.loaded = self.loaded, None
     if loaded is not None:
+      if getattr(loaded, 'policy', None) is not None:
+        loaded.policy.close()
       loaded.engine.close()
       log.info("engine %s unloaded", loaded.sha256[:16])
       self.emit('engine', self.snapshot())
@@ -848,6 +855,11 @@ class Session:
       loaded.queues.step_into(warped, packed, loaded.host_inputs)
     queue_us = int((time.perf_counter() - t0) * 1e6)
 
+    # Per-request handle only. Nothing is carried across engine failures,
+    # invalid outputs, queue resets or changes of session.
+    if policy is not None:
+      sample = np.frombuffer(context, np.float32, px.MOTION, spec.packed_nbytes)
+      prepared = policy.begin_side(sample)
     outputs = loaded.engine.run()
     out = outputs['outputs'].reshape(-1)
 
@@ -870,8 +882,7 @@ class Session:
 
     if policy is not None:
       if status == P.Status.OK:
-        sample = np.frombuffer(context, np.float32, px.MOTION, spec.packed_nbytes)
-        out32 = policy.reply(out32, sample, loaded.host_inputs['traffic_convention'])
+        out32 = policy.reply(out32, sample, loaded.host_inputs['traffic_convention'], prepared=prepared)
       else:
         policy.reset()
         out32 = np.empty(0, np.float32)

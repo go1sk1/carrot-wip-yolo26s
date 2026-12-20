@@ -88,6 +88,20 @@ def select_and_activate(selection):
   return gate
 
 
+def test_catalog_only_keeps_all_existing_helpers_and_refuses_unknown_selectors(env):
+  updater = env.root / 'updater'
+  (updater / 'local_release.py').write_bytes(b'unknown')
+  with pytest.raises(ValueError, match='selector differs'):
+    installer.install(env.package, env.root, catalog_only=True)
+  assert not (env.root / 'local-releases').exists()
+  (updater / 'local_release.py').write_bytes((HERE / 'local_release.py').read_bytes())
+  before = {p.name: (p.stat().st_ino, p.read_bytes()) for p in updater.iterdir()}
+  installer.install(env.package, env.root, catalog_only=True)
+  local.verify_assets(local.resolve(env.root, env.selection))
+  assert before == {p.name: (p.stat().st_ino, p.read_bytes()) for p in updater.iterdir()}
+  assert (env.root / 'current').resolve() == env.previous
+
+
 def test_install_preserves_official_runtime_key_and_policy_and_is_idempotent(env):
   watched = ['updater/release-signing-public.pem', 'boot-update-required', 'cache/last-loaded.json']
   before = {name: (env.root / name).read_bytes() for name in watched}

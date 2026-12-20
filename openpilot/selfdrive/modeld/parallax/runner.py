@@ -151,7 +151,7 @@ class ParallaxRunner:
       self.reset()
       raise
 
-  def prepare_side(self, frame_id, strips, encode=True):
+  def prepare_side(self, frame_id, strips, encode=True, *, prepared=None):
     """Store this frame's side strips and encode the pair of the source frame the next step will use (frame_id - 3, the oldest
     of the 4 views), so the encoder runs while the GPU runs Big. Each source frame is encoded once; its tokens stay for as long
     as it can be a history slot. With encode off or after an error, that frame has no tokens (its slot reads black strips).
@@ -162,7 +162,18 @@ class ParallaxRunner:
     source = int(frame_id) - (self.context.views.maxlen - 1)
     pair = self.context.side_pair(source)
     if encode and pair is not None:
+      if prepared is not None:
+        candidate, snapshot, job = prepared
+        if candidate == source and job.done() and np.array_equal(snapshot, pair):
+          try:
+            tokens = job.result()
+          except Exception:
+            tokens = None
+          if isinstance(tokens, np.ndarray) and tokens.shape == (50, 32) and np.isfinite(tokens).all():
+            self.context.add_side_tokens(source, tokens)
+            return True
       self.context.add_side_tokens(source, self.heads.side.tokens(pair))
+    return False
 
   def prepare_driver(self, frame_id, frame, encode=True):
     """Store a resized driver-camera frame [96, 160] and encode the pair of the source frame the next step will use (frame_id - 3),

@@ -185,7 +185,15 @@ def freeze_boot():
       if local and local == read_json(DIRECTORY / 'parallax-local.json'):
         value['parallax'] = local
       elif not local and parallax_requested() and (release := signed_parallax()):
-        value['parallax'] = release
+        # Opt in only on a paired device with a pre-registered Jetson
+        # profile. The stored file cannot supply an arbitrary host or model.
+        local_pin = read_json(DIRECTORY / 'parallax-optimized.json')
+        identity = {key: release['model'][key] for key in ('sha256', 'size')}
+        if (local_pin.get('model') == identity and
+            read_json(storage() / 'parallax-optimized.json') == local_pin):
+          value['parallax'] = local_pin
+        else:
+          value['parallax'] = release
     atomic_json(path, value)
   return value['selected']
 
@@ -193,7 +201,8 @@ def freeze_boot():
 def parallax_profile():
   boot = read_json(storage() / 'boot-selection.json')
   if boot.get('boot') == boot_id() and boot.get('selected') == 'springbock' and boot.get('parallax'):
-    if boot['parallax'] == read_json(DIRECTORY / 'parallax-local.json') or boot['parallax'] == signed_parallax():
+    if boot['parallax'] in (read_json(DIRECTORY / 'parallax-local.json'),
+                            read_json(DIRECTORY / 'parallax-optimized.json'), signed_parallax()):
       return boot['parallax']
   return None
 

@@ -1,6 +1,8 @@
 """Jetlink v2 payload for the pinned stateful Big + Parallax graph."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import logging
+import os
 import time
 
 import numpy as np
@@ -71,6 +73,40 @@ def sensors(sample):
   return strips, audio
 
 
+class SideEncoder:
+  """Speculate on a private copy of the past pair. Never mutate the policy from the worker."""
+
+  def __init__(self, encode):
+    self.encode = encode
+    self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='px-side')
+    self.busy = None
+    self.reported = False
+
+  def start(self, context, sample):
+    # Never queue work behind a slow frame. A session reset or a gap takes
+    # the normal synchronous route until a complete history is available.
+    if (self.busy is not None and not self.busy.done()) or sample.shape != (MOTION,) or sample[HEADER] != 1:
+      return None
+    hi, lo = sample[4:6].tolist()
+    if any(not x.is_integer() or not 0 <= x <= 65535 for x in (hi, lo)):
+      return None
+    frame = int(hi) << 16 | int(lo)
+    if context.last_frame_id is None or frame != context.last_frame_id + 1:
+      return None
+    source = frame - (context.views.maxlen - 1)
+    if source >= frame:
+      return None
+    pair = context.side_pair(source)
+    if pair is None:
+      return None
+    # side_pair stacks into a new array, independent of the USB buffer.
+    self.busy = self.pool.submit(self.encode, pair)
+    return source, pair, self.busy
+
+  def close(self):
+    self.pool.shutdown(wait=True, cancel_futures=True)
+
+
 class HostPolicy:
   """One engine, reset on session handover, invalid input and queue reset."""
 
@@ -83,11 +119,34 @@ class HostPolicy:
       raise ValueError('Parallax V4.0.4 weights do not match the USB policy')
     self.runner = ParallaxRunner(context=V4Context(max_bridge=1), heads=V4Head())
     self.next_log = 0.
+    self.encoder = None
+    self.parallel = os.getenv('CARROT_PARALLAX_PARALLEL', '1') == '1'
+
+  def begin_side(self, sample):
+    if not self.parallel or self.runner.heads.side is None:
+      return None
+    try:
+      if self.encoder is None:
+        # Encoder's convolutions reuse writable buffers. Separate scratch
+        # lets a late worker finish without blocking a serial fallback.
+        from openpilot.selfdrive.modeld.parallax.heads.edge import Encoder
+        worker = Encoder({k: v[0] for k, v in self.runner.heads.params.items() if k.startswith('side_enc.')})
+        self.encoder = SideEncoder(worker.tokens)
+      return self.encoder.start(self.runner.context, sample)
+    except Exception:
+      self.parallel = False
+      logging.getLogger(__name__).exception('Side worker unavailable, using serial encoding')
+      return None
+
+  def close(self):
+    if self.encoder is not None:
+      self.encoder.close()
+      self.encoder = None
 
   def reset(self):
     self.runner.reset()
 
-  def reply(self, row, sample, traffic):
+  def reply(self, row, sample, traffic, *, prepared=None):
     # The caller validates the entire row and updates recurrent state before projection.
     result = np.zeros(REPLY, np.float32)
     result[:PREFIX] = row[:PREFIX]
@@ -112,7 +171,10 @@ class HostPolicy:
       eof = int(a) << 48 | int(b) << 32 | int(c) << 16 | int(d)
       strips, audio = sensors(sample)
       if strips is not None:
-        self.runner.prepare_side(frame, strips)
+        used = self.runner.prepare_side(frame, strips, prepared=prepared)
+        if used and self.encoder is not None and not self.encoder.reported:
+          self.encoder.reported = True
+          logging.getLogger(__name__).info('Parallax v4.0.4 parallel side encoding active')
       pred = self.runner.step_output(frame, eof, speed, curvature, bool(int(blinkers) & 1), bool(int(blinkers) & 2), row,
                                      audio=audio, history_only=mode == 0)
       if mode in (1, 2) and pred is not None:

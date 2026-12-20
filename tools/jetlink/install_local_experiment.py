@@ -65,7 +65,7 @@ def atomic_copy(source, target):
   os.replace(temporary, target)
 
 
-def install(package, runtime):
+def install(package, runtime, *, catalog_only=False):
   if os.geteuid() != 0:
     raise PermissionError('Run as root against the stopped/mounted Jetson DATA runtime')
   package, runtime = Path(package).resolve(), Path(runtime).resolve()
@@ -84,6 +84,14 @@ def install(package, runtime):
   owned(public_key)
   if public_key.read_bytes() != (package / public_key.name).read_bytes():
     raise ValueError('Official trust root differs; refusing to replace it')
+  if catalog_only:
+    # Paired installations already have a local selector. Do not change
+    # the boot gate, official updater, signing key or rollback copies.
+    for name in ('local_release.py', 'update_host.py', 'boot_update.py'):
+      owned(updater / name)
+    for name in ('local_release.py', 'update_host.py'):
+      if digest(updater / name) != digest(package / name):
+        raise ValueError('Installed local selector differs')
   catalog = runtime / 'local-releases'
   catalog.mkdir(mode=0o755, exist_ok=True)
   owned(catalog, directory=True)
@@ -110,6 +118,9 @@ def install(package, runtime):
       temporary.chmod(0o755)
       os.sync()
       os.rename(temporary, target)
+  if catalog_only:
+    print('REGISTERED', record['selection']['profile'], record['source_commit'], flush=True)
+    return
   # Keep the official key, networking and boot policy. Only extend the selector.
   backup = updater / 'before-local-experiments'
   backup.mkdir(mode=0o700, exist_ok=True)
@@ -130,5 +141,6 @@ if __name__ == '__main__':
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--package', type=Path, default=Path(__file__).resolve().parent)
   parser.add_argument('--runtime', type=Path, required=True, help='Mounted DATA/runtime, or stopped /opt/carrot-jetlink')
+  parser.add_argument('--catalog-only', action='store_true', help='Preserve an existing compatible local selector')
   args = parser.parse_args()
-  install(args.package, args.runtime)
+  install(args.package, args.runtime, catalog_only=args.catalog_only)

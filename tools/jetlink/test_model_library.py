@@ -367,3 +367,26 @@ def test_old_parallax_pin_is_ignored_until_reboot(store, monkeypatch):
   C.freeze_boot()
   assert C.parallax_profile() == C.signed_parallax()
   assert 'parallax_v4' not in C.read_json(store / 'boot-selection.json')
+
+
+def test_paired_optimization_preserves_normal_selection_and_signed_fallback(store, monkeypatch):
+  pin = C.read_json(C.DIRECTORY / 'parallax-optimized.json')
+  assert pin['model'] == {k: C.signed_parallax()['model'][k] for k in ('sha256', 'size')}
+  C.atomic_json(store / 'parallax-optimized.json', pin)
+  monkeypatch.setattr(C, 'parallax_requested', lambda: True)
+  assert C.freeze_boot() == 'n16'
+  assert C.parallax_profile() is None
+  C.select('springbock')
+  monkeypatch.setattr(C, 'boot_id', lambda: 'paired')
+  C.freeze_boot()
+  assert C.parallax_profile() == pin
+  C.atomic_json(store / 'parallax-optimized.json', {**pin, 'profile': 'unknown'})
+  assert C.parallax_profile() == pin
+  monkeypatch.setattr(C, 'boot_id', lambda: 'unknown')
+  C.freeze_boot()
+  assert C.parallax_profile() == C.signed_parallax()
+  C.atomic_json(store / 'parallax-optimized.json', pin)
+  monkeypatch.setattr(C, 'parallax_requested', lambda: False)
+  monkeypatch.setattr(C, 'boot_id', lambda: 'disabled')
+  C.freeze_boot()
+  assert C.parallax_profile() is None

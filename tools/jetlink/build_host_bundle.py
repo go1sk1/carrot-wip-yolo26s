@@ -24,7 +24,7 @@ PATHS = ['LICENSE', 'opendbc_repo/LICENSE', 'openpilot/__init__.py', 'openpilot/
          'third_party/jetlink', 'tools/jetlink']
 
 
-def export_members(source, target, model_spec=None, *, local_experiment=False):
+def export_members(source, target, model_spec=None, *, local_experiment=False, optimized_parallax=False):
   # Installed bootstrap revisions read this legacy filename before running
   # any candidate code. Give them the selected pin too; the checkout keeps
   # the historical Cinque spec for Mac/phone compatibility and regression tests.
@@ -38,10 +38,13 @@ def export_members(source, target, model_spec=None, *, local_experiment=False):
     sys.path.insert(0, str(ROOT / 'third_party/jetlink'))
     from jetlink.spec import ModelSpec
     ModelSpec.from_dict(json.load(source.extractfile(model_spec)))
+  if optimized_parallax and not local_experiment:
+    raise ValueError('Optimized Parallax requires local registration')
   if local_experiment:
     if model_spec != 'openpilot/selfdrive/modeld/model_catalog/parallax.json':
       raise ValueError('Local experiment requires the Parallax spec')
-    data = source.extractfile('openpilot/selfdrive/modeld/model_catalog/parallax-local.json').read()
+    profile = 'parallax-optimized.json' if optimized_parallax else 'parallax-local.json'
+    data = source.extractfile('openpilot/selfdrive/modeld/model_catalog/' + profile).read()
     pin = json.load(source.extractfile(model_spec))
     if json.loads(data)['model'] != {'sha256': pin['sha256'], 'size': pin['nbytes']}:
       raise ValueError('Parallax model identity mismatch')
@@ -63,6 +66,7 @@ def main():
   parser.add_argument('output', type=Path)
   parser.add_argument('--model-spec', help='Committed model_catalog spec to pin in this bundle only')
   parser.add_argument('--local-experiment', action='store_true', help='Include the local bench registration pin instead of a public build')
+  parser.add_argument('--optimized-parallax', action='store_true', help='Pin the paired parallel/FP16 host profile')
   args = parser.parse_args()
   git = ['git', '-c', f'safe.directory={ROOT.as_posix()}', '-C', str(ROOT)]
   subprocess.run([*git, 'diff', '--quiet', 'HEAD', '--', *PATHS], check=True)
@@ -75,7 +79,8 @@ def main():
   archive = subprocess.check_output([*git, '-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
                                      'archive', 'HEAD', *PATHS])
   with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source, tarfile.open(args.output, 'w:gz') as target:
-    export_members(source, target, args.model_spec, local_experiment=args.local_experiment)
+    export_members(source, target, args.model_spec, local_experiment=args.local_experiment,
+                   optimized_parallax=args.optimized_parallax)
     entry = tarfile.TarInfo('SOURCE_COMMIT')
     entry.size = len(commit)
     target.addfile(entry, io.BytesIO(commit))
