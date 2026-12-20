@@ -30,7 +30,7 @@ def display(model, inputs):
 def joined(key='n16'):
   shapes = catalog.model_spec(key)['input_shapes']
   return NS(active=True, small=NS(input_shapes={'img': (1, 12, 128, 256)}),
-            client=NS(jetson=True, spec=NS(input_shapes=shapes)), views=shapes)
+            client=NS(jetson=True, noo_v8=key == 'springbock-noo-v8', spec=NS(input_shapes=shapes)), views=shapes)
 
 
 @pytest.mark.parametrize('key', sorted(catalog.available()))
@@ -139,3 +139,24 @@ def test_c4_tag_fits_between_wheel_mode_and_speed():
     top, height, mode = noo_badge.c4_placement(angle, scale, lanes, 91)
     assert 2 <= top - bottom == mode - (top + height)
     assert 15 <= height <= 20 and mode <= 100
+
+
+def test_v8_permission_tracks_the_active_socket_and_clears_on_fallback():
+  model = joined('springbock-noo-v8')
+  model.small.k_navigation = True
+  calls = []
+  tracker = NS(update=lambda owner, _sm, _speed: calls.append(owner) or {})
+  model.set_nav_metadata = lambda value: setattr(model, 'lease', value)
+  model.lease = (3, 1, 2)
+  nav_inputs(tracker, model, {}, 1.)
+  assert calls[-1] is model
+  model.client.jetson = False
+  nav_inputs(tracker, model, {}, 1.)
+  assert calls[-1] is None and model.lease is None
+  model.client.jetson, model.client.noo_v8 = True, False
+  nav_inputs(tracker, model, {}, 1.)
+  assert calls[-1] is None
+  model.active, model.client.noo_v8 = False, True
+  nav_inputs(tracker, model, {}, 1.)
+  assert calls[-1] is model.small
+  assert status(display(model, {'nav_map': np.ones((256, 256), np.uint8)}), alert=False) is None

@@ -10,6 +10,7 @@ from jetlink import parallax_wire as px
 from jetlink.server.session import EngineHost
 from jetlink.spec import ModelSpec
 from openpilot.common import big_model_catalog as catalog
+from openpilot.selfdrive.modeld.parallax.context.indexes import SOURCE_LAG
 
 SPEC = ModelSpec.from_dict(json.loads((catalog.DIRECTORY / 'parallax.json').read_text()))
 
@@ -81,5 +82,5 @@ def test_unusable_result_recomputes_the_exact_pair(cause):
     job.set_exception(RuntimeError())
   elif cause != 'late':
     job.set_result(np.full((1,) if cause == 'shape' else expected.shape, np.nan if cause == 'nan' else 42., np.float32))
-  assert not runner.prepare_side(3 + context.views.maxlen - 1, strips, prepared=(source, pair, job))
+  assert not runner.prepare_side(3 + SOURCE_LAG, strips, prepared=(source, pair, job))
   np.testing.assert_array_equal(context.side_tokens[3], expected)

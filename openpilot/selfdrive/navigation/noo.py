@@ -10,6 +10,9 @@ def output_backend(model):
       return 'unknown'
     inputs = getattr(getattr(client, 'spec', None), 'input_shapes', None)
     jetson = getattr(client, 'jetson', False) is True
+    # The v8 map is carried outside Springbock's stock input shapes.
+    if jetson and getattr(client, 'noo_v8', False) is True:
+      return 'jetsonNative'
   else:
     inputs = getattr(model, 'input_shapes', None)
     jetson = False
@@ -37,4 +40,9 @@ def nav_inputs(tracker, model, sm, speed):
   # Clear the deferred map lease as well as the command tracker and cached image.
   if hasattr(model, 'set_nav_metadata'):
     model.set_nav_metadata(None)
+  # A local K-model uses its own logarithmic command vector. It must
+  # neither light the Jetson badge nor authorize a remote map.
+  internal = getattr(model, 'small', model)
+  if getattr(internal, 'k_navigation', False) and not getattr(model, 'active', False):
+    return tracker.update(internal, sm, speed)
   return tracker.update(None, sm, speed)

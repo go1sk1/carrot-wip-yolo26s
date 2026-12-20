@@ -403,8 +403,12 @@ def test_parallax_join_keeps_motion_separate_from_n16_shared_fields(monkeypatch,
   np.testing.assert_array_equal(observed[1][spec.packed_nelem:], np.zeros(px.MOTION, np.float32))
 
 
-@pytest.mark.parametrize('capability', [None, 'carrot_parallax_v1', 'carrot_parallax_v39', 'carrot_parallax_v402', px.CAPABILITY])
-def test_parallax_daemon_capability_and_jetson_identity(monkeypatch, capability):
+@pytest.mark.parametrize('v8', [False, True])
+@pytest.mark.parametrize('capability', [None, 'carrot_parallax_v1', 'carrot_parallax_v39', 'carrot_parallax_v402',
+                                       'carrot_parallax_v404', px.STANDARD_CAPABILITY, px.NOO_CAPABILITY])
+def test_parallax_daemon_capability_and_jetson_identity(monkeypatch, capability, v8):
+  monkeypatch.setattr(px, 'V8', v8)
+  monkeypatch.setattr(px, 'CAPABILITY', px.NOO_CAPABILITY if v8 else px.STANDARD_CAPABILITY)
   from openpilot.common import big_model_catalog as catalog
   from jetlink import output_projection as C
 
@@ -423,6 +427,7 @@ def test_parallax_daemon_capability_and_jetson_identity(monkeypatch, capability)
     return
   client = link.Client()
   assert client.jetson and not client.project_output and not client.deferred_nav
+  assert client.noo_v8 is v8
   client.close()
 
 
@@ -492,3 +497,47 @@ def test_late_springbock_preserves_pair_or_reports_gap(monkeypatch, profile, mis
   assert a.frame_id == b.frame_id == expected
   assert a.timestamp_eof == ns(50 if expected == 11 else 100)
   assert ahead.pending is None
+
+
+@pytest.mark.parametrize('overlap', [False, True])
+def test_v8_map_only_on_the_current_jetson_session(monkeypatch, overlap):
+  import time
+  from openpilot.common import big_model_catalog as catalog
+  from openpilot.selfdrive.navigation.noo import output_backend
+
+  monkeypatch.setenv('JETLINK_CPU_OVERLAP', str(int(overlap)))
+  monkeypatch.setattr(px, 'V8', True)
+  monkeypatch.setattr(px, 'WIRE', px.PIXELS.stop)
+  monkeypatch.setattr(px, 'CAPABILITY', px.NOO_CAPABILITY)
+  spec = contracts.validate_model_spec(contracts.ModelSpec.from_dict(catalog.model_spec('springbock-noo-v8')))
+  m = joining_model(monkeypatch)
+  m.small.k_navigation = True
+  m.warp, bufs, transforms = fake_warp(monkeypatch, [])
+  m.parser = NS(parse_outputs=lambda _: {})
+  observed = []
+
+  def infer(image, packed, frame, reset, source_sof):
+    observed.append(packed[spec.packed_nelem:].copy())
+    return np.zeros(px.REPLY, np.float32)
+
+  m.connection = NS(future=Future())
+  m.connection.future.set_result(NS(spec=spec, jetson=True, noo_v8=True, image_buffer=lambda: None, infer=infer,
+                                    timings=(0, 0, 0), close=lambda: pytest.fail('unexpected fallback')))
+  m.noo_motion = None
+  m.parallax_input = None
+  assert m.run(bufs, transforms, frame_inputs(), False) == {}
+  assert not observed[0].any() and output_backend(m) == 'jetsonNative'
+  assert not m.overlap_navigation()
+  for frame, ttl in [(2, 10**9), (3, -1)]:
+    m.noo_motion = (frame, frame * 50_000_000, 10., .001)
+    m.set_nav_metadata((73, 1, time.monotonic_ns() + ttl))
+    inputs = frame_inputs()
+    inputs['navigation'][:] = 0
+    inputs['navigation'][10] = 1.
+    m.run(bufs, transforms, inputs, False)
+    assert len(observed) == frame
+    wire = observed[-1]
+    assert bool(wire[px.ROUTE].any()) is (ttl > 0)
+    assert bool(wire[px.PIXELS].any()) is (ttl > 0)
+    assert (m.noo.route is not None) is (ttl > 0)
+    assert ('nav_map' in inputs) is (ttl > 0)

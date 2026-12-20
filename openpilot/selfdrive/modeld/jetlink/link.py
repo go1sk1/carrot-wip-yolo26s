@@ -165,6 +165,9 @@ class Client:
       # Tie navigation permission to this inference socket, never a cached UI label.
       peer = hello.get('peer')
       self.jetson = isinstance(peer, dict) and peer.get('carrot_host') == 'jetson' and peer.get('backend') == 'trt'
+      # The v8 capability was verified above on this exact IPC connection.
+      # Standard Parallax has the same ONNX but no route extension.
+      self.noo_v8 = self.jetson and px.V8 and self.spec.sha256 == px.MODEL_SHA
       self.project_output = (os.getenv('JETLINK_COMPACT_REPLY', '1') != '0' and
                              not os.getenv('SEND_RAW_PRED') and projection.eligible(self.spec) and
                              projection.matches(hello.get(projection.IPC_CAPABILITY)))

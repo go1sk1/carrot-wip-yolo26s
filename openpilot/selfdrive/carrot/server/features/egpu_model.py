@@ -188,7 +188,7 @@ async def api_library(request: web.Request) -> web.Response:
       await asyncio.to_thread(catalog.select_internal, key)
     elif action == 'select':
       from .sidevision_model import select_guarded
-      if key in ('comma-internal', 'scarab', 'springbock') or catalog.local_yolo() or catalog.local_yolo(pending=True):
+      if key in ('comma-internal', 'scarab', 'springbock', 'springbock-noo-v8') or catalog.local_yolo() or catalog.local_yolo(pending=True):
         await select_guarded(request, key)
       elif isinstance(key, str) and key in catalog.available():
         await asyncio.to_thread(catalog.select, key)

@@ -33,6 +33,10 @@ def joined(shapes=NAV, jetson=True):
 @pytest.mark.parametrize('key', sorted(catalog.available()))
 def test_current_catalog(key):
   source = joined(catalog.model_spec(key)['input_shapes'])
+  if key == 'springbock-noo-v8':
+    # The underlying stock graph does not itself imply v8 permission.
+    assert output_backend(source) == 'baseOnly'
+    source.client.noo_v8 = True
   assert output_backend(source) == ('jetsonNative' if catalog.noo(key) else 'baseOnly')
   source.active = False
   assert output_backend(source) == 'baseOnly'

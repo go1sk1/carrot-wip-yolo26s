@@ -24,6 +24,9 @@ def protected_ids():
   protected = {C.effective_id(), C.preferences()['selected']}
   active = C.read_json(C.storage() / 'state.json').get('active') or {}
   protected.update(key for key, entry in C.catalog().items() if entry['egpu']['sha256'] == active.get('sha256'))
+  # Standard and NOO share the base cache and the Parallax engine.
+  if protected.intersection({'springbock', 'springbock-noo-v8'}):
+    protected.update({'springbock', 'springbock-noo-v8'})
   return protected
 
 
@@ -124,6 +127,6 @@ def status():
   selection = sidevision_split.library()
   rows.extend(sidevision_split.local_entries())
   return {**selection, 'read_only': False, 'models': rows, 'internal': C.INTERNAL[internal],
-          'internal_models': C.INTERNAL, 'internal_effective': internal, 'internal_selected': pending,
+          'internal_models': C.INTERNAL, 'internal_noo': ['k-model'], 'internal_effective': internal, 'internal_selected': pending,
           'internal_failed': boot.get('boot') == C.boot_id() and boot.get('internal_failed') is True,
           'jetson_inventory_fresh': host_fresh}
