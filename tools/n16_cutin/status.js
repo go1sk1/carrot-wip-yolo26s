@@ -283,23 +283,27 @@
   clearRoad();
   // One outstanding read with a road-only cursor. Wide decodes, overlays and
   // frame numbers cannot block this loop. Never queue old video for playback.
-  let roadFetch=null, roadCursor='', roadEnabled=false;
+  let roadFetch=null, roadCursor='', roadEnabled=false, roadFailures=0;
   async function readRoad(){
     if(!roadEnabled||document.hidden||roadFetch||!road)return;
     const controller=roadFetch=new AbortController();
-    const timer=setTimeout(()=>controller.abort(),1100), start=performance.now();
+    // A healthy long poll lasts at most 250 ms on the server. Give a
+    // stalled live request one prompt retry, then back off during outages.
+    const live=!road.hidden&&!roadHeld&&roadFailures===0;
+    const timer=setTimeout(()=>controller.abort(),live?320:1100), start=performance.now();
     let retry=0;
     try{
       const reply=await fetch('/api/n16-cutin/road?updates=1&after='+encodeURIComponent(roadCursor),
         {cache:'no-store',headers:{'X-N16-View':'pair'},signal:controller.signal});
       if(!reply.ok)throw Error('road');
-      if(reply.status===204)return;
+      if(reply.status===204){roadFailures=0;return}
       const data=await reply.json();
       if(controller.signal.aborted||!roadEnabled||document.hidden)return;
+      roadFailures=0;
       roadCursor=data.cursor;
       const transfer=Math.max(0,performance.now()-start-data.wait_ms);
       await window.n16RoadVideo(data.frame,data.age_ms+transfer);
-    }catch{retry=180}
+    }catch{retry=++roadFailures===1?20:180}
     finally{
       clearTimeout(timer);
       if(roadFetch===controller)roadFetch=null;

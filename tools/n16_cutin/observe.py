@@ -651,26 +651,27 @@ class ViewBudget:
   def __init__(self):
     self.until = 0.
     self.limited = False
-    self.pair_until = 0.
-    self.pair_session = None
+    self.stream = None
 
-  def pressure(self, packet, now):
+  @staticmethod
+  def live_pair(packet):
     if (packet.get('dual_camera') is True and packet.get('n16_ready') is True
         and packet.get('preview_only') is False and packet.get('road_stream') is True):
-      self.pair_session = packet.get('cutin_link', {}).get('session')
-      self.pair_until = now + .75
+      return packet.get('cutin_link', {}).get('session')
+    return None
+
+  def pressure(self, packet, now):
+    session = self.live_pair(packet)
+    if session:
+      self.stream = session
+      self.until = now + .75
 
   def select(self, detector, packet, model_ms, now):
     viewing = packet.get('road_view') is True or packet.get('view_paused') is True
-    if packet.get('dual_camera') is True:
-      self.until = 0.
-      if model_ms is not None and model_ms >= OPTIONAL_LIMIT_MS:
-        self.pressure(packet, now)
-      if (model_ms is not None and packet.get('n16_ready') is True and packet.get('preview_only') is False
-          and packet.get('road_stream') is True and self.pair_session
-          and packet.get('cutin_link', {}).get('session') == self.pair_session):
-        self.until = self.pair_until
-    elif not viewing:
+    session = self.live_pair(packet) if model_ms is not None else None
+    if self.stream != session:
+      self.stream, self.until = session, 0.
+    if not session and (not viewing or packet.get('dual_camera') is True):
       self.until = 0.
     elif model_ms is None or model_ms >= OPTIONAL_LIMIT_MS:
       self.until = now + .75
