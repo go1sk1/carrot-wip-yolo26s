@@ -172,7 +172,7 @@ class Integration(unittest.TestCase):
 
     def test_hold_reasons_identify_the_path_without_printing_candidate_text(self):
         for path, change, detail in [
-            ('openpilot/cereal/log.capnp', 'extra', 'Unsupported file type'),
+            ('openpilot/cereal/custom.capnp', 'extra', 'Unsupported file type'),
             ('openpilot/test.py', 'value = 3', 'Overlapping replacements'),
             ('openpilot/test.py', 'value = 1\ndef broken(: # UNTRUSTED', 'Invalid or ambiguous content'),
         ]:
@@ -237,6 +237,121 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.g('show', result['tree'] + ':' + path), 'custom\nmid\nnew')
         with self.assertRaises(h.ProtectionError):
             self.check(*self.branches(path, 'old\n', 'custom\n', 'new\n'))
+
+    def merged_text(self, path, base, local, upstream):
+        plan = self.check(*self.branches(path, base, local, upstream))
+        self.assertEqual(plan['auto_merged'], [path])
+        return self.g('show', plan['tree'] + ':' + path)
+
+    def test_launcher_preserves_recovery_without_running_candidate(self):
+        marker = os.path.join(self.repo, 'must-not-exist')
+        code = f'#!/bin/bash\ntouch {marker}\nfunction boot {{\n  :\n}}\nfunction launch {{\n  start\n}}\nlaunch\n'
+        local = code.replace('  start', '  restore_signed\n  start')
+        incoming = code.replace('  :', '  check_device')
+        self.assertEqual(self.merged_text(h.LAUNCH, code, local, incoming), local.replace('  :', '  check_device').strip())
+        self.assertFalse(os.path.exists(marker))
+
+    def test_launcher_rejects_same_function_top_level_and_invalid_syntax(self):
+        base = 'function boot {\n  load\n  start\n}\nfunction run {\n  :\n}\nrun\n'
+        local = base.replace('  start', '  restore\n  start')
+        for change in [base.replace('load', 'stop'), base + 'exit 1\n', base.replace('  :', '  if broken'),
+                       base.replace('  :', '  cat <<EOF\n  EOF'), base.replace('function run', 'function boot')]:
+            with self.subTest(change=change), self.assertRaises(h.ProtectionError):
+                self.check(*self.branches(h.LAUNCH, base, local, change))
+
+    def test_schema_preserves_nested_hybrid_fields_and_reserved_event(self):
+        base = ('struct Model {\n  id @0 :Int32;\n  struct Meta {\n    x @0 :Bool;\n  }\n}\n'
+                'struct Event {\n  union {\n    existing @0 :Text;\n    customReserved19 @1 :Custom.CustomReserved19;\n  }\n}\n')
+        local = base.replace('    x @0 :Bool;', '    x @0 :Bool;\n    noo @1 :Text;')
+
+        def update(text):
+            return text.replace('  struct Meta', '  head @1 :Text;\n  struct Meta').replace(
+                'customReserved19 @1 :Custom.CustomReserved19', 'obdData @1 :Custom.ObdData')
+        self.assertEqual(self.merged_text(h.SCHEMA, base, local, update(base)), update(local).strip())
+
+    def test_schema_rejects_collisions_across_groups_renumbering_and_type_changes(self):
+        base = 'struct Plan {\n  speed @0 :Float32;\n  old :group {\n    gap @1 :Int32;\n  }\n}\n'
+        local = base.replace('  old :group', '  cutin @2 :Bool;\n  old :group')
+        edits = [base.replace('    gap', '    other @2 :Bool;\n    gap'),
+                 base.replace('  speed', '  cutin @2 :Int32;\n  speed'),
+                 base.replace('Float32', 'Text'), base.replace('gap', 'brake'),
+                 base.replace(' @1', ' @2'), base.replace('Int32', 'List(Int32'),
+                 base.replace('gap @1', 'gap @0').replace('speed @0', 'speed @1')]
+        for change in edits:
+            with self.subTest(change=change), self.assertRaises(h.ProtectionError):
+                self.check(*self.branches(h.SCHEMA, base, local, change))
+
+    def test_explicit_imports_for_independent_helpers(self):
+        base = 'from lib import main\n\ndef dispatch(): return main()\n'
+        local = 'from custom import observer\n' + base + '\ndef watch(): return observer()\n'
+        incoming = 'from server import diagnostic as diag\n' + base + '\ndef check(): return diag()\n'
+        merged = self.merged_text('openpilot/features.py', base, local, incoming)
+        self.assertEqual(merged, ('from custom import observer\nfrom server import diagnostic as diag\n'
+                                  + base + '\ndef watch(): return observer()\n\ndef check(): return diag()'))
+
+    def test_explicit_imports_cannot_rebind_existing_or_local_names(self):
+        base = 'from lib import main\ndef dispatch(): return main()\n'
+        local = base + 'def watch(): return helper()\n'
+        for incoming in [base.replace('from lib', 'from other'), 'from server import helper\n' + base,
+                         'import service as watch\n' + base, 'from server import *\n' + base,
+                         'from __future__ import annotations\n' + base]:
+            with self.subTest(incoming=incoming), self.assertRaises(h.ProtectionError):
+                self.check(*self.branches('openpilot/features.py', base, local, incoming))
+
+    def test_independent_web_features_keep_registration_order(self):
+        base = ('from aiohttp import web\nfrom . import (\n  core,\n)\n'
+                'def register_all(app):\n  core.register(app)\n')
+
+        def add(text, name):
+            return text.replace('  core,', f'  {name},\n  core,') + f'  {name}.register(app)\n'
+        local = add(base, 'sidevision')
+        upstream = add(base, 'obd')
+        self.assertEqual(self.merged_text(h.FEATURES, base, local, upstream), add(local, 'obd').strip())
+        for bad in [upstream + '  core.register(app)\n', upstream.replace('  obd,\n', ''),
+                    upstream.replace('  obd,', '  obd as core,'), upstream.replace('obd.register(app)', 'del app')]:
+            with self.subTest(bad=bad), self.assertRaises(h.ProtectionError):
+                self.check(*self.branches(h.FEATURES, base, local, bad))
+
+    def test_process_registry_checks_each_named_constructor(self):
+        base = 'procs = [\n  PythonProcess("modem", "network", always),\n]\n'
+        local = base.replace(']\n', '  CutinObserverProcess("n16cutind", "cutin", enabled),\n]\n')
+        incoming = base.replace('always', 'enabled').replace(']\n', '  NativeProcess("obdd", "obd", enabled),\n]\n')
+        result = self.merged_text(h.PROCESSES, base, local, incoming)
+        self.assertIn('CutinObserverProcess("n16cutind", "cutin", enabled)', result)
+        self.assertIn('PythonProcess("modem", "network", enabled)', result)
+        self.assertIn('NativeProcess("obdd", "obd", enabled)', result)
+        for bad in [incoming.replace('obdd', 'n16cutind'), incoming.replace('"obdd"', 'dynamic()'),
+                    incoming.replace('modem', 'modem2')]:
+            with self.subTest(bad=bad), self.assertRaises(h.ProtectionError):
+                self.check(*self.branches(h.PROCESSES, base, local, bad))
+
+    def test_only_additive_constant_fixture_attributes_can_share_a_function(self):
+        base = '@pytest.fixture\ndef screen():\n  view = Mock()\n  view.ready = True\n  return view\n'
+        local = base.replace('screen()', 'screen(noo)').replace('  view.ready', '  view.badge = noo\n  view.ready')
+        extra = '  view.side = False\n'
+        incoming = base.replace('  return', extra + '  return')
+        path = 'openpilot/ui/tests/test_screen.py'
+        self.assertEqual(self.merged_text(path, base, local, incoming), local.replace('  return', extra + '  return').strip())
+        for bad in [incoming.replace('side', 'badge'), incoming.replace('False', 'call()'),
+                    incoming.replace('True', 'False'), incoming.replace('view.side', 'other.side')]:
+            with self.subTest(bad=bad), self.assertRaises(h.ProtectionError):
+                self.check(*self.branches(path, base, local, bad))
+        with self.assertRaises(h.ProtectionError):
+            self.check(*self.branches('openpilot/ui/screen.py', base, local, incoming))
+
+    def test_host_manifest_cannot_silently_desynchronize_hybrid_tools(self):
+        host, old, model = 'a' * 40, 'b' * 40, 'c' * 64
+        tools = {'tools/n16_cutin/bootstrap.py': f'N16_HOSTS = ("{host}", "{old}")\n',
+                 'tools/jetlink/prepare_springbok.py': f'HOST = "{host}"\nMODEL = "{model}"\n',
+                 'tools/n16_cutin/viewer.py': f'SPRINGBOK_HOST = "{host}"\nSPRINGBOK_SHA = "{model}"\nSPRINGBOK_BUNDLE_SIZE = 42\n'}
+        target = self.commit(tools, self.anchor)
+        manifest = {'source_commit': host, 'model': {'sha256': model}, 'bundle': {'size': 42}}
+        source = self.commit({p: json.dumps(manifest) for p in [h.SPRING_RELEASE, h.N16_RELEASE]}, self.src)
+        self.assertEqual(self.check(source, target)['state'], 'candidate')
+        for path, data in [(h.N16_RELEASE, {'source_commit': 'd' * 40}), (h.SPRING_RELEASE, {'source_commit': old}),
+                           (h.SPRING_RELEASE, {'model': {'sha256': 'd' * 64}}), (h.SPRING_RELEASE, {'bundle': {'size': 43}})]:
+            with self.subTest(path=path, data=data), self.assertRaisesRegex(h.ProtectionError, 'Jetlink release'):
+                self.check(self.commit({path: json.dumps({**manifest, **data})}, self.src), target)
 
     def test_same_head_no_write(self):
         result = self.check(self.src, self.anchor)

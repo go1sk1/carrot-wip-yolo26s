@@ -24,6 +24,12 @@ DESIRE = 'openpilot/selfdrive/controls/lib/desire_helper.py'
 LABELS = 'openpilot/selfdrive/carrot/deceleration_source.py'
 HUD = 'openpilot/selfdrive/ui/onroad/hud_renderer.py'
 MICI = 'openpilot/selfdrive/ui/mici/onroad/hud_renderer.py'
+LAUNCH = 'launch_chffrplus.sh'
+SCHEMA = 'openpilot/cereal/log.capnp'
+FEATURES = 'openpilot/selfdrive/carrot/server/features/__init__.py'
+PROCESSES = 'openpilot/system/manager/process_config.py'
+N16_RELEASE = 'openpilot/selfdrive/modeld/jetlink/host_release.json'
+SPRING_RELEASE = 'openpilot/selfdrive/modeld/model_catalog/springbock-release.json'
 PROTECTED = (REGISTRY, SETTINGS, DESIRE, LABELS, HUD, MICI)
 ATC_MENU = {
     'AtcPreLaneChange': ('ATC_GENERAL',),
@@ -165,18 +171,122 @@ def store_unique(parts, name, value):
     parts[name] = value
 
 
-def python_units(data):
+def feature_units(module):
+    """Treat each feature import and its matching register(app) call as ordered entries."""
+    parts, imports, calls = {}, set(), set()
+    for node in module.body:
+        if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module is None:
+            for alias in node.names:
+                if alias.asname or alias.name in ('*', 'web', 'app', 'register_all'):
+                    raise OverlapError('Unexpected feature import')
+                imports.add(alias.name)
+                store_unique(parts, ('import', alias.name), ast.dump(alias))
+        elif isinstance(node, ast.FunctionDef) and node.name == 'register_all':
+            body, node.body = node.body, []
+            store_unique(parts, (), ast.dump(node))
+            for stmt in body:
+                match stmt:
+                    case ast.Expr(ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr='register'),
+                                           args=[ast.Name(id='app')], keywords=[])):
+                        calls.add(name)
+                        store_unique(parts, ('register', name), ast.dump(stmt))
+                    case _:
+                        raise OverlapError('Unexpected feature registration')
+        elif (isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == 'aiohttp'
+              and len(node.names) == 1 and node.names[0].name == 'web' and not node.names[0].asname):
+            store_unique(parts, ('import', 'web'), ast.dump(node))
+        else:
+            raise OverlapError('Unexpected feature registry structure')
+    if not imports or imports != calls or ('import', 'web') not in parts or () not in parts:
+        raise OverlapError('Unpaired feature import or registration')
+    return parts
+
+
+def process_units(parts, node):
+    """Keep every process constructor, command, predicate and flag together."""
+    if not isinstance(node.value, ast.List) or not node.value.elts:
+        raise OverlapError('Unexpected process list')
+    entries, node.value.elts = node.value.elts, []
+    for item in entries:
+        match item:
+            case ast.Call(func=ast.Name(id=kind), args=[ast.Constant(value=str(name)), *_]) if name and kind in (
+                    'PythonProcess', 'NativeProcess', 'DaemonProcess', 'CutinObserverProcess'):
+                store_unique(parts, ('<process>', name), ('Call', ast.dump(item)))
+            case _:
+                raise OverlapError('Ambiguous process name or constructor')
+
+
+def fixture_extension(name, base, local, upstream, merged):
+    """Only allow new constant mock attributes, leaving the complete local fixture intact."""
+    def fixture(data):
+        for node in ast.parse(data).body:
+            if isinstance(node, ast.FunctionDef) and node.name == name:
+                return node
+
+    original, custom, incoming, result = map(fixture, (base, local, upstream, merged))
+    if not all((original, custom, incoming, result)):
+        return False
+    if not any(isinstance(d, ast.Attribute) and d.attr == 'fixture' and isinstance(d.value, ast.Name)
+               and d.value.id == 'pytest' for d in original.decorator_list):
+        return False
+    # A replacement or a use of an existing attribute cannot be mistaken for an addition.
+    existing = {n.attr for f in (original, custom) for n in ast.walk(f) if isinstance(n, ast.Attribute)}
+
+    def strip(node):
+        kept, additions, bound = [], {}, set()
+        for stmt in node.body:
+            match stmt:
+                case ast.Assign(targets=[ast.Attribute(value=ast.Name(id=obj), attr=attr)], value=ast.Constant()) \
+                        if attr not in existing and not attr.startswith('__'):
+                    if obj not in bound:
+                        raise OverlapError('Unbound fixture object')
+                    store_unique(additions, (obj, attr), ast.dump(stmt))
+                case _:
+                    if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                        bound.add(stmt.targets[0].id)
+                    kept.append(stmt)
+        node.body = kept
+        return additions
+
+    added = strip(incoming)
+    if not added or added != strip(result):
+        return False
+
+    def binding(func, receiver):
+        matches = [n for n in func.body if isinstance(n, ast.Assign) and len(n.targets) == 1
+                   and isinstance(n.targets[0], ast.Name) and n.targets[0].id == receiver]
+        if len(matches) != 1:
+            raise OverlapError('Ambiguous fixture object')
+        return ast.dump(matches[0])
+
+    for obj, _ in added:
+        if binding(original, obj) != binding(custom, obj):
+            return False
+    return ast.dump(original) == ast.dump(incoming) and ast.dump(custom) == ast.dump(result)
+
+
+def python_units(data, path=None):
     """Keep each function intact, including its decorators and nested definitions."""
     # Respect Python's source encoding rules as well as the UTF-8 diff.
     module = ast.parse(data)
     if ast.dump(module) != ast.dump(ast.parse(data.decode('utf-8'))):
         raise OverlapError('Ambiguous Python source encoding')
     compile(module, '<hybrid>', 'exec', dont_inherit=True)  # validate scope rules, never execute
+    if path == FEATURES:
+        return feature_units(module)
     parts = {}
 
     def visit(body, scope):
         other = []
         for node in body:
+            if (not scope and isinstance(node, (ast.Import, ast.ImportFrom))
+                    and getattr(node, 'module', None) != '__future__'
+                    and all(a.name != '*' and (a.asname or '.' not in a.name) for a in node.names)):
+                # Bind explicit imports in the same namespace as functions and constants.
+                for alias in node.names:
+                    source = (getattr(node, 'level', None), getattr(node, 'module', None), ast.dump(alias))
+                    store_unique(parts, (alias.asname or alias.name,), ('Import', source))
+                continue
             if isinstance(node, ast.ClassDef):
                 nested, node.body = node.body, []
                 visit(nested, scope + (node.name,))
@@ -185,10 +295,12 @@ def python_units(data):
                 name = node.name
             elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
                 name = node.targets[0].id
+                if path == PROCESSES and not scope and name == 'procs':
+                    process_units(parts, node)
             elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
                 name = node.target.id
             else:
-                # Imports, control flow and dynamic bindings stay together.
+                # Implicit imports, control flow and dynamic bindings stay together.
                 other.append(ast.dump(node))
                 continue
             store_unique(parts, scope + (name,), (type(node).__name__, ast.dump(node)))
@@ -196,6 +308,106 @@ def python_units(data):
 
     visit(module.body, ())
     return parts
+
+
+def launch_units(data):
+    """Only the flat, column-zero function style of the device launcher is supported."""
+    if b'<<' in data:
+        raise OverlapError('Unsupported shell redirection')
+    parts, context, body = {}, [], []
+    name = None
+    for line in data.split(b'\n'):
+        start = re.fullmatch(rb'function ([a-zA-Z_][a-zA-Z_0-9]*) \{', line)
+        if name is None and start:
+            name = start[1]
+            context.append((name,))
+        elif name is None:
+            context.append(line)
+        elif line == b'}':
+            store_unique(parts, name, tuple(body))
+            name, body = None, []
+        elif line and not line.startswith((b' ', b'\t')):
+            raise OverlapError('Ambiguous shell function boundary')
+        else:
+            body.append(line)
+    if name or not parts:
+        raise OverlapError('Invalid launcher structure')
+    # No startup files, environment hooks or candidate execution. Do not log diagnostics.
+    try:
+        check = subprocess.run(['/bin/bash', '--noprofile', '--norc', '-n'], input=data,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               env={'LC_ALL': 'C'}, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        raise OverlapError('Shell syntax check unavailable') from None
+    if check.returncode:
+        raise OverlapError('Invalid shell syntax')
+    parts[b''] = tuple(context)
+    return parts
+
+
+def schema_units(data):
+    """Read the restricted log.capnp dialect. Unions and groups share their struct's ordinals."""
+    parts, preamble, stack, names, ordinals, ids = {}, [], [], set(), {}, set()
+    ident = r'[a-zA-Z][a-zA-Z0-9_]*'
+    header = re.compile(rf'(enum|struct) ({ident})(\(Key, Value\))?(?: @(0x[0-9a-f]{{16}}))? *\{{')
+    group = re.compile(rf'(?:({ident}) *:(?:group|union)|union) *\{{')
+    qualified = rf'{ident}(?:\.{ident})*'
+    wire_type = rf'(?:{qualified}|List\({qualified}\)|List\(List\({qualified}\)\)|Map\(Text, (?:Text|Data)\))'
+    field = re.compile(r'([a-z][a-zA-Z0-9_]*) *@(0|[1-9][0-9]{0,4})'
+                       rf'(?: *: *({wire_type}(?: *= *(?:-?[0-9]+|true|false))?))? *;')
+    for raw in data.decode().split('\n'):
+        line = raw.partition('#')[0].strip()
+        if not line:
+            continue
+        scope, owner, kind = stack[-1] if stack else ((), (), None)
+        if line == '}' and stack:
+            stack.pop()
+        elif match := header.fullmatch(line):
+            if match[4]:
+                if match[4] in ids:
+                    raise OverlapError('Duplicate schema ID')
+                ids.add(match[4])
+            key = scope + (match[2],)
+            store_unique(parts, key, line)
+            ordinals[key] = set()
+            stack.append((key, key, match[1]))
+        elif kind == 'struct' and (match := group.fullmatch(line)):
+            key = scope + (match[1] or '<union>',)
+            if (scope, key[-1]) in names:
+                raise OverlapError('Ambiguous schema group name')
+            names.add((scope, key[-1]))
+            store_unique(parts, key, line)
+            stack.append((key, owner, kind))
+        elif stack and (match := field.fullmatch(line)):
+            name, number, typ = match[1], int(match[2]), match[3]
+            if (kind == 'struct') != bool(typ) or number > 65535:
+                raise OverlapError('Invalid schema field')
+            name_key = (scope[:-1] if scope[-1] == '<union>' else scope, name)
+            if name_key in names or number in ordinals[owner]:
+                raise OverlapError('Duplicate schema field name or ordinal')
+            names.add(name_key)
+            ordinals[owner].add(number)
+            parts[owner + (number,)] = (scope, name, typ)
+        elif not stack and not parts and line.endswith(';'):
+            preamble.append(line)
+        else:
+            raise OverlapError('Unsupported schema syntax')
+        if len(stack) > 32:
+            raise OverlapError('Excessive nesting in schema')
+    if stack or not parts or any(numbers != set(range(len(numbers))) for numbers in ordinals.values()):
+        raise OverlapError('Incomplete schema or missing ordinal')
+    parts[()] = tuple(preamble)
+    return parts
+
+
+def check_schema_change(key, old, new):
+    # A new field can claim an explicitly reserved Event slot, never an active wire ID.
+    if key[:-1] == ('Event',) and isinstance(key[-1], int):
+        slot = re.fullmatch(r'customReserved([0-9]+)', old[1])
+        if (slot and old[2] == 'Custom.CustomReserved' + slot[1] and old[0] == new[0] == ('Event', '<union>')
+                and new[1] != old[1] and re.fullmatch(r'Custom\.[A-Z][a-zA-Z0-9]*', new[2])):
+            return
+    raise OverlapError('Upstream changed a schema declaration or active field')
 
 
 def strict_object(pairs):
@@ -231,17 +443,33 @@ def registry_units(data):
     return rows
 
 
-def verify_units(reader, base, local, upstream, merged):
-    original, custom, incoming, result = map(reader, (base, local, upstream, merged))
+def verify_units(reader, base, local, upstream, merged, path=''):
+    data = (base, local, upstream, merged)
+    if reader is python_units:
+        original, custom, incoming, result = (reader(d, path) for d in data)
+    else:
+        original, custom, incoming, result = map(reader, data)
     if original.keys() - incoming.keys():
         raise OverlapError('Upstream removed or renamed a definition')
     expected = dict(custom)
+    local_names = None
     for key, value in incoming.items():
         if original.get(key) == value:
             continue
         if not key or (reader is python_units and key[-1] == '' and key in original):
             raise OverlapError('Unexpected change outside named definitions')
-        if reader is python_units:
+        if reader is schema_units and key in original:
+            check_schema_change(key, original[key], value)
+        if reader is python_units and path != FEATURES:
+            if value[0] == 'Import':
+                if local_names is None:
+                    nodes = list(ast.walk(ast.parse(local)))
+                    if any(isinstance(n, ast.alias) and n.name == '*' for n in nodes):
+                        raise OverlapError('Ambiguous wildcard import')
+                    local_names = {n.id for n in nodes if isinstance(n, ast.Name)}
+                    local_names.update(n.asname or n.name.split('.')[0] for n in nodes if isinstance(n, ast.alias))
+                if key in original or (key not in custom and key[0] in local_names):
+                    raise OverlapError('Import changed or shadows a local name')
             if key in original and (value[0] == 'ClassDef' or value[0] != original[key][0]):
                 raise OverlapError('Changed class header or definition type')
             for depth in range(1, len(key)):
@@ -249,6 +477,10 @@ def verify_units(reader, base, local, upstream, merged):
                 if parent in original and original[parent] != custom.get(parent):
                     raise OverlapError('Changed enclosing class')
         if custom.get(key) not in (original.get(key), value):
+            if (reader is python_units and len(key) == 1 and value[0] == 'FunctionDef' and
+                    Path(path).name.startswith('test_') and fixture_extension(key[0], *data)):
+                expected[key] = result[key]
+                continue
             raise OverlapError('Both sides changed the same definition')
         expected[key] = value
     if result != expected:
@@ -292,7 +524,11 @@ def resolve_overlap(repo, path, ours, theirs):
     name = path.decode()
     if len(path) > 240 or not re.fullmatch(r'[a-zA-Z0-9_./-]+', name):
         raise OverlapError('Unusual path')
-    if name == REGISTRY:
+    if name == LAUNCH:
+        reader = launch_units
+    elif name == SCHEMA:
+        reader = schema_units
+    elif name == REGISTRY:
         reader = registry_units
     elif name == SETTINGS:
         reader = settings_units
@@ -328,7 +564,7 @@ def resolve_overlap(repo, path, ours, theirs):
     if len(merged) > 1024 * 1024 or re.search(rb'^(<<<<<<<|=======|>>>>>>>)(?: |$)', merged, re.M):
         raise OverlapError('Invalid merge output')
     if reader:
-        verify_units(reader, *data, merged)
+        verify_units(reader, *data, merged, name)
     sha = oid(git(repo, 'hash-object', '-w', '--stdin', data=merged))
     return b' '.join((before, mode, base, sha.encode(), action))
 
@@ -362,6 +598,51 @@ def merge_checked(repo, base, target, source, expected, resolved):
     if changes(repo, base, result) != expected:
         raise ProtectionError('Git merge differs from the independently verified edits or file modes')
     return result
+
+
+def verify_host_pins(repo, changed, result):
+    """A release can invalidate hybrid-only installers without a single overlapping path."""
+    def read(path):
+        info = git(repo, 'ls-tree', '-z', result, '--', path)
+        if not info.startswith(b'100644 blob '):
+            raise ProtectionError('Jetlink release: missing or non-regular file ' + path)
+        sha = oid(info.split(b'\t', 1)[0].split()[-1])
+        if int(git(repo, 'cat-file', '-s', sha)) > 1024 * 1024:
+            raise ProtectionError('Jetlink release: oversized file ' + path)
+        return git(repo, 'cat-file', 'blob', sha)
+
+    def pins(path, *keys):
+        values = {}
+        for node in ast.parse(read(path)).body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                name = node.targets[0].id
+                if name in keys:
+                    store_unique(values, name, ast.literal_eval(node.value))
+        return tuple(values[name] for name in keys)
+
+    for path in (N16_RELEASE, SPRING_RELEASE):
+        if path.encode() not in changed:
+            continue
+        try:
+            manifest = json.loads(read(path), object_pairs_hook=strict_object)
+            host = manifest['source_commit']
+            if not re.fullmatch('[a-f0-9]{40}', host):
+                raise ValueError
+            if path == N16_RELEASE:
+                hosts, = pins('tools/n16_cutin/bootstrap.py', 'N16_HOSTS')
+                if isinstance(hosts, tuple) and host in hosts:
+                    continue
+            else:
+                model, size = manifest['model']['sha256'], manifest['bundle']['size']
+                prepare = pins('tools/jetlink/prepare_springbok.py', 'HOST', 'MODEL')
+                viewer = pins('tools/n16_cutin/viewer.py', 'SPRINGBOK_HOST', 'SPRINGBOK_SHA', 'SPRINGBOK_BUNDLE_SIZE')
+                if prepare == (host, model) and viewer == (host, model, size):
+                    continue
+        except ProtectionError:
+            raise
+        except (ValueError, SyntaxError, KeyError, TypeError, RecursionError):
+            pass  # A parser error may contain untrusted input.
+        raise ProtectionError('Jetlink release: review host compatibility and hybrid pins for ' + path)
 
 
 def plan(repo, source, target, base_sha=BASE, reset_sha=RESET):
@@ -411,6 +692,7 @@ def plan(repo, source, target, base_sha=BASE, reset_sha=RESET):
     else:
         result = merge_checked(repo, base, target, source, {**theirs, **ours, **resolved}, resolved)
     protect(repo, result)
+    verify_host_pins(repo, theirs, result)
     report = {'state': 'candidate', 'source': source, 'target': target, 'tree': result}
     if resolved:
         report['auto_merged'] = [path.decode() for path in resolved]
