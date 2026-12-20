@@ -47,6 +47,7 @@ class ManagementTest(unittest.TestCase):
     for manifest in (parallax, noo):
       self.assertIn(manifest['source_commit'], observe.HOSTS[wire.PARALLAX])
       self.assertNotIn(manifest['source_commit'], observe.HOSTS[wire.N16])
+    self.assertIn(observe.PARALLAX_OPTIMIZED_HOST, observe.HOSTS[wire.PARALLAX])
     self.assertTrue(set(observe.PARALLAX_404_HOSTS) <= set(observe.HOSTS[wire.PARALLAX]))
 
   def test_observer_host_matches_actual_model_boot_and_thermal_limits(self):
