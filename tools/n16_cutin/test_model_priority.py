@@ -256,6 +256,37 @@ class PriorityTest(unittest.TestCase):
     self.assertEqual(worker.reason, 'n16_priority')
     self.assertIsNone(worker.pool)
 
+  def test_lane_projection_does_not_discard_verified_model_timing(self):
+    self.guard.check(events(4), 'usb')
+    self.guard.held('lane_unavailable', checked=True)
+    self.guard.check(events(5), 'usb')
+    self.guard.held('lane_unavailable', checked=False)
+    self.resume(6)
+    self.guard.held('camera_stale', checked=True)
+    self.resume(9)
+    self.guard.held('lane_unavailable', checked=True)
+    with self.assertRaisesRegex(Hold, 'n16_gap'):
+      self.guard.check(events(13), 'usb')
+    self.resume(14)
+    with self.assertRaisesRegex(Hold, 'n16_timing'):
+      self.guard.check(events(17, 50), 'usb')
+    self.resume(18)
+
+  def test_live_pair_pressure_is_bounded_and_session_local(self):
+    b = observe.ViewBudget()
+    d = NS(wide=object())
+    packet = dict(dual_camera=True, road_stream=True, preview_only=False, n16_ready=True, cutin_link=dict(session='a'))
+    self.assertIs(b.select(d, packet, 39., 1.), d)
+    self.assertIsNot(b.select(d, packet, 45., 2.), d)
+    self.assertIsNot(b.select(d, packet, 39., 2.74), d)
+    self.assertIs(b.select(d, packet, 39., 2.75), d)
+    b.pressure(packet, 3.)
+    self.assertIsNot(b.select(d, packet, 39., 3.25), d)
+    self.assertIs(b.select(d, dict(packet, cutin_link=dict(session='b')), 39., 3.3), d)
+    self.assertIs(b.select(d, dict(packet, preview_only=True), None, 3.35), d)
+    self.assertIs(b.select(d, dict(packet, n16_ready=False), 39., 3.4), d)
+    self.assertIs(b.select(d, packet, 39., 3.75), d)
+
   def test_recovery_checks_live_model_before_optional_gpu_work(self):
     with tempfile.TemporaryDirectory() as folder:
       path = Path(folder) / 'input.packet'

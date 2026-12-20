@@ -72,6 +72,39 @@ class TestRoadStream(unittest.TestCase):
       atomic(self.root/'link.json', dumps(dict(updated=time.monotonic(), connected=True, session='new', road_stream=True)))
       self.assertIsNone(feed.next_frame(''))
 
+  def test_late_result_has_one_separate_delivery_for_the_same_picture(self):
+    from . import viewer
+    feed = viewer.RoadFeed()
+    self.tx.road_source.latest_road = self.image(30)
+    self.rx.exchange()
+    with patch.object(viewer, 'RUNTIME', self.root):
+      first = feed.next_frame('', updates=True)
+      cursor = first['cursor']
+      self.assertIsNone(first['frame']['road_display'])
+      self.assertIsNone(feed.next_frame(cursor, updates=True))
+      image = first['frame']['road_video']
+      road = dict(frame=30, capture_ns=image['capture_ns'], received=time.monotonic(), session=self.rx.session,
+                  independent=True, detections=[dict(box=[.1,.2,.4,.5], confidence=.9, kind=2)])
+      for change in [dict(frame=29, capture_ns=image['capture_ns']-50_000_000), dict(capture_ns=image['capture_ns']-1),
+                     dict(session='other'), dict(received=time.monotonic()-.26)]:
+        atomic(self.root/'status.json', dumps(dict(road_display=dict(road, **change))))
+        self.assertIsNone(feed.next_frame(cursor, updates=True))
+      atomic(self.root/'status.json', dumps(dict(road_display=road)))
+      self.assertIsNone(feed.next_frame(cursor))  # Old clients expect an image.
+      late = feed.next_frame(cursor, updates=True)
+      self.assertTrue(late['frame']['marks_only'])
+      self.assertNotIn('road_video', late['frame'])
+      self.assertEqual(late['frame']['capture_ns'], image['capture_ns'])
+      self.assertEqual(late['frame']['road_display']['frame'], 30)
+      self.assertGreaterEqual(late['age_ms'], first['age_ms'])
+      self.assertIsNone(feed.next_frame(late['cursor'], updates=True))
+      self.now += 50_000_000
+      self.tx.road_source.latest_road = self.image(31)
+      self.rx.exchange()
+      newer = feed.next_frame(cursor, updates=True)
+      self.assertEqual(newer['frame']['road_video']['frame'], 31)
+      self.assertFalse((self.root/'outbound.json').exists())
+
   def test_no_view_no_wide_road_input_cannot_create_a_pair(self):
     from .transport import HEADER
     self.tx.road_source.latest_road = self.image(90)

@@ -82,6 +82,15 @@ class ModelPriority:
     self.last = None
     self.streak = 0
 
+  def held(self, state, *, checked):
+    # A failed projection after a complete, healthy timing check does
+    # not imply a skipped N16 frame. A missing model array during the
+    # check itself must still restart the streak.
+    if state == 'lane_unavailable' and checked:
+      return
+    if state not in ('repeated_frame', 'cooldown', 'n16_recovery', 'n16_gap'):
+      self.reset()
+
   def check(self, events, session):
     try:
       _, model = driving_health(events.get)
@@ -638,19 +647,30 @@ def finish_frame(dual, job, sample, result, session, outbound=None):
 
 
 class ViewBudget:
-  """Keep the existing small engine briefly after a slow model frame.
-
-  Only the additional two-pane display uses this cooldown. The JPEG on
-  screen is always the original wide image. Never alter a driving sample,
-  the user's dual-camera mode or the engine when the viewer is closed.
-  """
+  """Reduce wide YOLO work after a slow N16 frame. Keep the camera FOV."""
   def __init__(self):
     self.until = 0.
     self.limited = False
+    self.pair_until = 0.
+    self.pair_session = None
+
+  def pressure(self, packet, now):
+    if (packet.get('dual_camera') is True and packet.get('n16_ready') is True
+        and packet.get('preview_only') is False and packet.get('road_stream') is True):
+      self.pair_session = packet.get('cutin_link', {}).get('session')
+      self.pair_until = now + .75
 
   def select(self, detector, packet, model_ms, now):
     viewing = packet.get('road_view') is True or packet.get('view_paused') is True
-    if not viewing or packet.get('dual_camera') is True:
+    if packet.get('dual_camera') is True:
+      self.until = 0.
+      if model_ms is not None and model_ms >= OPTIONAL_LIMIT_MS:
+        self.pressure(packet, now)
+      if (model_ms is not None and packet.get('n16_ready') is True and packet.get('preview_only') is False
+          and packet.get('road_stream') is True and self.pair_session
+          and packet.get('cutin_link', {}).get('session') == self.pair_session):
+        self.until = self.pair_until
+    elif not viewing:
       self.until = 0.
     elif model_ms is None or model_ms >= OPTIONAL_LIMIT_MS:
       self.until = now + .75
@@ -728,6 +748,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
     while True:
       try:
         events = None
+        timing_checked = False
         road_stream = None
         start = time.monotonic()
         if input_path:
@@ -797,6 +818,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           raise Hold('n16_not_ready')
         events = Events(schema, data)
         priority.check(events, link.get('session'))
+        timing_checked = True
         sample = ready(samples, received, data, start, events=events)
         next_allowed = inference_slot(next_allowed, start, sample, input_path, last_file)
         job = dual.begin(data, received, sample, events) if camera == 'wide' else None
@@ -831,8 +853,9 @@ def observe(path, camera, input_path=None, startup_before_host=False):
             unavailable['hold'] = state
             unavailable['frame'] = priority.last[1] if priority.last is not None else None
           atomic(STATUS.parent / 'outbound.json', dumps(unavailable))
-        if state not in ('repeated_frame', 'cooldown', 'n16_recovery', 'n16_gap'):
-          priority.reset()
+        priority.held(state, checked=timing_checked)
+        if state == 'n16_timing' and events is not None:
+          budget.pressure(data, time.monotonic())
         if state not in ('repeated_frame', 'cooldown'):
           pipeline.clear()
           dual.clear()

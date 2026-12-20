@@ -71,6 +71,42 @@ test('road detections and short predictions share the wide dash style and expire
   assert.deepEqual(errors,[]);
 });
 
+test('late recognition draws on its exact exposure once without extending either timer', async t => {
+  const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  t.after(() => browser.close());
+  const page = await browser.newPage({offline:true});
+  await page.setContent('<button id="trackArm"></button><button id="trackStop"></button><input id="trackAutomatic">'+
+    '<canvas id="roadCanvas" hidden></canvas><canvas id="roadOverlay" hidden></canvas><span id="overlayAge"></span>');
+  await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+  await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await page.evaluate(()=>{window.fetch=()=>new Promise(()=>{});});
+  await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
+  await page.evaluate(async ()=>{
+    const c=document.createElement('canvas');c.width=384;c.height=240;
+    const jpeg=c.toDataURL('image/jpeg').split(',')[1];
+    await window.n16RoadVideo({session:'a',source_frame_id:5,road_video:{frame:5,capture_ns:123,jpeg}},0);
+  });
+  const deliver=(change={},age=35)=>page.evaluate(async ({change,age})=>{
+    await window.n16RoadVideo({session:'a',source_frame_id:5,marks_only:true,capture_ns:123,
+      road_display:{mode:'vehicles',frame:5,age_ms:0,tracked:true,
+        detections:[{box:[60,80,160,154],label:'승용차',confidence:.91}]},...change},age);
+    return !roadOverlay.hidden && roadOverlay.getContext('2d').getImageData(86,80,1,1).data[3]>180;
+  },{change,age});
+  await page.clock.runFor(35);
+  for(const change of [{capture_ns:122},{session:'b'},{source_frame_id:4},{source_frame_id:6}]){
+    assert.equal(await deliver(change),false);
+  }
+  assert.equal(await deliver({},241),false);
+  assert.equal(await deliver(),true);
+  await page.clock.runFor(160);
+  assert.equal(await deliver({},195),true);
+  await page.clock.runFor(46);
+  assert.equal(await page.evaluate(()=>roadOverlay.hidden),true);
+  await page.clock.runFor(110);
+  assert.equal(await deliver(),false);
+  assert.match(await page.textContent('#overlayAge'),/멈춤/);
+});
+
 test('a gap can hold the last road image, never stale marks or another session', async t => {
   const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
   t.after(() => browser.close());
