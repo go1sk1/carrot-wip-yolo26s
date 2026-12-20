@@ -44,7 +44,7 @@
 
 젯슨뷰어에서는 현재 Orin용 엔진과 호스트 패키지가 준비된 경우에 Springbok을 선택할 수 있습니다. 카탈로그의 ID는 `springbock`입니다. Parallax는 Springbock의 기존 설정을 따릅니다. 모델이 바뀌거나 예비 모델로 전환되면 이전 감지 결과를 폐기합니다. 지원 대상 외의 모델이나 호스트 버전이 확인되면 감속 판단에 쓰지 않습니다.
 
-**Parallax V4.1.0**은 Springbock이 추출하는 영상 특징을 사용합니다. N16 Nav를 선택하면 Parallax 설정을 켜 둬도 N16과 YOLO가 동작합니다. Parallax와 YOLO를 함께 사용하려면 Springbock 또는 Springbock NOO v8을 선택한 뒤 콤마의 Carrot Cruise 모드를 설정하고 시동과 주행보조를 끈 상태에서 두 기기를 함께 재부팅하세요. Springbock에서 Parallax를 꺼도 YOLO는 계속 사용할 수 있습니다.
+**Parallax V4.1.3**은 Springbock이 추출하는 영상 특징을 사용합니다. N16 Nav를 선택하면 Parallax 설정을 켜 둬도 N16과 YOLO가 동작합니다. Parallax와 YOLO를 함께 사용하려면 Springbock 또는 Springbock NOO v8을 선택한 뒤 콤마의 Carrot Cruise 모드를 설정하고 시동과 주행보조를 끈 상태에서 두 기기를 함께 재부팅하세요. Springbock에서 Parallax를 꺼도 YOLO는 계속 사용할 수 있습니다.
 
 유효한 끼어들기 측정값은 콤마의 종방향 계획에서 가속도 상한만 낮춥니다. Parallax도 감속을 요청하면 두 목표 중 작은 값을 사용하며 어느 쪽의 정지 요청도 취소하지 않습니다. 실제 제동은 차량 제어기의 제한을 따릅니다.
 
@@ -273,7 +273,15 @@ python -m tools.jetlink.prepare_springbok --onnx big_driving_supercombo.onnx --b
 
 같은 장치의 기존 TensorRT 타이밍 캐시는 선택적으로 `--timing-cache`로 넘길 수 있다. 변환기는 입력 해시와 출력 계약, 서명된 호스트의 실행 검사를 확인한다. 모델 선택이나 부팅 상태를 쓰지 않는다. 실제 기기에서는 기존 서명 검증 및 부팅 검사를 유지한다.
 
+## Parallax V4.1.3 호스트 호환성
+
+일반 Springbock과 NOO v8은 같은 ONNX를 사용하지만 각각 다른 서명 호스트와 USB 연결 확인이 필요합니다. V4.1.3에서 경적 예측 6개가 응답 끝에 추가됐습니다. 이 값은 화면에만 표시하며 경적이나 차량 제어를 작동시키지 않습니다.
+
+기존 V4.0.4와 V4.1.0 병렬 등록은 V4.1.3과 호환되지 않습니다. 일반 Springbock에서 Parallax를 사용하면 다음 부팅에 서명된 V4.1.3 호스트를 선택합니다. NOO v8은 전용 서명 호스트를 선택합니다. 기존 등록 파일은 유지됩니다. 병렬 최적화는 일치하는 V4.1.3 호스트와 감지기가 준비되고 별도 등록까지 검증된 경우에만 사용할 수 있습니다. 이전 패키지의 프로필만 바꿔서 사용하지 마세요.
+
 ## Paired Parallax V4.1.0 host
+
+아래 절차는 해당 버전으로 고정한 기기 전용입니다.
 
 The optional parallel host for V4.1.0 is built at `daf7a4b2923159752460642ae5e5684546e6995c`.
 Only a stopped pair with the matching `parallax-v410-bsd-parallel-fp16-01` registration

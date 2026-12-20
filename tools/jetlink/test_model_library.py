@@ -107,7 +107,7 @@ def test_official_inputs_and_retired_legacy_alias():
   for key in C.catalog():
     spec = ModelSpec.from_dict(C.model_spec(key))
     assert validate_model_spec(spec) is spec
-    names = {'springbock-noo-v8': 'Springbock + Parallax V4.1.0', 'n16': 'N16 Nav (96244b1f)', 'springbock': 'Springbock (96459b27)',
+    names = {'springbock-noo-v8': 'Springbock + Parallax V4.1.3', 'n16': 'N16 Nav (96244b1f)', 'springbock': 'Springbock (96459b27)',
              'light-speed-2': 'Light speed 2 (ea2f516f)', 'light-speed': 'Light speed (f22b8b34)',
              'flip-flop': 'Flip Flop (1365126a)', 'md-v3': 'Flip Flop (1365126a)'}
     assert model_name(spec) == names[key]
@@ -348,7 +348,7 @@ def test_parallax_signed_boot_selection(store, monkeypatch, mode, legacy_v4):
   assert pin == C.read_json(C.DIRECTORY / expected)
   if mode in (1, 2, 3):
     from openpilot.selfdrive.modeld.jetlink.contracts import model_name
-    assert model_name(SimpleNamespace(sha256=pin['model']['sha256'])).endswith('V4.1.0')
+    assert model_name(SimpleNamespace(sha256=pin['model']['sha256'])).endswith('V4.1.3')
   monkeypatch.setattr(C, 'boot_id', lambda: 'next')
   C.freeze_boot()
   assert C.parallax_profile() == (C.signed_parallax() if setting[0] == 2 else None)
@@ -445,10 +445,11 @@ def test_v8_map_exact_usb_roundtrip():
       px.expand_noo(bad, spec)
 
 
-def test_v404_profile_cannot_shadow_new_signed_hosts(store, monkeypatch):
+@pytest.mark.parametrize('old_profile', ['parallax-v404-parallel-fp16-01', 'parallax-v410-bsd-parallel-fp16-01'])
+def test_previous_profile_cannot_shadow_new_signed_hosts(store, monkeypatch, old_profile):
   monkeypatch.setattr(C, 'parallax_requested', lambda: True)
   pin = C.read_json(C.DIRECTORY / 'parallax-optimized.json')
-  C.atomic_json(store / 'parallax-optimized.json', dict(pin, profile='parallax-v404-parallel-fp16-01'))
+  C.atomic_json(store / 'parallax-optimized.json', dict(pin, profile=old_profile))
   C.select('springbock')
   C.freeze_boot()
   assert C.parallax_profile() == C.signed_parallax()

@@ -48,6 +48,8 @@ class ManagementTest(unittest.TestCase):
       self.assertIn(manifest['source_commit'], observe.HOSTS[wire.PARALLAX])
       self.assertNotIn(manifest['source_commit'], observe.HOSTS[wire.N16])
     self.assertIn(observe.PARALLAX_OPTIMIZED_HOST, observe.HOSTS[wire.PARALLAX])
+    self.assertTrue(set(observe.PARALLAX_410_HOSTS) <= set(observe.HOSTS[wire.PARALLAX]))
+    self.assertFalse(set(observe.PARALLAX_410_HOSTS) & {observe.PARALLAX_HOST, observe.NOO_V8_HOST})
     self.assertTrue(set(observe.PARALLAX_404_HOSTS) <= set(observe.HOSTS[wire.PARALLAX]))
 
   def test_observer_host_matches_actual_model_boot_and_thermal_limits(self):

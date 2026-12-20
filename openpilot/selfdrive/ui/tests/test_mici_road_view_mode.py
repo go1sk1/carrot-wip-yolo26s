@@ -32,12 +32,12 @@ def screen(noo, cutin):
   cls.bases = [ast.Name(id="CameraBase", ctx=ast.Load())]
   cls.body = [node for node in cls.body if isinstance(node, ast.FunctionDef)
               and node.name in ("_road_view_mode", "_render", "set_cluster_hud_connected")]
-  state = SimpleNamespace(started=True, show_model_view=0, show_brightness_ratio=1.0, started_time=100.0, sm={})
+  state = SimpleNamespace(started=True, parallax_horn=False, show_model_view=0, show_brightness_ratio=1.0, started_time=100.0, sm={})
   rl = Mock()
   rl.Rectangle.side_effect = lambda x, y, width, height: SimpleNamespace(x=x, y=y, width=width, height=height)
   namespace = {
     "CameraBase": CameraBase, "ui_state": state, "rl": rl, "SIDE_PANEL_WIDTH": 80,
-    "noo_badge": noo, "cutin_badge": cutin,
+    "noo_badge": noo, "cutin_badge": cutin, "draw_horn": Mock(),
     "time": SimpleNamespace(monotonic=lambda: 100.0),
     "gui_app": SimpleNamespace(is_recording=lambda: False), "messaging": Mock(),
     "native_draw": SimpleNamespace(active=lambda: False),
@@ -55,6 +55,7 @@ def screen(noo, cutin):
   view._fade_texture = object()
   view._plot_mode = 0
   view._side_shown = False
+  view.draw_horn = namespace["draw_horn"]
   view._alert_renderer.will_render.return_value = (None, False)
   view._render_diagnostics = Mock()
   view._render_diagnostics.values = {}
@@ -104,6 +105,7 @@ def test_render_combinations_preserve_alerts_and_cluster_preference(screen, noo,
   view.set_cluster_hud_connected(connected, show_camera)
   suppressed = connected and not show_camera
   view._render(None)
+  view.draw_horn.assert_not_called()
   assert view.camera.call_count == int(camera and not suppressed)
   assert view._model_renderer.render.call_count == int(model and not suppressed)
   assert rl.draw_rectangle_rec.call_count == int(suppressed or not camera)
@@ -119,3 +121,21 @@ def test_render_combinations_preserve_alerts_and_cluster_preference(screen, noo,
   noo.draw_c4_frame.assert_called_once_with(view.rect, view._hud_renderer.noo_status)
   cutin.current.assert_called_once_with(state, alert=False)
   cutin.draw.assert_called_once_with(view._content_rect, cutin.current.return_value, compact=True)
+
+
+@pytest.mark.parametrize("mode", range(4))
+@pytest.mark.parametrize("suppressed,alert", ((False, False), (True, False), (False, True)))
+def test_horn_predictor_respects_camera_alerts_and_badges(screen, noo, cutin, mode, suppressed, alert):
+  view, state, _ = screen
+  state.parallax_horn = True
+  state.show_model_view = mode
+  view.set_cluster_hud_connected(suppressed, False)
+  view._alert_renderer.will_render.return_value = (Mock() if alert else None, True)
+  view._render(None)
+  if mode in (0, 1) and not (suppressed or alert):
+    view.draw_horn.assert_called_once_with(state, view._content_rect, compact=True)
+  else:
+    view.draw_horn.assert_not_called()
+  cutin.current.assert_called_once_with(state, alert=alert)
+  noo.status.assert_called_once_with(state, alert=alert)
+  noo.draw_c4_frame.assert_called_once_with(view.rect, noo.status.return_value)
