@@ -1,0 +1,16 @@
+{
+  "source_commit": "bc1c018a1b5c731ea5097f190d8f7b0e982134d7",
+  "bundle": {
+    "sha256": "0efe393372b96392682ececec5fe60d1d4fe35d2b1919b1a1b0fa1fa67b9e34a",
+    "size": 70288865
+  },
+  "selection": {
+    "format": 1,
+    "delivery": "local",
+    "profile": "parallax-v404-parallel-fp16-01",
+    "model": {
+      "sha256": "74830595ed4276e9b897b3a38bb214f93fa58e684e1d1ccd3ee47241813e8be9",
+      "size": 766236295
+    }
+  }
+}
