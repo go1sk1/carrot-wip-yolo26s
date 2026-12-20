@@ -54,7 +54,7 @@ class OptionTest(unittest.TestCase):
       def publish(packet, *args):
         packets.append((packet, relay.road_source is camera))
       with (patch.dict(sys.modules, modules), patch.object(hud, 'CameraPublisher', return_value=camera),
-            patch.object(comma, 'source_clock_ns', return_value=50), patch.object(comma, 'n16_active', return_value=True),
+            patch.object(comma, 'source_clock_ns', return_value=50), patch.object(comma, 'active_model', return_value=comma.N16),
             patch.object(comma, 'performance'), patch.object(comma, 'application_value'),
             patch.object(relay, 'publish', side_effect=publish), patch('tools.n16_cutin.checkpoint.pinned', return_value=None)):
         comma.capture_loop(relay, NS(is_set=lambda:len(packets)>=6))

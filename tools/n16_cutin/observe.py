@@ -12,36 +12,50 @@ from pathlib import Path
 import subprocess
 import time
 
-from .build_engine import N16
+from .bootstrap import N16_HOSTS, verified_boot
+from .viewer import SPRINGBOK_HOST
 from .display_tracks import DisplayTracker
 from .dual import DualCamera
 from .pipeline import Pipeline, decode_jpeg, filter_hood
 from .snapshot import Events, Hold, Input, MAX_INPUT, OPTIONAL_LIMIT_MS, SD_SIZE, WIDE_SIZE, camera_size, driving_health, ego_changing, read_packet
-from .wire import HOLD_REASONS, SCHEMA, N16 as MODEL, atomic, dumps
+from .wire import HOLD_REASONS, SCHEMA, N16, SPRINGBOCK, PARALLAX, atomic, dumps, host_model, supported
 
 JETLINK = Path('/opt/carrot-jetlink')
 HEALTH = Path('/dev/shm/carrot-jetlink-health.json')
 STATUS = Path('/run/n16-cutin/status.json')
 
 
-def resources():
+BOOT_READY = Path('/run/carrot-jetlink-boot-ready.json')
+PARALLAX_HOST = 'b52e892490164294f42c16846cb92fd4a14c4652'
+HOSTS = {N16: N16_HOSTS, SPRINGBOCK: (SPRINGBOK_HOST,), PARALLAX: (PARALLAX_HOST,)}
+
+
+def resources(expected=None):
   try:
     model = json.loads((JETLINK / 'cache/last-loaded.json').read_bytes())
+    source = (JETLINK / 'current/SOURCE_COMMIT').read_text().strip()
     h = json.loads(HEALTH.read_bytes())
-  except (FileNotFoundError, json.JSONDecodeError):
+  except (OSError, ValueError):
     raise Hold('host_health') from None
-  if model.get('sha256') != N16:
+  sha = model.get('sha256') if isinstance(model, dict) else None
+  if (not isinstance(sha, str) or source not in HOSTS.get(sha, ())
+      or (expected is not None and (not supported(expected) or host_model(expected) != sha))):
     raise Hold('wrong_model')
-  if not (0 <= time.monotonic() - h['updated'] < 4.0 and h['severity'] == 'ok' and h['thermal_severity'] == 'ok' and 0 < h['temp_c'] < 78.0):
+  if (JETLINK / 'boot-update-required').is_file() and not verified_boot(JETLINK, BOOT_READY, (source,)):
+    raise Hold('waiting_for_boot_model')
+  if not (isinstance(h, dict) and type(h.get('updated')) in (float, int) and 0 <= time.monotonic() - h['updated'] < 4.0
+          and h.get('severity') == 'ok' and h.get('thermal_severity') == 'ok'
+          and type(h.get('temp_c')) in (float, int) and 0 < h['temp_c'] < 78.0):
     raise Hold('host_health')
   available = int(Path('/proc/meminfo').read_text().split('MemAvailable:')[1].split()[0])
   if available < 1500 * 1024:
     raise Hold('host_memory')
+  return sha
 
 
 def ready(samples, received, data, start, clock=time.monotonic, *, events=None):
   s = samples.sample(received, data, clock(), events=events) if events is not None else samples.sample(received, data, clock())
-  resources()
+  resources(data.get('cutin_link', {}).get('model', N16))
   if clock() - start >= 0.018:
     raise Hold('late_input')
   return s
@@ -88,7 +102,7 @@ def gap_cause(previous, current):
 
 
 class ModelPriority:
-  """Only admit optional GPU work after consecutive healthy N16 outputs."""
+  """Only admit optional GPU work after consecutive healthy driving outputs."""
   def __init__(self):
     self.reset()
 
@@ -211,7 +225,7 @@ class RoadDisplay:
       if not 0 < len(blob) <= 20480:
         return None
       if state != 'observing':
-        resources()  # ready() already checked the live wide path.
+        resources(link.get('model', N16))  # ready() already checked the live wide path.
       return road, blob, launch, deadline
     except (ValueError, KeyError, TypeError, ArithmeticError, OSError):
       return None
@@ -471,8 +485,10 @@ class RecoveryPacer:
               raise
           except (KeyError, ValueError, TypeError):
             raise Hold('n16_timing') from None
-    resources()
-    if not prewarm_allowed():
+    # New hosts may warm only after the signed host has loaded and its
+    # boot marker and health have been checked. Keep early warmup N16-only.
+    loaded = resources()
+    if loaded not in (SPRINGBOCK, PARALLAX) and not prewarm_allowed():
       raise Hold('waiting_for_boot_model')
     self.next_at = time.monotonic() + 0.040
 
@@ -658,8 +674,10 @@ def require_new_frame(received, ready_at):
     raise Hold('awaiting_new_frame')
 
 
-def observation(sample, result, session):
-  packet = {'schema': SCHEMA, 'model': MODEL, 'session': session, 'available': True,
+def observation(sample, result, session, model=N16):
+  if not supported(model):
+    raise ValueError('Unknown driving model')
+  packet = {'schema': SCHEMA, 'model': model, 'session': session, 'available': True,
             'camera': sample.camera, 'source_ns': sample.source_ns, 'frame': sample.frame,
             'entries': result['measurements']}
   if not packet['entries'] and 'boxes' in result:
@@ -682,7 +700,7 @@ def observation(sample, result, session):
   return packet
 
 
-def finish_frame(dual, job, sample, result, session, outbound=None):
+def finish_frame(dual, job, sample, result, session, outbound=None, *, model=N16):
   # Exactly one observation per capture. Keep the fast path for unpaired,
   # display-only, and first wide contacts when the other worker is still busy.
   paired = job is not None and job.pair_entry
@@ -692,7 +710,7 @@ def finish_frame(dual, job, sample, result, session, outbound=None):
   if paired:
     result = dual.finish(job, result)
   if outbound is not None:
-    packet = observation(sample, result, session)
+    packet = observation(sample, result, session, model)
     atomic(outbound, dumps(packet))
     # A late display-only road result must not rewrite the reason that
     # accompanied the already transmitted wide observation.
@@ -829,6 +847,9 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         require_new_frame(received, status.info['ready_at'])
         frame = data.get('cameras', {}).get(camera)
         link = data.get('cutin_link', {})
+        driving = link.get('model', N16)
+        if not supported(driving):
+          raise Hold('wrong_model')
         road_stream = (link.get('session'), data.get('preview_only'), data.get('dual_camera'), data.get('road_stream'))
         if frame and camera_size(frame, camera) == WIDE_SIZE and not status.info['wide_640']:
           raise Hold('wide_engine_unavailable')
@@ -853,7 +874,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
             dumps(
               {
                 'schema': SCHEMA,
-                'model': MODEL,
+                'model': link.get('model', N16),
                 'session': link.get('session'),
                 'available': False,
                 'preview_only': True,
@@ -888,7 +909,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           status.counts['road_spaced'] += 1
         result = pipeline.infer(sample, detector)
         outbound = STATUS.parent / 'outbound.json' if input_path else None
-        result = finish_frame(dual, job, sample, result, link.get('session'), outbound)
+        result = finish_frame(dual, job, sample, result, link.get('session'), outbound, model=driving)
+        result['driving_model'] = driving
         if outbound is not None:
           publish_approach(STATUS.parent / 'approach.json', sample, result, link.get('session'))
         screen = road_display.finish(work, received, events)
@@ -910,7 +932,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
       except Hold as exc:
         state = str(exc)
         if input_path and state not in ('repeated_frame', 'cooldown') and link.get('session'):
-          unavailable = {'schema': SCHEMA, 'model': MODEL, 'session': link.get('session'), 'available': False}
+          unavailable = {'schema': SCHEMA, 'model': link.get('model', N16), 'session': link.get('session'), 'available': False}
           if state in HOLD_REASONS:
             unavailable['hold'] = state
             unavailable['frame'] = priority.last[1] if priority.last is not None else None

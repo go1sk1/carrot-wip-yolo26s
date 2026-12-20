@@ -14,7 +14,7 @@ import struct
 import time
 
 from . import usb_session  # noqa: TID251  Standalone Jetson package.
-from .wire import N16, SCHEMA, MAX_RESULT, MAX_SNAPSHOT, atomic, dumps, mac, paired, read_key, verify
+from .wire import supported, SCHEMA, MAX_RESULT, MAX_SNAPSHOT, atomic, dumps, mac, paired, read_key, verify
 from .feedback import Feedback
 from .snapshot import camera_size
 
@@ -94,6 +94,7 @@ class Receiver:
     self.poll_interval = poll_ms * 0.001
     self.root, self.clock = Path(root), clock
     self.session = None
+    self.model = None
     self.snapshot_seq = None
     self.connection = None
     self.sent_result = None
@@ -336,7 +337,8 @@ class Receiver:
       not isinstance(value, dict)
       or value.get('schema') != SCHEMA
       or value.get('request_id') != request_id
-      or value.get('model') != N16
+      or not supported(value.get('model'))
+      or (value.get('driving_model') is not None and value['driving_model'] != value['model'])
       or not isinstance(value.get('session'), str)
       or len(value['session']) != 32
       or type(value.get('now_ns')) is not int
@@ -344,6 +346,9 @@ class Receiver:
     ):
       raise ValueError('Invalid camera response')
     same_session = self.session == value['session']
+    if same_session and self.model is not None and self.model != value['model']:
+      raise ValueError('Model changed within session')
+    self.model = value['model']
     if not same_session or self.failures:
       self.control_start_ns = value['now_ns']
     if not same_session:
@@ -384,7 +389,9 @@ class Receiver:
       new_road = self.accept_road(road, value['now_ns'], arrival)
     if packet:
       # Local diagnostics only. Sequence numbers never replace frame IDs or source clocks.
-      packet['cutin_link'] = {'session': self.session, 'received': arrival, 'now_ns': value['now_ns'],
+      if packet.get('n16_ready') is True and packet.get('driving_model', self.model) != self.model:
+        raise ValueError('Wrong model for camera packet')
+      packet['cutin_link'] = {'session': self.session, 'model': self.model, 'received': arrival, 'now_ns': value['now_ns'],
                               'snapshot_seq': value.get('snapshot_seq'), 'mailbox_seq': self.received + 1,
                               'roundtrip_ms': (arrival - started) * 1000, 'strength': value.get('strength', 0)}
       atomic(self.root / 'input.packet', HEADER.pack(arrival) + dumps(self.observer_input(packet)))
@@ -421,6 +428,7 @@ class Receiver:
       'session': self.session,
       'received': self.received,
       'peer_ns': value['now_ns'],
+      'driving_model': value.get('driving_model'),
       'checkpoint_id': value.get('checkpoint_id'),
       'video_frames': self.video_frames,
       'video_at': self.video_at,

@@ -11,7 +11,7 @@ import time
 
 import numpy as np
 
-from openpilot.selfdrive.modeld.cheddar_runtime import CHECKPOINT
+from openpilot.selfdrive.modeld.cheddar_runtime import CHECKPOINT, MODEL_SHA256
 from openpilot.selfdrive.modeld.helpers import get_tg_input_devices
 from openpilot.selfdrive.modeld.output_validation import validate_compiled_output
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
@@ -37,6 +37,7 @@ def copy_camera_frame(destination, buffer, width, height):
 
 
 class CheddarModelState:
+  model_sha256 = MODEL_SHA256
   vision_input_names = ('img', 'big_img')
   usbgpu = False
   isolated_runtime = True

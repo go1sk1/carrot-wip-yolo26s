@@ -377,7 +377,6 @@
   };
   let webConnected = false;
   let disks = {};
-  const springbok = () => typeof modelState !== 'undefined' && modelState?.effective === 'springbock';
   const notice = document.createElement('div');
   notice.id = 'n16Notice';
   notice.setAttribute('role', 'status');
@@ -406,7 +405,7 @@
       '주행 중에도 바로 켜고 끌 수 있습니다. 크루즈의 종방향 제어가 활성화된 동안만 감속합니다.';
     if (controlHint.textContent !== hint) controlHint.textContent = hint;
     const status = document.getElementById('trackStatus');
-    const label = springbok() ? 'Springbok · YOLO 미사용' : !linked ? '콤마 연결 확인 중' :
+    const label = !linked ? '콤마 연결 확인 중' :
       value?.enabled ? '끼어들기 감속 켜짐' : '끼어들기 감속 꺼짐 · 접근 표시 유지';
     if (status.textContent !== label) status.textContent = label;
   };
@@ -460,8 +459,7 @@
     else if (!ready) note = '콤마 업데이트 후 사용할 수 있습니다.';
     else {
       note = dual.checked ? '감속 판단에 두 카메라 사용 가능 · 최대 20fps' : '끼어들기 판단은 광각만 · 일반은 표시 전용';
-      if (springbok()) note += ' · Springbok에서는 YOLO 미사용';
-      else if (dual.checked && !value.pair_entry_supported) note += ' · 콤마 업데이트 전까지 광각만 감속 판단';
+      if (dual.checked && !value.pair_entry_supported) note += ' · 콤마 업데이트 전까지 광각만 감속 판단';
     }
     if (dualState.textContent !== note) dualState.textContent = note;
   }
@@ -507,24 +505,18 @@
   // Both a poll and a tap on a strength button render the archived editor.
   // Replace its hints in the same turn, before the browser lays out the sheet.
   window.n16RenderTrackHints = () => {
-    const external = springbok();
-    set('entryScope', external ? 'Springbok · openpilot 1.0' : 'YOLO26s 측면 차량 인식 · 감속은 크루즈에서 작동');
-    set('senseHint', external ? 'YOLO 끼어들기 보조 미사용' : '차량 진입과 현재 차간거리·접근 속도로 판단');
-    set('driverTurnStatus', external ? '당근파일럿 기본 조향 설정 사용' : 'N16 기본 판단 · 기본 조향 설정을 사용합니다');
-    set('driverTurnHelp', external ? 'Springbok은 내비게이션 경로 입력을 사용하지 않습니다.' :
-      '이전 YOLO 조향 보정은 보관 상태입니다. 주행·회전 판단은 N16이 담당합니다.');
+    set('entryScope', 'YOLO26s 측면 차량 인식 · 감속은 크루즈에서 작동');
+    set('senseHint', '차량 진입과 현재 차간거리·접근 속도로 판단');
+    set('driverTurnStatus', '당근파일럿 기본 조향 설정 사용');
+    set('driverTurnHelp', '조향과 회전 판단은 현재 주행 모델이 담당합니다.');
   };
   window.n16RenderModel = value => {
     const usb = value.comma_connected ? '콤마 USB 연결됨' : '콤마 USB 연결 대기';
-    if (springbok()) {
-      const active = value.comma_connected && modelState.external_active === true;
-      set('vehicleProcessor', 'Springbok · 주행 모델 전용');
-      set('drivingModelStatus', usb + ' · ' + (active ? 'Springbok 추론 중' : 'Springbok 추론 대기'));
-    } else {
-      set('vehicleProcessor', value.engine_running ? 'YOLO26s 준비 완료 · 콤마 영상 자동 수신' : 'YOLO26s 준비 확인 중');
-      set('drivingModelStatus', usb + ' · ' + (value.engine_running ? 'YOLO26s 준비 완료' :
-        value.state === 'recovering' ? 'YOLO26s 재준비 중' : 'YOLO26s 준비 중'));
-    }
+    const name = value.driving_model;
+    const status = value.state === 'wrong_model' ? '주행 모델과 젯슨 호스트 확인 필요' :
+      value.engine_running ? 'YOLO26s 준비 완료' : value.state === 'recovering' ? 'YOLO26s 재준비 중' : 'YOLO26s 준비 중';
+    set('vehicleProcessor', status);
+    set('drivingModelStatus', [usb, name ? name + ' 추론 중' : '주행 모델 출력 대기', status].join(' · '));
   };
   window.n16RenderUpdate = sourceUpdate => {
     if (!sourceUpdate?.n16_component) return;
@@ -596,7 +588,7 @@
   const lateral = document.getElementById('appliedLateral');
   if (lateral) {
     const decorate = () => {
-      const text = springbok() ? '조향: 당근파일럿 기본 설정' : '조향: N16 기본 판단';
+      const text = '조향: 당근파일럿 기본 설정';
       if (lateral.textContent !== text) lateral.textContent = text;
     };
     new MutationObserver(decorate).observe(lateral, {childList:true,subtree:true,characterData:true});
@@ -610,14 +602,6 @@
     disks = {hardware:value.jetson_disk, commaHardware:value.hardware};
     decorateHardware();
     decorateControls(value);
-    if (springbok()) {
-      bar.dataset.phase = 'waiting';
-      title.textContent = 'Springbok · openpilot 1.0';
-      detail.textContent = value.comma_connected ? '콤마 USB 연결됨 · YOLO 미사용' : '콤마 USB 연결 대기';
-      side.textContent = '';
-      lastGood = performance.now();
-      return;
-    }
     const now = performance.now();
     if (number(value.processed) && number(count) && now - at >= 1000) {
       fps = Math.max(0, (value.processed-count)*1000/(now-at));
@@ -633,6 +617,7 @@
     const entering = tracks.filter(t => ['approach','entering','confirmed'].includes(t.state));
     side.textContent = [...new Set(entering.map(t => t.side))].map(s => s === 'left' ? '← 왼쪽 차량' : '오른쪽 차량 →').join(' · ');
     const parts = [value.comma_connected ? '콤마 연결' : '콤마 연결 대기'];
+    if (value.driving_model) parts.push(value.driving_model);
     if (value.gear) parts.push(value.gear + '단' + (number(value.speed_kph) ? ' ' + value.speed_kph.toFixed(1) + ' km/h' : ''));
     if (value.comma_connected) {
       const fallback = value.road_state === 'road_fault' ? '광각 수신 · 일반 감지 오류' : '광각 수신 · 일반 감지 대기';
@@ -670,7 +655,7 @@
         showCamera(null);
         showStrength(null);
         bar.dataset.phase = 'stopped';
-        title.textContent = springbok() ? 'Springbok 상태 확인 대기' : 'YOLO26s 상태 확인 대기';
+        title.textContent = 'YOLO26s 상태 확인 대기';
         detail.textContent = '새 상태를 받으면 자동으로 갱신합니다';
         side.textContent = '';
       }

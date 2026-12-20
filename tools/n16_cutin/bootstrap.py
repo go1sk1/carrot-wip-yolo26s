@@ -183,18 +183,23 @@ def prewarm_allowed(host=Path('/opt/carrot-jetlink'), ready=Path('/run/carrot-je
   # With a Springbok plan installed, the previous boot's N16 selection is
   # insufficient. Let the USB gate choose the host before allocating GPU RAM.
   # The ordinary observer path can still warm N16 on a fresh parked link.
-  plan = host / 'cache/engines/833d8f965c5db6dc.trt10.3.0.Orin-sm87.plan'
-  if not plan.is_file() or not (host / 'boot-update-required').is_file():
+  plans = (host / 'cache/engines' / (prefix + '.trt10.3.0.Orin-sm87.plan')
+           for prefix in ('833d8f965c5db6dc', '74830595ed4276e9'))
+  if not any(p.is_file() for p in plans) or not (host / 'boot-update-required').is_file():
     return True
   return verified_n16_boot(host, ready)
 
 
 def verified_n16_boot(host, ready):
+  return verified_boot(host, ready, N16_HOSTS)
+
+
+def verified_boot(host, ready, allowed):
   try:
     gate = json.loads(ready.read_bytes())
     return (gate['boot_id'] == Path('/proc/sys/kernel/random/boot_id').read_text().strip()
             and gate['source_commit'] == (host / 'current/SOURCE_COMMIT').read_text().strip()
-            and gate['source_commit'] in N16_HOSTS)
+            and gate['source_commit'] in allowed)
   except (OSError, ValueError, KeyError, TypeError):
     return False
 

@@ -274,6 +274,33 @@ def test_library_only_allows_curated_selection_even_offroad(feature, monkeypatch
   assert asyncio.run(feature.api_library(Request('select', '../../anything'))).status == 409
 
 
+@pytest.mark.parametrize('model', ['scarab', 'springbock'])
+def test_yolo_model_selection_checks_vehicle_before_saving_next_boot(feature, monkeypatch, tmp_path, model):
+  from openpilot.common import big_model_catalog as C
+  monkeypatch.setenv('CARROT_BIG_MODEL_DIR', str(tmp_path))
+  monkeypatch.setattr(C, 'boot_id', lambda: 'same-boot')
+  C.freeze_boot()
+
+  class Request:
+    app = {'sidevision_model_lock': asyncio.Lock(), 'realtime_broker_poll_lock': asyncio.Lock(),
+           'sidevision_model_reboot': {'requested': False, 'tickets': {'old': 'invalid'}}}
+
+    async def json(self):
+      return {'action': 'select', 'model': model}
+
+  request = Request()
+  assert asyncio.run(feature.api_library(request)).status == 409
+  assert not (tmp_path / 'selection.json').exists()
+  request.app['realtime_broker'] = SimpleNamespace(
+    params=SimpleNamespace(get_bool=lambda name: name == 'IsOffroad'), sm=SimpleNamespace(update=lambda _: None))
+  response = asyncio.run(feature.api_library(request))
+  assert response.status == 200
+  value = json.loads(response.body)['library']
+  assert value['selected'] == model and value['effective'] == 'n16' and value['reboot_required']
+  assert not request.app['sidevision_model_reboot']['tickets']
+  assert not C.scarab_yolo() and C.scarab_yolo(pending=True) == (model == 'scarab')
+
+
 def test_library_maintenance_runs_off_request_thread_and_stops(feature, monkeypatch):
   from aiohttp import web
   calls = []

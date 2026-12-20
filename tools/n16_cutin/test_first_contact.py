@@ -18,7 +18,7 @@ from .pipeline import Pipeline
 from .test_cutin import CAR, box, sample
 from .test_dual import image, result
 from .transport import Receiver
-from .wire import AGE_NS, N16, PAIR_SCHEMA, SCHEMA, Receipt, dumps, mac
+from .wire import AGE_NS, MODEL_NAMES, N16, PAIR_SCHEMA, SCHEMA, Receipt, dumps, mac
 
 NS0 = 1_000_000_000
 SESSION = 'a' * 32
@@ -232,15 +232,16 @@ class ProvenanceTest(unittest.TestCase):
       (root/'dual-camera').write_bytes(b'1')
       enabled = root/'enabled'
       stopped = False
-      relay = Relay(key, lambda: NS0+40_000_000, root/'out', enabled, lambda: stopped)
+      relay = Relay(key, lambda: NS0+n*50_000_000+40_000_000, root/'out', enabled, lambda: stopped)
       n = 0
       def send(peer=True, preview=False, ready=True, budget=256*1024, road=True):
         nonlocal n
         n += 1
-        cams = {k: dict(image(), jpeg='A'*4000) for k in ('wide','road')}
+        # A readiness loss retires the old captures. Supply a new pair on each tick.
+        cams = {k: dict(image(ns=NS0+n*50_000_000), jpeg='A'*4000) for k in ('wide','road')}
         if not road:
           del cams['road']
-        relay.publish(dict(sent=1.03, cameras=cams, preview_only=preview, n16_ready=ready, dual_camera=True), {}, {})
+        relay.publish(dict(sent=1.03+n*.05, cameras=cams, preview_only=preview, n16_ready=ready, dual_camera=True), {}, {})
         data = dumps(dict(request_id=str(n).zfill(32), session=relay.session, dual_capable=True, pair_entry=peer))
         with patch('tools.n16_cutin.comma.MAX_SNAPSHOT', budget):
           return json.loads(relay.exchange(data, mac(key, data))[0])['snapshot']
@@ -250,16 +251,29 @@ class ProvenanceTest(unittest.TestCase):
       self.assertFalse(send().get('pair_entry'))
       stopped = False
       for args in (dict(peer=False), dict(ready=False), dict(preview=True), dict(budget=6500), dict(road=False)):
-        self.assertFalse(send(**args).get('pair_entry'))
+        snapshot = send(**args)
+        if args.get('ready') is False:
+          self.assertIsNone(snapshot)
+        else:
+          self.assertFalse(snapshot.get('pair_entry'))
         self.assertEqual(relay.receipt.pairs, {})
       self.assertTrue(send()['pair_entry'])
-      self.assertEqual(relay.receipt.pairs, {NS0: NS0})
+      stamp = NS0+n*50_000_000
+      self.assertEqual(relay.receipt.pairs, {stamp: stamp})
       relay.dual_camera = False
       self.assertFalse(send().get('pair_entry'))
       self.assertEqual(relay.receipt.pairs, {})
 
 class SignedPlannerTest(unittest.TestCase):
-  def run_sequence(self, wide_delay, road_delay, grant=True, *, right=True):
+  def test_all_supported_models_keep_identity_through_both_camera_paths(self):
+    for model in MODEL_NAMES:
+      for dual in (False, True):
+        with self.subTest(model=MODEL_NAMES[model], dual=dual):
+          rows = self.run_sequence(1, 0, dual, model=model)
+          first = next(row for row in rows if row[2])
+          self.assertEqual(first, (7, 'dual', True, -.025) if dual else (8, 'wide', True, -.025))
+
+  def run_sequence(self, wide_delay, road_delay, grant=True, *, right=True, model=N16):
     with tempfile.TemporaryDirectory() as td:
       paths = Path(td)
       enabled, target = paths/'enabled', paths/'input'
@@ -277,7 +291,9 @@ class SignedPlannerTest(unittest.TestCase):
         rx.connection = NS(getresponse=lambda: response, close=lambda: None)
 
       rx.post = exchange
-      rx.exchange()
+      now[0] -= 50_000_000
+      relay.publish(dict(sent=9.94, cameras={}, n16_ready=True, driving_model=model, preview_only=False), {}, {})
+      self.assertEqual(rx.exchange()['driving_model'], model)
       pipeline, consumer = Pipeline(), Consumer(target, enabled)
       worker = DualCamera(None, None, clock=lambda: s.arrival+.005)
       rows = []
@@ -289,7 +305,7 @@ class SignedPlannerTest(unittest.TestCase):
         s = replace(base, frame=200+i, source_ns=int(base.source_ns), model_ns=int(base.model_ns))
         now[0] = s.source_ns+40_000_000
         wide, road = image(s.frame, s.source_ns), image(s.frame, s.source_ns-1_000_000)
-        relay.publish(dict(sent=s.sent, cameras=dict(wide=wide, road=road), n16_ready=True,
+        relay.publish(dict(sent=s.sent, cameras=dict(wide=wide, road=road), n16_ready=True, driving_model=model,
                            preview_only=False, dual_camera=grant), {}, {})
         rx.exchange()
         data = json.loads((paths/'input.packet').read_bytes()[8:])
@@ -307,12 +323,14 @@ class SignedPlannerTest(unittest.TestCase):
           job = worker.begin(data, s.arrival, s)
         self.assertEqual(bool(job and job.pair_entry), grant and s.motion.active)
         out = paths/'outbound.json'
-        merged = finish_frame(worker, job, s, primary, relay.session, out)
-        self.assertEqual(observation(s, merged, relay.session), json.loads(out.read_bytes()))
+        self.assertEqual(data['cutin_link']['model'], model)
+        merged = finish_frame(worker, job, s, primary, relay.session, out, model=data['cutin_link']['model'])
+        self.assertEqual(observation(s, merged, relay.session, model), json.loads(out.read_bytes()))
         rx.sent_result = None  # File mtime resolution varies in the on-device test filesystem.
         ack = rx.exchange(want_snapshot=False)
         self.assertTrue(ack['receipt']['accepted'])
         packet = consumer.read(now[0])
+        self.assertEqual(packet['model'], model)
         value, applied = consumer.step(0., s.motion, packet, s.model_ns, now[0], .05)
         self.assertLessEqual(len(packet['entries']), 1)
         rows.append((i, packet['camera'], applied, value))

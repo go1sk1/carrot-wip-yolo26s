@@ -16,7 +16,7 @@ from .comma import Relay, serve, native_ready, preview_phase
 from .consumer import Consumer
 from .longitudinal import Motion
 from .transport import Receiver
-from .wire import N16, SCHEMA, Receipt, dumps, entries, mac, verify
+from .wire import N16, SCARAB, SPRINGBOCK, PARALLAX, SCHEMA, Receipt, dumps, entries, mac, verify
 from . import viewer
 from .feedback import Feedback
 from . import network
@@ -168,6 +168,48 @@ class WireTest(unittest.TestCase):
         expected = level
       with self.assertRaises(ValueError):
         consumer.read(1_200_000_000)
+
+  def test_supported_model_change_revokes_old_receipts_even_for_same_camera(self):
+    with tempfile.TemporaryDirectory() as directory:
+      path = Path(directory) / 'accepted'
+      relay = Relay(KEY, lambda: 1_060_000_000, path)
+      relay.publish(dict(n16_ready=True, preview_only=False, driving_model=N16), {}, {})
+      previous = relay.session
+      relay.receipt.issue(25, 1_000_000_000)
+      with self.assertRaisesRegex(ValueError, 'model mismatch'):
+        relay.receipt.accept(dict(result(), session=previous, model=SPRINGBOCK))
+      path.write_bytes(dumps(relay.receipt.accept(dict(result(), session=previous))))
+      relay.publish(dict(n16_ready=True, preview_only=False, driving_model=SPRINGBOCK), {}, {})
+      self.assertNotEqual(previous, relay.session)
+      self.assertFalse(path.exists())
+      self.assertFalse(relay.receipt.issued)
+      with self.assertRaises(ValueError):
+        relay.receipt.accept(dict(result(), session=previous))
+      with self.assertRaises(ValueError):
+        relay.receipt.accept(dict(result(), session=relay.session, model=SPRINGBOCK))
+      relay.receipt.issue(25, 1_000_000_000)
+      session = relay.session
+      relay.publish(dict(n16_ready=False, preview_only=False), {}, {})
+      self.assertNotEqual(session, relay.session)
+      self.assertFalse(relay.receipt.issued)
+      self.assertIsNone(relay.active_model)
+
+  def test_active_output_requires_matching_jetson_and_standby_only_for_scarab(self):
+    for sha in (N16, SPRINGBOCK, PARALLAX, SCARAB):
+      link = dict(state='ready', sha256=N16 if sha == SCARAB else sha, updated=10.,
+                  peer=dict(carrot_host='jetson', backend='trt'), transport='usb')
+      if sha == SCARAB:
+        for invalid in (dict(peer=None), dict(peer={'carrot_host': 'other', 'backend': 'trt'}), dict(transport='tcp')):
+          self.assertFalse(native_ready(dict(link, **invalid), None, 10.01, sha))
+      active = None if sha == SCARAB else dict(active=True, sha256=sha, updated=10.)
+      self.assertTrue(native_ready(link, active, 10.01, sha))
+      self.assertFalse(native_ready(link, active, 12., sha))
+      self.assertFalse(native_ready(dict(link, state='loading'), active, 10.01, sha))
+      self.assertFalse(native_ready(dict(link, sha256=SPRINGBOCK if sha != SPRINGBOCK else N16), active, 10.01, sha))
+      if active:
+        self.assertFalse(native_ready(link, dict(active, active=False), 10.01, sha))
+    for sha in ('', None, [], 'f' * 64):
+      self.assertFalse(native_ready(dict(state='ready', sha256=sha, updated=10.), dict(active=True, sha256=sha, updated=10.), 10.01, sha))
 
   def test_native_selection_requires_an_active_recent_n16_model(self):
     link = {'state': 'ready', 'sha256': N16, 'updated': 10.0}
@@ -506,7 +548,7 @@ class ConsumerTest(unittest.TestCase):
       controlsState=NS(forceDecel=False),
       livePose=NS(inputsOK=True, posenetOK=True, sensorsOK=True),
       cameraOdometry=NS(),
-      modelV2=NS(timestampEof=1_050_000_000, frameAge=0, frameDropPerc=0.0, modelExecutionTime=0.025),
+      modelV2=NS(meta=NS(cutinModelSha256=N16), timestampEof=1_050_000_000, frameAge=0, frameDropPerc=0.0, modelExecutionTime=0.025),
     )
     planner = NS(output_a_target=0.1, CP=NS(openpilotLongitudinalControl=True), mpc=NS(t_follow=1.2), dt=0.05)
     carrot = NS(comfort_brake=2.5, stop_distance=6.0)

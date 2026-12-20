@@ -92,6 +92,21 @@ def preferences():
   return {'selected': value.get('selected') if isinstance(value.get('selected'), str) and value['selected'] in models else DEFAULT}
 
 
+def scarab_yolo(*, pending=False):
+  # Separate from the internal fallback preference. The Jetson keeps its
+  # normal signed N16 USB host for authentication, health and camera service.
+  state = read_json(storage() / ('selection.json' if pending else 'boot-selection.json'))
+  return (state.get('selected') == DEFAULT and state.get('scarab_yolo') is True
+          and (pending or state.get('boot') == boot_id()))
+
+
+@synchronized
+def select_scarab_yolo(*, guard=None):
+  if guard:
+    guard()
+  atomic_json(storage() / 'selection.json', {'selected': DEFAULT, 'scarab_yolo': True})
+
+
 def internal_id(*, pending=False):
   if pending:
     key = read_json(storage() / 'internal-selection.json').get('selected')
@@ -153,6 +168,8 @@ def freeze_boot():
   value = read_json(path)
   if value.get('boot') != boot_id() or not isinstance(value.get('selected'), str) or value['selected'] not in catalog():
     value = {'boot': boot_id(), 'selected': preferences()['selected'], 'internal': internal_id(pending=True)}
+    if scarab_yolo(pending=True):
+      value.update(internal='scarab', scarab_yolo=True)
     # A locally provisioned experiment must never replace another selection
     # or change the protocol halfway through a boot.
     if value['selected'] == 'springbock':
@@ -178,11 +195,13 @@ def selected():
 
 
 @synchronized
-def select(key):
+def select(key, *, guard=None):
   if key not in available():
     raise ValueError('model is not available')
   value = preferences()
   value['selected'] = key
+  if guard:
+    guard()
   atomic_json(storage() / 'selection.json', value)
 
 

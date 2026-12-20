@@ -194,6 +194,10 @@ test('the road-only cursor advances without wide video or a wide WebSocket', asy
     <input id="trackAutomatic">
     <div id="roadPane"><canvas id="roadCanvas" hidden></canvas>
     <canvas id="roadOverlay" hidden></canvas><span id="overlayAge"></span></div>`);
+  // The assertions below synchronously read GPU pixels between two mock
+  // replies. Keep that host-side readback outside the live poll timeout.
+  await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+  await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
   await page.evaluate(() => {
     window.reads=[];
     window.fetch=(url,options)=>{
@@ -217,7 +221,14 @@ test('the road-only cursor advances without wide video or a wide WebSocket', asy
     };
   });
   await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
-  const ready=n=>page.waitForFunction(n=>reads.length===n,n,{polling:5,timeout:3000});
+  const ready=async n=>{
+    const limit=Date.now()+3000;
+    while(Date.now()<limit){
+      await page.clock.runFor(1);
+      if(await page.evaluate(count=>reads.length===count,n))return;
+    }
+    assert.fail('road request '+n+' did not arrive');
+  };
   await ready(1);
   await page.evaluate(()=>sendRoad(701,'red'));
   await ready(2);

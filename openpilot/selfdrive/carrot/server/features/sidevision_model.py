@@ -56,20 +56,15 @@ async def admission(request):
 async def select_guarded(request, key):
   if not valid_choice(key):
     raise ValueError('unknown_model')
-  if key == 'springbok':
-    # Only the paired viewer can check the local release registration before saving.
-    private_usb(request)
   async with request.app['sidevision_model_lock']:
     if request.app['sidevision_model_reboot']['requested']:
       raise ValueError('reboot_in_progress')
     facts = await read_facts(request)
     fresh_facts(facts)
-    from pathlib import Path
-    await asyncio.to_thread(Path('/dev/shm/n16-cutin-observations.json').unlink, missing_ok=True)
-    with catalog.library_lock():
-      fresh_facts(facts)
-      select(key)
-      request.app['sidevision_model_reboot']['tickets'].clear()
+    # The selector takes the cross-process lock. Recheck the sample inside
+    # that lock without taking a second flock on the same file.
+    await asyncio.to_thread(select, key, guard=lambda: fresh_facts(facts))
+    request.app['sidevision_model_reboot']['tickets'].clear()
 
 
 async def status(request):

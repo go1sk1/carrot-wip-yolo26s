@@ -186,8 +186,14 @@ async def api_library(request: web.Request) -> web.Response:
     action, key = body['action'], body['model']
     if action == 'select_internal':
       await asyncio.to_thread(catalog.select_internal, key)
-    elif action == 'select' and isinstance(key, str) and key in catalog.available():
-      await asyncio.to_thread(catalog.select, key)
+    elif action == 'select':
+      from .sidevision_model import select_guarded
+      if key in ('scarab', 'springbock') or catalog.scarab_yolo() or catalog.scarab_yolo(pending=True):
+        await select_guarded(request, key)
+      elif isinstance(key, str) and key in catalog.available():
+        await asyncio.to_thread(catalog.select, key)
+      else:
+        raise ValueError('unknown model action')
     else:
       raise ValueError('unknown model action')
     return web.json_response({'ok': True, 'library': await asyncio.to_thread(library.status)})

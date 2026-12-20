@@ -26,7 +26,7 @@ def release(sha='a' * 40):
 
 class ManagementTest(unittest.TestCase):
   def test_boot_and_viewer_match_bundled_model_catalog(self):
-    from . import bootstrap, viewer
+    from . import bootstrap, observe, viewer, wire
     modeld = Path(__file__).resolve().parents[2] / 'openpilot/selfdrive/modeld'
     n16 = json.loads((modeld / 'jetlink/host_release.json').read_bytes())
     spring = json.loads((modeld / 'model_catalog/springbock-release.json').read_bytes())
@@ -35,6 +35,42 @@ class ManagementTest(unittest.TestCase):
     self.assertEqual(spring['model']['sha256'], viewer.SPRINGBOK_SHA)
     self.assertEqual(spring['source_commit'], viewer.SPRINGBOK_HOST)
     self.assertEqual(spring['bundle']['size'], viewer.SPRINGBOK_BUNDLE_SIZE)
+
+    parallax = json.loads((modeld / 'model_catalog/parallax-release.json').read_bytes())
+    self.assertEqual(spring['model']['sha256'], wire.SPRINGBOCK)
+    self.assertEqual(parallax['model']['sha256'], wire.PARALLAX)
+    self.assertEqual(parallax['source_commit'], observe.PARALLAX_HOST)
+
+  def test_observer_host_matches_actual_model_boot_and_thermal_limits(self):
+    from . import observe, wire
+    with tempfile.TemporaryDirectory() as t:
+      root = Path(t)
+      (root / 'cache').mkdir()
+      (root / 'current').mkdir()
+      (root / 'boot-update-required').touch()
+      ready, health = root / 'ready.json', root / 'health.json'
+      with patch.object(observe, 'JETLINK', root), patch.object(observe, 'BOOT_READY', ready), patch.object(observe, 'HEALTH', health):
+        for sha in wire.MODEL_NAMES:
+          host = wire.host_model(sha)
+          commit = observe.HOSTS[host][0]
+          state = dict(updated=time.monotonic(), severity='ok', thermal_severity='ok', temp_c=54.)
+          (root / 'cache/last-loaded.json').write_bytes(dumps(dict(sha256=host)))
+          (root / 'current/SOURCE_COMMIT').write_text(commit)
+          health.write_bytes(dumps(state))
+          ready.write_bytes(dumps(dict(boot_id='old', source_commit=commit)))
+          with self.assertRaisesRegex(observe.Hold, 'waiting_for_boot_model'):
+            observe.resources(sha)
+          ready.write_bytes(dumps(dict(boot_id=update.boot_id(), source_commit=commit)))
+          self.assertEqual(observe.resources(sha), host)
+          observe.RecoveryPacer(None).slot()
+          with self.assertRaisesRegex(observe.Hold, 'wrong_model'):
+            observe.resources(wire.SPRINGBOCK if host == N16 else N16)
+          health.write_bytes(dumps(dict(state, temp_c=78.)))
+          with self.assertRaisesRegex(observe.Hold, 'host_health'):
+            observe.resources(sha)
+          (root / 'current/SOURCE_COMMIT').write_text('a'*40)
+          with self.assertRaisesRegex(observe.Hold, 'wrong_model'):
+            observe.resources(sha)
 
   def test_springbok_uses_catalog_identity_and_never_legacy_install(self):
     from . import viewer
@@ -53,7 +89,10 @@ class ManagementTest(unittest.TestCase):
     with patch.object(viewer, 'springbok_prepared', return_value=True):
       self.assertEqual(viewer.adapt_selection(dict(n16)), n16)
     markup = viewer.model_markup('주행 모델 · YOLO 결합\nconst rule=installing?\nmodelApply.hidden=!pending||')
-    self.assertIn('YOLO를 사용하지 않습니다', markup)
+    self.assertIn('YOLO26s로 끼어들기를 감지합니다', markup)
+    self.assertNotIn('YOLO 미사용', markup)
+    self.assertNotIn('YOLO 미사용', Path(viewer.__file__).with_name('status.js').read_text())
+    self.assertFalse(viewer.adapt_selection(dict(n16, selected='scarab'))['reboot_supported'])
     self.assertIn('!d.reboot_supported', markup)
 
   def test_springbok_defers_optional_gpu_until_current_boot_confirms_n16(self):
@@ -87,7 +126,7 @@ class ManagementTest(unittest.TestCase):
       ready.write_bytes(dumps({'source_commit': bootstrap.N16_HOSTS[1], 'boot_id': update.boot_id()}))
       self.assertFalse(bootstrap.prewarm_allowed(root, ready))
 
-  def test_springbok_idle_needs_both_host_and_model_identity(self):
+  def test_springbok_idle_allowed_only_during_legacy_recovery(self):
     from . import viewer
     with tempfile.TemporaryDirectory() as t:
       host = Path(t)
@@ -105,7 +144,10 @@ class ManagementTest(unittest.TestCase):
     ), patch.object(update, 'read', side_effect=lambda *_: {'state': 'wrong_model', 'updated': time.monotonic()}), patch.object(
       update.urllib.request, 'urlopen', return_value=response
     ):
-      update.restart_release(Path('/verified-release'))
+      update.restart_release(Path('/verified-release'), recovering=True)
+      with patch.object(update.time, 'monotonic', side_effect=[10., 10., 10.1, 23.]), patch.object(update.time, 'sleep'):
+        with self.assertRaises(RuntimeError):
+          update.restart_release(Path('/verified-release'))
 
   def test_restart_waits_for_a_new_receiver_connection_but_rejects_onroad(self):
     now = [10.0]

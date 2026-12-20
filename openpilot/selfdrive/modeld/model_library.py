@@ -106,7 +106,7 @@ def cached_bytes(key):
 
 @C.synchronized
 def status():
-  prefs, protected = C.preferences(), protected_ids()
+  protected = protected_ids()
   host = C.read_json(C.storage() / 'jetson-library.json')
   host_fresh = host.get('boot') == C.boot_id() and 0 <= time.monotonic() - host.get('updated', 0) < 30
   queue = C.read_json(C.storage() / 'jetson-delete.json').get('models', [])
@@ -120,10 +120,10 @@ def status():
                  'delete_pending': key in queue, 'jetson_only': True})
   internal, pending = C.internal_id(), C.internal_id(pending=True)
   boot = C.read_json(C.storage() / 'boot-selection.json')
-  return {'models': rows, 'effective': C.effective_id(), 'selected': prefs['selected'],
-          'reboot_required': C.effective_id() != prefs['selected'], 'internal': C.INTERNAL[internal],
+  from openpilot.common import sidevision_split
+  selection = sidevision_split.library()
+  rows.append(sidevision_split.scarab_entry())
+  return {**selection, 'read_only': False, 'models': rows, 'internal': C.INTERNAL[internal],
           'internal_models': C.INTERNAL, 'internal_effective': internal, 'internal_selected': pending,
           'internal_failed': boot.get('boot') == C.boot_id() and boot.get('internal_failed') is True,
-          'effective_name': C.catalog()[C.effective_id()]['name'], 'effective_noo': C.noo(C.effective_id()),
-          'jetson_inventory_fresh': host_fresh, 'mode': 'jetson-driving-v1', 'read_only': False,
-          'sha256': C.model_spec(C.effective_id())['sha256']}
+          'jetson_inventory_fresh': host_fresh}

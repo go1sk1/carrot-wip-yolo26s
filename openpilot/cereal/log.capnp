@@ -1132,6 +1132,8 @@ struct ModelDataV2 {
     nooBackend @39 :NooBackend; # Capability of this output, not evidence of valid map input or actuation.
     nooMapPresent @40 :Bool; # HUD only. Non-blank route image in the local input for this native output.
 
+    cutinModelSha256 @41 :Text; # Actual model for this frame. Empty for unsupported or fallback outputs.
+
     enum NooBackend {
       unknown @0;
       baseOnly @1;

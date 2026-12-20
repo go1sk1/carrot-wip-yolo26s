@@ -107,5 +107,20 @@ test('link and update polling keep the strength editor and address card stationa
       assert.deepEqual(await page.evaluate(() => positions()), before);
       assert.match(await page.locator('#strengthStored').innerText(), /강/);
     }
+    for (const name of ['N16 Nav', 'Scarab', 'Springbok', 'Springbok + Parallax']) {
+      const message = await page.evaluate(model => {
+        window.n16RenderModel({...info(true), driving_model:model, state:'observing'});
+        return $('drivingModelStatus').textContent;
+      },name);
+      assert.ok(message.includes(name + ' 추론 중'));
+      assert.match(message, /YOLO26s 준비 완료/);
+      assert.doesNotMatch(message, /미사용/);
+    }
+    const mismatch = await page.evaluate(() => {
+      window.n16RenderModel({...info(true), state:'wrong_model'});
+      return $('drivingModelStatus').textContent;
+    });
+    assert.match(mismatch, /호스트 확인 필요/);
+    assert.doesNotMatch(mismatch, /준비 완료/);
     assert.deepEqual(errors, []);
   });

@@ -316,15 +316,15 @@ def restart_release(directory, *, position=None, recovering=False):
       time.sleep(0.05)
       continue
     state = read(Path('/run/n16-cutin/status.json'), {})
-    # A verified Springbok host intentionally keeps the N16 detector idle.
-    # Require both fresh observer and HTTP confirmation before accepting it.
-    idle = state.get('state') == 'wrong_model' and springbok_loaded()
-    if (idle or state.get('engine_ready') is True) and state.get('updated', 0) >= began:
+    # Only an explicit recovery of a legacy release may leave Springbok idle.
+    idle = recovering and state.get('state') == 'wrong_model' and springbok_loaded()
+    ready = state.get('state') != 'wrong_model' and state.get('engine_ready') is True
+    if (idle or ready) and state.get('updated', 0) >= began:
       try:
         response = json.loads(urllib.request.urlopen('http://127.0.0.1:8787/api/n16-cutin/status', timeout=2).read(65536))
         if idle and response.get('state') == 'wrong_model' and response.get('engine_running') is False:
           return
-        if not idle and response.get('engine_running') is True:
+        if ready and response.get('state') != 'wrong_model' and response.get('engine_running') is True:
           return
       except (OSError, ValueError):
         pass
@@ -423,10 +423,7 @@ def finish_reboot(root=ROOT):
     job_state(root, 'failed', 'update', error='재부팅 후 설치 버전이 일치하지 않습니다.')
     return False
   state = read(Path('/run/n16-cutin/status.json'), {})
-  ready = state.get('engine_ready') is True
-  if state.get('state') == 'wrong_model':
-    from .viewer import springbok_loaded
-    ready = springbok_loaded()
+  ready = state.get('state') != 'wrong_model' and state.get('engine_ready') is True
   if not ready or not 0 <= time.monotonic() - state.get('updated', 0) < 2:
     return False
   job_state(root, 'complete', 'update', source=job['source'])
@@ -555,7 +552,7 @@ def rollback(root=ROOT):
   try:
     switch(root, directory)
     switched = True
-    restart_release(directory)
+    restart_release(directory, recovering=True)
   except Exception as exc:
     recovered = False
     if switched:
@@ -564,7 +561,7 @@ def rollback(root=ROOT):
       switch(root, previous)
       try:
         parked()
-        restart_release(previous)
+        restart_release(previous, recovering=True)
         recovered = True
       except Exception:
         pass

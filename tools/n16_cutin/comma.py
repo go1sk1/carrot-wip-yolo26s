@@ -16,6 +16,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import usb_session  # noqa: TID251  Standalone Jetson package.
+from .wire import SCARAB, host_model, supported
 from .wire import AGE_NS, HOLD_REASONS, SCHEMA, N16, MAX_RESULT, MAX_SNAPSHOT, Receipt, atomic, dumps, finite, mac, paired, read_key, verify, source_clock_ns
 
 ROOT = Path('/data/n16-cutin')
@@ -61,6 +62,7 @@ class Relay:
     self.active_usb = None
     self.session = secrets.token_hex(16)
     self.receipt = Receipt(self.session, clock_ns)
+    self.active_model = None
     self.snapshot = None
     self.snapshot_seq = 0
     self.lock = threading.Lock()
@@ -149,6 +151,17 @@ class Relay:
 
   def publish(self, packet, metrics, application):
     with self.lock:
+      active = None
+      if packet and packet.get('n16_ready') is True and packet.get('preview_only') is not True:
+        active = packet.get('driving_model', N16)
+        if not supported(active):
+          raise ValueError('Invalid active driving model')
+      if active != self.active_model:
+        # A dropped model, fallback or new owner invalidates outstanding
+        # grants, queued messages, lane tracks and previously accepted input.
+        if self.active_model is not None or active != self.receipt.model:
+          self.reset_session(self.clock_ns(), active or N16)
+        self.active_model = active
       if packet is not None or self.snapshot is not None:
         self.snapshot_seq += 1
       # The capture thread can finish a packet after the switch. Do not
@@ -193,6 +206,22 @@ class Relay:
       except (OSError, ValueError):
         pass
 
+  def reset_session(self, arrived, model):
+    self.session = secrets.token_hex(16)
+    self.receipt = Receipt(self.session, self.clock_ns, model)
+    self.last_request = ''
+    self.last_result = None
+    self.last_receipt = {}
+    self.settings_ack = {}
+    self.snapshot = None
+    self.snapshot_seq += 1
+    self.approach_ns = 0
+    self.display_until = 0
+    self.enable_floor = self.camera_floor = arrived
+    self.target.unlink(missing_ok=True)
+    if self.hud_path is not None:
+      self.hud_path.unlink(missing_ok=True)
+
   def exchange(self, raw, signature, usb=False):
     arrived = self.clock_ns()
     secret = self.key
@@ -219,20 +248,7 @@ class Relay:
       if self.active_usb != identity:
         # Invalidate all issued camera grants and queued settings across a cable change.
         self.active_usb = identity
-        self.session = secrets.token_hex(16)
-        self.receipt = Receipt(self.session, self.clock_ns)
-        self.last_request = ''
-        self.last_result = None
-        self.last_receipt = {}
-        self.settings_ack = {}
-        self.snapshot = None
-        self.snapshot_seq += 1
-        self.approach_ns = 0
-        self.display_until = 0
-        self.enable_floor = self.camera_floor = arrived
-        self.target.unlink(missing_ok=True)
-        if self.hud_path is not None:
-          self.hud_path.unlink(missing_ok=True)
+        self.reset_session(arrived, self.receipt.model)
       if request_id == self.last_request:
         raise ValueError('Repeated request')
       self.last_request = request_id
@@ -333,7 +349,8 @@ class Relay:
         'schema': SCHEMA,
         'request_id': request_id,
         'session': self.session,
-        'model': N16,
+        'model': self.receipt.model,
+        'driving_model': self.active_model,
         'now_ns': now,
         'snapshot': packet,
         'camera_polled': poll,
@@ -456,31 +473,35 @@ def performance(sm):
   }
 
 
-def native_ready(link, model, now):
-  if not isinstance(link, dict) or not isinstance(model, dict):
+def native_ready(link, model, now, expected=N16):
+  if not supported(expected) or not isinstance(link, dict):
     return False
   try:
-    return (
-      link.get('state') == 'ready'
-      and link.get('sha256') == N16
-      and 0 <= now - link['updated'] < 2.0
-      and model.get('active') is True
-      and model.get('sha256') == N16
-      and 0 <= now - model['updated'] < 2.0
-    )
+    if not (link.get('state') == 'ready' and link.get('sha256') == host_model(expected)
+            and 0 <= now - link['updated'] < 2.0):
+      return False
+    # The local-only boot never starts JoiningModel. Its completed cereal
+    # output, not stale Jetlink model status, identifies the active worker.
+    if expected == SCARAB:
+      peer = link.get('peer')
+      return (link.get('transport') == 'usb' and isinstance(peer, dict)
+              and peer.get('carrot_host') == 'jetson' and peer.get('backend') == 'trt')
+    return (isinstance(model, dict) and model.get('active') is True
+            and model.get('sha256') == expected and 0 <= now - model['updated'] < 2.0)
   except (KeyError, TypeError):
     return False
 
 
-def n16_active(now):
+def active_model(now, frame):
   try:
-    return native_ready(
-      json.loads(Path('/dev/shm/carrot-jetlink.json').read_bytes()),
-      json.loads(Path('/dev/shm/carrot-jetlink-model.json').read_bytes()),
-      now,
-    )
-  except (OSError, ValueError, TypeError):
-    return False
+    sha = frame.meta.cutinModelSha256
+    if not supported(sha):
+      return None
+    link = json.loads(Path('/dev/shm/carrot-jetlink.json').read_bytes())
+    model = None if sha == SCARAB else json.loads(Path('/dev/shm/carrot-jetlink-model.json').read_bytes())
+    return sha if native_ready(link, model, now, sha) else None
+  except (AttributeError, OSError, ValueError, TypeError):
+    return None
 
 
 def preview_phase(until, now, path=Path('/dev/shm/n16-cutin-preview-phase.json')):
@@ -558,8 +579,9 @@ def capture_loop(relay, stop):
         # A screen request is never a pair_entry grant. Keep the actual
         # dual setting and the planner's eligibility checks independent.
         viewing = source_clock_ns() < relay.display_until
-        n16 = not preview_only and n16_active(start)
-        stream = relay.road_stream and (n16 or viewing or requested)
+        driving = active_model(start, sm['modelV2']) if onroad and sm.alive['modelV2'] and sm.valid['modelV2'] else None
+        ready = driving is not None
+        stream = relay.road_stream and (ready or viewing or requested)
         display = viewing
         video = viewing and relay.smooth
         healthy = False
@@ -597,7 +619,7 @@ def capture_loop(relay, stop):
         relay.road_source = camera if mode.startswith('stream_') else None
         # Polling modelV2 every 5 ms must not reread and parse both JPEGs
         # between model completions. Keep the same model-paced publication.
-        if n16 and onroad and not sm.updated['modelV2']:
+        if ready and onroad and not sm.updated['modelV2']:
           continue
         frames = screen_cameras(camera.latest, requested, display, video and not stream)
         if stream and not requested and 'road' in frames:
@@ -608,14 +630,14 @@ def capture_loop(relay, stop):
             continue
           frames, wide = {}, {}
         frame_tag = (wide.get('frame'), wide.get('capture_ns'))
-        if n16 and onroad:
+        if ready and onroad:
           fresh = True
         elif preview_only:
           phase = preview_phase(until, start)
           fresh = frame_tag != last_frame if phase is None else phase > 0 and phase != last_phase
           last_phase = phase
         else:
-          fresh = frame_tag != last_frame
+          fresh = frame_tag != last_frame or relay.active_model is not None
         if not fresh:
           continue
         last_frame = frame_tag
@@ -642,7 +664,8 @@ def capture_loop(relay, stop):
           'road_view': display,
           'road_stream': stream,
           'view_paused': viewing and not display,
-          'n16_ready': n16,
+          'n16_ready': ready,  # Retained wire name for the timing gate.
+          'driving_model': driving,
           'preview_only': preview_only,
         }
         relay.publish(packet, performance(sm), application_value(sm))

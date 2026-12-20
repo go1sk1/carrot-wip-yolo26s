@@ -12,7 +12,7 @@ from .consumer import Consumer
 from .comma import application_value
 from . import comma as comma_module
 from .test_links import packet
-from .wire import dumps
+from .wire import MODEL_NAMES, N16, SCARAB, SPRINGBOCK, dumps
 
 
 class NativeTest(unittest.TestCase):
@@ -85,7 +85,13 @@ class NativeTest(unittest.TestCase):
       root = Path(directory)
       enabled, observation = root / 'enabled', root / 'observation'
       enabled.write_bytes(b'1')
-      observation.write_bytes(dumps(packet()))
+      for sha in MODEL_NAMES:
+        self.check_model(sm, observation, enabled, sha)
+
+  def check_model(self, sm, observation, enabled, sha):
+    observation.write_bytes(dumps(dict(packet(), model=sha)))
+    for actual in (sha, '', N16 if sha != N16 else SPRINGBOCK):
+      sm['modelV2'].meta.cutinModelSha256 = actual
       for cruise, elapsed in ((False, 0.04), (True, 0.04), (True, 0.0499), (True, 0.05), (True, 0.06)):
         sm['carControl'].longActive = cruise
         sm['modelV2'].modelExecutionTime = elapsed
@@ -102,10 +108,45 @@ class NativeTest(unittest.TestCase):
           coasting=NS(reset=lambda: None),
         )
         value = c.apply(planner, sm, False, NS(comfort_brake=2.5, stop_distance=6.0), lambda: 1_060_000_000)
-        allowed = cruise and elapsed < 0.05
+        allowed = actual == sha and cruise and elapsed < 0.05
+        if actual != sha:
+          self.assertEqual(value['reason'], 'model_mismatch')
         self.assertEqual(value['applied'], allowed)
         self.assertEqual(c.faults, 0)
         self.assertEqual(planner.output_a_target < 0.1, allowed)
+
+  def test_cereal_identity_follows_output_owner_including_same_frame_fallback(self):
+    from openpilot.common.sidevision_split import output_sha256
+    from openpilot.selfdrive.modeld.cheddar_model import CheddarModelState
+
+    remote = NS(active=True, client=NS(jetson=True, spec=NS(sha256=SPRINGBOCK)))
+    self.assertEqual(output_sha256(remote, False), SPRINGBOCK)
+    remote.client.spec.sha256 = 'f' * 64
+    self.assertEqual(output_sha256(remote, False), '')
+    remote.client.spec.sha256 = SPRINGBOCK
+    remote.client.jetson = False
+    self.assertEqual(output_sha256(remote, False), '')
+    remote.active, remote.client.jetson = False, True
+    self.assertEqual(output_sha256(remote, False), '')
+    self.assertEqual(output_sha256(CheddarModelState, True), SCARAB)
+    self.assertEqual(output_sha256(CheddarModelState, False), '')
+    self.assertEqual(output_sha256(NS(), True), '')
+
+  def test_active_model_uses_cereal_and_current_jetson_status(self):
+    event = log.Event.new_message()
+    frame = event.init('modelV2')
+    for sha in MODEL_NAMES:
+      frame.meta.cutinModelSha256 = sha
+      host = dict(state='ready', updated=50., transport='usb', sha256=N16 if sha == SCARAB else sha,
+                  peer=dict(carrot_host='jetson', backend='trt'))
+      status = dict(active=True, updated=50., sha256=sha)
+      with patch.object(Path, 'read_bytes', side_effect=[dumps(host), dumps(status)]) as files:
+        self.assertEqual(comma_module.active_model(50.1, frame), sha)
+        self.assertEqual(files.call_count, 1 if sha == SCARAB else 2)
+      frame.meta.cutinModelSha256 = ''
+      with patch.object(Path, 'read_bytes') as files:
+        self.assertIsNone(comma_module.active_model(50.1, frame))
+        files.assert_not_called()
 
   def test_n16_default_and_noo_inputs(self):
     from openpilot.common import big_model_catalog as models

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from .longitudinal import PROFILES, Motion, cutin_target, finite
-from .wire import AGE_NS, EMPTY_REASONS, HOLD_REASONS, MODEL_SECONDS, N16, PAIR_SCHEMA, SCHEMA, entries, pair_times, source_clock_ns
+from .wire import AGE_NS, EMPTY_REASONS, HOLD_REASONS, MODEL_SECONDS, PAIR_SCHEMA, SCHEMA, entries, pair_times, source_clock_ns, supported
 
 OBSERVATION = Path('/dev/shm/n16-cutin-observations.json')
 ACTIVATION = Path('/data/n16-cutin/enabled')
@@ -48,7 +48,7 @@ class Consumer:
       raise Unavailable('input_expired')
     if (
       packet.get('schema') not in (SCHEMA, PAIR_SCHEMA)
-      or packet.get('model') != N16
+      or not supported(packet.get('model'))
       or type(packet.get('frame')) is not int
       or not 0 <= packet['frame'] <= 0xffffffff
       or type(stamp) is not int
@@ -185,6 +185,10 @@ class Consumer:
       packet, reason = None, 'input_missing'
     except (OSError, ValueError, TypeError, KeyError):
       packet, reason = None, 'invalid_input'
+    # Recheck the actual output consumed by this planner tick. A same-frame
+    # Jetlink fallback can precede the status files and observer invalidation.
+    if packet is not None and packet['model'] != sm['modelV2'].meta.cutinModelSha256:
+      packet, reason = None, 'model_mismatch'
     cs, sd, control = sm['carState'], sm['selfdriveState'], sm['carControl']
     services = ['modelV2', 'carState', 'carControl', 'selfdriveState', 'controlsState', 'livePose', 'cameraOdometry']
     healthy = (

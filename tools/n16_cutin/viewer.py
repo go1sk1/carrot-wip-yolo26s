@@ -17,7 +17,7 @@ from .longitudinal import PROFILES
 from .snapshot import camera_size
 from .display_tracks import measured, road_estimates
 from .viewer_bridge import Bridge, settings_editable
-from .wire import atomic, dumps
+from .wire import MODEL_NAMES, atomic, dumps
 
 RUNTIME = Path('/run/n16-cutin')
 ARCHIVE = Path('/run/carrot-data/sidevision-learning')
@@ -61,7 +61,7 @@ def springbok_loaded(host=Path('/opt/carrot-jetlink')):
 
 
 def configure_models(bridge):
-  # Only the viewer process imports this adapter. Keep the bridge's nonce,
+  # Only the viewer process calls this adapter. Keep the bridge's nonce,
   # revision, parked-state and library hash checks on every save.
   bridge.MODELS[SPRINGBOCK] = ('Springbok · openpilot 1.0', SPRINGBOK_SHA, SPRINGBOK_HOST)
   bridge.CHOICES = tuple(key for key in bridge.CHOICES if key not in (bridge.SPRINGBOK, SPRINGBOCK)) + (SPRINGBOCK,)
@@ -71,7 +71,7 @@ def adapt_selection(value):
   # Keep the current and pending choices visible even during recovery.
   if 'models' in value and SPRINGBOCK not in (value.get('selected'), value.get('effective')) and not springbok_prepared():
     value['models'] = [entry for entry in value['models'] if entry['id'] != SPRINGBOCK]
-  if SPRINGBOCK in (value.get('effective'), value.get('selected')):
+  if any(key in (SPRINGBOCK, 'scarab') for key in (value.get('effective'), value.get('selected'))):
     # The archived privileged helper cannot verify this host ID. Preserve
     # next-boot selection, but don't offer an unsupported paired reboot.
     value['reboot_supported'] = False
@@ -84,10 +84,9 @@ def model_markup(markup):
     .replace('modelApply.hidden=!pending||', 'modelApply.hidden=!pending||!d.reboot_supported||')
     .replace('renderModelPicker(d);\n  const local=',
              'renderModelPicker(d);\n  if(d.n16_cutin && window.n16RenderModel)return window.n16RenderModel(d.n16_cutin);\n  const local=', 1)
-    .replace("driving+' · 젯슨 YOLO '+yolo", "driving+(d.effective==='springbock'?' · YOLO 미사용':' · 젯슨 YOLO '+yolo)")
-    .replace("const rule=installing?", """const rule=modelSelect.value==='springbock'?
-  'Springbok은 내비 경로 입력과 YOLO를 사용하지 않습니다. 정차·주행보조 해제 후 저장하고 시동을 끈 상태에서 두 기기를 재부팅하세요.':
-  pending&&d.effective==='springbock'&&saved?'시동을 끈 상태에서 콤마와 젯슨을 재부팅하세요.':
+    .replace("const rule=installing?", """const rule=['springbock','scarab'].includes(modelSelect.value)?
+  'YOLO26s로 끼어들기를 감지합니다. 내비 경로 입력은 지원하지 않습니다. 정차·주행보조 해제 후 저장하고 시동을 끈 상태에서 두 기기를 재부팅하세요.':
+  pending&&['springbock','scarab'].includes(d.effective)&&saved?'시동을 끈 상태에서 콤마와 젯슨을 재부팅하세요.':
   installing?""")
   )
 
@@ -384,6 +383,8 @@ def summary():
   road_at = link.get('road_at')
   road_live = connected and type(road_at) in (float, int) and 0 <= time.monotonic() - road_at < .35
   current = observer.get('current') if fresh(observer, 0.25) and observer.get('state') in ('observing', 'preview_observing') else None
+  if current and not current.get('preview_only') and current.get('driving_model') != link.get('driving_model'):
+    current = None
   source = int(current.get('source_ns', 0)) if current else 0
   application = link.get('application', {}) if link_live else {}
   application_age = application.get('age_ms')
@@ -416,19 +417,20 @@ def summary():
       gear = {'drive': 'D', 'park': 'P', 'neutral': 'N', 'reverse': 'R'}.get(vehicle.get('gear'))
       speed = vehicle.get('speed_kph')
   reasons = {
-    'waiting_for_boot_model': '젯슨 부팅 중 · 콤마의 N16 선택 확인 대기',
+    'waiting_for_boot_model': '젯슨 부팅 중 · 주행 모델 확인 대기',
+    'wrong_model': '주행 모델과 젯슨 호스트 버전 확인 필요',
     'recovering': '주행 모델을 우선하며 감지기를 다시 준비합니다.',
     'awaiting_new_frame': '감지기 준비 완료 · 새 광각 영상 대기',
     'n16_timing': '주행 모델 처리 지연',
-    'n16_gap': 'N16 입력 간격 확인 중 · 감지 일시 중지',
-    'n16_recovery': 'N16 우선 · 정상 입력 3장 확인 중',
+    'n16_gap': '주행 모델 입력 간격 확인 중 · 감지 일시 중지',
+    'n16_recovery': '주행 모델 우선 · 정상 입력 3장 확인 중',
     'pose_unhealthy': '위치 입력 확인 중',
     'livePose_invalid': '위치 입력 확인 중',
     'cameraOdometry_invalid': '카메라 이동량 확인 중',
     'driving_warning': '주행보조 경고 확인 중',
     'lane_unavailable': '차선 확인 중',
     'unaligned': '영상과 주행 결과 시각 확인 중',
-    'n16_not_ready': 'N16 연결 준비 중',
+    'n16_not_ready': '주행 모델 연결 준비 중',
     'host_health': '젯슨 상태 확인 중',
     'detector_late': '감지 처리 지연',
     'auxiliary_fault': '감지 보조 연결 확인 · 기본 주행 판단 유지',
@@ -457,6 +459,7 @@ def summary():
   except OSError:
     jetson_disk = {}
   return {
+    'driving_model': MODEL_NAMES.get(link.get('driving_model')) if connected else None,
     'phase': phase,
     'label': label,
     'state': state,
@@ -612,7 +615,7 @@ class AdaptedPreview:
           'available': True,
           'path_pixels': [[x * width, y * height] for x, y in current.get('native_path', [])],
           'lanes_pixels': [[[x * width, y * height] for x, y in line] for line in current.get('native_lanes', [])],
-          'driving_model': 'N16',
+          'driving_model': MODEL_NAMES.get(current.get('driving_model'), '주행 모델'),
         },
       },
       jpeg,
@@ -664,7 +667,7 @@ def setup_status(value, version, boot):
   power = isinstance(operation, dict) and operation.get('action') in ('reboot', 'shutdown')
   result = dict(value, supported=True, complete=True, reboot_required=False, manager_update_required=False,
                 gpu_update_required=False, boot_id=boot, version=version, error=None, error_code=None,
-                detail='N16 YOLO26s 연결 프로그램이 설치되어 있습니다.')
+                detail='YOLO26s 연결 프로그램이 설치되어 있습니다.')
   if not power:
     result.update(busy=False, operation=None)
   elif operation.get('state') == 'failed':
@@ -802,11 +805,11 @@ def application():
         .replace('콤마 내장 주행 모델을 기본으로 끼어들기 감속·회전 조향을 보조합니다. 별도의 속도 상한·10분 타이머는 없습니다. '
                  + '콤마 상태 응답이 늦어지면 보정을 멈춥니다. 마지막 정상 응답 후 6초 안에 같은 주행과 세션을 확인하면 새 영상부터 사용합니다. '
                  + '장기 단절과 연결 오류 시 세션을 종료합니다. 통행을 차단한 트랙에서 정차·주행보조 해제 후 시작하세요.',
-                 'N16 주행 판단과 현재 차간거리를 기준으로 측면 끼어들기 감속을 보조합니다. 상시조향만 사용할 때는 감지·표시를 유지하고, '
+                 '주행 모델의 판단과 현재 차간거리를 기준으로 측면 끼어들기 감속을 보조합니다. 상시조향만 사용할 때는 감지·표시를 유지하고, '
                  + '크루즈의 종방향 제어가 켜진 경우에만 감속합니다. 촬영 후 200ms가 지난 결과와 무효 입력은 사용하지 않습니다.')
         .replace('커브 보조는 주행 모델의 경로와 양쪽 차선을 사용합니다. 약·기본·강은 보정 속도 90·100·110%에 해당하며 최대 보정량은 같습니다. '
                  + '통행을 차단한 트랙에서만 사용하세요.',
-                 '조향과 커브 판단은 N16의 기본 기능을 사용합니다. <span id="cutinStrengthInfo">지원 버전 기준: ' + STRENGTH_HELP + '</span>')
+                 '조향과 커브 판단은 주행 모델의 기본 기능을 사용합니다. <span id="cutinStrengthInfo">지원 버전 기준: ' + STRENGTH_HELP + '</span>')
         .replace('세션 개입 · ', '수신 확인 구간 · ')
         .replace('YOLO11n · 2차 학습', 'YOLO11n · 정차 미리보기')
         .replace("unavailable:['모델 확인 필요','사용 불가']", "unavailable:['차량 인식 우선','보관됨']")

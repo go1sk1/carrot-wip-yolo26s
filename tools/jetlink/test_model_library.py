@@ -30,6 +30,32 @@ def test_selection_waits_for_real_reboot_and_recovers_corrupt_settings(store, mo
   assert C.effective_id() == 'flip-flop'
 
 
+def test_scarab_with_jetson_is_an_explicit_boot_choice_and_keeps_fallback_preference(store, monkeypatch):
+  from openpilot.common import sidevision_split as split
+  C.select_internal('cd210')
+  assert C.freeze_boot() == 'n16'
+  split.select('scarab')
+  assert C.scarab_yolo(pending=True) and not C.scarab_yolo()
+  assert library.status()['reboot_required']
+  assert C.freeze_boot() == 'n16' and C.internal_id() == 'cd210'
+  monkeypatch.setattr(C, 'boot_id', lambda: 'boot-two')
+  assert C.freeze_boot() == 'n16'  # The idle USB host is still the signed N16 host.
+  value = library.status()
+  assert value['effective'] == value['selected'] == C.internal_id() == 'scarab'
+  assert not value['reboot_required'] and not value['effective_noo']
+  assert value['local_running'] and value['internal_selected'] == 'cd210'
+  assert value['sha256'] == split.SCARAB_SHA256
+  C.internal_failed()
+  assert not library.status()['local_running'] and library.status()['scarab_error']
+  assert C.internal_id() == 'cd210'
+  split.select('springbock')
+  assert C.scarab_yolo() and not C.scarab_yolo(pending=True)
+  monkeypatch.setattr(C, 'boot_id', lambda: 'boot-three')
+  assert C.freeze_boot() == 'springbock' and not C.scarab_yolo()
+  assert C.internal_id() == 'cd210'
+  assert library.status()['effective'] == 'springbock'
+
+
 @pytest.mark.parametrize('key', ['../n16', '', 'unknown', 'https://example/model'])
 def test_only_reviewed_models_selectable(store, key):
   with pytest.raises(ValueError):
@@ -239,7 +265,9 @@ def test_curated_retirement_only_deletes_offroad_after_active_transition(store, 
 
 def test_hidden_preferences_migrate_to_full_curated_list(store):
   C.atomic_json(store / 'selection.json', {'selected': 'n16', 'hidden': ['md-v3', 'flip-flop']})
-  assert {m['id'] for m in library.status()['models']} == set(C.available())
+  choices = library.status()['models']
+  assert {m['id'] for m in choices if m.get('jetson_only')} == set(C.available())
+  assert [m['id'] for m in choices if m.get('internal')] == ['scarab']
 
 
 def test_retired_alias_never_deletes_available_flip_onnx(store, monkeypatch):

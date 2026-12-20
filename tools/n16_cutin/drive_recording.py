@@ -78,8 +78,9 @@ def snapshot(link, observer, now, frame=None):
   current = observer.get('current') or {}
   frame = frame or {}
   detection_live = (observer.get('state') == 'observing' and fresh(observer.get('updated'), now, .25)
+                    and current.get('driving_model') == link.get('driving_model')
                     and frame.get('session') == link.get('session') and current.get('source_ns', 0) > 0)
-  result_keys = ('frame', 'camera', 'source_ns', 'n16_ms', 'elapsed_ms', 'cruise', 'tracks',
+  result_keys = ('frame', 'camera', 'source_ns', 'driving_model', 'n16_ms', 'elapsed_ms', 'cruise', 'tracks',
                  'detections', 'display', 'plan', 'measurements', 'dual_active', 'road_view')
   detection = {k: current[k] for k in result_keys if k in current} if detection_live else None
   if detection and isinstance(detection.get('road_view'), dict):
