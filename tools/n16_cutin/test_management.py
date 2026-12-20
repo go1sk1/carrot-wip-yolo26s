@@ -78,6 +78,13 @@ class ManagementTest(unittest.TestCase):
           health.write_bytes(dumps(dict(state, temp_c=78.)))
           with self.assertRaisesRegex(observe.Hold, 'host_health'):
             observe.resources(sha)
+          if host == wire.PARALLAX:
+            for retired in ('e50801a2cbdbbc7b297ae927f7f3338ef23fbe8f', 'f93960d3a07f432606952f0b2d4c3498d07edbf5'):
+              (root / 'current/SOURCE_COMMIT').write_text(retired)
+              ready.write_bytes(dumps(dict(boot_id=update.boot_id(), source_commit=retired)))
+              health.write_bytes(dumps(state))
+              with self.assertRaisesRegex(observe.Hold, 'wrong_model'):
+                observe.resources(sha)
           (root / 'current/SOURCE_COMMIT').write_text('a'*40)
           with self.assertRaisesRegex(observe.Hold, 'wrong_model'):
             observe.resources(sha)

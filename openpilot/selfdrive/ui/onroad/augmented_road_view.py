@@ -1,7 +1,6 @@
 import time
 import numpy as np
 import pyray as rl
-from openpilot.selfdrive.ui.onroad.horn_indicator import draw_horn
 from openpilot.cereal import log, messaging
 from msgq.visionipc import VisionStreamType
 from openpilot.selfdrive.ui import UI_BORDER_SIZE, cutin_badge, noo_badge
@@ -143,10 +142,7 @@ class AugmentedRoadView(CameraView):
     timing.call('driver_state', self.driver_state_renderer.draw_onroad, self._content_rect, alert_visible)
     ds_ms = (time.monotonic() - _t) * 1000.0
 
-    noo = noo_badge.status(ui_state, alert=alert_visible)
-    if ui_state.parallax_horn and not self._suppress_camera_for_cluster and not alert_visible:
-      draw_horn(ui_state, self._content_rect, above_noo=noo is not None)
-    noo_badge.draw_c3x(self._content_rect, noo)
+    noo_badge.draw_c3x(self._content_rect, noo_badge.status(ui_state, alert=alert_visible))
     cutin_badge.draw(self._content_rect, cutin_badge.current(ui_state, alert=alert_visible),
                      inset=UI_CONFIG.border_size, min_top=UI_CONFIG.border_size + UI_CONFIG.button_size + 24)
 

@@ -93,8 +93,9 @@ class AudioBuffer:
     self.times = []    # (logMonoTime, samples) of the messages in the buffer, oldest first
     self.total = 0     # samples received so far
     # frame log-mels already computed: a frame ending at sample `end` is kept by its end; reused while the hop grid holds
-    self.frame_end = np.zeros(0, np.int64)
-    self.frame_mel = np.zeros((0, NMEL))
+    self.frame_end = 0
+    self.frame_mel = np.empty((STEPS * PER, NMEL))
+    self.cached = 0
 
   def step(self, audio_msgs, alert_msgs, t_read, log=None):
     """modeld's call each frame: add the drained messages and return (mel, step_ok), or None after any error.
@@ -128,22 +129,25 @@ class AudioBuffer:
       self.times.pop(0)
 
   def _frames(self):
-    """Cache only complete windows, aligned to the most recent sample, even while warming up."""
-    count = min(STEPS*PER, max(0, 1+(len(self.pcm)-WIN)//HOP))
-    ends = self.total-HOP*np.arange(count)[::-1]
-    known = np.minimum(np.searchsorted(self.frame_end, ends), max(len(self.frame_end)-1, 0))
-    have = np.zeros(len(ends), bool)
-    if len(self.frame_end):
-      have = self.frame_end[known] == ends
-    out = np.empty((len(ends), NMEL))
-    out[have] = self.frame_mel[known[have]]
-    new = np.flatnonzero(~have)
-    if len(new):
-      start = ends[new]-WIN-(self.total-len(self.pcm))
-      windows = self.pcm[start[:, None]+np.arange(WIN)[None]]
-      out[new] = frame_logmel(windows.astype(np.float32)/32768.)
-    self.frame_end, self.frame_mel = ends, out
-    return out
+    """Cache consecutive hops, including during warm-up, so the first full window is cheap."""
+    count = min(STEPS * PER, max(0, 1 + (len(self.pcm) - WIN) // HOP))
+    hops, rem = divmod(self.total - self.frame_end, HOP)
+    if not count or (not hops and not rem):
+      return self.frame_mel
+    # A partial hop moves every window. Recompute on the new grid instead of
+    # reusing frames with the wrong end time.
+    keep = 0 if rem else min(self.cached, max(0, count - hops))
+    new = count - keep
+    if keep and keep != self.cached:
+      self.frame_mel[:keep] = self.frame_mel[self.cached-keep:self.cached]
+    # Convert only the tail used by the new windows. At 20 Hz this normally
+    # reads 1040 int16 samples, even when the PCM buffer has reached 32000.
+    tail = self.pcm[-(WIN + (new - 1) * HOP):]
+    windows = tail[FRAME_IDX[:new]].astype(np.float32)
+    windows *= 1. / 32768.
+    self.frame_mel[keep:count] = frame_logmel(windows)
+    self.cached, self.frame_end = count, self.total
+    return self.frame_mel
 
   def add_alert(self, t_ns, alert_sound):
     self.alerts.update(t_ns, int(alert_sound))
@@ -159,9 +163,8 @@ class AudioBuffer:
       k -= 1
       got += self.times[k][1]
     if got < NEED:
-      # After a camera gap the audio history restarts. Spread the first
-      # 160 transforms over incoming mic blocks without publishing early.
-      if got >= WIN and (not len(self.frame_end) or self.frame_end[-1] != self.total):
+      # Warm the cache after a gap without recomputing on a repeated camera read.
+      if got >= WIN and self.frame_end != self.total:
         self._frames()
       return mel, ok
     ts = np.array([t for t, _ in self.times[k:]], dtype=np.int64)

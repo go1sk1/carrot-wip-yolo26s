@@ -56,11 +56,8 @@ def test_overlap_matches_serial_and_does_not_cross_reset(monkeypatch):
         prepared[2].result(timeout=3)
       expected = serial.reply(row, sample, traffic)
       actual = host.reply(row, sample, traffic, prepared=prepared)
+      assert actual.shape == (px.REPLY,) == (2214,)
       np.testing.assert_array_equal(actual, expected)
-      assert actual.shape == (px.SCENE_END + len(px.HORN_T),)
-      if actual[px.PREFIX]:
-        horn = actual[px.SCENE_END:]
-        assert np.all((0. <= horn) & (horn <= 1.))
       sample.fill(0)
     assert host.encoder.reported
     host.reset()

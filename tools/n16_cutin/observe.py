@@ -30,8 +30,8 @@ STATUS = Path('/run/n16-cutin/status.json')
 BOOT_READY = Path('/run/carrot-jetlink-boot-ready.json')
 # Match the active boot and graph even when the detector updates before
 # the paired computers. The v8 and standard releases share the same ONNX.
-PARALLAX_HOST = 'e50801a2cbdbbc7b297ae927f7f3338ef23fbe8f'
-NOO_V8_HOST = 'f93960d3a07f432606952f0b2d4c3498d07edbf5'
+PARALLAX_HOST = '0f5b271bddd437b04a57b0afe5ae0ed2d3153be8'
+NOO_V8_HOST = 'd9a5ab5f0cf94cc3243a4782dc0491d69d1a5038'
 # Keep the already verified 4.1.0 pair eligible during a staged update.
 PARALLAX_410_HOSTS = ('3a1d8764d581b355288674040cacd6f271649017', 'f22b8e540bbe4f75f38fcc9fe1a44729bc3d7a58')
 PARALLAX_OPTIMIZED_HOST = 'daf7a4b2923159752460642ae5e5684546e6995c'

@@ -160,32 +160,3 @@ def test_v8_permission_tracks_the_active_socket_and_clears_on_fallback():
   nav_inputs(tracker, model, {}, 1.)
   assert calls[-1] is model.small
   assert status(display(model, {'nav_map': np.ones((256, 256), np.uint8)}), alert=False) is None
-
-
-@pytest.mark.parametrize('width,height,compact,above_noo', [
-  (536, 240, True, False),
-  (2100, 1020, False, True),
-  (2100, 1020, False, False),
-])
-def test_horn_predictions_fit_above_cutin_and_clear_noo(monkeypatch, width, height, compact, above_noo):
-  from openpilot.selfdrive.ui.onroad import horn_indicator as horn
-
-  boxes, labels = [], []
-  rl = NS(Rectangle=lambda *args: args, Vector2=lambda *args: args, Color=lambda *args: args,
-          draw_rectangle_rounded=lambda box, *_: boxes.append(box), draw_text_ex=lambda *args: labels.append(args))
-  monkeypatch.setitem(sys.modules, 'pyray', rl)
-  monkeypatch.setitem(sys.modules, 'openpilot.system.ui.lib.application',
-                      NS(gui_app=NS(font=lambda _: None), FontWeight=NS(MEDIUM=1)))
-  monkeypatch.setitem(sys.modules, 'openpilot.system.ui.lib.text_measure',
-                      NS(measure_text_cached=lambda _, text, size: NS(x=len(text) * size * .55, y=size)))
-  monkeypatch.setattr(horn, 'current_horn', lambda *_: ('horn now 9.9% · 2s 9.9% · 4s 9.9%', .099))
-  rect = NS(x=14, y=30, width=width, height=height)
-  horn.draw_horn(None, rect, compact=compact, above_noo=above_noo)
-  assert len(boxes) == len(labels) == 1
-  x, y, w, h = boxes[0]
-  assert rect.x <= x and x + w <= rect.x + width
-  assert rect.y <= y and y + h < rect.y + height * .16 + (78 if compact else 90)
-  if compact:
-    assert rect.x + 74 < x and x + w < rect.x + width - 74
-  if above_noo:
-    assert y + h < rect.y + 24
