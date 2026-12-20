@@ -115,7 +115,7 @@ def build(directory, size, expected):
 
 if __name__ == '__main__':
   parser = argparse.ArgumentParser()
-  parser.add_argument('size', choices=['320x192', '384x256', '512x320', '640x448'])
+  parser.add_argument('size', choices=['320x192', '384x256', '512x320', '640x256', '640x448'])
   parser.add_argument('sha256')
   args = parser.parse_args()
   build(Path.cwd(), args.size, args.sha256)

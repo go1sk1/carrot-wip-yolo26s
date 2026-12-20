@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 
 WEIGHTS = '646f8bc3fe0a656803d95c294f7852321748cb29d13466a1af8862e2db384a1b'
-SIZES = ('320x192', '384x256', '512x320', '640x448')
+SIZES = ('320x192', '384x256', '512x320', '640x256', '640x448')
 
 
 def export(weights, size, destination):

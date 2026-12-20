@@ -20,6 +20,7 @@ class Box:
   y2: float
   score: float
   cls: int
+  bottom_clipped: bool = False
 
   @property
   def mid(self):
@@ -58,7 +59,7 @@ class Lane:
     return None
 
   def measure(self, box):
-    if box.y2 >= 0.985:
+    if box.bottom_clipped or box.y2 >= 0.985:
       return None
     left, right, path = (self.at(points, box.y2) for points in (self.left, self.right, self.path))
     if left is None or right is None or path is None:

@@ -476,6 +476,7 @@ def summary():
     'reason': reasons.get(state, '영상과 주행 입력 확인 중'),
     'engine_running': engine_live and observer.get('engine_ready') is True,
     'wide_640': engine_live and observer.get('wide_640') is True,
+    'wide_640x256': engine_live and observer.get('wide_640x256') is True,
     'comma_connected': connected,
     'video_connected': video_live,
     'road_stream': connected and link.get('road_stream') is True,

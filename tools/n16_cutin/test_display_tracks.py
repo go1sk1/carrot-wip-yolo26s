@@ -228,6 +228,60 @@ class RoadOverlayTest(unittest.TestCase):
 
 
 class WideTest(unittest.TestCase):
+  def test_dashboard_is_excluded_before_inference_and_boxes_map_back_to_the_sensor(self):
+    import numpy as np
+    from .detector import Detector
+    from .tracking import Lane
+
+    for width, height, engine_h in ((640, 400, 256), (640, 400, 448), (384, 240, 256)):
+      with self.subTest(width=width, engine=engine_h):
+        rows = height * 3 // 5
+        pad = (engine_h - rows) // 2
+        image = np.zeros((height, width, 3), np.uint8)
+        image[:rows, :, 2] = 255
+        image[rows:, :, 0] = 255
+
+        def predict(x):
+          self.assertEqual(x.shape, (1, 3, engine_h, width))
+          self.assertTrue(np.all(x[0, 0, pad:pad + rows] == 1))
+          self.assertTrue(np.all(x[0, 2, pad:pad + rows] == 0))
+          np.testing.assert_allclose(x[0, :, :pad], 114 / 255.)
+          np.testing.assert_allclose(x[0, :, -pad:], 114 / 255.)
+          result = np.zeros((1, 100, 6), np.float32)
+          result[0, 0] = [width / 4, pad + rows / 4, width * .75, pad + rows * .75, .9, 2]
+          result[0, 1] = [0, pad + rows / 2, width / 4, pad + rows + 1, .8, 7]
+          result[0, 2] = [0, 0, width, pad - 1, .8, 2]
+          return result
+
+        primary = Detector(predict, (384, 256))
+        if width == 640:
+          primary.wide = Detector(predict, (width, engine_h))
+        car, edge = primary.detect_wide(image)
+        np.testing.assert_allclose([car.x1, car.y1, car.x2, car.y2], [.25, .15, .75, .45])
+        self.assertFalse(car.bottom_clipped)
+        self.assertEqual(edge.y2, .6)
+        self.assertTrue(edge.bottom_clipped)
+        lane = Lane(*[tuple((y, x, d) for y, d in ((.8, 4.), (.3, 30.))) for x in (.3, .7, .5)])
+        self.assertIsNotNone(lane.measure(car))
+        self.assertIsNone(lane.measure(edge))
+        self.assertTrue(np.all(image[rows:, :, 0] == 255))
+
+  def test_regular_camera_keeps_the_bottom_rows_even_with_a_wide_engine(self):
+    import numpy as np
+    from .detector import Detector
+
+    def predict(x):
+      self.assertEqual(x.shape, (1, 3, 256, 384))
+      self.assertTrue(np.all(x[0, 2, 152:248] == 1.))
+      return np.zeros((1, 100, 6), np.float32)
+
+    primary = Detector(predict, (384, 256))
+    primary.wide = Mock(side_effect=AssertionError('unexpected wide inference'))
+    image = np.zeros((240, 384, 3), np.uint8)
+    image[144:, :, 0] = 255
+    self.assertEqual(primary(image), [])
+    primary.wide.assert_not_called()
+
   def test_relay_requires_authenticated_current_session(self):
     from .comma import Relay
     from .wire import dumps, mac
@@ -368,7 +422,7 @@ class WideTest(unittest.TestCase):
         self.assertIsNone(build.idle(4.))
 
   def test_plan_digest_and_letterbox(self):
-    from .detector import WIDE_EXPORT_SHA256, decode, prepare, wide_plan
+    from .detector import WIDE_CROP_SHA256, WIDE_EXPORT_SHA256, decode, prepare, wide_plan
     import hashlib
     import numpy as np
     with tempfile.TemporaryDirectory() as root:
@@ -379,6 +433,15 @@ class WideTest(unittest.TestCase):
       meta = dict(size='640x448', source_sha256=WIDE_EXPORT_SHA256, model='yolo26s',
                   engine=plan.name, precision='fp16', sha256=hashlib.sha256(b'plan').hexdigest())
       plan.with_suffix('.json').write_text(json.dumps(meta))
+      self.assertEqual(wide_plan(base), plan)
+      crop = base.with_name('cutin-640x256.plan')
+      crop.write_bytes(b'crop')
+      info = dict(meta, size='640x256', engine=crop.name, sha256=hashlib.sha256(b'crop').hexdigest())
+      crop.with_suffix('.json').write_text(json.dumps(info))
+      self.assertEqual(wide_plan(base), plan)
+      crop.with_suffix('.json').write_text(json.dumps(dict(info, source_sha256=WIDE_CROP_SHA256)))
+      self.assertEqual(wide_plan(base), crop)
+      crop.write_bytes(b'changed')
       self.assertEqual(wide_plan(base), plan)
       plan.write_bytes(b'changed')
       self.assertIsNone(wide_plan(base))

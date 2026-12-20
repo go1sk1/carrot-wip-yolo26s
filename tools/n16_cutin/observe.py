@@ -808,6 +808,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
       status.info['startup_at_boot_gate'] = early is not None
       status.info['engine_ready'] = True
       status.info['wide_640'] = camera == 'wide' and detector.wide is not None
+      status.info['wide_640x256'] = status.info['wide_640'] and detector.wide.size == (640, 256)
       status.info['road_320'] = detector.road_small is not None
       status.info['ready_at'] = time.monotonic()
       status.info['startup_before_host'] = before_host
@@ -815,6 +816,9 @@ def observe(path, camera, input_path=None, startup_before_host=False):
     except Hold as exc:
       status.update(str(exc))
       time.sleep(0.1 if str(exc) == 'waiting_for_boot_model' else 0.4)
+  # The SD fallback shares its shape with the road camera. Bind by camera
+  # once for both driving and parked previews. Road workers keep the original.
+  detect = detector.detect_wide if camera == 'wide' else detector
   dual = DualCamera(schema, detector)
   last_packet = None
   last_file = None
@@ -866,7 +870,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           job = dual.begin(data, received)
           work = road_display.preview(data, received, dual, job) if camera == 'wide' and input_path else None
           # Parked camera previews have no live driving model timing.
-          result = dual.finish(job, preview_infer(frame, received, data, detector, camera))
+          result = dual.finish(job, preview_infer(frame, received, data, detect, camera))
           status.info['road_state'] = dual.reason
           last_preview = identity
           atomic(
@@ -907,7 +911,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           budget.last_road = start
         elif defer:
           status.counts['road_spaced'] += 1
-        result = pipeline.infer(sample, detector)
+        result = pipeline.infer(sample, detect)
         outbound = STATUS.parent / 'outbound.json' if input_path else None
         result = finish_frame(dual, job, sample, result, link.get('session'), outbound, model=driving)
         result['driving_model'] = driving

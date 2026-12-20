@@ -12,14 +12,15 @@ import numpy as np
 
 from .tracking import Box, CLASSES
 
-SIZES = {(320, 192), (384, 256), (512, 320), (640, 448)}
+SIZES = {(320, 192), (384, 256), (512, 320), (640, 256), (640, 448)}
 ROAD_EXPORT_SHA256 = '7337ce64ab637f5ad50f437aaf477502f637580fcdc7337ad74482785d0e0cd6'
 WIDE_EXPORT_SHA256 = '011af087c2cb7655cc2b4c0484292bbf8843a05aab80ca0667e489d0b38813a5'
+WIDE_CROP_SHA256 = '757485a4f1ea099ce02365b8bb95ce2b59cb975a3f5bc4ec5ab5c4487f3ebf12'
 
 
 def wide_plan(base):
   """Optional device-local sibling. Never replace or resize the fallback engine."""
-  return sibling_plan(base, '640x448', WIDE_EXPORT_SHA256)
+  return sibling_plan(base, '640x256', WIDE_CROP_SHA256) or sibling_plan(base, '640x448', WIDE_EXPORT_SHA256)
 
 
 def road_plan(base):
@@ -86,9 +87,25 @@ class Detector:
 
   def __call__(self, image):
     if self.wide is not None and image.shape[:2] == (400, 640):
-      return self.wide(image)
+      return self.detect_wide(image)
     x, transform = prepare(image, self.size)
     return decode(self.model(x), transform)
+
+  def detect_wide(self, image):
+    """Crop below the viewer boundary, then return full-sensor coordinates."""
+    h, w = image.shape[:2]
+    if (w, h) not in ((640, 400), (384, 240)):
+      raise ValueError('unexpected wide frame')
+    net = self.wide if w == 640 and self.wide is not None else self
+    rows = h * 3 // 5
+    scale = rows / h
+    boxes = []
+    for b in net(image[:rows]):
+      # The bottom edge can be a crop boundary, not a ground contact.
+      box = Box(b.x1, b.y1 * scale, b.x2, b.y2 * scale, b.score, b.cls, bottom_clipped=b.y2 >= .985)
+      if box.valid():
+        boxes.append(box)
+    return boxes
 
   def close(self):
     if self.road_small is not None:
