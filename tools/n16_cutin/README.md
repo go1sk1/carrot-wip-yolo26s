@@ -255,3 +255,22 @@ python -m tools.jetlink.prepare_springbok --onnx big_driving_supercombo.onnx --b
 ```
 
 같은 장치의 기존 TensorRT 타이밍 캐시는 선택적으로 `--timing-cache`로 넘길 수 있다. 변환기는 입력 해시와 출력 계약, 서명된 호스트의 실행 검사를 확인한다. 모델 선택이나 부팅 상태를 쓰지 않는다. 실제 기기에서는 기존 서명 검증 및 부팅 검사를 유지한다.
+
+## Paired Parallax V4.0.4 host
+
+The optional Jetson host `bc1c018a1b5c731ea5097f190d8f7b0e982134d7` overlaps the historical side pair
+with TensorRT and stages the same pixels as FP16. It keeps both detector sizes,
+the control policy, the model hash and the timing guards. Late side work falls
+back to synchronous encoding. Set `CARROT_PARALLAX_PARALLEL=0` or
+`CARROT_TRT_NATIVE_IMAGE=0` on the host for serial diagnostics.
+
+Build at the pinned host commit with `tools/jetlink/build_host_bundle.py`,
+`--local-experiment --optimized-parallax --model-spec openpilot/selfdrive/modeld/model_catalog/parallax.json`.
+Use the local preparation tool with the pinned ONNX. Register on the stopped
+paired runtime with `install_local_experiment.py --catalog-only`. Only after the
+root-owned record and assets verify, provision the exact catalog
+`parallax-optimized.json` in the comma model selection directory. Reboot both
+offroad. N16 and Springbock without Parallax keep their original releases.
+Remove the optional selection file and reboot both to restore signed Parallax.
+This is a local registration. It does not change official trust or install a
+different host on other vehicles.

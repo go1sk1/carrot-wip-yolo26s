@@ -50,9 +50,8 @@ class ManagementTest(unittest.TestCase):
       (root / 'boot-update-required').touch()
       ready, health = root / 'ready.json', root / 'health.json'
       with patch.object(observe, 'JETLINK', root), patch.object(observe, 'BOOT_READY', ready), patch.object(observe, 'HEALTH', health):
-        for sha in wire.MODEL_NAMES:
+        for sha, commit in ((key, rev) for key in wire.MODEL_NAMES for rev in observe.HOSTS[wire.host_model(key)]):
           host = wire.host_model(sha)
-          commit = observe.HOSTS[host][0]
           state = dict(updated=time.monotonic(), severity='ok', thermal_severity='ok', temp_c=54.)
           (root / 'cache/last-loaded.json').write_bytes(dumps(dict(sha256=host)))
           (root / 'current/SOURCE_COMMIT').write_text(commit)
