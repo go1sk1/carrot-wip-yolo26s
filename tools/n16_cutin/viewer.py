@@ -293,14 +293,16 @@ def screen_boxes(observer, video):
 
 
 class RoadFeed:
-  """Latest only. Never wait for the archived wide viewer's video event."""
+  """Deliver the latest image immediately, then its own detection if it finishes later."""
   def __init__(self):
     self.video = {}
     self.tag = None
+    self.pending = None
 
-  def next_frame(self, after):
+  def next_frame(self, after, *, updates=False):
     try:
-      tag = (RUNTIME / 'road-video.json').stat().st_mtime_ns
+      meta = (RUNTIME / 'road-video.json').stat()
+      tag = (meta.st_ino, meta.st_mtime_ns)
     except OSError:
       return None
     if tag != self.tag:
@@ -311,13 +313,35 @@ class RoadFeed:
     if not image or not session or not fresh(video, .300):
       return None
     cursor = session + ':' + str(image['capture_ns'])
-    if after == cursor:
+    same = after == cursor
+    if (same and not updates) or after == cursor + ':done':
+      return None
+    # The receiver publishes the JPEG before the detector finishes. On
+    # the next long poll send only that exposure's new marks, never the
+    # JPEG twice. Do not poll the link or parse pixels while waiting.
+    if same:
+      try:
+        meta = (RUNTIME / 'status.json').stat()
+      except OSError:
+        return None
+      sample = (tag, meta.st_ino, meta.st_mtime_ns)
+      if sample == self.pending:
+        return None
+    marks = screen_boxes(read('status.json'), video)
+    if same and (not marks or marks['frame'] != image['frame']):
+      self.pending = sample
       return None
     link = read('link.json')
     if not (link.get('connected') and link.get('session') == session and link.get('road_stream') and fresh(link, .5)):
       return None
-    frame = {'session': session, 'source_frame_id': image['frame'], 'road_video': image,
-             'road_display': screen_boxes(read('status.json'), video)}
+    frame = {'session': session, 'source_frame_id': image['frame'], 'road_display': marks}
+    if same:
+      frame['marks_only'] = True
+      frame['capture_ns'] = image['capture_ns']
+    else:
+      frame['road_video'] = image
+    if updates and marks and marks['frame'] == image['frame']:
+      cursor += ':done'
     return {'cursor': cursor, 'frame': frame, 'age_ms': (time.monotonic() - video['received']) * 1000}
 
   async def get(self, request):
@@ -325,9 +349,10 @@ class RoadFeed:
     if request.headers.get('X-N16-View') != 'pair' or request.headers.get('Sec-Fetch-Site') == 'cross-site':
       raise web.HTTPForbidden()
     after = request.query.get('after', '')
+    updates = request.query.get('updates') == '1'
     start = time.monotonic()
     while time.monotonic() - start < .25:
-      value = self.next_frame(after)
+      value = self.next_frame(after, updates=updates)
       if value:
         value['wait_ms'] = (time.monotonic() - start) * 1000
         return web.json_response(value, headers={'Cache-Control': 'no-store'})

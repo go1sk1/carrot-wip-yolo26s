@@ -113,7 +113,7 @@
   // Both deadlines include transport and decode time. Marks expire separately.
   const roadLiveMs=350, roadBlankMs=1500;
   let roadHeld=false;
-  let epoch=0, roadSession, roadIndex=-1, newest=-1, activeRoad=null, waiting=null, clearTimer, marksTimer;
+  let epoch=0, roadSession, roadIndex=-1, roadCapture, newest=-1, activeRoad=null, waiting=null, clearTimer, marksTimer;
   let projection=null, estimateTimer;
   function clearMarks(){
     clearTimeout(marksTimer);
@@ -129,7 +129,7 @@
   }
   function blankRoad(){
     clearTimeout(clearTimer);
-    waiting=null;roadIndex=newest=-1;
+    waiting=null;roadIndex=newest=-1;roadCapture=undefined;
     roadHeld=false;
     if(road)road.hidden=true;
     clearMarks();
@@ -233,6 +233,16 @@
   };
   window.n16RoadVideo=async(f,age)=>{
     if(!road||!layer||!f.session||document.hidden)return;
+    if(f.marks_only===true){
+      const marks=f.road_display;
+      if(road.hidden||roadHeld||roadSession!==f.session||roadIndex!==f.source_frame_id||
+          !Number.isSafeInteger(f.capture_ns)||roadCapture!==f.capture_ns||marks?.frame!==roadIndex||
+          !Number.isFinite(age)||age<0||!Number.isFinite(marks.age_ms)||marks.age_ms<0)return;
+      // Use the original picture age. A late result cannot extend the
+      // image deadline, restart a held video or count another exposure.
+      window.n16Road({session:f.session,source_frame_id:roadIndex,road_view:marks},age+marks.age_ms);
+      return;
+    }
     if(roadEnabled&&!f.road_video)return;
     if(f.session!==roadSession){
       const first=!roadSession&&waiting?.session===f.session?waiting:null;
@@ -255,7 +265,7 @@
     }
     road.getContext('2d',{alpha:false}).drawImage(image,0,0,384,240);
     newest=Math.max(newest,r.frame);
-    roadIndex=r.frame;road.hidden=false;
+    roadIndex=r.frame;roadCapture=r.capture_ns;road.hidden=false;
     if(roadHeld){roadHeld=false;ageLabel?.removeAttribute('data-held')}
     clearTimeout(clearTimer);
     clearTimer=setTimeout(()=>holdRoad(frameAt+roadBlankMs),Math.max(0,expires-performance.now()));
@@ -280,7 +290,7 @@
     const timer=setTimeout(()=>controller.abort(),1100), start=performance.now();
     let retry=0;
     try{
-      const reply=await fetch('/api/n16-cutin/road?after='+encodeURIComponent(roadCursor),
+      const reply=await fetch('/api/n16-cutin/road?updates=1&after='+encodeURIComponent(roadCursor),
         {cache:'no-store',headers:{'X-N16-View':'pair'},signal:controller.signal});
       if(!reply.ok)throw Error('road');
       if(reply.status===204)return;
