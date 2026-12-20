@@ -1,4 +1,4 @@
-"""Verified detector updates, activated by a user-requested Jetson reboot."""
+"""Automatic service updates while offroad and confirmed manual Jetson reboots."""
 
 from __future__ import annotations
 
@@ -147,7 +147,7 @@ def status(root=ROOT):
     'restart_required': False,
     'perception_updates_supported': True,
     'perception': {'version': 'YOLO26s FP16'},
-    'automatic': {'enabled': automatic(root), 'message': '새 파일을 자동으로 준비합니다. 지금 업데이트를 누르면 안내 후 젯슨이 재부팅됩니다.'},
+    'automatic': {'enabled': automatic(root), 'message': '인터넷 연결 시 새 버전을 준비하고 시동이 꺼지면 자동 적용합니다. 자동 적용 시 젯슨은 재부팅하지 않습니다.'},
     'activation_policy': 'n16_manual_reboot',
     'reboot_notice': '젯슨이 재부팅됩니다',
     'completion_supported': False,
@@ -341,9 +341,23 @@ def finish_reboot(root=ROOT):
   return True
 
 
-def apply(root=ROOT, download=fetch, restart=True):
+def auto_ready(root=ROOT):
+  current = status(root)
+  return (automatic(root) and current['available'] and not current['updating']
+          and not current.get('restore_reservation') and parking_state() is True)
+
+
+def automatic_guard(root):
+  if not automatic(root) or status(root).get('restore_reservation'):
+    raise ValueError('자동 업데이트가 꺼졌거나 복구가 예약되었습니다.')
+  parked()
+
+
+def apply(root=ROOT, download=fetch, restart=True, *, background=False):
   if status(root).get('restore_reservation') in ('scheduled', 'requesting', 'cancelling'):
     raise ValueError('복구 예약을 취소하거나 재부팅 후 업데이트해 주세요.')
+  if background:
+    automatic_guard(root)
   previous = installed(root)
   value = check(root, download)
   if value['source_commit'] == previous.get('source_commit'):
@@ -355,24 +369,39 @@ def apply(root=ROOT, download=fetch, restart=True):
   switched = False
   try:
     job_state(root, 'running', 'update', source=value['source_commit'])
-    directory = cache_release(root, value, download)
+    if background:
+      directory = cache_release(root, value, download, parked)
+      stable_parked()
+      automatic_guard(root)
+    else:
+      directory = cache_release(root, value, download)
     switch(root, directory)
     switched = True
+    if restart and background:
+      parked()
+      restart_release(directory)
     atomic(root / 'update-history.json', dumps({'previous': previous['source_commit'], 'current': value['source_commit']}))
-    job_state(root, 'rebooting' if restart else 'complete', 'update', source=value['source_commit'])
-    if restart:
+    reboot = restart and not background
+    job_state(root, 'rebooting' if reboot else 'complete', 'update', source=value['source_commit'], automatic=background)
+    if reboot:
       request_reboot()
   except Exception as exc:
     recovered = False
     if switched:
-      # Running services have not been restarted. Keep the old boot selection
-      # if staging or the reboot request fails.
+      # Manual activation has not restarted services yet. For a failed
+      # automatic update reload the old services only while still parked.
       old = root / 'releases' / previous['source_commit'][:12]
       verify_release(old, previous)
       switch(root, old)
       atomic(root / 'update-config.json', dumps({'enabled': False}))
       atomic(root / 'update-history.json', dumps({'previous': value['source_commit'], 'current': previous['source_commit']}))
       recovered = True
+      if background and restart:
+        try:
+          parked()
+          restart_release(old)
+        except Exception:
+          recovered = False
     job_state(root, 'failed', 'update', error=str(exc)[:250], recovered=recovered)
     raise
 
@@ -415,11 +444,13 @@ def rollback(root=ROOT):
 
 
 def launch(action):
-  if action != 'apply':
+  if action not in ('apply', 'auto'):
     raise ValueError('Invalid update action')
+  if action == 'auto' and not auto_ready():
+    return False
   if status().get('restore_reservation') in ('scheduled', 'requesting', 'cancelling'):
     raise ValueError('저장 상태 복구가 예약되어 있습니다.')
-  job_state(ROOT, 'queued', 'update')
+  job_state(ROOT, 'queued', 'update', automatic=action == 'auto')
   try:
     subprocess.run([
     'sudo', '-n', 'systemd-run', '--collect', '--unit=n16-cutin-update-job',
@@ -427,6 +458,7 @@ def launch(action):
     '--property=Nice=19', '--property=CPUQuota=20%', '--property=MemoryMax=256M',
     '/opt/carrot-jetlink/venv/bin/python', '-B', '-m', 'tools.n16_cutin.update', action,
     ], check=True, timeout=5)
+    return True
   except Exception as exc:
     job_state(ROOT, 'failed', 'update' if action == 'apply' else action, error=str(exc)[:250])
     raise
@@ -434,13 +466,13 @@ def launch(action):
 
 def main():
   p = argparse.ArgumentParser()
-  p.add_argument('action', choices=('check', 'apply'))
+  p.add_argument('action', choices=('check', 'apply', 'auto'))
   args = p.parse_args()
   if args.action == 'check':
     check()
   else:
     try:
-      apply()
+      apply(background=args.action == 'auto')
     except Exception as exc:
       if read(ROOT / 'update-job.json', {}).get('state') != 'failed':
         job_state(ROOT, 'failed', args.action, error=str(exc)[:250])

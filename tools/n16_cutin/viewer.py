@@ -217,7 +217,7 @@ def update_markup(markup):
     .replace("$('applyUpdate').disabled=canDefer?(updateBusy||setupBusy||powerBusy()||completionPending):blocked;",
              "$('applyUpdate').disabled=updateBusy||setupBusy||powerBusy();")
     .replace("자동 업데이트 켜짐 · 인터넷 연결 및 정차 상태를 기다립니다.",
-             "새 파일 자동 준비 켜짐 · 지금 업데이트를 누르면 안내 후 재부팅합니다.")
+             "자동 업데이트 켜짐 · 인터넷 연결 시 준비하고 시동이 꺼지면 자동 적용합니다.")
   )
 
 
@@ -891,16 +891,23 @@ def application():
     async def work():
       await asyncio.sleep(30)
       checked = -900.0
+      attempted = -900.0
+      prepared = False
       while True:
         try:
           updater.finish_reboot()
           if updater.automatic():
-            if time.monotonic() - checked >= 900:
+            if time.monotonic() - checked >= 900 and not updater.status()['updating']:
               checked = time.monotonic()
-              # Background preparation never reboots the vehicle's processor.
-              # Activation always follows the visible reboot confirmation.
-              if not updater.status()['updating']:
-                await asyncio.to_thread(updater.prefetch)
+              prepared = False
+              release = await asyncio.to_thread(updater.prefetch)
+              prepared = release['source_commit'] != updater.installed().get('source_commit')
+            if prepared and time.monotonic() - attempted >= 900 and updater.auto_ready():
+              attempted = time.monotonic()
+              await asyncio.to_thread(updater.launch, 'auto')
+          else:
+            prepared = False
+            checked = -900.0
         except Exception:
           pass
         await asyncio.sleep(30)
