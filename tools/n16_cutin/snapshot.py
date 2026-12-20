@@ -226,6 +226,39 @@ def ego_changing(cs, model):
   )
 
 
+def check_alignment(sent, capture, frame, model, camera):
+  if (
+    not 0 <= sent - model['timestampEof'] * 1e-9 <= 0.165
+    or abs(model['timestampEof'] * 1e-9 - capture) > 0.106
+    or abs(model['frameId'] - frame) > 2
+    or abs(camera['timestampEof'] * 1e-9 - capture) > 0.106
+    or abs(camera['frameId'] - frame) > 2
+  ):
+    raise Hold('unaligned')
+
+
+def camera_payload(cam, capture):
+  jpeg = base64.b64decode(cam['jpeg'], validate=True)
+  if not 0 < len(jpeg) <= 20480:
+    raise Hold('jpeg_size')
+  capture_ns = cam.get('capture_ns', round(capture * 1e9))
+  if type(capture_ns) is not int or abs(capture_ns - capture * 1e9) > 2:
+    raise Hold('camera_timestamp')
+  return jpeg, capture_ns
+
+
+def wide_result(observer, session, now):
+  """Only the current authenticated stream may use a lane-free display result."""
+  wide = observer.get('wide_display')
+  if (session and observer.get('state') == 'lane_unavailable' and isinstance(wide, dict)
+      and wide.get('display_only') is True and wide.get('session') == session
+      and type(wide.get('received')) in (float, int) and type(observer.get('updated')) in (float, int)
+      and 0 <= now - wide.get('received', -1.) < MAX_RESULT
+      and 0 <= now - observer.get('updated', -1.) < MAX_RESULT):
+    return wide
+  return None
+
+
 class Input:
   def __init__(self, schema, camera='road'):
     if camera not in ('road', 'wide'):
@@ -265,14 +298,7 @@ class Input:
     cs = events.get('carState')
     wide = self.camera == 'wide'
     camera = events.get('wideRoadCameraState' if wide else 'roadCameraState')
-    if (
-      not 0 <= sent - model['timestampEof'] * 1e-9 <= 0.165
-      or abs(model['timestampEof'] * 1e-9 - capture) > 0.106
-      or abs(model['frameId'] - frame) > 2
-      or abs(camera['timestampEof'] * 1e-9 - capture) > 0.106
-      or abs(camera['frameId'] - frame) > 2
-    ):
-      raise Hold('unaligned')
+    check_alignment(sent, capture, frame, model, camera)
     if self.previous is not None:
       last_frame, last_ts = self.previous
       if frame <= last_frame or capture <= last_ts:
@@ -297,12 +323,7 @@ class Input:
         virtual = events.corridor.project(calibration, camera['sensor'], shape, wide)
     if lane is None and virtual is None:
       raise Hold('lane_unavailable')
-    jpeg = base64.b64decode(cam['jpeg'], validate=True)
-    if not 0 < len(jpeg) <= 20480:
-      raise Hold('jpeg_size')
-    capture_ns = cam.get('capture_ns', round(capture * 1e9))
-    if type(capture_ns) is not int or abs(capture_ns - capture * 1e9) > 2:
-      raise Hold('camera_timestamp')
+    jpeg, capture_ns = camera_payload(cam, capture)
     return Sample(
       frame,
       capture_ns,

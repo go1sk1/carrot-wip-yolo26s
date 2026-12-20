@@ -22,6 +22,7 @@ import threading
 import time
 import uuid
 
+from .snapshot import wide_result
 from .wire import atomic, dumps
 
 ROOT = Path('/run/carrot-data/n16-cutin/driving')
@@ -54,7 +55,8 @@ def recovery_totals(observer, now):
   if (not isinstance(counts, dict) or not fresh(observer.get('updated'), now, .3)
       or not fresh(started, now, math.inf) or started > observer['updated']):
     return None
-  keys = ('n16_recovery', 'n16_gap', 'n16_timing', 'camera_stale', 'lane_unavailable', 'observing')
+  keys = ('n16_recovery', 'n16_gap', 'n16_timing', 'camera_stale', 'lane_unavailable', 'observing',
+          'wide_display_frames', 'wide_display_boxes', 'road_display_frames', 'road_display_boxes')
   filtered = {k: v for k, v in counts.items()
               if isinstance(k, str) and (k in keys or re.fullmatch(r'recovery_after_[a-zA-Z0-9_]{1,32}', k))
               and type(v) is int and 0 <= v < 2**63}
@@ -63,7 +65,7 @@ def recovery_totals(observer, now):
   return {'started_at': started, 'updated': observer['updated'], 'counts': filtered}
 
 
-def snapshot(link, observer, now, frame=None):
+def snapshot(link, observer, now, frame=None, cpu=None):
   if link.get('connected') is not True or not fresh(link.get('updated'), now, .3):
     return None
   app = link.get('application') or {}
@@ -88,7 +90,22 @@ def snapshot(link, observer, now, frame=None):
     detection['road_view'] = {k: road[k] for k in ('frame', 'capture_ns', 'detections', 'display') if k in road}
   app_keys = ('sampled_ns', 'age_ms', 'supported', 'applied', 'long_active', 'beforeAcceleration',
               'afterAcceleration', 'commanded_acceleration', 'frameId', 'sourceTimestampNs')
-  return {'gear': vehicle['gear'], 'vehicle': dict(vehicle), 'detection_state': observer.get('state'),
+  # Screen-only boxes are never measurements. Preserve camera identities
+  # independently, even when the main observation has been cancelled.
+  views = {}
+  session = link.get('session')
+  wide = wide_result(observer, session, now)
+  if wide and wide.get('driving_model') == link.get('driving_model'):
+    views['wide_display'] = {k: wide[k] for k in ('frame', 'source_ns', 'n16_ms', 'elapsed_ms', 'detections') if k in wide}
+  if session and observer.get('state') == 'lane_unavailable':
+    for road in (observer.get('road_display'), cpu):
+      if (not isinstance(road, dict) or road.get('session') != session or not fresh(road.get('received'), now, .2)
+          or (road is cpu and road.get('driving_model') != link.get('driving_model'))
+          or type(road.get('capture_ns')) is not int
+          or road.get('capture_ns', 0) <= views.get('road_display', {}).get('capture_ns', 0)):
+        continue
+      views['road_display'] = {k: road[k] for k in ('frame', 'capture_ns', 'elapsed_ms', 'cpu', 'detections') if k in road}
+  return {**views, 'gear': vehicle['gear'], 'vehicle': dict(vehicle), 'detection_state': observer.get('state'),
           'detection': detection, 'application': {k: app[k] for k in app_keys if k in app},
           'recovery_totals': recovery_totals(observer, now),
           'control_enabled': link.get('control_enabled'), 'strength': link.get('strength')}
@@ -145,7 +162,8 @@ class Recorder:
       }))
 
   def tick(self, link, observer, now=None):
-    value = snapshot(link, observer, time.monotonic() if now is None else now, read(self.runtime / 'video.json'))
+    cpu = read(self.runtime / 'road-cpu.json') if observer.get('state') == 'lane_unavailable' else None
+    value = snapshot(link, observer, time.monotonic() if now is None else now, read(self.runtime / 'video.json'), cpu)
     if value is None:
       return None
     gear = value['gear']
@@ -171,6 +189,8 @@ class Recorder:
       data = dumps(row) + b'\n'
       if len(data) > 65536:
         # Optional diagnostics must never displace an existing driving record.
+        row.pop('wide_display', None)
+        row.pop('road_display', None)
         row.pop('recovery_totals', None)
         data = dumps(row) + b'\n'
       if len(data) > 65536:

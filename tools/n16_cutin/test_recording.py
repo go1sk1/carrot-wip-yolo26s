@@ -66,6 +66,23 @@ class RecordingTest(unittest.TestCase):
     observer['state'] = 'preview_observing'
     self.assertIsNone(rec.snapshot(link(), observer, 10.01, {'session': 'a'*32})['detection'])
 
+  def test_lane_hold_records_separate_fresh_views_only(self):
+    value = link(driving_model='model')
+    image = dict(session=value['session'], driving_model='model', received=9.97, elapsed_ms=7., frame=15, detections=[{'kind': 2}])
+    wide = dict(image, display_only=True, source_ns=10000, n16_ms=41., display=[{'estimated': True}])
+    road = dict(image, frame=13, capture_ns=8000)
+    cpu = dict(road, frame=14, capture_ns=9000, cpu=True)
+    observer = dict(state='lane_unavailable', wide_display=wide, road_display=road, updated=9.99)
+    row = rec.snapshot(value, observer, 10.01, cpu=cpu)
+    self.assertIsNone(row['detection'])
+    self.assertEqual(row['wide_display']['frame'], 15)
+    self.assertNotIn('display', row['wide_display'])
+    self.assertEqual(row['road_display']['frame'], 14)
+    self.assertEqual(rec.snapshot(value, observer, 10.01)['road_display']['frame'], 13)
+    for item in (dict(observer, state='n16_timing'), dict(observer, wide_display=dict(wide, session='b')),
+                 dict(observer, wide_display=dict(wide, driving_model='wrong')), dict(observer, wide_display=dict(wide, received=9.8))):
+      self.assertNotIn('wide_display', rec.snapshot(value, item, 10.01))
+
   def test_fresh_recovery_totals_are_diagnostics_only(self):
     counts = dict(n16_recovery=9, recovery_after_camera_stale=7, recovery_after_mailbox_seq_gap=2)
     observer = dict(state='n16_recovery', updated=10., started_at=1.,

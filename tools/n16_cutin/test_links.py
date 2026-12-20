@@ -1149,6 +1149,36 @@ class DisplayTest(unittest.TestCase):
       self.assertEqual(info['phase'], 'hold')
       self.assertEqual(info['tracks'], [])
 
+  def test_lane_hold_shows_boxes_on_exact_wide_image_without_notices(self):
+    now = time.monotonic()
+    frame = dict(frame=54, capture_ns=70000, width=640, height=400, jpeg='YQ==')
+    video = dict(session=SESSION, received=now, frame=frame)
+    wide = dict(frame=54, source_ns=70000, elapsed_ms=6., session=SESSION, driving_model=N16,
+                display_only=True, received=now, detections=[dict(box=[.25,.3,.5,.5], kind=2, confidence=.8)])
+    state = dict(updated=now, state='lane_unavailable', current=None, wide_display=wide, counts=dict(wide_display_frames=4))
+    link = dict(connected=True, session=SESSION, updated=now, video_at=now, driving_model=N16)
+    payload = {'video.json': video, 'link.json': link, 'status.json': state}
+    published = []
+    original = NS(video=None, frame=None, publish_video=lambda value, jpeg: None,
+                  publish=lambda value, jpeg: published.append(value))
+    adapted = viewer.AdaptedPreview(original)
+    with patch.object(viewer, 'read', side_effect=lambda name: payload.get(name, {})):
+      asyncio.run(adapted.refresh())
+      result = published[0]
+      self.assertEqual(result['detections'][0]['box'], [160, 120, 320, 200])
+      self.assertIsNone(result['detections'][0]['cutin_state'])
+      self.assertFalse(result['cutin_observation']['available'])
+      self.assertFalse(result['native_comparison']['available'])
+      info = viewer.summary()
+      self.assertTrue(info['wide_display'])
+      self.assertEqual(info['processed'], 4)
+      self.assertEqual(info['tracks'], [])
+      self.assertFalse(info['control_applied'])
+      for change in (dict(session='z'), dict(frame=53), dict(source_ns=70001), dict(received=now-.25)):
+        state['wide_display'] = dict(wide, **change)
+        asyncio.run(adapted.refresh())
+      self.assertEqual(len(published), 1)
+
   def test_preserved_preview_binds_lanes_notices_and_boxes_to_the_same_frame(self):
     at = time.monotonic()
     video = {'received': at - .1, 'session': SESSION, 'frame': {'frame': 12, 'width': 384, 'height': 240,

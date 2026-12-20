@@ -256,6 +256,137 @@ class RoadDisplayTest(unittest.TestCase):
         self.assertEqual(list(path.parent.iterdir()), [path])
 
 
+class WideDisplayTest(unittest.TestCase):
+  def setUp(self):
+    self.now = 10.
+    self.screen = observe.WideDisplay(lambda: self.now)
+    self.box = NS(x1=.2, y1=.4, x2=.3, y2=.5, score=.76, cls=2)
+    for name in ('resources', 'decode_jpeg'):
+      mock = patch.object(observe, name)
+      self.addCleanup(mock.stop)
+      setattr(self, name, mock.start())
+
+  def packet(self, i, ms=40., session='a'):
+    fields = events(i, ms=ms)
+    stamp = fields['modelV2']['timestampEof']
+    fields['modelV2'].update(laneLines=[], laneLineProbs=[], position={}, meta=dict(laneChangeState='off'))
+    fields.update(wideRoadCameraState=dict(frameId=i, timestampEof=stamp, sensor='ox03c10'),
+                  liveCalibration=dict(calStatus='calibrated', height=[1.2]),
+                  carState=dict(yawRate=.0, steeringAngleDeg=0., leftBlinker=False, rightBlinker=False))
+    ev = NS(cache=fields, get=lambda name, *args: fields[name], sent=stamp * 1e-9 + .055)
+    frame = dict(frame=i, capture_time=stamp * 1e-9, capture_ns=stamp, width=640, height=400, jpeg='YQ==')
+    frame.update(source_width=1928, source_height=1208)
+    link = dict(session=session, model=observe.N16, now_ns=stamp+60_000_000, roundtrip_ms=4.)
+    return ev, dict(n16_ready=True, preview_only=False, cutin_link=link, cameras=dict(wide=frame),
+                    sent=ev.sent, road_stream=False, road_view=False, dual_camera=False)
+
+  def prepare(self, ev, data, checked=True, cooldown=0.):
+    return self.screen.prepare(ev, data, self.now-.002, self.now-.001, cooldown, checked)
+
+  def test_no_viewer_or_lane_inputs_needed_and_no_control_fields(self):
+    ev, data = self.packet(3)
+    item = self.prepare(ev, data)
+    result = self.screen.infer(item, lambda img: [self.box], observe.N16, self.now-.002)
+    self.assertEqual(result['detections'][0]['kind'], 2)
+    self.assertTrue(result['display_only'])
+    self.assertFalse(set(result) & {'measurements', 'plan', 'tracks', 'entries', 'available', 'control_output'})
+    self.decode_jpeg.assert_called_once_with(b'a', (640, 400))
+    self.now += .05
+    self.assertIsNone(self.prepare(ev, data))
+    self.assertIsNotNone(self.prepare(*self.packet(1, session='b')))
+
+  def test_missing_arrays_have_independent_timing_and_recovery(self):
+    for i in range(1, 7):
+      ev, data = self.packet(i, ms=50. if i == 3 else 39.)
+      ev.timing_only = ev.cache.pop('modelV2')
+      if i < 6:
+        with self.assertRaisesRegex(Hold, 'n16_timing' if i == 3 else 'n16_recovery'):
+          self.prepare(ev, data, False)
+      else:
+        self.assertIsNotNone(self.prepare(ev, data, False))
+      self.assertNotIn('modelV2', ev.cache)
+      self.now += .05
+
+  def test_no_stale_misaligned_or_delayed_images(self):
+    for key, value in [('n16_ready', False), ('preview_only', True), ('cameras', {})]:
+      ev, data = self.packet(4)
+      self.assertIsNone(self.prepare(ev, dict(data, **{key: value})))
+    ev, data = self.packet(4)
+    with self.assertRaisesRegex(Hold, 'unaligned'):
+      self.prepare(ev, dict(data, sent=1.))
+    self.assertIsNone(self.prepare(ev, data, cooldown=11.))
+    for key, value in [('session', ''), ('now_ns', 399_000_000), ('roundtrip_ms', 18.)]:
+      self.assertIsNone(self.prepare(ev, dict(data, cutin_link=dict(data['cutin_link'], **{key:value}))))
+    ev.cache['wideRoadCameraState']['frameId'] += 3
+    with self.assertRaisesRegex(Hold, 'unaligned'):
+      self.prepare(ev, data)
+    self.decode_jpeg.assert_not_called()
+    def slow(*args):
+      self.now += .019
+    self.decode_jpeg.side_effect = slow
+    self.assertIsNone(self.prepare(*self.packet(5)))
+
+  def test_overrun_discards_result_and_spaces_next_work(self):
+    def slow(_):
+      self.now += .031
+      return [self.box]
+    item = self.prepare(*self.packet(8))
+    self.assertIsNone(self.screen.infer(item, slow, observe.N16, self.now))
+    self.now += .05
+    self.assertIsNone(self.prepare(*self.packet(9)))
+
+  def test_observer_cancels_before_inference_and_clears_display_on_warning(self):
+    class End(BaseException):
+      pass
+    calls = []
+    packets = [self.packet(i) for i in range(1, 7)]
+    packets[-1][0].cache['selfdriveState']['alertStatus'] = 'critical'
+    with tempfile.TemporaryDirectory() as folder:
+      path = Path(folder) / 'status.json'
+      monitor = observe.Status('wide', Path('example.plan'))
+      screens = []
+      def next_frame():
+        if len(screens) > 10:
+          raise End
+        if path.exists():
+          screens.append(json.loads(path.read_bytes()))
+        if not packets:
+          raise End
+        self.now += .0001
+        return NS(st_mtime_ns=len(packets))
+      def tick(*args):
+        self.now += .05
+      ready = observe.ready
+      def sample(*args, **kwargs):
+        return ready(*args, **kwargs, clock=lambda: self.now)
+      def detect(_):
+        packet = json.loads(path.with_name('outbound.json').read_bytes())
+        self.assertFalse(packet['available'])
+        self.assertEqual(packet['hold'], 'lane_unavailable')
+        calls.append(packet['frame'])
+        return [self.box]
+      with (patch.object(observe, 'STATUS', path), patch.object(observe, 'Status', return_value=monitor),
+            patch.object(observe.os, 'umask'), patch.object(observe, 'time', NS(monotonic=lambda: self.now, sleep=lambda _: None)),
+            patch.object(observe, 'WideDisplay', return_value=self.screen), patch.object(observe, 'load_schema'),
+            patch.object(observe, 'pause_after_hold', tick),
+            patch.object(observe, 'host_inactive', return_value=True), patch.object(observe, 'warm') as warm,
+            patch.object(observe, 'read_packet', lambda path: (self.now, packets[0][1])),
+            patch.object(observe, 'Events', side_effect=lambda *args: packets.pop(0)[0]),
+            patch.object(observe, 'ready', sample),
+            patch.object(observe, 'finish_frame') as finish, patch.object(observe, 'publish_approach') as approach,
+            self.assertRaises(End)):
+        warm.return_value.detect_wide = detect
+        observe.observe(Path('dummy.plan'), 'wide', NS(stat=next_frame), startup_before_host=True)
+      self.assertEqual(calls, [3, 4, 5], monitor.counts)
+      self.assertEqual(screens[-2]['wide_display']['frame'], 5)
+      self.assertEqual(screens[-2]['counts']['wide_display_frames'], 3)
+      self.assertEqual(screens[-1]['state'], 'driving_warning')
+      self.assertNotIn('wide_display', screens[-1])
+      self.assertTrue(all(s['current'] is None and not s['last_events'] for s in screens))
+      finish.assert_not_called()
+      approach.assert_not_called()
+
+
 class PriorityTest(unittest.TestCase):
   def test_early_optional_input_waits_at_most_one_poll_then_rechecks(self):
     now = [10.]

@@ -663,7 +663,8 @@
     if (value.gear) parts.push(value.gear + '단' + (number(value.speed_kph) ? ' ' + value.speed_kph.toFixed(1) + ' km/h' : ''));
     if (value.comma_connected) {
       const fallback = value.road_state === 'road_fault' ? '광각 수신 · 일반 감지 오류' : '광각 수신 · 일반 감지 대기';
-      const mode = value.road_display && value.road_cpu ? '일반 YOLO · CPU 표시 전용' :
+      const mode = value.wide_display ? (value.road_display ? '광각 + 일반 차량 인식' : '광각 차량 인식') :
+        value.road_display && value.road_cpu ? '일반 YOLO · CPU 표시 전용' :
         value.dual_active ? '광각 + 일반 감지 중' : value.road_display ? '일반 차량 인식 · 표시 전용' :
         value.dual_camera ? fallback : '광각 감지 · 일반 화면 전용';
       if(value.video_connected)parts.push(mode);

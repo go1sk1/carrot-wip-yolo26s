@@ -14,7 +14,7 @@ import time
 from types import SimpleNamespace
 
 from .longitudinal import PROFILES
-from .snapshot import WIDE_END_PERCENT, WIDE_TOP_PERCENT, camera_size
+from .snapshot import WIDE_END_PERCENT, WIDE_TOP_PERCENT, camera_size, wide_result
 from .display_tracks import DisplayTracker, measured, road_estimates
 from .viewer_bridge import Bridge, settings_editable
 from .wire import CD210, HOLD_REASONS, MODEL_NAMES, atomic, dumps, supported
@@ -582,6 +582,9 @@ def summary():
   road_at = link.get('road_at')
   road_live = connected and type(road_at) in (float, int) and 0 <= time.monotonic() - road_at < .35
   current = observer.get('current') if fresh(observer, 0.25) and observer.get('state') in ('observing', 'preview_observing') else None
+  wide = wide_result(observer, link.get('session'), time.monotonic()) if video_live else None
+  if wide and wide.get('driving_model') == link.get('driving_model'):
+    current = wide
   if current and not current.get('preview_only') and current.get('driving_model') != link.get('driving_model'):
     current = None
   source = int(current.get('source_ns', 0)) if current else 0
@@ -644,6 +647,8 @@ def summary():
     label = '끼어들기 접근'
   elif state == 'observing' and current:
     phase, label = 'running', 'YOLO26s 감지 중'
+  elif current and current.get('display_only'):
+    phase, label = 'running', '차선 없이 차량 인식 중 · 끼어들기 판단 보류'
   elif state == 'recovering':
     phase, label = 'warming', 'YOLO26s 재준비 중'
   elif state in ('initializing', 'waiting_for_boot_model'):
@@ -691,6 +696,7 @@ def summary():
     'dual_editable': connected and settings_editable(link) and link.get('dual_supported') is True,
     'dual_binding': link.get('session') if connected else None,
     'dual_active': bool(current and current.get('dual_active') and connected and link.get('dual_camera')),
+    'wide_display': bool(current and current.get('display_only')),
     'dual_frames': observer.get('counts', {}).get('dual_frames', 0),
     'road_state': observer.get('road_state') if engine_live else None,
     'road_display': bool((road_live or video_live) and screen_result(observer, link.get('session'))),
@@ -702,7 +708,7 @@ def summary():
     'source_ns': source,
     'hardware': link.get('hardware', {}) if link_live else {},
     'jetson_disk': jetson_disk,
-    'processed': observer.get('counts', {}).get('observing', 0) + observer.get('counts', {}).get('preview_observing', 0),
+    'processed': sum(observer.get('counts', {}).get(key, 0) for key in ('observing', 'preview_observing', 'wide_display_frames')),
   }
 
 
@@ -760,8 +766,11 @@ class AdaptedPreview:
         },
         jpeg,
       )
-    current = state.get('current')
-    if not fresh(state, 0.25) or state.get('state') not in ('observing', 'preview_observing') or not current or current['frame'] != frame['frame']:
+    wide = wide_result(state, session, time.monotonic())
+    current = state.get('current') if state.get('state') in ('observing', 'preview_observing') else wide
+    if not fresh(state, 0.25) or not current or current['frame'] != frame['frame']:
+      return
+    if wide and (not frame.get('capture_ns') or wide['source_ns'] != frame['capture_ns']):
       return
     if current.get('source_ns') and frame.get('capture_ns') and current['source_ns'] != frame['capture_ns']:
       return
@@ -790,7 +799,7 @@ class AdaptedPreview:
       self.notice_session, self.confirmations = session, {}
     tracks = current.get('tracks', [])
     confirmed = [t for t in tracks if t.get('state') == 'confirmed' and type(t.get('entered_at')) in (int, float)]
-    observation = {'available': True, 'tracks': tracks, 'session': session, 'observed_s': video['received']}
+    observation = {'available': wide is None, 'tracks': tracks, 'session': session, 'observed_s': video['received']}
     if confirmed:
       track = confirmed[0]
       key = (track['id'], track['entered_at'])
@@ -815,7 +824,7 @@ class AdaptedPreview:
         'receive_to_result_ms': current['elapsed_ms'],
         'cutin_observation': observation,
         'native_comparison': {
-          'available': True,
+          'available': wide is None,
           'path_pixels': [[x * width, y * height] for x, y in current.get('native_path', [])],
           'lanes_pixels': [[[x * width, y * height] for x, y in line] for line in current.get('native_lanes', [])],
           'virtual_lane': None if current.get('native_lanes') else current.get('virtual_lane'),
