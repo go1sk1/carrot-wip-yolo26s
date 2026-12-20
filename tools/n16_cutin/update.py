@@ -1,4 +1,4 @@
-"""Parked source updates for the new detector. Engine, viewer archive and keys stay separate."""
+"""Verified detector updates, activated by a user-requested Jetson reboot."""
 
 from __future__ import annotations
 
@@ -135,7 +135,7 @@ def status(root=ROOT):
     'notes': 'YOLO26s 감지·뷰어 연결 프로그램 업데이트',
     'available': bool(latest and latest != current.get('source_commit')),
     'unavailable': False,
-    'updating': job.get('state') in ('queued', 'running') and job.get('boot_id') == boot_id() and 0 <= time.monotonic() - job.get('updated', 0) < 180,
+    'updating': job.get('state') in ('queued', 'running', 'rebooting') and job.get('boot_id') == boot_id() and 0 <= time.monotonic() - job.get('updated', 0) < 180,
     'check': checked,
     'operation': job,
     'last_result': job if job.get('state') == 'complete' else None,
@@ -147,8 +147,9 @@ def status(root=ROOT):
     'restart_required': False,
     'perception_updates_supported': True,
     'perception': {'version': 'YOLO26s FP16'},
-    'automatic': {'enabled': automatic(root), 'message': '시동을 끈 뒤 연결이 확인되면 새 감지기 구성을 적용합니다.'},
-    'activation_policy': 'n16_authenticated_offroad',
+    'automatic': {'enabled': automatic(root), 'message': '새 파일을 자동으로 준비합니다. 지금 업데이트를 누르면 안내 후 젯슨이 재부팅됩니다.'},
+    'activation_policy': 'n16_manual_reboot',
+    'reboot_notice': '젯슨이 재부팅됩니다',
     'completion_supported': False,
     'n16_component': True,
   }
@@ -166,14 +167,14 @@ def diagnostic_snapshot(root=ROOT, link_root=Path('/run/n16-cutin'), clock=time.
     return value if isinstance(value, str) and re.fullmatch(r'[0-9.]{8,40}', value) else None
 
   phase = job.get('state')
-  if phase not in ('queued', 'running', 'failed', 'complete'):
+  if phase not in ('queued', 'running', 'rebooting', 'failed', 'complete'):
     phase = None
-  if phase in ('queued', 'running'):
+  if phase in ('queued', 'running', 'rebooting'):
     updated = job.get('updated')
     if job.get('boot_id') != boot_id() or type(updated) not in (int, float) or not 0 <= clock() - updated < 180:
       phase = 'stale'
   return {
-    'policy': 'n16_authenticated_offroad',
+    'policy': 'n16_manual_reboot',
     'gate': 'confirmed' if gate is True else 'not_confirmed' if gate is False else 'link_unavailable',
     'installed_version': version(current.get('component_version')),
     'available_version': version(release.get('version')),
@@ -313,10 +314,36 @@ def prefetch(root=ROOT, download=fetch):
   return value
 
 
+def request_reboot():
+  # Keep the HTTP response and reboot notice visible before disconnecting.
+  os.sync()
+  subprocess.run([
+    'sudo', '-n', 'systemd-run', '--collect', '--unit=n16-cutin-update-reboot',
+    '--on-active=5s', '--timer-property=AccuracySec=1s', '/usr/bin/systemctl', 'reboot',
+  ], check=True, timeout=8)
+
+
+def finish_reboot(root=ROOT):
+  job = read(root / 'update-job.json', {})
+  if job.get('state') != 'rebooting' or job.get('boot_id') == boot_id():
+    return False
+  if installed(root).get('source_commit') != job.get('source'):
+    job_state(root, 'failed', 'update', error='재부팅 후 설치 버전이 일치하지 않습니다.')
+    return False
+  state = read(Path('/run/n16-cutin/status.json'), {})
+  ready = state.get('engine_ready') is True
+  if state.get('state') == 'wrong_model':
+    from .viewer import springbok_loaded
+    ready = springbok_loaded()
+  if not ready or not 0 <= time.monotonic() - state.get('updated', 0) < 2:
+    return False
+  job_state(root, 'complete', 'update', source=job['source'])
+  return True
+
+
 def apply(root=ROOT, download=fetch, restart=True):
   if status(root).get('restore_reservation') in ('scheduled', 'requesting', 'cancelling'):
     raise ValueError('복구 예약을 취소하거나 재부팅 후 업데이트해 주세요.')
-  stable_parked()
   previous = installed(root)
   value = check(root, download)
   if value['source_commit'] == previous.get('source_commit'):
@@ -328,30 +355,24 @@ def apply(root=ROOT, download=fetch, restart=True):
   switched = False
   try:
     job_state(root, 'running', 'update', source=value['source_commit'])
-    directory = cache_release(root, value, download, parked)
-    stable_parked()
+    directory = cache_release(root, value, download)
     switch(root, directory)
     switched = True
-    if restart:
-      restart_release(directory)
     atomic(root / 'update-history.json', dumps({'previous': previous['source_commit'], 'current': value['source_commit']}))
-    job_state(root, 'complete', 'update', source=value['source_commit'])
+    job_state(root, 'rebooting' if restart else 'complete', 'update', source=value['source_commit'])
+    if restart:
+      request_reboot()
   except Exception as exc:
     recovered = False
     if switched:
-      # Do not restart either optional GPU pipeline if vehicle state changed.
-      # Reverting the link still selects the previous verified code next boot.
+      # Running services have not been restarted. Keep the old boot selection
+      # if staging or the reboot request fails.
       old = root / 'releases' / previous['source_commit'][:12]
       verify_release(old, previous)
       switch(root, old)
       atomic(root / 'update-config.json', dumps({'enabled': False}))
-      try:
-        parked()
-        if restart:
-          restart_release(old)
-        recovered = True
-      except Exception:
-        pass
+      atomic(root / 'update-history.json', dumps({'previous': value['source_commit'], 'current': previous['source_commit']}))
+      recovered = True
     job_state(root, 'failed', 'update', error=str(exc)[:250], recovered=recovered)
     raise
 
@@ -396,7 +417,6 @@ def rollback(root=ROOT):
 def launch(action):
   if action != 'apply':
     raise ValueError('Invalid update action')
-  parked()
   if status().get('restore_reservation') in ('scheduled', 'requesting', 'cancelling'):
     raise ValueError('저장 상태 복구가 예약되어 있습니다.')
   job_state(ROOT, 'queued', 'update')

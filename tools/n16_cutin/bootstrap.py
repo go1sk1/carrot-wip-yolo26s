@@ -14,7 +14,7 @@ import time
 
 DATA = Path('/run/carrot-data/n16-cutin')
 NAME = 'n16-cutin-bootstrap.service'
-UNITS = ('n16-cutin-network.service', 'n16-cutin-receiver.service', 'n16-cutin-observer.service', 'n16-cutin-viewer.service', 'n16-cutin-web.service')
+UNITS = ('n16-cutin-network.service', 'n16-cutin-receiver.service', 'n16-cutin-observer.service', 'n16-cutin-viewer.service', 'n16-cutin-web.service', 'n16-cutin-recording.service')
 
 
 def run(*args):
@@ -37,6 +37,33 @@ def check_install():
 
 def unit(name, startup=False):
   python = '/opt/carrot-jetlink/venv/bin/python'
+  if name == 'recording':
+    return f"""[Unit]
+Description=Save N16 detection and vehicle records on verified P gear
+After=n16-cutin-receiver.service
+RequiresMountsFor={DATA}
+[Service]
+User=jetlink
+WorkingDirectory={DATA}/current
+ExecStart={python} -B -m tools.n16_cutin.drive_recording
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+Nice=19
+CPUWeight=1
+CPUQuota=10%
+MemoryMax=96M
+IOWeight=10
+IOSchedulingClass=idle
+OOMScoreAdjust=800
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/n16-cutin {DATA}/driving
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+"""
   if name == 'network':
     return f"""[Unit]
 Description=Restore verified comma USB companion network
@@ -171,6 +198,13 @@ def verified_n16_boot(host, ready):
 
 def restore():
   source = check_install()
+  recordings = DATA / 'driving'
+  if recordings.is_symlink():
+    raise ValueError('Unexpected driving record link')
+  recordings.mkdir(mode=0o700, exist_ok=True)
+  import pwd
+  account = pwd.getpwnam('jetlink')
+  os.chown(recordings, account.pw_uid, account.pw_gid)
   # The boot reservation is consumed as the unprivileged viewer owner. Opening
   # the app or restarting services in the scheduling boot cannot activate it.
   if (DATA / 'restore-on-boot.json').is_file():

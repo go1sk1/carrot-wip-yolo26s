@@ -199,6 +199,21 @@ def split_markup(markup):
           .replace("()=>updateAction('rollback')", "()=>window.n16ConfirmRestore?.()"))
 
 
+def update_markup(markup):
+  return (markup
+    .replace("async function updateAction(action){", """async function updateAction(action){
+ if(action==='update'&&!confirm('젯슨이 재부팅됩니다\\n업데이트 후 재부팅 중에는 젯슨 영상과 외부 추론이 잠시 중단됩니다. 계속하시겠습니까?'))return;
+""", 1)
+    .replace("{version:updateVersion}", "{version:updateVersion,reboot_confirmed:true}", 1)
+    .replace("$('applyUpdate').textContent=canDefer?'수동 업데이트 · 지금 설치':'정차 후 업데이트';",
+             "$('applyUpdate').textContent='지금 업데이트';")
+    .replace("$('applyUpdate').disabled=canDefer?(updateBusy||setupBusy||powerBusy()||completionPending):blocked;",
+             "$('applyUpdate').disabled=updateBusy||setupBusy||powerBusy();")
+    .replace("자동 업데이트 켜짐 · 인터넷 연결 및 정차 상태를 기다립니다.",
+             "새 파일 자동 준비 켜짐 · 지금 업데이트를 누르면 안내 후 재부팅합니다.")
+  )
+
+
 
 def read(name, limit=262144):
   try:
@@ -313,6 +328,21 @@ class RoadFeed:
     return web.Response(status=204, headers={'Cache-Control': 'no-store'})
 
 
+def recording_status():
+  value = read('recording.json')
+  if not value:
+    return {}
+  stamp = value.get('updated')
+  if type(stamp) not in (float, int):
+    return {}
+  age = time.monotonic() - stamp
+  if age < 0:
+    return {}
+  if value.get('state') == 'saving' and age > 5:
+    return dict(value, state='error', error='주행기록 저장 상태 확인 중 · 임시 기록은 보존됩니다.', age_ms=age * 1000)
+  return dict(value, age_ms=age * 1000)
+
+
 def summary():
   observer, link = read('status.json'), read('link.json')
   engine_live, link_live = fresh(observer, 2.0), fresh(link, 2.0)
@@ -408,6 +438,7 @@ def summary():
     'video_frames': link.get('video_frames', 0) if connected else 0,
     'gear': gear,
     'speed_kph': speed,
+    'recording': recording_status(),
     'frame': current.get('frame') if current else None,
     'tracks': tracks,
     'detections': display_detections(current) if current else [],
@@ -676,6 +707,8 @@ def application():
         elif action == 'automatic' and type(value.get('enabled')) is bool:
           atomic(updater.ROOT / 'update-config.json', dumps({'enabled': value['enabled']}))
         elif action in ('update', 'schedule_restore', 'cancel_restore'):
+          if action == 'update' and value.get('reboot_confirmed') is not True:
+            return web.json_response({'error': '젯슨이 재부팅됩니다. 알림을 확인한 뒤 업데이트해 주세요.'}, status=409)
           if updater.status()['updating']:
             if action == 'update':
               latest_update_request = 'busy'
@@ -689,9 +722,7 @@ def application():
               latest_update_request = 'queued'
           except Exception as exc:
             if action == 'update':
-              latest_update_request = ('parking_not_confirmed' if isinstance(exc, ValueError)
-                                       and str(exc) == '시동을 끄고 콤마 연결을 확인해 주세요'
-                                       else 'failed')
+              latest_update_request = 'failed'
             return web.json_response({'error': str(exc)[:250]}, status=409)
         else:
           return web.json_response({'error': '지원하지 않는 요청입니다'}, status=400)
@@ -723,7 +754,7 @@ def application():
       response.body = dumps(state)
       response.headers['Cache-Control'] = 'no-store'
     if request.path == '/' and response.status == 200:
-      markup = split_markup(control_markup(strength_markup(camera_markup(cutin_markup(model_markup(response.text))))))
+      markup = update_markup(split_markup(control_markup(strength_markup(camera_markup(cutin_markup(model_markup(response.text)))))))
       add = '<link rel="stylesheet" href="/n16-cutin/status.css"><script defer src="/n16-cutin/status.js"></script>'
       add += '<script defer src="/n16-cutin/vpn.js"></script>'
       response.text = (
@@ -828,21 +859,16 @@ def application():
     async def work():
       await asyncio.sleep(30)
       checked = -900.0
-      attempted = -900.0
-      prepared = False
       while True:
         try:
+          updater.finish_reboot()
           if updater.automatic():
             if time.monotonic() - checked >= 900:
               checked = time.monotonic()
-              prepared = False
-              release = await asyncio.to_thread(updater.prefetch)
-              prepared = release['source_commit'] != updater.installed().get('source_commit')
-            if prepared and time.monotonic() - attempted >= 900:
-              current = updater.status()
-              if current['available'] and not current['updating'] and not current.get('restore_reservation') and updater.parking_state() is True:
-                attempted = time.monotonic()
-                await asyncio.to_thread(updater.launch, 'apply')
+              # Background preparation never reboots the vehicle's processor.
+              # Activation always follows the visible reboot confirmation.
+              if not updater.status()['updating']:
+                await asyncio.to_thread(updater.prefetch)
         except Exception:
           pass
         await asyncio.sleep(30)

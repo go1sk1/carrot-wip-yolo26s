@@ -255,7 +255,7 @@ class ManagementTest(unittest.TestCase):
 
       with patch.object(update, 'ROOT', root), patch.object(update, 'stable_parked'), patch.object(update, 'parked'), patch.object(
         update, 'restart_release', side_effect=[RuntimeError('injected restart failure'), None]
-      ):
+      ), patch.object(update, 'request_reboot', side_effect=RuntimeError('injected reboot failure')):
         with self.assertRaises((ValueError, RuntimeError)):
           update.rollback(root) if rollback else update.apply(root, download)
       self.assertEqual((root / 'current').resolve(), old_dir)

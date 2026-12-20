@@ -233,3 +233,22 @@
   overflow-wrap: anywhere;
   scrollbar-gutter: stable;
 }
+#n16SaveBanner {
+  position: fixed;
+  inset: max(env(safe-area-inset-top), 10px) 12px auto;
+  z-index: 10000;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  padding: 12px 16px;
+  border: 1px solid #7fe2ad;
+  border-radius: 12px;
+  background: #102b25f5;
+  color: #ecfff5;
+  box-shadow: 0 4px 18px #0008;
+  pointer-events: none;
+  font-size: clamp(14px, 2.2vw, 20px);
+}
+#n16SaveBanner[hidden] { display: none; }
+#n16SaveBanner progress { grid-column: 1 / -1; width: 100%; height: 10px; accent-color: #74e9ad; }
+#n16SaveBanner[data-state="error"] { border-color: #ffc45e; background: #382814f5; }

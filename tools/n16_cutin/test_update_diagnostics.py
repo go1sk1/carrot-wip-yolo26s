@@ -43,7 +43,7 @@ class TestUpdateDiagnostics(unittest.TestCase):
     self.write('update-check.json', {'release': {'version': '2026.12.20.01', 'url': 'private'}, 'error': 'private'})
     self.write('update-job.json', {'state': 'running', 'boot_id': update.boot_id(), 'updated': 9.0, 'error': 'private'})
     self.assertEqual(self.snapshot(), {
-      'policy': 'n16_authenticated_offroad', 'gate': 'link_unavailable',
+      'policy': 'n16_manual_reboot', 'gate': 'link_unavailable',
       'installed_version': '2026.12.19.02', 'available_version': '2026.12.20.01',
       'check': 'failed', 'phase': 'running',
     })

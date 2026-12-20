@@ -1,0 +1,277 @@
+"""Passive SSD driving records; a fresh P gear seals and verifies each trip.
+
+An independent low-priority service reads existing status files at 2 Hz. It
+never requests camera frames, changes settings or publishes control messages.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import fcntl
+import gzip
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import threading
+import time
+import uuid
+
+from .wire import atomic, dumps
+
+ROOT = Path('/run/carrot-data/n16-cutin/driving')
+RUNTIME = Path('/run/n16-cutin')
+PENDING = re.compile(r'pending-[a-f0-9]{32}\.jsonl\Z')
+MAX_ACTIVE = 512 * 1024 * 1024
+MAX_TOTAL = 4 * 1024 * 1024 * 1024
+RESERVE = 512 * 1024 * 1024
+
+
+def read(path):
+  try:
+    with path.open('rb') as f:
+      data = f.read(256 * 1024 + 1)
+    value = json.loads(data) if len(data) <= 256 * 1024 else None
+    return value if isinstance(value, dict) else {}
+  except (OSError, ValueError):
+    return {}
+
+
+def fresh(stamp, now, limit):
+  return type(stamp) in (int, float) and math.isfinite(stamp) and 0 <= now - stamp < limit
+
+
+def snapshot(link, observer, now, frame=None):
+  if link.get('connected') is not True or not fresh(link.get('updated'), now, .3):
+    return None
+  app = link.get('application') or {}
+  vehicle = app.get('vehicle') or {}
+  age = vehicle.get('age_ms')
+  delay = link.get('roundtrip_ms', 0)
+  if (vehicle.get('fresh') is not True or type(age) not in (int, float) or type(delay) not in (int, float)
+      or not 0 <= age + delay + (now - link['updated']) * 1000 < 300
+      or vehicle.get('gear') not in ('park', 'drive', 'reverse', 'neutral')):
+    return None
+  # Match a detection only to the current authenticated receiver session.
+  current = observer.get('current') or {}
+  frame = frame or {}
+  detection_live = (observer.get('state') == 'observing' and fresh(observer.get('updated'), now, .25)
+                    and frame.get('session') == link.get('session') and current.get('source_ns', 0) > 0)
+  result_keys = ('frame', 'camera', 'source_ns', 'n16_ms', 'elapsed_ms', 'cruise', 'tracks',
+                 'detections', 'display', 'plan', 'measurements', 'dual_active', 'road_view')
+  detection = {k: current[k] for k in result_keys if k in current} if detection_live else None
+  if detection and isinstance(detection.get('road_view'), dict):
+    road = detection['road_view']
+    detection['road_view'] = {k: road[k] for k in ('frame', 'capture_ns', 'detections', 'display') if k in road}
+  app_keys = ('sampled_ns', 'age_ms', 'supported', 'applied', 'long_active', 'beforeAcceleration',
+              'afterAcceleration', 'commanded_acceleration', 'frameId', 'sourceTimestampNs')
+  return {'gear': vehicle['gear'], 'vehicle': dict(vehicle), 'detection_state': observer.get('state'),
+          'detection': detection, 'application': {k: app[k] for k in app_keys if k in app},
+          'control_enabled': link.get('control_enabled'), 'strength': link.get('strength')}
+
+
+def sync_directory(path):
+  fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+  try:
+    os.fsync(fd)
+  finally:
+    os.close(fd)
+
+
+class Recorder:
+  def __init__(self, root=ROOT, runtime=RUNTIME):
+    self.root, self.runtime = Path(root), Path(runtime)
+    self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if self.root.resolve() != self.root or self.runtime.resolve() != self.runtime:
+      raise ValueError('Unexpected recording directory')
+    self.active = self.root / '.active.jsonl'
+    if self.active.is_symlink():
+      raise ValueError('Unexpected recording link')
+    self.boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    self.install = read(self.root.parent / 'install.json')
+    self.state_lock = threading.Lock()
+    self.last_saved = read(self.root / 'last-save.json')
+    self.saving = False
+    self.repair_tail()
+    self.report('recording' if self.active.exists() else 'waiting', 0)
+
+  def repair_tail(self):
+    if not self.active.exists():
+      return
+    # A sudden power loss can leave one incomplete final line. Keep every
+    # complete durable sample, including samples from an earlier boot.
+    with self.active.open('r+b') as f:
+      size = f.seek(0, os.SEEK_END)
+      f.seek(max(0, size - 65536))
+      tail = f.read()
+      if tail and not tail.endswith(b'\n'):
+        end = tail.rfind(b'\n')
+        if end < 0 and size > 65536:
+          raise ValueError('Recording tail exceeds sample bound')
+        f.truncate(max(0, size - len(tail) + end + 1))
+        f.flush()
+        os.fsync(f.fileno())
+
+  def report(self, state, percent=0, **extra):
+    with self.state_lock:
+      atomic(self.runtime / 'recording.json', dumps({
+        'state': state, 'percent': max(0, min(100, int(percent))),
+        'updated': time.monotonic(), 'boot_id': self.boot,
+        'last_saved': self.last_saved, **extra,
+      }))
+
+  def tick(self, link, observer, now=None):
+    value = snapshot(link, observer, time.monotonic() if now is None else now, read(self.runtime / 'video.json'))
+    if value is None:
+      return None
+    gear = value['gear']
+    if self.active.exists() and self.active.stat().st_size == 0:
+      self.active.unlink()
+    if gear == 'park' and not self.active.exists():
+      return None
+    if self.active.exists() and self.active.stat().st_size >= MAX_ACTIVE:
+      if gear != 'park':
+        if not self.saving:
+          self.report('error', error='주행기록 임시 공간이 가득 찼습니다. P단에서 저장해 주세요.')
+        return None
+    elif not (gear == 'park' and self.active.exists()):
+      total = sum(p.stat().st_size for p in self.root.iterdir() if p.is_file() and not p.is_symlink())
+      if shutil.disk_usage(self.root).free < RESERVE or total >= MAX_TOTAL:
+        # Preserve existing user records; never delete trips to make room.
+        if not self.saving:
+          self.report('error', error='주행기록 저장공간을 확인해 주세요. 기존 기록은 보존됩니다.')
+        return None
+      row = dict(value, schema=1, utc=datetime.now(timezone.utc).isoformat(),
+                 monotonic_s=time.monotonic(), boot_id=self.boot,
+                 source=self.install.get('source_commit'), version=self.install.get('component_version'))
+      data = dumps(row) + b'\n'
+      if len(data) > 65536:
+        raise ValueError('Driving sample exceeds size limit')
+      fd = os.open(self.active, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+      with os.fdopen(fd, 'ab') as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    if gear == 'park':
+      target = self.root / ('pending-' + uuid.uuid4().hex + '.jsonl')
+      self.active.rename(target)
+      sync_directory(self.root)
+      return target
+    if not self.saving:
+      self.report('recording')
+    return None
+
+  def finalize(self, source):
+    source = Path(source)
+    if source.parent != self.root or not PENDING.fullmatch(source.name) or source.is_symlink() or source.resolve() != source:
+      raise ValueError('Unexpected pending record')
+    stage = self.root / ('.saving-' + uuid.uuid4().hex + '.gz')
+    size, done, rows = source.stat().st_size, 0, 0
+    digest = hashlib.sha256()
+    self.saving = True
+    self.report('saving', 0, bytes_done=0, bytes_total=size)
+    try:
+      if shutil.disk_usage(self.root).free < size + RESERVE:
+        raise OSError('Insufficient space to verify saved driving record')
+      with source.open('rb') as src, stage.open('xb') as raw:
+        with gzip.GzipFile(filename='', mode='wb', fileobj=raw, compresslevel=1, mtime=0) as out:
+          for chunk in iter(lambda: src.read(256 * 1024), b''):
+            out.write(chunk)
+            digest.update(chunk)
+            rows += chunk.count(b'\n')
+            done += len(chunk)
+            self.report('saving', 75 * done / max(1, size), bytes_done=done, bytes_total=size)
+        raw.flush()
+        os.fsync(raw.fileno())
+      checked = hashlib.sha256()
+      done = 0
+      with gzip.open(stage, 'rb') as f:
+        for chunk in iter(lambda: f.read(256 * 1024), b''):
+          checked.update(chunk)
+          done += len(chunk)
+          self.report('saving', 75 + 20 * done / max(1, size), bytes_done=done, bytes_total=size)
+      if checked.digest() != digest.digest() or done != size:
+        raise ValueError('Saved driving record verification failed')
+      name = 'drive-' + digest.hexdigest() + '.jsonl.gz'
+      final = self.root / name
+      if final.exists():
+        # A previous boot may have committed the file before clearing pending.
+        existing = hashlib.sha256()
+        if final.is_symlink():
+          raise ValueError('Unexpected saved record link')
+        with gzip.open(final, 'rb') as f:
+          for chunk in iter(lambda: f.read(256 * 1024), b''):
+            existing.update(chunk)
+        if existing.digest() != digest.digest():
+          raise ValueError('Existing saved record does not match')
+        stage.unlink()
+      else:
+        stage.rename(final)
+      info = {'file': name, 'sha256': digest.hexdigest(), 'samples': rows,
+              'uncompressed_bytes': size, 'compressed_bytes': final.stat().st_size,
+              'saved_utc': datetime.now(timezone.utc).isoformat(), 'trigger': 'verified_park_gear'}
+      atomic(final.with_suffix('.json'), dumps(info))
+      sync_directory(self.root)
+      atomic(self.root / 'last-save.json', dumps(info))
+      source.unlink()
+      sync_directory(self.root)
+      self.last_saved = info
+      self.report('complete', 100, bytes_done=size, bytes_total=size)
+      return info
+    except Exception as exc:
+      self.report('error', error='주행기록 저장 실패 · 임시 기록은 보존됩니다.', detail=type(exc).__name__)
+      raise
+    finally:
+      self.saving = False
+      if stage.is_file() and not stage.is_symlink() and stage.resolve() == stage:
+        stage.unlink()
+
+
+def main():
+  os.umask(0o077)
+  ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+  if ROOT.resolve() != ROOT:
+    raise ValueError('Unexpected recording root')
+  lock = (ROOT / '.recorder.lock').open('a')
+  fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+  recorder = Recorder()
+  # An interrupted compression never owns the only copy of a trip. Resume
+  # pending records and remove only this recorder's incomplete output files.
+  for p in ROOT.iterdir():
+    if re.fullmatch(r'\.saving-[a-f0-9]{32}\.gz', p.name) and p.is_file() and not p.is_symlink() and p.resolve() == p:
+      p.unlink()
+  stop = threading.Event()
+  for sig in (signal.SIGTERM, signal.SIGINT):
+    signal.signal(sig, lambda *_: stop.set())
+  future = None
+  retry_at = 0.
+  with ThreadPoolExecutor(max_workers=1) as pool:
+    while not stop.is_set():
+      try:
+        recorder.tick(read(RUNTIME / 'link.json'), read(RUNTIME / 'status.json'))
+        if future is None or future.done():
+          if future is not None:
+            try:
+              future.result()
+            except Exception:
+              retry_at = time.monotonic() + 30
+            future = None
+          pending = sorted(p for p in ROOT.iterdir() if PENDING.fullmatch(p.name))
+          if pending and time.monotonic() >= retry_at:
+            future = pool.submit(recorder.finalize, pending[0])
+      except (OSError, ValueError, TypeError):
+        if not recorder.saving:
+          try:
+            recorder.report('error', error='주행기록 상태를 확인해 주세요. 기존 기록은 보존됩니다.')
+          except OSError:
+            pass
+      stop.wait(.5)
+
+
+if __name__ == '__main__':
+  main()

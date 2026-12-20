@@ -26,6 +26,33 @@
   if (details) new MutationObserver(placeStatus).observe(details, {attributes:true, attributeFilter:['hidden']});
   let lastGood = 0, count = null, at = 0, fps = null;
   const number = value => typeof value === 'number' && Number.isFinite(value);
+  const saveBanner = document.createElement('section');
+  saveBanner.id = 'n16SaveBanner';
+  saveBanner.hidden = true;
+  saveBanner.setAttribute('role','status');
+  saveBanner.setAttribute('aria-live','polite');
+  const saveLabel = document.createElement('strong');
+  const savePercent = document.createElement('span');
+  const saveMeter = document.createElement('progress');
+  saveMeter.max = 100;
+  saveMeter.setAttribute('aria-label','주행기록 저장 진행률');
+  saveBanner.append(saveLabel,savePercent,saveMeter);
+  document.body.prepend(saveBanner);
+  function showRecording(value) {
+    const current = value && number(value.updated) && value.boot_id;
+    if (!current) { saveBanner.hidden = true; return; }
+    const saving = value.state === 'saving';
+    const complete = value.state === 'complete';
+    const justSaved = complete && number(value.age_ms) && value.age_ms<6000;
+    const failed = value.state === 'error';
+    saveBanner.hidden = !(saving || justSaved || failed);
+    saveBanner.dataset.state = value.state;
+    saveLabel.textContent = saving ? '주행기록 저장중입니다' : failed ? (value.error||'주행기록 저장 상태를 확인해 주세요') : '주행기록 저장 완료';
+    const percent = number(value.percent) ? Math.max(0,Math.min(100,value.percent)) : 0;
+    savePercent.textContent = failed ? '' : percent+'%';
+    saveMeter.hidden = failed;
+    saveMeter.value = percent;
+  }
   function paintEstimate(ctx, box, width) {
     const [x, y, right, bottom] = box;
     ctx.save();
@@ -506,10 +533,13 @@
       set('driverTurnHelp','이전 YOLO 조향 보정은 보관 상태입니다. 주행·회전 판단은 N16이 담당합니다.');
     }
     set('carrotWebHint','젯슨과 연결된 콤마의 당근웹을 엽니다. 같은 핫스팟에서 깃·브랜치를 관리할 수 있습니다.');
-    set('loopHelp','기존 저장 자료와 USB 백업 기능을 보존합니다. 새 감지기는 최신 영상만 메모리에 보관하며 이전 순환 녹화를 자동으로 시작하지 않습니다.');
+    set('loopHelp','감지·차량 상태를 초당 2회 기록하고 실제 P단 신호가 확인되면 SSD에 자동 저장합니다. 저장 중 상단에 진행률을 표시합니다. 영상은 저장하지 않습니다.');
     set('perceptionUpdateDetail','YOLO26s FP16 · 새 감지기 소스 업데이트 · 학습 가중치는 별도 검증 후 적용');
-    set('maintenanceRule','콤마 연결과 시동 꺼짐을 3초간 확인한 뒤 감지기·뷰어 연결 프로그램만 갱신합니다.');
+    set('maintenanceRule','시동·기어·주행보조 상태와 관계없이 지금 업데이트할 수 있습니다. 안내를 확인하면 파일 검증 후 젯슨이 재부팅됩니다.');
     if(sourceUpdate?.n16_component) {
+      const apply=document.getElementById('applyUpdate');
+      if(apply)apply.textContent='지금 업데이트';
+      if(sourceUpdate.operation?.state==='rebooting')set('updateActionStatus','젯슨이 재부팅됩니다 · 다시 연결될 때까지 기다려 주세요.');
       set('updateTitle',sourceUpdate.updating?'YOLO26s 연결 프로그램 업데이트 중':sourceUpdate.available?'새 연결 프로그램이 있습니다':'YOLO26s 연결 프로그램');
       set('updateDetail','보존 뷰어 0.1.19 · 감지기 '+(sourceUpdate.native_installed||'확인 중')+' · '+(sourceUpdate.check?.error||'기기 설치·연결 상태 확인됨'));
     }
@@ -548,6 +578,7 @@
     decorate();
   }
   function render(value) {
+    showRecording(value.recording);
     roadEnabled=value.road_stream===true;
     if(roadEnabled)readRoad();
     else if(roadFetch)roadFetch.abort();

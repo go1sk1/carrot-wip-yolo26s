@@ -1,0 +1,106 @@
+from pathlib import Path
+import gzip
+import hashlib
+import json
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from . import drive_recording as rec
+from .wire import dumps
+
+
+def link(gear='drive', **extra):
+  return dict(connected=True, updated=10., session='a'*32, roundtrip_ms=2.,
+              application={'vehicle': {'fresh': True, 'age_ms': 2., 'gear': gear, 'speed_kph': 30., 'aEgo': -.2}}, **extra)
+
+
+class RecordingTest(unittest.TestCase):
+  def setUp(self):
+    work = tempfile.TemporaryDirectory()
+    self.addCleanup(work.cleanup)
+    self.root = Path(work.name)
+    self.runtime = self.root / 'runtime'
+    self.runtime.mkdir()
+    self.recorder = rec.Recorder(self.root / 'records', self.runtime)
+
+  def test_drive_then_real_p_saves_verified_record_and_progress(self):
+    recorder = self.recorder
+    recorder.tick(link(), {}, 10.01)
+    self.assertTrue(recorder.active.is_file())
+    self.assertFalse(list(recorder.root.glob('drive-*')))
+    frozen = recorder.tick(link('park'), {}, 10.01)
+    self.assertIsNotNone(frozen)
+    states = []
+    report = recorder.report
+    def capture(state, percent=0, **extra):
+      states.append((state, int(percent)))
+      report(state, percent, **extra)
+    with patch.object(recorder, 'report', side_effect=capture):
+      info = recorder.finalize(frozen)
+    saved = gzip.decompress((recorder.root / info['file']).read_bytes())
+    self.assertEqual(hashlib.sha256(saved).hexdigest(), info['sha256'])
+    rows = [json.loads(row) for row in saved.splitlines()]
+    self.assertEqual([row['gear'] for row in rows], ['drive'])
+    self.assertEqual(info['samples'], 1)
+    self.assertFalse(frozen.exists())
+    self.assertEqual(states[0], ('saving', 0))
+    self.assertEqual(states[-1], ('complete', 100))
+    self.assertEqual([s[1] for s in states], sorted(s[1] for s in states))
+    self.assertIsNone(recorder.tick(link('park'), {}, 10.01))
+
+  def test_stale_disconnected_or_offroad_boolean_never_means_p(self):
+    self.recorder.tick(link(), {}, 10.01)
+    for value in [link('park'), dict(link('park'), connected=False),
+                  {'parked': True, 'connected': True, 'updated': 10.}]:
+      now = 11. if value == link('park') else 10.01
+      self.assertIsNone(self.recorder.tick(value, {}, now))
+    self.assertTrue(self.recorder.active.exists())
+    self.assertFalse(list(self.recorder.root.glob('pending-*')))
+
+  def test_preview_and_wrong_session_detection_are_not_driving_samples(self):
+    observer = {'state': 'observing', 'updated': 10., 'current': {'source_ns': 100, 'tracks': [{'id': 1}]}}
+    self.assertIsNone(rec.snapshot(link(), observer, 10.01, {'session': 'b'*32})['detection'])
+    self.assertIsNotNone(rec.snapshot(link(), observer, 10.01, {'session': 'a'*32})['detection'])
+    observer['state'] = 'preview_observing'
+    self.assertIsNone(rec.snapshot(link(), observer, 10.01, {'session': 'a'*32})['detection'])
+
+  def test_save_failure_keeps_original_and_cleans_own_partial(self):
+    self.recorder.tick(link(), {}, 10.01)
+    pending = self.recorder.tick(link('park'), {}, 10.01)
+    original = pending.read_bytes()
+    with patch.object(rec.gzip, 'open', side_effect=OSError('injected read failure')):
+      with self.assertRaises(OSError):
+        self.recorder.finalize(pending)
+    self.assertEqual(pending.read_bytes(), original)
+    self.assertFalse(list(self.recorder.root.glob('.saving-*')))
+    self.assertEqual(rec.read(self.runtime / 'recording.json')['state'], 'error')
+    self.recorder.finalize(pending)
+
+  def test_pending_survives_new_boot_and_next_drive_during_save(self):
+    self.recorder.tick(link(), {}, 10.01)
+    pending = self.recorder.tick(link('park'), {}, 10.01)
+    resumed = rec.Recorder(self.recorder.root, self.runtime)
+    resumed.tick(link(), {}, 10.01)
+    resumed.finalize(pending)
+    self.assertTrue(resumed.active.exists())
+    self.assertEqual(len(list(resumed.root.glob('drive-*.jsonl.gz'))), 1)
+
+  def test_incomplete_tail_preserves_every_complete_sample(self):
+    self.recorder.tick(link(), {}, 10.01)
+    original = self.recorder.active.read_bytes()
+    with self.recorder.active.open('ab') as f:
+      f.write(b'{"partial":')
+    resumed = rec.Recorder(self.recorder.root, self.runtime)
+    self.assertEqual(resumed.active.read_bytes(), original)
+
+  def test_full_disk_keeps_user_records_and_p_can_still_seal_pending(self):
+    self.recorder.tick(link(), {}, 10.01)
+    with patch.object(rec.shutil, 'disk_usage', return_value=type('Disk', (), {'free': 1})()):
+      self.assertIsNone(self.recorder.tick(link(), {}, 10.01))
+      self.assertEqual(rec.read(self.runtime / 'recording.json')['state'], 'error')
+      self.assertIsNotNone(self.recorder.tick(link('park'), {}, 10.01))
+
+
+if __name__ == '__main__':
+  unittest.main()
