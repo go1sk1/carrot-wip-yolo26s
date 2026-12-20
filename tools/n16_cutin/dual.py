@@ -33,6 +33,7 @@ class DualCamera:
     self.tracker = Tracker()
     self.fusion = Fusion()
     self.pool = self.peer = self.pending = None
+    self.compact = None
     self.session = None
     self.fault = False
     self.reason = 'off'
@@ -54,14 +55,14 @@ class DualCamera:
       self.peer = None
     self.clear()
 
-  def _detect(self, jpeg, launch=None):
-    if self.peer is None:
+  def _detect(self, jpeg, launch=None, compact=None):
+    if compact is None and self.peer is None:
       from .detector import Detector
       self.peer = Detector(self.primary.model.new_context(), self.primary.size)
     image = decode_jpeg(jpeg)
     if launch is not None and self.clock() >= launch:
       raise Hold('late_input')
-    return self.peer(image)
+    return (compact if compact is not None else self.peer)(image)
 
   def _skip(self, reason):
     self.reason = reason
@@ -77,10 +78,10 @@ class DualCamera:
       return None
     if self.pool is None:
       self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='road')
-    self.pending = self.pool.submit(self._detect, jpeg, launch)
+    self.pending = self.pool.submit(self._detect, jpeg, launch, self.compact)
     return self.pending
 
-  def begin(self, data, received, wide=None, events=None):
+  def begin(self, data, received, wide=None, events=None, *, defer_road=False):
     session = data.get('cutin_link', {}).get('session')
     if session != self.session:
       self.reader = Input(self.reader.schema, 'road')
@@ -111,6 +112,8 @@ class DualCamera:
     # optional road view cannot delay the primary wide measurement.
     if wide is not None and not 0 < wide.model_ms < OPTIONAL_LIMIT_MS:
       return self._skip('n16_priority')
+    if defer_road:
+      return self._skip('road_interval')
     cameras = data.get('cameras', {})
     frame = cameras.get('road')
     if not paired(cameras.get('wide'), frame):
@@ -142,7 +145,9 @@ class DualCamera:
         return self._skip('no_sample')
       if self.pool is None:
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='road')
-      self.pending = self.pool.submit(self._detect, jpeg)
+      # Capture the engine with this exposure. The next frame can select a
+      # different size before a late worker has finished the current one.
+      self.pending = self.pool.submit(self._detect, jpeg, None, self.compact)
       grant = (not display_only and sample is not None and data.get('pair_entry') is True and data.get('n16_ready') is True
                and data.get('preview_only') is False and sample.motion.active and sample.motion.healthy
                and not sample.motion.override and not sample.ego_change

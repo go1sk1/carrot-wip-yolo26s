@@ -272,9 +272,13 @@ class ManagementTest(unittest.TestCase):
           return dumps(new)
         return b'corrupt' if corrupt else new_data[url.split(new['source_commit'] + '/', 1)[1]]
 
-      with patch.object(update, 'ROOT', root), patch.object(update, 'stable_parked'), patch.object(update, 'parked'), patch.object(
+      with patch.object(update, 'ROOT', root), patch.object(update, 'stable_parked'), patch.object(update, 'parked'), \
+        patch.object(update, 'stable_auto'), patch.object(update, 'recording_idle', return_value=True), \
+        patch.object(update, 'auto_position', return_value=('park','usb')), patch.object(
         update, 'restart_release', side_effect=[RuntimeError('injected restart failure'), None]
       ), patch.object(update, 'request_reboot', side_effect=RuntimeError('injected reboot failure')):
+        if background:
+          update.prefetch(root, download)
         with self.assertRaises((ValueError, RuntimeError)):
           update.rollback(root) if rollback else update.apply(root, download, background=background)
       self.assertEqual((root / 'current').resolve(), old_dir)

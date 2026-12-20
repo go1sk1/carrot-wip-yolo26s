@@ -217,7 +217,7 @@ def update_markup(markup):
     .replace("$('applyUpdate').disabled=canDefer?(updateBusy||setupBusy||powerBusy()||completionPending):blocked;",
              "$('applyUpdate').disabled=updateBusy||setupBusy||powerBusy();")
     .replace("자동 업데이트 켜짐 · 인터넷 연결 및 정차 상태를 기다립니다.",
-             "자동 업데이트 켜짐 · 인터넷 연결 시 준비하고 시동이 꺼지면 자동 적용합니다.")
+             "자동 업데이트 켜짐 · P단 정차와 주행보조 해제를 확인하면 자동 적용합니다.")
   )
 
 
@@ -889,28 +889,30 @@ def application():
   app.cleanup_ctx.append(refresher)
   async def updates(app):
     async def work():
-      await asyncio.sleep(30)
-      checked = -900.0
+      await asyncio.sleep(5)
       attempted = -900.0
-      prepared = False
+      prepared = updater.prepared_release() is not None
+      checked = time.monotonic() if prepared else -900.0
       while True:
         try:
           updater.finish_reboot()
           if updater.automatic():
             if time.monotonic() - checked >= 900 and not updater.status()['updating']:
               checked = time.monotonic()
-              prepared = False
-              release = await asyncio.to_thread(updater.prefetch)
-              prepared = release['source_commit'] != updater.installed().get('source_commit')
-            if prepared and time.monotonic() - attempted >= 900 and updater.auto_ready():
+              await asyncio.to_thread(updater.prefetch)
+              prepared = updater.prepared_release() is not None
+            if prepared and time.monotonic() - attempted >= 3 and updater.auto_ready():
               attempted = time.monotonic()
               await asyncio.to_thread(updater.launch, 'auto')
+            elif prepared and not updater.status()['available']:
+              prepared = False
           else:
             prepared = False
             checked = -900.0
         except Exception:
-          pass
-        await asyncio.sleep(30)
+          prepared = updater.prepared_release() is not None
+          checked = time.monotonic() - 840
+        await asyncio.sleep(.5 if prepared else 10)
 
     task = asyncio.create_task(work())
     yield

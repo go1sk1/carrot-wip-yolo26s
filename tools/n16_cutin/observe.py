@@ -479,7 +479,7 @@ class RecoveryPacer:
 
 def warm(path, input_path=None, startup_before_host=False, boot=None, *, schema=None):
   # Only deserialize the existing verified plan. Building stays offroad-only.
-  from .detector import Detector, Trt, wide_plan
+  from .detector import Detector, Trt, wide_plan, road_plan
   import numpy as np
   from PIL import Image
 
@@ -499,6 +499,7 @@ def warm(path, input_path=None, startup_before_host=False, boot=None, *, schema=
   check()
   engine = Trt(path, before_load=check if pacer else None)
   large = None
+  compact = None
   try:
     detector = Detector(engine, engine.size)
     blank = np.zeros((240, 384, 3), dtype=np.uint8)
@@ -522,10 +523,25 @@ def warm(path, input_path=None, startup_before_host=False, boot=None, *, schema=
       for _ in range(3):
         check()
         detector(blank)
+    road = road_plan(path) if path.name == 'cutin-384x256.plan' else None
+    if road is not None:
+      check()
+      try:
+        compact = Trt(road, before_load=check)
+      except Hold:
+        raise
+      except (ValueError, OSError):
+        compact = None
+      if compact is not None:
+        detector.road_small = Detector(compact, compact.size)
+        check()
+        detector.road_small(np.zeros((240, 384, 3), dtype=np.uint8))
     if pacer:
       resources()
     return detector
   except Exception:
+    if compact is not None:
+      compact.close()
     if large is not None:
       large.close()
     engine.close()
@@ -583,8 +599,8 @@ class Status:
     elif now - self.info.get('road_display', {}).get('received', -1.) >= .240:
       self.info.pop('road_display', None)
     if result is not None:
-      if result.get('wide_limited'):
-        self.counts['wide_limited'] += 1
+      if result.get('road_limited'):
+        self.counts['road_limited'] += 1
       if result.get('dual_active'):
         self.counts['dual_frames'] += 1
       if result['cruise']:
@@ -686,44 +702,46 @@ def finish_frame(dual, job, sample, result, session, outbound=None):
 
 
 class ViewBudget:
-  """Reduce wide YOLO work after a slow N16 frame. Keep the camera FOV."""
+  """Only change road YOLO input, never the wide sensor or displayed JPEG."""
   def __init__(self):
     self.until = 0.
-    self.limited = False
     self.stream = None
+    self.spaced_until = 0.
+    self.last_road = -1.
 
   @staticmethod
-  def live_pair(packet):
-    if (packet.get('dual_camera') is True and packet.get('n16_ready') is True
-        and packet.get('preview_only') is False and packet.get('road_stream') is True):
+  def live_session(packet):
+    if (packet.get('n16_ready') is True and packet.get('preview_only') is False
+        and any(packet.get(k) is True for k in ('dual_camera', 'road_stream', 'road_view', 'view_paused'))):
       return packet.get('cutin_link', {}).get('session')
     return None
 
-  def pressure(self, packet, now):
-    session = self.live_pair(packet)
+  def pressure(self, packet, now, *, severe=True):
+    session = self.live_session(packet)
     if session:
-      self.stream = session
-      self.until = now + .75
+      if self.stream != session:
+        self.last_road, self.spaced_until = -1., 0.
+      self.stream, self.until = session, now + .75
+      if severe:
+        self.spaced_until = self.until
 
   def select(self, detector, packet, model_ms, now):
-    viewing = packet.get('road_view') is True or packet.get('view_paused') is True
-    session = self.live_pair(packet) if model_ms is not None else None
-    if self.stream != session:
+    session = self.live_session(packet)
+    if not session or self.stream != session:
       self.stream, self.until = session, 0.
-    if not session and (not viewing or packet.get('dual_camera') is True):
-      self.until = 0.
-    elif model_ms is None or model_ms >= OPTIONAL_LIMIT_MS:
-      self.until = now + .75
-    self.limited = now < self.until and detector.wide is not None
-    if not self.limited:
-      return detector
+      self.last_road, self.spaced_until = -1., 0.
+    if session and model_ms is not None and model_ms >= OPTIONAL_LIMIT_MS:
+      self.pressure(packet, now, severe=model_ms >= 50.)
+    if now < self.until and detector.road_small is None:
+      self.spaced_until = self.until
+    # None selects the existing 384x256 road context. The 45/50 ms
+    # guards still apply before any optional inference is launched.
+    return detector.road_small if now < self.until else None
 
-    def small(image):
-      if image.shape[:2] == WIDE_SIZE[::-1]:
-        import cv2
-        image = cv2.resize(image, SD_SIZE, interpolation=cv2.INTER_AREA)
-      return detector(image)
-    return small
+  def defer(self, now):
+    # After an actual timing hold (or without the optional engine), space
+    # road submissions by two nominal ticks. The JPEG stream is independent.
+    return now < self.spaced_until and now - self.last_road < .080
 
 
 def wide_display(result):
@@ -772,6 +790,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
       status.info['startup_at_boot_gate'] = early is not None
       status.info['engine_ready'] = True
       status.info['wide_640'] = camera == 'wide' and detector.wide is not None
+      status.info['road_320'] = detector.road_small is not None
       status.info['ready_at'] = time.monotonic()
       status.info['startup_before_host'] = before_host
       break
@@ -822,13 +841,11 @@ def observe(path, camera, input_path=None, startup_before_host=False):
             raise Hold('repeated_frame')
           if data.get('dual_camera') is True or data.get('road_view') is True:
             resources()
+          dual.compact = budget.select(detector, data, None, start)
           job = dual.begin(data, received)
           work = road_display.preview(data, received, dual, job) if camera == 'wide' and input_path else None
           # Parked camera previews have no live driving model timing.
-          selected = budget.select(detector, data, None, time.monotonic())
-          result = dual.finish(job, preview_infer(frame, received, data, selected, camera))
-          if budget.limited:
-            result['wide_limited'] = True
+          result = dual.finish(job, preview_infer(frame, received, data, detector, camera))
           status.info['road_state'] = dual.reason
           last_preview = identity
           atomic(
@@ -861,17 +878,22 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         timing_checked = True
         sample = ready(samples, received, data, start, events=events)
         next_allowed = inference_slot(next_allowed, start, sample, input_path, last_file)
-        job = dual.begin(data, received, sample, events) if camera == 'wide' else None
-        work = road_display.begin(events, data, received, dual, job) if camera == 'wide' and input_path else None
-        selected = budget.select(detector, data, sample.model_ms, time.monotonic())
-        result = pipeline.infer(sample, selected)
-        if budget.limited:
-          result['wide_limited'] = True
+        dual.compact = budget.select(detector, data, sample.model_ms, start)
+        defer = budget.defer(start)
+        job = dual.begin(data, received, sample, events, defer_road=defer) if camera == 'wide' else None
+        work = road_display.begin(events, data, received, dual, job) if camera == 'wide' and input_path and not defer else None
+        if job is not None or work is not None:
+          budget.last_road = start
+        elif defer:
+          status.counts['road_spaced'] += 1
+        result = pipeline.infer(sample, detector)
         outbound = STATUS.parent / 'outbound.json' if input_path else None
         result = finish_frame(dual, job, sample, result, link.get('session'), outbound)
         if outbound is not None:
           publish_approach(STATUS.parent / 'approach.json', sample, result, link.get('session'))
         screen = road_display.finish(work, received, events)
+        if dual.compact is not None and (screen or result.get('road_view')):
+          result['road_limited'] = True
         if data.get('road_stream') is True and result.get('road_view'):
           # Reuse every already-computed dual view. Never run an extra
           # inference for the same capture just to feed the background UI.
@@ -918,7 +940,12 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         screen = None
         if input_path and camera == 'wide' and events is not None:
           busy = dual.fault or (dual.pending is not None and not dual.pending.done())
-          screen = road_display.on_hold(state, events, data, received, detector, busy, next_allowed)
+          compact = budget.select(detector, data, None, pause)
+          screen = road_display.on_hold(state, events, data, received, compact or detector, busy or budget.defer(pause), next_allowed)
+          if screen:
+            budget.last_road = pause
+          if compact is not None and screen:
+            status.counts['road_limited'] += 1
           if screen and data.get('road_stream') is True:
             screen['independent'] = True
         else:

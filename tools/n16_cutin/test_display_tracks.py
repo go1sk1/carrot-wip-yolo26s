@@ -306,18 +306,66 @@ class WideTest(unittest.TestCase):
       with self.assertRaises(Hold):
         decode_jpeg(buf.getvalue(), WIDE_SIZE if size == SD_SIZE else SD_SIZE)
 
-  def test_slow_model_uses_small_engine_for_that_exposure(self):
-    from .pipeline import detection_input
+  def test_slow_model_never_resizes_wide_yolo(self):
+    from .pipeline import Pipeline
     from PIL import Image
     from io import BytesIO
     buf = BytesIO()
     Image.new('RGB', WIDE_SIZE).save(buf, 'JPEG')
-    for ms, limited in [(44.9, False), (45., True), (49., True), (38., False)]:
-      shot = NS(jpeg=buf.getvalue(), preview_size=WIDE_SIZE, model_ms=ms)
-      pixels, fallback = detection_input(shot)
-      self.assertEqual(fallback, limited)
-      self.assertEqual(pixels.shape[:2], (SD_SIZE if limited else WIDE_SIZE)[::-1])
-      self.assertEqual(shot.preview_size, WIDE_SIZE)
+    for ms in (44.9, 45., 49., 38.):
+      shot = NS(jpeg=buf.getvalue(), preview_size=WIDE_SIZE, model_ms=ms, age=lambda t: .01,
+                camera='wide', shape=(1928,1208), lane=None)
+      detect = Mock(return_value=[])
+      with patch.object(Pipeline, 'evaluate', return_value={'plan_age_ms':0., '_evaluated':1.}):
+        Pipeline().infer(shot, detect, clock=lambda:1.)
+      self.assertEqual(detect.call_args.args[0].shape[:2], WIDE_SIZE[::-1])
+
+  def test_optional_small_road_plan_must_match_the_export_and_device_digest(self):
+    import hashlib
+    import numpy as np
+    from .detector import ROAD_EXPORT_SHA256, prepare, road_plan
+    with tempfile.TemporaryDirectory() as d:
+      base = Path(d)/'cutin-384x256.plan'
+      plan = Path(d)/'cutin-320x192.plan'
+      self.assertIsNone(road_plan(base))
+      plan.write_bytes(b'fixture')
+      meta = dict(source_sha256=ROAD_EXPORT_SHA256, model='yolo26s', precision='fp16', engine=plan.name,
+                  size='320x192', sha256=hashlib.sha256(plan.read_bytes()).hexdigest())
+      plan.with_suffix('.json').write_text(json.dumps(meta))
+      self.assertEqual(road_plan(base),plan)
+      plan.write_bytes(b'wrong device file')
+      self.assertIsNone(road_plan(base))
+      x, transform = prepare(np.zeros((240,384,3),dtype=np.uint8),(320,192))
+      self.assertEqual(x.shape,(1,3,192,320))
+      self.assertEqual(transform,(307,192,6,0))
+
+  def test_engine_builder_rejects_any_live_vehicle_or_camera_input(self):
+    import struct
+    from . import build_engine as build
+    with tempfile.TemporaryDirectory() as d:
+      root = Path(d)
+      boot, hud, link = root/'boot', root/'hud', root/'link.json'
+      with patch.object(build,'BOOT',boot), patch.object(build,'HUD',hud), patch.object(build,'RUNTIME',root), \
+           patch.object(build.time,'monotonic',return_value=5.):
+        boot.write_text(json.dumps(dict(received=4.,onroad=False)))
+        def packet(events, cameras):
+          hud.write_bytes(struct.pack('<d',4.95)+json.dumps(dict(events=events,cameras=cameras)).encode())
+        packet({'deviceState':'ok'}, {})
+        self.assertIsNone(build.idle(None))
+        for parked, updated in [(False,4.9), (True,4.)]:
+          link.write_text(json.dumps(dict(connected=True,parked=parked,updated=updated)))
+          self.assertIsNone(build.idle(None))
+        link.write_text(json.dumps(dict(connected=True,parked=True,updated=4.9)))
+        self.assertEqual(build.idle(None),4.)
+        packet({'carState':'ok'}, {})
+        self.assertIsNone(build.idle(None))
+        packet({}, {'road':{}})
+        self.assertIsNone(build.idle(None))
+        packet({}, {})
+        (root/'input.packet').touch()
+        self.assertIsNone(build.idle(None))
+        boot.write_text(json.dumps(dict(received=4.,onroad=True)))
+        self.assertIsNone(build.idle(4.))
 
   def test_plan_digest_and_letterbox(self):
     from .detector import WIDE_EXPORT_SHA256, decode, prepare, wide_plan

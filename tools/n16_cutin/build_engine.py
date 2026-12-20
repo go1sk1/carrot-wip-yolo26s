@@ -10,6 +10,7 @@ import time
 
 BOOT = Path('/dev/shm/carrot-jetlink-bootstrap.json')
 HUD = Path('/dev/shm/carrot-jetlink-hud.packet')
+RUNTIME = Path('/run/n16-cutin')
 N16 = '01effc679eb46d6036ce0302673a87fe2dcfcc95a679daeeb929679e53c3647a'
 
 
@@ -28,10 +29,27 @@ def idle(last):
   try:
     with HUD.open('rb') as f:
       raw = f.read(8)
-    if len(raw) != 8 or not now - struct.unpack('<d', raw)[0] >= 1.0:
-      return None
+      if len(raw) != 8:
+        return None
+      elapsed = now - struct.unpack('<d', raw)[0]
+      if not 0 <= elapsed:
+        return None
+      if elapsed < 1.0:
+        # Navigation-only HUD heartbeats continue when ignition is off.
+        # Require the authenticated offroad link *and* an empty camera bus.
+        link = json.loads((RUNTIME / 'link.json').read_bytes())
+        hud = json.loads(f.read(65536))
+        if (link.get('connected') is not True or link.get('parked') is not True
+            or not 0 <= time.monotonic() - link['updated'] < .3 or hud.get('cameras') != {}
+            or not isinstance(hud.get('events'), dict) or not hud['events'].keys() <= {
+              'navInstructionCarrot', 'carrotMan', 'deviceState', 'carrotNavi', 'navRoute'}
+            or (RUNTIME / 'input.packet').exists()):
+          return None
+  except (ValueError, KeyError, TypeError, AttributeError):
+    return None
   except FileNotFoundError:
-    pass
+    if HUD.exists():
+      return None
   return last
 
 
@@ -97,7 +115,7 @@ def build(directory, size, expected):
 
 if __name__ == '__main__':
   parser = argparse.ArgumentParser()
-  parser.add_argument('size', choices=['384x256', '512x320', '640x448'])
+  parser.add_argument('size', choices=['320x192', '384x256', '512x320', '640x448'])
   parser.add_argument('sha256')
   args = parser.parse_args()
   build(Path.cwd(), args.size, args.sha256)

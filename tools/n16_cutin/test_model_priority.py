@@ -347,18 +347,30 @@ class PriorityTest(unittest.TestCase):
 
   def test_live_pair_pressure_is_bounded_and_session_local(self):
     b = observe.ViewBudget()
-    d = NS(wide=object())
+    d = NS(road_small=object(), wide=object())
     packet = dict(dual_camera=True, road_stream=True, preview_only=False, n16_ready=True, cutin_link=dict(session='a'))
-    self.assertIs(b.select(d, packet, 39., 1.), d)
-    self.assertIsNot(b.select(d, packet, 45., 2.), d)
-    self.assertIsNot(b.select(d, packet, 39., 2.74), d)
-    self.assertIs(b.select(d, packet, 39., 2.75), d)
+    self.assertIsNone(b.select(d, packet, 39., 1.))
+    self.assertIs(b.select(d, packet, 45., 2.), d.road_small)
+    b.last_road = 2.
+    self.assertFalse(b.defer(2.05))
+    self.assertIs(b.select(d, packet, 39., 2.74), d.road_small)
+    self.assertIsNone(b.select(d, packet, 39., 2.75))
     b.pressure(packet, 3.)
-    self.assertIsNot(b.select(d, packet, 39., 3.25), d)
-    self.assertIs(b.select(d, dict(packet, cutin_link=dict(session='b')), 39., 3.3), d)
-    self.assertIs(b.select(d, dict(packet, preview_only=True), None, 3.35), d)
-    self.assertIs(b.select(d, dict(packet, n16_ready=False), 39., 3.4), d)
-    self.assertIs(b.select(d, packet, 39., 3.75), d)
+    b.last_road = 3.15
+    self.assertTrue(b.defer(3.20))
+    self.assertFalse(b.defer(3.25))
+    self.assertIs(b.select(d, packet, None, 3.25), d.road_small)
+    self.assertIsNone(b.select(d, dict(packet, cutin_link=dict(session='b')), 39., 3.3))
+    self.assertIsNone(b.select(d, dict(packet, preview_only=True), None, 3.35))
+    self.assertIsNone(b.select(d, dict(packet, n16_ready=False), 39., 3.4))
+    self.assertIsNone(b.select(d, packet, 39., 3.75))
+    d.road_small = None
+    b.last_road = 4.
+    self.assertIsNone(b.select(d, packet, 46., 4.01))
+    self.assertTrue(b.defer(4.05))
+    self.assertFalse(b.defer(4.10))
+    self.assertIsNone(b.select(d, dict(packet, preview_only=True), None, 4.11))
+    self.assertFalse(b.defer(4.11))
 
   def test_recovery_checks_live_model_before_optional_gpu_work(self):
     with tempfile.TemporaryDirectory() as folder:

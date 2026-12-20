@@ -12,21 +12,30 @@ import numpy as np
 
 from .tracking import Box, CLASSES
 
-SIZES = {(384, 256), (512, 320), (640, 448)}
+SIZES = {(320, 192), (384, 256), (512, 320), (640, 448)}
+ROAD_EXPORT_SHA256 = '7337ce64ab637f5ad50f437aaf477502f637580fcdc7337ad74482785d0e0cd6'
 WIDE_EXPORT_SHA256 = '011af087c2cb7655cc2b4c0484292bbf8843a05aab80ca0667e489d0b38813a5'
 
 
 def wide_plan(base):
   """Optional device-local sibling. Never replace or resize the fallback engine."""
+  return sibling_plan(base, '640x448', WIDE_EXPORT_SHA256)
+
+
+def road_plan(base):
+  return sibling_plan(base, '320x192', ROAD_EXPORT_SHA256)
+
+
+def sibling_plan(base, size, expected):
   if base.name != 'cutin-384x256.plan':
     return None
-  plan = base.with_name('cutin-640x448.plan')
+  plan = base.with_name(f'cutin-{size}.plan')
   meta = plan.with_suffix('.json')
   try:
     if plan.is_symlink() or meta.is_symlink() or not plan.is_file():
       return None
     info = json.loads(meta.read_bytes())
-    if (info.get('source_sha256') == WIDE_EXPORT_SHA256 and info.get('size') == '640x448'
+    if (info.get('source_sha256') == expected and info.get('size') == size
         and info.get('model') == 'yolo26s' and info.get('engine') == plan.name and info.get('precision') == 'fp16'
         and hashlib.sha256(plan.read_bytes()).hexdigest() == info.get('sha256')):
       return plan
@@ -73,6 +82,7 @@ class Detector:
       raise ValueError('unsupported resolution')
     self.model, self.size = model, size
     self.wide = None
+    self.road_small = None
 
   def __call__(self, image):
     if self.wide is not None and image.shape[:2] == (400, 640):
@@ -81,6 +91,8 @@ class Detector:
     return decode(self.model(x), transform)
 
   def close(self):
+    if self.road_small is not None:
+      self.road_small.model.close()
     if self.wide is not None:
       self.wide.model.close()
     self.model.close()

@@ -113,21 +113,31 @@ class DisplayTest(unittest.TestCase):
     self.assertIn("if(input.accepted===true&&input.reason==='receiving')detail='수락'", html)
     self.assertIn("detail='거절 · '+detail", html)
 
-  def test_pressure_only_affects_additional_display(self):
+  def test_pressure_selects_only_an_existing_road_engine(self):
     budget = ViewBudget()
-    detector = NS(wide=object())
-    view = {'road_view': True}
-    self.assertIs(budget.select(detector, view, 39., 1.), detector)
-    self.assertIsNot(budget.select(detector, {'view_paused':True}, 45., 2.), detector)
-    self.assertIsNot(budget.select(detector, view, 39., 2.74), detector)
-    self.assertIs(budget.select(detector, view, 39., 2.75), detector)
-    self.assertIsNot(budget.select(detector, view, None, 3.), detector)
-    self.assertIs(budget.select(detector, dict(view, dual_camera=True), 46., 3.1), detector)
-    self.assertIs(budget.select(detector, view, 40., 3.2), detector)
-    self.assertIsNot(budget.select(detector, view, 46., 4.), detector)
-    self.assertIs(budget.select(detector, {}, 48., 4.1), detector)
-    detector.wide = None
-    self.assertIs(budget.select(detector, view, 46., 5.), detector)
+    detector = NS(wide=object(), road_small=object())
+    view = dict(road_view=True, preview_only=False, n16_ready=True, cutin_link=dict(session='a'))
+    self.assertIsNone(budget.select(detector, view, 39., 1.))
+    self.assertIs(budget.select(detector, dict(view, view_paused=True), 45., 2.), detector.road_small)
+    self.assertIs(budget.select(detector, view, 39., 2.74), detector.road_small)
+    self.assertIsNone(budget.select(detector, view, 39., 2.75))
+    self.assertIsNone(budget.select(detector, dict(view, preview_only=True), None, 3.))
+    detector.road_small = None
+    self.assertIsNone(budget.select(detector, view, 46., 5.))
+
+  def test_smaller_road_context_does_not_call_wide_or_change_the_input_jpeg(self):
+    from unittest.mock import Mock
+    worker = DualCamera(None, NS(model=None))
+    self.addCleanup(worker.close)
+    light = Mock(return_value=[box(3)])
+    pixels = object()
+    with patch('tools.n16_cutin.dual.decode_jpeg', return_value=pixels):
+      worker.compact = light
+      work = worker.submit_display(b'jpeg', float('inf'))
+      worker.compact = None
+      self.assertEqual(len(work.result(timeout=2)), 1)
+      light.assert_called_once_with(pixels)
+      self.assertIsNone(worker.peer)
 
   def test_display_uses_original_camera_boxes_and_keeps_control_contacts(self):
     result = dict(frame=8, source_ns=99, detections=['fused'], tracks=['control'],

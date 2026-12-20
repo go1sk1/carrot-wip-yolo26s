@@ -1,8 +1,9 @@
-"""Automatic service updates while offroad and confirmed manual Jetson reboots."""
+"""Automatic service updates in confirmed Park or offroad, and manual reboots."""
 
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ from .wire import atomic, dumps, N16
 
 ROOT = Path('/run/carrot-data/n16-cutin')
 LAUNCH_LOCK = threading.Lock()
+LINKS = Path('/run/n16-cutin')
 CHANNEL = 'https://raw.githubusercontent.com/go1sk1/carrot-wip-yolo26s/jetson-updates/updates/n16-cutin/channel.json'
 RAW = 'https://raw.githubusercontent.com/go1sk1/carrot-wip-yolo26s/'
 ENGINE = '6d92d8853731f78395f1ff8f0f2fe0406f6072ef88cae725f057ba6653d67033'
@@ -86,6 +88,64 @@ def stable_parked():
     time.sleep(0.1)
 
 
+@lru_cache(maxsize=1)
+def vehicle_schema():
+  from .observe import load_schema
+  return load_schema()
+
+
+def car_in_park(root, session, peer_ns):
+  # Decode only in the update job, after fresh telemetry already says P.
+  # control_enabled is the user's cut-in preference, not engagement.
+  from .snapshot import Events, read_packet
+  received, packet = read_packet(root / 'input.packet')
+  link = packet['cutin_link']
+  if (packet.get('preview_only') is not False or link['session'] != session
+      or not 0 <= time.monotonic() - received < .2 or abs(peer_ns - link['now_ns']) >= 200_000_000):
+    return False
+  events = Events(vehicle_schema(), packet)
+  car, drive, control = (events.get(k) for k in ('carState', 'selfdriveState', 'carControl'))
+  return (car['canValid'] is True and car['canTimeout'] is False and car['gearShifter'] == 'park'
+          and abs(car['vEgo']) < .05 and drive['active'] is False and drive['enabled'] is False
+          and control['longActive'] is False)
+
+
+def auto_position(root=LINKS, clock=time.monotonic, *, confirm=False):
+  """Return a stable mode and session, or None. Never used to authorize a restore."""
+  link = read(root / 'link.json', {})
+  if not isinstance(link, dict) or link.get('connected') is not True:
+    return None
+  session = link.get('session')
+  stamp = link.get('updated')
+  now = clock()
+  if not session or not isinstance(session, str) or type(stamp) not in (int, float) or not 0 <= now - stamp < .3:
+    return None
+  if link.get('parked') is True:
+    return 'offroad', session
+  app = link.get('application')
+  vehicle = app.get('vehicle') if isinstance(app, dict) else None
+  if (link.get('parked') is not False or not isinstance(vehicle, dict) or vehicle.get('fresh') is not True
+      or vehicle.get('gear') != 'park' or app.get('long_active') is not False or app.get('applied') is not False):
+    return None
+  speed, age, delay = vehicle.get('speed_kph'), vehicle.get('age_ms'), link.get('roundtrip_ms')
+  sample, peer = app.get('sampled_ns'), link.get('peer_ns')
+  # vehicle.age_ms is captured at sampling time. Include time spent in
+  # the comma relay as well, even if the USB link kept refreshing.
+  if (not all(type(v) in (int, float) and v >= 0 for v in (age, delay, app.get('age_ms')))
+      or type(speed) not in (int, float) or speed != 0 or type(sample) is not int or type(peer) is not int
+      or not 0 < sample <= peer or not max(age + (peer - sample) * 1e-6, app['age_ms']) + delay + (now - stamp) * 1000 < 300):
+    return None
+  if confirm and not car_in_park(root, session, peer):
+    return None
+  return 'park', session
+
+
+def recording_idle(root=LINKS):
+  record = read(root / 'recording.json', {})
+  return (isinstance(record, dict) and record.get('boot_id') == boot_id()
+          and record.get('state') in ('waiting', 'complete'))
+
+
 def fetch(url, maximum):
   if not url.startswith(RAW) or not url.startswith('https://'):
     raise ValueError('Untrusted release origin')
@@ -103,13 +163,32 @@ def installed(root=ROOT):
   return read(root / 'install.json', {})
 
 
+def prepared_release(root=ROOT):
+  # Preserve a completed download across loss of internet. A partial cache,
+  # a different selected source or a failed verification cannot qualify.
+  try:
+    value = validate(read(root / 'update-check.json', {})['release'])
+    sha = value['source_commit']
+    current = installed(root)
+    if sha == current.get('source_commit') or not newer(value['version'], current.get('component_version')):
+      return None
+    manifest = read(root / 'releases' / sha[:12] / 'manifest.json')
+    if (isinstance(manifest, dict) and manifest.get('source_commit') == sha
+        and manifest.get('component_version') == value['version'] and manifest.get('files') == value['files']):
+      return value
+  except (KeyError, TypeError, ValueError):
+    pass
+  return None
+
+
 def check(root=ROOT, download=fetch):
   try:
     value = validate(json.loads(download(CHANNEL, 32 * 1024)))
     atomic(root / 'update-check.json', dumps({'checked_at': wall_stamp(), 'release': value, 'error': None}))
     return value
   except Exception as exc:
-    atomic(root / 'update-check.json', dumps({'checked_at': wall_stamp(), 'release': None, 'error': str(exc)[:250]}))
+    cached = prepared_release(root) if isinstance(exc, OSError) else None
+    atomic(root / 'update-check.json', dumps({'checked_at': wall_stamp(), 'release': cached, 'error': str(exc)[:250]}))
     raise
 
 
@@ -135,7 +214,8 @@ def status(root=ROOT):
     'native_latest': release.get('version'),
     'source_commit': current.get('source_commit'),
     'notes': 'YOLO26s 감지·뷰어 연결 프로그램 업데이트',
-    'available': bool(latest and latest != current.get('source_commit')),
+    'available': bool(latest and latest != current.get('source_commit')
+                      and newer(release.get('version'), current.get('component_version'))),
     'unavailable': False,
     'updating': job.get('state') in ('queued', 'running', 'rebooting') and job.get('boot_id') == boot_id() and 0 <= time.monotonic() - job.get('updated', 0) < 180,
     'check': checked,
@@ -149,8 +229,8 @@ def status(root=ROOT):
     'restart_required': False,
     'perception_updates_supported': True,
     'perception': {'version': 'YOLO26s FP16'},
-    'automatic': {'enabled': automatic(root), 'activation_policy': 'n16_authenticated_offroad',
-                  'message': '인터넷 연결 시 새 버전을 준비하고 시동이 꺼지면 젯슨 재부팅 없이 자동 적용합니다.'},
+    'automatic': {'enabled': automatic(root), 'activation_policy': 'n16_park_or_offroad',
+                  'message': '인터넷 연결 시 새 버전을 준비합니다. P단 정차와 주행보조 해제를 확인한 뒤 젯슨 재부팅 없이 자동 적용합니다.'},
     'activation_policy': 'n16_manual_reboot',
     'reboot_notice': '젯슨이 재부팅됩니다',
     'completion_supported': False,
@@ -210,18 +290,27 @@ def switch(root, destination):
   os.replace(target, root / 'current')
 
 
-def restart_release(directory):
+def restart_release(directory, *, position=None, recovering=False):
   from .viewer import springbok_loaded
 
   subprocess.run(['sudo', '-n', '/usr/bin/python3', '-B', str(directory / 'tools/n16_cutin/bootstrap.py'), 'restore'], check=True, timeout=20)
+  if position is not None:
+    if recovering:
+      if auto_position(confirm=True) != position or not recording_idle():
+        raise ValueError('복구 중 정차 상태가 바뀌었습니다.')
+    else:
+      automatic_guard(ROOT, position)
   units = ['n16-cutin-network', 'n16-cutin-receiver', 'n16-cutin-observer', 'n16-cutin-viewer']
   if (directory / 'tools/n16_cutin/proxy.py').is_file():
     units.append('n16-cutin-web')
   subprocess.run(['sudo', '-n', 'systemctl', 'restart', *units], check=True, timeout=35)
   began = time.monotonic()
   while time.monotonic() - began < 12:
+    # The last pre-restart check above authorizes the switch. Once the
+    # services have restarted, only verify health. A subsequent shift to D
+    # must not request another service restart or a rollback mid-drive.
     state = parking_state()
-    if state is False:
+    if state is False and position is None:
       raise ValueError('Vehicle left the confirmed parked state')
     if state is None:
       time.sleep(0.05)
@@ -356,22 +445,40 @@ def auto_ready(root=ROOT):
   current = status(root)
   return (automatic(root) and current['available'] and not current['updating']
           and newer(current.get('native_latest'), current.get('installed'))
-          and not current.get('restore_reservation') and parking_state() is True)
+          and not current.get('restore_reservation') and auto_position() is not None and recording_idle())
 
 
-def automatic_guard(root):
+def automatic_guard(root, expected=None):
   if not automatic(root) or status(root).get('restore_reservation'):
     raise ValueError('자동 업데이트가 꺼졌거나 복구가 예약되었습니다.')
-  parked()
+  position = auto_position(confirm=True)
+  if position is None or (expected is not None and position != expected) or not recording_idle():
+    raise ValueError('P단 정차, 주행보조 해제, 콤마 연결과 기록 저장 완료를 확인해 주세요.')
+  return position
+
+
+def stable_auto(root, position):
+  # P can be brief before ignition-off cuts power. Require a full second
+  # of live, stationary, disengaged packets and retain the offroad wait.
+  for _ in range(10 if position[0] == 'park' else 30):
+    automatic_guard(root, position)
+    time.sleep(.1)
 
 
 def apply(root=ROOT, download=fetch, restart=True, *, background=False):
   if status(root).get('restore_reservation') in ('scheduled', 'requesting', 'cancelling'):
     raise ValueError('복구 예약을 취소하거나 재부팅 후 업데이트해 주세요.')
   if background:
-    automatic_guard(root)
+    position = automatic_guard(root)
   previous = installed(root)
-  value = check(root, download)
+  if background:
+    # An internet connection may be gone by the time the driver selects P.
+    # Use only the exact previously fetched release, verifying it again below.
+    value = prepared_release(root)
+    if value is None:
+      raise ValueError('검증을 마친 자동 업데이트 파일을 찾을 수 없습니다.')
+  else:
+    value = check(root, download)
   if background and value['source_commit'] != previous.get('source_commit') and not newer(value['version'], previous.get('component_version')):
     raise ValueError('자동 업데이트는 새 버전에만 적용됩니다.')
   if value['source_commit'] == previous.get('source_commit'):
@@ -384,16 +491,24 @@ def apply(root=ROOT, download=fetch, restart=True, *, background=False):
   try:
     job_state(root, 'running', 'update', source=value['source_commit'])
     if background:
-      directory = cache_release(root, value, download, parked)
-      stable_parked()
-      automatic_guard(root)
+      directory = root / 'releases' / value['source_commit'][:12]
+      verify_release(directory, value)
+      stable_auto(root, position)
+      automatic_guard(root, position)
     else:
       directory = cache_release(root, value, download)
     switch(root, directory)
     switched = True
     if restart and background:
-      parked()
-      restart_release(directory)
+      # Persist only the selected directory entry before a possible
+      # ignition-off power cut. Do not sync unrelated vehicle storage.
+      fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+      try:
+        os.fsync(fd)
+      finally:
+        os.close(fd)
+      automatic_guard(root, position)
+      restart_release(directory, position=position)
     atomic(root / 'update-history.json', dumps({'previous': previous['source_commit'], 'current': value['source_commit']}))
     reboot = restart and not background
     job_state(root, 'rebooting' if reboot else 'complete', 'update', source=value['source_commit'], automatic=background)
@@ -412,8 +527,10 @@ def apply(root=ROOT, download=fetch, restart=True, *, background=False):
       recovered = True
       if background and restart:
         try:
-          parked()
-          restart_release(old)
+          safe_position = auto_position(confirm=True)
+          if safe_position is None:
+            raise ValueError('정차 상태를 확인할 수 없습니다.')
+          restart_release(old, position=safe_position, recovering=True)
         except Exception:
           recovered = False
     job_state(root, 'failed', 'update', error=str(exc)[:250], recovered=recovered)

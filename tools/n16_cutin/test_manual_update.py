@@ -11,16 +11,80 @@ from .wire import dumps
 
 
 class ManualUpdateTest(unittest.TestCase):
+  def test_live_park_needs_fresh_stationary_telemetry_and_the_same_camera_session(self):
+    link = dict(connected=True, session='usb', updated=9.98, parked=False, peer_ns=9_900_000_000, roundtrip_ms=3.,
+                application=dict(sampled_ns=9_880_000_000, age_ms=23., applied=False, long_active=False,
+                                 vehicle=dict(gear='park', speed_kph=0., fresh=True, age_ms=5.)))
+    with tempfile.TemporaryDirectory() as d, patch.object(update, 'car_in_park', return_value=True) as confirm:
+      root = Path(d)
+      def check(data):
+        (root/'link.json').write_bytes(dumps(data))
+        return update.auto_position(root, lambda: 10., confirm=True)
+      self.assertEqual(check(link), ('park', 'usb'))
+      confirm.assert_called_once_with(root, 'usb', link['peer_ns'])
+      # A running ignition must not grant the offroad-only rollback gate.
+      self.assertIs(update.parking_state(root, lambda:10.), False)
+      confirm.return_value = False
+      self.assertIsNone(check(link))
+      confirm.return_value = True
+      for change in (dict(connected=False), dict(updated=9.5), dict(session=''), dict(peer_ns=10_200_000_000),
+                     dict(roundtrip_ms=260.), dict(application={}), dict(parked=None)):
+        self.assertIsNone(check(dict(link, **change)))
+      for change in (dict(gear='neutral'), dict(gear='drive'), dict(gear='reverse'), dict(gear='unknown'),
+                     dict(speed_kph=.1), dict(speed_kph=False), dict(fresh=False), dict(age_ms=258.)):
+        app = link['application']
+        self.assertIsNone(check(dict(link, application=dict(app, vehicle=dict(app['vehicle'], **change)))))
+      for change in (dict(applied=True), dict(long_active=True), dict(age_ms=299.), dict(sampled_ns=None)):
+        self.assertIsNone(check(dict(link, application=dict(link['application'], **change))))
+      self.assertEqual(check(dict(link, parked=True, application={})), ('offroad', 'usb'))
+
+  def test_park_packet_rejects_motion_unreliable_can_engagement_and_other_session(self):
+    packet = dict(preview_only=False, cutin_link=dict(session='usb', now_ns=1_000_000_000))
+    with patch.object(update, 'vehicle_schema'), patch('tools.n16_cutin.snapshot.read_packet') as read, \
+         patch('tools.n16_cutin.snapshot.Events') as events:
+      car = dict(canValid=True, canTimeout=False, gearShifter='park', vEgo=0.)
+      drive = dict(active=False, enabled=False)
+      def check(c=car, sd=drive, active=False, session='usb'):
+        read.return_value = time.monotonic(), packet
+        events.return_value.get.side_effect = [c, sd, dict(longActive=active)]
+        return update.car_in_park(Path('/unused'), session, 1_000_000_000)
+      self.assertTrue(check())
+      for change in (dict(canValid=False), dict(canTimeout=True), dict(gearShifter='drive'), dict(vEgo=.2)):
+        self.assertFalse(check(c=dict(car, **change)))
+      self.assertFalse(check(sd=dict(drive, active=True)))
+      self.assertFalse(check(sd=dict(drive, enabled=True)))
+      self.assertFalse(check(active=True))
+      self.assertFalse(check(session='other'))
+
+  def test_stability_resets_on_shift_disconnect_session_change_or_save(self):
+    pos = ('park', 'usb')
+    with patch.object(update,'automatic',return_value=True), patch.object(update,'status',return_value={}), \
+         patch.object(update,'recording_idle',return_value=True) as idle, patch.object(update.time,'sleep'), \
+         patch.object(update,'auto_position') as gate:
+      for lost in (None, ('park','other'), ('offroad','usb')):
+        gate.side_effect = [pos] * 9 + [lost]
+        with self.assertRaises(ValueError):
+          update.stable_auto(Path('/unused'),pos)
+      gate.side_effect = None
+      gate.return_value = pos
+      idle.return_value = False
+      with self.assertRaises(ValueError):
+        update.stable_auto(Path('/unused'),pos)
+      idle.return_value = True
+      update.stable_auto(Path('/unused'),pos)
+
   def test_auto_launch_is_separate_and_requires_stable_eligibility(self):
     ready = dict(available=True, updating=False, native_latest='2026.12.20.10', installed='2026.12.20.09')
     with patch.object(update, 'status', return_value=ready) as status, \
-        patch.object(update, 'parking_state', return_value=True) as park, \
+        patch.object(update, 'auto_position') as park, patch.object(update, 'recording_idle', return_value=True) as idle, \
         patch.object(update, 'automatic', return_value=True) as enabled, \
         patch.object(update, 'job_state'), patch.object(update.subprocess, 'run') as run:
-      for parked in (None, False):
-        park.return_value = parked
-        self.assertFalse(update.launch('auto'))
-      park.return_value = True
+      park.return_value = None
+      self.assertFalse(update.launch('auto'))
+      park.return_value = ('park', 'usb')
+      idle.return_value = False
+      self.assertFalse(update.launch('auto'))
+      idle.return_value = True
       enabled.return_value = False
       self.assertFalse(update.launch('auto'))
       enabled.return_value = True
@@ -33,7 +97,7 @@ class ManualUpdateTest(unittest.TestCase):
       self.assertTrue(update.launch('auto'))
       self.assertEqual(run.call_args.args[0][-1], 'auto')
 
-  def test_auto_applies_verified_cache_only_offroad_without_reboot(self):
+  def test_auto_applies_verified_cache_in_park_offline_without_reboot(self):
     with tempfile.TemporaryDirectory() as directory:
       root = Path(directory)
       (root/'releases').mkdir()
@@ -50,24 +114,28 @@ class ManualUpdateTest(unittest.TestCase):
       (root/'current').symlink_to(previous)
       (root/'install.json').symlink_to('current/manifest.json')
       with patch.object(update, 'ROOT', root), patch.object(update, 'request_reboot') as reboot, \
-          patch.object(update, 'stable_parked') as stable, patch.object(update, 'parked') as parked, \
+          patch.object(update, 'stable_auto') as stable, patch.object(update, 'recording_idle', return_value=True), \
+          patch.object(update, 'auto_position', return_value=('park', 'usb')) as parked, \
           patch.object(update, 'restart_release') as restart:
         update.prefetch(root, download)
+        with self.assertRaises(OSError):
+          update.check(root, lambda *_: (_ for _ in ()).throw(OSError('offline')))
+        self.assertEqual(update.prepared_release(root)['source_commit'], new['source_commit'])
         stable.side_effect = ValueError('offroad signal lost')
         with self.assertRaisesRegex(ValueError, 'offroad signal lost'):
           update.apply(root, download, background=True)
         self.assertEqual((root/'current').resolve(), previous)
         restart.assert_not_called()
         config = root/'update-config.json'
-        stable.side_effect = lambda: config.write_bytes(dumps({'enabled': False}))
+        stable.side_effect = lambda *_: config.write_bytes(dumps({'enabled': False}))
         with self.assertRaises(ValueError):
           update.apply(root, download, background=True)
         self.assertEqual((root/'current').resolve(), previous)
         restart.assert_not_called()
         config.write_bytes(dumps({'enabled': True}))
         stable.side_effect = None
-        update.apply(root, download, background=True)
-        restart.assert_called_once_with(root/'releases'/('b'*12))
+        update.apply(root, lambda *_: self.fail('re-downloaded while offline'), background=True)
+        restart.assert_called_once_with(root/'releases'/('b'*12), position=('park','usb'))
         self.assertGreaterEqual(parked.call_count, 3)
         self.assertTrue(update.automatic(root))
         self.assertEqual(update.installed(root)['source_commit'], new['source_commit'])
