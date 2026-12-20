@@ -335,14 +335,21 @@ class WideDisplayTest(unittest.TestCase):
     self.now += .05
     self.assertIsNone(self.prepare(*self.packet(9)))
 
-  def check_observer_display(self, preview):
+  def check_observer_display(self, preview, *, path_entry=False):
     """Run past publication into the actual wide display and status update."""
-    from .test_cutin import box, sample
+    from .test_cutin import EgoPathTest, box, sample
 
     class End(BaseException):
       pass
 
     packets = [self.packet(i) for i in range(1, 7)]
+    if path_entry:
+      fixture = EgoPathTest()
+      fixture.reader = observe.Input(None, 'wide')
+      packets, detections = [], {}
+      for i in range(1, 15):
+        _, detections[i] = fixture.scene(i)
+        packets.append(fixture.inputs)
     pipeline = observe.Pipeline()
     infer = pipeline.infer
     def next_frame():
@@ -356,8 +363,12 @@ class WideDisplayTest(unittest.TestCase):
       data['events'] = ev
       return self.now, data
     def ready(reader, received, data, start, *, events):
+      if path_entry:
+        return reader.sample(received, data, received + .001, events=events)
       return sample(events.get('modelV2')['frameId'])
     def detect(s, detector):
+      if path_entry:
+        detector.return_value = [detections[s.frame]]
       return infer(s, detector, clock=lambda: s.arrival + .005)
 
     with tempfile.TemporaryDirectory() as folder:
@@ -375,6 +386,16 @@ class WideDisplayTest(unittest.TestCase):
         observe.observe(Path('dummy.plan'), 'wide', NS(stat=next_frame), startup_before_host=True)
       status = json.loads(path.read_bytes())
       packet = json.loads(path.with_name('outbound.json').read_bytes())
+      if path_entry:
+        self.assertEqual(status['counts'].get('observing'), 12, status['counts'])
+        self.assertEqual(status['current']['tracks'][0]['basis'], 'ego_path')
+        self.assertTrue(status['current']['plan']['would_decelerate'])
+        self.assertTrue(packet['available'])
+        self.assertEqual(packet['camera'], 'wide')
+        self.assertEqual(packet['entries'], status['current']['measurements'])
+        self.assertEqual(len(packet['entries']), 1)
+        self.assertEqual(json.loads(path.with_name('approach.json').read_bytes())['frame'], 14)
+        return
     state = 'preview_observing' if preview else 'observing'
     self.assertEqual(status['state'], state, status['counts'])
     self.assertEqual(status['counts'][state], 6 if preview else 4)
@@ -386,6 +407,9 @@ class WideDisplayTest(unittest.TestCase):
 
   def test_driving_observer_keeps_the_same_vehicle_after_publication(self):
     self.check_observer_display(False)
+
+  def test_ego_path_publishes_one_live_contact_after_timing_recovery(self):
+    self.check_observer_display(False, path_entry=True)
 
   def test_parked_preview_is_displayed_without_observation_authority(self):
     self.check_observer_display(True)

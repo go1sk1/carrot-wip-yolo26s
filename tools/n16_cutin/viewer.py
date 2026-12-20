@@ -644,9 +644,9 @@ def summary():
     phase, label = 'braking', '끼어들기 감속'
   elif confirmed or approach:
     phase = 'confirmed' if confirmed else 'approach'
-    label = '끼어들기 접근'
+    label = '차선 없이 주행 경로 진입 확인' if confirmed and current.get('ego_path') else '끼어들기 접근'
   elif state == 'observing' and current:
-    phase, label = 'running', 'YOLO26s 감지 중'
+    phase, label = 'running', '차선 없이 주행 경로 감시 중' if current.get('ego_path') else 'YOLO26s 감지 중'
   elif current and current.get('display_only'):
     phase, label = 'running', '차선 없이 차량 인식 중 · 끼어들기 판단 보류'
   elif state == 'recovering':

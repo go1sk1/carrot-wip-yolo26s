@@ -87,6 +87,10 @@ class DualCamera:
       self.reader = Input(self.reader.schema, 'road')
       self.session = session
       self.clear()
+    # Never let a road-only lane track donate evidence to a wide ego-path
+    # measurement. The independent display worker may still draw road boxes.
+    if wide is not None and getattr(wide, 'ego_path', None) is not None:
+      return self._skip('ego_path')
     displaying = data.get('road_view') is True
     if data.get('road_stream') is True and data.get('dual_camera') is not True:
       # Independent JPEGs never enter this sample reader or either tracker.

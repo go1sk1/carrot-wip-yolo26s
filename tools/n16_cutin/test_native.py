@@ -16,6 +16,65 @@ from .wire import CD210, LOCAL_MODELS, MODEL_NAMES, N16, SCARAB, SPRINGBOCK, dum
 
 
 class NativeTest(unittest.TestCase):
+  def test_ego_path_with_cereal_pose_and_current_lead_reaches_only_a_mock_planner(self):
+    import base64
+    from .observe import observation
+    from .pipeline import Pipeline
+    from .snapshot import Events, Input
+    from .test_cutin import EgoPathTest
+    from .wire import Receipt
+
+    class SM(dict):
+      def all_checks(self, names):
+        return all(k in self for k in names)
+
+    def event(name, fields, when):
+      msg = log.Event.new_message(logMonoTime=when, valid=True)
+      msg.init(name)
+      getattr(msg, name).from_dict(fields)
+      return base64.b64encode(msg.to_bytes())
+
+    fixture = EgoPathTest()
+    fixture.reader = Input(None, 'wide')
+    reader, pipe = Input(log, 'wide'), Pipeline()
+    for i in range(1, 15):
+      original, box = fixture.scene(i, yaw=.04)
+      ev, data = fixture.inputs
+      stamp = original.source_ns
+      fields = {k: dict(ev.get(k)) for k in Events.FIELDS if k != 'roadCameraState'}
+      pose = fields['livePose']
+      pose['angularVelocityDevice'] = dict(valid=True, z=pose.pop('yaw'), zStd=.013)
+      model = fields['modelV2']
+      lead = dict(prob=.9, probTime=0., t=[0., 2., 4., 6., 8., 10.])
+      for k, v in zip(('x', 'y', 'v', 'xStd', 'yStd', 'vStd'), model.pop('current_lead'), strict=True):
+        lead[k] = [v]*6
+      model['leadsV3'] = [lead, {}, {}]
+      data.update(valid=dict.fromkeys(fields, True), alive=dict.fromkeys(fields, True), mono=dict.fromkeys(fields, stamp),
+                  events={k: event(k, v, stamp) for k, v in fields.items()})
+      s = reader.sample(data['sent'], data, data['sent'])
+      row = pipe.evaluate(s, [box], s.arrival+.005)
+    self.assertEqual(len(row['measurements']), 1)
+    now = stamp+90_000_000
+    receipt = Receipt(fixture.session, lambda: now)
+    receipt.issue(s.frame, stamp)
+    packet = receipt.accept(observation(s, row, fixture.session))
+    sm = SM({k: NS(**v) for k, v in fields.items()})
+    sm['modelV2'].meta = NS(**model['meta'])
+    carrot = NS(comfort_brake=2.5, stop_distance=6.)
+    with tempfile.TemporaryDirectory() as folder:
+      source, enabled = Path(folder)/'observations', Path(folder)/'enabled'
+      source.write_bytes(dumps(packet))
+      for switch, gas, native, expected in ((b'1', False, 0., -.025), (b'0', False, 0., 0.),
+                                             (b'1', True, 0., 0.), (b'1', False, -.9, -.9)):
+        enabled.write_bytes(switch)
+        sm['carState'].gasPressed = gas
+        planner = NS(output_a_target=native, a_desired=native, output_v_target_now=15., output_j_target_now=0.,
+                     coasting_target=0., coasting=NS(reset=lambda: None), CP=NS(openpilotLongitudinalControl=True),
+                     mpc=NS(t_follow=1.2), dt=.05)
+        value = Consumer(source, enabled).apply(planner, sm, False, carrot, lambda: now)
+        self.assertEqual(value['applied'], expected < native, value)
+        self.assertAlmostEqual(planner.output_a_target, expected)
+
   def test_viewer_brake_confirmation_requires_matching_native_plan_and_output(self):
     class SM(dict):
       pass

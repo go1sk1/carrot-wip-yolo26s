@@ -630,5 +630,188 @@ class InputTest(unittest.TestCase):
       Pipeline().infer(s, fake, lambda: s.arrival + 0.2)
 
 
+class EgoPathTest(unittest.TestCase):
+  """Synthetic full-FOV objects and real Input -> Pipeline -> Receipt -> Consumer."""
+  session = 'a' * 32
+
+  def scene(self, i, *, side=1, yaw=0., speed=15., distance=None, offset=None, closing=3., active=True, lead=True,
+            leader=None, session=None, car=None, change=None, angular=None, warning=False, height=1.6):
+    from .snapshot import Events
+    from .wire import N16
+
+    x = 15. - .05*i*closing if distance is None else distance
+    k = yaw / speed if speed else 0.
+    y = (1 - (1 - (k*x)**2)**.5) / k if k else 0.
+    y += side * (2.40 - .09*i if offset is None else offset)
+    stamp = 10**10 + i*50_000_000
+    sent = stamp*1e-9 + .050
+    camera = dict(frameId=i, timestampEof=stamp, sensor='ox03c10')
+    model = VirtualLaneTest.model(i)
+    model['position']['yStd'] = [.9]*len(model['position']['x'])
+    model.update(modelExecutionTime=.032, frameDropPerc=0., frameAge=0,
+                 meta={'laneChangeState': 'off', 'cutinModelSha256': N16})
+    if lead:
+      model['current_lead'] = leader or (x, y, speed-closing, 1., .2, .25)
+    cs = dict(gearShifter='drive', vEgo=speed, aEgo=0., yawRate=-yaw, steeringAngleDeg=-yaw*65,
+              leftBlinker=False, rightBlinker=False, cruiseState={'enabled': active}, canTimeout=False, canValid=True,
+              gasPressed=False, steeringPressed=False, brakePressed=False)
+    cs.update(car or {})
+    fields = dict(wideRoadCameraState=camera, modelV2=model, liveCalibration=VirtualLaneTest.calibration,
+                  carState=cs, selfdriveState=dict(enabled=active, active=active, alertStatus='critical' if warning else 'normal'),
+                  livePose=dict(inputsOK=True, posenetOK=True, sensorsOK=True, yaw=yaw if angular is None else angular),
+                  cameraOdometry={}, carControl=dict(longActive=active), controlsState=dict(forceDecel=False, longControlState='pid'),
+                  longitudinalPlan=dict(aTarget=0., tFollow=1.2, shouldStop=False))
+    frame = dict(frame=i, capture_time=stamp*1e-9, capture_ns=stamp, width=640, height=400, jpeg='YQ==',
+                 source_width=1928, source_height=1208)
+    link = dict(session=session or self.session, model=N16, roundtrip_ms=3., now_ns=stamp+52_000_000)
+    data = dict(sent=sent, cameras=dict(wide=frame), n16_ready=True, preview_only=False, cutin_link=link,
+                driving_model=N16, dual_camera=True)
+    if change:
+      change(fields, data)
+    ev = Events(None, data)
+    ev.get = lambda name, *args: fields[name]
+    self.inputs = ev, data
+    s = self.reader.sample(sent, data, sent, events=ev)
+    f, fy = 567/1928, 567/1208
+    v = .5 + fy*1.2/x
+    b = Box(.5+f*(y-.9)/x, v-fy*height/x, .5+f*(y+.9)/x, v, .9, 2)
+    return s, b
+
+  def run_series(self, opts=lambda i: {}, count=14, adjust=lambda i, b: [b]):
+    self.reader = Input(None, 'wide')
+    pipe = Pipeline()
+    rows = []
+    for i in range(1, count+1):
+      s, b = self.scene(i, **opts(i))
+      self.assertIsNone(s.lane)
+      row = pipe.evaluate(s, adjust(i, b), s.arrival+.002)
+      rows.append((s, row))
+    return rows
+
+  def test_inward_on_both_sides_and_curves_reaches_native_plan(self):
+    from .consumer import Consumer
+    from .observe import observation
+    from .wire import Receipt
+
+    for side in (-1, 1):
+      for yaw in (-.05, 0., .05):
+        with self.subTest(side=side, yaw=yaw):
+          rows = self.run_series(lambda i: dict(side=side, yaw=yaw))
+          self.assertFalse(any(r['measurements'] for _, r in rows[:8]))
+          s, row = rows[-1]
+          self.assertEqual(len(row['measurements']), 1)
+          self.assertEqual(row['tracks'][0]['basis'], 'ego_path')
+          self.assertEqual(row['tracks'][0]['side'], 'left' if side < 0 else 'right')
+          self.assertTrue(row['plan']['would_decelerate'])
+          self.assertEqual(row['native_lanes'], [])
+          self.assertIsNone(row['virtual_lane'])
+          now = s.source_ns + 85_000_000
+          receipt = Receipt(self.session, lambda: now)
+          receipt.issue(s.frame, s.source_ns)
+          packet = receipt.accept(observation(s, row, self.session))
+          self.assertEqual(packet['camera'], 'wide')
+          # The straight fixture has a 3 m/s range rate. On an arc the
+          # target's tangential velocity also includes its lateral offset.
+          closing = packet['entries'][0]['closingSpeed']
+          self.assertLessEqual(closing, 3.)
+          self.assertAlmostEqual(closing, 3., delta=.25 if yaw else .001)
+          control = Consumer()
+          self.assertEqual(control.step(0., s.motion, packet, s.model_ns, now, .05), (-.025, True))
+          self.assertEqual(control.step(-1., s.motion, packet, s.model_ns, now, .05), (-1., False))
+          self.assertEqual(control.step(0., s.motion, packet, s.model_ns, now+150_000_000, .05), (0., False))
+          self.assertEqual(control.step(0., replace(s.motion, override=True), packet, s.model_ns, now, .05), (0., False))
+
+  def test_reject_receding_crossing_turning_and_nonmatching_leads(self):
+    cases = [
+      lambda i: dict(closing=-2.), lambda i: dict(closing=0.),
+      lambda i: dict(offset=.8), lambda i: dict(offset=2.5, yaw=.06),
+      lambda i: dict(offset=1.5+.08*i), lambda i: dict(offset=2.8-.19*i),
+      lambda i: dict(offset=2.4-.09*i, closing=15.),
+      lambda i: dict(lead=False), lambda i: dict(lead=i % 2 == 0),
+      lambda i: dict(leader=(13., 0., 12., 1., .3, 1.)),
+      lambda i: dict(leader=(13., 1.3, 14.95, 1., .3, 1.)),
+      lambda i: dict(leader=(13., 1.3, 12., 5., .3, 1.)),
+      lambda i: dict(leader=(13., 1.3, -4., 1., .3, 1.)),
+      lambda i: dict(height=1.6*(15.-.15*i)/15.),
+      lambda i: dict(yaw=.012*i-.08, offset=2.2-(.012*i-.08)*(15.-.15*i)**2/30),
+    ]
+    for n, opts in enumerate(cases):
+      with self.subTest(case=n):
+        self.assertFalse(any(r['measurements'] or r['plan']['would_decelerate'] for _, r in self.run_series(opts)))
+
+  def test_loss_occlusion_session_and_enable_do_not_inherit_an_entry(self):
+    for adjust in (lambda b: [], lambda b: [b, replace(b, x1=b.x1+.002)],
+                   lambda b: [replace(b, bottom_clipped=True)], lambda b: [replace(b, score=.3)]):
+      rows = self.run_series(adjust=lambda i, b: adjust(b) if i == 8 else [b])
+      self.assertFalse(any(r['measurements'] for _, r in rows))
+    for opts in (lambda i: dict(session=('a' if i < 8 else 'b')*32),
+                 lambda i: dict(active=i >= 8), lambda i: dict(active=False)):
+      rows = self.run_series(opts)
+      self.assertFalse(any(r['measurements'] for _, r in rows))
+    pipe = Pipeline()
+    for i in range(1, 13):
+      s, b = self.scene(i)
+      if i == 8:
+        pipe.evaluate(sample(10), [box(0)], sample(10).arrival + .002)
+      self.assertFalse(pipe.evaluate(s, [b], s.arrival + .002)['measurements'])
+
+  def test_fallback_only_with_complete_live_motion(self):
+    self.reader = Input(None, 'wide')
+    for kwargs in [dict(speed=0), dict(yaw=.13), dict(yaw=.04, angular=-.04), dict(warning=True),
+                   *(dict(car={field: True}) for field in ('leftBlinker', 'rightBlinker', 'gasPressed', 'brakePressed',
+                                                           'steeringPressed', 'canTimeout')),
+                   dict(car=dict(gearShifter='reverse')), dict(car=dict(steeringAngleDeg=-21)),
+                   dict(change=lambda f, d: d.update(preview_only=True)),
+                   dict(change=lambda f, d: d.pop('driving_model')),
+                   dict(change=lambda f, d: d.update(driving_model='bad')),
+                   dict(change=lambda f, d: f['modelV2']['meta'].update(cutinModelSha256='')),
+                   dict(change=lambda f, d: f.update(liveCalibration=dict(f['liveCalibration'], height=[]))),
+                   dict(change=lambda f, d: f['livePose'].pop('yaw')),
+                   dict(change=lambda f, d: f['modelV2'].update(frameAge=1)),
+                   dict(change=lambda f, d: d['cutin_link'].update(roundtrip_ms=20))]:
+      self.reader = Input(None, 'wide')
+      with self.subTest(kwargs=kwargs), self.assertRaises(Hold):
+        self.scene(1, **kwargs)
+
+  def test_no_secondary_entry_and_no_adequate_gap_brake(self):
+    from .dual import DualCamera
+    s, row = self.run_series()[-1]
+    dual = DualCamera(None, None)
+    self.assertIsNone(dual.begin(dict(dual_camera=True, road_view=True), s.arrival, s))
+    self.assertEqual(dual.reason, 'ego_path')
+    self.assertTrue(row['measurements'])
+    car = replace(s.motion, speed=5., follow=.5, stop_distance=.5)
+    decision = DecelPlan().step(car, row['tracks'], s.source_ns, s.model_ns, s.source_ns+50_000_000, .05)
+    self.assertFalse(decision['would_decelerate'])
+    self.assertEqual(decision['reason'], 'adequate_gap')
+
+  def test_withdrawal_drops_the_measurement_and_never_coasts(self):
+    for opts in (dict(offset=1.50), dict(lead=False), dict(session='b'*32), dict(leader=(14., 1., 7., 1., .3, .3))):
+      rows = self.run_series(lambda i: opts if i == 14 else {})
+      self.assertTrue(rows[-2][1]['measurements'])
+      self.assertFalse(rows[-1][1]['measurements'])
+      self.assertFalse(rows[-1][1]['plan']['would_decelerate'])
+    rows = self.run_series(adjust=lambda i, b: [] if i == 14 else [b])
+    self.assertTrue(rows[-2][1]['measurements'])
+    self.assertFalse(rows[-1][1]['measurements'])
+
+  def test_wide_ground_inverse_with_nonzero_calibration(self):
+    from .tracking import _camera
+    self.reader = Input(None, 'wide')
+    cal = dict(calStatus='calibrated', height=[1.214], rpyCalib=[.001, .017, -.01],
+               wideFromDeviceEuler=[0., .029, -.018])
+    s, _ = self.scene(1, change=lambda f, d: f.update(liveCalibration=cal))
+    pixels, _ = _camera(cal, 'ox03c10', (1928, 1208), True)
+    points = dict(x=[6., 9., 14., 18.], y=[-1.5, 1.6, -2., 2.2], z=[1.214]*4)
+    projected = pixels(points)
+    self.assertEqual(len(projected), 4)
+    for (v, u, x), lateral in zip(projected, points['y'], strict=True):
+      distance, side = s.ego_path.ground(u, v)
+      self.assertAlmostEqual(distance, x)
+      self.assertAlmostEqual(side, lateral)
+    self.assertIsNone(s.ego_path.ground(.5, .1))
+    self.assertIsNone(s.ego_path.ground(.1, .54))
+
+
 if __name__ == '__main__':
   unittest.main()

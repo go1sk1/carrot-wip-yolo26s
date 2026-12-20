@@ -352,14 +352,14 @@ class RoadDisplay:
     except (ValueError, TypeError, OSError):
       return None
 
-  def begin(self, events, packet, received, dual, job):
-    if packet.get('road_stream') is not True:
+  def begin(self, events, packet, received, dual, job, *, ego_path=False):
+    if packet.get('road_stream') is not True and not ego_path:
       self.reset()
       return None
     # The primary already has an inference slot. Never queue behind a
     # running or timed-out road job and never duplicate a strict pair.
     busy = job is not None or dual.fault or (dual.pending is not None and not dual.pending.done())
-    item = self.prepare('observing', events, packet, received, busy, 0.)
+    item = self.prepare('lane_unavailable' if ego_path else 'observing', events, packet, received, busy, 0.)
     if not item:
       return None
     return self.submit(dual, *item)
@@ -1075,7 +1075,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         dual.compact = budget.select(detector, data, sample.model_ms, start)
         defer = budget.defer(start)
         job = dual.begin(data, received, sample, events, defer_road=defer) if camera == 'wide' else None
-        work = road_display.begin(events, data, received, dual, job) if camera == 'wide' and input_path and not defer else None
+        work = (road_display.begin(events, data, received, dual, job, ego_path=sample.ego_path is not None)
+                if camera == 'wide' and input_path and not defer else None)
         if job is not None or work is not None:
           budget.last_road = start
         elif defer:

@@ -517,3 +517,219 @@ class Tracker:
     # A lost target must be reacquired from outside. No coasted confirmations.
     self.tracks = current
     return observations
+
+
+# Use a narrow swept part of the vehicle itself. This is not a lane-width
+# estimate. Nothing from this tracker supplies geometry to the lane tracker.
+BODY_HALF = .85
+
+
+def _offset(x, y, curvature):
+  """Signed normal distance to the ego arc, right positive, including k=0."""
+  k = curvature
+  return (2*y - k*(x*x + y*y)) / (1 + math.hypot(1 - k*y, k*x))
+
+
+@dataclass(frozen=True)
+class EgoPath:
+  stream: tuple
+  axes: tuple
+  height: float
+  focal: float
+  aspect: float
+  speed: float
+  yaw: float
+  steering: float
+  lead: tuple | None
+
+  @classmethod
+  def create(cls, stream, calibration, car, pose, model):
+    _, _, sensor, shape, *_ = stream
+    camera = _camera(calibration, sensor, shape, True)
+    heights = calibration.get('height', ())
+    yaw, speed = pose.get('yaw'), car['vEgo']
+    # Device frame y is right. The K5 CAN yaw rate is positive left.
+    if (not camera or len(heights) != 1 or not .7 <= heights[0] <= 2.5
+        or yaw is None or not 3. <= speed <= 40. or not abs(yaw) <= .12
+        or not abs(yaw + car['yawRate']) < .025 or not abs(yaw / speed) <= .018):
+      return None
+    device = _rotation(calibration['rpyCalib'])
+    wide = _rotation(calibration['wideFromDeviceEuler'])
+    # Columns of the forward rotation. Dot with each to invert a camera ray.
+    axes = tuple(wide(*device(*axis)) for axis in ((1, 0, 0), (0, 1, 0), (0, 0, 1)))
+    return cls(stream, axes, heights[0], camera[1], shape[1]/shape[0], speed, yaw,
+               car['steeringAngleDeg'], model.get('current_lead'))
+
+  @property
+  def curvature(self):
+    return self.yaw / self.speed
+
+  def ground(self, u, v):
+    ray = (1., (u - .5) / self.focal, (v - .5) * self.aspect / self.focal)
+    x, y, down = (sum(a*b for a, b in zip(axis, ray, strict=True)) for axis in self.axes)
+    if down <= 0:
+      return None
+    x, y = x*self.height/down, y*self.height/down
+    if not (4. <= x <= min(22., self.speed*2.5) and abs(y) <= 6. and abs(y) < .60*x):
+      return None
+    return x, y
+
+  def matches_lead(self, x, y):
+    if self.lead is None:
+      return False
+    lx, ly, v, sx, sy, sv = self.lead
+    return (0 < sx <= min(5., .35*lx) and 0 < sy <= .90 and 0 < sv <= 3.
+            and abs(x - lx) <= max(1., .18*x) and abs(y - ly) <= .65
+            and 1. <= v <= self.speed - .4)
+
+  def point(self, box, stamp):
+    if not (box.valid() and box.score >= .55 and not box.bottom_clipped
+            and .04 <= box.x1 and box.x2 <= .96 and .125 < box.y1 and box.y2 < .595):
+      return None
+    center = self.ground(box.mid, box.y2)
+    if center is None:
+      return None
+    x, y = center
+    offset = _offset(x, y, self.curvature)
+    side = 1 if offset > 0 else -1
+    edge = box.x1 if side > 0 else box.x2
+    corner = self.ground(edge, box.y2)
+    if corner is None:
+      return None
+    inner = side * _offset(*corner, self.curvature)
+    # A turning side profile, a partial box or a suddenly wider detection
+    # cannot reach into the ego footprint on width alone.
+    half = abs(offset) - inner
+    if not (.24 <= half <= 1.45 and abs(offset) <= 4.6):
+      return None
+    gap = max(inner, abs(offset) - 1.0) - BODY_HALF
+    contact = Contact(stamp, box.cls, False, side, x, abs(offset), abs(offset), gap,
+                      -side * edge, -side * box.mid, box.y2 - box.y1)
+    return _PathPoint(self, box, x, y, contact)
+
+
+@dataclass(frozen=True)
+class _PathPoint:
+  path: EgoPath
+  box: Box
+  x: float
+  y: float
+  contact: Contact
+
+  def compatible(self, previous):
+    elapsed = self.contact.stamp - previous.contact.stamp
+    return (self.path.stream == previous.path.stream and 0 < elapsed <= 75_000_000
+            and self.contact.side == previous.contact.side and self.box.cls == previous.box.cls
+            and abs(self.x - previous.x) <= min(1.2, .12*previous.x)
+            and abs(self.y - previous.y) < .40
+            and abs(self.path.steering - previous.path.steering) <= 2.
+            and abs(self.path.yaw - previous.path.yaw) <= .018
+            and abs(self.path.speed - previous.path.speed) <= .45
+            and self.path.height == previous.path.height and self.path.axes == previous.path.axes)
+
+
+def _entry_motion(history):
+  """Express the earliest measurement in the current ego frame."""
+  first, last = history[0], history[-1]
+  x, y = first.x, first.y
+  k = last.path.curvature
+  for p, q in zip(history, history[1:], strict=False):
+    dt = (q.contact.stamp - p.contact.stamp) * 1e-9
+    theta = .5*(p.path.yaw + q.path.yaw)*dt
+    travel = .5*(p.path.speed + q.path.speed)*dt
+    # Midpoint integration of translation and inverse ego rotation.
+    x, y = (math.cos(theta)*x + math.sin(theta)*y - travel*math.cos(theta/2),
+            -math.sin(theta)*x + math.cos(theta)*y + travel*math.sin(theta/2))
+  duration = (last.contact.stamp - first.contact.stamp) * 1e-9
+  # Resolve a finite displacement along the tangent at its midpoint.
+  angle = math.atan2(k*(last.x + x), 2 - k*(last.y + y))
+  forward = ((last.x - x)*math.cos(angle) + (last.y - y)*math.sin(angle)) / duration
+  inward = last.contact.side * (_offset(x, y, k) - _offset(last.x, last.y, k)) / duration
+  return forward, inward
+
+
+def _path_entry(key, history):
+  if len(history) < 7 or history[-1].contact.stamp - history[0].contact.stamp < 300_000_000:
+    return None
+  p, q = history[-2:]
+  # Current-model agreement on consecutive exposures. Never use a
+  # forecast, a clipped box, or an extrapolated display track.
+  if not all(s.path.matches_lead(s.x, s.y) for s in (p, q)):
+    return None
+  if (q.path.lead[0] > p.path.lead[0] + .25 or abs(q.path.lead[2] - p.path.lead[2]) > 1.5
+      or max(p.contact.clearance, q.contact.clearance) > -.08
+      or q.contact.offset >= p.contact.offset or q.contact.offset < .12
+      or max(abs(s.path.curvature - q.path.curvature)*s.x**2 for s in history) > .28):
+    return None
+  entry = visual_entry(key, [s.contact for s in history], 2*BODY_HALF)
+  if not entry:
+    return None
+  forward, inward = _entry_motion(history)
+  lx, _, speed, *_ = q.path.lead
+  # Reject crossing/oncoming traffic, movement caused by steering alone
+  # and a target already turning out of the footprint.
+  if not (1. <= forward <= q.path.speed - .25 and .35 <= inward <= min(2.8, .45*forward)
+          and abs(forward - speed) <= max(1.5, .20*speed)
+          and q.contact.offset - .6*inward > -BODY_HALF):
+    return None
+  entry['distance'] = max(entry['distance'], lx)
+  entry['closingSpeed'] = min(entry['closingSpeed'], q.path.speed - speed, q.path.speed - forward)
+  if not .4 <= entry['closingSpeed'] <= q.path.speed:
+    return None
+  return entry
+
+
+class PathTracker:
+  """Continuous, unambiguous wide measurements only, independent of lane IDs."""
+  def __init__(self):
+    self.next_key = 0x20000000
+    self.clear()
+
+  def clear(self):
+    self.last_frame = None
+    self.tracks = {}
+
+  def observe(self, frame, stamp, boxes, path):
+    if self.last_frame is None or frame != self.last_frame + 1:
+      self.clear()
+    self.last_frame = frame
+    current, observations = {}, []
+    candidates = [b for b in boxes if b.valid()]
+    for box in candidates:
+      if sum(b.overlap(box) >= .25 for b in candidates) != 1:
+        continue
+      point = path.point(box, stamp)
+      if point is None:
+        continue
+      matches = [key for key, (hist, _) in self.tracks.items() if hist[-1].box.overlap(box) >= .40]
+      if len(matches) > 1:
+        continue
+      history, entered = (), None
+      if matches:
+        key = matches[0]
+        past, at = self.tracks[key]
+        old = past[-1]
+        if (point.compatible(old) and sum(old.box.overlap(b) >= .40 for b in candidates) == 1
+            and len(append_contact((old.contact,), point.contact)) == 2):
+          history, entered = past, at
+      if not history:
+        if point.contact.clearance < .10:
+          continue
+        key = self.next_key
+        self.next_key += 1
+      history = history[-15:] + (point,)
+      entry = _path_entry(key, history)
+      if entry and any(other is not box and (pos := path.ground(other.mid, other.y2))
+                       and path.matches_lead(*pos) for other in candidates):
+        entry = None
+      changed = (entered is None) != (entry is None)
+      entered = (entered or stamp * 1e-9) if entry else None
+      current[key] = history, entered
+      observations.append(dict(id=key, basis='ego_path', side='left' if point.contact.side < 0 else 'right',
+                               kind=CLASSES[box.cls], box=[round(v, 5) for v in (box.x1, box.y1, box.x2, box.y2)],
+                               confidence=round(box.score, 4), clipped=False, changed=changed,
+                               state='confirmed' if entry else 'adjacent', entered_at=entered, entry=entry,
+                               range_estimate=round(point.x, 2), clearance_m=round(point.contact.clearance, 3),
+                               lateral_m=round(point.contact.offset, 3), observations=len(history)))
+    self.tracks = current
+    return observations

@@ -7,7 +7,7 @@ import time
 
 from .longitudinal import DecelPlan, MAX_AGE_NS
 from .snapshot import Hold, MAX_INPUT, MAX_RESULT, SD_SIZE, WIDE_SIZE
-from .tracking import MAX_GAP, Tracker, virtual_view
+from .tracking import MAX_GAP, PathTracker, Tracker, virtual_view
 
 
 def filter_hood(boxes, camera, shape, lane=None, *, preview=False):
@@ -46,11 +46,13 @@ class Pipeline:
 
   def __init__(self):
     self.tracker = Tracker()
+    self.path_tracker = PathTracker()
     self.decel = DecelPlan()
     self.clear()
 
   def clear(self):
     self.tracker.clear()
+    self.path_tracker.clear()
     self.decel.reset()
     self.pending = None
     self.previous = None
@@ -89,15 +91,23 @@ class Pipeline:
     # Convert elapsed time on this device to the source clock. The minimum
     # one-way transport delay is unknowable from a HUD snapshot.
     at = source + round(age * 1e9)
+    path = sample.ego_path
+    if ((sample.lane is None) == (path is None)
+        or (path and (sample.camera != 'wide' or sample.ego_change or car.override or not car.healthy
+                     or car.gear not in ('drive', 'low', 'sport', 'eco')))):
+      self.clear()
+      raise Hold('lane_unavailable')
+    identity = (sample.camera, path.stream if path else None)
     if self.previous is not None:
       stream, frame, stamp = self.previous
-      if stream != sample.camera or source - stamp > MAX_GAP * 1e9 or sample.frame - frame > 6:
+      if stream != identity or source - stamp > MAX_GAP * 1e9 or sample.frame - frame > 6:
         self.clear()
       elif sample.frame <= frame or source <= stamp:
         raise Hold('repeated_frame')
     dt = min(0.1, (source - self.previous[2]) * 1e-9) if self.previous else 0.05
-    self.previous = sample.camera, sample.frame, source
-    tracks = self.tracker.observe(sample.frame, source * 1e-9, boxes, sample.lane, sample.ego_change)
+    self.previous = identity, sample.frame, source
+    tracks = (self.path_tracker.observe(sample.frame, source, boxes, path) if path else
+              self.tracker.observe(sample.frame, source * 1e-9, boxes, sample.lane, sample.ego_change))
     confirmed = [t for t in tracks if t['entry'] and t['state'] == 'confirmed']
     # A preview can arrive before its matching model. Never move the model's
     # timestamp forward. Only evaluate a deferred measurement once, with fresh
@@ -126,11 +136,12 @@ class Pipeline:
       'n16_ms': round(sample.model_ms, 3),
       'boxes': len(boxes),
       'tracks': tracks,
-      'native_path': [[p[1], p[0]] for p in sample.lane.path if 0 <= p[0] <= 1 and 0 <= p[1] <= 1],
-      'native_lanes': [] if sample.lane.virtual_width else [[[p[1], p[0]] for p in line] for line in (sample.lane.left, sample.lane.right)],
+      'ego_path': {'yaw_rad_s': round(path.yaw, 5), 'speed_m_s': round(path.speed, 3)} if path else None,
+      'native_path': [] if path else [[p[1], p[0]] for p in sample.lane.path if 0 <= p[0] <= 1 and 0 <= p[1] <= 1],
+      'native_lanes': [] if path or sample.lane.virtual_width else [[[p[1], p[0]] for p in line] for line in (sample.lane.left, sample.lane.right)],
       'virtual_lane': virtual_view(sample.lane, *sample.preview_size),
       'source_ns': source,
-      'measurements': [t['entry'] for t in confirmed] if car.healthy and not car.override else [],
+      'measurements': [t['entry'] for t in confirmed] if car.healthy and not car.override and (not path or car.active) else [],
       'plan': plan,
       'plan_age_ms': (at - stamp) * 1e-6,
       '_evaluated': now,

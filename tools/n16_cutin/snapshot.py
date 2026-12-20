@@ -11,8 +11,8 @@ import struct
 import time
 
 from .longitudinal import Motion
-from .tracking import VirtualPath, project
-from .wire import MODEL_SECONDS
+from .tracking import EgoPath, VirtualPath, project
+from .wire import MODEL_SECONDS, supported
 
 HUD = Path('/dev/shm/carrot-jetlink-hud.packet')
 HEADER = struct.Struct('<d')
@@ -111,11 +111,27 @@ class Events:
       result = {k: str(getattr(v, k)) if k in self.ENUMS else getattr(v, k) for k in self.FIELDS[name]}
       if name == 'carState':
         result['cruiseState'] = {'enabled': v.cruiseState.enabled}
+      elif name == 'livePose':
+        angular = v.angularVelocityDevice
+        if angular.valid and 0 < angular.zStd <= .04:
+          result['yaw'] = angular.z
       elif name == 'liveCalibration':
         result.update(rpyCalib=list(v.rpyCalib), wideFromDeviceEuler=list(v.wideFromDeviceEuler),
                       height=list(v.height) if len(v.height) == 1 else [])
       elif name == 'modelV2':
-        result['meta'] = {'laneChangeState': str(v.meta.laneChangeState)}
+        # Some signed Jetson hosts predate the custom cereal field. The
+        # relay includes the actual model owner in its authenticated packet.
+        # An explicitly empty or conflicting native field still vetoes use.
+        owner = getattr(v.meta, 'cutinModelSha256', self.raw.get('driving_model'))
+        result['meta'] = {'laneChangeState': str(v.meta.laneChangeState), 'cutinModelSha256': owner}
+        # Only the current lead. The other heads predict future lead
+        # identity and cannot corroborate an actual path intrusion.
+        if len(v.leadsV3) == 3:
+          lead = v.leadsV3[0]
+          fields = (lead.x, lead.y, lead.v, lead.xStd, lead.yStd, lead.vStd)
+          if (lead.probTime == 0 and .70 <= lead.prob <= 1 and len(lead.t) == 6
+              and lead.t[0] == 0 and all(len(a) == 6 for a in fields)):
+            result['current_lead'] = tuple(a[0] for a in fields)
         counts = len(v.laneLines), len(v.laneLineProbs)
         if counts not in ((4, 4), (0, 0)):
           # Keep timing and the turn veto for the independent viewer. Never
@@ -163,6 +179,7 @@ class Sample:
   wide_rotation: tuple = ()
   strength: int = 0
   preview_size: tuple = SD_SIZE
+  ego_path: EgoPath | None = None
 
   def age(self, now):
     # The two monotonic clocks have different epochs. Absolute one-way link
@@ -321,8 +338,28 @@ class Input:
         events.corridor = events.path_history.corridor()
       if events.corridor:
         virtual = events.corridor.project(calibration, camera['sensor'], shape, wide)
+    path = car = None
     if lane is None and virtual is None:
-      raise Hold('lane_unavailable')
+      # Only a healthy primary exposure may enter the motion tracker.
+      # A display-only box, a road view or an incomplete event cannot.
+      link = data.get('cutin_link', {})
+      session, identity = link.get('session'), link.get('model')
+      if (wide and not ego and size == WIDE_SIZE and sd.get('alertStatus') == 'normal' and data.get('n16_ready') is True
+          and data.get('preview_only') is False and isinstance(session, str) and len(session) == 32
+          and supported(identity) and data.get('driving_model') == identity == model.get('meta', {}).get('cutinModelSha256')
+          and abs(frame - model['frameId']) <= 1 and abs(model['timestampEof'] * 1e-9 - capture) < .060
+          and 0 <= link.get('roundtrip_ms', -1) < 18 and 0 <= link.get('now_ns', 0) * 1e-9 - capture < MAX_INPUT):
+        car = motion(events.get, cs, sd)
+        if car.healthy and not car.override and car.gear in ('drive', 'low', 'sport', 'eco'):
+          stream = (session, identity, camera['sensor'], shape, car.active, data.get('dual_camera'))
+          path = EgoPath.create(stream, calibration, cs, events.get('livePose'), model)
+      if path is None:
+        raise Hold('lane_unavailable')
+      # Budget the camera age through the full request round trip, even
+      # right after the receiver reconnects and has no offset history.
+      extra = max(extra, link['now_ns'] * 1e-9 - sent + link['roundtrip_ms'] * .001)
+      if sent - capture + now - received + extra >= MAX_INPUT:
+        raise Hold('camera_stale')
     jpeg, capture_ns = camera_payload(cam, capture)
     return Sample(
       frame,
@@ -335,11 +372,12 @@ class Input:
       lane or virtual,
       ego,
       bool(cs['cruiseState']['enabled'] or sd['enabled']),
-      motion(events.get, cs, sd),
+      car or motion(events.get, cs, sd),
       model['modelExecutionTime'] * 1e3,
       self.camera,
       (cam['source_width'], cam['source_height']),
       tuple(calibration.get('wideFromDeviceEuler', ())) if wide else (),
       strength=data.get('cutin_link', {}).get('strength', 0),
       preview_size=size,
+      ego_path=path,
     )
