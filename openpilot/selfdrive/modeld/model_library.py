@@ -122,7 +122,7 @@ def status():
   boot = C.read_json(C.storage() / 'boot-selection.json')
   from openpilot.common import sidevision_split
   selection = sidevision_split.library()
-  rows.append(sidevision_split.scarab_entry())
+  rows.extend(sidevision_split.local_entries())
   return {**selection, 'read_only': False, 'models': rows, 'internal': C.INTERNAL[internal],
           'internal_models': C.INTERNAL, 'internal_effective': internal, 'internal_selected': pending,
           'internal_failed': boot.get('boot') == C.boot_id() and boot.get('internal_failed') is True,

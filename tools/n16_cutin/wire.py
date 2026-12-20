@@ -16,7 +16,9 @@ N16 = '01effc679eb46d6036ce0302673a87fe2dcfcc95a679daeeb929679e53c3647a'
 SPRINGBOCK = '833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432'
 PARALLAX = '74830595ed4276e9b897b3a38bb214f93fa58e684e1d1ccd3ee47241813e8be9'
 SCARAB = '586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c'
-MODEL_NAMES = {N16: 'N16 Nav', SPRINGBOCK: 'Springbok', PARALLAX: 'Springbok + Parallax', SCARAB: 'Scarab'}
+CD210 = 'f73a9e535523d5e9acb9e642c64e33d631825dc8ba74123757d107cedd047bb5'
+LOCAL_MODELS = (SCARAB, CD210)
+MODEL_NAMES = {CD210: 'CD210', N16: 'N16 Nav', SPRINGBOCK: 'Springbok', PARALLAX: 'Springbok + Parallax', SCARAB: 'Scarab'}
 MAX_RESULT = 8192
 MAX_SNAPSHOT = 256 * 1024
 AGE_NS = 200_000_000
@@ -39,8 +41,8 @@ def supported(sha):
 
 
 def host_model(sha):
-  # Scarab runs on comma. Its authenticated Jetson peer is the standby N16 host.
-  return N16 if sha == SCARAB else sha
+  # A dedicated internal model boot keeps N16 on the authenticated USB peer.
+  return N16 if sha in LOCAL_MODELS else sha
 
 
 def source_clock_ns():

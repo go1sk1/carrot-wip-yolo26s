@@ -107,7 +107,7 @@ test('link and update polling keep the strength editor and address card stationa
       assert.deepEqual(await page.evaluate(() => positions()), before);
       assert.match(await page.locator('#strengthStored').innerText(), /강/);
     }
-    for (const name of ['N16 Nav', 'Scarab', 'Springbok', 'Springbok + Parallax']) {
+    for (const name of ['N16 Nav', 'Scarab', 'CD210', 'Springbok', 'Springbok + Parallax']) {
       const message = await page.evaluate(model => {
         window.n16RenderModel({...info(true), driving_model:model, state:'observing'});
         return $('drivingModelStatus').textContent;

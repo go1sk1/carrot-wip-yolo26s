@@ -17,7 +17,7 @@ from .longitudinal import PROFILES
 from .snapshot import camera_size
 from .display_tracks import DisplayTracker, measured, road_estimates
 from .viewer_bridge import Bridge, settings_editable
-from .wire import HOLD_REASONS, MODEL_NAMES, atomic, dumps, supported
+from .wire import CD210, HOLD_REASONS, MODEL_NAMES, atomic, dumps, supported
 
 RUNTIME = Path('/run/n16-cutin')
 ARCHIVE = Path('/run/carrot-data/sidevision-learning')
@@ -61,9 +61,23 @@ def springbok_loaded(host=Path('/opt/carrot-jetlink')):
     return False
 
 
+INTERNAL = 'comma-internal'
+CD210_NAME = 'CD210 (콤마 내장) + Jetson YOLO26s'
+
+
 def configure_models(bridge):
   # Only the viewer process calls this adapter. Keep the bridge's nonce,
   # revision, parked-state and library hash checks on every save.
+  # The old viewer always offered a generic internal option. Only offer
+  # the dedicated CD210 boot if the paired comma advertises the pinned model.
+  if not hasattr(bridge, '_cutin_choices'):
+    bridge._cutin_choices = bridge.choices
+
+    def compatible(current):
+      allow = current.get('cd210_sha256') == CD210 and (
+        current.get('effective') != INTERNAL or current.get('sha256') == CD210)
+      return tuple(key for key in bridge._cutin_choices(current) if key != INTERNAL or allow)
+    bridge.choices = compatible
   bridge.MODELS[SPRINGBOCK] = ('Springbok · openpilot 1.0', SPRINGBOK_SHA, SPRINGBOK_HOST)
   bridge.CHOICES = tuple(key for key in bridge.CHOICES if key not in (bridge.SPRINGBOK, SPRINGBOCK)) + (SPRINGBOCK,)
 
@@ -72,7 +86,13 @@ def adapt_selection(value):
   # Keep the current and pending choices visible even during recovery.
   if 'models' in value and SPRINGBOCK not in (value.get('selected'), value.get('effective')) and not springbok_prepared():
     value['models'] = [entry for entry in value['models'] if entry['id'] != SPRINGBOCK]
-  if any(key in (SPRINGBOCK, 'scarab') for key in (value.get('effective'), value.get('selected'))):
+  for entry in value.get('models', []):
+    if entry.get('id') == INTERNAL:
+      entry['name'] = CD210_NAME
+  for key in ('effective', 'selected'):
+    if value.get(key) == INTERNAL:
+      value[key + '_name'] = CD210_NAME
+  if any(key in (SPRINGBOCK, 'scarab', INTERNAL) for key in (value.get('effective'), value.get('selected'))):
     # The archived privileged helper cannot verify this host ID. Preserve
     # next-boot selection, but don't offer an unsupported paired reboot.
     value['reboot_supported'] = False
@@ -85,9 +105,9 @@ def model_markup(markup):
     .replace('modelApply.hidden=!pending||', 'modelApply.hidden=!pending||!d.reboot_supported||')
     .replace('renderModelPicker(d);\n  const local=',
              'renderModelPicker(d);\n  if(d.n16_cutin && window.n16RenderModel)return window.n16RenderModel(d.n16_cutin);\n  const local=', 1)
-    .replace("const rule=installing?", """const rule=['springbock','scarab'].includes(modelSelect.value)?
+    .replace("const rule=installing?", """const rule=['springbock','scarab','comma-internal'].includes(modelSelect.value)?
   'YOLO26s로 끼어들기를 감지합니다. 내비 경로 입력은 지원하지 않습니다. 정차·주행보조 해제 후 저장하고 시동을 끈 상태에서 두 기기를 재부팅하세요.':
-  pending&&['springbock','scarab'].includes(d.effective)&&saved?'시동을 끈 상태에서 콤마와 젯슨을 재부팅하세요.':
+  pending&&['springbock','scarab','comma-internal'].includes(d.effective)&&saved?'시동을 끈 상태에서 콤마와 젯슨을 재부팅하세요.':
   installing?""")
   )
 

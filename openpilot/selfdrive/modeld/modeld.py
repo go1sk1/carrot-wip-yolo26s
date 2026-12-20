@@ -139,6 +139,7 @@ class ModelState:
     self.WARP_DEV, self.QUEUE_DEV = input_devices['WARP_DEV'], input_devices['QUEUE_DEV']
     jits = load_oob(open_file_chunked(pkl_path or modeld_pkl_path(usbgpu)))
     metadata = jits['metadata']
+    self.model_sha256 = metadata.get('model_sha256') if not usbgpu else None
     self.input_shapes = metadata['input_shapes']
     self.vision_input_names = [k for k in self.input_shapes if 'img' in k]
     self.output_slices = metadata['output_slices']
@@ -359,10 +360,10 @@ def main(demo=False):
     model = small_model
   # Keep the existing eGPU selection unchanged. A separate USB owner handles
   # external computers and late server startup through the selected Jetlink model.
-  # A dedicated Scarab boot retains the USB daemon for the observer, but
+  # A dedicated internal YOLO boot retains the USB daemon for the observer, but
   # never hands these frames to its standby N16 engine.
-  local_scarab = not USBGPU and big_model_catalog.scarab_yolo()
-  if not USBGPU and not local_scarab and os.path.isfile('/AGNOS'):
+  local_yolo = big_model_catalog.local_yolo() if not USBGPU else None
+  if not USBGPU and not local_yolo and os.path.isfile('/AGNOS'):
     phase_start = time.monotonic()
     adapter_ready = False
     try:
@@ -692,7 +693,7 @@ def main(demo=False):
 
       # Classify the actual published frame after a possible same-frame fallback.
       fill_noo_metadata(modelv2_send.modelV2.meta, model, inputs)
-      modelv2_send.modelV2.meta.cutinModelSha256 = sidevision_split.output_sha256(model, local_scarab)
+      modelv2_send.modelV2.meta.cutinModelSha256 = sidevision_split.output_sha256(model, local_yolo)
       modelv2_send.modelV2.meta.laneWidthLeft = float(DH.left.lane_width)
       modelv2_send.modelV2.meta.laneWidthRight = float(DH.right.lane_width)
       modelv2_send.modelV2.meta.distanceToRoadEdgeLeft = float(DH.left.dist_to_edge)

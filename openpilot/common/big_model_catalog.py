@@ -92,19 +92,27 @@ def preferences():
   return {'selected': value.get('selected') if isinstance(value.get('selected'), str) and value['selected'] in models else DEFAULT}
 
 
-def scarab_yolo(*, pending=False):
-  # Separate from the internal fallback preference. The Jetson keeps its
-  # normal signed N16 USB host for authentication, health and camera service.
+def local_yolo(*, pending=False):
+  # A fallback preference alone must never enable the observer. Retain
+  # scarab_yolo for existing installations and reject ambiguous selections.
   state = read_json(storage() / ('selection.json' if pending else 'boot-selection.json'))
-  return (state.get('selected') == DEFAULT and state.get('scarab_yolo') is True
-          and (pending or state.get('boot') == boot_id()))
+  if state.get('selected') != DEFAULT or not pending and state.get('boot') != boot_id():
+    return None
+  choices = [key for key in INTERNAL if state.get(f'{key}_yolo') is True]
+  return choices[0] if len(choices) == 1 else None
+
+
+def scarab_yolo(*, pending=False):
+  return local_yolo(pending=pending) == 'scarab'
 
 
 @synchronized
-def select_scarab_yolo(*, guard=None):
+def select_local_yolo(key, *, guard=None):
+  if key not in INTERNAL:
+    raise ValueError('unknown internal model')
   if guard:
     guard()
-  atomic_json(storage() / 'selection.json', {'selected': DEFAULT, 'scarab_yolo': True})
+  atomic_json(storage() / 'selection.json', {'selected': DEFAULT, f'{key}_yolo': True})
 
 
 def internal_id(*, pending=False):
@@ -168,8 +176,8 @@ def freeze_boot():
   value = read_json(path)
   if value.get('boot') != boot_id() or not isinstance(value.get('selected'), str) or value['selected'] not in catalog():
     value = {'boot': boot_id(), 'selected': preferences()['selected'], 'internal': internal_id(pending=True)}
-    if scarab_yolo(pending=True):
-      value.update(internal='scarab', scarab_yolo=True)
+    if local := local_yolo(pending=True):
+      value.update({'internal': local, f'{local}_yolo': True})
     # A locally provisioned experiment must never replace another selection
     # or change the protocol halfway through a boot.
     if value['selected'] == 'springbock':

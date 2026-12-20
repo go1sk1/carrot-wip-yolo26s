@@ -75,6 +75,7 @@ class ManagementTest(unittest.TestCase):
   def test_springbok_uses_catalog_identity_and_never_legacy_install(self):
     from . import viewer
     bridge = NS(MODELS={}, CHOICES=('n16', 'springbok'), SPRINGBOK='springbok')
+    bridge.choices = lambda _: ('comma-internal', *bridge.CHOICES)
     viewer.configure_models(bridge)
     viewer.configure_models(bridge)
     self.assertEqual(bridge.CHOICES, ('n16', 'springbock'))
@@ -94,6 +95,15 @@ class ManagementTest(unittest.TestCase):
     self.assertNotIn('YOLO 미사용', Path(viewer.__file__).with_name('status.js').read_text())
     self.assertFalse(viewer.adapt_selection(dict(n16, selected='scarab'))['reboot_supported'])
     self.assertIn('!d.reboot_supported', markup)
+    self.assertNotIn(viewer.INTERNAL, bridge.choices({}))
+    current = dict(cd210_sha256=viewer.CD210, effective=viewer.INTERNAL)
+    self.assertNotIn(viewer.INTERNAL, bridge.choices(dict(current, sha256='bad')))
+    self.assertIn(viewer.INTERNAL, bridge.choices(dict(current, sha256=viewer.CD210)))
+    result = viewer.adapt_selection(dict(current, selected=viewer.INTERNAL, models=[dict(id=viewer.INTERNAL)]))
+    self.assertFalse(result['reboot_supported'])
+    self.assertEqual(result['models'][0]['name'], viewer.CD210_NAME)
+    self.assertEqual(result['selected_name'], result['effective_name'])
+    self.assertIn(viewer.INTERNAL, markup)
 
   def test_springbok_defers_optional_gpu_until_current_boot_confirms_n16(self):
     from . import bootstrap, viewer

@@ -5,33 +5,38 @@ Selections use the upstream boot-frozen big-model catalog. The default remains N
 
 from openpilot.common import big_model_catalog as catalog
 from openpilot.selfdrive.modeld.cheddar_runtime import MODEL_SHA256 as SCARAB_SHA256
-from tools.n16_cutin.wire import supported  # noqa: TID251  Shared comma/Jetson model identities.
+from tools.n16_cutin.wire import CD210, LOCAL_MODELS, supported  # noqa: TID251  Shared comma/Jetson model identities.
 
 EXTERNAL_MODE = 'jetson-driving-v1'
 LOCAL_MODE = 'comma-local-yolo-v1'
-SCARAB_NAME = 'Scarab (comma) + Jetson YOLO26s'
+# The preserved viewer uses 'comma-internal' for its built-in CD210 row.
+LOCAL = {'comma-internal': ('cd210', 'CD210 (comma) + Jetson YOLO26s', CD210),
+         'scarab': ('scarab', 'Scarab (comma) + Jetson YOLO26s', SCARAB_SHA256)}
+LOCAL_KEYS = {model: key for key, (model, _, _) in LOCAL.items()}
 
 
-def output_sha256(model, local_scarab):
+def output_sha256(model, local_model):
   """Use the owner of this completed inference, never a pending selection."""
-  if local_scarab:
-    return SCARAB_SHA256 if getattr(model, 'model_sha256', None) == SCARAB_SHA256 else ''
+  if local_model:
+    key = LOCAL_KEYS.get(local_model)
+    expected = LOCAL[key][2] if key else None
+    return expected if expected and getattr(model, 'model_sha256', None) == expected else ''
   client = getattr(model, 'client', None)
   if getattr(model, 'active', False) is True and getattr(client, 'jetson', False) is True:
     sha = getattr(getattr(client, 'spec', None), 'sha256', None)
-    return sha if supported(sha) else ''
+    return sha if supported(sha) and sha not in LOCAL_MODELS else ''
   return ''
 
 
 def valid_choice(key):
-  return isinstance(key, str) and (key == 'scarab' or key in catalog.available())
+  return isinstance(key, str) and (key in LOCAL or key in catalog.available())
 
 
 def select(key, *, guard=None):
   if not valid_choice(key):
     raise ValueError('unknown_model')
-  if key == 'scarab':
-    catalog.select_scarab_yolo(guard=guard)
+  if key in LOCAL:
+    catalog.select_local_yolo(LOCAL[key][0], guard=guard)
   else:
     catalog.select(key, guard=guard)
 
@@ -40,24 +45,23 @@ def library(*, editable=False):
   entries = catalog.available()
   active = catalog.effective_id()
   pending = catalog.preferences()['selected']
-  local = catalog.scarab_yolo()
-  failed = local and catalog.internal_id() != 'scarab'
-  if local:
-    active = 'scarab'
-  if catalog.scarab_yolo(pending=True):
-    pending = 'scarab'
+  local = catalog.local_yolo()
+  failed = local is not None and catalog.internal_id() != local
+  active = LOCAL_KEYS.get(local, active)
+  pending = LOCAL_KEYS.get(catalog.local_yolo(pending=True), pending)
   result = {
     'mode': LOCAL_MODE if local else EXTERNAL_MODE,
     'scarab_sha256': SCARAB_SHA256,
-    'scarab_error': failed,
+    'cd210_sha256': CD210,
+    'scarab_error': failed and local == 'scarab',
     'selected': pending,
     'effective': active,
-    'effective_name': SCARAB_NAME if local else catalog.catalog()[active]['name'],
-    'sha256': SCARAB_SHA256 if local else catalog.model_spec(active)['sha256'],
+    'effective_name': LOCAL[active][1] if local else catalog.catalog()[active]['name'],
+    'sha256': LOCAL[active][2] if local else catalog.model_spec(active)['sha256'],
     'effective_noo': not local and catalog.noo(active),
     'reboot_required': pending != active,
     'internal': '콤마 기본 제어',
-    'local_running': local and not failed,
+    'local_running': local is not None and not failed,
     'read_only': not editable,
   }
   if editable:
@@ -72,9 +76,10 @@ def library(*, editable=False):
       }
       for key, value in entries.items()
     ]
-    result['models'].append(scarab_entry())
+    result['models'].extend(local_entries())
   return result
 
 
-def scarab_entry():
-  return {'id': 'scarab', 'name': SCARAB_NAME, 'noo': False, 'internal': True, 'sha256': SCARAB_SHA256, 'jetson_bytes': None}
+def local_entries():
+  return [{'id': key, 'name': name, 'noo': False, 'internal': True, 'sha256': sha, 'jetson_bytes': None}
+          for key, (_, name, sha) in LOCAL.items()]

@@ -16,7 +16,7 @@ from .comma import Relay, serve, native_ready, preview_phase
 from .consumer import Consumer
 from .longitudinal import Motion
 from .transport import Receiver
-from .wire import N16, SCARAB, SPRINGBOCK, PARALLAX, SCHEMA, Receipt, dumps, entries, mac, verify
+from .wire import CD210, LOCAL_MODELS, N16, SCARAB, SPRINGBOCK, PARALLAX, SCHEMA, Receipt, dumps, entries, mac, verify
 from . import viewer
 from .feedback import Feedback
 from . import network
@@ -194,14 +194,14 @@ class WireTest(unittest.TestCase):
       self.assertFalse(relay.receipt.issued)
       self.assertIsNone(relay.active_model)
 
-  def test_active_output_requires_matching_jetson_and_standby_only_for_scarab(self):
-    for sha in (N16, SPRINGBOCK, PARALLAX, SCARAB):
-      link = dict(state='ready', sha256=N16 if sha == SCARAB else sha, updated=10.,
+  def test_active_output_requires_matching_jetson_and_standby_only_for_internal_models(self):
+    for sha in (N16, SPRINGBOCK, PARALLAX, SCARAB, CD210):
+      link = dict(state='ready', sha256=N16 if sha in LOCAL_MODELS else sha, updated=10.,
                   peer=dict(carrot_host='jetson', backend='trt'), transport='usb')
-      if sha == SCARAB:
+      if sha in LOCAL_MODELS:
         for invalid in (dict(peer=None), dict(peer={'carrot_host': 'other', 'backend': 'trt'}), dict(transport='tcp')):
           self.assertFalse(native_ready(dict(link, **invalid), None, 10.01, sha))
-      active = None if sha == SCARAB else dict(active=True, sha256=sha, updated=10.)
+      active = None if sha in LOCAL_MODELS else dict(active=True, sha256=sha, updated=10.)
       self.assertTrue(native_ready(link, active, 10.01, sha))
       self.assertFalse(native_ready(link, active, 12., sha))
       self.assertFalse(native_ready(dict(link, state='loading'), active, 10.01, sha))

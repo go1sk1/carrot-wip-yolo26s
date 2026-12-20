@@ -12,7 +12,7 @@ from .consumer import Consumer
 from .comma import application_value
 from . import comma as comma_module
 from .test_links import packet
-from .wire import MODEL_NAMES, N16, SCARAB, SPRINGBOCK, dumps
+from .wire import CD210, LOCAL_MODELS, MODEL_NAMES, N16, SCARAB, SPRINGBOCK, dumps
 
 
 class NativeTest(unittest.TestCase):
@@ -128,21 +128,31 @@ class NativeTest(unittest.TestCase):
     self.assertEqual(output_sha256(remote, False), '')
     remote.active, remote.client.jetson = False, True
     self.assertEqual(output_sha256(remote, False), '')
-    self.assertEqual(output_sha256(CheddarModelState, True), SCARAB)
+    self.assertEqual(output_sha256(CheddarModelState, 'scarab'), SCARAB)
     self.assertEqual(output_sha256(CheddarModelState, False), '')
-    self.assertEqual(output_sha256(NS(), True), '')
+    self.assertEqual(output_sha256(NS(), 'scarab'), '')
+    cd = NS(model_sha256=CD210)
+    self.assertEqual(output_sha256(cd, 'cd210'), CD210)
+    self.assertEqual(output_sha256(cd, 'scarab'), '')  # failed Scarab boot
+    self.assertEqual(output_sha256(cd, None), '')  # automatic fallback
+    self.assertEqual(output_sha256(CheddarModelState, 'cd210'), '')
+    self.assertEqual(output_sha256(NS(), 'cd210'), '')
+    for sha in LOCAL_MODELS:
+      remote.active = True
+      remote.client.spec.sha256 = sha
+      self.assertEqual(output_sha256(remote, None), '')
 
   def test_active_model_uses_cereal_and_current_jetson_status(self):
     event = log.Event.new_message()
     frame = event.init('modelV2')
     for sha in MODEL_NAMES:
       frame.meta.cutinModelSha256 = sha
-      host = dict(state='ready', updated=50., transport='usb', sha256=N16 if sha == SCARAB else sha,
+      host = dict(state='ready', updated=50., transport='usb', sha256=N16 if sha in LOCAL_MODELS else sha,
                   peer=dict(carrot_host='jetson', backend='trt'))
       status = dict(active=True, updated=50., sha256=sha)
       with patch.object(Path, 'read_bytes', side_effect=[dumps(host), dumps(status)]) as files:
         self.assertEqual(comma_module.active_model(50.1, frame), sha)
-        self.assertEqual(files.call_count, 1 if sha == SCARAB else 2)
+        self.assertEqual(files.call_count, 1 if sha in LOCAL_MODELS else 2)
       frame.meta.cutinModelSha256 = ''
       with patch.object(Path, 'read_bytes') as files:
         self.assertIsNone(comma_module.active_model(50.1, frame))

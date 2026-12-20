@@ -30,6 +30,36 @@ def test_selection_waits_for_real_reboot_and_recovers_corrupt_settings(store, mo
   assert C.effective_id() == 'flip-flop'
 
 
+def test_cd210_yolo_is_opt_in_and_preserves_fallback(store, monkeypatch):
+  from openpilot.common import sidevision_split as split
+  from tools.n16_cutin.wire import CD210
+  import hashlib
+  from pathlib import Path
+  model = Path(library.__file__).parent / 'models/driving_supercombo.onnx'
+  with model.open('rb') as stream:
+    assert hashlib.file_digest(stream, 'sha256').hexdigest() == CD210
+  C.select_internal('scarab')
+  C.freeze_boot()
+  assert C.local_yolo() is None
+  split.select('comma-internal')
+  assert C.local_yolo(pending=True) == 'cd210' and C.local_yolo() is None
+  assert split.library()['reboot_required']
+  monkeypatch.setattr(C, 'boot_id', lambda: 'boot-two')
+  assert C.freeze_boot() == 'n16'
+  result = library.status()
+  assert result['selected'] == result['effective'] == 'comma-internal'
+  assert result['cd210_sha256'] == result['sha256'] == CD210
+  assert result['local_running'] and not result['effective_noo'] and not result['scarab_error']
+  assert C.internal_id() == C.local_yolo() == 'cd210'
+  assert C.internal_id(pending=True) == 'scarab'
+  split.select('n16')
+  assert C.local_yolo() == 'cd210' and C.local_yolo(pending=True) is None
+  monkeypatch.setattr(C, 'boot_id', lambda: 'boot-three')
+  assert C.freeze_boot() == 'n16' and C.local_yolo() is None and C.internal_id() == 'scarab'
+  C.atomic_json(store / 'selection.json', {'selected': 'n16', 'scarab_yolo': True, 'cd210_yolo': True})
+  assert C.local_yolo(pending=True) is None
+
+
 def test_scarab_with_jetson_is_an_explicit_boot_choice_and_keeps_fallback_preference(store, monkeypatch):
   from openpilot.common import sidevision_split as split
   C.select_internal('cd210')
@@ -267,7 +297,7 @@ def test_hidden_preferences_migrate_to_full_curated_list(store):
   C.atomic_json(store / 'selection.json', {'selected': 'n16', 'hidden': ['md-v3', 'flip-flop']})
   choices = library.status()['models']
   assert {m['id'] for m in choices if m.get('jetson_only')} == set(C.available())
-  assert [m['id'] for m in choices if m.get('internal')] == ['scarab']
+  assert [m['id'] for m in choices if m.get('internal')] == ['comma-internal', 'scarab']
 
 
 def test_retired_alias_never_deletes_available_flip_onnx(store, monkeypatch):

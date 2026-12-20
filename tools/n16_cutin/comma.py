@@ -16,7 +16,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import usb_session  # noqa: TID251  Standalone Jetson package.
-from .wire import SCARAB, host_model, supported
+from .wire import LOCAL_MODELS, host_model, supported
 from .wire import AGE_NS, HOLD_REASONS, SCHEMA, N16, MAX_RESULT, MAX_SNAPSHOT, Receipt, atomic, dumps, finite, mac, paired, read_key, verify, source_clock_ns
 
 ROOT = Path('/data/n16-cutin')
@@ -482,7 +482,7 @@ def native_ready(link, model, now, expected=N16):
       return False
     # The local-only boot never starts JoiningModel. Its completed cereal
     # output, not stale Jetlink model status, identifies the active worker.
-    if expected == SCARAB:
+    if expected in LOCAL_MODELS:
       peer = link.get('peer')
       return (link.get('transport') == 'usb' and isinstance(peer, dict)
               and peer.get('carrot_host') == 'jetson' and peer.get('backend') == 'trt')
@@ -498,7 +498,7 @@ def active_model(now, frame):
     if not supported(sha):
       return None
     link = json.loads(Path('/dev/shm/carrot-jetlink.json').read_bytes())
-    model = None if sha == SCARAB else json.loads(Path('/dev/shm/carrot-jetlink-model.json').read_bytes())
+    model = None if sha in LOCAL_MODELS else json.loads(Path('/dev/shm/carrot-jetlink-model.json').read_bytes())
     return sha if native_ready(link, model, now, sha) else None
   except (AttributeError, OSError, ValueError, TypeError):
     return None

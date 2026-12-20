@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import atexit
+import hashlib
 import math
 import os
 import pickle
@@ -15,7 +16,6 @@ import numpy as np
 from openpilot.selfdrive.modeld.helpers import dump_oob, load_oob, validate_model_file
 
 def _patch_tinygrad_fetch_fw():
-  import hashlib
   import pathlib
   import zstandard
   from tinygrad import helpers
@@ -318,6 +318,9 @@ if __name__ == "__main__":
 
   model_runner = OnnxRunner(model_path)
   out = {'metadata': make_metadata_dict(model_path)}
+  # Bind the inference artifact to the unchunked model the compiler used.
+  with open(model_path, 'rb') as source:
+    out['metadata']['model_sha256'] = hashlib.file_digest(source, 'sha256').hexdigest()
 
   run_policy_jit = TinyJit(make_run_policy(model_runner, out['metadata'], args.frame_skip), prune=True)
 
