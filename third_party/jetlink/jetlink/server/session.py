@@ -485,8 +485,8 @@ class EngineHost:
     if spec.stateful and hasattr(engine, 'configure_state_feedback'):
       engine.configure_state_feedback(spec.state_pairs)
     host_inputs = {n: engine.host_input(n) for n in engine.inputs}
-    # Keep compact navigation exclusive to N16. Only the pinned N16 and
-    # Parallax graphs default to exact native image conversion.
+    # Only N16 uses direct map staging. The pinned Springbock graph can
+    # also use the self-tested byte-to-half image conversion.
     from jetlink.output_projection import eligible
     n16 = eligible(spec)
     if spec.sha256 == px.MODEL_SHA:
@@ -503,7 +503,11 @@ class EngineHost:
     queues.step_into(warped, packed, host_inputs)
     log.info("%s", engine.warm())
     queues.reset()
-    policy = px.HostPolicy(spec) if spec.sha256 == px.MODEL_SHA else None
+    if px.V8 and spec.sha256 == px.MODEL_SHA:
+      from jetlink.noo_host import Policy
+      policy = Policy(spec, engine)
+    else:
+      policy = px.HostPolicy(spec) if spec.sha256 == px.MODEL_SHA else None
     return Loaded(spec.sha256, spec, engine, queues, host_inputs, policy)
 
   def unload(self) -> None:
@@ -592,6 +596,7 @@ class Session:
     self.request: Request | None = None
     self.frames = 0
     self._parallax_negotiated = False
+    self._standard_on_noo = False
     self._policy = None
     self._projection_negotiated = False
     self._projection_spec = None
@@ -695,7 +700,16 @@ class Session:
     offered_projection = None
     try:
       d = json.loads(bytes(msg.payload) or b'{}').get('client') or {}
-      offered_px = d.get(px.CAPABILITY)
+      if not isinstance(d, dict):
+        raise ValueError('Invalid client descriptor')
+      # A NOO installation also owns the stock engine and the unmodified
+      # Parallax policy. Select exactly one contract for this session.
+      if px.STANDARD_CAPABILITY in d and px.NOO_CAPABILITY not in d:
+        offered_px = px.STANDARD_CAPABILITY
+      elif px.V8 and px.NOO_CAPABILITY in d and px.STANDARD_CAPABILITY not in d:
+        offered_px = px.NOO_CAPABILITY
+      if offered_px is not None and d[offered_px] != px.SPEC_SHA:
+        offered_px = None
       offered_projection = d.get(projection.CAPABILITY)
       who = f"{d.get('name') or 'client'}/{d.get('nonce') or '?'}"
     except (ValueError, AttributeError):
@@ -704,7 +718,8 @@ class Session:
       log.info("session handed from %s to %s", self.client, who or 'an unnamed client')
     self.client = who
     self._reset(msg.seq)
-    self._parallax_negotiated = self.t.protocol_version == 2 and offered_px == px.SPEC_SHA
+    self._parallax_negotiated = self.t.protocol_version == 2 and offered_px is not None
+    self._standard_on_noo = self._parallax_negotiated and px.V8 and offered_px == px.STANDARD_CAPABILITY
     self._projection_negotiated = (self.t.protocol_version == 2 and projection.matches(offered_projection))
     log.info("hello from %s (seq %d)", who or 'an unnamed client', msg.seq)
 
@@ -733,7 +748,7 @@ class Session:
       # release, and only where it is true.
       resp['trt_version'] = info['runtime_version']
     if self._parallax_negotiated:
-      resp[px.CAPABILITY] = px.SPEC_SHA
+      resp[px.STANDARD_CAPABILITY if self._standard_on_noo else px.CAPABILITY] = px.SPEC_SHA
     if self._projection_negotiated:
       resp[projection.CAPABILITY] = projection.descriptor()
     self._send_json(P.Msg.HELLO_RESP, msg.seq, resp)
@@ -802,6 +817,7 @@ class Session:
     t0 = time.perf_counter()
     spec = loaded.spec
     policy = loaded.policy if spec.sha256 == px.MODEL_SHA else None
+    standard_on_noo = policy is not None and self._standard_on_noo
     from jetlink.packed_codec import decode, FLAG
     from jetlink.block_codec import decode as decode_block, FLAG as LZ4_FLAG
     try:
@@ -822,17 +838,22 @@ class Session:
         raise ValueError('Compact frame unsupported for this contract')
       if flags & FLAG and 'nav_map' not in spec.packed_shapes:
         raise ValueError('Missing compact map contract')
+      packed_size = spec.packed_nbytes + px.MOTION * 4 if standard_on_noo else spec.wire_packed_nbytes
       if flags & LZ4_FLAG:
-        expected = spec.warped_nbytes + spec.wire_packed_nbytes - (3 * 65536 if flags & FLAG else 0)
+        expected = spec.warped_nbytes + packed_size - (3 * 65536 if flags & FLAG else 0)
         frame = memoryview(decode_block(frame, expected))
       off = spec.warped_nbytes
       if len(frame) < off:
         raise ValueError('Incomplete image')
       direct_map = getattr(loaded.queues, 'direct_map', None) if flags & FLAG else None
-      if flags & FLAG:
+      if px.V8 and policy is not None and not standard_on_noo:
+        if flags & (FLAG | LZ4_FLAG):
+          raise ValueError('Unexpected NOO codec')
+        context = px.expand_noo(frame[off:], spec)
+      elif flags & FLAG:
         context = direct_map.validate_size(frame[off:]) if direct_map is not None else decode(frame[off:], spec)
       else:
-        if len(frame) != spec.warped_nbytes + spec.wire_packed_nbytes:
+        if len(frame) != spec.warped_nbytes + packed_size:
           raise ValueError('Invalid frame size')
         context = frame[off:]
     except ValueError:
@@ -855,12 +876,16 @@ class Session:
       loaded.queues.step_into(warped, packed, loaded.host_inputs)
     queue_us = int((time.perf_counter() - t0) * 1e6)
 
-    # Per-request handle only. Nothing is carried across engine failures,
-    # invalid outputs, queue resets or changes of session.
-    if policy is not None:
-      sample = np.frombuffer(context, np.float32, px.MOTION, spec.packed_nbytes)
-      prepared = policy.begin_side(sample)
-    outputs = loaded.engine.run()
+    if px.V8 and policy is not None:
+      sample = np.frombuffer(context, np.float32, px.MOTION if standard_on_noo else px.WIRE, spec.packed_nbytes)
+      outputs, prepared = policy.run_stock(sample, loaded.host_inputs)
+    else:
+      # Only the standard host speculates on a private copy. NOO hosts
+      # have their own per-frame overlap and run_stock owns that work.
+      if policy is not None:
+        sample = np.frombuffer(context, np.float32, px.MOTION, spec.packed_nbytes)
+        prepared = policy.begin_side(sample)
+      outputs = loaded.engine.run()
     out = outputs['outputs'].reshape(-1)
 
     # asarray, not astype: a no-op when the engine already outputs float32.
@@ -882,7 +907,14 @@ class Session:
 
     if policy is not None:
       if status == P.Status.OK:
-        out32 = policy.reply(out32, sample, loaded.host_inputs['traffic_convention'], prepared=prepared)
+        if standard_on_noo:
+          # Same-frame side preparation can overlap stock TensorRT, but never
+          # execute NOO turn/curb inference or consume its route state.
+          out32 = policy.px.reply_prepared(out32, prepared)
+        elif px.V8:
+          out32 = policy.reply(out32, sample, loaded.host_inputs, prepared=prepared)
+        else:
+          out32 = policy.reply(out32, sample, loaded.host_inputs['traffic_convention'], prepared=prepared)
       else:
         policy.reset()
         out32 = np.empty(0, np.float32)

@@ -10,18 +10,70 @@ import numpy as np
 from jetlink.output_projection import canonical
 
 # The ONNX and the reply shape are shared with older policies. Require a matching HELLO.
-CAPABILITY = 'carrot_parallax_v404'
-WEIGHTS_SHA = '3d158844411ed763a7afa8aba3df868b3f2edcb22576ed11f4a4563ee90d832b'
+STANDARD_CAPABILITY = 'carrot_parallax_v410_bsd'
+NOO_CAPABILITY = 'carrot_springbock_noo_v8_px410_bsd'
+WEIGHTS_SHA = 'b5764aa25dec8cf6d4c96b74e1507b26cddfd7eb69fdc5d386dcb2422be18b30'
 MODEL_SHA = '74830595ed4276e9b897b3a38bb214f93fa58e684e1d1ccd3ee47241813e8be9'
 SPEC_SHA = '50f643820370cb61799f1c871b71ee3753ba517cc5e00a5813b1065a84cd2900'
+
+
+def _v8_selected():
+  from pathlib import Path
+  if Path('/TICI').is_file():
+    from openpilot.common.big_model_catalog import effective_id, parallax_profile
+    return effective_id() == 'springbock-noo-v8' and parallax_profile() is not None
+  # Only the signed NOO bundle contains these two immutable engine files.
+  return all(Path(__file__).with_name(name).is_file() for name in ('turn.plan', 'curb.plan'))
+
+
+V8 = _v8_selected()
+CAPABILITY = NOO_CAPABILITY if V8 else STANDARD_CAPABILITY
 HEADER = 10
 # Two uint8 luma pixels per finite float32 (every uint16 is exact).
 SIDE = slice(HEADER + 1, HEADER + 1 + 80 * 80)
 MEL = slice(SIDE.stop, SIDE.stop + 16 * 128)
 MASK = slice(MEL.stop, MEL.stop + 16)
 MOTION = MASK.stop
+# Base Parallax motion remains independent of NOO and may be completely absent.
+SPEED = MOTION
+ROUTE = slice(SPEED + 1, SPEED + 5)
+COMMAND = slice(ROUTE.stop, ROUTE.stop + 47)
+PIXELS = slice(COMMAND.stop, COMMAND.stop + 32768)
+WIRE = PIXELS.stop if V8 else MOTION
 PREFIX = 2066
-REPLY = PREFIX + 4
+ACTION_END = PREFIX + 4
+SCENE_FIELDS = (('x', 5), ('lane_y', 20), ('lane_std', 20), ('lane_prob', 4), ('edge_y', 10), ('edge_std', 10),
+                ('lead_prob', 3), ('lead', 72))
+SCENE_SIZE = sum(n for _, n in SCENE_FIELDS)
+REPLY = ACTION_END + SCENE_SIZE
+
+
+def compact_noo(packed, spec):
+  # Keep a finite float32 IPC buffer. Only the USB payload uses byte pixels.
+  offset = spec.packed_nbytes + PIXELS.start * 4
+  image = np.frombuffer(packed, '<f4', 32768, offset)
+  route = np.frombuffer(packed, '<f4', 4, spec.packed_nbytes + ROUTE.start * 4)
+  if not route.any():
+    if image.any():
+      raise ValueError('NOO pixels without route')
+    return (packed[:offset],)
+  if not np.isfinite(image).all() or image.min() < 0 or image.max() > 65535 or not np.array_equal(image, np.floor(image)):
+    raise ValueError('Invalid NOO pixel pair')
+  return packed[:offset], memoryview(image.astype('<u2')).cast('B')
+
+
+def expand_noo(packed, spec):
+  offset = spec.packed_nbytes + PIXELS.start * 4
+  if len(packed) not in (offset, offset + 65536):
+    raise ValueError('Invalid NOO request length')
+  route = np.frombuffer(packed, '<f4', 4, spec.packed_nbytes + ROUTE.start * 4)
+  if bool(route.any()) != (len(packed) > offset):
+    raise ValueError('NOO map and route disagree')
+  result = np.zeros(spec.packed_nelem + PIXELS.stop, '<f4')
+  result.view('u1')[:offset] = np.frombuffer(packed, 'u1', offset)
+  if len(packed) > offset:
+    result[-32768:] = np.frombuffer(packed, '<u2', 32768, offset)
+  return memoryview(result).cast('B')
 
 
 def validate(spec):
@@ -29,12 +81,13 @@ def validate(spec):
     raise ValueError('Parallax requires the pinned graph and tensor contract')
 
 
-def motion(mode, speed, curvature, left, right, frame_id, eof):
+def motion(mode, speed, curvature, left, right, frame_id, eof, *, left_blindspot=False, right_blindspot=False):
   # Every uint16 limb is exactly representable in the shared float32 buffer.
   if not 0 <= frame_id < 2**32 or not 0 <= eof < 2**64:
     raise ValueError('Invalid camera counter')
   sample = np.zeros(MOTION, np.float32)
-  sample[:HEADER] = (mode, speed, curvature, int(left) + 2 * int(right), frame_id >> 16, frame_id & 65535,
+  signals = int(left) + 2 * int(right) + 4 * int(left_blindspot) + 8 * int(right_blindspot)
+  sample[:HEADER] = (mode, speed, curvature, signals, frame_id >> 16, frame_id & 65535,
                      eof >> 48, eof >> 32 & 65535, eof >> 16 & 65535, eof & 65535)
   return sample
 
@@ -93,7 +146,8 @@ class SideEncoder:
     frame = int(hi) << 16 | int(lo)
     if context.last_frame_id is None or frame != context.last_frame_id + 1:
       return None
-    source = frame - (context.views.maxlen - 1)
+    from openpilot.selfdrive.modeld.parallax.context.indexes import SOURCE_LAG
+    source = frame - SOURCE_LAG
     if source >= frame:
       return None
     pair = context.side_pair(source)
@@ -116,7 +170,7 @@ class HostPolicy:
     from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
     from openpilot.selfdrive.modeld.parallax.heads.v4 import V4Head, WEIGHTS
     if hashlib.sha256(WEIGHTS.read_bytes()).hexdigest() != WEIGHTS_SHA:
-      raise ValueError('Parallax V4.0.4 weights do not match the USB policy')
+      raise ValueError('Parallax V4.1.0 weights do not match the USB policy')
     self.runner = ParallaxRunner(context=V4Context(max_bridge=1), heads=V4Head())
     self.next_log = 0.
     self.encoder = None
@@ -146,19 +200,23 @@ class HostPolicy:
   def reset(self):
     self.runner.reset()
 
-  def reply(self, row, sample, traffic, *, prepared=None):
-    # The caller validates the entire row and updates recurrent state before projection.
-    result = np.zeros(REPLY, np.float32)
-    result[:PREFIX] = row[:PREFIX]
+  def _discard(self):
+    self.reset()
+    if time.monotonic() >= self.next_log:
+      logging.getLogger(__name__).exception('Discarding Parallax frame')
+      self.next_log = time.monotonic() + 10
+
+  def prepare(self, sample, traffic, *, prepared=None):
+    """Validate this frame and encode its side view without reading stock outputs."""
     if sample.shape == (MOTION,) and not sample.any():
       if self.runner.context.last_frame_id is not None:
         self.reset()
-      return result
+      return None
     try:
       if sample.shape != (MOTION,):
         raise ValueError('Invalid Parallax packet size')
-      mode, speed, curvature, blinkers, hi, lo, a, b, c, d = sample[:HEADER].tolist()
-      if (mode not in (0, 1, 2) or blinkers not in range(4) or not np.isfinite(sample).all() or
+      mode, speed, curvature, signals, hi, lo, a, b, c, d = sample[:HEADER].tolist()
+      if (mode not in (0, 1, 2) or signals not in range(16) or not np.isfinite(sample).all() or
           any(not x.is_integer() or not 0 <= x <= 65535 for x in (hi, lo, a, b, c, d))):
         raise ValueError('Invalid Parallax motion sample')
       # The stock camera graph already receives driverMonitoringState.isRHD
@@ -171,18 +229,44 @@ class HostPolicy:
       eof = int(a) << 48 | int(b) << 32 | int(c) << 16 | int(d)
       strips, audio = sensors(sample)
       if strips is not None:
-        used = self.runner.prepare_side(frame, strips, prepared=prepared)
+        if prepared is None:
+          self.runner.prepare_side(frame, strips)
+          used = False
+        else:
+          used = self.runner.prepare_side(frame, strips, prepared=prepared)
         if used and self.encoder is not None and not self.encoder.reported:
           self.encoder.reported = True
-          logging.getLogger(__name__).info('Parallax v4.0.4 parallel side encoding active')
-      pred = self.runner.step_output(frame, eof, speed, curvature, bool(int(blinkers) & 1), bool(int(blinkers) & 2), row,
-                                     audio=audio, history_only=mode == 0)
-      if mode in (1, 2) and pred is not None:
-        result[PREFIX:] = mode, pred.acceleration, pred.curvature if mode == 2 else 0., pred.should_stop
+          logging.getLogger(__name__).info('Parallax v4.1.0 parallel side encoding active')
+      # V4.1.0 forecasts from the preceding real frame. Finish this frame only
+      # after Springbock has returned its validated, unmodified camera row.
+      self.runner.set_blindspot(int(signals) & 4, int(signals) & 8)
+      pred = self.runner.begin(frame, eof, speed, curvature, bool(int(signals) & 1), bool(int(signals) & 2),
+                               audio=audio, history_only=mode == 0)
+      return mode, pred
     except Exception:
-      self.reset()
+      self._discard()
+      return None
+
+  def reply(self, row, sample, traffic, *, prepared=None):
+    return self.reply_prepared(row, self.prepare(sample, traffic, prepared=prepared))
+
+  def reply_prepared(self, row, prepared):
+    # The caller validates the entire row and updates recurrent state before projection.
+    result = np.zeros(REPLY, np.float32)
+    result[:PREFIX] = row[:PREFIX]
+    if prepared is None:
+      return result
+    try:
+      mode, pred = prepared
+      self.runner.finish(row)
+      if mode in (1, 2) and pred is not None:
+        result[PREFIX:ACTION_END] = mode, pred.acceleration, pred.curvature if mode == 2 else 0., pred.should_stop
+        if pred.scene is not None:
+          at = ACTION_END
+          for key, count in SCENE_FIELDS:
+            result[at:at+count] = pred.scene[key].reshape(count)
+            at += count
+    except Exception:
+      self._discard()
       result[PREFIX:] = 0.
-      if time.monotonic() >= self.next_log:
-        logging.getLogger(__name__).exception('Discarding Parallax frame')
-        self.next_log = time.monotonic() + 10
     return result

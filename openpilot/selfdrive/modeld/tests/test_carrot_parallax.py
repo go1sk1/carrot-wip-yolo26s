@@ -1,6 +1,7 @@
 """Real NumPy head, Jetlink parsing, mode selection and loss of eligibility."""
 from types import SimpleNamespace as NS
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -25,7 +26,8 @@ class State(dict):
 
 
 def state():
-  cs = NS(gearShifter='drive', carrotCruise=1, vEgo=13., leftBlinker=False, rightBlinker=False, brakePressed=False, gasPressed=False, softHoldActive=0)
+  cs = NS(gearShifter='drive', carrotCruise=1, vEgo=13., leftBlinker=False, rightBlinker=False,
+          leftBlindspot=False, rightBlindspot=False, brakePressed=False, gasPressed=False, softHoldActive=0)
   sm = State(carState=cs, modelV2=log.ModelDataV2.new_message(), longitudinalPlan=None, controlsState=NS(curvature=0.), liveCalibration=None)
   sm.tick(20.)
   sm['modelV2'].timestampEof = 20_000_000_000
@@ -80,6 +82,9 @@ def test_real_policy(monkeypatch, mode):
     ts = 20_000_000_000 + i * 50_000_000
     meta = NS(frame_id=i, timestamp_eof=ts, timestamp_sof=ts)
     row = rng.normal(0., .1, spec.output_nelem).astype(np.float32)
+    cs = sm['carState']
+    cs.leftBlindspot, cs.rightBlindspot = i % 5 == 0, i % 7 == 0
+    reference.set_blindspot(cs.leftBlindspot, cs.rightBlindspot)
     pred = reference.step_output(i, ts, 13., 0., False, False, row)
     sample = policy.request(mode, sm, meta, meta, True, now)
     reply = host.reply(row, sample if sample is not None else np.zeros(px.MOTION, np.float32), np.array([1., 0.]))
@@ -155,16 +160,22 @@ def test_no_stale_command(monkeypatch, fault):
 def test_wire_contract():
   spec = ModelSpec.from_dict(json.loads((catalog.DIRECTORY / 'parallax.json').read_text()))
   assert spec.wire_packed_nbytes == spec.packed_nbytes + 4 * (10 + 1 + 6400 + 2048 + 16)
-  assert spec.wire_output_nelem * 4 == 8280 and spec.output_nbytes == 88160
+  assert spec.wire_output_nelem * 4 == 8856 and spec.output_nbytes == 88160
   host = px.HostPolicy(spec)
   row = np.zeros(22040, np.float32)
   frame, ts = 2**32 - 2, 2**58 + 1234567
   sample = px.motion(2, 20., .001, True, False, frame, ts)
   assert host.reply(row, sample, np.array([0., 1.]))[-4] == 0.
   assert host.runner.context.rhd
+  assert host.runner.context.blindspot == (False, False)
   assert (host.runner.context.last_frame_id, host.runner.context.timestamp_ns) == (frame, ts)
   assert not host.reply(row, sample, np.array([1., 1.]))[-4:].any()
   assert host.runner.context.last_frame_id is None
+  for value in (-1, .5, 16):
+    sample[3] = value
+    assert not host.reply(row, sample, np.array([1., 0.]))[px.PREFIX:].any()
+    assert host.runner.context.last_frame_id is None
+  sample[3] = 1
   sample[-1] = .5
   assert not host.reply(row, sample, np.array([1., 0.]))[-4:].any()
   assert host.runner.context.last_frame_id is None
@@ -289,7 +300,11 @@ def test_default_microphone_missing_stale_and_disabled(monkeypatch):
   mel, ok = packet()
   assert ok.all() and mel.shape == (16, 128) and np.isfinite(mel).all()
   messages.clear()
+  batch = source.read_audio(defer=True)
   now += 200_000_000
+  deferred_mel, deferred_ok = batch()
+  np.testing.assert_array_equal(deferred_ok, ok)
+  np.testing.assert_array_equal(deferred_mel, mel)
   assert packet() is None
   assert source.read_audio(active=False) is None and source.audio.total == 0
   bus.sub_sock.side_effect = RuntimeError('missing microphone')
@@ -334,7 +349,10 @@ def test_sensor_history_and_reply():
   spec = ModelSpec.from_dict(json.loads((catalog.DIRECTORY / 'parallax.json').read_text()))
   host = px.HostPolicy(spec)
   reference = ParallaxRunner(context=V4Context(max_bridge=1), heads=V4Head())
-  assert host.runner.heads.name == 'V4.0.4' and host.runner.heads.has_audio and host.runner.heads.side is not None
+  card = json.loads((Path(__file__).parents[1] / 'parallax/heads/model_card.json').read_text())
+  assert card['id'] == px.WEIGHTS_SHA[:12] and card['name'] == host.runner.heads.name
+  assert not host.runner.heads.motion_mask.any() and host.runner.context.lamp_width == 160
+  assert host.runner.heads.name == 'V4.1.0' and host.runner.heads.has_audio and host.runner.heads.side is not None
   rng = np.random.default_rng(43)
   row = np.zeros(22040, np.float32)
   for i in range(40):
@@ -346,7 +364,7 @@ def test_sensor_history_and_reply():
     px.add_sensors(sample, strips, (mel, ok))
     assert not sample[px.MEL].reshape(16, 128)[~ok].any()
     reference.prepare_side(i, strips)
-    expected = reference.step_output(i, ts, 9., .001, False, True, row, audio=(np.where(ok[:, None], mel, 0.), ok))
+    expected = reference.step_output(i, ts, 9., float(sample[2]), False, True, row, audio=(np.where(ok[:, None], mel, 0.), ok))
     actual = host.reply(row, sample, np.array([1., 0.]))
     sample.fill(0)
     np.testing.assert_array_equal(host.runner.context.strips[i], strips)
@@ -354,7 +372,9 @@ def test_sensor_history_and_reply():
       assert not actual[px.PREFIX:].any()
     else:
       assert host.runner.heads.side_used
-      np.testing.assert_allclose(actual[px.PREFIX:], [2., expected.acceleration, expected.curvature, expected.should_stop], atol=1e-6)
+      expected_scene = np.concatenate([expected.scene[key].reshape(count) for key, count in px.SCENE_FIELDS])
+      np.testing.assert_allclose(actual[px.ACTION_END:], expected_scene, atol=1e-6)
+      np.testing.assert_allclose(actual[px.PREFIX:px.ACTION_END], [2., expected.acceleration, expected.curvature, expected.should_stop], atol=1e-6)
   for index, value in [(px.HEADER, 2), (px.SIDE.start, .5), (px.SIDE.start, 65536), (px.MASK.start, .5), (px.MEL.start, 1.)]:
     sample = px.motion(2, 9., .001, False, True, 40, ts + 50_000_000)
     px.add_sensors(sample, strips, None)

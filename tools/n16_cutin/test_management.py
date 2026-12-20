@@ -40,6 +40,15 @@ class ManagementTest(unittest.TestCase):
     self.assertEqual(spring['model']['sha256'], wire.SPRINGBOCK)
     self.assertEqual(parallax['model']['sha256'], wire.PARALLAX)
     self.assertEqual(parallax['source_commit'], observe.PARALLAX_HOST)
+    noo = json.loads((modeld / 'model_catalog/noo-release.json').read_bytes())
+    self.assertEqual(noo['model']['sha256'], wire.PARALLAX)
+    self.assertEqual(noo['source_commit'], observe.NOO_V8_HOST)
+    self.assertNotEqual(observe.PARALLAX_HOST, observe.NOO_V8_HOST)
+    for manifest in (parallax, noo):
+      self.assertIn(manifest['source_commit'], observe.HOSTS[wire.PARALLAX])
+      self.assertNotIn(manifest['source_commit'], observe.HOSTS[wire.N16])
+    self.assertIn(observe.PARALLAX_OPTIMIZED_HOST, observe.HOSTS[wire.PARALLAX])
+    self.assertTrue(set(observe.PARALLAX_404_HOSTS) <= set(observe.HOSTS[wire.PARALLAX]))
 
   def test_observer_host_matches_actual_model_boot_and_thermal_limits(self):
     from . import observe, wire

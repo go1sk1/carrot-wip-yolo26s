@@ -1,4 +1,4 @@
-"""Export only committed renderer/server sources; never export vehicle captures or credentials."""
+"""Export committed host sources and optionally two pinned NOO engines."""
 import argparse
 import hashlib
 import io
@@ -67,7 +67,10 @@ def main():
   parser.add_argument('--model-spec', help='Committed model_catalog spec to pin in this bundle only')
   parser.add_argument('--local-experiment', action='store_true', help='Include the local bench registration pin instead of a public build')
   parser.add_argument('--optimized-parallax', action='store_true', help='Pin the paired parallel/FP16 host profile')
+  parser.add_argument('--noo-v8', type=Path, metavar='DIR', help='Include the pinned turn.plan and curb.plan from DIR')
   args = parser.parse_args()
+  if args.noo_v8 and (args.local_experiment or args.optimized_parallax or args.model_spec != 'openpilot/selfdrive/modeld/model_catalog/parallax.json'):
+    parser.error('NOO v8 requires the public Parallax model spec')
   git = ['git', '-c', f'safe.directory={ROOT.as_posix()}', '-C', str(ROOT)]
   subprocess.run([*git, 'diff', '--quiet', 'HEAD', '--', *PATHS], check=True)
   untracked = subprocess.check_output([*git, 'ls-files', '--others', '--exclude-standard', '--', *PATHS])
@@ -81,6 +84,15 @@ def main():
   with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source, tarfile.open(args.output, 'w:gz') as target:
     export_members(source, target, args.model_spec, local_experiment=args.local_experiment,
                    optimized_parallax=args.optimized_parallax)
+    if args.noo_v8:
+      from jetlink.noo_host import PLANS
+      for name, expected in PLANS.items():
+        data = (args.noo_v8 / (name + '.plan')).read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected:
+          raise ValueError('Invalid NOO engine ' + name)
+        entry = tarfile.TarInfo(f'third_party/jetlink/jetlink/{name}.plan')
+        entry.size = len(data)
+        target.addfile(entry, io.BytesIO(data))
     entry = tarfile.TarInfo('SOURCE_COMMIT')
     entry.size = len(commit)
     target.addfile(entry, io.BytesIO(commit))

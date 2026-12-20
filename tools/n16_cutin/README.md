@@ -30,12 +30,13 @@
 | CD210 (comma) + Jetson YOLO26s | 콤마에서 기존 CD210으로 주행하고 젯슨에서 끼어들기를 감지합니다. 젯슨의 N16 호스트는 USB 연결을 유지합니다. |
 | Scarab (comma) + Jetson YOLO26s | 콤마가 Scarab으로 주행하고 젯슨이 감지합니다. USB 연결과 상태 확인을 위해 젯슨의 N16 호스트는 대기합니다. |
 | Springbock | 젯슨에서 주행과 감지를 처리합니다. 뷰어에는 Springbok으로 표시됩니다. Parallax가 활성화된 경우 해당 모델도 별도로 확인합니다. |
+| Springbock NOO v8 | 당근웹에서 경고를 확인한 뒤 선택하는 젯슨용 실험 모델입니다. 경로 영상과 내비게이션 안내에 따라 조향 예측이 달라질 수 있습니다. 도로 주행 성능은 검증되지 않았습니다. |
 
 **내장 모델**은 외부 모델을 사용할 수 없을 때의 예비 설정입니다. CD210 또는 Scarab에 YOLO를 사용하려면 위 표의 조합을 선택하세요. 젯슨뷰어에서는 **CD210 (콤마 내장) + Jetson YOLO26s**로 표시됩니다. 기존 예비 설정은 유지됩니다. 외부 모델 연결이 끊기거나 Scarab 실행에 실패해 CD210으로 자동 복귀할 때는 감속에 이전 감지 결과를 쓰지 않습니다. 내장 모델과 Springbok은 N16의 내비게이션 경로 입력을 사용하지 않습니다.
 
 젯슨뷰어에서는 현재 Orin용 엔진과 호스트 패키지가 준비된 경우에 Springbok을 선택할 수 있습니다. 카탈로그의 ID는 `springbock`입니다. Parallax는 Springbock의 기존 설정을 따릅니다. 모델이 바뀌거나 예비 모델로 전환되면 이전 감지 결과를 폐기합니다. 지원 대상 외의 모델이나 호스트 버전이 확인되면 감속 판단에 쓰지 않습니다.
 
-**Parallax V4.0.4**는 Springbock이 추출하는 영상 특징을 사용합니다. N16 Nav를 선택하면 Parallax 설정을 켜 둬도 N16과 YOLO가 동작합니다. Parallax와 YOLO를 함께 사용하려면 Springbock을 선택한 뒤 콤마의 Carrot Cruise 모드를 설정하고 시동과 주행보조를 끈 상태에서 두 기기를 함께 재부팅하세요. Springbock에서 Parallax를 꺼도 YOLO는 계속 사용할 수 있습니다.
+**Parallax V4.1.0**은 Springbock이 추출하는 영상 특징을 사용합니다. N16 Nav를 선택하면 Parallax 설정을 켜 둬도 N16과 YOLO가 동작합니다. Parallax와 YOLO를 함께 사용하려면 Springbock 또는 Springbock NOO v8을 선택한 뒤 콤마의 Carrot Cruise 모드를 설정하고 시동과 주행보조를 끈 상태에서 두 기기를 함께 재부팅하세요. Springbock에서 Parallax를 꺼도 YOLO는 계속 사용할 수 있습니다.
 
 유효한 끼어들기 측정값은 콤마의 종방향 계획에서 가속도 상한만 낮춥니다. Parallax도 감속을 요청하면 두 목표 중 작은 값을 사용하며 어느 쪽의 정지 요청도 취소하지 않습니다. 실제 제동은 차량 제어기의 제한을 따릅니다.
 
@@ -264,15 +265,25 @@ python -m tools.jetlink.prepare_springbok --onnx big_driving_supercombo.onnx --b
 
 같은 장치의 기존 TensorRT 타이밍 캐시는 선택적으로 `--timing-cache`로 넘길 수 있다. 변환기는 입력 해시와 출력 계약, 서명된 호스트의 실행 검사를 확인한다. 모델 선택이나 부팅 상태를 쓰지 않는다. 실제 기기에서는 기존 서명 검증 및 부팅 검사를 유지한다.
 
-## Paired Parallax V4.0.4 host
+## Paired Parallax V4.1.0 host
 
-The optional Jetson host `bc1c018a1b5c731ea5097f190d8f7b0e982134d7` overlaps the historical side pair
+The optional parallel host for V4.1.0 is built at `daf7a4b2923159752460642ae5e5684546e6995c`.
+Only a stopped pair with the matching `parallax-v410-bsd-parallel-fp16-01` registration
+uses this profile. Use the matching bundle under `jetson-updates/updates/jetlink/`.
+The model hash is shared across releases. The USB handshake must also match.
+An old optimized registration does not activate the V4.1.0 host. Standard
+Springbock with Parallax uses the signed release until the new pairing is
+explicitly registered. NOO v8 always requests its own signed release.
+
+## Archived paired Parallax V4.0.4 host
+
+The previous Jetson host `bc1c018a1b5c731ea5097f190d8f7b0e982134d7` overlaps the historical side pair
 with TensorRT and stages the same pixels as FP16. It keeps both detector sizes,
 the control policy, the model hash and the timing guards. Late side work falls
 back to synchronous encoding. Set `CARROT_PARALLAX_PARALLEL=0` or
 `CARROT_TRT_NATIVE_IMAGE=0` on the host for serial diagnostics.
 
-Build at the pinned host commit with `tools/jetlink/build_host_bundle.py`,
+For either version, build at its matching pinned host commit with `tools/jetlink/build_host_bundle.py`,
 `--local-experiment --optimized-parallax --model-spec openpilot/selfdrive/modeld/model_catalog/parallax.json`.
 Use the local preparation tool with the pinned ONNX. Register on the stopped
 paired runtime with `install_local_experiment.py --catalog-only`. Only after the

@@ -274,7 +274,7 @@ def test_library_only_allows_curated_selection_even_offroad(feature, monkeypatch
   assert asyncio.run(feature.api_library(Request('select', '../../anything'))).status == 409
 
 
-@pytest.mark.parametrize('model', ['scarab', 'comma-internal', 'springbock'])
+@pytest.mark.parametrize('model', ['scarab', 'comma-internal', 'springbock', 'springbock-noo-v8'])
 def test_yolo_model_selection_checks_vehicle_before_saving_next_boot(feature, monkeypatch, tmp_path, model):
   from openpilot.common import big_model_catalog as C
   monkeypatch.setenv('CARROT_BIG_MODEL_DIR', str(tmp_path))
