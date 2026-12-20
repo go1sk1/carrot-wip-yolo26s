@@ -42,6 +42,19 @@ class TestRoadStream(unittest.TestCase):
     self.tx.publish(dict(sent=self.now * 1e-9, version=1, n16_ready=True, preview_only=False, cameras=cameras,
                          dual_camera=dual, road_stream=True, road_view=False), {}, {})
 
+  def test_local_sequence_tracks_deliveries_separately_from_relay(self):
+    from .transport import HEADER
+    for i in range(1, 4):
+      self.now += 50_000_000
+      self.publish({'wide': self.image(i)})
+      if i == 2:
+        continue
+      self.rx.exchange()
+      link = json.loads((self.root / 'input.packet').read_bytes()[HEADER.size:])['cutin_link']
+      self.assertEqual(link['snapshot_seq'], i)
+      self.assertEqual(link['mailbox_seq'], 1 if i == 1 else 2)
+      self.assertNotIn('mailbox_seq', self.replies[-1]['snapshot'])
+
   def test_signed_road_only_and_stalled_wide_keep_distinct_clocks(self):
     from . import viewer
     feed = viewer.RoadFeed()

@@ -73,14 +73,29 @@ def inference_slot(next_allowed, start, sample, path, tag, clock=time.monotonic,
   return now + .040
 
 
+def gap_cause(previous, current):
+  # Only label an already rejected discontinuity. A relay can also advance
+  # its sequence on a settings change, so a jump is not proof of USB loss.
+  if not isinstance(previous, dict) or not isinstance(current, dict):
+    return 'frame_gap'
+  for key in ('mailbox_seq', 'snapshot_seq'):
+    before, after = previous.get(key), current.get(key)
+    if type(before) is not int or type(after) is not int or after <= before:
+      return 'frame_gap'
+    if after > before + 1:
+      return key + '_gap'
+  return 'model_frame_gap'
+
+
 class ModelPriority:
   """Only admit optional GPU work after consecutive healthy N16 outputs."""
   def __init__(self):
     self.reset()
 
-  def reset(self):
-    self.last = None
+  def reset(self, cause='start'):
+    self.last = self.sequences = None
     self.streak = 0
+    self.cause = cause
 
   def held(self, state, *, checked):
     # A failed projection after a complete, healthy timing check does
@@ -89,9 +104,9 @@ class ModelPriority:
     if state == 'lane_unavailable' and checked:
       return
     if state not in ('repeated_frame', 'cooldown', 'n16_recovery', 'n16_gap'):
-      self.reset()
+      self.reset(state if state in HOLD_REASONS else 'other')
 
-  def check(self, events, session):
+  def check(self, events, session, *, link=None):
     try:
       _, model = driving_health(events.get)
       frame, eof, drop = model['frameId'], model['timestampEof'], model['frameDropPerc']
@@ -100,14 +115,23 @@ class ModelPriority:
     except (ValueError, KeyError, TypeError):
       self.reset()
       raise
-    previous = self.last
+    previous, previous_link = self.last, self.sequences
     self.last = session, frame, eof, drop
+    self.sequences = link
     if previous is None or session != previous[0]:
+      if previous is not None:
+        self.cause = 'session'
       self.streak = 0
     elif frame != previous[1] + 1 or not 0 < eof - previous[2] < 75_000_000 or drop > previous[3]:
       # A gap in this observer's stream may also be a missed USB snapshot.
       # Yield conservatively without fabricating a native camera fault.
       self.streak = 0
+      if frame <= previous[1]:
+        self.cause = 'frame_order'
+      elif frame > previous[1] + 1:
+        self.cause = gap_cause(previous_link, link)
+      else:
+        self.cause = 'drop_rise' if drop > previous[3] else 'capture_gap'
       raise Hold('n16_gap')
     self.streak = min(self.streak + 1, 3)
     if self.streak < 3:
@@ -597,6 +621,21 @@ def wait_for_packet(path, previous_tag, clock=time.monotonic, sleep=time.sleep):
       sleep(0.005)
 
 
+# The receiver replaces one file atomically. After a short input hold,
+# checking the tag immediately costs no USB traffic. The outer loop sleeps
+# 2 ms on an unchanged file and cannot count the same packet twice.
+INPUT_HOLDS = frozenset(('n16_gap', 'n16_recovery', 'n16_timing', 'lane_unavailable', 'no_wide_preview',
+                         'camera_stale', 'unaligned', 'repeated_frame', 'late_input'))
+
+
+def pause_after_hold(state, input_path, pause, last_launch, screen, clock=time.monotonic, sleep=time.sleep):
+  if input_path and state in INPUT_HOLDS and screen is None and last_launch < pause:
+    return
+  # Retain the pacing after display inference, including discarded results,
+  # and the existing backoff for faults, thermal protection and cooldown.
+  sleep(max(0., pause + .015 - clock()) if screen is not None else .015)
+
+
 def require_new_frame(received, ready_at):
   # Pre-restart packets must never seed a new track or become measurements.
   if not received > ready_at:
@@ -777,7 +816,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         if frame and not input_path:
           atomic(STATUS.parent / 'video.json', dumps({'frame': frame, 'received': received, 'session': link.get('session', 'hud'), 'camera': camera}))
         if frame and data.get('preview_only') is True:
-          priority.reset()
+          priority.reset('preview')
           identity = (link.get('session'), frame['frame'], frame.get('capture_ns'))
           if identity == last_preview:
             raise Hold('repeated_frame')
@@ -818,7 +857,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         if input_path and data.get('n16_ready') is not True:
           raise Hold('n16_not_ready')
         events = Events(schema, data)
-        priority.check(events, link.get('session'))
+        priority.check(events, link.get('session'), link=link)
         timing_checked = True
         sample = ready(samples, received, data, start, events=events)
         next_allowed = inference_slot(next_allowed, start, sample, input_path, last_file)
@@ -855,6 +894,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
             unavailable['frame'] = priority.last[1] if priority.last is not None else None
           atomic(STATUS.parent / 'outbound.json', dumps(unavailable))
         priority.held(state, checked=timing_checked)
+        if state == 'n16_recovery':
+          status.counts['recovery_after_' + priority.cause] += 1
         if state == 'n16_timing' and events is not None:
           budget.pressure(data, time.monotonic())
         if state not in ('repeated_frame', 'cooldown'):
@@ -889,10 +930,11 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           link = {}  # Already invalidated. Do not resend the same idle state.
           wait_for_packet(input_path, last_file)
         else:
-          time.sleep(max(0., pause + .015 - time.monotonic()) if screen is not None else .015)
+          last_launch = road_display.starts[-1] if road_display.starts else 0.
+          pause_after_hold(state, input_path, pause, last_launch, screen)
       except Exception as exc:
         road_display.reset()
-        priority.reset()
+        priority.reset('fault')
         pipeline.clear()
         dual.clear()
         display.clear()

@@ -383,14 +383,16 @@ class Receiver:
       road = (packet or {}).get('cameras', {}).get('road') or value.get('road_frame')
       new_road = self.accept_road(road, value['now_ns'], arrival)
     if packet:
+      # Local diagnostics only. Sequence numbers never replace frame IDs or source clocks.
       packet['cutin_link'] = {'session': self.session, 'received': arrival, 'now_ns': value['now_ns'],
+                              'snapshot_seq': value.get('snapshot_seq'), 'mailbox_seq': self.received + 1,
                               'roundtrip_ms': (arrival - started) * 1000, 'strength': value.get('strength', 0)}
       atomic(self.root / 'input.packet', HEADER.pack(arrival) + dumps(self.observer_input(packet)))
+      self.received += 1
       previous_video = self.video_frames
       self.publish_video(packet, value['now_ns'], arrival)
       if want_snapshot and same_session and not self.failures and self.video_frames > previous_video:
         self.camera_due = started + camera_poll_delay(packet, value['now_ns'])
-      self.received += 1
       self.state = 'receiving'
       self.snapshot_seq = value.get('snapshot_seq')
     elif want_snapshot and value.get('camera_unchanged') is not True:

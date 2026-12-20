@@ -66,6 +66,27 @@ class RecordingTest(unittest.TestCase):
     observer['state'] = 'preview_observing'
     self.assertIsNone(rec.snapshot(link(), observer, 10.01, {'session': 'a'*32})['detection'])
 
+  def test_fresh_recovery_totals_are_diagnostics_only(self):
+    counts = dict(n16_recovery=9, recovery_after_camera_stale=7, recovery_after_mailbox_seq_gap=2)
+    observer = dict(state='n16_recovery', updated=10., started_at=1.,
+                    counts=dict(counts, recovery_after_bad=-1, arbitrary=4, n16_gap=True))
+    self.recorder.tick(link(), observer, 10.01)
+    row = json.loads(self.recorder.active.read_bytes())
+    self.assertEqual(row['recovery_totals'], dict(updated=10., started_at=1., counts=counts))
+    self.assertIsNone(row['detection'])
+    for fields in (dict(updated=9.), dict(started_at=10.1), dict(counts=None)):
+      self.assertIsNone(rec.snapshot(link(), dict(observer, **fields), 10.01)['recovery_totals'])
+
+  def test_large_existing_sample_is_preserved_over_optional_counters(self):
+    observer = dict(state='n16_recovery', updated=10., started_at=1.,
+                    counts={'recovery_after_hold_' + str(i): 1000 for i in range(40)})
+    value = link()
+    value['application']['vehicle']['padding'] = 'x' * 64600
+    self.recorder.tick(value, observer, 10.01)
+    row = json.loads(self.recorder.active.read_bytes())
+    self.assertNotIn('recovery_totals', row)
+    self.assertEqual(row['vehicle'], value['application']['vehicle'])
+
   def test_save_failure_keeps_original_and_cleans_own_partial(self):
     self.recorder.tick(link(), {}, 10.01)
     pending = self.recorder.tick(link('park'), {}, 10.01)

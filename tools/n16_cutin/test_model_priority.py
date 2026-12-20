@@ -220,6 +220,79 @@ class PriorityTest(unittest.TestCase):
         self.guard.check(events(i), session)
     self.guard.check(events(start + 2), session)
 
+  def test_latest_packet_burst_after_hold_does_not_skip_a_model(self):
+    # Compressed *arrival* times on the receiver. Exposures stay at 20 Hz.
+    class EndOfStream(BaseException):
+      pass
+
+    arrivals = [10.001, 10.004, 10.012, 10.062, 10.112, 10.162]
+    now = [10.]
+    seen = []
+    def stat():
+      now[0] = max(now[0], arrivals[0])
+      if now[0] > arrivals[-1] + .02:
+        raise EndOfStream
+      return NS(st_mtime_ns=sum(at <= now[0] for at in arrivals))
+
+    def read(path):
+      i = path.stat().st_mtime_ns
+      seen.append(i)
+      return arrivals[i-1], dict(n16_ready=True, cutin_link=dict(session='usb', mailbox_seq=i, snapshot_seq=i))
+
+    def sleep(delay):
+      now[0] += delay
+
+    with tempfile.TemporaryDirectory() as directory:
+      path = Path(directory) / 'status.json'
+      monitor = observe.Status('wide', Path('example.plan'))
+      with (patch.object(observe, 'Status', return_value=monitor),
+            patch.object(observe, 'STATUS', path), patch.object(observe.os, 'umask'),
+            patch.object(observe, 'time', NS(monotonic=lambda: now[0], sleep=sleep)),
+            patch.object(observe, 'host_inactive', return_value=True), patch.object(observe, 'load_schema'),
+            patch.object(observe, 'warm'), patch.object(observe, 'read_packet', read),
+            patch.object(observe, 'Events', side_effect=lambda schema, data: events(seen[-1])),
+            patch.object(observe, 'ready', side_effect=Hold('lane_unavailable')),
+            self.assertRaises(EndOfStream)):
+        observe.observe(Path('example.plan'), 'wide', NS(stat=stat), startup_before_host=True)
+      counts = monitor.counts
+      self.assertEqual(seen, [1, 2, 3, 4, 5, 6])
+      self.assertEqual(counts['n16_recovery'], 2)
+      self.assertEqual(counts['recovery_after_start'], 2)
+      self.assertEqual(counts['lane_unavailable'], 4)
+      self.assertNotIn('n16_gap', counts)
+      self.assertFalse(json.loads((path.parent / 'outbound.json').read_bytes())['available'])
+
+  def test_gap_diagnosis_does_not_change_recovery(self):
+    for numbers, cause in (((4, 5), 'mailbox_seq_gap'), ((3, 5), 'snapshot_seq_gap'),
+                           ((3, 4), 'model_frame_gap'), ((3, None), 'frame_gap'), ((1, 9), 'frame_gap')):
+      self.guard.reset()
+      self.resume(1)
+      self.guard.check(events(4), 'usb', link=dict(mailbox_seq=2, snapshot_seq=3))
+      with self.assertRaisesRegex(Hold, 'n16_gap'):
+        self.guard.check(events(6), 'usb', link=dict(mailbox_seq=numbers[0], snapshot_seq=numbers[1]))
+      self.assertEqual(self.guard.cause, cause)
+      self.resume(7)
+      self.guard.held('camera_stale', checked=True)
+      self.assertEqual(self.guard.cause, 'camera_stale')
+      self.resume(10)
+      self.resume(13, 'replacement')
+      self.assertEqual(self.guard.cause, 'session')
+
+  def test_only_short_file_holds_elide_sleep_and_never_after_display_work(self):
+    sleeps = []
+    def wait(state, path=True, launch=1., screen=None):
+      observe.pause_after_hold(state, path, 10., launch, screen, lambda: 10.005, sleeps.append)
+    for state in observe.INPUT_HOLDS:
+      wait(state)
+    self.assertEqual(sleeps, [])
+    for state in ('host_memory', 'host_health', 'cooldown', 'detector_late', 'pose_unhealthy', 'n16_not_ready'):
+      wait(state)
+    wait('n16_recovery', path=False)
+    wait('n16_recovery', launch=10.001)
+    self.assertEqual(sleeps, [.015] * 8)
+    wait('lane_unavailable', launch=10.001, screen={})
+    self.assertAlmostEqual(sleeps[-1], .010)
+
   def test_slow_invalid_and_dropped_inputs_restart_the_streak(self):
     for frame, kwargs in enumerate((dict(ms=50), dict(ms=59.572), dict(ms=float('nan')),
                                     dict(age=1), dict(drop=1), dict(pose=False)), start=1):

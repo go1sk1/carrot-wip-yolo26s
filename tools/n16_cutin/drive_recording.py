@@ -46,6 +46,23 @@ def fresh(stamp, now, limit):
   return type(stamp) in (int, float) and math.isfinite(stamp) and 0 <= now - stamp < limit
 
 
+def recovery_totals(observer, now):
+  # The 2 Hz recorder would otherwise miss most three-frame restarts.
+  # Totals are scoped to the observer process, not to one trip or planner.
+  counts = observer.get('counts')
+  started = observer.get('started_at')
+  if (not isinstance(counts, dict) or not fresh(observer.get('updated'), now, .3)
+      or not fresh(started, now, math.inf) or started > observer['updated']):
+    return None
+  keys = ('n16_recovery', 'n16_gap', 'n16_timing', 'camera_stale', 'lane_unavailable', 'observing')
+  filtered = {k: v for k, v in counts.items()
+              if isinstance(k, str) and (k in keys or re.fullmatch(r'recovery_after_[a-zA-Z0-9_]{1,32}', k))
+              and type(v) is int and 0 <= v < 2**63}
+  if not filtered or len(filtered) > 48:
+    return None
+  return {'started_at': started, 'updated': observer['updated'], 'counts': filtered}
+
+
 def snapshot(link, observer, now, frame=None):
   if link.get('connected') is not True or not fresh(link.get('updated'), now, .3):
     return None
@@ -72,6 +89,7 @@ def snapshot(link, observer, now, frame=None):
               'afterAcceleration', 'commanded_acceleration', 'frameId', 'sourceTimestampNs')
   return {'gear': vehicle['gear'], 'vehicle': dict(vehicle), 'detection_state': observer.get('state'),
           'detection': detection, 'application': {k: app[k] for k in app_keys if k in app},
+          'recovery_totals': recovery_totals(observer, now),
           'control_enabled': link.get('control_enabled'), 'strength': link.get('strength')}
 
 
@@ -150,6 +168,10 @@ class Recorder:
                  monotonic_s=time.monotonic(), boot_id=self.boot,
                  source=self.install.get('source_commit'), version=self.install.get('component_version'))
       data = dumps(row) + b'\n'
+      if len(data) > 65536:
+        # Optional diagnostics must never displace an existing driving record.
+        row.pop('recovery_totals', None)
+        data = dumps(row) + b'\n'
       if len(data) > 65536:
         raise ValueError('Driving sample exceeds size limit')
       fd = os.open(self.active, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
