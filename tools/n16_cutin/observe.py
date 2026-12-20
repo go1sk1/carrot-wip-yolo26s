@@ -809,6 +809,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
       status.info['startup_at_boot_gate'] = early is not None
       status.info['engine_ready'] = True
       status.info['wide_640'] = camera == 'wide' and detector.wide is not None
+      status.info['wide_640x192'] = status.info['wide_640'] and detector.wide.size == (640, 192)
       status.info['wide_640x256'] = status.info['wide_640'] and detector.wide.size == (640, 256)
       status.info['road_320'] = detector.road_small is not None
       status.info['ready_at'] = time.monotonic()

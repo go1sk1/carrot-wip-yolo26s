@@ -127,7 +127,7 @@ test('link and update polling keep the strength editor and address card stationa
 
 // Exercise the archived viewer's two video transports with the same visible
 // landmarks. The detection coordinates still refer to the full wide JPEG.
-test('wide crop clips the dashboard and preserves the video and box scale',
+test('wide crop excludes sky and dashboard, translates overlays and preserves road video',
   {skip: !html && 'requires N16_VIEWER_HTML'}, async t => {
     const browser = await chromium.launch({channel: process.env.CHROMIUM_CHANNEL || undefined});
     t.after(() => browser.close());
@@ -155,20 +155,25 @@ test('wide crop clips the dashboard and preserves the video and box scale',
         raw.width=width; raw.height=height;
         const p=raw.getContext('2d');
         p.fillStyle='green'; p.fillRect(0,0,width,height);
+        const top=height===400?48:29, rows=height===400?192:115;
+        p.fillStyle='blue'; p.fillRect(0,0,width,top);
         p.fillStyle='red'; p.fillRect(0,height*.6,width,height*.4);
         const blob=await new Promise(resolve=>raw.toBlob(resolve,'image/jpeg',1));
         for (const useBlob of [false,true]) {
           const frame={width,height,session:'a',index:++index,
-            detections:[{box:[width*.25,height*.25,width*.5,height*.5],label:'car',confidence:.9},
+            detections:[{box:[width*.25,top+rows*.25,width*.5,top+rows*.75],label:'car',confidence:.9},
+                        {box:[10,0,60,top-1],label:'sky',confidence:.9},
                         {box:[10,height*.61,60,height*.7],label:'hidden',confidence:.9}]};
           if (useBlob) frame.jpeg_blob=blob;
           else frame.jpeg=raw.toDataURL('image/jpeg',1).split(',')[1];
           await draw({frame,fresh:true,age_ms:0},generation,performance.now());
           overlayRecord={frame}; recognitionUntil=performance.now()+1000; paintOverlays();
+          const firstRow=ctx.getImageData(50,3,1,1).data;
           const lastRow=ctx.getImageData(50,canvas.height-4,1,1).data;
-          const pixel=boxes.getImageData(canvas.width*.375,canvas.height*5/6,1,1).data;
+          const pixel=boxes.getImageData(canvas.width*.375,canvas.height*.75,1,1).data;
           const hidden=boxes.getImageData(15,canvas.height-10,1,1).data;
-          results.push([canvas.height,canvas.width*3/8,overlay.width===canvas.width,
+          results.push([canvas.height,Math.round(canvas.width*rows/width),overlay.width===canvas.width,
+            firstRow[1]>firstRow[2],boxes.getImageData(15,4,1,1).data[3]===0,
             overlay.height===canvas.height,lastRow[1]>lastRow[0],pixel[3]>0,hidden[3]===0,
             fixedRoad[0]===roadCanvas.width && fixedRoad[1]===roadCanvas.height]);
         }

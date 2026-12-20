@@ -14,7 +14,7 @@ import time
 from types import SimpleNamespace
 
 from .longitudinal import PROFILES
-from .snapshot import camera_size
+from .snapshot import WIDE_END_PERCENT, WIDE_TOP_PERCENT, camera_size
 from .display_tracks import DisplayTracker, measured, road_estimates
 from .viewer_bridge import Bridge, settings_editable
 from .wire import CD210, HOLD_REASONS, MODEL_NAMES, atomic, dumps, supported
@@ -202,16 +202,19 @@ def split_markup(markup):
   return (markup
           .replace('id="objectTitle" class="paneTitle">객체인식', 'id="objectTitle" class="paneTitle">광각 · 측면 끼어들기')
           .replace('class="paneTitle">도로 · 차선인식', 'class="paneTitle">일반 · 차량과 차선')
-          # Both the streaming and HTTP fallback use draw(). Clip in the viewer
-          # only. Keep the full sensor transform for the tracker and road feed.
-          .replace('function videoWidth(f){', 'function wideRows(h){return Math.max(1,Math.round(h*3/5))}\nfunction videoWidth(f){', 1)
+          # Streaming and HTTP use the same crop. Boxes arrive in full JPEG coordinates.
+          .replace('function videoWidth(f){',
+                   f'function wideTop(h){{return Math.round(h*{WIDE_TOP_PERCENT}/100)}}\n'
+                   f'function wideEnd(h){{return Math.round(h*{WIDE_END_PERCENT}/100)}}\n'
+                   'function wideRows(h){return Math.max(1,wideEnd(h)-wideTop(h))}\nfunction videoWidth(f){', 1)
           .replace('paneHeight*f.width/f.height', 'paneHeight*f.width/wideRows(f.height)', 1)
           .replace('const width=videoWidth(f),height=Math.max(1,Math.round(f.height*width/f.width));',
                    'const width=videoWidth(f),height=Math.max(1,Math.round(wideRows(f.height)*width/f.width));', 1)
           .replace('ctx.drawImage(image,0,0,width,height);',
-                   'ctx.drawImage(image,0,0,image.width,wideRows(image.height),0,0,width,height);', 1)
-          .replace('boxes.scale(w/f.width,h/f.height);', 'boxes.scale(w/f.width,h/wideRows(f.height));', 1)
-          .replace('for(const d of f.detections||[]){', 'for(const d of f.detections||[]){if(d.box?.[1]>=wideRows(f.height))continue;', 1)
+                   'ctx.drawImage(image,0,wideTop(image.height),image.width,wideRows(image.height),0,0,width,height);', 1)
+          .replace('boxes.scale(w/f.width,h/f.height);', 'boxes.scale(w/f.width,h/wideRows(f.height));boxes.translate(0,-wideTop(f.height));', 1)
+          .replace('for(const d of f.detections||[]){',
+                   'for(const d of f.detections||[]){if(d.box?.[3]<=wideTop(f.height)||d.box?.[1]>=wideEnd(f.height))continue;', 1)
           .replace('roadCtx.drawImage(image,0,0,width,height);', '')
           .replace('lastFrameKey=key;lastImageAt=', 'window.n16RoadVideo?.(f,(data.age_ms||0)+performance.now()-arrived);lastFrameKey=key;lastImageAt=')
           .replace('sizeCanvas(roadCanvas,width,height);', '')
@@ -653,6 +656,7 @@ def summary():
     'reason': reasons.get(state, '영상과 주행 입력 확인 중'),
     'engine_running': engine_live and observer.get('engine_ready') is True,
     'wide_640': engine_live and observer.get('wide_640') is True,
+    'wide_640x192': engine_live and observer.get('wide_640x192') is True,
     'wide_640x256': engine_live and observer.get('wide_640x256') is True,
     'comma_connected': connected,
     'video_connected': video_live,

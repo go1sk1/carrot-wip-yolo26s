@@ -21,7 +21,13 @@ MAX_RESULT = 0.200
 MAX_INPUT = 0.150
 SD_SIZE = (384, 240)
 WIDE_SIZE = (640, 400)
+# Half-open interval in the full wide JPEG. Keep both pipelines on the same rows.
+WIDE_TOP_PERCENT, WIDE_END_PERCENT = 12, 60
 OPTIONAL_LIMIT_MS = 45.0
+
+
+def wide_band(height):
+  return (height * WIDE_TOP_PERCENT + 50) // 100, (height * WIDE_END_PERCENT + 50) // 100
 
 
 def camera_size(frame, camera):
