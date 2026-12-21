@@ -862,3 +862,137 @@ def test_picker_rejects_invalid_or_disappeared_selection_without_a_switch(web_di
   assert not dispatch(dispatcher, api, "git_checkout", branch="origin/gone")["ok"]
   assert not any(cmd[:2] == ["git", "switch"] for cmd in commands)
   assert git(device, "rev-parse", "HEAD") == before
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+@pytest.mark.parametrize("full", [True, False])
+def test_sync_refreshes_selected_branch_and_prunes_only_its_tracking_refs(web_dispatcher, api, full):
+  dispatcher, device, commands = web_dispatcher
+  seed, origin = device.parent / "seed", device.parent / "origin.git"
+  if full:
+    full_picker_layout(device)
+  else:
+    git(device, "remote", "add", "alias", origin.as_uri())
+    git(device, "remote", "add", "carrot-original", str(device / "unavailable.git"))
+  previous = git(device, "rev-parse", "HEAD")
+  git(device, "branch", "local-only")
+  git(device, "tag", "keep-me")
+  for remote in ("origin", "alias", "carrot-original"):
+    git(device, "update-ref", f"refs/remotes/{remote}/codex/removed", previous)
+  git(device, "symbolic-ref", "refs/remotes/alias/HEAD", "refs/remotes/alias/codex/removed")
+  (device / "version.txt").write_text("staged\n")
+  git(device, "add", "version.txt")
+  (device / "version.txt").write_text("working copy\n")
+  (device / "local.txt").write_text("local data\n")
+  before = git(device, "status", "--porcelain"), git(device, "write-tree")
+  result = dispatch(dispatcher, api, "git_sync")
+  assert result["ok"], result
+  assert (git(device, "status", "--porcelain"), git(device, "write-tree")) == before
+  assert git(device, "rev-parse", "HEAD") == git(device, "rev-parse", "local-only") == previous
+  assert git(device, "rev-parse", "keep-me") == previous
+  assert git(device, "rev-parse", "@{upstream}") == git(origin, "rev-parse", "carrot-wip")
+  assert git(device, "symbolic-ref", "refs/remotes/alias/HEAD") == "refs/remotes/alias/codex/removed"
+  assert not has_ref(device, "refs/remotes/alias/codex/removed")
+  assert not has_ref(device, "refs/remotes/origin/codex/removed")
+  assert has_ref(device, "refs/remotes/carrot-original/codex/removed")
+  if full:
+    assert missing_objects(device, seed, "unused", "test/selected")
+  fetches = [cmd for cmd in commands if cmd[:2] == ["git", "fetch"]]
+  assert len(fetches) == 1 and "--all" not in fetches[0] and "--no-tags" in fetches[0]
+  assert fetches[0][-2:] == ["origin", "+refs/heads/carrot-wip:refs/remotes/origin/carrot-wip"]
+  assert not any(cmd[0] == "bash" or cmd[:2] in (["git", "reset"], ["git", "switch"]) for cmd in commands)
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+@pytest.mark.parametrize("reason", ["detached", "offline", "missing-branch"])
+def test_sync_failure_preserves_local_and_cached_refs(web_dispatcher, api, reason):
+  dispatcher, device, commands = web_dispatcher
+  git(device, "branch", "unpublished")
+  git(device, "update-ref", "refs/remotes/origin/old", "HEAD")
+  if reason == "offline":
+    git(device, "remote", "set-url", "origin", str(device / "missing.git"))
+  elif reason == "detached":
+    git(device, "switch", "--detach")
+  else:
+    git(device, "switch", "-c", "untracked-branch")
+  before = git(device, "show-ref")
+  result = dispatch(dispatcher, api, "git_sync")
+  assert not result["ok"] and not result.get("summary_key"), result
+  assert git(device, "show-ref") == before
+  assert not any("--all" in cmd or cmd[0] == "bash" for cmd in commands)
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+@pytest.mark.parametrize("action", ["git_sync", "git_reset"])
+def test_manual_tools_wait_for_background_status_only(web_dispatcher, api, action, monkeypatch):
+  from openpilot.selfdrive.carrot.server.services import git_status
+  from openpilot.common.repo_update import repo_lock
+  dispatcher, device, commands = web_dispatcher
+  monkeypatch.setattr(git_status, "_lock", None)
+  monkeypatch.setattr(git_status, "_cache", None)
+
+  async def exercise():
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def read_status():
+      entered.set()
+      await release.wait()
+      return {"state": "ok"}
+
+    monkeypatch.setattr(git_status, "_read_status", read_status)
+    poll = asyncio.create_task(git_status.get_git_status(force=True))
+    await entered.wait()
+    body = {"action": action, "mode": "mixed", "target": "HEAD"}
+    job = {"id": "status-overlap", "action": action, "payload": body}
+    task = asyncio.create_task(dispatcher.run_tool_job(job) if api == "job" else dispatcher.dispatch_sync(None, body))
+    await asyncio.sleep(0)
+    release.set()
+    await poll
+    response = await task
+    return job["result"] if api == "job" else json.loads(response.text)
+
+  result = asyncio.run(exercise())
+  assert result["ok"], result
+  assert git(device, "branch", "--show-current") == "carrot-wip"
+  commands.clear()
+  with repo_lock():
+    busy = dispatch(dispatcher, api, action, mode="mixed", target="HEAD")
+  assert not busy["ok"] and busy["error_code"] == "GIT_BUSY"
+  assert commands == []
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+def test_reset_failure_cannot_report_completion(web_dispatcher, api):
+  dispatcher, device, _ = web_dispatcher
+  (device / "version.txt").write_text("keep me\n")
+  result = dispatch(dispatcher, api, "git_reset", mode="hard", target="unavailable-commit")
+  assert not result["ok"] and not result.get("summary_key"), result
+  assert (device / "version.txt").read_text() == "keep me\n"
+
+
+def test_sync_preserves_custom_mapping_and_skips_changed_ref(tmp_path, monkeypatch):
+  _, origin, device = checkout(tmp_path)
+  git(device, "remote", "add", "alias", origin.as_uri())
+  git(device, "config", "--add", "remote.alias.fetch", "+refs/tags/*:refs/remotes/alias/tags/*")
+  git(device, "update-ref", "refs/remotes/alias/tags/private", "HEAD")
+  git(device, "update-ref", "refs/remotes/origin/old", "HEAD")
+  git(device, "update-ref", "refs/remotes/origin/moved", "HEAD")
+  real_run = subprocess.run
+
+  def concurrent_update(argv, **kwargs):
+    if argv[:4] == ["git", "update-ref", "--no-deref", "--stdin"]:
+      git(device, "update-ref", "refs/remotes/origin/moved", "@{upstream}")
+    return real_run(argv, **kwargs)
+
+  monkeypatch.setattr(subprocess, "run", concurrent_update)
+  rc, output = repair_git_config(str(device), sync=True)
+  assert rc != 0, output
+  assert git(device, "rev-parse", "refs/remotes/origin/moved") == git(origin, "rev-parse", "carrot-wip")
+  assert has_ref(device, "refs/remotes/origin/old")
+  assert has_ref(device, "refs/remotes/alias/tags/private")
+  monkeypatch.setattr(subprocess, "run", real_run)
+  rc, output = repair_git_config(str(device), sync=True)
+  assert rc == 0, output
+  assert not has_ref(device, "refs/remotes/origin/old")
+  assert has_ref(device, "refs/remotes/alias/tags/private")

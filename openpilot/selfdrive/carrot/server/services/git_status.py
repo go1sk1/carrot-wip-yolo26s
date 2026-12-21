@@ -170,6 +170,12 @@ async def get_git_status(force: bool = False) -> dict[str, Any]:
     return dict(_cache)
 
 
+async def wait_for_git_status() -> None:
+  """Let the in-process background poll release repo_lock before a manual action."""
+  async with _lock_for_loop():
+    pass
+
+
 def clear_git_status_cache() -> None:
   global _cache
   _cache = None

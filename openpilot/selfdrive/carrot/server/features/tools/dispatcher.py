@@ -37,7 +37,7 @@ from ...services.git_config import (
   GitConfigError, fetch_all_commands, fetch_branch_commands, prepare_git_pull, repair_git_config, shallow_remote_refs, switch_branch_commands,
 )
 from ...services.git_state import did_git_pull_update, write_git_pull_time
-from ...services.git_status import clear_git_status_cache
+from ...services.git_status import clear_git_status_cache, wait_for_git_status
 from ...services.params import HAS_PARAMS, Params, ParamKeyType, get_all_param_values_for_backup
 from . import jobs
 from .actions import normalize_action, validate_action, validate_shell_argv
@@ -294,6 +294,14 @@ async def _repair_git_job(job: dict[str, Any], repo_dir: str, **kwargs: Any) -> 
   return rc == 0
 
 
+async def _sync_branches(repo_dir: str) -> dict[str, Any]:
+  rc, out = await run_locked_thread(repair_git_config, repo_dir, sync=True)
+  clear_git_status_cache()
+  if rc:
+    return {"ok": False, "rc": rc, "out": out}
+  return {"ok": True, "rc": 0, "out": out, "summary_key": "git_result_sync_done", "empty_output": not out}
+
+
 async def _branch_list(repo_dir: str) -> dict[str, Any]:
   """Read advertised heads on both full and shallow clones, without a fetch or prune."""
   async def read(*args: str) -> str:
@@ -410,9 +418,12 @@ def _needs_repo_lock(action: str, body: dict) -> bool:
 
 
 async def run_tool_job(job: Dict[str, Any]) -> None:
-  if not _needs_repo_lock(normalize_action(job.get("action")), job.get("payload") or {}):
+  action = normalize_action(job.get("action"))
+  if not _needs_repo_lock(action, job.get("payload") or {}):
     return await _run_tool_job(job)
   try:
+    if action in ("git_sync", "git_reset"):
+      await wait_for_git_status()
     with repo_lock():
       await prepare_repo("/data/openpilot")
       return await _run_tool_job(job)
@@ -465,20 +476,10 @@ async def _run_tool_job(job: Dict[str, Any]) -> None:
       return
 
     if action == "git_sync":
-      jobs.progress(job, message="delete local branches", current=1, total=2)
-      rc1 = await jobs.stream_exec(
-        job,
-        ["bash", "-lc", "git branch | grep -v '^\\*' | xargs -r git branch -D"],
-        cwd=repo_dir,
-        timeout=120,
-      )
-      if rc1 != 0:
-        jobs.finish(job, ok=False, result=jobs.result_from_log(job, rc1))
-        return
-
-      jobs.progress(job, message="fetch --all --prune", current=2, total=2)
-      rc2 = await _stream_git_steps(job, repo_dir, fetch_all_commands(repo_dir, ["git", "fetch", "--all", "--prune"]), timeout=180)
-      jobs.finish(job, ok=rc2 == 0, result=jobs.result_from_log(job, rc2, summary_key="git_result_sync_done"))
+      jobs.progress(job, message="sync current branch", current=1, total=1)
+      result = await _sync_branches(repo_dir)
+      jobs.append(job, result["out"] + "\n")
+      jobs.finish(job, ok=result["ok"], result=result)
       return
 
     if action == "git_reset":
@@ -499,7 +500,10 @@ async def _run_tool_job(job: Dict[str, Any]) -> None:
       jobs.progress(job, message=f"git reset --{mode} {target}", current=1, total=1)
       rc = await jobs.stream_exec(job, ["git", "reset", f"--{mode}", target], cwd=repo_dir, timeout=120)
       clear_git_status_cache()
-      jobs.finish(job, ok=rc == 0, result=jobs.result_from_log(job, rc, summary_key="git_result_reset_done", summary_vars={"mode": mode, "target": target}))
+      result = jobs.result_from_log(job, rc)
+      if rc == 0:
+        result.update(summary_key="git_result_reset_done", summary_vars={"mode": mode, "target": target})
+      jobs.finish(job, ok=rc == 0, result=result)
       return
 
     if action == "git_checkout":
@@ -909,9 +913,12 @@ async def _run_tool_job(job: Dict[str, Any]) -> None:
 
 
 async def dispatch_sync(request: web.Request, body: Dict[str, Any]) -> web.Response:
-  if not _needs_repo_lock(normalize_action(body.get("action")), body):
+  action = normalize_action(body.get("action"))
+  if not _needs_repo_lock(action, body):
     return await _dispatch_sync(request, body)
   try:
+    if action in ("git_sync", "git_reset"):
+      await wait_for_git_status()
     with repo_lock():
       await prepare_repo("/data/openpilot")
       return await _dispatch_sync(request, body)
@@ -957,13 +964,7 @@ async def _dispatch_sync(request: web.Request, body: Dict[str, Any]) -> web.Resp
       return web.json_response(payload)
 
     if action == "git_sync":
-      rc1, out1 = run(["bash", "-lc", "git branch | grep -v '^\\*' | xargs -r git branch -D"], cwd=REPO_DIR)
-      if rc1 != 0:
-        return web.json_response({"ok": False, "rc": rc1, "out": out1})
-
-      rc2, out2 = _run_git_steps(run, REPO_DIR, fetch_all_commands(REPO_DIR, ["git", "fetch", "--all", "--prune"]))
-      out = (out1 + "\n\n" + out2).strip()
-      return web.json_response({"ok": rc2 == 0, "rc": rc2, "out": out, "summary_key": "git_result_sync_done", "empty_output": not out})
+      return web.json_response(await _sync_branches(REPO_DIR))
 
     if action == "git_reset":
       mode = (body.get("mode") or "hard").strip()
@@ -977,7 +978,10 @@ async def _dispatch_sync(request: web.Request, body: Dict[str, Any]) -> web.Resp
       rc, out = run(["git", "reset", f"--{mode}", target], cwd=REPO_DIR)
       clear_git_status_cache()
       out = (out_config + "\n" + out).strip()
-      return web.json_response({"ok": rc == 0, "rc": rc, "out": out, "summary_key": "git_result_reset_done", "summary_vars": {"mode": mode, "target": target}, "empty_output": not out})
+      if rc:
+        return web.json_response({"ok": False, "rc": rc, "out": out})
+      return web.json_response({"ok": True, "rc": 0, "out": out, "summary_key": "git_result_reset_done",
+                                "summary_vars": {"mode": mode, "target": target}, "empty_output": not out})
 
     if action == "git_checkout":
       result = await _checkout_branch(REPO_DIR, body)

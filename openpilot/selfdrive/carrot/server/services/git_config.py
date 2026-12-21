@@ -11,12 +11,13 @@ class GitConfigError(Exception):
   pass
 
 
-def repair_git_config(repo_dir: str, *, remote: str | None = None, repair_upstream: bool = True) -> tuple[int, str]:
+def repair_git_config(repo_dir: str, *, remote: str | None = None, repair_upstream: bool = True, sync: bool = False) -> tuple[int, str]:
   """Verify remote heads, remove obsolete fetch refs, and reconnect missing upstreams.
 
   A valid differently named upstream is intentional and is preserved. A missing
   upstream may only fall back to the current branch's exact name on the selected
   remote. Never select a different model branch or replace a remote URL here.
+  Sync refreshes only this upstream and prunes its obsolete remote-tracking refs.
   """
   messages: list[str] = []
 
@@ -34,6 +35,8 @@ def repair_git_config(repo_dir: str, *, remote: str | None = None, repair_upstre
     configured_remote = git("config", "--get", f"branch.{branch}.remote", allowed=(0, 1)) if branch else ""
     remotes = git("remote").splitlines()
     selected_remote = remote or configured_remote or ("origin" if "origin" in remotes else "")
+    if sync and (not branch or not repair_upstream or selected_remote in ("", ".")):
+      raise GitConfigError("Sync requires a checked-out branch with a remote repository.")
     if selected_remote == ".":
       return 0, "Git configuration: local upstream preserved."
     if not selected_remote and not remotes:
@@ -93,7 +96,9 @@ def repair_git_config(repo_dir: str, *, remote: str | None = None, repair_upstre
       messages.append(f"Enabled remote branch tracking for {selected_remote}.")
 
     fetch_refs = [f"+refs/heads/{target}:refs/remotes/{selected_remote}/{target}"] if target else []
-    output = git("fetch", "--prune", "--no-recurse-submodules", selected_remote, *fetch_refs, timeout=180.0)
+    # Sync must not fetch unrelated histories or prune a configured tag mapping.
+    flags = ["--no-tags", "--no-prune"] if sync else ["--prune"]
+    output = git("fetch", *flags, "--no-recurse-submodules", selected_remote, *fetch_refs, timeout=180.0)
     if output:
       messages.append(output)
     if target:
@@ -109,6 +114,9 @@ def repair_git_config(repo_dir: str, *, remote: str | None = None, repair_upstre
         messages.append(f"Upstream repaired: {branch} -> {upstream}")
       else:
         messages.append(f"Upstream verified: {branch} -> {upstream}")
+      if sync:
+        pruned = _prune_tracking_refs(repo_dir, selected_remote, remotes, heads)
+        messages.append(f"Synced {upstream}. Pruned {pruned} stale remote-tracking refs. Local branches unchanged.")
     messages.append("Git configuration verified.")
     return 0, "\n".join(messages)
   except (GitConfigError, OSError, subprocess.TimeoutExpired) as exc:
@@ -148,6 +156,49 @@ def _git(repo_dir: str, *args: str, stdin: str | None = None) -> str:
   if proc.returncode:
     raise GitConfigError((proc.stdout + proc.stderr).strip() or f"git {args[0]} failed ({proc.returncode})")
   return proc.stdout.strip()
+
+
+def _prune_tracking_refs(repo_dir: str, selected: str, remotes: list[str], heads: dict[str, str]) -> int:
+  """Prune only standard branch caches for the verified server, including aliases.
+
+  origin and go1sk1 can name the same repository. A different remote (e.g.
+  carrot-original), custom ref mapping, symbolic ref or local branch is not ours.
+  Guard each deletion with the observed object ID in one ref transaction.
+  """
+  def standard_mapping(spec: str, prefix: str) -> bool:
+    source, _, dest = spec.partition(":")
+    return source.startswith("+refs/heads/") and dest == prefix + source.removeprefix("+refs/heads/")
+
+  url = _git(repo_dir, "remote", "get-url", "--", selected)
+  mappings: dict[str, list[str]] = {}
+  for line in _git(repo_dir, "config", "--get-regexp", r"^remote\..+\.fetch$").splitlines():
+    key, _, value = line.partition(" ")
+    mappings.setdefault(key.removeprefix("remote.").removesuffix(".fetch"), []).append(value)
+  deletes = []
+  for remote in remotes:
+    if "/" in remote or any(other.startswith(remote + "/") for other in remotes):
+      continue
+    prefix = f"refs/remotes/{remote}/"
+    specs = mappings.get(remote, [])
+    # A former single-branch clone can have both a narrow and a wildcard mapping.
+    if f"+refs/heads/*:{prefix}*" not in specs:
+      continue
+    if not all(standard_mapping(spec, prefix) for spec in specs):
+      continue
+    if remote != selected and _git(repo_dir, "remote", "get-url", "--", remote) != url:
+      continue
+    refs = _git(repo_dir, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", prefix)
+    for line in refs.splitlines():
+      fields = line.split()
+      if len(fields) != 2 or not fields[0].startswith(prefix):
+        continue
+      ref, oid = fields
+      name = ref.removeprefix(prefix)
+      if name != "HEAD" and name not in heads:
+        deletes.append(f"delete {ref} {oid}\n")
+  if deletes:
+    _git(repo_dir, "update-ref", "--no-deref", "--stdin", stdin="".join(deletes))
+  return len(deletes)
 
 
 def _is_shallow(repo_dir: str) -> bool:

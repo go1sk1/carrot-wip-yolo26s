@@ -876,14 +876,14 @@ function updateToolsRunningState(labels, snapshot) {
 }
 
 async function runTool(action, payload) {
-  const queuedAhead = toolsRunQueueLength;
+  // Report the wait before chaining onto the pending operation. Once runQueued
+  // begins the wait is already over, and a delayed notice looks like a second run.
+  if (toolsRunQueueLength > 0) {
+    const command = getToolCommandPreview(action, payload || {});
+    toolsLogNotice(getUIText("tool_queued_detail", "Queued: {command}", { command }), { label: "queue", clearProgress: false });
+  }
   toolsRunQueueLength += 1;
   const runQueued = async () => {
-    if (queuedAhead > 0) {
-      const commandPreview = getToolCommandPreview(action, payload || {});
-      toolsMetaSet(getUIText("tool_queued", "Queued..."));
-      toolsLogNotice(getUIText("tool_queued_detail", "Queued: {command}", { command: commandPreview }), { label: "queue" });
-    }
     try {
       return await runToolNow(action, payload);
     } finally {
@@ -1190,12 +1190,15 @@ function initToolsPage() {
   });
 
   async function runGitResetMode(mode) {
-    const safeMode = String(mode || "hard").trim().toLowerCase();
-    const title = `git reset --${safeMode}`;
+    const safeMode = String(mode || "").trim().toLowerCase();
+    if (!["hard", "mixed", "soft"].includes(safeMode)) return;
+    const title = `git reset --${safeMode} HEAD`;
+    const effect = getUIText(`git_reset_${safeMode}_effect`, title);
     const message = UI_STRINGS[LANG].git_reset_confirm || "Run git reset?";
-    if (!await appConfirm(`${message}\n\nHEAD`, { title })) return;
+    if (!await appConfirm(`${effect}\n\n${message}`, { title })) return;
     try {
       await runTool("git_reset", { mode: safeMode, target: "HEAD" });
+      toolsMetaSet(getUIText("git_result_reset_done", title, { mode: safeMode, target: "HEAD" }));
     } catch (e) {
       showError("git_reset", e);
     }
