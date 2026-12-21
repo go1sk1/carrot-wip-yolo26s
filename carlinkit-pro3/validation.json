@@ -1,0 +1,59 @@
+{
+  "schema": "carrot-jetson-android-update-v1",
+  "package": "kr.carrot.jetsonviewer",
+  "installPolicy": "android-only-v1",
+  "version": "0.1.23",
+  "versionCode": 24,
+  "bytes": 180898,
+  "sha256": "c57bdbc057fc38a22b71059dbdab321aec27c816a605606949739fec62047c6d",
+  "edition": "Carlinkit Pro 3",
+  "apk": "CarrotJetsonViewer-CarlinkitPro3-0.1.23.apk",
+  "certificate_sha256": "c4d51c757562a088b90ae2626bf3d2cb62e2ffa92b92c84a6e55a973dad784dc",
+  "apk_signature_schemes": [
+    "v2",
+    "v3"
+  ],
+  "same_signer_as": "0.1.22",
+  "zipalign_verified": true,
+  "channel_signature_verified": true,
+  "source": "JetsonViewer-CarlinkitPro3-0.1.23-source.zip",
+  "source_sha256": "660a8bc0ebdbf047e8593068bc848587f7b1b03d8a23e37c4b43099975a182f8",
+  "source_files": 115,
+  "general_channel_unchanged": "0.1.22",
+  "tests": {
+    "emulated_android_webview": [
+      [
+        13,
+        101
+      ],
+      [
+        15,
+        124
+      ]
+    ],
+    "resolution": [
+      1280,
+      480
+    ],
+    "fixture": "N16 2026.12.21.05 viewer with simulated status and video over loopback",
+    "fixture_html_sha256": "f55baeae22273bc315fb51de2520e737251015ddf88a5f8f475cfbf0a3ad8930",
+    "hardware_tested": false,
+    "regression_checks_passed": [
+      295,
+      112,
+      15
+    ],
+    "passed_on_both": [
+      "in-place upgrade with saved addresses and download preference",
+      "display on a wide screen",
+      "repeated video failures",
+      "video resumes",
+      "status when preview endpoint fails",
+      "disconnect and reconnect",
+      "stale, invalid, frozen or missing status",
+      "fallback to preview status",
+      "screen recovery",
+      "no POST to test server"
+    ]
+  }
+}
