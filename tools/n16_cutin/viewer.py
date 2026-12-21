@@ -307,6 +307,43 @@ def stream_clock_markup(markup):
     }""", 1))
 
 
+def wide_silence_markup(markup):
+  """Check a silent live wide socket without disturbing idle or decoding clients."""
+  # Keep the legacy path intact if the preserved preview does not have
+  # clock rechecks, the message callback or the expected timer.
+  changes = (
+    ('lastMessage=now(),lastPing=0;', """lastMessage=now(),lastPing=0;
+  let livePackets=0, liveSession=null, quietAt=null;"""),
+    ('receive(value,arrived,Boolean(pending));', """if(mode!=='road'&&value.fresh===true&&value.age_ms<240&&!root.document?.hidden){
+     if(liveSession!==value.frame.session){liveSession=value.frame.session;livePackets=0}
+     livePackets=Math.min(3,livePackets+1);
+    }
+    receive(value,arrived,Boolean(pending));"""),
+    ('const arrived=now();lastMessage=arrived;', """const arrived=now();lastMessage=arrived;
+   // A clock reply or idle status also proves liveness. Do not keep
+   // sending extra pings while the camera is stopped.
+   if(quietAt!==null&&typeof event.data==='string')livePackets=0;
+   quietAt=null;"""),
+    ('if(now()-lastMessage>4000){finish();return}', """const silent=now()-lastMessage;
+   if(silent>4000){finish();return}
+   // Probe only after a run of fresh pictures or results. A busy decoder,
+   // a background tab or a single dropped frame is not a lost connection.
+   if(root.document?.hidden){livePackets=0;quietAt=null}
+   if(livePackets===3&&silent>300&&!busy&&!pending&&!recheck&&socket.readyState===1){
+    if(quietAt===null){quietAt=now();ping();return}
+    if(silent>=600&&now()-quietAt>=250){finish();return}
+   }"""),
+    ("""if(socket.readyState===1&&now()-lastPing>=2000)ping();
+  },500);""", """if(socket.readyState===1&&now()-lastPing>=2000)ping();
+  },mode==='road'?500:250);"""),
+  )
+  if 'let recheck=null,probedAt=-Infinity;' not in markup or any(markup.count(old) != 1 for old, _ in changes):
+    return markup
+  for old, new in changes:
+    markup = markup.replace(old, new, 1)
+  return markup
+
+
 def read_deadlines(markup):
   """Keep display GETs bounded on WebViews without the static timeout helper."""
   # Resolve the native function on every call. The Android compatibility mode
@@ -452,7 +489,7 @@ def display_markup(markup):
 
 def split_markup(markup):
   """Keep the two video surfaces independent, including the HTTP fallback."""
-  return display_markup(stream_clock_markup(markup)
+  return display_markup(wide_silence_markup(stream_clock_markup(markup))
           .replace("new URL('/api/preview-stream?mode='+mode+",
                    "new URL((mode==='road'?'/n16-road/api/preview-stream?mode=video':'/api/preview-stream?mode='+mode)+", 1)
           .replace('id="objectTitle" class="paneTitle">객체인식', 'id="objectTitle" class="paneTitle">광각 · 측면 끼어들기')

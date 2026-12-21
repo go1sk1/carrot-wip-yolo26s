@@ -604,49 +604,61 @@ test('only a full 30 m virtual path gets an end marker and showLane hides both b
   assert.deepEqual(checks,[[true,true,true],[true,false,false],...[1,2,3].map(()=>[false,false,false])]);
 });
 
+async function roadSocketPage(browser,errors,scenario){
+  const page=await browser.newPage({offline:true});
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.setContent('<button id="trackArm"></button><button id="trackStop"></button><input id="trackAutomatic">'+
+    '<canvas id="roadCanvas" hidden></canvas><canvas id="roadOverlay" hidden></canvas><span id="overlayAge"></span>');
+  await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+  await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await page.evaluate(scenario=>{
+    const c=document.createElement('canvas');
+    c.width=384;c.height=240;
+    const jpeg=c.toDataURL('image/jpeg').split(',')[1];
+    window.video=(id,session='s')=>({cursor:session+':'+id,age_ms:0,wait_ms:0,frame:{
+      session,source_frame_id:id,road_video:{frame:id,jpeg,capture_ns:id*5e7},road_context:[null,false]
+    }});
+    window.link={comma_connected:true,road_stream:true,video_connected:scenario==='warm',road_connected:false};
+    window.opened=window.stopped=window.draws=0;
+    window.requests=[];
+    const ctx=roadCanvas.getContext('2d',{alpha:false}),draw=ctx.drawImage.bind(ctx);
+    ctx.drawImage=(...args)=>{draws++;draw(...args)};
+    window.SidevisionStream={connect(name,listener){
+      opened++;
+      window.socket=listener;
+      return ()=>stopped++;
+    }};
+    window.deliver=async(id,age=0)=>{
+      const data=video(id);data.age_ms=age;
+      socket.receive(data,performance.now(),false);
+      await socket.frame(data,performance.now(),socket.isCurrent);
+    };
+    window.fetch=async(url,{signal})=>{
+      if(url==='/api/n16-cutin/status')return {ok:true,json:async()=>link};
+      if(!url.startsWith('/api/n16-cutin/road?'))return new Promise(()=>{});
+      return new Promise((resolve,reject)=>{
+        requests.push({url,signal,send:data=>resolve({ok:true,json:async()=>data})});
+        signal.addEventListener('abort',()=>reject(new Error('cancelled')));
+      });
+    };
+  },scenario);
+  await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
+  return page;
+}
+
+async function waitRoadDraw(page,count){
+  const deadline=Date.now()+3000;
+  while(await page.evaluate(()=>draws)<count){
+    assert.ok(Date.now()<deadline,'HTTP picture stalled');
+  }
+}
+
 test('cold camera keeps only the initial road socket alongside bounded HTTP startup', async t => {
   const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
   t.after(()=>browser.close());
   const errors=[];
   for(const scenario of ['socket','http','empty','hide','disable','warm']){
-    const page=await browser.newPage({offline:true});
-    page.on('pageerror',e=>errors.push(e.message));
-    await page.setContent('<button id="trackArm"></button><button id="trackStop"></button><input id="trackAutomatic">'+
-      '<canvas id="roadCanvas" hidden></canvas><canvas id="roadOverlay" hidden></canvas><span id="overlayAge"></span>');
-    await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
-    await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
-    await page.evaluate(scenario=>{
-      const c=document.createElement('canvas');
-      c.width=384;c.height=240;
-      const jpeg=c.toDataURL('image/jpeg').split(',')[1];
-      window.video=(id,session='s')=>({cursor:session+':'+id,age_ms:0,wait_ms:0,frame:{
-        session,source_frame_id:id,road_video:{frame:id,jpeg,capture_ns:id*5e7},road_context:[null,false]
-      }});
-      window.link={comma_connected:true,road_stream:true,video_connected:scenario==='warm',road_connected:false};
-      window.opened=window.stopped=window.draws=0;
-      window.requests=[];
-      const ctx=roadCanvas.getContext('2d',{alpha:false}),draw=ctx.drawImage.bind(ctx);
-      ctx.drawImage=(...args)=>{draws++;draw(...args)};
-      window.SidevisionStream={connect(name,listener){
-        opened++;
-        window.socket=listener;
-        return ()=>stopped++;
-      }};
-      window.deliver=async id=>{
-        const data=video(id);
-        socket.receive(data,performance.now(),false);
-        await socket.frame(data,performance.now(),socket.isCurrent);
-      };
-      window.fetch=async(url,{signal})=>{
-        if(url==='/api/n16-cutin/status')return {ok:true,json:async()=>link};
-        if(!url.startsWith('/api/n16-cutin/road?'))return new Promise(()=>{});
-        return new Promise((resolve,reject)=>{
-          requests.push({url,signal,send:data=>resolve({ok:true,json:async()=>data})});
-          signal.addEventListener('abort',()=>reject(new Error('cancelled')));
-        });
-      };
-    },scenario);
-    await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
+    const page=await roadSocketPage(browser,errors,scenario);
     const state=()=>page.evaluate(()=>[opened,stopped,requests.length,draws]);
     await page.clock.runFor(249);
     assert.deepEqual(await state(),[1,0,0,0]);
@@ -696,5 +708,317 @@ test('cold camera keeps only the initial road socket alongside bounded HTTP star
     }
     await page.close();
   }
+  assert.deepEqual(errors,[]);
+});
+
+test('a live road decode gets only its remaining time alongside HTTP', async t => {
+  const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  t.after(()=>browser.close());
+  const errors=[];
+  for(const scenario of ['decode','expired','deadline','http','previous','hide']){
+    const page=await roadSocketPage(browser,errors,'warm');
+    await page.clock.runFor(1);
+    await page.evaluate(()=>deliver(1));
+    await page.clock.runFor(35);
+    await page.evaluate(scenario=>{
+      const proto=HTMLImageElement.prototype, real=proto.decode;
+      proto.decode=async function(){
+        proto.decode=real;
+        const wait=new Promise(resolve=>{window.finish=resolve});
+        await real.call(this);
+        await wait;
+      };
+      window.pending=deliver(2,scenario==='expired'?155:71);
+    },scenario);
+    const state=()=>page.evaluate(()=>[opened,stopped,requests.length,draws]);
+    await page.clock.runFor(174);
+    assert.deepEqual(await state(),[1,0,0,1]);
+    await page.clock.runFor(1);
+    assert.deepEqual(await state(),[1,0,1,1]);
+    if(scenario==='hide'){
+      await page.evaluate(()=>{
+        Object.defineProperty(document,'hidden',{value:true,configurable:true});
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    }else if(scenario==='http'||scenario==='previous'){
+      await page.evaluate(scenario=>requests[0].send(video(3,scenario==='http'?'s':'old')),scenario);
+      if(scenario==='http')await waitRoadDraw(page,2);
+    }
+    const timeout=scenario==='expired'?20:90;
+    const limit=scenario==='deadline'||scenario==='expired';
+    await page.clock.runFor(limit?timeout:50);
+    await page.evaluate(async()=>{finish();await pending});
+    if(scenario==='hide'){
+      assert.deepEqual(await state(),[1,1,1,1]);
+      assert.equal(await page.evaluate(()=>roadCanvas.hidden&&requests[0].signal.aborted),true);
+    }else if(limit){
+      assert.equal(await page.evaluate(()=>stopped===1&&draws===1),true);
+    }else if(scenario==='http'){
+      assert.equal(await page.evaluate(()=>draws),2);
+      await page.clock.runFor(50);
+      assert.equal(await page.evaluate(()=>stopped),1);
+    }else{
+      assert.equal(await page.evaluate(()=>draws===2&&stopped===0),true);
+      assert.equal(await page.evaluate(()=>requests.at(-1).signal.aborted),true);
+      await page.evaluate(()=>deliver(3));
+      await page.clock.runFor(209);
+      assert.equal(await page.evaluate(()=>draws===3&&stopped===0),true);
+      await page.clock.runFor(1);
+      assert.equal(await page.evaluate(()=>stopped===1&&requests.at(-1).url.endsWith('after=s%3A3')),true);
+    }
+    await page.close();
+  }
+  assert.deepEqual(errors,[]);
+});
+
+test('a skipping road fallback can spend one early probe without pausing HTTP', async t => {
+  const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  t.after(()=>browser.close());
+  const errors=[];
+  for(const scenario of ['continuous','skip','failed','twice']){
+    const page=await roadSocketPage(browser,errors,'warm');
+    await page.clock.runFor(1);
+    await page.evaluate(()=>deliver(1));
+    await page.clock.runFor(210);
+    assert.deepEqual(await page.evaluate(()=>[opened,stopped,requests.length]),[1,1,1]);
+    let id=1;
+    for(let i=0;i<(scenario==='failed'?23:12);i++){
+      if(i<9)assert.equal(await page.evaluate(()=>opened),1);
+      id+=scenario==='continuous'||(scenario==='twice'&&i>=2)?1:3;
+      await page.evaluate(id=>requests.at(-1).send(video(id)),id);
+      await waitRoadDraw(page,i+2);
+      await page.clock.runFor(100);
+      assert.equal(await page.evaluate(()=>requests.at(-1).signal.aborted),false);
+      if(i===8&&scenario==='skip'){
+        assert.deepEqual(await page.evaluate(()=>[opened,stopped]),[2,1]);
+        await page.evaluate(id=>deliver(id+1),id);
+        assert.equal(await page.evaluate(()=>requests.at(-1).signal.aborted),true);
+        await page.evaluate(()=>requests.at(-1).send(video(90,'old')));
+        await page.clock.runFor(210);
+        assert.equal(await page.evaluate(()=>draws),11);
+        assert.equal(await page.evaluate(id=>requests.at(-1).url.endsWith('after=s%3A'+(id+1)),id),true);
+        break;
+      }
+    }
+    if(scenario==='failed')assert.deepEqual(await page.evaluate(()=>[opened,stopped,draws]),[2,2,24]);
+    if(scenario==='continuous'||scenario==='twice')assert.equal(await page.evaluate(()=>opened),1);
+    await page.close();
+  }
+  assert.deepEqual(errors,[]);
+});
+
+test('only a fresh road image two frames ahead can release a slow socket decode', async t => {
+  const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  t.after(()=>browser.close());
+  const errors=[];
+  const page=await roadSocketPage(browser,errors,'warm');
+  await page.clock.runFor(1);
+  await page.evaluate(async()=>{
+    await deliver(1);
+    window.block=(id,age=0)=>{
+      const proto=HTMLImageElement.prototype, real=proto.decode;
+      const task={};
+      proto.decode=async function(){
+        proto.decode=real;
+        const gate=new Promise(resolve=>{task.release=resolve});
+        await real.call(this);
+        await gate;
+      };
+      const draw=window.n16RoadVideo;
+      window.n16RoadVideo=(...args)=>{
+        window.n16RoadVideo=draw;
+        task.image=draw(...args);
+        return task.image;
+      };
+      deliver(id,age).then(()=>{task.done=true});
+      return task;
+    };
+    window.sendNext=(...args)=>socket.receive(video(...args),performance.now(),true);
+    window.first=block(2);
+  });
+  await page.clock.runFor(79);
+  await page.evaluate(()=>socket.receive({...video(4),age_ms:149},performance.now(),true));
+  assert.equal(await page.evaluate(()=>!!first.done),false);
+  await page.clock.runFor(1);
+  await page.evaluate(()=>{
+    sendNext(3);
+    sendNext(4,'old');
+    const previous=video(4);
+    previous.frame.road_video.capture_ns=50;
+    socket.receive(previous,performance.now(),true);
+    socket.receive({...video(4),age_ms:150},performance.now(),true);
+    const invalid=video(4);
+    invalid.frame.road_video.jpeg='';
+    socket.receive(invalid,performance.now(),true);
+  });
+  assert.equal(await page.evaluate(()=>!!first.done),false);
+  await page.evaluate(()=>sendNext(5));
+  assert.equal(await page.evaluate(()=>first.done),true);
+  // Returning to the socket's drain loop does not authorize a late paint.
+  await page.evaluate(async()=>{first.release();await first.image});
+  assert.equal(await page.evaluate(()=>draws),1);
+  await page.evaluate(async()=>{await deliver(5);window.second=block(6)});
+  await page.clock.runFor(100);
+  await page.evaluate(()=>sendNext(8));
+  assert.equal(await page.evaluate(()=>second.done),true);
+  await page.evaluate(async()=>{await deliver(8);window.third=block(9)});
+  await page.clock.runFor(100);
+  await page.evaluate(()=>sendNext(11));
+  assert.equal(await page.evaluate(()=>!!third.done),false);
+  await page.evaluate(async()=>{second.release();await second.image});
+  // The third decode began while the second was retiring. It can only be
+  // passed after that one actually finished and a fresh JPEG arrived.
+  assert.equal(await page.evaluate(()=>!!third.done),false);
+  await page.evaluate(()=>sendNext(12));
+  assert.equal(await page.evaluate(()=>third.done),true);
+  await page.evaluate(async()=>{
+    await deliver(12);
+    third.release();await third.image;
+  });
+  assert.deepEqual(await page.evaluate(()=>[opened,stopped,requests.length,draws]),[1,0,0,4]);
+  // If there are no further packets, the pending JPEG is still eligible
+  // at 80 ms. Its own marks may replace the queued metadata.
+  await page.evaluate(()=>{window.fourth=block(13)});
+  await page.clock.runFor(53);
+  await page.evaluate(()=>{
+    sendNext(15);
+    const update=video(15);
+    update.frame={session:'s',source_frame_id:15,marks_only:true,capture_ns:15*5e7};
+    socket.receive(update,performance.now(),true);
+  });
+  await page.clock.runFor(26);
+  assert.equal(await page.evaluate(()=>!!fourth.done),false);
+  await page.clock.runFor(1);
+  assert.equal(await page.evaluate(()=>fourth.done),true);
+  await page.evaluate(async()=>{
+    await deliver(15);
+    fourth.release();await fourth.image;
+    window.fifth=block(16);
+  });
+  // An unrelated marks packet replaced the pending picture. Its old
+  // timeout must not authorize a jump to a JPEG that is no longer there.
+  await page.clock.runFor(55);
+  await page.evaluate(()=>{
+    sendNext(18);
+    socket.receive({frame:{session:'x',source_frame_id:19,marks_only:true}},performance.now(),true);
+  });
+  await page.clock.runFor(30);
+  assert.equal(await page.evaluate(()=>!!fifth.done),false);
+  await page.evaluate(async()=>{fifth.release();await fifth.image});
+  assert.deepEqual(await page.evaluate(()=>[opened,stopped,requests.length,draws]),[1,0,0,6]);
+  // When many images take longer than 80 ms, continually giving way to
+  // a newer one can starve the canvas. Let one image make progress even
+  // when the first cancelled decode has already settled.
+  await page.evaluate(()=>{window.sixth=block(17)});
+  await page.clock.runFor(80);
+  await page.evaluate(()=>sendNext(19));
+  assert.equal(await page.evaluate(()=>!!sixth.done),true);
+  await page.evaluate(async()=>{
+    sixth.release();await sixth.image;
+    window.seventh=block(19);
+  });
+  await page.clock.runFor(80);
+  await page.evaluate(()=>sendNext(21));
+  assert.equal(await page.evaluate(()=>!!seventh.done),false);
+  await page.clock.runFor(30);
+  await page.evaluate(async()=>{seventh.release();await seventh.image});
+  assert.deepEqual(await page.evaluate(()=>[opened,stopped,requests.length,draws]),[1,0,0,7]);
+  await page.evaluate(()=>{window.eighth=block(21)});
+  await page.clock.runFor(80);
+  await page.evaluate(()=>sendNext(23));
+  assert.equal(await page.evaluate(()=>!!eighth.done),true);
+  await page.evaluate(async()=>{
+    await deliver(23);
+    eighth.release();await eighth.image;
+  });
+  assert.deepEqual(await page.evaluate(()=>[opened,stopped,requests.length,draws]),[1,0,0,8]);
+  // During sustained slow decoding the previous exposure may still
+  // finish first. Do not drop both images, or move the cursor back.
+  await page.evaluate(()=>{window.ninth=block(24)});
+  await page.clock.runFor(80);
+  await page.evaluate(()=>sendNext(26));
+  assert.equal(await page.evaluate(()=>!!ninth.done),true);
+  await page.evaluate(()=>{window.tenth=block(26)});
+  await page.clock.runFor(25);
+  await page.evaluate(async()=>{ninth.release();await ninth.image});
+  assert.deepEqual(await page.evaluate(()=>[opened,stopped,requests.length,draws]),[1,0,0,9]);
+  await page.clock.runFor(55);
+  await page.evaluate(()=>sendNext(28));
+  assert.equal(await page.evaluate(()=>!!tenth.done),true);
+  await page.evaluate(()=>{window.eleventh=block(28)});
+  await page.clock.runFor(35);
+  // More than 210 ms since exposure 23. Exposure 24 kept playback live.
+  assert.deepEqual(await page.evaluate(()=>[opened,stopped,requests.length,draws]),[1,0,0,9]);
+  await page.evaluate(async()=>{eleventh.release();await eleventh.image;tenth.release();await tenth.image});
+  assert.deepEqual(await page.evaluate(()=>[opened,stopped,requests.length,draws]),[1,0,0,10]);
+  // A still useful image can arrive just before the 210 ms watchdog.
+  // The previous frame may not be redrawn after its successor.
+  await page.evaluate(()=>{window.twelfth=block(29)});
+  await page.clock.runFor(80);
+  await page.evaluate(()=>sendNext(31));
+  assert.equal(await page.evaluate(()=>!!twelfth.done),true);
+  await page.evaluate(()=>{window.thirteenth=block(31)});
+  await page.clock.runFor(120);
+  await page.evaluate(async()=>{twelfth.release();await twelfth.image});
+  assert.equal(await page.evaluate(()=>draws),11);
+  await page.clock.runFor(15);
+  assert.deepEqual(await page.evaluate(()=>[stopped,requests.length]),[0,0]);
+  await page.evaluate(async()=>{thirteenth.release();await thirteenth.image});
+  // Include the existing transfer time, even if the timer itself is short.
+  await page.evaluate(()=>{window.fourteenth=block(32,160)});
+  await page.clock.runFor(80);
+  await page.evaluate(()=>sendNext(34));
+  assert.equal(await page.evaluate(()=>!!fourteenth.done),true);
+  await page.evaluate(()=>{window.fifteenth=block(34)});
+  await page.clock.runFor(60);
+  await page.evaluate(async()=>{fourteenth.release();await fourteenth.image});
+  assert.equal(await page.evaluate(()=>draws),12);
+  await page.evaluate(async()=>{fifteenth.release();await fifteenth.image});
+  // HTTP is still started at 210 ms. Only a fresh, advancing result
+  // on the same stream can win the remaining race.
+  await page.evaluate(()=>{window.racing=block(35)});
+  await page.clock.runFor(90);
+  await page.evaluate(()=>sendNext(37));
+  await page.evaluate(()=>{window.afterRace=block(37)});
+  await page.clock.runFor(135);
+  assert.deepEqual(await page.evaluate(()=>[stopped,requests.length,draws]),[0,1,13]);
+  await page.evaluate(async()=>{racing.release();await racing.image});
+  assert.deepEqual(await page.evaluate(()=>[stopped,requests.length,draws]),[0,1,14]);
+  await page.clock.runFor(80);
+  await page.evaluate(async()=>{afterRace.release();await afterRace.image});
+  assert.deepEqual(await page.evaluate(()=>[stopped,requests.length,draws]),[0,1,15]);
+  await page.clock.runFor(210);
+  assert.deepEqual(await page.evaluate(()=>[opened,stopped,requests.length,draws]),[1,1,2,15]);
+  assert.equal(await page.evaluate(()=>requests[1].url.endsWith('after=s%3A37')),true);
+  assert.deepEqual(errors,[]);
+});
+
+test('one exact road result paints one set of labels on its JPEG', async t => {
+  const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  t.after(()=>browser.close());
+  const errors=[];
+  const page=await roadSocketPage(browser,errors,'warm');
+  await page.clock.runFor(1);
+  const counts=await page.evaluate(async()=>{
+    const ctx=roadOverlay.getContext('2d');
+    const labels=[],boxes=[];
+    const label=ctx.fillText.bind(ctx),box=ctx.strokeRect.bind(ctx);
+    ctx.fillText=(s,...args)=>{labels.push(s);label(s,...args)};
+    ctx.strokeRect=(...args)=>{boxes.push(args);box(...args)};
+    const data=video(11);
+    const marks=data.frame.road_display={mode:'vehicles',tracked:true,frame:11,
+      capture_ns:data.frame.road_video.capture_ns,age_ms:0,detections:[
+        {label:'차량',box:[50,45,105,87],confidence:.94}
+      ]};
+    socket.receive(data,performance.now(),false);
+    await socket.frame(data,performance.now(),socket.isCurrent);
+    window.n16Road({session:'s',source_frame_id:11,road_view:marks},0);
+    return {labels,boxes,draws,visible:!roadOverlay.hidden};
+  });
+  assert.deepEqual(counts,{labels:['차량 94%'],boxes:[[50,45,55,42]],draws:1,visible:true});
+  await page.clock.runFor(210);
+  assert.equal(await page.evaluate(()=>!roadOverlay.hidden),true);
+  await page.clock.runFor(30);
+  assert.equal(await page.evaluate(()=>roadOverlay.hidden&&!roadCanvas.hidden),true);
   assert.deepEqual(errors,[]);
 });

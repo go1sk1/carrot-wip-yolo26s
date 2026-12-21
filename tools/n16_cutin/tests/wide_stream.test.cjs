@@ -177,3 +177,69 @@ test('wide probes back off, pause in the background and stop without more HTTP r
     assert.equal(s.timers.size,0);
     assert.equal(s.pulls[0](),false);
   });
+
+test('a silent live wide channel falls back before the long idle limit',
+  {skip:!html&&'requires N16_VIEWER_HTML'},async()=>{
+    const src=readFileSync(html,'utf8').split('/* BEGIN PREVIEW STREAM JS */')[1].split('/* END PREVIEW STREAM JS */')[0];
+    for(const mode of ['video','overlays','road']){
+      for(const reason of ['live','initial','short','hidden','status','busy','old','answered','hidden_late','session','idle']){
+        let now=0, socket, check, echo, pulls=0, release;
+        class FakeSocket {
+          constructor(){socket=this;this.readyState=1}
+          close(){this.readyState=3}
+          send(s){const p=JSON.parse(s);if('ping'in p)echo=p.ping}
+        }
+        const document={hidden:false};
+        const env={ArrayBuffer,TextDecoder,Blob,URL,WebSocket:FakeSocket,document,
+          location:{href:'http://127.0.0.1:8787/'},setInterval:f=>{check=f;return f},clearInterval:()=>{}};
+        vm.runInNewContext(src,env);
+        const close=env.SidevisionStream.connect(mode,{now:()=>now,fallback:()=>{pulls++},
+          frame:v=>{if(reason==='busy'&&v.sequence===3)return new Promise(r=>{release=r})}});
+        socket.onopen();
+        socket.onmessage({data:JSON.stringify({type:'clock',echo,server_ms:now})});
+        const n=reason==='initial'?0:reason==='short'?2:3;
+        for(let i=1;i<=n;i++){
+          now+=50;
+          const frame={index:'video-'+i,session:reason==='session'&&i===3?'b':'a',source_frame_id:i,jpeg:'AA==',width:640,height:400};
+          if(mode==='road')frame.road_video={frame:i,capture_ns:i*50000000,jpeg:'AA=='};
+          const hdr=Buffer.from(JSON.stringify({type:'frame',sequence:i,frame,sent_ms:now,fresh:true,age_ms:reason==='old'?250:8}));
+          const data=new ArrayBuffer(4+hdr.length);
+          new DataView(data).setUint32(0,hdr.length);
+          new Uint8Array(data,4).set(hdr);
+          socket.onmessage({data});
+          await Promise.resolve();await Promise.resolve();
+        }
+        assert.equal(pulls,0);
+        if(reason==='hidden')document.hidden=true;
+        const initial=echo;
+        now+=300;check();
+        assert.equal(echo,initial);
+        now+=50;check();
+        const trial=['live','status','answered','hidden_late','idle'].includes(reason)&&mode!=='road';
+        assert.equal(echo,trial?now:initial,mode+' '+reason+' probe');
+        if(reason==='hidden_late')document.hidden=true;
+        if(reason==='answered'||reason==='idle'){
+          socket.onmessage({data:JSON.stringify({type:'clock',echo,server_ms:now})});
+        }
+        if(reason==='status')socket.onmessage({data:JSON.stringify({type:'status',state:'receiving'})});
+        now+=249;check();
+        assert.equal(pulls,0);
+        now+=1;check();
+        const early=reason==='live'&&mode!=='road';
+        assert.equal(pulls,early?1:0,mode+' '+reason);
+        assert.equal(socket.readyState,early?3:1);
+        if(reason==='idle'){
+          const prev=echo;
+          now+=750;check();assert.equal(echo,prev);
+        }
+        if(reason==='hidden_late'){
+          document.hidden=false;
+          now+=750;check();assert.equal(pulls,0);
+        }
+        now+=4100;check();check();
+        assert.equal(pulls,1);
+        if(release)release();
+        close();await Promise.resolve();
+      }
+    }
+  });
