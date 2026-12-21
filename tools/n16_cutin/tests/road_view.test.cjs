@@ -603,3 +603,98 @@ test('only a full 30 m virtual path gets an end marker and showLane hides both b
   });
   assert.deepEqual(checks,[[true,true,true],[true,false,false],...[1,2,3].map(()=>[false,false,false])]);
 });
+
+test('cold camera keeps only the initial road socket alongside bounded HTTP startup', async t => {
+  const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  t.after(()=>browser.close());
+  const errors=[];
+  for(const scenario of ['socket','http','empty','hide','disable','warm']){
+    const page=await browser.newPage({offline:true});
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.setContent('<button id="trackArm"></button><button id="trackStop"></button><input id="trackAutomatic">'+
+      '<canvas id="roadCanvas" hidden></canvas><canvas id="roadOverlay" hidden></canvas><span id="overlayAge"></span>');
+    await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+    await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    await page.evaluate(scenario=>{
+      const c=document.createElement('canvas');
+      c.width=384;c.height=240;
+      const jpeg=c.toDataURL('image/jpeg').split(',')[1];
+      window.video=(id,session='s')=>({cursor:session+':'+id,age_ms:0,wait_ms:0,frame:{
+        session,source_frame_id:id,road_video:{frame:id,jpeg,capture_ns:id*5e7},road_context:[null,false]
+      }});
+      window.link={comma_connected:true,road_stream:true,video_connected:scenario==='warm',road_connected:false};
+      window.opened=window.stopped=window.draws=0;
+      window.requests=[];
+      const ctx=roadCanvas.getContext('2d',{alpha:false}),draw=ctx.drawImage.bind(ctx);
+      ctx.drawImage=(...args)=>{draws++;draw(...args)};
+      window.SidevisionStream={connect(name,listener){
+        opened++;
+        window.socket=listener;
+        return ()=>stopped++;
+      }};
+      window.deliver=async id=>{
+        const data=video(id);
+        socket.receive(data,performance.now(),false);
+        await socket.frame(data,performance.now(),socket.isCurrent);
+      };
+      window.fetch=async(url,{signal})=>{
+        if(url==='/api/n16-cutin/status')return {ok:true,json:async()=>link};
+        if(!url.startsWith('/api/n16-cutin/road?'))return new Promise(()=>{});
+        return new Promise((resolve,reject)=>{
+          requests.push({url,signal,send:data=>resolve({ok:true,json:async()=>data})});
+          signal.addEventListener('abort',()=>reject(new Error('cancelled')));
+        });
+      };
+    },scenario);
+    await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
+    const state=()=>page.evaluate(()=>[opened,stopped,requests.length,draws]);
+    await page.clock.runFor(249);
+    assert.deepEqual(await state(),[1,0,0,0]);
+    await page.clock.runFor(1);
+    assert.deepEqual(await state(),[1,scenario==='warm'?1:0,1,0]);
+    if(scenario==='socket'){
+      await page.clock.runFor(50);
+      await page.evaluate(()=>deliver(3));
+      assert.equal(await page.evaluate(()=>requests[0].signal.aborted),true);
+      await page.evaluate(()=>requests[0].send(video(90,'old')));
+      await page.clock.runFor(209);
+      assert.deepEqual(await state(),[1,0,1,1]);
+      await page.clock.runFor(1);
+      assert.deepEqual(await state(),[1,1,2,1]);
+      assert.equal(await page.evaluate(()=>requests[1].url.endsWith('after=s%3A3')),true);
+    }else if(scenario==='http'){
+      await page.evaluate(()=>requests[0].send(video(1)));
+      const deadline=Date.now()+3000;
+      while(await page.evaluate(()=>draws===0)){
+        assert.ok(Date.now()<deadline,'HTTP picture stalled during cold start');
+        await page.clock.runFor(1);
+      }
+      await page.evaluate(()=>deliver(1));
+      await page.clock.runFor(50);
+      await page.evaluate(()=>deliver(2));
+      assert.equal(await page.evaluate(()=>draws),2);
+      assert.equal(await page.evaluate(()=>stopped),0);
+    }else if(scenario==='empty'){
+      await page.clock.runFor(3249);
+      assert.equal(await page.evaluate(()=>stopped),0);
+      await page.clock.runFor(1);
+      assert.equal(await page.evaluate(()=>stopped),1);
+      await page.clock.runFor(1749);
+      assert.equal(await page.evaluate(()=>opened),1);
+      await page.clock.runFor(850);
+      assert.equal(await page.evaluate(()=>opened),2);
+    }else if(scenario==='hide'||scenario==='disable'){
+      await page.evaluate(hide=>{
+        if(hide){
+          Object.defineProperty(document,'hidden',{value:true,configurable:true});
+          document.dispatchEvent(new Event('visibilitychange'));
+        }else link.road_stream=false;
+      },scenario==='hide');
+      await page.clock.runFor(200);
+      assert.equal(await page.evaluate(()=>requests[0].signal.aborted),true);
+      assert.deepEqual(await state(),[1,1,1,0]);
+    }
+    await page.close();
+  }
+  assert.deepEqual(errors,[]);
+});

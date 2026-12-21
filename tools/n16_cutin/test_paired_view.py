@@ -16,11 +16,62 @@ from .comma import Relay, screen_cameras
 from .dual import DualCamera, Job
 from .observe import ViewBudget, finish_frame, wide_display
 from .test_cutin import sample, box
-from .viewer import AdaptedPreview, cutin_markup, split_markup
+from .viewer import AdaptedPreview, cutin_markup, split_markup, wide_presentation_markup, wide_recovery_markup
 from .wire import dumps, mac
 
 
 class DisplayTest(unittest.TestCase):
+  def test_wide_retry_keeps_unknown_archives_intact(self):
+    page = """ root.SidevisionStream={unpack,connect,transferClock};
+stopVideo=SidevisionStream.connect('video',{fallback:()=>poll(mine)});
+stopRecognition=SidevisionStream.connect('overlays',{fallback:()=>pollRecognition(mine)});
+async function poll(mine){
+ while(mine===generation){
+  try{
+   const arrived=performance.now();if(mine!==generation)return;
+   await draw(data,mine,arrived);
+  }catch{if(mine===generation){networkConnected=false;}}
+  if(retry)await new Promise(resolve=>setTimeout(resolve,250));
+ }
+}
+async function pollRecognition(mine){
+ while(mine===generation){
+  const arrived=performance.now();if(mine!==generation)return;
+  await drawRecognition(data,mine,arrived);
+  if(retry)await new Promise(resolve=>setTimeout(resolve,250));
+ }
+}"""
+    updated = wide_recovery_markup(page)
+    self.assertEqual(updated.count('SidevisionStream.resume('), 2)
+    self.assertEqual(updated.count('if(retry&&active())'), 2)
+    self.assertEqual(updated.count('arrived,active);'), 2)
+    self.assertEqual(updated.count('if(mine!==generation||!active())return;'), 2)
+    self.assertIn('if(mine===generation&&active()){networkConnected=false;', updated)
+    self.assertEqual(wide_recovery_markup(updated), updated)
+    for key in ('while(mine===generation){', 'fallback:()=>poll(mine)', 'await drawRecognition(data,mine,arrived);',
+                'arrived=performance.now();if(mine!==generation)return;', ' root.SidevisionStream={unpack,connect,transferClock};'):
+      for malformed in (page.replace(key, '', 1), page + key):
+        self.assertEqual(wide_recovery_markup(malformed), malformed)
+
+  def test_wide_display_adapts_only_the_known_streaming_draw(self):
+    signature = 'async function draw(data,mine,arrived,current=()=>true){'
+    guard = ' if(mine!==generation||!current()){image.close?.();return}'
+    end = ' if(resume||(recognitionUntil&&now>=recognitionUntil))renderContinuity();'
+    live, poll = 'await draw(data,mine,arrived,current)', 'await draw(data,mine,arrived)'
+    page = '\n'.join((live, signature, guard, 'renderCost(now-start);', end, '}', poll))
+    changed = wide_presentation_markup(page)
+    self.assertIn('await draw(data,mine,arrived,current,true)', changed)
+    self.assertEqual(changed.count(poll), 1)
+    self.assertIn('renderCost(decoded-start+now-paintAt);', changed)
+    self.assertEqual(changed.count(guard), 2)  # After decode and before deferred paint.
+    self.assertEqual(changed.count('window.n16Wide?.stage?.('), 1)
+    self.assertEqual(wide_presentation_markup(changed), changed)
+    for marker in (signature, guard, end, live):
+      for candidate in (page.replace(marker, ''), page + marker):
+        self.assertEqual(wide_presentation_markup(candidate), candidate)
+    reversed_body = page.replace(guard, '').replace(end, end + guard)
+    self.assertEqual(wide_presentation_markup(reversed_body), reversed_body)
+
   def test_late_road_is_screen_only_and_is_not_replayed(self):
     from .transport import Receiver, detector_packet
     from .wire import paired

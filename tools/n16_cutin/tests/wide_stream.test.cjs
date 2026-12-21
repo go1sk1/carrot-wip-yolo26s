@@ -73,3 +73,107 @@ test('rechecking a delayed overlay cannot revive a superseded, expired or future
     assert.deepEqual(s.frames.map(x=>x[0]),[2]);
     assert.deepEqual(s.sent.filter(x=>x.ack).map(x=>x.ack),[1,2,3,4,5]);
   });
+
+function reconnectFixture(mode) {
+  const src = readFileSync(html,'utf8').split('/* BEGIN PREVIEW STREAM JS */')[1].split('/* END PREVIEW STREAM JS */')[0];
+  const pulls=[], paints=[], sockets=[], outgoing=[], timers=new Map(), document={hidden:false};
+  let now=0, key=null;
+  class Socket {
+    constructor(url){this.readyState=1;sockets.push(this);assert.equal(url.searchParams.get('mode'),mode)}
+    close(){this.readyState=3}
+    send(text){outgoing.push(JSON.parse(text))}
+  }
+  const env={ArrayBuffer, TextDecoder, URL, Blob, document, WebSocket:Socket,
+    performance:{now:()=>now},location:{href:'http://127.0.0.1:8787/'},
+    setInterval:()=>0,clearInterval:()=>{},setTimeout:(fn,ms)=>{timers.set(fn,ms);return fn},clearTimeout:id=>timers.delete(id)};
+  vm.runInNewContext(src,env);
+  const index=id=>mode==='video'?'video-'+id:id;
+  const stop=env.SidevisionStream.resume(mode,{last:()=>key,recent:()=>true,isCurrent:()=>true,fallback:active=>pulls.push(active),
+    frame:(v,_,active)=>{assert.ok(active());paints.push(v.frame.source_frame_id)}});
+  const next=delay=>{
+    assert.equal(timers.size,1);
+    const [[fn,ms]]=timers;
+    assert.equal(ms,delay);timers.delete(fn);now+=ms;fn();
+  };
+  function clock(){
+    const ws=sockets.at(-1);
+    ws.onopen();
+    const echo=outgoing.at(-1).ping;
+    ws.onmessage({data:JSON.stringify({type:'clock',echo,server_ms:now})});
+    ws.onmessage({data:JSON.stringify({type:'status'})});
+  }
+  async function send(id,age_ms=12,session='car'){
+    now+=50;
+    const header=Buffer.from(JSON.stringify({type:'frame',fresh:true,sent_ms:now,sequence:id+1,age_ms,
+      frame:{session,index:index(id),source_frame_id:id,jpeg:mode==='video'?'AA==':null,width:640,height:400}}));
+    const data=new ArrayBuffer(header.length+4);
+    new DataView(data).setUint32(0,header.length);
+    new Uint8Array(data,4).set(header);
+    sockets.at(-1).onmessage({data});
+    await Promise.resolve();
+  }
+  return {sockets,document,timers,pulls,paints,next,clock,send,stop,after:id=>{key='car:'+index(id)}};
+}
+
+for(const mode of ['video','overlays']){
+  test('recover '+mode+' only after a fresh forward packet, retire all late HTTP work',
+    {skip:!html&&'requires N16_VIEWER_HTML'},async t=>{
+      const s=reconnectFixture(mode);
+      t.after(s.stop);
+      s.clock();
+      await s.send(0);
+      assert.deepEqual(s.paints,[0]);
+      assert.equal(s.pulls.length,0);
+      s.sockets[0].onclose();
+      s.sockets[0].onerror(); // one fallback for both events
+      assert.equal(s.pulls.length,1);
+      const first=s.pulls[0];
+      assert.equal(first(),true);
+      s.next(500);
+      s.clock();
+      s.after(17);
+      assert.equal(first(),true);
+      await s.send(16);
+      await s.send(18,245);
+      await s.send(18,12,'old');
+      assert.deepEqual(s.paints,[0]);
+      assert.equal(first(),true);
+      await s.send(19);
+      assert.deepEqual(s.paints,[0,19]);
+      assert.equal(first(),false);
+      s.sockets[1].onclose();
+      assert.equal(s.pulls.length,2);
+      s.next(1000);
+      s.sockets[2].onclose();
+      assert.equal(s.pulls.length,2);
+      s.next(2000);
+      s.clock();
+      assert.equal(first(),false);
+      assert.equal(s.pulls[1](),true);
+      await s.send(21);
+      assert.equal(s.pulls[1](),false);
+      assert.deepEqual(s.paints,[0,19,21]);
+      s.stop();
+      assert.equal(s.sockets.at(-1).readyState,3);
+      assert.equal(s.timers.size,0);
+    });
+}
+test('wide probes back off, pause in the background and stop without more HTTP readers',
+  {skip:!html&&'requires N16_VIEWER_HTML'},async t=>{
+    const s=reconnectFixture('video');
+    t.after(s.stop);
+    s.sockets[0].onclose();
+    s.document.hidden=true;
+    s.next(500);
+    s.next(1000);
+    assert.equal(s.sockets.length,1);
+    s.document.hidden=false;
+    for(const delay of [1000,1000,2000,4000,8000,8000]){
+      s.next(delay);
+      s.sockets.at(-1).onclose();
+    }
+    assert.equal(s.pulls.length,1);
+    s.stop();
+    assert.equal(s.timers.size,0);
+    assert.equal(s.pulls[0](),false);
+  });

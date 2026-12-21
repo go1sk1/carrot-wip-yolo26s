@@ -163,13 +163,38 @@
     return true;
   };
 
-  // The recognition socket can run ahead of JPEG decode. Keep only
-  // results, never JPEGs, and leave the latest observation available
-  // immediately to the notice and status logic.
-  let wideImage, wideExpiry;
+  // The two sockets can arrive in either order. Keep a short history
+  // of marks and at most one decoded exposure. Never block receipt,
+  // acknowledgements, alerts or the independent road canvas.
+  let wideImage, wideExpiry, pendingWide;
+  const regularWide=dt=>dt>=20&&dt<=70; // 50 ms feed, allow 20 ms late.
+  function releaseWide(item,discard=false){
+    if(item!==pendingWide)return;
+    pendingWide=undefined;
+    clearTimeout(item.timer);
+    if(discard||document.hidden||performance.now()-item.at>=240)item.close();
+    else item.present();
+  }
   const wideHistory=[];
   const numbered=f=>Number.isSafeInteger(f?.source_frame_id)&&f.source_frame_id>=0;
   window.n16Wide={
+    stage(f,age,present,close){
+      if(pendingWide){
+        releaseWide(pendingWide,pendingWide.session!==f.session||pendingWide.id===f.source_frame_id);
+        return false;
+      }
+      const previous=wideHistory[0], last=previous?.frame, now=performance.now();
+      // Only consecutive live frames whose predecessor actually matched.
+      // A first picture, HTTP cursor, resize or recovery is always immediate.
+      if(!wideImage||!last||!numbered(f)||!f.session||f.session!==wideImage.session||
+         last.session!==f.session||wideImage.id!==last.source_frame_id||wideImage.id+1!==f.source_frame_id||
+         wideImage.width!==f.width||wideImage.height!==f.height||last.width!==f.width||last.height!==f.height||
+         wideImage.recovering||!regularWide(now-wideImage.at)||!(now-previous.arrived+previous.age<90)||
+         !number(age)||age<0||age>=32||document.hidden)return false;
+      const item=pendingWide={session:f.session,id:f.source_frame_id,at:now-age,present,close};
+      item.timer=setTimeout(()=>releaseWide(item),Math.min(16,32-age));
+      return true;
+    },
     clear(){
       clearTimeout(wideExpiry);
       wideHistory.length=0;
@@ -183,11 +208,18 @@
       wideHistory.unshift({frame:{session,source_frame_id,width,height,detections,native_comparison},
         age:record.age,arrived:record.arrived});
       if(wideHistory.length>6)wideHistory.pop();
+      const item=pendingWide;
+      // Let drawRecognition finish publishing the observation and its
+      // original expiry before painting the paired video in this task.
+      if(item&&item.session===session&&source_frame_id>=item.id)queueMicrotask(()=>releaseWide(item));
     },
     image(f){
       const latest=wideHistory[0]?.frame;
       const leading=wideImage&&latest&&latest.session===wideImage.session&&latest.source_frame_id>wideImage.id;
-      wideImage=numbered(f)?{id:f.source_frame_id,session:f.session,width:f.width,height:f.height}:null;
+      const now=performance.now();
+      const recovering=wideImage&&(f.session!==wideImage.session||f.source_frame_id!==wideImage.id+1||
+        !regularWide(now-wideImage.at));
+      wideImage=numbered(f)?{id:f.source_frame_id,session:f.session,width:f.width,height:f.height,at:now,recovering}:null;
       return leading||Boolean(wideImage&&latest&&latest.session===wideImage.session&&latest.source_frame_id>=wideImage.id);
     },
     select(latest,repaint){
@@ -532,7 +564,7 @@
   // Reuse the preview's bounded, latest-only binary flow on its own
   // connection. A late overlay may replace a queued (not yet decoded)
   // picture, so retain the JPEG only for that exact exposure.
-  let roadStream=null, retryStreamAt=0, earlyProbes=0, probeAt=0;
+  let roadStream=null, retryStreamAt=0, earlyProbes=0, probeAt=0, awaitingCamera=false;
   function stopStream(){
     const stream=roadStream;
     roadStream=null;
@@ -541,6 +573,8 @@
   }
   function startStream(){
     const stream=roadStream={};
+    const cold=awaitingCamera&&road.hidden;
+    awaitingCamera=false;
     const current=()=>roadStream===stream&&roadEnabled&&!document.hidden;
     function fallback(){
       if(!current())return;
@@ -550,7 +584,7 @@
       // early attempts only during gaps in HTTP playback.
       // A cold start or exhausted budget keeps the normal five-second backoff.
       const now=performance.now();
-      retryStreamAt=now+5000;
+      retryStreamAt=(stream.live?now:(stream.httpStarted??now))+5000;
       if(stream.live)earlyProbes=2;
       probeAt=now+(earlyProbes===2?280:450);
       readRoad();
@@ -559,12 +593,32 @@
       clearTimeout(stream.timer);
       stream.timer=setTimeout(fallback,ms);
     }
-    watch(250);
+    // The stream can be requested before either camera starts. Still
+    // start the HTTP fallback at 250 ms. Keep this first socket available
+    // only until a JPEG arrives or the bounded startup interval ends.
+    if(cold){
+      stream.timer=setTimeout(()=>{
+        if(!current())return;
+        stream.httpStarted=performance.now();
+        stream.starting=true;
+        watch(3250);
+        readRoad();
+      },250);
+    }else watch(250);
     stream.stop=window.SidevisionStream.connect('road',{
       isCurrent:current,fallback,
       receive(data,arrived,replacing){
         const f=data.frame, last=stream.latest;
-        if(f.road_video)stream.latest=f;
+        if(f.road_video){
+          if(cold&&!stream.latest){
+            stream.starting=false;
+            // Cancel only an unanswered request. A decoded HTTP picture
+            // may still be waiting for marks for the very same exposure.
+            stream.pendingHTTP?.abort();
+            watch(250);
+          }
+          stream.latest=f;
+        }
         else if(f.marks_only&&last?.session===f.session&&last.source_frame_id===f.source_frame_id&&
                 last.road_video.capture_ns===f.capture_ns){
           // A result received during decode can go into the first paint.
@@ -584,13 +638,14 @@
   }
   let roadFetch=null, roadCursor='', roadEnabled=false, roadFailures=0;
   async function readRoad(){
-    if(!roadEnabled||document.hidden||roadFetch||roadStream||!road)return;
+    if(!roadEnabled||document.hidden||roadFetch||(roadStream&&!roadStream.starting)||!road)return;
     const now=performance.now();
-    if(window.SidevisionStream?.connect&&(now>=retryStreamAt||(earlyProbes&&now>=probeAt))){
+    if(!roadStream&&window.SidevisionStream?.connect&&(now>=retryStreamAt||(earlyProbes&&now>=probeAt))){
       earlyProbes=now>=retryStreamAt?0:earlyProbes-1;
       startStream();return;
     }
-    const controller=roadFetch=new AbortController();
+    const controller=roadFetch=new AbortController(), startup=roadStream;
+    if(startup)startup.pendingHTTP=controller;
     // A healthy long poll lasts at most 250 ms on the server. Give a
     // stalled live request one prompt retry, then back off during outages.
     const live=!road.hidden&&!roadHeld&&roadFailures===0;
@@ -602,8 +657,11 @@
       if(!reply.ok)throw Error('road');
       if(reply.status===204){roadFailures=0;return}
       const data=await reply.json();
-      if(controller.signal.aborted||!roadEnabled||document.hidden)return;
+      // An HTTP reply issued during startup must not move a connected
+      // reader back to an older cursor or session.
+      if(controller.signal.aborted||!roadEnabled||document.hidden||(roadStream&&!roadStream.starting))return;
       roadFailures=0;
+      if(startup)startup.pendingHTTP=null;
       roadCursor=data.cursor;
       const transfer=Math.max(0,performance.now()-start-data.wait_ms);
       const next=data.frame.road_video;
@@ -612,15 +670,21 @@
       // An isolated HTTP picture cannot guarantee continued playback.
       // Keep the finite retry budget, deferring it while pictures advance.
       if(shown&&advances&&earlyProbes)probeAt=Math.max(probeAt,performance.now()+280);
-    }catch{retry=++roadFailures===1?20:180}
+    }catch{
+      if(!startup||startup.starting)retry=++roadFailures===1?20:180;
+    }
     finally{
       clearTimeout(timer);
+      if(startup)startup.pendingHTTP=null;
       if(roadFetch===controller)roadFetch=null;
       if(roadEnabled&&!document.hidden)setTimeout(readRoad,retry);
     }
   }
   document.addEventListener('visibilitychange',()=>{
-    if(document.hidden){earlyProbes=0;stopStream();roadFetch?.abort();roadCursor='';clearRoad()}
+    if(document.hidden){
+      if(pendingWide)releaseWide(pendingWide,true);
+      earlyProbes=0;stopStream();roadFetch?.abort();roadCursor='';clearRoad();
+    }
     else readRoad();
   });
   let restore, booking, saving=false, armedAt=0, feedback='';
@@ -917,6 +981,8 @@
     const retry=value.road_retry===true&&value.comma_connected===false&&value.road_stream===false&&
       roadStream?.live===true&&!roadStream.retrying&&!document.hidden&&!road.hidden&&!roadHeld;
     if(roadStream)roadStream.retrying=retry;
+    if(!roadEnabled)awaitingCamera=value.road_stream===true&&value.comma_connected===true&&
+      value.road_connected===false&&value.video_connected===false&&road?.hidden===true;
     roadEnabled=value.road_stream===true||retry;
     if(roadEnabled)readRoad();
     else {earlyProbes=0;discardStaged();stopStream();roadFetch?.abort()}

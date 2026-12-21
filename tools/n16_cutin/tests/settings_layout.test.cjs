@@ -436,3 +436,165 @@ test('display GETs retain their deadlines with and without the WebView timeout h
     }),[true,[4500],true,false]);
     assert.deepEqual(errors,[]);
   });
+
+test('wide streaming pairs a fresh result in one paint, keeps the cursor live and disposes stale images',
+  {skip: !html && 'requires N16_VIEWER_HTML'}, async t => {
+    const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+    t.after(()=>browser.close());
+    const page=await browser.newPage({viewport:{width:1920,height:1080}});
+    const errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.route('**/*',route=>{
+      const url=new URL(route.request().url()).pathname;
+      if(url==='/')return route.fulfill({path:html});
+      if(/^\/n16-cutin\/(status\.(js|css)|vpn\.js)$/.test(url))
+        return route.fulfill({path:path.join(__dirname,'..',path.basename(url))});
+      return route.abort();
+    });
+    await page.addInitScript(()=>{
+      window.fetch=()=>new Promise(()=>{});
+      window.WebSocket=class {close(){} addEventListener(){}};
+    });
+    await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+    await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    await page.goto('http://127.0.0.1:8787/');
+    await page.evaluate(()=>{
+      networkConnected=true;
+      const raw=document.createElement('canvas');
+      raw.width=640;raw.height=400;
+      const jpeg=raw.toDataURL('image/jpeg').split(',')[1];
+      const make=(id,session)=>({source_frame_id:id,index:id,session,width:640,height:400});
+      window.pushImage=(id,age=5,stream=true,session='s')=>draw(
+        {fresh:true,frame:{...make(id,session),jpeg},age_ms:age},generation,performance.now(),()=>window.valid,stream);
+      window.resultFor=(id,session='s')=>drawRecognition({fresh:true,age_ms:8,frame:{
+        ...make(id,session),detections:[{box:[id+60,80,id+95,125],confidence:.91,label:'car'}]
+      }},generation,performance.now());
+      window.valid=true;
+      window.pictures=window.closedImages=0;
+      const decode=decodeVideo;
+      decodeVideo=async f=>{
+        const img=await decode(f);
+        img.close=()=>closedImages++;
+        return img;
+      };
+      const drawImage=ctx.drawImage.bind(ctx);
+      ctx.drawImage=(...args)=>{pictures++;drawImage(...args)};
+      const paint=window.n16PaintCutinBox;
+      window.n16PaintCutinBox=(context,d,w)=>{
+        if(context===boxes)window.boxId=d.box[0]-60;
+        return paint(context,d,w);
+      };
+    });
+    const state=()=>page.evaluate(()=>[pictures,closedImages,lastFrameKey,window.boxId]);
+    await page.evaluate(async()=>{await pushImage(1);await resultFor(1)});
+    assert.deepEqual(await state(),[1,1,'s:1',1]);
+    await page.clock.runFor(50);
+    const exposure=await page.evaluate(async()=>{await pushImage(2);return performance.now()-5});
+    assert.deepEqual(await state(),[1,1,'s:1',1]);
+    await page.clock.runFor(9);
+    await page.evaluate(()=>resultFor(2));
+    assert.deepEqual(await state(),[2,2,'s:2',2]);
+    assert.equal(await page.evaluate(()=>lastImageAt),exposure);
+    await page.clock.runFor(41);
+    await page.evaluate(()=>pushImage(3));
+    await page.clock.runFor(15);
+    assert.deepEqual(await state(),[2,2,'s:2',2]);
+    await page.clock.runFor(1);
+    assert.deepEqual(await state(),[3,3,'s:3',2]);
+    await page.clock.runFor(34);
+    await page.evaluate(()=>pushImage(4));
+    assert.deepEqual(await state(),[4,4,'s:4',2]);
+    await page.evaluate(()=>resultFor(4));
+    await page.clock.runFor(50);
+    await page.evaluate(()=>pushImage(5,27));
+    await page.clock.runFor(4);
+    assert.deepEqual(await state(),[4,4,'s:4',4]);
+    await page.clock.runFor(1);
+    assert.deepEqual(await state(),[5,5,'s:5',4]);
+    await page.evaluate(()=>resultFor(5));
+    await page.clock.runFor(45);
+    await page.evaluate(async()=>{await pushImage(6);valid=false});
+    await page.clock.runFor(16);
+    assert.deepEqual(await state(),[5,6,'s:5',5]);
+    await page.evaluate(async()=>{valid=true;await pushImage(6,0,false)});
+    assert.deepEqual(await state(),[6,7,'s:6',5]);
+    await page.evaluate(()=>resultFor(6));
+    await page.clock.runFor(40);
+    await page.evaluate(async()=>{await pushImage(7);await pushImage(1,0,true,'next')});
+    await page.clock.runFor(30);
+    assert.deepEqual((await state()).slice(0,3),[7,9,'next:1']);
+    assert.equal(await page.evaluate(()=>overlay.style.opacity),'0');
+    await page.evaluate(()=>resultFor(1,'next'));
+    await page.clock.runFor(20);
+    await page.evaluate(()=>{canvas.width+=1;return pushImage(2,0,true,'next')});
+    assert.deepEqual((await state()).slice(0,3),[8,10,'next:2']);
+    assert.deepEqual(errors,[]);
+  });
+
+test('retiring a wide HTTP reader cancels late JPEG, boxes and error responses independently',
+  {timeout: 15000, skip: !html && 'requires N16_VIEWER_HTML'}, async t => {
+    const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+    t.after(()=>browser.close());
+    const page=await browser.newPage({viewport:{width:1920,height:1080}});
+    const errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.route('**/*',route=>{
+      const url=new URL(route.request().url()).pathname;
+      if(url==='/')return route.fulfill({path:html});
+      if(/^\/n16-cutin\/(status\.(js|css)|vpn\.js)$/.test(url))
+        return route.fulfill({path:path.join(__dirname,'..',path.basename(url))});
+      return route.abort();
+    });
+    await page.addInitScript(()=>{
+      window.fetch=()=>new Promise(()=>{});
+      window.WebSocket=class {close(){} addEventListener(){}};
+    });
+    await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+    await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    await page.goto('http://127.0.0.1:8787/');
+    const checked=await page.evaluate(async()=>{
+      const picture=document.createElement('canvas');
+      picture.width=640;picture.height=400;
+      const jpeg=picture.toDataURL('image/jpeg').split(',')[1];
+      const result=n=>({fresh:true,sampled_ms:performance.now(),age_ms:1,
+        frame:{session:'test',source_frame_id:n,index:n,width:640,height:400,jpeg,detections:[]}});
+      const send=async n=>{
+        await draw(result(n),generation,performance.now());
+        await drawRecognition(result(n),generation,performance.now());
+      };
+      await send(1);
+      const before=window.fetch;
+      let started,slow,expired=false,decoding,answer,calls=0,closed=0;
+      const entered=new Promise(resolve=>started=resolve),pending=new Promise(resolve=>slow=resolve);
+      const decode=decodeVideo;
+      decodeVideo=async frame=>{
+        if(frame.index!==2)return decode(frame);
+        started();
+        await pending;
+        // Any attempt to draw this object would throw.
+        return {close(){closed++}};
+      };
+      const waiting=new Promise(resolve=>decoding=resolve),late=new Promise(resolve=>answer=resolve);
+      window.fetch=async url=>{
+        if(!url.startsWith('/api/frame?'))return before(url);
+        if(++calls>2)throw Error('unexpected polling');
+        if(url.includes('mode=video'))return {ok:true,json:async()=>result(2)};
+        decoding();
+        return {ok:true,json:async()=>late};
+      };
+      const video=poll(generation,()=>!expired),marks=pollRecognition(generation,()=>!expired);
+      await Promise.all([entered,waiting]);
+      expired=true;
+      await send(3);
+      slow();answer(result(2));
+      await Promise.all([video,marks]);
+      let cancel=false;
+      networkConnected=true;
+      window.fetch=async ()=>{cancel=true;throw Error('obsolete HTTP error')};
+      await poll(generation,()=>!cancel);
+      window.fetch=before;
+      return [lastFrameKey,recognitionKey,closed,calls,networkConnected];
+    });
+    assert.deepEqual(checked,['test:3','test:3',1,2,true]);
+    assert.deepEqual(errors,[]);
+  });

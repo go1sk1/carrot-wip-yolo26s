@@ -324,9 +324,114 @@ const UI_VERSION=""", 1)
                    "{headers:{'X-Viewer-Display':'1'},cache:'no-store',signal:n16ReadTimeout(", 1))
 
 
+def wide_recovery_markup(markup):
+  """Let either wide channel recover independently from HTTP fallback."""
+  changes = (
+    (' root.SidevisionStream={unpack,connect,transferClock};', """ // After a broken wide socket, continue polling while probing that channel
+ // only. Opening a socket or receiving a heartbeat does not prove delivery.
+ function resume(mode,{last,recent,fallback,isCurrent,receive,frame}){
+  let poller=null,stopped=false,timer,close,delay=500;
+  const active=()=>!stopped&&isCurrent();
+  function retry(){
+   if(!active())return;
+   if(!poller){
+    const reader=poller={};
+    fallback(()=>active()&&reader===poller);
+   }
+   if(typeof root.WebSocket!=='function')return;
+   timer=setTimeout(open,delay);
+   delay=Math.min(8000,delay*2);
+  }
+  function open(){
+   if(!active())return;
+   if(poller&&root.document?.hidden){timer=setTimeout(open,1000);return}
+   let first=null;
+   close=connect(mode,{isCurrent:active,fallback:retry,
+    receive(data,arrived,replaced){
+     if(poller){
+      const f=data.frame,key=last(),prefix=f.session+':';
+      if(data.age_ms>=240||!Number.isSafeInteger(f.source_frame_id)||f.source_frame_id<0||
+         !f.session||(mode==='video'&&!f.jpeg_blob&&!f.jpeg))return;
+      // A response from a previous run can survive a session change.
+      // Prefer a recent HTTP result until both sources agree again.
+      if(key&&!key.startsWith(prefix)&&recent(arrived))return;
+      // The same frame can arrive via HTTP first. Never rewind, even
+      // when the request is still decoding as the new socket takes over.
+      if(key&&key.startsWith(prefix)){
+       const id=Number(key.slice(prefix.length).replace(/^video-/,''));
+       if(Number.isSafeInteger(id)&&id>f.source_frame_id)return;
+      }
+      poller=null;
+     }
+     if(first===null)first=arrived;
+     if(arrived-first>=2000)delay=500;
+     receive?.(data,arrived,replaced);
+    },
+    frame:(value,arrived,live)=>{if(!poller)return frame(value,arrived,live)}
+   });
+  }
+  open();
+  return ()=>{stopped=true;clearTimeout(timer);close?.()};
+ }
+ root.SidevisionStream={unpack,connect,transferClock,resume};"""),
+    ("stopVideo=SidevisionStream.connect('video',", "stopVideo=SidevisionStream.resume('video',"),
+    ("stopRecognition=SidevisionStream.connect('overlays',", "stopRecognition=SidevisionStream.resume('overlays',"),
+    ('fallback:()=>poll(mine)',
+     'last:()=>lastFrameKey,recent:t=>lastImageAt!==null&&t-lastImageAt<240,fallback:active=>poll(mine,active)'),
+    ('fallback:()=>pollRecognition(mine)',
+     'last:()=>recognitionKey,recent:t=>overlayRecord&&t-overlayRecord.arrived+overlayRecord.age<240,'
+     'fallback:active=>pollRecognition(mine,active)'),
+    ('async function poll(mine){', 'async function poll(mine,active=()=>true){'),
+    ('async function pollRecognition(mine){', 'async function pollRecognition(mine,active=()=>true){'),
+    ('await draw(data,mine,arrived);', 'await draw(data,mine,arrived,active);'),
+    ('await drawRecognition(data,mine,arrived);', 'await drawRecognition(data,mine,arrived,active);'),
+    ('if(mine===generation){networkConnected=false;', 'if(mine===generation&&active()){networkConnected=false;'),
+  )
+  loops = (
+    ('if(retry)await new Promise(resolve=>setTimeout(resolve,250));',
+     'if(retry&&active())await new Promise(resolve=>setTimeout(resolve,250));'),
+    ('while(mine===generation){', 'while(mine===generation&&active()){'),
+    ('arrived=performance.now();if(mine!==generation)return;', 'arrived=performance.now();if(mine!==generation||!active())return;'),
+  )
+  if any(markup.count(key) != 1 for key, _ in changes) or any(markup.count(key) != 2 for key, _ in loops):
+    return markup
+  for old, new in changes + loops:
+    markup = markup.replace(old, new)
+  return markup
+
+
+def wide_presentation_markup(markup):
+  """Offer decoded streaming pictures to the display without delaying receipt."""
+  call = 'await draw(data,mine,arrived,current)'
+  signature = 'async function draw(data,mine,arrived,current=()=>true){'
+  begin = ' if(mine!==generation||!current()){image.close?.();return}'
+  end = ' if(resume||(recognitionUntil&&now>=recognitionUntil))renderContinuity();'
+  if any(markup.count(tag) != 1 for tag in (call, signature, begin, end)):
+    return markup
+  if not markup.index(signature) < markup.index(begin) < markup.index(end):
+    return markup
+  markup = (markup.replace(call, 'await draw(data,mine,arrived,current,true)', 1)
+            .replace(signature, 'async function draw(data,mine,arrived,current=()=>true,streaming=false){', 1))
+  before, body = markup.split(begin)
+  draw, after = body.split(end)
+  draw = (draw.replace('renderCost(now-start);', 'renderCost(decoded-start+now-paintAt);', 1)
+          .replace('Math.round(now-decoded)', 'Math.round(now-paintAt)', 1))
+  # A polling reader needs lastFrameKey before its next GET. Keep that
+  # path synchronous, including when the WebSocket just closed.
+  return (before + begin + """
+ const present=()=>{
+ const paintAt=performance.now();
+""" + begin + draw + end + """
+ };
+ const live=streaming&&hasImage&&canvas.width===width&&canvas.height===height&&
+   $('holdNotice').hidden&&!f.road_video;
+ const age=live?data.age_ms+decoded-arrived:Infinity;
+ if(!window.n16Wide?.stage?.(f,age,present,()=>image.close?.()))present();""" + after)
+
+
 def display_markup(markup):
   """Match results to completed image decodes without queuing video or delaying notices."""
-  return (read_deadlines(markup)
+  return (read_deadlines(wide_recovery_markup(wide_presentation_markup(markup)))
           .replace('function unpack(buffer){', 'function unpack(buffer,mode){', 1)
           .replace('const value=unpack(event.data);', 'const value=unpack(event.data,mode);', 1)
           .replace('if(jpeg.byteLength)value.frame.jpeg_blob=',
