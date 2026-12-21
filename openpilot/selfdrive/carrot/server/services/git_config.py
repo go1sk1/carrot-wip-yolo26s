@@ -169,8 +169,8 @@ def fetch_all_commands(repo_dir: str, command: list[str]) -> Iterator[list[str]]
   Only the upstreams of all local branches are fetched, without depth so each
   stays connected to its branch (`merge --ff-only` keeps working, also after
   switching away and back); with --prune, `git remote prune` then drops stale
-  remote-tracking refs without a download. Listing uses shallow_remote_refs and
-  a checkout fetches its one branch with fetch_branch_commands. A generator so
+  remote-tracking refs without a download. The branch picker separately lists
+  advertised refs and requests a targeted switch. A generator so
   callers run the git queries off the event loop and stop at the first failure.
   Raises GitConfigError when Git cannot be queried.
   """
@@ -210,10 +210,9 @@ def shallow_remote_refs(repo_dir: str) -> tuple[int, str] | None:
 
 
 def fetch_branch_commands(repo_dir: str, remote: str, name: str, *, refresh: bool = False) -> Iterator[list[str]]:
-  """Shallow clone: yield the fetch `git switch -c <name> --track <remote>/<name>` needs, since fetch_all_commands
-  no longer brings foreign branches. Nothing on a full clone, when a local <name> exists (switch uses it; refresh=True,
-  for the repo reset that forces <remote>/<name>, fetches anyway), when
-  <remote>/<name> is already current or when the remote lacks the branch. Raises GitConfigError when Git cannot be queried.
+  """Fetch a missing remote tip on shallow devices. A reset also refreshes existing local branches.
+
+  Refuse deleted remote branches even if a stale remote-tracking ref is present.
   """
   if not _is_shallow(repo_dir):
     return
@@ -223,12 +222,54 @@ def fetch_branch_commands(repo_dir: str, remote: str, name: str, *, refresh: boo
   if local in refs and not refresh:
     return
   sha = _remote_heads(repo_dir, remote, local).get(name)
-  if not sha or refs.get(tracking) == sha:
+  if not sha:
+    raise GitConfigError(f"Branch {remote}/{name} is no longer available.")
+  if refs.get(tracking) == sha:
     return
   # A depth-1 fetch marks its tip shallow even when the commit is already complete here, cutting that history.
   present = not _git(repo_dir, "cat-file", "--batch-check", stdin=f"{sha}\n").endswith(" missing")
   # shortcut: a depth-1 tip that a tracked branch later fast-forwards onto stays shallow and blocks --ff-only until a repo reset; upgrade if seen.
   yield ["git", "fetch", *([] if present else ["--depth=1"]), remote, f"+{local}:{tracking}"]
+
+
+def switch_branch_commands(repo_dir: str, remote: str | None, name: str, *, guess_origin: bool = False) -> Iterator[list[str]]:
+  """Switch the chosen branch without downloading the other branches or overwriting a local branch."""
+  if not name or name.startswith("-") or name == "HEAD" or (remote and remote.startswith("-")):
+    raise GitConfigError("Invalid branch or remote name.")
+  local = f"refs/heads/{name}"
+  _git(repo_dir, "check-ref-format", local)
+  fmt = "--format=%(refname)%09%(upstream:remotename)%09%(upstream:remoteref)"
+  for line in _git(repo_dir, "for-each-ref", fmt, local).splitlines():
+    ref, _, upstream = line.partition("\t")
+    if ref != local:
+      continue
+    if remote and not guess_origin:
+      tracked, _, source = upstream.partition("\t")
+      same_repo = tracked == remote
+      if not same_repo and tracked and tracked != ".":
+        same_repo = _git(repo_dir, "remote", "get-url", tracked) == _git(repo_dir, "remote", "get-url", remote)
+      if not same_repo or source != local:
+        raise GitConfigError(f"Local branch {name} has a different upstream. Select it under local to keep its history.")
+    yield ["git", "switch", "--no-guess", "--", name]
+    return
+  if not remote:
+    raise GitConfigError(f"Local branch {name} is no longer available.")
+
+  tracking = f"refs/remotes/{remote}/{name}"
+  if _is_shallow(repo_dir):
+    # Preserve tracked history before a depth-1 fetch of a potentially shared tip.
+    yield from fetch_all_commands(repo_dir, ["git", "fetch", "--no-tags", "--no-recurse-submodules", remote])
+    yield from fetch_branch_commands(repo_dir, remote, name)
+  else:
+    # Keep complete history on full installations. Never fetch unrelated model branches.
+    yield ["git", "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, f"+{local}:{tracking}"]
+
+  # A single-branch clone can fetch a ref explicitly but cannot track it until
+  # that branch has a mapping. Keep the existing mappings and add only this one.
+  specs = _git(repo_dir, "config", "--get-all", f"remote.{remote}.fetch").splitlines()
+  if not any("*" in spec or spec.removeprefix("+") == f"{local}:{tracking}" for spec in specs):
+    yield ["git", "remote", "set-branches", "--add", remote, name]
+  yield ["git", "switch", "-c", name, "--track", tracking]
 
 
 def main() -> int:

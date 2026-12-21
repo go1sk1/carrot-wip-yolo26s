@@ -705,3 +705,160 @@ def test_web_repo_reset_on_shallow_clone_lists_server_branches_and_uses_current_
     result = dispatch(dispatcher, api, "git_reset_repo_checkout", branch=branch)
     assert result["ok"], result
     assert git(device, "rev-parse", "HEAD") == git(seed, "rev-parse", branch)
+
+
+def full_picker_layout(device):
+  # A normal installation tracks origin. A second remote has many heads, none fetched.
+  seed, origin = device.parent / "seed", device.parent / "origin.git"
+  git(device, "fetch", "--unshallow", "origin")
+  git(device, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+  assert git(device, "rev-parse", "--is-shallow-repository") == "false"
+  git(seed, "switch", "-qc", "test/selected")
+  (seed / "selected.txt").write_text("requested\n")
+  git(seed, "add", "selected.txt")
+  git(seed, "commit", "-qm", "selected remote")
+  git(seed, "push", "-q", str(origin), "test/selected")
+
+  foreign = device.parent / "foreign.git"
+  git(seed, "switch", "-qc", "unused", "carrot-wip")
+  (seed / "other.txt").write_text("unrelated\n")
+  git(seed, "add", "other.txt")
+  git(seed, "commit", "-qm", "not needed")
+  git(device.parent, "clone", "-q", "--bare", str(seed), str(foreign))
+  git(device, "remote", "add", "carrot-original", foreign.as_uri())
+  git(device, "remote", "add", "alias", origin.as_uri())
+  return seed, foreign
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+def test_picker_lists_full_repo_without_downloading_or_pruning(web_dispatcher, api):
+  dispatcher, device, commands = web_dispatcher
+  seed, _ = full_picker_layout(device)
+  git(device, "update-ref", "refs/remotes/origin/obsolete", "HEAD")
+  snapshot = git(device, "show-ref")
+  fetch_head = (device / ".git/FETCH_HEAD").read_bytes()
+  result = dispatch(dispatcher, api, "git_branch_list")
+  assert result["ok"], result
+  assert not any(cmd[:2] == ["git", "fetch"] for cmd in commands)
+  assert set(result["branches"]) == {
+    "carrot-wip", "origin/carrot-wip", "origin/test/selected", "alias/carrot-wip", "alias/test/selected",
+    "carrot-original/carrot-wip", "carrot-original/test/selected", "carrot-original/unused",
+  }
+  assert result["current_branch"] == "carrot-wip"
+  assert result["summary_vars"]["count"] == len(result["branch_items"]) == 8
+  assert result["remote_urls"]["origin"] == result["remote_urls"]["alias"]
+  assert missing_objects(device, seed, "test/selected", "unused")
+  assert (device / ".git/FETCH_HEAD").read_bytes() == fetch_head
+  assert git(device, "show-ref") == snapshot
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_picker_switch_full_repo_fetches_only_selected_ref(web_dispatcher, api, legacy):
+  dispatcher, device, commands = web_dispatcher
+  seed, _ = full_picker_layout(device)
+  payload = {} if legacy else {"kind": "remote", "remote": "origin", "name": "test/selected"}
+  result = dispatch(dispatcher, api, "git_checkout", branch="origin/test/selected", **payload)
+  assert result["ok"], result
+  fetches = [cmd for cmd in commands if cmd[:2] == ["git", "fetch"]]
+  assert len(fetches) == 1 and "origin" in fetches[0] and "--all" not in fetches[0]
+  assert "+refs/heads/test/selected:refs/remotes/origin/test/selected" in fetches[0]
+  assert missing_objects(device, seed, "unused")
+  assert git(device, "rev-parse", "--is-shallow-repository") == "false"
+  assert git(device, "rev-parse", "--abbrev-ref", "@{upstream}") == "origin/test/selected"
+  assert git(device, "rev-parse", "HEAD") == git(seed, "rev-parse", "test/selected")
+  commands.clear()
+  result = dispatch(dispatcher, api, "git_checkout", branch="carrot-wip", kind="local", name="carrot-wip")
+  assert result["ok"] and git(device, "branch", "--show-current") == "carrot-wip"
+  assert not any(cmd[:2] in (["git", "fetch"], ["git", "ls-remote"]) for cmd in commands)
+  assert dispatch(dispatcher, api, "git_pull")["ok"]
+  assert git(device, "rev-parse", "HEAD") == git(seed, "rev-parse", "carrot-wip")
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+def test_picker_offline_remote_does_not_block_other_branches(web_dispatcher, api):
+  dispatcher, device, _ = web_dispatcher
+  seed, _ = full_picker_layout(device)
+  git(device, "remote", "set-url", "carrot-original", (device.parent / "unavailable.git").as_uri())
+  result = dispatch(dispatcher, api, "git_branch_list")
+  assert result["ok"] and "origin/test/selected" in result["branches"]
+  assert result["unavailable_remotes"] == ["carrot-original"]
+  assert not any(b.startswith("carrot-original/") for b in result["branches"])
+  assert missing_objects(device, seed, "test/selected", "unused")
+  assert dispatch(dispatcher, api, "git_checkout", branch="origin/test/selected")["ok"]
+  assert git(device, "rev-parse", "HEAD") == git(seed, "rev-parse", "test/selected")
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+def test_picker_does_not_switch_to_removed_cached_remote_branch(web_dispatcher, api):
+  dispatcher, device, _ = web_dispatcher
+  full_picker_layout(device)
+  git(device, "update-ref", "refs/remotes/origin/removed", "HEAD")
+  result = dispatch(dispatcher, api, "git_checkout", branch="origin/removed", kind="remote", remote="origin", name="removed")
+  assert not result["ok"]
+  assert git(device, "branch", "--show-current") == "carrot-wip"
+  assert not has_ref(device, "refs/heads/removed")
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+def test_picker_timed_out_remote_and_uncommitted_files(web_dispatcher, api, monkeypatch):
+  dispatcher, device, commands = web_dispatcher
+  seed, _ = full_picker_layout(device)
+  call = dispatcher.jobs.capture_exec
+
+  async def timeout_one(cmd, **kwargs):
+    if cmd[:2] == ["git", "ls-remote"] and cmd[-1] == "carrot-original":
+      raise TimeoutError
+    return await call(cmd, **kwargs)
+
+  monkeypatch.setattr(dispatcher.jobs, "capture_exec", timeout_one)
+  listed = dispatch(dispatcher, api, "git_branch_list")
+  assert listed["ok"] and listed["unavailable_remotes"] == ["carrot-original"]
+  assert "origin/test/selected" in listed["branches"]
+  before = git(device, "rev-parse", "HEAD")
+  (device / "version.txt").write_text("user work\n")
+  result = dispatch(dispatcher, api, "git_checkout", branch="origin/test/selected")
+  assert not result["ok"] and git(device, "rev-parse", "HEAD") == before
+  assert (device / "version.txt").read_text() == "user work\n"
+  assert missing_objects(device, seed, "unused")
+  assert not any(cmd[:2] in (["git", "reset"], ["git", "clean"]) for cmd in commands)
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+def test_picker_same_name_on_different_remotes_preserves_local_history(web_dispatcher, api):
+  dispatcher, device, _ = web_dispatcher
+  seed, _ = full_picker_layout(device)
+  assert dispatch(dispatcher, api, "git_checkout", branch="origin/test/selected")["ok"]
+  assert dispatch(dispatcher, api, "git_checkout", branch="carrot-wip", kind="local")["ok"]
+  requested = {"branch": "carrot-original/test/selected", "kind": "remote", "name": "test/selected", "remote": "carrot-original"}
+  result = dispatch(dispatcher, api, "git_checkout", **requested)
+  assert not result["ok"]
+  assert git(device, "branch", "--show-current") == "carrot-wip"
+  assert git(device, "rev-parse", "test/selected") == git(seed, "rev-parse", "test/selected")
+  assert git(device, "config", "branch.test/selected.remote") == "origin"
+  assert dispatch(dispatcher, api, "git_checkout", branch="alias/test/selected")["ok"]
+  assert git(device, "rev-parse", "--abbrev-ref", "@{upstream}") == "origin/test/selected"
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+def test_picker_narrow_clone_tracks_selected_branch(web_dispatcher, api):
+  dispatcher, device, _ = web_dispatcher
+  seed = device.parent / "seed"
+  git(seed, "branch", "other/model")
+  git(seed, "push", "-q", str(device.parent / "origin.git"), "other/model")
+  result = dispatch(dispatcher, api, "git_checkout", branch="origin/other/model")
+  assert result["ok"], result
+  assert git(device, "rev-parse", "--abbrev-ref", "@{upstream}") == "origin/other/model"
+  assert git(device, "rev-parse", "HEAD") == git(seed, "rev-parse", "other/model")
+  assert git(device, "rev-parse", "--abbrev-ref", "carrot-wip@{upstream}") == "origin/carrot-wip"
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+def test_picker_rejects_invalid_or_disappeared_selection_without_a_switch(web_dispatcher, api):
+  dispatcher, device, commands = web_dispatcher
+  before = git(device, "rev-parse", "HEAD")
+  for name in ("--discard-changes", "abc..bad", "abc:bad", "bad branch", "HEAD"):
+    assert not dispatch(dispatcher, api, "git_checkout", branch=f"origin/{name}", name=name, kind="remote", remote="origin")["ok"]
+  git(device, "update-ref", "refs/remotes/origin/gone", "HEAD")
+  assert not dispatch(dispatcher, api, "git_checkout", branch="origin/gone")["ok"]
+  assert not any(cmd[:2] == ["git", "switch"] for cmd in commands)
+  assert git(device, "rev-parse", "HEAD") == before
