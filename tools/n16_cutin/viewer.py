@@ -1,4 +1,4 @@
-"""Serve the preserved 0.1.19 viewer with matched new camera/results and live telemetry."""
+"""Serve paired camera feeds and telemetry using the installed Jetson viewer assets."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import importlib
 import json
 import logging
 import os
+import secrets
 import shutil
 from pathlib import Path
 import sys
@@ -86,6 +87,63 @@ def configure_models(bridge):
   bridge.CHOICES = tuple(key for key in bridge.CHOICES if key not in (bridge.SPRINGBOK, SPRINGBOCK)) + (SPRINGBOCK,)
 
 
+NOO_V8 = 'springbock-noo-v8'
+
+
+def noo_status(bridge):
+  # The preserved catalog cannot select NOO. Query only the fixed private
+  # status endpoint and return a display record, never a usable revision.
+  from .bootstrap import verified_boot
+  from .observe import BOOT_READY, JETLINK, NOO_V8_HOST
+  from .wire import PARALLAX
+  if not verified_boot(JETLINK, BOOT_READY, (NOO_V8_HOST,)):
+    return None
+  try:
+    loaded = json.loads((JETLINK / 'cache/last-loaded.json').read_bytes())
+    if not isinstance(loaded, dict) or loaded.get('sha256') != PARALLAX:
+      return None
+    nonce = secrets.token_hex(16)
+    value = bridge._exchange(bridge.URL + '?nonce=' + nonce)
+  except (OSError, ValueError):
+    return None
+  if (not isinstance(value, dict) or value.get('ok') is not True or value.get('nonce') != nonce
+      or value.get('protocol') != 'sidevision-driving-model-v1' or value.get('mode') != 'jetson-driving-v1'
+      or value.get('effective') != NOO_V8 or value.get('selected') != NOO_V8 or value.get('sha256') != PARALLAX
+      or value.get('effective_noo') is not True or value.get('read_only') is not True
+      or value.get('reboot_required') is not False or value.get('reboot_requested') is not False
+      or type(value.get('local_running')) is not bool):
+    return None
+  link = value.get('jetlink')
+  if (not isinstance(link, dict) or link.get('fresh') is not True or link.get('state') != 'ready'
+      or link.get('severity') == 'error' or type(link.get('active')) is not bool):
+    return None
+  name = 'Springbock NOO v8'
+  return {'ok': True, 'mode': value['mode'], 'local_running': value['local_running'], 'external_active': link['active'],
+          'effective': NOO_V8, 'selected': NOO_V8, 'effective_name': name, 'selected_name': name,
+          'models': [{'id': NOO_V8, 'name': name}], 'selection_revision': None, 'read_only': True,
+          'reboot_supported': False, 'reboot_required': False, 'reboot_requested': False,
+          'reason': '젯슨뷰어에서는 이 모델을 확인만 할 수 있습니다.'}
+
+
+async def model_status(request, response, bridge):
+  # Only recover the archived catalog mismatch. Leave progress, USB
+  # failures, write requests and cross-origin requests untouched.
+  if (request.method != 'GET' or request.query or response.status != 503
+      or request.headers.get('Sec-Fetch-Site') == 'cross-site'
+      or request.headers.get('Origin') not in (None, 'http://' + request.host)):
+    return response
+  try:
+    if json.loads(response.body) != {'ok': False, 'error': '콤마 분산 처리 버전을 확인하세요.'}:
+      return response
+    value = await asyncio.wait_for(asyncio.to_thread(noo_status, bridge), 1.1)
+  except (TypeError, ValueError, asyncio.TimeoutError):  # noqa: UP041  Jetson Python 3.10.
+    return response
+  if value is None:
+    return response
+  from aiohttp import web
+  return web.json_response(value, headers={'Cache-Control': 'no-store'})
+
+
 def adapt_selection(value):
   # Keep the current and pending choices visible even during recovery.
   if 'models' in value and SPRINGBOCK not in (value.get('selected'), value.get('effective')) and not springbok_prepared():
@@ -109,7 +167,8 @@ def model_markup(markup):
     .replace('modelApply.hidden=!pending||', 'modelApply.hidden=!pending||!d.reboot_supported||')
     .replace('renderModelPicker(d);\n  const local=',
              'renderModelPicker(d);\n  if(d.n16_cutin && window.n16RenderModel)return window.n16RenderModel(d.n16_cutin);\n  const local=', 1)
-    .replace("const rule=installing?", """const rule=['springbock','scarab','comma-internal'].includes(modelSelect.value)?
+    .replace("const rule=installing?", """const rule=d?.read_only&&d.effective==='springbock-noo-v8'?'모델 선택은 콤마의 당근웹에서 변경하세요.':
+  ['springbock','scarab','comma-internal'].includes(modelSelect.value)?
   'YOLO26s로 끼어들기를 감지합니다. 내비 경로 입력은 지원하지 않습니다. 정차·주행보조 해제 후 저장하고 시동을 끈 상태에서 두 기기를 재부팅하세요.':
   pending&&['springbock','scarab','comma-internal'].includes(d.effective)&&saved?'시동을 끈 상태에서 콤마와 젯슨을 재부팅하세요.':
   installing?""")
@@ -248,9 +307,47 @@ def stream_clock_markup(markup):
     }""", 1))
 
 
+def read_deadlines(markup):
+  """Keep display GETs bounded on WebViews without the static timeout helper."""
+  # Resolve the native function on every call. The Android compatibility mode
+  # can install and remove its own shim while the page is still open.
+  return (markup
+          .replace('const UI_VERSION=', """function n16ReadTimeout(ms){
+ if(typeof AbortSignal.timeout==='function')return AbortSignal.timeout(ms);
+ const c=new AbortController();
+ setTimeout(()=>c.abort(),ms);
+ return c.signal;
+}
+const UI_VERSION=""", 1)
+          .replace(",{cache:'no-store',signal:AbortSignal.timeout(", ",{cache:'no-store',signal:n16ReadTimeout(")
+          .replace("{headers:{'X-Viewer-Display':'1'},cache:'no-store',signal:AbortSignal.timeout(",
+                   "{headers:{'X-Viewer-Display':'1'},cache:'no-store',signal:n16ReadTimeout(", 1))
+
+
+def display_markup(markup):
+  """Match results to completed image decodes without queuing video or delaying notices."""
+  return (read_deadlines(markup)
+          .replace('function unpack(buffer){', 'function unpack(buffer,mode){', 1)
+          .replace('const value=unpack(event.data);', 'const value=unpack(event.data,mode);', 1)
+          .replace('if(jpeg.byteLength)value.frame.jpeg_blob=',
+                   'if(jpeg.byteLength&&!root.n16InlineJPEG?.(mode,value.frame,jpeg))value.frame.jpeg_blob=', 1)
+          .replace('overlayRecord=null;overlayImages={};', 'overlayRecord=null;overlayImages={};window.n16Wide?.clear();', 1)
+          .replace('overlayRecord={frame:f,arrived,age};',
+                   'overlayRecord={frame:f,arrived,age};window.n16Wide?.result(overlayRecord);', 1)
+          .replace('window.n16RepaintRoad?.();', '', 1)
+          .replace('function paintOverlays(){',
+                   'function paintOverlays(repaintRoad=true){if(repaintRoad)window.n16RepaintRoad?.();', 1)
+          .replace('const f=overlayRecord.frame,w=canvas.width,h=canvas.height;',
+                   'const shown=window.n16Wide?window.n16Wide.select(overlayRecord,()=>paintOverlays(false)):overlayRecord;'
+                   'if(!shown){overlay.style.opacity="0";return}const f=shown.frame,w=canvas.width,h=canvas.height;', 1)
+          .replace('overlayRecord.age+performance.now()-overlayRecord.arrived<240',
+                   'shown.age+performance.now()-shown.arrived<240', 1)
+          .replace('if(resized)paintOverlays();', 'if(window.n16Wide?.image(f)||resized)paintOverlays(false);', 1))
+
+
 def split_markup(markup):
   """Keep the two video surfaces independent, including the HTTP fallback."""
-  return (stream_clock_markup(markup)
+  return display_markup(stream_clock_markup(markup)
           .replace("new URL('/api/preview-stream?mode='+mode+",
                    "new URL((mode==='road'?'/n16-road/api/preview-stream?mode=video':'/api/preview-stream?mode='+mode)+", 1)
           .replace('id="objectTitle" class="paneTitle">객체인식', 'id="objectTitle" class="paneTitle">광각 · 측면 끼어들기')
@@ -1109,7 +1206,8 @@ def application():
   sys.path.insert(0, str(source))
   sys.modules['tools'].__path__.append(str(source / 'tools'))
   legacy = importlib.import_module('tools.sidevision.wifi_view')
-  configure_models(importlib.import_module('tools.sidevision.model_switch'))
+  model_bridge = importlib.import_module('tools.sidevision.model_switch')
+  configure_models(model_bridge)
   from aiohttp import web
 
   preview = AdaptedPreview(legacy.Preview())
@@ -1213,6 +1311,8 @@ def application():
       if isinstance(action, dict) and action.get('action') == 'select' and action.get('model') == SPRINGBOCK and not springbok_prepared():
         return web.json_response({'error': '젯슨에 검증된 Springbok 엔진을 먼저 준비하세요.'}, status=409)
     response = await handler(request)
+    if request.path == '/api/driving-model':
+      response = await model_status(request, response, model_bridge)
     if request.path == '/api/network' and response.status == 200:
       state = json.loads(response.body)
       state['tailscale'] = vpn.describe()[0]

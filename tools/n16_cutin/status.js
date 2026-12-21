@@ -148,6 +148,66 @@
     }
     ctx.restore();
   };
+  // WebView pays for a round trip through blob storage on each of the
+  // two live JPEG streams. Reuse the existing inline image decoder for
+  // small packets only. The wire format, ACKs and expiry clocks are unchanged.
+  window.n16InlineJPEG=(mode,frame,bytes)=>{
+    if(mode!=='video'&&mode!=='road')return false;
+    if(!document.documentElement.classList.contains('carrotNativeApp')||
+       !(bytes instanceof Uint8Array)||!bytes.length||bytes.length>(mode==='road'?20480:32768))return false;
+    const target=mode==='road'?frame.road_video:frame;
+    if(!target||typeof target!=='object'||frame.marks_only)return false;
+    let data='';
+    for(let i=0;i<bytes.length;i+=8192)data+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));
+    target.jpeg=btoa(data);
+    return true;
+  };
+
+  // The recognition socket can run ahead of JPEG decode. Keep only
+  // results, never JPEGs, and leave the latest observation available
+  // immediately to the notice and status logic.
+  let wideImage, wideExpiry;
+  const wideHistory=[];
+  const numbered=f=>Number.isSafeInteger(f?.source_frame_id)&&f.source_frame_id>=0;
+  window.n16Wide={
+    clear(){
+      clearTimeout(wideExpiry);
+      wideHistory.length=0;
+    },
+    result(record){
+      const f=record.frame;
+      if(!numbered(f)){this.clear();return}
+      if(wideHistory.length&&wideHistory[0].frame.session!==f.session)this.clear();
+      const {session,source_frame_id,width,height,detections}=f;
+      const native_comparison={virtual_lane:f.native_comparison?.virtual_lane};
+      wideHistory.unshift({frame:{session,source_frame_id,width,height,detections,native_comparison},
+        age:record.age,arrived:record.arrived});
+      if(wideHistory.length>6)wideHistory.pop();
+    },
+    image(f){
+      const latest=wideHistory[0]?.frame;
+      const leading=wideImage&&latest&&latest.session===wideImage.session&&latest.source_frame_id>wideImage.id;
+      wideImage=numbered(f)?{id:f.source_frame_id,session:f.session,width:f.width,height:f.height}:null;
+      return leading||Boolean(wideImage&&latest&&latest.session===wideImage.session&&latest.source_frame_id>=wideImage.id);
+    },
+    select(latest,repaint){
+      clearTimeout(wideExpiry);
+      wideExpiry=undefined;
+      if(!wideImage||!numbered(latest.frame))return latest;
+      const {session,id,width,height}=wideImage;
+      if(latest.frame.session!==session)return null;
+      // Preserve the existing live path when video arrives first.
+      if(latest.frame.source_frame_id<=id)return latest;
+      const match=wideHistory.find(({frame:f})=>f.session===session&&f.source_frame_id===id&&
+        f.width===width&&f.height===height);
+      if(!match)return null;
+      const left=240-match.age-(performance.now()-match.arrived);
+      if(!(left>0))return null;
+      wideExpiry=setTimeout(repaint,Math.ceil(left));
+      return match;
+    }
+  };
+
   // The video clock belongs to the camera. Recognition can arrive earlier or later.
   const road = document.getElementById('roadCanvas');
   const layer = document.getElementById('roadOverlay');
@@ -373,6 +433,15 @@
   }
   window.n16RoadVideo=async(f,age,current=()=>true)=>{
     if(!road||!layer||!f.session||document.hidden)return;
+    // At HTTP → WebSocket handoff the socket may repeat the last JPEG
+    // with its first exact detections. Accept just the matching marks
+    // through the normal late-result path, never a second image deadline.
+    const r=f.road_video, update=f.road_display;
+    if(!f.marks_only&&roadEnabled&&roadSession===f.session&&r?.frame===newest&&
+       r.frame===f.source_frame_id&&update?.frame===r.frame&&update.capture_ns===r.capture_ns&&
+       Number.isSafeInteger(r.capture_ns)&&r.capture_ns>0&&['vehicles','display','dual'].includes(update.mode)){
+      f={...f,marks_only:true,capture_ns:r.capture_ns};
+    }
     if(f.marks_only===true){
       const marks=f.road_display;
       if(!marks||roadSession!==f.session||!Number.isSafeInteger(f.capture_ns)||!current()||
@@ -401,7 +470,6 @@
       const first=!roadSession&&waiting?.session===f.session?waiting:null;
       clearRoad();roadSession=f.session;waiting=first;
     }
-    const r=f.road_video;
     const independent=r?.independent===true&&Number.isInteger(f.source_frame_id)&&
       Number.isInteger(r.capture_ns)&&r.capture_ns>0&&Math.abs(r.frame-f.source_frame_id)<=2;
     const binary=f.jpeg_blob instanceof Blob;
@@ -464,7 +532,7 @@
   // Reuse the preview's bounded, latest-only binary flow on its own
   // connection. A late overlay may replace a queued (not yet decoded)
   // picture, so retain the JPEG only for that exact exposure.
-  let roadStream=null, retryStreamAt=0;
+  let roadStream=null, retryStreamAt=0, earlyProbes=0, probeAt=0;
   function stopStream(){
     const stream=roadStream;
     roadStream=null;
@@ -478,7 +546,13 @@
       if(!current())return;
       stopStream();
       if(!roadEnabled)return;
-      retryStreamAt=performance.now()+5000;
+      // A failed live socket can recover before the HTTP feed. Allow two
+      // early attempts only during gaps in HTTP playback.
+      // A cold start or exhausted budget keeps the normal five-second backoff.
+      const now=performance.now();
+      retryStreamAt=now+5000;
+      if(stream.live)earlyProbes=2;
+      probeAt=now+(earlyProbes===2?280:450);
       readRoad();
     }
     function watch(ms){
@@ -511,7 +585,9 @@
   let roadFetch=null, roadCursor='', roadEnabled=false, roadFailures=0;
   async function readRoad(){
     if(!roadEnabled||document.hidden||roadFetch||roadStream||!road)return;
-    if(window.SidevisionStream?.connect&&performance.now()>=retryStreamAt){
+    const now=performance.now();
+    if(window.SidevisionStream?.connect&&(now>=retryStreamAt||(earlyProbes&&now>=probeAt))){
+      earlyProbes=now>=retryStreamAt?0:earlyProbes-1;
       startStream();return;
     }
     const controller=roadFetch=new AbortController();
@@ -530,7 +606,12 @@
       roadFailures=0;
       roadCursor=data.cursor;
       const transfer=Math.max(0,performance.now()-start-data.wait_ms);
-      await window.n16RoadVideo(data.frame,data.age_ms+transfer,()=>!controller.signal.aborted);
+      const next=data.frame.road_video;
+      const advances=next&&(roadSession!==data.frame.session||next.frame>newest);
+      const shown=await window.n16RoadVideo(data.frame,data.age_ms+transfer,()=>!controller.signal.aborted);
+      // An isolated HTTP picture cannot guarantee continued playback.
+      // Keep the finite retry budget, deferring it while pictures advance.
+      if(shown&&advances&&earlyProbes)probeAt=Math.max(probeAt,performance.now()+280);
     }catch{retry=++roadFailures===1?20:180}
     finally{
       clearTimeout(timer);
@@ -539,7 +620,7 @@
     }
   }
   document.addEventListener('visibilitychange',()=>{
-    if(document.hidden){stopStream();roadFetch?.abort();roadCursor='';clearRoad()}
+    if(document.hidden){earlyProbes=0;stopStream();roadFetch?.abort();roadCursor='';clearRoad()}
     else readRoad();
   });
   let restore, booking, saving=false, armedAt=0, feedback='';
@@ -753,7 +834,13 @@
     set('applyUpdate','지금 업데이트');
     if(sourceUpdate.operation?.state==='rebooting')set('updateActionStatus','젯슨이 재부팅됩니다 · 다시 연결될 때까지 기다려 주세요.');
     set('updateTitle',sourceUpdate.updating?'YOLO26s 연결 프로그램 업데이트 중':sourceUpdate.available?'새 연결 프로그램이 있습니다':'YOLO26s 연결 프로그램');
-    set('updateDetail','보존 뷰어 0.1.19 · 감지기 '+(sourceUpdate.native_installed||'확인 중')+' · '+(sourceUpdate.check?.error||'기기 설치·연결 상태 확인됨'));
+    // The Android app provides its own version. Show the installed Jetson
+    // component here, independently of the archived page it was built on.
+    const installed=sourceUpdate.installed, detector=sourceUpdate.native_installed;
+    const version=installed&&installed===detector?'젯슨 뷰어·감지기 '+installed:
+      '젯슨 뷰어 '+(installed||'확인 중')+' · 감지기 '+(detector||'확인 중');
+    const next=sourceUpdate.available&&sourceUpdate.native_latest?'새 버전 '+sourceUpdate.native_latest:'';
+    set('updateDetail',[version,sourceUpdate.check?.error||next].filter(Boolean).join(' · '));
   };
   function decorateControls(value) {
     showCamera(value);
@@ -832,7 +919,7 @@
     if(roadStream)roadStream.retrying=retry;
     roadEnabled=value.road_stream===true||retry;
     if(roadEnabled)readRoad();
-    else {discardStaged();stopStream();roadFetch?.abort()}
+    else {earlyProbes=0;discardStaged();stopStream();roadFetch?.abort()}
     disks = {hardware:value.jetson_disk, commaHardware:value.hardware};
     decorateHardware();
     decorateControls(value);

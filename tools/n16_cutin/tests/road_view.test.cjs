@@ -210,6 +210,37 @@ test('independent road video and delayed marks present together without an empty
   assert.deepEqual(await state(),[false,false,true]);
   await page.evaluate(()=>late(8));
   assert.deepEqual(await state(),[false,true,true]);
+  // HTTP can supply the JPEG just as the new socket sends that same
+  // exposure with its boxes. Keep the original pixels and both deadlines.
+  await page.evaluate(()=>{n16ClearRoad();return shot(9,'red')});
+  await page.clock.runFor(15);
+  await page.evaluate(()=>shot(9,'blue',true,'s',8));
+  assert.deepEqual(await state(),[true,true,true]);
+  await page.clock.runFor(226);
+  assert.deepEqual(await state(),[true,false,false]);
+  await page.evaluate(()=>shot(9,'blue',true,'s',0));
+  assert.deepEqual(await state(),[true,false,false]);
+  await page.clock.runFor(110);
+  assert.match(await page.textContent('#overlayAge'),/멈춤/);
+  await page.evaluate(()=>shot(10,'blue'));
+  await page.clock.runFor(45);
+  assert.deepEqual(await state(),[false,false,false]);
+  await page.evaluate(async()=>{
+    const c=document.createElement('canvas');c.width=384;c.height=240;
+    const jpeg=c.toDataURL('image/jpeg').split(',')[1];
+    const r={frame:10,capture_ns:10*5e7,jpeg};
+    const data={session:'s',source_frame_id:10,road_context:null,road_video:r,road_display:marks(10)};
+    await n16RoadVideo({...data,road_video:{...r,capture_ns:r.capture_ns+1}},5);
+    await n16RoadVideo({...data,road_display:{...marks(10),capture_ns:r.capture_ns+1}},5);
+    await n16RoadVideo({...data,road_display:marks(9)},5);
+    await n16RoadVideo(data,240);
+    await n16RoadVideo(data,5,()=>false);
+  });
+  assert.deepEqual(await state(),[false,false,false]);
+  await page.evaluate(()=>shot(10,'red',true,'s',35));
+  assert.deepEqual(await state(),[false,true,true]);
+  await page.clock.runFor(196);
+  assert.deepEqual(await state(),[false,false,false]);
   assert.deepEqual(errors,[]);
 });
 
@@ -477,6 +508,76 @@ test('one transport retry keeps only an existing live road socket and never exte
   await page.clock.runFor(1500);
   assert.deepEqual((await check()).slice(8),['road','stop']);
   assert.equal(await page.evaluate(()=>roadCanvas.hidden&&roadOverlay.hidden),true);
+  assert.deepEqual(errors,[]);
+});
+
+test('live road retries at most twice in HTTP gaps, deferring while pictures advance', async t => {
+  const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  t.after(() => browser.close());
+  const errors = [];
+  for(const scenario of ['empty','picture','cold']){
+    const page = await browser.newPage({offline:true});
+    page.on('pageerror', e => errors.push(e.message));
+    await page.setContent([
+      '<button id="trackArm"></button><button id="trackStop"></button><input id="trackAutomatic">',
+      '<div id="roadPane"><canvas id="roadCanvas" hidden></canvas>',
+      '<canvas id="roadOverlay" hidden></canvas><span id="overlayAge"></span></div>'
+    ].join(''));
+    await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+    await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    await page.evaluate(scenario=>{
+      const c=document.createElement('canvas');
+      c.width=384;c.height=240;
+      const jpeg=c.toDataURL('image/jpeg').split(',')[1];
+      window.video=id=>({cursor:'s:'+id,age_ms:0,wait_ms:0,frame:{
+        session:'s',source_frame_id:id,road_video:{frame:id,jpeg,capture_ns:id*5e7},road_context:null
+      }});
+      window.opened=[];
+      window.stops=window.http=0;
+      window.SidevisionStream={connect(name,handler){
+        opened.push(performance.now());
+        window.socket=handler;
+        return ()=>stops++;
+      }};
+      window.fetch=async url=>{
+        if(url==='/api/n16-cutin/status')return {ok:true,json:async()=>({road_stream:true})};
+        if(!url.startsWith('/api/n16-cutin/road?'))return new Promise(()=>{});
+        ++http;
+        // A duplicate or a marks-only answer cannot defer a retry.
+        // One real picture postpones the probe but cannot mask a later outage.
+        if(http===1&&scenario==='picture')await new Promise(resolve=>setTimeout(resolve,120));
+        if(http===1&&scenario!=='cold')return {ok:true,json:async()=>video(scenario==='picture'?2:1)};
+        if(http===2)return {ok:true,json:async()=>({cursor:'s:1:done',age_ms:0,wait_ms:0,frame:{
+          session:'s',source_frame_id:1,marks_only:true,capture_ns:5e7,
+          road_display:{frame:1,mode:'vehicles',age_ms:0,capture_ns:5e7,detections:[]}
+        }})};
+        await new Promise(resolve=>setTimeout(resolve,40));
+        return {ok:true,status:204};
+      };
+    },scenario);
+    await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
+    await page.clock.runFor(1);
+    if(scenario!=='cold')await page.evaluate(()=>socket.frame(video(1),performance.now(),socket.isCurrent));
+    await page.clock.runFor(280);
+    const deadline=Date.now()+3000;
+    while(await page.evaluate(()=>http<3)){
+      assert.ok(Date.now()<deadline,'HTTP fallback stalled');
+      await page.clock.runFor(1);
+    }
+    const sockets=()=>page.evaluate(()=>opened.length);
+    assert.equal(await sockets(),1);
+    await page.clock.runFor(245);
+    assert.equal(await sockets(),scenario==='empty'?2:1);
+    await page.clock.runFor(1550);
+    assert.equal(await sockets(),scenario==='cold'?1:3);
+    assert.equal(await page.evaluate(()=>roadCanvas.hidden&&roadOverlay.hidden),true);
+    assert.equal(await page.evaluate(()=>stops===opened.length),true);
+    await page.clock.runFor(2600);
+    assert.equal(await sockets(),scenario==='cold'?1:3);
+    await page.clock.runFor(2200);
+    assert.equal(await sockets(),scenario==='cold'?2:4);
+    await page.close();
+  }
   assert.deepEqual(errors,[]);
 });
 

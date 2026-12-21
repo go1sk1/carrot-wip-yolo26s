@@ -91,6 +91,87 @@ class ManagementTest(unittest.TestCase):
           with self.assertRaisesRegex(observe.Hold, 'wrong_model'):
             observe.resources(sha)
 
+  def test_noo_status_requires_current_boot_exact_graph_and_fresh_private_reply(self):
+    from . import observe, viewer, wire
+    with tempfile.TemporaryDirectory() as folder:
+      root = Path(folder)
+      ready = root / 'ready.json'
+      (root / 'current').mkdir()
+      (root / 'cache').mkdir()
+      source = root / 'current/SOURCE_COMMIT'
+      model = root / 'cache/last-loaded.json'
+      source.write_text(observe.NOO_V8_HOST)
+      model.write_bytes(dumps({'sha256': wire.PARALLAX}))
+      gate = dict(boot_id=update.boot_id(), source_commit=observe.NOO_V8_HOST)
+      ready.write_bytes(dumps(gate))
+      key = viewer.NOO_V8
+      link = dict(state='ready', active=False, fresh=True, severity='ok')
+      value = dict(protocol='sidevision-driving-model-v1', ok=True, mode='jetson-driving-v1', effective=key, selected=key,
+                   effective_noo=True, sha256=wire.PARALLAX, local_running=False, read_only=True, reboot_required=False,
+                   reboot_requested=False, jetlink=link, boot_id='private', reboot_ticket='private')
+      calls = []
+
+      def exchange(url):
+        calls.append(url)
+        self.assertRegex(url, r'^http://usb/model\?nonce=[a-f0-9]{32}$')
+        return {'nonce': url.split('=')[1], **value}
+
+      bridge = NS(URL='http://usb/model', _exchange=exchange)
+      with patch.object(observe, 'JETLINK', root), patch.object(observe, 'BOOT_READY', ready):
+        result = viewer.noo_status(bridge)
+        self.assertEqual(result['models'], [{'id': key, 'name': 'Springbock NOO v8'}])
+        self.assertTrue(result['read_only'])
+        self.assertFalse(result['reboot_supported'])
+        self.assertIsNone(result['selection_revision'])
+        self.assertFalse({'nonce', 'reboot_ticket', 'boot_id', 'jetlink'} & result.keys())
+        self.assertFalse(result['external_active'])
+        with patch.dict(link, active=True):
+          self.assertTrue(viewer.noo_status(bridge)['external_active'])
+        self.assertNotEqual(calls[0], calls[1])
+        for name, bad in [('protocol', 'old'), ('ok', 1), ('nonce', 'old'), ('mode', 'local'), ('effective', 'n16'),
+                          ('selected', 'n16'), ('sha256', N16), ('effective_noo', False), ('local_running', 0),
+                          ('read_only', False), ('reboot_requested', True), ('reboot_required', True), ('jetlink', None)]:
+          with self.subTest(field=name), patch.dict(value, {name: bad}):
+            self.assertIsNone(viewer.noo_status(bridge))
+        for field, bad in [('state', 'loading'), ('fresh', 1), ('severity', 'error'), ('active', None)]:
+          with self.subTest(field=field), patch.dict(link, {field: bad}):
+            self.assertIsNone(viewer.noo_status(bridge))
+        with patch.object(bridge, '_exchange', side_effect=ValueError('USB')):
+          self.assertIsNone(viewer.noo_status(bridge))
+        count = len(calls)
+        ready.write_bytes(dumps(dict(gate, boot_id='old')))
+        self.assertIsNone(viewer.noo_status(bridge))
+        source.write_text(observe.PARALLAX_HOST)
+        ready.write_bytes(dumps(dict(gate, source_commit=observe.PARALLAX_HOST)))
+        self.assertIsNone(viewer.noo_status(bridge))
+        source.write_text(observe.NOO_V8_HOST)
+        ready.write_bytes(dumps(gate))
+        for bad_model in (dumps({'sha256': N16}), b'{}', b'[]', b'bad'):
+          model.write_bytes(bad_model)
+          self.assertIsNone(viewer.noo_status(bridge))
+        self.assertEqual(count, len(calls))
+
+  def test_noo_fallback_only_for_plain_read_of_unknown_catalog_entry(self):
+    from . import viewer
+    request = NS(method='GET', query={}, host='viewer', headers={})
+    response = NS(status=503, body=dumps({'ok': False, 'error': '콤마 분산 처리 버전을 확인하세요.'}))
+    with patch.object(viewer, 'noo_status', return_value=None) as status:
+      for change in [dict(method='POST'), dict(method='HEAD'), dict(query={'progress': '1'}),
+                     dict(headers={'Origin': 'http://elsewhere'}), dict(headers={'Sec-Fetch-Site': 'cross-site'})]:
+        other = NS(**{**vars(request), **change})
+        self.assertIs(asyncio.run(viewer.model_status(other, response, None)), response)
+      for reply in (NS(status=200), NS(status=403), NS(status=503, body=b'bad'),
+                    NS(status=503, body=dumps({'ok': False, 'error': '콤마 USB 연결을 확인하세요.'}))):
+        self.assertIs(asyncio.run(viewer.model_status(request, reply, None)), reply)
+      status.assert_not_called()
+      self.assertIs(asyncio.run(viewer.model_status(request, response, None)), response)
+      status.assert_called_once_with(None)
+      status.return_value = dict(ok=True, read_only=True)
+      accepted = asyncio.run(viewer.model_status(request, response, None))
+      self.assertEqual(accepted.status, 200)
+      self.assertEqual(accepted.headers['Cache-Control'], 'no-store')
+      self.assertEqual(json.loads(accepted.body), status.return_value)
+
   def test_springbok_uses_catalog_identity_and_never_legacy_install(self):
     from . import viewer
     bridge = NS(MODELS={}, CHOICES=('n16', 'springbok'), SPRINGBOK='springbok')

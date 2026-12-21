@@ -116,6 +116,37 @@ test('link and update polling keep the strength editor and address card stationa
       assert.match(message, /YOLO26s 준비 완료/);
       assert.doesNotMatch(message, /미사용/);
     }
+    const versions = await page.evaluate(() => {
+      const detail = fields => {
+        window.n16RenderUpdate({...update(true), ...fields});
+        return $('updateDetail').textContent;
+      };
+      return [UI_VERSION, detail({}), detail({available:true,native_latest:'2099.01.01.01'}),
+              detail({native_installed:'previous'}),detail({check:{error:'채널 연결 오류'}})];
+    });
+    const installed = '젯슨 뷰어·감지기 '+versions[0];
+    assert.equal(versions[1], installed);
+    assert.equal(versions[2], installed+' · 새 버전 2099.01.01.01');
+    assert.equal(versions[3], '젯슨 뷰어 '+versions[0]+' · 감지기 previous');
+    assert.equal(versions[4], installed+' · 채널 연결 오류');
+    const noo = await page.evaluate(async () => {
+      const id='springbock-noo-v8', name='Springbock NOO v8';
+      const model = drivingModelStatus();
+      pending['/api/driving-model'].reply({...modelData(true), mode:'jetson-driving-v1', effective:id, selected:id,
+        effective_name:name, selected_name:name, models:[{id,name}], selection_revision:null, read_only:true,
+        reboot_required:false, reboot_supported:false, reason:'젯슨뷰어에서는 이 모델을 확인만 할 수 있습니다.'});
+      await model;
+      return {header:$('drivingModelHeader').textContent, rule:$('drivingModelRule').textContent,
+        summary:$('drivingModelSummary').textContent, selected:$('drivingModelSelect').value,
+        locked:$('drivingModelSelect').disabled && $('saveDrivingModel').disabled &&
+               $('applyDrivingModel').hidden && $('applyDrivingModel').disabled && $('modelRebootConfirm').hidden};
+    });
+    assert.equal(noo.selected, 'springbock-noo-v8');
+    assert.equal(noo.locked, true);
+    assert.match(noo.header, /Springbock NOO v8/);
+    assert.match(noo.summary, /현재 Springbock NOO v8/);
+    assert.match(noo.rule, /당근웹/);
+    assert.doesNotMatch(noo.rule, /재부팅/);
     const mismatch = await page.evaluate(() => {
       window.n16RenderModel({...info(true), state:'wrong_model'});
       return $('drivingModelStatus').textContent;
@@ -247,5 +278,161 @@ test('wide crop excludes sky and dashboard, translates overlays and preserves ro
       assert.equal(height,expected);
       assert.ok(checks.every(Boolean), JSON.stringify(results));
     }
+    assert.deepEqual(errors,[]);
+  });
+
+test('wide overlays never jump ahead of JPEG decode and WebView keeps the original JPEG bytes',
+  {skip: !html && 'requires N16_VIEWER_HTML'}, async t => {
+    const browser = await chromium.launch({channel: process.env.CHROMIUM_CHANNEL || undefined});
+    t.after(() => browser.close());
+    const page = await browser.newPage({viewport:{width:1280,height:480}});
+    const errors = [];
+    page.on('pageerror',error=>errors.push(error.message));
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url()).pathname;
+      if (url === '/') return route.fulfill({path:html});
+      if (/^\/n16-cutin\/(status\.(js|css)|vpn\.js)$/.test(url))
+        return route.fulfill({path:path.join(__dirname,'..',path.basename(url))});
+      return route.abort();
+    });
+    await page.addInitScript(() => {
+      window.fetch = () => new Promise(()=>{});
+      window.WebSocket = class { close() {} addEventListener() {} };
+    });
+    await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+    await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    await page.goto('http://127.0.0.1:8787/');
+    const paths=await page.evaluate(async()=>{
+      function packet(bytes,road,mode=road?'road':'video'){
+        const frame=road?{session:'a',width:384,height:240,road_video:{frame:1,capture_ns:22}}:
+          {session:'a',width:640,height:400};
+        const header=new TextEncoder().encode(JSON.stringify({type:'frame',frame,sequence:1,sent_ms:0,age_ms:0,fresh:true}));
+        const data=new Uint8Array(4+header.length+bytes.length);
+        new DataView(data.buffer).setUint32(0,header.length);
+        data.set(header,4);
+        data.set(bytes,4+header.length);
+        return SidevisionStream.unpack(data.buffer,mode).frame;
+      }
+      const bytes=Uint8Array.from({length:20480},(_,i)=>i&255);
+      const desktop=packet(bytes,false);
+      document.documentElement.classList.add('carrotNativeApp');
+      const wide=packet(bytes,false),road=packet(bytes,true);
+      const expected=btoa(String.fromCharCode(...bytes));
+      const raw=window.rawWide=document.createElement('canvas');
+      raw.width=640;raw.height=400;
+      const jpeg=raw.toDataURL('image/jpeg').split(',')[1];
+      const blob=Uint8Array.from(atob(jpeg),x=>x.charCodeAt(0));
+      const unpacked=packet(blob,false);
+      window.present=async(id,session='a')=>{
+        const frame={...unpacked,session,index:'video-'+id,source_frame_id:id};
+        await draw({frame,fresh:true,age_ms:0},generation,performance.now());
+      };
+      window.recognize=async(id,age=0,session='a')=>{
+        const frame={session,index:id,source_frame_id:id,width:640,height:400,
+          detections:[{box:[id+60,80,id+90,116],confidence:.95,label:'car'}]};
+        await drawRecognition({frame,fresh:true,age_ms:age},generation,performance.now());
+      };
+      const paint=window.n16PaintCutinBox;
+      window.n16PaintCutinBox=(context,d,w)=>{
+        if(context===boxes)window.lastPaint=d.box[0]-60;
+        return paint(context,d,w);
+      };
+      window.visibleBox=()=>overlay.style.opacity==='1'?window.lastPaint:null;
+      return [desktop.jpeg_blob instanceof Blob,wide.jpeg===expected,road.road_video.jpeg===expected,
+        !wide.jpeg_blob&&!road.jpeg_blob,packet(new Uint8Array(20481),true).jpeg_blob instanceof Blob,
+        packet(new Uint8Array(32769),false).jpeg_blob instanceof Blob,
+        !packet(new Uint8Array(0),true).road_video.jpeg,
+        packet(bytes,true,'video').jpeg===expected,packet(bytes,false,'road').jpeg_blob instanceof Blob,
+        packet(bytes,false,'overlays').jpeg_blob instanceof Blob];
+    });
+    assert.ok(paths.every(Boolean),JSON.stringify(paths));
+    const initial=await page.evaluate(async()=>{
+      await present(10);await recognize(10);
+      const first=visibleBox();
+      await recognize(11);await recognize(12);await recognize(13);
+      const ahead=visibleBox(),live=overlayRecord.frame.source_frame_id;
+      await present(11);const one=visibleBox();
+      await present(12);
+      return [first,ahead,live,one,visibleBox()];
+    });
+    assert.deepEqual(initial,[10,10,13,11,12]);
+    await page.clock.runFor(239);
+    assert.equal(await page.evaluate(()=>visibleBox()),12);
+    await page.clock.runFor(2);
+    assert.equal(await page.evaluate(()=>visibleBox()),null);
+    assert.deepEqual(await page.evaluate(async()=>{
+      await present(13);
+      const catchUp=visibleBox();
+      await recognize(15);
+      await present(14);
+      const absent=visibleBox();
+      await present(15);const exact=visibleBox();
+      await present(16,'b');const changed=visibleBox();
+      await recognize(16,0,'a');const old=visibleBox();
+      await recognize(16,0,'b');const fresh=visibleBox();
+      await recognize(17,215,'b');await recognize(18,0,'b');
+      await present(17,'b');
+      return [catchUp,absent,exact,changed,old,fresh,visibleBox()];
+    }),[13,null,15,null,null,16,17]);
+    await page.clock.runFor(26);
+    assert.equal(await page.evaluate(()=>visibleBox()),null);
+    assert.deepEqual(await page.evaluate(async()=>{
+      await present(18,'b');const ready=visibleBox();
+      for(let id=19;id<=25;id++)await recognize(id,0,'b');
+      await present(19,'b');const evicted=visibleBox();
+      await present(20,'b');const retained=visibleBox();
+      clearDetections();await present(21,'b');await recognize(26,0,'b');
+      return [ready,evicted,retained,visibleBox()];
+    }),[18,null,20,null]);
+    assert.deepEqual(errors,[]);
+  });
+
+test('display GETs retain their deadlines with and without the WebView timeout helper',
+  {skip: !html && 'requires N16_VIEWER_HTML'}, async t => {
+    const browser=await chromium.launch({channel: process.env.CHROMIUM_CHANNEL || undefined});
+    t.after(()=>browser.close());
+    const page=await browser.newPage();
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    await page.route('**/*', route=>{
+      const url=new URL(route.request().url()).pathname;
+      if(url==='/')return route.fulfill({path:html});
+      if(/^\/n16-cutin\/(status\.(js|css)|vpn\.js)$/.test(url))
+        return route.fulfill({path:path.join(__dirname,'..',path.basename(url))});
+      return route.abort();
+    });
+    await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+    await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    await page.addInitScript(()=>{
+      Object.defineProperty(AbortSignal,'timeout',{value:undefined,writable:true,configurable:true});
+      window.readTests=[];
+      window.fetch=(url,options={})=>{
+        readTests.push([String(url),options.method||'GET',options.signal]);
+        return new Promise(()=>{});
+      };
+      window.WebSocket=undefined;
+    });
+    await page.goto('http://127.0.0.1:8787/');
+    const state=()=>page.evaluate(()=>{
+      const revoked=path=>readTests.find(([url,method])=>url.startsWith(path)&&method==='GET')?.[2]?.aborted;
+      return [revoked('/api/frame?mode=video'),revoked('/api/frame?mode=overlays'),
+        revoked('/api/preview-status'),revoked('/api/driving-model'),typeof AbortSignal.timeout];
+    });
+    assert.deepEqual(await state(),[false,false,false,false,'undefined']);
+    await page.clock.runFor(2499);
+    assert.deepEqual(await state(),[false,false,false,false,'undefined']);
+    await page.clock.runFor(1);
+    assert.deepEqual(await state(),[true,true,true,false,'undefined']);
+    await page.clock.runFor(2000);
+    assert.deepEqual(await state(),[true,true,true,true,'undefined']);
+    assert.deepEqual(await page.evaluate(()=>{
+      const calls=[];
+      const signal=new AbortController().signal;
+      AbortSignal.timeout=ms=>{calls.push(ms);return signal};
+      const same=n16ReadTimeout(4500)===signal;
+      AbortSignal.timeout=undefined;
+      return [same,calls,n16ReadTimeout(2500)instanceof AbortSignal,
+        readTests.some(([,method])=>method!=='GET')];
+    }),[true,[4500],true,false]);
     assert.deepEqual(errors,[]);
   });
