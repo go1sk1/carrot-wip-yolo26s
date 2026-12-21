@@ -118,7 +118,9 @@ def test_standard_session_on_noo_host(monkeypatch):
   p.stock = loaded.engine
   p.px = px.HostPolicy(spec)
   p.reset = p.px.reset
+  p.reply = lambda *a, **kw: pytest.fail('route prediction on a standard request')
   reference = px.HostPolicy(spec)
+  rng = np.random.default_rng(85)
   image = np.zeros(spec.warped_shape, np.uint8)
   packed = np.zeros(spec.wire_packed_nelem, np.float32)
   packed[8] = 1.
@@ -127,6 +129,9 @@ def test_standard_session_on_noo_host(monkeypatch):
     assert session._standard_on_noo and client._parallax_negotiated
     for i in range(36):
       sample = px.motion(2, 10., .001, False, True, i, 1_000_000_000 + 50_000_000*i)
+      strips = rng.integers(256, size=(2, 80, 80), dtype=np.uint8)
+      audio = rng.standard_normal((16, 128), dtype=np.float32), np.arange(16) % 3 != 0
+      px.add_sensors(sample, strips, audio)
       packed[spec.packed_nelem:] = sample
       actual = client.infer(image, packed, i, reset=i == 0)
       expected = reference.reply(outputs['outputs'].reshape(-1), sample, loaded.host_inputs['traffic_convention'])

@@ -6,7 +6,6 @@ from openpilot.selfdrive.car.parallax_auto import DECEL_ONLY, REQUESTS
 from openpilot.selfdrive.modeld.parallax import PARALLAX_SHA
 
 FRAME_BUDGET = .050
-MODE2_HISTORY_AGE = .0375  # Three quarters of a camera period.
 
 
 def prepare(log):
@@ -52,38 +51,25 @@ def engaged(cs, mode):
 
 
 class HistoryBudget:
-  """Protect the main camera cadence without replaying an old prediction."""
+  """Yield optional standby history when the main camera starts to fall behind."""
   def __init__(self):
     self.paused = False
     self.fresh = 0
     self.previous = None
-    self.previous_age = 0.
-    self.history_only = False
 
-  def allow(self, frame, age, *, selected_mode2=False):
-    consecutive = self.previous is not None and frame == self.previous + 1
-    if selected_mode2:
-      # Skip only the forecast first. Keep feeding the real motion and sensors
-      # so a short backlog need not cost another 30 frames of history.
-      yielding = consecutive and self.history_only
-      if yielding and age >= FRAME_BUDGET and age >= self.previous_age:
-        # History itself cannot keep up. Use the existing all-zero reset.
-        self.paused = True
-      self.history_only = age >= MODE2_HISTORY_AGE or (yielding and age >= FRAME_BUDGET / 2)
-    else:
-      self.history_only = False
-      if age >= FRAME_BUDGET / 2:
-        self.paused = True
-    # After a reset, require three consecutive frames below a quarter
-    # period so one short exposure cannot restart work.
+  def allow(self, frame, age):
+    # Stop at half a model period. Require three consecutive frames
+    # below a quarter period so one short exposure cannot restart work.
+    if age >= FRAME_BUDGET / 2:
+      self.paused = True
     if self.paused:
-      if not consecutive:
+      if self.previous is None or frame != self.previous + 1:
         self.fresh = 0
       self.fresh = self.fresh + 1 if age < FRAME_BUDGET / 4 else 0
       if self.fresh >= 3:
         self.paused = False
         self.fresh = 0
-    self.previous, self.previous_age = frame, age
+    self.previous = frame
     return not self.paused
 
 
@@ -96,14 +82,12 @@ def request(mode, sm, main, extra, calibrated, now, *, history=None):
     return None
   from jetlink.parallax_wire import motion
   cs = sm['carState']
-  requested = wire_mode(cs, mode) if engaged(cs, mode) else 0
-  is_selected = selected(cs, mode)
-  if history is not None and (not is_selected or mode == 2):
-    age = (round(now * 1e9) - main.timestamp_eof) / 1e9
-    if not history.allow(main.frame_id, age, selected_mode2=is_selected and mode == 2):
+  # Mode 2 keeps its full history even before selection. Once engaged,
+  # every valid frame requests both acceleration and curvature.
+  if mode != 2 and history is not None and not selected(cs, mode):
+    if not history.allow(main.frame_id, now - main.timestamp_eof * 1e-9):
       return None
-    if history.history_only:
-      requested = 0
+  requested = wire_mode(cs, mode) if engaged(cs, mode) else 0
   return motion(requested, motion_speed(cs), sm['controlsState'].curvature, cs.leftBlinker, cs.rightBlinker, main.frame_id, main.timestamp_eof,
                 left_blindspot=cs.leftBlindspot, right_blindspot=cs.rightBlindspot)
 

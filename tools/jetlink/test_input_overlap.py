@@ -541,3 +541,49 @@ def test_v8_map_only_on_the_current_jetson_session(monkeypatch, overlap):
     assert bool(wire[px.PIXELS].any()) is (ttl > 0)
     assert (m.noo.route is not None) is (ttl > 0)
     assert ('nav_map' in inputs) is (ttl > 0)
+
+
+@pytest.mark.parametrize('exclude', ['other_mode', 'no_slot', 'not_jetson', 'no_poll', 'reset', 'disabled', None])
+def test_mode2_camera_optimization_requires_the_live_standard_session(monkeypatch, exclude):
+  from openpilot.common import big_model_catalog as catalog
+  from openpilot.selfdrive.modeld.parallax.vision import camera_map as cm
+
+  monkeypatch.setenv('JETLINK_CPU_OVERLAP', '0' if exclude == 'disabled' else '1')
+  m = joining_model(monkeypatch)
+  m.warp, bufs, transforms = fake_warp(monkeypatch, [])
+  m.spec = spec = contracts.validate_model_spec(contracts.ModelSpec.from_dict(catalog.read_json(catalog.DIRECTORY / 'parallax.json')))
+  m.packed = np.zeros(spec.wire_packed_nelem, np.float32)
+  m.views = {k: part.reshape(shape) for (k, shape), part in zip(
+    spec.packed_shapes.items(), np.split(m.packed[:spec.packed_nelem], np.cumsum(spec.packed_sizes[:-1])), strict=True)}
+  m.active, m.reset, m.mode2_camera = True, exclude == 'reset', exclude != 'other_mode'
+  calls, observed = [], []
+  slot = None if exclude == 'no_slot' else np.empty(16, np.uint8)
+  sample = px.motion(2, 15., .001, True, False, 8, 20_000_000_000)
+  m.parallax_input = lambda: sample
+
+  def infer(image, packed, frame, reset, source_sof, *, after_send=None):
+    if after_send is not None:
+      after_send()
+    observed.append((image, packed.copy()))
+    return np.zeros(spec.wire_output_nelem, np.float32)
+
+  def apply(warp, bufs, transforms, prepare, output, poll):
+    calls.append('mapped')
+    def wrapped():
+      calls.append('after_send')
+      poll()
+    return warp(bufs, transforms, prepare=prepare, output_buffer=output), wrapped
+
+  monkeypatch.setattr(cm, 'CameraMap', lambda: NS(run=apply, close=lambda: calls.append('closed')))
+  m.client = NS(spec=spec, jetson=exclude != 'not_jetson', image_buffer=lambda: slot, infer=infer, timings=(0, 0, 0),
+                close=lambda: pytest.fail('unexpected fallback'))
+  poll = None if exclude == 'no_poll' else lambda: None
+  assert m.run(bufs, transforms, frame_inputs(), False, poll_camera=poll) == 'external'
+  assert calls == ([] if exclude else ['mapped', 'after_send'])
+  assert len(observed) == 1 and (slot is None or observed[0][0] is slot)
+  np.testing.assert_array_equal(observed[0][1][spec.packed_nelem:], sample)
+  if not exclude:
+    m.mode2_camera = False
+    assert m.run(bufs, transforms, frame_inputs(), False, poll_camera=poll) == 'external'
+    assert calls[-1] == 'closed' and m.camera_map is None
+    assert not observed[-1][1][spec.packed_nelem:].any()

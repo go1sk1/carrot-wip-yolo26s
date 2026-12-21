@@ -42,3 +42,24 @@ void sample_strips(const uint8_t *src, size_t stride, int w, int h, const double
     out[i] = (uint8_t)value;
   }
 }
+
+// All byte offsets are supplied by a private, read-only QCOM sampling map.
+// Validate the full plane before the first source read, including prefetches.
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
+int gather_warp(const uint8_t *src, size_t size, const uint32_t *indices, uint8_t *out, size_t count) {
+  if (!size || !count || (count % 8) != 0) return -1;
+  uint32_t limit = 0;
+  for (size_t i = 0; i < count; ++i) {
+    if (indices[i] > limit) limit = indices[i];
+  }
+  if (limit >= size) return -1;
+  for (size_t i = 0; i < count; i += 8) {
+#if defined(__GNUC__)
+    if (count - i > 96) __builtin_prefetch(src + indices[i + 96], 0, 0);
+#endif
+    for (size_t j = 0; j < 8; ++j) out[i + j] = src[indices[i + j]];
+  }
+  return 0;
+}

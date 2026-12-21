@@ -201,6 +201,8 @@ class JoiningModel:
   primed_noo = None
   noo_motion = None
   camera_frame = None
+  mode2_camera = False
+  camera_map = None
 
   def __init__(self, small, width, height):
     from openpilot.selfdrive.modeld.parse_model_outputs import Parser
@@ -451,11 +453,22 @@ class JoiningModel:
         overlap = os.getenv('JETLINK_CPU_OVERLAP', '1') != '0'
         if not overlap:
           prepare()
-        images = self.warp(bufs, transforms, prepare=prepare if overlap else None, output_buffer=output_buffer)
+        after_send = poll_camera
+        if (self.mode2_camera and self.spec.sha256 == PARALLAX_SHA and not px.V8 and self.active and not self.reset
+            and overlap and output_buffer is not None and poll_camera is not None and self.camera_lookahead()):
+          if self.camera_map is None:
+            from openpilot.selfdrive.modeld.parallax.vision.camera_map import CameraMap
+            self.camera_map = CameraMap()
+          images, after_send = self.camera_map.run(self.warp, bufs, transforms, prepare, output_buffer, poll_camera)
+        else:
+          if self.camera_map is not None:
+            self.camera_map.close()
+            self.camera_map = None
+          images = self.warp(bufs, transforms, prepare=prepare if overlap else None, output_buffer=output_buffer)
         warped = time.monotonic()
         options = {'nav_metadata': getattr(self, 'nav_metadata', None)} if getattr(self.client, 'deferred_nav', False) else {}
-        if poll_camera is not None:
-          options['after_send'] = poll_camera
+        if after_send is not None:
+          options['after_send'] = after_send
         result = self.client.infer(images, self.packed, self.frame, self.reset, source_sof=self.source_sof, **options)
         replied = time.monotonic()
         if poll_camera is not None:
@@ -494,6 +507,9 @@ class JoiningModel:
         self.error = str(exc)
         self.client.close()
         self.client = None
+        if self.camera_map is not None:
+          self.camera_map.close()
+          self.camera_map = None
         if self.active:
           # Existing commIssue event requests disengagement even if local
           # inference recovers immediately; never silently switch under control.

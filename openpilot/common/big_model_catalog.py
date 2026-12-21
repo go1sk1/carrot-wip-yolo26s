@@ -147,15 +147,16 @@ def effective_id():
   return value['selected'] if value.get('boot') == boot_id() and isinstance(value.get('selected'), str) and value['selected'] in catalog() else DEFAULT
 
 
-def parallax_requested():
+def parallax_mode() -> int:
   # Sample the persistent setting only at boot, after Params has been built.
   if not Path('/TICI').is_file():
-    return False
+    return 0
   try:
     from openpilot.common.params import Params
-    return Params().get_int('CarrotCruiseMode') in (1, 2, 3)
+    mode = Params().get_int('CarrotCruiseMode')
+    return mode if mode in (1, 2, 3) else 0
   except (ImportError, KeyError, OSError, RuntimeError, ValueError):
-    return False
+    return 0
 
 
 def signed_parallax(*, noo=False):
@@ -166,6 +167,17 @@ def signed_parallax(*, noo=False):
   if (release.get('signature') and 'delivery' not in release and isinstance(model, dict)
       and model.get('sha256') == spec.get('sha256') and model.get('size') == spec.get('nbytes')
       and spec.get('sha256') and spec.get('nbytes')):
+    return release
+  return None
+
+
+def standard_overlap_release():
+  # Only this reviewed dual-protocol build overlaps the complete V4.1.2
+  # forecast with vision for the standard HELLO. No route inputs are sent.
+  release = signed_parallax(noo=True)
+  if (release and release.get('source_commit') == 'd9a5ab5f0cf94cc3243a4782dc0491d69d1a5038'
+      and isinstance(release.get('bundle'), dict)
+      and release['bundle'].get('sha256') == 'b2137f7d3f6c5e299fc0aab8b229fcc2c69de2688b41503853932e2be974c82f'):
     return release
   return None
 
@@ -186,7 +198,7 @@ def freeze_boot():
       local = read_json(storage() / 'parallax-jetson.json')
       if local and local == read_json(DIRECTORY / 'parallax-local.json'):
         value['parallax'] = local
-      elif not local and parallax_requested() and (release := signed_parallax()):
+      elif not local and (mode := parallax_mode()) and (release := signed_parallax()):
         # Opt in only on a paired device with a pre-registered Jetson
         # profile. The stored file cannot supply an arbitrary host or model.
         local_pin = read_json(DIRECTORY / 'parallax-optimized.json')
@@ -194,6 +206,10 @@ def freeze_boot():
         if (local_pin.get('model') == identity and
             read_json(storage() / 'parallax-optimized.json') == local_pin):
           value['parallax'] = local_pin
+        elif mode == 2 and (overlap := standard_overlap_release()):
+          # Keep the standard Springbock identity, tensor ABI and steering.
+          value['parallax'] = overlap
+          value['parallax_overlap'] = True
         else:
           value['parallax'] = release
     atomic_json(path, value)
@@ -205,6 +221,8 @@ def parallax_profile():
   if boot.get('boot') == boot_id() and boot.get('parallax'):
     if boot.get('selected') == 'springbock-noo-v8' and boot['parallax'] == signed_parallax(noo=True):
       return boot['parallax']
+    if boot.get('selected') == 'springbock' and boot.get('parallax_overlap') is True:
+      return boot['parallax'] if boot['parallax'] == standard_overlap_release() else None
     if boot.get('selected') == 'springbock' and boot['parallax'] in (
         signed_parallax(), read_json(DIRECTORY / 'parallax-local.json'), read_json(DIRECTORY / 'parallax-optimized.json')):
       return boot['parallax']

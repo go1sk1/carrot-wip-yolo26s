@@ -35,7 +35,7 @@ def state():
 
 
 def test_local_experiment_uses_exact_boot_pin(tmp_path, monkeypatch):
-  monkeypatch.setattr(catalog, 'parallax_requested', lambda: False)
+  monkeypatch.setattr(catalog, 'parallax_mode', lambda: 0)
   monkeypatch.setenv('CARROT_BIG_MODEL_DIR', str(tmp_path))
   monkeypatch.setattr(catalog, 'boot_id', lambda: 'a')
   catalog.select('springbock')
@@ -233,8 +233,8 @@ def test_passive_context_never_supplies_control(blocked):
   assert host.runner.context.last_frame_id is None
 
 
-@pytest.mark.parametrize('mode', [1, 2, 3])
-def test_standby_pressure_resets_history_and_recovers_on_selection(mode):
+@pytest.mark.parametrize('mode', [1, 3])
+def test_standby_pressure_resets_history_and_keeps_selected_input(mode):
   sm = state()
   cs = sm['carState']
   cs.carrotCruise = cs.parallaxAutoState = 0
@@ -265,26 +265,18 @@ def test_standby_pressure_resets_history_and_recovers_on_selection(mode):
   assert push(44, 58) == (None, 0)
   cs.carrotCruise = cs.parallaxAutoState = 1
   cs.brakePressed = True
-  if mode == 2:
-    # A selection while already paused must not restart history under pressure.
-    assert push(45, 58) == (None, 0)
-    assert push(46, 8) == (None, 0)
-    assert push(47, 8) == (None, 0)
-    assert push(48, 8) == (0, 0)
-  else:
-    assert push(45, 58) == (0, 0)
+  assert push(45, 58) == (0, 0)
   cs.brakePressed = False
-  assert push(49, 58, valid=False) == (None, 0)
+  assert push(46, 58, valid=False) == (None, 0)
   wire_mode = 2 if mode == 3 else mode
-  age = 8 if mode == 2 else 58
-  for i in range(50, 80):
-    assert push(i, age) == (wire_mode, 0)
-  assert push(80, age) == (wire_mode, wire_mode)
-  assert push(81, 151) == (None, 0)
+  for i in range(47, 77):
+    assert push(i, 58) == (wire_mode, 0)
+  assert push(77, 58) == (wire_mode, wire_mode)
+  assert push(78, 151) == (None, 0)
   host.close()
 
 
-def test_mode2_yields_forecast_before_reset_and_recovers_real_history():
+def test_mode2_keeps_history_and_forecasts_through_backlog():
   sm = state()
   history = policy.HistoryBudget()
   spec = ModelSpec.from_dict(json.loads((catalog.DIRECTORY / 'parallax.json').read_text()))
@@ -307,26 +299,17 @@ def test_mode2_yields_forecast_before_reset_and_recovers_real_history():
       assert not reply[px.PREFIX:].any()
     return (None if sample is None else sample[0]), reply[px.PREFIX]
 
+  sm['carState'].carrotCruise = 0
   for i in range(30):
-    assert push(i, 8) == (2, 0)
-  assert push(30, 37.499) == (2, 2)
-  assert push(31, 37.5) == (0, 0)
-  assert push(32, 25) == (0, 0)
-  assert host.runner.context.last_frame_id == 32
-  assert push(33, 24.999) == (2, 2)
-
-  # A single spike and an improving backlog preserve the warm context.
-  assert push(34, 58) == (0, 0)
-  assert push(35, 53) == (0, 0)
-  assert push(36, 49.999) == (0, 0)
-  assert push(37, 50) == (None, 0)
+    assert push(i, 52) == (0, 0)
+  sm['carState'].carrotCruise = 1
+  for i, age in enumerate([37.499, 37.5, 45, 50, 58, 59, 58, 53, 25, 8, 149], start=30):
+    assert push(i, age) == (2, 2)
+    assert host.runner.context.last_frame_id == i
+  assert not history.paused
+  assert push(41, 151) == (None, 0)
   assert host.runner.context.last_frame_id is None
-  # Neither a gap nor an image on the 12.5 ms boundary counts as recovery.
-  for i, age in [(38, 8), (39, 8), (40, 12.5), (41, 8), (43, 8), (44, 8)]:
-    assert push(i, age) == (None, 0)
-  for i in range(45, 75):
-    assert push(i, 8) == (2, 0)
-  assert push(75, 8) == (2, 2)
+  assert push(42, 8) == (2, 0)
   host.close()
 
 
@@ -342,13 +325,13 @@ def test_mode2_override_and_gap_during_pressure(override):
     meta = NS(frame_id=i, timestamp_eof=ts, timestamp_sof=ts)
     return policy.request(2, sm, meta, meta, calibrated, now, history=history)
 
-  assert push(1, 44)[0] == 0
+  assert push(1, 44)[0] == 2
   assert push(2, 52, False) is None
-  assert push(3, 55)[0] == 0 and not history.paused
+  assert push(3, 55)[0] == 2 and not history.paused
   setattr(sm['carState'], override, True)
-  assert push(4, 7)[0] == 0
+  assert push(4, 58)[0] == 0
   setattr(sm['carState'], override, False)
-  assert push(5, 7)[0] == 2
+  assert push(5, 58)[0] == 2
 
 
 def test_default_microphone_missing_stale_and_disabled(monkeypatch):

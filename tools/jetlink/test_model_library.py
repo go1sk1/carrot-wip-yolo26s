@@ -344,19 +344,69 @@ def test_parallax_signed_boot_selection(store, monkeypatch, mode, legacy_v4):
   assert pin['model']['sha256'] == jet.read_spec()['sha256']
   assert pin['model']['size'] == jet.read_spec()['nbytes']
   assert (C.parallax_profile() is not None) == (mode in (1, 2, 3))
-  expected = 'parallax-release.json' if mode in (1, 2, 3) else 'springbock-release.json'
+  expected = {1: 'parallax-release.json', 2: 'noo-release.json', 3: 'parallax-release.json'}.get(mode, 'springbock-release.json')
+  assert C.effective_id() == 'springbock' and not C.noo(C.effective_id())
   assert pin == C.read_json(C.DIRECTORY / expected)
   if mode in (1, 2, 3):
     from openpilot.selfdrive.modeld.jetlink.contracts import model_name
     assert model_name(SimpleNamespace(sha256=pin['model']['sha256'])).endswith('V4.1.2')
   monkeypatch.setattr(C, 'boot_id', lambda: 'next')
   C.freeze_boot()
-  assert C.parallax_profile() == (C.signed_parallax() if setting[0] == 2 else None)
+  assert C.parallax_profile() == (C.standard_overlap_release() if setting[0] == 2 else None)
+
+
+@pytest.mark.parametrize('fault', ['model', 'sha', 'commit', 'unsigned', 'missing'])
+def test_mode2_unreviewed_parallel_build_keeps_signed_standard(store, monkeypatch, fault):
+  C.select('springbock')
+  monkeypatch.setattr(C, 'parallax_mode', lambda: 2)
+  candidate = C.signed_parallax(noo=True)
+  if fault == 'model':
+    candidate['model']['size'] += 1
+  elif fault == 'sha':
+    candidate['bundle']['sha256'] = '0' * 64
+  elif fault == 'commit':
+    candidate['source_commit'] = '0' * 40
+  elif fault == 'unsigned':
+    candidate.pop('signature')
+  else:
+    candidate = {}
+  original = C.read_json
+  monkeypatch.setattr(C, 'read_json', lambda path: candidate if path.name == 'noo-release.json' else original(path))
+  assert C.freeze_boot() == 'springbock'
+  assert C.standard_overlap_release() is None
+  assert C.parallax_profile() == C.signed_parallax() is not None
+
+
+def test_standard_overlap_is_a_frozen_host_choice_only(store, monkeypatch):
+  from jetlink import parallax_wire as px
+  from pathlib import Path
+  original = Path.is_file
+  monkeypatch.setattr(Path, 'is_file', lambda path: path.as_posix() == '/TICI' or original(path))
+  C.select('springbock')
+  calls = []
+  monkeypatch.setattr(C, 'parallax_mode', lambda: calls.append(2) or 2)
+  assert C.freeze_boot() == 'springbock'
+  pin = C.standard_overlap_release()
+  assert pin and pin['model'] == C.signed_parallax()['model']
+  assert C.parallax_profile() == pin
+  assert not px._v8_selected() and not C.noo(C.effective_id())
+  C.select('springbock-noo-v8')
+  assert C.freeze_boot() == 'springbock' and calls == [2]
+  assert not px._v8_selected() and C.parallax_profile() == pin
+  path = store / 'boot-selection.json'
+  boot = C.read_json(path)
+  assert boot.pop('parallax_overlap') is True
+  C.atomic_json(path, boot)
+  assert C.parallax_profile() is None
+  monkeypatch.setattr(C, 'boot_id', lambda: 'explicit-v8')
+  assert C.freeze_boot() == 'springbock-noo-v8'
+  assert px._v8_selected() and C.noo(C.effective_id())
+  assert 'parallax_overlap' not in C.read_json(path)
 
 
 def test_old_parallax_pin_is_ignored_until_reboot(store, monkeypatch):
   C.select('springbock')
-  monkeypatch.setattr(C, 'parallax_requested', lambda: True)
+  monkeypatch.setattr(C, 'parallax_mode', lambda: 1)
   previous = dict(C.signed_parallax(), source_commit='5e07b2ef9b425cc998a0e767c5f6b3a29dc6a617')
   C.atomic_json(store / 'boot-selection.json', {
     'boot': C.boot_id(), 'selected': 'springbock', 'parallax': previous, 'parallax_v4': True,
@@ -369,11 +419,12 @@ def test_old_parallax_pin_is_ignored_until_reboot(store, monkeypatch):
   assert 'parallax_v4' not in C.read_json(store / 'boot-selection.json')
 
 
-def test_paired_optimization_preserves_normal_selection_and_signed_fallback(store, monkeypatch):
+@pytest.mark.parametrize('mode', [1, 2, 3])
+def test_paired_optimization_preserves_normal_selection_and_signed_fallback(store, monkeypatch, mode):
   pin = C.read_json(C.DIRECTORY / 'parallax-optimized.json')
   assert pin['model'] == {k: C.signed_parallax()['model'][k] for k in ('sha256', 'size')}
   C.atomic_json(store / 'parallax-optimized.json', pin)
-  monkeypatch.setattr(C, 'parallax_requested', lambda: True)
+  monkeypatch.setattr(C, 'parallax_mode', lambda: mode)
   assert C.freeze_boot() == 'n16'
   assert C.parallax_profile() is None
   C.select('springbock')
@@ -384,16 +435,16 @@ def test_paired_optimization_preserves_normal_selection_and_signed_fallback(stor
   assert C.parallax_profile() == pin
   monkeypatch.setattr(C, 'boot_id', lambda: 'unknown')
   C.freeze_boot()
-  assert C.parallax_profile() == C.signed_parallax()
+  assert C.parallax_profile() == (C.standard_overlap_release() if mode == 2 else C.signed_parallax())
   C.atomic_json(store / 'parallax-optimized.json', pin)
-  monkeypatch.setattr(C, 'parallax_requested', lambda: False)
+  monkeypatch.setattr(C, 'parallax_mode', lambda: 0)
   monkeypatch.setattr(C, 'boot_id', lambda: 'disabled')
   C.freeze_boot()
   assert C.parallax_profile() is None
 
 
 def test_v8_explicit_boot_and_rollback(store, monkeypatch):
-  monkeypatch.setattr(C, 'parallax_requested', lambda: True)
+  monkeypatch.setattr(C, 'parallax_mode', lambda: 1)
   C.select('springbock')
   C.freeze_boot()
   C.select('springbock-noo-v8')
@@ -448,7 +499,7 @@ def test_v8_map_exact_usb_roundtrip():
 @pytest.mark.parametrize('old_profile', ['parallax-v404-parallel-fp16-01', 'parallax-v410-bsd-parallel-fp16-01',
                                          'parallax-v413-horn-parallel-fp16-01'])
 def test_previous_profile_cannot_shadow_new_signed_hosts(store, monkeypatch, old_profile):
-  monkeypatch.setattr(C, 'parallax_requested', lambda: True)
+  monkeypatch.setattr(C, 'parallax_mode', lambda: 1)
   pin = C.read_json(C.DIRECTORY / 'parallax-optimized.json')
   C.atomic_json(store / 'parallax-optimized.json', dict(pin, profile=old_profile))
   C.select('springbock')
