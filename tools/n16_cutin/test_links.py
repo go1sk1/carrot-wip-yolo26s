@@ -1074,6 +1074,19 @@ class CommaHudTest(unittest.TestCase):
 
 
 class DisplayTest(unittest.TestCase):
+  def test_road_retry_is_only_the_first_fresh_transport_timeout(self):
+    retry = dict(state='connecting', connected=False, session=None, updated=100., error='TimeoutError', failures=1)
+    link = dict(retry)
+    with patch.object(viewer, 'read', side_effect=lambda name: link if name == 'link.json' else {}), \
+         patch.object(viewer.time, 'monotonic', return_value=100.05):
+      info = viewer.summary()
+      self.assertTrue(info['road_retry'])
+      self.assertFalse(info['comma_connected'] or info['road_stream'] or info['road_connected'])
+      for change in (dict(connected=True), dict(state='camera_waiting'), dict(updated=99.), dict(updated=101.),
+                     dict(error='ValueError'), dict(session=SESSION), dict(failures=2), dict(failures=True)):
+        link = dict(retry, **change)
+        self.assertFalse(viewer.summary()['road_retry'], change)
+
   def test_wide_stream_publishes_once_and_wakes_for_late_result(self):
     from .wire import atomic
     with tempfile.TemporaryDirectory() as name, patch.object(viewer, 'RUNTIME', Path(name)):

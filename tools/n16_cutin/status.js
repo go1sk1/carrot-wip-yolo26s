@@ -468,6 +468,7 @@
   function stopStream(){
     const stream=roadStream;
     roadStream=null;
+    if(stream?.retrying)roadEnabled=false;
     if(stream){clearTimeout(stream.timer);stream.stop?.()}
   }
   function startStream(){
@@ -476,6 +477,7 @@
     function fallback(){
       if(!current())return;
       stopStream();
+      if(!roadEnabled)return;
       retryStreamAt=performance.now()+5000;
       readRoad();
     }
@@ -502,7 +504,7 @@
         const shown=await window.n16RoadVideo(data.frame,data.age_ms+performance.now()-arrived,valid);
         if(!current())return;
         roadCursor=data.cursor;
-        if(shown){roadFailures=0;watch(210)}
+        if(shown){stream.live=true;roadFailures=0;watch(210)}
       }
     });
   }
@@ -823,7 +825,12 @@
   function render(value,transfer) {
     showRecording(value.recording);
     showRadar(value,transfer);
-    roadEnabled=value.road_stream===true;
+    // A short USB retry must not cost another status poll and socket handshake.
+    // Only keep the live reader. A status reply never renews its frame watchdog.
+    const retry=value.road_retry===true&&value.comma_connected===false&&value.road_stream===false&&
+      roadStream?.live===true&&!roadStream.retrying&&!document.hidden&&!road.hidden&&!roadHeld;
+    if(roadStream)roadStream.retrying=retry;
+    roadEnabled=value.road_stream===true||retry;
     if(roadEnabled)readRoad();
     else {discardStaged();stopStream();roadFetch?.abort()}
     disks = {hardware:value.jetson_disk, commaHardware:value.hardware};

@@ -335,6 +335,13 @@ def secondary_allowed(link):
   return fresh(link, 0.3) and link.get('connected') is True and link.get('parked') is True
 
 
+def road_retry(link):
+  """A hint to an already live display only. RoadFeed still requires a connected session."""
+  return (link.get('connected') is False and link.get('state') == 'connecting' and link.get('session') is None
+          and link.get('error') == 'TimeoutError' and type(link.get('failures')) is int and link['failures'] == 1
+          and fresh(link, .1))
+
+
 def display_detections(current):
   return current['display'] if 'display' in current else measured(current)
 
@@ -804,6 +811,7 @@ def summary():
     'comma_connected': connected,
     'video_connected': video_live,
     'road_stream': connected and link.get('road_stream') is True,
+    'road_retry': road_retry(link),
     'radar': radar_status(observer, link),
     'road_connected': road_live,
     'video_frames': link.get('video_frames', 0) if connected else 0,

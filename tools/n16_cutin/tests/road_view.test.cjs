@@ -395,6 +395,91 @@ test('the road-only cursor advances without wide video or a wide WebSocket', asy
 });
 
 
+test('one transport retry keeps only an existing live road socket and never extends its deadline', async t => {
+  const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  t.after(() => browser.close());
+  const page = await browser.newPage({offline:true});
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.setContent([
+    '<button id="trackArm"></button><button id="trackStop"></button><input id="trackAutomatic">',
+    '<div id="roadPane"><canvas id="roadCanvas" hidden></canvas>',
+    '<canvas id="roadOverlay" hidden></canvas><span id="overlayAge"></span></div>'
+  ].join(''));
+  await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+  await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await page.evaluate(() => {
+    window.calls=[];
+    window.next={road_stream:false,comma_connected:false,road_retry:true};
+    window.fetch=async url=>{
+      if(url==='/api/n16-cutin/status')return {ok:true,json:async()=>window.next};
+      if(url.startsWith('/api/n16-cutin/road?'))calls.push('http');
+      return new Promise(()=>{});
+    };
+    window.SidevisionStream={connect(name,handler){
+      calls.push(name);
+      window.socket=handler;
+      return ()=>calls.push('stop');
+    }};
+    window.sendRoad=async (id,color)=>{
+      const c=document.createElement('canvas');
+      c.width=384;c.height=240;
+      const ctx=c.getContext('2d');
+      ctx.fillStyle=color;ctx.fillRect(0,0,384,240);
+      const jpeg=c.toDataURL('image/jpeg').split(',')[1];
+      await socket.frame({cursor:'s:'+id,age_ms:0,frame:{
+        session:'s',source_frame_id:id,road_video:{frame:id,jpeg}
+      }},performance.now(),socket.isCurrent);
+    };
+  });
+  await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
+  const check=()=>page.evaluate(()=>calls);
+  const live={road_stream:true,comma_connected:true};
+  const retry={road_stream:false,comma_connected:false,road_retry:true};
+  const advance=async (status,ms=100)=>{
+    await page.evaluate(value=>{window.next=value},status);
+    await page.clock.runFor(ms);
+  };
+  assert.deepEqual(await check(),[]);
+  await advance(live);
+  await page.evaluate(()=>sendRoad(101,'red'));
+  await advance(retry);
+  assert.deepEqual(await check(),['road']);
+  await page.evaluate(()=>sendRoad(102,'blue'));
+  assert.equal(await page.evaluate(()=>roadCanvas.getContext('2d').getImageData(1,1,1,1).data[2]>235),true);
+  await advance(live);
+  await advance(retry);
+  await page.clock.runFor(11);
+  assert.deepEqual(await check(),['road','stop']);
+  await advance(retry);
+  assert.deepEqual(await check(),['road','stop']);
+  await advance(live);
+  await page.evaluate(()=>sendRoad(103,'red'));
+  await advance(retry);
+  await advance(retry);
+  assert.deepEqual(await check(),['road','stop','road','stop']);
+  await advance(live);
+  await page.evaluate(()=>sendRoad(104,'red'));
+  await advance({road_stream:false,comma_connected:true});
+  assert.deepEqual(await check(),['road','stop','road','stop','road','stop']);
+  await advance(live);
+  await advance(retry); // new socket hasn't delivered a JPEG
+  assert.deepEqual((await check()).slice(6),['road','stop']);
+  await advance(live);
+  await page.evaluate(()=>sendRoad(105,'red'));
+  await advance(retry);
+  await page.evaluate(()=>{
+    for(const value of [true,false]){
+      Object.defineProperty(document,'hidden',{configurable:true,value});
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+  });
+  await page.clock.runFor(1500);
+  assert.deepEqual((await check()).slice(8),['road','stop']);
+  assert.equal(await page.evaluate(()=>roadCanvas.hidden&&roadOverlay.hidden),true);
+  assert.deepEqual(errors,[]);
+});
+
 test('only a full 30 m virtual path gets an end marker and showLane hides both boundaries', async t => {
   const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
   t.after(() => browser.close());
