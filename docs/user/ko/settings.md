@@ -288,9 +288,11 @@ VW MEB(ID.4 포함)에도 수동 조향비와 학습 비율이 적용됩니다. 
 | [가감속 튜닝](cruise-gap.md#longitudinal-tuning) | `LongTuningKpV`, `LongTuningKiV`, `LongTuningKf`, `LongActuatorDelay` | 레이 EV 콤마페달은 저장 게인 적용; 그 외 현기차 `100/0/100`, 토요타·렉서스 `0/0/100` 고정·숨김; VW MEB(ID.4 포함)는 저장 게인 적용 |
 | [차간거리](cruise-gap.md#following-gap) | `TFollowGap1`, `TFollowGap2`, `TFollowGap3`, `TFollowGap4`, `DynamicTFollowLC`, `SpeedTFFactor`, `TFollowDecelBoost` | 차간 단계별 시간, 정상 선택 앞차 기준 차로 변경 완화와 감속 여유(기본 0%) |
 | [추종응답성](cruise-gap.md#lead-response) | `LeadAccelResponse`, `LeadAccelResponseTF1`–`LeadAccelResponseTF4` | 모든 차간 단계의 앞차 출발·가속 추종과 접근 반응 |
-| [당근 크루즈](cruise-gap.md#carrot-cruise) | `CruiseEcoControl`, `CruiseCoastingPercent`, `CarrotCruiseMode`, `CarrotCruiseDecel`, `CarrotCruiseAtcDecel` | 연비 제어, 진입 기준속도를 고정하는 코스팅 여유(기본 0%: 기존 제어), 당근 크루즈 감속 특성 |
+| [당근 크루즈](cruise-gap.md#carrot-cruise) | `CruiseEcoControl`, `CruiseCoastingPercent`, `CarrotCruiseMode`, `ParallaxLaneAssist`, `CarrotCruiseDecel`, `CarrotCruiseAtcDecel` | 연비 제어, 진입 기준속도를 고정하는 코스팅 여유(기본 0%: 기존 제어), 당근 크루즈 감속 특성. 모드 2·3의 차로 변경·조향 개입 시 기본 조향 복귀 |
 
-기본값 0을 유지하면 기존 크루즈를 사용합니다. [당근크루즈모드](cruise-gap.md#carrot-cruise) 3을 선택하면 일반 크루즈 작동 중 신호 정지 계획이나 가까운 회전·분기 안내에 따라 Parallax가 가감속과 조향을 보조합니다.
+[당근크루즈모드](cruise-gap.md#carrot-cruise) 0은 기존 방식입니다. 모드 3에서는 [LFA버튼작동모드](buttons-presets.md#button-modes)를 2로 설정한 뒤 LFA를 짧게 눌렀다 떼세요. 콤마4의 회색 **Carrot**은 대기 중이라는 뜻입니다. 일반 크루즈는 별도로 켜야 하며, 당근파일럿이 가감속을 제어하고 신호 정지나 회전 안내 등 조건이 맞아 Parallax가 작동하면 녹색으로 바뀝니다.
+
+V4.2.2의 고속 차로 중앙 보정은 Parallax 조향이 허용될 때만 작동합니다. 모드 1과 감속 전용 구간에서는 적용되지 않습니다. [모델 변경 창](carrot-web.md)에서 버전과 주의 사항을 확인하세요.
 
 `MyDrivingMode`는 `1` 연비, `2` 안전, `3` 일반, `4` 고속 모드입니다. 고속 모드는 신호 감지를 무시하고 가속 성향을 높이므로 모드 이름만 보고 선택하지 말고 설명을 확인하세요.
 
@@ -545,7 +547,9 @@ CCNC 계기판(`CcncClusterDisplay`에 적은 차량):
 
 ## 신호보조 모드 (시험)
 
-`SignalAssistMode`의 기본값은 `0`입니다. `0`은 신호보조를 끄고, `1`은 판정·표시·알림과 정차 중 적색 출발 제한을 사용하며, `2`는 여기에 주행 중 감속 준비를 추가합니다.
+`SignalAssistMode`의 기본값은 `0`입니다. `0`은 신호보조를 끕니다. 1344×760 전방 카메라에서 `1`은 판정·표시·알림과 정차 중 적색 출발 제한을 사용하며, `2`는 여기에 주행 중 감속 준비를 추가합니다.
+
+**콤마3·3X의 1928×1208 전방 카메라에서는 모드 1과 2 모두 영상 분석과 신호색 표시만 지원합니다.** 이 결과로 출발을 제한하거나 감속하지 않습니다. 표시된 색이 실제 진행 방향의 신호와 다를 수 있으므로 신호를 직접 확인하세요.
 
 [모델 속도 감속 보조](speed-deceleration.md#model-v-signal-decel)(`ModelVSignalDecel`)는 openpilot이 가감속을 제어하는 모든 차종의 폐쇄 코스 시험용입니다. 기본은 꺼짐입니다. 신호보조 2와 신호감지를 켠 상태에서 별도로 켜면 커브 진입 시 적색 신호와 모델의 감속 예측을 함께 확인해 최대 3초간 감속을 돕습니다. 직접 끌 때까지 다음 주행에도 유지되므로 공도 진입 전에 끄세요. 오감속이나 미감지가 가능하므로 정지가 필요하면 직접 제동하세요.
 

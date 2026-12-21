@@ -1,16 +1,14 @@
 {
-  "name": "V4.1.2",
-  "id": "c73bd77221d7",
+  "name": "V4.2.2",
+  "id": "a2d28a0e936c",
   "date": "2026-12-20",
-  "summary": "More takeovers and fixed training inputs. No new skill: expect V4.1.1's driving.",
+  "summary": "V4.2.1's personal stage retrained with tonight's long highway drive's takeovers.",
   "sections": [
     {
       "title": "watch for",
       "items": [
-        "Waits long when cross cars come",
-        "Blinker lane moves rarely start",
-        "Too much wheel from a stop",
-        "Tell me: stops, gaps, lag alerts"
+        "Highway lane wander",
+        "Still does not stop for walkers"
       ]
     }
   ]

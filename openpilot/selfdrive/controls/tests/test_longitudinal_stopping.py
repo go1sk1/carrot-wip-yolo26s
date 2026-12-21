@@ -2,10 +2,12 @@
 import ast
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
+from openpilot.selfdrive.controls.lib.carrot_cruise import decel_only
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan
 
 
@@ -31,12 +33,20 @@ def test_planner_uses_current_mpc_or_model_stop_without_early_override(mode, mpc
   start = next(i for i, n in enumerate(update.body) if isinstance(n, ast.If)
                and any(isinstance(x, ast.Assign) and any(ast.unparse(t) == 'self.output_should_stop' for t in x.targets)
                        for x in n.body))
-  state = SimpleNamespace(mpc=SimpleNamespace(mode=mode))
+  # Keep this baseline independent of optional coasting, signal and N16 overrides.
+  state = SimpleNamespace(mpc=SimpleNamespace(mode=mode), update_coasting=Mock(), apply_signal_stop_prepare=Mock(),
+                          apply_signal_start_guard=Mock(), n16_cutin=SimpleNamespace(apply=Mock()))
   ns = {'self': state, 'output_should_stop_mpc': mpc_stop, 'output_should_stop_e2e': model_stop,
         'output_a_target_mpc': -.3, 'output_a_target_e2e': -.5, 'output_a_target_base': -.3,
         'output_v_target_mpc': .6, 'output_v_target_now_e2e': .4}
+  ns.update(sm={}, carrot=SimpleNamespace(), v_ego=.6, v_cruise_kph=36., v_cruise=10., reset_state=False,
+            force_slow_decel=False, coasting_turn_blocked=False, cutin_predecel_limit=None)
   state.j_desired_trajectory = [0.]
   exec(compile(ast.Module(body=update.body[start:], type_ignores=[]), str(path), 'exec'), ns)
+  state.update_coasting.assert_called_once_with(ns['sm'], ns['carrot'], 36., 10., False, False, False, None)
+  state.apply_signal_stop_prepare.assert_called_once_with(ns['sm'], ns['carrot'], False)
+  state.apply_signal_start_guard.assert_called_once_with(ns['carrot'], .6)
+  state.n16_cutin.apply.assert_called_once_with(state, ns['sm'], False, ns['carrot'])
   assert state.output_should_stop == (mpc_stop if mode == 'acc' else mpc_stop or model_stop)
 
 
@@ -57,7 +67,9 @@ def test_controlsd_publishes_new_longitudinal_state_in_same_cycle():
   control.update = update
   actuators = SimpleNamespace(longControlState='pid')
   ns = {'self': SimpleNamespace(LoC=control, sm={'radarState': None}), 'CC': SimpleNamespace(longActive=True),
+        'parallax': None, 'decel_only': decel_only,
         'CS': None, 'long_plan': None, 'pid_accel_limits': None, 't_since_plan': 0., 'actuators': actuators}
   exec(compile(ast.Module(body=method.body[start:end+1], type_ignores=[]), str(path), 'exec'), ns)
+  assert actuators.parallaxActive is False
   assert actuators.longControlState == 'stopping'
   assert actuators.accel == -.5

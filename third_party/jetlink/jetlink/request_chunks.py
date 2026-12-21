@@ -62,11 +62,33 @@ def packet_parts(kind, seq, parts, flags, checksum):
 
 def packets(kind, seq, parts, flags=0):
   """Exact protocol-2 gadget frames for the native same-request queue."""
-  return [b''.join(packet) for packet in packet_parts(kind, seq, parts, flags, zlib.crc32)]
+  from jetlink.transport import request_writer
+  return [b''.join(packet) for packet in packet_parts(kind, seq, parts, flags, request_writer.checksum)]
+
+
+def _receiver_checksum():
+  # libdeflate uses the device's accelerated IEEE CRC when available. Keep
+  # zlib on platforms without it and validate the ABI before accepting data.
+  import ctypes
+  try:
+    crc = ctypes.CDLL('libdeflate.so.0').libdeflate_crc32
+    crc.argtypes = (ctypes.c_uint32, ctypes.c_void_p, ctypes.c_size_t)
+    crc.restype = ctypes.c_uint32
+
+    def checksum(data):
+      return crc(0, ctypes.byref(ctypes.c_ubyte.from_buffer(data)), len(data))
+
+    probe = bytearray(range(255))
+    if checksum(probe) == zlib.crc32(probe):
+      return checksum
+  except (OSError, AttributeError):
+    pass
+  return zlib.crc32
 
 
 class Receiver:
   def __init__(self):
+    self.checksum = _receiver_checksum()
     self.clear()
 
   def clear(self):
@@ -107,11 +129,11 @@ class Receiver:
       return None
     if offset != self.offset:
       raise ValueError('missing envelope')
-    self.data[offset:offset + len(body)] = body
+    memoryview(self.data)[offset:offset + len(body)] = body
     self.offset += len(body)
     if self.offset != total:
       return None
-    if zlib.crc32(self.data) != checksum:
+    if self.checksum(self.data) != checksum:
       raise ValueError('checksum')
     result = Message(kind, msg.seq, flags, memoryview(self.data))
     self.clear()

@@ -102,6 +102,7 @@ class DesireHelper:
     self.vehicleNaviAtcPreLaneChange = False
     self.atc_pre_lane_move = False
     self.city_pre_lane_start = 0
+    self.waiting_driver_request = False
     self.atc_unverified_lamp = BLINKER_NONE
     self.atc_solid_time = {BLINKER_LEFT: -1e9, BLINKER_RIGHT: -1e9}
 
@@ -688,6 +689,12 @@ class DesireHelper:
     confirmed_driver = bool(lever or physical_stalk_press or
                             (getattr(carstate, "turnSignalDriverValid", False) and
                              getattr(carstate, "turnSignalDriverDirection", 0) == driver_st))
+    # A tap can finish before the lamp does. Preserve physical driver
+    # ownership for the entire wait, even with matching turn guidance.
+    if prev_lane_change_state != LaneChangeState.preLaneChange:
+      self.waiting_driver_request = False
+    if driver_enabled and (confirmed_driver or self.bluetooth_lane_signal):
+      self.waiting_driver_request = True
     if driver_st != self.atc_unverified_lamp:
       self.atc_unverified_lamp = BLINKER_NONE
     if confirmed_driver:
@@ -850,6 +857,29 @@ class DesireHelper:
       if trailer_maneuver_blocked and new_type in ("lane_change", "turn"):
         new_type = "none"
 
+      # At an explicit turn, an opening can pass the 2.5 m lane gate
+      # before it passes the turn classifier's 4 m gate. Keep waiting for
+      # that classifier instead of latching a new automatic lane change.
+      # Never interrupt a crossing, promote a fork, or reinterpret a lever.
+      turn_distance = getattr(carrotMan, "xDistToTurn", 999.)
+      neutral_lamp = (self.kick_supported and indicator_valid and getattr(carstate, "turnSignalDriverValid", False)
+                      and not carstate.turnSignalDriverDirection and not confirmed_driver)
+      pending_turn = (
+        atc_enabled and not self.waiting_driver_request and (not driver_enabled or neutral_lamp) and
+        not remote and not assistant_direction and
+        not self.carrot_lane_change_count and not self._auto_app_direction and
+        side is not None and self.lane_change_state == LaneChangeState.preLaneChange and
+        self.atc_type == ("turn left" if target_left else "turn right") and 0. <= turn_distance <= 40.
+      )
+      if pending_turn and new_type == "turn":
+        clear = (atc_valid and carstate.canValid and not earlier_exit and not target_bsd and
+                 not getattr(carstate, "leftBlindspotOem" if target_left else "rightBlindspotOem", False) and
+                 not side.side_object_detected and not side.bsd_hold_counter and
+                 not (carstate.steeringPressed and ((carstate.steeringTorque < 0) if target_left else (carstate.steeringTorque > 0))) and
+                 target_front_clear(radarState, left=target_left))
+        if not clear:
+          new_type = "lane_change"
+
       # switching rules
       if self.maneuver_type == "lane_change" and new_type == "turn" and self.lane_change_state not in (
         LaneChangeState.preLaneChange, LaneChangeState.laneChangeStarting
@@ -969,6 +999,8 @@ class DesireHelper:
                     # 여기서는 시작 직전 안전성 체크
                     if side.lane_change_available or atc_line_release:
                       can_start = True
+              if pending_turn and not torque_applied:
+                can_start = False
               # Steering torque alone must never authorize a prepare-only cue with stale inputs.
               # Explicit driver blinkers and torque confirmation on active forks keep their usual path.
               if can_start and require_dashed and (not torque_applied or not atc_lane_change_requested):

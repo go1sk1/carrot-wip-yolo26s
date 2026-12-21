@@ -13,12 +13,12 @@ from jetlink import request_chunks
 
 
 def _checksum(lib):
-  if lib.jetlink_has_crc32():
+  if hasattr(lib, 'jetlink_has_crc32') and lib.jetlink_has_crc32():
     crc = lib.jetlink_crc32
     crc.argtypes = (ctypes.c_char_p, ctypes.c_size_t)
     crc.restype = ctypes.c_uint32
-    probe = bytes(range(251))
-    if crc(probe, len(probe)) == zlib.crc32(probe):
+    probes = (bytes(range(251)), bytes(range(255)))
+    if all(crc(probe, len(probe)) == zlib.crc32(probe) for probe in probes):
       return lambda data: crc(data, len(data))
   return zlib.crc32
 
@@ -34,6 +34,12 @@ def _lengths(quantum, sizes):
 class _Batch(NamedTuple):
   data: bytes
   sizes: tuple[int, ...]
+
+
+def checksum(raw: bytes) -> int:
+  # FfsTransport loads the writer once at negotiation, before any deadline.
+  lib = library() if library.cache_info().currsize else None
+  return getattr(lib, 'checked_checksum', zlib.crc32)(raw)
 
 
 @lru_cache(maxsize=1)
@@ -58,6 +64,7 @@ def library():
     lib.jetlink_writer_poll.restype = ctypes.c_int
     lib.jetlink_writer_close.argtypes = (ctypes.c_void_p,)
     lib.jetlink_writer_close.restype = ctypes.c_int
+    lib.checked_checksum = _checksum(lib)
     return lib
   except (OSError, subprocess.SubprocessError):
     return None
@@ -69,7 +76,7 @@ class Writer:
     self.lib = lib
     self.deferred = deferred
     self.quantum = quantum
-    self.checksum = _checksum(lib)
+    self.checksum = getattr(lib, 'checked_checksum', None) or _checksum(lib)
     self.context = lib.jetlink_writer_create(fd, regular, deferred, quantum)
     if not self.context:
       raise OSError(ctypes.get_errno(), 'bounded USB writer unavailable')

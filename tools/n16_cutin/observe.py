@@ -32,15 +32,18 @@ STATUS = Path('/run/n16-cutin/status.json')
 BOOT_READY = Path('/run/carrot-jetlink-boot-ready.json')
 # Match the active boot and graph even when the detector updates before
 # the paired computers. The v8 and standard releases share the same ONNX.
-PARALLAX_HOST = '0f5b271bddd437b04a57b0afe5ae0ed2d3153be8'
-NOO_V8_HOST = 'd9a5ab5f0cf94cc3243a4782dc0491d69d1a5038'
-# Keep the already verified 4.1.0 pair eligible during a staged update.
+PARALLAX_HOST = '723d12a1cb66a0b30d7a9b4e2e349b67799ec967'
+NOO_V8_HOST = '7163939a3178100ec4d1f4a42a3c2ac70e212124'
+# Retain the verified signed boot pairs during a staged update.
+PARALLAX_412_HOSTS = ('0f5b271bddd437b04a57b0afe5ae0ed2d3153be8', 'd9a5ab5f0cf94cc3243a4782dc0491d69d1a5038')
 PARALLAX_410_HOSTS = ('3a1d8764d581b355288674040cacd6f271649017', 'f22b8e540bbe4f75f38fcc9fe1a44729bc3d7a58',
                       'daf7a4b2923159752460642ae5e5684546e6995c')
+# The previously registered parallel host belongs to V4.1.2 only.
 PARALLAX_OPTIMIZED_HOST = '696b0f6b4f15ed4b7adb515184a856e08300bb94'
 PARALLAX_404_HOSTS = ('b52e892490164294f42c16846cb92fd4a14c4652', 'bc1c018a1b5c731ea5097f190d8f7b0e982134d7')
 HOSTS = {N16: N16_HOSTS, SPRINGBOCK: (SPRINGBOK_HOST,),
-         PARALLAX: (PARALLAX_HOST, NOO_V8_HOST, PARALLAX_OPTIMIZED_HOST, *PARALLAX_410_HOSTS, *PARALLAX_404_HOSTS)}
+         PARALLAX: (PARALLAX_HOST, NOO_V8_HOST, PARALLAX_OPTIMIZED_HOST, *PARALLAX_412_HOSTS,
+                    *PARALLAX_410_HOSTS, *PARALLAX_404_HOSTS)}
 
 
 def resources(expected=None):
