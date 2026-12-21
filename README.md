@@ -1,10 +1,22 @@
-# 캐롯젯슨뷰어 0.1.22
+# 캐롯젯슨뷰어 0.1.24
 
-[안드로이드 앱 설치](CarrotJetsonViewer-0.1.22.apk) · [소스와 시험](JetsonViewer-0.1.22-source.zip)
+[안드로이드 앱 설치](CarrotJetsonViewer-0.1.24.apk) · [소스와 시험](JetsonViewer-0.1.24-source.zip)
+
+## 카링킷 프로 3 호환 모드
+
+정차한 상태에서 기존 앱 위에 v0.1.24를 설치하세요. 일반판 v0.1.22와 카링킷 프로 3 전용판 v0.1.23에서 접속 주소와 자동 다운로드 설정이 유지됩니다. 이번 앱 업데이트에 젯슨, 콤마, 카링킷 펌웨어의 변경이나 재부팅은 필요 없습니다.
+
+1. 앱에서 젯슨에 연결한 뒤 오른쪽 위 **설정**을 엽니다.
+2. **안드로이드 앱 업데이트** 바로 아래에서 **카링킷 프로 3 호환 모드**를 켭니다.
+3. **영상으로**를 누릅니다. 상단에 **뷰어 v0.1.24 · 카링킷**이 보이면 적용된 상태입니다.
+
+처음에는 꺼져 있습니다. 전용판에서 일반판으로 옮긴 경우에도 한 번 켜 주세요. 모드를 바꾸면 즉시 적용되고, 앱을 종료하거나 접속 주소를 바꿔도 선택이 유지됩니다. 같은 스위치를 끄면 원래 표시 방식으로 돌아갑니다.
+
+영상 연결이 끊겨도 콤마의 측정값을 계속 받으면 하단에 표시합니다. 콤마 연결이 끊겼다는 응답이 오거나 측정값이 7초 이상 지나면 대기 상태가 됩니다. 새 값이 들어오면 표시가 돌아옵니다. 구형 WebView에서 빠진 요청 시간 제한 기능도 모드가 켜진 동안 보완합니다.
+
+일반판과 전용판은 같은 앱으로 설치됩니다. 전용판은 별도 업데이트 경로를 사용하므로 일반판으로 옮길 때는 위 APK 링크를 사용하세요. 이후에는 일반판 업데이트를 받습니다.
 
 ## 당근웹에서 젯슨뷰어로 돌아가기
-
-안드로이드 앱을 **0.1.22**로 업데이트하세요. 이번 수정에는 젯슨과 콤마의 업데이트나 재부팅이 필요하지 않습니다. 기존 앱 위에 설치하면 접속 주소와 자동 다운로드 설정이 유지됩니다.
 
 1. 정차한 상태에서 젯슨뷰어 **설정 · 업데이트 → 당근웹 · 깃·브랜치 관리**를 누르세요. 이제 젯슨 주소 전환 창을 거치지 않고 당근웹이 열립니다.
 2. 당근웹 왼쪽 위의 민트색 **◀ 젯슨뷰어**를 누르세요. 당근웹의 설정 목록을 스크롤하거나 도구로 이동해도 버튼은 같은 자리에 있습니다. 안드로이드 뒤로가기도 사용할 수 있습니다. 키보드나 확인창이 열려 있으면 먼저 닫으세요.
@@ -61,9 +73,9 @@ project 폴더 옆에 tools 폴더를 만들고 apktool_3.0.3.jar와 json-202505
 
 APK의 서명·패키지·버전을 확인한 뒤 Python cryptography로 두 배포 채널의 공통 channel.json을 생성합니다. installPolicy가 android-only-v1인 본문에 releaseSignature를 발급합니다. 구형 재부팅 요청용 parkSignature는 발급하지 않습니다.
 
-    python project/sign_channel.py build/ipscan/CarrotJetsonViewer-0.1.22.apk 0.1.22 23 channel.json --key <publisher.pem>
+    python project/sign_channel.py build/ipscan/CarrotJetsonViewer-0.1.24.apk 0.1.24 25 channel.json --key <publisher.pem>
 
-전용 Android 15 에뮬레이터 CarrotVPN021을 포트 5662에서 실행합니다. 젯슨 화면 2026.12.16.16의 tools/sidevision/wifi_view.html을 project 폴더 옆에 둡니다. 0.1.21과 build/boot-tests/tests.apk를 설치하고 BootInstrumentation의 seed 단계로 시험용 주소를 저장합니다. 기존 앱 위에 새 APK와 build/version-tests/tests.apk를 설치합니다. 당근웹 시험은 PC 루프백의 8787과 7000 포트에 모의 서버를 엽니다. 새 화면이 기존 버튼을 교체하는 경우, 예전 자동 검색, 저장된 당근웹 주소, 연결 오류, 뒤로가기와 원래 화면 복귀를 검사합니다.
+전용 Android 15 에뮬레이터 CarrotVPN021을 포트 5662에서 실행합니다. 젯슨 화면 2026.12.16.16의 tools/sidevision/wifi_view.html을 project 폴더 옆에 둡니다. 0.1.22와 build/boot-tests/tests.apk를 설치하고 BootInstrumentation의 seed 단계로 시험용 주소를 저장합니다. 기존 앱 위에 새 APK와 build/version-tests/tests.apk를 설치합니다. 당근웹 시험은 PC 루프백의 8787과 7000 포트에 모의 서버를 엽니다. 새 화면이 기존 버튼을 교체하는 경우, 예전 자동 검색, 저장된 당근웹 주소, 연결 오류, 뒤로가기와 원래 화면 복귀를 검사합니다.
 
 시험 기기의 이름과 Android 에뮬레이터 여부를 확인하세요. 아래 명령은 전용 시험 에뮬레이터에서만 사용합니다. vpn.js는 감지기 2026.12.19.02 소스의 tools/n16_cutin/vpn.js를 사용합니다. 공식 로그인 페이지로 전환하는 요청은 시험 코드가 가로채며 실제 계정은 사용하지 않습니다.
 
@@ -80,9 +92,19 @@ APK의 서명·패키지·버전을 확인한 뒤 Python cryptography로 두 배
 
 구형 설정 업데이트 복구 시험은 wifi_view.html을 젯슨 화면 2026.12.14.48의 파일로 교체하고 project/tests/test_update_recovery.py를 실행합니다.
 
-독립 설치 시험은 fixture 폴더에 project와 tools를 복사한 뒤 복사본 patch_base.py의 출력 버전과 코드를 0.1.23과 24로 바꿔 같은 키로 빌드합니다. 시험용 채널은 일회용 키로 서명하며 배포하지 않습니다.
+독립 설치 시험은 fixture 폴더에 project와 tools를 복사한 뒤 복사본 patch_base.py의 출력 버전과 코드를 0.1.25와 26으로 바꿔 같은 키로 빌드합니다. 시험용 채널은 일회용 키로 서명하며 배포하지 않습니다.
 
-    python project/sign_channel.py fixture/build/ipscan/CarrotJetsonViewer-0.1.23.apk 0.1.23 24 fixture/android-only.json --fixture
+    python project/sign_channel.py fixture/build/ipscan/CarrotJetsonViewer-0.1.25.apk 0.1.25 26 fixture/android-only.json --fixture
     py -3.14 -B project/tests/test_boot_install.py
 
 가상의 젯슨은 모든 요청에 HTTP 503을 반환합니다. 자동 다운로드 보류와 파일 준비, 설치 권한, 사용자 설치 요청, 젯슨 부팅 조회·재부팅 요청이 없는지 검사합니다. 시험 기기의 안드로이드 설치 확인 뒤 같은 명령 끝에 updated를 붙여 앱 교체 및 설치 기록 정리를 확인합니다.
+
+
+## 카링킷 호환 모드 검증
+
+Android 13과 15 가상 기기에서 WebView 101과 124를 사용했습니다. 1280×480 화면에서 실제 터치 이벤트로 설정 변경, 재실행, 영상 오류와 복귀, 연결 해제와 재연결을 시험했습니다. 하단 수치는 모의 데이터입니다. 카링킷 프로 3 실기에서는 아직 확인하지 못했습니다.
+
+시험용 가상 기기는 ViewerOpt33(포트 5676)과 ViewerOpt35(포트 5680)를 사용합니다. project 폴더 옆의 viewer.html에는 2026.12.21.05 버전의 렌더링된 젯슨 화면을 두고, tools/n16_cutin에 같은 버전의 status.js, status.css, vpn.js를 둡니다. Python Pillow와 project/version-test-build.ps1로 만든 테스트 APK가 필요합니다. 모의 서버는 이 PC의 루프백 주소만 사용합니다.
+
+    py -3.14 -B project/tests/test_pro3.py upgrade CarrotJetsonViewer-0.1.22.apk CarrotJetsonViewer-CarlinkitPro3-0.1.23.apk
+    py -3.14 -B project/tests/test_pro3.py readback

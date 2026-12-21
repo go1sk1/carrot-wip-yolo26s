@@ -1,66 +1,54 @@
 {
-  "version": "0.1.22",
-  "versionCode": 23,
+  "schema": "carrot-jetson-android-update-v1",
   "package": "kr.carrot.jetsonviewer",
-  "apk": "CarrotJetsonViewer-0.1.22.apk",
-  "sha256": "6996cbc2d3bfa563069ab141fd300d6598261696b12fa997ff837771a5876f74",
-  "size": 180828,
-  "source": "JetsonViewer-0.1.22-source.zip",
-  "source_sha256": "170b8163ab44373200086e264549d951be04c9066fed9b67b93b66f491c6f52b",
-  "source_files": 112,
+  "installPolicy": "android-only-v1",
+  "version": "0.1.24",
+  "versionCode": 25,
+  "bytes": 184989,
+  "sha256": "83064ecfb0d1f1a9effa307131b44af5683571af6b3b32845f5cef44042e07c6",
+  "apk": "CarrotJetsonViewer-0.1.24.apk",
+  "size": 184989,
+  "source": "JetsonViewer-0.1.24-source.zip",
+  "source_sha256": "d8ff22173fa36db6f1b919c5c9dbd05673bf1bab8e304c8abe02807e7ab8ec08",
+  "source_files": 115,
   "signer": "c4d51c757562a088b90ae2626bf3d2cb62e2ffa92b92c84a6e55a973dad784dc",
   "matches_previous_signature": true,
   "apk_signature_verified": true,
   "apk_v2_v3": true,
   "zipaligned": true,
-  "signed_upgrade_from_0_1_21": true,
-  "address_preserved": true,
-  "auto_download_preference_preserved": true,
-  "host_checks": 422,
-  "android_version_checks": 28,
-  "install_policy": "android-only-v1",
-  "channel_signature_verified": true,
-  "source_rebuild_matching_apk_entries": 6,
-  "platform": "Android 15 API 35 emulator, WebView 124.0.6367.219",
-  "real_device": false,
-  "legacy_jetson_ui": "2026.12.16.16",
-  "legacy_ui_sha256": "2c0e6b148778f3b1713c109a9bf17648de34c7056b700338c951861eae2436b0",
-  "jetson_ui": "2026.12.20.18",
-  "jetson_source": "917f6ff679cb50128f48a3bf2afbb929d2113058",
-  "jetson_status_js_sha256": "a59f286be186e492eace7b7dc38f80302ed389e1dd35e9abedfab4cb25153f1d",
-  "carrot_web_commit": "917f6ff679cb50128f48a3bf2afbb929d2113058",
-  "navigation_tests": [
-    "direct",
-    "direct-wifi",
-    "direct-back",
-    "direct-error",
-    "vpn-direct",
-    "saved",
-    "vpn",
-    "vpn-error",
-    "vpn-back",
-    "wifi",
-    "button",
-    "back",
-    "error",
-    "cancel"
-  ],
-  "preview_screens": [
-    "1920x960",
-    "1920x720"
-  ],
-  "preview_pages": [
-    "drive",
-    "settings / CRUISE / CarrotCruiseMode",
-    "tools",
-    "settings"
-  ],
-  "original_viewer_screenshots_identical": true,
-  "tests": [
-    "Reproduced the wrong address switch and persisted 7000 address on the previous signed 0.1.21 APK.",
-    "Exercised the deployed N16 status.js button replacement on the real viewer and Carrot Web UI with loopback fixture responses and default settings.",
-    "Verified a native return above Carrot Web after scrolling. Original viewer, bridge, settings state, scroll and address survived return.",
-    "Verified saved Carrot Web recovery on the same host, system Back, failed request and retry, VPN relay without discovery and legacy discovery.",
-    "Android only. No Jetson or Comma deployment, device settings or saved checkpoint changes."
-  ]
+  "release_signature_verified": true,
+  "default_carlinkit_mode": false,
+  "tests": {
+    "devices": "Android 13 WebView 101 and Android 15 WebView 124 emulators",
+    "physical_carlinkit_tested": false,
+    "fixture": "N16 2026.12.21.05 viewer with simulated status and video over loopback",
+    "fixture_html_sha256": "f55baeae22273bc315fb51de2520e737251015ddf88a5f8f475cfbf0a3ad8930",
+    "upgraded_from": [
+      "0.1.22 general",
+      "0.1.23 Pro 3"
+    ],
+    "unit_checks_passed": [
+      295,
+      112,
+      15
+    ],
+    "general_viewer_checks": [
+      "1280x480 layout",
+      "960x1920 layout and app updates"
+    ],
+    "passed_on_both": [
+      "saved addresses and download preference",
+      "default off",
+      "real touch events on switch",
+      "same-page enable-disable-enable",
+      "restore original renderers",
+      "ignore untrusted click",
+      "ignore video errors while receiving fresh Comma status",
+      "resume video",
+      "disconnect, timeout, stale and frozen status",
+      "fallback and recovery",
+      "on and off persist across app restarts",
+      "zero POSTs to mock server"
+    ]
+  }
 }
