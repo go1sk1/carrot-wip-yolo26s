@@ -18,6 +18,12 @@
   // Keep one live region, even when the user gives both cameras the full width.
   const details = document.getElementById('screenDetails');
   const footerState = document.getElementById('state');
+  const radarTotals = document.createElement('div');
+  radarTotals.id = 'n16RadarTotals';
+  const radarInfo = document.createElement('span');
+  const radarCounts = document.createElement('span');
+  radarTotals.append(radarInfo, radarCounts);
+  details?.prepend(radarTotals);
   function placeStatus() {
     if (details && !details.hidden) details.prepend(bar);
     else if (footerState) footerState.after(bar);
@@ -146,12 +152,52 @@
   const road = document.getElementById('roadCanvas');
   const layer = document.getElementById('roadOverlay');
   const ageLabel = document.getElementById('overlayAge');
+  const radarLabel = document.createElement('strong');
+  radarLabel.id='n16Radar';
+  document.getElementById('roadPane')?.append(radarLabel);
+  const planLabels = {
+    radar_gap_brake:'보정 후 감속 목표 추가', radar_gap_hold:'보정 후 감속 보류',
+    radar_moving_out:'바깥쪽 이동으로 제외', radar_confirmed_cutin:'보정값으로 감속 판단',
+    radar_adequate_gap:'차간거리 충분', radar_native_stronger:'기존 감속 유지'
+  };
+  let radarTimer;
+  function showRadar(value,transfer=0){
+    clearTimeout(radarTimer);
+    const r=value?.comma_connected&&value.radar;
+    const plan=r?.recent_plan;
+    const recent=plan&&planLabels[plan.reason]&&number(plan.age_ms)&&plan.age_ms>=0&&plan.age_ms+transfer<1500;
+    const current=r&&number(r.age_ms)&&r.age_ms>=0&&r.age_ms+transfer<350;
+    const stage=current&&['receiving','matched','corrected'].includes(r.stage)?r.stage:'waiting';
+    const label={waiting:r?.state==='unsupported_vehicle'?'설정 확인':'대기',receiving:'수신',matched:'차량 일치',corrected:'보정'}[stage];
+    const text='레이더 '+(recent?'최근 판단 반영':label);
+    if(radarLabel.textContent!==text)radarLabel.textContent=text;
+    radarLabel.dataset.stage=recent?'plan':stage;
+    const totals=number(r?.received_frames)&&number(r.matches)&&number(r.corrections);
+    const info=recent?'최근 반영 · '+planLabels[plan.reason]:
+      totals?'레이더 수신 '+r.received_frames+'프레임':text;
+    const counts=totals?'차량 일치 '+r.matches+'회 · 보정 '+r.corrections+'회':'';
+    if(radarInfo.textContent!==info)radarInfo.textContent=info;
+    if(radarCounts.textContent!==counts)radarCounts.textContent=counts;
+    // Do not leave a positive indication on screen if polling stalls.
+    if(recent||stage!=='waiting'){
+      const ttl=recent?1500-plan.age_ms:350-r.age_ms;
+      radarTimer=setTimeout(()=>showRadar(null),Math.min(400,Math.max(1,ttl-transfer)));
+    }
+  }
+  showRadar(null);
   // Only the last *already displayed* picture may bridge a short gap.
   // Both deadlines include transport and decode time. Marks expire separately.
-  const roadLiveMs=350, roadBlankMs=1500;
+  const roadLiveMs=350, roadBlankMs=1500, roadPairMs=40;
   let roadHeld=false;
-  let epoch=0, roadSession, roadIndex=-1, roadCapture, newest=-1, activeRoad=null, waiting=null, clearTimer, marksTimer;
+  let epoch=0, roadSession, roadIndex=-1, roadCapture, roadAt, newest=-1, activeRoad=null, waiting=null, clearTimer, marksTimer;
   let projection=null, geometry=null, roadContext, estimateTimer;
+  // Keep at most one decoded exposure. The receive loop must return to
+  // ACK this JPEG and accept its marks (also true for the HTTP cursor).
+  let staged=null;
+  function discardStaged(){
+    clearTimeout(staged?.timer);
+    staged=null;
+  }
   function clearMarks(){
     clearTimeout(marksTimer);
     clearTimeout(estimateTimer);
@@ -178,6 +224,7 @@
   }
   function clearRoad(){
     ++epoch;
+    discardStaged();
     roadContext=undefined;
     blankRoad();
   }
@@ -196,10 +243,18 @@
   function paintRoad(){
     if(!layer||!road||road.hidden||roadHeld)return;
     const now=performance.now();
+    if(waiting?.data.frame===roadIndex&&number(waiting.data.capture_ns)&&
+        number(roadCapture)&&waiting.data.capture_ns!==roadCapture)waiting=null;
     if(waiting && waiting.data.frame<=roadIndex){
       activeRoad=waiting;waiting=null;
       activeRoad.shown=roadIndex;
       const data=activeRoad.data;
+      // A result travelling on another socket can report a lower age.
+      // It still belongs to the same original video exposure.
+      if(data.frame===roadIndex){
+        activeRoad.at=Math.min(roadAt,activeRoad.at);
+        activeRoad.expires=activeRoad.at+240;
+      }
       if(data.lanes_pixels?.length===2||data.virtual_lane)geometry=activeRoad;
       clearTimeout(marksTimer);
       marksTimer=setTimeout(clearMarks,Math.max(0,Math.ceil(activeRoad.expires-now)));
@@ -298,11 +353,13 @@
         !Number.isFinite(age)||age<0||age>=240||!f.session)return;
     if(roadSession && f.session!==roadSession)return;
     if(roadHeld&&r.frame<=roadIndex)return;
+    if(staged?.r.frame===r.frame&&staged.r.capture_ns!==r.capture_ns)return;
     if(r.frame===roadIndex&&number(roadCapture)&&number(r.capture_ns)&&roadCapture!==r.capture_ns)return;
     if(r.frame<=Math.max(activeRoad?.data.frame??-1,waiting?.data.frame??-1)||roadIndex-r.frame>4)return;
     // A delayed recognition must never rewind the image.
     const at=performance.now()-age;
     waiting={data:r,session:f.session,at,expires:at+240};
+    if(staged?.r.frame===r.frame){presentRoad(staged);return}
     paintRoad();
   };
   function checkContext(f){
@@ -318,11 +375,21 @@
     if(!road||!layer||!f.session||document.hidden)return;
     if(f.marks_only===true){
       const marks=f.road_display;
-      const lateCPU=marks?.cpu===true&&marks.mode==='vehicles'&&marks.frame===roadIndex-1&&
-        Number.isSafeInteger(marks.capture_ns)&&roadCapture>marks.capture_ns&&roadCapture-marks.capture_ns<100000000;
-      if(road.hidden||roadHeld||roadSession!==f.session||roadIndex!==f.source_frame_id||
-          !Number.isSafeInteger(f.capture_ns)||roadCapture!==f.capture_ns||(!lateCPU&&marks?.frame!==roadIndex)||
-          !Number.isFinite(age)||age<0||!Number.isFinite(marks.age_ms)||marks.age_ms<0)return;
+      if(!marks||roadSession!==f.session||!Number.isSafeInteger(f.capture_ns)||!current()||
+         !number(age)||age<0||!number(marks.age_ms)||marks.age_ms<0||age+marks.age_ms>=240)return;
+      const exact=marks.frame===f.source_frame_id&&(!number(marks.capture_ns)||marks.capture_ns===f.capture_ns);
+      const lateCPU=marks.cpu===true&&marks.mode==='vehicles'&&marks.frame===f.source_frame_id-1&&
+        Number.isSafeInteger(marks.capture_ns)&&f.capture_ns>marks.capture_ns&&f.capture_ns-marks.capture_ns<100000000;
+      if(!exact&&!lateCPU)return;
+      if(staged&&f.source_frame_id===staged.r.frame&&f.capture_ns===staged.r.capture_ns){
+        if(exact&&marks.capture_ns!==f.capture_ns)return;
+        staged.f.road_display=marks;
+        staged.f.road_context=f.road_context;
+        staged.marksAt=performance.now()-age;
+        if(exact)return presentRoad(staged);
+        return;
+      }
+      if(road.hidden||roadHeld||roadIndex!==f.source_frame_id||roadCapture!==f.capture_ns)return;
       // Use the original picture age. A late result cannot extend the
       // image deadline, restart a held video or count another exposure.
       checkContext(f);
@@ -349,29 +416,50 @@
     try{await image.decode()}catch{return}finally{if(url)URL.revokeObjectURL(url)}
     if(!current()||mine!==epoch||document.hidden||r.frame<=roadIndex||performance.now()>=expires||
        image.naturalWidth!==384||image.naturalHeight!==240)return;
+    if(staged&&staged.r.frame>=r.frame)return;
+    const item={f:{...f},r,image,current,mine,frameAt,expires};
+    const left=frameAt+roadPairMs-performance.now();
+    const ready=[f.road_display,waiting?.data].some(m=>m?.frame===r.frame&&m.capture_ns===r.capture_ns);
+    // Align the independent feed only. Never queue video, block a poll,
+    // or move a single expiry forward to compensate for presentation time.
+    if(roadEnabled&&Number.isSafeInteger(r.capture_ns)&&!ready&&left>0&&f.road_context?.[1]!==false){
+      if(staged)presentRoad(staged);
+      staged=item;
+      item.timer=setTimeout(()=>presentRoad(item),Math.ceil(left));
+      return true;
+    }
+    discardStaged();
+    return presentRoad(item);
+  };
+  function presentRoad(item){
+    if(staged===item)discardStaged();
+    else if(item.timer!==undefined)return;
+    const {f,r,image,current,mine,frameAt,expires}=item;
+    if(!current()||mine!==epoch||document.hidden||r.frame<=roadIndex||performance.now()>=expires)return;
     if(road.width!==384||road.height!==240||layer.width!==384||layer.height!==240){
       road.width=layer.width=384;road.height=layer.height=240;
     }
     road.getContext('2d',{alpha:false}).drawImage(image,0,0,384,240);
     newest=Math.max(newest,r.frame);
-    roadIndex=r.frame;roadCapture=r.capture_ns;road.hidden=false;
+    roadIndex=r.frame;roadCapture=r.capture_ns;roadAt=frameAt;road.hidden=false;
     checkContext(f);
     if(roadHeld){roadHeld=false;ageLabel?.removeAttribute('data-held')}
     clearTimeout(clearTimer);
     clearTimer=setTimeout(()=>holdRoad(frameAt+roadBlankMs),Math.max(0,expires-performance.now()));
     const marks=f.road_display;
     projection=null;
-    if(marks&&['vehicles','display','dual'].includes(marks.mode)&&marks.frame<=r.frame&&marks.age_ms>=0){
+    if(marks&&['vehicles','display','dual'].includes(marks.mode)&&marks.frame<=r.frame&&marks.age_ms>=0&&
+       (marks.frame!==r.frame||!number(marks.capture_ns)||marks.capture_ns===r.capture_ns)){
       if(marks.projection?.frame===r.frame && r.frame>marks.frame && r.frame-marks.frame<=4&&f.road_context!==null){
         projection={...marks.projection,from:marks.frame,frame:r.frame,capture:marks.capture_ns,
                     at:frameAt,age:marks.age_ms,measured:marks.detections};
       }
       window.n16Road({session:f.session,source_frame_id:marks.frame,road_view:marks},
-                     performance.now()-frameAt+marks.age_ms);
+                     performance.now()-Math.min(frameAt,item.marksAt??frameAt)+marks.age_ms);
     }
     paintRoad();
     return true;
-  };
+  }
   clearRoad();
   // Reuse the preview's bounded, latest-only binary flow on its own
   // connection. A late overlay may replace a queued (not yet decoded)
@@ -732,11 +820,12 @@
     new MutationObserver(decorate).observe(lateral, {childList:true,subtree:true,characterData:true});
     decorate();
   }
-  function render(value) {
+  function render(value,transfer) {
     showRecording(value.recording);
+    showRadar(value,transfer);
     roadEnabled=value.road_stream===true;
     if(roadEnabled)readRoad();
-    else {stopStream();roadFetch?.abort()}
+    else {discardStaged();stopStream();roadFetch?.abort()}
     disks = {hardware:value.jetson_disk, commaHardware:value.hardware};
     decorateHardware();
     decorateControls(value);
@@ -783,15 +872,18 @@
     lastGood = now;
   }
   async function poll() {
+    const start=performance.now();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 500);
     try {
       const response = await fetch('/api/n16-cutin/status', {cache:'no-store', signal:controller.signal,
         headers:document.hidden ? {} : {'X-N16-View':'pair'}});
       if (!response.ok) throw Error('status');
-      render(await response.json());
+      const value=await response.json();
+      render(value,performance.now()-start);
     } catch {
       if (performance.now()-lastGood > 400) {
+        showRadar(null);
         showCamera(null);
         showStrength(null);
         bar.dataset.phase = 'stopped';

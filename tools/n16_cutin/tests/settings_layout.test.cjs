@@ -125,6 +125,63 @@ test('link and update polling keep the strength editor and address card stationa
     assert.deepEqual(errors, []);
   });
 
+test('radar badge distinguishes receipt, match, correction and recent planner use even with details hidden',
+  {skip: !html && 'requires N16_VIEWER_HTML'}, async t => {
+    const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+    t.after(()=>browser.close());
+    const page=await browser.newPage({isMobile:true,hasTouch:true,locale:'ko-KR'});
+    const errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.route('**/*',route=>{
+      const url=new URL(route.request().url()).pathname;
+      if(url==='/')return route.fulfill({path:html});
+      if(/^\/n16-cutin\/(status\.(js|css)|vpn\.js)$/.test(url))
+        return route.fulfill({path:path.join(__dirname,'..',path.basename(url))});
+      return route.abort();
+    });
+    await page.addInitScript(()=>{
+      window.fetch=url=>new Promise(resolve=>{
+        if(url==='/api/n16-cutin/status')window.respond=radar=>resolve(Response.json({
+          comma_connected:true,phase:'running',label:'YOLO26s 감지 중',radar
+        }));
+      });
+      window.WebSocket=class{close(){} addEventListener(){}};
+    });
+    await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+    await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    await page.goto('http://127.0.0.1:8787/');
+    const sample={age_ms:22,received_frames:41,matches:5,corrections:1};
+    const send=async(value,label)=>{
+      await page.evaluate(r=>respond(r),{...sample,...value});
+      await page.clock.runFor(105);
+      assert.equal(await page.textContent('#n16Radar'),'레이더 '+label);
+    };
+    await send({stage:'receiving'},'수신');
+    await send({stage:'matched'},'차량 일치');
+    await send({stage:'corrected'},'보정');
+    assert.match(await page.textContent('#n16RadarTotals'),/차량 일치 5회 · 보정 1회/);
+    await send({stage:'matched',age_ms:351},'대기');
+    await send({stage:'receiving',recent_plan:{age_ms:1500,reason:'radar_gap_hold'}},'수신');
+    await send({stage:'receiving',recent_plan:{age_ms:170,reason:'radar_gap_hold',applied:false}},'최근 판단 반영');
+    assert.match(await page.textContent('#n16RadarTotals'),/감속 보류/);
+    for(const [width,height] of [[1280,480],[960,320],[780,360],[560,360],[390,840],[320,610]]){
+      await page.setViewportSize({width,height});
+      for(const details of [true,false]){
+        const fits=await page.evaluate(visible=>{
+          $('showScreenDetails').checked=visible;showScreenDetails();
+          const pane=$('roadPane').getBoundingClientRect(),badge=$('n16Radar').getBoundingClientRect();
+          const title=$('roadPane').querySelector('.paneTitle').getBoundingClientRect();
+          return badge.width>0&&badge.left>=pane.left&&badge.right<=pane.right&&badge.bottom<=pane.bottom&&
+            (badge.right<=title.left||badge.top>=title.bottom);
+        },details);
+        assert.ok(fits,'badge must fit at '+width+' with details '+details);
+      }
+    }
+    await page.clock.runFor(401);
+    assert.equal(await page.textContent('#n16Radar'),'레이더 대기');
+    assert.deepEqual(errors,[]);
+  });
+
 // Exercise the archived viewer's two video transports with the same visible
 // landmarks. The detection coordinates still refer to the full wide JPEG.
 test('wide crop excludes sky and dashboard, translates overlays and preserves road video',

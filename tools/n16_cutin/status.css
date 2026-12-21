@@ -211,6 +211,23 @@
 #updateButtons{flex-wrap:wrap}
 #pairInfo{display:block;flex-basis:100%;line-height:1.5;font-size:13px;word-break:keep-all;color:#b7d9e8}
 #roadPane .paneTitle,#objectTitle{font-size:clamp(10px,1.55vw,14px)}
+#screen #roadPane #roadOverlay{transition:none}
+#n16Radar{
+  position:absolute;left:8px;top:7px;z-index:2;pointer-events:none;
+  font-size:clamp(10px,1.55vw,14px);padding:4px 7px;border-radius:4px;
+  color:#c2cfdb;background:#0a1826eb;white-space:nowrap
+}
+#n16Radar[data-stage=receiving]{color:#99dbff}
+#n16Radar[data-stage=matched],#n16Radar[data-stage=corrected]{color:#9aefce}
+#n16Radar[data-stage=plan]{color:#b7ffdb;background:#094634f5}
+#n16RadarTotals{
+  min-height:3em;line-height:1.5;font-size:clamp(10px,1vw,12px);word-break:keep-all;
+  color:#c5d1dd;font-variant-numeric:tabular-nums
+}
+#n16RadarTotals span:first-child{color:#a2f0c9;font-weight:700}
+@media(max-width:760px) and (min-aspect-ratio:4/5),(max-width:360px){
+  #n16Radar{top:32px}
+}
 #roadPane canvas[hidden]{display:none!important}
 #roadPane #overlayAge[data-held]{color:#ffe1a2;background:#221e15ed;text-align:center;font-weight:700;word-break:keep-all}
 #roadPane:has(#roadCanvas[hidden]) #overlayAge{bottom:45%;text-align:center}

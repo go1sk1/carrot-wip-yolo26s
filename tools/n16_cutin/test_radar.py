@@ -350,3 +350,58 @@ class RadarTest(unittest.TestCase):
       record = json.loads(logger.call_args.args[0])
     self.assertEqual(record['event'], 'yolo_radar')
     self.assertEqual(record['contacts'][0]['matches'][0]['radar_id'], 37)
+
+  def test_viewer_and_report_separate_scan_match_correction_and_planner_use(self):
+    from . import viewer
+    from .viewer_bridge import Bridge, radar_status
+    (s, _, _, _, session), result = self.series()
+    status = Status('wide', Path('engine'))
+    link = dict(connected=True, updated=10., session=session, driving_model=N16, peer_ns=s.source_ns+95_000_000)
+    with patch('time.monotonic', return_value=10.):
+      status.note_radar(session, N16, result)
+      history = status.info['radar_history']
+      self.assertEqual(radar_status(status.info, link)['stage'], 'corrected')
+      self.assertEqual(radar_status(status.info, link)['corrections'], 1)
+      for reason, stage in [('no_match','receiving'), ('new_match','receiving'), ('ambiguous','receiving'),
+                            ('matched','matched'), ('agrees','matched'), ('refined','corrected')]:
+        history['sample']['matches'][0]['decision'] = reason
+        self.assertEqual(radar_status(status.info, link)['stage'], stage)
+      missed = [dict(decision='no_match')]*3
+      full = dict(result, radar=dict(result['radar'], matches=[*missed, dict(decision='refined')]))
+      with patch.dict(history['sample'], matches=missed):
+        self.assertEqual(radar_status(dict(status.info, current=full), link)['stage'], 'corrected')
+        self.assertEqual(radar_status(dict(status.info, current=dict(full, frame=s.frame+1)), link)['stage'], 'receiving')
+      for change in [dict(session='other'), dict(driving_model='other'), dict(connected=False), dict(parked=True),
+                     dict(updated=9.6)]:
+        self.assertFalse(radar_status(status.info, dict(link, **change)))
+      for state in ('stale', 'invalid', 'unsupported_vehicle', 'unavailable', 'warming'):
+        history['state'] = state
+        self.assertEqual(radar_status(status.info, link)['stage'], 'waiting')
+      history['state'] = 'ok'
+      plan = dict(frame=s.frame, source_ns=s.source_ns, reason='radar_gap_brake', applied=True, controller_confirmed=False)
+      for change in [dict(frame=s.frame+1), dict(source_ns=s.source_ns-1), dict(reason='confirmed_cutin'),
+                     dict(reason='expired_at_apply'), dict(reason='radar_unknown')]:
+        link['feedback'] = dict(session=session, plans=[dict(plan, **change)])
+        self.assertNotIn('recent_plan', radar_status(status.info, link))
+      link['feedback'] = dict(session='other', plans=[plan])
+      self.assertNotIn('recent_plan', radar_status(status.info, link))
+      link['feedback']['session'] = session
+      data = {'link.json': link, 'status.json': dict(status.info, updated=10.)}
+      with patch.object(viewer, 'read', side_effect=data.get):
+        screen = viewer.summary()['radar']
+      report = Bridge(None, data.get, Path('.')).input_diagnostics()['n16']['radar']
+      self.assertEqual(screen, report)
+      self.assertEqual(screen['received_frames'], 1)
+      self.assertEqual(screen['recent_plan'], dict(frame=s.frame, reason='radar_gap_brake', age_ms=95,
+                                                  applied=True, controller_confirmed=False))
+      self.assertNotIn('session', json.dumps(report))
+      self.assertNotIn('track_id', json.dumps(report))
+      plan.update(reason='radar_gap_hold', applied=False)
+      self.assertFalse(radar_status(status.info, link)['recent_plan']['applied'])
+      link.update(peer_ns=s.source_ns+1_500_000_000)
+      self.assertNotIn('recent_plan', radar_status(status.info, link))
+      history['updated'] = 9.5
+      self.assertEqual(radar_status(status.info, link)['stage'], 'waiting')
+      history['updated'] = 10.
+      history['sample'] = None
+      self.assertFalse(radar_status(status.info, link))

@@ -22,6 +22,61 @@ def control_editable(link):
           and link['control_sample_ns'] > 0 and type(link.get('control_enabled')) is bool)
 
 
+def radar_status(observer, link):
+  """Summarize the observer and authenticated planner separately, for display only."""
+  session, model = link.get('session'), link.get('driving_model')
+  history = observer.get('radar_history')
+  now = time.monotonic()
+  if (not session or link.get('connected') is not True or not supported(model) or link.get('parked') is True
+      or not isinstance(history, dict) or history.get('session') != session or history.get('model') != model):
+    return {}
+  try:
+    updated = link['updated']
+    elapsed = now - history['updated']
+    if not 0 <= now - updated < .35 or not 0 <= elapsed < 2.:
+      return {}
+    counts = history['counts']
+    sample = history['sample']
+    accepted = ('ok', 'no_tracks', 'no_points')
+    corrections = ('refined', 'moving_out')
+    matched = (*corrections, 'matched', 'agrees')
+    stage = 'waiting'
+    if (elapsed < .35 and history['state'] in accepted and type(sample['scan_ns']) is int and sample['scan_ns'] > 0
+        and 0 <= sample['age_ms'] <= 90):
+      # The journal bounds the sample to three rows. Prefer the complete
+      # result for this same scan when more vehicles are visible.
+      current = observer.get('current') or {}
+      radar = current.get('radar') or {}
+      if current.get('frame') == history['frame'] and radar.get('scan_ns') == sample['scan_ns']:
+        sample = radar
+      decisions = {m['decision'] for m in sample['matches']}
+      stage = ('corrected' if decisions.intersection(corrections) else
+               'matched' if decisions.intersection(matched) else 'receiving')
+    result = dict(stage=stage, state=history['state'], age_ms=round(elapsed * 1000),
+                  received_frames=sum(counts.get(k, 0) for k in accepted),
+                  matches=sum(counts.get(k, 0) for k in matched),
+                  corrections=sum(counts.get(k, 0) for k in corrections))
+    feedback = link.get('feedback') or {}
+    if feedback.get('session') != session:
+      return result
+    # A match (or even a correction sent to the comma) is not proof of use.
+    # A camera-only fallback can have the exact same frame and exposure.
+    contacts = {(e['frame'], e['source_ns']) for e in history['recent'] if e['state'] == 'ok'}
+    for plan in reversed(feedback.get('plans', ())):
+      if ((plan['frame'], plan['source_ns']) not in contacts or plan.get('reason') not in (
+          'radar_gap_brake', 'radar_gap_hold', 'radar_moving_out', 'radar_confirmed_cutin',
+          'radar_adequate_gap', 'radar_native_stronger')):
+        continue
+      age = (link['peer_ns'] - plan['source_ns']) * 1e-6 + (now - updated) * 1000
+      if 0 <= age < 1500:
+        result['recent_plan'] = dict(frame=plan['frame'], reason=plan['reason'], age_ms=round(age),
+                                     applied=plan.get('applied') is True, controller_confirmed=plan.get('controller_confirmed') is True)
+      break
+    return result
+  except (AttributeError, TypeError, KeyError, ValueError, OverflowError):
+    return {}
+
+
 class Bridge:
   cutin_managed = True
 
@@ -67,6 +122,7 @@ class Bridge:
               'model_name': MODEL_NAMES[model] if supported(model) else None, 'recent_health_holds': holds,
               'packets': link.get('received'), 'reconnects': link.get('reconnects'),
               'road_video': link.get('road_video', {}),
+              'radar': radar_status(status, link),
               'road_stream': link.get('road_stream') is True,
               'engine_ready': 0 <= age < 2 and status.get('engine_ready') is True,
               'observer': status.get('state') if 0 <= age < 2 else 'stopped',

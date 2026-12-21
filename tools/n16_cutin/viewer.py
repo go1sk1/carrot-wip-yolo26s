@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from .longitudinal import PROFILES
 from .snapshot import WIDE_END_PERCENT, WIDE_TOP_PERCENT, camera_size, wide_result
 from .display_tracks import DisplayTracker, measured, recent_road_boxes, road_estimates
-from .viewer_bridge import Bridge, settings_editable
+from .viewer_bridge import Bridge, radar_status, settings_editable
 from .wire import CD210, HOLD_REASONS, MODEL_NAMES, atomic, dumps, supported
 
 RUNTIME = Path('/run/n16-cutin')
@@ -744,6 +744,7 @@ def summary():
     'comma_connected': connected,
     'video_connected': video_live,
     'road_stream': connected and link.get('road_stream') is True,
+    'radar': radar_status(observer, link),
     'road_connected': road_live,
     'video_frames': link.get('video_frames', 0) if connected else 0,
     'gear': gear,
