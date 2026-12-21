@@ -43,6 +43,17 @@ class TestRoadStream(unittest.TestCase):
     self.tx.publish(dict(sent=self.now * 1e-9, version=1, n16_ready=True, preview_only=False, cameras=cameras,
                          dual_camera=dual, road_stream=True, road_view=False), {}, {})
 
+  def test_wide_stats_distinguish_capture_and_delivery_gaps_and_reset(self):
+    packet = {'cameras': {'wide': self.image(1)}}
+    self.rx.publish_video(packet, self.now, 2.)
+    self.rx.publish_video(packet, self.now, 2.01)
+    self.now += 100_000_000
+    self.rx.publish_video({'cameras': {'wide': self.image(2, 90_000_000)}}, self.now, 2.12)
+    self.assertEqual(self.rx.wide_stats, dict(frames=2, invalid_or_repeat=1, max_gap_ms=120., max_capture_gap_ms=50., gaps_90ms=1))
+    self.assertEqual(self.rx.exchange()['wide_video']['frames'], 2)
+    self.tx.reset_session(self.now, N16)
+    self.assertEqual(self.rx.exchange()['wide_video'], {})
+
   def test_binary_roundtrip_preserves_legacy_and_cached_inputs(self):
     wide, road = self.image(1), dict(self.image(1), jpeg='AQI=')
     data = dict(cameras=dict(wide=wide, road=road, road_preview=road), events={'a': b'\x00\xff', 'b': b'abc'})

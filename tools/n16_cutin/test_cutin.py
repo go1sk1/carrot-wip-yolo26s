@@ -634,6 +634,45 @@ class EgoPathTest(unittest.TestCase):
   """Synthetic full-FOV objects and real Input -> Pipeline -> Receipt -> Consumer."""
   session = 'a' * 32
 
+  def test_capture_age_is_bounded_by_the_current_exchange_even_after_clock_drift(self):
+    self.reader = Input(None, 'wide')
+    self.scene(1)
+    # A 120 ms change in the relative clock offset makes a 50 ms
+    # exposure appear 170 ms old. This reply took at most 2 + 3 ms.
+    self.reader.last_offset = -.120
+    def exchange(fields, data):
+      data['cutin_link']['received'] = data['sent']
+    sample, _ = self.scene(2, change=exchange)
+    self.assertAlmostEqual(sample.age(sample.arrival), .055)
+    self.assertEqual(sample.source_ns, 10_100_000_000)
+    self.assertEqual(self.reader.timing['offset_over_ms'], 115.)
+    self.assertEqual(self.reader.timing['input_ms'], 55.)
+    with self.assertRaisesRegex(Hold, 'repeated_frame'):
+      self.scene(2, change=exchange)
+    with self.assertRaisesRegex(Hold, 'camera_stale'):
+      Pipeline().infer(sample, self.fail, lambda: sample.arrival + .096)
+
+  def test_real_delay_and_unverified_exchange_cannot_use_a_new_clock_baseline(self):
+    def queued(fields, data):
+      data['cutin_link'].update(received=data['sent'], now_ns=round((data['sent'] + .103) * 1e9))
+
+    for change in (dict(received=0.), dict(roundtrip_ms=float('nan')), dict(now_ns=1), dict(session=''),
+                   dict(roundtrip_ms=70.)):
+      self.reader = Input(None, 'wide')
+      self.scene(1)
+      self.reader.last_offset = -.120
+      def invalid(fields, data, change=change):
+        data['cutin_link']['received'] = data['sent']
+        data['cutin_link'].update(change)
+      with self.subTest(change=change), self.assertRaisesRegex(Hold, 'camera_stale'):
+        self.scene(2, change=invalid)
+    # Even the very first packet must charge the actual 103 ms queue.
+    self.reader = Input(None, 'wide')
+    with self.assertRaisesRegex(Hold, 'camera_stale'):
+      self.scene(2, change=queued)
+    self.assertEqual(self.reader.timing['queue_ms'], 103.)
+    self.assertEqual(self.reader.timing['input_ms'], 153.)
+
   def scene(self, i, *, side=1, yaw=0., speed=15., distance=None, offset=None, closing=3., active=True, lead=True,
             leader=None, session=None, car=None, change=None, angular=None, warning=False, height=1.6):
     from .snapshot import Events

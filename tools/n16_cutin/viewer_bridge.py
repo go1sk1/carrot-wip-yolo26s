@@ -108,7 +108,7 @@ class Bridge:
         and isinstance(health.get('samples'), dict)
         and link.get('session') and health.get('session') == link['session']):
       now = time.monotonic()
-      for kind in ('odometry', 'pose', 'timing', 'location_alert', 'location_alert_enabled'):
+      for kind in ('odometry', 'pose', 'timing', 'location_alert', 'location_alert_enabled', 'camera_stale', 'decode_late'):
         sample = health['samples'].get(kind)
         if (isinstance(sample, dict) and type(sample.get('at')) in (int, float) and 0 <= now - sample['at'] < 300
             and all(v is None or type(v) in (bool, int, float) for v in sample.values())):
@@ -121,6 +121,7 @@ class Bridge:
       'n16': {'connected': link.get('connected') is True, 'receiver': link.get('state'),
               'model_name': MODEL_NAMES[model] if supported(model) else None, 'recent_health_holds': holds,
               'packets': link.get('received'), 'reconnects': link.get('reconnects'),
+              'wide_video': link.get('wide_video', {}),
               'road_video': link.get('road_video', {}),
               'radar': radar_status(status, link),
               'road_stream': link.get('road_stream') is True,

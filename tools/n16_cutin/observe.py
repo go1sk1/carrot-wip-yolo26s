@@ -720,6 +720,27 @@ class Status:
                    scan_ns=data.get('scan_ns'), matches=rows[:3], left_bsm=data.get('left_bsm'), right_bsm=data.get('right_bsm'))
       summary['recent'] = [*summary['recent'][-15:], event]
 
+  def save_health(self, session, model, reason, row):
+    if any(v is not None and type(v) not in (bool, int, float) for v in row.values()) or len(dumps(row)) > 512:
+      return False
+    health = self.info.get('health_holds', {})
+    if health.get('session') != session or health.get('model') != model:
+      health = {'session': session, 'model': model, 'samples': {}}
+    health['samples'][reason] = row
+    self.info['health_holds'] = health
+    return True
+
+  def note_camera_hold(self, state, link, timing):
+    # Called after revocation. Record the time spent before the input check
+    # separately from later preparation / JPEG work, without any image data.
+    try:
+      if timing and link.get('session') and supported(link.get('model')):
+        now = time.monotonic()
+        row = dict(timing, at=now, since_receipt_ms=round((now - link['received']) * 1000, 2))
+        self.save_health(link['session'], link['model'], state, row)
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+      pass
+
   def note_health_hold(self, state, events, link, previous):
     """One snapshot per fault type, only after the unavailable response. No raw messages or alert text."""
     try:
@@ -758,14 +779,7 @@ class Status:
           previous = self.last_hold_model
         if previous and previous[0] == session and 0 < m['timestampEof'] - previous[2] <= 500_000_000:
           row.update(previous_observed_frame=previous[1], observed_eof_delta_ms=round((m['timestampEof'] - previous[2]) * 1e-6, 3))
-      if any(v is not None and type(v) not in (bool, int, float) for v in row.values()) or len(dumps(row)) > 512:
-        return
-      health = self.info.get('health_holds', {})
-      if health.get('session') != session or health.get('model') != model:
-        health = {'session': session, 'model': model, 'samples': {}}
-      health['samples'][reason] = row
-      self.info['health_holds'] = health
-      if m is not None:
+      if self.save_health(session, model, reason, row) and m is not None:
         self.last_hold_model = (session, m['frameId'], m['timestampEof'], model)
     except Exception:
       # Missing or malformed optional evidence cannot interfere with recovery.
@@ -1133,6 +1147,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         result = finish_frame(dual, job, sample, result, link.get('session'), outbound, model=driving,
                               radar=radar if input_path else None, events=events)
         result['driving_model'] = driving
+        if samples.timing and samples.timing['offset_over_ms'] >= 10:
+          status.counts['observed_clock_excess_10ms'] += 1
         if outbound is not None:
           # The camera/radar packet is already committed. Only the HUD and
           # viewer use this copy. Missing optional evidence retains the alert.
@@ -1171,6 +1187,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
             unavailable['frame'] = priority.last[1] if priority.last is not None else None
           atomic(STATUS.parent / 'outbound.json', dumps(unavailable))
         priority.held(state, checked=timing_checked)
+        if timing_checked and state in ('camera_stale', 'decode_late'):
+          status.note_camera_hold(state, link, samples.timing)
         if state == 'n16_recovery':
           status.counts['recovery_after_' + priority.cause] += 1
         if state == 'n16_timing' and events is not None:

@@ -1074,6 +1074,48 @@ class CommaHudTest(unittest.TestCase):
 
 
 class DisplayTest(unittest.TestCase):
+  def test_wide_stream_publishes_once_and_wakes_for_late_result(self):
+    from .wire import atomic
+    with tempfile.TemporaryDirectory() as name, patch.object(viewer, 'RUNTIME', Path(name)):
+      root = Path(name)
+      original = NS(video=None, frame=None)
+      def video(record, image):
+        original.video = record
+      def detection(record, image):
+        original.frame = record
+      original.publish_video, original.publish = Mock(side_effect=video), Mock(side_effect=detection)
+      adapted = viewer.AdaptedPreview(original)
+      def tick():
+        asyncio.run(adapted.refresh_changed())
+      image = dict(frame=12, capture_ns=600000000, width=640, height=400, jpeg='YQ==')
+      stamp = time.monotonic()
+      first = dict(frame=image, received=stamp, session=SESSION)
+      tick()
+      atomic(root/'video.json', dumps(first))
+      tick()
+      self.assertEqual(original.publish_video.call_count, 1)
+      self.assertEqual(original.publish.call_count, 0)
+      with patch.object(viewer, 'read', side_effect=AssertionError('unchanged files were parsed')):
+        for _ in range(10):
+          tick()
+      result = dict(frame=12, elapsed_ms=8., source_ns=image['capture_ns'], display=[])
+      atomic(root/'status.json', dumps(dict(state='observing', updated=time.monotonic(), current=result)))
+      tick()
+      self.assertEqual(original.publish.call_count, 1)
+      self.assertEqual(original.publish_video.call_count, 1)
+      self.assertEqual(original.video['received'], stamp)
+      self.assertEqual(original.frame['received_monotonic_s'], stamp)
+      for i in (13, 14):
+        atomic(root/'video.json', dumps(dict(first, frame=dict(image, frame=i, capture_ns=i*50000000))))
+      tick()
+      self.assertEqual(original.video['source_frame_id'], 14)
+      self.assertEqual(original.publish_video.call_count, 2)
+      self.assertEqual(original.publish.call_count, 1)
+      atomic(root/'video.json', dumps(dict(first, received=stamp-1)))
+      tick()
+      self.assertEqual(original.publish_video.call_count, 2)
+      self.assertFalse((root/'outbound.json').exists())
+
   def test_strength_help_requires_a_connected_profile_aware_comma(self):
     link = {'connected': True, 'updated': time.monotonic()}
     with patch.object(viewer, 'read', side_effect=lambda name: link if name == 'link.json' else {}):

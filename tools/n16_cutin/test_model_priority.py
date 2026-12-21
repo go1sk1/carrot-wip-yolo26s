@@ -76,6 +76,19 @@ class HealthEvidenceTest(unittest.TestCase):
     self.assertFalse(self.status.info['control_output'])
     self.assertEqual(self.report(11.)['recent_health_holds']['timing']['age_ms'], 1000.)
 
+  def test_wide_age_breakdown_and_receive_gaps_are_session_local(self):
+    timing = dict(source_ms=123., queue_ms=19., roundtrip_ms=10., local_ms=2., offset_over_ms=40., input_ms=154.)
+    with patch.object(observe.time, 'monotonic', return_value=10.):
+      self.status.note_camera_hold('camera_stale', dict(self.link, received=9.996), timing)
+      self.status.note_camera_hold('decode_late', dict(self.link, received=9.99), dict(timing, input_ms=149.))
+    report = self.report(wide_video={'max_gap_ms': 102.})
+    self.assertEqual(report['wide_video']['max_gap_ms'], 102.)
+    self.assertEqual(report['recent_health_holds']['camera_stale'], dict(timing, age_ms=500., since_receipt_ms=4.))
+    self.assertEqual(report['recent_health_holds']['decode_late']['input_ms'], 149.)
+    self.assertNotIn(self.link['session'], json.dumps(report))
+    self.assertEqual(self.report(session='other')['recent_health_holds'], {})
+    self.assertEqual(self.report(now=311.)['recent_health_holds'], {})
+
   def test_does_not_attribute_old_faults_to_another_model_or_session(self):
     self.note('driving_warning')
     for change in (dict(driving_model=observe.PARALLAX), dict(session='y' * 32), dict(connected=False),

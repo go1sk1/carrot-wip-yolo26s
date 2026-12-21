@@ -198,9 +198,48 @@ def cutin_markup(markup):
   )
 
 
+def stream_clock_markup(markup):
+  """Resample a contradictory clock before showing the latest wide frame."""
+  # Keep the preserved viewer's decoder, age accounting and ACK window.
+  # A negative estimated transit time used to discard *every* frame until
+  # the next 2 s probe. Hold one newest item for a short recheck instead.
+  probe = 'clock.observe(value.echo,arrived,value.server_ms);'
+  decode = 'const value=unpack(event.data);'
+  missing = 'if(value.transfer_ms===null){ack({value});return}'
+  deliver = """value.age_ms=Math.max(0,value.age_ms)+value.transfer_ms;
+    receive(value,arrived,Boolean(pending));
+    if(pending)ack(pending);
+    pending={value,arrived,extra:feedback?excess(value,arrived):null};void drain();"""
+  if not all(part in markup for part in (probe, decode, missing, deliver, 'function ping(){lastPing=now();')):
+    return markup
+  return (markup
+          .replace(deliver, 'deliver(value,arrived);', 1)
+          .replace('function ping(){lastPing=now();',
+                   'let recheck=null,probedAt=-Infinity;\n  function deliver(value,arrived){' + deliver +
+                   '}\n  function ping(){lastPing=now();', 1)
+          .replace(probe, probe + """
+      if(recheck){
+       const item=recheck;recheck=null;
+       const v=item.value, ms=clock.delay(v.sent_ms,arrived);
+       // The new delay includes all time spent waiting for the clock.
+       if(arrived-item.arrived<100 && v.sent_ms<=value.server_ms && ms!==null &&
+          Math.max(0,v.age_ms)+ms<200){
+        v.transfer_ms=ms;deliver(v,arrived);
+       }else ack(item);
+      }""", 1)
+          .replace(decode, decode + '\n    if(recheck){ack(recheck);recheck=null}', 1)
+          .replace(missing, """if(value.transfer_ms===null){
+     if(mode==='road'){ack({value});return}
+     if(pending){ack(pending);pending=null}
+     recheck={value,arrived};
+     if(arrived-probedAt>=100){probedAt=arrived;ping()}
+     return;
+    }""", 1))
+
+
 def split_markup(markup):
   """Keep the two video surfaces independent, including the HTTP fallback."""
-  return (markup
+  return (stream_clock_markup(markup)
           .replace("new URL('/api/preview-stream?mode='+mode+",
                    "new URL((mode==='road'?'/n16-road/api/preview-stream?mode=video':'/api/preview-stream?mode='+mode)+", 1)
           .replace('id="objectTitle" class="paneTitle">객체인식', 'id="objectTitle" class="paneTitle">광각 · 측면 끼어들기')
@@ -695,6 +734,8 @@ def summary():
     'n16_timing': '주행 모델 처리 지연',
     'n16_gap': '주행 모델 입력 간격 확인 중 · 감지 일시 중지',
     'n16_recovery': '주행 모델 우선 · 정상 입력 3장 확인 중',
+    'camera_stale': '광각 영상 지연 · 새 영상 대기',
+    'decode_late': '광각 영상 처리 지연 · 새 영상 대기',
     'pose_unhealthy': '위치 입력 확인 중',
     'livePose_invalid': '위치 입력 확인 중',
     'cameraOdometry_invalid': '카메라 이동량 확인 중',
@@ -798,9 +839,30 @@ class AdaptedPreview:
     self.original = original
     self.notice_session = None
     self.confirmations = {}
+    self.last_files = None
 
   def __getattr__(self, name):
     return getattr(self.original, name)
+
+  @staticmethod
+  def file_key(name):
+    try:
+      st = (RUNTIME / name).stat()
+      return st.st_ino, st.st_mtime_ns
+    except OSError:
+      return None
+
+  async def refresh_changed(self):
+    # Video and detection are replaced atomically, in either order. A late
+    # result wakes the overlay stream without resending or re-dating video.
+    image = self.file_key('video.json')
+    if image is None:
+      self.last_files = None
+      return
+    keys = image, self.file_key('status.json')
+    if keys != self.last_files:
+      await self.refresh()
+      self.last_files = keys
 
   async def refresh(self):
     video = read('video.json')
@@ -936,6 +998,25 @@ class AdaptedPreview:
         restored['virtual_lane'] = geometry['virtual_lane']
       return dict(value, frame=dict(frame, native_comparison=restored))
     return value
+
+
+async def preview_loop(preview, signal_preview=None):
+  # Sleeping 35 ms between reads quantizes a 50 ms camera to 35/70 ms.
+  # Check file identities cheaply. Keep expensive signal checks separate.
+  next_check = 0.
+  while True:
+    await preview.refresh_changed()
+    now = time.monotonic()
+    if signal_preview is not None and now >= next_check:
+      next_check = now + .035
+      if not secondary_allowed(read('link.json')):
+        task = signal_preview.task
+        if task is not None and not task.done():
+          task.cancel()
+          await asyncio.gather(task, return_exceptions=True)
+        if signal_preview.process is not None:
+          await signal_preview.stop()
+    await asyncio.sleep(.005 if preview.last_files is not None else .035)
 
 
 def status():
@@ -1161,19 +1242,7 @@ def application():
   app.router.add_get('/n16-cutin/vpn.js', vpn_ui)
 
   async def refresher(app):
-    async def work():
-      while True:
-        if signal_preview is not None and not secondary_allowed(read('link.json')):
-          task = signal_preview.task
-          if task is not None and not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-          if signal_preview.process is not None:
-            await signal_preview.stop()
-        await preview.refresh()
-        await asyncio.sleep(0.035)
-
-    task = asyncio.create_task(work())
+    task = asyncio.create_task(preview_loop(preview, signal_preview))
     yield
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)

@@ -112,6 +112,7 @@ class Receiver:
     self.last_video_ns = 0
     self.video_at = None
     self.video_frames = 0
+    self.wide_stats = Counter()
     self.road_at = None
     self.last_road_ns = 0
     self.road_stream = False
@@ -177,10 +178,12 @@ class Receiver:
     cameras = packet.get('cameras')
     frame = cameras.get('wide') if isinstance(cameras, dict) else None
     if not isinstance(frame, dict) or camera_size(frame, 'wide') is None:
+      self.wide_stats['missing'] += 1
       return
     capture, index = frame.get('capture_ns'), frame.get('frame')
     if (type(capture) is not int or not self.last_video_ns < capture <= now_ns or now_ns - capture >= 200_000_000
         or type(index) is not int or index < 0 or not isinstance(frame.get('jpeg'), str) or not 0 < len(frame['jpeg']) <= 27308):
+      self.wide_stats['invalid_or_repeat'] += 1
       return
     video = {'frame': frame, 'received': arrival, 'session': self.session, 'camera': 'wide'}
     separate = 'road_preview' in cameras
@@ -207,7 +210,15 @@ class Receiver:
     try:
       atomic(self.root / 'video.json', dumps(video))
     except OSError:
+      self.wide_stats['write_failed'] += 1
       return  # A display write must not break the existing authenticated input stream.
+    if self.video_at is not None:
+      gap = (arrival - self.video_at) * 1000
+      self.wide_stats['max_gap_ms'] = max(self.wide_stats['max_gap_ms'], round(gap, 1))
+      self.wide_stats['max_capture_gap_ms'] = max(self.wide_stats['max_capture_gap_ms'], round((capture - self.last_video_ns) * 1e-6, 1))
+      if gap >= 90:
+        self.wide_stats['gaps_90ms'] += 1
+    self.wide_stats['frames'] += 1
     self.last_video_ns = capture
     if 'road_video' in video:
       self.record_road(road['capture_ns'], arrival)
@@ -361,6 +372,7 @@ class Receiver:
       self.video_at = None
       self.last_video_ns = 0
       self.video_frames = 0
+      self.wide_stats.clear()
       self.road_at = None
       self.last_road_ns = 0
       self.road_stream = False
@@ -440,6 +452,7 @@ class Receiver:
       'checkpoint_id': value.get('checkpoint_id'),
       'video_frames': self.video_frames,
       'video_at': self.video_at,
+      'wide_video': dict(self.wide_stats),
       'road_video': dict(self.road_stats),
       'road_at': self.road_at,
       'road_stream': self.road_stream,

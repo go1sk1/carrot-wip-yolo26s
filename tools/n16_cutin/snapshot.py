@@ -184,8 +184,8 @@ class Sample:
   ego_path: EgoPath | None = None
 
   def age(self, now):
-    # The two monotonic clocks have different epochs. Absolute one-way link
-    # latency is unknown. Account for excess above the minimum observed offset.
+    # Both differences use a single clock. transport_excess includes the
+    # relay queue and the estimated return path, never a new capture time.
     return self.sent - self.source_ns * 1e-9 + now - self.arrival + self.transport_excess
 
 
@@ -278,6 +278,22 @@ def wide_result(observer, session, now):
   return None
 
 
+def transport_bounds(link, sent, received):
+  """Bound send-to-arrival time using this authenticated exchange only."""
+  # The relay samples its boot clock after the request, under the same
+  # lock as snapshot selection. A response cannot take longer to return
+  # than the entire request/response on the receiver's own clock.
+  if (not isinstance(link, dict) or link.get('received') != received
+      or not isinstance(link.get('session'), str) or len(link['session']) != 32
+      or type(link.get('now_ns')) is not int or link['now_ns'] <= 0
+      or type(link.get('roundtrip_ms')) not in (int, float) or not 0 <= link['roundtrip_ms'] < 70):
+    return None
+  queued = link['now_ns'] * 1e-9 - sent
+  if not 0 <= queued < MAX_RESULT:
+    return None
+  return queued, queued + link['roundtrip_ms'] * .001
+
+
 class Input:
   def __init__(self, schema, camera='road'):
     if camera not in ('road', 'wide'):
@@ -287,10 +303,12 @@ class Input:
     self.last_offset = None
     self.last_sent = 0.0
     self.last_arrival = 0.0
+    self.timing = None
     self.previous = None
     self.virtual = VirtualPath()
 
   def sample(self, received, data, now, *, events=None):
+    self.timing = None
     events = events or Events(self.schema, data)
     sent = events.sent
     if not math.isfinite(sent) or not 0 <= now - received < MAX_INPUT:
@@ -307,6 +325,22 @@ class Input:
     if not cam:
       raise Hold('no_' + self.camera + '_preview')
     capture = float(cam['capture_time'])
+    # Neither a long-running offset minimum (clock drift) nor a fresh
+    # reconnect (no history) can move a packet outside its measured bounds.
+    # Legacy HUD snapshots have no such proof. Keep their original estimate.
+    bounds = transport_bounds(data.get('cutin_link'), sent, received)
+    if bounds is not None and math.isfinite(capture):
+      queued, upper = bounds
+      history = extra
+      extra = max(queued, min(history, upper))
+      self.timing = {
+        'source_ms': round((sent - capture) * 1000, 2),
+        'queue_ms': round(queued * 1000, 2),
+        'roundtrip_ms': round((upper - queued) * 1000, 2),
+        'local_ms': round((now - received) * 1000, 2),
+        'offset_over_ms': round(max(0., history - upper) * 1000, 2),
+        'input_ms': round((sent - capture + now - received + extra) * 1000, 2),
+      }
     if not 0 <= sent - capture or not 0 <= sent - capture + now - received + extra < MAX_INPUT:
       raise Hold('camera_stale')
     frame = cam['frame']
