@@ -17,11 +17,12 @@ from types import SimpleNamespace
 
 from .longitudinal import PROFILES
 from .snapshot import WIDE_END_PERCENT, WIDE_TOP_PERCENT, camera_size, wide_result
-from .display_tracks import DisplayTracker, measured, recent_road_boxes, road_estimates
+from .display_tracks import DisplayTracker, live_notice_review, measured, read_notice_model, recent_road_boxes, road_estimates
 from .viewer_bridge import Bridge, radar_status, settings_editable
 from .wire import CD210, HOLD_REASONS, MODEL_NAMES, atomic, dumps, supported
 
 RUNTIME = Path('/run/n16-cutin')
+NOTICE_MODEL = read_notice_model()
 ARCHIVE = Path('/run/carrot-data/sidevision-learning')
 ROAD_CPU_DIR = Path('/run/carrot-data/n16-cutin/models/road-cpu-320-fp16-v1')
 CLASSES = {2: '승용차', 3: '오토바이', 5: '버스', 7: '트럭'}
@@ -189,6 +190,14 @@ def cutin_markup(markup):
     .replace('if(extra.textContent!==secondary)extra.textContent=secondary;',
              "if(extra.textContent!==secondary){extra.textContent=secondary;extra.dataset.kind=secondary==='끼어들기 감속'?'braking':'applied';}", 1)
     .replace("cutinBadge.dataset.kind=detected?'detection':'approach'", "cutinBadge.dataset.kind='approach'")
+    .replace('if(badge.textContent!==text)badge.textContent=text;',
+             "const boundary=observation?.notice_boundary===true&&!nativeDetection&&!current&&!speed&&"
+             "recognitionUntil>now&&lastFrameKey?.startsWith(observation.session+':')&&"
+             "overlayRecord.frame.session===observation.session&&"
+             "now-overlayRecord.arrived+overlayRecord.age<250&&"
+             "(!detected||detectedKey===observation.session+':'+observation.confirmed_s);"
+             "const noticeText=boundary&&text==='끼어들기 접근'?'차로 경계 접근':text;"
+             "if(badge.textContent!==noticeText)badge.textContent=noticeText;", 1)
     .replace('data-kind="detection" hidden>끼어들기 감지', 'data-kind="approach" hidden>끼어들기 접근')
     .replace('노란색 ‘끼어들기 접근’ → 진입 확인 시 ‘끼어들기 감지’ → 가속도 목표를 낮추면 ‘끼어들기 감속’',
              '‘끼어들기 접근’은 노란색 박스로 표시하고, 진입이 확인되면 박스가 빨간색으로 바뀝니다. 추가 감속을 적용하면 ‘끼어들기 감속’이 표시됩니다.')
@@ -681,6 +690,10 @@ def recording_status():
   return dict(value, age_ms=age * 1000)
 
 
+def current_review(observer, current, link):
+  return live_notice_review(observer, current, link, NOTICE_MODEL, time.monotonic())
+
+
 def summary():
   observer, link = read('status.json'), read('link.json')
   observer = with_cpu(observer, link)
@@ -718,6 +731,7 @@ def summary():
   tracks = current.get('tracks', []) if current else []
   confirmed = [t for t in tracks if t['state'] == 'confirmed']
   approach = [t for t in tracks if t['state'] in ('approach', 'entering')]
+  review = current_review(observer, current, link) if confirmed or approach else None
   state = observer.get('state', 'stopped') if engine_live else 'stopped'
   vehicle = application.get('vehicle') or {}
   gear = None
@@ -756,6 +770,8 @@ def summary():
   elif confirmed or approach:
     phase = 'confirmed' if confirmed else 'approach'
     label = '차선 없이 주행 경로 진입 확인' if confirmed and current.get('ego_path') else '끼어들기 접근'
+    if review and review['boundary']:
+      label = '차로 경계 접근'
   elif state == 'observing' and current:
     phase, label = 'running', '차선 없이 주행 경로 감시 중' if current.get('ego_path') else 'YOLO26s 감지 중'
   elif current and current.get('display_only'):
@@ -777,6 +793,8 @@ def summary():
     'driving_model': MODEL_NAMES.get(link.get('driving_model')) if connected else None,
     'phase': phase,
     'label': label,
+    'notice_model': NOTICE_MODEL[0] if NOTICE_MODEL else None,
+    'notice_review': review,
     'state': state,
     'reason': reasons.get(state, '영상과 주행 입력 확인 중'),
     'engine_running': engine_live and observer.get('engine_ready') is True,
@@ -934,6 +952,12 @@ class AdaptedPreview:
     tracks = current.get('tracks', [])
     confirmed = [t for t in tracks if t.get('state') == 'confirmed' and type(t.get('entered_at')) in (int, float)]
     observation = {'available': wide is None, 'tracks': tracks, 'session': session, 'observed_s': video['received']}
+    if NOTICE_MODEL and wide is None and any(t.get('state') in ('entering', 'confirmed') for t in tracks):
+      link = read('link.json')
+      if link.get('session') == session:
+        review = current_review(state, current, link)
+        if review and review['boundary']:
+          observation['notice_boundary'] = True
     if confirmed:
       track = confirmed[0]
       key = (track['id'], track['entered_at'])

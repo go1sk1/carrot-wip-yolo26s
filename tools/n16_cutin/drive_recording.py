@@ -22,11 +22,13 @@ import threading
 import time
 import uuid
 
+from .display_tracks import live_notice_review, read_notice_model
 from .snapshot import wide_result
 from .wire import atomic, dumps
 
 ROOT = Path('/run/carrot-data/n16-cutin/driving')
 RUNTIME = Path('/run/n16-cutin')
+NOTICE_MODEL = read_notice_model()
 PENDING = re.compile(r'pending-[a-f0-9]{32}\.jsonl\Z')
 MAX_ACTIVE = 512 * 1024 * 1024
 MAX_TOTAL = 4 * 1024 * 1024 * 1024
@@ -130,6 +132,9 @@ def snapshot(link, observer, now, frame=None, cpu=None):
                  'detections', 'display', 'plan', 'measurements', 'dual_active', 'road_view', 'ego_path',
                  'radar', 'camera_measurements')
   detection = {k: current[k] for k in result_keys if k in current} if detection_live else None
+  review = live_notice_review(observer, current, link, NOTICE_MODEL, now) if detection else None
+  if review:
+    detection['notice_review'] = review
   if detection and isinstance(detection.get('road_view'), dict):
     road = detection['road_view']
     detection['road_view'] = {k: road[k] for k in ('frame', 'capture_ns', 'detections', 'display') if k in road}
@@ -242,6 +247,9 @@ class Recorder:
                  monotonic_s=time.monotonic(), boot_id=self.boot,
                  source=self.install.get('source_commit'), version=self.install.get('component_version'))
       data = dumps(row) + b'\n'
+      if len(data) > 65536 and row.get('detection', {}) and 'notice_review' in row['detection']:
+        row['detection'].pop('notice_review')
+        data = dumps(row) + b'\n'
       if len(data) > 65536:
         # Optional diagnostics must never displace an existing driving record.
         row.pop('wide_display', None)
