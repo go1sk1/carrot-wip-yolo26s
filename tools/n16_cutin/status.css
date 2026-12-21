@@ -290,3 +290,69 @@
 #n16SaveBanner[hidden] { display: none; }
 #n16SaveBanner progress { grid-column: 1 / -1; width: 100%; height: 10px; accent-color: #74e9ad; }
 #n16SaveBanner[data-state="error"] { border-color: #ffc45e; background: #382814f5; }
+
+/* Cut-in diagnostics and independently verified video receipt. */
+#diagnosticSubmission[data-cutin-report] {
+  min-width: 0;
+  color: #edf6fb;
+  background: #101e28;
+  border: 1px solid #34505f;
+  border-radius: 15px;
+  padding: clamp(13px, 3.5vw, 21px);
+  font-size: 15px;
+  line-height: 1.5;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  --accent: #85e8bf;
+}
+#diagnosticSubmission [hidden], #diagnosticSubmission p:empty { display: none !important; }
+#diagnosticSubmission[data-mode="retry"] { --accent: #ffce86; }
+#diagnosticSubmission[data-mode="busy"] { --accent: #83d5ff; }
+#diagnosticSubmission .cr-heading { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+#diagnosticSubmission .cr-heading strong { font-size: 18px; font-weight: 700; }
+#crLabel { color: var(--accent); border-radius: 24px; font-size: 13px; font-weight: 600; padding: 4px 10px; background: #203745; }
+#crChoice { margin: 18px 0 14px; }
+#crChoice label { font-weight: 600; }
+#crEvent, #receiptCopyText {
+  box-sizing: border-box;
+  margin: 7px 0 3px;
+  width: 100%;
+  min-height: 46px;
+  padding: 9px;
+  border: 1px solid #426071;
+  border-radius: 8px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: #eef8fc;
+  background: #0b161e;
+}
+#crEvent:disabled { opacity: .72; }
+#diagnosticSubmission p { margin: 8px 0; line-height: 1.6; }
+#diagnosticSubmission .cr-note, #diagnosticSubmission #crDetail, #diagnosticSubmission #copyReceiptStatus {
+  font-size: 13px;
+  color: #afc6d3;
+}
+#diagnosticSubmission .cr-note:last-child { margin-bottom: 0; }
+#crChoice .cr-opt { display: flex; align-items: center; gap: 10px; min-height: 46px; cursor: pointer; }
+#crVideo { width: 22px; height: 22px; flex: none; accent-color: #75ebba; margin: 0; }
+#crFlow { margin: 18px 0 0; }
+#crSteps { list-style: none; display: flex; gap: 6px; text-align: center; font-size: 13px; padding: 0; margin: 0 0 18px; }
+#crSteps li { flex: 1; color: #a4b6c2; }
+#crSteps li::before { content: ""; display: block; height: 5px; border-radius: 5px; margin-bottom: 7px; background: #344651; }
+#crSteps li[data-step=done] { color: #86e8bd; }
+#crSteps li[data-step=now] { font-weight: 700; color: var(--accent); }
+#crSteps li[data-step=done]::before { background: #72deb0; }
+#crSteps li[data-step=now]::before { background: var(--accent); }
+#crStage, #crCount { font-size: 16px; font-weight: 600; }
+#crCount, #reportStatus { color: var(--accent); }
+#crProgress { display: block; width: 100%; margin-top: 9px; height: 8px; accent-color: #80d5ff; }
+#crResult { padding: 12px; margin: 14px 0 10px; background: #0b161e; border-radius: 12px; }
+#crResult a { display: inline-block; color: #addfff; margin: 10px 10px 0 0; font-size: 14px; text-underline-offset: 4px; }
+#crResult #crReceipt { font-size: 24px; letter-spacing: .02em; font-variant-numeric: tabular-nums; }
+#crResult #copyReceipt { margin: 0; font-size: 14px; }
+#diagnosticSubmission #submitDiagnostic, #diagnosticSubmission #crOmit {
+  box-sizing: border-box; display: block; margin: 10px 0; font-size: 16px; width: 100%; min-height: 48px;
+}
+#diagnosticSubmission #submitDiagnostic { background: var(--accent); color: #06251e; font-weight: 700; border: none; }
+#diagnosticSubmission #submitDiagnostic:disabled { color: #cde2ec; opacity: 1; background: #294353; }
+#diagnosticSubmission #crOmit { color: #ffd9a1; }

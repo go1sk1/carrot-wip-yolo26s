@@ -905,3 +905,175 @@
   }
   poll();
 })();
+
+// Cut-in diagnostic submission
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const panel = $('diagnosticSubmission');
+  if (!panel?.hasAttribute('data-cutin-report')) return;
+  const endpoint = '/api/diagnostic-report';
+  const choice = $('crEvent'), check = $('crVideo'), submit = $('submitDiagnostic');
+  const phases = {wait: '경고 후 5초까지 기록 중', prepare: '진단 파일 준비 중', report: '로그 전송 및 접수번호 확인 중',
+    video: 'MP4 영상 전송 중', verify: '저장된 영상의 크기와 해시 확인 중'};
+  const time = utc => new Date(utc).toLocaleTimeString('ko-KR', {hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit'});
+  const amount = n => (n / 1048576).toFixed(2);
+  let state, polling, posting, timer, receipt = '', draft = '', signature, generation = 0, selected = false;
+
+  function selectEvent() {
+    const events = state.events || [];
+    const next = events.map(e => e.id).join('.');
+    if (signature !== next) {
+      const previous = choice.value;
+      choice.replaceChildren(...events.map(e => {
+        const side = e.sides.map(s => ({left: '왼쪽', right: '오른쪽'})[s] || '방향 미상').join('·');
+        return new Option(time(e.utc) + '  ·  ' + side + '  ·  차량 ' + e.targets.map(n => '#' + n).join(' '), e.id);
+      }), new Option('기본 진단만 접수', ''));
+      if (selected) choice.value = events.some(e => e.id === previous) ? previous : '';
+      if (choice.value !== previous) check.checked = false;
+      signature = next;
+    }
+    const event = events.find(e => e.id === choice.value);
+    choice.disabled = !events.length || !!posting;
+    const cameras = event ? [event.wide >= 2 && '광각', event.road >= 2 && '일반'].filter(Boolean) : [];
+    check.disabled = !cameras.length || !!posting;
+    if (!cameras.length) check.checked = false;
+    $('crDetail').textContent = event ? '차량 추적 ' + event.samples + '건  ·  ' + (cameras.join('·') || '첨부할 영상 없음')
+      : events.length ? '장면을 선택하면 차량별 기록도 포함됩니다.' : '최근 30분 동안 저장된 접근 기록이 없습니다.';
+    submit.textContent = check.checked ? '진단로그와 영상 접수' : '진단로그 접수';
+  }
+
+  function render(d) {
+    state = d;
+    const current = d.state === 'complete' && Number.isSafeInteger(d.number) && d.receipt === 'JS-' + d.number ? d.receipt : '';
+    const pending = d.attachment === 'pending', verified = d.attachment === 'verified';
+    const busy = !!d.busy, retry = !!d.request_id && (!current || pending);
+    const done = current && !pending && !busy && !d.notice && draft !== d.request_id;
+    const show = !done && !busy && !retry;
+    if (busy || retry) draft = '';
+    if (receipt !== current) {
+      $('copyReceiptStatus').textContent = '';
+      $('receiptCopyText').hidden = true;
+      receipt = current;
+    }
+    $('crChoice').hidden = !show;
+    $('crResult').hidden = !current || !!show;
+    $('crFlow').hidden = !(busy || done || retry);
+    $('crReceipt').textContent = receipt;
+    const url = 'https://github.com/go1sk1/carrot-wip-yolo26s/issues/' + d.number;
+    $('reportIssue').hidden = d.issue_url !== url;
+    if (d.issue_url === url) $('reportIssue').href = url;
+    $('crOmit').hidden = !pending || busy;
+    $('crOmit').disabled = !!posting;
+    submit.disabled = busy || !!posting;
+    panel.dataset.mode = busy ? 'busy' : retry || d.notice ? 'retry' : done ? 'done' : 'ready';
+    const withVideo = pending || verified || d.includes_video || ['video', 'verify'].includes(d.stage);
+    const stage = done ? 4 : current ? (d.stage === 'verify' ? 3 : 2) : ['wait', 'prepare'].includes(d.stage) ? 0 : 1;
+    Array.from($('crSteps').children).forEach((el, i) => {
+      el.hidden = i >= 2 && !withVideo;
+      el.dataset.step = i < stage ? 'done' : i === stage ? 'now' : 'next';
+    });
+    const transfer = d.stage === 'video' && d.total > 0;
+    const percent = transfer ? Math.floor(d.sent * 100 / d.total) : 0;
+    $('crProgress').hidden = !transfer;
+    $('crProgress').value = percent;
+    $('crCount').textContent = transfer ? percent + '%' : '';
+    $('crLabel').textContent = busy ? '접수 중' : retry ? '확인 필요' : done ? '접수 완료' : '접수 준비';
+    $('crStage').textContent = busy ? phases[d.stage] || '접수 준비 중'
+      : retry ? current ? '로그 접수 완료 · 영상 미완료' : '로그 접수 미완료'
+      : verified ? '로그 접수 및 영상 검증 완료' : '진단로그 접수 완료';
+    const message = transfer ? amount(d.sent) + ' / ' + amount(d.total) + ' MB 전송 확인'
+      : busy ? '화면을 닫아도 젯슨에서 접수를 계속합니다.'
+      : retry && current ? '새 접수번호를 만들지 않고 남은 영상만 보냅니다.'
+      : done ? (d.event_utc ? time(d.event_utc) + ' 접근 기록  ·  ' : '') +
+        ({verified: '영상 첨부 완료', expired: '영상 재시도 기한 만료', omitted: '남은 영상 전송 취소'}[d.attachment] || '영상 미첨부')
+      : retry ? '저장된 파일로 다시 접수할 수 있습니다.' : '';
+    $('reportStatus').textContent = (show || retry ? d.notice || d.error : '') || message;
+    if (show) selectEvent();
+    else {
+      check.checked = false;
+      submit.textContent = busy ? '접수 진행 중' : retry ? current ? '영상만 다시 전송' : '기존 접수 재시도' : '새 진단로그 작성';
+    }
+  }
+
+  choice.addEventListener('change', () => { selected = true; check.checked = false; selectEvent(); });
+  check.addEventListener('change', () => { selected = true; selectEvent(); });
+  async function poll(force) {
+    clearTimeout(timer);
+    if (!polling && !posting && (force || state?.busy || !$('management')?.hidden)) {
+      polling = true;
+      const id = generation;
+      try {
+        const response = await fetch(endpoint, {cache: 'no-store', signal: AbortSignal.timeout(5000)});
+        if (!response.ok) throw Error();
+        const data = await response.json();
+        if (id === generation) render(data);
+      } catch {
+        if (id === generation) {
+          $('reportStatus').textContent = '접수 상태 연결이 끊겼습니다. 다시 확인 중입니다.';
+          submit.disabled = true;
+        }
+      } finally { polling = false; }
+    }
+    clearTimeout(timer);
+    timer = setTimeout(() => poll(false), state?.busy ? 450 : 2500);
+  }
+
+  async function send(omit) {
+    if (!state || posting || state.busy) return;
+    if (!omit && state.state === 'complete' && state.attachment !== 'pending' && draft !== state.request_id) {
+      draft = state.request_id;
+      selected = false;
+      signature = undefined;
+      render(state);
+      return;
+    }
+    const retry = !!state.request_id && (state.state !== 'complete' || state.attachment === 'pending');
+    const payload = retry ? {request_id: state.request_id, action: omit ? 'omit' : 'retry'} :
+      {request_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''),
+        event: choice.value || null, video: check.checked && !check.disabled};
+    posting = true;
+    generation++;
+    submit.disabled = $('crOmit').disabled = choice.disabled = check.disabled = true;
+    $('reportStatus').textContent = '접수 요청 중…';
+    try {
+      const response = await fetch(endpoint, {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload), signal: AbortSignal.timeout(12000)});
+      const data = await response.json();
+      if (!response.ok) throw Error();
+      posting = false;
+      render(data);
+    } catch {
+      $('reportStatus').textContent = '접수 상태를 다시 확인합니다. 장면과 접수번호를 확인해 주세요.';
+    } finally {
+      posting = false;
+      clearTimeout(timer);
+      timer = setTimeout(() => poll(true), 550);
+    }
+  }
+  submit.addEventListener('click', () => send(false));
+  $('crOmit').addEventListener('click', () => send(true));
+  $('copyReceipt').addEventListener('click', async () => {
+    const value = receipt;
+    if (!value) return;
+    const field = $('receiptCopyText');
+    field.value = value;
+    let copied = false;
+    try {
+      if (globalThis.isSecureContext && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+        copied = true;
+      }
+    } catch {}
+    if (!copied) {
+      field.hidden = false;
+      field.focus({preventScroll: true});
+      field.select();
+      field.setSelectionRange(0, value.length);
+      try { copied = document.execCommand('copy'); } catch {}
+      if (copied) { field.hidden = true; $('copyReceipt').focus({preventScroll: true}); }
+    }
+    if (value === receipt) $('copyReceiptStatus').textContent = copied ? '접수번호를 복사했습니다.' : '아래 접수번호를 길게 눌러 복사해 주세요.';
+  });
+  poll(true);
+})();

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import nullcontext
 from contextvars import ContextVar
 import importlib
 import json
@@ -866,6 +867,7 @@ class AdaptedPreview:
     self.original = original
     self.notice_session = None
     self.confirmations = {}
+    self.diagnostic_frames = None
     self.last_files = None
     self.stopping_signal = False
 
@@ -895,6 +897,8 @@ class AdaptedPreview:
   async def refresh(self):
     video = read('video.json')
     state = read('status.json')
+    if self.diagnostic_frames is not None:
+      self.diagnostic_frames.append((video, state))
     if not fresh(video, 0.75):
       return
     frame, session = video.get('frame', {}), video.get('session')
@@ -1139,9 +1143,14 @@ def application():
 
   bridge = DiagnosticBridge(bridge, read, RUNTIME)
   cutin = SimpleNamespace(enabled=True)
-  app = legacy.application(
-    preview, status, installation_root=ARCHIVE, comma_endpoint='http://192.168.60.1:7000', viewer_port=8787, track_bridge=bridge, cutin=cutin
-  )
+  from . import cutin_report
+
+  reports = source / 'tools/sidevision/github_diagnostics.py'
+  adapter = cutin_report.install(importlib.import_module('tools.sidevision.github_diagnostics'), read, preview) if reports.is_file() else nullcontext()
+  with adapter:
+    app = legacy.application(
+      preview, status, installation_root=ARCHIVE, comma_endpoint='http://192.168.60.1:7000', viewer_port=8787, track_bridge=bridge, cutin=cutin
+    )
   signal_preview = next((getattr(route.handler, '__self__', None) for route in app.router.routes() if route.resource.canonical == '/api/traffic-signal'), None)
   from . import tailscale_viewer
   vpn = tailscale_viewer.attach(app)
@@ -1211,6 +1220,8 @@ def application():
       response.headers['Cache-Control'] = 'no-store'
     if request.path == '/' and response.status == 200:
       markup = update_markup(split_markup(control_markup(strength_markup(camera_markup(cutin_markup(model_markup(response.text)))))))
+      if preview.diagnostic_frames is not None:
+        markup = cutin_report.markup(markup)
       add = '<link rel="stylesheet" href="/n16-cutin/status.css"><script defer src="/n16-cutin/status.js"></script>'
       add += '<script defer src="/n16-cutin/vpn.js"></script>'
       response.text = (
