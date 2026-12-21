@@ -565,5 +565,124 @@ class Integration(unittest.TestCase):
             h.main()
 
 
+# Public signed fixture. Verification is offline and uses the pinned release key.
+SIGNED_RELEASE = {'format': 1,
+ 'source_commit': 'd5ab51ed56c23fd32110091f1d5f816c29a6f1c4',
+ 'runtime': {'arch': 'aarch64', 'l4t': '36.4.7', 'tensorrt': '10.3.0'},
+ 'bundle': {'url': 'https://upload.shind0.synology.me/models/jetlink-host-d5ab51ed56c23fd32110091f1d5f816c29a6f1c4/precompiled-runtime.tar.gz',
+            'sha256': 'a212f36c73e98f5cab4b3c5ff5bb3abe75169b70b49db966405a81d4b49a05b7',
+            'size': 71608236},
+ 'model': {'url': 'https://upload.shind0.synology.me/models/carrot-parallax-v35-74830595ed4276e9/big_driving_supercombo.onnx',
+           'sha256': '74830595ed4276e9b897b3a38bb214f93fa58e684e1d1ccd3ee47241813e8be9',
+           'size': 766236295},
+ 'storage_format': 1,
+ 'signature': 'nRM0J74iPzzag7HzZcwnelkE1UKBrQ4fgiPL108BEEpvUTjBu1AsOPrm/ncNeJLP6xdpbIalX9iGyv1Wj9uIDw=='}
+
+
+class PatchRelease(unittest.TestCase):
+    def web(self):
+        px = h.px
+        def fixtures(label, title, summary, extra):
+            bundle = b'const o={px_changes:"%s",px_summary:"%s"};let id="%s";' % (title, summary, label) + extra
+            entry = dict(id='tools.runtime', path='js/generated/tools.js', hash=px.digest(bundle))
+            data = {px.TOOLS: bundle, px.ASSETS: json.dumps(dict(assets=[entry])).encode(),
+                    px.LIBRARY: b'  px_changes: "%s",\n  px_summary: "%s",\n"%s"\n' % (title, summary, label)}
+            for lang in ('ko', 'zh'):
+                data[px.WEB + 'js/translations/' + lang + '.js'] = (
+                    b'  model_library_px_changes: "%s",\n  model_library_px_summary: "%s",\n' % (title, summary) + extra)
+            return data
+        before = (b'old-label', b'previous', b'previous summary')
+        after = (b'new-label', b'next', b'next summary')
+        local = b'keep_local_feature();'
+        return (fixtures(*before, b''), fixtures(*before, local),
+                fixtures(*after, b''), fixtures(*after, local))
+
+    def test_web_patch_preserves_hybrid_and_regenerates_only_tools_hash(self):
+        base, local, upstream, expected = self.web()
+        result = h.px.update_web(base.get, local.get, upstream.get, b'old-label', b'new-label')
+        self.assertEqual(set(result), set(expected) - {h.px.LIBRARY})
+        for name in result:
+            self.assertEqual(result[name], expected[name])
+        self.assertNotEqual(result[h.px.ASSETS], upstream[h.px.ASSETS])
+
+    def test_web_patch_rejects_unrelated_edits_collisions_and_stale_hash(self):
+        px = h.px
+        for name in self.web()[2]:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                base, local, upstream, _ = self.web()
+                upstream[name] += b'other();'
+                px.update_web(base.get, local.get, upstream.get, b'old-label', b'new-label')
+        for old, new in ((b'previous', b'private'), (b'previous', b'previous";run();"'), (b'', b'old-label')):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                base, local, upstream, _ = self.web()
+                local[px.TOOLS] = local[px.TOOLS].replace(old, new, 1)
+                px.update_web(base.get, local.get, upstream.get, b'old-label', b'new-label')
+
+    def test_web_patch_rejects_source_and_bundle_drift(self):
+        px = h.px
+        base, local, upstream, _ = self.web()
+        upstream[px.TOOLS] += b'other();'
+        asset = px.parse(upstream[px.ASSETS])
+        asset['assets'][0]['hash'] = px.digest(upstream[px.TOOLS])
+        upstream[px.ASSETS] = json.dumps(asset).encode()
+        with self.assertRaises(ValueError):
+            px.update_web(base.get, local.get, upstream.get, b'old-label', b'new-label')
+
+    def test_signed_manifest_rejects_changed_identity_digest_and_runtime(self):
+        px = h.px
+        release = SIGNED_RELEASE
+        self.assertEqual(px.manifest(json.dumps(release).encode()), release)
+        for key, wrong in [('source_commit', 'f' * 40), ('bundle', dict(release['bundle'], sha256='0' * 64)),
+                           ('runtime', {}), ('signature', 'AAAA')]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                px.manifest(json.dumps({**release, key: wrong}).encode())
+        with self.assertRaises(ValueError):
+            px.parse(b'{"a":1,"a":2}')
+
+    def test_package_verifies_content_hash_and_role(self):
+        import io
+        from pathlib import Path
+        import tarfile
+        px = h.px
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / 'host.tar.gz'
+            with tarfile.open(dest, 'w:gz') as tar:
+                for name, data in [('SOURCE_COMMIT', b'a' * 40), (px.WIRE, b'verified wire')]:
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+            bundle = {'sha256': px.digest(dest.read_bytes()), 'size': dest.stat().st_size}
+            signed = {'source_commit': 'a' * 40, 'bundle': bundle}
+            expected = {px.WIRE: px.digest(b'verified wire')}
+            px.verify_archive(dest, signed, expected, False)
+            for changes, files, noo in [({}, expected, True), ({'source_commit': 'b' * 40}, expected, False),
+                                         ({}, {px.WIRE: 'd' * 64}, False),
+                                         ({'bundle': dict(bundle, sha256='0' * 64)}, expected, False)]:
+                with self.assertRaises(ValueError):
+                    px.verify_archive(dest, dict(signed, **changes), files, noo)
+
+    def test_rotating_verified_pair_twice_preserves_private_code_and_rejects_stale_catalog(self):
+        px = h.px
+        def pair(first, second):
+            return ({'source_commit': first * 40, 'model': {'sha256': 'graph', 'size': 1}},
+                    {'source_commit': second * 40, 'bundle': {'sha256': second * 64}})
+        old, first, second = pair('a', 'b'), pair('c', 'd'), pair('e', 'f')
+        data = {px.OBSERVER: ("PARALLAX_HOST = '%s'\nNOO_V8_HOST = '%s'\n"
+                              "HOSTS = (*PARALLAX_412_HOSTS,)\n" % ('a' * 40, 'b' * 40)).encode(),
+                px.CATALOG: ("# V4.2.2\nrelease.get('source_commit') == '%s'\nrelease['bundle'].get('sha256') == '%s'\n"
+                             "# private code\n" % ('b' * 40, 'b' * 64)).encode(),
+                px.PROFILE: b'{"model":{"sha256":"graph","size":1},"profile":"parallax-v422-bsd-parallel-fp16-01"}'}
+        next_data = px.update_hosts(data.get, old, first, b'V4.2.2', b'V4.2.5')
+        final = px.update_hosts(next_data.get, first, second, b'V4.2.5', b'V4.2.6')
+        self.assertIn(b'f' * 64, final[px.CATALOG])
+        self.assertIn(b'# private code', final[px.CATALOG])
+        self.assertIn(b'v426-bsd', final[px.PROFILE])
+        self.assertIn(b'c' * 40, final[px.OBSERVER])
+        self.assertNotIn(b'a' * 40, final[px.OBSERVER])
+        data[px.CATALOG] = data[px.CATALOG].replace(b'b' * 64, b'e' * 64)
+        with self.assertRaises(ValueError):
+            px.update_hosts(data.get, old, first, b'V4.2.2', b'V4.2.5')
+
+
 if __name__ == '__main__':
     unittest.main()

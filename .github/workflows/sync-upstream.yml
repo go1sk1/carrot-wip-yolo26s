@@ -11,6 +11,7 @@ on:
       - 'sync_upstream.py'
       - 'test_sync_upstream.py'
       - 'hybrid_sync.py'
+      - 'parallax_sync.py'
       - 'test_hybrid_sync.py'
       - 'askpass.sh'
 

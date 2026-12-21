@@ -2,11 +2,15 @@
 import argparse
 import ast
 import json
+from functools import lru_cache
 import os
 import re
 import subprocess
 import tempfile
+import tarfile
 from pathlib import Path
+
+import parallax_sync as px
 
 REPO = 'go1sk1/carrot-wip-yolo26s'
 ORIGIN = 'https://github.com/' + REPO + '.git'
@@ -616,7 +620,7 @@ def resolve_overlap(repo, path, ours, theirs):
     return b' '.join((before, mode, base, sha.encode(), action))
 
 
-def merge_checked(repo, base, target, source, expected, resolved):
+def merge_checked(repo, base, target, source, expected, resolved, refreshed=()):
     try:
         raw = git(repo, 'merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', target, source)
     except subprocess.CalledProcessError as exc:
@@ -627,15 +631,17 @@ def merge_checked(repo, base, target, source, expected, resolved):
             raise ProtectionError('Git reported a conflict without a path') from exc
     root, *conflicts = raw.rstrip(b'\0').split(b'\0')
     result = oid(root)
-    if conflicts:
-        if not set(conflicts) <= resolved.keys():
-            raise ProtectionError('Unexpected structural conflict in Git merge')
-        # Replace only known conflict entries in a disposable index. Never check out candidate code.
+    if not set(conflicts) <= resolved.keys():
+        raise ProtectionError('Unexpected structural conflict in Git merge')
+    # Verified release outputs include derived hashes and hybrid-only pins.
+    # All other paths must still match the independent three-way calculation.
+    replacements = set(conflicts) | set(refreshed)
+    if replacements:
         with tempfile.TemporaryDirectory() as temp:
             index = str(Path(temp) / 'index')
             git(repo, 'read-tree', result, index=index)
             records = []
-            for path in conflicts:
+            for path in sorted(replacements):
                 _, mode, _, sha, _ = resolved[path].split()
                 records.append(mode + b' ' + sha + b'\t' + path + b'\0')
             git(repo, 'update-index', '-z', '--index-info', index=index, data=b''.join(records))
@@ -645,6 +651,69 @@ def merge_checked(repo, base, target, source, expected, resolved):
     if changes(repo, base, result) != expected:
         raise ProtectionError('Git merge differs from the independently verified edits or file modes')
     return result
+
+
+def release_edits(repo, base, target, source, ours, theirs):
+    """Prepare narrowly scoped, signed patch changes without trusting a candidate checkout."""
+    roots = (px.CARD, px.WEIGHTS, px.STANDARD, px.NOO)
+    if not all(path.encode() in theirs for path in roots):
+        if px.OBSERVER.encode() in ours and px.WEIGHTS.encode() in theirs:
+            raise ProtectionError('Parallax release: wait for the model card and both signed hosts')
+        return {}, None
+
+    @lru_cache(None)
+    def read(ref, path):
+        raw = git(repo, 'ls-tree', '-z', ref, '--', path)
+        mode = b'100755' if path == px.MODEL + 'modeld.py' else b'100644'
+        if not raw.startswith(mode + b' blob ') or raw.split(b'\t', 1)[1] != path.encode() + b'\0':
+            raise ProtectionError('Parallax release: missing or unexpected mode for ' + path)
+        sha = oid(raw.split(b'\t', 1)[0].split()[-1])
+        limit = 8 << 20 if path == px.WEIGHTS else 1 << 20
+        if int(git(repo, 'cat-file', '-s', sha)) > limit:
+            raise ProtectionError('Parallax release: oversized file ' + path)
+        return git(repo, 'cat-file', 'blob', sha)
+
+    try:
+        edits, hosts, expected = px.reconcile(lambda p: read(base, p), lambda p: read(target, p),
+                                             lambda p: read(source, p))
+    except (ValueError, KeyError, IndexError, TypeError, SyntaxError, RecursionError) as exc:
+        # Only report static messages from our verifier, never source-derived parser errors.
+        reason = str(exc) if isinstance(exc, px.ReleaseError) else 'invalid release content'
+        raise ProtectionError('Parallax release: ' + reason) from None
+    # A signed bundle for a different line of development is not enough.
+    for host in hosts:
+        ref = host['source_commit']
+        for parent, child in ((base, ref), (ref, source)):
+            try:
+                git(repo, 'merge-base', '--is-ancestor', parent, child)
+            except subprocess.CalledProcessError:
+                raise ProtectionError('Parallax host outside the incoming history') from None
+        for path in expected:
+            if read(ref, path) != read(source, path):
+                raise ProtectionError('Parallax host source mismatch: ' + path)
+
+    records = {}
+    for name, content in edits.items():
+        path = name.encode()
+        if path not in ours:
+            raise ProtectionError('Parallax release: missing hybrid delta for ' + name)
+        if name in (px.OBSERVER, px.CATALOG, px.PROFILE, 'docs/carrot_parallax_guide.ko.md',
+                    'tools/n16_cutin/README.md') and path in theirs:
+            raise ProtectionError('Parallax release: upstream also edited ' + name)
+        old_mode, mode, old, _, op = ours[path].split()
+        if op not in (b'A', b'M') or (op == b'M' and old_mode != b':' + mode):
+            raise ProtectionError('Parallax release: unexpected file operation')
+        if path in theirs:
+            original, incoming, prior, _, action = theirs[path].split()
+            if (original, incoming, prior, action) != (old_mode, mode, old, b'M'):
+                raise ProtectionError('Parallax release: changed path or permissions')
+        if (len(content) > 1 << 20 or not content.endswith(b'\n') or b'\0' in content or
+                re.search(rb'^(<<<<<<<|=======|>>>>>>>)(?: |$)', content, re.M)):
+            raise ProtectionError('Parallax release: invalid generated file')
+        content.decode('utf-8')
+        sha = oid(git(repo, 'hash-object', '-w', '--stdin', data=content))
+        records[path] = b' '.join((old_mode, mode, old, sha.encode(), op))
+    return records, (hosts, expected)
 
 
 def verify_host_pins(repo, changed, result):
@@ -719,11 +788,15 @@ def plan(repo, source, target, base_sha=BASE, reset_sha=RESET):
     converged = (theirs.keys() - ours.keys()) & reviewed.keys()
     overlap = ours.keys() & theirs.keys()
     conflicts = sorted(k for k in overlap if ours[k] != theirs[k])
+    if len(conflicts) + len(converged) > 50:
+        raise ProtectionError('Review bulk overlap of more than 50 files')
+    refreshed, packages = release_edits(repo, base, target, source, ours, theirs)
+    resolved.update(refreshed)
     if conflicts or converged:
-        if len(conflicts) + len(converged) > 50:
-            raise ProtectionError('Review bulk overlap of more than 50 files')
         held = {path: 'Upstream changed a previously adopted hybrid file' for path in sorted(converged)}
         for path in conflicts:
+            if path in refreshed:
+                continue
             try:
                 resolved[path] = resolve_overlap(repo, path, ours[path], theirs[path])
             except OverlapError as exc:
@@ -738,17 +811,24 @@ def plan(repo, source, target, base_sha=BASE, reset_sha=RESET):
             reason = 'Hybrid protection (includes ATC/vturn protection paths)' if protected else 'Hybrid protection'
             paths = [json.dumps(k.decode('utf-8', 'surrogateescape')) + ' (' + detail + ')'
                      for k, detail in held.items()]
-            raise ProtectionError(f'{reason}: review {len(held)} overlapping file(s), {len(resolved)} auto-merged '
+            raise ProtectionError(f'{reason}: review {len(held)} overlapping file(s), {len(overlap & resolved.keys())} auto-merged '
                                   f'({target[:12]} vs {source[:12]}): ' + ', '.join(paths))
     if not ours:
         result = tree(repo, source)
     else:
-        result = merge_checked(repo, base, target, source, {**theirs, **ours, **resolved}, resolved)
+        result = merge_checked(repo, base, target, source, {**theirs, **ours, **resolved}, resolved, refreshed)
     protect(repo, result)
     verify_host_pins(repo, theirs, result)
     report = {'state': 'candidate', 'source': source, 'target': target, 'tree': result}
+    if packages:
+        try:
+            px.check_packages(*packages)
+        except (ValueError, OSError, EOFError, tarfile.TarError, subprocess.SubprocessError):
+            raise ProtectionError('Parallax release: cannot verify both signed host packages') from None
+        report['verified_hosts'] = [item['source_commit'] for item in packages[0]]
+        report['updated_pins_and_docs'] = sorted(p.decode() for p in refreshed.keys() - overlap)
     if resolved:
-        report['auto_merged'] = [path.decode() for path in resolved]
+        report['auto_merged'] = sorted(path.decode() for path in overlap & resolved.keys())
     return report
 
 
