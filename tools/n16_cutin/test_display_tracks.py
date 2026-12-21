@@ -3,6 +3,8 @@
 import asyncio
 import base64
 from contextlib import ExitStack
+from contextvars import Context
+from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
@@ -11,8 +13,8 @@ from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
 
-from .display_tracks import DisplayTracker
-from .observe import Status, observation, road_turning
+from .display_tracks import ApproachFilter, DisplayTracker, measured
+from .observe import Status, observation, publish_approach, road_turning
 from .snapshot import Hold, SD_SIZE, WIDE_SIZE, camera_size
 from .transport import Receiver
 from .wire import N16
@@ -25,6 +27,110 @@ def car(x=.4, kind=2):
 def sample(i, *dets):
   return dict(frame=i, source_ns=1_000_000_000 + i * 50_000_000,
               detections=list(dets), tracks=[], measurements=[])
+
+
+class ApproachTest(unittest.TestCase):
+  def sequence(self, side, closing=30., ego=15., inward=0., grow=True, wide=False):
+    from .tracking import Box, Lane, Tracker
+    from .test_cutin import sample as drive
+    tracker = Tracker()
+    for i in range(4):
+      # A small change in lane projection can put an outside car in
+      # 'approach' even when it remains on the far side of the line.
+      d, f = (18.5 if wide else 22.) - i*.05*closing, (567./1928 if wide else .88)
+      def y(x):
+        return .5 + 1.3*f*1.6/x
+      def line(offset):
+        return tuple((y(x), .5 + (side*.09*i+offset)*f/x, x) for x in (8., d, 36.))
+      lane = Lane(line(-1.75), line(1.75), line(0.), f)
+      mid = .5 + side*(3.42-inward*i)*f/d
+      box = Box(mid-.9*f/d, y(d)-1.55*f*1.6/(d if grow else 22.), mid+.9*f/d, y(d), .95, 2)
+      s = drive(i)
+      s = replace(s, source_ns=10**10+i*50_000_000, motion=replace(s.motion, speed=ego), lane=lane)
+      tracks = tracker.observe(i+1, s.source_ns*1e-9, [box], lane)
+      self.assertEqual(len(tracks), 1)
+      detection = dict(box=tracks[0]['box'], confidence=.95, kind=2)
+      yield s, dict(tracks=tracks, detections=[detection], boxes=1, measurements=[], frame=s.frame, source_ns=s.source_ns)
+
+  def filtered(self, side=-1, radar=None, change=None, **kw):
+    notices = ApproachFilter()
+    for i, (s, row) in enumerate(self.sequence(side, **kw)):
+      if radar:
+        row['radar'] = dict(matches=[dict(track_id=1, side=row['tracks'][0]['side'], y_rel=-side*3., vy_rel=0., **radar)])
+      if i == 3:
+        self.assertEqual(row['tracks'][0]['state'], 'approach')
+        if change:
+          row['tracks'][0].update(change)
+        row['wide_view'] = dict(tracks=[dict(row['tracks'][0], id=77)], detections=row['detections'])
+      alert = notices.update(row, s, ('drive', 'model', True), 0.)
+    return s, row, alert
+
+  def test_oncoming_is_still_detected_but_no_viewer_or_hud_approach(self):
+    for side in (-1, 1):
+      for radar in (None, dict(decision='matched', v_rel=-30.)):
+        s, raw, display = self.filtered(side, radar)
+        self.assertEqual(display['tracks'][0]['notice_suppressed'], 'oncoming')
+        self.assertEqual(display['tracks'][0]['state'], 'adjacent')
+        self.assertEqual(raw['tracks'][0]['state'], 'approach')
+        self.assertEqual(observation(s, raw, 's'), observation(s, display, 's'))
+        self.assertIsNone(measured(display['wide_view'])[0]['cutin_state'])
+        self.assertEqual(display['detections'], raw['detections'])
+        with tempfile.TemporaryDirectory() as folder:
+          path = Path(folder)/'approach.json'
+          publish_approach(path, s, display, 's')
+          self.assertFalse(path.exists())
+          display['tracks'].append(dict(state='entering', id=2))
+          publish_approach(path, s, display, 's')
+          self.assertTrue(path.exists())
+
+  def test_keep_slow_or_stationary_traffic_ambiguous_motion_and_lane_intrusions(self):
+    for kw in (dict(closing=4.), dict(closing=15.), dict(grow=False), dict(inward=.16),
+               dict(radar=dict(decision='ambiguous')), dict(radar=dict(decision='matched', v_rel=-12.)),
+               dict(change=dict(clipped=True)), dict(change=dict(gap=0.)),
+               dict(change=dict(state='entering')), dict(change=dict(state='confirmed'))):
+      with self.subTest(kw=kw):
+        _, raw, display = self.filtered(**kw)
+        self.assertIs(display, raw)
+
+  def test_three_simulated_k5_scans_match_the_same_vehicle_before_notice_filter(self):
+    from .radar import RadarFusion, encode_scan
+    calibration = dict(calStatus='calibrated', rpyCalib=[0.]*3, wideFromDeviceEuler=[0.]*3, height=[1.3])
+    events = NS(get=lambda name, *args: calibration if name == 'liveCalibration' else {'yawRate': 0.})
+    for side in (-1, 1):
+      notices, fusion = ApproachFilter(), RadarFusion()
+      for s, raw in self.sequence(side, wide=True):
+        s.shape = (1928, 1208)
+        d = raw['tracks'][0]['range_estimate']
+        scans = []
+        for ms in (125, 75, 25):
+          point = NS(trackId=37, measured=True, radarSource='frontRadar', dRel=d-1.52+.03*ms,
+                     yRel=-side*3.42, vRel=-30., yvRel=0.)
+          scans.append(encode_scan(s.source_ns-ms*1000000, NS(points=[point], errors=NS(to_dict=lambda: {}))))
+        data = dict(preview_only=False, n16_ready=True, driving_model=N16, cutin_link=dict(session='s', model=N16),
+                    front_radar_v1=dict(state='ok', scans=scans, at=s.source_ns, scan_ns=s.source_ns-25000000))
+        row = fusion.apply(s, raw, data, events, 's')
+        display = notices.update(row, s, ('s', N16, False), 0.)
+      self.assertEqual(row['radar']['matches'][0]['decision'], 'matched')
+      self.assertEqual(row['tracks'][0]['state'], 'approach')
+      self.assertEqual(display['tracks'][0]['notice_suppressed'], 'oncoming')
+      self.assertEqual(observation(s, row, 's'), observation(s, display, 's'))
+
+  def test_never_mix_sources_turns_or_discontinuous_samples(self):
+    for mode in ('session', 'turn', 'missing', 'id', 'late', 'yaw'):
+      notices = ApproachFilter()
+      for i, (s, row) in enumerate(self.sequence(-1)):
+        if i == 2 and mode == 'missing':
+          continue
+        if i == 3 and mode == 'id':
+          row['tracks'][0]['id'] += 1
+        if i == 3 and mode == 'late':
+          s.source_ns += 300_000_000
+        stream = ('other' if i == 3 and mode == 'session' else 's',)
+        s.ego_change = i == 2 and mode == 'turn'
+        yaw = .1 if i == 2 and mode == 'yaw' else 0.
+        if mode == 'missing' and i == 1:
+          row['tracks'] = []
+        self.assertIs(notices.update(row, s, stream, yaw), row)
 
 
 class RoadFallbackTest(unittest.TestCase):
@@ -272,28 +378,81 @@ class RoadOverlayTest(unittest.TestCase):
     image = {'frame': frame, 'capture_ns': frame * 50_000_000 + delta_ns}
     return screen_boxes(state, {'received': self.now, 'session': 's', 'road_video': image})
 
-  def test_independent_five_hz_projects_three_video_frames_without_renewing(self):
+  def test_five_hz_covers_pending_fourth_image_but_not_an_actual_miss(self):
     first = self.feed(1, car())
     self.assertFalse(self.render(first, 2)['projection']['detections'])
+    self.assertEqual(self.render(first, 2)['projection']['recent'], [0])
+    self.assertNotIn('recent', self.render(first, 3)['projection'])
     state = self.feed(5, car(.42))
     measured, = self.render(state, 5)['detections']
     self.assertEqual(measured['confidence'], .9)
     previous = measured['box'][0]
-    for gap in (1, 2, 3):
+    for gap in (1, 2, 3, 4):
       view = self.render(state, 5 + gap)
       self.assertEqual(view['frame'], 5)
       self.assertEqual(view['projection']['frame'], 5 + gap)
       row, = view['projection']['detections']
-      self.assertEqual(set(row), {'box', 'estimated', 'age_ms', 'age_frames'})
+      self.assertEqual(set(row), {'box', 'estimated', 'age_ms', 'age_frames', 'label', 'between', 'index'})
+      self.assertEqual(row['index'], 0)
+      self.assertTrue(row['between'])
+      self.assertEqual(row['label'], '승용차')
       self.assertEqual((row['estimated'], row['age_frames'], row['age_ms']), (True, gap, gap * 50))
       self.assertGreater(row['box'][0], previous)
       previous = row['box'][0]
       self.assertEqual(self.render(state, 5 + gap), view)
-    self.assertFalse(self.render(state, 8, 10_000_001)['projection']['detections'])
-    self.assertFalse(self.render(state, 9)['projection']['detections'])
+    self.assertFalse(self.render(state, 9, 10_000_001)['projection']['detections'])
+    self.assertIsNone(self.render(state, 10))
     self.assertFalse(self.feed(9)['road_display']['display'])
     self.assertEqual(self.status.counts['road_display_boxes'], 2)
     self.assertEqual(self.status.counts['road_display_frames'], 3)
+
+  def test_recent_box_is_one_exposure_only_and_excludes_turns_edges_and_conflicts(self):
+    for cars in [(dict(car(), confidence=.5),), (car(0.),), (car(.25), car(.30))]:
+      state = self.feed(1, *cars)
+      self.assertEqual(self.render(state, 2)['projection']['recent'], [])
+      self.status = Status('wide', Path('engine'))
+    state = self.feed(1, car())
+    self.assertNotIn('recent', self.render(state, 2, 40_000_000)['projection'])
+    self.assertNotIn('projection', self.render(dict(state, road_turning=True), 2))
+    self.assertNotIn('projection', self.render(dict(state, road_turning=None), 2))
+    self.feed(2, car())
+    missed = self.feed(3)
+    self.assertEqual(self.render(missed, 4)['projection']['recent'], [])
+    row, = self.render(missed, 4)['projection']['detections']
+    self.assertFalse(row['between'])
+    self.assertNotIn('confidence', row)
+    self.assertFalse(self.render(missed, 5, 10_000_001)['projection']['detections'])
+    self.assertFalse(self.render(missed, 6)['projection']['detections'])
+
+  def test_stream_uses_independent_cursors_and_does_not_strip_the_http_jpeg(self):
+    from . import viewer
+    from .wire import atomic, dumps
+    state = self.feed(21, car())
+    video = dict(session='s', received=self.now, road_video=dict(frame=21, capture_ns=21*50_000_000, jpeg='YWJj'))
+    link = dict(connected=True, session='s', updated=self.now, road_stream=True, dual_camera=True)
+    with patch.object(viewer, 'RUNTIME', self.path.parent):
+      for name, value in [('link', link), ('road-video', video), ('status', dict(state, road_display=None))]:
+        atomic(self.path.with_name(name+'.json'), dumps(value))
+      stream = viewer.RoadStream(viewer.RoadFeed())
+      def take():
+        return stream.snapshot(None, 'video', binary=True, display=True)
+      other = Context()
+      a = take()
+      self.assertTrue(a['fresh'])
+      self.assertNotIn('jpeg', a['frame']['road_video'])
+      self.assertEqual(stream.video_jpeg, b'abc')
+      self.assertTrue(a['frame']['road_context'])
+      self.assertFalse(take()['fresh'])
+      self.assertEqual(other.run(take)['cursor'], a['cursor'])
+      self.assertEqual(stream.feed.next_frame('')['frame']['road_video']['jpeg'], 'YWJj')
+      atomic(self.path, dumps(state))
+      self.assertTrue(take()['frame']['marks_only'])
+      self.assertEqual(stream.video_jpeg, b'')
+      self.assertEqual(other.run(lambda: stream.video_jpeg), b'abc')
+      self.assertTrue(other.run(take)['frame']['marks_only'])
+      self.assertFalse(take()['fresh'])
+      self.assertFalse(other.run(take)['fresh'])
+      self.assertFalse((self.path.parent/'outbound.json').exists())
 
   def test_paired_missing_car_reacquires_without_a_second_hit_or_control(self):
     from . import viewer

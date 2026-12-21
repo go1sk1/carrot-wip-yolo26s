@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 from .bootstrap import N16_HOSTS, verified_boot
 from .viewer import SPRINGBOK_HOST
-from .display_tracks import DisplayTracker
+from .display_tracks import ApproachFilter, DisplayTracker
 from .dual import DualCamera
 from .radar import RadarFusion
 from .pipeline import Pipeline, decode_jpeg, filter_hood
@@ -817,6 +817,9 @@ class Status:
         self.counts['dual_frames'] += 1
       if result['cruise']:
         self.counts['cruise_frames'] += 1
+      for track in result['tracks']:
+        if track.get('notice_suppressed') == 'oncoming':
+          self.counts['oncoming_notice_suppressed'] += 1
       changed = [(t['side'], t['kind'], t['state']) for t in result['tracks'] if t['changed']]
       plan = result['plan']
       if plan['would_decelerate']:
@@ -992,6 +995,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
   samples = Input(schema, camera)
   pipeline = Pipeline()
   display = DisplayTracker()
+  notices = ApproachFilter()
   budget = ViewBudget()
   road_display = RoadDisplay()
   lane_free_display = WideDisplay()
@@ -1069,6 +1073,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         if frame and not input_path:
           atomic(STATUS.parent / 'video.json', dumps({'frame': frame, 'received': received, 'session': link.get('session', 'hud'), 'camera': camera}))
         if frame and data.get('preview_only') is True:
+          notices.history.clear()
           radar.clear()
           priority.reset('preview')
           identity = (link.get('session'), frame['frame'], frame.get('capture_ns'))
@@ -1129,6 +1134,13 @@ def observe(path, camera, input_path=None, startup_before_host=False):
                               radar=radar if input_path else None, events=events)
         result['driving_model'] = driving
         if outbound is not None:
+          # The camera/radar packet is already committed. Only the HUD and
+          # viewer use this copy. Missing optional evidence retains the alert.
+          try:
+            result = notices.update(result, sample, (link.get('session'), driving, data.get('dual_camera')),
+                                    events.get('carState').get('yawRate'))
+          except (ValueError, KeyError, TypeError, ArithmeticError, AttributeError, IndexError):
+            notices.history.clear()
           publish_approach(STATUS.parent / 'approach.json', sample, result, link.get('session'))
           try:
             status.note_radar(link.get('session'), driving, result)
@@ -1164,6 +1176,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         if state == 'n16_timing' and events is not None:
           budget.pressure(data, time.monotonic())
         if state not in ('repeated_frame', 'cooldown'):
+          notices.history.clear()
           radar.clear()
           pipeline.clear()
           dual.clear()
@@ -1226,6 +1239,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
       except Exception as exc:
         road_display.reset()
         priority.reset('fault')
+        notices.history.clear()
         radar.clear()
         pipeline.clear()
         dual.clear()

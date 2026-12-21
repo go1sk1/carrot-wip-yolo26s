@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import NamedTuple
 
 from .tracking import Box
 
@@ -12,6 +13,95 @@ MAX_PREDICT_FRAMES = 3
 MAX_MATCH_FRAMES = MAX_PREDICT_FRAMES + 1
 MAX_PREDICT_NS = 160_000_000  # three missing 20 Hz exposures, with clock jitter
 MAX_MATCH_NS = 210_000_000    # the following real observation can recover the ID
+
+
+class _NoticePoint(NamedTuple):
+  stamp: int
+  distance: float
+  height: float
+  outward: float
+  speed: float
+
+
+class ApproachFilter:
+  """Reject an outside, opposing vehicle only in the post-publication notice copy."""
+  def __init__(self):
+    self.history = {}
+
+  @staticmethod
+  def opposing(points, side, radar):
+    # A stationary car closes at our own speed. Require *more* than that
+    # in both ground range and independent image scale, over the same time.
+    if len(points) < 3:
+      return False
+    first, middle, last = points[0], points[len(points)//2], points[-1]
+    dt = (last.stamp - first.stamp)*1e-9
+    if (not .14 <= dt <= .35 or not first.distance > middle.distance > last.distance
+        or not first.height < middle.height < last.height):
+      return False
+    ego = max(p.speed for p in points)
+    by_range = (first.distance - last.distance)/dt
+    by_scale = last.distance*(last.height/first.height - 1)/dt
+    slow, fast = sorted((by_range, by_scale))
+    if slow < ego + 3. or fast > 1.65*slow or last.height < 1.06*first.height:
+      return False
+    # The K5 matcher already required three consecutive scans, a unique
+    # bearing and two camera associations. Never override conflicting data.
+    if radar and radar.get('decision') != 'no_match':
+      sign = 1 if side == 'left' else -1
+      return (radar.get('decision') == 'matched' and radar['side'] == side and sign*radar['y_rel'] > 1.5
+              and sign*radar['vy_rel'] >= -.5 and radar['v_rel'] + ego < -4.
+              and slow*.75 <= -radar['v_rel'] <= fast*1.25)
+    # With camera evidence alone require a larger margin plus a silhouette
+    # moving away from the image centre, not sweeping in across our lane.
+    return (slow > ego + max(6., ego*.30) and last.outward > first.outward + .006
+            and first.outward <= middle.outward <= last.outward)
+
+  def update(self, result, sample, stream, yaw):
+    previous, self.history = self.history, {}
+    car = sample.motion
+    if (not stream[0] or sample.ego_change or sample.ego_path or not car.healthy or car.override
+        or car.gear not in ('drive', 'low', 'sport', 'eco') or not 0 <= car.speed <= 50
+        or yaw is None or not abs(yaw) <= .04 or len(result['tracks']) > MAX_TRACKS):
+      return result
+    radar = {m['track_id']: m for m in result.get('radar', {}).get('matches', ())}
+    excluded = set()
+    for tr in result['tracks']:
+      if (tr['state'] not in ('approach', 'adjacent') or tr.get('entry') or tr['clipped']
+          or tr['gap'] < .025 or tr['confidence'] < .45 or not 4. <= tr['range_estimate'] <= 45.):
+        continue
+      left, top, right, bottom = tr['box']
+      side = tr['side']
+      x = (.5 - (left+right)*.5) * (1 if side == 'left' else -1)
+      if not (side in ('left', 'right') and x > 0 and .004 < left < right < .996 and .004 < top < bottom < .996):
+        continue
+      key = stream, tr['id'], side, tr['kind'], tr['basis'], tr.get('camera', 'wide')
+      stamp = sample.source_ns
+      point = _NoticePoint(stamp, tr['range_estimate'], bottom-top, x, car.speed)
+      past = previous.get(key, ())
+      if past:
+        t, d, h, u, speed = past[-1]
+        if (not 0 < stamp-t <= 110_000_000 or not .8 <= point.height/h <= 1.25
+            or abs(d-point.distance) > min(4., .2*d) or abs(x-u) > .08 or abs(speed-car.speed) > 1.):
+          past = ()
+      points = tuple(p for p in past[-7:] if stamp-p.stamp <= 350_000_000) + (point,)
+      self.history[key] = points
+      if tr['state'] == 'approach' and self.opposing(points, side, radar.get(tr['id'])):
+        excluded.add(tuple(tr['box']))
+    if not excluded:
+      return result
+
+    def filtered(view):
+      # A fused ID may differ from the wide ID. Fusion keeps the same
+      # rounded wide box for this exposure. Never mask an actual entry.
+      return dict(view, tracks=[dict(t, state='adjacent', notice_suppressed='oncoming')
+                                if t['state'] == 'approach' and tuple(t['box']) in excluded else t
+                                for t in view['tracks']])
+
+    out = filtered(result)
+    if 'wide_view' in result:
+      out['wide_view'] = filtered(result['wide_view'])
+    return out
 
 
 @dataclass
@@ -40,9 +130,12 @@ class VisualTrack:
     self.box, self.frame, self.stamp = box, frame, stamp
     self.hits += 1
 
-  def estimate(self, frame, stamp, box, occupied):
+  def estimate(self, frame, stamp, box, occupied, *, between=False):
     frames, age = frame - self.frame, stamp - self.stamp
-    if (self.hits < 2 or not 0 < frames <= MAX_PREDICT_FRAMES or not 0 < age <= MAX_PREDICT_NS
+    # While the next road inference is pending, cover its exposure at 5 Hz.
+    # An actual miss (and every wide-camera prediction) keeps the shorter cap.
+    limit, duration = (MAX_MATCH_FRAMES, MAX_MATCH_NS) if between else (MAX_PREDICT_FRAMES, MAX_PREDICT_NS)
+    if (self.hits < 2 or not 0 < frames <= limit or not 0 < age <= duration
         or not inside(self.box) or not inside(box)):
       return None
     if any(box.overlap(other) > .06 or self.box.overlap(other) > .12 for other in occupied):
@@ -147,11 +240,25 @@ def road_estimates(road, image):
   for a in road['anchors']:
     track = VisualTrack(**dict(a, box=Box(**a['box'])))
     box = track.position(stamp)
-    row = track.estimate(frame, stamp, box, occupied)
+    between = (track.frame, track.stamp) == (road['frame'], road['capture_ns'])
+    row = track.estimate(frame, stamp, box, occupied, between=between)
     if row is not None:
+      row['between'] = between
       occupied.append(box)
       rows.append(row)
   return rows
+
+
+def recent_road_boxes(road):
+  """Indices of isolated measurements eligible for one adjacent video refresh."""
+  rows = road['display']
+  if not rows or len(rows) > MAX_TRACKS:
+    return []
+  stable = {a['uid'] for a in road['anchors']}
+  boxes = [Box(*d['box'], d['confidence'], d['kind']) for d in rows]
+  return [i for i, (d, box) in enumerate(zip(rows, boxes, strict=True))
+          if d.get('visual_id') and not d.get('estimated') and (box.score >= .70 or d['visual_id'] in stable)
+          and inside(box) and all(j == i or box.overlap(other) <= .06 for j, other in enumerate(boxes))]
 
 
 def measured(current):

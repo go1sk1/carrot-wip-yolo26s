@@ -71,6 +71,63 @@ test('road detections and short predictions share the wide dash style and expire
   assert.deepEqual(errors,[]);
 });
 
+test('road-only gaps preserve the last lane and eligible label on separate, bounded clocks', async t => {
+  const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({offline:true});
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.setContent('<button id="trackArm"></button><button id="trackStop"></button><input id="trackAutomatic">'+
+    '<input id="showLane" type="checkbox" checked><canvas id="roadCanvas" hidden></canvas>'+
+    '<canvas id="roadOverlay" hidden></canvas><span id="overlayAge"></span>');
+  await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+  await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await page.evaluate(()=>{window.fetch=()=>new Promise(()=>{});});
+  await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
+  const measured={box:[60,80,160,154],label:'승용차',confidence:.91};
+  const virtual_lane={width_m:3.2,range_m:30,lines:[[[100,270],[150,219],[180,180]],[[345,270],[270,219],[220,180]]]};
+  const marks={mode:'dual',frame:1,capture_ns:5e7,age_ms:0,tracked:true,detections:[measured],virtual_lane};
+  const draw=(id,data,context=['model',true,false,1])=>page.evaluate(async ({id,data,context})=>{
+    const raw=document.createElement('canvas');raw.width=384;raw.height=240;
+    const jpeg_blob=await new Promise(resolve=>raw.toBlob(resolve,'image/jpeg'));
+    await window.n16RoadVideo({session:'s',source_frame_id:id,road_context:context,jpeg_blob,
+      road_video:{frame:id,capture_ns:id*5e7},road_display:data},0);
+  },{id,data,context});
+  const state=()=>page.evaluate(()=>{
+    const ctx=roadOverlay.getContext('2d'), pixel=(x,y)=>ctx.getImageData(x,y,1,1).data[3]>0;
+    return [pixel(200,180),pixel(63,66),pixel(72,80),pixel(180,195)];
+  });
+  await draw(1,marks);
+  assert.deepEqual(await state(),[true,true,true,false]);
+  await page.clock.runFor(50);
+  await draw(2,{...marks,age_ms:50,projection:{frame:2,recent:[0],detections:[]}});
+  assert.deepEqual(await state(),[true,true,true,false]);
+  await page.clock.runFor(41);
+  assert.deepEqual(await state(),[true,false,false,false]);
+  await page.clock.runFor(9);
+  const cpu={mode:'vehicles',frame:3,capture_ns:15e7,cpu:true,age_ms:0,tracked:true,detections:[measured]};
+  await draw(3,cpu);
+  assert.deepEqual(await state(),[true,true,true,false]);
+  assert.match(await page.textContent('#overlayAge'),/차선 2프레임 전/);
+  await page.clock.runFor(141);
+  assert.deepEqual(await state(),[false,true,true,false]);
+  await draw(6,{...marks,frame:6,capture_ns:30e7,lanes_pixels:[[[180,210],[180,190],[180,170]],[[221,210],[221,190],[221,170]]]});
+  assert.deepEqual(await state(),[false,true,true,true]);
+  await page.clock.runFor(50);
+  await draw(7,null);
+  assert.deepEqual(await state(),[false,false,false,true]);
+  await draw(8,null,null);
+  assert.deepEqual(await state(),[false,false,false,false]);
+  await draw(9,{...marks,frame:9,capture_ns:45e7});
+  await page.clock.runFor(200);
+  const projected={...measured,estimated:true,between:true,age_frames:4,age_ms:200};
+  await draw(13,{...marks,frame:9,capture_ns:45e7,age_ms:200,projection:{frame:13,detections:[projected]}});
+  assert.deepEqual(await state(),[true,true,true,false]);
+  await page.clock.runFor(41);
+  assert.deepEqual(await state(),[false,false,false,false]);
+  assert.deepEqual(errors,[]);
+});
+
 test('late recognition draws on its exact exposure once without extending either timer', async t => {
   const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
   t.after(() => browser.close());

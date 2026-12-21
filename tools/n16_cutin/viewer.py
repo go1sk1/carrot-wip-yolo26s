@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextvars import ContextVar
 import importlib
 import json
 import os
@@ -15,7 +16,7 @@ from types import SimpleNamespace
 
 from .longitudinal import PROFILES
 from .snapshot import WIDE_END_PERCENT, WIDE_TOP_PERCENT, camera_size, wide_result
-from .display_tracks import DisplayTracker, measured, road_estimates
+from .display_tracks import DisplayTracker, measured, recent_road_boxes, road_estimates
 from .viewer_bridge import Bridge, settings_editable
 from .wire import CD210, HOLD_REASONS, MODEL_NAMES, atomic, dumps, supported
 
@@ -200,6 +201,8 @@ def cutin_markup(markup):
 def split_markup(markup):
   """Keep the two video surfaces independent, including the HTTP fallback."""
   return (markup
+          .replace("new URL('/api/preview-stream?mode='+mode+",
+                   "new URL((mode==='road'?'/n16-road/api/preview-stream?mode=video':'/api/preview-stream?mode='+mode)+", 1)
           .replace('id="objectTitle" class="paneTitle">객체인식', 'id="objectTitle" class="paneTitle">광각 · 측면 끼어들기')
           .replace('class="paneTitle">도로 · 차선인식', 'class="paneTitle">일반 · 차량과 차선')
           # Streaming and HTTP use the same crop. Boxes arrive in full JPEG coordinates.
@@ -289,11 +292,15 @@ def display_detections(current):
 
 def road_boxes(road, image=None):
   rows = display_detections(road) if image is None else road_estimates(road, image)
+  source = {d.get('visual_id'): i for i, d in enumerate(road.get('display', ()))} if image else {}
   boxes = []
   for d in rows:
     box = [round(v * s, 2) for v, s in zip(d['box'], (384, 240, 384, 240), strict=True)]
     if d.get('estimated'):
-      boxes.append({'box': box, 'estimated': True, 'age_ms': d['age_ms'], 'age_frames': d['age_frames']})
+      boxes.append({'box': box, 'estimated': True, 'age_ms': d['age_ms'], 'age_frames': d['age_frames'],
+                    'between': d.get('between', False), 'label': CLASSES.get(d['kind'], '차량')})
+      if d.get('between'):
+        boxes[-1]['index'] = source.get(d['visual_id'])
     else:
       boxes.append({'box': box, 'label': CLASSES.get(d['kind'], '차량'), 'confidence': d['confidence']})
   return boxes
@@ -466,14 +473,17 @@ def screen_boxes(observer, video):
             'age_ms': max(0., (video['received'] - road['received']) * 1000)}
   if 'display' in road:
     result['tracked'] = True
+    result['capture_ns'] = road['capture_ns']
     result['age_ms'] = max(result['age_ms'], delta * 1e-6)
   if road.get('cpu'):
     result.update(cpu=True, capture_ns=road['capture_ns'])
-  if lag and 'anchors' in road:
+  if lag and 'anchors' in road and observer.get('road_turning') is False:
     # Preserve the detector's frame number and the age of its geometry.
     # Only this newer video exposure may use the projected coordinates.
     result['projection'] = {'frame': image['frame'], 'detections': road_boxes(road, image)}
-  if not lag and not road.get('lanes_pixels') and road.get('virtual_lane') and not road.get('cpu'):
+    if lag == 1 and delta < 90_000_000:
+      result['projection']['recent'] = recent_road_boxes(road)
+  if not road.get('lanes_pixels') and road.get('virtual_lane') and not road.get('cpu'):
     result.update(mode=road.get('mode', 'display'), virtual_lane=road['virtual_lane'])
   if road.get('lanes_pixels'):
     result.update(mode=road.get('mode', 'display'), lanes_pixels=road['lanes_pixels'], path_pixels=road.get('path_pixels', []))
@@ -523,13 +533,19 @@ class RoadFeed:
     link = read('link.json')
     if not (link.get('connected') and link.get('session') == session and link.get('road_stream') and fresh(link, .5)):
       return None
-    marks = screen_boxes(with_cpu(read('status.json'), link), video)
+    observer = with_cpu(read('status.json'), link)
+    marks = screen_boxes(observer, video)
     late_cpu = (marks and marks.get('cpu') and marks['frame'] == image['frame'] - 1
                 and 0 < image['capture_ns'] - marks['capture_ns'] < 100_000_000)
     if same and (not marks or (marks['frame'] != image['frame'] and (not late_cpu or previous_cpu))):
       self.pending = sample
       return None
     frame = {'session': session, 'source_frame_id': image['frame'], 'road_display': marks}
+    # Box-only CPU results must not erase a fresh lane or prolong its life.
+    # Scope any visual carry-over to an uninterrupted, straight drive.
+    frame['road_context'] = None
+    if observer.get('road_turning') is False and fresh(observer, .240):
+      frame['road_context'] = [link.get('driving_model'), link.get('dual_camera'), link.get('parked'), observer.get('started_at')]
     if same:
       frame['marks_only'] = True
       frame['capture_ns'] = image['capture_ns']
@@ -555,6 +571,59 @@ class RoadFeed:
         return web.json_response(value, headers={'Cache-Control': 'no-store'})
       await asyncio.sleep(.010)
     return web.Response(status=204, headers={'Cache-Control': 'no-store'})
+
+
+class RoadStream:
+  """Use the preserved preview's clock, bounded ACK window and binary JPEG transport."""
+  clock = staticmethod(time.monotonic)
+
+  def __init__(self, feed):
+    self.feed = feed
+    self.video_changed = self
+    # Each viewer runs in its own websocket request task. Neither its cursor
+    # nor the JPEG paired with a snapshot can advance another viewer.
+    self.cursor = ContextVar('road_cursor', default='')
+    self.jpeg = ContextVar('road_jpeg', default=b'')
+
+  @property
+  def video_jpeg(self):
+    return self.jpeg.get()
+
+  async def wait(self):
+    await asyncio.sleep(.010)
+
+  def snapshot(self, state, mode, *, binary, display):
+    data = self.feed.next_frame(self.cursor.get(), updates=True)
+    if not data:
+      return {'fresh': False, 'state': 'waiting', 'frame': None}
+    frame = data['frame']
+    image = frame.get('road_video')
+    jpeg = b''
+    if image:
+      # The HTTP fallback shares this cache. Strip base64 only on the wire.
+      jpeg = base64.b64decode(image['jpeg'], validate=True)
+      frame['road_video'] = {k: v for k, v in image.items() if k != 'jpeg'}
+    self.cursor.set(data['cursor'])
+    self.jpeg.set(jpeg)
+    frame.update(index=data['cursor'], width=384, height=240)
+    return dict(data, fresh=True, state='receiving', sampled_ms=self.clock() * 1000)
+
+
+def add_road_routes(app, add_stream_routes):
+  from aiohttp import web
+  from .proxy import same_origin
+
+  @web.middleware
+  async def road_only(request, handler):
+    if not same_origin(request) or request.query.get('mode') != 'video' or request.query.get('view') != 'display':
+      raise web.HTTPForbidden()
+    return await handler(request)
+
+  feed = RoadFeed()
+  app.router.add_get('/api/n16-cutin/road', feed.get)
+  streams = web.Application(middlewares=[road_only])
+  add_stream_routes(streams, RoadStream(feed), lambda: None)
+  app.add_subapp('/n16-road', streams)
 
 
 def recording_status():
@@ -1082,7 +1151,7 @@ def application():
     return web.FileResponse(own / ('status.' + request.match_info['suffix']), headers={'Cache-Control': 'no-store'})
 
   app.router.add_get('/api/n16-cutin/status', current)
-  app.router.add_get('/api/n16-cutin/road', RoadFeed().get)
+  add_road_routes(app, importlib.import_module('tools.sidevision.viewer_stream').add_routes)
   app.router.add_get('/n16-cutin/status.{suffix:css|js}', asset)
 
   async def vpn_ui(request):
