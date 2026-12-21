@@ -1,0 +1,277 @@
+{
+  "created_utc": "2026-12-21T04:49:35.178802+00:00",
+  "diagnostics": {
+    "comma": {
+      "cpu_cores": {
+        "clock": "comma_monotonic_ns",
+        "core_index_base": 0,
+        "fault_windows": [],
+        "fresh": false,
+        "recent": [],
+        "source": "deviceState",
+        "target_interval_ms": 500
+      },
+      "hardware": {},
+      "status": {
+        "connected": false,
+        "last_poll_age_ms": null,
+        "recent_changes": []
+      }
+    },
+    "hardware": {
+      "cpu_percent": 17.4,
+      "gpu_percent": 0.0,
+      "gpu_source": "/sys/devices/platform/17000000.gpu/load",
+      "ram_percent": 34.3,
+      "ram_total_bytes": 7989989376,
+      "ram_used_bytes": 2741587968,
+      "sampled_monotonic_s": 633.650936816,
+      "temperature_basis": "maximum CPU/GPU/SoC junction zone",
+      "temperature_c": 65.6
+    },
+    "periodic_capture": {
+      "interval_s": 300,
+      "state": "waiting"
+    },
+    "recording_storage": {
+      "free_bytes": 219168677888,
+      "last_action": null,
+      "low_space": false,
+      "maintenance_error": false,
+      "waiting": false
+    },
+    "track": {
+      "application": {
+        "armed": true,
+        "available": true,
+        "input": {
+          "accepted": false,
+          "age_ms": 40.941364000058215,
+          "check_age_ms": null,
+          "checked_ns": 564375023933,
+          "fresh": true,
+          "ingress_age_ms": null,
+          "preview_only": false,
+          "reason": "observation_unavailable",
+          "round_trip_ms": 6.789673000071161,
+          "source_age_ms": null,
+          "source_ns": null,
+          "transport": "http"
+        },
+        "longitudinal": {
+          "age_ms": 97.89259200005098,
+          "fresh": true,
+          "sample": {
+            "applied": false,
+            "appliedSeconds": 0.0,
+            "deltaValue": 0.0,
+            "finalValue": 0.011605084873735905,
+            "formatVersion": 1,
+            "nativeValue": 0.011605084873735905,
+            "observedSeconds": 11.025543242999994,
+            "peakAbsDelta": 0.0,
+            "reason": "no_request",
+            "requested": false,
+            "scope": "longitudinal_target",
+            "sessionId": "42906b7c7bd9140edfad405e14aee1db",
+            "summarySessionId": "42906b7c7bd9140edfad405e14aee1db",
+            "valid": true
+          }
+        },
+        "n16_cutin": {
+          "afterAcceleration": 0.011605084873735905,
+          "age_ms": 73.716413,
+          "applied": false,
+          "beforeAcceleration": 0.011605084873735905,
+          "commanded_acceleration": 0.09177827835083008,
+          "controller_confirmed": true,
+          "controller_output_ns": 564330803674,
+          "frameId": 0,
+          "long_active": true,
+          "reason": "n16_recovery",
+          "requested_acceleration": 0.10427170991897583,
+          "sampled_ns": 564342589600,
+          "selected_plan_ns": 564318056387,
+          "sourceTimestampNs": 0,
+          "supported": true,
+          "vehicle": {
+            "aEgo": -0.10828845202922821,
+            "age_ms": 11.657803,
+            "fresh": true,
+            "gear": "drive",
+            "speed_kph": 86.1,
+            "steeringAngleDeg": -0.30000001192092896
+          }
+        },
+        "schema": "sidevision-control-application-v1",
+        "session_id": "42906b7c7bd9140edfad405e14aee1db",
+        "vehicle": {
+          "aEgo": -0.10828845202922821,
+          "age_ms": 11.657803,
+          "fresh": true,
+          "gear": "drive",
+          "speed_kph": 86.1,
+          "steeringAngleDeg": -0.30000001192092896
+        }
+      },
+      "armed": true,
+      "automatic": {
+        "editable": true,
+        "enabled": true,
+        "error": "",
+        "phase": "active"
+      },
+      "camera_cadence": {
+        "age_ms": 51.48589199995968,
+        "samples": 219
+      },
+      "connected": true,
+      "control_request": false,
+      "driver_turn": null,
+      "error": "",
+      "expires_in_s": 0.0,
+      "hold_remaining_ms": 0,
+      "idle_supported": false,
+      "ingress_reason": null,
+      "input_diagnostics": {
+        "camera_cadence": {
+          "age_ms": 51.48589199995968,
+          "samples": 219
+        },
+        "n16": {
+          "connected": true,
+          "counts": {
+            "camera_stale": 521,
+            "cooldown": 911,
+            "cruise_frames": 3354,
+            "decode_late": 20,
+            "detector_late": 1,
+            "dual_frames": 3504,
+            "host_health": 2,
+            "hud_expired": 6,
+            "initializing": 1,
+            "lane_unavailable": 1298,
+            "n16_gap": 66,
+            "n16_not_ready": 623,
+            "n16_recovery": 1394,
+            "n16_timing": 1,
+            "no_hud": 575,
+            "observing": "[redacted]",
+            "recovering": 1,
+            "recovery_after_camera_stale": 1013,
+            "recovery_after_decode_late": 40,
+            "recovery_after_detector_late": 2,
+            "recovery_after_model_frame_gap": 6,
+            "recovery_after_n16_timing": 2,
+            "recovery_after_no_hud": 215,
+            "recovery_after_snapshot_seq_gap": 116,
+            "repeated_frame": 315,
+            "road_display_boxes": 4197,
+            "road_display_frames": 3504,
+            "road_limited": 637,
+            "road_reused": 3504,
+            "road_spaced": 3,
+            "waiting_for_boot_model": 127,
+            "wide_display_boxes": 1235,
+            "wide_display_frames": 716
+          },
+          "engine_ready": true,
+          "model_name": "Springbok",
+          "observer": "camera_stale",
+          "packets": 11022,
+          "receiver": "receiving",
+          "recent_health_holds": {},
+          "reconnects": 185,
+          "road_stream": true,
+          "road_video": {
+            "frames": 230,
+            "invalid_or_repeat": 185,
+            "max_gap_ms": 190.0,
+            "stream": 230
+          }
+        },
+        "samples": 219,
+        "schema": 1
+      },
+      "jetson_update": {
+        "available_version": "2026.12.21.05",
+        "check": "complete",
+        "gate": "not_confirmed",
+        "installed_version": "2026.12.21.05",
+        "last_manual_request": null,
+        "phase": "complete",
+        "policy": "n16_manual_reboot"
+      },
+      "last_delivery": null,
+      "last_failure": null,
+      "lateral_request": false,
+      "latest_request": null,
+      "log_errors": 0,
+      "longitudinal_request": false,
+      "manual_session": true,
+      "native_timing": false,
+      "outcomes": {
+        "accepted": 0,
+        "local_skipped": 0,
+        "native_rejected": 0,
+        "unconfirmed": 0
+      },
+      "paired": true,
+      "pending_receipts": 0,
+      "queue_dropped": 0,
+      "recent_deliveries": [],
+      "recoveries": 0,
+      "rejected": 0,
+      "rejection_reasons": {},
+      "sent": 0,
+      "session_held": false,
+      "session_id": "42906b7c7bd9140edfad405e14aee1db",
+      "source_age_ms": null,
+      "stream_failures": 0,
+      "strength": {
+        "confirmed": true,
+        "history": [],
+        "labels": {
+          "-1": "약",
+          "0": "기본",
+          "1": "강"
+        },
+        "response_percent": {
+          "-1": 90,
+          "0": 100,
+          "1": 110
+        },
+        "saved": {
+          "curve": 0,
+          "cutin": 0,
+          "entry": true,
+          "sensitivity": 0,
+          "side_percent": 25,
+          "steering": 0
+        },
+        "schema": "sidevision-strength-v1",
+        "session": {
+          "curve": 0,
+          "cutin": 0,
+          "entry": true,
+          "sensitivity": 0,
+          "side_percent": 25,
+          "steering": 0
+        }
+      },
+      "supported": true,
+      "transport": "http"
+    },
+    "unavailable": true
+  },
+  "driving_model_trials": {
+    "completed_packages": 0,
+    "omitted": [],
+    "raw_video_and_rlog_included": false,
+    "records": [],
+    "scope": "latest 3 completed ZIPs; last 20 observations each; summaries <=8 KiB; scan <=8 MiB per member"
+  },
+  "redaction": "credentials and named GPS/device identifiers removed; lists limited to 100 items",
+  "request_id": "ddcc24e5ff9de687bae6e6bfe30b4883",
+  "schema": "sidevision-github-diagnostics-v1"
+}
