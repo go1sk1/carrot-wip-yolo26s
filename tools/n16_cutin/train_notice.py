@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .display_tracks import notice_features, notice_model_id
+from .fusion import DECISION_SCHEMA, notice_features, notice_model_id
 
 
 def fit(rows):
@@ -63,10 +63,15 @@ def main():
   cli = argparse.ArgumentParser(description=__doc__)
   cli.add_argument('reviewed', type=Path)
   cli.add_argument('output', type=Path)
+  cli.add_argument('--decision', action='store_true', help='Export a separately identified fusion model for offline validation')
   args = cli.parse_args()
   model, report = train(json.loads(args.reviewed.read_bytes())['train'])
+  output = 'notice-v1.json'
+  if args.decision:
+    model.update(schema=DECISION_SCHEMA, id=notice_model_id(model['weights'], DECISION_SCHEMA))
+    output = 'decision-v2.json'
   args.output.mkdir(parents=True, exist_ok=False)
-  for name, data in [('notice-v1.json', model), ('evaluation.json', report)]:
+  for name, data in [(output, model), ('evaluation.json', report)]:
     (args.output / name).write_text(json.dumps(data, indent=2, allow_nan=False) + '\n', encoding='utf8')
 
 

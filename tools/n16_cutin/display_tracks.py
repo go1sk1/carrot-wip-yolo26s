@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-import hashlib
-import json
-import math
 from pathlib import Path
 from typing import NamedTuple
 
+from .fusion import boundary_evidence, notice_features as notice_features, notice_model_id as notice_model_id, read_geometry
 from .tracking import Box
 
 DISPLAY_DUPLICATE_IOU = 0.90
@@ -24,39 +22,13 @@ MAX_MATCH_NS = 210_000_000    # the following real observation can recover the I
 NOTICE_FILE = Path('/run/carrot-data/n16-cutin/models/notice-v1.json')
 
 
-def notice_features(track):
-  pos, gap = track['lateral_lane_widths'], track['gap']
-  if not all(type(x) in (float, int) and math.isfinite(x) for x in (pos, gap)):
-    raise ValueError('Invalid track geometry')
-  if not -.5 <= gap < 0 or not .5 <= abs(pos) <= 2 or not .03 <= abs(pos) - .5 - gap <= 1.:
-    raise ValueError('Unsupported lane geometry')
-  if track['side'] != ('left' if pos < 0 else 'right'):
-    raise ValueError('Inconsistent side')
-  return 1., (abs(pos) - .8) * 10., (gap + .08) * 10.
-
-
-def notice_model_id(weights):
-  return hashlib.sha256(json.dumps(weights, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
-
-
 def read_notice_model(path=NOTICE_FILE):
-  try:
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > 2048:
-      return None
-    data = json.loads(path.read_bytes())
-    weights = data['weights']
-    if (data['schema'] != 'notice-geometry-v1' or type(weights) is not list or len(weights) != 3
-        or not all(type(x) is float and math.isfinite(x) and abs(x) <= 5. for x in weights)
-        or min(weights[1:]) <= 0 or data['id'] != notice_model_id(weights)):
-      return None
-    return data['id'][:16], tuple(weights)
-  except (ValueError, TypeError, OSError, KeyError, RecursionError):
-    return None
+  return read_geometry(path, 'notice-geometry-v1')
 
 
 def live_notice_review(observer, current, link, model, now):
   """Apply identical freshness, session and braking checks to the view and its audit log."""
-  if not model or not current or observer.get('state') != 'observing':
+  if not current or observer.get('state') != 'observing' or not (model or current.get('cutin_decision')):
     return None
   history = observer.get('radar_history') or {}
   app = link.get('application') or {}
@@ -74,59 +46,15 @@ def live_notice_review(observer, current, link, model, now):
   if (not all(type(x) in (float, int) and 0 <= x < 200 for x in (age, delay))
       or age + delay + (now - link['updated']) * 1000 >= 200):
     return None
+  decision = current.get('cutin_decision')
+  if (isinstance(decision, dict) and decision.get('model') == observer.get('decision_model')
+      and decision.get('frame') == current.get('frame') and decision.get('boundary') is True):
+    return decision
   return notice_review(current, model)
 
 
 def notice_review(result, model):
-  """Add evidence for reviewing a warning. Never change the input or silence an alert."""
-  if not model or not result:
-    return None
-  try:
-    if (result.get('preview_only') or result.get('display_only') or result.get('ego_path')
-        or result.get('measurements') != [] or result.get('camera_measurements')
-        or result['plan']['would_decelerate'] is not False):
-      return None
-    tracks = result['tracks']
-    if not 1 <= len(tracks) <= MAX_TRACKS or any(t['entry'] is not None for t in tracks):
-      return None
-    name, weights = model
-    radar = result.get('radar') or {}
-    if (radar.get('state') != 'ok' or not 0 <= radar['age_ms'] < 90
-        or not 0 < radar['scan_ns'] <= result['source_ns'] < radar['scan_ns'] + 90_000_000):
-      return None
-    rows = []
-    for track in tracks:
-      if track['state'] not in ('approach', 'entering', 'confirmed'):
-        continue
-      if track['state'] == 'approach' or track['basis'] != 'real':
-        return None
-      values = notice_features(track)
-      margin = sum(w*x for w, x in zip(weights, values, strict=True))
-      # This is a ranking score, not a calibrated probability of safety.
-      score = 1. / (1. + math.exp(-margin))
-      hits = [m for m in radar.get('matches', ()) if m['track_id'] == track['id']]
-      if len(hits) > 1:
-        return None
-      # Radar y is positive on the left. Image x grows to the right.
-      side = 1 if track['side'] == 'left' else -1
-      basis = None
-      # Always preserve the original wording inside the tracker's confirmation band.
-      if (track['clipped'] is False and .35 <= track['confidence'] <= 1. and track['gap'] >= -.15
-          and abs(track['lateral_lane_widths']) > .82 and score > .5):
-        hit = hits[0] if hits else {}
-        if (hit.get('decision') == 'matched' and hit['side'] == track['side'] and hit['candidates'] == 1
-            and 2.8 <= side*hit['y_rel'] <= 5. and abs(hit['vy_rel']) <= .15
-            and 4 <= hit['d_rel'] <= 40 and -.5 < track['inward'] < .5):
-          basis = 'side_radar'
-        elif (track['state'] == 'entering' and score >= .90 and abs(track['lateral_lane_widths']) >= 1.
-              and track['gap'] >= -.1 and hit.get('decision') in ('no_match', 'ambiguous')):
-          basis = 'outer_box'
-      rows.append(dict(track_id=track['id'], score=round(score, 5), basis=basis))
-    if rows:
-      return dict(model=name, tracks=rows, boundary=all(x['basis'] is not None for x in rows))
-  except (KeyError, TypeError, AttributeError, ArithmeticError, ValueError):
-    return None
-  return None
+  return boundary_evidence(result, model)
 
 
 class _NoticePoint(NamedTuple):

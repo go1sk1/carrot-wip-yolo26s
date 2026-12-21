@@ -17,6 +17,7 @@ from .bootstrap import N16_HOSTS, verified_boot
 from .viewer import SPRINGBOK_HOST
 from .display_tracks import ApproachFilter, DisplayTracker
 from .dual import DualCamera
+from .fusion import decide_cutin, read_decision_model
 from .radar import RadarFusion
 from .pipeline import Pipeline, decode_jpeg, filter_hood
 from .snapshot import (Events, Hold, Input, MAX_INPUT, OPTIONAL_LIMIT_MS, SD_SIZE, WIDE_SIZE,
@@ -831,6 +832,8 @@ class Status:
         self.counts['dual_frames'] += 1
       if result['cruise']:
         self.counts['cruise_frames'] += 1
+      if result.get('cutin_decision'):
+        self.counts['boundary_decisions'] += 1
       for track in result['tracks']:
         if track.get('notice_suppressed') == 'oncoming':
           self.counts['oncoming_notice_suppressed'] += 1
@@ -915,7 +918,7 @@ def observation(sample, result, session, model=N16):
   return packet
 
 
-def finish_frame(dual, job, sample, result, session, outbound=None, *, model=N16, radar=None, events=None):
+def finish_frame(dual, job, sample, result, session, outbound=None, *, model=N16, radar=None, events=None, decision_model=None):
   # Exactly one observation per capture. Keep the fast path for unpaired,
   # display-only, and first wide contacts when the other worker is still busy.
   paired = job is not None and job.pair_entry
@@ -928,6 +931,10 @@ def finish_frame(dual, job, sample, result, session, outbound=None, *, model=N16
     # Process only the selected camera contacts. A late road display can
     # never contribute evidence to a previously issued wide measurement.
     result = radar.apply(sample, result, getattr(events, 'raw', {}), events, session)
+    # Resolve the detector state before serializing. A late camera cannot
+    # change a committed result, so defer to the base tracker in that case.
+    if decision_model and outbound is not None and (paired or job is None or getattr(job, 'display_only', False)):
+      result = decide_cutin(sample, result, decision_model)
   if outbound is not None:
     packet = observation(sample, result, session, model)
     atomic(outbound, dumps(packet))
@@ -1004,6 +1011,9 @@ def publish_approach(path, sample, result, session):
 def observe(path, camera, input_path=None, startup_before_host=False):
   os.umask(0o077)
   status = Status(camera, path)
+  decision_model = read_decision_model() if input_path else None
+  if decision_model:
+    status.info['decision_model'] = decision_model[0]
   status.update('initializing')
   schema = load_schema()
   samples = Input(schema, camera)
@@ -1145,7 +1155,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         result = pipeline.infer(sample, detect)
         outbound = STATUS.parent / 'outbound.json' if input_path else None
         result = finish_frame(dual, job, sample, result, link.get('session'), outbound, model=driving,
-                              radar=radar if input_path else None, events=events)
+                              radar=radar if input_path else None, events=events, decision_model=decision_model)
         result['driving_model'] = driving
         if samples.timing and samples.timing['offset_over_ms'] >= 10:
           status.counts['observed_clock_excess_10ms'] += 1

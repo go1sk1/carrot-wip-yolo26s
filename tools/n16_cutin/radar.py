@@ -139,6 +139,14 @@ def _continuous(scans, key):
   return True
 
 
+def steady_side(points, side):
+  """Require all three associated scans to support a stable lateral position."""
+  sign = 1 if side == 'left' else -1
+  return (len(points) == 3 and side in ('left', 'right')
+          and all(2.8 <= sign*p[1] <= 5. and abs(p[3]) <= .2 for p in points)
+          and max(p[1] for p in points) - min(p[1] for p in points) <= .12)
+
+
 def _project(scans, ts, calibration):
   from .tracking import _rotation
   angles = calibration['rpyCalib'], calibration['wideFromDeviceEuler']
@@ -292,6 +300,8 @@ class RadarFusion:
           row['decision'] = 'new_match'
           continue
         row['decision'] = 'matched'
+        if tr['state'] in ('entering', 'confirmed') and tid not in by_id:
+          row['steady_side'] = steady_side([points[key] for _, points in scans], tr['side'])
         if tr['state'] != 'confirmed' or tid not in by_id or not sample.motion.active:
           continue
         entry = by_id[tid]

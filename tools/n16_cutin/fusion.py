@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from .tracking import Box, _rotation
 from .wire import MAX_SKEW_NS, entries, finite, paired as paired
@@ -242,4 +245,150 @@ class Fusion:
                   matched_vehicles=len(matches), road_frame=other['frame'])
     if contacts is not None:
       contacts.apply(output, other['source_ns'])
+    # Merging assigns new IDs and removes individual entry fields. Preserve
+    # an explicit veto even for a contact that failed the pairing checks.
+    if not output.get('measurements') and any(t.get('entry') for view in (result, other) for t in view['tracks']):
+      output['camera_contact'] = True
     return output
+
+
+DECISION_SCHEMA = 'cutin-decision-v2'
+DECISION_FILE = Path('/run/carrot-data/n16-cutin/models/decision-v2.json')
+
+
+def notice_features(track):
+  pos, gap = track['lateral_lane_widths'], track['gap']
+  if not all(type(x) in (float, int) and math.isfinite(x) for x in (pos, gap)):
+    raise ValueError('Invalid track geometry')
+  if not -.5 <= gap < 0 or not .5 <= abs(pos) <= 2 or not .03 <= abs(pos) - .5 - gap <= 1.:
+    raise ValueError('Unsupported lane geometry')
+  if track['side'] != ('left' if pos < 0 else 'right'):
+    raise ValueError('Inconsistent side')
+  return 1., (abs(pos) - .8) * 10., (gap + .08) * 10.
+
+
+def notice_model_id(weights, schema='notice-geometry-v1'):
+  if schema != 'notice-geometry-v1':
+    weights = [schema, *weights]
+  return hashlib.sha256(json.dumps(weights, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+
+
+def read_geometry(path, schema):
+  try:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 2048:
+      return None
+    data = json.loads(path.read_bytes())
+    weights = data['weights']
+    if (data['schema'] != schema or type(weights) is not list or len(weights) != 3
+        or not all(type(x) is float and math.isfinite(x) and abs(x) <= 5. for x in weights)
+        or min(weights[1:]) <= 0 or data['id'] != notice_model_id(weights, schema)):
+      return None
+    return data['id'][:16], tuple(weights)
+  except (ValueError, TypeError, OSError, KeyError, RecursionError, OverflowError):
+    return None
+
+
+def boundary_evidence(result, model):
+  """Rank lane-boundary observations without mutating the raw camera or radar data."""
+  if not model or not result:
+    return None
+  try:
+    if (result.get('preview_only') or result.get('display_only') or result.get('ego_path')
+        or result.get('measurements') != [] or result.get('camera_measurements')
+        or result['plan']['would_decelerate'] is not False):
+      return None
+    tracks = result['tracks']
+    if not 1 <= len(tracks) <= 32 or any(t['entry'] is not None for t in tracks):
+      return None
+    name, weights = model
+    radar = result.get('radar') or {}
+    if (radar.get('state') != 'ok' or not 0 <= radar['age_ms'] < 90
+        or not 0 < radar['scan_ns'] <= result['source_ns'] < radar['scan_ns'] + 90_000_000):
+      return None
+    rows = []
+    for track in tracks:
+      if track['state'] not in ('approach', 'entering', 'confirmed'):
+        continue
+      if track['state'] == 'approach' or track['basis'] != 'real':
+        return None
+      values = notice_features(track)
+      margin = sum(w*x for w, x in zip(weights, values, strict=True))
+      # This is a ranking score, not a calibrated probability of safety.
+      score = 1. / (1. + math.exp(-margin))
+      hits = [m for m in radar.get('matches', ()) if m['track_id'] == track['id']]
+      if len(hits) > 1:
+        return None
+      # Radar y is positive on the left. Image x grows to the right.
+      side = 1 if track['side'] == 'left' else -1
+      basis = None
+      # Always preserve the raw state inside the tracker's confirmation band.
+      if (track['clipped'] is False and .35 <= track['confidence'] <= 1. and track['gap'] >= -.15
+          and abs(track['lateral_lane_widths']) > .82 and score > .5):
+        hit = hits[0] if hits else {}
+        if (hit.get('decision') == 'matched' and hit['side'] == track['side'] and hit['candidates'] == 1
+            and 2.8 <= side*hit['y_rel'] <= 5. and abs(hit['vy_rel']) <= .15
+            and 4 <= hit['d_rel'] <= 40 and -.5 < track['inward'] < .5):
+          basis = 'side_radar'
+        elif (track['state'] == 'entering' and score >= .90 and abs(track['lateral_lane_widths']) >= 1.
+              and track['gap'] >= -.1 and hit.get('decision') in ('no_match', 'ambiguous')):
+          basis = 'outer_box'
+      rows.append(dict(track_id=track['id'], score=round(score, 5), basis=basis))
+    if rows:
+      return dict(model=name, tracks=rows, boundary=all(x['basis'] is not None for x in rows))
+  except (KeyError, TypeError, AttributeError, ArithmeticError, ValueError):
+    return None
+  return None
+
+
+def read_decision_model(path=DECISION_FILE):
+  # An advisory model must never opt the observer into decision changes.
+  return read_geometry(path, DECISION_SCHEMA)
+
+
+def decide_cutin(sample, result, model):
+  """Resolve a single non-contact track after association, before publishing the observation.
+
+  Keep the camera tracker history intact. A later exposure with crossing
+  evidence can confirm immediately. This function cannot create, delete or
+  adjust a distance measurement, nor does it change a longitudinal plan.
+  """
+  if not model:
+    return result
+  try:
+    if (sample.camera != 'wide' or sample.ego_change is not False or sample.ego_path or sample.motion.override is not False
+        or sample.motion.healthy is not True or result.get('camera') != sample.camera
+        or not sample.source_ns or sample.source_ns != result['source_ns'] or sample.frame != result['frame']
+        or result.get('camera_contact') or result.get('cutin_decision') or result.get('sent_empty_reason')
+        or result.get('measurements') != [] or 'camera_measurements' in result
+        or result.get('road_ns', sample.source_ns) < result['radar']['scan_ns']):
+      return result
+    evidence = boundary_evidence(result, model)
+    if not evidence or not evidence['boundary'] or len(evidence['tracks']) != 1:
+      return result
+    vote = evidence['tracks'][0]
+    # Outer-box scores alone remain an advisory for the viewer.
+    if vote['basis'] != 'side_radar':
+      return result
+    tracks = result['tracks']
+    if len({t['id'] for t in tracks}) != len(tracks):
+      return result
+    i = next(i for i, t in enumerate(tracks) if t['id'] == vote['track_id'])
+    track = tracks[i]
+    hit = next(m for m in result['radar']['matches'] if m['track_id'] == track['id'])
+    # Limit relative speed and inward motion on the unique association.
+    # Radar lateral velocity has the opposite sign to image x.
+    if (hit.get('steady_side') is not True or type(hit.get('radar_id')) is not int or not 0 <= hit['radar_id'] <= 65535
+        or type(hit.get('candidates')) is not int or type(track['id']) is not int
+        or not all(finite(hit[k]) for k in ('d_rel', 'y_rel', 'vy_rel', 'v_rel'))
+        or not all(finite(track[k]) for k in ('inward', 'confidence'))
+        or track['kind'] not in ('car', 'truck', 'bus')
+        or sum(m.get('radar_id') == hit['radar_id'] for m in result['radar']['matches']) != 1
+        or not -.10 <= hit['vy_rel'] * (1 if track['side'] == 'left' else -1) <= .15
+        or not -10 <= hit['v_rel'] <= 10):
+      return result
+    amended = tracks.copy()
+    amended[i] = dict(track, state='approach', candidate_state=track['state'], entered_at=None)
+    decision = dict(evidence, frame=sample.frame, radar_id=hit['radar_id'], previous=track['state'], state='approach')
+    return dict(result, tracks=amended, cutin_decision=decision)
+  except (KeyError, TypeError, ValueError, ArithmeticError, AttributeError, StopIteration, IndexError):
+    return result

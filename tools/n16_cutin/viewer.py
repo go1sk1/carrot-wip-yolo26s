@@ -898,6 +898,8 @@ def summary():
     'driving_model': MODEL_NAMES.get(link.get('driving_model')) if connected else None,
     'phase': phase,
     'label': label,
+    'decision_model': observer.get('decision_model') if engine_live else None,
+    'boundary_decisions': observer.get('counts', {}).get('boundary_decisions', 0) if engine_live else 0,
     'notice_model': NOTICE_MODEL[0] if NOTICE_MODEL else None,
     'notice_review': review,
     'state': state,
@@ -1061,7 +1063,8 @@ class AdaptedPreview:
     tracks = current.get('tracks', [])
     confirmed = [t for t in tracks if t.get('state') == 'confirmed' and type(t.get('entered_at')) in (int, float)]
     observation = {'available': wide is None, 'tracks': tracks, 'session': session, 'observed_s': video['received']}
-    if NOTICE_MODEL and wide is None and any(t.get('state') in ('entering', 'confirmed') for t in tracks):
+    if wide is None and (current.get('cutin_decision') or
+                         (NOTICE_MODEL and any(t.get('state') in ('entering', 'confirmed') for t in tracks))):
       link = read('link.json')
       if link.get('session') == session:
         review = current_review(state, current, link)

@@ -130,10 +130,10 @@ def snapshot(link, observer, now, frame=None, cpu=None):
                     and frame.get('session') == link.get('session') and current.get('source_ns', 0) > 0)
   result_keys = ('frame', 'camera', 'source_ns', 'driving_model', 'n16_ms', 'elapsed_ms', 'cruise', 'tracks',
                  'detections', 'display', 'plan', 'measurements', 'dual_active', 'road_view', 'ego_path',
-                 'radar', 'camera_measurements')
+                 'radar', 'camera_measurements', 'cutin_decision')
   detection = {k: current[k] for k in result_keys if k in current} if detection_live else None
   review = live_notice_review(observer, current, link, NOTICE_MODEL, now) if detection else None
-  if review:
+  if review and 'cutin_decision' not in detection:
     detection['notice_review'] = review
   if detection and isinstance(detection.get('road_view'), dict):
     road = detection['road_view']
@@ -249,6 +249,10 @@ class Recorder:
       data = dumps(row) + b'\n'
       if len(data) > 65536 and row.get('detection', {}) and 'notice_review' in row['detection']:
         row['detection'].pop('notice_review')
+        data = dumps(row) + b'\n'
+      if len(data) > 65536 and row.get('detection') and 'cutin_decision' in row['detection']:
+        row['detection'].pop('cutin_decision')
+        row['detection']['tracks'] = [{k: v for k, v in t.items() if k != 'candidate_state'} for t in row['detection']['tracks']]
         data = dumps(row) + b'\n'
       if len(data) > 65536:
         # Optional diagnostics must never displace an existing driving record.
