@@ -7,6 +7,7 @@ import base64
 from contextvars import ContextVar
 import importlib
 import json
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -840,6 +841,7 @@ class AdaptedPreview:
     self.notice_session = None
     self.confirmations = {}
     self.last_files = None
+    self.stopping_signal = False
 
   def __getattr__(self, name):
     return getattr(self.original, name)
@@ -1001,22 +1003,39 @@ class AdaptedPreview:
 
 
 async def preview_loop(preview, signal_preview=None):
-  # Sleeping 35 ms between reads quantizes a 50 ms camera to 35/70 ms.
-  # Check file identities cheaply. Keep expensive signal checks separate.
+  # The archived signal worker may take a second to exit. Withdraw its
+  # permission immediately, but keep camera and overlay refresh independent.
+  async def retire(task):
+    try:
+      if task is not None:
+        await asyncio.gather(task, return_exceptions=True)
+      if signal_preview.process is not None:
+        await signal_preview.stop()
+    except Exception:
+      logging.exception('Could not close the parked signal preview')
+    finally:
+      preview.stopping_signal = False
+
+  cleanup = None
   next_check = 0.
-  while True:
-    await preview.refresh_changed()
-    now = time.monotonic()
-    if signal_preview is not None and now >= next_check:
-      next_check = now + .035
-      if not secondary_allowed(read('link.json')):
-        task = signal_preview.task
-        if task is not None and not task.done():
-          task.cancel()
-          await asyncio.gather(task, return_exceptions=True)
-        if signal_preview.process is not None:
-          await signal_preview.stop()
-    await asyncio.sleep(.005 if preview.last_files is not None else .035)
+  try:
+    while True:
+      await preview.refresh_changed()
+      now = time.monotonic()
+      if signal_preview is not None and now >= next_check:
+        next_check = now + .035
+        if (cleanup is None or cleanup.done()) and not secondary_allowed(read('link.json')):
+          task = signal_preview.task
+          busy = task is not None and not task.done()
+          if busy:
+            task.cancel()
+          if busy or signal_preview.process is not None:
+            preview.stopping_signal = True
+            cleanup = asyncio.create_task(retire(task))
+      await asyncio.sleep(.005 if preview.last_files is not None else .035)
+  finally:
+    if cleanup is not None:
+      await cleanup
 
 
 def status():
@@ -1141,7 +1160,7 @@ def application():
         return web.json_response({'error': '잘못된 요청입니다.'}, status=400)
       if isinstance(value, dict) and value.get('action') == 'install':
         return web.json_response({'error': '새 감지기 설정이 설치되어 있습니다. 새 버전 확인 메뉴를 사용해 주세요.'}, status=409)
-    if request.path == '/api/traffic-signal' and not secondary_allowed(read('link.json')):
+    if request.path == '/api/traffic-signal' and (preview.stopping_signal or not secondary_allowed(read('link.json'))):
       return web.json_response({'state': 'unavailable', 'reason': 'cutin_priority'})
     if request.path == '/api/driving-model' and request.method == 'POST' and 0 < (request.content_length or 0) <= 256:
       if not same_origin(request):

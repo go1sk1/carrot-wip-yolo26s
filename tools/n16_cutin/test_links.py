@@ -1284,6 +1284,81 @@ class DisplayTest(unittest.TestCase):
     for changes in ({'parked': False}, {'connected': False}, {'updated': time.monotonic() - 1.0}):
       self.assertFalse(viewer.secondary_allowed(dict(live, **changes)))
 
+  def test_signal_worker_exit_cannot_block_camera_refresh(self):
+    async def check():
+      retiring, release, refreshed, closed = (asyncio.Event() for _ in range(4))
+      calls = []
+
+      async def refresh():
+        if retiring.is_set():
+          refreshed.set()
+
+      async def stop():
+        calls.append('stop')
+        signal.process = None
+        retiring.set()
+        await release.wait()
+        closed.set()
+
+      preview = NS(refresh_changed=refresh, last_files=())
+      signal = NS(task=asyncio.create_task(asyncio.sleep(60)), process=object(), stop=stop)
+      with patch.object(viewer, 'read', return_value={'connected': False}):
+        loop = asyncio.create_task(viewer.preview_loop(preview, signal))
+        try:
+          await asyncio.wait_for(retiring.wait(), .5)
+          self.assertTrue(signal.task.cancelled())
+          self.assertTrue(preview.stopping_signal)
+          await asyncio.wait_for(refreshed.wait(), .25)
+          self.assertFalse(closed.is_set())
+        finally:
+          loop.cancel()
+          await asyncio.sleep(0)
+          release.set()
+          await asyncio.gather(loop, return_exceptions=True)
+      self.assertTrue(closed.is_set())
+      self.assertFalse(preview.stopping_signal)
+      self.assertEqual(calls, ['stop'])
+
+    asyncio.run(check())
+
+  def test_signal_exit_runs_once_and_releases_after_reconnect(self):
+    async def check():
+      started, release, finished = (asyncio.Event() for _ in range(3))
+      calls = []
+
+      async def stop():
+        calls.append('stop')
+        started.set()
+        await release.wait()
+        signal.process = None
+        finished.set()
+
+      async def refresh():
+        if started.is_set() and not release.is_set() and len(calls) == 1:
+          self.assertTrue(preview.stopping_signal)
+
+      signal = NS(task=None, process=object(), stop=stop)
+      preview = NS(refresh_changed=refresh, last_files=(), stopping_signal=False)
+      link = {'connected': False}
+      with patch.object(viewer, 'read', return_value=link):
+        loop = asyncio.create_task(viewer.preview_loop(preview, signal))
+        try:
+          await asyncio.wait_for(started.wait(), .5)
+          await asyncio.sleep(.09)
+          self.assertEqual(calls, ['stop'])
+          link.update(connected=True, parked=True, updated=time.monotonic())
+          self.assertTrue(preview.stopping_signal)
+          release.set()
+          await asyncio.wait_for(finished.wait(), .5)
+          self.assertFalse(preview.stopping_signal)
+          self.assertFalse(loop.done())
+        finally:
+          release.set()
+          loop.cancel()
+          await asyncio.gather(loop, return_exceptions=True)
+
+    asyncio.run(check())
+
   def test_preserved_viewer_uses_one_approach_notice(self):
     markup = viewer.cutin_markup(
       """<strong data-kind="detection" hidden>끼어들기 감지</strong>

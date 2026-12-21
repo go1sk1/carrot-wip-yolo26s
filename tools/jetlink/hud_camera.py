@@ -187,7 +187,10 @@ class CameraPublisher:
           pair = PreviewPair(independent=not stream) if dual else None
       scheduler.update(params.get_bool('IsOnroad'))
       result = {}
-      streams = ('wide', 'road') if display or (stream and not dual) else clients.keys()
+      # Road often becomes readable while encoding wide. Poll it once at
+      # that point, before the pair's 12 ms window can expire on this pass.
+      # Both reads stay nonblocking, including when wide is absent.
+      streams = ('wide', 'road') if display or stream else clients.keys()
       for name in streams:
         client = clients[name]
         if switchable and name == 'road' and not dual and not display and not stream:

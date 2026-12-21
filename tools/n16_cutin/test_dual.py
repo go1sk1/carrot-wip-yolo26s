@@ -90,7 +90,7 @@ class OptionTest(unittest.TestCase):
     modules = {'msgq.visionipc':ipc,
                'openpilot.common.display_scheduling':NS(DisplayScheduler=lambda *a, **kw:NS(update=lambda _:None)),
                'openpilot.common.params':NS(Params=lambda:NS(get_bool=lambda _:True))}
-    for mode, step in ((b'8',4), (b'A',1), (b'C',1)):
+    for mode, step in ((b'8',4), (b'A',1), (b'C',1), (b'D',1)):
       with tempfile.TemporaryDirectory() as folder:
         camera = object.__new__(hud.CameraPublisher)
         camera.path = Path(folder)/'test.json'
@@ -134,6 +134,55 @@ class OptionTest(unittest.TestCase):
     self.assertEqual(q.push({}, 1.014), {'wide': a})
     self.assertEqual(q.push({}, 1.015), {})
     self.assertEqual(q.push({'wide': a, 'road': image(20, 1_009_000_000)}, 1.015), {'wide': a})
+
+  @unittest.skipUnless((Path(__file__).parents[1]/'jetlink/hud_camera.py').is_file(), 'Camera publisher is installed on the comma')
+  def test_dual_stream_reads_road_ready_during_wide_encode(self):
+    import sys
+    from tools.jetlink import hud_camera as hud
+
+    class Done(BaseException):
+      pass
+
+    now = [1.]
+    reads = []
+
+    class Client:
+      def __init__(self, name, stream, conflate):
+        self.stream = stream
+        self.frame_id = 20
+        self.timestamp_eof = 1_000_000_000 + (13_000 if stream == 'road' else 0)
+
+      def is_connected(self):
+        return True
+
+      def recv(self, timeout_ms):
+        reads.append((self.stream, timeout_ms))
+        if self.stream == 'road' and now[0] < 1.010:
+          return None
+        return NS(width=1928, height=1208)
+
+    def encode(_, size):
+      now[0] += .014 if size == hud.WIDE_SIZE else .005
+      return b'jpeg'
+
+    ipc = NS(VisionIpcClient=Client, VisionStreamType=NS(VISION_STREAM_ROAD='road', VISION_STREAM_WIDE_ROAD='wide'))
+    modules = {'msgq.visionipc': ipc,
+               'openpilot.common.display_scheduling': NS(DisplayScheduler=lambda *a, **kw: NS(update=lambda _: None)),
+               'openpilot.common.params': NS(Params=lambda: NS(get_bool=lambda _: True))}
+    with tempfile.TemporaryDirectory() as folder:
+      path = Path(folder) / 'frame.json'
+      with (patch.dict(sys.modules, modules), patch.object(hud.sys, 'stdin', NS(buffer=NS(read1=lambda _: b'D'))),
+            patch.object(hud.os, 'set_blocking'), patch.object(hud.os, 'getppid', return_value=2),
+            patch.object(hud.ctypes, 'CDLL'), patch.object(hud.time, 'sleep', side_effect=Done),
+            patch.object(hud.time, 'monotonic', side_effect=lambda: now[0]),
+            patch.object(hud, 'preview_nv12'), patch.object(hud, 'jpeg_preview', side_effect=encode)):
+        with self.assertRaises(Done):
+          hud.CameraPublisher.run(path, switchable=True)
+      cameras = json.loads(path.read_bytes())['cameras']
+      self.assertEqual(set(cameras), {'wide', 'road'})
+      self.assertEqual(cameras['road'], json.loads(path.with_suffix('.road').read_bytes()))
+      self.assertEqual(cameras['road']['capture_ns'] - cameras['wide']['capture_ns'], 13_000)
+      self.assertEqual(reads, [('wide', 0), ('road', 0)])
 
   def test_live_session_bound_setting_does_not_arm(self):
     with tempfile.TemporaryDirectory() as temp:
