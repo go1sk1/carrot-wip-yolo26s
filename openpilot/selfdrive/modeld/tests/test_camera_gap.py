@@ -124,6 +124,39 @@ def test_n16_late_loop_single_successor(monkeypatch, prev, eof, arrival, next_eo
   assert receive_camera_pair(main, wide)[1].frame_id == prev+2
 
 
+@pytest.mark.parametrize('present,finish,expected', [(True, 108.758, 661), (False, 108.758, 662), (True, 120.891, 662)])
+def test_mode2_retry_preserves_only_a_fresh_successor(monkeypatch, present, finish, expected):
+  from functools import partial
+  from openpilot.selfdrive.modeld.jetlink import link
+
+  # During a 20 Hz replay an early send missed the successor. The reply
+  # arrived after the following frame, too late for a normal conflated read.
+  clock = [ns(34.)]
+  frames = [(ns(53.5), 661, ns(49)), (ns(103.5), 662, ns(99))][int(not present):]
+  main = Latest(clock, frames)
+  wide = Camera([(fid, sof) for _, fid, sof in frames])
+  ahead = MainLookahead(main)
+
+  def wait(read, write, errors, delay):
+    clock[0] += round(delay * 1e9)
+    assert clock[0] == ns(75)
+    return [], [], []
+
+  monkeypatch.setattr(link, 'select', SimpleNamespace(select=wait))
+  monkeypatch.setattr(link, 'time', SimpleNamespace(monotonic=lambda: clock[0] * 1e-9))
+  monkeypatch.setattr('openpilot.selfdrive.modeld.camera_sync.time.monotonic_ns', lambda: clock[0])
+  poll = partial(ahead.poll, retry_at=ns(75) * 1e-9)
+  link.poll_during_reply(object(), ns(184) * 1e-9, poll)
+  assert main.polls == 2
+  clock[0] = ns(finish)
+  poll()
+  prev = SimpleNamespace(frame_id=660, timestamp_sof=ns(-1), timestamp_eof=ns(0))
+  _, a, _, b = receive_camera_pair(main, wide, reserved=ahead.take(prev))
+  assert a.frame_id == b.frame_id == expected
+  assert a.timestamp_eof == ns(50 if expected == 661 else 100)
+  assert ahead.pending is None
+
+
 @pytest.mark.parametrize('fault', ['old', 'late', 'overwrite', 'repeated', 'backwards', 'future', 'fallback'])
 def test_lookahead_drops_unusable_slot(monkeypatch, fault):
   clock = [ns(45)]

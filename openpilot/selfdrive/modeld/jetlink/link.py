@@ -4,6 +4,7 @@ import json
 from concurrent.futures import Future, InvalidStateError
 import os
 from pathlib import Path
+import select
 import socket
 import struct
 import time
@@ -82,6 +83,23 @@ def send_parts(sock, *parts, deadline=None):
 
 def send(sock, data):
   send_parts(sock, data)
+
+
+def poll_during_reply(sock, deadline, poll):
+  """One optional camera retry. Socket readiness always wins, including EOF."""
+  retry_at = poll()
+  if retry_at is None or retry_at >= deadline:
+    return
+  delay = retry_at - time.monotonic()
+  if delay <= 0:
+    return
+  try:
+    ready, _, _ = select.select([sock], [], [], delay)
+  except (OSError, ValueError):
+    # The required receive still checks the original deadline and socket.
+    return
+  if not ready and time.monotonic() < deadline:
+    poll()
 
 
 class PacketReader:
@@ -213,7 +231,7 @@ class Client:
     else:
       send_parts(self.sock, REQUEST.pack(frame, request_flags, source_sof), image, packed, *map_parts, deadline=deadline)
     if after_send is not None:
-      after_send()
+      poll_during_reply(self.sock, deadline, after_send)
     reply = self.reader.receive(self.sock, deadline)
     count = projection.COUNT if self.project_output else self.spec.wire_output_nelem
     if len(reply) != REPLY.size + count * 4:

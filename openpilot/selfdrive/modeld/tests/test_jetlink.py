@@ -97,8 +97,9 @@ def test_model_contract_checks_checkpoint_and_every_output_slice():
     link.validate_spec(ModelSpec.from_dict(spec))
 
 
+@pytest.mark.parametrize('retry', [False, True])
 @pytest.mark.parametrize('failure', ['frame', 'nan', 'length', 'timeout'])
-def test_ipc_rejects_stale_nonfinite_truncated_and_missing_results(tmp_path, failure):
+def test_ipc_rejects_stale_nonfinite_truncated_and_missing_results(tmp_path, failure, retry):
   if not hasattr(socket, 'AF_UNIX'):
     pytest.skip('Unix sockets unavailable')
   path = str(tmp_path / 's')
@@ -122,11 +123,37 @@ def test_ipc_rejects_stale_nonfinite_truncated_and_missing_results(tmp_path, fai
   client = link.Client(path, timeout=.05)
   try:
     with pytest.raises((ValueError, TimeoutError, ConnectionError)):
-      client.infer(np.zeros(link.SPEC.warped_shape, np.uint8), np.zeros(link.SPEC.packed_nelem, np.float32), 7)
+      poll = (lambda: time.monotonic() + .010) if retry else None
+      client.infer(np.zeros(link.SPEC.warped_shape, np.uint8), np.zeros(link.SPEC.packed_nelem, np.float32), 7, after_send=poll)
   finally:
     client.close()
     worker.join()
     listener.close()
+
+
+@pytest.mark.parametrize('outcome', ['early', 'timeout', 'error', 'deadline', 'past', 'overrun'])
+def test_optional_camera_poll_is_bounded_by_reply_and_deadline(monkeypatch, outcome):
+  clock = [10.]
+  polls, waits = [], []
+  sock = object()
+
+  def poll():
+    polls.append(clock[0])
+    return {'past': 9.9, 'deadline': 10.15}.get(outcome, 10.075)
+
+  def wait(read, write, errors, delay):
+    waits.append(delay)
+    assert read == [sock] and not write and not errors
+    if outcome == 'error':
+      raise OSError('optional readiness probe failed')
+    clock[0] += .151 if outcome == 'overrun' else delay
+    return ([sock] if outcome == 'early' else []), [], []
+
+  monkeypatch.setattr(link, 'time', NS(monotonic=lambda: clock[0]))
+  monkeypatch.setattr(link, 'select', NS(select=wait))
+  link.poll_during_reply(sock, 10.15, poll)
+  assert waits == ([] if outcome in ('past', 'deadline') else [pytest.approx(.075)])
+  assert polls == ([10., 10.075] if outcome == 'timeout' else [10.])
 
 
 def test_ipc_rejects_oversized_packet_without_allocating():

@@ -4,7 +4,9 @@ The Jetson uses [V4.0.4](https://github.com/commaai/openpilot/tree/b43d63c744514
 
 While Drive is selected and the inputs are fresh, valid mode 1/2/3 sessions can keep history during disengagement, manual pedals or stationary hold. These history frames cannot emit a control candidate. Missing or stale inputs reset the stream. Filtering residue down to -0.002 m/s counts as zero only at standstill in Drive with exactly zero raw wheel speed. Speed and pedal gates remain in the controller.
 
-If Carrot Cruise has no selected control request, standby history yields when the main image is at least 25 ms old at inference start. It resumes after three consecutive images younger than 12.5 ms. A selected session bypasses this scheduling rule, including during a pedal override. An all-zero extension resets the optional history, so a newly selected session can use standard control until 30 fresh history frames have accumulated. The camera freshness checks and the 50 ms publication deadline still apply.
+Standby history pauses at a main camera age of 25 ms. Selected modes 1 and 3 bypass this pause. In selected mode 2, an age of 37.5 ms at inference start requests history only. Forecasts can resume below 25 ms without a new warmup. If the next consecutive frame is at least 50 ms old and the backlog has not decreased, the client resets optional history. After a reset, processing resumes on the third consecutive image younger than 12.5 ms. The host needs 30 fresh history frames before a new forecast. During these pauses the standard action remains in effect and the client discards any unsolicited candidate.
+
+For mode 2, a slow Jetlink reply allows one additional nonblocking camera poll at 75 ms from the current EOF, between the next two nominal exposures. An earlier reply returns immediately. The 60 ms limit on reserved frames, the 50 ms candidate publication deadline, the IPC deadline and odometry rejection on real frame gaps still apply.
 
 ## Inputs and heads
 

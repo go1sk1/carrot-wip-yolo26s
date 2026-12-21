@@ -543,8 +543,9 @@ def main(demo=False):
       inputs.update(nav_inputs(nav_input, model, sm, v_ego))
 
     inference_started = time.monotonic()
-    px_standby_paused = False
+    px_standby_paused = px_mode2_history = px_mode2_paused = False
     if parallax_enabled:
+      px_requested_mode = 0
       px_mode = params.get_int('CarrotCruiseMode')
       px_calibrated = use_extra_client and calib_done and not prepare_only
       if hasattr(model, 'parallax_input'):
@@ -553,7 +554,16 @@ def main(demo=False):
           model.noo_motion = (meta_main.frame_id, meta_main.timestamp_eof, parallax.motion_speed(sm['carState']),
                               sm['controlsState'].curvature)
         sample = parallax.request(px_mode, sm, meta_main, meta_extra, px_calibrated, inference_started, history=px_history)
-        px_standby_paused = px_history.paused and px_history.previous == meta_main.frame_id
+        if px_history.previous == meta_main.frame_id:
+          if px_mode == 2 and parallax.selected(sm['carState'], px_mode):
+            px_mode2_paused = px_history.paused
+            px_mode2_history = px_history.history_only and not px_mode2_paused
+          else:
+            px_standby_paused = px_history.paused
+        # Never publish a candidate for a history-only or reset request,
+        # even if the peer unexpectedly returns one.
+        if sample is not None and sample[0] != 0:
+          px_requested_mode = px_mode
         audio = px_sensors.read_audio(active=sample is not None, defer=getattr(model, 'active', False))
         model.parallax_input = None
         if sample is not None:
@@ -566,7 +576,13 @@ def main(demo=False):
         # The main stream conflates while USB is busy. Poll without waiting
         # on late frames, independently of whether this model uses a map.
         late = camera_age_at_run_ms >= (DT_MDL * 1000) / 2
-        poll = lookahead.poll if lookahead is not None and late and remote.camera_lookahead() else None
+        mode2 = parallax_enabled and px_mode == 2
+        poll = None
+        if lookahead is not None and (late or mode2) and remote.camera_lookahead():
+          # If the reply is still outstanding between the next two nominal
+          # exposures, reserve the first before the second can supersede it.
+          retry_at = meta_main.timestamp_eof * 1e-9 + 1.5 * DT_MDL
+          poll = partial(lookahead.poll, retry_at=retry_at) if mode2 else lookahead.poll
         navigation = (nav_input, sm, v_ego) if overlap_nav else None
         model_output = remote.run(bufs, transforms, inputs, prepare_only, navigation=navigation, poll_camera=poll)
         # A fresh input can still overrun during inference. Reserve once
@@ -628,7 +644,7 @@ def main(demo=False):
 
       action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, lat_smooth_seconds_dynamic, vEgoStopping)
       if parallax_enabled:
-        parallax.publish(model_output, action, px_mode, sm, meta_main, meta_extra, px_calibrated, inference_started)
+        parallax.publish(model_output, action, px_requested_mode, sm, meta_main, meta_extra, px_calibrated, inference_started)
         corrections = model_output.pop('_noo', None)
         if corrections is not None:
           base, steering, actual = corrections
@@ -785,6 +801,8 @@ def main(demo=False):
       camera_wait_ms=(camera_ready - loop_start) * 1000,
       camera_age_at_run_ms=camera_age_at_run_ms,
       parallax_standby_paused=int(px_standby_paused),
+      parallax_mode2_history_only=int(px_mode2_history),
+      parallax_mode2_paused=int(px_mode2_paused),
       camera_lookahead=int(bool(camera_gap.received and camera_gap.received[0].get('lookahead'))),
       inference_ms=model_execution_time * 1000, inference_thread_cpu_ms=inference_cpu_ms,
       postprocess_ms=(time.perf_counter() - mt2) * 1000,

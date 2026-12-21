@@ -29,7 +29,8 @@ class MainLookahead:
     self.main = main
     self.pending = None
 
-  def poll(self):
+  def poll(self, *, retry_at=None):
+    """Reserve one successor, or request one more poll during a slow reply."""
     # VisionIPC main conflates. Once a newer exposure arrives, the pending
     # successor can no longer be read. Never block the current inference.
     if self.pending is None:
@@ -38,9 +39,11 @@ class MainLookahead:
       except (BlockingIOError, InterruptedError, TimeoutError):
         # A transient miss on this optional poll must not tear down a valid USB request.
         # The normal required receive still runs with its original error handling.
-        return
-      if buf is not None:
-        self.pending = buf, FrameMeta(self.main), time.monotonic_ns()
+        return retry_at
+      if buf is None:
+        return retry_at
+      self.pending = buf, FrameMeta(self.main), time.monotonic_ns()
+    return None
 
   @classmethod
   def fresh(cls, buf, meta, read_ns):
