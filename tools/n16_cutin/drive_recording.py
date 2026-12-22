@@ -23,7 +23,7 @@ import time
 import uuid
 
 from .display_tracks import live_notice_review, read_notice_model
-from .snapshot import wide_result
+from .snapshot import screen_timing, wide_result
 from .wire import atomic, dumps
 
 ROOT = Path('/run/carrot-data/n16-cutin/driving')
@@ -109,6 +109,61 @@ class RadarJournal:
     if len(data) <= 6000:
       print(data.decode('utf-8'), flush=True)
       self.last, self.last_event = now, event
+
+
+def camera_timing(link, observer, now, video, road, canvas):
+  """2 Hz diagnostic sample. Keep source, receiver and page clocks separate."""
+  session = link.get('session')
+  if not session or not link.get('connected') or not fresh(link.get('updated'), now, .3):
+    return None
+  out = {}
+  for key, packet, field in (('wide', video, 'frame'), ('road', road, 'road_video')):
+    image = packet.get(field)
+    if (not isinstance(image, dict) or packet.get('session') != session
+        or not fresh(packet.get('received'), now, .35)):
+      continue
+    frame, stamp, reply = image.get('frame'), image.get('capture_ns'), packet.get('reply_ns')
+    if not (type(frame) is int and 0 < frame < 2**32 and type(stamp) is int and type(reply) is int
+            and 0 < stamp <= reply < 2**63 and reply - stamp < 200_000_000):
+      continue
+    sample = {'frame': frame, 'capture_ns': stamp, 'reply_ns': reply, 'received': packet['received']}
+    sent = packet.get('sent')
+    if type(sent) in (int, float) and stamp * 1e-9 <= sent <= reply * 1e-9 + 1e-8:
+      sample['sent'] = sent
+    out[key] = sample
+  if out:
+    for key in ('reconnects', 'video_frames'):
+      n = link.get(key)
+      if type(n) is int and 0 <= n < 2**63:
+        out[key] = n
+    for key in ('wide_video', 'road_video'):
+      values = link.get(key)
+      if isinstance(values, dict):
+        out[key] = {k: values[k] for k in ('frames', 'gaps_90ms', 'gaps_350ms', 'max_gap_ms', 'max_capture_gap_ms')
+                    if type(values.get(k)) in (int, float) and 0 <= values[k] < 2**53}
+    # Tag only the exact observation. A newer JPEG can precede its result.
+    current = observer.get('current') or {}
+    wide = out.get('wide')
+    if (wide and observer.get('state') == 'observing' and current.get('driving_model') == link.get('driving_model')
+        and current.get('source_ns') == wide['capture_ns'] and current.get('frame') == wide['frame']
+        and fresh(observer.get('updated'), now, .25) and observer['updated'] >= wide['received']):
+      wide['result_at'] = observer['updated']
+      paired = current.get('road_view') or {}
+      other = out.get('road')
+      if (other and paired.get('frame') == other['frame'] and paired.get('capture_ns') == other['capture_ns']
+          and observer['updated'] >= other['received']):
+        other['result_at'] = observer['updated']
+    independent = observer.get('road_display') or {}
+    if ('road' in out and independent.get('session') == session and independent.get('frame') == out['road']['frame']
+        and independent.get('capture_ns') == out['road']['capture_ns'] and independent.get('received') == out['road']['received']):
+      duration = independent.get('elapsed_ms')
+      if type(duration) in (int, float) and 0 <= duration < 240:
+        out['road']['elapsed_ms'] = duration
+  if canvas.get('session') == session and fresh(canvas.get('updated'), now, .8):
+    page = screen_timing(canvas.get('values'), session)
+    if page:
+      out['page'] = dict(page, received=canvas['updated'])
+  return out or None
 
 
 def snapshot(link, observer, now, frame=None, cpu=None):
@@ -219,7 +274,8 @@ class Recorder:
 
   def tick(self, link, observer, now=None):
     cpu = read(self.runtime / 'road-cpu.json') if observer.get('state') == 'lane_unavailable' else None
-    value = snapshot(link, observer, time.monotonic() if now is None else now, read(self.runtime / 'video.json'), cpu)
+    video = read(self.runtime / 'video.json')
+    value = snapshot(link, observer, time.monotonic() if now is None else now, video, cpu)
     if value is None:
       return None
     gear = value['gear']
@@ -246,7 +302,20 @@ class Recorder:
       row = dict(value, schema=1, utc=datetime.now(timezone.utc).isoformat(),
                  monotonic_s=time.monotonic(), boot_id=self.boot,
                  source=self.install.get('source_commit'), version=self.install.get('component_version'))
+      # Discard optional timing before any existing field, never slow
+      # the camera or append pixels, paths or browser identifiers.
+      try:
+        remote = read(self.runtime / 'road-video.json')
+        canvas = read(self.runtime / 'screen-timing.json')
+        timing = camera_timing(link, observer, time.monotonic() if now is None else now, video, remote, canvas)
+        if timing:
+          row['camera_timing'] = timing
+      except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        pass
       data = dumps(row) + b'\n'
+      if len(data) > 65536 and 'camera_timing' in row:
+        row.pop('camera_timing')
+        data = dumps(row) + b'\n'
       if len(data) > 65536 and row.get('detection', {}) and 'notice_review' in row['detection']:
         row['detection'].pop('notice_review')
         data = dumps(row) + b'\n'

@@ -189,6 +189,41 @@
     if(discard||document.hidden||performance.now()-item.at>=240)item.close();
     else item.present();
   }
+  // Only consecutive, visible canvas calls count. Send numbers on the
+  // existing status read, never a separate poll, a JPEG or a vehicle id.
+  let drawSession, sampleGroup;
+  const drawings=[null,null,null,null];
+  function resetDrawings(){
+    drawings.fill(null);
+    drawSession=null;
+    sampleGroup=Math.floor(Math.random()*4294967296);
+  }
+  document.addEventListener('visibilitychange',resetDrawings);
+  function drawn(slot,session,id){
+    if(document.hidden||!Number.isInteger(id)||id<=0||id>=4294967296||typeof session!=='string')return;
+    if(session!==drawSession){
+      if(slot%2||!/^[0-9a-f]{32}$/.test(session))return;
+      resetDrawings();drawSession=session;
+    }
+    const now=performance.now(), last=drawings[slot];
+    if(slot%2&&drawings[slot-1]?.[0]!==id)return;
+    if(last&&id===last[0])return;
+    if(last&&id<last[0]){
+      if(slot%2)return;
+      resetDrawings();drawSession=session;
+    }
+    const prev=drawings[slot], gap=prev?now-prev[1]:0;
+    drawings[slot]=[id,now,(prev?.[2]||0)+1,(prev?.[3]||0)+Number(gap>=100),Math.max(prev?.[4]||0,gap)];
+  }
+  function viewHeaders(){
+    if(document.hidden)return {};
+    const headers={'X-N16-View':'pair'}, now=performance.now();
+    if(drawSession&&[0,2].some(i=>drawings[i]&&now-drawings[i][1]<2000)){
+      const rows=drawings.map(row=>row&&row.map(Math.round));
+      headers['X-N16-Cadence']=JSON.stringify([parseInt(drawSession.slice(-8),16),sampleGroup,Math.round(now),...rows]);
+    }
+    return headers;
+  }
   const wideHistory=[];
   const numbered=f=>Number.isSafeInteger(f?.source_frame_id)&&f.source_frame_id>=0;
   window.n16Wide={
@@ -235,6 +270,7 @@
       const recovering=wideImage&&(f.session!==wideImage.session||f.source_frame_id!==wideImage.id+1||
         !regularWide(now-wideImage.at));
       wideImage=numbered(f)?{id:f.source_frame_id,session:f.session,width:f.width,height:f.height,at:now,recovering}:null;
+      if(wideImage)drawn(0,f.session,wideImage.id);
       // A newer picture can also invalidate boxes already on the canvas.
       return leading||Boolean(wideImage&&latest&&latest.session===wideImage.session);
     },
@@ -249,13 +285,17 @@
       // Bridge only one consecutive picture while waiting for its result.
       if(delta>1)return null;
       if(delta>=0&&(latest.frame.width!==width||latest.frame.height!==height))return null;
-      if(delta===0)return freshDetails(latest,repaint,false);
+      if(delta===0){
+        drawn(1,session,id);
+        return freshDetails(latest,repaint,false);
+      }
       const match=delta===1?latest:wideHistory.find(({frame:f})=>f.session===session&&f.source_frame_id===id&&
         f.width===width&&f.height===height);
       if(!match)return null;
       const left=(delta===1?90:240)-match.age-(performance.now()-match.arrived);
       if(!(left>0))return null;
       wideExpiry=setTimeout(repaint,Math.ceil(left));
+      if(delta<0)drawn(1,session,id);
       return freshDetails(match,repaint,delta===1);
     }
   };
@@ -449,6 +489,7 @@
     if(nextExpiry<activeRoad.expires)estimateTimer=setTimeout(paintRoad,Math.ceil(nextExpiry-now));
     c.restore();
     layer.hidden=false;layer.style.opacity='1';
+    if(r.frame===roadIndex)drawn(3,roadSession,roadIndex);
     if(ageLabel){
       const lag=roadIndex-r.frame;
       const label=lane?.lanes_pixels?.length!==2&&number(lane?.virtual_lane?.width_m)
@@ -571,6 +612,7 @@
     road.getContext('2d',{alpha:false}).drawImage(image,0,0,384,240);
     newest=Math.max(newest,r.frame);
     roadIndex=r.frame;roadCapture=r.capture_ns;roadAt=frameAt;road.hidden=false;
+    drawn(2,f.session,r.frame);
     checkContext(f);
     if(roadHeld){roadHeld=false;ageLabel?.removeAttribute('data-held')}
     clearTimeout(clearTimer);
@@ -1167,7 +1209,7 @@
     const timer = setTimeout(() => controller.abort(), 500);
     try {
       const response = await fetch('/api/n16-cutin/status', {cache:'no-store', signal:controller.signal,
-        headers:document.hidden ? {} : {'X-N16-View':'pair'}});
+        headers:viewHeaders()});
       if (!response.ok) throw Error('status');
       const value=await response.json();
       render(value,performance.now()-start);

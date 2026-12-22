@@ -139,6 +139,17 @@ class TestRoadStream(unittest.TestCase):
     self.rx.step()
     self.assertNotIn('road_frame', self.replies[-1])
 
+  def test_independent_clocks_are_local_to_their_own_exposures(self):
+    self.expect_late()
+    wide = json.loads((self.root / 'video.json').read_bytes())
+    self.assertEqual(wide['reply_ns'], self.now - 12_000_000)
+    self.assertEqual(wide['sent'], (self.now - 12_000_000) * 1e-9)
+    self.rx.step()
+    road = json.loads((self.root / 'road-video.json').read_bytes())
+    self.assertEqual(road['reply_ns'], self.now)
+    self.assertNotIn('sent', road)
+    self.assertNotIn('reply_ns', self.tx.snapshot)
+
   def test_wide_stats_distinguish_capture_and_delivery_gaps_and_reset(self):
     packet = {'cameras': {'wide': self.image(1)}}
     self.rx.publish_video(packet, self.now, 2.)
@@ -382,6 +393,43 @@ class TestRoadStream(unittest.TestCase):
     self.assertEqual(self.rx.road_stats['frames'], 0)
 
 
+class TestLocalDisplayTiming(unittest.TestCase):
+  def test_bounded_match_only_on_existing_viewer_origin(self):
+    from . import viewer
+    from .snapshot import screen_timing
+    with tempfile.TemporaryDirectory() as folder, patch.object(viewer, 'RUNTIME', Path(folder)), patch.object(time, 'monotonic', return_value=10.):
+      video = Path(folder) / 'screen-timing.json'
+      link = Path(folder) / 'link.json'
+      session = 'a' * 32
+      packet = [int(session[-8:], 16), 11, 3200, [48, 3199, 47, 1, 170], [47, 3160, 44, 2, 200], None, None]
+      request = SimpleNamespace(method='GET', host='localhost:8787', headers={'X-N16-Cadence': json.dumps(packet)})
+      atomic(link, dumps({'connected': True, 'updated': 9.95, 'session': session}))
+      for headers in ({}, {'Referer': 'http://localhost:8787.example.org/'}, {'Sec-Fetch-Site': 'cross-site'},
+                      {'Origin': 'http://other', 'Sec-Fetch-Site': 'same-origin'}):
+        with patch.dict(request.headers, headers):
+          viewer.note_draws(request, 10.)
+          self.assertFalse(video.exists())
+      request.headers['Referer'] = 'http://localhost:8787/'
+      for raw in ('x', '[]', '[NaN]', 'x' * 512, json.dumps([0, *packet[1:]])):
+        with patch.dict(request.headers, {'X-N16-Cadence': raw}):
+          viewer.note_draws(request, 10.)
+          self.assertFalse(video.exists())
+      viewer.note_draws(request, 10.)
+      received = json.loads(video.read_bytes())
+      self.assertEqual(received, {'session': session, 'updated': 10., 'values': packet})
+      self.assertEqual(screen_timing(received['values'], session)['wide_exact'], packet[4])
+      self.assertIsNone(screen_timing(packet, 'b' * 32))
+      for row in ([1], [False] * 5, ['text'] * 5, [1, 9, 0, 0, 0], [1, 9, 4, 5, 0],
+                  [1, 3201, 1, 0, 0], [1, 9, 1, 0, -1], [49, 3190, 44, 3, 150]):
+        self.assertIsNone(screen_timing([*packet[:4], row, None, None], session))
+      with patch.object(viewer, 'atomic', side_effect=OSError()):
+        viewer.note_draws(request, 10.)
+      atomic(link, dumps({'connected': False, 'updated': 9.95, 'session': session}))
+      video.unlink()
+      viewer.note_draws(request, 10.)
+      self.assertFalse(video.exists())
+
+
 class TestLatePreview(unittest.TestCase):
   def setUp(self):
     from concurrent.futures import Future
@@ -421,6 +469,7 @@ class TestLatePreview(unittest.TestCase):
     self.assertIsNone(self.tick())
     body = json.loads((self.root / 'status.json').read_bytes())
     r = body.pop('road_display')
+    self.assertEqual(body.pop('counts'), {'road_late_preview': 1, 'road_display_frames': 1, 'road_display_boxes': 0})
     self.assertEqual(body, self.body)
     self.assertTrue(r['independent'] and r['late_preview'])
     self.assertEqual(r['received'], self.video['received'])
@@ -431,6 +480,53 @@ class TestLatePreview(unittest.TestCase):
       self.assertEqual(viewer.screen_boxes(body, self.video)['frame'], 20)
       self.video['road_video'].update(frame=21, capture_ns=2_010_000_000)
       self.assertIsNone(viewer.screen_boxes(body, self.video))
+
+  def test_previous_image_can_be_replaced_within_the_same_launch_window(self):
+    self.video['road_video']['frame'] -= 1
+    self.assertIs(self.tick(), self.probe)
+    self.assertIs(self.probe.tick(self.display, self.dual, self.status, self.input, self.tag), self.probe)
+    self.assertIsNone(self.probe.work)
+    self.video['road_video']['frame'] += 1
+    self.now = self.video['received'] = 2.017
+    self.assertIs(self.tick(), self.probe)
+    self.assertIsNotNone(self.probe.work)
+
+  def test_failed_status_write_counts_nothing(self):
+    self.assertIs(self.tick(), self.probe)
+    self.job.set_result([])
+    with patch('tools.n16_cutin.observe.atomic', side_effect=OSError()):
+      self.assertIsNone(self.tick())
+    self.assertEqual(self.status.counts, {'road_late_preview': 0})
+    self.assertNotIn('road_display', json.loads((self.root / 'status.json').read_bytes()))
+
+  def test_late_boxes_retain_exact_capture_through_both_road_cursors(self):
+    from . import viewer
+    self.status.counts.update(road_display_frames=41, road_display_boxes=5, preview_observing=45)
+    self.assertIs(self.tick(), self.probe)
+    self.now += .006
+    self.job.set_result([SimpleNamespace(x1=.25, y1=.25, x2=.5, y2=.5, score=.87, cls=2)])
+    with patch.object(viewer, 'RUNTIME', self.root), patch.object(time, 'monotonic', return_value=self.now):
+      feed = viewer.RoadFeed()
+      first = feed.next_frame('', updates=True)
+      self.assertIsNone(first['frame']['road_display'])
+      self.assertIsNone(self.tick())
+      expected = {'road_late_preview': 1, 'road_display_frames': 42, 'road_display_boxes': 6, 'preview_observing': 45}
+      self.assertEqual(self.status.counts, expected)
+      self.assertEqual(json.loads((self.root / 'status.json').read_bytes())['counts'], expected)
+      update = feed.next_frame(first['cursor'], updates=True)
+      self.assertTrue(update['frame']['marks_only'])
+      self.assertEqual(update['frame']['capture_ns'], self.frame['capture_ns'])
+      self.assertIsNone(feed.next_frame(update['cursor'], updates=True))
+      ready = viewer.RoadFeed().next_frame('', updates=True)
+      for value in (ready, update):
+        m = value['frame']['road_display']
+        self.assertEqual((m['frame'], m['capture_ns']), (20, self.frame['capture_ns']))
+        self.assertTrue(m['tracked'])
+        self.assertNotIn('projection', m)
+        self.assertEqual(m['detections'][0]['box'], [96, 60, 192, 120])
+      self.video['road_video'].update(frame=21, capture_ns=self.frame['capture_ns'] + 50_000_000)
+      atomic(self.root / 'road-video.json', dumps(self.video))
+      self.assertIsNone(feed.next_frame(update['cursor'], updates=True)['frame']['road_display'])
 
   def test_already_shown_pair_is_not_scheduled_again(self):
     road = dict(self.frame, jpeg='AA==', width=384, height=240)

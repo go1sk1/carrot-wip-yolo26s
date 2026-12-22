@@ -26,6 +26,34 @@ WIDE_TOP_PERCENT, WIDE_END_PERCENT = 12, 60
 OPTIONAL_LIMIT_MS = 45.0
 
 
+def screen_timing(values, session):
+  """Page-local draw counters. No cross-clock subtraction or control inputs."""
+  def valid(x):
+    return type(x) is int and 0 <= x < 2**32
+
+  if not isinstance(values, list) or len(values) != 7 or not all(map(valid, values[:3])):
+    return None
+  suffix, group, sampled, *rows = values
+  if not isinstance(session, str) or len(session) != 32 or session[-8:] != f'{suffix:08x}':
+    return None
+  info = {'group': group, 'sample_ms': sampled}
+  for i, name in enumerate(('wide', 'wide_exact', 'road', 'road_exact')):
+    row = rows[i]
+    if row is None:
+      continue
+    if not isinstance(row, list) or len(row) != 5 or not all(map(valid, row)):
+      return None
+    frame, at, count, gaps, peak = row
+    if not frame or at > sampled or peak > at or gaps >= count:
+      return None
+    if i % 2 and (not rows[i - 1] or frame > rows[i - 1][0] or count > rows[i - 1][2]):
+      return None
+    info[name] = row
+  if not any(row and sampled - row[1] < 2000 for row in rows[::2]):
+    return None
+  return info
+
+
 def wide_band(height):
   return (height * WIDE_TOP_PERCENT + 50) // 100, (height * WIDE_END_PERCENT + 50) // 100
 

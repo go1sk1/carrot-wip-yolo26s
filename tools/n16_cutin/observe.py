@@ -457,6 +457,7 @@ class LatePreview:
     self.frame, self.session, self.received = frame, session, received
     self.work = None
     self.arrival = None
+    self.previous = None
 
   def tick(self, display, dual, status, path, tag):
     try:
@@ -478,10 +479,20 @@ class LatePreview:
         or link.get('dual_camera') is not True or link.get('road_stream') is not True
         or not 0 <= now - link['updated'] < .08):
       return None
-    video = json.loads((STATUS.parent / 'road-video.json').read_bytes())
+    # A parked preview can have only a millisecond left to pick up the
+    # matching road JPEG. Don't parse the previous one on every check.
+    video_path = STATUS.parent / 'road-video.json'
+    stat = video_path.stat()
+    key = stat.st_ino, stat.st_mtime_ns
+    if not self.work and self.previous == key:
+      return self
+    video = json.loads(video_path.read_bytes())
     image = video['road_video']
     if video.get('session') != self.session or not paired(self.frame, image):
-      return self if not self.work and image['frame'] < self.frame['frame'] else None
+      if not self.work and video.get('session') == self.session and image['frame'] < self.frame['frame']:
+        self.previous = key
+        return self
+      return None
     arrival = video['received']
     age = video['source_age']
     now = display.clock()
@@ -515,8 +526,13 @@ class LatePreview:
           and active.get('frame') == self.frame['frame'] and active.get('source_ns') == self.frame['capture_ns']
           and path.stat().st_mtime_ns == tag):
         body['road_display'] = dict(screen, independent=True, late_preview=True)
+        increments = {'road_late_preview': 1, 'road_display_frames': 1, 'road_display_boxes': len(screen['detections'])}
+        totals = {name: status.counts.get(name, 0) + n for name, n in increments.items()}
+        body['counts'] = {**status.counts, **totals}
         atomic(STATUS, dumps(body))
-        status.counts['road_late_preview'] += 1
+        # A failed publish must not advance the recognition counters.
+        for name, total in totals.items():
+          status.counts[name] = total
     return None
 
 
@@ -1159,7 +1175,9 @@ def observe(path, camera, input_path=None, startup_before_host=False):
               late_preview = late_preview.tick(road_display, dual, status, input_path, tag)
             if last_packet is not None and start - last_packet >= MAX_INPUT:
               raise Hold('hud_expired')
-            time.sleep(0.002)
+            # Only the short parked wait for an unpaired frame needs
+            # finer polling. Keep the launch and completion limits fixed.
+            time.sleep(.00075 if late_preview is not None and late_preview.work is None else .002)
             continue
           late_preview = None
           last_file = tag

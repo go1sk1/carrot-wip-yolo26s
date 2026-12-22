@@ -24,6 +24,48 @@ class RecordingTest(unittest.TestCase):
     self.runtime.mkdir()
     self.recorder = rec.Recorder(self.root / 'records', self.runtime)
 
+  def timing(self):
+    video = {'session': 'a' * 32, 'received': 9.972, 'sent': 87.029, 'reply_ns': 87_031_000_000,
+                 'frame': {'frame': 80, 'capture_ns': 87_000_000_000, 'jpeg': 'not-saved'}}
+    road = {'session': 'a' * 32, 'received': 9.984, 'reply_ns': 87_040_000_000,
+                'road_video': {'frame': 80, 'capture_ns': 87_000_001_000, 'jpeg': 'not-saved'}}
+    page = {'session': 'a' * 32, 'updated': 9.93, 'values': [int('aaaaaaaa', 16), 30, 3150,
+                [79, 3110, 61, 2, 152], [78, 3050, 60, 2, 152], None, None]}
+    for name, data in (('video', video), ('road-video', road), ('screen-timing', page)):
+      (self.runtime / (name + '.json')).write_bytes(dumps(data))
+    return video, road, page
+
+  def test_local_camera_sample_does_not_copy_pixels_or_mix_clocks(self):
+    video, road, page = self.timing()
+    current = {'frame': 80, 'source_ns': 87_000_000_000, 'road_view': {'frame': 80, 'capture_ns': 87_000_001_000}}
+    observer = {'state': 'observing', 'updated': 10., 'current': current}
+    active = link(reconnects=7, wide_video={'frames': 71, 'gaps_90ms': 2, 'invalid_field': 'not-saved'})
+    self.recorder.tick(active, observer, 10.01)
+    raw = self.recorder.active.read_bytes()
+    row = json.loads(raw)
+    self.assertNotIn(b'not-saved', raw)
+    self.assertNotIn(b'aaaaaaaa', raw)
+    meta = row['camera_timing']
+    self.assertEqual(meta['wide'], {'frame': 80, 'capture_ns': 87_000_000_000, 'sent': 87.029, 'reply_ns': 87_031_000_000, 'received': 9.972, 'result_at': 10.})
+    self.assertEqual(meta['road']['result_at'], 10.)
+    self.assertNotIn('sent', meta['road'])
+    self.assertEqual(meta['page']['wide'][0], 79)
+    self.assertEqual(meta['wide_video'], {'frames': 71, 'gaps_90ms': 2})
+    self.assertEqual(meta['reconnects'], 7)
+    current['road_view']['capture_ns'] += 1
+    self.assertNotIn('result_at', rec.camera_timing(active, observer, 10.01, video, road, page)['road'])
+    current['frame'] -= 1
+    self.assertNotIn('result_at', rec.camera_timing(active, observer, 10.01, video, road, page)['wide'])
+    self.assertIsNone(rec.camera_timing(dict(active, session='b' * 32), observer, 10.01, video, road, page))
+    self.assertIsNone(rec.camera_timing(dict(active, updated=11.), observer, 11.01, video, road, page))
+
+  def test_camera_timing_error_does_not_remove_a_drive_row(self):
+    with patch.object(rec, 'camera_timing', side_effect=ValueError()):
+      self.recorder.tick(link(), {}, 10.01)
+    row = json.loads(self.recorder.active.read_bytes())
+    self.assertNotIn('camera_timing', row)
+    self.assertEqual(row['gear'], 'drive')
+
   def test_drive_then_real_p_saves_verified_record_and_progress(self):
     recorder = self.recorder
     recorder.tick(link(), {}, 10.01)
@@ -98,9 +140,11 @@ class RecordingTest(unittest.TestCase):
     observer = dict(state='n16_recovery', updated=10., started_at=1.,
                     counts={'recovery_after_hold_' + str(i): 1000 for i in range(40)})
     value = link()
+    self.timing()
     value['application']['vehicle']['padding'] = 'x' * 64600
     self.recorder.tick(value, observer, 10.01)
     row = json.loads(self.recorder.active.read_bytes())
+    self.assertNotIn('camera_timing', row)
     self.assertNotIn('recovery_totals', row)
     self.assertEqual(row['vehicle'], value['application']['vehicle'])
 

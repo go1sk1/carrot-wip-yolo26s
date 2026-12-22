@@ -128,6 +128,71 @@ test('road-only gaps preserve the last lane and eligible label on separate, boun
   assert.deepEqual(errors,[]);
 });
 
+test('the page reports distinct video and same-frame recognition clocks only on existing visible status reads', async t => {
+  const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL||undefined});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({offline:true});
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.setContent('<button id="trackArm"></button><button id="trackStop"></button><input id="trackAutomatic">'+
+    '<div id="roadPane"><canvas id="roadCanvas" hidden></canvas><canvas id="roadOverlay" hidden></canvas></div>');
+  await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+  await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await page.evaluate(()=>{
+    window.sent=[];
+    window.fetch=async(url,opts)=>{
+      if(url==='/api/n16-cutin/status')sent.push(opts.headers);
+      return {ok:false};
+    };
+    const c=document.createElement('canvas');c.width=384;c.height=240;
+    const jpeg=c.toDataURL('image/jpeg').split(',')[1];
+    window.present=async(id,found=true)=>{
+      const session='a'.repeat(32), capture_ns=id*5e7;
+      const frame={session,source_frame_id:id,width:640,height:400,detections:[]};
+      n16Wide.image(frame);
+      if(found){
+        const result={frame,age:10,arrived:performance.now()};
+        n16Wide.result(result);
+        n16Wide.select(result,()=>{});
+        n16Wide.select(result,()=>{});
+      }
+      await n16RoadVideo({session,source_frame_id:id,road_context:null,
+        road_video:{frame:id,capture_ns,jpeg},road_display:found?
+          {frame:id,capture_ns,mode:'vehicles',tracked:true,age_ms:0,detections:[]}:null},10);
+      n16RepaintRoad();
+    };
+  });
+  await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
+  await page.evaluate(()=>present(41));
+  await page.clock.runFor(50);
+  await page.evaluate(()=>present(42,false));
+  await page.clock.runFor(120);
+  await page.evaluate(()=>present(43));
+  await page.clock.runFor(40);
+  const samples=await page.evaluate(()=>sent);
+  assert.deepEqual(samples[0],{'X-N16-View':'pair'});
+  const header=samples.at(-1)['X-N16-Cadence'];
+  assert.ok(header.length<=384);
+  const [suffix,group,clock,...rows]=JSON.parse(header);
+  assert.equal(suffix,0xaaaaaaaa);
+  assert.ok(Number.isInteger(group)&&clock>0);
+  assert.deepEqual(rows.map(([id,at,n,gaps,peak])=>[id,n,gaps,peak]),[
+    [43,3,1,120],[43,2,1,170],[43,3,1,120],[43,2,1,170]]);
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.runFor(110);
+  assert.deepEqual(await page.evaluate(()=>sent.at(-1)),{});
+  await page.evaluate(()=>{
+    delete document.hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.runFor(110);
+  assert.deepEqual(await page.evaluate(()=>sent.at(-1)),{'X-N16-View':'pair'});
+  assert.deepEqual(errors,[]);
+});
+
 test('independent road video and delayed marks present together without an empty canvas between exposures', async t => {
   const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL||undefined});
   t.after(()=>browser.close());
@@ -201,6 +266,21 @@ test('independent road video and delayed marks present together without an empty
   await page.evaluate(()=>n16ClearRoad());
   await page.clock.runFor(45);
   assert.equal(await page.evaluate(()=>roadCanvas.hidden&&roadOverlay.hidden),true);
+  // A late parked detection is valid on the staged picture only.
+  // Wrong captures cannot replace it and the next image has no projection.
+  await page.evaluate(()=>shot(6,'red',false,'s',10));
+  await page.clock.runFor(11);
+  await page.evaluate(()=>late(6,{road_display:{...marks(6),capture_ns:undefined,mode:'vehicles',lanes_pixels:[]}}));
+  assert.equal(await page.evaluate(()=>roadCanvas.hidden),true);
+  await page.evaluate(()=>late(6,{road_display:{...marks(6),mode:'vehicles',lanes_pixels:[]}}));
+  assert.deepEqual(await state(),[true,false,true]);
+  await page.clock.runFor(35);
+  await page.evaluate(()=>shot(7,'blue'));
+  await page.clock.runFor(41);
+  assert.deepEqual(await state(),[false,false,false]);
+  await page.evaluate(()=>late(6));
+  assert.deepEqual(await state(),[false,false,false]);
+  await page.evaluate(()=>n16ClearRoad());
   // A CPU-only result can arrive between the new JPEG and its deadline.
   await page.evaluate(()=>shot(8,'blue'));
   await page.clock.runFor(16);

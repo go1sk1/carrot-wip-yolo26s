@@ -18,7 +18,7 @@ import time
 from types import SimpleNamespace
 
 from .longitudinal import PROFILES
-from .snapshot import WIDE_END_PERCENT, WIDE_TOP_PERCENT, camera_size, wide_result
+from .snapshot import WIDE_END_PERCENT, WIDE_TOP_PERCENT, camera_size, screen_timing, wide_result
 from .display_tracks import (
   DisplayTracker, LeadDetail, PairedLead, live_notice_review, measured, project_detail, read_notice_model, recent_road_boxes, road_estimates,
 )
@@ -872,6 +872,28 @@ async def road_worker(app):
       await asyncio.gather(task, return_exceptions=True)
 
 
+def note_draws(request, now):
+  """One optional local page sample per existing viewer lease renewal."""
+  headers = request.headers
+  raw = headers.get('X-N16-Cadence')
+  if not raw or len(raw) > 384 or request.method != 'GET':
+    return
+  try:
+    origin = 'http://' + request.host
+    site = headers.get('Sec-Fetch-Site')
+    if (site not in (None, 'same-origin') or headers.get('Origin', origin) != origin
+        or (site is None and not headers.get('Referer', '').startswith(origin + '/'))):
+      return
+    link = read('link.json')
+    if not link.get('connected') or not fresh(link, .3):
+      return
+    values = json.loads(raw)
+    if screen_timing(values, link.get('session')):
+      atomic(RUNTIME / 'screen-timing.json', dumps({'updated': now, 'session': link['session'], 'values': values}))
+  except (OSError, TypeError, ValueError, RecursionError, OverflowError):
+    return  # Diagnostics cannot interrupt a camera or its lease.
+
+
 def screen_boxes(observer, video):
   # A viewer result may finish after the video has already moved on.
   # Preserve the real road capture and age. Never synthesize a wide result.
@@ -887,7 +909,10 @@ def screen_boxes(observer, video):
     return None
   result = {'frame': road['frame'], 'mode': 'vehicles', 'detections': road_boxes(road),
             'age_ms': max(0., (video['received'] - road['received']) * 1000)}
-  if 'display' in road:
+  # A parked, late result bypasses the tracker. The staged JPEG still
+  # needs the exact capture to accept it. Use the same bounded drawing
+  # path with no anchors, so it cannot appear on the following picture.
+  if 'display' in road or road.get('late_preview') is True:
     result['tracked'] = True
     result['capture_ns'] = road['capture_ns']
     result['age_ms'] = max(result['age_ms'], delta * 1e-6)
@@ -1646,6 +1671,7 @@ def application():
     if request.headers.get('X-N16-View') == 'pair' and now - last_view >= .4:
       atomic(RUNTIME / 'view.lease', str(now).encode())
       last_view = now
+      note_draws(request, now)
     return web.json_response(summary(), headers={'Cache-Control': 'no-store'})
 
   async def camera_setting(request):

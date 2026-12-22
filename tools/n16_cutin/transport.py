@@ -187,6 +187,9 @@ class Receiver:
       self.wide_stats['invalid_or_repeat'] += 1
       return
     video = {'frame': frame, 'received': arrival, 'session': self.session, 'camera': 'wide'}
+    # Retain the sender clock only on the existing local video mailbox.
+    if type(packet.get('sent')) in (int, float):
+      video.update(sent=packet['sent'], reply_ns=now_ns)
     separate = 'road_preview' in cameras
     road = cameras.get('road_preview') if separate else cameras.get('road')
     active = packet.get('road_view') is True
@@ -481,6 +484,7 @@ class Receiver:
         # Charge the entire USB round trip against the screen-only CPU budget.
         age = (value['now_ns'] - road['capture_ns']) * 1e-9 + arrival - started
         atomic(self.root / 'road-video.json', dumps({'session': self.session, 'received': arrival, 'source_age': age,
+                                                    'reply_ns': value['now_ns'],
                                                     'road_video': {k: road[k] for k in ('frame', 'capture_ns', 'jpeg')}}))
       except OSError:
         self.road_stats['write_failed'] += 1
