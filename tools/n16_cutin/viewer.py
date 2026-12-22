@@ -556,12 +556,13 @@ def split_markup(markup):
           .replace('차선 표시 · 노란색', '실차선 · 노란색 / 가상차선 · 하늘색 점선', 1)
           .replace('boxes.scale(w/f.width,h/f.height);',
                    'boxes.scale(w/f.width,h/wideRows(f.height));boxes.translate(0,-wideTop(f.height));'
-                   'if(overlayRecord.age+performance.now()-overlayRecord.arrived<240)'
+                   'let laneMark;if(overlayRecord.age+performance.now()-overlayRecord.arrived<240)laneMark='
                    'window.n16PaintVirtual?.(boxes,f.native_comparison?.virtual_lane,f.width,wideEnd(f.height),wideTop(f.height));', 1)
           .replace('recognitionUntil=arrived+750-age;', 'recognitionUntil=arrived+750-age;'
                    'if(f.native_comparison?.virtual_lane)setTimeout(()=>{if(recognitionKey===key)paintOverlays()},'
                    'Math.max(1,Math.ceil(241-age-performance.now()+arrived)));', 1)
           .replace('for(const d of f.detections||[]){',
+                   'if(!window.n16PaintWideDetections?.(boxes,f,wideTop(f.height),wideEnd(f.height),laneMark))'
                    'for(const d of f.detections||[]){if(d.box?.[3]<=wideTop(f.height)||d.box?.[1]>=wideEnd(f.height))continue;', 1)
           .replace('roadCtx.drawImage(image,0,0,width,height);', '')
           .replace('lastFrameKey=key;lastImageAt=', 'window.n16RoadVideo?.(f,(data.age_ms||0)+performance.now()-arrived);lastFrameKey=key;lastImageAt=')

@@ -1392,6 +1392,15 @@ class DisplayTest(unittest.TestCase):
     self.assertIn('#targetNotices [data-kind="braking"] { color:#ff4747;', css)
     self.assertEqual(markup.count('window.n16PaintCutinBox?.(boxes,d,f.width)'), 1)
 
+  def test_wide_labels_use_the_visible_band_and_keep_the_legacy_fallback(self):
+    markup = viewer.split_markup(viewer.cutin_markup(
+      'boxes.scale(w/f.width,h/f.height);for(const d of f.detections||[]){draw(d);}'
+    ))
+    self.assertEqual(markup.count('let laneMark;'), 1)
+    self.assertIn('laneMark=window.n16PaintVirtual?.(', markup)
+    self.assertIn('if(!window.n16PaintWideDetections?.(boxes,f,wideTop(f.height),wideEnd(f.height),laneMark))for(', markup)
+    self.assertEqual(markup.count('window.n16PaintCutinBox?.(boxes,d,f.width)'), 1)
+
   def test_detection_is_not_presented_as_braking(self):
     at = time.monotonic()
     observation = {

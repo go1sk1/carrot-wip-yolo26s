@@ -120,7 +120,8 @@ test('road-only gaps preserve the last lane and eligible label on separate, boun
   },{id,data,context});
   const state=()=>page.evaluate(()=>{
     const ctx=roadOverlay.getContext('2d'), pixel=(x,y)=>ctx.getImageData(x,y,1,1).data[3]>0;
-    return [pixel(200,180),pixel(63,66),pixel(72,80),pixel(180,195)];
+    // Sample the middle of the caption, which can move away from the box's left edge.
+    return [pixel(200,180),pixel(110,66),pixel(72,80),pixel(180,195)];
   });
   await draw(1,marks);
   assert.deepEqual(await state(),[true,true,true,false]);
@@ -1178,4 +1179,63 @@ test('one exact road result paints one set of labels on its JPEG', async t => {
   await page.clock.runFor(30);
   assert.equal(await page.evaluate(()=>roadOverlay.hidden&&!roadCanvas.hidden),true);
   assert.deepEqual(errors,[]);
+});
+
+test('wide crop and road camera keep adjacent vehicle labels separate without changing boxes', async t => {
+  const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  t.after(() => browser.close());
+  const page = await browser.newPage({offline:true});
+  await page.setContent('<div id="roadPane"><canvas id="roadCanvas" hidden></canvas>'+
+    '<canvas id="roadOverlay" hidden></canvas><span id="overlayAge"></span></div>');
+  await page.evaluate(() => { window.fetch=()=>new Promise(()=>{}); });
+  await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
+  const result=await page.evaluate(async () => {
+    function record(ctx) {
+      const out={labels:[],boxes:[],text:[]};
+      for(const [method,key] of [['fillRect','labels'],['strokeRect','boxes'],['fillText','text']]){
+        const original=ctx[method].bind(ctx);
+        ctx[method]=(...args)=>{out[key].push(args);return original(...args)};
+      }
+      return out;
+    }
+    const detections=[
+      {box:[100,174,146,194],label:'트럭',confidence:.49},
+      {box:[126,181,179,203],label:'승용차',confidence:.77,cutin_state:'approach'},
+      {box:[165,183,188,201],label:'승용차',confidence:.43,cutin_state:'confirmed'},
+      {box:[530,49,639,239],label:'버스',confidence:.82},
+      {box:[290,162,340,199],estimated:true},
+      {box:[180,16,240,44],label:'승용차',confidence:.75}
+    ];
+    const canvas=document.createElement('canvas');
+    canvas.width=640;canvas.height=192;
+    const ctx=canvas.getContext('2d'), wide=record(ctx);
+    ctx.translate(0,-48);
+    const marker=[145,123,200,147];
+    const input=JSON.stringify(detections);
+    window.n16PaintWideDetections(ctx,{width:640,detections},48,240,marker);
+    const road=record(document.getElementById('roadOverlay').getContext('2d'));
+    const jpeg=document.createElement('canvas');
+    jpeg.width=384;jpeg.height=240;
+    await window.n16RoadVideo({session:'s',source_frame_id:11,
+      road_video:{frame:11,jpeg:jpeg.toDataURL('image/jpeg').split(',')[1],capture_ns:550000000},
+      road_display:{frame:11,mode:'vehicles',tracked:true,age_ms:0,detections:[
+        {box:[55,86,125,174],confidence:.92,label:'승용차'},
+        {box:[110,88,177,167],confidence:.89,label:'트럭'},
+        {box:[320,3,383,196],confidence:.86,label:'버스'}
+      ]}},0);
+    return {wide,road,unchanged:input===JSON.stringify(detections)};
+  });
+  assert.ok(result.unchanged);
+  assert.deepEqual(result.wide.boxes,[[100,174,46,20],[126,181,53,22],[165,183,23,18],[530,49,109,190],[290,162,50,37]]);
+  assert.deepEqual(result.road.boxes,[[55,86,70,88],[110,88,67,79],[320,3,63,193]]);
+  assert.deepEqual(result.wide.text.map(x=>x[0]).sort(),['트럭 49%','승용차 77%','승용차 43%','버스 82%'].sort());
+  assert.deepEqual(result.road.text.map(x=>x[0]).sort(),['승용차 92%','트럭 89%','버스 86%'].sort());
+  for(const [view,width,top] of [[result.wide,640,48],[result.road,384,0]]){
+    const rects=view.labels.slice();
+    if(top)rects.push([145,123,55,24]);
+    rects.forEach(([x,y,w,h],i)=>{
+      assert.ok(x>=0 && x+w<=width && y>=top && y+h<=240);
+      for(const [a,b,u,v] of rects.slice(0,i))assert.ok(a>=x+w || a+u<=x || b>=y+h || b+v<=y);
+    });
+  }
 });

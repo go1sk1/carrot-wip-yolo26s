@@ -68,9 +68,138 @@
     ctx.strokeRect(x, y, right - x, bottom - y);
     ctx.restore();
   }
+  // Layout lives for one camera paint only. Positions are in full sensor pixels,
+  // including the translated wide crop. Never move or discard a detector box.
+  function paintLabels(ctx, tags, obstacles, width, top, bottom, height, laneMark) {
+    if (!tags.length) return;
+    const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+    const occupied = [];
+    const overlaps = ([l,t,r,b], [x,y,u,v]) => l < u+1 && r+1 > x && t < v+1 && b+1 > y;
+    const free = rect => !occupied.some(other => overlaps(rect, other));
+    // Give current alerts first choice. Keep equal-priority labels in spatial
+    // order so fluctuating confidence cannot reshuffle adjacent cars.
+    tags.sort((a,b) => b.priority-a.priority || a.box[0]-b.box[0]);
+    const placed = [];
+    ctx.save();
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    for (const tag of tags) {
+      const [x,y,r,b] = tag.box;
+      const w = Math.ceil(ctx.measureText(tag.text).width)+8;
+      if (w > width || height > bottom-top) continue;
+      const cx = (x+r)/2;
+      const step = height+3;
+      const candidates = [y-step, y-step*2, b+3, y-step*3, b+step+3, y-step*4, b+step*2+3, y-step*5];
+      let slot;
+      for (const row of candidates) {
+        if (row < top || row+height > bottom) continue;
+        for (const shift of [.5,.8,.2,1,0,1.2,-.2]) {
+          const left = clamp(Math.round(cx-w*shift), 0, width-w);
+          const rect = [left,row,left+w,row+height];
+          if (free(rect) && !obstacles.some(other => overlaps(rect, other))) {
+            slot = rect;
+            break;
+          }
+        }
+        if (slot) break;
+      }
+      // Cars on a diagonal can leave a free gap between the rows above.
+      // Try the actual edges of nearby captions before skipping a label.
+      if (!slot) {
+        const edges = [top+1, bottom-height-1];
+        for (const [,t,,u] of occupied) edges.push(t-height-2, u+2);
+        edges.sort((a,b) => Math.abs(y-a-height)-Math.abs(y-b-height));
+        for (const row of edges) {
+          if (row<top || row+height>bottom || (row < b && row+height > y)) continue;
+          for (const shift of [.5,1,0,1.25,-.25]) {
+            const left=clamp(Math.round(cx-w*shift),0,width-w);
+            const rect=[left,row,left+w,row+height];
+            if (free(rect) && !obstacles.some(other => overlaps(rect,other))) {
+              slot=rect;
+              break;
+            }
+          }
+          if (slot) break;
+        }
+      }
+      // A nearby bus can span the entire crop. Use its inside edge if
+      // necessary. Never mask an existing caption or the virtual lane mark.
+      if (!slot) {
+        const left = clamp(cx-w/2, 0, width-w);
+        const start = clamp(y+3,top,bottom-height);
+        for (let row=start; row+height<=bottom; row+=height+2) {
+          const rect = [left,row,left+w,row+height];
+          if (free(rect) && !obstacles.some(other => other!==tag.box && overlaps(rect,other))) {
+            slot = rect;
+            break;
+          }
+        }
+      }
+      if (!slot) {
+        // At a cropped edge, nested detections may leave no clear background.
+        // Keep the caption near its box, above the first free row of text.
+        const anchor=clamp(y,top,bottom-height);
+        const rows=[anchor];
+        for (let offset=height+2; offset<bottom-top; offset+=height+2) rows.push(anchor-offset,anchor+offset);
+        for (const row of rows) {
+          if (row<top || row+height>bottom) continue;
+          const left=clamp(cx-w/2,0,width-w);
+          const rect=[left,row,left+w,row+height];
+          if (free(rect) && (!laneMark || !overlaps(rect,laneMark))) {
+            slot=rect;
+            break;
+          }
+        }
+      }
+      if (!slot) continue;
+      occupied.push(slot);
+      placed.push({tag,slot});
+      const [l,t,u,v] = slot;
+      if (v < y-4 || t > b+4 || ((v < y || t > b) && (cx < l || cx > u))) {
+        ctx.beginPath();
+        ctx.moveTo(cx, v < y ? y : b);
+        ctx.lineTo(clamp(cx,l+3,u-3), v < y ? v : t);
+        ctx.lineWidth=1;
+        ctx.strokeStyle=tag.fg;
+        ctx.stroke();
+      }
+    }
+    for (const {tag,slot:[l,t,r,b]} of placed) {
+      ctx.fillStyle=tag.bg;
+      ctx.fillRect(l,t,r-l,b-t);
+      ctx.fillStyle=tag.fg;
+      ctx.fillText(tag.text,l+4,(t+b)/2);
+    }
+    ctx.restore();
+  }
+
+  window.n16PaintWideDetections = (ctx, frame, top, bottom, laneMark) => {
+    const {width, detections} = frame;
+    const obstacles = laneMark ? [laneMark] : [], tags = [];
+    ctx.save();
+    ctx.font = 'bold '+Math.max(12, Math.round(width/42))+'px sans-serif';
+    for (const d of detections || []) {
+      if (!Array.isArray(d.box) || d.box.length!==4 || !d.box.every(number)) continue;
+      const [x,y,r,b]=d.box;
+      if (b<=top || y>=bottom || r<=x || b<=y) continue;
+      obstacles.push(d.box);
+      if (window.n16PaintCutinBox(ctx,d,width,tags)) continue;
+      ctx.strokeStyle='#81f6b2';
+      ctx.lineWidth=Math.max(2,width/420);
+      ctx.strokeRect(x,y,r-x,b-y);
+      if (d.label && number(d.confidence)) tags.push({
+        box:d.box, text:d.label+' '+Math.round(d.confidence*100)+'%', priority:0, bg:'#102c24', fg:'#afffd0'
+      });
+    }
+    paintLabels(ctx,tags,obstacles,width,top,bottom,Math.max(18,Math.round(width/29)),laneMark);
+    ctx.restore();
+    return true;
+  };
+
+
   // The preserved page paints ordinary detections. Highlight only the matching
   // vehicle in this overlay, independently of the longer-lived notice above it.
-  window.n16PaintCutinBox = (ctx, detection, width) => {
+  window.n16PaintCutinBox = (ctx, detection, width, tags) => {
     // Short display-only bridge. Never paint a previous alert or confidence.
     if (detection.estimated === true) {
       paintEstimate(ctx, detection.box, width);
@@ -81,16 +210,24 @@
     if (!confirmed && state !== 'approach' && state !== 'entering') return false;
     const [x, y, right, bottom] = detection.box;
     const label = detection.label + ' ' + Math.round(detection.confidence * 100) + '%';
-    const labelWidth = ctx.measureText(label).width + 8;
-    const left = Math.max(0, Math.min(x, width - labelWidth));
-    const baseline = Math.max(25, y - 6);
     ctx.save();
     ctx.strokeStyle = confirmed ? '#ff3535' : '#ffeb3b';
     ctx.lineWidth = Math.max(3, width / 320);
     ctx.strokeRect(x, y, right - x, bottom - y);
-    ctx.fillStyle = confirmed ? '#921b23' : '#372e00';
+    const bg = confirmed ? '#921b23' : '#372e00';
+    const fg = confirmed ? '#ffffff' : '#ffeb3b';
+    if (tags) {
+      tags.push({box:detection.box,text:label,priority:confirmed?2:1,bg,fg});
+      ctx.restore();
+      return true;
+    }
+    // Legacy page, without a frame-level layout pass.
+    const labelWidth = ctx.measureText(label).width + 8;
+    const left = Math.max(0, Math.min(x, width - labelWidth));
+    const baseline = Math.max(25, y - 6);
+    ctx.fillStyle = bg;
     ctx.fillRect(left, baseline - 25, labelWidth, 30);
-    ctx.fillStyle = confirmed ? '#ffffff' : '#ffeb3b';
+    ctx.fillStyle = fg;
     ctx.fillText(label, left + 4, baseline);
     ctx.restore();
     return true;
@@ -103,6 +240,7 @@
           line.length<=33&&line.every(p=>Array.isArray(p)&&p.length===2&&p.every(number))))return;
     const [a,b]=v.lines.map(line=>line[line.length-1]);
     const visible=p=>p[0]>=0&&p[0]<w&&p[1]>=top&&p[1]<h;
+    let labelMark;
     const mark=v.range_m===30&&visible(a)&&visible(b)&&a[0]<b[0];
     const scale=w/384;
     c.save();
@@ -127,10 +265,12 @@
       c.textBaseline='middle';c.textAlign='left';
       if(x+33*scale<w){
         c.fillStyle='rgba(0,26,42,.90)';c.fillRect(x,y-7*scale,33*scale,14*scale);
+        labelMark=[x,y-7*scale,x+33*scale,y+7*scale];
         c.fillStyle='#87f3ff';c.fillText('30 m',x+3*scale,y+.5*scale);
       }
     }
     c.restore();
+    return labelMark;
   };
   window.n16PaintLanes=(ctx,frame,width,height)=>{
     const lanes=frame.native_comparison?.lanes_pixels;
@@ -437,7 +577,12 @@
       lane.path_pixels.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));
       c.stroke();
     }
-    if(lane&&lane.lanes_pixels?.length!==2)window.n16PaintVirtual(c,lane.virtual_lane,384,240);
+    const obstacles=[],tags=[];
+    let laneMark;
+    if(lane&&lane.lanes_pixels?.length!==2){
+      laneMark=window.n16PaintVirtual(c,lane.virtual_lane,384,240);
+      if(laneMark)obstacles.push(laneMark);
+    }
     c.lineWidth=1.8;
     // A fresh detection may first arrive one exposure behind the video.
     // On subsequent images use only the projection for that exact capture.
@@ -478,14 +623,13 @@
         c.clearRect(x,y,right-x,bottom-y);
         c.strokeStyle='#8df9ae';c.strokeRect(x,y,right-x,bottom-y);
       }
+      obstacles.push(d.box);
       if(right-x<44||!d.label)continue;
-      const label=d.label+' '+(d.estimated?'추정':Math.round(d.confidence*100)+'%');
-      c.font='bold 12px sans-serif';
-      const length=c.measureText(label).width+8;
-      const left=Math.max(0,Math.min(x,384-length)), top=Math.max(0,y-18);
-      c.fillStyle='#0d2a20e8';c.fillRect(left,top,length,17);
-      c.fillStyle='#b7ffd5';c.fillText(label,left+4,top+13);
+      const text=d.label+' '+(d.estimated?'추정':Math.round(d.confidence*100)+'%');
+      tags.push({box:d.box,text,priority:d.estimated?-1:0,bg:'#0d2a20e8',fg:'#b7ffd5'});
     }
+    c.font='bold 12px sans-serif';
+    paintLabels(c,tags,obstacles,384,0,240,17,laneMark);
     if(nextExpiry<activeRoad.expires)estimateTimer=setTimeout(paintRoad,Math.ceil(nextExpiry-now));
     c.restore();
     layer.hidden=false;layer.style.opacity='1';
