@@ -28,6 +28,145 @@ def image(index=20, ns=1_000_000_000):
 
 
 class OptionTest(unittest.TestCase):
+  def test_parked_images_reuse_only_unchanged_timestamps_and_copy_each_selection(self):
+    import os
+    from .comma import ParkedImages, screen_cameras
+
+    with tempfile.TemporaryDirectory() as folder:
+      path = Path(folder) / 'capture'
+      now = [20.]
+      loads = []
+
+      class Published:
+        @property
+        def latest(self):
+          loads.append(now[0])
+          try:
+            data = json.loads(self.path.read_bytes())
+            if 0 <= now[0] - data['updated'] < .3:
+              return data['cameras']
+          except (ValueError, OSError):
+            pass
+          return {}
+
+      def post(n):
+        temp = path.with_suffix('.new')
+        temp.write_bytes(dumps({'updated': 19.995, 'cameras': {
+          'wide': dict(image(n), time=19.99, jpeg='wide'),
+          'road': dict(image(n), time=19.99, jpeg='road'),
+        }}))
+        temp.replace(path)
+
+      camera, parked = Published(), ParkedImages()
+      camera.path = path
+      with patch('tools.n16_cutin.comma.time.monotonic', side_effect=lambda: now[0]):
+        post(4)
+        first = parked.read(camera)
+        self.assertEqual(first['wide']['frame'], 4)
+        first['wide']['frame'] = 77
+        first.pop('road')
+        for _ in range(4):
+          now[0] += .005
+          current = parked.read(camera)
+          self.assertEqual(current['wide']['frame'], 4)
+          self.assertEqual(current['wide']['time'], 19.99)
+          self.assertEqual(current['road']['frame'], 4)
+          self.assertNotIn('road', screen_cameras(current, False, False, False))
+          current['wide']['jpeg'] = ''
+          self.assertEqual(parked.read(camera)['wide']['jpeg'], 'wide')
+        self.assertEqual(len(loads), 1)
+        # The writer replaces the whole file even when sizes match.
+        ident = path.stat()
+        post(5)
+        os.utime(path, ns=(ident.st_atime_ns, ident.st_mtime_ns))
+        self.assertEqual(parked.read(camera)['wide']['frame'], 5)
+        self.assertEqual(len(loads), 2)
+        now[0] = 20.071
+        self.assertEqual(parked.read(camera)['wide']['frame'], 5)
+        self.assertEqual(len(loads), 3)
+        now[0] = 20.301
+        self.assertFalse(parked.read(camera))
+        now[0] = 19.8
+        self.assertFalse(parked.read(camera))
+        now[0] = 20.
+        self.assertEqual(parked.read(camera)['wide']['frame'], 5)
+        path.unlink()
+        self.assertEqual(parked.read(camera), {})
+        path.write_bytes(b'not json')
+        self.assertEqual(parked.read(camera), {})
+        post(6)
+        self.assertEqual(parked.read(camera)['wide']['frame'], 6)
+
+  def test_parked_images_missing_capture_time_is_never_reused(self):
+    from .comma import ParkedImages
+    with tempfile.TemporaryDirectory() as folder:
+      path = Path(folder) / 'capture'
+      path.touch()
+      camera = NS(path=path, latest={'wide': image(15)})
+      reader = ParkedImages()
+      self.assertEqual(reader.read(camera), camera.latest)
+      camera.latest = {'wide': image(16)}
+      self.assertEqual(reader.read(camera)['wide']['frame'], 16)
+      camera.latest = {}
+      self.assertEqual(reader.read(camera), {})
+
+  @unittest.skipUnless((Path(__file__).parents[1]/'jetlink/hud_camera.py').is_file(), 'Camera publisher is installed on the comma')
+  def test_parked_reader_cannot_publish_stale_frames_across_driving_switch(self):
+    import sys
+    from . import comma
+
+    with tempfile.TemporaryDirectory() as folder:
+      relay = Relay(b'a'*32, target=Path(folder)/'test')
+      i = [0]
+      reads, calls, published = [], [], []
+
+      class Subscriber(dict):
+        seen = dict.fromkeys(comma.SERVICES, False)
+        valid = alive = updated = {'modelV2': True}
+        logMonoTime = {}
+
+        def update(self, timeout):
+          i[0] += 1
+          self['modelV2'] = NS(frameAge=0, frameDropPerc=0., modelExecutionTime=.038)
+
+      def get_bool(key):
+        return (key == 'IsOnroad' and i[0] in (3, 4)) or (key == 'IsOffroad' and i[0] not in (3, 4))
+
+      def preview(self, camera):
+        reads.append(self)
+        return {'wide': dict(image(7 if i[0] <= 2 else 20), width=384)}
+
+      class Camera:
+        process = NS(poll=lambda: None)
+
+        @property
+        def latest(self):
+          calls.append(i[0])
+          return {'wide': dict(image(10 + i[0]), width=384)}
+
+        def close(self):
+          pass
+
+      def publish(packet, *args):
+        published.append((packet['preview_only'], packet['n16_ready'], packet['cameras']['wide']['frame']))
+
+      modules = {'openpilot.cereal': NS(log=None, messaging=NS(SubMaster=lambda *a, **kw: Subscriber())),
+                 'openpilot.common.params': NS(Params=lambda: NS(get_bool=get_bool))}
+      with (patch.dict(sys.modules, modules), patch('tools.jetlink.hud_camera.CameraPublisher', return_value=Camera()),
+            patch.object(Path, 'read_bytes', return_value=b'112.'),
+            patch.object(comma, 'time', NS(monotonic=lambda: 100.)),
+            patch.object(comma, 'preview_phase', return_value=None),
+            patch.object(comma, 'active_model', return_value=comma.N16),
+            patch.object(comma, 'RadarRelay'), patch.object(comma, 'performance'),
+            patch.object(comma, 'application_value'), patch.object(relay, 'publish', side_effect=publish),
+            patch.object(comma.ParkedImages, 'read', preview), patch('tools.n16_cutin.checkpoint.pinned', return_value=None)):
+        comma.capture_loop(relay, NS(is_set=lambda: i[0] >= 5))
+      self.assertEqual(calls, [3, 4])
+      self.assertEqual(len(reads), 3)
+      self.assertIs(reads[0], reads[1])
+      self.assertIsNot(reads[0], reads[-1])
+      self.assertEqual(published, [(True, False, 7), (False, True, 13), (False, True, 14), (True, False, 20)])
+
   @unittest.skipUnless((Path(__file__).parents[1]/'jetlink/hud_camera.py').is_file(), 'Camera publisher is installed on the comma')
   def test_detail_is_opt_in_and_published_after_both_unmodified_full_views(self):
     import base64

@@ -199,6 +199,21 @@ class ManagementTest(unittest.TestCase):
         with patch.dict(link, active=True):
           self.assertTrue(viewer.noo_status(bridge)['external_active'])
         self.assertNotEqual(calls[0], calls[1])
+        self.assertEqual(observe.NOO_V8_PREVIOUS_HOSTS, ('f144298a2e8ad34f73c627ff20b58c1784e969d9',
+                                                        '7163939a3178100ec4d1f4a42a3c2ac70e212124'))
+        for previous in observe.NOO_V8_PREVIOUS_HOSTS:
+          with self.subTest(previous=previous):
+            self.assertIn(previous, observe.HOSTS[wire.PARALLAX])
+            source.write_text(previous)
+            self.assertIsNone(viewer.noo_status(bridge))
+            ready.write_bytes(dumps(dict(gate, source_commit=previous)))
+            self.assertEqual(viewer.noo_status(bridge), result)
+            with patch.dict(link, fresh=False):
+              self.assertIsNone(viewer.noo_status(bridge))
+            with patch.dict(value, read_only=False):
+              self.assertIsNone(viewer.noo_status(bridge))
+        source.write_text(observe.NOO_V8_HOST)
+        ready.write_bytes(dumps(gate))
         for name, bad in [('protocol', 'old'), ('ok', 1), ('nonce', 'old'), ('mode', 'local'), ('effective', 'n16'),
                           ('selected', 'n16'), ('sha256', N16), ('effective_noo', False), ('local_running', 0),
                           ('read_only', False), ('reboot_requested', True), ('reboot_required', True), ('jetlink', None)]:
@@ -212,9 +227,11 @@ class ManagementTest(unittest.TestCase):
         count = len(calls)
         ready.write_bytes(dumps(dict(gate, boot_id='old')))
         self.assertIsNone(viewer.noo_status(bridge))
-        source.write_text(observe.PARALLAX_HOST)
-        ready.write_bytes(dumps(dict(gate, source_commit=observe.PARALLAX_HOST)))
-        self.assertIsNone(viewer.noo_status(bridge))
+        for other in (observe.PARALLAX_HOST, 'd5ab51ed56c23fd32110091f1d5f816c29a6f1c4',
+                      '723d12a1cb66a0b30d7a9b4e2e349b67799ec967', 'f' * 40):
+          source.write_text(other)
+          ready.write_bytes(dumps(dict(gate, source_commit=other)))
+          self.assertIsNone(viewer.noo_status(bridge))
         source.write_text(observe.NOO_V8_HOST)
         ready.write_bytes(dumps(gate))
         for bad_model in (dumps({'sha256': N16}), b'{}', b'[]', b'bad'):

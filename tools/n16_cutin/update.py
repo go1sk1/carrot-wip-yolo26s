@@ -110,7 +110,7 @@ def car_in_park(root, session, peer_ns):
           and control['longActive'] is False)
 
 
-def auto_position(root=LINKS, clock=time.monotonic, *, confirm=False):
+def auto_position(root=LINKS, clock=time.monotonic, *, confirm=False, wait_preview=False):
   """Return a stable mode and session, or None. Never used to authorize a restore."""
   link = read(root / 'link.json', {})
   if not isinstance(link, dict) or link.get('connected') is not True:
@@ -121,6 +121,12 @@ def auto_position(root=LINKS, clock=time.monotonic, *, confirm=False):
   if not session or not isinstance(session, str) or type(stamp) not in (int, float) or not 0 <= now - stamp < .3:
     return None
   if link.get('parked') is True:
+    # A parked preview also reports ignition off. Keep the services that
+    # deliver it running. A short pause between camera packets is normal.
+    if wait_preview:
+      frames = (link.get('video_at'), link.get('road_at'))
+      if link.get('state') == 'receiving' or any(type(t) in (int, float) and 0 <= now - t < 1. for t in frames):
+        return None
     return 'offroad', session
   app = link.get('application')
   vehicle = app.get('vehicle') if isinstance(app, dict) else None
@@ -250,7 +256,7 @@ def diagnostic_snapshot(root=ROOT, link_root=Path('/run/n16-cutin'), clock=time.
     return value if isinstance(value, str) and re.fullmatch(r'[0-9.]{8,40}', value) else None
 
   phase = job.get('state')
-  if phase not in ('queued', 'running', 'rebooting', 'failed', 'complete'):
+  if phase not in ('queued', 'running', 'rebooting', 'failed', 'complete', 'deferred'):
     phase = None
   if phase in ('queued', 'running', 'rebooting'):
     updated = job.get('updated')
@@ -442,7 +448,7 @@ def auto_ready(root=ROOT):
   current = status(root)
   return (automatic(root) and current['available'] and not current['updating']
           and newer(current.get('native_latest'), current.get('installed'))
-          and not current.get('restore_reservation') and auto_position() is not None and recording_idle())
+          and not current.get('restore_reservation') and auto_position(wait_preview=True) is not None and recording_idle())
 
 
 def automatic_guard(root, expected=None):
@@ -492,6 +498,11 @@ def apply(root=ROOT, download=fetch, restart=True, *, background=False):
       verify_release(directory, value)
       stable_auto(root, position)
       automatic_guard(root, position)
+      # Preview may have started during the stability check. Postpone
+      # only before switching, leaving the verified cache for a retry.
+      if position[0] == 'offroad' and auto_position(wait_preview=True) != position:
+        job_state(root, 'deferred', 'update', source=value['source_commit'], automatic=True)
+        return
     else:
       directory = cache_release(root, value, download)
     switch(root, directory)

@@ -34,8 +34,11 @@ BOOT_READY = Path('/run/carrot-jetlink-boot-ready.json')
 # the paired computers. The v8 and standard releases share the same ONNX.
 PARALLAX_HOST = '8b9029c9e5afc45975b0340d5e7971c9dc63eb45'
 NOO_V8_HOST = '61263f3e465f4a6cf06065744364f1596f0309a6'
-PARALLAX_PREVIOUS_HOSTS = ('d5ab51ed56c23fd32110091f1d5f816c29a6f1c4', 'f144298a2e8ad34f73c627ff20b58c1784e969d9',
-                           '723d12a1cb66a0b30d7a9b4e2e349b67799ec967', '7163939a3178100ec4d1f4a42a3c2ac70e212124')
+# Keep the two previous NOO boots distinct from standard hosts for the
+# read-only viewer. They share the graph but not the driving profile.
+NOO_V8_PREVIOUS_HOSTS = ('f144298a2e8ad34f73c627ff20b58c1784e969d9', '7163939a3178100ec4d1f4a42a3c2ac70e212124')
+PARALLAX_PREVIOUS_HOSTS = ('d5ab51ed56c23fd32110091f1d5f816c29a6f1c4', NOO_V8_PREVIOUS_HOSTS[0],
+                           '723d12a1cb66a0b30d7a9b4e2e349b67799ec967', NOO_V8_PREVIOUS_HOSTS[1])
 # Retain the verified signed boot pairs during a staged update.
 PARALLAX_412_HOSTS = ('0f5b271bddd437b04a57b0afe5ae0ed2d3153be8', 'd9a5ab5f0cf94cc3243a4782dc0491d69d1a5038')
 PARALLAX_410_HOSTS = ('3a1d8764d581b355288674040cacd6f271649017', 'f22b8e540bbe4f75f38fcc9fe1a44729bc3d7a58',

@@ -153,6 +153,58 @@ test('road-only gaps preserve the last lane and eligible label on separate, boun
   assert.deepEqual(errors,[]);
 });
 
+test('a private HTTP viewer sends just its root for same-origin draw samples under no-referrer', async t => {
+  const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL||undefined});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  const base='http://viewer.test:8787', calls=[], other=[], errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/*',async route=>{
+    const request=route.request(), url=new URL(request.url());
+    if(url.origin!==base){
+      other.push(url.origin);
+      return route.abort();
+    }
+    if(request.isNavigationRequest()){
+      return route.fulfill({status:200,contentType:'text/html',headers:{'Referrer-Policy':'no-referrer'},
+        body:'<button id="trackArm"></button><button id="trackStop"></button><input id="trackAutomatic">'+
+          '<div id="roadPane"><canvas id="roadCanvas" hidden></canvas><canvas id="roadOverlay" hidden></canvas></div>'});
+    }
+    if(url.pathname==='/api/n16-cutin/status'){
+      const headers=await request.allHeaders();
+      calls.push(headers);
+      if(headers['x-n16-cadence']){
+        return route.fulfill({status:302,headers:{Location:'http://different.invalid/view'},body:''});
+      }
+      return route.fulfill({status:200,json:{road_stream:true}});
+    }
+    return route.fulfill({status:204,body:''});
+  });
+  await page.goto(base+'/private/path?test=omit#omit');
+  const first=page.waitForResponse(base+'/api/n16-cutin/status');
+  await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
+  await first;
+  assert.equal(calls[0]['x-n16-view'],'pair');
+  assert.equal(calls[0]['x-n16-cadence'],undefined);
+  assert.equal(calls[0].referer,undefined);
+  const refusal=page.waitForEvent('requestfailed',r=>r.url()===base+'/api/n16-cutin/status');
+  await page.evaluate(()=>{
+    const frame={session:'b'.repeat(32),source_frame_id:109,width:640,height:400,detections:[]};
+    n16Wide.image(frame);
+    const result={frame,age:8,arrived:performance.now()};
+    n16Wide.result(result);
+    n16Wide.select(result,()=>{});
+  });
+  await refusal;
+  const sampled=calls.find(h=>h['x-n16-cadence']);
+  assert.ok(sampled);
+  assert.equal(sampled.referer,base+'/');
+  assert.equal(sampled['x-n16-view'],'pair');
+  assert.equal(JSON.parse(sampled['x-n16-cadence'])[3][0],109);
+  assert.deepEqual(other,[]);
+  assert.deepEqual(errors,[]);
+});
+
 test('the page reports distinct video and same-frame recognition clocks only on existing visible status reads', async t => {
   const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL||undefined});
   t.after(()=>browser.close());

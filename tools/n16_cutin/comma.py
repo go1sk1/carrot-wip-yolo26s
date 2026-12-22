@@ -580,6 +580,35 @@ def screen_cameras(frames, dual, display, video):
   return frames
 
 
+class ParkedImages:
+  """Avoid parsing the same two JPEGs on each of the parked 5 ms checks."""
+
+  def __init__(self):
+    self.tag = self.frames = None
+    self.start = 0.
+
+  def read(self, camera):
+    try:
+      path = camera.path
+      st = path.stat()
+    except (AttributeError, OSError):
+      self.tag = self.frames = None
+      return camera.latest
+    tag = (path, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    # The publisher replaces the whole file atomically. Its wide capture
+    # starts before the file's 'updated' time. Recheck the original reader
+    # well before its 300 ms expiry and never advance either timestamp.
+    if tag == self.tag and self.frames and 0 <= time.monotonic() - self.start < .075:
+      return {name: dict(image) for name, image in self.frames.items()}
+    self.tag = self.frames = None
+    frames = camera.latest
+    start = frames.get('wide', {}).get('time')
+    if type(start) in (int, float) and 0 <= time.monotonic() - start < .075:
+      self.tag, self.start = tag, start
+      self.frames = {name: dict(image) for name, image in frames.items()}
+    return frames
+
+
 def capture_loop(relay, stop):
   from openpilot.cereal import log, messaging
   from openpilot.common.params import Params
@@ -597,6 +626,7 @@ def capture_loop(relay, stop):
   cache = {}
   last_frame, last_phase = None, None
   next_checkpoint = 0.
+  previews = None
   try:
     while not stop.is_set():
       start = time.monotonic()
@@ -612,6 +642,8 @@ def capture_loop(relay, stop):
         preview_only = not onroad and params.get_bool('IsOffroad') and 0 < until - start <= 60
       except (OSError, ValueError):
         preview_only = False
+      if not preview_only:
+        previews = None
       attached = relay.key is not None or (relay.inbox is not None and relay.inbox.current() is not None)
       if (onroad or preview_only) and attached:
         if camera is not None and camera.process.poll() is not None:
@@ -672,7 +704,13 @@ def capture_loop(relay, stop):
         # between model completions. Keep the same model-paced publication.
         if ready and onroad and not sm.updated['modelV2']:
           continue
-        frames = screen_cameras(camera.latest, requested, display, video and not stream)
+        if preview_only:
+          if previews is None:
+            previews = ParkedImages()
+          images = previews.read(camera)
+        else:
+          images = camera.latest
+        frames = screen_cameras(images, requested, display, video and not stream)
         if stream and not requested and 'road' in frames:
           frames = {k: v for k, v in frames.items() if k == 'wide'}
         wide = frames.get('wide', {})
@@ -729,6 +767,7 @@ def capture_loop(relay, stop):
             pass
         relay.publish(packet, performance(sm), application_value(sm), detail)
       else:
+        previews = None
         relay.road_source = None
         if camera:
           camera.close()

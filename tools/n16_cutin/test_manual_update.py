@@ -11,6 +11,36 @@ from .wire import dumps
 
 
 class ManualUpdateTest(unittest.TestCase):
+  def test_offroad_camera_defers_only_automatic_activation(self):
+    ready = {'available': True, 'updating': False, 'native_latest': '2026.12.20.10', 'installed': '2026.12.20.09'}
+    link = {'connected': True, 'session': 'usb', 'updated': 9.98, 'parked': True, 'state': 'camera_waiting'}
+    position = update.auto_position
+    with (tempfile.TemporaryDirectory() as directory, patch.object(update, 'automatic', return_value=True),
+          patch.object(update, 'recording_idle', return_value=True), patch.object(update, 'status', return_value=ready),
+          patch.object(update, 'job_state') as job, patch.object(update.subprocess, 'run') as run):
+      root = Path(directory)
+
+      def check(**kwargs):
+        return position(root, lambda: 10., **kwargs)
+
+      def send(**values):
+        (root / 'link.json').write_bytes(dumps(dict(link, **values)))
+
+      with patch.object(update, 'auto_position', side_effect=check):
+        for frame in ({'state': 'receiving'}, {'video_at': 9.001}, {'road_at': 9.96}, {'road_at': 10.}):
+          send(**frame)
+          self.assertEqual(check(confirm=True), ('offroad', 'usb'))
+          self.assertIs(update.parking_state(root, lambda: 10.), True)
+          self.assertFalse(update.launch('auto'))
+        for lost in ({'connected': False}, {'session': ''}, {'updated': 9.6}, {'parked': False}):
+          send(**lost)
+          self.assertFalse(update.launch('auto'))
+        run.assert_not_called()
+        job.assert_not_called()
+        send(video_at=8.5, road_at=9.)
+        self.assertTrue(update.launch('auto'))
+        self.assertEqual(run.call_args.args[0][-1], 'auto')
+
   def test_live_park_needs_fresh_stationary_telemetry_and_the_same_camera_session(self):
     link = dict(connected=True, session='usb', updated=9.98, parked=False, peer_ns=9_900_000_000, roundtrip_ms=3.,
                 application=dict(sampled_ns=9_880_000_000, age_ms=23., applied=False, long_active=False,
@@ -134,6 +164,17 @@ class ManualUpdateTest(unittest.TestCase):
         restart.assert_not_called()
         config.write_bytes(dumps({'enabled': True}))
         stable.side_effect = None
+        # A preview starts after launch but before the release switch.
+        parked.side_effect = lambda **kwargs: None if kwargs.get('wait_preview') else ('offroad', 'usb')
+        update.apply(root, lambda *_: self.fail('re-downloaded during preview'), background=True)
+        self.assertEqual((root/'current').resolve(), previous)
+        self.assertEqual(update.read(root/'update-job.json')['state'], 'deferred')
+        self.assertFalse(update.status(root)['updating'])
+        self.assertTrue(update.automatic(root))
+        self.assertEqual(update.prepared_release(root)['source_commit'], new['source_commit'])
+        restart.assert_not_called()
+        reboot.assert_not_called()
+        parked.side_effect = None
         update.apply(root, lambda *_: self.fail('re-downloaded while offline'), background=True)
         restart.assert_called_once_with(root/'releases'/('b'*12), position=('park','usb'))
         self.assertGreaterEqual(parked.call_count, 3)

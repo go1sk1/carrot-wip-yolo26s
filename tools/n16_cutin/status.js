@@ -1227,8 +1227,13 @@
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 500);
     try {
-      const response = await fetch('/api/n16-cutin/status', {cache:'no-store', signal:controller.signal,
-        headers:viewHeaders()});
+      const headers=viewHeaders();
+      // Private HTTP does not send Sec-Fetch-Site. The page normally
+      // omits Referer. Send only our root to the same viewer when
+      // attaching draw times, never an address path, query or fragment.
+      const local=headers['X-N16-Cadence']&&location.protocol==='http:'?
+        {mode:'same-origin',redirect:'error',referrerPolicy:'same-origin',referrer:location.origin+'/'}:{};
+      const response = await fetch('/api/n16-cutin/status', {cache:'no-store', signal:controller.signal,headers,...local});
       if (!response.ok) throw Error('status');
       const value=await response.json();
       render(value,performance.now()-start);
