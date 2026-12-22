@@ -9,7 +9,7 @@ from common import (BASE, BASE_SETUP, BASE_SHA, BASE_ZST, DOWNLOAD, SSD, TAG,
                     digest, read, require, save)
 
 HERE = Path(__file__).resolve().parent
-VERSION = '2026.12.22.07'
+VERSION = '2026.12.22.09'
 PREFIX = f'YOLO-SSD-{VERSION}/'
 SETUP = f'YOLO-SSD-Setup-{VERSION}.zip'
 IMAGE = f'YOLO-N16-Public-{BASE}.img.zst'
@@ -28,6 +28,11 @@ def checks(files):
 
 def bundle(work):
     delta, report = read(work / 'delta.json'), read(work / 'verified.json')
+    channel = read(work / 'live/channel.json')
+    require(report['preloaded'] and report['first_boot_pending'] and
+            report['version'] == VERSION == channel['version'] and
+            report['source_commit'] == channel['source_commit'] and
+            report['files'] == len(channel['files']), 'Unverified preloaded release')
     base = SSD / BASE / f'YOLO-SSD-Setup-{BASE}.zip'
     require(digest(base) == BASE_SETUP and report['arm64_viewer'] and
             digest(work / 'first-update.bin') == delta['overlay_sha256'], 'Missing verified inputs')
@@ -38,7 +43,11 @@ def bundle(work):
     release = json.loads(files['support/release.json'])
     require(release['compressed_sha256'] == BASE_ZST and release['image_sha256'] == BASE_SHA, 'Base mismatch')
     release.update(delta)
-    release.update(version=VERSION, setup_revision=1, factory_detector=BASE, first_update_required=True,
+    base_comma = release['comma_commit']
+    release.update(version=VERSION, setup_revision=2, factory_detector=VERSION, base_detector=BASE,
+                   jetson_commit=report['source_commit'], comma_commit=report['source_commit'],
+                   detector_source_files=report['files'], viewer_adapter_version=VERSION,
+                   first_update_required=True,
                    first_update_min_version=VERSION, first_update_channel='jetson-updates/updates/n16-cutin/channel.json',
                    first_update_retry_seconds=30, first_update_starts_detector=True,
                    first_update_tested_version=report['version'], first_update_tested_commit=report['source_commit'],
@@ -65,17 +74,19 @@ def bundle(work):
                     'YOLO26s · N16 Nav  |  Jetson SSD 첫 부팅 업데이트판 ' + VERSION +
                     '\n\n젯슨을 처음 켤 때 인터넷이 필요합니다. 온라인 확인과 설치가 끝나야 뷰어와 감지기가 시작됩니다.'
                     '\nPC에 이미지가 이미 있어도 젯슨의 첫 연결은 필요합니다. 첫 설치를 마치면 인터넷 없이도 부팅됩니다.')
-    guide = replace(guide, '지원 시작 커밋은 ' + release['comma_commit'] + '입니다.',
+    guide = replace(guide, '지원 시작 커밋은 ' + base_comma + '입니다.',
                     '콤마는 최신 호환 버전으로 업데이트하세요. 젯슨 최초 설치는 콤마 없이도 가능합니다.')
     guide = replace(guide, f'YOLO-SSD-Setup-{BASE}.zip', SETUP)
     guide = replace(guide, '같은 폴더의 이미지로 바로 진행합니다.',
-                    '같은 폴더의 기본 이미지를 사용합니다.\n  기본 이미지 파일의 날짜는 12월 19일입니다. 01에서 첫 부팅 패치를 자동으로 반영합니다.')
+                    '같은 폴더의 기본 이미지를 사용합니다.\n  01에서 12월 19일 기본 이미지에 감지기와 뷰어 연결 프로그램 ' + VERSION + ' 및 첫 부팅 기능을 적용합니다.')
     guide = replace(guide, '먼저 차량 밖에서 안정적인 전원을 연결합니다.',
                     '먼저 차량 밖에서 설치 때 등록한 핫스팟이나 인터넷이 되는 유선랜과 안정적인 전원을 연결합니다.\n'
-                    '  인터넷에 연결되면 젯슨이 GitHub 최신 호환 감지기와 뷰어 연결 프로그램을 설치합니다.\n'
+                    '  젯슨이 GitHub에서 최신 호환 버전을 확인합니다. 같은 버전이면 SSD의 파일을 검증하고 새 버전이 있으면 설치합니다.\n'
                     '  실패하면 약 30초 후 다시 시도합니다. 전원을 껐다 켜도 완료될 때까지 이어서 시도합니다.\n'
                     '  확인이 끝나기 전에는 뷰어가 열리지 않습니다. 오래 걸리면 인터넷과 핫스팟 설정을 확인하세요.\n'
                     '  완료 후 뷰어가 자동으로 시작됩니다. 첫 설치에 콤마 연결이나 수동 업데이트는 필요 없습니다.')
+    guide = replace(guide, '주행 모델은 N16 Nav로 맞추세요.',
+                    '기본 주행 모델은 N16 Nav입니다. 콤마의 실제 주행 모델은 이 설치기로 변경되지 않습니다.')
     guide = replace(guide, '뷰어의 감지기 ' + BASE, '뷰어 설정 → 업데이트에서 감지기 ' + VERSION + ' 이상')
     guide = replace(guide, '감지기 자동 업데이트는 꺼져 있습니다.', '첫 설치 이후의 정기 자동 업데이트는 기본적으로 꺼져 있습니다.')
     guide = replace(guide, 'public-' + BASE, 'public-' + VERSION)
@@ -111,7 +122,7 @@ def offline(base, dest):
             out.writestr(info.filename, setup.read(info), compress_type=zipfile.ZIP_DEFLATED)
         with base.open('rb') as raw, out.open(PREFIX + IMAGE, 'w', force_zip64=True) as entry:
             h = sha256()
-            while data := raw.read(16 << 20):
+            while data := raw.read(64 << 20):
                 entry.write(data)
                 h.update(data)
             require(h.hexdigest() == BASE_ZST, 'Wrong base image')

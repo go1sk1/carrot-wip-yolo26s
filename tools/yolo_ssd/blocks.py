@@ -8,6 +8,8 @@ from common import BASE_SHA, SIZE, digest, read, require, save
 BLOCK = 65536
 APP_START = 3188736 * 512
 APP_END = 50329600 * 512
+DATA_START = 50331648 * 512
+DATA_END = 83884032 * 512
 
 
 def scan(work, original):
@@ -33,7 +35,8 @@ def scan(work, original):
                     pos = count * 32
                     if checks[pos:pos + 32] != checksum:
                         offset = count * BLOCK
-                        require(APP_START <= offset and offset + BLOCK <= APP_END, 'Change outside APP')
+                        require(APP_START <= offset and offset + BLOCK <= APP_END or
+                                DATA_START <= offset and offset + BLOCK <= DATA_END, 'Change outside APP or DATA')
                         out.write(struct.pack('<Q', offset))
                         out.write(block)
                 count += 1

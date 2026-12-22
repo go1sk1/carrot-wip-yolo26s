@@ -10,7 +10,8 @@ import zipfile
 
 
 class CheckedReader:
-    def __init__(self, src, parts):
+    def __init__(self, src, parts, archive_hash):
+        self.archive_hash = archive_hash
         self.src = src
         self.sha = sha256()
         self.size = 0
@@ -23,6 +24,7 @@ class CheckedReader:
         data = self.src.read(count)
         self.size += len(data)
         self.sha.update(data)
+        self.archive_hash.update(data)
         rest = memoryview(data)
         while rest:
             part = self.parts[self.index]
@@ -62,14 +64,30 @@ def check(setup, extracted, offline):
         impl = runpy.run_path(str(lib / 'prepare.py'))
         assert impl['DISK'] == rel['image_sha256'] and impl['OVERLAY'] == rel['overlay_sha256']
         assert rel['first_update_required'] and not rel['detector_automatic_updates']
+        assert rel['factory_detector'] == rel['version'] == rel['viewer_adapter_version'] == impl['VERSION']
+        assert rel['jetson_commit'] == rel['first_update_tested_commit'] and rel['setup_revision'] == 2
+        assert rel['detector_source_files'] >= 20 and rel['first_update_min_version'] == rel['version']
         parts = json.loads((lib / 'parts.json').read_bytes())
+        # The final entry is an uncompressed ZIP64 member. Hash its exact header, data
+        # and trailer as well as checking the embedded SSD without another 10 GB pass.
+        archive_hash = sha256()
+        assert full.getinfo(image).compress_type == zipfile.ZIP_STORED
         with full.open(image) as src, open(os.devnull, 'wb') as target:
-            checked = CheckedReader(src, parts)
+            offset = full.fp.tell()
+            assert 0 < offset < 64 << 20
+            with offline.open('rb') as raw:
+                archive_hash.update(raw.read(offset))
+            checked = CheckedReader(src, parts, archive_hash)
             with zstd.ZstdFile(checked, 'rb') as stream:
                 impl['reconstruct'](stream, target, impl['changes'](lib / 'first-update.bin'))
             assert checked.index == len(parts) == 19 and checked.size == rel['compressed_bytes'] and not src.read(1)
             assert checked.sha.hexdigest() == rel['compressed_sha256']
-        print('PASS', json.dumps(dict(offline_entries=len(full.namelist()), setup_entries=len(files),
+        with offline.open('rb') as raw:
+            raw.seek(offset + checked.size)
+            assert 0 < offline.stat().st_size - raw.tell() < 1 << 20
+            archive_hash.update(raw.read())
+        print('PASS', json.dumps(dict(offline_sha256=archive_hash.hexdigest(), offline_bytes=offline.stat().st_size,
+              offline_entries=len(full.namelist()), setup_entries=len(files),
               compressed_bytes=checked.size, verified_base_parts=checked.index, image_bytes=rel['image_bytes'],
               image_sha256=rel['image_sha256'], version=rel['version'], first_update_required=True)))
 

@@ -1,4 +1,4 @@
-"""Reconstruct the first-boot SSD from the public base and a hash-pinned APP overlay."""
+"""Reconstruct the first-boot SSD from the public base and a hash-pinned APP/DATA overlay."""
 from hashlib import sha256
 import json
 import os
@@ -39,7 +39,8 @@ def changes(path):
     for pos in range(0, len(data), BLOCK + 8):
         offset, = struct.unpack_from('<Q', data, pos)
         require(offset % BLOCK == 0 and offset > previous and
-                3188736 * 512 <= offset and offset + BLOCK <= 50329600 * 512, '패치 범위 오류')
+                (3188736 * 512 <= offset and offset + BLOCK <= 50329600 * 512 or
+                 50331648 * 512 <= offset and offset + BLOCK <= 83884032 * 512), '패치 범위 오류')
         previous = offset
         yield offset, data[pos + 8:pos + 8 + BLOCK]
 
@@ -75,6 +76,8 @@ def prepare(root, verify_only=False):
     require(release['edition'] == 'public-usb' and release['format'] == 2 and release['control_enabled'] is False
             and release['version'] == VERSION and release['image_file'] == BASE and release['image_bytes'] == SIZE
             and release['compressed_sha256'] == BASE_ZST and release['image_sha256'] == DISK
+            and release['factory_detector'] == VERSION == release['viewer_adapter_version']
+            and release['setup_revision'] == 2 and release['detector_automatic_updates'] is False
             and release['first_update_required'] is True and release['overlay_sha256'] == OVERLAY,
             '다른 배포판이 섞여 있습니다. 새 폴더에 다시 풀어 주세요.')
     source, target, tmp = root / BASE, root / 'prepared.img', root / 'prepared.img.partial'
@@ -92,7 +95,7 @@ def prepare(root, verify_only=False):
     require(not source.is_symlink() and source.stat().st_size == release['compressed_bytes']
             and digest(source) == BASE_ZST, '압축 이미지 검증 실패')
     patches = iter(list(changes(support / 'first-update.bin')))
-    print('2/3 압축 해제 및 첫 부팅 업데이트 기능 적용 중', flush=True)
+    print('2/3 압축 해제 및 감지기·뷰어와 첫 부팅 업데이트 기능 적용 중', flush=True)
     with zstd.open(source, 'rb') as reader, (open(os.devnull, 'wb') if verify_only else tmp.open('xb')) as out:
         reconstruct(reader, out, patches)
         if not verify_only:

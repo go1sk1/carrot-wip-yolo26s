@@ -12,7 +12,9 @@ if __name__ == '__main__':
     root = Path('/run/carrot-data/n16-cutin')
     sys.path.insert(0, '/usr/lib/carrot-jetlink-storage')
     import first_update as first
+    calls = []
     def local(url, limit):
+        calls.append(url)
         if url.startswith(first.CHANNEL + '?'):
             return Path('/tmp/channel.json').read_bytes()
         prefix = first.RAW + commit + '/'
@@ -20,7 +22,13 @@ if __name__ == '__main__':
         return (Path('/tmp/release') / url[len(prefix):]).read_bytes()
 
     assert not (root / first.DONE).exists() and root.parent.is_mount()
+    preloaded = json.loads((root / 'install.json').read_bytes())
+    assert preloaded['component_version'] == first.MIN_VERSION == version
+    assert preloaded['source_commit'] == commit and os.access(root / 'current/manifest.json', os.R_OK)
+    first.verify((root / 'current').resolve(), preloaded)
     assert first.provision(root, local)
+    assert len(calls) == 2 and all(url.startswith(first.CHANNEL + '?') for url in calls)
+    print('ARM64 validated preinstalled files, two channel checks, zero source downloads')
     assert not first.provision(root, None)
     assert (root / 'install.json').readlink() == Path('current/manifest.json')
     assert json.loads((root / first.DONE).read_bytes())['source_commit'] == commit
@@ -58,4 +66,12 @@ if __name__ == '__main__':
             print('ARM64 GET', path, response.status)
 
     asyncio.run(ui_check())
+
+    import unittest
+    from tools.n16_cutin.test_management import ManagementTest
+    cases = ['test_noo_status_requires_current_boot_exact_graph_and_fresh_private_reply',
+             'test_noo_fallback_only_for_plain_read_of_unknown_catalog_entry']
+    result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(ManagementTest(name) for name in cases))
+    assert result.wasSuccessful() and result.testsRun == len(cases) and not result.skipped
+    print('ARM64 passed NOO v8 status and read-only model compatibility tests')
     print('ARM64', version, commit, 'USB waiting, no GPU or vehicle test')

@@ -1,0 +1,68 @@
+{
+  "version": "2026.12.22.09",
+  "source_commit": "7a80b2ecdb1b0e90353a22b25aa13db9af71d363",
+  "files": 50,
+  "preloaded": true,
+  "first_boot_pending": true,
+  "arm64_viewer": true,
+  "model_engine": true,
+  "public_data": true,
+  "filesystem_checks": [
+    1,
+    16,
+    17
+  ],
+  "gpt": true,
+  "physical_boot": false,
+  "vehicle_test": false,
+  "kit_readback": {
+    "offline_sha256": "d107866ae6823d7bc79af28946adc31e24a5cb03af5ff9539c5a2343aa2a7f0a",
+    "offline_bytes": 9948256417,
+    "offline_entries": 54,
+    "setup_entries": 53,
+    "compressed_bytes": 9934928278,
+    "verified_base_parts": 19,
+    "image_bytes": 42949672960,
+    "image_sha256": "128e8a2a4fb862a0cdc9223cff93a594c724b2e6d57d7a58e47e49be2a902a18",
+    "version": "2026.12.22.09",
+    "first_update_required": true
+  },
+  "windows": {
+    "powershell": "5.1.26100.10248",
+    "disk_guards": 15,
+    "parser_files": 5,
+    "physical_write": false,
+    "personal_data": false
+  },
+  "unit_tests": 11,
+  "arm64_noo_v8_status_tests": 2,
+  "overlay_rejection_tests": 7,
+  "github_base_assets_matched": 19,
+  "linux_https_channel_requests": 2,
+  "linux_same_version_source_downloads": 0,
+  "linux_second_run_offline": true,
+  "arm64_offline_fixture": true,
+  "arm64_http_200": [
+    "/",
+    "/api/update",
+    "/n16-cutin/status.css",
+    "/n16-cutin/status.js"
+  ],
+  "systemd_verify": true,
+  "systemd_warnings": [
+    "Legacy NVIDIA syslog output",
+    "Two absolute NVIDIA unit links resolved in image separately"
+  ],
+  "test_limits": [
+    "No hardware boot or physical drive write",
+    "No GPU, USB hardware or driving test",
+    "No systemd boot under QEMU",
+    "NOO v8 status checked with mock USB responses"
+  ],
+  "first_update_source_sha256": {
+    "first_update.py": "be842ef5a49be5f2d2bf5eb5b286566a69f38fc539692e16d9b42565a4753245",
+    "n16-first-update.service": "dac69da7dcb9721c6c2c03c90dac3f9850d0bee3a143d7b70c67e8e87c3d3c9e",
+    "n16-first-update.timer": "9da49006eee1f64e5fda0eb9d963345ebcebc76bb396eab184bcea4954881911",
+    "20-first-update.conf": "c07360e7bed566f012aebaa4fe55edcfa925ae35045e5ccc9b0d3431cf9adc38"
+  }
+}

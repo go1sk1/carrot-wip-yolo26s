@@ -54,6 +54,34 @@ class PublicInstall(unittest.TestCase):
         self.assertEqual(self.install.read_bytes(), self.original)
         self.assertEqual(self.current.resolve().name, '1' * 12)
 
+    def preload(self):
+        dest, _ = update.prepare(self.root, self.info, self.fetch)
+        update.atomic(self.current, link='releases/' + dest.name)
+        update.atomic(self.install, link='current/manifest.json')
+        self.files.clear()
+
+    def test_same_release_uses_only_two_channel_requests(self):
+        self.preload()
+        self.assertTrue(update.provision(self.root, self.fetch))
+        self.assertEqual((self.checks, self.files), (2, []))
+        self.assertFalse(update.provision(self.root, None))
+        self.assertEqual(self.preferences.read_bytes(), b'{"enabled":false}\n')
+
+    def test_newer_than_preinstalled_is_activated(self):
+        self.preload()
+        self.info.update(source_commit='3' * 40, version='2026.12.23.01')
+        self.assertTrue(update.provision(self.root, self.fetch))
+        self.assertEqual(len(self.files), len(self.info['files']))
+        self.assertEqual(self.current.resolve().name, '3' * 12)
+        self.assertEqual(json.loads(self.done.read_bytes())['version'], self.info['version'])
+
+    def test_corrupt_preinstalled_cannot_mark_completed(self):
+        self.preload()
+        (self.current / 'tools/n16_cutin/viewer.py').write_bytes(b'corrupt')
+        with self.assertRaises(ValueError):
+            update.provision(self.root, self.fetch)
+        self.assertFalse(self.done.exists())
+
     def test_no_comma_first_boot_and_second_boot_offline(self):
         self.assertTrue(update.provision(self.root, self.fetch))
         self.assertEqual(self.checks, 2)

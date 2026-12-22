@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 
+import first_update as first
 from common import (BASE, BASE_COMMIT, BASE_SHA, ENGINE, MODEL, SIZE, VIEWER,
                     digest, read, require, save, validate)
 
@@ -41,7 +42,7 @@ def mounts(dev, readonly):
         root = Path(tempfile.mkdtemp(prefix='yolo-ssd-'))
         stack.callback(root.rmdir)
         for part, name in [(1, 'app'), (17, 'data'), (16, 'setup')]:
-            if not readonly and part != 1:
+            if not readonly and part == 16:
                 continue
             path = root / name
             path.mkdir()
@@ -89,8 +90,45 @@ FILES = {
 LINK = 'etc/systemd/system/timers.target.wants/n16-first-update.timer'
 
 
-def install(root):
-    # Add only the updater on APP. Neither SETUP nor DATA is mounted writable.
+def preload(data, channel, bundle):
+    """Replace only the verified factory N16 release in the disposable public disk."""
+    n = data / 'n16-cutin'
+    old = n / 'releases' / BASE_COMMIT[:12]
+    require((n / 'current').resolve(strict=True) == old and
+            digest(n / 'install.json') == first.ORIGINAL and
+            digest(old / 'manifest.json') == first.ORIGINAL, 'Wrong base release')
+    original = read(n / 'install.json')
+    first.verify(old, original)
+    require((n / 'releases').resolve(strict=True) == n / 'releases' and
+            {old} == set((n / 'releases').iterdir()), 'Unexpected release tree')
+
+    def local(url, limit):
+        prefix = first.RAW + channel['source_commit'] + '/'
+        require(url.startswith(prefix) and url[len(prefix):] in channel['files'], 'Unpinned source')
+        member = first.plain(bundle / url[len(prefix):])
+        require(len(member) <= limit, 'Oversized source')
+        return member
+
+    src, manifest = first.prepare(n, channel, local)
+    require(src != old and manifest['component_version'] == first.MIN_VERSION, 'Bad embedded version')
+    first.atomic(n / 'current', link='releases/' + src.name)
+    first.atomic(n / 'install.json', link='current/manifest.json')
+    for path in (n / 'current', n / 'install.json', src, *src.rglob('*')):
+        os.chown(path, 1000, 1000, follow_symlinks=False)
+        if not path.is_symlink():
+            path.chmod(0o700 if path.is_dir() else 0o600)
+    first.verify(src, manifest)
+    require(read(n / 'install.json') == manifest, 'Failed to activate factory release')
+    # Unlink only the known public files, after verifying their replacements.
+    for name in [*original['files'], 'manifest.json']:
+        (old / name).unlink()
+    for folder in (old / 'tools/n16_cutin', old / 'tools', old):
+        folder.rmdir()
+    first.sync_dir(n / 'releases')
+    run('sync', '-f', data)
+
+
+def install(root, channel, bundle):
     app = root / 'app'
     meta = read(app / META)
     require(meta['version'] == BASE and meta['source_commit'] == BASE_COMMIT and meta['edition'] == 'public-usb',
@@ -104,10 +142,14 @@ def install(root):
     link = app / LINK
     require(link.parent.resolve(strict=True) == link.parent, 'Unexpected unit link')
     link.symlink_to('../n16-first-update.timer')
+    preload(root / 'data', channel, bundle)
+    meta.update(version=channel['version'], source_commit=channel['source_commit'],
+                detector_source_files=len(channel['files']), first_update_required=True)
+    save(app / META, meta)
     run('sync', '-f', app)
 
 
-def verify(root):
+def verify(root, channel):
     app, data = root / 'app', root / 'data'
     meta = public(root)
     for name, target in FILES.items():
@@ -115,17 +157,23 @@ def verify(root):
         require(out.resolve() == out and out.stat().st_uid == 0 and out.stat().st_mode & 0o777 == 0o644
                 and digest(out) == digest(Path(__file__).with_name(name)), 'Bad updater payload')
     require((app / LINK).resolve(strict=True) == app / FILES['n16-first-update.timer'], 'Timer not enabled')
-    require(meta['version'] == BASE and meta['source_commit'] == BASE_COMMIT, 'Unexpected original version')
+    require(meta['version'] == channel['version'] == first.MIN_VERSION and
+            meta['source_commit'] == channel['source_commit'] and meta['first_update_required'] is True and
+            meta['detector_source_files'] == len(channel['files']), 'Unexpected factory release')
     require({p.name.lower() for p in (root / 'setup').iterdir()} == {'readme.txt', 'image.json', 'setup.example.json'},
             'Private setup data')
     n = data / 'n16-cutin'
     src = (n / 'current').resolve(strict=True)
-    require({src} == set((n / 'releases').iterdir()) and
-            read(n / 'install.json') == read(src / 'manifest.json') and
-            digest(n / 'install.json') == '17ebba5c7a9380073ded88b4a2d995e61224b5682e38f141ec4090305a8239d1',
-            'Inconsistent original install')
-    for path, expected in read(n / 'install.json')['files'].items():
-        require(digest(src / path) == expected, path)
+    pinned = dict(format=1, release=channel['source_commit'][:12], source_commit=channel['source_commit'],
+                  component_version=channel['version'], engine_sha256=ENGINE, files=channel['files'])
+    require({src} == set((n / 'releases').iterdir()) and (n / 'install.json').readlink() == Path('current/manifest.json')
+            and read(n / 'install.json') == pinned and not (n / first.DONE).exists(), 'Incorrect initial installation')
+    first.verify(src, pinned)
+    for path in (src, *src.rglob('*')):
+        st = path.stat()
+        require(st.st_uid == st.st_gid == 1000 and st.st_mode & 0o777 == (0o700 if path.is_dir() else 0o600),
+                'Incorrect release ownership or permissions')
+    print('Preloaded', channel['version'], len(pinned['files']), 'files, first boot pending', flush=True)
     for path, expected in meta['base_files_unchanged'].items():
         require(digest(app / path) == expected, path)
     require(digest(n / 'models/cutin-384x256.plan') == ENGINE and
@@ -150,14 +198,15 @@ def build(work, qemu, verify_only=False):
         require(receipt['sha256'] == BASE_SHA and receipt['blocks'] == digest(work / 'blocks.bin')
                 and receipt['mtime'] // 1000000000 == int(image.stat().st_mtime), 'Unverified base')
         with attached(image, False) as dev, mounts(dev, False) as root:
-            install(root)
+            public(root)
+            install(root, c, work / 'live/release')
     require('No problems found' in run('sgdisk', '-v', image), 'GPT validation failed')
     with attached(image, True) as dev:
         for n in (1, 17):
             print(run('e2fsck', '-fn', dev + 'p' + str(n)), flush=True)
         print(run('fsck.fat', '-n', dev + 'p16'), flush=True)
         with mounts(dev, True) as root:
-            verify(root)
+            verify(root, c)
             for name in ('nv-l4t-usb-device-mode.service', 'l4t-rootfs-validation-config.service'):
                 link = root / 'app/etc/systemd/system' / name
                 require((root / 'app' / os.readlink(link).lstrip('/')).is_file(), name)
@@ -168,7 +217,7 @@ def build(work, qemu, verify_only=False):
             subprocess.run(['unshare', '-m', '--propagation', 'private', 'bash', str(Path(__file__).with_name('arm.sh')),
                             str(qemu), c['version'], c['source_commit'], str(work / 'live')], cwd=root, check=True, timeout=240)
     save(work / 'verified.json', dict(version=c['version'], source_commit=c['source_commit'],
-         files=len(c['files']), arm64_viewer=True, model_engine=True, public_data=True,
+         files=len(c['files']), preloaded=True, first_boot_pending=True, arm64_viewer=True, model_engine=True, public_data=True,
          filesystem_checks=[1, 16, 17], gpt=True, physical_boot=False, vehicle_test=False))
 
 
