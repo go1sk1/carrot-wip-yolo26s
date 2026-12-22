@@ -14,6 +14,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .display_tracks import DisplayLeads, detail_focus
 from .radar import RadarRelay
 from . import usb_session  # noqa: TID251  Standalone Jetson package.
 from .wire import LOCAL_MODELS, host_model, supported
@@ -82,6 +83,8 @@ class Relay:
     self.dual_capable = False
     self.wide_640 = False
     self.display_until = 0
+    self.detail = None
+    self.detail_stream = False
     self.smooth = False
     self.road_stream = False
     self.road_source = None
@@ -151,7 +154,7 @@ class Relay:
       atomic(self.control_path.with_name('strength'), str(strength).encode())
     self.settings_ack = {'id': setting_id, 'ok': True}
 
-  def publish(self, packet, metrics, application):
+  def publish(self, packet, metrics, application, detail=None):
     with self.lock:
       active = None
       if packet and packet.get('n16_ready') is True and packet.get('preview_only') is not True:
@@ -187,6 +190,7 @@ class Relay:
         if packet and packet.get('road_stream') is True:
           packet = dict(packet, road_floor=self.camera_floor)
       self.snapshot = packet
+      self.detail = detail
       self.metrics, self.application = metrics, application
       if self.hud_path is None:
         return
@@ -260,6 +264,8 @@ class Relay:
       self.smooth = peer and value.get('road_video') is True
       self.road_stream = self.smooth and value.get('road_stream') is True
       if peer and value.get('road_view') is True:
+        if poll:
+          self.detail_stream = value.get('detail_v1') is True
         self.display_until = arrived + 1_500_000_000
       setting = value.get('settings')
       if setting is not None and not isinstance(setting, dict):
@@ -385,11 +391,19 @@ class Relay:
               and max(after, self.camera_floor) < road['capture_ns'] <= now
               and now - road['capture_ns'] < AGE_NS):
             reply['road_frame'] = road
+      # The independent display sample cannot authorize an observation or
+      # displace either image, the radar scan or model telemetry.
+      if (peer and packet and self.detail and value.get('detail_v1') is True and self.road_stream
+          and packet.get('dual_camera') and packet.get('cameras', {}).get('road', {}).get('frame') == self.detail['frame']):
+        reply['detail_v1'] = self.detail
       binary = value.get('binary_v1') is True
       if binary and packet is None and 'road_frame' not in reply:
         # Announce capability while parked without reducing the camera budget.
         reply['binary_v1'] = True
       body = encode_snapshot(reply, binary)
+      if len(body) > MAX_SNAPSHOT and 'detail_v1' in reply:
+        reply.pop('detail_v1')
+        body = encode_snapshot(reply, binary)
       if len(body) > MAX_SNAPSHOT and packet and 'front_radar_v1' in packet:
         packet = packet.copy()
         packet.pop('front_radar_v1')
@@ -564,9 +578,11 @@ def capture_loop(relay, stop):
   params = Params()
   # Optional radar must never join the camera health or scheduling gates.
   radar = RadarRelay()
-  sm = messaging.SubMaster([*SERVICES, 'liveTracks'], poll='modelV2', ignore_avg_freq=['liveCalibration'])
+  display_leads = DisplayLeads()
+  sm = messaging.SubMaster([*SERVICES, 'liveTracks', 'radarState'], poll='modelV2', ignore_avg_freq=['liveCalibration'])
   camera = None
   camera_dual = False
+  detail_mode = False
   wide_640 = False
   cache = {}
   last_frame, last_phase = None, None
@@ -600,6 +616,10 @@ def capture_loop(relay, stop):
           radar.update(sm, params, relay.session)
         else:
           radar.clear()
+        if ready and requested and viewing:
+          display_leads.update(sm)
+        else:
+          display_leads.clear()
         stream = relay.road_stream and (ready or viewing or requested)
         display = viewing
         video = viewing and relay.smooth
@@ -626,10 +646,12 @@ def capture_loop(relay, stop):
           camera = CameraPublisher(only_wide=not requested, dual=requested, switchable=True)
           camera_dual = 'dual' if requested else 'wide'
           wide_640 = False
-        if mode != camera_dual or wide_640 != relay.wide_640:
+        want_detail = bool(requested and stream and display and onroad and ready and relay.detail_stream)
+        if mode != camera_dual or wide_640 != relay.wide_640 or want_detail != detail_mode:
+          detail_mode = want_detail
           wide_640 = relay.wide_640
           if mode.startswith('stream_'):
-            camera.set_stream(dual=requested, viewing=mode == 'stream_live', wide_640=wide_640)
+            camera.set_stream(dual=requested, viewing=mode == 'stream_live', wide_640=wide_640, detail=detail_mode)
           elif mode in ('display', 'smooth'):
             camera.set_display(wide_640=wide_640, smooth=mode == 'smooth')
           else:
@@ -675,9 +697,9 @@ def capture_loop(relay, stop):
           'version': 1,
           'sent': source_clock_ns() * 1e-9,
           'events': {name: value for name, (_, value) in cache.items()},
-          'alive': dict(sm.alive),
-          'valid': dict(sm.valid),
-          'mono': dict(sm.logMonoTime),
+          'alive': {k: v for k, v in sm.alive.items() if k != 'radarState'},
+          'valid': {k: v for k, v in sm.valid.items() if k != 'radarState'},
+          'mono': {k: v for k, v in sm.logMonoTime.items() if k != 'radarState'},
           'cameras': frames,
           'dual_camera': requested,
           'road_view': display,
@@ -689,7 +711,13 @@ def capture_loop(relay, stop):
         }
         if ready and wide and not preview_only:
           packet['front_radar_v1'] = radar.packet(wide.get('capture_ns'))
-        relay.publish(packet, performance(sm), application_value(sm))
+        detail = None
+        if want_detail and 'front_radar_v1' in packet:
+          try:
+            detail = detail_focus(sm, packet['front_radar_v1'], frames, camera, display_leads)
+          except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, ArithmeticError):
+            pass
+        relay.publish(packet, performance(sm), application_value(sm), detail)
       else:
         relay.road_source = None
         if camera:

@@ -29,6 +29,72 @@ def image(index=20, ns=1_000_000_000):
 
 class OptionTest(unittest.TestCase):
   @unittest.skipUnless((Path(__file__).parents[1]/'jetlink/hud_camera.py').is_file(), 'Camera publisher is installed on the comma')
+  def test_detail_is_opt_in_and_published_after_both_unmodified_full_views(self):
+    import base64
+    import sys
+    import numpy as np
+    from tools.jetlink import hud_camera as hud  # noqa: TID251  Match the standalone camera entry point.
+
+    class Done(BaseException):
+      pass
+
+    plane = np.full((1812, 1984), 128, np.uint8)
+    plane[:1208, :1928] = 35
+    frame = NS(width=1928, height=1208, uv_offset=1208*1984, stride=1984, data=plane)
+
+    class Client:
+      def __init__(self, name, stream, conflate):
+        self.frame_id = 0
+
+      def is_connected(self):
+        return True
+
+      def recv(self, timeout_ms):
+        self.frame_id += 1
+        if self.frame_id == 9:
+          raise Done
+        self.timestamp_eof = 1_000_000_000 + self.frame_id*50_000_000
+        plane[:1208, :1928] = 32 if self.frame_id < 6 else 100
+        return frame
+
+    ipc = NS(VisionIpcClient=Client, VisionStreamType=NS(VISION_STREAM_ROAD='road', VISION_STREAM_WIDE_ROAD='wide'))
+    modules = {'msgq.visionipc': ipc,
+               'openpilot.common.display_scheduling': NS(DisplayScheduler=lambda *a, **kw: NS(update=lambda _: None)),
+               'openpilot.common.params': NS(Params=lambda: NS(get_bool=lambda _: True))}
+    publish = hud.publish_detail
+    captures = {}
+    for mode in (b'C', b'D', b'E', b'F'):
+      with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+        camera = object.__new__(hud.CameraPublisher)
+        camera.path = Path(folder)/'frames.json'
+        camera.road_tag = camera.road_cache = None
+        commands = iter([mode] + [b'']*10)
+        presented = []
+
+        def inspect(path, pair, samples, camera=camera, presented=presented):
+          index = pair['wide']['frame']
+          self.assertEqual(pair, json.loads(path.read_bytes())['cameras'])
+          self.assertEqual(camera.latest_road, pair['road'])
+          publish(path, pair, samples)
+          crop = camera.latest_detail(index)
+          name = crop['camera']
+          presented.append((index, name))
+          self.assertEqual(crop['capture_ns'], pair[name]['capture_ns'])
+          self.assertEqual(len(samples[name][1][0]), 384*360)
+          self.assertLessEqual(len(base64.b64decode(crop['jpeg'], validate=True)), 12288)
+          self.assertIsNone(camera.latest_detail(index+1))
+
+        with (patch.dict(sys.modules, modules), patch.object(hud.sys, 'stdin', NS(buffer=NS(read1=lambda _, it=commands: next(it)))),
+              patch.object(hud.os, 'set_blocking'), patch.object(hud.os, 'getppid', return_value=2),
+              patch.object(hud.ctypes, 'CDLL'), patch.object(hud.time, 'sleep'),
+              patch.object(hud, 'publish_detail', side_effect=inspect), self.assertRaises(Done)):
+          hud.CameraPublisher.run(camera.path, switchable=True)
+        self.assertEqual(presented, [(4, 'road'), (8, 'wide')] if mode in (b'E', b'F') else [])
+        captures[mode] = {k: v['jpeg'] for k, v in json.loads(camera.path.read_bytes())['cameras'].items()}
+    self.assertEqual(captures[b'C'], captures[b'E'])
+    self.assertEqual(captures[b'D'], captures[b'F'])
+
+  @unittest.skipUnless((Path(__file__).parents[1]/'jetlink/hud_camera.py').is_file(), 'Camera publisher is installed on the comma')
   def test_capture_without_wide_uses_live_health_and_view_lease(self):
     import sys
     from . import comma

@@ -68,6 +68,37 @@ def preview_nv12(frame, size=(WIDTH, HEIGHT)):
   return small_y.tobytes() + small_uv.tobytes()
 
 
+def detail_pixels(frame, name):
+  """Copy a small native-resolution region before releasing the VisionIPC buffer."""
+  if (frame.width, frame.height) != (1928, 1208) or name not in ('wide', 'road'):
+    return None
+  plane = np.frombuffer(frame.data, np.uint8)
+  left, top = 772, 364 if name == 'road' else 428
+  y = plane[:frame.uv_offset].reshape(-1, frame.stride)
+  uv = plane[frame.uv_offset:frame.uv_offset + 604 * frame.stride].reshape(-1, frame.stride)
+  region = np.empty((360, 384), np.uint8)
+  region[:240] = y[top:top+240, left:left+384]
+  region[240:] = uv[top//2:top//2+120, left:left+384]
+  return region.tobytes(), float(y[:1208:36, :1928:40].mean())
+
+
+def publish_detail(path, pair, samples):
+  """Optional display mailbox. Both full-view JPEGs have already been published."""
+  if not all(name in samples and name in pair and samples[name][0] == pair[name]['capture_ns']
+             for name in ('road', 'wide')):
+    return
+  name = 'road' if samples['road'][1][1] < 48 else 'wide'
+  frame = pair[name]
+  blob = jpeg_preview(samples[name][1][0])
+  if len(blob) > 12288:
+    return
+  detail = {'camera': name, 'frame': frame['frame'], 'capture_ns': frame['capture_ns'],
+            'jpeg': base64.b64encode(blob).decode('ascii')}
+  part = path.with_suffix('.detail-tmp')
+  part.write_text(json.dumps(detail, separators=(',', ':')))
+  os.replace(part, path.with_suffix('.detail'))
+
+
 def nearby_road(wide, road):
   # Screen-only. A late JPEG keeps its own timestamp and sensor frame id.
   return (abs(road['frame'] - wide['frame']) <= 2 and
@@ -120,12 +151,24 @@ class CameraPublisher:
     self.process.stdin.write(bytes([ord('4') + int(wide_640) + 2 * int(smooth)]))
     self.process.stdin.flush()
 
-  def set_stream(self, *, dual, viewing, wide_640):
+  def set_stream(self, *, dual, viewing, wide_640, detail=False):
     # Separate latest-image mailbox. In dual mode the very same JPEG is
     # also offered to the unmodified strict camera pairing window.
-    code = ord('C' if dual else 'A' if viewing else '8')
+    code = ord('E' if dual and detail else 'C' if dual else 'A' if viewing else '8')
     self.process.stdin.write(bytes([code + int(wide_640)]))
     self.process.stdin.flush()
+
+  def latest_detail(self, index):
+    if index % 4:
+      return None
+    try:
+      with self.path.with_suffix('.detail').open('rb') as f:
+        value = json.loads(f.read(17000))
+      if isinstance(value, dict) and value.get('frame') == index:
+        return value
+    except (OSError, ValueError):
+      pass
+    return None
 
   @property
   def latest_road(self):
@@ -164,7 +207,8 @@ class CameraPublisher:
     if switchable:
       os.set_blocking(0, False)
     pair = PreviewPair(independent=switchable) if dual else None
-    display = smooth = stream = False
+    display = smooth = stream = detail = False
+    samples = {}
     scheduler = DisplayScheduler(3 if detector else 7, enabled=True, include_little=detector)
     params = Params()
     clients = {name: VisionIpcClient('camerad', stream, conflate=True) for name, stream in (
@@ -179,9 +223,11 @@ class CameraPublisher:
         command = sys.stdin.buffer.read1(4096)
         if command:
           mode = command[-1:]
-          stream = mode in (b'8', b'9', b'A', b'B', b'C', b'D')
-          dual = mode in (b'1', b'3', b'C', b'D')
-          wide_640 = mode in (b'2', b'3', b'5', b'7', b'9', b'B', b'D')
+          detail = mode in (b'E', b'F')
+          samples.clear()
+          stream = detail or mode in (b'8', b'9', b'A', b'B', b'C', b'D')
+          dual = detail or mode in (b'1', b'3', b'C', b'D')
+          wide_640 = mode in (b'2', b'3', b'5', b'7', b'9', b'B', b'D', b'F')
           smooth = mode in (b'6', b'7', b'A', b'B')
           display = not stream and mode in (b'4', b'5', b'6', b'7')
           pair = PreviewPair(independent=not stream) if dual else None
@@ -217,6 +263,10 @@ class CameraPublisher:
                            'capture_time': client.timestamp_eof / 1e9, 'jpeg': base64.b64encode(jpeg_preview(preview_nv12(frame, size), size)).decode()}
             if detector:
               result[key]['capture_ns'] = int(client.timestamp_eof)
+            if detail and client.frame_id % 4 == 0:
+              pixels = detail_pixels(frame, name)
+              if pixels is not None:
+                samples[name] = (int(client.timestamp_eof), pixels)
         except Exception:
           continue  # Missing previews never affect inference or vehicle state.
       road = result.get('road') if stream else None
@@ -237,6 +287,12 @@ class CameraPublisher:
           os.replace(temporary, path.with_suffix('.road'))
         except OSError:
           pass
+      if detail and samples and result and 'road' in result:
+        try:
+          publish_detail(path, result, samples)
+        except (OSError, ValueError, TypeError, KeyError):
+          pass
+        samples.clear()
       # Poll cheaply between wide frames. An empty poll cannot erase the last
       # capture; its original timestamp and the 300 ms reader bound stay intact.
       time.sleep(max(0, start + (.004 if dual else .01 if detector else .1) - time.monotonic()))
@@ -254,6 +310,8 @@ class CameraPublisher:
     self.path.with_suffix('.tmp').unlink(missing_ok=True)
     self.path.with_suffix('.road').unlink(missing_ok=True)
     self.path.with_suffix('.road-tmp').unlink(missing_ok=True)
+    self.path.with_suffix('.detail').unlink(missing_ok=True)
+    self.path.with_suffix('.detail-tmp').unlink(missing_ok=True)
 
 
 class RemoteRoadCamera:

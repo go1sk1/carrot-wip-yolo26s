@@ -770,3 +770,145 @@ class WideTest(unittest.TestCase):
     output[0, 0] = [160, 124, 480, 324, .9, 2]
     box, = decode(output, transform)
     self.assertEqual((box.x1, box.y1, box.x2, box.y2), (.25, .25, .75, .75))
+
+
+class DetailTest(unittest.TestCase):
+  """The optional CPU crop can change displayed boxes only."""
+
+  @staticmethod
+  def focus(i, **changes):
+    t = 5_000_000_000 + i*50_000_000
+    x = {'session': 'a', 'model': N16, 'track': 16, 'frame': i, 'camera': 'road', 'received': t*1e-9, 'source_age': .05,
+             'road': [t, .5, 484/1208, 20., 12.5], 'wide': [t, .5, .5, 90., 56.], 'scan': t-10_000_000, 'distance': 26., 'speed': -.5}
+    x.update(changes)
+    return x
+
+  def setUp(self):
+    from .display_tracks import LeadDetail
+    from .tracking import Box
+    self.det = Box(.25, .04, .75, .5, .7, 2)
+    self.state = LeadDetail()
+
+  def match(self, i, **changes):
+    return self.state.match(self.focus(i, **changes), [self.det])
+
+  def test_same_pixels_are_one_box_but_adjacent_vehicles_are_ambiguous(self):
+    from .display_tracks import detail_candidate
+    from .tracking import Box
+    f = self.focus(10)
+    same = Box(.25, .04, .75, .5, .55, 7)
+    other = Box(.32, .04, .82, .5, .8, 2)
+    box = detail_candidate(f, [self.det, same])
+    self.assertEqual(box, Box(868/1928, (364+.04*240)/1208, 1060/1928, 484/1208, .7, 2))
+    self.assertIsNone(detail_candidate(f, [self.det, other]))
+    self.assertIsNone(detail_candidate(f, [Box(.004, .04, .75, .5, .7, 2)]))
+    self.assertIsNone(detail_candidate(f, [Box(.25, .04, .75, .5, .2, 2)]))
+    self.assertIsNone(detail_candidate(dict(f, road=[1, .2, .4, 20., 12.5]), [self.det]))
+
+  def test_two_independent_crops_and_matching_radar_are_required(self):
+    self.assertIsNone(self.match(4))
+    self.assertIsNone(self.match(4))
+    self.assertIsNotNone(self.match(8))
+    self.assertIsNone(self.match(16))
+    self.assertIsNone(self.match(20, session='b'))
+    self.assertIsNone(self.match(24, session='b', track=17))
+    self.assertIsNone(self.match(28, session='b', track=17, scan=self.focus(24)['scan']))
+    self.assertIsNone(self.match(32, session='b', track=17, distance=34.))
+    self.assertIsNone(self.state.match(self.focus(36), []))
+    self.assertIsNone(self.match(40))
+    self.assertEqual(self.state.confirmations, 1)
+
+  def test_each_projection_uses_current_measurements_with_fixed_deadlines(self):
+    from .display_tracks import project_detail
+    self.match(4)
+    result = self.match(8)
+
+    def at(i, boxes=(), lag=.02, **changes):
+      f = self.focus(i, **changes)
+      return project_detail(result, f, 'road', 'a', i, f['received'], f['received']+lag, boxes, (384, 240))
+
+    current = at(8)
+    self.assertTrue(current['detail'])
+    self.assertFalse(current['estimated'])
+    self.assertTrue(at(9)['estimated'])
+    self.assertAlmostEqual(at(10)['age_ms'], 100.)
+    self.assertIsNone(at(10, lag=.055))
+    self.assertIsNone(at(11, lag=.012))
+    self.assertIsNone(at(12))
+    self.assertIsNone(at(7))
+    self.assertIsNone(at(9, [current]))
+    self.assertIsNone(at(9, [{'box': [189, 91, 196, 96]}]))
+    for mismatch in ({'session': 'b'}, {'track': 4}, {'model': 'other'}, {'distance': 30.},
+                     {'speed': 4.}, {'scan': result['scan']}):
+      self.assertIsNone(at(9, **mismatch))
+    self.assertNotIn('track_id', current)
+
+  def test_select_only_calibrated_evidence_available_before_exposure(self):
+    from .display_tracks import DisplayLeads, detail_focus
+    from .radar import encode_scan
+
+    class SM(dict):
+      logMonoTime = {}
+      alive = dict.fromkeys(('radarState', 'liveTracks', 'liveCalibration', 'carState'), True)
+      valid = alive.copy()
+
+    lead = NS(status=True, radar=True, radarTrackId=3, dRel=30., yRel=.1, vRel=-1.)
+    errors = NS(to_dict=lambda: {'canError': False})
+    calibration = NS(calStatus='calibrated', rpyCalib=[0.]*3, wideFromDeviceEuler=[0.]*3, height=[1.25])
+    sm = SM(radarState=NS(leadOne=lead, radarErrors=errors), liveCalibration=calibration,
+            carState=NS(canValid=True, yawRate=0., leftBlinker=False, rightBlinker=False))
+    p = NS(trackId=3, dRel=30., yRel=.1, vRel=-1., yvRel=0., measured=True, radarSource='frontRadar')
+    t = 2_000_000_000
+    history = DisplayLeads()
+    sm.logMonoTime.update(radarState=t-40_000_000, liveCalibration=t-300_000_000)
+    history.update(sm)
+    sm['radarState'] = NS(leadOne=NS(status=False))
+    sm['liveCalibration'] = NS(calStatus='calibrated', height=[])
+    sm.logMonoTime.update(radarState=t+10_000_000, liveCalibration=t+20_000_000)
+    history.update(sm)
+    radar = {'state': 'ok', 'scans': [encode_scan(t-5_000_000, NS(points=[p], errors=errors))]}
+    image = {'frame': 40, 'capture_ns': t, 'source_width': 1928, 'source_height': 1208}
+    pair = {'wide': image, 'road': image}
+    crop = {'camera': 'road', 'frame': 40, 'capture_ns': t, 'jpeg': 'YQ=='}
+    camera = NS(latest_detail=lambda i: crop)
+
+    def check():
+      return detail_focus(sm, radar, pair, camera, history)
+
+    q = check()
+    self.assertEqual(q['track'], 3)
+    self.assertIs(q['sample'], crop)
+    crop['capture_ns'] -= 1
+    self.assertNotIn('sample', check())
+    sm['carState'].leftBlinker = True
+    self.assertIsNone(check())
+    sm['carState'].leftBlinker = False
+    sm.valid['radarState'] = False
+    history.update(sm)
+    self.assertIsNone(history.at(t))
+    self.assertIsNone(history.calibration_at(t+1_100_000_000))
+    self.assertIsNone(check())
+    history.clear()
+    self.assertIsNone(history.calibration_at(t))
+
+  def test_cpu_consumer_never_queues_stale_jobs_or_repeats_a_capture(self):
+    from . import viewer
+    f = self.focus(4, jpeg='YQ==')
+    clock = [f['received']+.005]
+    link = {'session': 'a', 'driving_model': N16, 'dual_camera': True, 'connected': True, 'road_stream': True, 'parked': False}
+    worker = viewer.RoadFallback(Mock(return_value=[self.det]), Mock())
+    with tempfile.TemporaryDirectory() as name, patch.object(viewer, 'RUNTIME', Path(name)), \
+         patch.object(viewer.time, 'monotonic', lambda: clock[0]):
+      root = Path(name)
+      for frame in [4, 4, 8, 9, 12]:
+        s = self.focus(frame, jpeg='YQ==')
+        clock[0] = s['received'] + (.09 if frame == 12 else .005)
+        (root/'link.json').write_text(json.dumps(dict(link, updated=clock[0])))
+        (root/'detail-crop.json').write_text(json.dumps(s))
+        viewer.run_detail(worker, self.state, link)
+      self.assertEqual(worker.detect.call_count, 2)
+      self.assertEqual(worker.frames, 0)
+      self.assertEqual(self.state.confirmations, 1)
+      self.assertEqual(json.loads((root/'detail-lead.json').read_bytes())['frame'], 8)
+      self.assertFalse((root/'outbound.json').exists())
+      self.assertFalse((root/'input.packet').exists())

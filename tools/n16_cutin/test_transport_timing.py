@@ -178,6 +178,45 @@ class TestRoadStream(unittest.TestCase):
     self.assertNotIn('display_road', packet)
     self.assertNotIn('road', packet['cameras'])
 
+  def test_native_crop_negotiation_preserves_camera_grants_and_inputs(self):
+    from .transport import HEADER
+
+    def deliver(i, size=8, *, valid=True):
+      cam = self.image(i)
+      stamp = cam['capture_ns']
+      channel = [stamp, .5, .48, 22., 14.]
+      crop = {'frame': i, 'capture_ns': stamp if valid else stamp-1, 'camera': 'road', 'jpeg': 'A'*size}
+      detail = {'frame': i, 'track': 7, 'scan': stamp-10_000_000, 'distance': 29., 'speed': 0., 'road': channel, 'wide': channel, 'sample': crop}
+      self.tx.dual_camera = True
+      self.tx.publish({'sent': self.now*1e-9, 'version': 1, 'n16_ready': True, 'preview_only': False, 'road_view': True,
+                           'cameras': {'wide': cam, 'road': cam}, 'dual_camera': True, 'road_stream': True}, {}, {}, detail)
+      self.rx.exchange()
+      self.now += 50_000_000
+      snapshot = self.replies[-1]['snapshot']
+      self.assertTrue(snapshot['pair_entry'])
+      self.assertEqual(set(snapshot['cameras']), {'wide', 'road'})
+      self.assertNotIn('detail_v1', snapshot)
+      raw = (self.root/'input.packet').read_bytes()[HEADER.size:]
+      self.assertNotIn('detail_v1', json.loads(raw))
+      self.assertNotIn(b'"sample"', raw)
+      return self.replies[-1]
+
+    self.assertNotIn('detail_v1', deliver(4))
+    self.rx.view_check = self.rx.view_until = self.rx.clock()+1.
+    self.assertIn('detail_v1', deliver(8))
+    file = self.root/'detail-crop.json'
+    original = file.read_bytes()
+    self.assertEqual(json.loads(original)['frame'], 8)
+    self.assertEqual(json.loads((self.root/'detail-focus.json').read_bytes())['frame'], 8)
+    self.assertIn('detail_v1', deliver(12, valid=False))
+    self.assertEqual(file.read_bytes(), original)
+    with patch('tools.n16_cutin.comma.MAX_SNAPSHOT', 4900):
+      self.assertNotIn('detail_v1', deliver(16, 9500))
+    self.assertEqual(file.read_bytes(), original)
+    self.assertEqual(self.rx.road_stats['frames'], 4)
+    self.assertEqual(self.rx.received, 4)
+    self.assertFalse((self.root/'measurements').exists())
+
   def test_strict_pair_reuses_one_image_and_budget_protects_primary(self):
     cam = self.image(11)
     self.tx.road_source.latest_road = cam

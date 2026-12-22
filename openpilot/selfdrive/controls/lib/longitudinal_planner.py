@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 import time
 import numpy as np
 
@@ -10,9 +11,10 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
-from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, N
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, N, desired_follow_distance
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan, is_volkswagen_meb
+from openpilot.selfdrive.controls.lib.cutin_response import EarlyCutinLimit, supports_early_cutin
 from openpilot.selfdrive.controls.lib.cutin_predecel import (
   apply_cutin_predecel_accel_limit,
   get_cutin_predecel_accel_limit,
@@ -36,6 +38,7 @@ from openpilot.selfdrive.controls.lib.tesla_traffic_stop import STOP_BUFFER, cre
 from tools.n16_cutin.consumer import Consumer as N16CutinConsumer  # noqa: TID251  Shared standalone cut-in implementation.
 
 
+REPLAY = "REPLAY" in os.environ
 LON_MPC_STEP = 0.2  # first step is 0.2s
 A_CRUISE_MIN = -2.0 #-1.2
 A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
@@ -93,6 +96,7 @@ class LongitudinalPlanner:
     self.v_cruise_kph = 0.0
 
     self.params = Params()
+    self.early_cutin = EarlyCutinLimit() if CP.openpilotLongitudinalControl and supports_early_cutin(CP, self.params) else None
     self._model_course_active = False
     self._model_course = CourseSession.for_vehicle(CP, self.params, cloudlog.event)
     self.coasting = CruiseCoastingPlan()
@@ -269,6 +273,13 @@ class LongitudinalPlanner:
       if not reset_state and not sm['carState'].gasPressed
       else None
     )
+    if getattr(self, 'early_cutin', None) is not None:
+      now = max(sm.logMonoTime['radarState'], sm.logMonoTime['liveTracks'], sm.logMonoTime['carState']) if REPLAY else time.monotonic_ns()
+      gap = 0.
+      if cutin_predecel_limit is not None and carrot.comfort_brake > 0:
+        other_speed = max(0., v_ego + sm['radarState'].leadCutInRisk.vRel)
+        gap = desired_follow_distance(v_ego, other_speed, carrot.comfort_brake, carrot.stop_distance, self.mpc.t_follow)
+      cutin_predecel_limit = self.early_cutin.limit(sm, now, cutin_predecel_limit, not reset_state, gap, self.a_desired)
     # clip limits, cannot init MPC outside of bounds
     accel_limits_turns[0] = min(accel_limits_turns[0], self.a_desired + 0.05)
     accel_limits_turns[1] = apply_cutin_predecel_accel_limit(

@@ -384,6 +384,42 @@ test('wide overlays never jump ahead of JPEG decode and WebView keeps the origin
       clearDetections();await present(21,'b');await recognize(26,0,'b');
       return [ready,evicted,retained,visibleBox()];
     }),[18,null,20,null]);
+    // The video stream can keep moving while results stop. A bridged
+    // observation has its own expiry and must not refresh on repaint.
+    assert.deepEqual(await page.evaluate(async()=>{
+      await present(27,'b');await recognize(27,38,'b');
+      await present(28,'b');
+      return [visibleBox(),overlayRecord.frame.source_frame_id,recognitionUntil-performance.now()];
+    }),[27,27,712]);
+    await page.clock.runFor(51);
+    assert.equal(await page.evaluate(()=>{paintOverlays();return visibleBox()}),27);
+    await page.clock.runFor(2);
+    assert.deepEqual(await page.evaluate(()=>[visibleBox(),overlayRecord.frame.source_frame_id]),[null,27]);
+    assert.deepEqual(await page.evaluate(async()=>{
+      paintOverlays();
+      const expired=visibleBox();
+      await recognize(28,0,'b');const restored=visibleBox();
+      await present(29,'b');const one=visibleBox();
+      await present(30,'b');const two=visibleBox();
+      await present(31,'b');await recognize(29,0,'b');const late=visibleBox();
+      await recognize(30,90,'b');const stale=visibleBox();
+      await recognize(31,0,'b');const paired=visibleBox();
+      return [expired,restored,one,two,late,stale,paired];
+    }),[null,28,28,null,null,null,31]);
+    await page.clock.runFor(91);
+    assert.equal(await page.evaluate(()=>visibleBox()),31);
+    assert.deepEqual(await page.evaluate(async()=>{
+      await present(32,'b');
+      const prior=visibleBox();
+      await recognize(32,0,'b');
+      const exact=visibleBox();
+      const resized={...overlayRecord.frame,index:'scaled',source_frame_id:33,width:320,height:200};
+      await drawRecognition({frame:resized,fresh:true,age_ms:0},generation,performance.now());
+      await present(33,'b');const mismatch=visibleBox();
+      await present(34,'b');const carried=visibleBox();
+      await recognize(34,0,'b');
+      return [prior,exact,mismatch,carried,visibleBox()];
+    }),[null,32,null,null,34]);
     assert.deepEqual(errors,[]);
   });
 
@@ -596,5 +632,71 @@ test('retiring a wide HTTP reader cancels late JPEG, boxes and error responses i
       return [lastFrameKey,recognitionKey,closed,calls,networkConnected];
     });
     assert.deepEqual(checked,['test:3','test:3',1,2,true]);
+    assert.deepEqual(errors,[]);
+  });
+
+test('native detail stays on its own image and expires separately in both views',
+  {skip: !html && 'requires N16_VIEWER_HTML'}, async t => {
+    const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL||undefined});
+    t.after(()=>browser.close());
+    const page=await browser.newPage({viewport:{width:1280,height:480}});
+    const errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.route('**/*',route=>{
+      const url=new URL(route.request().url()).pathname;
+      if(url==='/')return route.fulfill({path:html});
+      if(/^\/n16-cutin\/(status\.(js|css)|vpn\.js)$/.test(url))
+        return route.fulfill({path:path.join(__dirname,'..',path.basename(url))});
+      return route.abort();
+    });
+    await page.addInitScript(()=>{
+      window.fetch=()=>new Promise(()=>{});
+      window.WebSocket=class{close(){} addEventListener(){}};
+    });
+    await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+    await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    await page.goto('http://127.0.0.1:8787/');
+    const paired=await page.evaluate(async()=>{
+      const extra={box:[100,92,140,126],detail:true,estimated:true,age_frames:2,age_ms:100,confidence:.82,label:'car'};
+      const primary={box:[200,92,251,126],confidence:.8,label:'car'};
+      const canvas=document.createElement('canvas');
+      canvas.width=384;canvas.height=240;
+      const jpeg=canvas.toDataURL('image/jpeg').split(',')[1];
+      window.detailFrame=async (i,measured=false)=>{
+        const capture_ns=5e9+i*5e7;
+        const detections=[primary,measured?{...extra,estimated:false,age_frames:0,age_ms:0}:extra];
+        const frame={session:'x',source_frame_id:i,width:384,height:240,detections};
+        const record={frame,arrived:performance.now(),age:5};
+        const repaint=()=>{window.visible=n16Wide.select(record,repaint)?.frame.detections.length;};
+        window.shiftWide=()=>{n16Wide.image({...frame,source_frame_id:i+1});repaint();};
+        n16Wide.image(frame);n16Wide.result(record);repaint();
+        const road_video={frame:i,capture_ns,jpeg};
+        const road_display={frame:i,capture_ns,mode:'vehicles',age_ms:0,tracked:true,detections};
+        await n16RoadVideo({...frame,road_video,road_display},5);
+        window.shiftRoad=async()=>{
+          const road_video={frame:i+1,capture_ns:capture_ns+5e7,jpeg};
+          await n16RoadVideo({...frame,source_frame_id:i+1,road_video,road_context:null},52);
+        };
+      };
+      window.marked=()=>{
+        const layer=$('roadOverlay');
+        const ink=x=>!layer.hidden&&layer.getContext('2d').getImageData(x,86,48,47).data.some((v,i)=>i%4===3&&v);
+        return [window.visible,ink(96),ink(196)];
+      };
+      await detailFrame(4);
+      return marked();
+    });
+    assert.deepEqual(paired,[2,true,true]);
+    await page.clock.runFor(54);
+    assert.deepEqual(await page.evaluate(()=>marked()),[2,true,true]);
+    await page.clock.runFor(2);
+    assert.deepEqual(await page.evaluate(()=>marked()),[1,false,true]);
+    assert.deepEqual(await page.evaluate(async()=>{
+      await detailFrame(8,true);
+      const first=marked();
+      shiftWide();
+      await shiftRoad();
+      return [first,marked()];
+    }),[[2,true,true],[1,false,false]]);
     assert.deepEqual(errors,[]);
   });

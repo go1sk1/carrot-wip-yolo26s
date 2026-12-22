@@ -227,6 +227,27 @@ class Receiver:
     self.video_at = arrival
     self.video_frames += 1
 
+  def detail_mailbox(self, detail, packet, now_ns, arrival, elapsed):
+    if not (isinstance(detail, dict) and packet.get('dual_camera') is True and packet.get('preview_only') is False
+            and packet.get('n16_ready') is True and self.road_stream and supported(self.model)):
+      return
+    cams = packet['cameras']
+    for name in ('road', 'wide'):
+      if (cams[name]['frame'] != detail['frame'] or cams[name]['capture_ns'] != detail[name][0]
+          or not 0 <= detail[name][0] - detail['scan'] < 100_000_000):
+        return
+    age = (now_ns - min(detail['road'][0], detail['wide'][0])) * 1e-9 + elapsed
+    if not 0 <= age < .15:
+      return
+    focus = {k: detail[k] for k in ('frame', 'track', 'scan', 'distance', 'speed', 'road', 'wide')}
+    focus.update(session=self.session, model=self.model, received=arrival, source_age=age)
+    atomic(self.root / 'detail-focus.json', dumps(focus))
+    sample = detail.get('sample')
+    if (isinstance(sample, dict) and sample.get('camera') in ('road', 'wide') and sample.get('frame') == focus['frame']
+        and sample.get('capture_ns') == focus[sample['camera']][0] and isinstance(sample.get('jpeg'), str)
+        and 0 < len(sample['jpeg']) <= 16384):
+      atomic(self.root / 'detail-crop.json', dumps(dict(focus, camera=sample['camera'], jpeg=sample['jpeg'])))
+
   def post(self, body):
     if self.connection is None:
       factory = UsbConnection if self.usb else http.client.HTTPConnection
@@ -332,7 +353,15 @@ class Receiver:
                'wide_640': self.high_resolution(started), 'road_view': started < self.view_until, 'road_video': True,
                'road_stream': True, 'road_after': self.last_road_ns, 'binary_v1': True}
     approach = self.new_approach()
-    body = dumps(dict(request, approach=approach)) if approach else dumps(request)
+    # Negotiate only on a live viewer lease. On a tight budget discard
+    # this request before any notice, binary image or control data.
+    extras = dict(request, approach=approach) if approach else request
+    if want_snapshot and started < self.view_until:
+      body = dumps(dict(extras, detail_v1=True))
+      if len(body) > MAX_RESULT:
+        body = dumps(extras)
+    else:
+      body = dumps(extras)
     if approach and len(body) > MAX_RESULT:
       body = dumps(request)
     if len(body) > MAX_RESULT:
@@ -431,6 +460,11 @@ class Receiver:
                                                     'road_video': {k: road[k] for k in ('frame', 'capture_ns', 'jpeg')}}))
       except OSError:
         self.road_stats['write_failed'] += 1
+    if packet and 'detail_v1' in value:
+      try:
+        self.detail_mailbox(value['detail_v1'], packet, value['now_ns'], arrival, arrival - started)
+      except (OSError, KeyError, IndexError, TypeError, ValueError, ArithmeticError):
+        self.road_stats['detail_unavailable'] += 1
     hardware = value.get('hardware', {})
     sampled = hardware.get('sampled_ns') if isinstance(hardware, dict) else None
     if type(sampled) is int and 0 <= value['now_ns'] - sampled < 7_000_000_000:

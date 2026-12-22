@@ -19,7 +19,9 @@ from types import SimpleNamespace
 
 from .longitudinal import PROFILES
 from .snapshot import WIDE_END_PERCENT, WIDE_TOP_PERCENT, camera_size, wide_result
-from .display_tracks import DisplayTracker, live_notice_review, measured, read_notice_model, recent_road_boxes, road_estimates
+from .display_tracks import (
+  DisplayTracker, LeadDetail, live_notice_review, measured, project_detail, read_notice_model, recent_road_boxes, road_estimates,
+)
 from .viewer_bridge import Bridge, radar_status, settings_editable
 from .wire import CD210, HOLD_REASONS, MODEL_NAMES, atomic, dumps, supported
 
@@ -312,23 +314,67 @@ def wide_silence_markup(markup):
   # Keep the legacy path intact if the preserved preview does not have
   # clock rechecks, the message callback or the expected timer.
   changes = (
+    ('function connect(mode,{frame,receive=()=>{},', """const widePeers=new Map();
+ function connect(mode,{frame,receive=()=>{},"""),
+    ('let recheck=null,probedAt=-Infinity;', """let recheck=null,probedAt=-Infinity;
+  // One open wide connection per mode. A recent frame on the other
+  // connection or a matching road photo can verify camera progress.
+  const paired=mode==='video'||mode==='overlays';
+  let frameId=-1, quietId=null, quickClock=-Infinity, probeSoon=false;
+  function peerAdvanced(session,id,road=false){
+   if(finished||livePackets!==3||!session||liveSession!==session||
+      !Number.isSafeInteger(frameId)||frameId<0||!Number.isSafeInteger(id)||id-frameId<3||
+      busy||pending||recheck||socket.readyState!==1||socket.bufferedAmount||
+      root.document?.hidden||!isCurrent())return;
+   const t=now(), silent=t-lastMessage;
+   if(silent<130||t-quickClock>4000||(road&&(id-frameId<4||silent<180)))return;
+   if(quietAt===null){
+    // Road photos may only initiate a check with both wide sockets open.
+    // If one has already failed over, allow the other check to complete.
+    if(t-lastPing<120||(road&&widePeers.size!==2))return;
+    try{ping();quietAt=t;quietId=id}catch{quickClock=-Infinity}
+   }else if(quietId!==null&&id-quietId>=2&&silent>=250&&t-quietAt>=120){
+    probeSoon=true;finish();
+   }
+  }
+  if(paired)widePeers.set(mode,peerAdvanced);"""),
+    ('finished=true;pending=null;clearInterval(timer);socket.close();if(!stopped&&isCurrent())fallback()',
+     'finished=true;pending=null;clearInterval(timer);if(widePeers.get(mode)===peerAdvanced)widePeers.delete(mode);socket.close();if(!stopped&&isCurrent())fallback(probeSoon)'),
+    ('clock.observe(value.echo,arrived,value.server_ms);', """clock.observe(value.echo,arrived,value.server_ms);
+      quickClock=arrived>=value.echo&&arrived-value.echo<=90?arrived:-Infinity;"""),
     ('lastMessage=now(),lastPing=0;', """lastMessage=now(),lastPing=0;
   let livePackets=0, liveSession=null, quietAt=null;"""),
     ('receive(value,arrived,Boolean(pending));', """if(mode!=='road'&&value.fresh===true&&value.age_ms<240&&!root.document?.hidden){
      if(liveSession!==value.frame.session){liveSession=value.frame.session;livePackets=0}
      livePackets=Math.min(3,livePackets+1);
+     const previous=frameId;
+     frameId=value.frame.source_frame_id;
+     if(paired&&livePackets===3&&frameId>previous&&value.age_ms<140){
+      // A failed ping on the quiet channel must never tear down its active peer.
+      try{widePeers.get(mode==='video'?'overlays':'video')?.(liveSession,frameId)}catch{}
+     }
+    }else if(mode==='road'&&widePeers.size&&!root.document?.hidden&&value.fresh===true&&value.age_ms<140){
+     // If both wide sockets are quiet, a moving road image can still
+     // confirm frame progress. Never count a marks-only update as an image.
+     const f=value.frame, id=f.source_frame_id;
+     if(!f.marks_only&&Number.isSafeInteger(id)&&id===f.road_video?.frame&&
+        (f.jpeg_blob||f.road_video?.jpeg)&&(liveSession!==f.session||id>frameId)){
+      liveSession=f.session;frameId=id;
+      const video=widePeers.get('video'), marks=widePeers.get('overlays');
+      try{video?.(f.session,id,true);marks?.(f.session,id,true)}catch{}
+     }
     }
     receive(value,arrived,Boolean(pending));"""),
     ('const arrived=now();lastMessage=arrived;', """const arrived=now();lastMessage=arrived;
    // A clock reply or idle status also proves liveness. Do not keep
    // sending extra pings while the camera is stopped.
    if(quietAt!==null&&typeof event.data==='string')livePackets=0;
-   quietAt=null;"""),
+   quietId=null;quietAt=null;"""),
     ('if(now()-lastMessage>4000){finish();return}', """const silent=now()-lastMessage;
    if(silent>4000){finish();return}
    // Probe only after a run of fresh pictures or results. A busy decoder,
    // a background tab or a single dropped frame is not a lost connection.
-   if(root.document?.hidden){livePackets=0;quietAt=null}
+   if(root.document?.hidden){livePackets=0;quietAt=null;quietId=null}
    if(livePackets===3&&silent>300&&!busy&&!pending&&!recheck&&socket.readyState===1){
     if(quietAt===null){quietAt=now();ping();return}
     if(silent>=600&&now()-quietAt>=250){finish();return}
@@ -369,14 +415,17 @@ def wide_recovery_markup(markup):
  function resume(mode,{last,recent,fallback,isCurrent,receive,frame}){
   let poller=null,stopped=false,timer,close,delay=500;
   const active=()=>!stopped&&isCurrent();
-  function retry(){
+  function retry(soon){
    if(!active())return;
+   // Allow one early probe on a stall confirmed by another stream. A failed
+   // probe retains the usual backoff and reuses the active HTTP reader.
+   const first=soon===true&&delay===500&&!poller;
    if(!poller){
     const reader=poller={};
     fallback(()=>active()&&reader===poller);
    }
    if(typeof root.WebSocket!=='function')return;
-   timer=setTimeout(open,delay);
+   timer=setTimeout(open,first?80:delay);
    delay=Math.min(8000,delay*2);
   }
   function open(){
@@ -694,6 +743,56 @@ class RoadFallback:
     return self.tracker.road_view(road, identity, turning=turning)
 
 
+def run_detail(worker, detail, link):
+  """One optional job in the existing viewer child, without a queued GPU call."""
+  start = time.monotonic()
+  if start < max(detail.due, worker.due) or not link.get('dual_camera'):
+    return
+  sample = read('detail-crop.json', 19000)
+  cursor = sample.get('session'), sample.get('frame')
+  if not sample or detail.cursor == cursor:
+    return
+  detail.cursor = cursor
+  if not (sample.get('session') == link['session'] and sample.get('model') == link['driving_model']
+          and fresh(sample, .065) and 0 <= sample['source_age'] + start - sample['received'] < .115):
+    return
+  detail.due = start + .18
+  worker.check(link['driving_model'])
+  jpeg = base64.b64decode(sample['jpeg'], validate=True)
+  if not 0 < len(jpeg) <= 12288:
+    return
+  detail.attempts += 1
+  boxes = worker.detect(jpeg)
+  end = time.monotonic()
+  if end - start >= .085 or sample['source_age'] + end - sample['received'] >= .18:
+    detail.last = None
+    detail.due = end + .5
+    return
+  extra = detail.match(sample, boxes)
+  if extra and cpu_link(read('link.json'), link['session']):
+    atomic(RUNTIME / 'detail-lead.json', dumps(extra))
+
+
+def add_detail(detections, video, name, frame, size):
+  """Append only in the viewer, after regular detections and lane processing."""
+  try:
+    if not (RUNTIME / 'detail-lead.json').is_file():
+      return
+    result = read('detail-lead.json', 2048)
+    if not result or result.get('camera') != name or not fresh(result, .16):
+      return
+    focus = read('detail-focus.json', 2048)
+    if not focus or focus[name][0] != frame.get('capture_ns'):
+      return
+    item = project_detail(result, focus, name, video['session'], frame['frame'], video['received'],
+                          time.monotonic(), detections, size)
+    if item:
+      item.update(label=CLASSES[item.pop('kind')], cutin_state=None, track_id=None)
+      detections.append(item)
+  except (OSError, KeyError, IndexError, TypeError, ValueError, ArithmeticError):
+    return
+
+
 def run_road_cpu():
   # Run inside the viewer CPU/memory limits, outside the driving and GPU
   # observer processes. This worker writes only its private display result.
@@ -708,23 +807,34 @@ def run_road_cpu():
   model = RoadCPU()
   model(np.zeros((240, 384, 3), dtype=np.uint8))
   worker = RoadFallback(lambda blob: model(decode_jpeg(blob)), resources)
+  detail = LeadDetail()
   heartbeat = 0.
   while True:
     try:
       now = time.monotonic()
       if now >= heartbeat:
-        atomic(RUNTIME / 'road-cpu-state.json', dumps(dict(updated=now, pid=os.getpid(), frames=worker.frames)))
+        atomic(RUNTIME / 'road-cpu-state.json', dumps({'updated': now, 'pid': os.getpid(), 'frames': worker.frames,
+                                                          'detail_frames': detail.attempts, 'detail_matches': detail.confirmations}))
         heartbeat = now + 1.
       link = read('link.json')
       session = link.get('session')
       if not cpu_link(link, session):
+        detail.last = None
         time.sleep(.04)
         continue
       status = read('status.json')
+      if status.get('state') != 'observing':
+        detail.last = None
       if status.get('state') in worker.HOLDS and time.monotonic() >= worker.due:
         road = worker.process(read('road-video.json', 32768), status, link)
         if road and cpu_link(read('link.json'), session):
           atomic(RUNTIME / 'road-cpu.json', dumps(road))
+      elif status.get('state') == 'observing' and status.get('engine_ready') is True and fresh(status, .18):
+        try:
+          run_detail(worker, detail, link)
+        except (OSError, KeyError, IndexError, TypeError, ValueError, ArithmeticError):
+          detail.last = None
+          detail.due = time.monotonic() + .5
       time.sleep(.008 if status.get('state') in worker.HOLDS else .016)
     except (ValueError, KeyError, TypeError, OSError, ArithmeticError):
       time.sleep(.1)
@@ -773,6 +883,8 @@ def screen_boxes(observer, video):
     result['age_ms'] = max(result['age_ms'], delta * 1e-6)
   if road.get('cpu'):
     result.update(cpu=True, capture_ns=road['capture_ns'])
+  if not lag and not road.get('cpu'):
+    add_detail(result['detections'], video, 'road', image, (384, 240))
   if lag and 'anchors' in road and observer.get('road_turning') is False:
     # Preserve the detector's frame number and the age of its geometry.
     # Only this newer video exposure may use the projected coordinates.
@@ -1193,11 +1305,13 @@ class AdaptedPreview:
       }
       for d in display_detections(current)
     ]
+    add_detail(detections, video, 'wide', frame, size)
     road = current.get('road_view')
     self.road = None
     if (road and road.get('frame') == frame['frame'] and type(frame.get('capture_ns')) is int and
         type(road.get('capture_ns')) is int and abs(road['capture_ns'] - frame['capture_ns']) <= 8_000_000):
       view = dict(road, detections=road_boxes(road), tracked='display' in road)
+      add_detail(view['detections'], video, 'road', road, (384, 240))
       view.pop('display', None)
       self.road = (session, frame['frame'], view)
     if session != self.notice_session:

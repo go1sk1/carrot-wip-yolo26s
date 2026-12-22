@@ -326,3 +326,184 @@ def measured(current):
     else:
       kept.append((box, dict(d, track_id=track_id, cutin_state=alert)))
   return [row for _, row in kept]
+
+
+class DisplayLeads:
+  def __init__(self):
+    self.clear()
+
+  def clear(self):
+    self.samples = []
+    self.calibrations = []
+
+  @staticmethod
+  def _push(sm, name, history, limit):
+    if not (sm.valid.get(name) and sm.alive.get(name)):
+      return []
+    t = sm.logMonoTime[name]
+    if history:
+      if t < history[-1][0]:
+        return []
+      if t == history[-1][0]:
+        return history
+    return (history + [(t, sm[name])])[-limit:]
+
+  def update(self, sm):
+    self.samples = self._push(sm, 'radarState', self.samples, 4)
+    self.calibrations = self._push(sm, 'liveCalibration', self.calibrations, 2)
+
+  def calibration_at(self, stamp):
+    for t, calibration in reversed(self.calibrations):
+      if 0 <= stamp - t < 1_000_000_000:
+        return calibration
+    return None
+
+  def at(self, stamp):
+    for t, state in reversed(self.samples):
+      if 0 <= stamp - t <= 100_000_000:
+        return state
+    return None
+
+
+def detail_focus(sm, radar, frames, camera, leads):
+  """Display-only coordinates for a measured K5 front lead. No planner messages."""
+  from .radar import _CAMERA_OFFSET, _decode
+  from .tracking import _rotation
+  from .wire import paired
+
+  wide, road = frames.get('wide'), frames.get('road')
+  if not paired(wide, road) or radar.get('state') != 'ok':
+    return None
+  if not all(sm.valid[k] and sm.alive[k] for k in ('radarState', 'liveTracks', 'liveCalibration', 'carState')):
+    return None
+  if not all((f.get('source_width'), f.get('source_height')) == (1928, 1208) for f in (wide, road)):
+    return None
+  stamp = min(wide['capture_ns'], road['capture_ns'])
+  state, calib, cs = leads.at(stamp), leads.calibration_at(stamp), sm['carState']
+  if state is None or calib is None or str(sm['liveCalibration'].calStatus) != 'calibrated':
+    return None
+  main = state.leadOne
+  if not (main.status and main.radar and main.radarTrackId >= 0 and not any(state.radarErrors.to_dict().values())
+          and str(calib.calStatus) == 'calibrated' and not (cs.leftBlinker or cs.rightBlinker)
+          and abs(cs.yawRate) < .06 and cs.canValid):
+    return None
+  scan, points = _decode(radar['scans'][-1])
+  if scan > stamp and len(radar['scans']) >= 2:
+    scan, points = _decode(radar['scans'][-2])
+  if not 0 <= stamp - scan < 90_000_000 or main.radarTrackId not in points:
+    return None
+  distance, left, speed, side = points[main.radarTrackId]
+  if not (12. <= distance < 60. and abs(left) < 4. and abs(side) < 2. and abs(main.dRel - distance) <= 2.5
+          and abs(main.yRel - left) <= .8 and abs(main.vRel - speed) <= 2.5):
+    return None
+  height, = calib.height
+  if not (.7 <= height <= 2.5 and all(len(a) == 3 and all(abs(x) < .25 for x in a)
+                                      for a in (calib.rpyCalib, calib.wideFromDeviceEuler))):
+    return None
+  point = _rotation(calib.rpyCalib)(distance + _CAMERA_OFFSET, -left, height)
+  focus = {'frame': wide['frame'], 'track': main.radarTrackId, 'scan': scan, 'distance': distance, 'speed': speed}
+  for name, frame, focal, pos in (('road', road, 2648., point), ('wide', wide, 567., _rotation(calib.wideFromDeviceEuler)(*point))):
+    x, y, z = pos
+    if not x > 1.:
+      return None
+    mx, my = x * 1928 / focal, x * 1208 / focal
+    focus[name] = [frame['capture_ns'], .5 + y / mx, .5 + z / my, mx, my]
+  sample = camera.latest_detail(wide['frame'])
+  if sample and sample.get('camera') in ('road', 'wide'):
+    name = sample['camera']
+    if (sample.get('frame') == wide['frame'] and sample.get('capture_ns') == focus[name][0]
+        and isinstance(sample.get('jpeg'), str) and 0 < len(sample['jpeg']) <= 16384
+        and (name == 'road' or distance >= 25.)):
+      focus['sample'] = sample
+  return focus
+
+
+def detail_candidate(sample, detections):
+  """Back-project native pixels to the full image. Require a plausible lead footprint."""
+  name = sample['camera']
+  _, x, y, mx, my = sample[name]
+  top = 364 if name == 'road' else 428
+  candidates = []
+  for p in detections:
+    if not (.25 <= p.score <= 1. and .01 < p.x1 < p.x2 < .99 and .01 < p.y1 < p.y2 < .99):
+      continue
+    b = Box((772 + p.x1*384)/1928, (top + p.y1*240)/1208, (772 + p.x2*384)/1928, (top + p.y2*240)/1208, p.score, p.cls)
+    w, h = (b.x2-b.x1)*mx, (b.y2-b.y1)*my
+    if 1. <= w <= 3.5 and .65 <= h <= 4.5 and abs((b.y2-y)*my) <= 1. and abs((b.mid-x)*mx) <= w/2+.35:
+      candidates.append(b)
+  if not candidates:
+    return None
+  # Multiple class labels can describe the same pixels. Reject distinct
+  # footprints, including partially overlapping vehicles mid-merge.
+  best = max(candidates, key=lambda b: b.score)
+  return best if all(best.overlap(b) >= DISPLAY_DUPLICATE_IOU for b in candidates) else None
+
+
+def detail_motion(previous, current, name, bound):
+  if any(current.get(k) != previous.get(k) for k in ('session', 'model', 'track')):
+    return False
+  elapsed = current[name][0] - previous[name][0]
+  return (0 < current['scan'] - previous['scan'] <= bound + 60_000_000 and 0 < elapsed <= bound
+          and abs(previous['distance'] + previous['speed'] * elapsed * 1e-9 - current['distance']) < 1.5
+          and abs(previous['speed'] - current['speed']) < 2.5)
+
+
+class LeadDetail:
+  """Low-priority CPU evidence for the viewer. Never feed the vehicle or its trackers."""
+  def __init__(self):
+    self.last = None
+    self.attempts = self.confirmations = 0
+    self.due = 0.
+    self.cursor = None
+
+  def match(self, sample, detections):
+    previous = self.last
+    self.last = None
+    box = detail_candidate(sample, detections)
+    if box is None:
+      return None
+    name = sample['camera']
+    self.last = ({k: v for k, v in sample.items() if k != 'jpeg'}, box)
+    if previous is None:
+      return None
+    prev, other = previous
+    if not (prev['camera'] == name and 1 <= sample['frame'] - prev['frame'] <= 6
+            and detail_motion(prev, sample, name, 320_000_000) and box.overlap(other) >= .5):
+      return None
+    self.confirmations += 1
+    return dict(self.last[0], box=[box.x1, box.y1, box.x2, box.y2], kind=box.cls, confidence=box.score)
+
+
+def project_detail(result, focus, name, session, frame, received, now, detections, size):
+  """Use a current independent radar position for each estimated box. Never reuse an earlier overlay."""
+  if not (result and focus and session and result.get('session') == focus.get('session') == session
+          and result.get('camera') == name and focus.get('frame') == frame and result['track'] == focus['track']
+          and result['model'] == focus['model'] and abs(focus['received'] - received) < .085
+          and 0 <= now - focus['received'] < .1 and 0 <= now - result['received'] < .16):
+    return None
+  delta = frame - result['frame']
+  stamp, x, y, mx, my = focus[name]
+  old, cx, cy, sx, sy = result[name]
+  # The browser charges time since this JPEG was received separately.
+  age = max((stamp-old)*1e-6, (received - result['received'])*1000)
+  if not (0 <= delta <= 3 and 0 <= age < 160 and now - received >= 0. and age + (now - received)*1000 < 160 and (delta == 0) == (stamp == old)
+          and 0 <= now - result['received'] + result['source_age'] < .20):
+    return None
+  if not delta and result['scan'] != focus['scan']:
+    return None
+  if delta and not detail_motion(result, focus, name, MAX_PREDICT_NS):
+    return None
+  a, b, c, d = result['box']
+  left, right = x + (a-cx)*sx/mx, x + (c-cx)*sx/mx
+  top, bottom = y + (b-cy)*sy/my, y + (d-cy)*sy/my
+  if not (.01 < left < right < .99 and .01 < top < bottom < .99):
+    return None
+  w, h = size
+  out = [left*w, top*h, right*w, bottom*h]
+  for other in detections:
+    l, t, r, bottom_y = other['box']
+    overlap = max(0., min(r, out[2]) - max(l, out[0])) * max(0., min(bottom_y, out[3]) - max(t, out[1]))
+    if overlap >= .3 * min((r-l)*(bottom_y-t), (out[2]-out[0])*(out[3]-out[1])):
+      return None
+  return {'box': out, 'confidence': result['confidence'], 'kind': result['kind'], 'detail': True,
+          'estimated': delta > 0, 'age_frames': delta, 'age_ms': age}

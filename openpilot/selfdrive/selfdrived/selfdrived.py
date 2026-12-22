@@ -27,11 +27,7 @@ from openpilot.selfdrive.selfdrived.vehicle_faults import VehicleFaultMonitor
 from openpilot.selfdrive.controls.lib.radar_only_warning import RadarOnlyWarning
 from openpilot.selfdrive.carrot.radar_motion.timing import front_radar_distance_delay_s
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
-from openpilot.selfdrive.controls.lib.cutin_alert import (
-  CutinAlertCandidate,
-  CutinAlertTracker,
-  promoted_cutin_candidates,
-)
+from openpilot.selfdrive.controls.lib.cutin_response import LiveCutinAlerts, supports_early_cutin
 
 from openpilot.system.hardware import HARDWARE
 from openpilot.system.version import get_build_metadata
@@ -145,7 +141,7 @@ class SelfdriveD:
     self.personality = self.read_personality_param()
     self.recalibrating_seen = False
     self.dm_lockout_set = self.params.get_bool("DriverTooDistracted")
-    self.cutin_audio_tracker = CutinAlertTracker()
+    self.cutin_audio_tracker = LiveCutinAlerts(supports_early_cutin(self.CP, self.params))
     self.radar_only_warning = RadarOnlyWarning(front_radar_distance_delay_s(self.CP))
     self.car_state_time_s = 0.0
     self.dm_uncertain_alerted = False
@@ -241,26 +237,9 @@ class SelfdriveD:
     if self.CP.passive:
       return
 
-    cutin_enabled = self.enabled and self.sm.valid['radarState']
-    cutin_candidates = tuple(
-      CutinAlertCandidate(
-        int(lead.radarTrackId),
-        float(lead.dRel),
-        float(lead.yRel),
-        float(lead.vRel),
-      )
-      for lead in self.sm['radarState'].leadsCutIn
-    ) if cutin_enabled else ()
-    lead_two = self.sm['radarState'].leadTwo
-    promoted_lead = CutinAlertCandidate(
-      int(lead_two.radarTrackId),
-      float(lead_two.dRel),
-      float(lead_two.yRel),
-      float(lead_two.vRel),
-    ) if cutin_enabled and lead_two.status else None
-    promoted_cutins = promoted_cutin_candidates(cutin_candidates, promoted_lead)
-    cutin_alert = self.cutin_audio_tracker.update(promoted_cutins, cutin_enabled)
-    if cutin_alert:
+    cutin_now = max(int(self.car_state_time_s * 1e9), self.sm.logMonoTime['radarState'],
+                    self.sm.logMonoTime['liveTracks']) if REPLAY else time.monotonic_ns()
+    if self.cutin_audio_tracker.update(self.sm, cutin_now, self.enabled, CS.leftBlinker or CS.rightBlinker):
       self.events.add(EventName.radarCutin)
 
     if self.radar_only_warning.update_live(

@@ -166,7 +166,21 @@
   // The two sockets can arrive in either order. Keep a short history
   // of marks and at most one decoded exposure. Never block receipt,
   // acknowledgements, alerts or the independent road canvas.
-  let wideImage, wideExpiry, pendingWide;
+  let wideImage, wideExpiry, pendingWide, detailExpiry;
+  function freshDetails(value, repaint, previous){
+    clearTimeout(detailExpiry);
+    const items=value?.frame?.detections;
+    if(!Array.isArray(items)||!items.some(item=>item.detail))return value;
+    const age=value.age+performance.now()-value.arrived;
+    const detections=items.filter(item=>{
+      if(!item.detail)return true;
+      const left=160-item.age_ms-age;
+      if(previous||!(left>0))return false;
+      detailExpiry=setTimeout(repaint,Math.ceil(left));
+      return true;
+    });
+    return {...value,frame:{...value.frame,detections}};
+  }
   const regularWide=dt=>dt>=20&&dt<=70; // 50 ms feed, allow 20 ms late.
   function releaseWide(item,discard=false){
     if(item!==pendingWide)return;
@@ -197,6 +211,7 @@
     },
     clear(){
       clearTimeout(wideExpiry);
+      clearTimeout(detailExpiry);
       wideHistory.length=0;
     },
     result(record){
@@ -220,7 +235,8 @@
       const recovering=wideImage&&(f.session!==wideImage.session||f.source_frame_id!==wideImage.id+1||
         !regularWide(now-wideImage.at));
       wideImage=numbered(f)?{id:f.source_frame_id,session:f.session,width:f.width,height:f.height,at:now,recovering}:null;
-      return leading||Boolean(wideImage&&latest&&latest.session===wideImage.session&&latest.source_frame_id>=wideImage.id);
+      // A newer picture can also invalidate boxes already on the canvas.
+      return leading||Boolean(wideImage&&latest&&latest.session===wideImage.session);
     },
     select(latest,repaint){
       clearTimeout(wideExpiry);
@@ -228,15 +244,19 @@
       if(!wideImage||!numbered(latest.frame))return latest;
       const {session,id,width,height}=wideImage;
       if(latest.frame.session!==session)return null;
-      // Preserve the existing live path when video arrives first.
-      if(latest.frame.source_frame_id<=id)return latest;
-      const match=wideHistory.find(({frame:f})=>f.session===session&&f.source_frame_id===id&&
+      const delta=id-latest.frame.source_frame_id;
+      // Keep the normal exact pair and its original recognition clock.
+      // Bridge only one consecutive picture while waiting for its result.
+      if(delta>1)return null;
+      if(delta>=0&&(latest.frame.width!==width||latest.frame.height!==height))return null;
+      if(delta===0)return freshDetails(latest,repaint,false);
+      const match=delta===1?latest:wideHistory.find(({frame:f})=>f.session===session&&f.source_frame_id===id&&
         f.width===width&&f.height===height);
       if(!match)return null;
-      const left=240-match.age-(performance.now()-match.arrived);
+      const left=(delta===1?90:240)-match.age-(performance.now()-match.arrived);
       if(!(left>0))return null;
       wideExpiry=setTimeout(repaint,Math.ceil(left));
-      return match;
+      return freshDetails(match,repaint,delta===1);
     }
   };
 
@@ -400,6 +420,11 @@
     for(const d of rows||[]){
       const [x,y,right,bottom]=d.box;
       if(!d.box.every(number)||right<=x||bottom<=y)continue;
+      if(d.detail){
+        const until=activeRoad.at+160-d.age_ms;
+        if(roadIndex!==r.frame||!number(d.age_ms)||d.age_ms<0||now>=until)continue;
+        nextExpiry=Math.min(nextExpiry,until);
+      }
       if(d.estimated===true){
         const frames=d.age_frames+(projected?0:roadIndex-r.frame);
         const pending=projected&&d.between===true&&frames===roadIndex-r.frame;
