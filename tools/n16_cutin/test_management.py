@@ -114,7 +114,10 @@ class ManagementTest(unittest.TestCase):
       self.assertIn(manifest['source_commit'], observe.HOSTS[wire.PARALLAX])
       self.assertNotIn(manifest['source_commit'], observe.HOSTS[wire.N16])
     self.assertIn(observe.PARALLAX_OPTIMIZED_HOST, observe.HOSTS[wire.PARALLAX])
-    for previous in ('723d12a1cb66a0b30d7a9b4e2e349b67799ec967', '7163939a3178100ec4d1f4a42a3c2ac70e212124'):
+    self.assertEqual(len(set(observe.PARALLAX_PREVIOUS_HOSTS)), 6)
+    self.assertIn('8b9029c9e5afc45975b0340d5e7971c9dc63eb45', observe.PARALLAX_PREVIOUS_HOSTS)
+    self.assertFalse(set(observe.PARALLAX_PREVIOUS_HOSTS) & {observe.PARALLAX_HOST, observe.NOO_V8_HOST})
+    for previous in observe.PARALLAX_PREVIOUS_HOSTS:
       self.assertIn(previous, observe.HOSTS[wire.PARALLAX])
       self.assertNotIn(previous, observe.HOSTS[wire.N16])
     self.assertTrue(set(observe.PARALLAX_412_HOSTS) <= set(observe.HOSTS[wire.PARALLAX]))
@@ -199,7 +202,8 @@ class ManagementTest(unittest.TestCase):
         with patch.dict(link, active=True):
           self.assertTrue(viewer.noo_status(bridge)['external_active'])
         self.assertNotEqual(calls[0], calls[1])
-        self.assertEqual(observe.NOO_V8_PREVIOUS_HOSTS, ('f144298a2e8ad34f73c627ff20b58c1784e969d9',
+        self.assertEqual(observe.NOO_V8_PREVIOUS_HOSTS, ('61263f3e465f4a6cf06065744364f1596f0309a6',
+                                                        'f144298a2e8ad34f73c627ff20b58c1784e969d9',
                                                         '7163939a3178100ec4d1f4a42a3c2ac70e212124'))
         for previous in observe.NOO_V8_PREVIOUS_HOSTS:
           with self.subTest(previous=previous):
@@ -227,7 +231,8 @@ class ManagementTest(unittest.TestCase):
         count = len(calls)
         ready.write_bytes(dumps(dict(gate, boot_id='old')))
         self.assertIsNone(viewer.noo_status(bridge))
-        for other in (observe.PARALLAX_HOST, 'd5ab51ed56c23fd32110091f1d5f816c29a6f1c4',
+        for other in (observe.PARALLAX_HOST, '8b9029c9e5afc45975b0340d5e7971c9dc63eb45',
+                      'd5ab51ed56c23fd32110091f1d5f816c29a6f1c4',
                       '723d12a1cb66a0b30d7a9b4e2e349b67799ec967', 'f' * 40):
           source.write_text(other)
           ready.write_bytes(dumps(dict(gate, source_commit=other)))
