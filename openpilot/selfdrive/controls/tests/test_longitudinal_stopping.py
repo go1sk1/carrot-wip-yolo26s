@@ -42,7 +42,13 @@ def test_planner_uses_current_mpc_or_model_stop_without_early_override(mode, mpc
   ns.update(sm={}, carrot=SimpleNamespace(), v_ego=.6, v_cruise_kph=36., v_cruise=10., reset_state=False,
             force_slow_decel=False, coasting_turn_blocked=False, cutin_predecel_limit=None)
   state.j_desired_trajectory = [0.]
-  exec(compile(ast.Module(body=update.body[start:], type_ignores=[]), str(path), 'exec'), ns)
+  end = next(i for i, n in enumerate(update.body) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
+             and ast.unparse(n.value.func) == "self.update_coasting")
+  exec(compile(ast.Module(body=update.body[start:end], type_ignores=[]), str(path), 'exec'), ns)
+  assert state.output_should_stop == (mpc_stop if mode == 'acc' else mpc_stop or model_stop)
+
+  # Exercise the hybrid hooks separately after checking the unmodified stop decision.
+  exec(compile(ast.Module(body=update.body[end:], type_ignores=[]), str(path), 'exec'), ns)
   state.update_coasting.assert_called_once_with(ns['sm'], ns['carrot'], 36., 10., False, False, False, None)
   state.apply_signal_stop_prepare.assert_called_once_with(ns['sm'], ns['carrot'], False)
   state.apply_signal_start_guard.assert_called_once_with(ns['carrot'], .6)
@@ -61,13 +67,14 @@ def test_controlsd_publishes_new_longitudinal_state_in_same_cycle():
   end = next(i for i in range(start, len(method.body)) if isinstance(method.body[i], ast.Assign)
              and any(ast.unparse(t) == 'actuators.accel' for t in method.body[i].targets))
   control = SimpleNamespace(long_control_state='pid')
-  def update(*args):
+  def update(*args, entry_accel):
+    assert entry_accel is None
     control.long_control_state = 'stopping'
     return -.5, -.5, 0.
   control.update = update
   actuators = SimpleNamespace(longControlState='pid')
   ns = {'self': SimpleNamespace(LoC=control, sm={'radarState': None}), 'CC': SimpleNamespace(longActive=True),
-        'parallax': None, 'decel_only': decel_only,
+        'parallax': None, 'decel_only': decel_only, 'entry': None,
         'CS': None, 'long_plan': None, 'pid_accel_limits': None, 't_since_plan': 0., 'actuators': actuators}
   exec(compile(ast.Module(body=method.body[start:end+1], type_ignores=[]), str(path), 'exec'), ns)
   assert actuators.parallaxActive is False
