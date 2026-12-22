@@ -43,6 +43,102 @@ class TestRoadStream(unittest.TestCase):
     self.tx.publish(dict(sent=self.now * 1e-9, version=1, n16_ready=True, preview_only=False, cameras=cameras,
                          dual_camera=dual, road_stream=True, road_view=False), {}, {})
 
+  def expect_late(self, *, parked=True, active_view=True, detailed=False):
+    self.tx.parked = lambda: parked
+    self.rx.clock = lambda: self.now * 1e-9
+    self.rx.view_check = self.rx.clock() + 10
+    self.rx.view_until = self.rx.view_check if active_view else 0
+    self.tx.dual_camera = True
+    self.tx.publish({'sent': self.now * 1e-9, 'n16_ready': not parked, 'preview_only': parked, 'cameras': {'wide': self.image(41), 'road': self.image(41)},
+                         'mono': {'modelV2': self.now}, 'dual_camera': True, 'road_stream': True, 'road_view': active_view}, {}, {})
+    self.rx.step()
+    self.now += 50_000_000
+    wide = self.image(42)
+    self.tx.publish({'sent': self.now * 1e-9, 'n16_ready': not parked, 'preview_only': parked, 'cameras': {'wide': wide},
+                         'mono': {'modelV2': self.now}, 'dual_camera': True, 'road_stream': True, 'road_view': active_view, 'road_omitted': detailed}, {}, {})
+    self.rx.step()
+    self.tx.road_source.latest_road = dict(wide)
+    self.now += 12_000_000
+    result = {'session': self.rx.session, 'source_ns': wide['capture_ns'], 'frame': 42, 'camera': 'wide', 'available': False, 'preview_only': parked}
+    atomic(self.root / 'outbound.json', dumps(result))
+    return result
+
+  def test_late_ack_never_republishes_wide_or_moves_the_camera_deadline(self):
+    self.expect_late()
+    deadline = self.rx.next_poll
+    self.assertEqual(len(self.replies), 2)
+    original = [(name, (self.root / name).read_bytes()) for name in ('input.packet', 'video.json')]
+    self.rx.step()
+    self.assertEqual(len(self.replies), 3)
+    reply = self.replies[-1]
+    self.assertIsNone(reply['snapshot'])
+    self.assertFalse(reply['camera_polled'])
+    self.assertEqual(reply['road_frame']['frame'], 42)
+    self.assertEqual(self.rx.next_poll, deadline)
+    self.assertEqual(json.loads((self.root / 'road-video.json').read_bytes())['road_video']['frame'], 42)
+    self.assertEqual(self.rx.video_frames, 2)
+    self.assertFalse(self.tx.receipt.pairs)
+    for name, data in original:
+      self.assertEqual(data, (self.root / name).read_bytes())
+    self.now += 3_000_000
+    self.rx.step()
+    self.assertEqual(len(self.replies), 3)
+    self.now += 20_000_000
+    self.rx.step()
+    self.assertTrue(self.replies[-1]['camera_polled'])
+    self.assertNotIn('road_frame', self.replies[-1])
+
+  def test_late_ack_viewer_only_even_with_live_model(self):
+    self.expect_late(parked=False)
+    issued = dict(self.tx.receipt.issued)
+    pairs = dict(self.tx.receipt.pairs)
+    self.rx.step()
+    self.assertEqual(self.replies[-1]['road_frame']['frame'], 42)
+    self.assertIsNone(self.replies[-1]['snapshot'])
+    self.assertEqual(issued, self.tx.receipt.issued)
+    self.assertEqual(pairs, self.tx.receipt.pairs)
+    self.assertNotIn(self.tx.road_source.latest_road['capture_ns'], pairs)
+
+  def test_late_ack_no_viewer(self):
+    self.expect_late(active_view=False)
+    self.rx.step()
+    self.assertNotIn('road_frame', self.replies[-1])
+
+  def test_late_ack_size_hold(self):
+    self.expect_late(detailed=True)
+    self.rx.step()
+    self.assertNotIn('road_frame', self.replies[-1])
+
+  def test_late_ack_wrong_frame(self):
+    self.expect_late()
+    self.tx.road_source.latest_road['frame'] += 1
+    self.rx.step()
+    self.assertNotIn('road_frame', self.replies[-1])
+
+  def test_late_ack_wrong_exposure(self):
+    self.expect_late()
+    self.tx.road_source.latest_road['capture_ns'] += 8_000_001
+    self.rx.step()
+    self.assertNotIn('road_frame', self.replies[-1])
+
+  def test_late_ack_dropped_at_deadline(self):
+    self.expect_late()
+    self.now += 13_000_000
+    self.rx.step()
+    self.assertNotIn('road_frame', self.replies[-1])
+
+  def test_late_ack_changed_snapshot(self):
+    self.expect_late()
+    self.tx.snapshot_seq += 1
+    self.rx.step()
+    self.assertNotIn('road_frame', self.replies[-1])
+
+  def test_late_ack_wrong_result(self):
+    result = self.expect_late()
+    atomic(self.root / 'outbound.json', dumps(dict(result, source_ns=result['source_ns'] - 1)))
+    self.rx.step()
+    self.assertNotIn('road_frame', self.replies[-1])
+
   def test_wide_stats_distinguish_capture_and_delivery_gaps_and_reset(self):
     packet = {'cameras': {'wide': self.image(1)}}
     self.rx.publish_video(packet, self.now, 2.)
@@ -284,6 +380,99 @@ class TestRoadStream(unittest.TestCase):
       self.rx.exchange()
     self.assertFalse((self.root/'road-video.json').exists())
     self.assertEqual(self.rx.road_stats['frames'], 0)
+
+
+class TestLatePreview(unittest.TestCase):
+  def setUp(self):
+    from concurrent.futures import Future
+    from . import observe
+    tmp = tempfile.TemporaryDirectory()
+    self.addCleanup(tmp.cleanup)
+    self.root = Path(tmp.name)
+    self.now = 2.010
+    self.frame = {'frame': 20, 'capture_ns': 1_960_000_000}
+    self.session = 'c' * 32
+    self.link = {'session': self.session, 'state': 'receiving', 'parked': True, 'connected': True, 'road_stream': True, 'updated': 2.008, 'dual_camera': True}
+    self.video = {'received': 2.008, 'source_age': .048, 'session': self.session, 'road_video': dict(self.frame, jpeg='AA==')}
+    self.body = {'state': 'preview_observing', 'updated': 2.007, 'current': {'frame': 20, 'source_ns': 1_960_000_000, 'preview_only': True}}
+    self.status = SimpleNamespace(info={'control_output': False}, written=2.007, counts={'road_late_preview': 0}, last='preview_observing')
+    self.input = self.root / 'input.packet'
+    self.input.write_bytes(b'unchanged')
+    self.tag = self.input.stat().st_mtime_ns
+    self.probe = observe.LatePreview(self.frame, self.session, 2.)
+    self.display = observe.RoadDisplay(clock=lambda: self.now)
+    self.job = Future()
+    self.dual = SimpleNamespace(pool=True, peer=True, fault=False, submit_display=lambda *a: self.job)
+    swap = patch.object(observe, 'STATUS', self.root / 'status.json')
+    swap.start()
+    self.addCleanup(swap.stop)
+
+  def tick(self):
+    for k, item in (('status', self.body), ('link', self.link), ('road-video', self.video)):
+      atomic(self.root / (k + '.json'), dumps(item))
+    return self.probe.tick(self.display, self.dual, self.status, self.input, self.tag)
+
+  def test_only_exact_parked_result_and_no_retimestamp(self):
+    from . import viewer
+    self.assertIs(self.tick(), self.probe)
+    self.assertIs(self.tick(), self.probe)
+    self.now += .006
+    self.job.set_result([])
+    self.assertIsNone(self.tick())
+    body = json.loads((self.root / 'status.json').read_bytes())
+    r = body.pop('road_display')
+    self.assertEqual(body, self.body)
+    self.assertTrue(r['independent'] and r['late_preview'])
+    self.assertEqual(r['received'], self.video['received'])
+    self.assertEqual(self.input.read_bytes(), b'unchanged')
+    self.assertFalse((self.root / 'outbound.json').exists())
+    with patch.object(viewer, 'RUNTIME', self.root), patch.object(time, 'monotonic', return_value=self.now):
+      body['road_display'] = r
+      self.assertEqual(viewer.screen_boxes(body, self.video)['frame'], 20)
+      self.video['road_video'].update(frame=21, capture_ns=2_010_000_000)
+      self.assertIsNone(viewer.screen_boxes(body, self.video))
+
+  def test_already_shown_pair_is_not_scheduled_again(self):
+    road = dict(self.frame, jpeg='AA==', width=384, height=240)
+    packet = {'display_road': road, 'cutin_link': {'session': self.session}, 'road_stream': True, 'road_view': True,
+                  'preview_only': True, 'n16_ready': False, 'sent': 2.}
+    shown = dict(self.frame, session=self.session)
+    self.assertIsNone(self.display.preview(packet, 2., self.dual, None, shown))
+    self.assertFalse(self.display.starts)
+    shown['session'] = 'd' * 32
+    self.assertIsNotNone(self.display.preview(packet, 2., self.dual, None, shown))
+    self.assertEqual(len(self.display.starts), 1)
+
+  def test_late_or_unavailable_rejected(self):
+    for k, value in (('session', 'z' * 32), ('state', 'connecting'), ('parked', False), ('connected', False),
+                     ('driving_model', 'running'), ('dual_camera', False), ('updated', 1.3), ('road_stream', False)):
+      with patch.dict(self.link, {k: value}):
+        self.assertIsNone(self.tick())
+    for k, value in (('capture_ns', 1_969_000_000), ('frame', 21), ('jpeg', 'bad-')):
+      with patch.dict(self.video['road_video'], {k: value}):
+        self.assertIsNone(self.tick())
+    self.assertIsNone(self.probe.work)
+    self.now = 2.019
+    self.assertIsNone(self.tick())
+    self.assertIsNone(self.probe.work)
+
+  def test_new_packet_or_starting_engine_discards_completed_work(self):
+    self.assertIs(self.tick(), self.probe)
+    self.job.set_result([])
+    self.link['parked'] = False
+    self.assertIsNone(self.tick())
+    self.link['parked'] = True
+    self.tag -= 1
+    self.assertIsNone(self.tick())
+    self.assertEqual(json.loads((self.root / 'status.json').read_bytes()), self.body)
+    self.assertFalse(self.status.counts['road_late_preview'])
+
+  def test_expired_work_is_discarded(self):
+    self.assertIs(self.tick(), self.probe)
+    self.now = 2.035
+    self.job.set_result([])
+    self.assertIsNone(self.tick())
+    self.assertFalse(self.status.counts['road_late_preview'])
 
 
 class TestCameraPollTiming(unittest.TestCase):

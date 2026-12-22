@@ -381,7 +381,17 @@ class Relay:
       # Independent cursor on the existing authenticated poll. Never issue a
       # measurement receipt for this field or wake the observer for video.
       source = self.road_source
-      if self.road_stream and poll and source is not None:
+      late = None
+      if (peer and not poll and value.get('late_road_v1') is True and value.get('road_view') is True
+          and value.get('settings') is None and isinstance(result, dict) and since == self.snapshot_seq
+          and self.snapshot and self.snapshot.get('dual_camera') is True and self.snapshot.get('road_view') is True
+          and self.snapshot.get('road_stream') is True and not self.snapshot.get('view_paused')
+          and not self.snapshot.get('cameras', {}).get('road')):
+        wide = self.snapshot['cameras'].get('wide')
+        if (wide and result.get('session') == self.session and result.get('frame') == wide['frame']
+            and result.get('source_ns') == wide['capture_ns'] and 0 <= now * 1e-9 - self.snapshot['sent'] < .035):
+          late = wide
+      if self.road_stream and (poll or late) and source is not None:
         reply['road_stream'] = True
         after = value.get('road_after', 0)
         paired_road = (packet or {}).get('cameras', {}).get('road')
@@ -389,7 +399,7 @@ class Relay:
           road = source.latest_road
           if (isinstance(road, dict) and type(road.get('capture_ns')) is int
               and max(after, self.camera_floor) < road['capture_ns'] <= now
-              and now - road['capture_ns'] < AGE_NS):
+              and now - road['capture_ns'] < AGE_NS and (poll or paired(late, road))):
             reply['road_frame'] = road
       # The independent display sample cannot authorize an observation or
       # displace either image, the radar scan or model telemetry.

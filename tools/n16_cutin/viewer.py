@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from .longitudinal import PROFILES
 from .snapshot import WIDE_END_PERCENT, WIDE_TOP_PERCENT, camera_size, wide_result
 from .display_tracks import (
-  DisplayTracker, LeadDetail, live_notice_review, measured, project_detail, read_notice_model, recent_road_boxes, road_estimates,
+  DisplayTracker, LeadDetail, PairedLead, live_notice_review, measured, project_detail, read_notice_model, recent_road_boxes, road_estimates,
 )
 from .viewer_bridge import Bridge, radar_status, settings_editable
 from .wire import CD210, HOLD_REASONS, MODEL_NAMES, atomic, dumps, supported
@@ -773,24 +773,32 @@ def run_detail(worker, detail, link):
     atomic(RUNTIME / 'detail-lead.json', dumps(extra))
 
 
-def add_detail(detections, video, name, frame, size):
+def add_detail(detections, video, name, frame, size, paired=None, current=None):
   """Append only in the viewer, after regular detections and lane processing."""
   try:
-    if not (RUNTIME / 'detail-lead.json').is_file():
+    if not (RUNTIME / 'detail-focus.json').is_file():
+      if paired is not None:
+        paired.recent.clear()
       return
     result = read('detail-lead.json', 2048)
-    if not result or result.get('camera') != name or not fresh(result, .16):
+    if paired is None and (not result or result.get('camera') != name or not fresh(result, .16)):
       return
     focus = read('detail-focus.json', 2048)
-    if not focus or focus[name][0] != frame.get('capture_ns'):
+    if not focus or focus[name][0] != frame.get('capture_ns') or focus['frame'] != frame['frame']:
+      if paired is not None:
+        paired.recent.clear()
       return
-    item = project_detail(result, focus, name, video['session'], frame['frame'], video['received'],
-                          time.monotonic(), detections, size)
+    now = time.monotonic()
+    item = project_detail(result, focus, name, video['session'], frame['frame'], video['received'], now, detections, size)
+    if paired is not None and name == 'wide':
+      measured_box = paired.observe(result, focus, current, video['session'], video['received'], now, detections, size)
+      item = item or measured_box
     if item:
       item.update(label=CLASSES[item.pop('kind')], cutin_state=None, track_id=None)
       detections.append(item)
   except (OSError, KeyError, IndexError, TypeError, ValueError, ArithmeticError):
-    return
+    if paired is not None:
+      paired.recent.clear()
 
 
 def run_road_cpu():
@@ -872,6 +880,8 @@ def screen_boxes(observer, video):
   if not road or not image:
     return None
   lag = image['frame'] - road['frame']
+  if lag and road.get('late_preview'):
+    return None
   delta = image['capture_ns'] - road['capture_ns']
   if not 0 <= lag <= 4 or not 0 <= delta < 240_000_000 or (lag == 0) != (delta == 0):
     return None
@@ -1220,6 +1230,7 @@ class AdaptedPreview:
     self.original = original
     self.notice_session = None
     self.confirmations = {}
+    self.paired_lead = PairedLead()
     self.diagnostic_frames = None
     self.last_files = None
     self.stopping_signal = False
@@ -1305,7 +1316,8 @@ class AdaptedPreview:
       }
       for d in display_detections(current)
     ]
-    add_detail(detections, video, 'wide', frame, size)
+    paired = current if state.get('state') == 'observing' and state.get('road_turning') is False else None
+    add_detail(detections, video, 'wide', frame, size, self.paired_lead, paired)
     road = current.get('road_view')
     self.road = None
     if (road and road.get('frame') == frame['frame'] and type(frame.get('capture_ns')) is int and

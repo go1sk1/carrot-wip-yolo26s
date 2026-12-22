@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple
@@ -474,6 +475,15 @@ class LeadDetail:
     return dict(self.last[0], box=[box.x1, box.y1, box.x2, box.y2], kind=box.cls, confidence=box.score)
 
 
+def _clear_detail(out, detections):
+  for other in detections:
+    l, t, r, bottom_y = other['box']
+    overlap = max(0., min(r, out[2]) - max(l, out[0])) * max(0., min(bottom_y, out[3]) - max(t, out[1]))
+    if overlap >= .3 * min((r-l)*(bottom_y-t), (out[2]-out[0])*(out[3]-out[1])):
+      return False
+  return True
+
+
 def project_detail(result, focus, name, session, frame, received, now, detections, size):
   """Use a current independent radar position for each estimated box. Never reuse an earlier overlay."""
   if not (result and focus and session and result.get('session') == focus.get('session') == session
@@ -500,10 +510,93 @@ def project_detail(result, focus, name, session, frame, received, now, detection
     return None
   w, h = size
   out = [left*w, top*h, right*w, bottom*h]
-  for other in detections:
-    l, t, r, bottom_y = other['box']
-    overlap = max(0., min(r, out[2]) - max(l, out[0])) * max(0., min(bottom_y, out[3]) - max(t, out[1]))
-    if overlap >= .3 * min((r-l)*(bottom_y-t), (out[2]-out[0])*(out[3]-out[1])):
-      return None
+  if not _clear_detail(out, detections):
+    return None
   return {'box': out, 'confidence': result['confidence'], 'kind': result['kind'], 'detail': True,
           'estimated': delta > 0, 'age_frames': delta, 'age_ms': age}
+
+
+def _lead_kind(a, b):
+  return a == b or (a in (5, 7) and b in (5, 7))
+
+
+def _paired_candidate(current, focus):
+  # Fusion already mapped these measured boxes into wide coordinates.
+  # A display estimate or a separately delivered road JPEG is ineligible.
+  _, x, y, mx, my = focus['wide']
+  candidate = None
+  for item in current['detections']:
+    if item.get('source') != 'road' or item.get('estimated'):
+      continue
+    l, t, r, bottom = item['box']
+    width, height = (r-l)*mx, (bottom-t)*my
+    if (1. <= width <= 3.5 and .65 <= height <= 4.5 and abs((bottom-y)*my) <= 1.
+        and abs(((l+r)*.5-x)*mx) <= width/2+.35):
+      if candidate is not None:
+        return None
+      candidate = Box(l, t, r, bottom, item['confidence'], item['kind'])
+  return candidate
+
+
+class PairedLead:
+  """Per-viewer alignment of a measured road box. Keep only five exposures of geometry."""
+
+  def __init__(self):
+    self.recent = deque(maxlen=5)
+
+  def observe(self, result, focus, current, session, received, now, detections, size):
+    road = (current or {}).get('road_view')
+    if not (session and focus and current and focus['session'] == session
+            and current.get('dual_active') is True and current.get('camera') == 'wide'
+            and not current.get('preview_only') and not current.get('road_limited')
+            and current.get('driving_model') == focus['model'] and 25. <= focus['distance'] < 60.
+            and 0 <= now - received < .05 and received == focus['received']
+            and 0 <= focus['source_age'] + now - received < .15
+            and road and road.get('mode') == 'dual' and current['frame'] == current.get('road_frame') == road['frame'] == focus['frame']
+            and current['source_ns'] == focus['wide'][0] and road['capture_ns'] == focus['road'][0]
+            and abs(road['capture_ns'] - current['source_ns']) <= 8_000_000
+            and 0 <= min(road['capture_ns'], current['source_ns']) - focus['scan'] < 90_000_000):
+      self.recent.clear()
+      return None
+    if self.recent:
+      last = self.recent[-1][0]
+      if (any(focus[k] != last[k] for k in ('session', 'model', 'track')) or focus['frame'] != last['frame']+1
+          or not 20_000_000 <= focus['wide'][0] - last['wide'][0] <= 80_000_000 or focus['scan'] < last['scan']):
+        self.recent.clear()
+    z = _paired_candidate(current, focus)
+    self.recent.append((focus, z))
+    if not (z and z.cls in (2, 5, 7) and .4 <= z.score <= 1. and result and result.get('camera') == 'wide'):
+      return None
+
+    # The prior confirmed crop only identifies and aligns a current box.
+    # Never draw the old box or extend its prediction deadline.
+    step = focus['frame'] - result['frame']
+    if not (step in (3, 4) and len(self.recent) > step and 0 < now - result['received'] < .25
+            and detail_motion(result, focus, 'wide', 220_000_000)):
+      return None
+    past, other = self.recent[-1-step]
+    if (not other or not .30 <= other.score <= 1.
+        or any(past[k] != result[k] for k in ('session', 'model', 'track', 'frame', 'wide', 'road', 'received', 'scan'))):
+      return None
+    crop = Box(*result['box'], result['confidence'], result['kind'])
+    if not (_lead_kind(z.cls, crop.cls) and _lead_kind(other.cls, crop.cls) and other.overlap(crop) >= .4):
+      return None
+    _, x, y, mx, my = focus['wide']
+    _, cx, cy, sx, sy = past['wide']
+    ref = Box(x + (crop.x1-cx)*sx/mx, y + (crop.y1-cy)*sy/my,
+              x + (crop.x2-cx)*sx/mx, y + (crop.y2-cy)*sy/my, crop.score, crop.cls)
+    # Estimate the optical offset from simultaneous detections of the same
+    # object. A fixed pixel shift would not follow the camera calibration.
+    dx = crop.mid-other.mid
+    dy = .5*(crop.y1+crop.y2-other.y1-other.y2)
+    if not (abs(dx) <= .4*(z.x2-z.x1) and abs(dy) <= .4*(z.y2-z.y1) and z.overlap(ref) >= .4):
+      return None
+    aligned = replace(z, x1=z.x1+dx, y1=z.y1+dy, x2=z.x2+dx, y2=z.y2+dy)
+    if not (.01 < aligned.x1 < aligned.x2 < .99 and .01 < aligned.y1 < aligned.y2 < .99 and aligned.overlap(ref) >= .55):
+      return None
+    w, h = size
+    out = [aligned.x1*w, aligned.y1*h, aligned.x2*w, aligned.y2*h]
+    if not _clear_detail(out, detections) or not _clear_detail([z.x1*w, z.y1*h, z.x2*w, z.y2*h], detections):
+      return None
+    return {'box': out, 'confidence': z.score, 'kind': z.cls, 'estimated': True, 'detail': True, 'paired_lead': True,
+            'age_ms': 0., 'age_frames': 0}

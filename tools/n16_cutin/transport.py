@@ -102,6 +102,7 @@ class Receiver:
     self.received = 0
     self.state = 'camera_waiting'
     self.feedback = Feedback()
+    self.late_road = None
     self.next_poll = 0.0
     self.camera_due = 0.0
     self.failures = 0
@@ -316,6 +317,7 @@ class Receiver:
       except (OSError, ValueError):
         self.view_until = 0.
     if want_snapshot:
+      self.late_road = None
       self.camera_due = 0.0
     request_id = secrets.token_hex(16)
     result = None
@@ -356,7 +358,19 @@ class Receiver:
     # Negotiate only on a live viewer lease. On a tight budget discard
     # this request before any notice, binary image or control data.
     extras = dict(request, approach=approach) if approach else request
-    if want_snapshot and started < self.view_until:
+    # Ask once on an already scheduled result acknowledgment. The next
+    # camera deadline, the driving packet and its receipt stay unchanged.
+    late = self.late_road
+    follow = (not want_snapshot and late is not None and result is not None and not setting
+              and self.road_stream and not self.failures and started < min(self.view_until, self.camera_due - .006)
+              and result.get('frame') == late['frame'] and result.get('source_ns') == late['capture_ns'])
+    if follow:
+      self.late_road = None
+      body = dumps(dict(extras, late_road_v1=True))
+      if len(body) > MAX_RESULT:
+        follow = False
+        body = dumps(extras)
+    elif want_snapshot and started < self.view_until:
       body = dumps(dict(extras, detail_v1=True))
       if len(body) > MAX_RESULT:
         body = dumps(extras)
@@ -431,6 +445,10 @@ class Receiver:
     if self.road_stream and want_snapshot:
       road = (packet or {}).get('cameras', {}).get('road') or value.get('road_frame')
       new_road = self.accept_road(road, value['now_ns'], arrival)
+    elif (follow and same_session and packet is None and value.get('snapshot_seq') == self.snapshot_seq
+          and value.get('road_stream') is True and paired(late, value.get('road_frame'))):
+      road = value['road_frame']
+      new_road = self.accept_road(road, value['now_ns'], arrival)
     if packet:
       # Local diagnostics only. Sequence numbers never replace frame IDs or source clocks.
       if packet.get('n16_ready') is True and packet.get('driving_model', self.model) != self.model:
@@ -444,6 +462,12 @@ class Receiver:
       self.publish_video(packet, value['now_ns'], arrival)
       if want_snapshot and same_session and not self.failures and self.video_frames > previous_video:
         self.camera_due = started + camera_poll_delay(packet, value['now_ns'])
+        wide = packet['cameras']['wide']
+        if (self.road_stream and not new_road and self.latest_road and started < self.view_until
+            and packet.get('dual_camera') is True and packet.get('road_view') is True and not packet.get('view_paused')
+            and not packet['cameras'].get('road') and not packet.get('road_omitted')
+            and wide['frame'] == self.latest_road['frame'] + 1 and 0 < wide['capture_ns'] - self.last_road_ns <= 90_000_000):
+          self.late_road = {'frame': wide['frame'], 'capture_ns': wide['capture_ns']}
       self.state = 'receiving'
       self.snapshot_seq = value.get('snapshot_seq')
     elif want_snapshot and value.get('camera_unchanged') is not True:
@@ -553,6 +577,7 @@ class Receiver:
       delay = RETRY_DELAYS[min(self.failures, len(RETRY_DELAYS) - 1)]
       self.failures += 1
       self.reconnects += 1
+      self.late_road = None
       self.next_poll = 0.0
       self.camera_due = 0.0
       atomic(self.root / 'link.json', dumps({

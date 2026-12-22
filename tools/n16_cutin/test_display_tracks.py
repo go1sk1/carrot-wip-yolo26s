@@ -912,3 +912,103 @@ class DetailTest(unittest.TestCase):
       self.assertEqual(json.loads((root/'detail-lead.json').read_bytes())['frame'], 8)
       self.assertFalse((root/'outbound.json').exists())
       self.assertFalse((root/'input.packet').exists())
+
+  def paired_input(self, i):
+    focus = self.focus(i, camera='wide')
+    road = {'frame': i, 'capture_ns': focus['road'][0], 'mode': 'dual'}
+    obj = {'source': 'road', 'box': [.492, .471, .513, .504], 'kind': 2, 'confidence': .7}
+    current = {'driving_model': N16, 'dual_active': True, 'frame': i, 'road_frame': i, 'source_ns': focus['wide'][0],
+               'camera': 'wide', 'detections': [obj], 'road_view': road}
+    ref = self.focus(8, camera='wide', box=[.490, .466, .511, .499], kind=2, confidence=.6)
+    return ref, focus, current
+
+  def paired_run(self, edit=None, frames=range(8, 13), late=.012, shown=()):
+    from .display_tracks import PairedLead
+    paired = PairedLead()
+    item = None
+    for i in frames:
+      ref, focus, current = self.paired_input(i)
+      if edit:
+        edit(i, ref, focus, current)
+      now = focus['received']
+      before = json.dumps((ref, focus, current))
+      item = paired.observe(ref, focus, current, 'a', now, now+late, shown, (1., 1.))
+      self.assertEqual(before, json.dumps((ref, focus, current)))
+    return item
+
+  def test_current_road_box_and_same_exposure_alignment(self):
+    def move(i, ref, focus, current):
+      if i == 12:
+        current['detections'][0]['box'] = [.495, .473, .515, .505]
+    item = self.paired_run(move)
+    for a, b in zip(item['box'], [.493, .468, .513, .500], strict=True):
+      self.assertAlmostEqual(a, b)
+    self.assertTrue(item['paired_lead'] and item['estimated'] and item['detail'])
+    self.assertEqual((item['age_ms'], item['age_frames']), (0., 0))
+    self.assertNotIn('cutin_state', item)
+    self.assertIsNone(self.paired_run(move, shown=[item]))
+
+  def test_missing_measurement_or_mixed_session_never_carries_a_box(self):
+    self.assertIsNone(self.paired_run(frames=[8, 10, 11, 12]))
+    self.assertIsNone(self.paired_run(frames=range(8, 14)))
+    self.assertIsNone(self.paired_run(frames=range(8, 11)))
+    self.assertIsNone(self.paired_run(late=.051))
+    for key, value in [('session', 'new'), ('model', 'new'), ('track', 82), ('source_age', .155)]:
+      def edit(i, ref, focus, current, key=key, value=value):
+        if i == 10:
+          focus[key] = value
+      self.assertIsNone(self.paired_run(edit), key)
+    for key, value in [('scan', 1), ('received', 2.), ('camera', 'road'), ('kind', 7), ('box', [.55, .46, .58, .50])]:
+      def mismatch(i, ref, focus, current, key=key, value=value):
+        ref[key] = value
+      self.assertIsNone(self.paired_run(mismatch), key)
+
+  def test_only_synchronized_full_dual_results_can_supply_a_box(self):
+    for key, value in [('camera', 'road'), ('source_ns', 11), ('road_frame', 11), ('dual_active', False),
+                       ('driving_model', 'different'), ('preview_only', True), ('road_limited', True), ('road_view', None)]:
+      def edit(i, ref, focus, current, key=key, value=value):
+        if i == 12:
+          current[key] = value
+      self.assertIsNone(self.paired_run(edit), key)
+    for key, value in [('frame', 11), ('mode', 'display'), ('capture_ns', 11)]:
+      def roadmap(i, ref, focus, current, key=key, value=value):
+        if i == 12:
+          current['road_view'][key] = value
+      self.assertIsNone(self.paired_run(roadmap), key)
+
+  def test_ignore_ambiguous_candidates_predictions_and_low_confidence(self):
+    for key, value in [('kind', 7), ('source', 'both'), ('estimated', True), ('confidence', .24),
+                       ('box', [.52, .47, .545, .51]), ('source', 'wide')]:
+      for index in (8, 12):
+        def edit(i, ref, focus, current, key=key, value=value, index=index):
+          if i == index:
+            current['detections'][0][key] = value
+        self.assertIsNone(self.paired_run(edit), key)
+
+    def ambiguous(i, ref, focus, current):
+      if i == 12:
+        current['detections'].append(dict(current['detections'][0], box=[.488, .470, .51, .500]))
+    self.assertIsNone(self.paired_run(ambiguous))
+
+  def test_paired_display_does_not_write_any_observer_or_driving_file(self):
+    from . import viewer
+    from .display_tracks import PairedLead
+    paired = PairedLead()
+    with tempfile.TemporaryDirectory() as root, patch.object(viewer, 'RUNTIME', Path(root)):
+      for i in range(8, 13):
+        ref, focus, current = self.paired_input(i)
+        frame = {'frame': i, 'capture_ns': current['source_ns']}
+        video = {'session': 'a', 'received': focus['received']}
+        (Path(root)/'detail-focus.json').write_text(json.dumps(focus))
+        if i > 8:
+          (Path(root)/'detail-lead.json').write_text(json.dumps(ref))
+        snapshots = {f.name: f.read_bytes() for f in Path(root).iterdir()}
+        output = []
+        with patch.object(viewer.time, 'monotonic', return_value=focus['received']+.012):
+          viewer.add_detail(output, video, 'wide', frame, (640, 400), paired, current)
+        self.assertEqual(snapshots, {f.name: f.read_bytes() for f in Path(root).iterdir()})
+        self.assertEqual(len(output), int(i > 8))
+        if output:
+          self.assertIsNone(output[0]['track_id'])
+          self.assertIsNone(output[0]['cutin_state'])
+          self.assertEqual(bool(output[0].get('paired_lead')), i > 10)

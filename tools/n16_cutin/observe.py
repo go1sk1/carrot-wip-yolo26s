@@ -22,7 +22,7 @@ from .radar import RadarFusion
 from .pipeline import Pipeline, decode_jpeg, filter_hood
 from .snapshot import (Events, Hold, Input, MAX_INPUT, OPTIONAL_LIMIT_MS, SD_SIZE, WIDE_SIZE,
                        camera_payload, camera_size, check_alignment, driving_health, ego_changing, read_packet)
-from .wire import HOLD_REASONS, SCHEMA, N16, SPRINGBOCK, PARALLAX, atomic, dumps, host_model, supported
+from .wire import HOLD_REASONS, SCHEMA, N16, SPRINGBOCK, PARALLAX, atomic, dumps, host_model, paired, supported
 
 JETLINK = Path('/opt/carrot-jetlink')
 HEALTH = Path('/dev/shm/carrot-jetlink-health.json')
@@ -373,7 +373,7 @@ class RoadDisplay:
       return None
     return self.submit(dual, *item)
 
-  def preview(self, packet, received, dual, job):
+  def preview(self, packet, received, dual, job, shown=None):
     """Manual offroad preview has no live model timing or driving sample."""
     self.priority.reset()
     if (job is not None or packet.get('road_stream') is not True or packet.get('road_view') is not True
@@ -383,6 +383,11 @@ class RoadDisplay:
       road = packet.get('display_road')
       session = packet['cutin_link']['session']
       if not session or not road or camera_size(road, 'road') != SD_SIZE:
+        return None
+      # An independent mailbox may still offer the last completed pair.
+      # Do not spend the idle slot detecting the same exposure again.
+      if (shown and shown.get('session') == session and shown.get('frame') == road['frame']
+          and shown.get('capture_ns') == road['capture_ns']):
         return None
       if self.session != session:
         self.reset()
@@ -443,6 +448,76 @@ class RoadDisplay:
       except (ValueError, KeyError, TypeError, ArithmeticError, IndexError):
         pass
     return screen
+
+
+class LatePreview:
+  """At most one screen-only job in an idle slot after a parked wide preview."""
+
+  def __init__(self, frame, session, received):
+    self.frame, self.session, self.received = frame, session, received
+    self.work = None
+    self.arrival = None
+
+  def tick(self, display, dual, status, path, tag):
+    try:
+      return self._tick(display, dual, status, path, tag)
+    except (OSError, ValueError, TypeError, ArithmeticError, KeyError, RuntimeError, AttributeError):
+      return None  # Discard a late or invalid screen sample.
+
+  def _tick(self, display, dual, status, path, tag):
+    now = display.clock()
+    if (not self.session or not 0 <= now - self.received < (.034 if self.work else .018)
+        or status.last != 'preview_observing' or status.info.get('control_output') is not False):
+      return None
+    if self.work and not self.work[0].done():
+      return self
+    link = json.loads((STATUS.parent / 'link.json').read_bytes())
+    now = display.clock()
+    if (link.get('session') != self.session or link.get('state') != 'receiving'
+        or link.get('parked') is not True or link.get('connected') is not True or link.get('driving_model')
+        or link.get('dual_camera') is not True or link.get('road_stream') is not True
+        or not 0 <= now - link['updated'] < .08):
+      return None
+    video = json.loads((STATUS.parent / 'road-video.json').read_bytes())
+    image = video['road_video']
+    if video.get('session') != self.session or not paired(self.frame, image):
+      return self if not self.work and image['frame'] < self.frame['frame'] else None
+    arrival = video['received']
+    age = video['source_age']
+    now = display.clock()
+    if not (self.received <= arrival <= now and 0 <= now - arrival < .035 and 0 <= age < MAX_INPUT
+            and now - arrival + age < MAX_INPUT and path.stat().st_mtime_ns == tag):
+      return None
+    if not self.work:
+      if (now < display.until or (len(display.starts) == 5 and now - display.starts[0] < 1.)
+          or dual.pool is None or dual.peer is None or dual.fault):
+        return None
+      if self.session != display.session:
+        display.reset()
+        display.session = self.session
+      if image['capture_ns'] <= display.last_ns or image['frame'] <= display.last_frame:
+        return None
+      blob = base64.b64decode(image['jpeg'], validate=True)
+      if not 0 < len(blob) <= 20480:
+        return None
+      self.arrival = arrival
+      self.work = display.submit(dual, image, blob, self.received + .018, min(self.received + .034, arrival + MAX_INPUT - age))
+      return self if self.work else None
+    if self.arrival != arrival or image['capture_ns'] != self.work[1]['capture_ns']:
+      return None
+    screen = display.finish(self.work, arrival, None)
+    if screen is not None:
+      # Only this exact exposure can use the result. Never refresh the
+      # original status time, rewrite a camera pair or send a second output.
+      body = json.loads(STATUS.read_bytes())
+      active = body.get('current') or {}
+      if (body['state'] == 'preview_observing' and body['updated'] == status.written and active.get('preview_only') is True
+          and active.get('frame') == self.frame['frame'] and active.get('source_ns') == self.frame['capture_ns']
+          and path.stat().st_mtime_ns == tag):
+        body['road_display'] = dict(screen, independent=True, late_preview=True)
+        atomic(STATUS, dumps(body))
+        status.counts['road_late_preview'] += 1
+    return None
 
 
 def load_schema():
@@ -1064,6 +1139,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
   last_packet = None
   last_file = None
   last_preview = None
+  late_preview = None
   link = {}
   next_allowed = 0.0
   try:
@@ -1079,10 +1155,13 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           except FileNotFoundError:
             raise Hold('no_hud') from None
           if tag == last_file:
+            if late_preview is not None:
+              late_preview = late_preview.tick(road_display, dual, status, input_path, tag)
             if last_packet is not None and start - last_packet >= MAX_INPUT:
               raise Hold('hud_expired')
             time.sleep(0.002)
             continue
+          late_preview = None
           last_file = tag
         received, data = read_packet(input_path) if input_path else read_packet()
         if received == last_packet:
@@ -1111,7 +1190,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
             resources()
           dual.compact = budget.select(detector, data, None, start)
           job = dual.begin(data, received)
-          work = road_display.preview(data, received, dual, job) if camera == 'wide' and input_path else None
+          work = (road_display.preview(data, received, dual, job, status.info.get('road_display'))
+                  if camera == 'wide' and input_path else None)
           # Parked camera previews have no live driving model timing.
           result = dual.finish(job, preview_infer(frame, received, data, detect, camera))
           status.info['road_state'] = dual.reason
@@ -1138,6 +1218,11 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           if screen:
             screen['independent'] = True
           status.update('preview_observing', result, screen=screen, stream=road_stream)
+          if (camera == 'wide' and input_path and dual.reason == 'road_unpaired' and job is None and work is None
+              and data.get('n16_ready') is False and not data.get('driving_model') and data.get('dual_camera') is True
+              and data.get('road_stream') is True and data.get('road_view') is True and not data.get('view_paused')
+              and not data['cameras'].get('road') and not data.get('road_omitted')):
+            late_preview = LatePreview(frame, link.get('session'), received)
           continue
         if input_path and data.get('n16_ready') is not True:
           raise Hold('n16_not_ready')
