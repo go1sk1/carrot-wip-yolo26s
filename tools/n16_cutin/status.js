@@ -1077,6 +1077,25 @@
     const next=sourceUpdate.available&&sourceUpdate.native_latest?'새 버전 '+sourceUpdate.native_latest:'';
     set('updateDetail',[version,sourceUpdate.check?.error||next].filter(Boolean).join(' · '));
   };
+  function connectionHint(value) {
+    if (value.comma_connected) return '콤마에서 새 광각 영상을 받으면 자동으로 표시합니다.';
+    const info = value.connection;
+    if (!info || info.consecutive_failures < 4 && info.stage !== 'receiver_wait')
+      return '두 기기가 연결되면 영상 상태를 확인합니다.';
+    if (info.stage === 'receiver_wait') return '젯슨 영상 수신기 시작 대기';
+    if (info.usb_network === 'waiting' && ['session_wait','exchange','timeout'].includes(info.stage))
+      return '콤마 USB 장치 인식 대기 · 정차 후 케이블과 Jetlink 자동 모드를 확인하세요.';
+    const usb = info.usb_network === 'configured' ? 'USB 네트워크 인식 · ' : '';
+    switch (info.stage) {
+      case 'session_wait': return usb + 'Jetlink 인증 정보 대기 · 콤마 연결 상태를 확인하세요.';
+      case 'service_refused': return '콤마 영상 서비스 연결 거부 · 콤마 버전을 확인하세요.';
+      case 'timeout': return usb + '콤마 영상 응답 시간 초과';
+      case 'response_rejected': return '콤마 영상 응답 검증 실패 · 두 기기의 연결과 버전을 확인하세요.';
+      case 'response_format': return '콤마 응답 형식 또는 모델 불일치 · 두 기기의 버전을 확인하세요.';
+      case 'camera_packet': return '콤마 응답 수신 · 영상 처리 실패';
+      default: return usb + '콤마 영상 통신 재시도 중';
+    }
+  }
   function decorateControls(value) {
     showCamera(value);
     showStrength(value);
@@ -1104,7 +1123,7 @@
     const empty=document.getElementById('empty');
     if(empty&&!empty.hidden) {
       set('emptyTitle',value.comma_connected?'콤마 카메라 영상 대기':'콤마 연결 대기');
-      set('emptyDetail',value.comma_connected?'콤마에서 새 광각 영상을 받으면 자동으로 표시합니다.':'두 기기가 연결되면 영상 상태를 확인합니다.');
+      set('emptyDetail',connectionHint(value));
     }
     window.n16RenderTrackHints();
     window.n16RenderModel(value);

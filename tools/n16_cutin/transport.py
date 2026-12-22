@@ -107,6 +107,8 @@ class Receiver:
     self.camera_due = 0.0
     self.failures = 0
     self.reconnects = 0
+    self.last_reply = None
+    self.failure_stage = 'exchange'
     self.last_comma_ns = 0
     self.control_start_ns = 0
     self.discard_through_ns = 0
@@ -310,6 +312,7 @@ class Receiver:
         self.root.joinpath('input.packet').unlink(missing_ok=True)
         self.key = secret
       if self.key is None:
+        self.failure_stage = 'session_wait'
         raise OSError('Waiting for a direct Jetlink USB session')
       self.next_auth_check = started + .25
     if started >= self.view_check:
@@ -391,7 +394,9 @@ class Receiver:
     if arrival - started >= IO_TIMEOUT:
       raise TimeoutError('Late camera response')
     if response.status != 200 or len(raw) > MAX_SNAPSHOT or not verify(self.key, raw, response.getheader('X-N16-MAC')):
+      self.failure_stage = 'response_rejected'
       raise ValueError('Unauthenticated camera response')
+    self.failure_stage = 'response_format'
     value = decode_snapshot(raw)
     if (
       not isinstance(value, dict)
@@ -408,6 +413,7 @@ class Receiver:
     same_session = self.session == value['session']
     if same_session and self.model is not None and self.model != value['model']:
       raise ValueError('Model changed within session')
+    self.failure_stage = 'camera_packet'
     self.model = value['model']
     if not same_session or self.failures:
       self.control_start_ns = value['now_ns']
@@ -562,7 +568,9 @@ class Receiver:
     poll = start >= self.next_poll
     try:
       if poll or self.pending():
+        self.failure_stage = 'exchange'
         reply = self.exchange(poll)
+        self.last_reply = self.clock()
         self.failures = 0
         idle = reply['parked'] and reply['state'] == 'camera_waiting'
         interval = max(IDLE_POLL, self.poll_interval) if idle else self.poll_interval
@@ -584,8 +592,14 @@ class Receiver:
       self.late_road = None
       self.next_poll = 0.0
       self.camera_due = 0.0
+      stage = self.failure_stage
+      if isinstance(error, TimeoutError):
+        stage = 'timeout'
+      elif isinstance(error, ConnectionRefusedError):
+        stage = 'service_refused'
       atomic(self.root / 'link.json', dumps({
         'connected': False, 'updated': self.clock(), 'state': 'connecting', 'session': None,
+        'failure_stage': stage, 'last_reply': self.last_reply,
         'reconnects': self.reconnects, 'failures': self.failures, 'error': type(error).__name__, 'retry_ms': round(delay * 1000),
       }))
       return delay

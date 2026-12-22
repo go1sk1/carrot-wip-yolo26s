@@ -118,6 +118,50 @@ class TestUsb(unittest.TestCase):
     self.assertFalse((self.root / 'input.packet').exists())
     self.assertFalse(json.loads((self.root / 'link.json').read_bytes())['connected'])
 
+  def test_missing_cable_and_missing_session_have_distinct_private_safe_reports(self):
+    from . import network
+    from .viewer_bridge import Bridge
+    rx = Receiver(None, root=self.root)
+    link = self.root / 'link.json'
+    net = self.root / 'usb.json'
+    def read(name):
+      return json.loads(link.read_bytes()) if name == 'link.json' else {}
+    bridge = Bridge(None, read, self.root)
+    with patch.object(usb, 'jetson_session', return_value=None), patch.object(network, 'STATUS', net):
+      rx.step()
+      for state, age, expected in (('configured', 0, 'configured'), ('waiting', 0, 'waiting'),
+                                   ('configured', 3, 'unknown'), ('hidden-name', 0, 'unknown')):
+        net.write_bytes(dumps(dict(updated=rx.clock()-age, state=state, interfaces=['private-address'])))
+        row = bridge.input_diagnostics()['n16']
+        self.assertFalse(row['connected'])
+        self.assertEqual(row['connection'], dict(stage='session_wait', usb_network=expected,
+                                                consecutive_failures=1, last_success_s_ago=None))
+        self.assertNotIn(b'private-address', dumps(row))
+        self.assertNotIn(b'hidden-name', dumps(row))
+      link.write_bytes(dumps(dict(connected=True, updated=rx.clock())))
+      self.assertEqual(bridge.input_diagnostics()['n16']['connection'], {})
+
+  def test_reconnect_reports_only_stage_and_elapsed_time(self):
+    from .viewer_bridge import connection_diagnostic
+    rx = Receiver(self.secret, root=self.root)
+    with patch.object(rx, 'exchange', return_value=dict(parked=False, state='receiving')):
+      rx.step()
+    rx.next_poll = 0.
+    for error, stage in ((ConnectionRefusedError, 'service_refused'), (TimeoutError, 'timeout'), (OSError, 'exchange')):
+      with patch.object(rx, 'post', side_effect=error('private-address')):
+        rx.step()
+      raw = (self.root/'link.json').read_bytes()
+      self.assertNotIn(b'private-address', raw)
+      result = connection_diagnostic(json.loads(raw))
+      self.assertEqual(result['stage'], stage)
+      self.assertIsNotNone(result['last_success_s_ago'])
+    for signature, stage in (('invalid', 'response_rejected'), (mac(self.secret, b'{}'), 'response_format')):
+      with patch.object(rx, 'post'), patch.object(rx, 'connection') as conn:
+        reply = conn.getresponse.return_value
+        reply.read.return_value, reply.status, reply.getheader.return_value = b'{}', 200, signature
+        rx.step()
+      self.assertEqual(json.loads((self.root/'link.json').read_bytes())['failure_stage'], stage)
+
   def test_authentication_isolated_from_saved_pair(self):
     self.tx.key = os.urandom(32)
     self.tx.checkpoint_id = 'private'

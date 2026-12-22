@@ -24,6 +24,72 @@ def release(sha='a' * 40):
   return body, data
 
 
+class PublicInstallTest(unittest.TestCase):
+  def setUp(self):
+    from . import bootstrap
+    tmp = tempfile.TemporaryDirectory()
+    self.addCleanup(tmp.cleanup)
+    root = self.root = Path(tmp.name).resolve()
+    self.install = root / 'install.json'
+    self.old = root / 'releases/77d42897c401'
+    self.old.mkdir(parents=True)
+    self.initial = dumps(dict(release=self.old.name, engine_sha256=update.ENGINE, files={}))
+    (self.old/'manifest.json').write_bytes(self.initial)
+    self.install.write_bytes(self.initial)
+    body, data = release()
+    data['tools/n16_cutin/transport.py'] = b'# transport'
+    body['files']['tools/n16_cutin/transport.py'] = hashlib.sha256(b'# transport').hexdigest()
+    self.new = root / 'releases' / body['source_commit'][:12]
+    (self.new/'tools/n16_cutin').mkdir(parents=True)
+    for name, value in data.items():
+      (self.new / name).write_bytes(value)
+    self.manifest = dict(body, format=1, release=self.new.name, component_version='2026.12.22.07')
+    (self.new/'manifest.json').write_bytes(dumps(self.manifest))
+    (root/'current').symlink_to(self.old)
+    update.switch(root, self.new)
+    for mock in (patch.object(bootstrap, 'DATA', root), patch.object(bootstrap.os, 'geteuid', return_value=0),
+                 patch.object(bootstrap, '__file__', str(self.new/'tools/n16_cutin/bootstrap.py')),
+                 patch.object(bootstrap, 'PUBLIC_INSTALL_SHA256', hashlib.sha256(self.initial).hexdigest())):
+      mock.start()
+      self.addCleanup(mock.stop)
+    self.check = bootstrap.check_install
+
+  def test_first_update_and_original_updater_rollback(self):
+    self.assertEqual(self.check(), self.new)
+    self.assertEqual(os.readlink(self.install), 'current/manifest.json')
+    self.assertEqual(update.installed(self.root), self.manifest)
+    inode = self.install.lstat().st_ino
+    self.assertEqual(self.check(), self.new)
+    update.switch(self.root, self.old)
+    self.assertEqual(self.check(), self.old)
+    self.assertEqual(self.install.read_bytes(), self.initial)
+    self.assertEqual(inode, self.install.lstat().st_ino)
+    self.assertFalse(list(self.root.glob('.install-*')))
+
+  def test_unknown_copy_and_incomplete_release_stay_untouched(self):
+    for path in (self.install, self.old/'manifest.json', self.new/'tools/n16_cutin/viewer.py'):
+      original = path.read_bytes()
+      path.write_bytes(original + b' ')
+      with self.subTest(path=path), self.assertRaises(ValueError):
+        self.check()
+      self.assertFalse(self.install.is_symlink())
+      self.assertEqual(path.read_bytes(), original + b' ')
+      path.write_bytes(original)
+    for bad in (dict(engine_sha256='0'*64), dict(source_commit='f'*40), dict(files={})):
+      (self.new/'manifest.json').write_bytes(dumps(dict(self.manifest, **bad)))
+      with self.assertRaises(ValueError):
+        self.check()
+      self.assertFalse(self.install.is_symlink())
+      self.assertEqual(self.install.read_bytes(), self.initial)
+
+  def test_failed_link_switch_keeps_old_manifest(self):
+    with patch.object(os, 'replace', side_effect=OSError('read only')), self.assertRaises(OSError):
+      self.check()
+    self.assertEqual(self.install.read_bytes(), self.initial)
+    self.assertFalse(self.install.is_symlink())
+    self.assertFalse(list(self.root.glob('.install-*')))
+
+
 class ManagementTest(unittest.TestCase):
   def test_boot_and_viewer_match_bundled_model_catalog(self):
     from . import bootstrap, observe, viewer, wire
@@ -48,6 +114,9 @@ class ManagementTest(unittest.TestCase):
       self.assertIn(manifest['source_commit'], observe.HOSTS[wire.PARALLAX])
       self.assertNotIn(manifest['source_commit'], observe.HOSTS[wire.N16])
     self.assertIn(observe.PARALLAX_OPTIMIZED_HOST, observe.HOSTS[wire.PARALLAX])
+    for previous in ('723d12a1cb66a0b30d7a9b4e2e349b67799ec967', '7163939a3178100ec4d1f4a42a3c2ac70e212124'):
+      self.assertIn(previous, observe.HOSTS[wire.PARALLAX])
+      self.assertNotIn(previous, observe.HOSTS[wire.N16])
     self.assertTrue(set(observe.PARALLAX_412_HOSTS) <= set(observe.HOSTS[wire.PARALLAX]))
     self.assertFalse(set(observe.PARALLAX_412_HOSTS) & {observe.PARALLAX_HOST, observe.NOO_V8_HOST})
     self.assertNotIn(observe.PARALLAX_OPTIMIZED_HOST, observe.PARALLAX_410_HOSTS)

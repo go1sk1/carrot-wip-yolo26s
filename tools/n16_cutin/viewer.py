@@ -22,7 +22,7 @@ from .snapshot import WIDE_END_PERCENT, WIDE_TOP_PERCENT, camera_size, screen_ti
 from .display_tracks import (
   DisplayTracker, LeadDetail, PairedLead, live_notice_review, measured, project_detail, read_notice_model, recent_road_boxes, road_estimates,
 )
-from .viewer_bridge import Bridge, radar_status, settings_editable
+from .viewer_bridge import Bridge, connection_diagnostic, radar_status, settings_editable
 from .wire import CD210, HOLD_REASONS, MODEL_NAMES, atomic, dumps, supported
 
 RUNTIME = Path('/run/n16-cutin')
@@ -1198,6 +1198,7 @@ def summary():
     'wide_640x192': engine_live and observer.get('wide_640x192') is True,
     'wide_640x256': engine_live and observer.get('wide_640x256') is True,
     'comma_connected': connected,
+    'connection': connection_diagnostic(link if link_live else {}),
     'video_connected': video_live,
     'road_stream': connected and link.get('road_stream') is True,
     'road_retry': road_retry(link),

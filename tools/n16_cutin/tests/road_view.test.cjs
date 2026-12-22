@@ -4,6 +4,31 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const {chromium} = require('playwright');
 
+test('USB detection, session wait, camera rejection and recovery use different hints', async t => {
+  const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  t.after(() => browser.close());
+  const page = await browser.newPage({offline:true});
+  await page.setContent('<div id="empty"><b id="emptyTitle"></b><span id="emptyDetail"></span></div>' +
+    '<button id="trackArm"></button><button id="trackStop"></button><input id="trackAutomatic">' +
+    '<div id="roadPane"><canvas id="roadCanvas" hidden></canvas><span id="overlayAge"></span></div>');
+  await page.evaluate(() => {
+    window.next = {};
+    window.fetch = async url => url === '/api/n16-cutin/status' ? {ok:true,json:async()=>window.next} : new Promise(()=>{});
+  });
+  await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
+  const expectHint = async (stage, usb_network, consecutive_failures, text, connected=false) => {
+    await page.evaluate(value=>{ window.next=value; }, {comma_connected:connected,connection:{stage,usb_network,consecutive_failures}});
+    await page.waitForFunction(text=>document.getElementById('emptyDetail').textContent.includes(text),text,{timeout:3000});
+  };
+  await expectHint('session_wait','waiting',5,'USB 장치 인식 대기');
+  await expectHint('session_wait','configured',5,'USB 네트워크 인식 · Jetlink 인증 정보 대기');
+  await expectHint('response_format','configured',5,'모델 불일치');
+  await expectHint('timeout','configured',1,'두 기기가 연결되면');
+  await expectHint('timeout','configured',5,'응답 시간 초과');
+  await expectHint('session_wait','waiting',6,'새 광각 영상',true);
+  assert.equal(await page.locator('#emptyTitle').textContent(),'콤마 카메라 영상 대기');
+});
+
 test('road detections and short predictions share the wide dash style and expire independently', async t => {
   const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
   t.after(() => browser.close());

@@ -3,12 +3,37 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 from pathlib import Path
 import secrets
 import time
 
+from . import network
 from .wire import MODEL_NAMES, atomic, dumps, supported
+
+
+def connection_diagnostic(link):
+  """Describe a failed exchange without exporting names, addresses or credentials."""
+  if link.get('connected') is True:
+    return {}
+  now = time.monotonic()
+  ncm = 'unknown'
+  try:
+    with network.STATUS.open('rb') as stream:
+      status = json.loads(stream.read(2048))
+    if isinstance(status, dict) and 0 <= now - status['updated'] < 2 and status['state'] in ('configured', 'waiting'):
+      ncm = status['state']
+  except (OSError, ValueError, KeyError, TypeError, RecursionError):
+    pass
+  stage = link.get('failure_stage')
+  if stage not in ('session_wait', 'timeout', 'service_refused', 'response_rejected', 'response_format', 'camera_packet', 'exchange'):
+    stage = 'exchange' if link.get('state') == 'connecting' else 'receiver_wait'
+  last = link.get('last_reply')
+  age = round(now - last, 1) if type(last) in (int, float) and 0 <= last <= now else None
+  count = link.get('failures')
+  return {'usb_network': ncm, 'stage': stage, 'last_success_s_ago': age,
+          'consecutive_failures': count if type(count) is int and count >= 0 else None}
 
 
 def settings_editable(link):
@@ -119,6 +144,7 @@ class Bridge:
       'schema': 1, 'samples': samples,
       'camera_cadence': {'samples': samples, 'age_ms': age_ms},
       'n16': {'connected': link.get('connected') is True, 'receiver': link.get('state'),
+              'connection': connection_diagnostic(link),
               'model_name': MODEL_NAMES[model] if supported(model) else None, 'recent_health_holds': holds,
               'packets': link.get('received'), 'reconnects': link.get('reconnects'),
               'wide_video': link.get('wide_video', {}),

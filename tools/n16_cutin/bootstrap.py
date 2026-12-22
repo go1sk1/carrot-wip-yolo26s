@@ -18,23 +18,73 @@ NAME = 'n16-cutin-bootstrap.service'
 # eligible during a staged update, only after the live USB gate confirms it.
 N16_HOSTS = ('ec383fda99420d6d78427ccdc9b942a6010fb1bc', '0cb67d46cc4ac448326cc9b272ebfebdc6fde797')
 UNITS = ('n16-cutin-network.service', 'n16-cutin-receiver.service', 'n16-cutin-observer.service', 'n16-cutin-viewer.service', 'n16-cutin-web.service', 'n16-cutin-recording.service')
+# The original public USB SSD copied install.json instead of linking it to current.
+PUBLIC_INSTALL_SHA256 = '17ebba5c7a9380073ded88b4a2d995e61224b5682e38f141ec4090305a8239d1'
 
 
 def run(*args):
   return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT).strip()
 
 
-def check_install():
-  if os.geteuid() != 0 or DATA.resolve(strict=True) != DATA:
-    raise PermissionError('Root or data directory mismatch')
-  manifest = json.loads((DATA / 'install.json').read_bytes())
-  source = (DATA / 'current').resolve(strict=True)
-  if not source.is_relative_to(DATA / 'releases') or source.name != manifest['release']:
-    raise ValueError('Unrecognized detector release')
+def verify_source(source, manifest):
   for name, expected in manifest['files'].items():
+    if not re.fullmatch(r'tools/n16_cutin/[A-Za-z0-9_.-]+', name) or '..' in name:
+      raise ValueError('Invalid detector file name')
     path = source / name
     if path.is_symlink() or not path.is_file() or path.resolve() != path or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
       raise ValueError('Detector source verification failed')
+
+
+def migrate_public_install(source, install, original):
+  # The 19.01 updater has already verified the download and switched current.
+  # This is its first call into the new code, before it restarts any service.
+  old = DATA / 'releases' / '77d42897c401' / 'manifest.json'
+  selected = source / 'manifest.json'
+  if (install.is_symlink() or install.stat().st_nlink != 1 or hashlib.sha256(original).hexdigest() != PUBLIC_INSTALL_SHA256
+      or old.resolve(strict=True) != old or old.read_bytes() != original or selected.resolve(strict=True) != selected
+      or source / 'tools/n16_cutin/bootstrap.py' != Path(__file__).resolve(strict=True)):
+    raise ValueError('Unrecognized detector release')
+  manifest = json.loads(selected.read_bytes())
+  commit = manifest['source_commit']
+  files = manifest['files']
+  if (manifest['format'] != 1 or not re.fullmatch('[0-9a-f]{40}', commit) or commit[:12] != source.name
+      or manifest['release'] != source.name or manifest['engine_sha256'] != json.loads(original)['engine_sha256']
+      or not re.fullmatch(r'[0-9.]{8,40}', manifest['component_version'])
+      or not isinstance(files, dict) or not 20 <= len(files) <= 50
+      or any('tools/n16_cutin/' + name + '.py' not in files for name in
+             ('bootstrap', 'transport', 'observe', 'wire', 'viewer', 'network', 'update', 'proxy', 'comma', 'consumer'))):
+    raise ValueError('Invalid public SSD update')
+  verify_source(source, manifest)
+  # A single atomic switch also follows a rollback by the original updater.
+  pending = DATA / ('.install-' + os.urandom(12).hex())
+  pending.symlink_to('current/manifest.json')
+  try:
+    if ((DATA / 'current').resolve(strict=True) != source or install.is_symlink() or install.read_bytes() != original
+        or json.loads(pending.read_bytes()) != manifest):
+      raise ValueError('Detector release changed during installation')
+    os.replace(pending, install)
+  finally:
+    pending.unlink(missing_ok=True)
+  fd = os.open(DATA, os.O_RDONLY | os.O_DIRECTORY)
+  try:
+    os.fsync(fd)
+  finally:
+    os.close(fd)
+
+
+def check_install():
+  if os.geteuid() != 0 or DATA.resolve(strict=True) != DATA:
+    raise PermissionError('Root or data directory mismatch')
+  install = DATA / 'install.json'
+  original = install.read_bytes()
+  manifest = json.loads(original)
+  source = (DATA / 'current').resolve(strict=True)
+  if source.parent != DATA / 'releases':
+    raise ValueError('Unrecognized detector release')
+  if source.name != manifest['release']:
+    migrate_public_install(source, install, original)
+  else:
+    verify_source(source, manifest)
   return source
 
 
