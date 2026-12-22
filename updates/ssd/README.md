@@ -1,6 +1,16 @@
 # Jetson Orin Nano Super SSD 설치
 
-## N16 Nav와 YOLO26s 배포판 2026.12.19.01
+## YOLO26s 첫 부팅 업데이트판 2026.12.22.07
+
+**[Windows 설치 ZIP](https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/ssd-2026.12.22.07/YOLO-SSD-Setup-2026.12.22.07.zip)** · [설치 방법과 문제 해결](2026.12.22.07/README.md) · [버전 및 SHA-256](2026.12.22.07/manifest.json)
+
+새 젯슨 SSD는 처음 켤 때 최신 호환 감지기와 뷰어 연결 프로그램을 설치합니다. 핫스팟이나 인터넷이 연결된 유선랜을 준비하세요. 콤마 연결 없이 진행되며 검증을 마치면 뷰어가 시작됩니다. 연결 실패 시 약 30초 후 다시 시도합니다. 첫 설치 이후에는 인터넷 없이도 부팅됩니다.
+
+**설치 시 선택한 SSD의 데이터가 모두 지워집니다.** 기존 SSD는 이 기능을 위해 다시 기록할 필요가 없습니다. 콤마와 안드로이드 앱은 별도 업데이트를 사용합니다.
+
+---
+
+## 이전 N16 Nav와 YOLO26s 배포판 2026.12.19.01
 
 [Windows 설치 ZIP](https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/ssd-2026.12.19.01/YOLO-SSD-Setup-2026.12.19.01.zip) · [설치 안내 및 검증 범위](2026.12.19.01/README.md) · [버전과 SHA-256](2026.12.19.01/manifest.json)
 

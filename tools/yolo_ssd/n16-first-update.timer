@@ -1,0 +1,12 @@
+[Unit]
+Description=Start one-time public SSD update independently of the USB and Wi-Fi services
+After=carrot-protected-storage.service
+ConditionPathIsMountPoint=/run/carrot-data
+ConditionPathExists=!/run/carrot-data/n16-cutin/first-update.json
+
+[Timer]
+OnBootSec=5s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

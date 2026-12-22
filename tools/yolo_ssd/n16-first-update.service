@@ -1,0 +1,25 @@
+[Unit]
+Description=Verify the current public N16 release before first activation
+Wants=carrot-image-setup.service NetworkManager.service
+After=carrot-protected-storage.service carrot-image-setup.service NetworkManager.service
+ConditionPathIsMountPoint=/run/carrot-data
+ConditionPathExists=/run/carrot-data/n16-cutin/install.json
+ConditionPathExists=!/run/carrot-data/n16-cutin/first-update.json
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=jetlink
+ExecStart=/usr/bin/python3 -I -B /usr/lib/carrot-jetlink-storage/first_update.py
+ExecStartPost=+/usr/bin/systemctl --no-block start n16-cutin-bootstrap.service
+Restart=on-failure
+RestartSec=30s
+TimeoutStartSec=240s
+ProtectSystem=strict
+ReadWritePaths=/run/carrot-data/n16-cutin
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+MemoryMax=384M
+Nice=10
