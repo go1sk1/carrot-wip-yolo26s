@@ -96,9 +96,9 @@ def noo_status(bridge):
   # The preserved catalog cannot select NOO. Query only the fixed private
   # status endpoint and return a display record, never a usable revision.
   from .bootstrap import verified_boot
-  from .observe import BOOT_READY, JETLINK, NOO_V8_HOST, NOO_V8_PREVIOUS_HOSTS
+  from .observe import BOOT_READY, JETLINK, NOO_V8_HOST, NOO_V8_PREVIOUS_HOSTS, NOO_V8_STUDY_HOST
   from .wire import PARALLAX
-  if not verified_boot(JETLINK, BOOT_READY, (NOO_V8_HOST, *NOO_V8_PREVIOUS_HOSTS)):
+  if not verified_boot(JETLINK, BOOT_READY, (NOO_V8_HOST, NOO_V8_STUDY_HOST, *NOO_V8_PREVIOUS_HOSTS)):
     return None
   try:
     loaded = json.loads((JETLINK / 'cache/last-loaded.json').read_bytes())

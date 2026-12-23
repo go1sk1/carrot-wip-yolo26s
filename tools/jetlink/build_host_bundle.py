@@ -26,7 +26,7 @@ PATHS = ['LICENSE', 'opendbc_repo/LICENSE', 'openpilot/__init__.py', 'openpilot/
          'third_party/jetlink', 'tools/jetlink']
 
 
-def export_members(source, target, model_spec=None, *, local_experiment=False, optimized_parallax=False):
+def export_members(source, target, model_spec=None, *, local_experiment=False, optimized_parallax=False, steering_study=False):
   # Installed bootstrap revisions read this legacy filename before running
   # any candidate code. Give them the selected pin too; the checkout keeps
   # the historical Cinque spec for Mac/phone compatibility and regression tests.
@@ -54,6 +54,8 @@ def export_members(source, target, model_spec=None, *, local_experiment=False, o
     entry.size = len(data)
     target.addfile(entry, io.BytesIO(data))
   for member in source:
+    if not steering_study and member.name.startswith('tools/jetlink/study/'):
+      continue
     if ((model_spec is not None and member.name in (legacy, selected)) or
         (member.name == legacy and selected in source.getnames())):
       data = source.extractfile(model_spec or selected).read()
@@ -70,7 +72,10 @@ def main():
   parser.add_argument('--local-experiment', action='store_true', help='Include the local bench registration pin instead of a public build')
   parser.add_argument('--optimized-parallax', action='store_true', help='Pin the paired parallel/FP16 host profile')
   parser.add_argument('--noo-v8', type=Path, metavar='DIR', help='Include the pinned turn.plan and curb.plan from DIR')
+  parser.add_argument('--steering-study', action='store_true', help='Include the optional NOO observer in the opt-in bundle')
   args = parser.parse_args()
+  if args.steering_study and not args.noo_v8:
+    parser.error('Steering study requires NOO v8')
   if args.noo_v8 and (args.local_experiment or args.optimized_parallax or args.model_spec != 'openpilot/selfdrive/modeld/model_catalog/parallax.json'):
     parser.error('NOO v8 requires the public Parallax model spec')
   git = ['git', '-c', f'safe.directory={ROOT.as_posix()}', '-C', str(ROOT)]
@@ -85,7 +90,7 @@ def main():
                                      'archive', 'HEAD', *PATHS])
   with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source, tarfile.open(args.output, 'w:gz') as target:
     export_members(source, target, args.model_spec, local_experiment=args.local_experiment,
-                   optimized_parallax=args.optimized_parallax)
+                   optimized_parallax=args.optimized_parallax, steering_study=args.steering_study)
     if args.noo_v8:
       from jetlink.noo_host import PLANS
       for name, expected in PLANS.items():

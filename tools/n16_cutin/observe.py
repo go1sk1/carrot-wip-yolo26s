@@ -32,12 +32,15 @@ STATUS = Path('/run/n16-cutin/status.json')
 BOOT_READY = Path('/run/carrot-jetlink-boot-ready.json')
 # Match the active boot and graph even when the detector updates before
 # the paired computers. The v8 and standard releases share the same ONNX.
-PARALLAX_HOST = '8214bed1ef9c159cf1bddee8de7bfef6444390d8'
-NOO_V8_HOST = '723ee648db66446adb5bb86dbd9378e3c53f6bb6'
+PARALLAX_HOST = 'cebfcc53bf73b3288e691549167d05c3b499fe89'
+NOO_V8_HOST = 'cc8d3154df5f2c1ca054f19f7924b15052e494a4'
+NOO_V8_STUDY_HOST = '9fe970106cebc7c000443aaa7657aafe88c6759d'
 # During staged updates the paired devices can still be running the
 # previous V4.2.6 or an older signed host. Only NOO boots expose NOO status.
-NOO_V8_PREVIOUS_HOSTS = ('61263f3e465f4a6cf06065744364f1596f0309a6', 'f144298a2e8ad34f73c627ff20b58c1784e969d9', '7163939a3178100ec4d1f4a42a3c2ac70e212124')
-PARALLAX_PREVIOUS_HOSTS = ('8b9029c9e5afc45975b0340d5e7971c9dc63eb45', 'd5ab51ed56c23fd32110091f1d5f816c29a6f1c4', '723d12a1cb66a0b30d7a9b4e2e349b67799ec967',
+NOO_V8_PREVIOUS_HOSTS = ('723ee648db66446adb5bb86dbd9378e3c53f6bb6',
+                         '61263f3e465f4a6cf06065744364f1596f0309a6', 'f144298a2e8ad34f73c627ff20b58c1784e969d9', '7163939a3178100ec4d1f4a42a3c2ac70e212124')
+PARALLAX_PREVIOUS_HOSTS = ('8214bed1ef9c159cf1bddee8de7bfef6444390d8',
+                           '8b9029c9e5afc45975b0340d5e7971c9dc63eb45', 'd5ab51ed56c23fd32110091f1d5f816c29a6f1c4', '723d12a1cb66a0b30d7a9b4e2e349b67799ec967',
                            *NOO_V8_PREVIOUS_HOSTS)
 # Retain the verified signed boot pairs during a staged update.
 PARALLAX_412_HOSTS = ('0f5b271bddd437b04a57b0afe5ae0ed2d3153be8', 'd9a5ab5f0cf94cc3243a4782dc0491d69d1a5038')
@@ -47,7 +50,7 @@ PARALLAX_410_HOSTS = ('3a1d8764d581b355288674040cacd6f271649017', 'f22b8e540bbe4
 PARALLAX_OPTIMIZED_HOST = '696b0f6b4f15ed4b7adb515184a856e08300bb94'
 PARALLAX_404_HOSTS = ('b52e892490164294f42c16846cb92fd4a14c4652', 'bc1c018a1b5c731ea5097f190d8f7b0e982134d7')
 HOSTS = {N16: N16_HOSTS, SPRINGBOCK: (SPRINGBOK_HOST,),
-         PARALLAX: (PARALLAX_HOST, NOO_V8_HOST, PARALLAX_OPTIMIZED_HOST, *PARALLAX_PREVIOUS_HOSTS, *PARALLAX_412_HOSTS,
+         PARALLAX: (PARALLAX_HOST, NOO_V8_HOST, NOO_V8_STUDY_HOST, PARALLAX_OPTIMIZED_HOST, *PARALLAX_PREVIOUS_HOSTS, *PARALLAX_412_HOSTS,
                     *PARALLAX_410_HOSTS, *PARALLAX_404_HOSTS)}
 
 

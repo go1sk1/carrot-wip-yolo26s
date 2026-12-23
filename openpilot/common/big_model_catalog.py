@@ -159,8 +159,21 @@ def parallax_mode() -> int:
     return 0
 
 
-def signed_parallax(*, noo=False):
-  release = read_json(DIRECTORY / ('noo-release.json' if noo else 'parallax-release.json'))
+def study_requested():
+  if not parallax_mode():
+    return False
+  try:
+    from openpilot.common.params import Params
+    from openpilot.selfdrive.modeld.steering_research import collecting
+    model = Path('/sys/firmware/devicetree/base/model').read_text().strip('\x00')
+    return model.split('comma ')[-1] == 'mici' and collecting(Params())
+  except Exception:
+    return False
+
+
+def signed_parallax(*, noo=False, study=False):
+  name = 'noo-release.json' if noo else 'parallax-release.json'
+  release = read_json(DIRECTORY / ('noo-study-release.json' if noo and study else name))
   spec = read_json(DIRECTORY / 'parallax.json')
   model = release.get('model')
   # Match a committed pin here. The Jetson authenticates the entire manifest.
@@ -172,12 +185,12 @@ def signed_parallax(*, noo=False):
 
 
 def standard_overlap_release():
-  # Only this reviewed dual-protocol build overlaps the complete V4.2.6
+  # Only this reviewed dual-protocol build overlaps the complete V4.2.11
   # forecast with vision for the standard HELLO. No route inputs are sent.
   release = signed_parallax(noo=True)
-  if (release and release.get('source_commit') == '723ee648db66446adb5bb86dbd9378e3c53f6bb6'
+  if (release and release.get('source_commit') == 'cc8d3154df5f2c1ca054f19f7924b15052e494a4'
       and isinstance(release.get('bundle'), dict)
-      and release['bundle'].get('sha256') == '5ec87df60ae58a52fd433b23fa578a11f860b66dea401edd6eeb8aef56146c61'):
+      and release['bundle'].get('sha256') == 'e11e4687c67db7d0b4c7c15ab37b16500d797b148a859bb6600193c473be0a93'):
     return release
   return None
 
@@ -193,7 +206,8 @@ def freeze_boot():
     # A locally provisioned experiment must never replace another selection
     # or change the protocol halfway through a boot.
     if value['selected'] == 'springbock-noo-v8':
-      value['parallax'] = signed_parallax(noo=True)
+      trial = signed_parallax(noo=True, study=True) if study_requested() else None
+      value['parallax'] = trial or signed_parallax(noo=True)
     elif value['selected'] == 'springbock':
       local = read_json(storage() / 'parallax-jetson.json')
       if local and local == read_json(DIRECTORY / 'parallax-local.json'):
@@ -219,7 +233,8 @@ def freeze_boot():
 def parallax_profile():
   boot = read_json(storage() / 'boot-selection.json')
   if boot.get('boot') == boot_id() and boot.get('parallax'):
-    if boot.get('selected') == 'springbock-noo-v8' and boot['parallax'] == signed_parallax(noo=True):
+    if (boot.get('selected') == 'springbock-noo-v8' and
+        boot['parallax'] in (signed_parallax(noo=True), signed_parallax(noo=True, study=True))):
       return boot['parallax']
     if boot.get('selected') == 'springbock' and boot.get('parallax_overlap') is True:
       return boot['parallax'] if boot['parallax'] == standard_overlap_release() else None
@@ -227,6 +242,11 @@ def parallax_profile():
         signed_parallax(), read_json(DIRECTORY / 'parallax-local.json'), read_json(DIRECTORY / 'parallax-optimized.json')):
       return boot['parallax']
   return None
+
+
+def study_active():
+  profile = parallax_profile()
+  return profile is not None and effective_id() == 'springbock-noo-v8' and profile == signed_parallax(noo=True, study=True)
 
 
 def selected():

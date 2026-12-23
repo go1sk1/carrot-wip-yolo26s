@@ -110,11 +110,18 @@ class ManagementTest(unittest.TestCase):
     self.assertEqual(noo['model']['sha256'], wire.PARALLAX)
     self.assertEqual(noo['source_commit'], observe.NOO_V8_HOST)
     self.assertNotEqual(observe.PARALLAX_HOST, observe.NOO_V8_HOST)
-    for manifest in (parallax, noo):
+    study = json.loads((modeld / 'model_catalog/noo-study-release.json').read_bytes())
+    self.assertEqual(study['model'], noo['model'])
+    self.assertEqual(study['source_commit'], observe.NOO_V8_STUDY_HOST)
+    active = {observe.PARALLAX_HOST, observe.NOO_V8_HOST, observe.NOO_V8_STUDY_HOST}
+    self.assertEqual(len(active), 3)
+    self.assertFalse(set(observe.PARALLAX_PREVIOUS_HOSTS) & active)
+    for manifest in (parallax, noo, study):
       self.assertIn(manifest['source_commit'], observe.HOSTS[wire.PARALLAX])
       self.assertNotIn(manifest['source_commit'], observe.HOSTS[wire.N16])
     self.assertIn(observe.PARALLAX_OPTIMIZED_HOST, observe.HOSTS[wire.PARALLAX])
-    self.assertEqual(len(set(observe.PARALLAX_PREVIOUS_HOSTS)), 6)
+    self.assertEqual(len(set(observe.PARALLAX_PREVIOUS_HOSTS)), 8)
+    self.assertIn('8214bed1ef9c159cf1bddee8de7bfef6444390d8', observe.PARALLAX_PREVIOUS_HOSTS)
     self.assertIn('8b9029c9e5afc45975b0340d5e7971c9dc63eb45', observe.PARALLAX_PREVIOUS_HOSTS)
     self.assertFalse(set(observe.PARALLAX_PREVIOUS_HOSTS) & {observe.PARALLAX_HOST, observe.NOO_V8_HOST})
     for previous in observe.PARALLAX_PREVIOUS_HOSTS:
@@ -202,10 +209,11 @@ class ManagementTest(unittest.TestCase):
         with patch.dict(link, active=True):
           self.assertTrue(viewer.noo_status(bridge)['external_active'])
         self.assertNotEqual(calls[0], calls[1])
-        self.assertEqual(observe.NOO_V8_PREVIOUS_HOSTS, ('61263f3e465f4a6cf06065744364f1596f0309a6',
+        self.assertEqual(observe.NOO_V8_PREVIOUS_HOSTS, ('723ee648db66446adb5bb86dbd9378e3c53f6bb6',
+                                                        '61263f3e465f4a6cf06065744364f1596f0309a6',
                                                         'f144298a2e8ad34f73c627ff20b58c1784e969d9',
                                                         '7163939a3178100ec4d1f4a42a3c2ac70e212124'))
-        for previous in observe.NOO_V8_PREVIOUS_HOSTS:
+        for previous in (observe.NOO_V8_STUDY_HOST, *observe.NOO_V8_PREVIOUS_HOSTS):
           with self.subTest(previous=previous):
             self.assertIn(previous, observe.HOSTS[wire.PARALLAX])
             source.write_text(previous)

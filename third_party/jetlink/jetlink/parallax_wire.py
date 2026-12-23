@@ -10,9 +10,9 @@ import numpy as np
 from jetlink.output_projection import canonical
 
 # The ONNX and the reply shape are shared with older policies. Require a matching HELLO.
-STANDARD_CAPABILITY = 'carrot_parallax_v426_bsd'
-NOO_CAPABILITY = 'carrot_springbock_noo_v8_px426_bsd'
-WEIGHTS_SHA = '86e19be05b040ad058d378df199b69deff2198bc8efc88466f6872aee3d6523a'
+STANDARD_CAPABILITY = 'carrot_parallax_v4211_bsd'
+NOO_CAPABILITY = 'carrot_springbock_noo_v8_px4211_bsd'
+WEIGHTS_SHA = '131ceca47292fd5089f25c9152b16e0a2f48c8cbd3cde3bba034a31b74c2bde5'
 MODEL_SHA = '74830595ed4276e9b897b3a38bb214f93fa58e684e1d1ccd3ee47241813e8be9'
 SPEC_SHA = '50f643820370cb61799f1c871b71ee3753ba517cc5e00a5813b1065a84cd2900'
 
@@ -170,7 +170,7 @@ class HostPolicy:
     from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
     from openpilot.selfdrive.modeld.parallax.heads.v4 import V4Head, WEIGHTS
     if hashlib.sha256(WEIGHTS.read_bytes()).hexdigest() != WEIGHTS_SHA:
-      raise ValueError('Parallax V4.2.6 weights do not match the USB policy')
+      raise ValueError('Parallax V4.2.11 weights do not match the USB policy')
     self.runner = ParallaxRunner(context=V4Context(max_bridge=1), heads=V4Head())
     self.next_log = 0.
     self.encoder = None
@@ -236,8 +236,8 @@ class HostPolicy:
           used = self.runner.prepare_side(frame, strips, prepared=prepared)
         if used and self.encoder is not None and not self.encoder.reported:
           self.encoder.reported = True
-          logging.getLogger(__name__).info('Parallax v4.2.6 parallel side encoding active')
-      # V4.2.6 forecasts from the preceding real frame. Finish this frame only
+          logging.getLogger(__name__).info('Parallax v4.2.11 parallel side encoding active')
+      # V4.2.11 forecasts from the preceding real frame. Finish this frame only
       # after Springbock has returned its validated, unmodified camera row.
       self.runner.set_blindspot(int(signals) & 4, int(signals) & 8)
       pred = self.runner.begin(frame, eof, speed, curvature, bool(int(signals) & 1), bool(int(signals) & 2),
