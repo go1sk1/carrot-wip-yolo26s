@@ -768,6 +768,38 @@ class NativeRoadDisplayTest(unittest.TestCase):
     with patch('tools.n16_cutin.tracking.project', side_effect=RuntimeError('display')):
       self.assertIsNone(observe.native_road_screen(self.events, self.packet, 10.025, clock=lambda:10.04))
 
+  def test_native_lead_marker_only_with_calibrated_visible_ground(self):
+    x = [2, 10, 20, 30, 40, 60]
+    lines = [dict(x=x, y=[y]*len(x), z=[1.2]*len(x)) for y in (-4., -1.6, 1.6, 4.)]
+    model = dict(laneLines=lines, laneLineProbs=[.9]*4, current_lead=(21.2, .5, 0, .5, .1, .1))
+    calibration = dict(calStatus='calibrated', rpyCalib=[0, 0, 0])
+    point = observe.native_lead_marker(model, calibration, 'ox03c10', (1928, 1208))
+    self.assertIsNotNone(point)
+    self.assertGreater(point[0], 192)
+    self.assertGreater(point[1], 120)
+    for bad in (dict(model,current_lead=(21.2, 200)),dict(model,current_lead=(70., 0)),
+                dict(model,current_lead=(21.2, float('nan'))),dict(model,laneLineProbs=[0]*4)):
+      self.assertIsNone(observe.native_lead_marker(bad, calibration, 'ox03c10', (1928, 1208)))
+    self.assertIsNone(observe.native_lead_marker(model, {}, 'ox03c10', (1928, 1208)))
+    fixture = self.view()
+    fixture['native_lead_point'] = point
+    entry = dict(session='test', received=10.025, road_video=self.road)
+    with patch.object(viewer, 'screen_result', return_value=fixture):
+      self.assertEqual(viewer.screen_boxes({}, entry)['native_lead_point'], point)
+      self.assertIsNone(viewer.screen_boxes({}, dict(entry, road_video=dict(self.road, frame=12))))
+
+  def test_miss_counters_are_optional_bounded_and_do_not_relax_matching(self):
+    from collections import Counter
+    counts = Counter()
+    for key, delta, reason in (('modelV2',9_000_000,'model_mismatch'),
+                               ('roadCameraState',9_000_000,'camera_mismatch')):
+      bad = copy.deepcopy(self.events)
+      bad[key]['timestampEof'] += delta
+      self.assertIsNone(observe.native_road_screen(bad, self.packet, 10.025, clock=lambda:10.04, counts=counts))
+      self.assertEqual(counts['native_road_'+reason], 1)
+    self.assertIsNone(observe.native_road_screen(self.events, self.packet, 10.025, clock=lambda:10.3, counts=counts))
+    self.assertEqual(counts['native_road_stale'], 1)
+
   def test_single_camera_never_launches_independent_gpu_or_cpu(self):
     display = observe.RoadDisplay(lambda:10.04)
     dual = NS(fault=False, pending=None, submit_display=Mock())

@@ -372,16 +372,18 @@
         releaseWide(pendingWide,pendingWide.session!==f.session||pendingWide.id===f.source_frame_id);
         return false;
       }
-      const previous=wideHistory[0], last=previous?.frame, now=performance.now();
-      // Only consecutive live frames whose predecessor actually matched.
-      // A first picture, HTTP cursor, resize or recovery is always immediate.
-      if(!wideImage||!last||!numbered(f)||!f.session||f.session!==wideImage.session||
-         last.session!==f.session||wideImage.id!==last.source_frame_id||wideImage.id+1!==f.source_frame_id||
-         wideImage.width!==f.width||wideImage.height!==f.height||last.width!==f.width||last.height!==f.height||
-         wideImage.recovering||!regularWide(now-wideImage.at)||!(now-previous.arrived+previous.age<90)||
-         !number(age)||age<0||age>=32||document.hidden)return false;
+      const now=performance.now();
+      // A bounded one-picture wait also helps when the previous result was
+      // missed. Do not throttle the video: a newer decode flushes the pending
+      // image immediately; an exact result already in history needs no wait.
+      // The original 240 ms picture age still applies.
+      if(!wideImage||!numbered(f)||!f.session||f.session!==wideImage.session||
+         f.source_frame_id<=wideImage.id||wideImage.width!==f.width||wideImage.height!==f.height||
+         !number(age)||age<0||age>=200||document.hidden||
+         wideHistory.some(({frame:r})=>r.session===f.session&&r.source_frame_id===f.source_frame_id&&
+           r.width===f.width&&r.height===f.height))return false;
       const item=pendingWide={session:f.session,id:f.source_frame_id,at:now-age,present,close};
-      item.timer=setTimeout(()=>releaseWide(item),Math.min(16,32-age));
+      item.timer=setTimeout(()=>releaseWide(item),Math.min(40,200-age));
       return true;
     },
     clear(){
@@ -482,7 +484,7 @@
   const roadLiveMs=350, roadBlankMs=1500, roadPairMs=40;
   let roadHeld=false;
   let epoch=0, roadSession, roadIndex=-1, roadCapture, roadAt, newest=-1, activeRoad=null, waiting=null, clearTimer, marksTimer;
-  let projection=null, geometry=null, roadContext, estimateTimer;
+  let projection=null, geometry=null, roadContext, nativeContext=false, estimateTimer;
   // Keep at most one decoded exposure. The receive loop must return to
   // ACK this JPEG and accept its marks (also true for the HTTP cursor).
   let staged=null;
@@ -500,7 +502,7 @@
       layer.hidden=true;layer.style.opacity='0';
       layer.getContext('2d').clearRect(0,0,layer.width,layer.height);
     }
-    const text='일반 영상 · 인식 대기';
+    const text=nativeContext?'콤마 기본 인식 · 동기화 대기':'일반 영상 · 인식 대기';
     if(ageLabel&&!roadHeld&&!road?.hidden&&ageLabel.textContent!==text)ageLabel.textContent=text;
   }
   function blankRoad(){
@@ -517,7 +519,7 @@
   function clearRoad(){
     ++epoch;
     discardStaged();
-    roadContext=undefined;
+    roadContext=undefined;nativeContext=false;
     blankRoad();
   }
   function holdRoad(blankAt){
@@ -561,7 +563,7 @@
       const g=geometry.data, gap=roadIndex-g.frame;
       const delta=roadCapture-g.capture_ns;
       const legacyReal=roadContext===undefined&&geometry===activeRoad&&g.lanes_pixels?.length===2;
-      if(now>=geometry.expires||gap>4||gap<0||
+      if(now>=geometry.expires||gap>4||gap<0||(g.native_only===true&&gap!==0)||
          ((gap||geometry!==activeRoad)&&!legacyReal&&(!roadContext||!number(delta)||delta<0||delta>=240e6||(gap===0)!==(delta===0)))){
         geometry=null;
       }else nextExpiry=geometry.expires;
@@ -582,6 +584,19 @@
     if(lane&&lane.lanes_pixels?.length!==2){
       laneMark=window.n16PaintVirtual(c,lane.virtual_lane,384,240);
       if(laneMark)obstacles.push(laneMark);
+    }
+    // A native marker indicates only the estimated ground position of the
+    // current model lead, not a YOLO box or radar measurement.
+    if(r.native_only===true&&r.frame===roadIndex&&r.capture_ns===roadCapture&&
+       Array.isArray(r.native_lead_point)&&r.native_lead_point.length===2&&r.native_lead_point.every(number)){
+      const [x,y]=r.native_lead_point;
+      if(x>0&&x<384&&y>0&&y<240){
+        c.save();c.strokeStyle='#6ed2ff';c.lineWidth=2.2;c.beginPath();
+        c.moveTo(x-8,y-8);c.lineTo(x,y);c.lineTo(x+8,y-8);c.stroke();
+        c.restore();
+        obstacles.push([x-9,y-10,x+9,y+2]);
+        tags.push({box:[x-9,y-10,x+9,y+2],text:'콤마 앞차 추정',priority:0,bg:'#102c3be8',fg:'#b8eaff'});
+      }
     }
     c.lineWidth=1.8;
     // A fresh detection may first arrive one exposure behind the video.
@@ -640,7 +655,7 @@
         ?'가상차선 · '+lane.virtual_lane.width_m.toFixed(1)+' m 폭'
         :lane?.lanes_pixels?.length===2?(lane.mode==='dual'?'두 카메라 감지':'일반 카메라 · 표시 전용'):'차량 감지 · 차선 정보 대기';
       const text=r.native_only===true
-        ?'콤마 기본 인식'+(lag===0&&number(r.native_lead_m)?' · 앞차 추정 '+r.native_lead_m.toFixed(1)+' m':' · 앞차 정보 대기')
+        ?'콤마 기본 인식'+(number(r.native_lead_m)?(lag===0?' · 앞차 추정 ':' · 최근 앞차 추정 ')+r.native_lead_m.toFixed(1)+' m':' · 앞차 정보 대기')
         :r.mode==='vehicles'
         ?(r.cpu?'일반 YOLO · CPU 표시 전용':'차량 인식 · 표시 전용')+(lag?' · '+lag+'프레임 전':'')
         :label+(lag?' · '+lag+'프레임 전':'');
@@ -670,6 +685,7 @@
   function checkContext(f){
     if(!('road_context' in f))return;
     const next=f.road_context&&JSON.stringify(f.road_context);
+    nativeContext=Array.isArray(f.road_context)&&f.road_context[1]===false;
     if(roadContext&&next!==roadContext){
       geometry=projection=null;
       if(activeRoad?.data.frame<roadIndex)clearMarks();
@@ -734,11 +750,14 @@
        image.naturalWidth!==384||image.naturalHeight!==240)return;
     if(staged&&staged.r.frame>=r.frame)return;
     const item={f:{...f},r,image,current,mine,frameAt,expires};
-    const left=frameAt+roadPairMs-performance.now();
+    const now=performance.now(), native=Array.isArray(f.road_context)&&f.road_context[1]===false;
+    const contiguousNative=native&&typeof f.road_context[0]==='string'&&Boolean(f.road_context[0])&&
+      roadIndex>=0&&!roadHeld&&roadContext===JSON.stringify(f.road_context);
+    const left=contiguousNative?Math.min(roadPairMs,frameAt+200-now):frameAt+roadPairMs-now;
     const ready=[f.road_display,waiting?.data].some(m=>m?.frame===r.frame&&m.capture_ns===r.capture_ns);
     // Align the independent feed only. Never queue video, block a poll,
     // or move a single expiry forward to compensate for presentation time.
-    if(roadEnabled&&Number.isSafeInteger(r.capture_ns)&&!ready&&left>0&&f.road_context?.[1]!==false){
+    if(roadEnabled&&Number.isSafeInteger(r.capture_ns)&&!ready&&left>0&&(!native||contiguousNative)){
       if(staged)presentRoad(staged);
       staged=item;
       item.timer=setTimeout(()=>presentRoad(item),Math.ceil(left));

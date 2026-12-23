@@ -1239,3 +1239,52 @@ test('wide crop and road camera keep adjacent vehicle labels separate without ch
     });
   }
 });
+
+test('native road marker is paired on a live ordinary exposure and never follows a newer picture', async t=>{
+  const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL||undefined});
+  t.after(()=>browser.close());
+  const errors=[];
+  const page=await roadSocketPage(browser,errors,'warm');
+  await page.clock.runFor(1);
+  await page.evaluate(()=>{
+    const modelContext=['native-model',false,false,1];
+    window.nativeMarks=id=>({frame:id,capture_ns:id*5e7,age_ms:0,mode:'display',native_only:true,
+      tracked:true,native_lead_m:22.4,native_lead_point:[210,160],detections:[]});
+    window.nativeVideo=(id,marks=false)=>{
+      const f=video(id).frame;
+      f.road_context=modelContext;
+      if(marks)f.road_display=nativeMarks(id);
+      return window.n16RoadVideo(f,10);
+    };
+    window.nativeLate=(id,shift=0)=>window.n16RoadVideo({
+      session:'s',source_frame_id:id,capture_ns:id*5e7,road_context:modelContext,
+      marks_only:true,road_display:{...nativeMarks(id),capture_ns:id*5e7+shift}
+    },0);
+    window.markerVisible=()=>roadOverlay.getContext('2d').getImageData(209,159,3,3).data.some((v,i)=>i%4===3&&v>0);
+  });
+  await page.evaluate(()=>nativeVideo(1,true));
+  assert.equal(await page.evaluate(()=>draws),1);
+  assert.equal(await page.evaluate(()=>markerVisible()),true);
+  await page.clock.runFor(50);
+  await page.evaluate(()=>nativeVideo(2));
+  assert.equal(await page.evaluate(()=>draws),1);
+  await page.clock.runFor(19);
+  await page.evaluate(()=>nativeLate(2));
+  assert.equal(await page.evaluate(()=>draws),2);
+  assert.equal(await page.evaluate(()=>markerVisible()),true);
+  await page.clock.runFor(31);
+  await page.evaluate(()=>nativeVideo(3));
+  await page.clock.runFor(40);
+  assert.equal(await page.evaluate(()=>draws),3);
+  assert.equal(await page.evaluate(()=>markerVisible()),false);
+  assert.match(await page.locator('#overlayAge').textContent(),/최근 앞차 추정/);
+  await page.clock.runFor(10);
+  await page.evaluate(()=>nativeVideo(4));
+  await page.clock.runFor(10);
+  await page.evaluate(()=>nativeLate(4,1));
+  assert.equal(await page.evaluate(()=>draws),3);
+  await page.clock.runFor(30);
+  assert.equal(await page.evaluate(()=>draws),4);
+  assert.equal(await page.evaluate(()=>markerVisible()),false);
+  assert.deepEqual(errors,[]);
+});

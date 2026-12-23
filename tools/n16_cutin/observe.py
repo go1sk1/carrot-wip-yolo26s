@@ -459,7 +459,44 @@ class RoadDisplay:
     return screen
 
 
-def native_road_screen(events, packet, received, *, clock=time.monotonic):
+def native_lead_marker(model, calibration, sensor, shape):
+  """Project a native model lead's estimated ground point, never a vehicle box.
+
+  Use the same calibrated full-camera projection as the existing road lines.
+  A missing road surface, invalid camera, or out-of-view estimate gives no marker.
+  This record is consumed by the viewer only.
+  """
+  try:
+    import math
+    from .tracking import _camera
+    lead = model['current_lead']
+    x, y = lead[:2]
+    if not all(type(v) in (int, float) and math.isfinite(v) for v in lead[:2]) or not 1.5 <= x <= 65:
+      return None
+    lines, probabilities = model['laneLines'], model['laneLineProbs']
+    if len(lines) != 4 or len(probabilities) != 4 or not all(.35 <= p <= 1 for p in probabilities[1:3]):
+      return None
+    heights = []
+    for line in lines[1:3]:
+      for i, (a, b) in enumerate(zip(line['x'], line['x'][1:], strict=False)):
+        if a <= x <= b and b > a:
+          heights.append(line['z'][i] + (line['z'][i+1] - line['z'][i]) * (x-a)/(b-a))
+          break
+    projection = _camera(calibration, sensor, shape, False)
+    if projection is None or len(heights) != 2:
+      return None
+    pixels, _ = projection
+    points = pixels(dict(x=[x], y=[y], z=[sum(heights)/2]), minimum=1)
+    if points:
+      row, col, _ = points[0]
+      if 0 < row < 1 and 0 < col < 1:
+        return [round(col * 384, 2), round(row * 240, 2)]
+  except (KeyError, TypeError, ValueError, IndexError, ArithmeticError, AttributeError):
+    pass
+  return None
+
+
+def native_road_screen(events, packet, received, *, clock=time.monotonic, counts=None):
   """Display-only native geometry for the exact ordinary-camera exposure.
 
   Called after the existing outbound driving observation; no detector,
@@ -469,26 +506,31 @@ def native_road_screen(events, packet, received, *, clock=time.monotonic):
       or packet.get('preview_only') is not False or packet.get('view_paused')
       or packet.get('n16_ready') is not True):
     return None
+  def miss(reason):
+    if counts is not None:
+      counts['native_road_' + reason] += 1
+    return None
   try:
     session = packet['cutin_link']['session']
     road = packet.get('cameras', {}).get('road') or packet.get('display_road')
     if not session or not road or camera_size(road, 'road') != SD_SIZE:
-      return None
+      return miss('no_image')
     model = events.get('modelV2')
     camera = events.get('roadCameraState')
     calibration = events.get('liveCalibration', .72)
     frame, stamp = road['frame'], road['capture_ns']
     if (type(frame) is not int or not 0 < frame < 2**32 or type(stamp) is not int or stamp <= 0
         or camera['frameId'] != frame
-        or abs(model['timestampEof'] - stamp) > 8_000_000
         or abs(camera['timestampEof'] - stamp) > 8_000_000):
-      return None
+      return miss('camera_mismatch')
+    if abs(model['timestampEof'] - stamp) > 8_000_000:
+      return miss('model_mismatch')
     age = packet['sent'] - stamp * 1e-9
     transport = packet['cutin_link']['roundtrip_ms'] * .001
     elapsed = clock() - received
     if not (0 <= age < MAX_INPUT and 0 <= transport < .018 and 0 <= elapsed
             and age + transport + elapsed < MAX_INPUT):
-      return None
+      return miss('stale')
     from .tracking import project
     lane = project(model, calibration, camera['sensor'], (road['source_width'], road['source_height']))
     screen = dict(frame=frame, capture_ns=stamp, received=received, session=session,
@@ -501,13 +543,17 @@ def native_road_screen(events, packet, received, *, clock=time.monotonic):
     # An already valid native model estimate, not a radar reading or YOLO box.
     if lead and type(lead[0]) in (int, float) and 0 < lead[0] < 300:
       screen['native_lead_m'] = round(lead[0], 1)
+      if lane:
+        marker = native_lead_marker(model, calibration, camera['sensor'], (road['source_width'], road['source_height']))
+        if marker is not None:
+          screen['native_lead_point'] = marker
     if not (screen.get('lanes_pixels') or 'native_lead_m' in screen):
-      return None
+      return miss('empty')
     if age + transport + clock() - received >= MAX_INPUT:
-      return None
+      return miss('stale')
     return screen
   except Exception:
-    return None  # Optional display evidence must never interrupt the observer.
+    return miss('unavailable')  # Optional display evidence must never interrupt the observer.
 
 
 class LatePreview:
@@ -1346,7 +1392,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
             status.counts['radar_diagnostic_error'] += 1
         screen = road_display.finish(work, received, events)
         if camera == 'wide' and input_path and data.get('dual_camera') is not True:
-          screen = native_road_screen(events, data, received)
+          screen = native_road_screen(events, data, received, counts=status.counts)
         if dual.compact is not None and ((screen and not screen.get('native_only')) or result.get('road_view')):
           result['road_limited'] = True
         if data.get('road_stream') is True and result.get('road_view'):
@@ -1420,7 +1466,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           else:
             screen = road_display.on_hold(state, events, data, received, compact or detector, busy or budget.defer(pause), next_allowed)
           if data.get('dual_camera') is not True and state in RoadDisplay.INDEPENDENT | {'lane_unavailable', 'n16_recovery'}:
-            screen = native_road_screen(events, data, received)
+            screen = native_road_screen(events, data, received, counts=status.counts)
           if screen and not screen.get('native_only'):
             budget.last_road = pause
           if compact is not None and screen and not screen.get('native_only'):

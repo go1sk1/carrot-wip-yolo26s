@@ -180,7 +180,7 @@ def model_markup(markup):
 CAMERA_OPTION = '''<div id="dualCameraOption">
   <label class="option"><input type="checkbox" role="switch" id="dualCamera" disabled
     aria-describedby="dualHelp dualState"><span>광각 + 일반 카메라 동시 감지</span></label>
-  <p class="note" id="dualHelp">꺼도 일반 카메라 영상과 차량이 오른쪽에 표시되며 끼어들기는 광각으로 판단합니다. 켜면 두 카메라가 각각 최대 20fps로 감지합니다. 감속을 켰을 때 진입을 먼저 확인한 카메라를 사용하며 같은 차에 감속을 중복 적용하지 않습니다.</p>
+  <p class="note" id="dualHelp">꺼도 일반 영상은 유지되며 콤마 기본 차선·경로 및 앞차 추정 위치만 표시합니다. 일반 YOLO 상자는 표시하지 않습니다. 켜면 두 카메라가 각각 최대 20fps로 감지합니다. 감속을 켰을 때 진입을 먼저 확인한 카메라를 사용하며 같은 차에 감속을 중복 적용하지 않습니다.</p>
   <p class="note" id="dualState" role="status">기본값 꺼짐 · 광각만 사용</p>
 </div>'''
 
@@ -909,7 +909,7 @@ def screen_boxes(observer, video):
     result = dict(frame=road['frame'], capture_ns=road['capture_ns'], mode='display',
                   detections=[], native_only=True, tracked=True,
                   age_ms=max(0., (video['received'] - road['received']) * 1000))
-    for name in ('lanes_pixels', 'path_pixels', 'native_lead_m'):
+    for name in ('lanes_pixels', 'path_pixels', 'native_lead_m', 'native_lead_point'):
       if name in road:
         result[name] = road[name]
     return result
