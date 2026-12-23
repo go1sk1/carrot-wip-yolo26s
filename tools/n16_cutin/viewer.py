@@ -600,8 +600,45 @@ def split_markup(markup):
           .replace("()=>updateAction('rollback')", "()=>window.n16ConfirmRestore?.()"))
 
 
+UPDATE_NOTICE = """
+<dialog id="n16UpdateDialog" aria-labelledby="n16UpdateHeading">
+ <h2 id="n16UpdateHeading" tabindex="-1" autofocus>
+  <svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+   <path d="M13 29a13.5 13.5 0 1 1 6 0M16 22V10m-5 5 5-5 5 5"/>
+  </svg>업데이트가 필요합니다
+ </h2>
+ <table>
+  <thead><tr><th scope="col">기기</th><th scope="col">현재 커밋</th><th scope="col">최신 커밋</th></tr></thead>
+  <tbody>
+   <tr id="n16JetsonRow" hidden><th scope="row">젯슨</th><td></td><td></td></tr>
+   <tr id="n16CommaRow" hidden><th scope="row">콤마</th><td></td><td></td></tr>
+  </tbody>
+ </table>
+ <div><button type="button" id="n16Later">나중에</button>
+ <button type="button" id="n16Review">업데이트 확인</button></div>
+</dialog>
+"""
+
+
+async def notice_park(request):
+  # The legacy viewer validates fresh CAN, P, standstill and disengagement
+  # against the paired comma. Never wait for it on the video/status path.
+  from aiohttp import web
+  from tools.sidevision import mobile_manager  # noqa: TID251  Installed viewer's read-only maintenance probe.
+
+  if request.headers.get('X-N16-View') != 'update-notice':
+    raise web.HTTPForbidden()
+  try:
+    parked = await asyncio.to_thread(mobile_manager.park_sample) == 'parked_gear'
+  except (mobile_manager.UpdateBlocked, OSError, ValueError, TypeError):
+    parked = False
+  return web.json_response({'parked': parked}, headers={'Cache-Control': 'no-store'})
+
+
 def update_markup(markup):
   return (markup
+    .replace('</body>', UPDATE_NOTICE + '</body>', 1)
+    .replace("signal:AbortSignal.timeout(body?46000:12000)", "signal:n16ReadTimeout(body?46000:12000)", 1)
     # The first response needs the deferred N16 renderer, just like later polls.
     .replace("setInterval(updateStatus,3000);updateStatus();",
              "window.addEventListener('DOMContentLoaded',()=>{setInterval(updateStatus,3000);void updateStatus()},{once:true});", 1)
@@ -1922,6 +1959,7 @@ def application():
       response.text = (
         markup.replace('</head>', add + '</head>', 1)
         .replace("$('networkStatus').textContent=networkError||name;", "$('networkStatus').textContent=networkError||name;window.n16Vpn?.(networkData);", 1)
+        .replace("const UI_VERSION='2026.12.16.15';", "const UI_VERSION='" + updater.VIEWER + "';")
         .replace(updater.VIEWER, updater.status()['installed'])
         .replace('const current=valid&&n.age_ms+elapsed<3000;', 'const current=valid&&n.age_ms+elapsed<300;')
         .replace('250-(performance.now()-started)', '100-(performance.now()-started)')
@@ -1991,6 +2029,7 @@ def application():
     return web.FileResponse(own / ('status.' + request.match_info['suffix']), headers={'Cache-Control': 'no-store'})
 
   app.router.add_get('/api/n16-cutin/status', current)
+  app.router.add_get('/api/n16-cutin/update-park', notice_park)
   add_road_routes(app, importlib.import_module('tools.sidevision.viewer_stream').add_routes)
   app.router.add_get('/n16-cutin/status.{suffix:css|js}', asset)
 
