@@ -25,7 +25,7 @@ from .test_cutin import LANE, box, sample
 from .test_radar import point, radar
 from .tracking import Tracker
 from .transport import Receiver
-from .wire import N16, decode_snapshot, mac, verify
+from .wire import N16, atomic, decode_snapshot, mac, verify
 
 
 class VerifiedClockTest(unittest.TestCase):
@@ -626,7 +626,9 @@ class PairedFallbackTest(unittest.TestCase):
     self.frame(10)
 
   def write(self, name, record):
-    (self.root / (name + '.json')).write_text(json.dumps(record))
+    # Match the receiver's inode replacement. Two in-place writes in the
+    # same filesystem tick may otherwise have an identical (ino, mtime).
+    atomic(self.root / (name + '.json'), json.dumps(record).encode())
 
   def frame(self, index):
     self.link = dict(self.identity, updated=self.clock, connected=True, dual_camera=True, road_stream=True, parked=False)

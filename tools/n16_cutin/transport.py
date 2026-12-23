@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from collections import Counter
 import ctypes
 import http.client
@@ -16,7 +17,7 @@ import struct
 import time
 
 from . import usb_session  # noqa: TID251  Standalone Jetson package.
-from .wire import BINARY_V1, decode_snapshot, supported, SCHEMA, MAX_RESULT, MAX_SNAPSHOT, atomic, dumps, mac, paired, read_key, valid_center, verify
+from .wire import BINARY_V1, decode_snapshot, encode_snapshot, supported, SCHEMA, MAX_RESULT, MAX_SNAPSHOT, atomic, dumps, mac, paired, read_key, valid_center, verify
 from .feedback import Feedback
 from .snapshot import camera_size
 
@@ -131,11 +132,18 @@ class UsbConnection(http.client.HTTPConnection):
     self.sock = usb_session.connect_usb(self.host, self.port, self.timeout)
 
 
+def display_frame(frame):
+  if isinstance(frame, dict) and isinstance(frame.get('jpeg'), bytes):
+    return dict(frame, jpeg=base64.b64encode(frame['jpeg']).decode('ascii'))
+  return frame
+
+
 class Receiver:
-  def __init__(self, key, host='192.168.60.1', port=7018, root=RUNTIME, clock=time.monotonic, poll_ms=5):
+  def __init__(self, key, host='192.168.60.1', port=7018, root=RUNTIME, clock=time.monotonic, poll_ms=5, *, direct=False):
     if poll_ms not in (5, 10, 20, 50):
       raise ValueError('Unsupported camera poll interval')
     self.key, self.host, self.port = key, host, port
+    self.direct = direct
     self.usb = key is None
     self.next_auth_check = 0.0
     self.poll_interval = poll_ms * 0.001
@@ -471,7 +479,8 @@ class Receiver:
       self.failure_stage = 'response_rejected'
       raise ValueError('Unauthenticated camera response')
     self.failure_stage = 'response_format'
-    value = decode_snapshot(raw)
+    direct = self.direct and raw.startswith(BINARY_V1)
+    value = decode_snapshot(raw, native=direct)
     if (
       not isinstance(value, dict)
       or value.get('schema') != SCHEMA
@@ -529,7 +538,7 @@ class Receiver:
       self.road_stream = value.get('road_stream') is True or (packet or {}).get('road_stream') is True
     new_road = False
     if self.road_stream and want_snapshot:
-      road = (packet or {}).get('cameras', {}).get('road') or value.get('road_frame')
+      road = display_frame((packet or {}).get('cameras', {}).get('road')) or value.get('road_frame')
       new_road = self.accept_road(road, value['now_ns'], arrival)
     elif (follow and same_session and packet is None and value.get('snapshot_seq') == self.snapshot_seq
           and value.get('road_stream') is True and paired(late, value.get('road_frame'))):
@@ -552,7 +561,20 @@ class Receiver:
           and value.get('snapshot_seq') == self.snapshot_seq + 2):
         packet['cutin_link']['timing_v1'] = timing
         self.transfer_counts['timing_attached'] += 1
-      atomic(self.root / 'input.packet', HEADER.pack(arrival) + dumps(self.observer_input(packet)))
+      sample = self.observer_input(packet)
+      if direct and packet.get('n16_ready') is True and packet.get('preview_only') is False:
+        # One atomic publication on /run (tmpfs). Keep the existing expiry,
+        # replacement, invalidation and wake-up semantics. Never queue a frame.
+        payload = encode_snapshot({'snapshot': sample}, binary=True)
+        if not payload.startswith(BINARY_V1):
+          # Local link metadata can put a valid USB packet over the wire limit.
+          payload = dumps(json.loads(payload)['snapshot'])
+        atomic(self.root / 'input.packet', HEADER.pack(arrival) + payload)
+        self.transfer_counts['native_inputs' if payload.startswith(BINARY_V1) else 'json_inputs'] += 1
+        if 'cameras' in packet:
+          packet = dict(packet, cameras={k: display_frame(v) for k, v in packet['cameras'].items()})
+      else:
+        atomic(self.root / 'input.packet', HEADER.pack(arrival) + dumps(sample))
       self.received += 1
       previous_video = self.video_frames
       self.publish_video(packet, value['now_ns'], arrival)
@@ -719,12 +741,13 @@ class Receiver:
 def main():
   parser = argparse.ArgumentParser()
   parser.add_argument('--key', type=Path)
+  parser.add_argument('--legacy-input', action='store_true', help='Use the JSON observer mailbox for A/B tests')
   parser.add_argument('--poll-ms', type=int, choices=(5, 10, 20, 50), default=5)
   args = parser.parse_args()
   os.umask(0o077)
   legacy = DATA / 'link.key'
   path = args.key or (legacy if legacy.is_file() else None)
-  Receiver(read_key(path) if path else None, poll_ms=args.poll_ms).run()
+  Receiver(read_key(path) if path else None, poll_ms=args.poll_ms, direct=not args.legacy_input).run()
 
 
 if __name__ == '__main__':

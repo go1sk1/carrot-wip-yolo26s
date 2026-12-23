@@ -12,7 +12,7 @@ import time
 
 from .longitudinal import Motion
 from .tracking import EgoPath, VirtualPath, project
-from .wire import MODEL_SECONDS, supported
+from .wire import BINARY_V1, MODEL_SECONDS, NativeBlob, decode_snapshot, supported
 
 HUD = Path('/dev/shm/carrot-jetlink-hud.packet')
 HEADER = struct.Struct('<d')
@@ -78,10 +78,20 @@ def read_packet(path=HUD):
   (received,) = HEADER.unpack_from(data)
   if not 0 <= time.monotonic() - received < MAX_RESULT:
     raise Hold('hud_expired')
-  raw = json.loads(data[HEADER.size :])
+  body = data[HEADER.size :]
+  if body.startswith(BINARY_V1):
+    raw = decode_snapshot(body, native=True)['snapshot']
+  else:
+    raw = json.loads(body)
   if raw['version'] != 1:
     raise Hold('hud_version')
   return received, raw
+
+
+def input_bytes(field):
+  # Legacy callers can supply base64 as str or bytes. Only fields tagged
+  # by the bounded binary decoder have already been unpacked.
+  return field if isinstance(field, NativeBlob) else base64.b64decode(field, validate=True)
 
 
 class Events:
@@ -129,7 +139,7 @@ class Events:
       raise Hold(name + '_stale')
     if name in self.cache:
       return self.cache[name]
-    payload = base64.b64decode(self.raw['events'][name], validate=True)
+    payload = input_bytes(self.raw['events'][name])
     if not 0 < len(payload) <= 131072:
       raise Hold('event_size')
     with self.schema.Event.from_bytes(payload, traversal_limit_in_words=65536, nesting_limit=32) as msg:
@@ -285,7 +295,7 @@ def check_alignment(sent, capture, frame, model, camera):
 
 
 def camera_payload(cam, capture):
-  jpeg = base64.b64decode(cam['jpeg'], validate=True)
+  jpeg = input_bytes(cam['jpeg'])
   if not 0 < len(jpeg) <= 20480:
     raise Hold('jpeg_size')
   capture_ns = cam.get('capture_ns', round(capture * 1e9))

@@ -74,14 +74,19 @@ def valid_center(crop, wide):
           and isinstance(crop.get('jpeg'), str) and 0 < len(crop['jpeg']) <= 16384)
 
 
-def _snapshot_fields(value, convert):
+def _snapshot_fields(value, convert, native=None):
   """Copy only affected containers. Never mutate the relay's cached frames."""
   result = value.copy()
   packet = value.get('snapshot')
+  # Only the driving observer can consume native JPEG and cereal bytes.
+  # Parked previews, optional crops, bridge records and display-only images
+  # keep their existing JSON representation.
+  primary = (native if native and isinstance(packet, dict) and packet.get('n16_ready') is True
+             and packet.get('preview_only') is False else convert)
   if packet is not None:
     result['snapshot'] = packet = packet.copy()
     if 'events' in packet:
-      packet['events'] = {name: convert(field) for name, field in packet['events'].items()}
+      packet['events'] = {name: primary(field) for name, field in packet['events'].items()}
     if 'center_v1' in packet:
       crop = packet['center_v1']
       packet['center_v1'] = dict(crop, jpeg=convert(crop['jpeg']))
@@ -89,7 +94,8 @@ def _snapshot_fields(value, convert):
       cameras = packet['cameras'] = packet['cameras'].copy()
       for name in ('wide', 'road', 'road_preview'):
         if name in cameras and 'jpeg' in cameras[name]:
-          cameras[name] = dict(cameras[name], jpeg=convert(cameras[name]['jpeg']))
+          image = convert if name == 'road_preview' else primary
+          cameras[name] = dict(cameras[name], jpeg=image(cameras[name]['jpeg']))
   if 'timing_v1' in value:
     record = value['timing_v1']
     result['timing_v1'] = dict(record, events={k: convert(v) for k, v in record['events'].items()})
@@ -135,7 +141,11 @@ def encode_snapshot(value, binary=False):
   return dumps(_snapshot_fields(value, legacy))
 
 
-def decode_snapshot(body):
+class NativeBlob(bytes):
+  """Validated binary field, distinct from a legacy base64 bytes object."""
+
+
+def decode_snapshot(body, *, native=False):
   """Called only after authenticating the complete response and checking its size."""
   if len(body) > MAX_SNAPSHOT:
     raise ValueError('Camera packet exceeds budget')
@@ -150,7 +160,7 @@ def decode_snapshot(body):
   offset = end
   expanded = end - start
 
-  def restore(size):
+  def blob(size):
     nonlocal offset, expanded
     if type(size) is not int or size <= 0 or offset + size > len(body):
       raise ValueError('Invalid snapshot extent')
@@ -158,10 +168,16 @@ def decode_snapshot(body):
     if expanded > MAX_SNAPSHOT:
       raise ValueError('Expanded snapshot exceeds budget')
     offset += size
-    return base64.b64encode(body[offset - size : offset]).decode('ascii')
+    return memoryview(body)[offset - size : offset]
+
+  def native_field(size):
+    return NativeBlob(blob(size))
+
+  def restore(size):
+    return base64.b64encode(blob(size)).decode('ascii')
 
   try:
-    value = _snapshot_fields(json.loads(body[start:end]), restore)
+    value = _snapshot_fields(json.loads(body[start:end]), restore, native_field if native else None)
   except (TypeError, AttributeError, KeyError) as exc:
     raise ValueError('Invalid snapshot metadata') from exc
   if offset != len(body):

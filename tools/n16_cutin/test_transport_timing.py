@@ -43,6 +43,85 @@ class TestRoadStream(unittest.TestCase):
     self.tx.publish(dict(sent=self.now * 1e-9, version=1, n16_ready=True, preview_only=False, cameras=cameras,
                          dual_camera=dual, road_stream=True, road_view=False), {}, {})
 
+  def test_direct_input_preserves_authenticated_images_and_events(self):
+    from .snapshot import camera_payload, input_bytes, read_packet
+    self.rx.direct = True
+    self.tx.dual_camera = True
+    wide, road = self.image(23), dict(self.image(23), jpeg='Yg==')
+    wide.update(width=640, height=400, source_width=1928, source_height=1208)
+    packet = dict(sent=self.now * 1e-9, version=1, n16_ready=True, preview_only=False, events={'modelV2': b'\0\1'},
+                  cameras={'wide': wide, 'road': road}, dual_camera=True, road_stream=True, road_view=False)
+    self.tx.publish(packet, {}, {})
+    self.rx.exchange()
+    incoming = self.root / 'input.packet'
+    raw = incoming.read_bytes()
+    self.assertTrue(raw[8:].startswith(BINARY_V1))
+    received, decoded = read_packet(incoming)
+    self.assertEqual(decoded['cutin_link']['received'], received)
+    self.assertEqual(decoded['cutin_link']['session'], self.tx.session)
+    self.assertEqual(decoded['events']['modelV2'], b'\0\1')
+    for name, blob in (('wide', b'a'), ('road', b'b')):
+      cam = decoded['cameras'][name]
+      self.assertEqual(cam['jpeg'], blob)
+      self.assertEqual(camera_payload(cam, cam['capture_time']), (blob, cam['capture_ns']))
+    self.assertEqual(json.loads((self.root / 'video.json').read_bytes())['frame']['jpeg'], 'YQ==')
+    self.assertEqual(json.loads((self.root / 'road-video.json').read_bytes())['road_video']['jpeg'], 'Yg==')
+    self.assertEqual(input_bytes('Yg=='), b'b')
+    self.assertEqual(input_bytes(b'Yg=='), b'b')
+    self.assertEqual(input_bytes(decoded['events']['modelV2']), b'\0\1')
+    with self.assertRaises(ValueError):
+      input_bytes(b'Yg==#')
+    self.assertEqual(self.rx.transfer_counts['native_inputs'], 1)
+    with self.assertRaises(ValueError):
+      input_bytes('Yg==#')
+    for broken in (raw[:-1], raw + b'\0'):
+      incoming.write_bytes(broken)
+      with self.assertRaises(ValueError):
+        read_packet(incoming)
+    self.assertEqual(wide['jpeg'], 'YQ==')
+
+  def test_direct_input_preserves_json_and_preview_formats(self):
+    from .snapshot import read_packet
+    self.rx.direct = True
+    image = self.image(1)
+    p = dict(sent=self.now * 1e-9, version=1, n16_ready=False, preview_only=True,
+             cameras={'wide': image}, events={'modelV2': b'\xff'})
+    self.tx.publish(p, {}, {})
+    self.rx.exchange()
+    incoming = self.root / 'input.packet'
+    self.assertFalse(incoming.read_bytes()[8:].startswith(BINARY_V1))
+    self.assertEqual(read_packet(incoming)[1]['cameras']['wide']['jpeg'], 'YQ==')
+    legacy = dumps({'snapshot': {'version': 1, 'n16_ready': True, 'preview_only': False, 'cameras': {'wide': image}}})
+    self.assertEqual(decode_snapshot(legacy, native=True), decode_snapshot(legacy))
+
+  def test_direct_input_rejects_bad_signature_and_forgets_failed_link(self):
+    self.rx.direct = True
+    self.publish({'wide': self.image(1)})
+    self.rx.exchange()
+    incoming = self.root / 'input.packet'
+    self.assertTrue(incoming.is_file())
+    def rejected(body):
+      self.respond(body)
+      self.rx.connection.getresponse().getheader = lambda name: '0' * 64
+    self.rx.post = rejected
+    self.rx.step()
+    self.assertEqual(self.rx.failures, 1)
+    self.assertFalse(incoming.exists())
+
+  def test_native_fields_keep_display_and_timing_records_separate(self):
+    from .transport import detector_packet
+    p = dict(version=1, n16_ready=True, preview_only=False, road_view=True, dual_camera=False,
+             cameras={'wide': self.image(4), 'road_preview': self.image(4)}, center_v1=self.image(4))
+    data = encode_snapshot(dict(snapshot=p, timing_v1={'events': {'modelV2': b'x'}}), binary=True)
+    v = decode_snapshot(data, native=True)
+    self.assertEqual(v['timing_v1']['events']['modelV2'], 'eA==')
+    self.assertEqual(v['snapshot']['center_v1']['jpeg'], 'YQ==')
+    sample = detector_packet(v['snapshot'])
+    self.assertEqual(sample['display_road']['jpeg'], 'YQ==')
+    self.assertNotIn('road', sample['cameras'])
+    self.assertNotIn('road_preview', sample['cameras'])
+    self.assertEqual(sample['cameras']['wide']['jpeg'], b'a')
+
   def expect_late(self, *, parked=True, active_view=True, detailed=False):
     self.tx.parked = lambda: parked
     self.rx.clock = lambda: self.now * 1e-9

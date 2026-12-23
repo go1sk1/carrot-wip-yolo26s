@@ -22,7 +22,7 @@ from .fusion import decide_cutin, read_decision_model
 from .radar import RadarFusion
 from .pipeline import DetectionRows, Pipeline, decode_jpeg, filter_hood
 from .snapshot import (Events, Hold, Input, MAX_INPUT, OPTIONAL_LIMIT_MS, SD_SIZE, WIDE_SIZE,
-                       camera_payload, camera_size, check_alignment, driving_health, ego_changing, read_packet)
+                       camera_payload, camera_size, check_alignment, driving_health, ego_changing, input_bytes, read_packet)
 from .wire import HOLD_REASONS, SCHEMA, N16, SPRINGBOCK, PARALLAX, atomic, dumps, host_model, paired, supported, valid_center
 
 JETLINK = Path('/opt/carrot-jetlink')
@@ -423,7 +423,8 @@ class ExtraDetections:
       road_age = (link['now_ns'] - road['capture_ns']) * 1e-9
       end_by = min(deadline, received + MAX_INPUT - road_age - transport)
       jpeg = road.get('jpeg')
-      if 0 <= road_age < MAX_INPUT and isinstance(jpeg, str) and 0 < len(jpeg) <= 27308:
+      if 0 <= road_age < MAX_INPUT and ((isinstance(jpeg, str) and 0 < len(jpeg) <= 27308)
+                                        or (isinstance(jpeg, bytes) and 0 < len(jpeg) <= 20480)):
         near = any(b.x2-b.x1 >= .10 and b.y2-b.y1 >= .12 for b in targets)
         first = near and min(launch, end_by - .007) - self.clock() < .009
         if first and jobs and self.merged_vehicle(status, view):
@@ -436,7 +437,7 @@ class ExtraDetections:
       latest = end_by - .007 if position else min(launch, end_by - .007)
       if self.clock() >= latest:
         continue
-      image = decode_jpeg(base64.b64decode(jpeg, validate=True), size)
+      image = decode_jpeg(input_bytes(jpeg), size)
       start = self.clock()
       if start >= latest:
         continue
@@ -558,7 +559,7 @@ class RoadDisplay:
         launch = min(deadline, received + .018 - queued - transport)
       if now >= launch:
         return None
-      blob = base64.b64decode(road['jpeg'], validate=True)
+      blob = input_bytes(road['jpeg'])
       if not 0 < len(blob) <= 20480:
         return None
       if state != 'observing':
