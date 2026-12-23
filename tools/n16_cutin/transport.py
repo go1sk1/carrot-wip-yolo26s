@@ -15,6 +15,7 @@ import select
 import socket
 import struct
 import time
+import threading
 
 from . import usb_session  # noqa: TID251  Standalone Jetson package.
 from .wire import BINARY_V1, decode_snapshot, encode_snapshot, supported, SCHEMA, MAX_RESULT, MAX_SNAPSHOT, atomic, dumps, mac, paired, read_key, valid_center, verify
@@ -138,20 +139,85 @@ def display_frame(frame):
   return frame
 
 
-class Receiver:
+class HttpPeer:
+  def __init__(self, key, host, port, clock):
+    self.key, self.host, self.port, self.clock = key, host, port, clock
+    self.usb = key is None
+    self.direct = False
+    self.connection = None
+
+  def post(self, body):
+    if self.connection is None:
+      factory = UsbConnection if self.usb else http.client.HTTPConnection
+      self.connection = factory(self.host, self.port, timeout=IO_TIMEOUT)
+    conn = self.connection
+    headers = {'Content-Type': 'application/json', 'X-N16-MAC': mac(self.key, body)}
+    if self.usb:
+      headers['X-N16-USB'] = '1'
+    # On Jetson, flush the short HTTP header and JSON together before reading the reply.
+    cork = getattr(socket, 'TCP_CORK', None)
+    if cork is None:
+      conn.request('POST', '/n16-cutin/exchange', body, headers)
+      return
+    if conn.sock is None:
+      conn.connect()
+    sock = conn.sock
+    sock.setsockopt(socket.IPPROTO_TCP, cork, 1)
+    try:
+      conn.request('POST', '/n16-cutin/exchange', body, headers)
+    finally:
+      sock.setsockopt(socket.IPPROTO_TCP, cork, 0)
+
+  def close(self):
+    if self.connection:
+      self.connection.close()
+      self.connection = None
+
+  def request(self, body, request_id, started):
+    self.io_stage = 'send'
+    self.post(body)
+    self.io_stage = 'headers'
+    response = self.connection.getresponse()
+    self.io_stage = 'body'
+    raw = response.read(MAX_SNAPSHOT + 1)
+    self.io_stage = 'elapsed'
+    arrival = self.clock()
+    if arrival - started >= IO_TIMEOUT:
+      raise TimeoutError('Late camera response')
+    if response.status != 200 or len(raw) > MAX_SNAPSHOT or not verify(self.key, raw, response.getheader('X-N16-MAC')):
+      self.failure_stage = 'response_rejected'
+      raise ValueError('Unauthenticated camera response')
+    self.failure_stage = 'response_format'
+    direct = self.direct and raw.startswith(BINARY_V1)
+    value = decode_snapshot(raw, native=direct)
+    if (
+      not isinstance(value, dict)
+      or value.get('schema') != SCHEMA
+      or value.get('request_id') != request_id
+      or not supported(value.get('model'))
+      or (value.get('driving_model') is not None and value['driving_model'] != value['model'])
+      or not isinstance(value.get('session'), str)
+      or len(value['session']) != 32
+      or type(value.get('now_ns')) is not int
+      or value['now_ns'] <= 0
+    ):
+      raise ValueError('Invalid camera response')
+    return value, raw, arrival, direct
+
+
+class Receiver(HttpPeer):
   def __init__(self, key, host='192.168.60.1', port=7018, root=RUNTIME, clock=time.monotonic, poll_ms=5, *, direct=False):
     if poll_ms not in (5, 10, 20, 50):
       raise ValueError('Unsupported camera poll interval')
-    self.key, self.host, self.port = key, host, port
+    super().__init__(key, host, port, clock)
     self.direct = direct
-    self.usb = key is None
+    self.returns = None
     self.next_auth_check = 0.0
     self.poll_interval = poll_ms * 0.001
-    self.root, self.clock = Path(root), clock
+    self.root = Path(root)
     self.session = None
     self.model = None
     self.snapshot_seq = None
-    self.connection = None
     self.sent_result = None
     self.approach_tag = None
     self.received = 0
@@ -320,28 +386,6 @@ class Receiver:
         and 0 < len(sample['jpeg']) <= 16384):
       atomic(self.root / 'detail-crop.json', dumps(dict(focus, camera=sample['camera'], jpeg=sample['jpeg'])))
 
-  def post(self, body):
-    if self.connection is None:
-      factory = UsbConnection if self.usb else http.client.HTTPConnection
-      self.connection = factory(self.host, self.port, timeout=IO_TIMEOUT)
-    conn = self.connection
-    headers = {'Content-Type': 'application/json', 'X-N16-MAC': mac(self.key, body)}
-    if self.usb:
-      headers['X-N16-USB'] = '1'
-    # On Jetson, flush the short HTTP header and JSON together before reading the reply.
-    cork = getattr(socket, 'TCP_CORK', None)
-    if cork is None:
-      conn.request('POST', '/n16-cutin/exchange', body, headers)
-      return
-    if conn.sock is None:
-      conn.connect()
-    sock = conn.sock
-    sock.setsockopt(socket.IPPROTO_TCP, cork, 1)
-    try:
-      conn.request('POST', '/n16-cutin/exchange', body, headers)
-    finally:
-      sock.setsockopt(socket.IPPROTO_TCP, cork, 0)
-
   def new_approach(self):
     # Piggyback a display event on the next regular request. It cannot
     # replace a measurement or trigger an extra camera poll.
@@ -365,11 +409,37 @@ class Receiver:
       pass
     return None
 
+  def read_result(self):
+    if self.session is None or self.failures:
+      return None, None
+    path = self.root / 'outbound.json'
+    tag = None
+    try:
+      info = path.stat()
+      if (info.st_ino, info.st_mtime_ns, info.st_ctime_ns) == self.sent_result:
+        return None, None
+      with path.open('rb') as f:
+        info = os.fstat(f.fileno())
+        tag = info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+        raw = f.read(MAX_RESULT + 1)
+      if len(raw) <= MAX_RESULT:
+        value = json.loads(raw)
+        stamp = value.get('source_ns') if isinstance(value, dict) else None
+        if isinstance(value, dict) and value.get('session') == self.session and (
+          (stamp is None and value.get('available') is False) or (type(stamp) is int and stamp > self.discard_through_ns)
+        ):
+          return tag, value
+    except (OSError, ValueError, TypeError, RecursionError):
+      pass
+    return tag, None
+
   def exchange(self, want_snapshot=True):
     started = self.clock()
     if self.usb and (started >= self.next_auth_check or self.key is None):
       secret = usb_session.jetson_session()
       if secret != self.key:
+        if self.returns:
+          self.returns.reset()
         self.close()
         self.session = None
         self.snapshot_seq = None
@@ -393,7 +463,6 @@ class Receiver:
       self.camera_due = 0.0
     request_id = secrets.token_hex(16)
     result = None
-    path = self.root / 'outbound.json'
     result_tag = None
     setting = None
     interrupted = None
@@ -408,24 +477,15 @@ class Receiver:
         setting = value
     except (OSError, ValueError, TypeError):
       pass
-    try:
-      result_tag = path.stat().st_mtime_ns
-      if self.session is not None and not self.failures and result_tag != self.sent_result:
-        with path.open('rb') as f:
-          raw = f.read(8193)
-        if len(raw) <= 8192:
-          value = json.loads(raw)
-          stamp = value.get('source_ns') if isinstance(value, dict) else None
-          if isinstance(value, dict) and value.get('session') == self.session and (
-            (stamp is None and value.get('available') is False) or (type(stamp) is int and stamp > self.discard_through_ns)
-          ):
-            result = value
-    except (OSError, ValueError, TypeError):
-      pass
+    if self.returns is None or self.returns.grant is None:
+      result_tag, result = self.read_result()
     request = {'request_id': request_id, 'result': result, 'snapshot': want_snapshot, 'settings': setting,
                'session': self.session, 'snapshot_since': self.snapshot_seq, 'dual_capable': True, 'pair_entry': True,
                'wide_640': self.high_resolution(started), 'road_view': started < self.view_until, 'road_video': True,
                'road_stream': True, 'road_after': self.last_road_ns, 'binary_v1': True}
+    offer = self.returns.offer() if self.returns and want_snapshot and self.session else None
+    if offer:
+      request['return_offer'] = offer
     if want_snapshot and self.session and not self.failures and not setting and self.snapshot_seq is not None:
       request['timing_v1'] = True
       if result is None and self.state == 'receiving':
@@ -454,6 +514,10 @@ class Receiver:
         body = dumps(extras)
     else:
       body = dumps(extras)
+    if len(body) > MAX_RESULT and offer:
+      request.pop('return_offer', None)
+      offer = None
+      body = dumps(request)
     if len(body) > MAX_RESULT and 'center_v1' in extras:
       body = dumps(dict(request, approach=approach) if approach else request)
     if len(body) > MAX_RESULT and 'timing_v1' in request:
@@ -465,34 +529,7 @@ class Receiver:
     if len(body) > MAX_RESULT:
       request.pop('binary_v1')
       body = dumps(request)
-    self.io_stage = 'send'
-    self.post(body)
-    self.io_stage = 'headers'
-    response = self.connection.getresponse()
-    self.io_stage = 'body'
-    raw = response.read(MAX_SNAPSHOT + 1)
-    self.io_stage = 'elapsed'
-    arrival = self.clock()
-    if arrival - started >= IO_TIMEOUT:
-      raise TimeoutError('Late camera response')
-    if response.status != 200 or len(raw) > MAX_SNAPSHOT or not verify(self.key, raw, response.getheader('X-N16-MAC')):
-      self.failure_stage = 'response_rejected'
-      raise ValueError('Unauthenticated camera response')
-    self.failure_stage = 'response_format'
-    direct = self.direct and raw.startswith(BINARY_V1)
-    value = decode_snapshot(raw, native=direct)
-    if (
-      not isinstance(value, dict)
-      or value.get('schema') != SCHEMA
-      or value.get('request_id') != request_id
-      or not supported(value.get('model'))
-      or (value.get('driving_model') is not None and value['driving_model'] != value['model'])
-      or not isinstance(value.get('session'), str)
-      or len(value['session']) != 32
-      or type(value.get('now_ns')) is not int
-      or value['now_ns'] <= 0
-    ):
-      raise ValueError('Invalid camera response')
+    value, raw, arrival, direct = self.request(body, request_id, started)
     self.transfer_counts['replies'] += 1
     if arrival - started >= .035:
       self.transfer_counts['slow_replies'] += 1
@@ -504,6 +541,8 @@ class Receiver:
     if not same_session or self.failures:
       self.control_start_ns = value['now_ns']
     if not same_session:
+      if self.returns:
+        self.returns.reset()
       self.root.joinpath('outbound.json').unlink(missing_ok=True)
       self.sent_result = None
       self.feedback.reset(value['session'])
@@ -593,16 +632,9 @@ class Receiver:
       self.state = 'camera_waiting'
       self.snapshot_seq = value.get('snapshot_seq')
     if new_road:
-      # Preserve the original clock even on a road-only poll. No writes to
-      # input.packet, no fake wide frame and no control receipt for video.
-      try:
-        # Charge the entire USB round trip against the screen-only CPU budget.
-        age = (value['now_ns'] - road['capture_ns']) * 1e-9 + arrival - started
-        atomic(self.root / 'road-video.json', dumps({'session': self.session, 'received': arrival, 'source_age': age,
-                                                    'reply_ns': value['now_ns'],
-                                                    'road_video': {k: road[k] for k in ('frame', 'capture_ns', 'jpeg')}}))
-      except OSError:
-        self.road_stats['write_failed'] += 1
+      self.publish_road(road, value['now_ns'], started, arrival)
+    if self.returns and want_snapshot:
+      self.returns.update(offer, value)
     if packet and 'detail_v1' in value:
       try:
         self.detail_mailbox(value['detail_v1'], packet, value['now_ns'], arrival, arrival - started)
@@ -650,6 +682,8 @@ class Receiver:
       'feedback': self.feedback.status(),
       'receipt': value.get('receipt', {}),
     }
+    if self.returns:
+      public['result_channel'] = self.returns.status()
     permit = value.get('parallax_park_v1')
     if isinstance(permit, dict) and permit.get('mode') in ('park', 'offroad'):
       public['parallax_park_v1'] = {'mode': permit['mode'], 'target': permit.get('target')}
@@ -659,15 +693,24 @@ class Receiver:
     atomic(self.root / 'link.json', dumps(public))
     return public
 
-  def close(self):
-    if self.connection:
-      self.connection.close()
-      self.connection = None
+  def publish_road(self, road, now_ns, started, arrival):
+    # Preserve the original clock even on a road-only poll. No writes to
+    # input.packet, no fake wide frame and no control receipt for video.
+    try:
+      # Charge the entire USB round trip against the screen-only CPU budget.
+      age = (now_ns - road['capture_ns']) * 1e-9 + arrival - started
+      atomic(self.root / 'road-video.json', dumps({'session': self.session, 'received': arrival, 'source_age': age,
+                                                  'reply_ns': now_ns,
+                                                  'road_video': {k: road[k] for k in ('frame', 'capture_ns', 'jpeg')}}))
+    except OSError:
+      self.road_stats['write_failed'] += 1
 
   def pending(self):
     try:
-      if self.root.joinpath('outbound.json').stat().st_mtime_ns != self.sent_result:
-        return True
+      if self.returns is None or self.returns.grant is None:
+        info = self.root.joinpath('outbound.json').stat()
+        if (info.st_ino, info.st_mtime_ns, info.st_ctime_ns) != self.sent_result:
+          return True
     except FileNotFoundError:
       pass
     try:
@@ -677,6 +720,8 @@ class Receiver:
       return False
 
   def step(self):
+    if self.returns:
+      self.returns.drain()
     start = self.clock()
     poll = start >= self.next_poll
     try:
@@ -693,6 +738,8 @@ class Receiver:
         due = max(start + interval, self.camera_due)
         self.next_poll = due if poll else min(self.next_poll, due)
     except (OSError, ValueError, http.client.HTTPException) as error:
+      if self.returns:
+        self.returns.reset()
       self.close()
       self.root.joinpath('input.packet').unlink(missing_ok=True)
       # Keep the authenticated sequence so a reconnect cannot refresh the last frame.
@@ -725,7 +772,12 @@ class Receiver:
       return min(.002, max(.0005, self.next_poll - self.clock()))
     return .002
 
-  def run(self):
+  def start_returns(self):
+    self.returns = ResultChannel(self)
+
+  def run(self, *, separate=True):
+    if separate:
+      self.start_returns()
     wake = MailboxWake(self.root / 'outbound.json')
     try:
       while True:
@@ -736,18 +788,171 @@ class Receiver:
           wake.wait(delay)
     finally:
       wake.close()
+      if self.returns:
+        self.returns.stop()
+      self.close()
+
+
+class ResultChannel(HttpPeer):
+  """One socket owner. Never queue results or repeat an ambiguous write."""
+
+  def __init__(self, receiver):
+    self.rx = receiver
+    super().__init__(receiver.key, receiver.host, receiver.port, receiver.clock)
+    self.usb = receiver.usb
+    self.lock = threading.Lock()
+    self.stopping = threading.Event()
+    self.thread = threading.Thread(target=self.run, name='cutin-return', daemon=True)
+    self.owner = secrets.token_hex(16)
+    self.grant = self.completed = None
+    self.negotiated = False
+    self.failed = False
+    self.retry_at = self.last_use = 0.
+    self.sequence = self.replies = self.errors = 0
+    self.last_ms = None
+
+  def reset(self):
+    with self.lock:
+      self.grant = self.completed = None
+      self.negotiated = False
+      self.owner = secrets.token_hex(16)
+
+  def offer(self):
+    with self.lock:
+      if self.failed or self.clock() < self.retry_at or (self.thread.ident is not None and not self.thread.is_alive()):
+        return None
+      return self.owner
+
+  def update(self, offer, value):
+    # Ownership changes only after an authenticated camera response. A
+    # failed secondary socket is fenced by withdrawing the offer before
+    # the primary is allowed to resume sending the next fresh result.
+    rx = self.rx
+    with self.lock:
+      if self.failed and offer:
+        return
+      if self.failed:
+        self.owner = secrets.token_hex(16)
+        self.retry_at = self.clock() + 1.
+        self.failed = False
+      self.negotiated = bool(offer and value.get('return_v1') == offer == self.owner)
+      if self.negotiated and value.get('parked') is False and rx.state == 'receiving':
+        if self.thread.ident is None:
+          self.thread.start()
+        self.grant = (self.owner, rx.key, rx.session, rx.model)
+      else:
+        self.grant = None
+      self.view = (rx.snapshot_seq, rx.late_road, rx.last_road_ns, min(rx.view_until, rx.camera_due - .006))
+
+  def status(self):
+    with self.lock:
+      return dict(supported=self.negotiated, active=self.grant is not None and not self.failed,
+                  replies=self.replies, errors=self.errors, roundtrip_ms=self.last_ms)
+
+  def drain(self):
+    # Only the camera loop writes viewer mailboxes and feedback.
+    with self.lock:
+      completed, self.completed = self.completed, None
+    if not completed:
+      return
+    grant, result, started, arrival, late, value = completed
+    rx = self.rx
+    if grant != self.grant or grant[2] != rx.session:
+      return
+    rx.feedback.detection(result, arrival)
+    road = value.get('road_frame')
+    if (late and value.get('road_stream') is True and value.get('snapshot_seq') == rx.snapshot_seq
+        and paired(late, road) and rx.accept_road(road, value['now_ns'], arrival)):
+      rx.publish_road(road, value['now_ns'], started, arrival)
+
+  def send_latest(self):
+    rx = self.rx
+    now = self.clock()
+    # The HTTP server closes a connection after 350ms of inactivity.
+    if self.connection is not None and now - self.last_use >= .20:
+      self.close()
+    with self.lock:
+      grant = self.grant
+      if not grant or self.failed:
+        return
+      token, key, session, model = grant
+      if (rx.session, rx.key) != (session, key):
+        return
+      tag, result = rx.read_result()
+      if tag is None:
+        return
+      # Claim before sending. A timeout may mean the peer already received it.
+      rx.sent_result = tag
+      if not result or result.get('model') != model or result.get('schema') != SCHEMA:
+        return
+      self.sequence += 1
+      seq, late, road_after, view_until = self.view
+    if self.key != key:
+      self.close()
+      self.key = key
+    started = self.clock()
+    request_id = secrets.token_hex(16)
+    request = dict(request_id=request_id, session=session, snapshot=False, result=result, pair_entry=True,
+                   binary_v1=True, return_v1=token, return_seq=self.sequence)
+    if (late and started < view_until and result.get('frame') == late['frame']
+        and result.get('source_ns') == late['capture_ns']):
+      body = dumps(dict(request, late_road_v1=True, road_view=True, road_after=road_after, snapshot_since=seq))
+    else:
+      late = None
+      body = dumps(request)
+    if len(body) > MAX_RESULT and late:
+      late = None
+      body = dumps(request)
+    if len(body) > MAX_RESULT:
+      raise ValueError('Oversized result')
+    with self.lock:
+      if self.grant != grant or self.stopping.is_set() or self.failed:
+        return
+    value, _, arrival, _ = self.request(body, request_id, started)
+    if (value['session'] != session or value['model'] != model or value.get('return_v1') != token
+        or value.get('return_seq') != self.sequence or value.get('snapshot') is not None):
+      raise ValueError('Invalid result acknowledgement')
+    self.last_use = arrival
+    with self.lock:
+      if self.grant == grant:
+        self.completed = grant, result, started, arrival, late, value
+        self.replies += 1
+        self.last_ms = round((arrival - started)*1000, 3)
+
+  def run(self):
+    wake = MailboxWake(self.rx.root / 'outbound.json')
+    try:
+      while not self.stopping.is_set():
+        try:
+          self.send_latest()
+        except (ValueError, TypeError, OSError, RecursionError, http.client.HTTPException):
+          self.close()
+          with self.lock:
+            self.errors += 1
+            self.failed = True
+        wake.wait(.005 if self.grant else .04)
+    finally:
+      self.close()
+      wake.close()
+
+  def stop(self):
+    self.stopping.set()
+    self.reset()
+    if self.thread.ident is not None:
+      self.thread.join(timeout=1.)
 
 
 def main():
   parser = argparse.ArgumentParser()
   parser.add_argument('--key', type=Path)
+  parser.add_argument('--inline-results', action='store_true', help='Send results on the camera connection')
   parser.add_argument('--legacy-input', action='store_true', help='Use the JSON observer mailbox for A/B tests')
   parser.add_argument('--poll-ms', type=int, choices=(5, 10, 20, 50), default=5)
   args = parser.parse_args()
   os.umask(0o077)
   legacy = DATA / 'link.key'
   path = args.key or (legacy if legacy.is_file() else None)
-  Receiver(read_key(path) if path else None, poll_ms=args.poll_ms, direct=not args.legacy_input).run()
+  Receiver(read_key(path) if path else None, poll_ms=args.poll_ms, direct=not args.legacy_input).run(separate=not args.inline_results)
 
 
 if __name__ == '__main__':

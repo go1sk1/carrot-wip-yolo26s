@@ -352,6 +352,28 @@ class OptionTest(unittest.TestCase):
     self.assertEqual(q.push({'wide': a, 'road': image(20, 1_009_000_000)}, 1.015), {'wide': a})
 
   @unittest.skipUnless((Path(__file__).parents[1]/'jetlink/hud_camera.py').is_file(), 'Camera publisher is installed on the comma')
+  def test_switchable_worker_raw_frames_retain_both_identical_jpegs(self):
+    from tools.jetlink import hud_camera as hud
+    camera = object.__new__(hud.CameraPublisher)
+    with tempfile.TemporaryDirectory() as folder:
+      camera.path = Path(folder)/'frames.json'
+      camera.road_cache = camera.road_tag = None
+      frames = {'wide': {'jpeg': b'\xff\xd8wide', 'capture_ns': 42000}, 'road': {'jpeg': b'\x00road', 'capture_ns': 42001}}
+      with patch.object(hud.time, 'monotonic', return_value=2.):
+        frame = hud.camera_bytes(frames, 1.95)
+        camera.path.write_bytes(frame)
+        camera.path.with_suffix('.road').write_bytes(hud.camera_bytes({'road': frames['road']}, 1.95))
+        self.assertEqual(camera.latest, frames)
+        self.assertEqual(camera.latest_road, frames['road'])
+        for bad in (frame[:-1], frame+b'X', frame[:7], b'CJP1'+bytes([255])*6, hud.camera_bytes(frames, 1.6)):
+          camera.path.write_bytes(bad)
+          self.assertEqual(camera.latest, {})
+        with self.assertRaises(ValueError):
+          hud.camera_bytes({'wide': {'jpeg': bytes(20481)}}, 1.95)
+        old = {'wide': {'jpeg': 'YQ=='}}
+        camera.path.write_text(json.dumps(dict(updated=1.95, cameras=old)))
+        self.assertEqual(camera.latest, old)
+
   def test_dual_stream_reads_road_ready_during_wide_encode(self):
     import sys
     from tools.jetlink import hud_camera as hud

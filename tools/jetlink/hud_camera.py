@@ -7,6 +7,7 @@ from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -214,12 +215,65 @@ class PreviewPair:
     return {'wide': wide}
 
 
+# Private switchable camera worker only. The HUD, native crops and network
+# exchange retain their original formats. The file is replaced in one rename.
+_CAMERA_MAGIC = b'CJP1'
+_CAMERA_HEADER = struct.Struct('!4sI')
+_MAX_CAMERA_HEADER = 4096
+_MAX_JPEG = 20 * 1024
+_CAMERA_NAMES = ('wide', 'road', 'road_preview')
+_MAX_CAMERA = _CAMERA_HEADER.size + _MAX_CAMERA_HEADER + 2 * _MAX_JPEG
+
+
+def camera_bytes(frames, updated):
+  metadata, payload = {}, []
+  for name, frame in frames.items():
+    jpeg = frame['jpeg']
+    if name not in _CAMERA_NAMES or not isinstance(jpeg, bytes) or not 0 < len(jpeg) <= _MAX_JPEG:
+      raise ValueError('Invalid preview')
+    metadata[name] = dict(frame, jpeg=len(jpeg))
+    payload.append(jpeg)
+  header = json.dumps({'updated': updated, 'cameras': metadata}, separators=(',', ':'), allow_nan=False).encode()
+  if not 1 <= len(payload) <= 2 or len(header) > _MAX_CAMERA_HEADER:
+    raise ValueError('Invalid camera metadata')
+  return b''.join([_CAMERA_HEADER.pack(_CAMERA_MAGIC, len(header)), header, *payload])
+
+
+def read_camera(path, *, road=False):
+  with path.open('rb') as stream:
+    data = stream.read(65537)
+  if not data.startswith(_CAMERA_MAGIC):
+    if len(data) > 65536:
+      raise ValueError('Oversized legacy preview')
+    return json.loads(data)
+  if not _CAMERA_HEADER.size < len(data) <= _MAX_CAMERA:
+    raise ValueError('Invalid camera size')
+  _, n = _CAMERA_HEADER.unpack_from(data)
+  offset = _CAMERA_HEADER.size + n
+  if not 0 < n <= _MAX_CAMERA_HEADER or offset >= len(data):
+    raise ValueError('Invalid camera header')
+  doc = json.loads(data[_CAMERA_HEADER.size:offset])
+  frames = doc['cameras']
+  if not isinstance(frames, dict) or not 1 <= len(frames) <= 2 or (road and set(frames) != {'road'}):
+    raise ValueError('Invalid camera set')
+  for name, frame in frames.items():
+    size = frame['jpeg']
+    if name not in _CAMERA_NAMES or type(size) is not int or not 0 < size <= _MAX_JPEG or offset + size > len(data):
+      raise ValueError('Invalid JPEG extent')
+    frame['jpeg'] = data[offset:offset+size]
+    offset += size
+  if offset != len(data):
+    raise ValueError('Trailing camera bytes')
+  return frames['road'] if road else doc
+
+
 class CameraPublisher:
   def __init__(self, only_wide=False, *, dual=False, switchable=False):
     self.path = Path(f'/dev/shm/carrot-jetlink-cameras-{os.getpid()}.json')
     self.road_tag = self.road_cache = None
     self.process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--publish', str(self.path),
                                     *(['--switchable'] if switchable else []),
+                                    *(['--raw-frames'] if switchable and os.getenv('N16_LEGACY_CAMERA_JSON') != '1' else []),
                                     *(['--dual'] if dual else ['--wide'] if only_wide else [])],
                                     stdin=subprocess.PIPE if switchable else subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 
@@ -271,9 +325,10 @@ class CameraPublisher:
   def latest_road(self):
     path = self.path.with_suffix('.road')
     try:
-      tag = path.stat().st_mtime_ns
+      info = path.stat()
+      tag = (info.st_ino, info.st_mtime_ns)
       if tag != self.road_tag:
-        self.road_cache = json.loads(path.read_bytes())
+        self.road_cache = read_camera(path, road=True)
         self.road_tag = tag
       return self.road_cache
     except (OSError, ValueError):
@@ -282,7 +337,7 @@ class CameraPublisher:
   @property
   def latest(self):
     try:
-      data = json.loads(self.path.read_text())
+      data = read_camera(self.path)
       if 0 <= time.monotonic() - data['updated'] < .3:
         return data['cameras']
     except (OSError, ValueError, KeyError):
@@ -290,7 +345,7 @@ class CameraPublisher:
     return {}
 
   @staticmethod
-  def run(path, only_wide=False, *, dual=False, switchable=False):
+  def run(path, only_wide=False, *, dual=False, switchable=False, raw_frames=False):
     from msgq.visionipc import VisionIpcClient, VisionStreamType
     from openpilot.common.display_scheduling import DisplayScheduler
     from openpilot.common.params import Params
@@ -299,6 +354,7 @@ class CameraPublisher:
     ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0)
     if os.getppid() == 1:
       return
+    raw_frames = switchable and raw_frames
     detector = only_wide or dual or switchable
     wide_640 = False
     if switchable:
@@ -359,10 +415,11 @@ class CameraPublisher:
             size = WIDE_SIZE if name == 'wide' and wide_640 else (WIDTH, HEIGHT)
             sampled = time.monotonic()
             preview = preview_nv12(frame, size, focus=True) if size == WIDE_SIZE else preview_nv12(frame, size)
+            jpeg = jpeg_preview(preview, size)
             result[key] = {'width': size[0], 'height': size[1], 'frame': client.frame_id,
                            'time': sampled,
                            'source_width': int(frame.width), 'source_height': int(frame.height),
-                           'capture_time': client.timestamp_eof / 1e9, 'jpeg': base64.b64encode(jpeg_preview(preview, size)).decode()}
+                           'capture_time': client.timestamp_eof / 1e9, 'jpeg': jpeg if raw_frames else base64.b64encode(jpeg).decode()}
             if detector:
               result[key]['capture_ns'] = int(client.timestamp_eof)
             if center and key == 'wide':
@@ -380,14 +437,20 @@ class CameraPublisher:
         result = pair.push(result, time.monotonic())
       if result or not detector:
         temporary = path.with_suffix('.tmp')
-        temporary.write_text(json.dumps({'updated': time.monotonic(), 'cameras': result}))
+        if raw_frames:
+          temporary.write_bytes(camera_bytes(result, time.monotonic()))
+        else:
+          temporary.write_text(json.dumps({'updated': time.monotonic(), 'cameras': result}))
         os.replace(temporary, path)
       if road:
         # No wide frame, matching ID or pending-pair timeout is required.
         # A display write must never prevent publication of a driving pair.
         try:
           temporary = path.with_suffix('.road-tmp')
-          temporary.write_text(json.dumps(road, separators=(',', ':')))
+          if raw_frames:
+            temporary.write_bytes(camera_bytes({'road': road}, time.monotonic()))
+          else:
+            temporary.write_text(json.dumps(road, separators=(',', ':')))
           os.replace(temporary, path.with_suffix('.road'))
         except OSError:
           pass
@@ -513,4 +576,4 @@ class RemoteRoadCamera:
 
 if __name__ == '__main__' and len(sys.argv) >= 3 and sys.argv[1] == '--publish':
   CameraPublisher.run(Path(sys.argv[2]), only_wide='--wide' in sys.argv[3:], dual='--dual' in sys.argv[3:],
-                      switchable='--switchable' in sys.argv[3:])
+                      switchable='--switchable' in sys.argv[3:], raw_frames='--raw-frames' in sys.argv[3:])

@@ -89,6 +89,7 @@ class Relay:
     self.last_hud = None
     self.metrics = {}
     self.last_request = ''
+    self.return_owner, self.return_seq = None, 0
     self.last_result = None
     self.last_receipt = {}
     self.control_path = Path(control_path) if control_path is not None else None
@@ -238,6 +239,7 @@ class Relay:
     self.session = secrets.token_hex(16)
     self.receipt = Receipt(self.session, self.clock_ns, model)
     self.last_request = ''
+    self.return_owner, self.return_seq = None, 0
     self.last_result = None
     self.last_receipt = {}
     self.settings_ack = {}
@@ -299,6 +301,20 @@ class Relay:
       if usb and self.inbox.current() != secret:
         raise ValueError('Expired USB attachment')
       identity = secret if usb else None
+      # The camera connection exclusively owns the session, settings and
+      # stream negotiation. A second connection may only return a measurement.
+      returning = 'return_v1' in value
+      if returning:
+        number = value.get('return_seq')
+        result = value.get('result')
+        if (poll or not self.return_owner or value['return_v1'] != self.return_owner
+            or self.active_usb != identity or value.get('session') != self.session
+            or type(number) is not int or not self.return_seq < number < 2**63
+            or not isinstance(result, dict) or result.get('session') != self.session
+            or result.get('model') != self.receipt.model or value.get('settings') is not None
+            or value.get('approach') is not None):
+          raise ValueError('Stale or invalid result channel')
+        self.return_seq = number
       if self.active_usb != identity:
         # Invalidate all issued camera grants and queued settings across a cable change.
         self.active_usb = identity
@@ -306,14 +322,22 @@ class Relay:
       if request_id == self.last_request:
         raise ValueError('Repeated request')
       self.last_request = request_id
-      self.dual_capable = value.get('dual_capable') is True
-      self.wide_640 = value.get('wide_640') is True and value.get('session') == self.session
+      if poll:
+        token = value.get('return_offer')
+        if not (isinstance(token, str) and len(token) == 32 and value.get('session') == self.session):
+          token = None
+        if token != self.return_owner:
+          self.return_owner, self.return_seq = token, 0
+      if not returning:
+        self.dual_capable = value.get('dual_capable') is True
+        self.wide_640 = value.get('wide_640') is True and value.get('session') == self.session
       peer = self.dual_capable and value.get('pair_entry') is True and value.get('session') == self.session
-      self.smooth = peer and value.get('road_video') is True
-      self.road_stream = self.smooth and value.get('road_stream') is True
+      if not returning:
+        self.smooth = peer and value.get('road_video') is True
+        self.road_stream = self.smooth and value.get('road_stream') is True
       if poll:
         self.center_stream = self.wide_640 and self.road_stream and value.get('center_v1') is True
-      if peer and value.get('road_view') is True:
+      if not returning and peer and value.get('road_view') is True:
         if poll:
           self.detail_stream = value.get('detail_v1') is True
         self.display_until = arrived + 1_500_000_000
@@ -428,6 +452,10 @@ class Relay:
         'application': application,
         'receipt': dict(self.last_receipt, age_ms=(now - self.last_receipt['checked_ns']) * 1e-6) if self.last_receipt else {},
       }
+      if (returning or poll) and self.return_owner:
+        reply['return_v1'] = self.return_owner
+        if returning:
+          reply['return_seq'] = self.return_seq
       # Independent cursor on the existing authenticated poll. Never issue a
       # measurement receipt for this field or wake the observer for video.
       source = self.road_source

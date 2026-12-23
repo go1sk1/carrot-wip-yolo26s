@@ -43,6 +43,148 @@ class TestRoadStream(unittest.TestCase):
     self.tx.publish(dict(sent=self.now * 1e-9, version=1, n16_ready=True, preview_only=False, cameras=cameras,
                          dual_camera=dual, road_stream=True, road_view=False), {}, {})
 
+  def separate(self):
+    self.rx.start_returns()
+    channel = self.rx.returns
+    self.addCleanup(channel.stop)
+    self.posted = []
+
+    def send(body):
+      raw, signature = self.tx.exchange(body, mac(self.key, body))
+      self.posted.append(body)
+      response = SimpleNamespace(status=200, read=lambda _: raw, getheader=lambda _: signature)
+      channel.connection = SimpleNamespace(getresponse=lambda: response, close=lambda: None)
+
+    channel.post = send
+    return channel
+
+  def result(self, frame):
+    return dict(schema=SCHEMA, session=self.tx.session, model=N16, frame=frame, camera='wide',
+                source_ns=self.image(frame)['capture_ns'], available=True, entries=[], empty_reason='no_track')
+
+  def wait_for(self, check):
+    until = time.monotonic()+1.
+    while time.monotonic() < until:
+      if check():
+        return
+      time.sleep(.002)
+    self.fail('Result worker did not respond')
+
+  def test_result_uses_second_connection_while_camera_is_waiting(self):
+    channel = self.separate()
+    self.publish({'wide': self.image(61), 'road': self.image(61)}, dual=True)
+    self.rx.exchange()
+    self.assertTrue(channel.status()['active'])
+    before = (self.root/'input.packet').read_bytes()
+    result = self.result(61)
+
+    def stalled(body):
+      self.assertIsNone(json.loads(body)['result'])
+      atomic(self.root/'outbound.json', dumps(result))
+      self.wait_for(lambda: channel.replies == 1)
+      self.respond(body)
+
+    self.rx.post = stalled
+    self.rx.exchange()
+    self.assertEqual((self.root/'input.packet').read_bytes(), before)
+    self.assertEqual(json.loads((self.root/'measurements').read_bytes())['source_ns'], result['source_ns'])
+    self.assertTrue(self.tx.road_stream)
+    self.assertEqual(len(self.posted), 1)
+    self.assertFalse(json.loads(self.posted[0])['snapshot'])
+    self.assertEqual(self.tx.receipt.previous, result['source_ns'])
+    self.rx.post = self.respond
+    self.rx.exchange()
+    self.assertEqual(len(self.posted), 1)
+    # The next camera exchange does not make the old result reusable.
+    raw = self.posted[0]
+    with self.assertRaises(ValueError):
+      self.tx.exchange(raw, mac(self.key, raw))
+
+  def test_result_socket_rejects_settings_owner_mismatch_and_previous_session(self):
+    channel = self.separate()
+    self.publish({'wide': self.image(42)})
+    self.rx.exchange()
+    request = dict(session=self.tx.session, request_id='d'*32, result=self.result(42),
+                   snapshot=False, return_v1=channel.owner, return_seq=1, pair_entry=True)
+    for change in ({'settings': {}}, {'approach': {}}, {'return_v1': 'z'*32},
+                   {'snapshot': True}, {'return_seq': 0}, {'return_seq': True}):
+      raw = dumps(dict(request, **change))
+      with self.assertRaises(ValueError):
+        self.tx.exchange(raw, mac(self.key, raw))
+    self.assertFalse((self.root/'measurements').exists())
+    self.tx.reset_session(self.now, N16)
+    raw = dumps(request)
+    with self.assertRaises(ValueError):
+      self.tx.exchange(raw, mac(self.key, raw))
+    self.assertEqual(self.tx.return_seq, 0)
+
+  def test_lost_result_ack_never_replays_and_primary_falls_back(self):
+    channel = self.separate()
+    self.publish({'wide': self.image(30)})
+    self.rx.exchange()
+    old = channel.owner
+    post = channel.post
+
+    def lost(body):
+      post(body)
+      raise TimeoutError('ack lost')
+
+    channel.post = lost
+    atomic(self.root/'outbound.json', dumps(self.result(30)))
+    self.wait_for(lambda: channel.errors == 1)
+    self.rx.exchange()
+    self.assertIsNone(self.tx.return_owner)
+    self.assertFalse(channel.status()['active'])
+    self.assertEqual(len(self.posted), 1)
+    self.assertNotEqual(old, channel.owner)
+    self.now += 50_000_000
+    self.publish({'wide': self.image(31)})
+    self.rx.exchange()
+    atomic(self.root/'outbound.json', dumps(self.result(31)))
+    self.rx.exchange(False)
+    self.assertEqual(json.loads((self.root/'measurements').read_bytes())['frame'], 31)
+    self.assertEqual(len(self.posted), 1)
+    channel.post = post
+    channel.retry_at = 0.
+    self.rx.exchange()
+    self.assertTrue(channel.status()['active'])
+    self.assertEqual(self.rx.reconnects, 0)
+
+  def test_older_relay_keeps_results_inline(self):
+    channel = self.separate()
+
+    def legacy(body):
+      req = json.loads(body)
+      req.pop('return_offer', None)
+      self.respond(dumps(req))
+
+    self.rx.post = legacy
+    self.publish({'wide': self.image(45)})
+    self.rx.exchange()
+    self.assertFalse(channel.status()['active'])
+    atomic(self.root/'outbound.json', dumps(self.result(45)))
+    self.rx.exchange(False)
+    self.assertEqual(json.loads((self.root/'measurements').read_bytes())['frame'], 45)
+    self.assertIsNone(channel.thread.ident)
+
+  def test_idle_result_socket_and_bad_signature(self):
+    channel = self.separate()
+    self.publish({'wide': self.image(8)})
+    self.rx.exchange()
+    closed = []
+    channel.connection = SimpleNamespace(close=lambda: closed.append(True))
+    channel.last_use = self.rx.clock() - .4
+    self.wait_for(lambda: closed)
+    def broken(body):
+      self.posted.append(body)
+      response = SimpleNamespace(status=200, read=lambda _: b'{}', getheader=lambda _: '0'*64)
+      channel.connection = SimpleNamespace(getresponse=lambda: response, close=lambda: None)
+    channel.post = broken
+    atomic(self.root/'outbound.json', dumps(self.result(8)))
+    self.wait_for(lambda: channel.errors == 1)
+    self.assertEqual(channel.replies, 0)
+    self.assertFalse((self.root/'measurements').exists())
+
   def test_direct_input_preserves_authenticated_images_and_events(self):
     from .snapshot import camera_payload, input_bytes, read_packet
     self.rx.direct = True
