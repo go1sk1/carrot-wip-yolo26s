@@ -74,6 +74,88 @@ class RoadCPU:
       return self.decode(np.asarray(result), transform)
 
 
+class CenterCPU:
+  """A display-only 192x128 pass of the pinned YOLO26s graph."""
+  SIZE = (192, 128)
+
+  @staticmethod
+  def graph(text):
+    # Keep both attention blocks and all six trained heads. Stop before
+    # the fixed 320x192 grid constants. Rebuild their grid at this scale.
+    rows = text.splitlines()
+    if (len(rows) != 345 or rows[:2] != ['7767517', '343 417'] or not rows[334].startswith('Slice')
+        or rows[333].split()[7] != '403'):
+      raise ValueError('Unexpected CPU graph')
+    rows = rows[:334]
+    rows[1] = '332 404'
+    changes = {'0=10 1=6 2=256': '0=6 1=4 2=256', '0=960 ': '0=384 ', '0=240 ': '0=96 ', '0=60 ': '0=24 '}
+    updated = 0
+    for i, row in enumerate(rows):
+      if row.startswith('Reshape'):
+        for before, after in changes.items():
+          if before in row:
+            rows[i] = row.replace(before, after)
+            updated += 1
+            break
+    if updated != 12:
+      raise ValueError('Unexpected CPU head shapes')
+    return '\n'.join(rows) + '\n'
+
+  def __init__(self, cpu):
+    # RoadCPU has already checked the NCNN extension. Verify the original
+    # graph and weights again before constructing a separate in-memory net.
+    text = (ROAD_CPU / 'road.param').read_bytes()
+    weights = ROAD_CPU / 'road.bin'
+    if (hashlib.sha256(text).hexdigest() != CPU_FILES['road.param'] or weights.resolve() != weights
+        or hashlib.sha256(weights.read_bytes()).hexdigest() != CPU_FILES['road.bin']):
+      raise ValueError('Unexpected CPU model')
+    self.module = cpu.module
+    self.net = net = self.module.Net()
+    net.opt.use_vulkan_compute = False
+    net.opt.num_threads = 2
+    net.opt.openmp_blocktime = 0
+    net.opt.use_fp16_arithmetic = True
+    if net.load_param_mem(self.graph(text.decode('ascii'))) or net.load_model(str(weights)):
+      raise ValueError('Center CPU load failed')
+    self.grid, self.strides = self.anchors()
+
+  @classmethod
+  def anchors(cls):
+    width, height = cls.SIZE
+    meshes, strides = [], []
+    for step in (8, 16, 32):
+      xy = np.indices((height//step, width//step), dtype=np.float32)[::-1].reshape(2, -1) + .5
+      meshes.append(xy)
+      strides.append(np.full(xy.shape[1], step, dtype=np.float32))
+    return np.concatenate(meshes, axis=1), np.concatenate(strides)
+
+  def decode(self, offsets, logits, transform):
+    # Same class-agnostic top 100 and the same confidence/geometry tests.
+    if (offsets.shape != (4, 504) or logits.shape != (80, 504)
+        or not np.isfinite(offsets).all() or not np.isfinite(logits).all()):
+      raise ValueError('Unexpected CPU center output')
+    boxes = np.vstack((self.grid - offsets[:2], self.grid + offsets[2:])) * self.strides
+    scores = logits.T.ravel()
+    ix = np.argpartition(scores, -100)[-100:]
+    ix = ix[np.argsort(scores[ix])[::-1]]
+    probability = 1. / (1. + np.exp(-np.clip(scores[ix], -80, 80)))
+    return decode(np.column_stack((boxes.T[ix//80], probability, ix % 80))[None], transform)
+
+  def __call__(self, image):
+    tensor, transform = prepare(image, self.SIZE, center=True)
+    with self.net.create_extractor() as extractor:
+      if extractor.input('in0', self.module.Mat(tensor[0])):
+        raise ValueError('Center CPU input failed')
+      code, regression = extractor.extract('372')
+      if code:
+        raise ValueError('Center CPU regression failed')
+      offsets = np.array(regression)
+      code, classes = extractor.extract('403')
+      if code:
+        raise ValueError('Center CPU classification failed')
+      return self.decode(offsets, np.asarray(classes), transform)
+
+
 def wide_plan(base):
   """Optional device-local sibling. Never replace or resize the fallback engine."""
   return (sibling_plan(base, '640x192', WIDE_192_SHA256)
@@ -103,10 +185,11 @@ def sibling_plan(base, size, expected):
   return None
 
 
-def prepare(image, size, out=None):
+def prepare(image, size, out=None, *, center=False):
   width, height = size
   h, w = image.shape[:2]
-  if size not in SIZES or image.dtype != np.uint8 or image.ndim != 3 or image.shape[-1] != 3 or not h or not w:
+  valid_size = size == CenterCPU.SIZE if center else size in SIZES
+  if not valid_size or image.dtype != np.uint8 or image.ndim != 3 or image.shape[-1] != 3 or not h or not w:
     raise ValueError('bad camera input')
   scale = min(width / w, height / h)
   nw, nh = round(w * scale), round(h * scale)

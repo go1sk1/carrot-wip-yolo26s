@@ -809,7 +809,7 @@ def detect_wide_cpu(model, jpeg):
 def wide_cpu_result(observer, link, video):
   """Accept a current CPU result only in the viewer's original stream."""
   session = video.get('session')
-  if (not cpu_link(link, session) or observer.get('state') not in WIDE_HOLDS
+  if (not cpu_link(link, session) or (observer.get('state') not in WIDE_HOLDS and observer.get('state') != 'observing')
       or observer.get('engine_ready') is not True or not fresh(observer, .2)):
     return None
   frame = video.get('frame') or {}
@@ -818,7 +818,8 @@ def wide_cpu_result(observer, link, video):
   cpu = read('wide-cpu.json')
   index, stamp = cpu.get('frame'), cpu.get('source_ns')
   age, now = cpu.get('source_age'), time.monotonic()
-  if (cpu.get('cpu') is not True or cpu.get('display_only') is not True or cpu.get('camera') != 'wide'
+  if ((observer.get('state') == 'observing' and (not cpu.get('compact_center') or observer.get('road_turning') is not False))
+      or cpu.get('cpu') is not True or cpu.get('display_only') is not True or cpu.get('camera') != 'wide'
       or cpu.get('session') != session or cpu.get('driving_model') != link['driving_model']
       or not observer.get('started_at') or cpu.get('observer_start') != observer['started_at']
       or not fresh(cpu, .2) or type(age) not in (float, int) or not 0 <= age < .15 or now - cpu['received'] + age >= .2
@@ -829,6 +830,32 @@ def wide_cpu_result(observer, link, video):
   # Only the picture tracker can see an older exposure. It needs a saved
   # JPEG with that exact ID and timestamp. The renderer checks both again.
   return cpu
+
+
+def add_center_detections(current, cpu):
+  """Supplement this exact picture once. Never edit fused or alert data."""
+  if (not cpu or not cpu.get('compact_center') or not current or not current.get('center_skipped')
+      or 'center_detections' in current or cpu.get('display_only') is not True or cpu.get('camera') != 'wide'
+      or any(current.get(k) is None or current[k] != cpu.get(k)
+             for k in ('session', 'driving_model', 'frame', 'source_ns', 'received'))):
+    return current
+  rows = list(display_detections(current))
+  changed = False
+  for item in cpu.get('display', ()):
+    if (not item.get('native_center') or not item.get('compact_center') or item.get('cutin_state')
+        or any(item.get(k) for k in ('secondary', 'estimated', 'image_match', 'road_match'))
+        or not .25 <= item.get('confidence', 0.) <= 1.):
+      continue
+    conflicts = [r for r in rows if not clear_outline(item['box'], (r,))]
+    if any(r.get('cutin_state') or not (r.get('estimated') or r.get('secondary') or r.get('road_match')) for r in conflicts):
+      continue
+    if len(conflicts) > 1:
+      continue
+    if conflicts:
+      rows.remove(conflicts[0])
+    rows.append(dict(item, track_id=0, cutin_state=None))
+    changed = True
+  return dict(current, display=rows, center_cpu=True) if changed else current
 
 
 def missing_road(observer):
@@ -1021,11 +1048,133 @@ def add_detail(detections, video, name, frame, size, paired=None, current=None):
       paired.recent.clear()
 
 
+def missing_center(observer):
+  current = observer.get('current') or {}
+  return (observer.get('state') == 'observing' and current.get('center_skipped') is True
+          and 'center_detections' not in current and observer.get('road_turning') is False and fresh(observer, .18))
+
+
+class CenterRecovery:
+  """One latest native wide JPEG. No queue, GPU, observation or control access."""
+  def __init__(self, model):
+    self.model = model
+    self.budget = .12
+    self.refill = self.resume = 0.
+    self.count = self.late = self.busy = 0
+
+  def process(self, worker, observer, link):
+    now = time.monotonic()
+    state = observer.get('state')
+    session = link.get('session')
+    current = observer.get('current') or {}
+    anchor = observer.get('last_center') or {}
+    hold = state in ('n16_timing', 'n16_gap', 'n16_recovery', 'decode_late', 'camera_stale')
+    if (now < self.resume or not (hold or state == 'observing') or not cpu_link(link, session)
+        or not observer.get('started_at') or observer.get('engine_ready') is not True
+        or observer.get('road_turning') is not False or not fresh(observer, .18)
+        or anchor.get('session') != session or anchor.get('driving_model') != link['driving_model']
+        or not anchor.get('display') or not fresh(anchor, .25)):
+      return None
+    video = read('video.json', 98304)
+    image = video.get('frame') or {}
+    crop = video.get('center_v1')
+    if (video.get('session') != session or video.get('camera') != 'wide' or video.get('driving_model') != link['driving_model']
+        or not valid_center(crop, image) or camera_size(image, 'wide') != (640, 400)):
+      return None
+    frame, stamp = crop['frame'], crop['capture_ns']
+    age, received = video.get('source_age'), video.get('received')
+    identity = session, link['driving_model'], observer['started_at']
+    if (type(received) not in (float, int) or type(age) not in (float, int)
+        or not 0 <= now - received < .080 or not 0 <= age < .15 or age + now - received >= .15
+        or not 0 < frame - anchor['frame'] <= 5 or not 0 < stamp - anchor['source_ns'] <= 255_000_000):
+      return None
+    if not hold:
+      # A launch skipped by the normal 40 ms spacing has no new status.
+      # Give the primary pass its full interval first. The new exposure
+      # must be intact. Never rerun or re-date the previous photograph.
+      if current.get('session') != session or current.get('driving_model') != identity[1]:
+        return None
+      same = (missing_center(observer) and current.get('frame') == frame and current.get('source_ns') == stamp
+              and current.get('received') == received)
+      unserved = (current.get('frame') == frame - 1 and 0 < stamp - current['source_ns'] <= 70_000_000
+                  and current['received'] < received)
+      if unserved and now - received < .030:
+        # Only an explicit skipped launch can end the wait early. The
+        # notice contains no image, inference output or control fields.
+        skipped = read('center-cooldown.json', 1024)
+        unserved = skipped == {'frame': frame, 'source_ns': stamp, 'received': received, 'session': session,
+                               'driving_model': identity[1], 'observer_start': identity[2]}
+      if not (same or unserved):
+        return None
+    if worker.identity != identity:
+      worker.tracker.clear()
+      worker.last_frame = worker.last_ns = 0
+      worker.identity = identity
+    if frame <= worker.last_frame or stamp <= worker.last_ns:
+      return None
+    # Charge actual CPU time to a small burst budget. Full resolution
+    # fallback jobs also draw from the same budget. No system quota change.
+    self.budget = min(.12, self.budget + .48 * max(0., now - self.refill))
+    self.refill = now
+    if self.budget < .038:
+      self.busy += 1
+      return None
+    worker.check(identity[1])
+    blob = base64.b64decode(crop['jpeg'], validate=True)
+    start = time.monotonic()
+    if not 0 <= age + start - received < .15:
+      return None
+    worker.last_frame, worker.last_ns = frame, stamp
+    cost = time.thread_time()
+    try:
+      boxes = detect_center_cpu(self.model, blob)
+    finally:
+      self.budget -= max(.035, 2 * (time.thread_time() - cost))
+    end = time.monotonic()
+    self.resume = start + .020
+    worker.due = max(worker.due, start + .078)
+    if end - start >= .070 or age + end - received >= .20:
+      self.late += 1
+      self.resume = end + .25
+      return None
+    detections = [{'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': b.score} for b in boxes]
+    worker.tracker.seed(anchor, identity)
+    rows = worker.tracker.update({'frame': frame, 'source_ns': stamp, 'detections': detections}, identity, sparse=True)
+    display = [dict(d, native_center=True, compact_center=True) for d in rows if not d.get('estimated') and not d.get('secondary')]
+    self.count += 1
+    worker.frames += 1
+    return {'frame': frame, 'source_ns': stamp, 'received': received, 'camera': 'wide', 'session': session,
+            'driving_model': identity[1], 'observer_start': identity[2], 'cpu': True, 'native_center': True,
+            'compact_center': True, 'display_only': True, 'display': display, 'detections': detections,
+            'source_age': age, 'count': worker.frames, 'elapsed_ms': round((end-start)*1000, 2)}
+
+
+def needs_view(worker, observer):
+  return (observer.get('state') in worker.HOLDS or missing_road(observer) or missing_center(observer)
+          or (observer.get('state') == 'observing' and observer.get('last_center') and not fresh(observer, .033)))
+
+
 def fill_view(worker, wide, observer, link):
   """Try at most one real inference, even if both feeds are missing."""
   now = time.monotonic()
   session = link.get('session')
-  if now < max(worker.due, wide.due) or not cpu_link(link, session):
+  if not cpu_link(link, session):
+    return
+  recovery = getattr(wide, 'recovery', None)
+  if recovery is not None:
+    try:
+      result = recovery.process(wide, observer, link)
+    except Exception:
+      # The regular road and wide paths must survive an optional failure.
+      recovery.resume = time.monotonic() + 1.
+      return
+    if result is not None:
+      current = read('link.json')
+      if cpu_link(current, session) and current.get('driving_model') == link.get('driving_model'):
+        atomic(RUNTIME / 'wide-cpu.json', dumps(result))
+      return
+  if (now < max(worker.due, wide.due)
+      or (observer.get('state') not in worker.HOLDS and not missing_road(observer))):
     return
   active = screen_result(observer, session)
   other = wide_result(observer, session, now)
@@ -1047,6 +1196,9 @@ def fill_view(worker, wide, observer, link):
       if cpu_link(current, session) and current.get('driving_model') == link['driving_model']:
         atomic(RUNTIME / (camera+'-cpu.json'), dumps(result))
     if runner.due > now:
+      if recovery is not None:
+        recovery.budget = max(0., min(.12, recovery.budget + .48 * max(0., now - recovery.refill)) - .080)
+        recovery.refill = now
       break
 
 
@@ -1056,7 +1208,7 @@ def run_road_cpu():
   os.nice(4)
   import numpy as np
   from PIL import Image
-  from .detector import RoadCPU, road_recheck
+  from .detector import CenterCPU, RoadCPU, road_recheck
   from .observe import resources
   from .pipeline import decode_jpeg
 
@@ -1065,6 +1217,12 @@ def run_road_cpu():
   model(np.zeros((240, 384, 3), dtype=np.uint8))
   worker = RoadFallback(lambda blob: model(decode_jpeg(blob)), resources, recheck=lambda blob: road_recheck(model, decode_jpeg(blob)))
   wide = RoadFallback(lambda blob: detect_wide_cpu(model, blob), resources, wide=True, center=lambda blob: detect_center_cpu(model, blob))
+  try:
+    compact = CenterCPU(model)
+    compact(np.zeros((240, 352, 3), dtype=np.uint8))
+    wide.recovery = CenterRecovery(compact)
+  except Exception:
+    wide.recovery = None
   detail = LeadDetail()
   heartbeat = 0.
   while True:
@@ -1072,6 +1230,10 @@ def run_road_cpu():
       now = time.monotonic()
       if now >= heartbeat:
         atomic(RUNTIME / 'road-cpu-state.json', dumps({'updated': now, 'pid': os.getpid(), 'frames': worker.frames, 'wide_frames': wide.frames,
+                                                          'center_cpu': wide.recovery is not None,
+                                                          'center_frames': wide.recovery.count if wide.recovery else 0,
+                                                          'center_late': wide.recovery.late if wide.recovery else 0,
+                                                          'center_busy': wide.recovery.busy if wide.recovery else 0,
                                                           'detail_frames': detail.attempts, 'detail_matches': detail.confirmations}))
         heartbeat = now + 1.
       link = read('link.json')
@@ -1083,7 +1245,7 @@ def run_road_cpu():
       status = read('status.json')
       if status.get('state') != 'observing':
         detail.last = None
-      if status.get('state') in worker.HOLDS or missing_road(status):
+      if needs_view(worker, status):
         fill_view(worker, wide, status, link)
       elif (status.get('state') == 'observing' and status.get('engine_ready') is True and fresh(status, .18)
             and time.monotonic() >= wide.due):
@@ -1092,7 +1254,7 @@ def run_road_cpu():
         except (OSError, KeyError, IndexError, TypeError, ValueError, ArithmeticError):
           detail.last = None
           detail.due = time.monotonic() + .5
-      time.sleep(.008 if status.get('state') in worker.HOLDS else .016)
+      time.sleep(.005 if status.get('last_center') else .008 if status.get('state') in worker.HOLDS else .016)
     except (ValueError, KeyError, TypeError, OSError, ArithmeticError):
       time.sleep(.1)
 
@@ -1609,6 +1771,15 @@ class AdaptedPreview:
       link = read('link.json')
       wide = wide_cpu_result(state, link, video)
     current = state.get('current') if state.get('state') in ('observing', 'preview_observing') else wide
+    if current and state.get('state') == 'observing' and (current.get('center_skipped') or current.get('frame') != frame['frame']):
+      link = read('link.json')
+      cpu = wide_cpu_result(state, link, video)
+      if (cpu and cpu['frame'] == frame['frame'] and cpu['received'] == video['received']
+          and cpu['frame'] > current['frame'] and cpu.get('display')):
+        # Only an unserved, later picture. No old alert or command metadata.
+        current = wide = cpu
+      else:
+        current = add_center_detections(current, cpu)
     tracks_on_image = None
     if 0 <= time.monotonic() - self.last_requested < 1.:
       link = link or read('link.json')
@@ -1667,9 +1838,16 @@ class AdaptedPreview:
       return
     if current.get('source_ns') and frame.get('capture_ns') and current['source_ns'] != frame['capture_ns']:
       return
-    if (self.original.frame is not None and self.original.frame.get('session') == session
-        and type(self.original.frame.get('source_frame_id')) is int and self.original.frame['source_frame_id'] >= frame['frame']):
-      return
+    # A CPU addition has a distinct transport cursor, but retains the
+    # same photo, source ID, receipt time, GPU boxes and warning fields.
+    prior_overlay = self.original.frame
+    index = str(frame['frame']) + '-center' if current.get('center_cpu') else frame['frame']
+    if (prior_overlay is not None and prior_overlay.get('session') == session
+        and type(prior_overlay.get('source_frame_id')) is int):
+      previous = prior_overlay['source_frame_id']
+      if previous > frame['frame'] or (previous == frame['frame'] and
+          (not current.get('center_cpu') or prior_overlay.get('index') == index)):
+        return
     detections = [
       {
         'box': [v * s for v, s in zip(d['box'], size * 2, strict=True)],
@@ -1678,7 +1856,7 @@ class AdaptedPreview:
         'track_id': d.get('visual_id', d['track_id']),
         'estimated': d.get('estimated', False),
         'cutin_state': d['cutin_state'],
-        **({'exact_only': True} if late or d.get('secondary') or d.get('road_match') or current.get('cpu') else {}),
+        **({'exact_only': True} if late or d.get('secondary') or d.get('road_match') or d.get('compact_center') or current.get('cpu') else {}),
       }
       for d in display_detections(current)
     ]
@@ -1747,7 +1925,7 @@ class AdaptedPreview:
     self.original.publish(
       {
         'session': session,
-        'index': frame['frame'],
+        'index': index,
         'width': width,
         'height': height,
         'received_monotonic_s': video['received'],

@@ -1502,6 +1502,17 @@ def wide_display(result):
   return view
 
 
+def note_center_skip(path, sample, received, session, model, started):
+  """Inform only the low-priority viewer that this launch was skipped."""
+  if not session or sample.ego_change:
+    return
+  try:
+    atomic(path, dumps({'frame': sample.frame, 'source_ns': sample.source_ns, 'received': received,
+                        'session': session, 'driving_model': model, 'observer_start': started}))
+  except (OSError, ValueError):
+    pass  # The viewer can still time out the unmatched exposure itself.
+
+
 def publish_approach(path, sample, result, session):
   # Run after both views have finished, even when a wide measurement was
   # already sent. Never wait for the second view in the control path.
@@ -1683,7 +1694,14 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         priority.check(events, link.get('session'), link=link)
         timing_checked = True
         sample = ready(samples, received, data, start, events=events)
-        next_allowed = inference_slot(next_allowed, start, sample, input_path, last_file)
+        try:
+          next_allowed = inference_slot(next_allowed, start, sample, input_path, last_file)
+        except Hold as skipped:
+          if (str(skipped) == 'cooldown' and input_path and camera == 'wide'
+              and valid_center(data.get('center_v1'), data.get('cameras', {}).get('wide'))):
+            note_center_skip(STATUS.parent / 'center-cooldown.json', sample, received, link.get('session'), driving,
+                             status.info['started_at'])
+          raise
         dual.compact = budget.select(detector, data, sample.model_ms, start)
         defer = budget.defer(start)
         job = dual.begin(data, received, sample, events, defer_road=defer) if camera == 'wide' else None

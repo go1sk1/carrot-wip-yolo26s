@@ -547,6 +547,166 @@ class SupplementalViewerTest(unittest.TestCase):
     self.hint = dict(identity, frame=19, source_ns=950_000_000, received=9.95, display=[self.real])
     self.obs = {'state':'n16_timing', 'updated':self.now, 'road_turning':False, 'engine_ready':True, 'started_at':1., 'last_center':self.hint}
 
+  def test_compact_uses_all_three_feature_scales_and_global_top_100(self):
+    from .detector import CenterCPU, prepare
+    mini = CenterCPU.__new__(CenterCPU)
+    mini.grid, mini.strides = mini.anchors()
+    self.assertEqual(mini.grid.shape, (2,504))
+    self.assertEqual(np.bincount(mini.strides.astype(int))[[8,16,32]].tolist(), [384,96,24])
+    self.assertEqual(mini.grid[:,[0,384,480]].tolist(), [[.5]*3,[.5]*3])
+    offset = np.full((4,504), 1., dtype=np.float32)
+    cls = np.full((80,504), -20., dtype=np.float32)
+    cls[7, 24*5+11] = 1.
+    box, = mini.decode(offset,cls,(192,128,0,0))
+    self.assertEqual(box.cls,7)
+    self.assertAlmostEqual(box.x1,84/192)
+    self.assertAlmostEqual(box.y2,52/128)
+    cls[:2,:60] = 5.
+    self.assertEqual(mini.decode(offset,cls,(192,128,0,0)),[])
+    cls[7,1] = np.nan
+    with self.assertRaises(ValueError):
+      mini.decode(offset,cls,(192,128,0,0))
+    with self.assertRaises(ValueError):
+      CenterCPU.graph('different graph')
+    with self.assertRaises(ValueError):
+      prepare(np.zeros((240,352,3),np.uint8),CenterCPU.SIZE)
+
+  def make_primary(self):
+    return {'frame':20,'source_ns':1_000_000_000,'driving_model':N16,'session':'test','received':self.now,
+            'center_skipped':True,'display':[],'detections':[],'tracks':[],'elapsed_ms':9.}
+
+  def test_compact_input_guards_and_budget(self):
+    worker = viewer.RoadFallback(Mock(),Mock(),wide=True)
+    runner = viewer.CenterRecovery(Mock())
+    current = self.make_primary()
+    self.obs.update(state='observing',current=current)
+    with patch.object(viewer,'read',return_value=self.video), patch.object(viewer,'detect_center_cpu',return_value=[self.truck]) as detect:
+      for obj, change in ((self.video,{'session':'wrong'}),(self.video,{'received':9.91}),(self.video,{'source_age':.15}),
+                          (self.video['center_v1'],{'capture_ns':2}), (self.link,{'parked':True}),(self.obs,{'road_turning':True}),
+                          (self.obs,{'state':'host_health'}),(self.hint,{'session':'wrong'}),(current,{'center_detections':[]}),
+                          (current,{'frame':21}),(current,{'source_ns':900_000_000})):
+        with self.subTest(changes=change), patch.dict(obj,change):
+          self.assertIsNone(runner.process(worker,self.obs,self.link))
+      detect.assert_not_called()
+      runner.refill = self.now
+      runner.budget = .005
+      self.assertIsNone(runner.process(worker,self.obs,self.link))
+      detect.assert_not_called()
+      runner.budget = .12
+      result = runner.process(worker,self.obs,self.link)
+      self.assertTrue(result['display_only'] and result['compact_center'])
+      self.assertEqual(result['display'][0]['visual_id'],73)
+      self.assertIsNone(result['display'][0]['cutin_state'])
+      self.now += .03
+      self.assertIsNone(runner.process(worker,self.obs,self.link))
+      detect.assert_called_once()
+      self.assertFalse({'tracks','measurements','cutin_decision','plan'} & result.keys())
+
+  def test_unserved_next_exposure_is_never_an_old_picture(self):
+    worker = viewer.RoadFallback(Mock(),Mock(),wide=True)
+    runner = viewer.CenterRecovery(Mock())
+    current = dict(self.make_primary(),frame=19,source_ns=950_000_000,received=9.95,center_skipped=False)
+    obs = dict(self.obs,state='observing',current=current,updated=9.98)
+    with patch.object(viewer,'read',return_value=self.video), patch.object(viewer,'detect_center_cpu',return_value=[self.truck]):
+      self.assertIsNone(runner.process(worker,obs,self.link))
+      self.now += .031
+      hit = runner.process(worker,obs,self.link)
+    self.assertEqual((hit['frame'],hit['source_ns'],hit['received']),(20,1_000_000_000,10.))
+    self.assertNotIn('tracks',hit)
+
+  def test_cooldown_only_saves_wait_for_the_exact_next_photo(self):
+    worker = viewer.RoadFallback(Mock(),Mock(),wide=True)
+    runner = viewer.CenterRecovery(Mock())
+    current = dict(self.make_primary(),frame=19,source_ns=950_000_000,received=9.95,center_skipped=False)
+    obs = dict(self.obs,state='observing',current=current,updated=9.98)
+    sample = NS(ego_change=False,frame=20,source_ns=1_000_000_000)
+    with tempfile.TemporaryDirectory() as path, patch.object(viewer,'RUNTIME',Path(path)), \
+         patch.object(viewer,'detect_center_cpu',return_value=[self.truck]):
+      (Path(path)/'video.json').write_bytes(dumps(dict(self.video,source_age=.122)))
+      note = Path(path)/'center-cooldown.json'
+      self.now += .010
+      for test in ({'ego_change': True},{'frame': 21},{'source_ns': 950_000_000}):
+        with patch.dict(vars(sample),test):
+          observe.note_center_skip(note,sample,10.,'test',N16,1.)
+          self.assertIsNone(runner.process(worker,obs,self.link))
+      observe.note_center_skip(note,sample,10.,'test',N16,1.)
+      self.assertIsNone(runner.process(worker,dict(obs,started_at=2.),self.link))
+      self.assertEqual(runner.process(worker,obs,self.link)['frame'],20)
+      self.assertFalse((Path(path)/'outbound.json').exists())
+      self.assertFalse((Path(path)/'approach.json').exists())
+
+  def test_compact_late_and_session_change_drop_the_result(self):
+    def slow(*args):
+      self.now += .075
+      return [self.truck]
+    worker = viewer.RoadFallback(Mock(),Mock(),wide=True)
+    runner = viewer.CenterRecovery(Mock())
+    with patch.object(viewer,'read',return_value=self.video),patch.object(viewer,'detect_center_cpu',side_effect=slow):
+      self.assertIsNone(runner.process(worker,self.obs,self.link))
+      self.assertEqual(runner.late,1)
+    self.now = 10.
+    worker = viewer.RoadFallback(Mock(),Mock())
+    wide = viewer.RoadFallback(Mock(),Mock(),wide=True)
+    wide.recovery = viewer.CenterRecovery(Mock())
+    with patch.object(viewer,'read',side_effect=[self.video,dict(self.link,session='next')]), \
+         patch.object(viewer,'detect_center_cpu',return_value=[self.truck]),patch.object(viewer,'atomic') as write:
+      viewer.fill_view(worker,wide,self.obs,self.link)
+      write.assert_not_called()
+
+  def test_exact_supplement_preserves_real_detections_and_alerts(self):
+    result = self.make_primary()
+    row = dict(self.real,cutin_state=None,native_center=True,compact_center=True)
+    cpu = dict(result,cpu=True,compact_center=True,display_only=True,display=[row],camera='wide')
+    for changes in ({'frame':19},{'source_ns':12},{'session':'other'},{'received':9.90},{'camera':'road'},{'display_only':False}):
+      self.assertIs(viewer.add_center_detections(result,dict(cpu,**changes)),result)
+    for changes in ({'confidence':.23},{'estimated':True},{'image_match':True},{'cutin_state':'entering'}):
+      self.assertIs(viewer.add_center_detections(result,dict(cpu,display=[dict(row,**changes)])),result)
+    protected = dict(self.real,cutin_state='confirmed')
+    for real in (protected,dict(protected,cutin_state=None)):
+      result['display'] = [real]
+      self.assertIs(viewer.add_center_detections(result,cpu),result)
+    result['display'] = [dict(self.real,estimated=True,cutin_state=None)]
+    original = deepcopy(result)
+    merged = viewer.add_center_detections(result,cpu)
+    self.assertEqual(result,original)
+    hit, = merged['display']
+    self.assertTrue(hit['compact_center'])
+    self.assertFalse(hit.get('estimated'))
+    self.assertIsNone(hit['cutin_state'])
+    self.assertIs(merged['tracks'],result['tracks'])
+
+  def test_real_cpu_repaint_once_keeps_clock_and_gpu_warning(self):
+    import asyncio
+    primary = self.make_primary()
+    primary['display'] = [dict(self.real,box=[.1,.4,.2,.6],visual_id=2,track_id=4)]
+    obs = dict(self.obs,state='observing',current=primary)
+    runner = viewer.CenterRecovery(Mock())
+    wide = viewer.RoadFallback(Mock(),Mock(),wide=True)
+    with patch.object(viewer,'read',return_value=self.video),patch.object(viewer,'detect_center_cpu',return_value=[self.truck]):
+      cpu = runner.process(wide,obs,self.link)
+    frames = []
+    def publish(record, jpeg):
+      original.frame = record
+      frames.append(record)
+    original = NS(frame=None,video=None,publish=publish,publish_video=lambda r,j:setattr(original,'video',r))
+    preview = viewer.AdaptedPreview(original)
+    data = {'video.json':self.video,'status.json':obs,'link.json':self.link}
+    with patch.object(viewer,'read',side_effect=lambda f,*_:data.get(f,{})):
+      asyncio.run(preview.refresh())
+      self.now += .022
+      data['wide-cpu.json'] = cpu
+      asyncio.run(preview.refresh())
+      asyncio.run(preview.refresh())
+    self.assertEqual([r['source_frame_id'] for r in frames],[20,20])
+    self.assertEqual([r['received_monotonic_s'] for r in frames],[10.,10.])
+    self.assertNotEqual(frames[0]['index'],frames[1]['index'])
+    self.assertEqual(frames[1]['detections'][0],frames[0]['detections'][0])
+    self.assertEqual(frames[1]['detections'][0]['cutin_state'],'entering')
+    self.assertEqual(len(frames[1]['detections']),2)
+    self.assertTrue(frames[1]['detections'][1]['exact_only'])
+    self.assertIsNone(frames[1]['detections'][1]['cutin_state'])
+    self.assertEqual(frames[0]['cutin_observation'],frames[1]['cutin_observation'])
+
   def test_one_real_native_inference_in_shared_cpu_slot(self):
     detect, center = Mock(return_value=[]), Mock(return_value=[self.truck])
     worker = viewer.RoadFallback(detect, Mock(), wide=True, center=center)

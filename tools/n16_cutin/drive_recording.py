@@ -340,7 +340,7 @@ class Recorder:
         if timing:
           cpu = read(self.runtime / 'road-cpu-state.json')
           if fresh(cpu.get('updated'), time.monotonic() if now is None else now, 2.5):
-            timing['cpu'] = {k: cpu[k] for k in ('frames', 'wide_frames', 'detail_frames')
+            timing['cpu'] = {k: cpu[k] for k in ('frames', 'wide_frames', 'detail_frames', 'center_frames', 'center_late', 'center_busy')
                              if type(cpu.get(k)) is int and 0 <= cpu[k] < 2**63}
           row['camera_timing'] = timing
       except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
