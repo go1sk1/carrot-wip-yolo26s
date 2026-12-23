@@ -102,6 +102,7 @@ def test_suppress_alerts_and_prior_drives_and_gray_unhealthy_output():
 @pytest.mark.parametrize('state,rgb,label', [
   (NooState.ACTIVE, (32, 133, 255), '경로 안내'),
   (NooState.INACTIVE, (148, 157, 170), '미작동'),
+  (NooState.CHECKING, (196, 202, 214), '경로 신호 확인 중'),
 ])
 def test_c3x_badge_only_and_matching_full_c4_frame(monkeypatch, state, rgb, label):
   frames, badges, labels, dots = [], [], [], []
@@ -130,7 +131,7 @@ def test_c3x_badge_only_and_matching_full_c4_frame(monkeypatch, state, rgb, labe
   noo_badge.draw_c4(c4, state, object(), 66, 20)
   assert frames == [(c4, 5, (*rgb, 255))]
   assert badges[-1][-1] == (*rgb, 255)
-  assert labels[-1][1] == 'NOO'
+  assert labels[-1][1] == ('NOO?' if state is NooState.CHECKING else 'NOO')
 
 
 def test_c4_tag_fits_between_wheel_mode_and_speed():
@@ -160,3 +161,40 @@ def test_v8_permission_tracks_the_active_socket_and_clears_on_fallback():
   nav_inputs(tracker, model, {}, 1.)
   assert calls[-1] is model.small
   assert status(display(model, {'nav_map': np.ones((256, 256), np.uint8)}), alert=False) is None
+
+
+def test_transient_map_loss_is_neutral_and_recovery_uses_distinct_frames(monkeypatch):
+  clock = [10.]
+  monkeypatch.setattr(noo_badge.time, 'monotonic', lambda: clock[0])
+  ui = display(joined(), {'nav_map': np.ones((256, 256), np.uint8)})
+  def update(map_present=True, *, step=.05, frame_delta=1):
+    clock[0] += step
+    ui.sm['modelV2'] = NS(meta=NS(nooBackend='jetsonNative', nooMapPresent=map_present))
+    ui.sm.recv_frame['modelV2'] += frame_delta
+    return status(ui, alert=False)
+  assert status(ui, alert=False) is NooState.ACTIVE
+  assert update(False) is NooState.CHECKING
+  assert update() is NooState.CHECKING
+  assert update(frame_delta=0) is NooState.CHECKING
+  assert update() is NooState.CHECKING
+  assert update() is NooState.ACTIVE
+  assert update(False) is NooState.CHECKING
+  assert update(False, step=1.1) is NooState.INACTIVE
+  assert update() is NooState.INACTIVE
+  assert update(step=.3) is NooState.INACTIVE  # Gap invalidates recovery streak.
+  assert update() is NooState.INACTIVE
+  assert update() is NooState.ACTIVE
+  assert update(False) is NooState.CHECKING
+  ui.sm.alive['modelV2'] = False
+  assert status(ui, alert=False) is NooState.INACTIVE
+  ui.sm.alive['modelV2'] = True
+  assert status(ui, alert=True) is None
+  assert status(ui, alert=False) is NooState.INACTIVE  # Alert cleared history.
+  assert update() is NooState.ACTIVE
+  assert update(False) is NooState.CHECKING
+  ui.sm['modelV2'] = NS(meta=NS(nooBackend='none', nooMapPresent=True))
+  assert status(ui, alert=False) is None
+  assert update() is NooState.ACTIVE
+  assert update(False) is NooState.CHECKING
+  ui.started_frame = ui.sm.recv_frame['modelV2']
+  assert status(ui, alert=False) is NooState.INACTIVE

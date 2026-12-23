@@ -1,13 +1,14 @@
 """Replay timing faults without driving publishers, actuators or a GPU."""
 from concurrent.futures import Future
+import copy
 import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace as NS
 import unittest  # noqa: TID251
-from unittest.mock import patch  # noqa: TID251
+from unittest.mock import Mock, patch  # noqa: TID251
 
-from . import observe
+from . import observe, viewer
 from .dual import DualCamera
 from .snapshot import Hold
 from .viewer_bridge import Bridge
@@ -185,17 +186,17 @@ class RoadDisplayTest(unittest.TestCase):
     self.assertEqual(self.calls, [4])
     self.assertEqual(self.step(25, independent=True)['frame'], 25)
 
-  def test_viewer_closed_wide_absent_and_road_id_unrelated(self):
+  def test_single_camera_viewer_closed_never_runs_extra_road_inference(self):
     for i in range(1, 81):
       state = 'no_wide_preview' if i % 3 == 0 else 'n16_recovery'
       if not i % 4:
         result = self.step(i, state=state, road_view=False, dual_camera=False, road_stream=True, independent=True)
-        self.assertEqual(result['frame'], i)
+        self.assertIsNone(result)
       else:
         self.step(i, state=state, road_view=False, dual_camera=False, road_stream=True, cameras={})
-    self.assertEqual(self.calls, list(range(4, 81, 4)))
+    self.assertFalse(self.calls)
 
-  def test_background_only_submits_on_idle_worker_and_never_enters_fusion(self):
+  def test_single_camera_background_never_submits_or_enters_fusion(self):
     worker = DualCamera(None, None, clock=lambda: self.now)
     results = []
     for i in range(1, 41):
@@ -214,14 +215,13 @@ class RoadDisplayTest(unittest.TestCase):
       with patch.object(worker, 'submit_display', return_value=future) as submit:
         # A valid dual detection already in progress takes precedence.
         work = self.screen.begin(values, data, self.now, worker, object() if i <= 20 else None)
-        if i <= 20:
-          submit.assert_not_called()
+        submit.assert_not_called()
         result = self.screen.finish(work, self.now, values)
         if result:
           results.append(result['frame'])
           self.assertFalse({'measurements', 'entries', 'tracks', 'plan', 'pair_entry'} & result.keys())
           self.assertFalse(worker.has_road_contact)
-    self.assertEqual(results, [421,425,429,433,437])
+    self.assertEqual(results, [])
 
   def test_no_optional_work_after_late_decode_or_on_unsafe_n16(self):
     worker = DualCamera(None, None, clock=lambda: self.now)
@@ -236,7 +236,7 @@ class RoadDisplayTest(unittest.TestCase):
   def test_offroad_screen_does_not_grant_a_driving_sample(self):
     stamp = 980_000_000
     road = dict(frame=300, width=384, height=240, capture_ns=stamp, jpeg='YQ==')
-    packet = dict(preview_only=True, n16_ready=False, road_stream=True, road_view=True, sent=1.,
+    packet = dict(preview_only=True, n16_ready=False, road_stream=True, road_view=True, dual_camera=True, sent=1.,
                   display_road=road, cutin_link=dict(session='test'))
     future = Future()
     future.set_result([])
@@ -704,3 +704,83 @@ class PriorityTest(unittest.TestCase):
         model['frameAge'] = 1
         with self.assertRaisesRegex(Hold, 'n16_timing'):
           observe.RecoveryPacer(path, object()).slot()
+
+
+class Events(dict):
+  def get(self, key, *args):
+    return self[key]
+
+
+class NativeRoadDisplayTest(unittest.TestCase):
+  def setUp(self):
+    self.stamp = 10_000_000_000
+    self.road = dict(frame=11, capture_ns=self.stamp, width=384, height=240,
+                     source_width=1928, source_height=1208)
+    self.packet = dict(dual_camera=False, road_stream=True, preview_only=False, view_paused=False,
+                       n16_ready=True, cutin_link=dict(session='test', roundtrip_ms=5),
+                       sent=10.02, display_road=self.road)
+    self.events = Events(modelV2=dict(frameId=412, timestampEof=self.stamp,
+                                      current_lead=(21.2, 0, 0, 0, 0, 0)),
+                         roadCameraState=dict(frameId=11, timestampEof=self.stamp, sensor='os04c10'),
+                         liveCalibration={})
+    self.lane = NS(left=[(.2,.3,1),(.16,.4,2),(.1,.45,3)],
+                   right=[(.2,.7,1),(.16,.6,2),(.1,.55,3)],path=[(.2,.5,1),(.16,.5,2),(.1,.5,3)])
+
+  def view(self, packet=None, events=None, now=10.04):
+    with patch('tools.n16_cutin.tracking.project', return_value=self.lane):
+      return observe.native_road_screen(self.events if events is None else events,
+                                       self.packet if packet is None else packet, 10.025,
+                                       clock=lambda: now)
+
+  def test_native_exact_capture_without_yolo_boxes(self):
+    view = self.view()
+    self.assertTrue(view['native_only'])
+    self.assertEqual(view['detections'], [])
+    self.assertEqual(view['native_lead_m'], 21.2)
+    self.assertEqual(len(view['lanes_pixels']), 2)
+    # Independent road frame IDs may differ from model frame IDs;
+    # camera state identity and matching capture clocks are mandatory.
+    self.assertNotEqual(self.events['modelV2']['frameId'], self.road['frame'])
+    entry = dict(session='test', received=10.025, road_video=self.road)
+    with patch.object(viewer, 'screen_result', return_value=view), patch.object(viewer, 'road_boxes') as yolobox, patch.object(viewer, 'add_detail') as detail:
+      marks = viewer.screen_boxes({}, entry)
+      self.assertTrue(marks['native_only'])
+      self.assertEqual(marks['detections'], [])
+      self.assertEqual(marks['native_lead_m'], 21.2)
+      yolobox.assert_not_called()
+      detail.assert_not_called()
+      bad = copy.deepcopy(entry)
+      bad['road_video']['capture_ns'] += 1
+      self.assertIsNone(viewer.screen_boxes({}, bad))
+      bad['road_video']['frame'] += 1
+      self.assertIsNone(viewer.screen_boxes({}, bad))
+
+  def test_missing_and_stale_never_reuse(self):
+    for key, value in (('dual_camera',True),('road_stream',False),('preview_only',True),('view_paused',True),('n16_ready',False)):
+      self.assertIsNone(self.view(dict(self.packet, **{key:value})))
+    bad = copy.deepcopy(self.events)
+    bad['modelV2']['timestampEof'] += 9_000_000
+    self.assertIsNone(self.view(events=bad))
+    bad = copy.deepcopy(self.events)
+    bad['roadCameraState']['frameId'] += 1
+    self.assertIsNone(self.view(events=bad))
+    self.assertIsNone(self.view(now=10.3))
+    with patch('tools.n16_cutin.tracking.project', side_effect=RuntimeError('display')):
+      self.assertIsNone(observe.native_road_screen(self.events, self.packet, 10.025, clock=lambda:10.04))
+
+  def test_single_camera_never_launches_independent_gpu_or_cpu(self):
+    display = observe.RoadDisplay(lambda:10.04)
+    dual = NS(fault=False, pending=None, submit_display=Mock())
+    self.assertIsNone(display.begin(self.events, self.packet, 10.025, dual, None))
+    self.assertIsNone(display.on_hold('lane_unavailable', self.events, self.packet, 10.025, Mock(), False, 0))
+    self.assertIsNone(display.preview(dict(self.packet, preview_only=True, n16_ready=False), 10.025, dual, None))
+    dual.submit_display.assert_not_called()
+    link = dict(connected=True, session='test', updated=10.04, parked=False,
+                road_stream=True, dual_camera=False, driving_model=observe.N16)
+    detector, check = Mock(), Mock()
+    worker = viewer.RoadFallback(detector, check)
+    with patch.object(viewer.time, 'monotonic', return_value=10.04):
+      self.assertIsNone(worker.process(dict(session='test', received=10.04, source_age=.01, road_video=self.road),
+                                       dict(state='n16_recovery', engine_ready=True, updated=10.04), link))
+    detector.assert_not_called()
+    check.assert_not_called()

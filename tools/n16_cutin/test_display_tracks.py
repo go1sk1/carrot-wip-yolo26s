@@ -146,7 +146,7 @@ class RoadFallbackTest(unittest.TestCase):
     self.worker = viewer.RoadFallback(self.detect, self.health)
 
   def inputs(self, frame, state='n16_timing', session='a'):
-    link = dict(connected=True, session=session, updated=self.clock, parked=False, road_stream=True, driving_model=N16)
+    link = dict(connected=True, session=session, updated=self.clock, parked=False, road_stream=True, dual_camera=True, driving_model=N16)
     video = dict(session=session, received=self.clock, source_age=.050,
                  road_video=dict(frame=frame, capture_ns=frame * 50_000_000, jpeg='YQ=='))
     observer = dict(updated=self.clock, state=state, engine_ready=True, current=None, road_turning=False)

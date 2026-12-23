@@ -639,7 +639,9 @@
       const label=lane?.lanes_pixels?.length!==2&&number(lane?.virtual_lane?.width_m)
         ?'가상차선 · '+lane.virtual_lane.width_m.toFixed(1)+' m 폭'
         :lane?.lanes_pixels?.length===2?(lane.mode==='dual'?'두 카메라 감지':'일반 카메라 · 표시 전용'):'차량 감지 · 차선 정보 대기';
-      const text=r.mode==='vehicles'
+      const text=r.native_only===true
+        ?'콤마 기본 인식'+(lag===0&&number(r.native_lead_m)?' · 앞차 추정 '+r.native_lead_m.toFixed(1)+' m':' · 앞차 정보 대기')
+        :r.mode==='vehicles'
         ?(r.cpu?'일반 YOLO · CPU 표시 전용':'차량 인식 · 표시 전용')+(lag?' · '+lag+'프레임 전':'')
         :label+(lag?' · '+lag+'프레임 전':'');
       const info=lane&&lane.frame!==r.frame?text+' · 차선 '+(roadIndex-lane.frame)+'프레임 전':text;

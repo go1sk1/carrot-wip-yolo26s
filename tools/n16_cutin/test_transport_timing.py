@@ -531,7 +531,7 @@ class TestLatePreview(unittest.TestCase):
   def test_already_shown_pair_is_not_scheduled_again(self):
     road = dict(self.frame, jpeg='AA==', width=384, height=240)
     packet = {'display_road': road, 'cutin_link': {'session': self.session}, 'road_stream': True, 'road_view': True,
-                  'preview_only': True, 'n16_ready': False, 'sent': 2.}
+                  'preview_only': True, 'n16_ready': False, 'dual_camera': True, 'sent': 2.}
     shown = dict(self.frame, session=self.session)
     self.assertIsNone(self.display.preview(packet, 2., self.dual, None, shown))
     self.assertFalse(self.display.starts)

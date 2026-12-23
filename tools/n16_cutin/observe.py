@@ -279,6 +279,11 @@ class RoadDisplay:
     self.last_frame = self.last_ns = 0
 
   def prepare(self, state, events, packet, received, busy, next_allowed):
+    # Single-camera mode uses the already published native model for the
+    # ordinary viewer. Do not admit additional display-only GPU work.
+    if packet.get('dual_camera') is not True:
+      self.reset()
+      return None
     independent = packet.get('road_stream') is True
     if events is None or (state not in ('lane_unavailable', 'n16_recovery') and not (independent and state in self.INDEPENDENT)):
       self.reset()
@@ -380,7 +385,7 @@ class RoadDisplay:
   def preview(self, packet, received, dual, job, shown=None):
     """Manual offroad preview has no live model timing or driving sample."""
     self.priority.reset()
-    if (job is not None or packet.get('road_stream') is not True or packet.get('road_view') is not True
+    if (packet.get('dual_camera') is not True or job is not None or packet.get('road_stream') is not True or packet.get('road_view') is not True
         or packet.get('preview_only') is not True or packet.get('n16_ready') is not False):
       return None
     try:
@@ -452,6 +457,57 @@ class RoadDisplay:
       except (ValueError, KeyError, TypeError, ArithmeticError, IndexError):
         pass
     return screen
+
+
+def native_road_screen(events, packet, received, *, clock=time.monotonic):
+  """Display-only native geometry for the exact ordinary-camera exposure.
+
+  Called after the existing outbound driving observation; no detector,
+  control publisher, synthetic vehicle box, or relaxed timing guard.
+  """
+  if (packet.get('dual_camera') is True or packet.get('road_stream') is not True
+      or packet.get('preview_only') is not False or packet.get('view_paused')
+      or packet.get('n16_ready') is not True):
+    return None
+  try:
+    session = packet['cutin_link']['session']
+    road = packet.get('cameras', {}).get('road') or packet.get('display_road')
+    if not session or not road or camera_size(road, 'road') != SD_SIZE:
+      return None
+    model = events.get('modelV2')
+    camera = events.get('roadCameraState')
+    calibration = events.get('liveCalibration', .72)
+    frame, stamp = road['frame'], road['capture_ns']
+    if (type(frame) is not int or not 0 < frame < 2**32 or type(stamp) is not int or stamp <= 0
+        or camera['frameId'] != frame
+        or abs(model['timestampEof'] - stamp) > 8_000_000
+        or abs(camera['timestampEof'] - stamp) > 8_000_000):
+      return None
+    age = packet['sent'] - stamp * 1e-9
+    transport = packet['cutin_link']['roundtrip_ms'] * .001
+    elapsed = clock() - received
+    if not (0 <= age < MAX_INPUT and 0 <= transport < .018 and 0 <= elapsed
+            and age + transport + elapsed < MAX_INPUT):
+      return None
+    from .tracking import project
+    lane = project(model, calibration, camera['sensor'], (road['source_width'], road['source_height']))
+    screen = dict(frame=frame, capture_ns=stamp, received=received, session=session,
+                  independent=True, native_only=True, mode='display', detections=[])
+    if lane:
+      def pixels(line):
+        return [[round(x * 384, 2), round(y * 240, 2)] for y, x, _ in line]
+      screen.update(lanes_pixels=[pixels(lane.left), pixels(lane.right)], path_pixels=pixels(lane.path))
+    lead = model.get('current_lead')
+    # An already valid native model estimate, not a radar reading or YOLO box.
+    if lead and type(lead[0]) in (int, float) and 0 < lead[0] < 300:
+      screen['native_lead_m'] = round(lead[0], 1)
+    if not (screen.get('lanes_pixels') or 'native_lead_m' in screen):
+      return None
+    if age + transport + clock() - received >= MAX_INPUT:
+      return None
+    return screen
+  except Exception:
+    return None  # Optional display evidence must never interrupt the observer.
 
 
 class LatePreview:
@@ -911,13 +967,18 @@ class Status:
       self.wide_tracker.clear()
     paired = (result or {}).get('road_view')
     road = screen if screen is not None else paired
-    if road is not None:
+    if road is not None and road.get('native_only') is True:
+      self.road_tracker.clear()  # Geometry-only records are not detections.
+    elif road is not None:
       road = self.road_tracker.road_view(road, stream, turning=turning)
       if paired is not None and paired['frame'] == road['frame'] and paired['capture_ns'] == road['capture_ns']:
         result = dict(result, road_view=dict(paired, display=road['display']))
     if screen is not None:
-      self.counts['road_display_frames'] += 1
-      self.counts['road_display_boxes'] += len(screen['detections'])
+      if screen.get('native_only') is True:
+        self.counts['native_road_frames'] += 1
+      else:
+        self.counts['road_display_frames'] += 1
+        self.counts['road_display_boxes'] += len(screen['detections'])
       self.info['road_display'] = road
     elif state not in ('lane_unavailable', 'n16_recovery', 'preview_observing', 'cooldown') and state not in RoadDisplay.INDEPENDENT:
       self.road_tracker.clear()
@@ -1284,7 +1345,9 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           except Exception:
             status.counts['radar_diagnostic_error'] += 1
         screen = road_display.finish(work, received, events)
-        if dual.compact is not None and (screen or result.get('road_view')):
+        if camera == 'wide' and input_path and data.get('dual_camera') is not True:
+          screen = native_road_screen(events, data, received)
+        if dual.compact is not None and ((screen and not screen.get('native_only')) or result.get('road_view')):
           result['road_limited'] = True
         if data.get('road_stream') is True and result.get('road_view'):
           # Reuse every already-computed dual view. Never run an extra
@@ -1356,9 +1419,11 @@ def observe(path, camera, input_path=None, startup_before_host=False):
               wide = None
           else:
             screen = road_display.on_hold(state, events, data, received, compact or detector, busy or budget.defer(pause), next_allowed)
-          if screen:
+          if data.get('dual_camera') is not True and state in RoadDisplay.INDEPENDENT | {'lane_unavailable', 'n16_recovery'}:
+            screen = native_road_screen(events, data, received)
+          if screen and not screen.get('native_only'):
             budget.last_road = pause
-          if compact is not None and screen:
+          if compact is not None and screen and not screen.get('native_only'):
             status.counts['road_limited'] += 1
           if screen and data.get('road_stream') is True:
             screen['independent'] = True

@@ -662,7 +662,7 @@ def screen_result(observer, session):
 
 def cpu_link(link, session):
   return bool(session and link.get('session') == session and link.get('connected') is True and link.get('road_stream') is True
-              and link.get('parked') is False and supported(link.get('driving_model')) and fresh(link, .25))
+              and link.get('dual_camera') is True and link.get('parked') is False and supported(link.get('driving_model')) and fresh(link, .25))
 
 
 def with_cpu(observer, link):
@@ -903,6 +903,16 @@ def screen_boxes(observer, video):
   if not road or not image:
     return None
   lag = image['frame'] - road['frame']
+  if road.get('native_only') is True:
+    if lag or road.get('capture_ns') != image.get('capture_ns'):
+      return None
+    result = dict(frame=road['frame'], capture_ns=road['capture_ns'], mode='display',
+                  detections=[], native_only=True, tracked=True,
+                  age_ms=max(0., (video['received'] - road['received']) * 1000))
+    for name in ('lanes_pixels', 'path_pixels', 'native_lead_m'):
+      if name in road:
+        result[name] = road[name]
+    return result
   if lag and road.get('late_preview'):
     return None
   delta = image['capture_ns'] - road['capture_ns']
