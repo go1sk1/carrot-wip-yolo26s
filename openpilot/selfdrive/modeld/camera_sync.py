@@ -29,11 +29,15 @@ class MainLookahead:
     self.main = main
     self.pending = None
 
-  def poll(self, *, retry_at=None):
+  def poll(self, *, retry_at=None, defer_until_retry=False):
     """Reserve one successor, or request one more poll during a slow reply."""
     # VisionIPC main conflates. Once a newer exposure arrives, the pending
     # successor can no longer be read. Never block the current inference.
     if self.pending is None:
+      # VIPC can publish before the sensor's estimated EOF. Consuming that
+      # frame early can make take() reject it before the normal receive.
+      if defer_until_retry and retry_at is not None and time.monotonic() < retry_at:
+        return retry_at
       try:
         buf = self.main.recv(0)
       except (BlockingIOError, InterruptedError, TimeoutError):

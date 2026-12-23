@@ -124,8 +124,47 @@ def test_n16_late_loop_single_successor(monkeypatch, prev, eof, arrival, next_eo
   assert receive_camera_pair(main, wide)[1].frame_id == prev+2
 
 
+@pytest.mark.parametrize('arrival,reply,take,eof', [
+  (52.389, 52.729, 57.327, 61.001),  # The exposure arrives before the reply and its estimated EOF.
+  (41., 43., 47., 50.),
+])
+def test_noo_v8_mode2_early_reply_leaves_successor_for_normal_receive(monkeypatch, arrival, reply, take, eof):
+  from functools import partial
+  from openpilot.selfdrive.modeld import camera_sync
+  from openpilot.selfdrive.modeld.jetlink import link
+
+  clock = [ns(17.)]
+  timer = SimpleNamespace(monotonic=lambda: clock[0] * 1e-9, monotonic_ns=lambda: clock[0])
+  monkeypatch.setattr(camera_sync, 'time', timer)
+  monkeypatch.setattr(link, 'time', timer)
+
+  def ready(read, write, errors, delay):
+    assert clock[0] + round(delay * 1e9) == ns(75)
+    clock[0] = ns(reply)
+    return read, [], []
+
+  monkeypatch.setattr(link, 'select', SimpleNamespace(select=ready))
+  frames = [(ns(arrival), 101, ns(eof - 1)), (ns(103.5), 102, ns(99))]
+  main = Latest(clock, frames)
+  wide = Camera([(fid, sof) for _, fid, sof in frames])
+  ahead = MainLookahead(main)
+  poll = partial(ahead.poll, retry_at=ns(75) * 1e-9, defer_until_retry=True)
+  link.poll_during_reply(object(), ns(167) * 1e-9, poll)
+  assert clock[0] == ns(reply)
+  poll()  # JoiningModel also polls when the reply arrives, before parsing it.
+  assert main.polls == 0 and ahead.pending is None
+  clock[0] = ns(take)
+  prev = SimpleNamespace(frame_id=100, timestamp_sof=ns(-1), timestamp_eof=ns(0))
+  _, a, _, b = receive_camera_pair(main, wide, reserved=ahead.take(prev))
+  assert a.frame_id == b.frame_id == prev.frame_id + 1
+  assert a.timestamp_eof == ns(eof) > clock[0]
+  clock[0] = ns(104)
+  assert receive_camera_pair(main, wide)[1].frame_id == 102
+
+
+@pytest.mark.parametrize('noo_v8', [False, True])
 @pytest.mark.parametrize('present,finish,expected', [(True, 108.758, 661), (False, 108.758, 662), (True, 120.891, 662)])
-def test_mode2_retry_preserves_only_a_fresh_successor(monkeypatch, present, finish, expected):
+def test_mode2_retry_preserves_only_a_fresh_successor(monkeypatch, present, finish, expected, noo_v8):
   from functools import partial
   from openpilot.selfdrive.modeld.jetlink import link
 
@@ -143,11 +182,12 @@ def test_mode2_retry_preserves_only_a_fresh_successor(monkeypatch, present, fini
     return [], [], []
 
   monkeypatch.setattr(link, 'select', SimpleNamespace(select=wait))
-  monkeypatch.setattr(link, 'time', SimpleNamespace(monotonic=lambda: clock[0] * 1e-9))
-  monkeypatch.setattr('openpilot.selfdrive.modeld.camera_sync.time.monotonic_ns', lambda: clock[0])
-  poll = partial(ahead.poll, retry_at=ns(75) * 1e-9)
+  timer = SimpleNamespace(monotonic=lambda: clock[0] * 1e-9, monotonic_ns=lambda: clock[0])
+  monkeypatch.setattr(link, 'time', timer)
+  monkeypatch.setattr('openpilot.selfdrive.modeld.camera_sync.time', timer)
+  poll = partial(ahead.poll, retry_at=ns(75) * 1e-9, defer_until_retry=noo_v8)
   link.poll_during_reply(object(), ns(184) * 1e-9, poll)
-  assert main.polls == 2
+  assert main.polls == (1 if noo_v8 else 2)
   clock[0] = ns(finish)
   poll()
   prev = SimpleNamespace(frame_id=660, timestamp_sof=ns(-1), timestamp_eof=ns(0))

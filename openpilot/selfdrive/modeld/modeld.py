@@ -579,10 +579,12 @@ def main(demo=False):
         mode2 = parallax_enabled and px_mode == 2
         poll = None
         if lookahead is not None and (late or mode2) and remote.camera_lookahead():
-          # If the reply is still outstanding between the next two nominal
-          # exposures, reserve the first before the second can supersede it.
-          retry_at = meta_main.timestamp_eof * 1e-9 + 1.5 * DT_MDL
-          poll = partial(lookahead.poll, retry_at=retry_at) if mode2 else lookahead.poll
+          poll = lookahead.poll
+          if mode2:
+            # On NOO v8, leave early frames for the normal receive. Keep
+            # the mid-interval retry to save a successor during slow USB I/O.
+            retry_at = meta_main.timestamp_eof * 1e-9 + 1.5 * DT_MDL
+            poll = partial(lookahead.poll, retry_at=retry_at, defer_until_retry=getattr(remote.client, 'noo_v8', False) is True)
         navigation = (nav_input, sm, v_ego) if overlap_nav else None
         model_output = remote.run(bufs, transforms, inputs, prepare_only, navigation=navigation, poll_camera=poll)
         # A fresh input can still overrun during inference. Reserve once
