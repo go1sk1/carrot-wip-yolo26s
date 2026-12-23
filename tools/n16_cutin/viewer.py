@@ -178,10 +178,12 @@ def model_markup(markup):
 
 
 CAMERA_OPTION = '''<div id="dualCameraOption">
-  <label class="option"><input type="checkbox" role="switch" id="dualCamera" disabled
-    aria-describedby="dualHelp dualState"><span>광각 + 일반 카메라 동시 감지</span></label>
-  <p class="note" id="dualHelp">꺼도 일반 영상은 유지되며 콤마 기본 차선·경로 및 앞차 추정 위치만 표시합니다. 일반 YOLO 상자는 표시하지 않습니다. 켜면 두 카메라가 각각 최대 20fps로 감지합니다. 감속을 켰을 때 진입을 먼저 확인한 카메라를 사용하며 같은 차에 감속을 중복 적용하지 않습니다.</p>
-  <p class="note" id="dualState" role="status">기본값 꺼짐 · 광각만 사용</p>
+  <p class="note" id="dualHelp">기본 구성: 광각 YOLO 감지 · 일반 영상은 콤마 차선·경로·앞차 추정 표시</p>
+  <div id="dualCameraLegacyControl" hidden>
+    <label class="option"><input type="checkbox" role="switch" id="dualCamera" disabled
+      aria-describedby="dualHelp dualState"><span>기존 동시 감지 (해제 가능)</span></label>
+  </div>
+  <p class="note" id="dualState" role="status">콤마 연결 확인 중</p>
 </div>'''
 
 

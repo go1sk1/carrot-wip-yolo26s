@@ -700,3 +700,52 @@ test('native detail stays on its own image and expires separately in both views'
     }),[[2,true,true],[1,false,false]]);
     assert.deepEqual(errors,[]);
   });
+
+test('wide-only is read-only by default; an existing dual preference can only be explicitly turned off', async t=>{
+  const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL||undefined});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({offline:true});
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.setContent('<button id="trackArm"></button><button id="trackStop"></button><input id="trackAutomatic">'+
+    '<div id="dualCameraOption"><div id="dualCameraLegacyControl" hidden><label>'+
+    '<input id="dualCamera" type="checkbox" disabled>기존 동시 감지</label></div><span id="dualState"></span></div>');
+  await page.evaluate(()=>{
+    window.mode=enabled=>({comma_connected:true,live_settings:true,dual_supported:true,
+      dual_editable:true,dual_binding:'session',dual_camera:enabled,pair_entry_supported:true});
+    window.next=mode(false);window.writes=[];window.rejectWrite=true;
+    window.fetch=async (url,options)=>{
+      if(url==='/api/n16-cutin/status')return {ok:true,json:async()=>next};
+      if(url==='/api/n16-cutin/dual-camera'){
+        const body=JSON.parse(options.body);writes.push(body);
+        if(rejectWrite)return {ok:false,json:async()=>({error:'저장 실패'})};
+        next=mode(body.enabled);return {ok:true,json:async()=>next};
+      }
+      return new Promise(()=>{});
+    };
+  });
+  await page.addScriptTag({path:path.join(__dirname,'..','status.js')});
+  await page.waitForFunction(()=>document.getElementById('dualState').textContent.includes('광각 단독'));
+  assert.equal(await page.locator('#dualCameraLegacyControl').isVisible(),false);
+  assert.equal(await page.locator('#dualCamera').isDisabled(),true);
+  // A crafted change event or startup must not switch the device to dual.
+  await page.evaluate(()=>{dualCamera.checked=true;dualCamera.dispatchEvent(new Event('change'))});
+  assert.deepEqual(await page.evaluate(()=>writes),[]);
+  await page.evaluate(()=>{next=mode(true)});
+  await page.waitForFunction(()=>!dualCameraLegacyControl.hidden&&dualCamera.checked&&!dualCamera.disabled);
+  assert.deepEqual(await page.evaluate(()=>writes),[]);
+  await page.locator('#dualCamera').click();
+  await page.waitForFunction(()=>dualCamera.checked&&!dualCamera.disabled&&dualState.textContent.includes('실패'));
+  assert.equal(await page.locator('#dualCameraLegacyControl').isVisible(),true);
+  await page.evaluate(()=>{rejectWrite=false});
+  await page.locator('#dualCamera').click();
+  await page.waitForFunction(()=>dualCameraLegacyControl.hidden&&!dualCamera.checked&&dualCamera.disabled);
+  assert.deepEqual(await page.evaluate(()=>writes),[
+    {enabled:false,expected:true,binding:'session'},
+    {enabled:false,expected:true,binding:'session'}
+  ]);
+  await page.evaluate(()=>{next={comma_connected:false}});
+  await page.waitForFunction(()=>dualState.textContent.includes('감지 모드 확인 전'));
+  assert.equal(await page.locator('#dualCameraLegacyControl').isVisible(),false);
+  assert.deepEqual(errors,[]);
+});

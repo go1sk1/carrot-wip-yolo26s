@@ -1155,27 +1155,38 @@
   stop.addEventListener('click', () => changeControl(false));
   const dual = document.getElementById('dualCamera');
   const dualState = document.getElementById('dualState');
+  const legacyDual = document.getElementById('dualCameraLegacyControl');
   let dualBusy = false, dualStatus = null, dualErrorUntil = 0;
   function showCamera(value) {
     if (!dual || dualBusy) return;
     dualStatus = value;
-    const ready = value?.dual_supported === true && value.live_settings === true;
-    dual.disabled = !ready || !value.dual_editable || !value.dual_binding;
-    if (value?.dual_supported) dual.checked = value.dual_camera === true;
+    const known = value?.comma_connected === true && value.dual_supported === true && typeof value.dual_camera === 'boolean';
+    const existing = known && value.dual_camera === true;
+    const ready = known && value.live_settings === true;
+    // Default installations are already wide-only. Do not silently write a
+    // control preference stored on another device. A confirmed older dual
+    // installation retains an explicit one-way opt-out until it is disabled.
+    if (legacyDual) legacyDual.hidden = !existing;
+    dual.checked = existing;
+    dual.disabled = !existing || !ready || !value.dual_editable || !value.dual_binding;
     if (performance.now() < dualErrorUntil) return;
     let note;
-    if (!value?.comma_connected) note = '콤마 연결 대기 중';
-    else if (!ready) note = '콤마 업데이트 후 사용할 수 있습니다.';
+    if (!value?.comma_connected) note = '콤마 연결 대기 · 감지 모드 확인 전';
+    else if (!known) note = '감지 모드 확인 대기';
+    else if (!existing) note = '광각 단독 · 일반은 콤마 기본 표시';
     else {
-      note = dual.checked ? '감속 판단에 두 카메라 사용 가능 · 최대 20fps' : '끼어들기 판단은 광각만 · 일반은 표시 전용';
-      if (dual.checked && !value.pair_entry_supported) note += ' · 콤마 업데이트 전까지 광각만 감속 판단';
+      note = '기존 동시 감지 사용 중 · 해제하면 광각 단독';
+      if (!ready) note = '기존 동시 감지 사용 중 · 콤마 업데이트 후 해제';
     }
     if (dualState.textContent !== note) dualState.textContent = note;
   }
   dual?.addEventListener('change', async () => {
-    if (dualBusy || dual.disabled || !dualStatus?.dual_editable) return;
+    if (dualBusy || dual.disabled || !dualStatus?.dual_editable || dualStatus.dual_camera !== true || dual.checked) {
+      if (!dualBusy) showCamera(dualStatus);
+      return;
+    }
     const previous = dualStatus;
-    const body = {enabled:dual.checked,expected:previous.dual_camera,binding:previous.dual_binding};
+    const body = {enabled:false,expected:true,binding:previous.dual_binding};
     window.n16Notice('');
     dualBusy = dual.disabled = true;
     dualState.textContent = '콤마에 저장 중…';
@@ -1189,7 +1200,7 @@
         throw Error(value.error || '저장 상태를 확인해 주세요.');
       dualErrorUntil = 0;
       dualStatus = value;
-      window.n16Notice(body.enabled ? '동시 감지를 켰습니다' : '동시 감지를 껐습니다');
+      window.n16Notice('광각 단독 모드로 변경했습니다');
     } catch (err) {
       dual.checked = previous.dual_camera;
       dualState.textContent = err.message || '저장 실패 · 콤마 연결을 확인해 주세요.';
@@ -1364,12 +1375,13 @@
     if (value.gear) parts.push(value.gear + '단' + (number(value.speed_kph) ? ' ' + value.speed_kph.toFixed(1) + ' km/h' : ''));
     if (value.comma_connected) {
       const fallback = value.road_state === 'road_fault' ? '광각 수신 · 일반 감지 오류' : '광각 수신 · 일반 감지 대기';
-      const mode = value.wide_display ? (value.road_display ? '광각 + 일반 차량 인식' : '광각 차량 인식') :
+      const nativeOnly=value.dual_supported===true&&value.dual_camera===false;
+      const mode = nativeOnly?'광각 감지 · 일반 콤마 표시':value.wide_display ? (value.road_display ? '광각 + 일반 차량 인식' : '광각 차량 인식') :
         value.road_display && value.road_cpu ? '일반 YOLO · CPU 표시 전용' :
         value.dual_active ? '광각 + 일반 감지 중' : value.road_display ? '일반 차량 인식 · 표시 전용' :
         value.dual_camera ? fallback : '광각 감지 · 일반 화면 전용';
       if(value.video_connected)parts.push(mode);
-      else parts.push(value.road_connected ? (value.road_display?'일반 차량 인식 · 광각 대기':'일반 수신 · 광각 대기') : '광각 영상 대기');
+      else parts.push(value.road_connected ? (nativeOnly?'일반 콤마 표시 · 광각 대기':value.road_display?'일반 차량 인식 · 광각 대기':'일반 수신 · 광각 대기') : '광각 영상 대기');
     }
     if (value.phase === 'running' || entering.length) {
       if (number(fps)) parts.push(fps.toFixed(1)+'회/초');

@@ -21,6 +21,15 @@ from .wire import dumps, mac
 
 
 class DisplayTest(unittest.TestCase):
+  def test_wide_only_viewer_renders_legacy_option_hidden_and_disabled(self):
+    from .viewer import camera_markup
+    original = '<label class="option"><input type="checkbox" id="trackAutomatic">'
+    markup = camera_markup(original)
+    self.assertIn('id="dualCameraLegacyControl" hidden', markup)
+    self.assertIn('id="dualCamera" disabled', markup)
+    self.assertIn('기본 구성: 광각 YOLO 감지', markup)
+    self.assertEqual(markup.count('id="trackAutomatic"'), 1)
+
   def test_wide_retry_keeps_unknown_archives_intact(self):
     page = """ root.SidevisionStream={unpack,connect,transferClock};
 stopVideo=SidevisionStream.connect('video',{fallback:()=>poll(mine)});
