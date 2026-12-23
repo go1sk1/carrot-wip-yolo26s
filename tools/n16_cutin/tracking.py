@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 import math
 
-from .camera_entry import Contact, append_contact, visual_entry
+from .camera_entry import Contact, append_contact, partial_body_motion, visual_entry
 
 CLASSES = {2: 'car', 3: 'motorcycle', 5: 'bus', 7: 'truck'}
 MAX_GAP = 0.27
@@ -28,9 +28,11 @@ class Box:
     return 0.5 * (self.x1 + self.x2)
 
   def valid(self, *, virtual_wide=False):
+    return .25 <= self.score <= 1 and self.geometry(virtual_wide=virtual_wide)
+
+  def geometry(self, *, virtual_wide=False):
     return (
       self.cls in CLASSES
-      and 0.25 <= self.score <= 1
       and 0 <= self.x1 < self.x2 <= 1
       and 0 <= self.y1 < self.y2 <= 1
       and self.x2 - self.x1 > 0.012
@@ -326,6 +328,8 @@ class _Track:
   best: float = 0.0
   history: deque = field(default_factory=deque)
   contacts: tuple = ()
+  identity_at: float | None = None
+  body_history: tuple = ()
 
   def sample(self, box, measure, now):
     center, half_width, distance, path, width_m = measure
@@ -342,9 +346,12 @@ class _Track:
     if history and (abs(pos - history[-1][1]) > 0.34 or abs(gap - history[-1][2]) > 0.40):
       self.outside = False
       history.clear()
-      self.contacts = ()
+      self.contacts = self.body_history = ()
+      self.identity_at = None
       self.state, self.entered, self.count = 'unknown', None, 0
     history.append((now, pos, gap, relative, distance))
+    if len(history) >= 2 and box.score >= .45:
+      self.identity_at = now
     previous = self.state
     entry = None
     if width_m is not None and 2.5 <= width_m <= 4.8:
@@ -365,10 +372,14 @@ class _Track:
       # Class changes can reach this point on an existing track only
       # after the one-to-one geometric association below.
       self.contacts = append_contact(self.contacts, point, same_vehicle=True)
+      if box.cls in (5, 7) and gap < 0 and not clipped:
+        self.body_history = append_contact(self.body_history[-3:], point, same_vehicle=True)
+      else:
+        self.body_history = ()
       if gap < 0 and box.score >= 0.35:
         entry = visual_entry(self.key, self.contacts, width_m)
     else:
-      self.contacts = ()
+      self.contacts = self.body_history = ()
     if gap >= 0.015 and pos > 0.57:
       self.outside = True
     past = [p for p in history if now - p[0] >= 0.14]
@@ -403,7 +414,10 @@ class _Track:
       self.state = 'confirmed'
       if self.entered is None:
         self.entered = now
+    partial = (not self.outside and entry is None and box.cls in (5, 7) and box.score >= .45
+               and width_m is not None and partial_body_motion(self.body_history, width_m))
     return {
+      **({'partial_body': partial} if partial else {}),
       'id': self.key,
       'entry': entry,
       'side': 'left' if self.side < 0 else 'right',
@@ -444,6 +458,20 @@ def _compatible_boundary(previous, box, current, side):
           and old[4] is not None and current[4] is not None and abs(old[4] - current[4]) <= .15)
 
 
+@dataclass(frozen=True)
+class _Identity:
+  # Never store lane crossing, measurement contacts, confirmation or decel.
+  frame: int
+  last: float
+  virtual: bool
+  side: int
+  box: Box
+  pos: float
+  distance: float
+  established: float
+  body: tuple
+
+
 class Tracker:
   def __init__(self):
     self.next_key = 1
@@ -452,6 +480,48 @@ class Tracker:
   def clear(self):
     self.last_time = self.last_frame = self.last_lane = None
     self.tracks = {}
+    self.identities = {}
+
+  def _remember(self, used=()):
+    lane = self.last_lane
+    if lane is None:
+      return
+    for tid, tr in self.tracks.items():
+      if tid not in used and tr.identity_at is not None and tr.box.cls != 3 and not tr.box.bottom_clipped:
+        _, pos, _, _, distance = tr.history[-1]
+        self.identities[tid] = _Identity(self.last_frame, tr.last, bool(lane.virtual_width), tr.side, tr.box,
+                                         pos, distance, tr.identity_at, tr.body_history)
+
+  def pause(self):
+    """Retain only a short visual identity and the separate warning history."""
+    self._remember()
+    self.tracks = {}
+
+  def _recover(self, frame, stamp, lane, probes, visible, blocked):
+    recovered, pending = {}, {}
+    for key, prior in self.identities.items():
+      old = prior.box
+      if (prior.virtual != bool(lane.virtual_width) or stamp - prior.established > .5
+          or not 0 < frame - prior.frame <= 3 or not 0 < stamp - prior.last <= .155):
+        continue
+      # A car without a valid lane measurement can still occlude this one.
+      seen = [b for b in visible if old.overlap(b) >= .20]
+      if not seen:
+        pending[key] = prior
+        continue
+      if len(seen) != 1:
+        continue
+      i = next((j for j, (b, _) in enumerate(probes) if b is seen[0]), None)
+      if i is None or i in blocked:
+        continue
+      box, m = probes[i]
+      if (not _same_vehicle(old, box) or box.bottom_clipped
+          or abs(prior.side*m[0] - prior.pos) > .20 or abs(m[2] - prior.distance) > min(4., .22 * prior.distance)
+          or not .004 < box.x1 < box.x2 < .996 or not .004 < old.x1 < old.x2 < .996):
+        continue
+      recovered[i] = (key, prior.established, prior.body) if i not in recovered else None
+    self.identities = pending
+    return recovered
 
   def observe(self, frame, stamp, boxes, lane, ego_change=False):
     if not math.isfinite(stamp) or lane is None or ego_change:
@@ -464,7 +534,6 @@ class Tracker:
         self.clear()
     previous = self.last_lane
     switched = previous is not None and bool(previous.virtual_width) != bool(lane.virtual_width)
-    self.last_frame, self.last_time, self.last_lane = frame, stamp, lane
     probes, matches = [], []
     # A single YOLO query can carry both car and truck scores. Nearly identical
     # geometry must not compete with itself in the one-to-one assignment.
@@ -493,6 +562,9 @@ class Tracker:
         continue
       assigned[i] = key
       used.add(key)
+    self._remember(used)
+    recovered = self._recover(frame, stamp, lane, probes, unique, ambiguous | assigned.keys())
+    self.last_frame, self.last_time, self.last_lane = frame, stamp, lane
     current = {}
     observations = []
     for i, (box, m) in enumerate(probes):
@@ -504,8 +576,10 @@ class Tracker:
       if tr is None:
         if abs(m[0]) < 0.5 or abs(m[0]) > 2.25:
           continue
-        tr = _Track(self.next_key, -1 if m[0] < 0 else 1, box, stamp)
-        self.next_key += 1
+        key, established, body = recovered.get(i) or (self.next_key, None, ())
+        if established is None:
+          self.next_key += 1
+        tr = _Track(key, -1 if m[0] < 0 else 1, box, stamp, identity_at=established, body_history=body)
       elif switched and (not _compatible_boundary(previous, box, m, tr.side)
                          or (lane.virtual_width and any(c.distance > VIRTUAL_MAX for c in tr.contacts))):
         # Physical identity is continuous. Crossing evidence is not comparable.

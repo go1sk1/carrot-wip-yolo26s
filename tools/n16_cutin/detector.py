@@ -124,17 +124,31 @@ def prepare(image, size, out=None):
   return x, (nw, nh, dx, dy)
 
 
+class Detections(list):
+  """Only thresholded boxes are iterable. Keep lower scores out of all contact logic."""
+  def __init__(self):
+    super().__init__()
+    self.secondary = []
+
+  def consider(self, box, *, virtual_wide=False):
+    if box.valid(virtual_wide=virtual_wide):
+      self.append(box)
+    elif (.12 <= box.score < .25 and not box.bottom_clipped and box.geometry()
+          and .004 < box.x1 < box.x2 < .996 and .004 < box.y1 < box.y2 < .985
+          and len(self.secondary) < 32):
+      self.secondary.append(box)
+
+
 def decode(prediction, transform):
   if prediction.shape != (1, 100, 6):
     raise ValueError('unexpected YOLO26 output')
   nw, nh, dx, dy = transform
-  boxes = []
+  boxes = Detections()
   for x1, y1, x2, y2, score, cls in prediction[0].tolist():
-    if not 0.25 <= score <= 1 or cls not in CLASSES or not all(map(math.isfinite, (x1, y1, x2, y2))):
+    if not .12 <= score <= 1 or cls not in CLASSES or not all(map(math.isfinite, (x1, y1, x2, y2))):
       continue
     box = Box(max(0.0, (x1 - dx) / nw), max(0.0, (y1 - dy) / nh), min(1.0, (x2 - dx) / nw), min(1.0, (y2 - dy) / nh), score, int(cls))
-    if box.valid():
-      boxes.append(box)
+    boxes.consider(box)
   return boxes
 
 
@@ -161,12 +175,12 @@ class Detector:
     net = self.wide if w == 640 and self.wide is not None else self
     top, end = wide_band(h)
     rows = end - top
-    boxes = []
-    for b in net(image[top:end]):
+    boxes = Detections()
+    band = net(image[top:end])
+    for b in (*band, *getattr(band, 'secondary', ())):
       # The bottom edge can be a crop boundary, not a ground contact.
       box = Box(b.x1, (top + b.y1 * rows) / h, b.x2, (top + b.y2 * rows) / h, b.score, b.cls, bottom_clipped=b.y2 >= .985)
-      if box.valid(virtual_wide=w == 640):
-        boxes.append(box)
+      boxes.consider(box, virtual_wide=w == 640)
     return boxes
 
   def close(self):

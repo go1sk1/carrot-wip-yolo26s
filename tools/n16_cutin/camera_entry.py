@@ -39,6 +39,32 @@ def append_contact(past, point, *, same_vehicle=False):
   return tuple(q for q in past[-19:] if point.stamp-q.stamp <= 800_000_000) + (point,)
 
 
+def partial_body_motion(samples, lane_width):
+  """Grade visible motion of a vehicle already straddling a real lane. Never a contact."""
+  if len(samples) < 4 or not 2.5 <= lane_width <= 4.8:
+    return None
+  a, b, p, c = samples[-4:]
+  if (not 130_000_000 <= c.stamp-a.stamp <= 300_000_000
+      or any(q.clipped or q.kind not in (5, 7) or q.side != c.side or q.clearance >= 0 for q in (a, b, p, c))
+      or any(not 0 < y.stamp-x.stamp <= 110_000_000 for x, y in ((a, b), (b, p), (p, c)))
+      or not 6. <= c.distance < 45. or not -.5 <= c.clearance / lane_width <= -.18
+      or not .50 <= c.lateral / lane_width <= .95):
+    return None
+  # The inner edge alone also moves as a parallel truck grows in the image.
+  # Check scale, range, edge and lane penetration against two older samples.
+  # An approach still needs unique, independently inward-moving radar below.
+  if (c.distance > .5*(a.distance+b.distance) - .5 or c.distance > p.distance + .15
+      or c.height < 1.025*max(a.height, b.height) or c.height < .99*p.height
+      or c.edge < max(a.edge, b.edge) + .003 or c.edge < p.edge - .001
+      or min(a.clearance, b.clearance) - c.clearance < .12 or c.offset > p.offset + .03):
+    return None
+  lateral = .5*(a.lateral+b.lateral) - c.lateral
+  offset = .5*(a.offset+b.offset) - c.offset
+  if lateral >= .10 and offset >= .08 and c.clearance <= -.20*lane_width:
+    return 'entering'
+  return 'approach' if min(lateral, offset) >= 0. else None
+
+
 def visual_entry(track_id, samples, lane_width):
   """Return a current entry measurement, never a latched brake request."""
   if len(samples) < 5 or not 0 <= track_id <= 0xffffffff:

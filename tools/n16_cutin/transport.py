@@ -107,6 +107,8 @@ class Receiver:
     self.camera_due = 0.0
     self.failures = 0
     self.reconnects = 0
+    self.transfer_counts = Counter()
+    self.io_stage = 'open'
     self.last_reply = None
     self.failure_stage = 'exchange'
     self.last_comma_ns = 0
@@ -192,6 +194,12 @@ class Receiver:
     # Retain the sender clock only on the existing local video mailbox.
     if type(packet.get('sent')) in (int, float):
       video.update(sent=packet['sent'], reply_ns=now_ns)
+    link = packet.get('cutin_link') or {}
+    rtt = link.get('roundtrip_ms')
+    if (packet.get('n16_ready') is True and packet.get('preview_only') is False and packet.get('dual_camera') is True
+        and packet.get('road_stream') is True and link.get('session') == self.session and link.get('now_ns') == now_ns
+        and link.get('received') == arrival and type(rtt) in (int, float) and 0 <= rtt < IO_TIMEOUT * 1000):
+      video.update(source_age=(now_ns - capture)*1e-9 + rtt*.001, driving_model=link['model'])
     separate = 'road_preview' in cameras
     road = cameras.get('road_preview') if separate else cameras.get('road')
     active = packet.get('road_view') is True
@@ -360,6 +368,10 @@ class Receiver:
                'session': self.session, 'snapshot_since': self.snapshot_seq, 'dual_capable': True, 'pair_entry': True,
                'wide_640': self.high_resolution(started), 'road_view': started < self.view_until, 'road_video': True,
                'road_stream': True, 'road_after': self.last_road_ns, 'binary_v1': True}
+    if want_snapshot and self.session and not self.failures and not setting and self.snapshot_seq is not None:
+      request['timing_v1'] = True
+      if result is None and self.state == 'receiving':
+        request['wait_v1'] = True
     approach = self.new_approach()
     # Negotiate only on a live viewer lease. On a tight budget discard
     # this request before any notice, binary image or control data.
@@ -382,14 +394,22 @@ class Receiver:
         body = dumps(extras)
     else:
       body = dumps(extras)
+    if len(body) > MAX_RESULT and 'timing_v1' in request:
+      request.pop('timing_v1')
+      request.pop('wait_v1', None)
+      body = dumps(dict(request, approach=approach) if approach else request)
     if approach and len(body) > MAX_RESULT:
       body = dumps(request)
     if len(body) > MAX_RESULT:
       request.pop('binary_v1')
       body = dumps(request)
+    self.io_stage = 'send'
     self.post(body)
+    self.io_stage = 'headers'
     response = self.connection.getresponse()
+    self.io_stage = 'body'
     raw = response.read(MAX_SNAPSHOT + 1)
+    self.io_stage = 'elapsed'
     arrival = self.clock()
     if arrival - started >= IO_TIMEOUT:
       raise TimeoutError('Late camera response')
@@ -410,6 +430,9 @@ class Receiver:
       or value['now_ns'] <= 0
     ):
       raise ValueError('Invalid camera response')
+    self.transfer_counts['replies'] += 1
+    if arrival - started >= .035:
+      self.transfer_counts['slow_replies'] += 1
     same_session = self.session == value['session']
     if same_session and self.model is not None and self.model != value['model']:
       raise ValueError('Model changed within session')
@@ -462,9 +485,19 @@ class Receiver:
       # Local diagnostics only. Sequence numbers never replace frame IDs or source clocks.
       if packet.get('n16_ready') is True and packet.get('driving_model', self.model) != self.model:
         raise ValueError('Wrong model for camera packet')
+      if same_session and type(self.snapshot_seq) is int and type(value.get('snapshot_seq')) is int:
+        missing = value['snapshot_seq'] - self.snapshot_seq - 1
+        if missing > 0:
+          self.transfer_counts['one_skipped' if missing == 1 else 'multi_skipped'] += 1
       packet['cutin_link'] = {'session': self.session, 'model': self.model, 'received': arrival, 'now_ns': value['now_ns'],
                               'snapshot_seq': value.get('snapshot_seq'), 'mailbox_seq': self.received + 1,
                               'roundtrip_ms': (arrival - started) * 1000, 'strength': value.get('strength', 0)}
+      timing = value.get('timing_v1')
+      if (same_session and not self.failures and want_snapshot and not setting and isinstance(timing, dict)
+          and type(self.snapshot_seq) is int and timing.get('seq') == self.snapshot_seq + 1
+          and value.get('snapshot_seq') == self.snapshot_seq + 2):
+        packet['cutin_link']['timing_v1'] = timing
+        self.transfer_counts['timing_attached'] += 1
       atomic(self.root / 'input.packet', HEADER.pack(arrival) + dumps(self.observer_input(packet)))
       self.received += 1
       previous_video = self.video_frames
@@ -525,6 +558,7 @@ class Receiver:
       'road_at': self.road_at,
       'road_stream': self.road_stream,
       'reconnects': self.reconnects,
+      'transfer_counts': dict(self.transfer_counts),
       'hardware': hardware,
       'application': value.get('application', {}),
       'control_enabled': value.get('control_enabled') is True,
@@ -569,6 +603,7 @@ class Receiver:
     try:
       if poll or self.pending():
         self.failure_stage = 'exchange'
+        self.io_stage = 'open'
         reply = self.exchange(poll)
         self.last_reply = self.clock()
         self.failures = 0
@@ -597,9 +632,10 @@ class Receiver:
         stage = 'timeout'
       elif isinstance(error, ConnectionRefusedError):
         stage = 'service_refused'
+      self.transfer_counts['timeout_' + self.io_stage if stage == 'timeout' else stage] += 1
       atomic(self.root / 'link.json', dumps({
         'connected': False, 'updated': self.clock(), 'state': 'connecting', 'session': None,
-        'failure_stage': stage, 'last_reply': self.last_reply,
+        'failure_stage': stage, 'last_reply': self.last_reply, 'transfer_counts': dict(self.transfer_counts),
         'reconnects': self.reconnects, 'failures': self.failures, 'error': type(error).__name__, 'retry_ms': round(delay * 1000),
       }))
       return delay

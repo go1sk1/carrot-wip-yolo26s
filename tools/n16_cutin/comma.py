@@ -56,6 +56,20 @@ def braking_plan(application, now):
   return 0
 
 
+def timing_record(packet):
+  """Keep one real model output, without images, settings, radar or camera grants."""
+  if not (packet and packet.get('n16_ready') is True and packet.get('preview_only') is False):
+    return None
+  required = ('modelV2', 'livePose', 'cameraOdometry', 'selfdriveState')
+  try:
+    record = {key: {name: packet[key][name] for name in required} for key in ('events', 'valid', 'alive', 'mono')}
+    if not all(record['valid'][k] is True and record['alive'][k] is True for k in required):
+      return None
+    return dict(record, sent=packet['sent'], driving_model=packet['driving_model'])
+  except (KeyError, TypeError):
+    return None
+
+
 class Relay:
   def __init__(self, key, clock_ns=source_clock_ns, target=OBSERVATION, control_path=None, parked=lambda: False, hud_path=None):
     self.key, self.clock_ns, self.target = key, clock_ns, Path(target)
@@ -66,7 +80,9 @@ class Relay:
     self.active_model = None
     self.snapshot = None
     self.snapshot_seq = 0
+    self.previous_timing = None
     self.lock = threading.Lock()
+    self.published = threading.Condition(self.lock)
     self.application = {}
     self.hud_path = hud_path
     self.approach_ns = 0
@@ -130,7 +146,7 @@ class Relay:
       self.receipt.pairs.clear()
       self.camera_floor = self.enable_floor = self.clock_ns()
       self.target.unlink(missing_ok=True)
-      self.snapshot = None
+      self.snapshot = self.previous_timing = None
       self.snapshot_seq += 1
     elif 'enabled' in value:
       enabled = value['enabled']
@@ -189,7 +205,11 @@ class Relay:
           packet = dict(packet, dual_camera=False)
         if packet and packet.get('road_stream') is True:
           packet = dict(packet, road_floor=self.camera_floor)
+      # Only an observer which missed exactly one publication may ask for
+      # its health events. Do not retain an extra JPEG or replay its result.
+      self.previous_timing = timing_record(self.snapshot) if packet and active else None
       self.snapshot = packet
+      self.published.notify_all()
       self.detail = detail
       self.metrics, self.application = metrics, application
       if self.hud_path is None:
@@ -219,7 +239,7 @@ class Relay:
     self.last_result = None
     self.last_receipt = {}
     self.settings_ack = {}
-    self.snapshot = None
+    self.snapshot = self.previous_timing = None
     self.snapshot_seq += 1
     self.approach_ns = 0
     self.display_until = 0
@@ -227,6 +247,25 @@ class Relay:
     self.target.unlink(missing_ok=True)
     if self.hud_path is not None:
       self.hud_path.unlink(missing_ok=True)
+
+  def wait_for_publication(self, value, since, arrived):
+    # A read-only poll can wait for the next real publication instead of
+    # exchanging identical responses. Never wait on a result, notice, setting,
+    # independent road JPEG or a parked, stale or transitional session.
+    previous = self.snapshot
+    if (not previous or not self.active_model or value.get('session') != self.session or self.parked()
+        or since != self.snapshot_seq or previous.get('preview_only') is not False
+        or not 0.015 <= arrived*1e-9 - previous['sent'] < .065
+        or any(value.get(k) is not None for k in ('result', 'settings', 'approach'))):
+      return
+    if self.road_stream and self.road_source is not None:
+      latest = self.road_source.latest_road
+      after = value.get('road_after')
+      if type(after) is not int or (latest and latest.get('capture_ns', 0) > after):
+        return
+    # Release the relay lock while asleep. Charge all of this time against
+    # the original socket and image deadlines. The publisher never waits.
+    self.published.wait(.004)
 
   def exchange(self, raw, signature, usb=False):
     arrived = self.clock_ns()
@@ -248,6 +287,8 @@ class Relay:
     if not isinstance(request_id, str) or len(request_id) != 32:
       raise ValueError('Invalid exchange identity')
     with self.lock:
+      if poll and value.get('wait_v1') is True and self.active_usb == (secret if usb else None):
+        self.wait_for_publication(value, since, arrived)
       if usb and self.inbox.current() != secret:
         raise ValueError('Expired USB attachment')
       identity = secret if usb else None
@@ -410,7 +451,14 @@ class Relay:
       if binary and packet is None and 'road_frame' not in reply:
         # Announce capability while parked without reducing the camera budget.
         reply['binary_v1'] = True
+      if (packet and peer and binary and value.get('timing_v1') is True and self.previous_timing
+          and since == self.snapshot_seq - 2 and setting is None and packet.get('n16_ready') is True
+          and packet.get('preview_only') is False and self.previous_timing['driving_model'] == self.active_model):
+        reply['timing_v1'] = dict(self.previous_timing, seq=since + 1)
       body = encode_snapshot(reply, binary)
+      if len(body) > MAX_SNAPSHOT and 'timing_v1' in reply:
+        reply.pop('timing_v1')
+        body = encode_snapshot(reply, binary)
       if len(body) > MAX_SNAPSHOT and 'detail_v1' in reply:
         reply.pop('detail_v1')
         body = encode_snapshot(reply, binary)
@@ -626,6 +674,8 @@ def capture_loop(relay, stop):
   cache = {}
   last_frame, last_phase = None, None
   next_checkpoint = 0.
+  device_snapshot = None
+  metrics = {}
   previews = None
   try:
     while not stop.is_set():
@@ -765,7 +815,13 @@ def capture_loop(relay, stop):
             detail = detail_focus(sm, packet['front_radar_v1'], frames, camera, display_leads)
           except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, ArithmeticError):
             pass
-        relay.publish(packet, performance(sm), application_value(sm), detail)
+        # Read disk statistics once per deviceState, not on every model
+        # completion. The receiver still ages the original sample stamp.
+        device = sm.logMonoTime.get('deviceState'), sm.alive.get('deviceState'), sm.valid.get('deviceState')
+        if device != device_snapshot:
+          metrics = performance(sm)
+          device_snapshot = device
+        relay.publish(packet, metrics, application_value(sm), detail)
       else:
         previews = None
         relay.road_source = None
@@ -791,6 +847,9 @@ def serve(relay, stop, port=7018):
     # Headers and the small result acknowledgement are separate writes.
     # Waiting for a delayed ACK here needlessly blocks the next camera poll.
     disable_nagle_algorithm = True
+    # Coalesce the HTTP headers and body, including empty acknowledgements.
+    # BaseHTTPRequestHandler flushes once at the end of each request.
+    wbufsize = MAX_SNAPSHOT + 2048
 
     def log_message(self, *_):
       pass

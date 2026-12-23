@@ -58,7 +58,9 @@ def recovery_totals(observer, now):
       or not fresh(started, now, math.inf) or started > observer['updated']):
     return None
   keys = ('n16_recovery', 'n16_gap', 'n16_timing', 'camera_stale', 'lane_unavailable', 'observing',
-          'wide_display_frames', 'wide_display_boxes', 'road_display_frames', 'road_display_boxes')
+          'wide_display_frames', 'wide_display_boxes', 'road_display_frames', 'road_display_boxes', 'verified_model_gap',
+          'wide_secondary', 'road_secondary', 'cooldown', 'detector_late', 'late_input', 'decode_late',
+          'dual_frames', 'road_priority', 'road_spaced', 'body_notices', 'receding_side_suppressed')
   filtered = {k: v for k, v in counts.items()
               if isinstance(k, str) and (k in keys or re.fullmatch(r'recovery_after_[a-zA-Z0-9_]{1,32}', k))
               and type(v) is int and 0 <= v < 2**63}
@@ -136,6 +138,12 @@ def camera_timing(link, observer, now, video, road, canvas):
       n = link.get(key)
       if type(n) is int and 0 <= n < 2**63:
         out[key] = n
+    counts = link.get('transfer_counts')
+    if isinstance(counts, dict):
+      keys = ('replies', 'slow_replies', 'one_skipped', 'multi_skipped', 'timing_attached',
+              'timeout_open', 'timeout_send', 'timeout_headers', 'timeout_body', 'timeout_elapsed',
+              'service_refused', 'exchange', 'response_rejected', 'response_format', 'camera_packet', 'session_wait')
+      out['transfer_counts'] = {k: counts[k] for k in keys if type(counts.get(k)) is int and 0 <= counts[k] < 2**63}
     for key in ('wide_video', 'road_video'):
       values = link.get(key)
       if isinstance(values, dict):
@@ -309,6 +317,10 @@ class Recorder:
         canvas = read(self.runtime / 'screen-timing.json')
         timing = camera_timing(link, observer, time.monotonic() if now is None else now, video, remote, canvas)
         if timing:
+          cpu = read(self.runtime / 'road-cpu-state.json')
+          if fresh(cpu.get('updated'), time.monotonic() if now is None else now, 2.5):
+            timing['cpu'] = {k: cpu[k] for k in ('frames', 'wide_frames', 'detail_frames')
+                             if type(cpu.get(k)) is int and 0 <= cpu[k] < 2**63}
           row['camera_timing'] = timing
       except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
         pass

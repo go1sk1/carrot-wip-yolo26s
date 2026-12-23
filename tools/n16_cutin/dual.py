@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as WorkerTimeout
 from dataclasses import dataclass
 
 from .fusion import Fusion, paired, projection
-from .pipeline import decode_jpeg
+from .pipeline import DetectionRows, decode_jpeg
 from .snapshot import Hold, Input, MAX_INPUT, MAX_RESULT, OPTIONAL_LIMIT_MS
 from .tracking import Tracker, virtual_view
 
@@ -38,8 +38,11 @@ class DualCamera:
     self.fault = False
     self.reason = 'off'
 
-  def clear(self):
-    self.tracker.clear()
+  def clear(self, *, verified_gap=False):
+    if verified_gap:
+      self.tracker.pause()
+    else:
+      self.tracker.clear()
     self.fusion.clear()
 
   @property
@@ -66,7 +69,7 @@ class DualCamera:
 
   def _skip(self, reason):
     self.reason = reason
-    self.clear()
+    self.clear(verified_gap=reason in ('n16_priority', 'road_interval'))
     return None
 
   def submit_display(self, jpeg, launch):
@@ -187,7 +190,7 @@ class DualCamera:
             result['camera'] != 'wide'):
           raise Hold('road_expired')
         tracks = self.tracker.observe(s.frame, s.source_ns * 1e-9, boxes, s.lane, s.ego_change)
-        detections = [{'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': b.score} for b in boxes]
+        detections = DetectionRows(boxes)
         other = {'frame': s.frame, 'tracks': tracks, 'detections': detections, 'source_ns': s.source_ns,
                  'pair_entry': job.pair_entry, 'speed': s.motion.speed}
         fused = self.fusion.merge(result, other, job.transform)
@@ -198,9 +201,13 @@ class DualCamera:
         # Never transfer the fused (wide) boxes to the narrower camera.
         def pixels(line):
           return [[round(x * 384, 2), round(y * 240, 2)] for y, x, _ in line]
+        rows = DetectionRows(boxes)
+        if s is not None and not job.display_only:
+          rows.project = job.transform
+          rows.local_tracks = {self.fusion.alias['road', t['id']]: t for t in tracks if ('road', t['id']) in self.fusion.alias}
         road = {'frame': result['frame'], 'capture_ns': job.view['capture_ns'],
                 'mode': 'display' if job.display_only else 'dual',
-                'detections': [{'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': b.score} for b in boxes],
+                'detections': rows,
                 'lanes_pixels': [pixels(s.lane.left), pixels(s.lane.right)] if s and not s.lane.virtual_width else [],
                 'virtual_lane': virtual_view(s.lane, 384, 240) if s else None,
                 'path_pixels': pixels(s.lane.path) if s else []}

@@ -78,6 +78,9 @@ def _snapshot_fields(value, convert):
       for name in ('wide', 'road', 'road_preview'):
         if name in cameras and 'jpeg' in cameras[name]:
           cameras[name] = dict(cameras[name], jpeg=convert(cameras[name]['jpeg']))
+  if 'timing_v1' in value:
+    record = value['timing_v1']
+    result['timing_v1'] = dict(record, events={k: convert(v) for k, v in record['events'].items()})
   road = value.get('road_frame')
   if road is not None and 'jpeg' in road:
     result['road_frame'] = dict(road, jpeg=convert(road['jpeg']))
@@ -147,7 +150,7 @@ def decode_snapshot(body):
 
   try:
     value = _snapshot_fields(json.loads(body[start:end]), restore)
-  except (TypeError, AttributeError) as exc:
+  except (TypeError, AttributeError, KeyError) as exc:
     raise ValueError('Invalid snapshot metadata') from exc
   if offset != len(body):
     raise ValueError('Trailing snapshot data')

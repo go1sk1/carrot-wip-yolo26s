@@ -30,7 +30,10 @@ def jpeg_preview(nv12, size=(WIDTH, HEIGHT)):
       yuv[row::2, col::2, 1] = uv[:, 0::2]
       yuv[row::2, col::2, 2] = uv[:, 1::2]
   image = Image.fromarray(yuv, 'YCbCr')
-  for quality in (50, 35, 20):
+  # The negotiated wide preview contains small vehicles only a few JPEG
+  # blocks across. Preserve their edges within the original 20 KiB cap.
+  qualities = (69, 50, 35, 20) if size == WIDE_SIZE else (50, 35, 20)
+  for quality in qualities:
     output = BytesIO()
     image.save(output, format='JPEG', quality=quality)
     data = output.getvalue()
@@ -39,7 +42,7 @@ def jpeg_preview(nv12, size=(WIDTH, HEIGHT)):
   raise ValueError('display preview exceeds its USB budget')
 
 
-def preview_nv12(frame, size=(WIDTH, HEIGHT)):
+def preview_nv12(frame, size=(WIDTH, HEIGHT), *, focus=False):
   width, height = size
   if size not in ((WIDTH, HEIGHT), WIDE_SIZE):
     raise ValueError('unknown preview geometry')
@@ -55,6 +58,18 @@ def preview_nv12(frame, size=(WIDTH, HEIGHT)):
       rows, cols = dest.shape[0] // bh, dest.shape[1] // bw
       blocks = plane[:rows * 151, :cols * 241].reshape(rows, 151, cols, 241)
       dest.reshape(rows, bh, cols, bw)[:] = blocks[:, :150:step, :, :240:step]
+    if focus and size == WIDE_SIZE:
+      # At 3:1 subsampling a one-pixel shift can erase the back of a
+      # stopped car. Average the neighbouring 2x2 luma samples around
+      # the centre of the road, retaining the full FOV and chroma grid.
+      pixels = y[:1208, :1928].reshape(8, 151, 8, 241)[3:5, :, 2:6, :]
+      total = pixels[:, :150:3, :, :240:3].astype(np.uint16)
+      total += pixels[:, 1:151:3, :, :240:3]
+      total += pixels[:, :150:3, :, 1:241:3]
+      total += pixels[:, 1:151:3, :, 1:241:3]
+      total += 2
+      total >>= 2
+      small[:height].reshape(8, 50, 8, 80)[3:5, :, 2:6, :] = total
     return small.tobytes()
   # Preserve the entire camera field of view, independent of the model warp.
   yi = np.arange(height) * frame.height // height
@@ -257,10 +272,12 @@ class CameraPublisher:
                 continue
               key = 'road_preview'
             size = WIDE_SIZE if name == 'wide' and wide_640 else (WIDTH, HEIGHT)
+            sampled = time.monotonic()
+            preview = preview_nv12(frame, size, focus=True) if size == WIDE_SIZE else preview_nv12(frame, size)
             result[key] = {'width': size[0], 'height': size[1], 'frame': client.frame_id,
-                           'time': time.monotonic(),
+                           'time': sampled,
                            'source_width': int(frame.width), 'source_height': int(frame.height),
-                           'capture_time': client.timestamp_eof / 1e9, 'jpeg': base64.b64encode(jpeg_preview(preview_nv12(frame, size), size)).decode()}
+                           'capture_time': client.timestamp_eof / 1e9, 'jpeg': base64.b64encode(jpeg_preview(preview, size)).decode()}
             if detector:
               result[key]['capture_ns'] = int(client.timestamp_eof)
             if detail and client.frame_id % 4 == 0:

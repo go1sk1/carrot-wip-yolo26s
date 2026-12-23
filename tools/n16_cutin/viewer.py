@@ -20,7 +20,8 @@ from types import SimpleNamespace
 from .longitudinal import PROFILES
 from .snapshot import WIDE_END_PERCENT, WIDE_TOP_PERCENT, camera_size, screen_timing, wide_result
 from .display_tracks import (
-  DisplayTracker, LeadDetail, PairedLead, PictureTracker, live_notice_review, measured, project_detail, read_notice_model,
+  DisplayTracker, LeadDetail, PairedLead, PictureTracker, clear_outline, live_notice_review, matched_wide_boxes, measured, project_detail,
+  read_notice_model,
   recent_road_boxes, road_estimates,
 )
 from .viewer_bridge import Bridge, connection_diagnostic, radar_status, settings_editable
@@ -525,6 +526,8 @@ def display_markup(markup):
           .replace('const value=unpack(event.data);', 'const value=unpack(event.data,mode);', 1)
           .replace('if(jpeg.byteLength)value.frame.jpeg_blob=',
                    'if(jpeg.byteLength&&!root.n16InlineJPEG?.(mode,value.frame,jpeg))value.frame.jpeg_blob=', 1)
+          .replace(".map(d=>d.label+' '+Math.round(d.confidence*100)+'%')",
+                   ".map(d=>d.label+' '+(d.image_match?'추적':d.estimated?'추정':Math.round(d.confidence*100)+'%'))", 1)
           .replace('function clearDetections(){', 'function clearDetections(keepImage=false){', 1)
           .replace('overlayRecord=null;overlayImages={};', 'overlayRecord=null;overlayImages={};window.n16Wide?.clear(keepImage);', 1)
           .replace('if(recognitionUntil&&now>=recognitionUntil)clearDetections();',
@@ -644,6 +647,39 @@ def road_retry(link):
           and fresh(link, .1))
 
 
+def checked_pair(current, video, jpeg, link):
+  """Use a calibrated pair only for this viewer paint, after publication."""
+  try:
+    session = video['session']
+    image, road = video['frame'], current['road_view']
+    if (not current.get('dual_active') or road.get('mode') != 'dual' or not cpu_link(link, session)
+        or current.get('camera') != 'wide' or current.get('session') != session
+        or current.get('driving_model') != link['driving_model'] or video.get('driving_model') != link['driving_model']
+        or current['received'] != video['received'] or current['frame'] != image['frame'] or road['frame'] != image['frame']
+        or current['source_ns'] != image['capture_ns'] or abs(road['capture_ns'] - image['capture_ns']) > 8_000_000
+        or not any(d.get('wide_outline') for d in road.get('display', ()))):
+      return current
+    other = read('road-video.json', 32768)
+    photo = other.get('road_video') or {}
+    now = time.monotonic()
+    if (other.get('session') != session or photo.get('capture_ns') != road['capture_ns'] or photo.get('frame') != image['frame']
+        or not all(0 <= now - v['received'] < .14 and 0 <= v['source_age'] < .20 - (now - v['received']) for v in (video, other))):
+      return current
+    blob = base64.b64decode(photo['jpeg'], validate=True)
+    if 0 < len(blob) <= 20480:
+      extra = matched_wide_boxes(current, jpeg, blob)
+      if extra:
+        rows = [d for d in current['display'] if clear_outline(d['box'], extra)]
+        return dict(current, display=rows+extra)
+  except Exception:
+    pass  # An optional picture check must never interrupt either stream.
+  return current
+
+
+def vehicle_label(row):
+  return '대형차' if row.get('large_vehicle') and row['kind'] in (5, 7) else CLASSES.get(row['kind'], '차량')
+
+
 def display_detections(current):
   return current['display'] if 'display' in current else measured(current)
 
@@ -684,7 +720,7 @@ def picture_tracks(tracker, video, observer, link, result, *, wide=None):
     identity = session, model, dual, observer['started_at'], size
     data = tracker.update(image, jpeg, size, video['received'], identity, speed <= .3, result)
     if data:
-      rows = [dict(d, box=[round(x*s, 2) for x, s in zip(d['box'], size*2, strict=True)], label=CLASSES[d['kind']])
+      rows = [dict(d, box=[round(x*s, 2) for x, s in zip(d['box'], size*2, strict=True)], label=vehicle_label(d))
               for d in data['boxes']]
       return dict(data, session=session, camera='wide' if wide else 'road', boxes=rows)
   except Exception:
@@ -701,11 +737,16 @@ def road_boxes(road, image=None):
     box = [round(v * s, 2) for v, s in zip(d['box'], (384, 240, 384, 240), strict=True)]
     if d.get('estimated'):
       boxes.append({'box': box, 'estimated': True, 'age_ms': d['age_ms'], 'age_frames': d['age_frames'],
-                    'between': d.get('between', False), 'label': CLASSES.get(d['kind'], '차량')})
+                    'between': d.get('between', False), 'label': vehicle_label(d)})
       if d.get('between'):
         boxes[-1]['index'] = source.get(d['visual_id'])
     else:
-      boxes.append({'box': box, 'label': CLASSES.get(d['kind'], '차량'), 'confidence': d['confidence']})
+      item = {'box': box, 'label': vehicle_label(d), 'confidence': d['confidence']}
+      if d.get('cutin_state') in ('approach', 'entering', 'confirmed'):
+        item['cutin_state'] = d['cutin_state']
+      if d.get('secondary'):
+        item['exact_only'] = True
+      boxes.append(item)
   return boxes
 
 
@@ -738,6 +779,57 @@ def with_cpu(observer, link):
   return dict(observer, road_display=road)
 
 
+# A single low-priority CPU slot is shared by both cameras. Never feed this
+# crop, its boxes or its timing into the driving observer or an alert.
+WIDE_HOLDS = frozenset({'n16_gap', 'n16_recovery', 'lane_unavailable', 'n16_timing', 'unaligned', 'camera_stale', 'decode_late'})
+
+
+def detect_wide_cpu(model, jpeg):
+  from .pipeline import decode_jpeg
+  from .tracking import Box
+  image = decode_jpeg(jpeg, (640, 400))
+  # Keep the trained horizon band and resolve smaller vehicles in the
+  # central three fifths. Never extrapolate across the edge of the crop.
+  boxes = []
+  for b in model(image[48:240, 128:512]):
+    if not (.004 < b.x1 < b.x2 < .996 and .004 < b.y1 < b.y2 < .985):
+      continue
+    full = Box((128+384*b.x1)/640, (48+192*b.y1)/400, (128+384*b.x2)/640, (48+192*b.y2)/400, b.score, b.cls)
+    if full.valid(virtual_wide=True):
+      boxes.append(full)
+  return boxes
+
+
+def wide_cpu_result(observer, link, video):
+  """Accept a current CPU result only in the viewer's original stream."""
+  session = video.get('session')
+  if (not cpu_link(link, session) or observer.get('state') not in WIDE_HOLDS
+      or observer.get('engine_ready') is not True or not fresh(observer, .2)):
+    return None
+  frame = video.get('frame') or {}
+  if video.get('driving_model') != link['driving_model'] or camera_size(frame, 'wide') != (640, 400):
+    return None
+  cpu = read('wide-cpu.json')
+  index, stamp = cpu.get('frame'), cpu.get('source_ns')
+  age, now = cpu.get('source_age'), time.monotonic()
+  if (cpu.get('cpu') is not True or cpu.get('display_only') is not True or cpu.get('camera') != 'wide'
+      or cpu.get('session') != session or cpu.get('driving_model') != link['driving_model']
+      or not observer.get('started_at') or cpu.get('observer_start') != observer['started_at']
+      or not fresh(cpu, .2) or type(age) not in (float, int) or not 0 <= age < .15 or now - cpu['received'] + age >= .2
+      or type(index) is not int or type(stamp) is not int or type(frame.get('frame')) is not int or type(frame.get('capture_ns')) is not int
+      or not 0 < index <= frame['frame'] or not 0 < stamp <= frame['capture_ns']
+      or (index == frame['frame']) != (stamp == frame['capture_ns'])):
+    return None
+  # Only the picture tracker can see an older exposure. It needs a saved
+  # JPEG with that exact ID and timestamp. The renderer checks both again.
+  return cpu
+
+
+def missing_road(observer):
+  return (observer.get('state') == 'observing' and observer.get('road_state') in ('n16_priority', 'road_interval', 'road_unpaired')
+          and fresh(observer, .18) and not (observer.get('current') or {}).get('road_view'))
+
+
 class RoadFallback:
   """One newest independent image during a hold. No model packet or control publisher."""
   HOLDS = (HOLD_REASONS - {'host_health', 'host_memory', 'n16_not_ready', 'awaiting_new_frame'}) | {
@@ -745,8 +837,8 @@ class RoadFallback:
     'livePose_stale', 'cameraOdometry_stale', 'selfdriveState_stale', 'selfdriveState_invalid', 'carState_stale', 'carState_invalid',
   }
 
-  def __init__(self, detect, check):
-    self.detect, self.check = detect, check
+  def __init__(self, detect, check, *, wide=False):
+    self.detect, self.check, self.wide = detect, check, wide
     self.tracker = DisplayTracker()
     self.identity = None
     self.last_ns = self.last_frame = self.frames = 0
@@ -763,17 +855,28 @@ class RoadFallback:
       if not linked:
         return None
     start = time.monotonic()
-    if (start < self.due or observer.get('state') not in self.HOLDS
+    if (start < self.due or (observer.get('state') not in self.HOLDS and not missing_road(observer))
         or not fresh(observer, 1.5) or observer.get('engine_ready') is not True):
       return None
-    image = video.get('road_video') or {}
+    image = video.get('frame' if self.wide else 'road_video') or {}
+    if self.wide and (observer.get('state') not in WIDE_HOLDS or wide_result(observer, session, start)
+                      or not observer.get('started_at') or not fresh(observer, .2) or video.get('camera') != 'wide'
+                      or video.get('driving_model') != identity[1] or camera_size(image, 'wide') != (640, 400)):
+      return None
     frame, stamp = image.get('frame'), image.get('capture_ns')
     received, age = video.get('received'), video.get('source_age')
     if (type(frame) is not int or not self.last_frame < frame < 2**32 or type(stamp) is not int or stamp <= self.last_ns
         or type(received) not in (int, float) or not 0 <= start - received < .085
         or type(age) not in (int, float) or not 0 <= age < .15 or age + start - received >= .15):
       return None
-    active = screen_result(observer, session)
+    # A 135 ms CPU slot often opens just before the third 20 Hz photo.
+    # At a lane hold let the next poll pick that photo up, instead of
+    # starting a 40 ms job on an exposure already 30-40 ms behind.
+    # Neither wait in the loop nor consume a slot when skipping the old one.
+    if (not self.wide and observer.get('state') == 'lane_unavailable' and self.last_frame
+        and frame - self.last_frame <= 3 and start - received > .012 and start - self.due < .033):
+      return None
+    active = None if self.wide else screen_result(observer, session)
     if active and (active['capture_ns'] >= stamp or active['frame'] >= frame):
       return None
     # This is a single synchronous CPU consumer in a different process. No
@@ -793,6 +896,12 @@ class RoadFallback:
       self.due = end + .25
       return None
     self.frames += 1
+    if self.wide:
+      return {'frame': frame, 'source_ns': stamp, 'received': received, 'session': session, 'camera': 'wide',
+              'display_only': True, 'cpu': True, 'observer_start': observer['started_at'],
+              'driving_model': link['driving_model'], 'source_age': age, 'count': self.frames,
+              'elapsed_ms': round((end-start)*1000, 2),
+              'detections': [{'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': b.score} for b in boxes]}
     road = dict(frame=frame, capture_ns=stamp, received=received, session=session, independent=True, cpu=True,
                 driving_model=link['driving_model'], count=self.frames, elapsed_ms=round((end - start) * 1000, 2),
                 detections=[dict(box=[b.x1, b.y1, b.x2, b.y2], kind=b.cls, confidence=b.score) for b in boxes])
@@ -859,6 +968,35 @@ def add_detail(detections, video, name, frame, size, paired=None, current=None):
       paired.recent.clear()
 
 
+def fill_view(worker, wide, observer, link):
+  """Try at most one real inference, even if both feeds are missing."""
+  now = time.monotonic()
+  session = link.get('session')
+  if now < max(worker.due, wide.due) or not cpu_link(link, session):
+    return
+  active = screen_result(observer, session)
+  other = wide_result(observer, session, now)
+  need_wide = (observer.get('state') in WIDE_HOLDS and not other and observer.get('started_at') and fresh(observer, .2))
+  # A single skipped wide pass must not take the CPU away from a road
+  # stream with no GPU detections. This timestamp never supplies a box.
+  recent = observer.get('last_wide_pass') or {}
+  served = (recent.get('session') == session and type(recent.get('received')) in (float, int)
+            and 0 <= now - recent['received'] < .135)
+  prefer_wide = need_wide and ((active and fresh(active, .15)) or (not served and worker.due > wide.due))
+  for runner in ((wide, worker) if prefer_wide else (worker, wide)):
+    if runner is wide and not need_wide:
+      continue
+    camera = 'wide' if runner is wide else 'road'
+    video = read('video.json' if runner is wide else 'road-video.json', 65536)
+    result = runner.process(video, observer, link)
+    if result:
+      current = read('link.json')
+      if cpu_link(current, session) and current.get('driving_model') == link['driving_model']:
+        atomic(RUNTIME / (camera+'-cpu.json'), dumps(result))
+    if runner.due > now:
+      break
+
+
 def run_road_cpu():
   # Run inside the viewer CPU/memory limits, outside the driving and GPU
   # observer processes. This worker writes only its private display result.
@@ -873,13 +1011,14 @@ def run_road_cpu():
   model = RoadCPU()
   model(np.zeros((240, 384, 3), dtype=np.uint8))
   worker = RoadFallback(lambda blob: model(decode_jpeg(blob)), resources)
+  wide = RoadFallback(lambda blob: detect_wide_cpu(model, blob), resources, wide=True)
   detail = LeadDetail()
   heartbeat = 0.
   while True:
     try:
       now = time.monotonic()
       if now >= heartbeat:
-        atomic(RUNTIME / 'road-cpu-state.json', dumps({'updated': now, 'pid': os.getpid(), 'frames': worker.frames,
+        atomic(RUNTIME / 'road-cpu-state.json', dumps({'updated': now, 'pid': os.getpid(), 'frames': worker.frames, 'wide_frames': wide.frames,
                                                           'detail_frames': detail.attempts, 'detail_matches': detail.confirmations}))
         heartbeat = now + 1.
       link = read('link.json')
@@ -891,11 +1030,10 @@ def run_road_cpu():
       status = read('status.json')
       if status.get('state') != 'observing':
         detail.last = None
-      if status.get('state') in worker.HOLDS and time.monotonic() >= worker.due:
-        road = worker.process(read('road-video.json', 32768), status, link)
-        if road and cpu_link(read('link.json'), session):
-          atomic(RUNTIME / 'road-cpu.json', dumps(road))
-      elif status.get('state') == 'observing' and status.get('engine_ready') is True and fresh(status, .18):
+      if status.get('state') in worker.HOLDS or missing_road(status):
+        fill_view(worker, wide, status, link)
+      elif (status.get('state') == 'observing' and status.get('engine_ready') is True and fresh(status, .18)
+            and time.monotonic() >= wide.due):
         try:
           run_detail(worker, detail, link)
         except (OSError, KeyError, IndexError, TypeError, ValueError, ArithmeticError):
@@ -1062,6 +1200,8 @@ class RoadFeed:
     if same:
       frame['marks_only'] = True
       frame['capture_ns'] = image['capture_ns']
+      if late_cpu and tracks and tracks['reviewed'] == marks['frame']:
+        frame['image_tracks'] = tracks
     else:
       frame['road_video'] = image
       if tracks:
@@ -1327,6 +1467,8 @@ class AdaptedPreview:
   def __init__(self, original):
     self.original = original
     self.pictures = PictureTracker()
+    self.paired_photos = PictureTracker()
+    self.latest_photo = self.previous_photo = None
     self.notice_session = None
     self.confirmations = {}
     self.paired_lead = PairedLead()
@@ -1361,7 +1503,7 @@ class AdaptedPreview:
     if image is None:
       self.last_files = None
       return
-    keys = image, self.file_key('status.json')
+    keys = image, self.file_key('status.json'), self.file_key('wide-cpu.json')
     if keys != self.last_files:
       await self.refresh()
       self.last_files = keys
@@ -1385,10 +1527,18 @@ class AdaptedPreview:
     if len(jpeg) > 20480:
       return
     wide = wide_result(state, session, time.monotonic())
+    link = None
+    if wide is None and state.get('state') in WIDE_HOLDS:
+      link = read('link.json')
+      wide = wide_cpu_result(state, link, video)
     current = state.get('current') if state.get('state') in ('observing', 'preview_observing') else wide
     tracks_on_image = None
     if 0 <= time.monotonic() - self.last_requested < 1.:
-      tracks_on_image = picture_tracks(self.pictures, video, state, read('link.json'), current, wide=(size, jpeg))
+      link = link or read('link.json')
+      if (size == (640, 400) and state.get('state') == 'observing' and state.get('road_turning') is False
+          and current and current.get('road_view') and fresh(state, .2)):
+        current = checked_pair(current, video, jpeg, link)
+      tracks_on_image = picture_tracks(self.pictures, video, state, link, current, wide=(size, jpeg))
     else:
       self.pictures.clear()
     if (self.original.video is None or self.original.video.get('session') != session
@@ -1411,28 +1561,71 @@ class AdaptedPreview:
         },
         jpeg,
       )
-    if not fresh(state, 0.25) or not current or current['frame'] != frame['frame']:
+    # Results and video are independent sockets. Retain at most the last
+    # consecutive exposure so an in-flight result can reach a browser still
+    # showing that exact photograph. Never replace or re-date live video.
+    if self.latest_photo is None or self.latest_photo[0] != (session, frame['frame'], frame.get('capture_ns')):
+      self.previous_photo = self.latest_photo
+      self.latest_photo = (session, frame['frame'], frame.get('capture_ns')), video, jpeg
+    if not fresh(state, 0.25) or not current:
       return
+    late = current['frame'] != frame['frame']
+    if late:
+      if not self.previous_photo or current['frame'] != frame['frame']-1 or not current.get('source_ns') or not frame.get('capture_ns'):
+        return
+      key, prior, earlier = self.previous_photo
+      if (key != (session, current['frame'], current['source_ns']) or current.get('session') != session
+          or current.get('received') != prior.get('received') or not fresh(prior, .14)
+          or not 0 < video['received'] - prior['received'] <= .09
+          or not 0 < frame['capture_ns'] - current['source_ns'] <= 80_000_000
+          or camera_size(prior['frame'], 'wide') != size):
+        return
+      link = link or read('link.json')
+      if (not fresh(link, .2) or link.get('session') != session or link.get('connected') is not True
+          or link.get('parked') is not False or not supported(link.get('driving_model'))
+          or current.get('driving_model') != link['driving_model']):
+        return
+      video, frame, jpeg = prior, prior['frame'], earlier
     if wide and (not frame.get('capture_ns') or wide['source_ns'] != frame['capture_ns']):
       return
     if current.get('source_ns') and frame.get('capture_ns') and current['source_ns'] != frame['capture_ns']:
       return
     if (self.original.frame is not None and self.original.frame.get('session') == session
-        and self.original.frame.get('source_frame_id') == frame['frame']):
+        and type(self.original.frame.get('source_frame_id')) is int and self.original.frame['source_frame_id'] >= frame['frame']):
       return
     detections = [
       {
         'box': [v * s for v, s in zip(d['box'], size * 2, strict=True)],
-        'label': CLASSES.get(d['kind'], '차량'),
+        'label': ('일반 ' if d.get('road_match') else '') + vehicle_label(d),
         'confidence': d['confidence'],
         'track_id': d.get('visual_id', d['track_id']),
         'estimated': d.get('estimated', False),
         'cutin_state': d['cutin_state'],
+        **({'exact_only': True} if late or d.get('secondary') or d.get('road_match') or current.get('cpu') else {}),
       }
       for d in display_detections(current)
     ]
     paired = current if state.get('state') == 'observing' and state.get('road_turning') is False else None
-    add_detail(detections, video, 'wide', frame, size, self.paired_lead, paired)
+    # A skipped road inference is not a negative detection. Independently
+    # verify the last paired crop on this wide photo for up to two skips.
+    # Any actual road pass, including an empty one, supersedes it.
+    if (paired and not late and size == (640, 400) and link and link.get('dual_camera') is True
+        and current.get('frame') == frame['frame'] and current.get('source_ns') == frame.get('capture_ns')
+        and current.get('session') == session and current.get('driving_model') == link.get('driving_model')
+        and 0 <= time.monotonic() - self.last_requested < 1.):
+      anchors = [d for d in current.get('display', ()) if d.get('road_match') and not d.get('secondary')]
+      skipped = not current.get('road_view') and state.get('road_state') in ('n16_priority', 'road_interval')
+      measured_pair = None if skipped else dict(current, display=anchors)
+      check = picture_tracks(self.paired_photos, video, state, link, measured_pair, wide=(size, jpeg))
+      if skipped and check:
+        for d in check['boxes']:
+          if (0 < frame['frame'] - d['source_frame'] <= 2 and d['age_ms'] <= 110 and clear_outline(d['box'], detections)):
+            detections.append({'box': d['box'], 'label': d['label'], 'estimated': True, 'image_match': True,
+                               'detail': True, 'age_ms': d['age_ms'], 'exact_only': True, 'track_id': None, 'cutin_state': None})
+    else:
+      self.paired_photos.clear()
+    if not late and not current.get('cpu'):
+      add_detail(detections, video, 'wide', frame, size, self.paired_lead, paired)
     road = current.get('road_view')
     self.road = None
     if (road and road.get('frame') == frame['frame'] and type(frame.get('capture_ns')) is int and

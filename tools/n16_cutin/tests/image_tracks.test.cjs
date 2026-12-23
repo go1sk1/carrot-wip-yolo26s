@@ -36,14 +36,14 @@ async function viewer(t) {
     };
     const wide=jpg(640,400),road=jpg(384,240);
     const layer=$('roadOverlay');
-    const painted=[[],[]],labels=[[],[]];
+    const painted=[[],[]],labels=[[],[]],colors=[[],[]];
     for(const [i,c] of [overlay,layer].entries()){
       const x=c.getContext('2d'),clear=x.clearRect.bind(x),stroke=x.strokeRect.bind(x),text=x.fillText.bind(x);
       x.clearRect=(a,b,w,h)=>{
-        if(!a&&!b&&w===c.width&&h===c.height){painted[i]=[];labels[i]=[]}
+        if(!a&&!b&&w===c.width&&h===c.height){painted[i]=[];labels[i]=[];colors[i]=[]}
         clear(a,b,w,h);
       };
-      x.strokeRect=(a,b,w,h)=>{painted[i].push([a,x.getLineDash()[0]||0]);stroke(a,b,w,h)};
+      x.strokeRect=(a,b,w,h)=>{painted[i].push([a,x.getLineDash()[0]||0]);colors[i].push(x.strokeStyle);stroke(a,b,w,h)};
       x.fillText=(s,...args)=>{labels[i].push(s);text(s,...args)};
     }
     const session='d'.repeat(32),context=['model',true,false,1];
@@ -68,9 +68,19 @@ async function viewer(t) {
       await window.n16RoadVideo({...f,marks_only:true,road_context:context,
         road_display:{frame:id,capture_ns:f.capture_ns,age_ms:0,mode:'vehicles',tracked:true,detections:rows}},age);
     };
+    window.lateRoad=async(id,change={})=>{
+      const data=base(id);
+      const tracks={session,camera:'road',frame:id,capture_ns:data.capture_ns,reviewed:id-1,boxes:[{
+        source_frame:id-1,limit_ms:360,age_ms:50,label:'승용차',box:[104,70,179,146]
+      }],...change};
+      await window.n16RoadVideo({...data,road_context:context,marks_only:true,image_tracks:tracks,
+        road_display:{frame:id-1,capture_ns:(id-1)*5e7,cpu:true,tracked:true,age_ms:50,
+                      mode:'vehicles',detections:[actual(97)],projection:{frame:id,detections:[],recent:[]}}},20);
+    };
     window.actual=x=>({box:[x,80,x+82,160],label:'트럭',confidence:.87});
     window.visibleBoxes=()=>[overlay,layer].map((c,i)=>c.hidden||c.style.opacity==='0'?[]:painted[i]);
     window.visibleTags=()=>labels;
+    window.visibleColors=()=>colors;
   });
   return page;
 }
@@ -79,6 +89,67 @@ const boxes=page=>page.evaluate(()=>visibleBoxes());
 const both=rows=>[rows,rows];
 const tracks=both([[88,16]]);
 const none=both([]);
+
+test('the object list does not give a score to a checked image or a prediction',options,async t=>{
+  const page=await viewer(t);
+  await page.evaluate(async()=>{
+    await showImage(120,{none:true});
+    await observeImage(120,[
+      {box:[22,68,83,126],label:'대형차',image_match:true,estimated:true,exact_only:true,detail:true,age_ms:50},
+      {...actual(128),estimated:true,confidence:0,age_ms:50,age_frames:1},
+      {...actual(250),label:'일반 승용차',exact_only:true}
+    ]);
+  });
+  assert.deepEqual(await page.locator('#objects li').allTextContents(),['대형차 추적','트럭 추정','일반 승용차 87%']);
+});
+
+test('a late CPU check uses the current road photo and cannot delay expiry or override an exact miss',options,async t=>{
+  const page=await viewer(t);
+  const road=async()=>(await boxes(page))[1];
+  await page.evaluate(async()=>{
+    await showImage(35,{age:5});
+    await lateRoad(35);
+  });
+  await page.clock.runFor(40);
+  assert.deepEqual(await road(),[[104,16]]);
+  await page.evaluate(()=>observeImage(35,[]));
+  assert.deepEqual(await road(),[]);
+  await page.evaluate(()=>lateRoad(35));
+  assert.deepEqual(await road(),[]);
+  await page.evaluate(()=>showImage(38,{age:60}));
+  await page.clock.runFor(30);
+  await page.evaluate(()=>lateRoad(38));
+  assert.deepEqual(await road(),[[104,16]]);
+  await page.clock.runFor(150);
+  assert.deepEqual(await road(),[]);
+  await page.evaluate(async()=>{
+    await showImage(42,{age:5});
+    await lateRoad(42,{capture_ns:1});
+  });
+  await page.clock.runFor(40);
+  assert.deepEqual(await road(),[]);
+});
+
+test('the previous CPU measurement paints only the photograph still visible during pairing',options,async t=>{
+  const page=await viewer(t);
+  const road=async()=>(await boxes(page))[1];
+  await page.evaluate(()=>showImage(140,{age:50,none:true}));
+  await page.clock.runFor(36);
+  await page.evaluate(async()=>{
+    await showImage(141,{age:5,none:true});
+    await lateRoad(141);
+  });
+  assert.deepEqual(await road(),[[97,0]]);
+  await page.clock.runFor(36);
+  assert.deepEqual(await road(),[[104,16]]);
+  await page.evaluate(()=>observeImage(141,[]));
+  assert.deepEqual(await road(),[]);
+  await page.evaluate(async()=>{
+    await showImage(143,{age:5,none:true});
+    await lateRoad(143);
+  });
+  assert.deepEqual(await road(),[]);
+});
 
 test('both image checks keep the original photo deadline and never copy alert or confidence',options,async t=>{
   const page=await viewer(t);
@@ -169,4 +240,31 @@ test('fresh stopped matches survive the overlay clock, then disappear without a 
   assert.deepEqual(await boxes(page),none);
   await page.clock.runFor(110);
   assert.equal(await page.locator('#overlayAge').getAttribute('data-held'),'');
+});
+
+test('late CPU and lower-score wide results belong only to the original exposure',options,async t=>{
+  const page=await viewer(t);
+  await page.evaluate(async()=>{
+    await showImage(66,{none:true});
+    await observeImage(66,[{...actual(102),confidence:.22,exact_only:true}]);
+  });
+  assert.deepEqual((await boxes(page))[0],[[102,0]]);
+  assert.ok((await page.evaluate(()=>visibleTags()))[0].some(s=>s.includes('22%')));
+  await page.clock.runFor(30);
+  await page.evaluate(()=>showImage(67,{none:true}));
+  assert.deepEqual((await boxes(page))[0],[]);
+  await page.evaluate(()=>observeImage(67,[actual(109)]));
+  assert.deepEqual((await boxes(page))[0],[[109,0]]);
+});
+
+test('an entry highlights only the car on the matching road photograph',options,async t=>{
+  const page=await viewer(t);
+  await page.evaluate(async()=>{
+    await showImage(76,{none:true});
+    await observeImage(76,[actual(10),{...actual(166),cutin_state:'entering'}]);
+  });
+  assert.deepEqual((await page.evaluate(()=>visibleColors()))[1],['#8df9ae','#ffeb3b']);
+  await page.clock.runFor(30);
+  await page.evaluate(()=>showImage(77,{none:true}));
+  assert.ok(!(await page.evaluate(()=>visibleColors()))[1].includes('#ffeb3b'));
 });

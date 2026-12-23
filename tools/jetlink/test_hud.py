@@ -30,6 +30,32 @@ def test_wide_preview_preserves_floor_mapping_and_paired_chroma():
       assert image.size == (640, 400)
 
 
+def test_focused_wide_averages_only_luma_in_the_centre_with_padding():
+  from io import BytesIO
+  from PIL import Image
+
+  w, h = WIDE_SIZE
+  for stride, offset in ((1928, 1208), (1984, 1216), (2048, 1248)):
+    pixels = np.random.default_rng(stride).integers(64, 112, (offset + 604, stride), dtype=np.uint8)
+    pixels[453:455, 482:484] = 255  # include a sum larger than an 8-bit accumulator
+    before = pixels.copy()
+    frame = SimpleNamespace(width=1928, height=1208, stride=stride, uv_offset=offset * stride, data=pixels)
+    baseline = preview_nv12(frame, WIDE_SIZE)
+    expected = np.frombuffer(baseline[:w * h], np.uint8).reshape(h, w).copy()
+    rows = np.arange(150, 250) * 1208 // h
+    cols = np.arange(160, 480) * 1928 // w
+    sums = sum(pixels[np.ix_(rows + dy, cols + dx)].astype(np.uint16) for dx in (0, 1) for dy in (0, 1))
+    expected[150:250, 160:480] = (sums + 2) // 4
+    packed = preview_nv12(frame, WIDE_SIZE, focus=True)
+    assert packed == expected.tobytes() + baseline[w * h:]
+    assert preview_nv12(frame, focus=True) == preview_nv12(frame)
+    np.testing.assert_array_equal(before, pixels)
+    jpeg = jpeg_preview(packed, WIDE_SIZE)
+    assert len(jpeg) <= 20 * 1024
+    with Image.open(BytesIO(jpeg)) as image:
+      assert image.size == (w, h)
+
+
 def test_tizi_preview_matches_floor_sampling_and_jpeg_with_padding():
   from io import BytesIO
   from PIL import Image

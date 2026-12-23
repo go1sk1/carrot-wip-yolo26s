@@ -366,9 +366,10 @@
   function freshDetails(value, repaint, previous){
     clearTimeout(detailExpiry);
     const items=value?.frame?.detections;
-    if(!Array.isArray(items)||!items.some(item=>item.detail))return value;
+    if(!Array.isArray(items)||!items.some(item=>item.detail||(previous&&item.exact_only)))return value;
     const age=value.age+performance.now()-value.arrived;
     const detections=items.filter(item=>{
+      if(previous&&item.exact_only)return false;
       if(!item.detail)return true;
       const left=160-item.age_ms-age;
       if(previous||!(left>0))return false;
@@ -715,6 +716,7 @@
     for(const d of rows||[]){
       const [x,y,right,bottom]=d.box;
       if(!d.box.every(number)||right<=x||bottom<=y)continue;
+      if(d.exact_only&&roadIndex!==r.frame)continue;
       if(d.image_match){
         c.clearRect(x,y,right-x,bottom-y);
         paintImageBox(c,d,384,tags);
@@ -737,6 +739,10 @@
         paintEstimate(c,d.box,384);
       }else{
         c.clearRect(x,y,right-x,bottom-y);
+        if(roadIndex===r.frame&&d.cutin_state&&window.n16PaintCutinBox(c,d,384,tags)){
+          obstacles.push(d.box);
+          continue;
+        }
         c.strokeStyle='#8df9ae';c.strokeRect(x,y,right-x,bottom-y);
       }
       obstacles.push(d.box);
@@ -797,6 +803,19 @@
     return f.jpeg_blob instanceof Blob ? f.jpeg_blob.size>0&&f.jpeg_blob.size<=20480 :
       typeof r.jpeg==='string'&&r.jpeg.length>0&&r.jpeg.length<=27308;
   }
+  function paintVisibleCPU(f,age){
+    // The next JPEG is staged, but the CPU's own exposure may still be
+    // visible. Paint that exact measurement now, never on a later photo.
+    const r=f.road_display, capture=f.road_video?.capture_ns??f.capture_ns;
+    if(!roadEnabled||road.hidden||roadHeld||f.session!==roadSession||r?.cpu!==true||
+       r.mode!=='vehicles'||r.frame!==roadIndex||r.capture_ns!==roadCapture||
+       !Number.isSafeInteger(roadCapture)||!Number.isSafeInteger(capture)||
+       f.source_frame_id!==roadIndex+1||capture<=roadCapture||capture-roadCapture>=100000000||
+       !number(r.age_ms)||r.age_ms<0||f.road_context?.[1]!==true||
+       JSON.stringify(f.road_context)!==roadContext)return;
+    const markAge=Math.max(r.age_ms,(capture-roadCapture)/1e6);
+    window.n16Road({session:f.session,source_frame_id:r.frame,road_view:r},Math.max(performance.now()-roadAt,age+markAge));
+  }
   window.n16RoadVideo=async(f,age,current=()=>true)=>{
     if(!road||!layer||!f.session||document.hidden)return;
     // At HTTP → WebSocket handoff the socket may repeat the last JPEG
@@ -820,15 +839,26 @@
         if(exact&&marks.capture_ns!==f.capture_ns)return;
         staged.f.road_display=marks;
         staged.f.road_context=f.road_context;
+        if(lateCPU&&f.image_tracks?.reviewed===marks.frame)staged.f.image_tracks=f.image_tracks;
         staged.marksAt=performance.now()-age;
         if(exact)return presentRoad(staged);
+        paintVisibleCPU(f,age);
         return;
       }
       if(road.hidden||roadHeld||roadIndex!==f.source_frame_id||roadCapture!==f.capture_ns)return;
       // Use the original picture age. A late result cannot extend the
       // image deadline, restart a held video or count another exposure.
       checkContext(f);
-      window.n16Road({session:f.session,source_frame_id:marks.frame,road_view:marks},age+marks.age_ms);
+      // A newly finished CPU pass can also recheck its crop on the
+      // already visible JPEG. Keep the original picture's clock and
+      // let an exact result supersede it, including an empty result.
+      if(lateCPU&&f.image_tracks?.reviewed===marks.frame&&roadContext&&f.road_context?.[1]===true&&
+         marks.frame>Math.max(activeRoad?.data.frame??-1,waiting?.data.frame??-1)){
+        roadMatch=checkedImage(f,'road',roadIndex,roadCapture,Math.min(roadAt,performance.now()-age),384,240);
+      }
+      const picturedAge=Math.max(age,performance.now()-roadAt);
+      const markAge=lateCPU?Math.max(marks.age_ms,(f.capture_ns-marks.capture_ns)/1e6):marks.age_ms;
+      window.n16Road({session:f.session,source_frame_id:marks.frame,road_view:marks},picturedAge+markAge);
       return;
     }
     if(roadEnabled&&!f.road_video)return;
@@ -861,6 +891,7 @@
     if(roadEnabled&&Number.isSafeInteger(r.capture_ns)&&!ready&&left>0&&(!native||contiguousNative)){
       if(staged)presentRoad(staged);
       staged=item;
+      paintVisibleCPU(f,now-frameAt);
       item.timer=setTimeout(()=>presentRoad(item),Math.ceil(left));
       return true;
     }
@@ -1019,6 +1050,7 @@
           // A result received during decode can go into the first paint.
           // The repeated marks-only callback cannot renew that paint.
           last.road_display=f.road_display;last.road_context=f.road_context;
+          if(f.road_display?.cpu&&f.image_tracks?.reviewed===f.road_display.frame)last.image_tracks=f.image_tracks;
           if(replacing&&(roadSession!==f.session||f.source_frame_id>newest))data.frame=last;
         }
         // Only a matching marks update retains the pending JPEG.

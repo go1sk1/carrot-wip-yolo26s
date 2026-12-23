@@ -319,6 +319,156 @@ class TestViewerImages(unittest.TestCase):
       asyncio.run(preview.refresh())
       self.assertNotIn('image_tracks', video[-1])
 
+  def synchronized(self):
+    # One textured road object on the simultaneous wide photo, displaced
+    # slightly from the calibrated outline inside the allowed search area.
+    patch_data = np.random.default_rng(348).integers(30, 210, size=(20, 24), dtype=np.uint8)
+    road = np.full((240, 384), 122, np.uint8)
+    road[72:132, 144:216] = cv2.resize(patch_data, (72, 60), interpolation=cv2.INTER_NEAREST)
+    wide = np.full((400, 640), 122, np.uint8)
+    wide[162:182, 299:323] = patch_data
+    jpeg = cv2.imencode('.jpg', wide)[1].tobytes()
+    other = self.video(5)
+    other['road_video']['jpeg'] = base64.b64encode(cv2.imencode('.jpg', road)[1].tobytes()).decode()
+    other['source_age'] = 0.06
+    line = {
+      'box': [144 / 384, 72 / 240, 216 / 384, 132 / 240],
+      'wide_outline': [0.46875, 0.40, 0.50625, 0.45],
+      'kind': 2,
+      'confidence': 0.89,
+      'track_id': 6,
+      'cutin_state': 'approach',
+    }
+    state = {
+      'frame': 5,
+      'camera': 'wide',
+      'source_ns': 250_000_000,
+      'session': SESSION,
+      'driving_model': PARALLAX,
+      'dual_active': True,
+      'received': 10.0,
+      'display': [],
+      'measurements': [],
+      'tracks': [],
+      'detections': [],
+      'road_view': {'frame': 5, 'capture_ns': 250_000_000, 'mode': 'dual', 'display': [line]},
+    }
+    video = {'session': SESSION, 'frame': image(5), 'received': 10.0, 'driving_model': PARALLAX, 'source_age': 0.06}
+    return state, video, jpeg, other
+
+  def test_verified_road_detection_uses_both_current_photos_without_modifying_observations(self):
+    current, video, jpeg, other = self.synchronized()
+    original = deepcopy(current)
+    with patch.object(viewer, 'read', return_value=other), patch.object(viewer, 'time', self.clock):
+      combined = viewer.checked_pair(current, video, jpeg, self.link)
+      self.assertEqual(current, original)
+      self.assertEqual(dict(combined, display=[]), original)
+      (row,) = combined['display']
+      self.assertTrue(row['road_match'])
+      self.assertEqual((row['confidence'], row['cutin_state'], row['track_id']), (0.89, 'approach', 6))
+      np.testing.assert_allclose(row['box'], [299 / 640, 162 / 400, 323 / 640, 182 / 400])
+      current['display'] = [dict(row, road_match=False)]
+      self.assertIs(viewer.checked_pair(current, video, jpeg, self.link), current)
+      truck = dict(row, box=[0.46, 0.35, 0.52, 0.455], kind=7, confidence=0.42, cutin_state=None)
+      current['display'] = [truck]
+      (car,) = viewer.checked_pair(current, video, jpeg, self.link)['display']
+      self.assertEqual(car['kind'], 2)
+      for changes in [{'confidence': 0.95}, {'cutin_state': 'confirmed'}, {'kind': 2}]:
+        current['display'] = [dict(truck, **changes)]
+        self.assertIs(viewer.checked_pair(current, video, jpeg, self.link), current)
+
+  def test_paired_patch_only_during_two_skipped_passes_and_never_carries_the_warning(self):
+    current, video, jpeg, other = self.synchronized()
+    video['frame'].update(width=640, height=400, jpeg=base64.b64encode(jpeg).decode())
+    current.update(elapsed_ms=12., tracks=[])
+    current['road_view']['detections'] = []
+    packets = []
+    original = NS(frame=None, video=None, last_requested=10.)
+    original.publish_video = lambda record, data: None
+    original.publish = lambda record, data: packets.append(record)
+    preview = viewer.AdaptedPreview(original)
+    self.status['current'] = current
+    stream = {'link.json': self.link, 'status.json': self.status, 'video.json': video, 'road-video.json': other}
+    with patch.object(viewer, 'time', self.clock), patch.object(viewer, 'read', side_effect=lambda name, *args: stream[name]):
+      asyncio.run(preview.refresh())
+      first, = packets[-1]['detections']
+      self.assertTrue(first['exact_only'])
+      self.assertEqual((first['label'], first['cutin_state']), ('일반 승용차', 'approach'))
+      current.pop('road_view')
+      self.status['road_state'] = 'n16_priority'
+      for n in range(6, 9):
+        self.now += .05
+        current.update(frame=n, source_ns=n*50_000_000, received=self.now, dual_active=False)
+        video['frame'].update(image(n))
+        video['received'] = self.now
+        asyncio.run(preview.refresh())
+        if n == 8:
+          self.assertEqual(packets[-1]['detections'], [])
+        else:
+          check, = packets[-1]['detections']
+          self.assertTrue(check['image_match'] and check['estimated'] and check['exact_only'])
+          self.assertIsNone(check['cutin_state'])
+          self.assertNotIn('confidence', check)
+        self.assertFalse(current['display'])
+
+  def test_bad_frames_or_unchecked_outlines_do_not_cross_cameras(self):
+    state, video, jpeg, other = self.synchronized()
+
+    def reject(current=state, link=None, source=other, picture=jpeg):
+      with patch.object(viewer, 'read', return_value=source), patch.object(viewer, 'time', self.clock):
+        self.assertIs(viewer.checked_pair(current, video, picture, link or self.link), current)
+
+    for change in [{'parked': True}, {'dual_camera': False}, {'road_stream': False}, {'driving_model': SPRINGBOCK}, {'session': 'b'}]:
+      reject(link=dict(self.link, **change))
+    for change in [{'dual_active': False}, {'source_ns': 249_999_999}, {'received': 10.1}, {'session': 'b'}]:
+      reject(current=dict(state, **change))
+    for change in [{'mode': 'display'}, {'capture_ns': 260_000_000}, {'frame': 6}]:
+      reject(current=dict(state, road_view=dict(state['road_view'], **change)))
+    reject(source=dict(other, source_age=0.201))
+    reject(source=dict(other, road_video=dict(other['road_video'], frame=7)))
+    reject(source=dict(other, road_video=dict(other['road_video'], capture_ns=249_999_999)))
+    reject(picture=photo())
+    reject(picture=photo(size=(640, 400), seed=123))
+    reject(picture=cv2.imencode('.jpg', np.full((400, 640), 120, np.uint8))[1].tobytes())
+    for change in [{'estimated': True}, {'confidence': 0.1}, {'wide_outline': None}, {'box': [0.0, 0.3, 0.5, 0.7]}]:
+      current = deepcopy(state)
+      current['road_view']['display'][0].update(change)
+      reject(current=current)
+    self.now = 10.141
+    reject()
+
+  def test_previous_cpu_pass_rechecks_already_delivered_road_photo_exactly_once(self):
+    with tempfile.TemporaryDirectory() as folder, patch.object(viewer, 'RUNTIME', Path(folder)), patch.object(viewer, 'time', self.clock):
+      def put(name, item):
+        atomic(Path(folder)/name, dumps(item))
+      feed = viewer.RoadFeed()
+      put('link.json', self.link)
+      put('status.json', self.status)
+      put('road-video.json', self.video(7))
+      old = feed.next_frame(None, updates=True)
+      self.now += .05
+      put('road-video.json', self.video(8))
+      current = feed.next_frame(old['cursor'], updates=True)
+      self.now += .02
+      cpu = dict(detection(7), cpu=True, capture_ns=350_000_000, session=SESSION, independent=True, received=10., driving_model=PARALLAX)
+      put('road-cpu.json', cpu)
+      late = feed.next_frame(current['cursor'], updates=True)
+      frame = late['frame']
+      self.assertTrue(frame['marks_only'])
+      self.assertNotIn('road_video', frame)
+      self.assertEqual(frame['road_display']['frame'], 7)
+      tracks = frame['image_tracks']
+      self.assertEqual((tracks['frame'], tracks['reviewed'], tracks['capture_ns']), (8, 7, 400_000_000))
+      self.assertEqual(tracks['boxes'][0]['source_frame'], 7)
+      self.assertNotIn('confidence', tracks['boxes'][0])
+      self.assertEqual(feed.next_frame(None, updates=True)['frame']['image_tracks'], tracks)
+      self.assertEqual(feed.pictures.templates[0].checks, 1)
+      put('status.json', dict(self.status, road_display=dict(cpu, frame=8, cpu=False, capture_ns=400_000_000,
+                                                           source_ns=400_000_000, detections=[])))
+      final = feed.next_frame(late['cursor'], updates=True)['frame']
+      self.assertEqual(final['road_display']['detections'], [])
+      self.assertNotIn('image_tracks', final)
+
   def test_road_mark_only_result_seeds_the_next_jpeg_without_duplicate_video(self):
     with tempfile.TemporaryDirectory() as folder, patch.object(viewer, 'RUNTIME', Path(folder)), patch.object(viewer, 'time', self.clock):
       def put(name, item):

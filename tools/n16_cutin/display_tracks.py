@@ -108,8 +108,13 @@ class ApproachFilter:
         or yaw is None or not abs(yaw) <= .04 or len(result['tracks']) > MAX_TRACKS):
       return result
     radar = {m['track_id']: m for m in result.get('radar', {}).get('matches', ())}
-    excluded = set()
+    excluded = {}
     for tr in result['tracks']:
+      hit = radar.get(tr['id']) or {}
+      if (tr['state'] == 'approach' and tr.get('clipped') and not tr.get('entry') and tr['gap'] >= .05
+          and hit.get('receding_side') is True and hit.get('side') == tr['side']):
+        excluded[tuple(tr['box'])] = 'receding_side'
+        continue
       if (tr['state'] not in ('approach', 'adjacent') or tr.get('entry') or tr['clipped']
           or tr['gap'] < .025 or tr['confidence'] < .45 or not 4. <= tr['range_estimate'] <= 45.):
         continue
@@ -130,14 +135,14 @@ class ApproachFilter:
       points = tuple(p for p in past[-7:] if stamp-p.stamp <= 350_000_000) + (point,)
       self.history[key] = points
       if tr['state'] == 'approach' and self.opposing(points, side, radar.get(tr['id'])):
-        excluded.add(tuple(tr['box']))
+        excluded[tuple(tr['box'])] = 'oncoming'
     if not excluded:
       return result
 
     def filtered(view):
       # A fused ID may differ from the wide ID. Fusion keeps the same
       # rounded wide box for this exposure. Never mask an actual entry.
-      return dict(view, tracks=[dict(t, state='adjacent', notice_suppressed='oncoming')
+      return dict(view, tracks=[dict(t, state='adjacent', notice_suppressed=excluded[tuple(t['box'])])
                                 if t['state'] == 'approach' and tuple(t['box']) in excluded else t
                                 for t in view['tracks']])
 
@@ -156,6 +161,14 @@ class VisualTrack:
   hits: int = 1
   vx: float = 0.
   vy: float = 0.
+  confident_at: int = 0
+  large_until: int = 0
+
+  def mark_label(self, row, stamp):
+    # Label only. The raw class and confidence of this exposure never change.
+    if row['kind'] in (5, 7) and stamp <= self.large_until:
+      row['large_vehicle'] = True
+    return row
 
   def position(self, now):
     dt = (now - self.stamp) * 1e-9
@@ -170,6 +183,16 @@ class VisualTrack:
     dt = (stamp - self.stamp) * 1e-9
     self.vx = .65 * self.vx + .35 * (box.mid - self.box.mid) / dt
     self.vy = .65 * self.vy + .35 * (box.y2 - self.box.y2) / dt
+    if self.box.cls in (5, 7) and box.cls in (5, 7):
+      if self.box.cls != box.cls and self.box.overlap(box) >= .60:
+        self.large_until = stamp + 750_000_000
+    else:
+      self.large_until = 0
+    # A stable, repeatedly measured outline can also use the same .35
+    # reference as the immediately preceding frame. Only a primary YOLO
+    # detection advances this clock. A secondary match never does.
+    if box.score >= .45 or (self.hits >= 3 and box.score >= .35 and self.box.overlap(box) >= .80):
+      self.confident_at = stamp
     self.box, self.frame, self.stamp = box, frame, stamp
     self.hits += 1
 
@@ -183,9 +206,10 @@ class VisualTrack:
       return None
     if any(box.overlap(other) > .06 or self.box.overlap(other) > .12 for other in occupied):
       return None
-    return {'box': [box.x1, box.y1, box.x2, box.y2], 'kind': box.cls, 'confidence': 0.,
-            'visual_id': self.uid, 'track_id': 0, 'cutin_state': None,
-            'estimated': True, 'age_ms': round(age * 1e-6, 1), 'age_frames': frames}
+    row = {'box': [box.x1, box.y1, box.x2, box.y2], 'kind': box.cls, 'confidence': 0.,
+           'visual_id': self.uid, 'track_id': 0, 'cutin_state': None,
+           'estimated': True, 'age_ms': round(age * 1e-6, 1), 'age_frames': frames}
+    return self.mark_label(row, stamp)
 
 
 def inside(box):
@@ -201,6 +225,29 @@ class DisplayTracker:
   def clear(self):
     self.stream = self.previous = None
     self.live = []
+
+  @staticmethod
+  def secondary(track, prediction, proposals, neighbours, occupied, frame, stamp):
+    # A current lower score may localise an established vehicle. It cannot
+    # start a track, advance a strong timestamp or become a cut-in measurement.
+    if (not proposals or track.hits < 2 or not 0 < frame - track.frame <= 2
+        or not 0 < stamp - track.stamp <= 110_000_000 or not inside(track.box)
+        or not inside(prediction) or (track.box.score < .35 and not (0 < track.confident_at < stamp <= track.confident_at + 150_000_000))):
+      return None
+    chosen = None
+    for b in proposals:
+      if (not .12 <= b.score < .25 or not inside(b) or b.bottom_clipped
+          or (b.cls == 3) != (track.box.cls == 3)
+          or prediction.overlap(b) < .62 or track.box.overlap(b) < .48
+          or not .79 <= (b.y2 - b.y1) / (track.box.y2 - track.box.y1) <= 1.26
+          or any(b.overlap(other) > .12 for other in occupied)
+          or any(other is not prediction and b.overlap(other) > .30 for other in neighbours)):
+        continue
+      if chosen is not None and chosen.overlap(b) < DISPLAY_DUPLICATE_IOU:
+        return None
+      if chosen is None or b.score > chosen.score:
+        chosen = b
+    return chosen
 
   def update(self, result, stream, *, turning=False, sparse=False):
     rows = measured(result)
@@ -246,14 +293,24 @@ class DisplayTracker:
       seen.add(j)
       active.append(track)
       rows[j]['visual_id'] = track.uid
+      track.mark_label(rows[j], stamp)
 
     for j, box in enumerate(boxes):
       if j not in seen:
         rows[j]['visual_id'] = self.next_id
         active.append(VisualTrack(self.next_id, box, frame, stamp))
         self.next_id += 1
+    proposals = getattr(result.get('detections'), 'secondary', ())
     for i, (track, b) in enumerate(zip(prior, predicted, strict=True)):
       if i in used or len(active) >= MAX_TRACKS:
+        continue
+      found = self.secondary(track, b, proposals, predicted, boxes, frame, stamp)
+      if found is not None:
+        rows.append({'box': [found.x1, found.y1, found.x2, found.y2], 'confidence': found.score,
+                     'kind': found.cls, 'track_id': 0, 'visual_id': track.uid, 'cutin_state': None, 'secondary': True})
+        track.mark_label(rows[-1], stamp)
+        boxes.append(found)
+        active.append(track)
         continue
       row = track.estimate(frame, stamp, b, boxes)
       if row is None:
@@ -268,6 +325,16 @@ class DisplayTracker:
     """One update per actual road inference, including an empty result."""
     source = dict(road, source_ns=road['capture_ns'])
     rows = self.update(source, stream, turning=turning, sparse=road.get('mode') != 'dual')
+    # This runs after committing the observation. Pass calibration only
+    # to the viewer so it can compare the two actual photos at that time.
+    project = getattr(road.get('detections'), 'project', None)
+    if not turning and project and road.get('mode') == 'dual':
+      for d in rows[:12]:
+        if d.get('estimated'):
+          continue
+        q = project(Box(*d['box'], d['confidence'], d['kind']))
+        if q is not None:
+          d['wide_outline'] = [q.x1, q.y1, q.x2, q.y2]
     # The independent video feed can advance between detector runs. Hand
     # the viewer only real anchors. A repaint must never add a hit or renew one.
     anchors = []
@@ -300,15 +367,40 @@ def recent_road_boxes(road):
   stable = {a['uid'] for a in road['anchors']}
   boxes = [Box(*d['box'], d['confidence'], d['kind']) for d in rows]
   return [i for i, (d, box) in enumerate(zip(rows, boxes, strict=True))
-          if d.get('visual_id') and not d.get('estimated') and (box.score >= .70 or d['visual_id'] in stable)
+          if d.get('visual_id') and not d.get('estimated') and not d.get('secondary') and (box.score >= .70 or d['visual_id'] in stable)
           and inside(box) and all(j == i or box.overlap(other) <= .06 for j, other in enumerate(boxes))]
+
+
+def mark_paired_notices(result):
+  """Bind a published notice to the actual detection on the originating camera."""
+  road = result.get('road_view')
+  if not road or road.get('mode') != 'dual' or result['frame'] != road.get('frame'):
+    return
+  boxes = road['detections']
+  identities = getattr(boxes, 'local_tracks', {})
+  if identities:
+    # Use the camera's own unprojected box. This side information is never
+    # serialized with an observation or applied to a different exposure.
+    boxes.notices = []
+    for tr in result.get('tracks', ()):
+      original = identities.get(tr['id'])
+      if (tr.get('camera') == 'road' and original and original['side'] == tr['side']
+          and tr['state'] in ('approach', 'entering', 'confirmed')):
+        boxes.notices.append({'id': tr['id'], 'box': original['box'], 'state': tr['state']})
+  wide = result.get('wide_view')
+  if wide:
+    stages = {tuple(t['box']): t['state'] for t in result.get('tracks', ())
+              if t.get('entry_basis') == 'camera_radar_body' and t.get('camera') == 'wide'}
+    if stages:
+      wide['tracks'] = [dict(t, state=stages[tuple(t['box'])]) if tuple(t['box']) in stages else t for t in wide['tracks']]
 
 
 def measured(current):
   """Resolve competing class scores for the viewer only, using this frame's tracks."""
   # Tracker.sample stores the original normalized detection rounded to five places.
   # A session-wide alert or the side of the road cannot identify an individual car.
-  tracks = {tuple(t['box']): t for t in current.get('tracks', []) if t.get('box')}
+  notices = getattr(current.get('detections'), 'notices', ())
+  tracks = {tuple(t['box']): t for t in current.get('tracks', notices) if t.get('box')}
   kept = []
   for d in sorted(current.get('detections', []), key=lambda item: -item['confidence']):
     box = Box(*d['box'], d['confidence'], d['kind'])
@@ -344,6 +436,7 @@ class PicturePatch:
   verified_pair: bool = False
   checks: int = 0
   missed: bool = False
+  large_vehicle: bool = False
 
   def settled(self):
     b = self.box
@@ -412,9 +505,10 @@ class PictureTracker:
     if not rows or len(rows) > MAX_TRACKS:
       return
     boxes = [Box(*d['box'], d['confidence'], d['kind']) for d in rows
-             if not d.get('estimated') and not d.get('detail') and d.get('kind') in (2, 3, 5, 7)]
+             if not d.get('estimated') and not d.get('secondary') and not d.get('detail') and d.get('kind') in (2, 3, 5, 7)]
     if not boxes:
       return
+    large = {tuple(d['box']) for d in rows if d.get('large_vehicle')}
     image, self.scene = self.grey(photo, size)
     h, w = image.shape
     for box in boxes:
@@ -431,7 +525,8 @@ class PictureTracker:
       crop = image[y:b, x:r].copy()
       if crop.std() >= 7:
         pair = len(prior) == 1 and prior[0].verified_predecessor(box, index, stamp)
-        self.templates.append(PicturePatch(box, x, y, crop, *photo[:4], repeated=bool(prior), verified_pair=pair))
+        grouped = (box.x1, box.y1, box.x2, box.y2) in large
+        self.templates.append(PicturePatch(box, x, y, crop, *photo[:4], repeated=bool(prior), verified_pair=pair, large_vehicle=grouped))
       if len(self.templates) == 12:
         return
     # At a stop a detector can miss just one car in a queue. Require two
@@ -520,7 +615,7 @@ class PictureTracker:
       matched.append(found)
       rows.append({'kind': found.cls, 'box': [found.x1, found.y1, found.x2, found.y2],
                    'source_frame': p.frame, 'age_ms': round(age, 2), 'limit_ms': limit,
-                   'confirmed_stop': p.settled() and not p.missed})
+                   'confirmed_stop': p.settled() and not p.missed, **({'large_vehicle': True} if p.large_vehicle else {})})
     self.templates = keep
     if image is not None:
       return {'frame': frame, 'capture_ns': stamp, 'reviewed': self.measured_frame, 'boxes': rows}
@@ -540,6 +635,13 @@ class PictureTracker:
         self.observe(result, size)
         if self.measured_frame != before:
           self.output = None
+          # A CPU pass can arrive just after the next road JPEG. Check its
+          # newly measured patches against the actual JPEG, once, using the
+          # original capture and receipt times. Never count a held patch twice.
+          if (at == received and result.get('cpu') is True and size == (384, 240)
+              and self.measured_frame == frame - 1 and 0 < stamp - result['capture_ns'] < 100_000_000):
+            self.templates = [p for p in self.templates if p.frame == self.measured_frame]
+            self.output = self.verify(size)
         # The HTTP and WebSocket readers share one RoadFeed. Give both
         # the same match, without a second check or a new expiry clock.
         return self.output if at == received else None
@@ -705,13 +807,95 @@ class LeadDetail:
     return dict(self.last[0], box=[box.x1, box.y1, box.x2, box.y2], kind=box.cls, confidence=box.score)
 
 
-def _clear_detail(out, detections):
+def clear_outline(out, detections):
   for other in detections:
     l, t, r, bottom_y = other['box']
     overlap = max(0., min(r, out[2]) - max(l, out[0])) * max(0., min(bottom_y, out[3]) - max(t, out[1]))
     if overlap >= .3 * min((r-l)*(bottom_y-t), (out[2]-out[0])*(out[3]-out[1])):
       return False
   return True
+
+
+def nested_car(road, outline, wide):
+  # A wide proposal can span a car plus the structure behind its roof.
+  # Only refine a weaker, non-alerting truck/bus box. Require the same
+  # ground edge and a substantially smaller, independently measured car.
+  if (road['kind'] != 2 or road['confidence'] < max(.60, wide['confidence']+.08)
+      or wide['kind'] not in (5, 7) or wide.get('cutin_state')):
+    return False
+  l, t, r, b = outline
+  x, y, u, v = wide['box']
+  overlap = max(0., min(u, r)-max(x, l))*max(0., min(v, b)-max(y, t))
+  area = (r-l)*(b-t)
+  return (overlap >= .80*area and .27*(u-x)*(v-y) <= area <= .60*(u-x)*(v-y)
+          and abs(v-b) <= .20*(b-t) and t-y >= .4*(b-t))
+
+
+def matched_wide_boxes(current, wide_jpeg, road_jpeg):
+  """Verify measured road-only detections on both current JPEGs. No previous positions."""
+  import cv2
+  import numpy as np
+
+  road = current['road_view']
+  tracks = road.get('display') or []
+  measured_rows = [d for d in current['display'] if not d.get('estimated')]
+  priority = sorted((d for d in tracks if d.get('wide_outline') and not d.get('estimated') and d['kind'] in (2, 5, 7)
+                     and (.25 <= d['confidence'] <= 1. or (d.get('secondary') and .12 <= d['confidence'] < .25))),
+                    key=lambda d: -d['confidence'])
+  wide = regular = None
+  extra = []
+  for d in priority[:6]:
+    box, source = d['wide_outline'], d['box']
+    if not clear_outline(box, extra):
+      continue
+    rivals = [row for row in measured_rows if not clear_outline(box, (row,))]
+    if rivals and (len(rivals) > 1 or not nested_car(d, box, rivals[0])):
+      continue
+    x, y, r, b = [round(i*n) for i, n in zip(box, (640, 400, 640, 400), strict=True)]
+    l, t, u, v = [round(i*n) for i, n in zip(source, (384, 240, 384, 240), strict=True)]
+    w, h = r-x, b-y
+    if (not (1 < l < u < 382 and 1 < t < v < 238 and 10 <= w <= 110 and 10 <= h <= 90
+             and 2*w <= u-l <= 4*w and 2*h <= v-t <= 4*h and 6 < x < r < 634 and 54 < y < b < 234)):
+      continue
+    if wide is None:
+      wide, regular = (cv2.imdecode(np.frombuffer(buf, np.uint8), cv2.IMREAD_GRAYSCALE) for buf in (wide_jpeg, road_jpeg))
+      if wide is None or wide.shape != (400, 640) or regular is None or regular.shape != (240, 384):
+        return []
+    # Allow a small residual calibration offset, not a search for a car
+    # elsewhere. Verify the interior as well as the silhouette to prevent
+    # a shared horizon or lane line from matching an unrelated vehicle.
+    patch = cv2.resize(regular[t:v, l:u], (w, h), interpolation=cv2.INTER_AREA)
+    dx, dy = min(6, round(w*.23)), min(6, round(h*.23))
+    crop = wide[y-dy:b+dy, x-dx:r+dx]
+    _, score, _, (i, j) = cv2.minMaxLoc(cv2.matchTemplate(crop, patch, cv2.TM_CCOEFF_NORMED))
+    if score < (.80 if rivals else .72):
+      continue
+    actual = crop[j:j+h, i:i+w]
+    a, c = max(1, h//6), max(1, w//6)
+    center, target = patch[a:-a, c:-c], actual[a:-a, c:-c]
+    if (min(center.std(), target.std()) < 5. or abs(center.mean()-target.mean()) > 35.
+        or cv2.matchTemplate(target, center, cv2.TM_CCOEFF_NORMED)[0, 0] < .56):
+      continue
+    # Horizontal edges alone (a guard rail or the horizon) can score
+    # highly even in unrelated scenes. Require vertical edges and texture.
+    def texture(gray):
+      pixels = gray.astype(np.float32)
+      return (cv2.Sobel(pixels, cv2.CV_32F, 1, 0), pixels - cv2.GaussianBlur(pixels, (5, 5), 1.1),
+              pixels - pixels.mean(axis=1, keepdims=True))
+
+    if not all(cv2.matchTemplate(a1, a2, cv2.TM_CCORR_NORMED)[0, 0] >= limit
+               for a1, a2, limit in zip(texture(patch), texture(actual), (.50, .35, .50), strict=True)):
+      continue
+    aligned = [z + step for z, step in zip(box, ((i-dx)/640, (j-dy)/400)*2, strict=True)]
+    other = [row for row in measured_rows if row not in rivals]
+    if not clear_outline(aligned, other + extra):
+      continue
+    if rivals and not nested_car(d, aligned, rivals[0]):
+      continue
+    extra.append({'box': aligned, 'kind': d['kind'], 'confidence': d['confidence'], 'road_match': True,
+                  'secondary': bool(d.get('secondary')), 'track_id': d.get('track_id', 0), 'cutin_state': d.get('cutin_state'),
+                  'large_vehicle': bool(d.get('large_vehicle'))})
+  return extra
 
 
 def project_detail(result, focus, name, session, frame, received, now, detections, size):
@@ -740,7 +924,7 @@ def project_detail(result, focus, name, session, frame, received, now, detection
     return None
   w, h = size
   out = [left*w, top*h, right*w, bottom*h]
-  if not _clear_detail(out, detections):
+  if not clear_outline(out, detections):
     return None
   return {'box': out, 'confidence': result['confidence'], 'kind': result['kind'], 'detail': True,
           'estimated': delta > 0, 'age_frames': delta, 'age_ms': age}
@@ -826,7 +1010,7 @@ class PairedLead:
       return None
     w, h = size
     out = [aligned.x1*w, aligned.y1*h, aligned.x2*w, aligned.y2*h]
-    if not _clear_detail(out, detections) or not _clear_detail([z.x1*w, z.y1*h, z.x2*w, z.y2*h], detections):
+    if not clear_outline(out, detections) or not clear_outline([z.x1*w, z.y1*h, z.x2*w, z.y2*h], detections):
       return None
     return {'box': out, 'confidence': z.score, 'kind': z.cls, 'estimated': True, 'detail': True, 'paired_lead': True,
             'age_ms': 0., 'age_frames': 0}

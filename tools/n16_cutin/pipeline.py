@@ -10,6 +10,13 @@ from .snapshot import Hold, MAX_INPUT, MAX_RESULT, SD_SIZE, WIDE_SIZE
 from .tracking import MAX_GAP, PathTracker, Tracker, virtual_view
 
 
+class DetectionRows(list):
+  """Weak proposals stay in process for one exposure. JSON only contains accepted rows."""
+  def __init__(self, boxes):
+    super().__init__({'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': b.score} for b in boxes)
+    self.secondary = getattr(boxes, 'secondary', ())
+
+
 def filter_hood(boxes, camera, shape, lane=None, *, preview=False):
   """Reject only low, central passenger-car reflections in the verified wide FOV."""
   if camera != 'wide' or shape != (1928, 1208) or not boxes:
@@ -23,12 +30,13 @@ def filter_hood(boxes, camera, shape, lane=None, *, preview=False):
     if lane is None or not lane.left or not lane.right:
       return boxes
     bottom = max(bottom, lane.left[0][0] + 0.02, lane.right[0][0] + 0.02)
-  return [
+  filtered = [
     b for b in boxes if not (
       b.cls == 2 and b.y2 >= bottom and b.score < 0.75 and 0.44 <= b.y1 <= 0.56
       and 0.30 <= b.x2 - b.x1 <= 0.50 and 0.39 <= b.mid <= 0.61
     )
   ]
+  return boxes if len(filtered) == len(boxes) else filtered
 
 
 def decode_jpeg(blob, expected=SD_SIZE):
@@ -50,8 +58,11 @@ class Pipeline:
     self.decel = DecelPlan()
     self.clear()
 
-  def clear(self):
-    self.tracker.clear()
+  def clear(self, *, verified_gap=False):
+    if verified_gap:
+      self.tracker.pause()
+    else:
+      self.tracker.clear()
     self.path_tracker.clear()
     self.decel.reset()
     self.pending = None
@@ -68,7 +79,7 @@ class Pipeline:
         raise Hold('decode_late')
       boxes = filter_hood(detector(pixels), sample.camera, sample.shape, sample.lane)
       result = self.evaluate(sample, boxes, clock())
-      result['detections'] = [{'box': [b.x1, b.y1, b.x2, b.y2], 'confidence': b.score, 'kind': b.cls} for b in boxes]
+      result['detections'] = DetectionRows(boxes)
       end = clock()
       if not 0 <= sample.age(end) < MAX_RESULT or (end - start) >= 0.030:
         raise Hold('detector_late')
