@@ -267,7 +267,12 @@ class Relay:
         return
     # Release the relay lock while asleep. Charge all of this time against
     # the original socket and image deadlines. The publisher never waits.
-    self.published.wait(.004)
+    # For a paired live stream, stop charging early empty-poll time to
+    # the next picture near its expected arrival. The receiver still
+    # spaces requests and can send a measurement at any time.
+    age = arrived * 1e-9 - previous['sent']
+    near = self.road_stream and previous.get('dual_camera') is True and .040 <= age < .060
+    self.published.wait(.002 if near else .004)
 
   def exchange(self, raw, signature, usb=False):
     arrived = self.clock_ns()

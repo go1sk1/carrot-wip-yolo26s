@@ -575,6 +575,52 @@ class SupplementalViewerTest(unittest.TestCase):
     return {'frame':20,'source_ns':1_000_000_000,'driving_model':N16,'session':'test','received':self.now,
             'center_skipped':True,'display':[],'detections':[],'tracks':[],'elapsed_ms':9.}
 
+  def test_only_current_compact_hits_can_reserve_a_following_exposure(self):
+    worker = viewer.RoadFallback(Mock(), Mock(), wide=True)
+    runner = viewer.CenterRecovery(Mock())
+    with patch.object(viewer, 'read', return_value=self.video), \
+         patch.object(viewer, 'detect_center_cpu', side_effect=[[self.truck], []]) as infer:
+      self.assertEqual(runner.process(worker, self.obs, self.link)['frame'], 20)
+      self.obs.pop('last_center')
+      for frame in (21, 22):
+        self.now += .05
+        data = packet(frame)
+        self.video.update(received=self.now, frame=data['cameras']['wide'], center_v1=data['center_v1'])
+        self.obs['updated'] = self.link['updated'] = self.now
+        if frame == 21:
+          result = runner.process(worker, self.obs, self.link)
+          self.assertEqual((result['frame'], result['source_ns']), (21, 1_050_000_000))
+          self.assertFalse(result['detections'] or result['display'])
+        self.assertIsNone(runner.process(worker, self.obs, self.link))
+      self.assertEqual(infer.call_count, 2)
+
+  def test_compact_gap_is_display_only_and_has_no_control_grant(self):
+    from .dual import DualCamera
+    from .test_cutin import sample
+    budget = observe.ViewBudget()
+    detector = NS(road_small=Mock())
+    budget.pressure(packet(17), 9.8)
+    budget.last_road = 9.95
+    for i in (18, 19, 20):
+      budget.select(detector, packet(i), 39., 9. + i * .05)
+      self.assertEqual(budget.fill_road, i == 20)
+    self.assertTrue(budget.defer(10.))
+    raw = dict(packet(20), pair_entry=True)
+    worker = DualCamera(None, detector, clock=lambda: 10.)
+    self.addCleanup(worker.close)
+    worker.session = 'test'
+    worker.compact = detector.road_small
+    active = replace(sample(4), frame=20, model_ms=39.)
+    with patch.object(worker.reader, 'sample', return_value=active), patch.object(worker, '_detect', return_value=[]):
+      self.assertIsNone(worker.begin(raw, 10., replace(active, model_ms=45.), defer_road=True, fill_display=True))
+      job = worker.begin(raw, 10., active, defer_road=True, fill_display=True)
+      self.assertTrue(job.display_only)
+      self.assertFalse(job.pair_entry)
+      self.assertIsNone(job.transform)
+    for i, value in enumerate((42., 39., 39., 50., None), 21):
+      budget.select(detector, packet(i), value, i * .05 + 9.)
+      self.assertFalse(budget.fill_road)
+
   def test_compact_input_guards_and_budget(self):
     worker = viewer.RoadFallback(Mock(),Mock(),wide=True)
     runner = viewer.CenterRecovery(Mock())

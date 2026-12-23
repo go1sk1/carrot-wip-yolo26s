@@ -596,6 +596,36 @@ class TestCameraPollTiming(unittest.TestCase):
     response = SimpleNamespace(status=200, read=lambda _: data, getheader=lambda _: mac(self.rx.key, data))
     self.rx.connection = SimpleNamespace(getresponse=lambda: response, close=lambda: None)
 
+  def test_short_wait_is_only_for_unchanged_paired_readers_near_the_next_picture(self):
+    relay = Relay(b'k' * 32, clock_ns=lambda: 0, parked=lambda: False, control_path=None)
+    relay.active_model = N16
+    relay.road_stream = True
+    relay.road_source = None
+    relay.snapshot = {'sent': 1., 'preview_only': False, 'dual_camera': True}
+    request = {'session': relay.session}
+    with patch.object(relay.published, 'wait') as sleep:
+      relay.wait_for_publication(request, 0, 1_045_000_000)
+      sleep.assert_called_once_with(.002)
+      sleep.reset_mock()
+      for field in ('settings', 'approach', 'result'):
+        relay.wait_for_publication(dict(request, **{field: {}}), 0, 1_045_000_000)
+      relay.wait_for_publication(request, 1, 1_045_000_000)
+      sleep.assert_not_called()
+      relay.wait_for_publication(request, 0, 1_025_000_000)
+      sleep.assert_called_once_with(.004)
+
+  def test_dual_poll_wakes_at_deadline_without_spinning(self):
+    self.rx.state = 'receiving'
+    self.rx.road_stream = True
+    self.rx.next_poll = self.now + .001
+    self.assertAlmostEqual(self.rx.step(), .001)
+    self.assertFalse(self.calls)
+    self.rx.next_poll = self.now + .0001
+    self.assertAlmostEqual(self.rx.step(), .0005)
+    self.rx.road_stream = False
+    self.assertAlmostEqual(self.rx.step(), .002)
+    self.assertFalse(self.calls)
+
   def test_early_writes_keep_original_poll_deadline(self):
     self.rx.step()
     self.assertAlmostEqual(self.rx.next_poll, 1.026)

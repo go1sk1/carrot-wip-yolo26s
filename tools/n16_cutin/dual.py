@@ -87,7 +87,7 @@ class DualCamera:
     self.pending = self.pool.submit(self._detect, jpeg, launch, self.compact)
     return self.pending
 
-  def begin(self, data, received, wide=None, events=None, *, defer_road=False):
+  def begin(self, data, received, wide=None, events=None, *, defer_road=False, fill_display=False):
     session = data.get('cutin_link', {}).get('session')
     if session != self.session:
       self.reader = Input(self.reader.schema, 'road')
@@ -123,7 +123,13 @@ class DualCamera:
     if wide is not None and not 0 < wide.model_ms < OPTIONAL_LIMIT_MS:
       return self._skip('n16_priority')
     if defer_road:
-      return self._skip('road_interval')
+      if not (fill_display and wide is not None and self.compact is not None and data.get('road_stream') is True
+              and data.get('dual_camera') is True and data.get('preview_only') is False and data.get('n16_ready') is True):
+        return self._skip('road_interval')
+      # Preserve the same fusion gap as a skipped road submission. This
+      # compact result is consumed only after the primary packet is sent.
+      self.clear(verified_gap=True)
+      display_only = True
     cameras = data.get('cameras', {})
     frame = cameras.get('road')
     if not paired(cameras.get('wide'), frame):

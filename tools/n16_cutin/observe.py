@@ -1446,6 +1446,9 @@ class ViewBudget:
     self.stream = None
     self.spaced_until = 0.
     self.last_road = -1.
+    self.clear_run = 0
+    self.clear_frame = self.clear_ns = 0
+    self.fill_road = False
 
   @staticmethod
   def live_session(packet):
@@ -1461,6 +1464,7 @@ class ViewBudget:
         self.last_road, self.spaced_until = -1., 0.
       self.stream, self.until = session, now + .75
       self.switch_by = self.until + .25
+      self.clear_run = 0
       if severe:
         self.spaced_until = self.until
 
@@ -1471,6 +1475,22 @@ class ViewBudget:
       self.last_road, self.spaced_until = -1., 0.
     if session and model_ms is not None and model_ms >= OPTIONAL_LIMIT_MS:
       self.pressure(packet, now, severe=model_ms >= 50.)
+    # A hold still requires the normal ModelPriority recovery. Only after
+    # that gate, three fresh, consecutive pairs with measured headroom
+    # may restore the compact road cadence. Never shorten a safety hold.
+    self.fill_road = False
+    cameras = packet.get('cameras') or {}
+    wide, road = cameras.get('wide'), cameras.get('road')
+    if (session and now < self.spaced_until and detector.road_small is not None
+        and packet.get('dual_camera') is True and packet.get('road_stream') is True and not packet.get('view_paused')
+        and model_ms is not None and 0 < model_ms < 42. and paired(wide, road)):
+      frame, stamp = wide['frame'], wide['capture_ns']
+      consecutive = frame == self.clear_frame + 1 and 40_000_000 <= stamp - self.clear_ns <= 65_000_000
+      self.clear_run = self.clear_run + 1 if consecutive else 1
+      self.clear_frame, self.clear_ns = frame, stamp
+      self.fill_road = self.clear_run >= 3 and now - self.last_road >= .040
+    else:
+      self.clear_run = 0
     if now < self.until and detector.road_small is None:
       self.spaced_until = self.until
     # None selects the existing 384x256 road context. The 45/50 ms
@@ -1707,11 +1727,16 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           raise
         dual.compact = budget.select(detector, data, sample.model_ms, start)
         defer = budget.defer(start)
-        job = dual.begin(data, received, sample, events, defer_road=defer) if camera == 'wide' else None
+        # A recovered display job cannot earn a paired control slot, change
+        # the next regular slot or authorize an optional GPU recheck.
+        fill = defer and budget.fill_road and not sample.ego_change
+        job = dual.begin(data, received, sample, events, defer_road=defer, fill_display=fill) if camera == 'wide' else None
         work = (road_display.begin(events, data, received, dual, job, ego_path=sample.ego_path is not None,
                                    wide_slot=(sample.frame, sample.source_ns))
                 if camera == 'wide' and input_path and not defer else None)
-        if job is not None or work is not None:
+        if fill and job is not None:
+          status.counts['road_compact_fill'] += 1
+        if not defer and (job is not None or work is not None):
           budget.last_road = start
         elif defer:
           status.counts['road_spaced'] += 1

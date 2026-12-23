@@ -696,7 +696,12 @@ class Receiver:
         'reconnects': self.reconnects, 'failures': self.failures, 'error': type(error).__name__, 'retry_ms': round(delay * 1000),
       }))
       return delay
-    return 0.002
+    # The loop checks unsent results as well as the next camera poll.
+    # A fixed 2 ms sleep after a long USB response can miss an already
+    # due poll. Keep the same minimum poll interval and retry backoff.
+    if self.state == 'receiving' and self.road_stream and self.poll_interval == .005:
+      return min(.002, max(.0005, self.next_poll - self.clock()))
+    return .002
 
   def run(self):
     wake = MailboxWake(self.root / 'outbound.json')

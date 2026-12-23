@@ -1093,11 +1093,14 @@ def missing_center(observer):
 
 class CenterRecovery:
   """One latest native wide JPEG. No queue, GPU, observation or control access."""
+  REFILL_RATE = .60  # CPU seconds per second, within the shared 75% quota.
+
   def __init__(self, model):
     self.model = model
     self.budget = .12
     self.refill = self.resume = 0.
     self.count = self.late = self.busy = 0
+    self.confirmed = None
 
   def process(self, worker, observer, link):
     now = time.monotonic()
@@ -1106,11 +1109,25 @@ class CenterRecovery:
     current = observer.get('current') or {}
     anchor = observer.get('last_center') or {}
     hold = state in ('n16_timing', 'n16_gap', 'n16_recovery', 'decode_late', 'camera_stale')
-    if (now < self.resume or not (hold or state == 'observing') or not cpu_link(link, session)
+    if (not (hold or state == 'observing') or not cpu_link(link, session)
         or not observer.get('started_at') or observer.get('engine_ready') is not True
-        or observer.get('road_turning') is not False or not fresh(observer, .18)
-        or anchor.get('session') != session or anchor.get('driving_model') != link['driving_model']
-        or not anchor.get('display') or not fresh(anchor, .25)):
+        or observer.get('road_turning') is not False or not fresh(observer, .18)):
+      self.confirmed = None
+      return None
+    identity = session, link['driving_model'], observer['started_at']
+    if self.confirmed and self.confirmed[0] != identity:
+      self.confirmed = None
+    if now < self.resume:
+      return None
+    if anchor and (anchor.get('session') != session or anchor.get('driving_model') != identity[1]):
+      self.confirmed = None
+      return None
+    # Keep only the identity and timestamps of a real CPU hit. It can reserve
+    # the next exposure, never provide a detection or extend a stale box.
+    prior = self.confirmed
+    recent = prior and prior[0] == identity and 0 <= now - prior[3] < .15
+    seeded = bool(anchor.get('display') and fresh(anchor, .25))
+    if not seeded and not recent:
       return None
     video = read('video.json', 98304)
     image = video.get('frame') or {}
@@ -1120,10 +1137,12 @@ class CenterRecovery:
       return None
     frame, stamp = crop['frame'], crop['capture_ns']
     age, received = video.get('source_age'), video.get('received')
-    identity = session, link['driving_model'], observer['started_at']
     if (type(received) not in (float, int) or type(age) not in (float, int)
         or not 0 <= now - received < .080 or not 0 <= age < .15 or age + now - received >= .15
-        or not 0 < frame - anchor['frame'] <= 5 or not 0 < stamp - anchor['source_ns'] <= 255_000_000):
+        or (anchor and (frame <= anchor['frame'] or stamp <= anchor['source_ns']))):
+      return None
+    seeded = seeded and frame - anchor['frame'] <= 5 and stamp - anchor['source_ns'] <= 255_000_000
+    if not seeded and not (recent and 0 < frame - prior[1] <= 3 and 0 < stamp - prior[2] <= 155_000_000):
       return None
     if not hold:
       # A launch skipped by the normal 40 ms spacing has no new status.
@@ -1151,7 +1170,7 @@ class CenterRecovery:
       return None
     # Charge actual CPU time to a small burst budget. Full resolution
     # fallback jobs also draw from the same budget. No system quota change.
-    self.budget = min(.12, self.budget + .48 * max(0., now - self.refill))
+    self.budget = min(.12, self.budget + self.REFILL_RATE * max(0., now - self.refill))
     self.refill = now
     if self.budget < .038:
       self.busy += 1
@@ -1162,11 +1181,12 @@ class CenterRecovery:
     if not 0 <= age + start - received < .15:
       return None
     worker.last_frame, worker.last_ns = frame, stamp
-    cost = time.thread_time()
+    cost = time.process_time()
     try:
       boxes = detect_center_cpu(self.model, blob)
     finally:
-      self.budget -= max(.035, 2 * (time.thread_time() - cost))
+      # Include both NCNN threads, excluding time blocked on the quota.
+      self.budget -= max(.035, time.process_time() - cost)
     end = time.monotonic()
     self.resume = start + .020
     worker.due = max(worker.due, start + .078)
@@ -1175,7 +1195,9 @@ class CenterRecovery:
       self.resume = end + .25
       return None
     detections = [{'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': b.score} for b in boxes]
-    worker.tracker.seed(anchor, identity)
+    self.confirmed = (identity, frame, stamp, received) if any(b.score >= .25 for b in boxes) else None
+    if seeded:
+      worker.tracker.seed(anchor, identity)
     rows = worker.tracker.update({'frame': frame, 'source_ns': stamp, 'detections': detections}, identity, sparse=True)
     display = [dict(d, native_center=True, compact_center=True) for d in rows if not d.get('estimated') and not d.get('secondary')]
     self.count += 1
@@ -1210,6 +1232,10 @@ def fill_view(worker, wide, observer, link):
       if cpu_link(current, session) and current.get('driving_model') == link.get('driving_model'):
         atomic(RUNTIME / 'wide-cpu.json', dumps(result))
       return
+    # A full road retry can occupy the worker across two new exposures.
+    # Reserve this slot for the next compact pass while the target is live.
+    if recovery.confirmed and 0 <= now - recovery.confirmed[3] < .10:
+      return
   if (now < max(worker.due, wide.due)
       or (observer.get('state') not in worker.HOLDS and not missing_road(observer))):
     return
@@ -1234,7 +1260,7 @@ def fill_view(worker, wide, observer, link):
         atomic(RUNTIME / (camera+'-cpu.json'), dumps(result))
     if runner.due > now:
       if recovery is not None:
-        recovery.budget = max(0., min(.12, recovery.budget + .48 * max(0., now - recovery.refill)) - .080)
+        recovery.budget = max(0., min(.12, recovery.budget + recovery.REFILL_RATE * max(0., now - recovery.refill)) - .080)
         recovery.refill = now
       break
 
