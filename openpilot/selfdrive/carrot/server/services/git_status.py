@@ -5,6 +5,7 @@ import time
 from typing import Any
 
 from openpilot.common.async_process import run_process
+from openpilot.common.git_probe import ProbeError, compare_remote
 from openpilot.common.repo_update import RepoBusyError, repo_lock
 
 
@@ -106,12 +107,6 @@ async def _read_status() -> dict[str, Any]:
   remote_branch = tracking["remote_branch"]
   upstream = tracking["upstream"]
 
-  fetch_rc = 0
-  fetch_out = ""
-  if remote and remote_branch:
-    refspec = f"+refs/heads/{remote_branch}:refs/remotes/{remote}/{remote_branch}"
-    fetch_rc, fetch_out = await _git(["fetch", "--quiet", remote, refspec], timeout=FETCH_TIMEOUT)
-
   if not upstream:
     return {
       "available": False,
@@ -126,21 +121,18 @@ async def _read_status() -> dict[str, Any]:
       "remote_branch": remote_branch,
       "checked_at": int(_now()),
       "error": "no upstream branch",
-      "fetch_error": fetch_out if fetch_rc != 0 else "",
+      "fetch_error": "",
     }
 
-  rc, counts = await _git(["rev-list", "--left-right", "--count", f"HEAD...{upstream}"])
-  if rc != 0:
-    return _error_state(counts or "failed to compare git refs", branch=branch, upstream=upstream)
-
-  parts = counts.split()
-  ahead = int(parts[0]) if len(parts) > 0 and parts[0].isdigit() else 0
-  behind = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
-  target_head = await _git_text(["rev-parse", upstream])
+  try:
+    target_head, ahead, behind = await compare_remote(_git, head, remote, remote_branch, FETCH_TIMEOUT)
+  except (OSError, ProbeError) as exc:
+    return _error_state(str(exc), state="fetch_error", branch=branch, head=head, target_head="", upstream=upstream,
+                        remote=remote, remote_branch=remote_branch)
 
   return {
-    "available": fetch_rc == 0,
-    "state": "ok" if fetch_rc == 0 else "fetch_error",
+    "available": True,
+    "state": "ok",
     "behind": behind,
     "ahead": ahead,
     "branch": branch,
@@ -150,7 +142,7 @@ async def _read_status() -> dict[str, Any]:
     "remote": remote,
     "remote_branch": remote_branch,
     "checked_at": int(_now()),
-    "error": fetch_out if fetch_rc != 0 else "",
+    "error": "",
   }
 
 

@@ -996,3 +996,52 @@ def test_sync_preserves_custom_mapping_and_skips_changed_ref(tmp_path, monkeypat
   assert rc == 0, output
   assert not has_ref(device, "refs/remotes/origin/old")
   assert has_ref(device, "refs/remotes/alias/tags/private")
+
+
+def _metadata(repo):
+  return {p.relative_to(repo): (p.stat().st_mtime_ns, p.stat().st_size) for p in (repo / ".git").rglob("*")}
+
+
+@pytest.mark.parametrize("shallow", [False, True])
+def test_remote_probe_preserves_pending_overlay_and_refreshes_pinned_counts(tmp_path, monkeypatch, shallow):
+  from openpilot.selfdrive.carrot.server.services import git_status
+  from openpilot.common import git_probe
+
+  seed, remote, device = checkout(tmp_path)
+  if not shallow:
+    git(device, "fetch", "--unshallow")
+  monkeypatch.setattr(git_status, "REPO_DIR", str(device))
+  monkeypatch.setattr(git_probe, "_last", None)
+  (device / ".overlay_init").touch()
+  before = _metadata(device)
+  for count in (1, 1, 2):
+    if count == 2:
+      (seed / "version.txt").write_text("third\n")
+      git(seed, "commit", "-qam", "third")
+      git(seed, "push", str(remote), "carrot-wip")
+    status = asyncio.run(git_status._read_status())
+    assert status["state"] == "ok", status
+    assert (status["ahead"], status["behind"]) == (0, count)
+    assert status["target_head"] == git(seed, "rev-parse", "HEAD")
+    assert _metadata(device) == before
+  remote.rename(tmp_path / "offline.git")
+  status = asyncio.run(git_status._read_status())
+  assert status["state"] == "fetch_error" and not status["target_head"] and not status["available"]
+  assert _metadata(device) == before
+
+
+def test_cluster_probe_does_not_write_git_or_mask_deleted_branch(tmp_path, monkeypatch):
+  from openpilot.common import git_probe
+  monkeypatch.syspath_prepend(str(Path(__file__).parents[2] / "cluster"))
+  from cluster_git_status import GitBranchStatusProvider
+
+  _, remote, device = checkout(tmp_path)
+  monkeypatch.setattr(git_probe, "_last", None)
+  provider = GitBranchStatusProvider(device)
+  (device / ".overlay_init").touch()
+  before = _metadata(device)
+  assert provider._read_status().detail == "git pull 가능 +1"
+  assert _metadata(device) == before
+  git(remote, "update-ref", "-d", "refs/heads/carrot-wip")
+  assert provider._read_status().state == "missing"
+  assert _metadata(device) == before

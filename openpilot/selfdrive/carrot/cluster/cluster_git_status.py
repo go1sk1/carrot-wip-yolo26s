@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import threading
@@ -7,6 +8,8 @@ import time
 from pathlib import Path
 
 from cluster_models import GitBranchStatus
+
+from openpilot.common.git_probe import MissingBranch, ProbeError, compare_remote
 
 
 GIT_STATUS_REFRESH_SECONDS = 60.0
@@ -114,15 +117,19 @@ class GitBranchStatusProvider:
         if remote_name is None or remote_branch is None:
             return GitBranchStatus(branch, "missing", "원격 설정 없음")
 
-        remote_exists = self._remote_branch_exists(remote_name, remote_branch)
-        if remote_exists is False:
-            return GitBranchStatus(branch, "missing", "원격에서 삭제됨")
-        if remote_exists is None:
-            return GitBranchStatus(branch, "unknown", "원격 확인 실패")
+        # Already on the low-priority worker thread. Keep the render thread free.
+        async def run_git(args, timeout=1.0):  # noqa: ASYNC109  Delay limit for the background Git process.
+            result = self._git(*args, timeout_s=timeout)
+            return result.returncode, result.stdout.strip()
 
-        behind_count = self._behind_count(remote_name, remote_branch)
-        if behind_count is None:
-            return GitBranchStatus(branch, "unknown", "pull 확인 실패")
+        head = self._git("rev-parse", "HEAD", timeout_s=1.0)
+        try:
+            _, _, behind_count = asyncio.run(compare_remote(run_git, head.stdout.strip(), remote_name, remote_branch,
+                                                           self.command_timeout_s))
+        except MissingBranch:
+            return GitBranchStatus(branch, "missing", "원격에서 삭제됨")
+        except (OSError, ProbeError):
+            return GitBranchStatus(branch, "unknown", "원격 확인 실패")
         if behind_count > 0:
             return GitBranchStatus(branch, "pull", f"git pull 가능 +{behind_count}")
         return GitBranchStatus(branch, "ok")
@@ -158,42 +165,6 @@ class GitBranchStatusProvider:
         if remotes_result.returncode != 0:
             return []
         return [line.strip() for line in remotes_result.stdout.splitlines() if line.strip()]
-
-    def _remote_branch_exists(self, remote_name: str, remote_branch: str) -> bool | None:
-        result = self._git(
-            "ls-remote",
-            "--exit-code",
-            "--heads",
-            remote_name,
-            remote_branch,
-            timeout_s=self.command_timeout_s,
-        )
-        if result.returncode == 0:
-            return True
-        if result.returncode == 2:
-            return False
-        return None
-
-    def _behind_count(self, remote_name: str, remote_branch: str) -> int | None:
-        tracking_ref = f"refs/remotes/{remote_name}/{remote_branch}"
-        fetch_result = self._git(
-            "fetch",
-            "--quiet",
-            "--prune",
-            remote_name,
-            f"+refs/heads/{remote_branch}:{tracking_ref}",
-            timeout_s=self.command_timeout_s,
-        )
-        if fetch_result.returncode != 0:
-            return None
-
-        result = self._git("rev-list", "--count", f"HEAD..{tracking_ref}", timeout_s=1.0)
-        if result.returncode != 0:
-            return None
-        try:
-            return max(0, int(result.stdout.strip()))
-        except ValueError:
-            return None
 
     def _git(self, *args: str, timeout_s: float) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
