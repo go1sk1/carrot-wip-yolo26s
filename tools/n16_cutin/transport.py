@@ -16,7 +16,7 @@ import struct
 import time
 
 from . import usb_session  # noqa: TID251  Standalone Jetson package.
-from .wire import BINARY_V1, decode_snapshot, supported, SCHEMA, MAX_RESULT, MAX_SNAPSHOT, atomic, dumps, mac, paired, read_key, verify
+from .wire import BINARY_V1, decode_snapshot, supported, SCHEMA, MAX_RESULT, MAX_SNAPSHOT, atomic, dumps, mac, paired, read_key, valid_center, verify
 from .feedback import Feedback
 from .snapshot import camera_size
 
@@ -247,6 +247,9 @@ class Receiver:
         and packet.get('road_stream') is True and link.get('session') == self.session and link.get('now_ns') == now_ns
         and link.get('received') == arrival and type(rtt) in (int, float) and 0 <= rtt < IO_TIMEOUT * 1000):
       video.update(source_age=(now_ns - capture)*1e-9 + rtt*.001, driving_model=link['model'])
+      crop = packet.get('center_v1')
+      if valid_center(crop, frame):
+        video['center_v1'] = {'frame': index, 'capture_ns': capture, 'jpeg': crop['jpeg']}
     separate = 'road_preview' in cameras
     road = cameras.get('road_preview') if separate else cameras.get('road')
     active = packet.get('road_view') is True
@@ -429,6 +432,8 @@ class Receiver:
     follow = (not want_snapshot and late is not None and result is not None and not setting
               and self.road_stream and not self.failures and started < min(self.view_until, self.camera_due - .006)
               and result.get('frame') == late['frame'] and result.get('source_ns') == late['capture_ns'])
+    if want_snapshot and self.session and request['wide_640'] and not self.failures and not setting:
+      extras = dict(extras, center_v1=True)
     if follow:
       self.late_road = None
       body = dumps(dict(extras, late_road_v1=True))
@@ -441,6 +446,8 @@ class Receiver:
         body = dumps(extras)
     else:
       body = dumps(extras)
+    if len(body) > MAX_RESULT and 'center_v1' in extras:
+      body = dumps(dict(request, approach=approach) if approach else request)
     if len(body) > MAX_RESULT and 'timing_v1' in request:
       request.pop('timing_v1')
       request.pop('wait_v1', None)

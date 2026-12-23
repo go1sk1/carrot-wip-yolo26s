@@ -242,6 +242,42 @@ test('fresh stopped matches survive the overlay clock, then disappear without a 
   assert.equal(await page.locator('#overlayAge').getAttribute('data-held'),'');
 });
 
+test('a late prior exposure can corroborate only a unique current native-window texture match',options,async t=>{
+  const page=await viewer(t);
+  const wide=async()=>(await boxes(page))[0];
+  await page.evaluate(async()=>{
+    await showImage(180,{marks:{reviewed:178},box:{source_frame:178,age_ms:100,native_center:true}});
+    await observeImage(179,[{...actual(90),exact_only:true,cutin_state:'confirmed'}]);
+  });
+  assert.deepEqual(await wide(),[[88,16]]);
+  const tags=(await page.evaluate(()=>visibleTags()))[0];
+  assert.ok(tags.some(s=>s.includes('추적')));
+  assert.ok(!tags.some(s=>s.includes('끼어들기')||s.includes('%')));
+  await page.clock.runFor(196);
+  assert.deepEqual(await wide(),[]);
+  await page.evaluate(async()=>{
+    await showImage(182,{marks:{reviewed:180},box:{source_frame:180,age_ms:100,paired_match:true}});
+    await observeImage(181,[{...actual(90),exact_only:true}]);
+  });
+  assert.deepEqual(await wide(),[[88,16]]);
+  for(const [i,kind] of ['empty','estimated','weak','ambiguous','unrelated','other','expired'].entries()){
+    await page.evaluate(async({id,kind})=>{
+      const row={...actual(kind==='unrelated'?210:89),exact_only:true,estimated:kind==='estimated',confidence:kind==='weak'?.22:.8};
+      const delta=kind==='expired'?4:2;
+      await showImage(id,{marks:{reviewed:id-delta},box:{source_frame:id-delta,age_ms:50*delta,native_center:kind!=='other'}});
+      await observeImage(id-1,kind==='empty'?[]:kind==='ambiguous'?[row,{...row,box:[91,80,173,160]}]:[row]);
+    },{id:185+i*5,kind});
+    await page.clock.runFor(40);
+    assert.deepEqual(await wide(),[],kind);
+  }
+  await page.evaluate(async()=>{
+    await showImage(222,{marks:{reviewed:220},box:{source_frame:220,age_ms:100,native_center:true}});
+    await observeImage(221,[{...actual(91),exact_only:true}]);
+    await observeImage(222,[]);
+  });
+  assert.deepEqual(await wide(),[]);
+});
+
 test('late CPU and lower-score wide results belong only to the original exposure',options,async t=>{
   const page=await viewer(t);
   await page.evaluate(async()=>{

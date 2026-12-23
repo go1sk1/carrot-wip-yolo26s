@@ -163,6 +163,7 @@ class VisualTrack:
   vy: float = 0.
   confident_at: int = 0
   large_until: int = 0
+  rechecked_at: int = 0
 
   def mark_label(self, row, stamp):
     # Label only. The raw class and confidence of this exposure never change.
@@ -225,6 +226,79 @@ class DisplayTracker:
   def clear(self):
     self.stream = self.previous = None
     self.live = []
+    self.history = {}
+
+  def interrupt(self):
+    # An unmeasured interval may preserve an ID, never velocity, alert,
+    # secondary acceptance, or the right to draw another predicted box.
+    self.live = []
+
+  def _resume(self, frame, stamp, boxes, assigned, prior):
+    # One bounded list of real, accepted camera measurements per vehicle.
+    # Predictions and lower-scoring proposals never enter or renew a list.
+    # An expired motion track can still have a valid real-image history.
+    # It must not block reacquisition after the last drawable estimate.
+    active = {track.uid for track in prior}
+    candidates = {}
+    for uid, points in list(self.history.items()):
+      last, at, old = points[-1]
+      if not 0 < frame - last <= 8 or not 0 < stamp - at <= 410_000_000:
+        del self.history[uid]
+        continue
+      if uid in active or not inside(old):
+        continue
+      nearby = [j for j, b in enumerate(boxes) if old.overlap(b) >= .20]
+      if not nearby:
+        continue
+      # Drop an ambiguous resumption. A visible neighbour cannot inherit it
+      # on a later frame after one of the two boxes disappears.
+      if len(nearby) != 1 or nearby[0] in assigned:
+        del self.history[uid]
+        continue
+      j = nearby[0]
+      b = boxes[j]
+      # A single missed exposure must not erase an unambiguous outline
+      # merely because this frame's real detection was below .35. The
+      # lower scoring proposals never reach this loop.
+      family = old.cls == b.cls or {old.cls, b.cls} == {5, 7}
+      overlap = old.overlap(b)
+      strong = any(p.score >= .45 for _, _, p in points[-4:]) or b.score >= .45
+      short = (family and overlap >= .80 and strong
+               and ((frame - last <= 2 and stamp - at <= 110_000_000)
+                    or (frame - last <= 4 and stamp - at <= 210_000_000 and len(points) >= 4
+                        and sum(1 for _, _, p in points[-4:] if p.overlap(old) >= .75) >= 3)))
+      # A network gap can overlap a three-image model restart. Preserve
+      # the number only on a stable trajectory and a new confident return.
+      # This never extends the lifetime of a drawn box or a driving track.
+      delayed = frame - last > 6 or stamp - at > 310_000_000
+      if (not inside(b) or (old.cls == 3) != (b.cls == 3) or not b.valid(virtual_wide=True)
+          or (delayed and (not family or b.score < .60 or len(points) < 8 or overlap < .70
+                           or sum(1 for _, t, p in points[-6:] if at-t <= 360_000_000 and p.overlap(old) >= .65) < 4))
+          or (not short and (len(points) < 3 or b.score < .35))
+          or overlap < (.65 if old.cls == b.cls else .70 if family else .72)
+          or not .78 <= (b.y2 - b.y1) / (old.y2 - old.y1) <= 1.28
+          or not .78 <= (b.x2 - b.x1) / (old.x2 - old.x1) <= 1.28):
+        del self.history[uid]
+        continue
+      candidates.setdefault(j, []).append(uid)
+    for ids in candidates.values():
+      if len(ids) > 1:
+        for uid in ids:
+          del self.history[uid]
+    return {j: ids[0] for j, ids in candidates.items() if len(ids) == 1}
+
+  def _record(self, rows, boxes, frame, stamp):
+    # Keep the trail local. The recorder needs only its length and origin.
+    for row, box in zip(rows, boxes, strict=True):
+      uid = row['visual_id']
+      points = self.history.get(uid, ())
+      points = tuple(p for p in points[-21:] if stamp - p[1] <= 1_100_000_000) + ((frame, stamp, box),)
+      self.history[uid] = points
+      row['image_hits'] = len(points)
+      row['first_frame'] = points[0][0]
+    if len(self.history) > MAX_TRACKS:
+      newest = sorted(self.history, key=lambda uid: self.history[uid][-1][1], reverse=True)
+      self.history = {uid: self.history[uid] for uid in newest[:MAX_TRACKS]}
 
   @staticmethod
   def secondary(track, prediction, proposals, neighbours, occupied, frame, stamp):
@@ -249,6 +323,33 @@ class DisplayTracker:
         chosen = b
     return chosen
 
+  @staticmethod
+  def _truck_fragments(rows, boxes, prior, stamp):
+    # A close truck can return one full outline and two partial proposals
+    # (cab and bed). Require a current full measurement firmly anchored to
+    # a single preceding truck. Never combine adjacent tracks or contacts.
+    if len(rows) < 3 or not prior:
+      return set()
+    drop = set()
+    for i, parent in enumerate(boxes):
+      if parent.cls != 7 or parent.score < .55 or parent.x2-parent.x1 < .18 or i in drop:
+        continue
+      near = [t for t in prior if t.box.overlap(parent) >= .22]
+      if (len(near) != 1 or near[0].hits < 3 or stamp-near[0].stamp > 110_000_000
+          or near[0].box.cls != 7 or near[0].box.overlap(parent) < .82):
+        continue
+      parts = [j for j, b in enumerate(boxes) if j != i and b.overlap(parent) >= .22]
+      if len(parts) != 2 or any(rows[j].get('track_id') or rows[j].get('cutin_state') for j in parts):
+        continue
+      left, right = sorted((boxes[j] for j in parts), key=lambda b: b.mid)
+      if (not all(b.cls == parent.cls and b.score <= parent.score-.10 and .36 <= b.overlap(parent) <= .86
+                  and parent.x1-.003 <= b.x1 < b.x2 <= parent.x2+.003 and parent.y1-.003 <= b.y1 < b.y2 <= parent.y2+.003
+                  for b in (left, right)) or left.overlap(right) < .22
+          or abs(left.x1-parent.x1) > .006 or abs(right.x2-parent.x2) > .006):
+        continue
+      drop.update(parts)
+    return drop
+
   def update(self, result, stream, *, turning=False, sparse=False):
     rows = measured(result)
     frame, stamp = result['frame'], result.get('source_ns')
@@ -265,10 +366,14 @@ class DisplayTracker:
       # matching that next observation without extending any estimate.
       stride = sparse and frame - last == MAX_MATCH_FRAMES and stamp - previous <= MAX_MATCH_NS
       if not stride and (frame - last > MAX_PREDICT_FRAMES or stamp - previous > MAX_PREDICT_NS):
-        self.clear()
+        self.interrupt()
     self.stream, self.previous = stream, (frame, stamp)
     boxes = [Box(*d['box'], d['confidence'], d['kind']) for d in rows]
     prior = [t for t in self.live if frame - t.frame <= MAX_MATCH_FRAMES and stamp - t.stamp <= MAX_MATCH_NS]
+    fragments = self._truck_fragments(rows, boxes, prior, stamp)
+    if fragments:
+      rows = [r for j, r in enumerate(rows) if j not in fragments]
+      boxes = [b for j, b in enumerate(boxes) if j not in fragments]
     predicted = [t.position(stamp) for t in prior]
     matches = {}
     for i, a in enumerate(predicted):
@@ -295,11 +400,16 @@ class DisplayTracker:
       rows[j]['visual_id'] = track.uid
       track.mark_label(rows[j], stamp)
 
+    resumes = self._resume(frame, stamp, boxes, seen, prior)
     for j, box in enumerate(boxes):
       if j not in seen:
-        rows[j]['visual_id'] = self.next_id
-        active.append(VisualTrack(self.next_id, box, frame, stamp))
-        self.next_id += 1
+        uid = resumes.get(j)
+        if uid is None:
+          uid = self.next_id
+          self.next_id += 1
+        rows[j]['visual_id'] = uid
+        active.append(VisualTrack(uid, box, frame, stamp))
+    self._record(rows, boxes, frame, stamp)
     proposals = getattr(result.get('detections'), 'secondary', ())
     for i, (track, b) in enumerate(zip(prior, predicted, strict=True)):
       if i in used or len(active) >= MAX_TRACKS:
@@ -321,6 +431,97 @@ class DisplayTracker:
     self.live = active
     return rows
 
+  def handoff(self, row, frame):
+    """Transfer up to four real observations. No velocity or labels."""
+    item = {k: row[k] for k in ('visual_id', 'kind', 'box', 'confidence')}
+    points = self.history.get(item['visual_id'], ())
+    if len(points) > 1 and points[-1][0] == frame:
+      item['trail'] = [[f, ns, b.x1, b.y1, b.x2, b.y2, b.score, b.cls] for f, ns, b in points[-4:-1]]
+    return item
+
+  @staticmethod
+  def _trail(values, frame, stamp):
+    if not isinstance(values, list) or not 0 < len(values) <= 3:
+      return ()
+    history = []
+    for point in reversed(values):
+      if not isinstance(point, list) or len(point) != 8 or any(type(x) not in (int, float) for x in point):
+        return ()
+      f, ns, *coords = point
+      b = Box(*coords)
+      if (type(f) is not int or type(ns) is not int or type(b.cls) is not int or not b.valid(virtual_wide=True)
+          or not 0 < f < frame or not 0 < ns < stamp or frame-f > 8 or stamp-ns > 410_000_000):
+        return ()
+      history.append((f, ns, b))
+      frame, stamp = f, ns
+    return tuple(reversed(history))
+
+  def seed(self, view, stream):
+    """Let the viewer's CPU worker continue this sensor's most recent measured IDs only."""
+    frame, stamp = view.get('frame'), view.get('source_ns', view.get('capture_ns'))
+    rows = view.get('display') or []
+    if (not stream or type(frame) is not int or type(stamp) is not int or min(frame, stamp) <= 0
+        or not 0 < len(rows) <= MAX_TRACKS or (self.stream == stream and self.previous
+        and (frame <= self.previous[0] or stamp <= self.previous[1]))):
+      return
+    anchors = {}
+    for d in rows:
+      key = d.get('visual_id')
+      if type(key) is not int or key <= 0 or d.get('estimated') or d.get('secondary') or d.get('road_match') or d.get('image_match'):
+        continue
+      box = Box(*d['box'], d['confidence'], d['kind'])
+      # A measured large vehicle entering the edge may match the next
+      # measurement. An edge cannot seed a prediction or secondary proposal.
+      edge = not inside(box) and (box.score < .70 or (box.x2-box.x1)*(box.y2-box.y1) < .025)
+      if not box.valid(virtual_wide=True) or edge or key in anchors:
+        continue
+      anchors[key] = box, self._trail(d.get('trail'), frame, stamp)
+    self.clear()
+    self.stream, self.previous = stream, (frame, stamp)
+    # Earlier photos inform identity only. Start motion at one hit, even
+    # when several genuine older observations were supplied.
+    for key, (box, trail) in anchors.items():
+      self.next_id = max(self.next_id, key+1)
+      self.history[key] = trail + ((frame, stamp, box),)
+      self.live.append(VisualTrack(key, box, frame, stamp))
+
+  def missing(self, road, stream):
+    """Find recent road detections worth another look. No extrapolated image is an anchor."""
+    if self.stream != stream or not self.history or len(road['detections']) > MAX_TRACKS:
+      return []
+    frame, stamp = road['frame'], road['capture_ns']
+    occupied = [Box(*d['box'], d['confidence'], d['kind']) for d in road['detections']]
+    anchors = []
+    for points in self.history.values():
+      last, at, b = points[-1]
+      if (len(points) >= 2 and 0 < frame - last <= 3 and 0 < stamp - at <= MAX_PREDICT_NS and inside(b)
+          and max(p[2].score for p in points[-4:]) >= .40 and not any(b.overlap(q) >= .20 for q in occupied)):
+        anchors.append(b)
+    return anchors
+
+  @staticmethod
+  def recover_boxes(anchors, detections, boxes):
+    # Accept a new YOLO result only when the old outline and the new
+    # one agree uniquely. A missed image, history or estimate cannot
+    # produce a box, a lane measurement or a crossing alert.
+    occupied = [Box(*d['box'], d['confidence'], d['kind']) for d in detections]
+    found = []
+    for b in sorted(boxes, key=lambda box: -box.score):
+      if (len(occupied) >= MAX_TRACKS or not b.valid() or b.bottom_clipped or not inside(b)
+          or any(b.overlap(q) >= .20 for q in occupied)):
+        continue
+      nearby = [old for old in anchors if old.overlap(b) >= .20]
+      if len(nearby) != 1:
+        continue
+      old = nearby[0]
+      if (old.cls == 3) != (b.cls == 3) or old.overlap(b) < (.55 if old.cls == b.cls else .72):
+        continue
+      if any(q is not b and q.overlap(old) >= .35 and q.overlap(b) < .75 for q in boxes):
+        continue
+      found.append(b)
+      occupied.append(b)
+    return found
+
   def road_view(self, road, stream, *, turning=False):
     """One update per actual road inference, including an empty result."""
     source = dict(road, source_ns=road['capture_ns'])
@@ -335,6 +536,10 @@ class DisplayTracker:
         q = project(Box(*d['box'], d['confidence'], d['kind']))
         if q is not None:
           d['wide_outline'] = [q.x1, q.y1, q.x2, q.y2]
+    recovered = {d['visual_id'] for d in rows if d.get('road_recheck') and d.get('visual_id')}
+    for t in self.live:
+      if t.uid in recovered:
+        t.rechecked_at = road['capture_ns']
     # The independent video feed can advance between detector runs. Hand
     # the viewer only real anchors. A repaint must never add a hit or renew one.
     anchors = []
@@ -395,6 +600,43 @@ def mark_paired_notices(result):
       wide['tracks'] = [dict(t, state=stages[tuple(t['box'])]) if tuple(t['box']) in stages else t for t in wide['tracks']]
 
 
+def include_center(rows, center):
+  """Resolve the two YOLO scales of this wide exposure in full-sensor coordinates."""
+  if not center:
+    return rows
+  # Reuse a strong, complete outline. Never hide a contact or transfer its
+  # alert to one of two vehicles which the lower resolution joined together.
+  kept = [(Box(*r['box'], r['confidence'], r['kind']), r) for r in rows]
+  for d in sorted(center, key=lambda r: -r['confidence']):
+    b = Box(*d['box'], d['confidence'], d['kind'])
+    overlaps = []
+    for i, (other, _) in enumerate(kept):
+      common = max(0., min(b.x2, other.x2) - max(b.x1, other.x1)) * max(0., min(b.y2, other.y2) - max(b.y1, other.y1))
+      small = min((b.x2 - b.x1) * (b.y2 - b.y1), (other.x2 - other.x1) * (other.y2 - other.y1))
+      if common > 0 and (common >= .58 * small or b.overlap(other) >= .32):
+        overlaps.append(i)
+    if overlaps:
+      if len(overlaps) != 1:
+        continue
+      i = overlaps[0]
+      other, row = kept[i]
+      overlap = b.overlap(other)
+      if row.get('native_center') or (b.cls == 3) != (other.cls == 3):
+        continue
+      if overlap >= .65:
+        # The regular outline and the native crop both detected this
+        # vehicle. Keep the higher confidence when the outlines agree.
+        row['native_confirmed'] = True
+      if (row.get('cutin_state') or b.score < max(.55, other.score + .10)
+          or (overlap < .5 and other.score >= .50 and not nested_car(d, d['box'], row))):
+        continue
+      kept.pop(i)
+    elif len(kept) >= MAX_TRACKS:
+      continue
+    kept.append((b, dict(d, native_center=True, track_id=0, cutin_state=None)))
+  return [row for _, row in kept]
+
+
 def measured(current):
   """Resolve competing class scores for the viewer only, using this frame's tracks."""
   # Tracker.sample stores the original normalized detection rounded to five places.
@@ -418,7 +660,10 @@ def measured(current):
         break
     else:
       kept.append((box, dict(d, track_id=track_id, cutin_state=alert)))
-  return [row for _, row in kept]
+  rows = include_center([row for _, row in kept], current.get('center_detections'))
+  for d in current.get('recheck_detections', ()):
+    rows.append(dict(d, road_recheck=True, track_id=0, cutin_state=None))
+  return rows
 
 
 @dataclass
@@ -437,6 +682,8 @@ class PicturePatch:
   checks: int = 0
   missed: bool = False
   large_vehicle: bool = False
+  native: bool = False
+  paired: bool = False
 
   def settled(self):
     b = self.box
@@ -502,12 +749,20 @@ class PictureTracker:
         or result.get('native_only') or result.get('late_preview')):
       return
     rows = result['display'] if 'display' in result else measured(result)
-    if not rows or len(rows) > MAX_TRACKS:
+    if len(rows) > MAX_TRACKS:
       return
     boxes = [Box(*d['box'], d['confidence'], d['kind']) for d in rows
              if not d.get('estimated') and not d.get('secondary') and not d.get('detail') and d.get('kind') in (2, 3, 5, 7)]
-    if not boxes:
+    # The wide preview has much less central detail. Its empty pass
+    # does not invalidate an unprocessed native window. Only the current
+    # picture match can display one of these short-lived patches.
+    if size == (640, 400) and result.get('center_skipped') and not result.get('center_detections'):
+      self.templates = [p for p in previous if p.native and p.repeated and p.checks and 0 < index-p.frame <= 2
+                        and 0 < stamp-p.stamp <= 110_000_000 and all(p.box.overlap(b) < .12 for b in boxes)]
+    if not boxes or len(self.templates) >= 12:
       return
+    native = {tuple(d['box']): d.get('image_hits', 0) for d in rows if d.get('native_center') or d.get('native_confirmed')}
+    paired = {tuple(d['box']) for d in rows if d.get('road_match') and not d.get('secondary')}
     large = {tuple(d['box']) for d in rows if d.get('large_vehicle')}
     image, self.scene = self.grey(photo, size)
     h, w = image.shape
@@ -525,14 +780,20 @@ class PictureTracker:
       crop = image[y:b, x:r].copy()
       if crop.std() >= 7:
         pair = len(prior) == 1 and prior[0].verified_predecessor(box, index, stamp)
-        grouped = (box.x1, box.y1, box.x2, box.y2) in large
-        self.templates.append(PicturePatch(box, x, y, crop, *photo[:4], repeated=bool(prior), verified_pair=pair, large_vehicle=grouped))
+        outline = box.x1, box.y1, box.x2, box.y2
+        # A CPU exposure directly before GPU recovery also counts as a
+        # second real detection, even when the two processes have new IDs.
+        consecutive = (len(prior) == 1 and prior[0].frame+1 == index and 0 < stamp-prior[0].stamp < 80_000_000
+                       and prior[0].box.cls == box.cls and prior[0].box.overlap(box) >= .75 and box.score >= .60)
+        recent = outline in native and (native[outline] >= 2 or consecutive)
+        self.templates.append(PicturePatch(box, x, y, crop, *photo[:4], repeated=bool(prior) or recent, verified_pair=pair,
+                                           large_vehicle=outline in large, native=recent, paired=outline in paired))
       if len(self.templates) == 12:
         return
     # At a stop a detector can miss just one car in a queue. Require two
     # real observations and fresh visual evidence. Never renew its clock.
     for p in previous:
-      if (photo[3] and p.settled() and not p.missed and len(self.templates) < 12
+      if (photo[3] and p.settled() and not p.missed and not p.native and len(self.templates) < 12
           and all(p.box.overlap(b) < .12 for b in boxes)):
         p.missed = True
         self.templates.append(p)
@@ -615,7 +876,9 @@ class PictureTracker:
       matched.append(found)
       rows.append({'kind': found.cls, 'box': [found.x1, found.y1, found.x2, found.y2],
                    'source_frame': p.frame, 'age_ms': round(age, 2), 'limit_ms': limit,
-                   'confirmed_stop': p.settled() and not p.missed, **({'large_vehicle': True} if p.large_vehicle else {})})
+                   'confirmed_stop': p.settled() and not p.missed, **({'large_vehicle': True} if p.large_vehicle else {}),
+                   **({'paired_match': True} if p.paired and p.repeated else {}),
+                   **({'native_center': True, 'verified_car': p.repeated and p.box.cls == 2 and p.box.score >= .65} if p.native else {})})
     self.templates = keep
     if image is not None:
       return {'frame': frame, 'capture_ns': stamp, 'reviewed': self.measured_frame, 'boxes': rows}
@@ -638,8 +901,8 @@ class PictureTracker:
           # A CPU pass can arrive just after the next road JPEG. Check its
           # newly measured patches against the actual JPEG, once, using the
           # original capture and receipt times. Never count a held patch twice.
-          if (at == received and result.get('cpu') is True and size == (384, 240)
-              and self.measured_frame == frame - 1 and 0 < stamp - result['capture_ns'] < 100_000_000):
+          if (at == received and result.get('cpu') is True and (size == (384, 240) or result.get('native_center'))
+              and self.measured_frame == frame - 1 and 0 < stamp - (result.get('source_ns') or result.get('capture_ns', 0)) < 100_000_000):
             self.templates = [p for p in self.templates if p.frame == self.measured_frame]
             self.output = self.verify(size)
         # The HTTP and WebSocket readers share one RoadFeed. Give both
@@ -831,6 +1094,15 @@ def nested_car(road, outline, wide):
           and abs(v-b) <= .20*(b-t) and t-y >= .4*(b-t))
 
 
+def same_notice(road, outline, wide):
+  """A measured wide outline can show an existing alert only after the two current images agree."""
+  if (road.get('cutin_state') not in ('approach', 'entering', 'confirmed') or road.get('secondary')
+      or wide.get('cutin_state') or wide.get('secondary') or wide.get('estimated') or not (wide.get('native_center') or wide.get('native_confirmed'))
+      or not (wide['kind'] == road['kind'] or {wide['kind'], road['kind']} == {5, 7})):
+    return False
+  return Box(*outline, road['confidence'], road['kind']).overlap(Box(*wide['box'], wide['confidence'], wide['kind'])) >= .55
+
+
 def matched_wide_boxes(current, wide_jpeg, road_jpeg):
   """Verify measured road-only detections on both current JPEGs. No previous positions."""
   import cv2
@@ -849,7 +1121,8 @@ def matched_wide_boxes(current, wide_jpeg, road_jpeg):
     if not clear_outline(box, extra):
       continue
     rivals = [row for row in measured_rows if not clear_outline(box, (row,))]
-    if rivals and (len(rivals) > 1 or not nested_car(d, box, rivals[0])):
+    notice = len(rivals) == 1 and same_notice(d, box, rivals[0])
+    if rivals and not notice and (len(rivals) > 1 or not nested_car(d, box, rivals[0])):
       continue
     x, y, r, b = [round(i*n) for i, n in zip(box, (640, 400, 640, 400), strict=True)]
     l, t, u, v = [round(i*n) for i, n in zip(source, (384, 240, 384, 240), strict=True)]
@@ -868,7 +1141,7 @@ def matched_wide_boxes(current, wide_jpeg, road_jpeg):
     dx, dy = min(6, round(w*.23)), min(6, round(h*.23))
     crop = wide[y-dy:b+dy, x-dx:r+dx]
     _, score, _, (i, j) = cv2.minMaxLoc(cv2.matchTemplate(crop, patch, cv2.TM_CCOEFF_NORMED))
-    if score < (.80 if rivals else .72):
+    if score < (.80 if rivals and not notice else .72):
       continue
     actual = crop[j:j+h, i:i+w]
     a, c = max(1, h//6), max(1, w//6)
@@ -889,6 +1162,10 @@ def matched_wide_boxes(current, wide_jpeg, road_jpeg):
     aligned = [z + step for z, step in zip(box, ((i-dx)/640, (j-dy)/400)*2, strict=True)]
     other = [row for row in measured_rows if row not in rivals]
     if not clear_outline(aligned, other + extra):
+      continue
+    if notice:
+      if same_notice(d, aligned, rivals[0]):
+        extra.append(dict(rivals[0], cutin_state=d['cutin_state']))
       continue
     if rivals and not nested_car(d, aligned, rivals[0]):
       continue

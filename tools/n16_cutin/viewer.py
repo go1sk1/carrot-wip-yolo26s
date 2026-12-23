@@ -25,7 +25,7 @@ from .display_tracks import (
   recent_road_boxes, road_estimates,
 )
 from .viewer_bridge import Bridge, connection_diagnostic, radar_status, settings_editable
-from .wire import CD210, HOLD_REASONS, MODEL_NAMES, atomic, dumps, supported
+from .wire import CD210, HOLD_REASONS, MODEL_NAMES, atomic, dumps, supported, valid_center
 
 RUNTIME = Path('/run/n16-cutin')
 NOTICE_MODEL = read_notice_model()
@@ -784,6 +784,12 @@ def with_cpu(observer, link):
 WIDE_HOLDS = frozenset({'n16_gap', 'n16_recovery', 'lane_unavailable', 'n16_timing', 'unaligned', 'camera_stale', 'decode_late'})
 
 
+def detect_center_cpu(model, jpeg):
+  from .pipeline import CENTER_SIZE, decode_jpeg
+  from .detector import center_detections
+  return center_detections(model, decode_jpeg(jpeg, CENTER_SIZE))
+
+
 def detect_wide_cpu(model, jpeg):
   from .pipeline import decode_jpeg
   from .tracking import Box
@@ -837,8 +843,10 @@ class RoadFallback:
     'livePose_stale', 'cameraOdometry_stale', 'selfdriveState_stale', 'selfdriveState_invalid', 'carState_stale', 'carState_invalid',
   }
 
-  def __init__(self, detect, check, *, wide=False):
+  def __init__(self, detect, check, *, wide=False, center=None, recheck=None):
     self.detect, self.check, self.wide = detect, check, wide
+    self.center = center
+    self.recheck = recheck
     self.tracker = DisplayTracker()
     self.identity = None
     self.last_ns = self.last_frame = self.frames = 0
@@ -846,7 +854,7 @@ class RoadFallback:
 
   def process(self, video, observer, link):
     session = video.get('session')
-    identity = session, link.get('driving_model')
+    identity = session, link.get('driving_model'), observer.get('started_at')
     linked = cpu_link(link, session)
     if not linked or self.identity != identity:
       self.tracker.clear()
@@ -879,6 +887,11 @@ class RoadFallback:
     active = None if self.wide else screen_result(observer, session)
     if active and (active['capture_ns'] >= stamp or active['frame'] >= frame):
       return None
+    # On a lane hold the matching road job may still be arriving. Do not
+    # spend the only CPU slot ahead of a previously healthy paired stream.
+    if (active and active.get('matched_slot') and observer.get('state') == 'lane_unavailable'
+        and received > observer['updated'] and start - received < .025):
+      return None
     # This is a single synchronous CPU consumer in a different process. No
     # FIFO, GPU context, duplicate exposure, retries or catch-up bursts.
     self.last_ns, self.last_frame = stamp, frame
@@ -890,23 +903,63 @@ class RoadFallback:
     blob = base64.b64decode(jpeg, validate=True)
     if not 0 < len(blob) <= 20480:
       return None
-    boxes = self.detect(blob)
+    # Share the existing CPU time slot. When the primary GPU pass was
+    # entirely skipped, prefer the real native center if that camera was
+    # tracking vehicles there immediately before this hold.
+    crop = video.get('center_v1') or {}
+    anchor = observer.get('last_center') or {}
+    native = bool(self.wide and self.center and valid_center(crop, image) and isinstance(anchor, dict)
+                  and anchor.get('session') == session and anchor.get('driving_model') == identity[1]
+                  and fresh(anchor, .25) and type(anchor.get('frame')) is int and type(anchor.get('source_ns')) is int
+                  and 0 < frame - anchor['frame'] <= 4 and 0 < stamp - anchor['source_ns'] <= 210_000_000)
+    if native:
+      try:
+        blob = base64.b64decode(crop['jpeg'], validate=True)
+      except ValueError:
+        native = False
+    # If the last few images actually needed the second scale, use it in
+    # the same single CPU slot. Keep full coverage for any edge vehicle.
+    retry = False
+    if (active and self.recheck and not active.get('cpu') and observer.get('road_turning') is False
+        and 0 < frame-active['frame'] <= 3 and 0 < stamp-active['capture_ns'] <= 160_000_000):
+      recent = any(a.get('rechecked_at') and 0 < stamp-a['rechecked_at'] <= 160_000_000 for a in active.get('anchors', ()))
+      missed = {d['visual_id'] for d in active.get('display', ()) if d.get('visual_id') and (d.get('estimated') or d.get('secondary'))}
+      missing = any(a.get('uid') in missed and a.get('hits', 0) >= 3 for a in active.get('anchors', ()))
+      retry = ((recent or missing)
+               and all(.04 < d['box'][0] < d['box'][2] < .96 and .03 < d['box'][1] < d['box'][3] < .91
+                       for d in (*active['detections'], *active.get('display', ()))))
+    prior = active or observer.get('last_road') or {}
+    seed = (not self.wide and not prior.get('cpu') and not prior.get('native_only') and prior.get('session') == session
+            and prior.get('driving_model', identity[1] if active else None) == identity[1] and fresh(prior, .25)
+            and 0 < frame - prior['frame'] <= 4 and 0 < stamp - prior['capture_ns'] <= 210_000_000)
+    boxes = self.center(blob) if native else self.recheck(blob) if retry else self.detect(blob)
     end = time.monotonic()
     if end - start >= .12 or end - received + age >= .200:
       self.due = end + .25
       return None
     self.frames += 1
+    detections = [{'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': b.score} for b in boxes]
     if self.wide:
+      if native:
+        self.tracker.seed(anchor, identity)
+      rows = self.tracker.update({'frame': frame, 'source_ns': stamp, 'detections': detections}, identity,
+                                 turning=observer.get('road_turning') is not False, sparse=True)
+      display = [dict(d, native_center=True) if native else d for d in rows if not d.get('estimated') and not d.get('secondary')]
       return {'frame': frame, 'source_ns': stamp, 'received': received, 'session': session, 'camera': 'wide',
+              'display': display, **({'native_center': True} if native else {}),
               'display_only': True, 'cpu': True, 'observer_start': observer['started_at'],
               'driving_model': link['driving_model'], 'source_age': age, 'count': self.frames,
               'elapsed_ms': round((end-start)*1000, 2),
-              'detections': [{'box': [b.x1, b.y1, b.x2, b.y2], 'kind': b.cls, 'confidence': b.score} for b in boxes]}
-    road = dict(frame=frame, capture_ns=stamp, received=received, session=session, independent=True, cpu=True,
-                driving_model=link['driving_model'], count=self.frames, elapsed_ms=round((end - start) * 1000, 2),
-                detections=[dict(box=[b.x1, b.y1, b.x2, b.y2], kind=b.cls, confidence=b.score) for b in boxes])
+              'detections': detections}
+    road = {'frame': frame, 'capture_ns': stamp, 'received': received, 'session': session, 'independent': True, 'cpu': True,
+            'driving_model': link['driving_model'], 'count': self.frames, 'elapsed_ms': round((end - start) * 1000, 2),
+            'detections': detections}
+    if retry:
+      road['rechecked'] = True
     # Unknown or stale ego motion permits real boxes only.
     turning = observer.get('road_turning') is not False or not fresh(observer, .18)
+    if not turning and seed:
+      self.tracker.seed(prior, identity)
     return self.tracker.road_view(road, identity, turning=turning)
 
 
@@ -1003,15 +1056,15 @@ def run_road_cpu():
   os.nice(4)
   import numpy as np
   from PIL import Image
-  from .detector import RoadCPU
+  from .detector import RoadCPU, road_recheck
   from .observe import resources
   from .pipeline import decode_jpeg
 
   Image.init()
   model = RoadCPU()
   model(np.zeros((240, 384, 3), dtype=np.uint8))
-  worker = RoadFallback(lambda blob: model(decode_jpeg(blob)), resources)
-  wide = RoadFallback(lambda blob: detect_wide_cpu(model, blob), resources, wide=True)
+  worker = RoadFallback(lambda blob: model(decode_jpeg(blob)), resources, recheck=lambda blob: road_recheck(model, decode_jpeg(blob)))
+  wide = RoadFallback(lambda blob: detect_wide_cpu(model, blob), resources, wide=True, center=lambda blob: detect_center_cpu(model, blob))
   detail = LeadDetail()
   heartbeat = 0.
   while True:
@@ -1463,6 +1516,30 @@ def preserved_source():
   return source
 
 
+def add_center_match(detections, hit, frame):
+  if not (hit.get('native_center') and 0 < frame - hit['source_frame'] <= 2 and 0 < hit['age_ms'] <= 110):
+    return
+  # A low-resolution image can merge a car with a structure above it.
+  # Require a strong car anchor and a successful check on this JPEG
+  # at the same ground edge. Retain the raw detection in the observer.
+  overlaps = [d for d in detections if not clear_outline(hit['box'], (d,))]
+  if overlaps:
+    if len(overlaps) != 1 or not hit.get('verified_car'):
+      return
+    old = overlaps[0]
+    if (old.get('estimated') or old.get('cutin_state') or old.get('confidence', 1.) >= .40
+        or old.get('label') not in ('대형차', '트럭', '버스')):
+      return
+    l, t, r, b = hit['box']
+    x, y, u, v = old['box']
+    if not (.8 * (r-l) <= min(r, u)-max(l, x) and abs(v-b) <= .20*(b-t)
+            and .27*(u-x)*(v-y) <= (r-l)*(b-t) <= .60*(u-x)*(v-y) and t-y >= .4*(b-t)):
+      return
+    detections.remove(old)
+  detections.append({'box': hit['box'], 'label': hit['label'], 'estimated': True, 'image_match': True,
+                     'detail': True, 'age_ms': hit['age_ms'], 'exact_only': True, 'track_id': None, 'cutin_state': None})
+
+
 class AdaptedPreview:
   def __init__(self, original):
     self.original = original
@@ -1606,6 +1683,16 @@ class AdaptedPreview:
       for d in display_detections(current)
     ]
     paired = current if state.get('state') == 'observing' and state.get('road_turning') is False else None
+    if (paired and not late and current.get('center_skipped') and size == (640, 400) and link and cpu_link(link, session)
+        and current.get('driving_model') == link.get('driving_model') and current.get('session') == session
+        and current.get('received') == video.get('received') and time.monotonic() - self.last_requested < 1.):
+      # A delayed wide-only overlay must not erase a texture match already
+      # proven on this very JPEG. Never substitute it for an actual pass.
+      check = (self.original.video or {}).get('image_tracks') or {}
+      if (check.get('session') == session and check.get('frame') == frame['frame']
+          and check.get('capture_ns') == frame['capture_ns'] and check.get('camera') == 'wide'):
+        for d in check['boxes']:
+          add_center_match(detections, d, frame['frame'])
     # A skipped road inference is not a negative detection. Independently
     # verify the last paired crop on this wide photo for up to two skips.
     # Any actual road pass, including an empty one, supersedes it.

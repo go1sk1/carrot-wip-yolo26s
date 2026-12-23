@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 import math
 
@@ -330,6 +330,9 @@ class _Track:
   contacts: tuple = ()
   identity_at: float | None = None
   body_history: tuple = ()
+  # Time and image bounds from real YOLO hits only. Lane history, contacts
+  # and warning evidence have separate lifetimes and cannot read this trail.
+  images: tuple = ()
 
   def sample(self, box, measure, now):
     center, half_width, distance, path, width_m = measure
@@ -348,9 +351,13 @@ class _Track:
       history.clear()
       self.contacts = self.body_history = ()
       self.identity_at = None
+      self.images = ()
       self.state, self.entered, self.count = 'unknown', None, 0
+    self.images = tuple(p for p in self.images[-21:] if now - p[0] <= 1.1) + ((now, box),)
     history.append((now, pos, gap, relative, distance))
-    if len(history) >= 2 and box.score >= .45:
+    # A new, unambiguous detection after a pause can refresh the image
+    # identity even while lane/contact accumulation starts again at one.
+    if len(self.images) >= 2 and box.score >= .45:
       self.identity_at = now
     previous = self.state
     entry = None
@@ -423,6 +430,7 @@ class _Track:
       'side': 'left' if self.side < 0 else 'right',
       'kind': CLASSES[box.cls],
       'confidence': round(box.score, 4),
+      'image_hits': len(self.images),
       'box': [round(v, 5) for v in (box.x1, box.y1, box.x2, box.y2)],
       'clipped': clipped,
       'state': self.state,
@@ -470,6 +478,8 @@ class _Identity:
   distance: float
   established: float
   body: tuple
+  images: tuple
+  interrupted: bool = False
 
 
 class Tracker:
@@ -487,22 +497,44 @@ class Tracker:
     if lane is None:
       return
     for tid, tr in self.tracks.items():
-      if tid not in used and tr.identity_at is not None and tr.box.cls != 3 and not tr.box.bottom_clipped:
+      if tid in used or tr.box.cls == 3 or tr.box.bottom_clipped:
+        continue
+      # A new object can miss its second exposure or be sampled on
+      # alternate ticks. Permit one strong second match after a single
+      # miss. The first sample grants no warning history.
+      first = tr.identity_at is None and len(tr.images) == 1 and tr.box.score >= .35
+      if first or tr.identity_at is not None:
         _, pos, _, _, distance = tr.history[-1]
-        self.identities[tid] = _Identity(self.last_frame, tr.last, bool(lane.virtual_width), tr.side, tr.box,
-                                         pos, distance, tr.identity_at, tr.body_history)
+        self.identities[tid] = _Identity(self.last_frame, tr.last, bool(lane.virtual_width), tr.side, tr.box, pos, distance,
+                                         tr.last if first else tr.identity_at, () if first else tr.body_history, tr.images)
 
   def pause(self):
     """Retain only a short visual identity and the separate warning history."""
     self._remember()
     self.tracks = {}
 
+  def interrupt(self):
+    """Keep only the measured silhouette across a short timing or projection hold."""
+    self.pause()
+    self.identities = {k: replace(v, body=(), interrupted=True) for k, v in self.identities.items()}
+
   def _recover(self, frame, stamp, lane, probes, visible, blocked):
     recovered, pending = {}, {}
     for key, prior in self.identities.items():
       old = prior.box
-      if (prior.virtual != bool(lane.virtual_width) or stamp - prior.established > .5
-          or not 0 < frame - prior.frame <= 3 or not 0 < stamp - prior.last <= .155):
+      # Several consecutive busy road slots can outlast motion matching.
+      # Recover only an ID. An interrupted stream or an established image
+      # sequence with recent strong detections is required across this gap.
+      stable = (len(prior.images) >= 6 and prior.last - prior.established <= .155
+                and sum(1 for at, b in prior.images[-6:] if prior.last-at <= .31 and b.overlap(old) >= .70) >= 5)
+      extended = stable or (prior.interrupted and len(prior.images) >= 3)
+      frames, window = (5, .255) if extended else (3, .155)
+      # At an interruption, test the strength of the measured history
+      # at its last exposure. A later strong match must re-establish it.
+      expired = stamp - prior.established > .5
+      if (prior.virtual != bool(lane.virtual_width)
+          or (expired and (not extended or prior.last - prior.established > .5))
+          or not 0 < frame - prior.frame <= frames or not 0 < stamp - prior.last <= window):
         continue
       # A car without a valid lane measurement can still occlude this one.
       seen = [b for b in visible if old.overlap(b) >= .20]
@@ -519,7 +551,21 @@ class Tracker:
           or abs(prior.side*m[0] - prior.pos) > .20 or abs(m[2] - prior.distance) > min(4., .22 * prior.distance)
           or not .004 < box.x1 < box.x2 < .996 or not .004 < old.x1 < old.x2 < .996):
         continue
-      recovered[i] = (key, prior.established, prior.body) if i not in recovered else None
+      if (len(prior.images) == 1 and (frame - prior.frame > 2 or stamp - prior.last > .105
+          or old.overlap(box) < .80 or box.score < .45 or max(old.score, box.score) < .55
+          or (old.cls != box.cls and {old.cls, box.cls} != {5, 7}))):
+        continue
+      if expired and (old.overlap(box) < .80 or box.score < .45):
+        continue
+      body = prior.body
+      if frame - prior.frame > 3 or stamp - prior.last > .155:
+        # Even a valid, lower confidence YOLO measurement can preserve
+        # the number if an established outline agrees almost exactly.
+        exact = stable and old.cls == box.cls and old.overlap(box) >= .82 and frame - prior.frame == 4
+        if not exact and (old.overlap(box) < .70 or box.score < .40):
+          continue
+        body = ()
+      recovered[i] = (key, prior.established, body, prior.images) if i not in recovered else None
     self.identities = pending
     return recovered
 
@@ -576,14 +622,14 @@ class Tracker:
       if tr is None:
         if abs(m[0]) < 0.5 or abs(m[0]) > 2.25:
           continue
-        key, established, body = recovered.get(i) or (self.next_key, None, ())
+        key, established, body, images = recovered.get(i) or (self.next_key, None, (), ())
         if established is None:
           self.next_key += 1
-        tr = _Track(key, -1 if m[0] < 0 else 1, box, stamp, identity_at=established, body_history=body)
+        tr = _Track(key, -1 if m[0] < 0 else 1, box, stamp, identity_at=established, body_history=body, images=images)
       elif switched and (not _compatible_boundary(previous, box, m, tr.side)
                          or (lane.virtual_width and any(c.distance > VIRTUAL_MAX for c in tr.contacts))):
         # Physical identity is continuous. Crossing evidence is not comparable.
-        tr = _Track(tr.key, tr.side, box, stamp)
+        tr = _Track(tr.key, tr.side, box, stamp, images=tr.images)
       current[tr.key] = tr
       observation = tr.sample(box, m, stamp)
       observation['basis'] = 'virtual' if lane.virtual_width else 'real'

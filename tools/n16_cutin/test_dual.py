@@ -202,7 +202,7 @@ class OptionTest(unittest.TestCase):
                'openpilot.common.params': NS(Params=lambda: NS(get_bool=lambda _: True))}
     publish = hud.publish_detail
     captures = {}
-    for mode in (b'C', b'D', b'E', b'F'):
+    for mode in (b'C', b'D', b'E', b'F', b'G', b'H'):
       with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
         camera = object.__new__(hud.CameraPublisher)
         camera.path = Path(folder)/'frames.json'
@@ -228,10 +228,21 @@ class OptionTest(unittest.TestCase):
               patch.object(hud.ctypes, 'CDLL'), patch.object(hud.time, 'sleep'),
               patch.object(hud, 'publish_detail', side_effect=inspect), self.assertRaises(Done)):
           hud.CameraPublisher.run(camera.path, switchable=True)
-        self.assertEqual(presented, [(4, 'road'), (8, 'wide')] if mode in (b'E', b'F') else [])
-        captures[mode] = {k: v['jpeg'] for k, v in json.loads(camera.path.read_bytes())['cameras'].items()}
+        self.assertEqual(presented, [(4, 'road'), (8, 'wide')] if mode in (b'E', b'F', b'H') else [])
+        pair = json.loads(camera.path.read_bytes())['cameras']
+        captures[mode] = {k: v['jpeg'] for k, v in pair.items()}
+        crop = camera.latest_center(pair['wide'])
+        if mode in (b'G', b'H'):
+          self.assertIsNotNone(crop)
+          self.assertLessEqual(len(base64.b64decode(crop['jpeg'], validate=True)), 12288)
+          self.assertIsNone(camera.latest_center(dict(pair['wide'], frame=9)))
+          self.assertIsNone(camera.latest_center(dict(pair['wide'], capture_ns=1)))
+        else:
+          self.assertIsNone(crop)
     self.assertEqual(captures[b'C'], captures[b'E'])
     self.assertEqual(captures[b'D'], captures[b'F'])
+    self.assertEqual(captures[b'D'], captures[b'G'])
+    self.assertEqual(captures[b'D'], captures[b'H'])
 
   @unittest.skipUnless((Path(__file__).parents[1]/'jetlink/hud_camera.py').is_file(), 'Camera publisher is installed on the comma')
   def test_capture_without_wide_uses_live_health_and_view_lease(self):

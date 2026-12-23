@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .display_tracks import DisplayLeads, detail_focus
 from .radar import RadarRelay
 from . import usb_session  # noqa: TID251  Standalone Jetson package.
-from .wire import LOCAL_MODELS, host_model, supported
+from .wire import LOCAL_MODELS, host_model, supported, valid_center
 from .wire import BINARY_V1, encode_snapshot, AGE_NS, HOLD_REASONS, SCHEMA, N16, MAX_RESULT, MAX_SNAPSHOT, Receipt, atomic, dumps, finite, mac, paired, read_key, verify, source_clock_ns
 
 ROOT = Path('/data/n16-cutin')
@@ -102,6 +102,7 @@ class Relay:
     self.display_until = 0
     self.detail = None
     self.detail_stream = False
+    self.center_stream = False
     self.smooth = False
     self.road_stream = False
     self.road_source = None
@@ -305,6 +306,8 @@ class Relay:
       peer = self.dual_capable and value.get('pair_entry') is True and value.get('session') == self.session
       self.smooth = peer and value.get('road_video') is True
       self.road_stream = self.smooth and value.get('road_stream') is True
+      if poll:
+        self.center_stream = self.wide_640 and self.road_stream and value.get('center_v1') is True
       if peer and value.get('road_view') is True:
         if poll:
           self.detail_stream = value.get('detail_v1') is True
@@ -448,6 +451,12 @@ class Relay:
       if (peer and packet and self.detail and value.get('detail_v1') is True and self.road_stream
           and packet.get('dual_camera') and packet.get('cameras', {}).get('road', {}).get('frame') == self.detail['frame']):
         reply['detail_v1'] = self.detail
+      if packet and 'center_v1' in packet and not (peer and self.center_stream and not parked
+          and packet.get('dual_camera') is True and packet.get('n16_ready') is True and packet.get('preview_only') is False
+          and valid_center(packet['center_v1'], packet.get('cameras', {}).get('wide'))):
+        packet = packet.copy()
+        packet.pop('center_v1')
+        reply['snapshot'] = packet
       binary = value.get('binary_v1') is True
       if binary and packet is None and 'road_frame' not in reply:
         # Announce capability while parked without reducing the camera budget.
@@ -462,6 +471,12 @@ class Relay:
       if permit and 0 <= now - permit[0] < 160_000_000 and parked == (permit[1] == 'offroad'):
         reply['parallax_park_v1'] = {'mode': permit[1], 'target': permit[2]}
       body = encode_snapshot(reply, binary)
+      if len(body) > MAX_SNAPSHOT and packet and 'center_v1' in packet:
+        # The native crop is optional, including when a timing record is present.
+        packet = packet.copy()
+        packet.pop('center_v1')
+        reply['snapshot'] = packet
+        body = encode_snapshot(reply, binary)
       if len(body) > MAX_SNAPSHOT and 'parallax_park_v1' in reply:
         reply.pop('parallax_park_v1')
         body = encode_snapshot(reply, binary)
@@ -534,6 +549,7 @@ def application_value(sm):
     controller_confirmed=confirmed,
     controller_output_ns=sm.logMonoTime['carOutput'],
     selected_plan_ns=plan_ns,
+    plan_source=str(getattr(value, 'longitudinalPlanSource', 'unknown'))[:32],
     vehicle={
       'fresh': sm.alive['carState'] and sm.valid['carState'],
       'age_ms': (now - sm.logMonoTime['carState']) * 1e-6,
@@ -541,6 +557,8 @@ def application_value(sm):
       'speed_kph': round(speed, 1) if math.isfinite(speed) else None,
       'steeringAngleDeg': float(sm['carState'].steeringAngleDeg),
       'aEgo': float(sm['carState'].aEgo),
+      'gas_pressed': getattr(sm['carState'], 'gasPressed', None),
+      'brake_pressed': getattr(sm['carState'], 'brakePressed', None),
     },
   )
   return a
@@ -736,7 +754,7 @@ def capture_loop(relay, stop):
   sm = messaging.SubMaster([*SERVICES, 'liveTracks', 'radarState', 'pandaStates'], poll='modelV2', ignore_avg_freq=['liveCalibration'])
   camera = None
   camera_dual = False
-  detail_mode = False
+  detail_mode = center_mode = False
   wide_640 = False
   cache = {}
   last_frame, last_phase = None, None
@@ -807,11 +825,12 @@ def capture_loop(relay, stop):
           camera_dual = 'dual' if requested else 'wide'
           wide_640 = False
         want_detail = bool(requested and stream and display and onroad and ready and relay.detail_stream)
-        if mode != camera_dual or wide_640 != relay.wide_640 or want_detail != detail_mode:
-          detail_mode = want_detail
+        want_center = bool(requested and stream and onroad and ready and relay.center_stream)
+        if (mode != camera_dual or wide_640 != relay.wide_640 or want_detail != detail_mode or want_center != center_mode):
+          detail_mode, center_mode = want_detail, want_center
           wide_640 = relay.wide_640
           if mode.startswith('stream_'):
-            camera.set_stream(dual=requested, viewing=mode == 'stream_live', wide_640=wide_640, detail=detail_mode)
+            camera.set_stream(dual=requested, viewing=mode == 'stream_live', wide_640=wide_640, detail=detail_mode, center=center_mode)
           elif mode in ('display', 'smooth'):
             camera.set_display(wide_640=wide_640, smooth=mode == 'smooth')
           else:
@@ -877,6 +896,8 @@ def capture_loop(relay, stop):
         }
         if ready and wide and not preview_only:
           packet['front_radar_v1'] = radar.packet(wide.get('capture_ns'))
+          if want_center and (crop := camera.latest_center(wide)):
+            packet['center_v1'] = crop
         detail = None
         if want_detail and 'front_radar_v1' in packet:
           try:

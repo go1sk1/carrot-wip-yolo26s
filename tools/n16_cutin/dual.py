@@ -38,8 +38,10 @@ class DualCamera:
     self.fault = False
     self.reason = 'off'
 
-  def clear(self, *, verified_gap=False):
-    if verified_gap:
+  def clear(self, *, verified_gap=False, interrupted=False):
+    if interrupted:
+      self.tracker.interrupt()
+    elif verified_gap:
       self.tracker.pause()
     else:
       self.tracker.clear()
@@ -69,7 +71,8 @@ class DualCamera:
 
   def _skip(self, reason):
     self.reason = reason
-    self.clear(verified_gap=reason in ('n16_priority', 'road_interval'))
+    self.clear(verified_gap=reason in ('n16_priority', 'road_interval'),
+               interrupted=reason in ('road_unpaired', 'road_busy', 'road_input', 'ego_path'))
     return None
 
   def submit_display(self, jpeg, launch):

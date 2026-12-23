@@ -15,6 +15,9 @@ import numpy as np
 
 WIDTH, HEIGHT = 384, 240
 WIDE_SIZE = (640, 400)
+# center_v1. This native 352 by 240 window is independent of the full preview.
+CENTER_SIZE = (352, 240)
+CENTER_ORIGIN = (788, 452)
 
 
 @lru_cache(maxsize=1)
@@ -37,14 +40,18 @@ def _native_encoder():
 def jpeg_preview(nv12, size=(WIDTH, HEIGHT)):
   # The negotiated wide preview contains small vehicles only a few JPEG
   # blocks across. Preserve their edges within the original 20 KiB cap.
-  qualities = (69, 50, 35, 20) if size == WIDE_SIZE else (50, 35, 20)
+  if size == CENTER_SIZE:
+    qualities = (85, 78, 65)
+  else:
+    qualities = (69, 50, 35, 20) if size == WIDE_SIZE else (50, 35, 20)
+  budget = (12 if size == CENTER_SIZE else 20) * 1024
   encode = _native_encoder()
-  if (encode is not None and isinstance(nv12, bytes) and size in ((WIDTH, HEIGHT), WIDE_SIZE)
+  if (encode is not None and isinstance(nv12, bytes) and size in ((WIDTH, HEIGHT), WIDE_SIZE, CENTER_SIZE)
       and len(nv12) == size[0] * size[1] * 3 // 2):
-    dest = ctypes.create_string_buffer(20 * 1024 + 1)
+    dest = ctypes.create_string_buffer(budget + 1)
     for quality in qualities:
       count = encode(nv12, len(nv12), *size, quality, dest, len(dest))
-      if isinstance(count, int) and 0 < count <= 20 * 1024:
+      if isinstance(count, int) and 0 < count <= budget:
         return dest[:count]
       if count != -1:
         break  # Keep Pillow available if the native encoder failed.
@@ -71,7 +78,7 @@ def _pillow_preview(nv12, size, qualities):
     output = BytesIO()
     image.save(output, format='JPEG', quality=quality)
     data = output.getvalue()
-    if len(data) <= 20 * 1024:
+    if len(data) <= (12 if size == CENTER_SIZE else 20) * 1024:
       return data
   raise ValueError('display preview exceeds its USB budget')
 
@@ -115,6 +122,32 @@ def preview_nv12(frame, size=(WIDTH, HEIGHT), *, focus=False):
   small_uv[:, 0::2] = uv[np.ix_(uyi, uxi * 2)]
   small_uv[:, 1::2] = uv[np.ix_(uyi, uxi * 2 + 1)]
   return small_y.tobytes() + small_uv.tobytes()
+
+
+def center_pixels(frame):
+  """Take native luma and chroma before the 3:1 wide preview discards small vehicles."""
+  if (frame.width, frame.height) != (1928, 1208):
+    return None
+  width, height = CENTER_SIZE
+  left, top = CENTER_ORIGIN
+  plane = np.frombuffer(frame.data, np.uint8)
+  region = np.empty((height + height // 2, width), np.uint8)
+  y = plane[:frame.uv_offset].reshape(-1, frame.stride)
+  uv = plane[frame.uv_offset:frame.uv_offset + 604 * frame.stride].reshape(-1, frame.stride)
+  region[:height] = y[top:top + height, left:left + width]
+  region[height:] = uv[top // 2:(top + height) // 2, left:left + width]
+  return region.tobytes()
+
+
+def publish_center(path, wide, sample):
+  # Both regular mailboxes are published first. A late crop simply goes unused.
+  if not wide or not sample or sample[:2] != (wide['frame'], wide['capture_ns']) or not sample[2]:
+    return
+  blob = jpeg_preview(sample[2], CENTER_SIZE)
+  data = {'frame': wide['frame'], 'capture_ns': wide['capture_ns'], 'jpeg': base64.b64encode(blob).decode('ascii')}
+  part = path.with_suffix('.center-tmp')
+  part.write_text(json.dumps(data, separators=(',', ':')))
+  os.replace(part, path.with_suffix('.center'))
 
 
 def detail_pixels(frame, name):
@@ -200,12 +233,27 @@ class CameraPublisher:
     self.process.stdin.write(bytes([ord('4') + int(wide_640) + 2 * int(smooth)]))
     self.process.stdin.flush()
 
-  def set_stream(self, *, dual, viewing, wide_640, detail=False):
+  def set_stream(self, *, dual, viewing, wide_640, detail=False, center=False):
     # Separate latest-image mailbox. In dual mode the very same JPEG is
     # also offered to the unmodified strict camera pairing window.
-    code = ord('E' if dual and detail else 'C' if dual else 'A' if viewing else '8')
-    self.process.stdin.write(bytes([code + int(wide_640)]))
+    if center and dual and wide_640:
+      command = b'H' if detail else b'G'
+    else:
+      code = ord('E' if dual and detail else 'C' if dual else 'A' if viewing else '8')
+      command = bytes([code + int(wide_640)])
+    self.process.stdin.write(command)
     self.process.stdin.flush()
+
+  def latest_center(self, wide):
+    try:
+      with self.path.with_suffix('.center').open('rb') as f:
+        crop = json.loads(f.read(16640))
+      if (crop['frame'] == wide['frame'] and crop['capture_ns'] == wide['capture_ns']
+          and isinstance(crop['jpeg'], str) and 0 < len(crop['jpeg']) <= 16384):
+        return crop
+    except (OSError, ValueError, TypeError, KeyError):
+      pass
+    return None
 
   def latest_detail(self, index):
     if index % 4:
@@ -256,7 +304,8 @@ class CameraPublisher:
     if switchable:
       os.set_blocking(0, False)
     pair = PreviewPair(independent=switchable) if dual else None
-    display = smooth = stream = detail = False
+    display = smooth = stream = detail = center = False
+    native = None
     samples = {}
     scheduler = DisplayScheduler(3 if detector else 7, enabled=True, include_little=detector)
     params = Params()
@@ -272,11 +321,13 @@ class CameraPublisher:
         command = sys.stdin.buffer.read1(4096)
         if command:
           mode = command[-1:]
-          detail = mode in (b'E', b'F')
+          center = mode in (b'G', b'H')
+          native = None
+          detail = mode in (b'E', b'F', b'H')
           samples.clear()
-          stream = detail or mode in (b'8', b'9', b'A', b'B', b'C', b'D')
-          dual = detail or mode in (b'1', b'3', b'C', b'D')
-          wide_640 = mode in (b'2', b'3', b'5', b'7', b'9', b'B', b'D', b'F')
+          stream = center or detail or mode in (b'8', b'9', b'A', b'B', b'C', b'D')
+          dual = center or detail or mode in (b'1', b'3', b'C', b'D')
+          wide_640 = center or mode in (b'2', b'3', b'5', b'7', b'9', b'B', b'D', b'F')
           smooth = mode in (b'6', b'7', b'A', b'B')
           display = not stream and mode in (b'4', b'5', b'6', b'7')
           pair = PreviewPair(independent=not stream) if dual else None
@@ -314,6 +365,8 @@ class CameraPublisher:
                            'capture_time': client.timestamp_eof / 1e9, 'jpeg': base64.b64encode(jpeg_preview(preview, size)).decode()}
             if detector:
               result[key]['capture_ns'] = int(client.timestamp_eof)
+            if center and key == 'wide':
+              native = (client.frame_id, int(client.timestamp_eof), center_pixels(frame))
             if detail and client.frame_id % 4 == 0:
               pixels = detail_pixels(frame, name)
               if pixels is not None:
@@ -338,6 +391,12 @@ class CameraPublisher:
           os.replace(temporary, path.with_suffix('.road'))
         except OSError:
           pass
+      if center and result and native:
+        try:
+          publish_center(path, result.get('wide'), native)
+        except (OSError, ValueError, TypeError, KeyError):
+          pass
+        native = None
       if detail and samples and result and 'road' in result:
         try:
           publish_detail(path, result, samples)
@@ -363,6 +422,8 @@ class CameraPublisher:
     self.path.with_suffix('.road-tmp').unlink(missing_ok=True)
     self.path.with_suffix('.detail').unlink(missing_ok=True)
     self.path.with_suffix('.detail-tmp').unlink(missing_ok=True)
+    self.path.with_suffix('.center').unlink(missing_ok=True)
+    self.path.with_suffix('.center-tmp').unlink(missing_ok=True)
 
 
 class RemoteRoadCamera:

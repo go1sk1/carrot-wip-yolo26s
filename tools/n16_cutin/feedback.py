@@ -19,6 +19,8 @@ class Feedback:
     self.events = deque(maxlen=8)
     self.detected_ids = set()
     self.plans = deque(maxlen=16)
+    self.last_change = None
+    self.change_count = 0
 
   def detection(self, result, at):
     ids = {e['trackId'] for e in result.get('entries', [])} if result and result.get('available') is True else set()
@@ -35,6 +37,17 @@ class Feedback:
       return
     using = value.get('applied') is True and value.get('long_active') is True and after < before
     braking = using and number(value.get('commanded_acceleration')) and value['commanded_acceleration'] < -0.01 and after < -0.01
+    # The SSD samples at 2 Hz. Keep a short controller-confirmed change,
+    # even if the following poll has already selected a different plan.
+    selected, output = value.get('selected_plan_ns'), value.get('controller_output_ns')
+    if (using and value.get('controller_confirmed') is True and number(value.get('commanded_acceleration'))
+        and type(selected) is int and type(output) is int and 0 < selected <= output <= stamp
+        and stamp - selected < 200_000_000 and (not self.last_change or selected > self.last_change['plan_ns'])):
+      self.change_count += 1
+      self.last_change = {'at': at, 'plan_ns': selected, 'output_ns': output, 'before': before, 'after': after,
+                          'command': value['commanded_acceleration'], 'session_count': self.change_count,
+                          'frame': value.get('frameId'), 'source_ns': value.get('sourceTimestampNs'),
+                          'plan_source': value.get('plan_source'), 'reason': value.get('reason')}
     # A recent plan can be correlated to an observer contact only by
     # both its frame and its original exposure, within this session.
     frame, source = value.get('frameId'), value.get('sourceTimestampNs')
@@ -75,4 +88,5 @@ class Feedback:
       'peak_delta': self.peak,
       'events': list(self.events),
       'plans': list(self.plans),
+      **({'last_change': self.last_change} if self.last_change else {}),
     }

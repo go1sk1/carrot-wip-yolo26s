@@ -39,8 +39,10 @@ static void end_output(j_compress_ptr cinfo) {}
 // Return zero on a libjpeg error or unsupported input, -1 for a size retry.
 int cutin_jpeg(const uint8_t *in, size_t length, int width, int height, int quality,
                uint8_t *dest, size_t capacity) {
-  if (!in || !dest || !((width == 384 && height == 240) || (width == 640 && height == 400)) ||
-      length != (size_t)width * height * 3 / 2 || capacity != 20 * 1024 + 1 || quality < 1 || quality > 100) return 0;
+  const int center = width == 352 && height == 240;
+  if (!in || !dest || !(center || (width == 384 && height == 240) || (width == 640 && height == 400)) ||
+      length != (size_t)width * height * 3 / 2 || capacity != (size_t)(center ? 12 : 20) * 1024 + 1 ||
+      quality < 1 || quality > 100) return 0;
   struct jpeg_compress_struct jpg = {0};
   struct preview_error error;
   struct preview_output out = {

@@ -39,12 +39,18 @@ def filter_hood(boxes, camera, shape, lane=None, *, preview=False):
   return boxes if len(filtered) == len(boxes) else filtered
 
 
+# Geometry of the optional native center_v1 crop. The full camera calibration
+# stays in the original field of view. Never use the crop as a camera sample.
+CENTER_SIZE = (352, 240)
+CENTER_ORIGIN = (788, 452)
+
+
 def decode_jpeg(blob, expected=SD_SIZE):
   from PIL import Image
   import numpy as np
 
   with Image.open(io.BytesIO(blob), formats=('JPEG',)) as picture:
-    if expected not in (SD_SIZE, WIDE_SIZE) or picture.size != expected or picture.mode != 'RGB':
+    if expected not in (SD_SIZE, WIDE_SIZE, CENTER_SIZE) or picture.size != expected or picture.mode != 'RGB':
       raise Hold('bad_jpeg')
     return np.asarray(picture)[:, :, ::-1]
 
@@ -58,8 +64,10 @@ class Pipeline:
     self.decel = DecelPlan()
     self.clear()
 
-  def clear(self, *, verified_gap=False):
-    if verified_gap:
+  def clear(self, *, verified_gap=False, interrupted=False):
+    if interrupted:
+      self.tracker.interrupt()
+    elif verified_gap:
       self.tracker.pause()
     else:
       self.tracker.clear()

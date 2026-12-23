@@ -65,6 +65,15 @@ BINARY_V1 = b'N16B\x01'
 _LENGTH = struct.Struct('!I')
 
 
+def valid_center(crop, wide):
+  """Only the optional native window of this specific full wide exposure."""
+  return (isinstance(crop, dict) and isinstance(wide, dict)
+          and (wide.get('width'), wide.get('height'), wide.get('source_width'), wide.get('source_height')) == (640, 400, 1928, 1208)
+          and type(crop.get('frame')) is int and type(crop.get('capture_ns')) is int
+          and 0 < crop['frame'] == wide.get('frame') and 0 < crop['capture_ns'] == wide.get('capture_ns')
+          and isinstance(crop.get('jpeg'), str) and 0 < len(crop['jpeg']) <= 16384)
+
+
 def _snapshot_fields(value, convert):
   """Copy only affected containers. Never mutate the relay's cached frames."""
   result = value.copy()
@@ -73,6 +82,9 @@ def _snapshot_fields(value, convert):
     result['snapshot'] = packet = packet.copy()
     if 'events' in packet:
       packet['events'] = {name: convert(field) for name, field in packet['events'].items()}
+    if 'center_v1' in packet:
+      crop = packet['center_v1']
+      packet['center_v1'] = dict(crop, jpeg=convert(crop['jpeg']))
     if 'cameras' in packet:
       cameras = packet['cameras'] = packet['cameras'].copy()
       for name in ('wide', 'road', 'road_preview'):

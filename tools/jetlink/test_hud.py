@@ -11,6 +11,30 @@ import hud_protocol as p
 from hud_camera import jpeg_preview, preview_nv12, WIDTH, HEIGHT, WIDE_SIZE
 
 
+def test_native_window_respects_stride_chroma_and_exposure(tmp_path):
+  import hud_camera as hud
+  stride, offset = 2048, 1216
+  pixels = np.random.default_rng(31).integers(112, 120, ((offset + 604), stride), dtype=np.uint8)
+  frame = SimpleNamespace(width=1928, height=1208, stride=stride, uv_offset=offset * stride, data=pixels)
+  data = hud.center_pixels(frame)
+  image = np.frombuffer(data, np.uint8).reshape(360, 352)
+  np.testing.assert_array_equal(image[:240], pixels[452:692, 788:1140])
+  np.testing.assert_array_equal(image[240:], pixels[offset + 226:offset + 346, 788:1140])
+  frame.width = 1920
+  assert hud.center_pixels(frame) is None
+  path = tmp_path / 'frames.json'
+  wide = {'frame': 9, 'capture_ns': 450_000_000}
+  hud.publish_center(path, wide, (8, wide['capture_ns'], data))
+  hud.publish_center(path, wide, (9, wide['capture_ns'] - 1, data))
+  assert not path.with_suffix('.center').exists()
+  hud.publish_center(path, wide, (9, wide['capture_ns'], data))
+  record = json.loads(path.with_suffix('.center').read_bytes())
+  assert record['frame'] == 9 and record['capture_ns'] == wide['capture_ns']
+  assert 0 < len(base64.b64decode(record['jpeg'], validate=True)) <= 12 * 1024
+  assert not path.with_suffix('.center-tmp').exists()
+
+
+
 def test_wide_preview_preserves_floor_mapping_and_paired_chroma():
   from io import BytesIO
   from PIL import Image
@@ -144,15 +168,17 @@ def test_native_preview_matches_pillow_when_built():
   encode = hud._native_encoder()
   if encode is None:
     pytest.skip("Native preview runs on the comma build")
-  for size in ((384, 240), (640, 400)):
+  for size in ((384, 240), (640, 400), hud.CENTER_SIZE):
     w, h = size
-    dest = hud.ctypes.create_string_buffer(20481)
+    dest = hud.ctypes.create_string_buffer((12 if size == hud.CENTER_SIZE else 20)*1024 + 1)
     for n in (0, 32, 64, 128, 255):
       buf = np.random.default_rng(n).integers(0, n + 1, w*h*3//2, dtype=np.uint8).tobytes()
       assert encode(buf, len(buf) - 1, w, h, 50, dest, len(dest)) == 0
       assert encode(buf, len(buf), h, w, 50, dest, len(dest)) == 0
       assert encode(buf, len(buf), w, h, 50, dest, len(dest) - 1) == 0
       qualities = (69, 50, 35, 20) if size == hud.WIDE_SIZE else (50, 35, 20)
+      if size == hud.CENTER_SIZE:
+        qualities = (85, 78, 65)
       try:
         expected = hud._pillow_preview(buf, size, qualities)
       except ValueError:

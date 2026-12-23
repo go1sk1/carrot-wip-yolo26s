@@ -60,7 +60,9 @@ def recovery_totals(observer, now):
   keys = ('n16_recovery', 'n16_gap', 'n16_timing', 'camera_stale', 'lane_unavailable', 'observing',
           'wide_display_frames', 'wide_display_boxes', 'road_display_frames', 'road_display_boxes', 'verified_model_gap',
           'wide_secondary', 'road_secondary', 'cooldown', 'detector_late', 'late_input', 'decode_late',
-          'dual_frames', 'road_priority', 'road_spaced', 'body_notices', 'receding_side_suppressed')
+          'dual_frames', 'road_priority', 'road_spaced', 'body_notices', 'receding_side_suppressed',
+          'center_frames', 'center_boxes', 'center_late', 'extra_rejected', 'road_matched_frames',
+          'road_rechecks', 'road_recovered', 'road_recheck_late')
   filtered = {k: v for k, v in counts.items()
               if isinstance(k, str) and (k in keys or re.fullmatch(r'recovery_after_[a-zA-Z0-9_]{1,32}', k))
               and type(v) is int and 0 <= v < 2**63}
@@ -174,6 +176,19 @@ def camera_timing(link, observer, now, video, road, canvas):
   return out or None
 
 
+def measured_view(view, keys):
+  # Preserve the origin of a real ID across lane holds. No pixels, motion,
+  # predictions, low-score proposals or alert state belong to this history.
+  result = {k: view[k] for k in keys if k in view}
+  fields = ('visual_id', 'image_hits', 'first_frame', 'box', 'kind', 'confidence', 'native_center', 'native_confirmed', 'road_recheck')
+  rows = [{k: d[k] for k in fields if k in d} for d in (view.get('display') or ())
+          if isinstance(d, dict) and d.get('visual_id') and d.get('image_hits') and not d.get('secondary')
+          and not d.get('estimated') and not d.get('image_match') and not d.get('road_match')]
+  if rows:
+    result['image_tracks'] = rows
+  return result
+
+
 def snapshot(link, observer, now, frame=None, cpu=None):
   if link.get('connected') is not True or not fresh(link.get('updated'), now, .3):
     return None
@@ -191,7 +206,7 @@ def snapshot(link, observer, now, frame=None, cpu=None):
   detection_live = (observer.get('state') == 'observing' and fresh(observer.get('updated'), now, .25)
                     and current.get('driving_model') == link.get('driving_model')
                     and frame.get('session') == link.get('session') and current.get('source_ns', 0) > 0)
-  result_keys = ('frame', 'camera', 'source_ns', 'driving_model', 'n16_ms', 'elapsed_ms', 'cruise', 'tracks',
+  result_keys = ('frame', 'camera', 'source_ns', 'driving_model', 'n16_ms', 'elapsed_ms', 'center_ms', 'center_detections', 'cruise', 'tracks',
                  'detections', 'display', 'plan', 'measurements', 'dual_active', 'road_view', 'ego_path',
                  'radar', 'camera_measurements', 'cutin_decision')
   detection = {k: current[k] for k in result_keys if k in current} if detection_live else None
@@ -203,14 +218,14 @@ def snapshot(link, observer, now, frame=None, cpu=None):
     detection['road_view'] = {k: road[k] for k in ('frame', 'capture_ns', 'detections', 'display') if k in road}
   app_keys = ('sampled_ns', 'age_ms', 'supported', 'applied', 'long_active', 'beforeAcceleration',
               'afterAcceleration', 'commanded_acceleration', 'frameId', 'sourceTimestampNs',
-              'reason', 'controller_confirmed', 'selected_plan_ns')
+              'reason', 'controller_confirmed', 'selected_plan_ns', 'plan_source')
   # Screen-only boxes are never measurements. Preserve camera identities
   # independently, even when the main observation has been cancelled.
   views = {}
   session = link.get('session')
   wide = wide_result(observer, session, now)
   if wide and wide.get('driving_model') == link.get('driving_model'):
-    views['wide_display'] = {k: wide[k] for k in ('frame', 'source_ns', 'n16_ms', 'elapsed_ms', 'detections') if k in wide}
+    views['wide_display'] = measured_view(wide, ('frame', 'source_ns', 'n16_ms', 'elapsed_ms', 'detections', 'center_detections'))
   if session and observer.get('state') == 'lane_unavailable':
     for road in (observer.get('road_display'), cpu):
       if (not isinstance(road, dict) or road.get('session') != session or not fresh(road.get('received'), now, .2)
@@ -218,7 +233,13 @@ def snapshot(link, observer, now, frame=None, cpu=None):
           or type(road.get('capture_ns')) is not int
           or road.get('capture_ns', 0) <= views.get('road_display', {}).get('capture_ns', 0)):
         continue
-      views['road_display'] = {k: road[k] for k in ('frame', 'capture_ns', 'elapsed_ms', 'cpu', 'detections') if k in road}
+      views['road_display'] = measured_view(road, ('frame', 'capture_ns', 'elapsed_ms', 'cpu', 'detections', 'recheck_detections'))
+  # Keep a short confirmed intervention even if the 2 Hz recorder samples
+  # on either side of it. The timestamp identifies the original plan.
+  feedback = link.get('feedback') or {}
+  change = feedback.get('last_change') if isinstance(feedback, dict) and session and feedback.get('session') == session else None
+  if isinstance(change, dict) and fresh(change.get('at'), now, 1.5):
+    views['recent_cutin_change'] = change
   try:
     views.update(radar_snapshot(observer, link, now))
   except (KeyError, ValueError, TypeError, AttributeError):
@@ -327,6 +348,9 @@ class Recorder:
       data = dumps(row) + b'\n'
       if len(data) > 65536 and 'camera_timing' in row:
         row.pop('camera_timing')
+        data = dumps(row) + b'\n'
+      if len(data) > 65536 and 'recent_cutin_change' in row:
+        row.pop('recent_cutin_change')
         data = dumps(row) + b'\n'
       if len(data) > 65536 and row.get('detection', {}) and 'notice_review' in row['detection']:
         row['detection'].pop('notice_review')

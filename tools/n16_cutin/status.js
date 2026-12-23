@@ -86,6 +86,7 @@
       const [x,y,r,b]=d.box;
       if(x<0||y<0||r>width||b>height||x>=r||y>=b||typeof d.label!=='string'||d.label.length>8)return null;
       detections.push({box:d.box,label:d.label,estimated:true,image_match:true,
+        corroborated:camera==='wide'&&(d.native_center===true||d.paired_match===true)&&id-d.source_frame<=3&&d.age_ms<=160,
         stopped:d.confirmed_stop===true&&d.limit_ms>360,expires:at+Math.min(240,d.limit_ms-d.age_ms)});
     }
     return {source:t.reviewed,detections,expires:at+240};
@@ -495,6 +496,27 @@
           return {age:0,arrived:wideImage.at,frame:{session,source_frame_id:id,width,height,detections:rows}};
         }
         const f=newer.frame;
+        // A CPU result can confirm the previous exposure just after this
+        // JPEG has already passed its own texture check. A missing, weak
+        // or ambiguous prior result still cancels the match.
+        if(f.source_frame_id===id-1&&f.width===width&&f.height===height){
+          const confirmed=rows.filter(t=>{
+            if(!t.corroborated)return false;
+            const [x,y,r,b]=t.box;
+            const overlap=(f.detections||[]).filter(d=>{
+              if(d.estimated||!d.exact_only||!number(d.confidence)||d.confidence<.25||d.confidence>1||
+                 !Array.isArray(d.box)||d.box.length!==4||!d.box.every(number))return false;
+              const [l,u,v,w]=d.box;
+              const common=Math.max(0,Math.min(r,v)-Math.max(x,l))*Math.max(0,Math.min(b,w)-Math.max(y,u));
+              return common>=.40*((r-x)*(b-y)+(v-l)*(w-u));
+            });
+            return overlap.length===1;
+          });
+          if(confirmed.length){
+            wideExpiry=setTimeout(repaint,Math.ceil(expires-now));
+            return {age:0,arrived:wideImage.at,frame:{session,source_frame_id:id,width,height,detections:confirmed}};
+          }
+        }
         if(f.source_frame_id===id&&f.width===width&&f.height===height){
           const detections=supplement(f.detections,rows);
           if(detections!==f.detections){

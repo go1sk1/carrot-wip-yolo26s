@@ -203,6 +203,43 @@ def onnx_detector(path, threads=3):
   return Detector(lambda x: session.run(None, {inp.name: x})[0], (w, h))
 
 
+def road_recheck(model, image):
+  """Retain the road horizon, omit the hood edge, and fill the compact input without letterbox bars."""
+  if image.shape != (240, 384, 3):
+    raise ValueError('unexpected road shape')
+  region = image[:226, 4:380]
+  boxes = []
+  for b in model(region):
+    if (not b.valid() or b.bottom_clipped or min(b.x1, b.y1, 1 - b.x2, 1 - b.y2) <= .015):
+      continue
+    mapped = Box((4 + b.x1 * 376) / 384, b.y1 * 226 / 240, (4 + b.x2 * 376) / 384,
+                 b.y2 * 226 / 240, b.score, b.cls)
+    if mapped.valid():
+      boxes.append(mapped)
+  return boxes
+
+
+def center_detections(model, image):
+  """Current, uncropped objects inside the wide sensor's native road window."""
+  from .pipeline import CENTER_ORIGIN, CENTER_SIZE
+  left, top = CENTER_ORIGIN
+  w, h = CENTER_SIZE
+  if image.shape != (h, w, 3):
+    raise ValueError('unexpected center shape')
+  boxes = []
+  for b in model(image):
+    # A side cut off at a tile boundary has no useful extent. Large objects
+    # beyond this crop are still seen in the regular 640-wide band.
+    if (not b.valid() or b.bottom_clipped or b.x1 * w <= 3 or (1 - b.x2) * w <= 3
+        or b.y1 * h <= 3 or (1 - b.y2) * h <= 3):
+      continue
+    mapped = Box((left + b.x1 * w) / 1928, (top + b.y1 * h) / 1208,
+                 (left + b.x2 * w) / 1928, (top + b.y2 * h) / 1208, b.score, b.cls)
+    if mapped.valid(virtual_wide=True):
+      boxes.append(mapped)
+  return boxes
+
+
 class Trt:
   """Local fixed-shape engine, one stream and preallocated device buffers."""
 
