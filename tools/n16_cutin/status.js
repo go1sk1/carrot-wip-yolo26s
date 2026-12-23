@@ -1404,7 +1404,144 @@
     set('vehicleProcessor', status);
     set('drivingModelStatus', [usb, name ? name + ' 추론 중' : '주행 모델 출력 대기', status].join(' · '));
   };
+  function updateNotice() {
+    const byId = id => document.getElementById(id);
+    const dialog = byId('n16UpdateDialog');
+    if (!dialog || typeof dialog.showModal !== 'function') return null;
+    const jetson = byId('n16JetsonRow'), comma = byId('n16CommaRow');
+    let dismissed = false, checking = false, checkedInPark = false, nextCheck = 0;
+    let session, generation = 0;
+    let idle = null, jetsonChecked = false, lastUpdate = -Infinity, lastStatus = -Infinity;
+    let permit = null, expires = 0, nextPark = 0, watchdog;
+
+    function row(tr, current, latest) {
+      const sha = v => typeof v === 'string' && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(v);
+      tr.hidden = !(sha(current) && sha(latest) && current.length === latest.length && current !== latest);
+      if (tr.hidden) return;
+      tr.cells[1].textContent = current.slice(0,7);
+      tr.cells[2].textContent = latest.slice(0,7);
+    }
+    function withdraw() {
+      clearTimeout(watchdog);
+      permit?.abort();
+      permit = null;
+      expires = 0;
+      if (dialog.open) dialog.close();
+    }
+    function update(data) {
+      lastUpdate = performance.now();
+      idle = data?.n16_component === true && data.updating === false && !data.restore_reservation &&
+        !['preparing','rebooting'].includes(data.parallax_sync);
+      // The updater already verified the channel and compared component versions.
+      const latest = jetsonChecked && data?.available === true && !data.check?.error && data.check?.release?.source_commit;
+      row(jetson, data?.source_commit, latest);
+      if (!idle || (jetson.hidden && comma.hidden)) withdraw();
+    }
+    async function check(parked) {
+      const attempt = generation;
+      checking = true;
+      // While driving only read the comma's regular background Git comparison.
+      // At Park request a fresh comparison, using the same validation as Settings.
+      const [local, remote] = await Promise.allSettled([
+        fetch('/api/update', {method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({action:'check'}), signal:n16ReadTimeout(12000)})
+          .then(r => r.ok ? r.json() : null).then(data => {
+            if (attempt !== generation || dismissed || !data) return false;
+            jetsonChecked = !data.check?.error;
+            update(data);
+            return jetsonChecked;
+          }),
+        gitApi(parked ? {action:'check'} : null)
+      ]);
+      checking = false;
+      if (attempt !== generation || dismissed) return;
+      const info = remote.value;
+      row(comma, info?.head, info?.branch && Number.isSafeInteger(info.behind) && info.behind > 0 && info.target);
+      if (!local.value) {
+        jetsonChecked = false;
+        row(jetson);
+      }
+      checkedInPark = parked;
+      nextCheck = performance.now() + (local.value && info ? 300000 : 60000);
+    }
+    function mainScreen() {
+      return !dismissed && !document.hidden && byId('management').hidden && saveBanner.hidden &&
+        !document.querySelector('dialog[open]:not(#n16UpdateDialog)') &&
+        !updateBusy && !setupBusy && !powerBusy() && !commaGitBusy && !completionPending;
+    }
+    // A network response is never permission to cover a moving vehicle's view.
+    // The regular status stream can revoke an in-flight park check immediately.
+    async function confirmPark(now) {
+      const request = permit = new AbortController();
+      nextPark = now + 450;
+      const timer = setTimeout(() => request.abort(), 550);
+      try {
+        const reply = await fetch('/api/n16-cutin/update-park', {cache:'no-store', signal:request.signal,
+          headers:{'X-N16-View':'update-notice'}});
+        const ok = reply.ok && (await reply.json()).parked === true;
+        if (request !== permit) return;
+        if (!ok || request.signal.aborted || performance.now()-now > 550 ||
+            performance.now()-lastStatus > 300 || !mainScreen()) return withdraw();
+        expires = now + 1000;
+        clearTimeout(watchdog);
+        watchdog = setTimeout(withdraw, expires-performance.now());
+        if (!dialog.open) dialog.showModal();
+      } catch {
+        if (request === permit) withdraw();
+      } finally {
+        clearTimeout(timer);
+        if (request === permit) permit = null;
+      }
+    }
+    function status(value, elapsed) {
+      if (dismissed) return;
+      if (!value?.comma_connected || elapsed > 300) return withdraw();
+      if (session !== value.dual_binding) {
+        session = value.dual_binding;
+        generation++;
+        checkedInPark = false;
+        nextCheck = 0;
+        row(comma);
+        withdraw();
+      }
+      const now = performance.now();
+      lastStatus = now;
+      const parked = value.gear === 'P' && value.speed_kph === 0 &&
+        value.application?.long_active === false && value.application?.applied === false;
+      if (!parked && now < nextCheck) return withdraw();
+      if (idle === false || !mainScreen()) return withdraw();
+      if (!checking && (now >= nextCheck || (parked && !checkedInPark))) void check(parked);
+      if (!parked || !idle || !checkedInPark || checking || now-lastUpdate > 6500 ||
+          (jetson.hidden && comma.hidden)) return withdraw();
+      if (!permit && now >= nextPark) void confirmPark(now);
+    }
+    function dismiss() {
+      dismissed = true; // This page only. Never change update preferences.
+      withdraw();
+    }
+    // A manual Git operation in Settings may change the branch or its HEAD.
+    byId('openSettings').addEventListener('click', () => {
+      generation++;
+      checkedInPark = false;
+      withdraw();
+    });
+    byId('n16Later').onclick = dismiss;
+    dialog.addEventListener('cancel', dismiss);
+    byId('n16Review').onclick = () => {
+      const now = performance.now();
+      if (!mainScreen() || now >= expires || now-lastStatus > 300) return withdraw();
+      dismiss();
+      byId('openSettings').click();
+      const panel = byId(comma.hidden ? 'updates' : 'carrotWebPanel');
+      requestAnimationFrame(() => panel.scrollIntoView({block:'start'}));
+    };
+    document.addEventListener('visibilitychange', withdraw);
+    window.addEventListener('pagehide', withdraw);
+    return {status, update, withdraw};
+  }
+  const updatePrompt = updateNotice();
   window.n16RenderUpdate = sourceUpdate => {
+    updatePrompt?.update(sourceUpdate);
     if (!sourceUpdate?.n16_component) return;
     set('perceptionUpdateDetail','YOLO26s FP16 · 새 감지기 소스 업데이트 · 학습 가중치는 별도 검증 후 적용');
     set('maintenanceRule','자동 업데이트는 P단 정차 후 주행보조가 꺼지면 적용합니다. ‘지금 업데이트’를 누르고 확인하면 젯슨이 재부팅됩니다.');
@@ -1514,6 +1651,7 @@
   }
   function render(value,transfer) {
     showRecording(value.recording);
+    updatePrompt?.status(value,transfer);
     showRadar(value,transfer);
     // A short USB retry must not cost another status poll and socket handshake.
     // Only keep the live reader. A status reply never renews its frame watchdog.
@@ -1588,6 +1726,7 @@
       const value=await response.json();
       render(value,performance.now()-start);
     } catch {
+      updatePrompt?.withdraw();
       if (performance.now()-lastGood > 400) {
         showRadar(null);
         showCamera(null);

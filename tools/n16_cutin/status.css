@@ -356,3 +356,41 @@
 #diagnosticSubmission #submitDiagnostic { background: var(--accent); color: #06251e; font-weight: 700; border: none; }
 #diagnosticSubmission #submitDiagnostic:disabled { color: #cde2ec; opacity: 1; background: #294353; }
 #diagnosticSubmission #crOmit { color: #ffd9a1; }
+
+/* Update review on the main screen, including short landscape WebViews. */
+#n16UpdateDialog {
+  --gap:clamp(16px,3.5vmin,30px);
+  width:min(94vw,clamp(460px,56vw,800px));
+  max-width:calc(100vw - 20px);max-height:calc(100vh - 16px);
+  margin:auto;padding:var(--gap);overflow:auto;overscroll-behavior:contain;
+  color:#f1f7fa;background:#0d1a23;border:1px solid #7796a6;border-radius:16px;
+  box-shadow:0 12px 48px #0008;font-size:clamp(16px,1.85vw,28px);
+  -webkit-text-size-adjust:100%;text-size-adjust:100%;
+}
+#n16UpdateDialog::backdrop {background:rgba(1,6,10,.63)}
+#n16UpdateHeading {outline:none;display:flex;gap:.5em;align-items:center;margin:0;font-size:1.34em;letter-spacing:-.035em;line-height:1.25}
+#n16UpdateHeading svg {flex:none;width:1.3em;height:1.3em;color:#ffb546}
+#n16UpdateDialog table {width:100%;table-layout:fixed;border-collapse:collapse;margin:var(--gap) 0}
+#n16UpdateDialog :is(th,td) {text-align:left;border-bottom:1px solid #435968;white-space:nowrap;padding:.56em .48em;line-height:1.25}
+#n16UpdateDialog thead {color:#a7bfce;font-size:.87em}
+#n16UpdateDialog th:first-child {width:25%}
+#n16UpdateDialog th:last-child {width:32%}
+#n16UpdateDialog td {font-family:ui-monospace,Consolas,monospace;font-weight:600;color:#b6c9d5}
+#n16UpdateDialog td:last-child {color:#89e9bf}
+#n16UpdateDialog td:first-of-type::after {content:'→';float:right;margin-right:15%;font-family:system-ui,sans-serif}
+#n16UpdateDialog>div {display:grid;grid-template-columns:1fr 1.65fr;gap:12px}
+#n16UpdateDialog button {padding:.68em .4em;font-weight:700;border:1px solid #87a5b5;line-height:1.3}
+#n16UpdateDialog #n16Review {background:#90e4c5;color:#082720;border-color:#90e4c5}
+#n16UpdateDialog button:active {filter:brightness(.85)}
+#management :is(#updates,#carrotWebPanel) {scroll-margin-block-start:12px}
+@media (max-width:560px) {
+  #n16UpdateDialog {--gap:clamp(12px,4vw,18px);font-size:clamp(14px,4.2vw,17px)}
+  #n16UpdateDialog :is(th,td) {padding-inline:.12em}
+  #n16UpdateDialog th:first-child {width:20%}
+  #n16UpdateDialog th:last-child {width:33%}
+  #n16UpdateDialog td:first-of-type::after {margin-right:10%}
+}
+@media (max-height:380px) {
+  #n16UpdateDialog {--gap:12px;font-size:16px}
+  #n16UpdateDialog :is(th,td) {padding-block:.34em}
+}
