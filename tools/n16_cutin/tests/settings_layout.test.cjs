@@ -533,16 +533,19 @@ test('wide streaming pairs a fresh result in one paint, keeps the cursor live an
     assert.equal(await page.evaluate(()=>lastImageAt),exposure);
     await page.clock.runFor(41);
     await page.evaluate(()=>pushImage(3));
-    await page.clock.runFor(15);
+    await page.clock.runFor(39);
     assert.deepEqual(await state(),[2,2,'s:2',2]);
     await page.clock.runFor(1);
     assert.deepEqual(await state(),[3,3,'s:3',2]);
-    await page.clock.runFor(34);
+    await page.clock.runFor(10);
     await page.evaluate(()=>pushImage(4));
-    assert.deepEqual(await state(),[4,4,'s:4',2]);
+    // A missing predecessor must not disable pairing for the next JPEG.
+    assert.deepEqual(await state(),[3,3,'s:3',2]);
     await page.evaluate(()=>resultFor(4));
+    assert.deepEqual(await state(),[4,4,'s:4',4]);
     await page.clock.runFor(50);
-    await page.evaluate(()=>pushImage(5,27));
+    // At 195 ms the remaining wait is capped at 5 ms.
+    await page.evaluate(()=>pushImage(5,195));
     await page.clock.runFor(4);
     assert.deepEqual(await state(),[4,4,'s:4',4]);
     await page.clock.runFor(1);
@@ -550,7 +553,7 @@ test('wide streaming pairs a fresh result in one paint, keeps the cursor live an
     await page.evaluate(()=>resultFor(5));
     await page.clock.runFor(45);
     await page.evaluate(async()=>{await pushImage(6);valid=false});
-    await page.clock.runFor(16);
+    await page.clock.runFor(40);
     assert.deepEqual(await state(),[5,6,'s:5',5]);
     await page.evaluate(async()=>{valid=true;await pushImage(6,0,false)});
     assert.deepEqual(await state(),[6,7,'s:6',5]);

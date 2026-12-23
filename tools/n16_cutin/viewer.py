@@ -20,7 +20,8 @@ from types import SimpleNamespace
 from .longitudinal import PROFILES
 from .snapshot import WIDE_END_PERCENT, WIDE_TOP_PERCENT, camera_size, screen_timing, wide_result
 from .display_tracks import (
-  DisplayTracker, LeadDetail, PairedLead, live_notice_review, measured, project_detail, read_notice_model, recent_road_boxes, road_estimates,
+  DisplayTracker, LeadDetail, PairedLead, PictureTracker, live_notice_review, measured, project_detail, read_notice_model,
+  recent_road_boxes, road_estimates,
 )
 from .viewer_bridge import Bridge, connection_diagnostic, radar_status, settings_editable
 from .wire import CD210, HOLD_REASONS, MODEL_NAMES, atomic, dumps, supported
@@ -524,18 +525,27 @@ def display_markup(markup):
           .replace('const value=unpack(event.data);', 'const value=unpack(event.data,mode);', 1)
           .replace('if(jpeg.byteLength)value.frame.jpeg_blob=',
                    'if(jpeg.byteLength&&!root.n16InlineJPEG?.(mode,value.frame,jpeg))value.frame.jpeg_blob=', 1)
-          .replace('overlayRecord=null;overlayImages={};', 'overlayRecord=null;overlayImages={};window.n16Wide?.clear();', 1)
+          .replace('function clearDetections(){', 'function clearDetections(keepImage=false){', 1)
+          .replace('overlayRecord=null;overlayImages={};', 'overlayRecord=null;overlayImages={};window.n16Wide?.clear(keepImage);', 1)
+          .replace('if(recognitionUntil&&now>=recognitionUntil)clearDetections();',
+                   'if(recognitionUntil&&now>=recognitionUntil){clearDetections(true);paintOverlays(false)}', 1)
           .replace('overlayRecord={frame:f,arrived,age};',
                    'overlayRecord={frame:f,arrived,age};window.n16Wide?.result(overlayRecord);', 1)
           .replace('window.n16RepaintRoad?.();', '', 1)
           .replace('function paintOverlays(){',
                    'function paintOverlays(repaintRoad=true){if(repaintRoad)window.n16RepaintRoad?.();', 1)
+          .replace('if(!overlayRecord||performance.now()>=recognitionUntil||!hasImage)return;',
+                   'if(!hasImage)return;', 1)
+          .replace('if(lastFrameKey&&!lastFrameKey.startsWith(overlayRecord.frame.session+',
+                   'if(overlayRecord&&lastFrameKey&&!lastFrameKey.startsWith(overlayRecord.frame.session+', 1)
           .replace('const f=overlayRecord.frame,w=canvas.width,h=canvas.height;',
-                   'const shown=window.n16Wide?window.n16Wide.select(overlayRecord,()=>paintOverlays(false)):overlayRecord;'
-                   'if(!shown){overlay.style.opacity="0";return}const f=shown.frame,w=canvas.width,h=canvas.height;', 1)
+                   'const measured=performance.now()<recognitionUntil?overlayRecord:null;'
+                   + 'const shown=window.n16Wide?window.n16Wide.select(measured,()=>paintOverlays(false)):measured;'
+                   + 'if(!shown){overlay.style.opacity="0";return}const f=shown.frame,w=canvas.width,h=canvas.height;', 1)
           .replace('overlayRecord.age+performance.now()-overlayRecord.arrived<240',
                    'shown.age+performance.now()-shown.arrived<240', 1)
-          .replace('if(resized)paintOverlays();', 'if(window.n16Wide?.image(f)||resized)paintOverlays(false);', 1))
+          .replace('if(resized)paintOverlays();',
+                   'if(window.n16Wide?.image(f,data.age_ms+performance.now()-arrived)||resized)paintOverlays(false);', 1))
 
 
 def split_markup(markup):
@@ -636,6 +646,51 @@ def road_retry(link):
 
 def display_detections(current):
   return current['display'] if 'display' in current else measured(current)
+
+
+def picture_tracks(tracker, video, observer, link, result, *, wide=None):
+  """Additional marks on one specific video JPEG. No observation or control fields."""
+  try:
+    session, model = video.get('session'), link.get('driving_model')
+    dual = link.get('dual_camera')
+    vehicle = (link.get('application') or {}).get('vehicle') or {}
+    speed = vehicle.get('speed_kph')
+    age = vehicle.get('age_ms')
+    if not (session and link.get('session') == session and link.get('connected') is True
+            and link.get('parked') is False and supported(model) and type(dual) is bool
+            and (wide or (dual and link.get('road_stream') is True)) and fresh(video, .24) and fresh(link, .25)
+            and observer.get('engine_ready') is True and observer.get('road_turning') is False
+            and observer.get('state') in ('observing', 'lane_unavailable', 'n16_recovery', 'n16_gap', 'n16_timing',
+                                          'repeated_frame', 'cooldown', 'camera_stale', 'unaligned', 'decode_late')
+            and fresh(observer, .24) and observer.get('started_at') is not None
+            and vehicle.get('fresh') is True and vehicle.get('gear') in ('drive', 'low', 'sport', 'eco')
+            and type(speed) in (float, int) and -.3 <= speed < 250 and type(age) in (float, int) and age >= 0
+            and 0 <= age + (time.monotonic()-link['updated'])*1000 + link.get('roundtrip_ms', 0) < 250):
+      tracker.clear()
+      return None
+    if result and (result.get('session', session) != session or result.get('driving_model', model) != model
+                   or result.get('native_only') or result.get('late_preview')):
+      tracker.clear()
+      return None
+    if wide:
+      image = video['frame']
+      size, jpeg = wide
+    else:
+      image, size = video['road_video'], (384, 240)
+      jpeg = base64.b64decode(image['jpeg'], validate=True)
+    if not 0 < len(jpeg) <= 20480:
+      tracker.clear()
+      return None
+    identity = session, model, dual, observer['started_at'], size
+    data = tracker.update(image, jpeg, size, video['received'], identity, speed <= .3, result)
+    if data:
+      rows = [dict(d, box=[round(x*s, 2) for x, s in zip(d['box'], size*2, strict=True)], label=CLASSES[d['kind']])
+              for d in data['boxes']]
+      return dict(data, session=session, camera='wide' if wide else 'road', boxes=rows)
+  except Exception:
+    # Never interrupt the video, the native overlay or a fresh detection.
+    tracker.clear()
+  return None
 
 
 def road_boxes(road, image=None):
@@ -952,6 +1007,7 @@ class RoadFeed:
     self.video = {}
     self.tag = None
     self.pending = None
+    self.pictures = PictureTracker()
 
   def next_frame(self, after, *, updates=False):
     try:
@@ -991,6 +1047,7 @@ class RoadFeed:
       return None
     observer = with_cpu(read('status.json'), link)
     marks = screen_boxes(observer, video)
+    tracks = picture_tracks(self.pictures, video, observer, link, screen_result(observer, session))
     late_cpu = (marks and marks.get('cpu') and marks['frame'] == image['frame'] - 1
                 and 0 < image['capture_ns'] - marks['capture_ns'] < 100_000_000)
     if same and (not marks or (marks['frame'] != image['frame'] and (not late_cpu or previous_cpu))):
@@ -1007,6 +1064,8 @@ class RoadFeed:
       frame['capture_ns'] = image['capture_ns']
     else:
       frame['road_video'] = image
+      if tracks:
+        frame['image_tracks'] = tracks
     if updates and marks and marks['frame'] == image['frame']:
       cursor += ':done'
     elif updates and late_cpu:
@@ -1267,6 +1326,7 @@ def preserved_source():
 class AdaptedPreview:
   def __init__(self, original):
     self.original = original
+    self.pictures = PictureTracker()
     self.notice_session = None
     self.confirmations = {}
     self.paired_lead = PairedLead()
@@ -1276,6 +1336,15 @@ class AdaptedPreview:
 
   def __getattr__(self, name):
     return getattr(self.original, name)
+
+  @property
+  def last_requested(self):
+    return getattr(self.original, 'last_requested', 0)
+
+  @last_requested.setter
+  def last_requested(self, now):
+    # WebSocket sets this on the adapter. HTTP updates the archived Preview.
+    self.original.last_requested = now
 
   @staticmethod
   def file_key(name):
@@ -1315,6 +1384,13 @@ class AdaptedPreview:
       return
     if len(jpeg) > 20480:
       return
+    wide = wide_result(state, session, time.monotonic())
+    current = state.get('current') if state.get('state') in ('observing', 'preview_observing') else wide
+    tracks_on_image = None
+    if 0 <= time.monotonic() - self.last_requested < 1.:
+      tracks_on_image = picture_tracks(self.pictures, video, state, read('link.json'), current, wide=(size, jpeg))
+    else:
+      self.pictures.clear()
     if (self.original.video is None or self.original.video.get('session') != session
         or self.original.video.get('source_frame_id') != frame['frame']):
       self.original.publish_video(
@@ -1327,14 +1403,14 @@ class AdaptedPreview:
           'height': height,
           'received': video['received'],
           'source_frame_id': frame['frame'],
+          'capture_ns': frame.get('capture_ns'),
+          **({'image_tracks': tracks_on_image} if tracks_on_image else {}),
           'detections': [],
           'processing_ms': None,
           'receive_to_result_ms': None,
         },
         jpeg,
       )
-    wide = wide_result(state, session, time.monotonic())
-    current = state.get('current') if state.get('state') in ('observing', 'preview_observing') else wide
     if not fresh(state, 0.25) or not current or current['frame'] != frame['frame']:
       return
     if wide and (not frame.get('capture_ns') or wide['source_ns'] != frame['capture_ns']):
@@ -1508,6 +1584,21 @@ def setup_status(value, version, boot):
   return result
 
 
+def prepare_picture_tracking():
+  # Do the first OpenCV load and JPEG codec initialization before a viewer
+  # connects. This process is independent of the detector and the receiver.
+  try:
+    import cv2
+    import numpy as np
+    cv2.setNumThreads(1)
+    image = np.arange(32*32, dtype=np.uint8).reshape(32, 32)
+    encoded = cv2.imencode('.jpg', image)[1]
+    small = cv2.imdecode(encoded, cv2.IMREAD_REDUCED_GRAYSCALE_2)
+    cv2.matchTemplate(small, small[:8, :8], cv2.TM_CCOEFF_NORMED)
+  except Exception:
+    logging.warning('Preview image matching unavailable at startup')
+
+
 def application():
   # The signed viewer source and every existing route stay in its original tree.
   # A dedicated process loads them, so no namespace collision affects inference.
@@ -1520,6 +1611,7 @@ def application():
   configure_models(model_bridge)
   from aiohttp import web
 
+  prepare_picture_tracking()
   preview = AdaptedPreview(legacy.Preview())
   args = SimpleNamespace(output=None, simulation=False)
   from tools.sidevision.track_bridge import TrackBridge  # noqa: TID251  Preserved viewer interface.

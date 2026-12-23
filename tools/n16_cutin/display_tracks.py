@@ -329,6 +329,207 @@ def measured(current):
   return [row for _, row in kept]
 
 
+@dataclass
+class PicturePatch:
+  """One real detection. A visual match never changes the source or the template."""
+  box: Box
+  x: int
+  y: int
+  crop: object
+  frame: int
+  stamp: int
+  received: float
+  stopped: bool
+  repeated: bool
+  checks: int = 0
+  missed: bool = False
+
+  def settled(self):
+    b = self.box
+    return (self.stopped and self.repeated and self.checks >= 2
+            and b.score >= .40 and (b.x2-b.x1)*(b.y2-b.y1) >= .006)
+
+
+class PictureTracker:
+  """Check YOLO crops on fresh viewer JPEGs, separately for each camera."""
+
+  def __init__(self):
+    self.clear()
+
+  def clear(self):
+    self.context = self.last = self.decoded = self.output = None
+    self.images = deque(maxlen=6)
+    self.templates = []
+    self.measured_frame = -1
+
+  def grey(self, photo, size):
+    if self.decoded is not None and self.decoded[0] == photo[0]:
+      return self.decoded[1]
+    # Only the viewer needs OpenCV. Decode half-size luminance, once per
+    # picture even when inference arrives separately from the video.
+    import cv2
+    import numpy as np
+    image = cv2.imdecode(np.frombuffer(photo[4], np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_2)
+    if image is None or image.shape != (size[1]//2, size[0]//2):
+      raise ValueError('Invalid preview dimensions')
+    self.decoded = photo[0], image
+    return image
+
+  def observe(self, result, size):
+    if not result:
+      return
+    index = result.get('frame')
+    stamp = result.get('source_ns', result.get('capture_ns'))
+    if type(index) is not int or not self.measured_frame < index <= self.last[0]:
+      return
+    self.measured_frame = index
+    # A late detector result can only seed the original JPEG, never the
+    # newest one. An explicit empty inference retires all previous patches.
+    previous, self.templates = self.templates, []
+    photo = next((p for p in self.images if p[:2] == (index, stamp)), None)
+    if (not photo or type(stamp) is not int or self.last[1]-stamp >= 240_000_000
+        or result.get('native_only') or result.get('late_preview')):
+      return
+    rows = result['display'] if 'display' in result else measured(result)
+    if not rows or len(rows) > MAX_TRACKS:
+      return
+    boxes = [Box(*d['box'], d['confidence'], d['kind']) for d in rows
+             if not d.get('estimated') and not d.get('detail') and d.get('kind') in (2, 3, 5, 7)]
+    if not boxes:
+      return
+    image = self.grey(photo, size)
+    h, w = image.shape
+    for box in boxes:
+      if not (0 <= box.x1 < box.x2 <= 1 and 0 <= box.y1 < box.y2 <= 1 and .25 <= box.score <= 1):
+        continue
+      # A close truck may reach the top of the road view. Require a
+      # significant visible area, then a stricter check at the image edge.
+      if not inside(box) and (box.score < .50 or (box.x2-box.x1)*(box.y2-box.y1) < .010):
+        continue
+      x, y, r, b = round(box.x1*w), round(box.y1*h), round(box.x2*w), round(box.y2*h)
+      if r-x < 8 or b-y < 7 or r-x > w*.85 or b-y > h*.9:
+        continue
+      repeated = any((p.box.cls == 3) == (box.cls == 3) and p.box.overlap(box) >= .55 for p in previous)
+      crop = image[y:b, x:r].copy()
+      if crop.std() >= 7:
+        self.templates.append(PicturePatch(box, x, y, crop, *photo[:4], repeated))
+      if len(self.templates) == 12:
+        return
+    # At a stop a detector can miss just one car in a queue. Require two
+    # real observations and fresh visual evidence. Never renew its clock.
+    for p in previous:
+      if (photo[3] and p.settled() and not p.missed and len(self.templates) < 12
+          and all(p.box.overlap(b) < .12 for b in boxes)):
+        p.missed = True
+        self.templates.append(p)
+
+  @staticmethod
+  def match(image, item, stationary, long_stop):
+    import cv2
+    box, x, y, crop = item.box, item.x, item.y, item.crop
+    h, w = crop.shape
+    rows, cols = image.shape
+    # Search from the last real detection, never from successive guesses.
+    dx, dy = (2, 2) if stationary else (min(17, max(3, w//3)), min(9, max(2, h//4)))
+    if long_stop:
+      dx = dy = 1
+    left, top = max(0, x-dx), max(0, y-dy)
+    search = image[top:y+h+dy, left:x+w+dx]
+    scores = cv2.matchTemplate(search, crop, cv2.TM_CCOEFF_NORMED)
+    _, score, _, (u, v) = cv2.minMaxLoc(scores)
+    # A passing car can change size between two inferences. For a
+    # borderline match check both sizes against the ORIGINAL crop only.
+    if not stationary and .48 < score < .78 and w >= 12 and h >= 9 and box.score >= .5 and inside(box):
+      for ratio in (.90, 1.10):
+        sw, sh = round(w*ratio), round(h*ratio)
+        if sw > search.shape[1] or sh > search.shape[0]:
+          continue
+        scaled = cv2.resize(crop, (sw, sh))
+        _, confidence, _, (cx, cy) = cv2.minMaxLoc(cv2.matchTemplate(search, scaled, cv2.TM_CCOEFF_NORMED))
+        if confidence >= .86 and cv2.mean(cv2.absdiff(search[cy:cy+sh, cx:cx+sw], scaled))[0] <= 18:
+          return replace(box, x1=(left+cx)/cols, y1=(top+cy)/rows, x2=(left+cx+sw)/cols, y2=(top+cy+sh)/rows)
+    if score < (.97 if long_stop else .90 if stationary else .78) or (not inside(box) and score < .86):
+      return None
+    found = search[v:v+h, u:u+w]
+    # Check the vehicle interior separately so that a background edge
+    # or the horizon alone cannot carry a box over an occlusion.
+    ix, iy = w//6, h//6
+    error = cv2.absdiff(found, crop)[iy:h-iy, ix:w-ix]
+    if cv2.mean(error)[0] > (6 if long_stop else 11 if stationary else 22):
+      return None
+    a, b = (left+u-x)/cols, (top+v-y)/rows
+    moved = replace(box, x1=box.x1+a, y1=box.y1+b, x2=box.x2+a, y2=box.y2+b)
+    if not (0 <= moved.x1 and moved.x2 <= 1 and 0 <= moved.y1 and moved.y2 <= 1):
+      return None
+    return moved if inside(moved) or score >= .86 else None
+
+  def verify(self, size):
+    frame, stamp, received, stopped = self.last[:4]
+    matched, keep, rows = [], [], []
+    checked = False
+    for p in self.templates:
+      p.stopped = p.stopped and stopped
+      age = max((stamp-p.stamp)*1e-6, (received-p.received)*1000)
+      limit = 2200 if p.stopped else 360
+      # Two real detections, then at least twelve fresh pictures. Beyond
+      # 2.2 s accept only an almost unchanged crop at its original position.
+      if p.settled() and p.checks >= 12:
+        limit = 4000
+      if not 0 < age < limit or frame-p.frame > limit//50:
+        continue
+      if not p.repeated and (p.box.score < .40 or (age >= 360 and p.checks < 3)):
+        if age < 360:
+          keep.append(p)
+        continue
+      checked = True
+      strict = p.stopped and (age >= 360 or p.missed)
+      found = self.match(self.grey(self.last, size), p, strict, age >= 2200)
+      if found is None or any(found.overlap(other) > .60 for other in matched):
+        continue
+      p.checks += 1
+      keep.append(p)
+      matched.append(found)
+      rows.append({'kind': found.cls, 'box': [found.x1, found.y1, found.x2, found.y2],
+                   'source_frame': p.frame, 'age_ms': round(age, 2), 'limit_ms': limit,
+                   'confirmed_stop': p.settled() and not p.missed})
+    self.templates = keep
+    if checked:
+      return {'frame': frame, 'capture_ns': stamp, 'reviewed': self.measured_frame, 'boxes': rows}
+    return None
+
+  def update(self, image, jpeg, size, received, context, stopped, result):
+    frame, stamp = image.get('frame'), image.get('capture_ns')
+    if not context or type(frame) is not int or type(stamp) is not int or frame < 0 or stamp <= 0:
+      self.clear()
+      return None
+    if self.context != context:
+      self.clear()
+    if self.last:
+      i, t, at = self.last[:3]
+      if (frame, stamp) == (i, t):
+        before = self.measured_frame
+        self.observe(result, size)
+        if self.measured_frame != before:
+          self.output = None
+        # The HTTP and WebSocket readers share one RoadFeed. Give both
+        # the same match, without a second check or a new expiry clock.
+        return self.output if at == received else None
+      if not (0 < frame-i <= 5 and 0 < stamp-t < 250_000_000 and 0 <= received-at < .25):
+        self.clear()
+    self.context = context
+    self.last = (frame, stamp, received, stopped, jpeg)
+    self.images.append(self.last)
+    exact = result and result.get('frame') == frame
+    if not exact:
+      self.observe(result, size)
+    self.output = self.verify(size)
+    if exact:
+      self.observe(result, size)
+      if not self.templates:
+        self.output = None
+    return self.output
+
+
 class DisplayLeads:
   def __init__(self):
     self.clear()

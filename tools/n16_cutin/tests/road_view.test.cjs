@@ -965,6 +965,26 @@ test('a skipping road fallback can spend one early probe without pausing HTTP', 
   assert.deepEqual(errors,[]);
 });
 
+test('the periodic road socket retry does not leave a 250 ms gap in healthy HTTP video', async t => {
+  const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  t.after(()=>browser.close());
+  const errors=[];
+  const page=await roadSocketPage(browser,errors,'warm');
+  await page.clock.runFor(251);
+  assert.deepEqual(await page.evaluate(()=>[opened,stopped,requests.length]),[1,1,1]);
+  for(let id=1;id<=52;id++){
+    await page.evaluate(id=>requests.at(-1).send(video(id)),id);
+    await waitRoadDraw(page,id);
+    await page.clock.runFor(100);
+    assert.equal(await page.evaluate(()=>requests.at(-1).signal.aborted),false);
+    assert.equal(await page.evaluate(()=>requests.length),id+1);
+  }
+  assert.deepEqual(await page.evaluate(()=>[opened,draws]),[2,52]);
+  await page.evaluate(()=>deliver(53));
+  assert.equal(await page.evaluate(()=>requests.at(-1).signal.aborted),true);
+  assert.deepEqual(errors,[]);
+});
+
 test('only a fresh road image two frames ahead can release a slow socket decode', async t => {
   const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
   t.after(()=>browser.close());

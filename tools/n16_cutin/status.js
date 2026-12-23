@@ -68,6 +68,61 @@
     ctx.strokeRect(x, y, right - x, bottom - y);
     ctx.restore();
   }
+  // The viewer matched a crop on this JPEG. It is neither another YOLO
+  // measurement nor a reason to keep a notice, a lane or a confidence score.
+  function checkedImage(f,camera,id,capture,at,width,height){
+    const t=f.image_tracks;
+    if(!t||!f.session||t.session!==f.session||t.camera!==camera||
+       !Number.isSafeInteger(capture)||capture<=0||t.capture_ns!==capture||
+       t.frame!==id||!Number.isSafeInteger(id)||!Number.isSafeInteger(t.reviewed)||
+       t.reviewed<0||t.reviewed>=id||id-t.reviewed>80||
+       !number(at)||performance.now()>=at+240||!Array.isArray(t.boxes)||t.boxes.length>12)return null;
+    const detections=[];
+    for(const d of t.boxes){
+      if(!Array.isArray(d?.box)||d.box.length!==4||!d.box.every(number)||
+         !Number.isSafeInteger(d.source_frame)||d.source_frame<0||d.source_frame>t.reviewed||
+         ![360,2200,4000].includes(d.limit_ms)||id-d.source_frame>d.limit_ms/50||
+         !number(d.age_ms)||d.age_ms<=0||d.age_ms>=d.limit_ms)return null;
+      const [x,y,r,b]=d.box;
+      if(x<0||y<0||r>width||b>height||x>=r||y>=b||typeof d.label!=='string'||d.label.length>8)return null;
+      detections.push({box:d.box,label:d.label,estimated:true,image_match:true,
+        stopped:d.confirmed_stop===true&&d.limit_ms>360,expires:at+Math.min(240,d.limit_ms-d.age_ms)});
+    }
+    return {source:t.reviewed,detections,expires:at+240};
+  }
+  function visibleTracks(checked,now){
+    // An empty list is meaningful. A failed appearance check must not
+    // expose an older one-frame grace box underneath it.
+    const rows=checked.detections.filter(d=>d.expires>now);
+    const expires=Math.min(checked.expires,...rows.map(d=>d.expires));
+    return {rows,expires};
+  }
+  function supplement(measured,tracks){
+    if(!measured?.some(d=>!d.estimated&&!d.detail))return measured;
+    const distinct=(t,d)=>{
+      const [l,y,r,b]=t.box;
+      const [x,top,right,bottom]=d.box;
+      const area=Math.max(0,Math.min(r,right)-Math.max(l,x))*Math.max(0,Math.min(b,bottom)-Math.max(y,top));
+      return area<.10*((r-l)*(b-y)+(right-x)*(bottom-top)) &&
+        area<.50*Math.min((r-l)*(b-y),(right-x)*(bottom-top));
+    };
+    // An older velocity estimate might already have expired. It must
+    // neither suppress a checked crop nor become a second rectangle.
+    const extra=tracks.filter(t=>t.stopped&&measured.every(d=>d.estimated||distinct(t,d)));
+    return extra.length?measured.filter(d=>!d.estimated||extra.every(t=>distinct(t,d))).concat(extra):measured;
+  }
+  function paintImageBox(ctx,d,width,tags){
+    const [x,y,r,b]=d.box;
+    ctx.save();
+    ctx.setLineDash([16,2]);
+    ctx.lineWidth=width===384?1.8:Math.max(2,width/420);
+    ctx.strokeStyle=width===384?'#8df9ae':'#81f6b2';
+    ctx.strokeRect(x,y,r-x,b-y);
+    ctx.restore();
+    if(d.label&&(width>384||r-x>=44))tags.push({
+      box:d.box,text:d.label+' 추적',priority:-1,bg:width===384?'#0d2a20e8':'#102c24',fg:width===384?'#b7ffd5':'#afffd0'
+    });
+  }
   // Layout lives for one camera paint only. Positions are in full sensor pixels,
   // including the translated wide crop. Never move or discard a detector box.
   function paintLabels(ctx, tags, obstacles, width, top, bottom, height, laneMark) {
@@ -183,6 +238,7 @@
       const [x,y,r,b]=d.box;
       if (b<=top || y>=bottom || r<=x || b<=y) continue;
       obstacles.push(d.box);
+      if (d.image_match) {paintImageBox(ctx,d,width,tags);continue}
       if (window.n16PaintCutinBox(ctx,d,width,tags)) continue;
       ctx.strokeStyle='#81f6b2';
       ctx.lineWidth=Math.max(2,width/420);
@@ -386,10 +442,11 @@
       item.timer=setTimeout(()=>releaseWide(item),Math.min(40,200-age));
       return true;
     },
-    clear(){
+    clear(keepImage=false){
       clearTimeout(wideExpiry);
       clearTimeout(detailExpiry);
       wideHistory.length=0;
+      if(wideImage&&!keepImage)wideImage.match=null;
     },
     result(record){
       const f=record.frame;
@@ -405,22 +462,49 @@
       // original expiry before painting the paired video in this task.
       if(item&&item.session===session&&source_frame_id>=item.id)queueMicrotask(()=>releaseWide(item));
     },
-    image(f){
+    image(f,age){
       const latest=wideHistory[0]?.frame;
       const leading=wideImage&&latest&&latest.session===wideImage.session&&latest.source_frame_id>wideImage.id;
       const now=performance.now();
+      const previous=wideImage?.match;
+      const match=f.image_tracks&&number(age)&&age>=0&&!document.hidden&&
+        checkedImage(f,'wide',f.source_frame_id,f.capture_ns,now-age,f.width,f.height);
       const recovering=wideImage&&(f.session!==wideImage.session||f.source_frame_id!==wideImage.id+1||
         !regularWide(now-wideImage.at));
-      wideImage=numbered(f)?{id:f.source_frame_id,session:f.session,width:f.width,height:f.height,at:now,recovering}:null;
+      wideImage=numbered(f)?{id:f.source_frame_id,session:f.session,width:f.width,height:f.height,at:now,recovering,match}:null;
       if(wideImage)drawn(0,f.session,wideImage.id);
       // A newer picture can also invalidate boxes already on the canvas.
-      return leading||Boolean(wideImage&&latest&&latest.session===wideImage.session);
+      return leading||Boolean(previous||match||(wideImage&&latest&&latest.session===wideImage.session));
     },
     select(latest,repaint){
       clearTimeout(wideExpiry);
       wideExpiry=undefined;
-      if(!wideImage||!numbered(latest.frame))return latest;
+      if(!wideImage)return latest;
       const {session,id,width,height}=wideImage;
+      const checked=wideImage.match, now=performance.now();
+      if(checked&&(now>=checked.expires||document.hidden))wideImage.match=null;
+      if(wideImage.match&&(!latest||latest.frame.session===session)){
+        // A future result on the other socket must not erase this exposure.
+        const newer=wideHistory.find(({frame:f})=>f.session===session&&
+          f.source_frame_id>checked.source&&f.source_frame_id<=id);
+        const {rows,expires}=visibleTracks(checked,now);
+        if(!newer){
+          if(!rows.length)return null;
+          wideExpiry=setTimeout(repaint,Math.ceil(expires-now));
+          return {age:0,arrived:wideImage.at,frame:{session,source_frame_id:id,width,height,detections:rows}};
+        }
+        const f=newer.frame;
+        if(f.source_frame_id===id&&f.width===width&&f.height===height){
+          const detections=supplement(f.detections,rows);
+          if(detections!==f.detections){
+            drawn(1,session,id);
+            wideExpiry=setTimeout(repaint,Math.ceil(expires-now));
+            return freshDetails({...newer,frame:{...f,detections}},repaint,false);
+          }
+        }
+        wideImage.match=null;
+      }
+      if(!latest||!numbered(latest.frame))return latest;
       if(latest.frame.session!==session)return null;
       const delta=id-latest.frame.source_frame_id;
       // Keep the normal exact pair and its original recognition clock.
@@ -484,7 +568,7 @@
   const roadLiveMs=350, roadBlankMs=1500, roadPairMs=40;
   let roadHeld=false;
   let epoch=0, roadSession, roadIndex=-1, roadCapture, roadAt, newest=-1, activeRoad=null, waiting=null, clearTimer, marksTimer;
-  let projection=null, geometry=null, roadContext, nativeContext=false, estimateTimer;
+  let projection=null, geometry=null, roadContext, nativeContext=false, estimateTimer, roadMatch;
   // Keep at most one decoded exposure. The receive loop must return to
   // ACK this JPEG and accept its marks (also true for the HTTP cursor).
   let staged=null;
@@ -507,6 +591,7 @@
   }
   function blankRoad(){
     clearTimeout(clearTimer);
+    roadMatch=null;
     waiting=null;roadIndex=newest=-1;roadCapture=undefined;
     roadHeld=false;
     if(road)road.hidden=true;
@@ -526,6 +611,7 @@
     const remaining=blankAt-performance.now();
     if(remaining<=0){blankRoad();return}
     roadHeld=true;
+    roadMatch=null;
     clearMarks();
     if(ageLabel){
       ageLabel.setAttribute('data-held','');
@@ -551,11 +637,19 @@
       }
       if(data.lanes_pixels?.length===2||data.virtual_lane)geometry=activeRoad;
       clearTimeout(marksTimer);
-      marksTimer=setTimeout(clearMarks,Math.max(0,Math.ceil(activeRoad.expires-now)));
+      marksTimer=setTimeout(paintRoad,Math.max(0,Math.ceil(activeRoad.expires-now)));
     }
-    if(!activeRoad || now>=activeRoad.expires || roadIndex-activeRoad.data.frame>4){clearMarks();return}
-    const r=activeRoad.data, w=layer.width, h=layer.height;
-    let nextExpiry=Infinity;
+    if(roadMatch&&activeRoad?.data.frame===roadIndex)roadMatch.expires=Math.min(roadMatch.expires,activeRoad.expires);
+    if(roadMatch&&(now>=roadMatch.expires||document.hidden||activeRoad?.data.native_only||
+        (activeRoad?.data.frame>roadMatch.source&&activeRoad.data.frame!==roadIndex)))roadMatch=null;
+    if(!activeRoad||now>=activeRoad.expires||roadIndex-activeRoad.data.frame>4){
+      clearMarks();
+      if(!roadMatch)return;
+    }
+    const r=activeRoad?.data, w=layer.width, h=layer.height;
+    const verified=roadMatch?visibleTracks(roadMatch,now):null;
+    const visual=verified&&r?.frame!==roadIndex;
+    let nextExpiry=verified?.expires??Infinity;
     clearTimeout(estimateTimer);
     // A box-only result has its own clock. It cannot erase a fresh road
     // boundary or restart the lifetime of one from an earlier exposure.
@@ -566,7 +660,7 @@
       if(now>=geometry.expires||gap>4||gap<0||(g.native_only===true&&gap!==0)||
          ((gap||geometry!==activeRoad)&&!legacyReal&&(!roadContext||!number(delta)||delta<0||delta>=240e6||(gap===0)!==(delta===0)))){
         geometry=null;
-      }else nextExpiry=geometry.expires;
+      }else nextExpiry=Math.min(nextExpiry,geometry.expires);
     }
     const lane=geometry?.data;
     const c=layer.getContext('2d');
@@ -587,7 +681,7 @@
     }
     // A native marker indicates only the estimated ground position of the
     // current model lead, not a YOLO box or radar measurement.
-    if(r.native_only===true&&r.frame===roadIndex&&r.capture_ns===roadCapture&&
+    if(r?.native_only===true&&r.frame===roadIndex&&r.capture_ns===roadCapture&&
        Array.isArray(r.native_lead_point)&&r.native_lead_point.length===2&&r.native_lead_point.every(number)){
       const [x,y]=r.native_lead_point;
       if(x>0&&x<384&&y>0&&y<240){
@@ -601,11 +695,12 @@
     c.lineWidth=1.8;
     // A fresh detection may first arrive one exposure behind the video.
     // On subsequent images use only the projection for that exact capture.
-    const projected=projection?.from===r.frame&&projection.frame===roadIndex&&
+    const projected=!visual&&projection?.from===r.frame&&projection.frame===roadIndex&&
       (!number(r.capture_ns)||projection.capture===r.capture_ns);
-    const between=r.tracked && (roadIndex!==activeRoad.shown || roadIndex-r.frame>1 ||
+    const between=r?.tracked && (roadIndex!==activeRoad.shown || roadIndex-r.frame>1 ||
       (roadIndex>r.frame&&roadContext===null));
-    let rows=between ? (projected ? projection.detections : []) : r.detections;
+    let rows=visual?verified.rows:between ? (projected ? projection.detections : []) : r.detections;
+    if(verified&&!visual)rows=supplement(rows,verified.rows);
     // The JPEG often lands a few milliseconds before its own detection.
     // Show the same one-frame-old measurement regardless of arrival order.
     // Only isolated boxes approved by this exposure can use that grace.
@@ -620,6 +715,12 @@
     for(const d of rows||[]){
       const [x,y,right,bottom]=d.box;
       if(!d.box.every(number)||right<=x||bottom<=y)continue;
+      if(d.image_match){
+        c.clearRect(x,y,right-x,bottom-y);
+        paintImageBox(c,d,384,tags);
+        obstacles.push(d.box);
+        continue;
+      }
       if(d.detail){
         const until=activeRoad.at+160-d.age_ms;
         if(roadIndex!==r.frame||!number(d.age_ms)||d.age_ms<0||now>=until)continue;
@@ -645,26 +746,26 @@
     }
     c.font='bold 12px sans-serif';
     paintLabels(c,tags,obstacles,384,0,240,17,laneMark);
-    if(nextExpiry<activeRoad.expires)estimateTimer=setTimeout(paintRoad,Math.ceil(nextExpiry-now));
+    if(nextExpiry<(activeRoad?.expires??Infinity))estimateTimer=setTimeout(paintRoad,Math.ceil(nextExpiry-now));
     c.restore();
     layer.hidden=false;layer.style.opacity='1';
-    if(r.frame===roadIndex)drawn(3,roadSession,roadIndex);
+    if(r?.frame===roadIndex)drawn(3,roadSession,roadIndex);
     if(ageLabel){
-      const lag=roadIndex-r.frame;
+      const lag=roadIndex-(visual?roadMatch.source:r.frame);
       const label=lane?.lanes_pixels?.length!==2&&number(lane?.virtual_lane?.width_m)
         ?'가상차선 · '+lane.virtual_lane.width_m.toFixed(1)+' m 폭'
         :lane?.lanes_pixels?.length===2?(lane.mode==='dual'?'두 카메라 감지':'일반 카메라 · 표시 전용'):'차량 감지 · 차선 정보 대기';
-      const text=r.native_only===true
+      const text=visual?(rows.length?'영상 추적 · '+lag+'프레임 전 인식':'일반 영상 · 인식 대기'):r.native_only===true
         ?'콤마 기본 인식'+(number(r.native_lead_m)?(lag===0?' · 앞차 추정 ':' · 최근 앞차 추정 ')+r.native_lead_m.toFixed(1)+' m':' · 앞차 정보 대기')
         :r.mode==='vehicles'
         ?(r.cpu?'일반 YOLO · CPU 표시 전용':'차량 인식 · 표시 전용')+(lag?' · '+lag+'프레임 전':'')
         :label+(lag?' · '+lag+'프레임 전':'');
-      const info=lane&&lane.frame!==r.frame?text+' · 차선 '+(roadIndex-lane.frame)+'프레임 전':text;
+      const info=lane&&lane.frame!==r?.frame?text+' · 차선 '+(roadIndex-lane.frame)+'프레임 전':text;
       if(ageLabel.textContent!==info)ageLabel.textContent=info;
     }
   }
   window.n16ClearRoad=clearRoad;
-  window.n16ClearRoadMarks=()=>{if(!roadEnabled){waiting=null;clearMarks()}};
+  window.n16ClearRoadMarks=()=>{if(!roadEnabled){waiting=null;roadMatch=null;clearMarks()}};
   window.n16RepaintRoad=paintRoad;
   window.n16Road=(f,age,presenting=false)=>{
     const r=f.road_view;
@@ -687,7 +788,7 @@
     const next=f.road_context&&JSON.stringify(f.road_context);
     nativeContext=Array.isArray(f.road_context)&&f.road_context[1]===false;
     if(roadContext&&next!==roadContext){
-      geometry=projection=null;
+      geometry=projection=roadMatch=null;
       if(activeRoad?.data.frame<roadIndex)clearMarks();
     }
     roadContext=next;
@@ -779,6 +880,8 @@
     roadIndex=r.frame;roadCapture=r.capture_ns;roadAt=frameAt;road.hidden=false;
     drawn(2,f.session,r.frame);
     checkContext(f);
+    roadMatch=f.image_tracks&&roadContext&&!nativeContext&&f.road_context?.[1]===true&&
+      checkedImage(f,'road',r.frame,r.capture_ns,frameAt,384,240);
     if(roadHeld){roadHeld=false;ageLabel?.removeAttribute('data-held')}
     clearTimeout(clearTimer);
     clearTimer=setTimeout(()=>holdRoad(frameAt+roadBlankMs),Math.max(0,expires-performance.now()));
@@ -959,7 +1062,7 @@
     });
     if(joining&&current()&&stream.starting)readRoad();
   }
-  let roadFetch=null, roadCursor='', roadEnabled=false, roadFailures=0;
+  let roadFetch=null, roadCursor='', roadEnabled=false, roadFailures=0, lastHTTPPicture=-Infinity;
   async function readRoad(){
     if(!roadEnabled||document.hidden||roadFetch||roadStream?.retrying||
        (roadStream&&!roadStream.starting)||!road)return;
@@ -971,9 +1074,12 @@
       now>=retryStreamAt-roadBackoffMs+overlapDelayMs&&now<retryStreamAt&&now<probeAt&&!roadHeld&&!road.hidden;
     if(!roadStream&&window.SidevisionStream?.connect&&
        (now>=retryStreamAt||(earlyProbes&&now>=probeAt)||joining)){
+      // A five-second retry must not interrupt a healthy HTTP picture
+      // stream. Retire its reader only when a socket JPEG can take over.
+      const liveHTTP=now>=retryStreamAt&&now-lastHTTPPicture<roadLiveMs&&!road.hidden&&!roadHeld;
       earlyProbes=now>=retryStreamAt?0:earlyProbes-1;
       if(joining)parallelAt=now+roadBackoffMs;
-      startStream(joining);return;
+      startStream(Boolean(joining||liveHTTP));return;
     }
     const controller=roadFetch=new AbortController(), startup=roadStream;
     if(startup)startup.pendingHTTP=controller;
@@ -1002,6 +1108,7 @@
       const jump=!startup&&earlyProbes===2&&roadSession===data.frame.session&&newest>=0&&
         Number.isInteger(next?.frame)&&next.frame>newest+1&&next.capture_ns>roadCapture;
       const shown=await window.n16RoadVideo(data.frame,data.age_ms+transfer,()=>!controller.signal.aborted);
+      if(shown&&advances)lastHTTPPicture=performance.now();
       if(shown&&jump)skippedRoad=Math.min(3,skippedRoad+1);
       // An isolated HTTP picture cannot guarantee continued playback.
       // Keep the finite retry budget, deferring it while pictures advance.
@@ -1019,7 +1126,12 @@
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden){
       if(pendingWide)releaseWide(pendingWide,true);
-      earlyProbes=0;stopStream();roadFetch?.abort();roadCursor='';clearRoad();
+      if(wideImage?.match){
+        window.n16Wide.clear();
+        const overlay=document.getElementById('overlay');
+        if(overlay)overlay.style.opacity='0';
+      }
+      earlyProbes=0;lastHTTPPicture=-Infinity;stopStream();roadFetch?.abort();roadCursor='';clearRoad();
     }
     else readRoad();
   });
@@ -1352,7 +1464,7 @@
       value.road_connected===false&&value.video_connected===false&&road?.hidden===true;
     roadEnabled=value.road_stream===true||retry;
     if(roadEnabled)readRoad();
-    else {earlyProbes=0;discardStaged();stopStream();roadFetch?.abort()}
+    else {earlyProbes=0;lastHTTPPicture=-Infinity;discardStaged();stopStream();roadFetch?.abort()}
     disks = {hardware:value.jetson_disk, commaHardware:value.hardware};
     decorateHardware();
     decorateControls(value);
