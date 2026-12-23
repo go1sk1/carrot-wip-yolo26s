@@ -358,13 +358,14 @@ class PictureTracker:
 
   def clear(self):
     self.context = self.last = self.decoded = self.output = None
+    self.scene = None
     self.images = deque(maxlen=6)
     self.templates = []
     self.measured_frame = -1
 
   def grey(self, photo, size):
     if self.decoded is not None and self.decoded[0] == photo[0]:
-      return self.decoded[1]
+      return self.decoded[1:]
     # Only the viewer needs OpenCV. Decode half-size luminance, once per
     # picture even when inference arrives separately from the video.
     import cv2
@@ -372,8 +373,17 @@ class PictureTracker:
     image = cv2.imdecode(np.frombuffer(photo[4], np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_2)
     if image is None or image.shape != (size[1]//2, size[0]//2):
       raise ValueError('Invalid preview dimensions')
-    self.decoded = photo[0], image
-    return image
+    overview = cv2.resize(image, (32, 20), interpolation=cv2.INTER_AREA)
+    self.decoded = photo[0], image, overview
+    return image, overview
+
+  @staticmethod
+  def discontinuity(previous, current):
+    # Similar small patches at the horizon can survive a completely different
+    # view. Require a large change across the picture, not just a passing car.
+    import cv2
+    difference = cv2.absdiff(previous, current)
+    return cv2.mean(difference)[0] >= 10 and cv2.countNonZero(cv2.compare(difference, 20, cv2.CMP_GT)) >= difference.size // 8
 
   def observe(self, result, size):
     if not result:
@@ -397,7 +407,7 @@ class PictureTracker:
              if not d.get('estimated') and not d.get('detail') and d.get('kind') in (2, 3, 5, 7)]
     if not boxes:
       return
-    image = self.grey(photo, size)
+    image, self.scene = self.grey(photo, size)
     h, w = image.shape
     for box in boxes:
       if not (0 <= box.x1 < box.x2 <= 1 and 0 <= box.y1 < box.y2 <= 1 and .25 <= box.score <= 1):
@@ -466,7 +476,7 @@ class PictureTracker:
   def verify(self, size):
     frame, stamp, received, stopped = self.last[:4]
     matched, keep, rows = [], [], []
-    checked = False
+    image = None
     for p in self.templates:
       p.stopped = p.stopped and stopped
       age = max((stamp-p.stamp)*1e-6, (received-p.received)*1000)
@@ -481,9 +491,19 @@ class PictureTracker:
         if age < 360:
           keep.append(p)
         continue
-      checked = True
+      if image is None:
+        image, overview = self.grey(self.last, size)
+        changed = self.discontinuity(self.scene, overview)
+        self.scene = overview
+        if changed:
+          # Do not let delayed inference from before the change re-seed
+          # the new picture. A measurement for this exposure is still valid.
+          self.images.clear()
+          self.images.append(self.last)
+          keep.clear()
+          break
       strict = p.stopped and (age >= 360 or p.missed)
-      found = self.match(self.grey(self.last, size), p, strict, age >= 2200)
+      found = self.match(image, p, strict, age >= 2200)
       if found is None or any(found.overlap(other) > .60 for other in matched):
         continue
       p.checks += 1
@@ -493,7 +513,7 @@ class PictureTracker:
                    'source_frame': p.frame, 'age_ms': round(age, 2), 'limit_ms': limit,
                    'confirmed_stop': p.settled() and not p.missed})
     self.templates = keep
-    if checked:
+    if image is not None:
       return {'frame': frame, 'capture_ns': stamp, 'reviewed': self.measured_frame, 'boxes': rows}
     return None
 

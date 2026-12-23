@@ -71,6 +71,39 @@ class TestPictureTracker(unittest.TestCase):
         self.assertIsNone(self.send(3))
         self.assertIsNone(self.send(4, detection(1)))
 
+  def test_changed_scene_rejects_an_identical_local_pattern_and_old_delayed_result(self):
+    changed = cv2.imdecode(np.frombuffer(self.still, np.uint8), cv2.IMREAD_GRAYSCALE)
+    changed[:, 240:] = 185
+    jpeg = cv2.imencode('.jpg', changed, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+    self.send(1, detection(1))
+    self.assertTrue(self.send(2)['boxes'])
+    self.assertEqual(self.send(3, jpeg=jpeg)['boxes'], [])
+    self.assertIsNone(self.send(4, detection(2), jpeg=jpeg))
+    self.assertIsNone(self.send(5, detection(5), jpeg=jpeg))
+    self.assertEqual(self.send(6, jpeg=jpeg)['boxes'][0]['source_frame'], 5)
+
+  def test_gradual_brightness_changes_use_consecutive_photos_but_never_extend_the_clock(self):
+    pixels = cv2.imdecode(np.frombuffer(self.still, np.uint8), cv2.IMREAD_GRAYSCALE)
+    self.send(1, detection(1), stopped=False)
+    for i in range(2, 10):
+      pixels[:, 240:] += 8
+      jpeg = cv2.imencode('.jpg', pixels, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+      result = self.send(i, jpeg=jpeg, stopped=False)
+      if i < 9:
+        self.assertEqual(result['boxes'][0]['source_frame'], 1)
+      else:
+        self.assertIsNone(result)
+
+  def test_changed_scene_still_accepts_a_current_measurement_on_the_same_photo(self):
+    pixels = cv2.imdecode(np.frombuffer(self.still, np.uint8), cv2.IMREAD_GRAYSCALE)
+    pixels[:, 240:] = 36
+    jpeg = cv2.imencode('.jpg', pixels, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+    self.send(1, detection(1))
+    self.assertEqual(self.send(2, detection(2), jpeg=jpeg)['boxes'], [])
+    row, = self.send(3, jpeg=jpeg)['boxes']
+    self.assertEqual(row['source_frame'], 2)
+    self.assertFalse(row['confirmed_stop'])
+
   def test_no_unseen_mismatched_or_estimated_anchors(self):
     bad = [detection(1), dict(detection(2), source_ns=101), dict(detection(2), native_only=True),
            dict(detection(2), late_preview=True), detection(2, box=[-.01, .1, .4, .5]), detection(2, score=.05),
