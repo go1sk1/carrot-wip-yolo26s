@@ -119,3 +119,44 @@ def test_publisher_does_not_replay_stale_or_duplicate_snapshots(tmp_path, monkey
   assert publisher.packet() is None
   publisher.path.write_bytes(p.HEADER.pack(9.99) + b'x' * (96 * 1024 + 1))
   assert publisher.packet() is None
+
+
+def test_native_preview_uses_original_budget_and_falls_back(monkeypatch):
+  import hud_camera as hud
+  import pytest
+  calls = []
+  def retry(data, length, w, h, quality, dest, capacity):
+    assert (length, capacity) == (w*h*3//2, 20481)
+    calls.append(quality)
+    return -1
+  buf = bytes(640*400*3//2)
+  monkeypatch.setattr(hud, '_native_encoder', lambda: retry)
+  with pytest.raises(ValueError, match='USB budget'):
+    hud.jpeg_preview(buf, hud.WIDE_SIZE)
+  assert calls == [69, 50, 35, 20]
+  monkeypatch.setattr(hud, '_native_encoder', lambda: lambda *args: 0)
+  assert hud.jpeg_preview(buf, hud.WIDE_SIZE) == hud._pillow_preview(buf, hud.WIDE_SIZE, (69,))
+
+
+def test_native_preview_matches_pillow_when_built():
+  import hud_camera as hud
+  import pytest
+  encode = hud._native_encoder()
+  if encode is None:
+    pytest.skip("Native preview runs on the comma build")
+  for size in ((384, 240), (640, 400)):
+    w, h = size
+    dest = hud.ctypes.create_string_buffer(20481)
+    for n in (0, 32, 64, 128, 255):
+      buf = np.random.default_rng(n).integers(0, n + 1, w*h*3//2, dtype=np.uint8).tobytes()
+      assert encode(buf, len(buf) - 1, w, h, 50, dest, len(dest)) == 0
+      assert encode(buf, len(buf), h, w, 50, dest, len(dest)) == 0
+      assert encode(buf, len(buf), w, h, 50, dest, len(dest) - 1) == 0
+      qualities = (69, 50, 35, 20) if size == hud.WIDE_SIZE else (50, 35, 20)
+      try:
+        expected = hud._pillow_preview(buf, size, qualities)
+      except ValueError:
+        with pytest.raises(ValueError):
+          hud.jpeg_preview(buf, size)
+      else:
+        assert hud.jpeg_preview(buf, size) == expected

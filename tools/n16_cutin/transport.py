@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+import ctypes
 import http.client
 import json
 import os
 from pathlib import Path
 import secrets
+import select
 import socket
 import struct
 import time
@@ -77,6 +79,51 @@ def camera_poll_delay(packet, now_ns):
     sent = min(sent, stamp * 1e-9)
   age = now_ns * 1e-9 - sent
   return FRAME_HEAD_START - age if 0 <= age < FRAME_HEAD_START else 0.0
+
+
+class MailboxWake:
+  """Linux rename notifications only shorten sleep. The caller still checks the file and its identity."""
+  _header = struct.Struct('iIII')
+  _moved_to = 0x80
+
+  def __init__(self, path):
+    self.fd = -1
+    if not isinstance(path, Path):
+      return
+    self.name = os.fsencode(path.name)
+    try:
+      libc = ctypes.CDLL(None)
+      self.fd = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+      if self.fd >= 0 and libc.inotify_add_watch(self.fd, os.fsencode(path.parent), self._moved_to) < 0:
+        self.close()
+    except (AttributeError, OSError):
+      self.close()
+
+  def close(self):
+    if self.fd >= 0:
+      fd, self.fd = self.fd, -1
+      os.close(fd)
+
+  def wait(self, delay):
+    if self.fd < 0:
+      time.sleep(delay)
+      return
+    until = time.monotonic() + delay
+    try:
+      # Bound processing even if a busy viewer keeps replacing other files.
+      while delay > 0 and select.select([self.fd], [], [], delay)[0]:
+        data = os.read(self.fd, 8192)
+        offset = 0
+        while offset < len(data):
+          _, mask, _, size = self._header.unpack_from(data, offset)
+          offset += self._header.size
+          if mask & self._moved_to and data[offset:offset+size].rstrip(b'\0') == self.name:
+            return
+          offset += size
+        delay = until - time.monotonic()
+    except (OSError, ValueError, struct.error):
+      self.close()
+      time.sleep(max(0., until - time.monotonic()))
 
 
 class UsbConnection(http.client.HTTPConnection):
@@ -642,8 +689,16 @@ class Receiver:
     return 0.002
 
   def run(self):
-    while True:
-      time.sleep(self.step())
+    wake = MailboxWake(self.root / 'outbound.json')
+    try:
+      while True:
+        delay = self.step()
+        if self.failures or self.state != 'receiving':
+          time.sleep(delay)  # Never interrupt retry backoff or a parked wait.
+        else:
+          wake.wait(delay)
+    finally:
+      wake.close()
 
 
 def main():

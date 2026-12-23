@@ -680,3 +680,49 @@ class TestCameraPollTiming(unittest.TestCase):
     for changes in (dict(n16_ready=False), dict(mono=None), dict(mono={'modelV2': True}),
                     dict(mono={'modelV2': 1_000_000_001}), dict(sent=1.001), dict(sent=float('nan'))):
       self.assertEqual(camera_poll_delay(dict(valid, **changes), 1_000_000_000), 0)
+
+
+class TestMailboxWake(unittest.TestCase):
+  def test_only_atomic_target_wakes_and_latest_value_wins(self):
+    from .transport import MailboxWake
+    with tempfile.TemporaryDirectory() as tmp:
+      target = Path(tmp) / "outbound.json"
+      wake = MailboxWake(target)
+      self.addCleanup(wake.close)
+      if wake.fd < 0:
+        self.skipTest('Linux inotify required')
+      atomic(target.with_name('link.json'), b'other')
+      before = time.monotonic()
+      wake.wait(.006)
+      self.assertGreaterEqual(time.monotonic() - before, .005)
+      atomic(target, b'first')
+      atomic(target, b'last')
+      before = time.monotonic()
+      wake.wait(.5)
+      self.assertLess(time.monotonic() - before, .4)
+      self.assertEqual(target.read_bytes(), b'last')
+      wake.close()
+      with patch('time.sleep') as pause:
+        wake.wait(.002)
+        pause.assert_called_once_with(.002)
+
+  def test_no_directory_retains_original_wait(self):
+    from .transport import MailboxWake
+    with tempfile.TemporaryDirectory() as tmp, patch('time.sleep') as pause:
+      wake = MailboxWake(Path(tmp) / 'missing' / 'input.packet')
+      self.assertLess(wake.fd, 0)
+      wake.wait(.002)
+      pause.assert_called_once_with(.002)
+      wake.close()
+
+  def test_retry_cannot_be_interrupted_by_an_outbound_event(self):
+    rx = Receiver(b'z' * 32)
+    rx.state = 'receiving'
+    rx.failures = 2
+    with patch.object(rx, 'step', side_effect=[.010, StopIteration]), patch('time.sleep') as pause, \
+         patch('tools.n16_cutin.transport.MailboxWake') as watcher:
+      with self.assertRaises(StopIteration):
+        rx.run()
+      pause.assert_called_once_with(.010)
+      watcher.return_value.wait.assert_not_called()
+      watcher.return_value.close.assert_called_once_with()

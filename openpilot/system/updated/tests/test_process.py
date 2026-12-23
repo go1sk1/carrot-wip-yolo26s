@@ -131,3 +131,33 @@ def test_interrupted_finalization_never_marks_update_ready():
   with pytest.raises(KeyboardInterrupt):
     ns["finalize_update"]()
   assert ns["flags"] == [False]
+
+
+@pytest.mark.parametrize("case", ["current", "requested", "other_branch", "unknown", "pending", "new", "moved"])
+def test_periodic_fetch_only_skips_exact_installed_target(tmp_path, case):
+  tree = ast.parse((Path(__file__).parents[1] / "updated.py").read_text())
+  method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "fetch_update")
+  flags, calls = [], []
+  (tmp_path / ".overlay_consistent").touch()
+
+  class DownloadStarted(Exception):
+    pass
+
+  def download(*args):
+    raise DownloadStarted
+
+  state = {"Path": Path, "BASEDIR": "active", "OVERLAY_MERGED": "overlay", "FINALIZED": tmp_path, "AGNOS": True,
+           "set_consistent_flag": flags.append, "handle_agnos_update": lambda: calls.append("os"),
+           "cloudlog": SimpleNamespace(info=lambda *a: None)}
+  exec(compile(ast.Module(body=[method], type_ignores=[]), "<fetch>", "exec"), state)
+  obj = SimpleNamespace(target_branch="main", branches={"main": {"unknown": None, "new": "b"}.get(case, "a")},
+                        params=SimpleNamespace(put=download, put_bool=lambda k, v: calls.append((k, v))),
+                        get_branch=lambda root: "other" if case == "other_branch" and root == "active" else "main",
+                        get_commit_hash=lambda root: "b" if (case, root) in [("pending", "overlay"), ("moved", "active")] else "a")
+  if case == "current":
+    state["fetch_update"](obj)
+    assert flags == [False] and calls == [("UpdateAvailable", False), "os"]
+  else:
+    with pytest.raises(DownloadStarted):
+      state["fetch_update"](obj, requested=case == "requested")
+    assert not flags and not calls

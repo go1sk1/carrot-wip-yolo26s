@@ -3,6 +3,7 @@ import base64
 import ctypes
 import json
 import os
+from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 import signal
@@ -16,7 +17,43 @@ WIDTH, HEIGHT = 384, 240
 WIDE_SIZE = (640, 400)
 
 
+@lru_cache(maxsize=1)
+def _native_encoder():
+  # Optional on older or PC checkouts. The library reads only the copied,
+  # tightly packed preview, never a shared camera buffer.
+  path = Path(__file__).resolve().parents[2] / 'openpilot/system/loggerd/libcutin_jpeg.so'
+  try:
+    if not path.is_file():
+      return None
+    encode = ctypes.CDLL(str(path)).cutin_jpeg
+    encode.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                       ctypes.c_void_p, ctypes.c_size_t]
+    encode.restype = ctypes.c_int
+    return encode
+  except (OSError, AttributeError):
+    return None
+
+
 def jpeg_preview(nv12, size=(WIDTH, HEIGHT)):
+  # The negotiated wide preview contains small vehicles only a few JPEG
+  # blocks across. Preserve their edges within the original 20 KiB cap.
+  qualities = (69, 50, 35, 20) if size == WIDE_SIZE else (50, 35, 20)
+  encode = _native_encoder()
+  if (encode is not None and isinstance(nv12, bytes) and size in ((WIDTH, HEIGHT), WIDE_SIZE)
+      and len(nv12) == size[0] * size[1] * 3 // 2):
+    dest = ctypes.create_string_buffer(20 * 1024 + 1)
+    for quality in qualities:
+      count = encode(nv12, len(nv12), *size, quality, dest, len(dest))
+      if isinstance(count, int) and 0 < count <= 20 * 1024:
+        return dest[:count]
+      if count != -1:
+        break  # Keep Pillow available if the native encoder failed.
+    else:
+      raise ValueError('display preview exceeds its USB budget')
+  return _pillow_preview(nv12, size, qualities)
+
+
+def _pillow_preview(nv12, size, qualities):
   from PIL import Image
   width, height = size
   raw = np.frombuffer(nv12, np.uint8)
@@ -30,9 +67,6 @@ def jpeg_preview(nv12, size=(WIDTH, HEIGHT)):
       yuv[row::2, col::2, 1] = uv[:, 0::2]
       yuv[row::2, col::2, 2] = uv[:, 1::2]
   image = Image.fromarray(yuv, 'YCbCr')
-  # The negotiated wide preview contains small vehicles only a few JPEG
-  # blocks across. Preserve their edges within the original 20 KiB cap.
-  qualities = (69, 50, 35, 20) if size == WIDE_SIZE else (50, 35, 20)
   for quality in qualities:
     output = BytesIO()
     image.save(output, format='JPEG', quality=quality)

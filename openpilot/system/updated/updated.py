@@ -389,7 +389,22 @@ class Updater:
     else:
       cloudlog.info(f"up to date on {cur_branch} ({str(cur_commit)[:7]})")
 
-  def fetch_update(self) -> None:
+  def fetch_update(self, *, requested: bool = False) -> None:
+    # A periodic poll can otherwise copy the entire checkout and its large
+    # Git history to DATA even on an up-to-date boot. Preserve explicit repair
+    # downloads, branch changes, unknown tips and unfinished overlay work.
+    target = self.target_branch
+    tip = self.branches.get(target)
+    if (not requested and tip and self.get_branch(BASEDIR) == target and self.get_commit_hash(BASEDIR) == tip
+        and self.get_branch(OVERLAY_MERGED) == target and self.get_commit_hash(OVERLAY_MERGED) == tip):
+      if Path(FINALIZED, ".overlay_consistent").exists():
+        set_consistent_flag(False)
+      self.params.put_bool("UpdateAvailable", False)
+      if AGNOS:
+        handle_agnos_update()
+      cloudlog.info("Active and staged code already match the remote, skipping duplicate checkout")
+      return
+
     cloudlog.info("attempting git fetch inside staging overlay")
 
     self.params.put("UpdaterState", "downloading...")
@@ -499,7 +514,7 @@ def main() -> None:
         elif wait_helper.user_request == UserRequest.CHECK:
           cloudlog.info("skipping fetch, only checking")
         else:
-          updater.fetch_update()
+          updater.fetch_update(requested=user_requested_fetch)
           write_time_to_param(params, "UpdaterLastFetchTime")
         update_failed_count = 0
       except subprocess.CalledProcessError as e:

@@ -14,6 +14,7 @@ import time
 from typing import NamedTuple
 
 from .bootstrap import N16_HOSTS, verified_boot
+from .transport import MailboxWake
 from .viewer import SPRINGBOK_HOST
 from .display_tracks import ApproachFilter, DisplayTracker, mark_paired_notices
 from .dual import DualCamera
@@ -1361,6 +1362,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
   late_preview = None
   link = {}
   next_allowed = 0.0
+  wake = MailboxWake(input_path)
+  wait_input = wake.wait if wake.fd >= 0 else time.sleep
   try:
     while True:
       try:
@@ -1380,7 +1383,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
               raise Hold('hud_expired')
             # Only the short parked wait for an unpaired frame needs
             # finer polling. Keep the launch and completion limits fixed.
-            time.sleep(.00075 if late_preview is not None and late_preview.work is None else .002)
+            wait_input(.00075 if late_preview is not None and late_preview.work is None else .002)
             continue
           late_preview = None
           last_file = tag
@@ -1589,7 +1592,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
                       turning=check_turn and (events is None or road_turning(events)))
         if state in ('no_hud', 'hud_expired'):
           link = {}  # Already invalidated. Do not resend the same idle state.
-          wait_for_packet(input_path, last_file)
+          wait_for_packet(input_path, last_file, sleep=wait_input)
         else:
           last_launch = road_display.starts[-1] if road_display.starts else 0.
           pause_after_hold(state, input_path, pause, last_launch, screen)
@@ -1608,6 +1611,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           raise
         time.sleep(0.25)
   finally:
+    wake.close()
     dual.close()
     detector.close()
 
