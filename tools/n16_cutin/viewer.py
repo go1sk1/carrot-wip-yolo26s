@@ -1867,7 +1867,7 @@ def application():
         elif action in ('update', 'schedule_restore', 'cancel_restore'):
           if action == 'update' and value.get('reboot_confirmed') is not True:
             return web.json_response({'error': '젯슨이 재부팅됩니다. 알림을 확인한 뒤 업데이트해 주세요.'}, status=409)
-          if updater.status()['updating']:
+          if updater.status()['updating'] or updater.HOST_BUSY.is_set() or updater.HOST_STATE == 'rebooting':
             if action == 'update':
               latest_update_request = 'busy'
             return web.json_response({'error': '업데이트 작업을 확인 중입니다'}, status=409)
@@ -2040,6 +2040,22 @@ def application():
     await asyncio.gather(task, return_exceptions=True)
 
   app.cleanup_ctx.append(updates)
+
+  async def parallax_updates(app):
+    async def monitor():
+      sync = updater.ParallaxSync()
+      while True:
+        await asyncio.sleep(.5)
+        await asyncio.to_thread(sync.poll)
+
+    task = asyncio.create_task(monitor())
+    try:
+      yield
+    finally:
+      task.cancel()
+      await asyncio.gather(task, return_exceptions=True)
+
+  app.cleanup_ctx.append(parallax_updates)
   return app
 
 

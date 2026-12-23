@@ -621,6 +621,9 @@ class Receiver:
       'feedback': self.feedback.status(),
       'receipt': value.get('receipt', {}),
     }
+    permit = value.get('parallax_park_v1')
+    if isinstance(permit, dict) and permit.get('mode') in ('park', 'offroad'):
+      public['parallax_park_v1'] = {'mode': permit['mode'], 'target': permit.get('target')}
     if interrupted and public['settings_ack'].get('id') != interrupted:
       public['settings_ack'] = {'id': interrupted, 'ok': False, 'error': '연결이 끊겼습니다. 설정을 다시 확인해 주세요.'}
     self.settings_done = public['settings_ack'].get('id')

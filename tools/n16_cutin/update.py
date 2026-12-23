@@ -241,6 +241,7 @@ def status(root=ROOT):
     'reboot_notice': '젯슨이 재부팅됩니다',
     'completion_supported': False,
     'n16_component': True,
+    'parallax_sync': HOST_STATE,
   }
 
 
@@ -582,10 +583,237 @@ def rollback(root=ROOT):
   job_state(root, 'complete', 'rollback', source=sha)
 
 
+# The protected Jetlink updater owns the signed runtime and its boot gate.
+# The viewer only stages the exact comma selection and requests one normal boot.
+HOST = Path('/opt/carrot-jetlink')
+HOST_READY = Path('/run/carrot-jetlink-boot-ready.json')
+HOST_CONTROL = Path('/dev/shm/carrot-jetlink-bootstrap.json')
+HOST_BUSY = threading.Event()
+HOST_STATE = 'idle'
+
+
+@lru_cache(maxsize=1)
+def signed_updater():
+  import importlib.util
+
+  # Use the installed root-owned verifier and its public key, never a copy
+  # from a downloaded detector release or a network-selected module path.
+  path = HOST / 'updater/update_host.py'
+  if path.resolve(strict=True) != path or path.stat().st_uid != 0 or path.stat().st_mode & 0o022:
+    raise ValueError('Untrusted Jetlink updater')
+  spec = importlib.util.spec_from_file_location('jetlink_host_updater', path)
+  module = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(module)
+  return module
+
+
+def host_selection(host=HOST, ready=HOST_READY, control=HOST_CONTROL, clock=time.monotonic):
+  """Compare two live pins. The provisioning file contains no Wi-Fi credentials."""
+  boot = boot_id()
+  active = read(ready, {})
+  current = active.get('source_commit')
+  if active.get('boot_id') != boot or not isinstance(current, str) or not HEX.fullmatch(current):
+    return None
+  data = read(control, {})
+  manifest = data.get('jetson_release')
+  stamp = data.get('received')
+  if (not isinstance(manifest, dict) or 'delivery' in manifest or not manifest.get('signature')
+      or type(stamp) not in (int, float) or not 0 <= clock() - stamp < 8):
+    return None
+  target = manifest.get('source_commit')
+  if not isinstance(target, str) or not HEX.fullmatch(target):
+    return None
+  if current == target:
+    return current, manifest, None
+  from .wire import PARALLAX
+  model = manifest.get('model') or {}
+  # A future signed Parallax graph may have a new model hash. It still
+  # needs an explicit, matching frozen Parallax pin from the comma relay.
+  same_family = model.get('sha256') == PARALLAX or str(model.get('url', '')).startswith(
+    'https://upload.shind0.synology.me/models/carrot-parallax-')
+  if (not same_family or type(data.get('onroad')) is not bool
+      or (host / 'current/SOURCE_COMMIT').read_text().strip() != current
+      or (host / 'boot-update-required').read_text().strip() == boot
+      or read(Path('/run/carrot-storage.json'), {}).get('state') != 'protected'
+      or (host / 'updates/transaction.json').exists()):
+    return None
+  return current, manifest, 'park' if data['onroad'] else 'offroad'
+
+
+def host_parked(target, mode, root=LINKS, clock=time.monotonic):
+  """The MAC-verified reply must attest five seconds of parking for this exact pin."""
+  link = read(root / 'link.json', {})
+  stamp, peer = link.get('updated'), link.get('peer_ns')
+  now = clock()
+  session = link.get('session')
+  if (link.get('connected') is not True or mode not in ('offroad', 'park')
+      or link.get('parked') is not (mode == 'offroad') or not isinstance(session, str) or len(session) != 32
+      or type(stamp) not in (int, float) or not 0 <= now - stamp < .20 or type(peer) is not int or peer <= 0
+      or link.get('parallax_park_v1') != {'mode': mode, 'target': target}):
+    return None
+  if mode == 'offroad' and auto_position(root, clock, wait_preview=True) != (mode, session):
+    return None
+  if mode == 'park':
+    app = link.get('application') or {}
+    car = app.get('vehicle') or {}
+    if (app.get('long_active') or app.get('applied') or (car.get('fresh') and
+        (car.get('gear') != 'park' or car.get('speed_kph') != 0))):
+      return None
+  return session, peer
+
+
+def host_ready_to_switch(manifest):
+  """A pending release is never enough by itself to authorize a restart."""
+  pending = HOST / 'updates/pending.json'
+  if not pending.exists() and not pending.is_symlink():
+    return False
+  if pending.is_symlink() or not pending.is_file() or read(pending) != manifest:
+    raise ValueError('Another host release is pending')
+  folder = HOST / 'releases' / manifest['source_commit']
+  model = manifest['model']
+  if (folder.is_symlink() or (folder / 'SOURCE_COMMIT').read_text().strip() != manifest['source_commit']
+      or (folder / '.bundle-sha256').read_text().strip() != manifest['bundle']['sha256']
+      or (HOST / 'cache/models' / (model['sha256'][:16] + '.onnx')).stat().st_size != model['size']):
+    raise ValueError('Incomplete staged host release')
+  return True
+
+
+def stage_host(manifest):
+  # Pass only a canonical URL built from a verified commit to the stock
+  # signed updater. That updater locks the staging area and verifies both
+  # downloads, runtime compatibility and the model contract before publishing.
+  target = manifest['source_commit']
+  prefix = f'https://upload.shind0.synology.me/models/jetlink-host-{target}/'
+  if not HEX.fullmatch(target) or manifest['bundle']['url'] != prefix + 'precompiled-runtime.tar.gz':
+    raise ValueError('Unsupported Parallax source')
+  subprocess.run(['sudo', '-n', str(HOST / 'venv/bin/python'), '-B', str(HOST / 'updater/update_host.py'),
+                  'stage', '--manifest', prefix + 'manifest.json'], check=True, timeout=1200)
+
+
+def reboot_host():
+  # No detached delayed reboot: a stale parked sample cannot be spent later.
+  subprocess.run(['sudo', '-n', '/usr/bin/systemctl', '--no-block', 'reboot'], check=True, timeout=8)
+
+
+class ParallaxSync:
+  def __init__(self, root=ROOT, clock=time.monotonic, sleep=time.sleep):
+    self.root, self.clock, self.sleep = root, clock, sleep
+    self.attempt = root / 'parallax-restart.json'
+    self.next_check = 0.
+    self.verified = None
+
+  def allowed(self, selection):
+    current = status(self.root)
+    if (not automatic(self.root) or current['updating'] or current.get('restore_reservation')
+        or not recording_idle() or host_selection() != selection):
+      return None
+    return host_parked(selection[1]['source_commit'], selection[2])
+
+  def stable(self, selection):
+    first = self.allowed(selection)
+    if not first:
+      return False
+    self.sleep(.15)
+    final = self.allowed(selection)
+    return bool(final and first[0] == final[0] and final[1] > first[1])
+
+  def verify_downloads(self, manifest):
+    # Check persisted data again after a power loss or a deferred switch.
+    # Cache only verified file identities to avoid hashing on each USB retry.
+    paths = (HOST / 'updates' / (manifest['source_commit'] + '.tar.gz'),
+             HOST / 'cache/models' / (manifest['model']['sha256'][:16] + '.onnx'))
+    stats = [p.stat() for p in paths]
+    identity = [(p, st.st_dev, st.st_ino, st.st_ctime_ns, st.st_size) for p, st in zip(paths, stats, strict=True)]
+    if self.verified != (manifest['source_commit'], identity):
+      for path, item in zip(paths, (manifest['bundle'], manifest['model']), strict=True):
+        if path.is_symlink() or path.stat().st_size != item['size'] or signed_updater().digest(path) != item['sha256']:
+          raise ValueError('Invalid cached Parallax download')
+      self.verified = (manifest['source_commit'], identity)
+
+  def record(self, value):
+    atomic(self.attempt, dumps(value))
+    with self.attempt.open('rb') as stream:
+      os.fsync(stream.fileno())
+    fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+      os.fsync(fd)
+    finally:
+      os.close(fd)
+
+  def poll(self):
+    global HOST_STATE
+    if self.clock() < self.next_check:
+      return
+    try:
+      self.check()
+    except Exception as error:
+      HOST_STATE = 'retry'
+      self.next_check = self.clock() + 90
+      print('Parallax update deferred:', type(error).__name__, flush=True)
+
+  def check(self):
+    global HOST_STATE
+    selection = host_selection()
+    if not selection:
+      HOST_STATE = 'idle'
+      return
+    current, manifest, _ = selection
+    target = manifest['source_commit']
+    if current == target:
+      if self.attempt.is_file() and read(self.attempt, {}).get('target') == current:
+        self.record({'applied': current})
+      HOST_STATE = 'matched'
+      return
+    attempt = read(self.attempt) if self.attempt.exists() else {}
+    if not isinstance(attempt, dict) or attempt.get('target') == target:
+      recent = (isinstance(attempt, dict) and attempt.get('boot') == boot_id()
+                and 0 <= self.clock() - attempt.get('at', -60) < 40)
+      HOST_STATE = 'rebooting' if recent else 'blocked'
+      return
+    HOST_STATE = 'waiting'
+    if not self.allowed(selection):
+      return
+    with LAUNCH_LOCK:
+      if HOST_BUSY.is_set() or not self.allowed(selection):
+        return
+      HOST_BUSY.set()
+    try:
+      if signed_updater().selected_commit(manifest) != target:
+        raise ValueError('Rejected Parallax selection')
+      if not host_ready_to_switch(manifest):
+        if not self.stable(selection):
+          return
+        HOST_STATE = 'preparing'
+        stage_host(manifest)
+      HOST_STATE = 'waiting'
+      if not host_ready_to_switch(manifest) or not self.allowed(selection):
+        return
+      self.verify_downloads(manifest)
+      if not self.stable(selection):
+        return  # Reacquire consent after any download, link loss or shift.
+      with LAUNCH_LOCK:
+        before = self.allowed(selection)
+        if not before or not host_ready_to_switch(manifest):
+          return
+        self.record({'boot': boot_id(), 'target': target, 'previous': current, 'at': self.clock()})
+        after = self.allowed(selection)
+        if not after or after[0] != before[0]:
+          self.record(attempt)
+          return
+        HOST_STATE = 'rebooting'
+        reboot_host()
+    finally:
+      HOST_BUSY.clear()
+
+
 def launch(action):
   if action not in ('apply', 'auto'):
     raise ValueError('Invalid update action')
   with LAUNCH_LOCK:
+    if HOST_BUSY.is_set() or HOST_STATE == 'rebooting':
+      if action == 'auto':
+        return False
+      raise ValueError('Parallax 버전 동기화가 진행 중입니다.')
     if action == 'auto' and not auto_ready():
       return False
     current = status()

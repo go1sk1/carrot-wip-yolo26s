@@ -1395,7 +1395,14 @@
     const version=installed&&installed===detector?'젯슨 뷰어·감지기 '+installed:
       '젯슨 뷰어 '+(installed||'확인 중')+' · 감지기 '+(detector||'확인 중');
     const next=sourceUpdate.available&&sourceUpdate.native_latest?'새 버전 '+sourceUpdate.native_latest:'';
-    set('updateDetail',[version,sourceUpdate.check?.error||next].filter(Boolean).join(' · '));
+    const hostNote=({
+      waiting:'Parallax 버전 다름 · 정차와 주행보조 해제 확인 대기',
+      preparing:'Parallax 다운로드 및 확인 중 · 정차가 유지되면 젯슨이 재부팅됩니다',
+      rebooting:'Parallax 적용을 위해 젯슨을 재부팅합니다',
+      retry:'Parallax 준비 실패 · 연결과 파일 확인 후 자동 재시도',
+      blocked:'Parallax 버전 확인 필요 · 반복 재부팅 방지 중'
+    })[sourceUpdate.parallax_sync];
+    set('updateDetail',[version,hostNote,sourceUpdate.check?.error||next].filter(Boolean).join(' · '));
   };
   function connectionHint(value) {
     if (value.comma_connected) return '콤마에서 새 광각 영상을 받으면 자동으로 표시합니다.';

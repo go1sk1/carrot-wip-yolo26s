@@ -93,6 +93,7 @@ class Relay:
     self.last_receipt = {}
     self.control_path = Path(control_path) if control_path is not None else None
     self.parked = parked
+    self.host_permit = None
     self.enable_floor = 0
     self.camera_floor = 0
     self.settings_ack = {}
@@ -455,7 +456,15 @@ class Relay:
           and since == self.snapshot_seq - 2 and setting is None and packet.get('n16_ready') is True
           and packet.get('preview_only') is False and self.previous_timing['driving_model'] == self.active_model):
         reply['timing_v1'] = dict(self.previous_timing, seq=since + 1)
+      # Only a fresh local reading may grant a host update. Never forward
+      # a command, path or version supplied by the HTTP client.
+      permit = self.host_permit
+      if permit and 0 <= now - permit[0] < 160_000_000 and parked == (permit[1] == 'offroad'):
+        reply['parallax_park_v1'] = {'mode': permit[1], 'target': permit[2]}
       body = encode_snapshot(reply, binary)
+      if len(body) > MAX_SNAPSHOT and 'parallax_park_v1' in reply:
+        reply.pop('parallax_park_v1')
+        body = encode_snapshot(reply, binary)
       if len(body) > MAX_SNAPSHOT and 'timing_v1' in reply:
         reply.pop('timing_v1')
         body = encode_snapshot(reply, binary)
@@ -657,6 +666,63 @@ class ParkedImages:
     return frames
 
 
+def parallax_target():
+  """Only the signed Parallax profile frozen for this comma boot, never a pending selection."""
+  try:
+    from openpilot.common.big_model_catalog import parallax_profile
+    from openpilot.selfdrive.modeld.jetlink.startup import RELEASE, selected_release
+    profile = parallax_profile()
+    if (isinstance(profile, dict) and profile.get('signature') and 'delivery' not in profile
+        and profile == selected_release(RELEASE, required=True)):
+      return profile['source_commit']
+  except Exception:
+    pass  # An unavailable optional profile must not prevent camera startup.
+  return None
+
+
+def park_mode(sm, params, onroad, now):
+  def fresh(name, limit):
+    return sm.valid[name] and sm.alive[name] and 0 <= now - sm.logMonoTime[name] < limit
+
+  if onroad and (not fresh('carState', 150_000_000) or str(sm['carState'].gearShifter) != 'park'):
+    return None
+  if (not fresh('deviceState', 1_500_000_000) or not fresh('pandaStates', 400_000_000) or not len(sm['pandaStates'])
+      or params.get('IsEngaged') is not False or params.get('IsOnroad') is not onroad
+      or params.get('IsOffroad') is not (not onroad) or sm['deviceState'].started != onroad
+      or params.get('UpdateAvailable') is not False):
+    return None
+  ignition = any(p.ignitionLine or p.ignitionCan for p in sm['pandaStates'])
+  if not onroad:
+    return 'offroad' if not ignition and params.get('UpdaterState') == 'idle' else None
+  if not ignition or not fresh('selfdriveState', 150_000_000) or not fresh('carControl', 150_000_000):
+    return None
+  car, drive, control = sm['carState'], sm['selfdriveState'], sm['carControl']
+  if (car.canValid and not car.canTimeout and car.standstill and abs(car.vEgo) < .01
+      and not drive.enabled and not drive.active and not control.enabled and not control.latActive and not control.longActive):
+    return 'park'
+  return None
+
+
+class ParallaxParking:
+  """Measure continuous parking locally, including during USB re-enumeration."""
+  def __init__(self, target):
+    self.target, self.mode, self.start, self.last = target, None, 0, 0
+
+  def sample(self, sm, params, onroad, preview, now):
+    if not self.target:
+      return None
+    try:
+      mode = None if preview else park_mode(sm, params, onroad, now)
+    except Exception:
+      mode = None  # This optional signal must never stop the camera worker.
+    if mode != self.mode or not 0 < now - self.last < 250_000_000:
+      self.start = now
+    self.last, self.mode = now, mode
+    if mode and now - self.start >= 5_000_000_000:
+      return now, mode, self.target
+    return None
+
+
 def capture_loop(relay, stop):
   from openpilot.cereal import log, messaging
   from openpilot.common.params import Params
@@ -666,7 +732,8 @@ def capture_loop(relay, stop):
   # Optional radar must never join the camera health or scheduling gates.
   radar = RadarRelay()
   display_leads = DisplayLeads()
-  sm = messaging.SubMaster([*SERVICES, 'liveTracks', 'radarState'], poll='modelV2', ignore_avg_freq=['liveCalibration'])
+  parking = ParallaxParking(parallax_target())
+  sm = messaging.SubMaster([*SERVICES, 'liveTracks', 'radarState', 'pandaStates'], poll='modelV2', ignore_avg_freq=['liveCalibration'])
   camera = None
   camera_dual = False
   detail_mode = False
@@ -692,6 +759,7 @@ def capture_loop(relay, stop):
         preview_only = not onroad and params.get_bool('IsOffroad') and 0 < until - start <= 60
       except (OSError, ValueError):
         preview_only = False
+      relay.host_permit = parking.sample(sm, params, onroad, preview_only, source_clock_ns())
       if not preview_only:
         previews = None
       attached = relay.key is not None or (relay.inbox is not None and relay.inbox.current() is not None)
