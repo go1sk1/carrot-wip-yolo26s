@@ -1,0 +1,288 @@
+{
+  "created_utc": "2026-12-23T23:36:49.407487+00:00",
+  "diagnostics": {
+    "comma": {
+      "cpu_cores": {
+        "clock": "comma_monotonic_ns",
+        "core_index_base": 0,
+        "fault_windows": [],
+        "fresh": false,
+        "recent": [],
+        "source": "deviceState",
+        "target_interval_ms": 500
+      },
+      "hardware": {},
+      "status": {
+        "connected": false,
+        "last_poll_age_ms": null,
+        "recent_changes": []
+      }
+    },
+    "hardware": {
+      "cpu_percent": 3.5,
+      "gpu_percent": 0.0,
+      "gpu_source": "/sys/devices/platform/17000000.gpu/load",
+      "ram_percent": 37.1,
+      "ram_total_bytes": 7989981184,
+      "ram_used_bytes": 2966884352,
+      "sampled_monotonic_s": 250.149899258,
+      "temperature_basis": "maximum CPU/GPU/SoC junction zone",
+      "temperature_c": 49.9
+    },
+    "periodic_capture": {
+      "interval_s": 300,
+      "state": "waiting"
+    },
+    "recording_storage": {
+      "free_bytes": 217184567296,
+      "last_action": null,
+      "low_space": false,
+      "maintenance_error": false,
+      "waiting": false
+    },
+    "track": {
+      "application": {
+        "armed": true,
+        "available": true,
+        "input": {
+          "accepted": false,
+          "age_ms": 4107.112866999992,
+          "check_age_ms": null,
+          "checked_ns": 107947191092,
+          "fresh": false,
+          "ingress_age_ms": null,
+          "preview_only": false,
+          "reason": "observation_unavailable",
+          "round_trip_ms": 8.35036600000194,
+          "source_age_ms": null,
+          "source_ns": null,
+          "transport": "http"
+        },
+        "longitudinal": {
+          "age_ms": 90.06578599999958,
+          "fresh": true,
+          "sample": {
+            "applied": false,
+            "appliedSeconds": 0.0,
+            "deltaValue": 0.0,
+            "finalValue": -1.7940559700946324e-05,
+            "formatVersion": 1,
+            "nativeValue": -1.7940559700946324e-05,
+            "observedSeconds": 36.24819885000002,
+            "peakAbsDelta": 0.0,
+            "reason": "native_control_inactive",
+            "requested": false,
+            "scope": "longitudinal_target",
+            "sessionId": "214381de1403fcb1953a2813c4c6c88c",
+            "summarySessionId": "214381de1403fcb1953a2813c4c6c88c",
+            "valid": true
+          }
+        },
+        "n16_cutin": {
+          "afterAcceleration": -1.7940559700946324e-05,
+          "age_ms": 78.938728,
+          "applied": false,
+          "beforeAcceleration": -1.7940559700946324e-05,
+          "commanded_acceleration": 0.0,
+          "controller_confirmed": true,
+          "controller_output_ns": 112001356788,
+          "frameId": 0,
+          "long_active": false,
+          "plan_source": "e2e",
+          "reason": "input_missing",
+          "requested_acceleration": 0.0,
+          "sampled_ns": 112004825006,
+          "selected_plan_ns": 111964217051,
+          "sourceTimestampNs": 0,
+          "supported": true,
+          "vehicle": {
+            "aEgo": 0.0,
+            "age_ms": 3.3457429999999997,
+            "brake_pressed": false,
+            "fresh": true,
+            "gas_pressed": false,
+            "gear": "park",
+            "speed_kph": 0.0,
+            "steeringAngleDeg": -6.5
+          }
+        },
+        "schema": "sidevision-control-application-v1",
+        "session_id": "214381de1403fcb1953a2813c4c6c88c",
+        "vehicle": {
+          "aEgo": 0.0,
+          "age_ms": 3.3457429999999997,
+          "brake_pressed": false,
+          "fresh": true,
+          "gas_pressed": false,
+          "gear": "park",
+          "speed_kph": 0.0,
+          "steeringAngleDeg": -6.5
+        }
+      },
+      "armed": true,
+      "automatic": {
+        "editable": true,
+        "enabled": true,
+        "error": "",
+        "phase": "active"
+      },
+      "camera_cadence": {
+        "age_ms": 33.41058299997712,
+        "samples": 790
+      },
+      "connected": true,
+      "control_request": false,
+      "driver_turn": null,
+      "error": "",
+      "expires_in_s": 0.0,
+      "hold_remaining_ms": 0,
+      "idle_supported": false,
+      "ingress_reason": null,
+      "input_diagnostics": {
+        "camera_cadence": {
+          "age_ms": 33.41058299997712,
+          "samples": 790
+        },
+        "n16": {
+          "connected": true,
+          "connection": {},
+          "counts": {
+            "camera_stale": 39,
+            "center_boxes": 19,
+            "center_frames": 235,
+            "host_health": 2,
+            "hud_expired": 26,
+            "initializing": 1,
+            "lane_unavailable": 800,
+            "n16_gap": 18,
+            "n16_not_ready": 1414,
+            "n16_recovery": 198,
+            "n16_timing": 7,
+            "no_hud": 853,
+            "recovering": 1,
+            "recovery_after_camera_stale": 70,
+            "recovery_after_model_frame_gap": 1,
+            "recovery_after_n16_timing": 12,
+            "recovery_after_no_hud": 87,
+            "recovery_after_snapshot_seq_gap": 28,
+            "repeated_frame": 109,
+            "road_display_boxes": 30,
+            "road_display_frames": 136,
+            "road_limited": 7,
+            "road_matched_frames": 136,
+            "verified_model_gap": 12,
+            "waiting_for_boot_model": 25,
+            "wide_display_boxes": 860,
+            "wide_display_frames": 344,
+            "wide_secondary": 2
+          },
+          "engine_ready": true,
+          "model_name": null,
+          "observer": "n16_not_ready",
+          "packets": 2628,
+          "radar": {},
+          "receiver": "receiving",
+          "recent_health_holds": {},
+          "reconnects": 384,
+          "road_stream": true,
+          "road_video": {
+            "frames": 776,
+            "gaps_350ms": 11,
+            "invalid_or_repeat": 348,
+            "max_gap_ms": 4039.4,
+            "stream": 776
+          },
+          "wide_video": {
+            "frames": 790,
+            "gaps_90ms": 137,
+            "invalid_or_repeat": 6,
+            "max_capture_gap_ms": 4001.8,
+            "max_gap_ms": 4090.7,
+            "missing": 1
+          }
+        },
+        "samples": 790,
+        "schema": 1
+      },
+      "jetson_update": {
+        "available_version": "2026.12.24.03",
+        "check": "complete",
+        "gate": "not_confirmed",
+        "installed_version": "2026.12.24.03",
+        "last_manual_request": null,
+        "phase": "complete",
+        "policy": "n16_manual_reboot"
+      },
+      "last_delivery": null,
+      "last_failure": null,
+      "lateral_request": false,
+      "latest_request": null,
+      "log_errors": 0,
+      "longitudinal_request": false,
+      "manual_session": true,
+      "native_timing": false,
+      "outcomes": {
+        "accepted": 0,
+        "local_skipped": 0,
+        "native_rejected": 0,
+        "unconfirmed": 0
+      },
+      "paired": true,
+      "pending_receipts": 0,
+      "queue_dropped": 0,
+      "recent_deliveries": [],
+      "recoveries": 0,
+      "rejected": 0,
+      "rejection_reasons": {},
+      "sent": 0,
+      "session_held": false,
+      "session_id": "214381de1403fcb1953a2813c4c6c88c",
+      "source_age_ms": null,
+      "stream_failures": 0,
+      "strength": {
+        "confirmed": true,
+        "history": [],
+        "labels": {
+          "-1": "약",
+          "0": "기본",
+          "1": "강"
+        },
+        "response_percent": {
+          "-1": 90,
+          "0": 100,
+          "1": 110
+        },
+        "saved": {
+          "curve": 0,
+          "cutin": 0,
+          "entry": true,
+          "sensitivity": 0,
+          "side_percent": 25,
+          "steering": 0
+        },
+        "schema": "sidevision-strength-v1",
+        "session": {
+          "curve": 0,
+          "cutin": 0,
+          "entry": true,
+          "sensitivity": 0,
+          "side_percent": 25,
+          "steering": 0
+        }
+      },
+      "supported": true,
+      "transport": "http"
+    },
+    "unavailable": true
+  },
+  "driving_model_trials": {
+    "completed_packages": 0,
+    "omitted": [],
+    "raw_video_and_rlog_included": false,
+    "records": [],
+    "scope": "latest 3 completed ZIPs; last 20 observations each; summaries <=8 KiB; scan <=8 MiB per member"
+  },
+  "redaction": "credentials and named GPS/device identifiers removed; lists limited to 100 items",
+  "request_id": "292c4c04cc3d7cec9e957a5756611d00",
+  "schema": "sidevision-github-diagnostics-v1"
+}
