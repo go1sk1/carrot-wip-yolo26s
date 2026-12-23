@@ -13,7 +13,7 @@ import numpy as np
 
 from openpilot.common.jetlink_peer import classify_auto_peer, may_provision
 from openpilot.common.jetson_model import is_jetson
-from openpilot.selfdrive.modeld.jetlink import VENDOR
+from openpilot.selfdrive.modeld.jetlink import OBSERVER_KEY, VENDOR
 from openpilot.selfdrive.modeld.jetlink.link import (SOCKET, STATUS, REQUEST, REPLY, PacketReader, cached_model_name, send, send_parts)
 from openpilot.selfdrive.modeld.jetlink.phase import Publisher as PhasePublisher
 from openpilot.selfdrive.modeld.jetlink.mac import prepare, PreparationDeferred
@@ -498,11 +498,19 @@ def provisioning(peer, *, bulk_usb):
 
 
 def initial_protocol(mode):
-  # The pinned Parallax server and its boot updater both speak v2. Avoid a
-  # failed v3 HELLO and USB re-enumeration, retaining normal retry negotiation.
-  from jetlink.parallax_wire import MODEL_SHA
+  from jetlink.parallax_wire import MODEL_SHA, V8
   choice = ProtocolChoice()
-  if mode == 'usb' and choice.automatic and JETSON_SPEC.sha256 == MODEL_SHA:
+  if not choice.automatic or mode not in ('auto', 'usb'):
+    return choice
+
+  # The Jetson and its boot updater speak v2. Pairing and the NOO v8
+  # profile only guide the first bulk USB probe. HELLO still identifies
+  # the peer, and a failed attempt switches versions on a fresh session.
+  try:
+    paired = OBSERVER_KEY.is_file()
+  except OSError:
+    paired = False
+  if paired or (JETSON_SPEC.sha256 == MODEL_SHA and (mode == 'usb' or V8)):
     choice.version = 2
   return choice
 

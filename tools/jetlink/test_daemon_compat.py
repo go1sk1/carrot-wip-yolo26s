@@ -6,6 +6,7 @@ import pytest
 
 from openpilot.selfdrive.modeld.jetlink import daemon, link
 from openpilot.selfdrive.modeld.jetlink.compat import ProtocolChoice
+from jetlink import parallax_wire as px
 from jetlink.transport.base import LinkTimeout
 
 
@@ -83,17 +84,21 @@ def test_phone_checks_data_role_not_power_role(tmp_path, monkeypatch, mode):
   assert not daemon.host_attached()
 
 
+@pytest.mark.parametrize('paired', [False, True])
 @pytest.mark.parametrize('mode,scenario', [
   ('usb', 'stop'), ('android', 'stop'), ('ios', 'stop'), ('auto', 'stop'),
   ('ios', 'retry'), ('auto', 'retry'), ('ios', 'detach'), ('auto', 'detach'),
   ('ios', 'unsafe'), ('auto', 'unsafe'),
   ('auto', 'constructor-unsafe'),
   ('auto', 'usb-success'), ('auto', 'usb-fail'), ('auto', 'ncm-unavailable'),
-  ('auto', 'usb-v2'), ('auto', 'usb-exhausted'), ('auto', 'usb-pinned'),
+  ('auto', 'usb-retry'), ('auto', 'usb-exhausted'), ('auto', 'usb-pinned'),
   ('auto', 'usb-unsafe'), ('auto', 'brief-detach'),
   ('auto', 'usb-late'), ('auto', 'ncm-cleanup-unsafe'),
 ])
-def test_daemon_wires_mode_protocol_and_separate_ios_owner(tmp_path, monkeypatch, mode, scenario):
+def test_daemon_wires_mode_protocol_and_separate_ios_owner(tmp_path, monkeypatch, mode, scenario, paired):
+  monkeypatch.setattr(daemon, 'OBSERVER_KEY', SimpleNamespace(is_file=lambda: paired))
+  monkeypatch.setattr(daemon, 'JETSON_SPEC', SimpleNamespace(sha256='other'))
+  monkeypatch.setattr(px, 'V8', False)
   calls = []
   power_steps = []
   monkeypatch.setattr(daemon, 'UsbInputPower', lambda: SimpleNamespace(step=lambda: power_steps.append(len(calls))))
@@ -136,7 +141,7 @@ def test_daemon_wires_mode_protocol_and_separate_ios_owner(tmp_path, monkeypatch
   monkeypatch.setattr(daemon.os, 'chmod', lambda *a: None)
   monkeypatch.setattr(daemon, 'setup_gadget', lambda value: calls.append(('setup', value)))
   owner = SimpleNamespace(close=lambda: calls.append('owner.close'), bound_udc='controller', _configured=lambda: True)
-  if scenario in ('usb-success', 'usb-fail', 'usb-v2', 'usb-exhausted', 'usb-pinned', 'usb-unsafe', 'usb-late'):
+  if scenario in ('usb-success', 'usb-fail', 'usb-retry', 'usb-exhausted', 'usb-pinned', 'usb-unsafe', 'usb-late'):
     monkeypatch.setattr(daemon.AutoTransport, 'GRACE', 0.)
   if scenario == 'usb-late':
     monkeypatch.setattr(daemon.AutoTransport, 'RETRY_GRACE', 0.)
@@ -163,7 +168,7 @@ def test_daemon_wires_mode_protocol_and_separate_ios_owner(tmp_path, monkeypatch
       if scenario == 'usb-late':
         raise LinkTimeout('USB server has not finished booting')
       if ((self.accepts == 1 and not (scenario == 'usb-fail' and calls.count('hello') == 1)) or
-          (scenario in ('usb-v2', 'usb-exhausted') and calls.count('hello') < 2)):
+          (scenario in ('usb-retry', 'usb-exhausted') and calls.count('hello') < 2)):
         raise LinkTimeout('phone not dialed yet')
       return phone
     def close(self):
@@ -177,23 +182,30 @@ def test_daemon_wires_mode_protocol_and_separate_ios_owner(tmp_path, monkeypatch
     def __init__(self, transport, **kw):
       expected = owner if (scenario in ('usb-success', 'usb-late', 'ncm-unavailable') or
                           (scenario in ('usb-fail', 'usb-pinned', 'usb-unsafe') and calls.count('hello') == 0) or
-                          (scenario in ('usb-v2', 'usb-exhausted') and calls.count('hello') < 2)) else (
+                          (scenario in ('usb-retry', 'usb-exhausted') and calls.count('hello') < 2)) else (
         phone if mode in ('auto', 'ios') else owner)
       assert transport is expected
-      assert transport.protocol_version == (2 if transport is owner and calls.count('hello') == 1 else 3)
+      order = (2, 3) if paired else (3, 2)
+      automatic_usb = transport is owner and mode in ('usb', 'auto') and scenario != 'usb-pinned'
+      attempt = calls.count('hello')
+      expected_version = order[attempt % 2] if automatic_usb else 3
+      if transport.protocol_version != expected_version:
+        pytest.fail(f'HELLO {attempt + 1}: expected v{expected_version}, got v{transport.protocol_version}')
       self.t = transport
     def hello(self, timeout=None):
       calls.append('hello')
       if self.t is owner and mode == 'auto':
         assert timeout == (None if scenario == 'ncm-unavailable' else 3.)
         if (scenario in ('usb-fail', 'usb-pinned', 'usb-exhausted', 'usb-unsafe') or
-            (scenario == 'usb-v2' and calls.count('hello') == 1) or
+            (scenario == 'usb-retry' and calls.count('hello') == 1) or
             (scenario == 'usb-late' and calls.count('hello') <= 2)):
           raise LinkTimeout('bounded discovery write failed')
-        if scenario == 'usb-v2':
+        if self.t.protocol_version == 2:
           return {'protocol': 2, 'backend': 'trt', 'device': 'orin', 'carrot_host': 'jetson'}
         return {'protocol': 3, 'backend': 'ort', 'device': 'ane-Apple_M4', 'loaded': link.SPEC.sha256}
-      return {'protocol': 3, 'backend': 'ort', 'device': 'ane-Apple_A17_Pro', 'loaded': link.SPEC.sha256} if mode == 'auto' else {'protocol': 3}
+      if mode == 'auto':
+        return {'protocol': 3, 'backend': 'ort', 'device': 'ane-Apple_A17_Pro', 'loaded': link.SPEC.sha256}
+      return {'protocol': self.t.protocol_version}
     def infer(self, images, packed, frame, reset):
       assert reset and packed.size == link.SPEC.packed_nelem
     def close(self):
@@ -206,7 +218,7 @@ def test_daemon_wires_mode_protocol_and_separate_ios_owner(tmp_path, monkeypatch
   monkeypatch.setitem(sys.modules, 'openpilot.common.params', SimpleNamespace(
     Params=lambda: SimpleNamespace(get_bool=lambda key: key == 'IsOffroad')))
   def prepare(client, peer, offroad, connected, progress, **kw):
-    expected = 'usb' if scenario in ('usb-success', 'usb-v2', 'usb-late', 'ncm-unavailable') else ('ios' if mode == 'auto' else mode)
+    expected = 'usb' if scenario in ('usb-success', 'usb-retry', 'usb-late', 'ncm-unavailable') else ('ios' if mode == 'auto' else mode)
     assert kw['mode'] == expected and offroad() and connected()
     calls.append('prepare')
   monkeypatch.setattr(daemon, 'prepare', prepare)
@@ -250,10 +262,10 @@ def test_daemon_wires_mode_protocol_and_separate_ios_owner(tmp_path, monkeypatch
     assert calls.count('hello') == 1 and 'serve' not in calls
     assert reports[-2][0] == 'blocked'
     return
-  if scenario in ('usb-success', 'usb-fail', 'usb-v2', 'usb-exhausted', 'usb-pinned'):
+  if scenario in ('usb-success', 'usb-fail', 'usb-retry', 'usb-exhausted', 'usb-pinned'):
     hello, starts, accepts, closes = {
       'usb-success': (1, 1, 1, 2), 'usb-fail': (2, 2, 2, 3), 'usb-pinned': (2, 2, 3, 3),
-      'usb-v2': (2, 2, 2, 4), 'usb-exhausted': (3, 3, 4, 5),
+      'usb-retry': (2, 2, 2, 4), 'usb-exhausted': (3, 3, 4, 5),
     }[scenario]
     assert calls.count('hello') == hello
     assert calls.count('cable.start') == starts
@@ -281,10 +293,11 @@ def test_daemon_wires_mode_protocol_and_separate_ios_owner(tmp_path, monkeypatch
     assert 'cable.start' not in calls and 'teardown' not in calls
 
 
-def test_parallax_usb_prefers_compatible_boot_protocol(monkeypatch):
-  from jetlink.parallax_wire import MODEL_SHA
+def test_parallax_usb_prefers_compatible_boot_protocol(monkeypatch, tmp_path):
   monkeypatch.delenv('JETLINK_PROTOCOL', raising=False)
-  monkeypatch.setattr(daemon, 'JETSON_SPEC', SimpleNamespace(sha256=MODEL_SHA))
+  monkeypatch.setattr(daemon, 'OBSERVER_KEY', tmp_path / 'absent')
+  monkeypatch.setattr(px, 'V8', False)
+  monkeypatch.setattr(daemon, 'JETSON_SPEC', SimpleNamespace(sha256=px.MODEL_SHA))
   choice = daemon.initial_protocol('usb')
   assert choice.automatic and choice.version == 2
   choice.handshake_failed()
@@ -296,3 +309,39 @@ def test_parallax_usb_prefers_compatible_boot_protocol(monkeypatch):
   monkeypatch.delenv('JETLINK_PROTOCOL')
   monkeypatch.setattr(daemon, 'JETSON_SPEC', SimpleNamespace(sha256='other'))
   assert daemon.initial_protocol('usb').version == 3
+
+
+@pytest.mark.parametrize('paired,v8,parallax,first', [
+  (True, True, True, 2), (False, True, True, 2), (True, False, False, 2),
+  (False, False, True, 3), (False, True, False, 3), (False, False, False, 3),
+])
+def test_auto_usb_first_hello_and_fresh_session_fallback(monkeypatch, tmp_path, paired, v8, parallax, first):
+  marker = tmp_path / 'link.key'
+  if paired:
+    marker.touch()
+  monkeypatch.setattr(daemon, 'OBSERVER_KEY', marker)
+  monkeypatch.setattr(daemon, 'JETSON_SPEC', SimpleNamespace(sha256=px.MODEL_SHA if parallax else 'other'))
+  monkeypatch.setattr(px, 'V8', v8)
+  monkeypatch.delenv('JETLINK_PROTOCOL', raising=False)
+  choice = daemon.initial_protocol('auto')
+  assert choice.automatic and choice.version == first
+  choice.handshake_failed()
+  assert choice.version == (3 if first == 2 else 2)
+  assert daemon.initial_protocol('auto').version == first
+  for mode in ('ios', 'android'):
+    assert daemon.initial_protocol(mode).version == 3
+  for pinned in (2, 3):
+    monkeypatch.setenv('JETLINK_PROTOCOL', str(pinned))
+    for mode in ('auto', 'usb'):
+      choice = daemon.initial_protocol(mode)
+      choice.handshake_failed()
+      assert not choice.automatic and choice.version == pinned
+
+
+def test_inaccessible_pairing_marker_is_not_required(monkeypatch):
+  def inaccessible():
+    raise PermissionError
+  monkeypatch.setattr(daemon, 'OBSERVER_KEY', SimpleNamespace(is_file=inaccessible))
+  monkeypatch.setattr(daemon, 'JETSON_SPEC', SimpleNamespace(sha256='other'))
+  monkeypatch.delenv('JETLINK_PROTOCOL', raising=False)
+  assert daemon.initial_protocol('auto').version == 3

@@ -8,6 +8,7 @@ import time
 
 import numpy as np
 
+from openpilot.selfdrive.modeld.jetlink import OBSERVER_KEY
 from openpilot.selfdrive.modeld.jetlink.link import ClientConnection, SPEC, FAULT, cached_model_name, state
 from jetlink import parallax_wire as px
 from openpilot.selfdrive.modeld.jetlink.prepare import WarpPreparation
@@ -19,7 +20,6 @@ from openpilot.selfdrive.navigation.noo import nav_inputs
 from jetlink import output_projection
 
 MODEL_STATUS = Path('/dev/shm/carrot-jetlink-model.json')
-OBSERVER_KEY = Path('/data/n16-cutin/link.key')
 SPRINGBOCK_SHA = '833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432'
 LOOKAHEAD_MODELS = (output_projection.MODEL_SHA256, SPRINGBOCK_SHA, PARALLAX_SHA)
 # A bulk USB probe plus runtime handoff can outlast the daemon's 3 s

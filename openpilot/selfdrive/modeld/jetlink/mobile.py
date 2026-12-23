@@ -157,7 +157,7 @@ class AutoTransport:
   TCP dial selects NCM, no further USB probes occur until detach.
   """
   diagnostic = ('Auto pending: TCP gets a 5-second grace period before bounded USB HELLO discovery. ' +
-                'Two fresh probes (v3 then v2), then a 30-second NCM grace before retry; failures re-enumerate. No concurrent HELLO.')
+                'Up to two USB probes, then a 30-second NCM grace before retry. Failures re-enumerate. No concurrent HELLO.')
   fallback_diagnostic = ('Waiting for NCM TCP before the next USB retry; late USB servers recover without unplugging. ' +
                          'An established NCM selection is never interrupted by USB probing.')
   GRACE = 5.
