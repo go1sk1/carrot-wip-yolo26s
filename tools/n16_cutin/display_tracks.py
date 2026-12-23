@@ -341,13 +341,21 @@ class PicturePatch:
   received: float
   stopped: bool
   repeated: bool
+  verified_pair: bool = False
   checks: int = 0
   missed: bool = False
 
   def settled(self):
     b = self.box
-    return (self.stopped and self.repeated and self.checks >= 2
+    return (self.stopped and self.repeated and (self.checks >= 2 or (self.verified_pair and self.checks >= 1))
             and b.score >= .40 and (b.x2-b.x1)*(b.y2-b.y1) >= .006)
+
+  def verified_predecessor(self, box, frame, stamp):
+    # At 20 Hz each new detection replaces a patch after just one visual
+    # comparison. Preserve that evidence only for this adjacent pair.
+    return (self.stopped and not self.missed and self.checks == 1 and self.frame+1 == frame
+            and 0 < stamp-self.stamp < 80_000_000 and self.box.cls == box.cls
+            and min(self.box.score, box.score) >= .5 and self.box.overlap(box) >= .8)
 
 
 class PictureTracker:
@@ -419,10 +427,11 @@ class PictureTracker:
       x, y, r, b = round(box.x1*w), round(box.y1*h), round(box.x2*w), round(box.y2*h)
       if r-x < 8 or b-y < 7 or r-x > w*.85 or b-y > h*.9:
         continue
-      repeated = any((p.box.cls == 3) == (box.cls == 3) and p.box.overlap(box) >= .55 for p in previous)
+      prior = [p for p in previous if (p.box.cls == 3) == (box.cls == 3) and p.box.overlap(box) >= .55]
       crop = image[y:b, x:r].copy()
       if crop.std() >= 7:
-        self.templates.append(PicturePatch(box, x, y, crop, *photo[:4], repeated))
+        pair = len(prior) == 1 and prior[0].verified_predecessor(box, index, stamp)
+        self.templates.append(PicturePatch(box, x, y, crop, *photo[:4], repeated=bool(prior), verified_pair=pair))
       if len(self.templates) == 12:
         return
     # At a stop a detector can miss just one car in a queue. Require two

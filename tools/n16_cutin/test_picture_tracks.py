@@ -191,6 +191,47 @@ class TestPictureTracker(unittest.TestCase):
     self.assertIsNone(self.send(6, dict(detection(6), detections=[])))
     self.assertIsNone(self.send(7))
 
+  def test_full_rate_verified_pair_covers_one_partial_miss_without_restarting_age(self):
+    self.send(1, detection(1))
+    self.send(2, detection(2))
+    other = [.60, .30, .80, .55]
+    first, = self.send(3, detection(3, box=other))['boxes']
+    self.assertTrue(first['confirmed_stop'])
+    self.assertEqual((first['source_frame'], first['age_ms'], first['limit_ms']), (2, 50, 2200))
+    second, = self.send(4)['boxes']
+    self.assertFalse(second['confirmed_stop'])
+    self.assertEqual(second['source_frame'], 2)
+    self.assertIsNone(self.send(4, detection(4, box=other)))
+    self.assertIsNone(self.send(5))
+
+  def test_full_rate_pair_requires_stationary_high_confidence_matching_exposures(self):
+    for previous, current, stopped in [
+      (detection(1), detection(2), False),
+      (detection(1, score=.45), detection(2), True),
+      (detection(1), detection(2, score=.45), True),
+      (detection(1), detection(2, kind=7), True),
+      (detection(1), detection(3), True),
+      (detection(1, box=[.21, .30, .46, .60]), detection(2), True),
+    ]:
+      with self.subTest(previous=previous, current=current, stopped=stopped):
+        self.setUp()
+        self.send(1, previous, stopped=stopped)
+        self.send(current['frame'], current)
+        first, = self.send(current['frame']+1)['boxes']
+        self.assertFalse(first['confirmed_stop'])
+
+  def test_dense_pair_retires_on_occlusion_or_explicit_empty_detection(self):
+    for changed in (False, True):
+      with self.subTest(changed=changed):
+        self.setUp()
+        self.send(1, detection(1))
+        self.send(2, detection(2))
+        if changed:
+          self.assertEqual(self.send(3, jpeg=photo(seed=None))['boxes'], [])
+        else:
+          self.assertIsNone(self.send(3, dict(detection(3), detections=[])))
+        self.assertIsNone(self.send(4))
+
   def test_empty_inference_or_restart_or_bad_timing(self):
     for kw in [{'context': 'other'}, {'context': None}, {'at': .31},
                {'tag': image(8)}, {'tag': dict(image(2), capture_ns=45_000_000)},
