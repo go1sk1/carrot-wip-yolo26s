@@ -10,6 +10,7 @@ import secrets
 import time
 
 from . import network
+from .snapshot import screen_timing
 from .wire import MODEL_NAMES, atomic, dumps, supported
 
 
@@ -127,6 +128,17 @@ class Bridge:
     age_ms = (time.monotonic() - stamp) * 1000 if type(stamp) in (float, int) else None
     samples = link.get('video_frames', 0)
     model = link.get('driving_model') if link.get('connected') is True else None
+    # Receiver counters include background time. Report actual page draws
+    # separately, only from a recent, validated sample of this session.
+    draws = {}
+    page = self.read('screen-timing.json') or {}
+    if (isinstance(page, dict) and link.get('connected') is True and page.get('session') == link.get('session')
+        and type(page.get('updated')) in (int, float) and 0 <= time.monotonic() - page['updated'] < 2):
+      sample = screen_timing(page.get('values'), link.get('session'))
+      if sample and 'road' in sample and sample['sample_ms'] - sample['road'][1] < 2000:
+        _, _, count, gaps, peak = sample['road']
+        draws = dict(images=count, exact=sample['road_exact'][2] if 'road_exact' in sample else 0,
+                     gaps_100ms=gaps, max_gap_ms=peak)
     health = status.get('health_holds', {})
     holds = {}
     if (supported(model) and 0 <= age < 2 and isinstance(health, dict) and health.get('model') == model
@@ -149,6 +161,7 @@ class Bridge:
               'packets': link.get('received'), 'reconnects': link.get('reconnects'),
               'wide_video': link.get('wide_video', {}),
               'road_video': link.get('road_video', {}),
+              'road_draws': draws,
               'radar': radar_status(status, link),
               'road_stream': link.get('road_stream') is True,
               'engine_ready': 0 <= age < 2 and status.get('engine_ready') is True,

@@ -1421,6 +1421,47 @@ def screen_boxes(observer, video):
   return result
 
 
+def live_native_screen(video, link):
+  """Read the current model independently of wide inference. Never wait for a packet."""
+  from .observe import native_road_screen
+  from .snapshot import Events, MAX_INPUT, driving_health, read_packet, transport_bounds
+  from .update import vehicle_schema
+
+  received, packet = read_packet(RUNTIME / 'input.packet')
+  peer = packet['cutin_link']
+  if (peer['session'] != video['session'] or peer['model'] != link['driving_model']
+      or packet.get('driving_model') != peer['model'] or packet.get('dual_camera') is not False
+      or packet.get('road_view') is not True or packet.get('road_stream') is not True
+      or packet.get('preview_only') is not False or packet.get('n16_ready') is not True or packet.get('view_paused')):
+    return None
+  bounds = transport_bounds(peer, packet['sent'], received)
+  if bounds is None or peer['roundtrip_ms'] >= 18:
+    return None
+  events = Events(vehicle_schema(), packet)
+  _, model = driving_health(events.get)
+  if model['meta']['cutinModelSha256'] != peer['model']:
+    return None
+  # A road-only reply can arrive *after* its model packet. Match the
+  # displayed JPEG itself, without editing or republishing input.packet.
+  image = video['road_video']
+  headers = packet['native_road_headers']
+  if (image['capture_ns'] > packet.get('road_floor', 0) and abs(model['timestampEof'] - image['capture_ns']) <= 8_000_000
+      and not any(h['capture_ns'] == image['capture_ns'] for h in headers)):
+    width, height = video['road_size']
+    header = dict(frame=image['frame'], capture_ns=image['capture_ns'], width=384, height=240,
+                  source_width=width, source_height=height)
+    packet = dict(packet, native_road_headers=[header])
+  screen = native_road_screen(events, packet, received, clock=time.monotonic)
+  if screen:
+    # A second client or the next JPEG may share this projection. Cache
+    # only the remaining input budget, including the original relay queue.
+    elapsed = packet['sent'] - screen['capture_ns'] * 1e-9 + bounds[1]
+    screen['input_deadline'] = received + MAX_INPUT - elapsed
+    if received <= time.monotonic() < screen['input_deadline']:
+      return screen
+  return None
+
+
 class RoadFeed:
   """Deliver the latest image immediately, then its own detection if it finishes later."""
   def __init__(self):
@@ -1428,6 +1469,37 @@ class RoadFeed:
     self.tag = None
     self.pending = None
     self.pictures = PictureTracker()
+    self.native_key = self.native_screen = self.native_photo = None
+
+  def poll_delay(self, after):
+    # While waiting for an ordinary view's own model, shorten the local
+    # file check only. Never poll the camera or request a USB transfer.
+    if (self.native_key and self.native_photo == self.tag and after and not after.endswith(':done')
+        and fresh(self.video, .080)):
+      return .004
+    return .010
+
+  def early_marks(self, video, link, observer, packet_tag):
+    if (not packet_tag or link.get('dual_camera') is not False or link.get('parked') is not False
+        or not supported(link.get('driving_model')) or not fresh(link, .25)
+        or observer.get('engine_ready') is not True or not fresh(observer, .24)):
+      self.native_key = self.native_screen = None
+      return None
+    # Shared by HTTP and websocket viewers. Recheck only when a new JPEG
+    # or a new input arrives, never once per poll or once per client.
+    key = video['session'], link['driving_model'], observer.get('started_at'), packet_tag
+    if key != self.native_key or (self.native_screen is None and self.native_photo != self.tag):
+      self.native_key, self.native_screen = key, None
+      try:
+        self.native_screen = live_native_screen(video, link)
+      except Exception:
+        # The observer can still supply the exact overlay on older hosts,
+        # or while the optional schema / a camera event is unavailable.
+        pass
+    self.native_photo = self.tag
+    if self.native_screen and time.monotonic() < self.native_screen['input_deadline']:
+      return self.native_screen
+    return None
 
   def next_frame(self, after, *, updates=False):
     try:
@@ -1448,6 +1520,13 @@ class RoadFeed:
     same = after == cursor or previous_cpu or previous_native
     if (same and not updates) or after == cursor + ':done':
       return None
+    packet_tag = None
+    if updates and video.get('road_size') and fresh(video, .150):
+      try:
+        raw = (RUNTIME / 'input.packet').stat()
+        packet_tag = raw.st_ino, raw.st_mtime_ns
+      except OSError:
+        pass
     # The receiver publishes the JPEG before the detector finishes. Allow
     # one late CPU or native update, then the exact result. Always
     # preserve each source timestamp and never send the same JPEG twice.
@@ -1460,7 +1539,7 @@ class RoadFeed:
         cpu_tag = (RUNTIME / 'road-cpu.json').stat().st_mtime_ns
       except OSError:
         cpu_tag = None
-      sample = (tag, meta.st_ino, meta.st_mtime_ns, cpu_tag, after)
+      sample = (tag, meta.st_ino, meta.st_mtime_ns, cpu_tag, packet_tag, after)
       if sample == self.pending:
         return None
     link = read('link.json')
@@ -1469,6 +1548,11 @@ class RoadFeed:
     observer = with_cpu(read('status.json'), link)
     marks = screen_boxes(observer, video)
     road = screen_result(observer, session)
+    if not marks and packet_tag and link.get('dual_camera') is False:
+      early = self.early_marks(video, link, observer, packet_tag)
+      if early and early['frame'] in (image['frame'], image['frame'] - 1):
+        road = early
+        marks = screen_boxes({'road_display': road}, video)
     tracks = picture_tracks(self.pictures, video, observer, link, road)
     # The next JPEG can already be in the mailbox while the page still
     # shows the preceding image. Keep those marks separate from road_display.
@@ -1523,7 +1607,7 @@ class RoadFeed:
       if value:
         value['wait_ms'] = (time.monotonic() - start) * 1000
         return web.json_response(value, headers={'Cache-Control': 'no-store'})
-      await asyncio.sleep(.010)
+      await asyncio.sleep(self.poll_delay(after))
     return web.Response(status=204, headers={'Cache-Control': 'no-store'})
 
 
@@ -1544,7 +1628,7 @@ class RoadStream:
     return self.jpeg.get()
 
   async def wait(self):
-    await asyncio.sleep(.010)
+    await asyncio.sleep(self.feed.poll_delay(self.cursor.get()))
 
   def snapshot(self, state, mode, *, binary, display):
     data = self.feed.next_frame(self.cursor.get(), updates=True)

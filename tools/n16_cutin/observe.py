@@ -742,10 +742,10 @@ def native_lead_marker(model, calibration, sensor, shape, *, path=()):
 def native_road_screen(events, packet, received, *, clock=time.monotonic, counts=None, camera_history=None):
   """Display-only native geometry for the exact ordinary-camera exposure.
 
-  Called after the existing outbound driving observation; no detector,
-  control publisher, synthetic vehicle box, or relaxed timing guard.
+  Used by the independent viewer and by the observer after publishing.
+  No detector, control publisher or synthetic vehicle box.
   """
-  if (packet.get('dual_camera') is True or packet.get('road_stream') is not True
+  if (packet.get('dual_camera') is True or packet.get('road_stream') is not True or packet.get('road_view') is False
       or packet.get('preview_only') is not False or packet.get('view_paused')
       or packet.get('n16_ready') is not True):
     return None
@@ -776,14 +776,21 @@ def native_road_screen(events, packet, received, *, clock=time.monotonic, counts
             and abs(camera['timestampEof'] - model['timestampEof']) > 8_000_000
             and abs(prior['timestampEof'] - model['timestampEof']) <= 8_000_000):
           camera = prior
-    road = next((h for h in candidates if type(h['frame']) is int and 0 < h['frame'] < 2**32
-                 and type(h['capture_ns']) is int and h['capture_ns'] > 0 and camera['frameId'] == h['frame']
-                 and abs(camera['timestampEof'] - h['capture_ns']) <= 8_000_000), None)
+    # modeld copies both VIPC fields from its main image. A poll can skip
+    # that CameraState entirely. In this case require *both* original
+    # identifiers exactly, plus a valid immediately following road state.
+    # The newer state supplies the sensor only, never the image timestamp.
+    candidates = [h for h in candidates if type(h['frame']) is int and 0 < h['frame'] < 2**32
+                  and type(h['capture_ns']) is int and h['capture_ns'] > 0]
+    current = next((h for h in candidates if camera['frameId'] == h['frame']
+                    and abs(camera['timestampEof'] - h['capture_ns']) <= 8_000_000), None)
+    road = current if current and abs(model['timestampEof'] - current['capture_ns']) <= 8_000_000 else None
+    if (not road and 'native_road_headers' in packet and camera['frameId'] == model['frameId'] + 1
+        and 25_000_000 <= camera['timestampEof'] - model['timestampEof'] <= 75_000_000):
+      road = next((h for h in candidates if h['frame'] == model['frameId'] and h['capture_ns'] == model['timestampEof']), None)
     if not road:
-      return miss('camera_mismatch')
+      return miss('model_mismatch' if current else 'camera_mismatch')
     frame, stamp = road['frame'], road['capture_ns']
-    if abs(model['timestampEof'] - stamp) > 8_000_000:
-      return miss('model_mismatch')
     age = packet['sent'] - stamp * 1e-9
     transport = packet['cutin_link']['roundtrip_ms'] * .001
     elapsed = clock() - received

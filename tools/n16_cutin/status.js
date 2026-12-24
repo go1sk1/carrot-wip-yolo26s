@@ -592,10 +592,16 @@
   let roadHeld=false;
   let epoch=0, roadSession, roadIndex=-1, roadCapture, roadAt, newest=-1, activeRoad=null, waiting=null, clearTimer, marksTimer;
   let projection=null, geometry=null, roadContext, nativeContext=false, estimateTimer, roadMatch;
-  // Keep at most one decoded exposure. The receive loop must return to
-  // ACK this JPEG and accept its marks (also true for the HTTP cursor).
-  let staged=null;
+  // If the live model repeatedly trails its own photo, wait only as long
+  // as recently observed. One adjacent JPEG may overtake the pending
+  // marks. Neither the websocket ACK nor the HTTP cursor waits for them.
+  let staged=null, preceding=null, nativeWait=roadPairMs;
+  function discardPreceding(){
+    clearTimeout(preceding?.timer);
+    preceding=null;
+  }
   function discardStaged(){
+    discardPreceding();
     clearTimeout(staged?.timer);
     staged=null;
   }
@@ -605,6 +611,7 @@
     projection=null;
     geometry=null;
     activeRoad=null;
+    nativeWait=roadPairMs;
     if(layer&&!layer.hidden){
       layer.hidden=true;layer.style.opacity='0';
       layer.getContext('2d').clearRect(0,0,layer.width,layer.height);
@@ -657,6 +664,11 @@
       if(data.frame===roadIndex){
         activeRoad.at=Math.min(roadAt,activeRoad.at);
         activeRoad.expires=activeRoad.at+240;
+        if(nativeContext&&data.native_only&&data.capture_ns===roadCapture){
+          // Leave one poll plus a little network jitter. Decay the
+          // allowance on faster pairs and never restart either TTL.
+          nativeWait=Math.max(roadPairMs,nativeWait-2,Math.min(80,now-roadAt+18));
+        }
       }
       if(data.lanes_pixels?.length===2||data.virtual_lane||(data.native_only&&data.path_pixels?.length>1))geometry=activeRoad;
       clearTimeout(marksTimer);
@@ -829,6 +841,7 @@
     const next=f.road_context&&JSON.stringify(f.road_context);
     nativeContext=Array.isArray(f.road_context)&&f.road_context[1]===false;
     if(roadContext&&next!==roadContext){
+      nativeWait=roadPairMs;
       geometry=projection=roadMatch=null;
       if(activeRoad?.data.frame<roadIndex)clearMarks();
     }
@@ -860,10 +873,17 @@
        m?.native_only!==true||m.mode!=='display'||m.frame!==f.source_frame_id-1||
        !Number.isSafeInteger(capture)||!Number.isSafeInteger(m.capture_ns)||m.capture_ns<=0||
        capture<=m.capture_ns||capture-m.capture_ns>=100000000||!number(age)||age<0||!number(m.age_ms)||m.age_ms<0)return;
-    const pending=staged?.r.frame===m.frame&&staged.r.capture_ns===m.capture_ns&&
-      JSON.stringify(staged.f.road_context)===roadContext;
+    const pending=[preceding,staged].find(item=>item?.r.frame===m.frame&&item.r.capture_ns===m.capture_ns&&
+      JSON.stringify(item.f.road_context)===roadContext);
     if(!pending&&(m.frame!==roadIndex||m.capture_ns!==roadCapture))return;
-    const elapsed=performance.now()-(pending?staged.frameAt:roadAt);
+    const elapsed=performance.now()-(pending?pending.frameAt:roadAt);
+    if(pending&&pending===preceding){
+      const markAge=Math.max(elapsed,age+Math.max(m.age_ms,(capture-m.capture_ns)/1e6));
+      if(markAge>=240)return;
+      pending.f.road_display={...m,age_ms:markAge-elapsed};
+      presentRoad(pending);
+      return;
+    }
     window.n16Road({session:f.session,source_frame_id:m.frame,road_view:m},
                    Math.max(elapsed,age+Math.max(m.age_ms,(capture-m.capture_ns)/1e6)));
   }
@@ -936,12 +956,28 @@
     const now=performance.now(), native=Array.isArray(f.road_context)&&f.road_context[1]===false;
     const contiguousNative=native&&typeof f.road_context[0]==='string'&&Boolean(f.road_context[0])&&
       roadIndex>=0&&!roadHeld&&roadContext===JSON.stringify(f.road_context);
-    const left=contiguousNative?Math.min(roadPairMs,frameAt+200-now):frameAt+roadPairMs-now;
+    // The model and JPEG now travel in parallel. Time spent in transport
+    // and decode already counts toward pairing, including on a slow phone.
+    const recent=activeRoad?.data;
+    const priorFrame=staged?.r.frame??roadIndex, priorStamp=staged?.r.capture_ns??roadCapture;
+    const paired=contiguousNative&&recent?.native_only&&now<activeRoad.expires&&
+      r.frame===priorFrame+1&&r.capture_ns>priorStamp&&r.capture_ns-priorStamp<100000000&&
+      ((recent.frame===roadIndex&&recent.capture_ns===roadCapture)||
+       (recent.frame===roadIndex-1&&roadCapture>recent.capture_ns&&roadCapture-recent.capture_ns<100000000));
+    const left=frameAt+(paired?nativeWait:roadPairMs)-now;
     const ready=[f.road_display,waiting?.data].some(m=>m?.frame===r.frame&&m.capture_ns===r.capture_ns);
     // Align the independent feed only. Never queue video, block a poll,
     // or move a single expiry forward to compensate for presentation time.
     if(roadEnabled&&Number.isSafeInteger(r.capture_ns)&&!ready&&left>0&&(!native||contiguousNative)){
-      if(staged)presentRoad(staged);
+      if(staged){
+        // A previous_native message can accompany this JPEG or arrive
+        // just after it. Keep only its own still-pending exposure, with
+        // its original deadline. A ready newer pair always wins.
+        if(paired&&nativeWait>roadPairMs&&JSON.stringify(staged.f.road_context)===roadContext){
+          if(preceding)presentRoad(preceding);
+          preceding=staged;
+        }else presentRoad(staged);
+      }
       staged=item;
       paintVisibleCPU(f,now-frameAt);
       item.timer=setTimeout(()=>presentRoad(item),Math.ceil(left));
@@ -952,6 +988,7 @@
   };
   function presentRoad(item){
     if(staged===item)discardStaged();
+    else if(preceding===item)discardPreceding();
     else if(item.timer!==undefined)return;
     const {f,r,image,current,mine,frameAt,expires}=item;
     if(!current()||mine!==epoch||document.hidden||r.frame<=roadIndex||performance.now()>=expires)return;

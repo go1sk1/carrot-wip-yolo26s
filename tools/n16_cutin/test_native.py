@@ -15,6 +15,79 @@ from .wire import CD210, LOCAL_MODELS, MODEL_NAMES, N16, SCARAB, SPRINGBOCK, dum
 
 
 class NativeTest(unittest.TestCase):
+  def test_live_road_marks_without_waiting_for_wide_inference(self):
+    from . import observe, viewer
+    from .snapshot import HEADER
+    from .wire import PARALLAX, atomic, encode_snapshot
+
+    stamp, session = 10_000_000_000, 'a'*32
+    x = [2., 10., 20., 30., 40.]
+    lines = [dict(x=x, y=[y]*5, z=[1.2]*5) for y in (-4., -1.6, 1.6, 4.)]
+    fields = {
+      'livePose': dict(inputsOK=True, posenetOK=True, sensorsOK=True),
+      'selfdriveState': {}, 'cameraOdometry': {},
+      'roadCameraState': dict(frameId=22, timestampEof=stamp+50_000_000, sensor='ox03c10'),
+      'liveCalibration': dict(calStatus='calibrated', rpyCalib=[0.,0.,0.], height=[1.2]),
+      'modelV2': dict(frameId=21, timestampEof=stamp, modelExecutionTime=.040, laneLineProbs=[.85]*4,
+                      laneLines=lines, meta=dict(cutinModelSha256=PARALLAX)),
+    }
+    mono = stamp+65_000_000
+    received = 3.150
+    peer = dict(session=session, model=PARALLAX, roundtrip_ms=6., now_ns=mono+2_000_000, received=received)
+    data = dict(version=1, dual_camera=False, preview_only=False, road_stream=True, road_view=True, n16_ready=True,
+                sent=mono*1e-9, driving_model=PARALLAX, cutin_link=peer, native_road_headers=[],
+                alive=dict.fromkeys(fields,True), valid=dict.fromkeys(fields,True), mono=dict.fromkeys(fields,mono))
+    link = dict(connected=True, session=session, updated=received, road_stream=True,
+                parked=False, driving_model=PARALLAX, dual_camera=False)
+    video = dict(session=session, received=3.130, road_size=[1928,1208],
+                 road_video=dict(frame=21, capture_ns=stamp, jpeg='YQ=='))
+
+    def packet(**changes):
+      payload = {}
+      for name, detail in fields.items():
+        msg = log.Event.new_message(logMonoTime=mono, valid=True)
+        msg.init(name).from_dict(detail)
+        payload[name] = msg.to_bytes()
+      body = encode_snapshot(dict(snapshot=dict(data, events=payload, **changes)), binary=True)
+      atomic(root/'input.packet', HEADER.pack(received) + body)
+
+    with tempfile.TemporaryDirectory() as folder, patch.object(viewer, 'RUNTIME', Path(folder)) as root, \
+         patch('tools.n16_cutin.update.vehicle_schema', return_value=log), patch('time.monotonic', return_value=3.16), \
+         patch.object(observe, 'native_road_screen', wraps=observe.native_road_screen) as project:
+      atomic(root/'road-video.json', dumps(video))
+      atomic(root/'link.json', dumps(link))
+      atomic(root/'status.json', dumps(dict(updated=3.14, engine_ready=True, road_turning=False, started_at=1)))
+      feed = viewer.RoadFeed()
+      first = feed.next_frame('', updates=True)
+      self.assertIsNone(first['frame']['road_display'])
+      self.assertIsNone(feed.next_frame(first['cursor'], updates=True))
+      packet()
+      late = feed.next_frame(first['cursor'], updates=True)
+      self.assertTrue(late['frame']['marks_only'])
+      self.assertNotIn('road_video',late['frame'])
+      result = late['frame']['road_display']
+      self.assertEqual((result['frame'],result['capture_ns'],len(result['lanes_pixels'])), (21,stamp,2))
+      self.assertEqual(result['detections'], [])
+      self.assertIsNone(feed.next_frame(late['cursor'], updates=True))
+      self.assertEqual(feed.next_frame('',updates=True)['frame']['road_display'],result)
+      self.assertEqual(project.call_count,1)
+      self.assertNotIn('input_deadline', result)
+      self.assertEqual(feed.poll_delay(late['cursor']), .010)
+      with patch('time.monotonic', return_value=3.23):
+        self.assertIsNone(feed.next_frame('',updates=True)['frame']['road_display'])
+      self.assertFalse((root/'outbound.json').exists())
+      for changes in (dict(cutin_link=dict(peer,session='b'*32)),dict(dual_camera=True),dict(road_view=False),
+                      dict(view_paused=True),dict(road_floor=stamp),dict(driving_model=N16),dict(preview_only=True),
+                      dict(valid=dict(data['valid'], livePose=False)),dict(cutin_link=dict(peer,roundtrip_ms=18)),
+                      dict(cutin_link=dict(peer,now_ns=mono+90_000_000))):
+        packet(**changes)
+        self.assertIsNone(viewer.RoadFeed().next_frame('', updates=True)['frame']['road_display'],changes)
+      fields['modelV2']['meta']['cutinModelSha256'] = N16
+      packet()
+      self.assertIsNone(viewer.RoadFeed().next_frame('', updates=True)['frame']['road_display'])
+      atomic(root/'input.packet',b'bad')
+      self.assertIsNone(viewer.RoadFeed().next_frame('', updates=True)['frame']['road_display'])
+
   def test_ego_path_with_cereal_pose_and_current_lead_reaches_only_a_mock_planner(self):
     self.check_ego_path(False)
 

@@ -155,6 +155,53 @@ test('native earlier pending picture paints before new one even with no model re
   assert.ok(!h.calls.some(c=>c[0]==='lineTo'&&c[1]===210&&c[2]===160));
 });
 
+test('a one-frame model lag swaps exact native pairs without an intervening blank',async()=>{
+  const h=roadHarness();
+  const prior=(id,options={})=>h.send({
+    session,source_frame_id:id+1,capture_ns:(id+1)*50000000,road_context:['native-model',false,false,1],
+    marks_only:true,previous_native:h.marks(id,true,{native_lead_m:id+20,...options})},5);
+  await h.picture(1);
+  h.advance(50);await h.picture(2);
+  h.advance(59);await prior(1);
+  assert.match(h.ageLabel.textContent,/21\.0/);
+  h.advance(100);await h.picture(3);
+  h.advance(105);await prior(2);
+  assert.match(h.ageLabel.textContent,/22\.0/);
+  for(let id=3;id<=12;id++){
+    h.advance(id*50);
+    await h.picture(id+1);
+    assert.match(h.ageLabel.textContent,new RegExp((id+19)+'\\.0'));
+    assert.equal(h.paints.length,id-1);
+    h.advance(id*50+5);
+    await prior(id,{capture_ns:id*50000000+1});
+    assert.equal(h.paints.length,id-1);
+    await prior(id);
+    assert.equal(h.paints.length,id);
+    assert.ok(h.ageLabel.textContent.includes((id+20)+'.0'));
+  }
+  h.advance(670);
+  assert.equal(h.paints.length,13);
+  assert.ok(!h.calls.some(c=>c[0]==='lineTo'&&c[1]===210));
+  h.advance(960);
+  assert.match(h.ageLabel.textContent,/멈춤/);
+});
+
+test('a newer exact pair retires both pending photos and slow JPEGs use the remaining budget',async()=>{
+  const h=roadHarness();
+  await h.picture(1);
+  h.advance(55);await h.late(1,h.marks(1));
+  h.advance(60);await h.picture(2);
+  h.advance(110);await h.picture(3);
+  h.advance(115);await h.late(3,h.marks(3,true,{native_lead_m:31}));
+  h.advance(119);await h.late(2,h.marks(2,true,{native_lead_m:12}));
+  assert.match(h.ageLabel.textContent,/31\.0/);
+  h.advance(210);
+  assert.deepEqual(h.paints,[0,115]);
+  await h.picture(4,false,undefined,90);
+  assert.equal(h.paints.at(-1),210);
+  assert.ok(!h.calls.some(c=>c[0]==='lineTo'&&c[1]===210));
+});
+
 test('a late native result can paint only its original decoded photo, before or after the next JPEG',async()=>{
   for(const order of ['with jpeg','after jpeg','pending jpeg']){
     const h=roadHarness();

@@ -1260,6 +1260,47 @@ test('wide crop and road camera keep adjacent vehicle labels separate without ch
   }
 });
 
+test('native road websocket pairs an overtaking JPEG and late model without blanking the visible path', async t=>{
+  const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL||undefined});
+  t.after(()=>browser.close());
+  const errors=[];
+  const page=await roadSocketPage(browser,errors,'warm');
+  await page.clock.runFor(1);
+  await page.evaluate(()=>{
+    window.pair=async(id,previous=false)=>{
+      const data=video(id), f=data.frame;
+      f.road_context=['live',false,false,1];
+      if(previous){
+        f.capture_ns=f.road_video.capture_ns;
+        delete f.road_video;
+        f.marks_only=true;
+        f.previous_native={mode:'display',native_only:true,tracked:true,frame:id-1,capture_ns:(id-1)*5e7,
+          age_ms:50, detections:[], path_pixels:[[190,200],[190,145]], native_lead_m:20+id-1};
+      }
+      socket.receive(data,performance.now(),false);
+      await socket.frame(data,performance.now(),socket.isCurrent);
+      return [draws,overlayAge.textContent,roadOverlay.getContext('2d').getImageData(190,160,1,1).data[3]];
+    };
+  });
+  await page.evaluate(()=>pair(1));
+  for(let id=2;id<=12;id++){
+    await page.clock.runFor(id===2?50:44);
+    const [visible,label,alpha]=await page.evaluate(i=>pair(i),id);
+    if(id>=4){
+      assert.equal(visible,id-2);
+      assert.ok(label.includes((18+id)+'.0 m')&&alpha>0);
+    }
+    await page.clock.runFor(6);
+    const [count,text,opacity]=await page.evaluate(i=>pair(i,true),id);
+    assert.equal(count,id-1);
+    assert.ok(text.includes((19+id)+'.0 m')&&opacity>0);
+  }
+  await page.clock.runFor(80);
+  assert.equal(await page.evaluate(()=>draws),12);
+  assert.equal(await page.evaluate(()=>roadOverlay.getContext('2d').getImageData(190,160,1,1).data[3]),0);
+  assert.deepEqual(errors,[]);
+});
+
 test('native road marker is paired on a live ordinary exposure and never follows a newer picture', async t=>{
   const browser=await chromium.launch({channel:process.env.CHROMIUM_CHANNEL||undefined});
   t.after(()=>browser.close());

@@ -714,6 +714,7 @@ class Receiver(HttpPeer):
       age = (now_ns - road['capture_ns']) * 1e-9 + arrival - started
       atomic(self.root / 'road-video.json', dumps({'session': self.session, 'received': arrival, 'source_age': age,
                                                   'reply_ns': now_ns,
+                                                  'road_size': [road.get('source_width'), road.get('source_height')],
                                                   'road_video': {k: road[k] for k in ('frame', 'capture_ns', 'jpeg')}}))
     except OSError:
       self.road_stats['write_failed'] += 1

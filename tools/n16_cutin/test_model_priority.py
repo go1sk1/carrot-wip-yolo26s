@@ -711,6 +711,21 @@ class Events(dict):
     return self[key]
 
 
+class RoadDrawsTest(unittest.TestCase):
+  def test_only_recent_same_page_road_draws_are_reported(self):
+    session = '0' * 31 + 'a'
+    page = dict(session=session, updated=9.5, values=[10, 2, 8000, None, None, [20, 7950, 18, 1, 130], [20, 7960, 15, 2, 140]])
+    data = {'link.json': dict(connected=True, updated=10., session=session), 'status.json': {}}
+    def draws(p):
+      data['screen-timing.json'] = p
+      with patch('tools.n16_cutin.viewer_bridge.time.monotonic', return_value=10.):
+        return Bridge(None, data.get, Path('.')).input_diagnostics()['n16']['road_draws']
+    self.assertEqual(draws(page), dict(images=18, exact=15, gaps_100ms=1, max_gap_ms=130))
+    for bad in (None, dict(page, updated=7.), dict(page, session='other'), dict(page, values=[0]),
+                dict(page, values=page['values'][:-1]+[[20, 7960, 19, 1, 150]])):
+      self.assertFalse(draws(bad))
+
+
 class NativeRoadDisplayTest(unittest.TestCase):
   def setUp(self):
     self.stamp = 10_000_000_000
@@ -799,6 +814,22 @@ class NativeRoadDisplayTest(unittest.TestCase):
         if view:
           self.assertEqual((view['frame'], view['capture_ns']), (11, self.stamp))
         self.assertEqual(len(history), 1)
+
+  def test_skipped_camera_state_requires_both_exact_vipc_fields(self):
+    current = dict(self.road, frame=12, capture_ns=self.stamp+50_000_000)
+    packet = dict(self.packet, road_view=True, native_road_headers=[current,self.road], sent=10.066)
+    self.events['roadCameraState'].update(frameId=12, timestampEof=current['capture_ns'])
+    model = self.events['modelV2']
+    model['frameId'] = 11
+    screen = self.view(packet)
+    self.assertEqual((screen['frame'], screen['capture_ns']), (11, self.stamp))
+    for change in (dict(frameId=10), dict(timestampEof=self.stamp+1), dict(timestampEof=self.stamp-1)):
+      self.assertIsNone(self.view(packet, Events(self.events, modelV2=dict(model, **change))))
+    for change in (dict(frameId=13),dict(timestampEof=self.stamp+80_000_000)):
+      camera = dict(self.events['roadCameraState'], **change)
+      self.assertIsNone(self.view(packet, Events(self.events, roadCameraState=camera)))
+    self.assertIsNone(self.view(dict(packet, native_road_headers=[current])))
+    self.assertIsNone(self.view(dict(packet, road_view=False)))
 
   def test_paint_and_grounded_lead_are_independent_of_a_complete_path(self):
     x = [2, 10, 20, 30, 40]
