@@ -10,7 +10,6 @@ import importlib
 import json
 import logging
 import os
-import secrets
 import shutil
 from pathlib import Path
 import sys
@@ -72,80 +71,94 @@ def springbok_loaded(host=Path('/opt/carrot-jetlink')):
 
 INTERNAL = 'comma-internal'
 CD210_NAME = 'CD210 (콤마 내장) + Jetson YOLO26s'
-
-
-def configure_models(bridge):
-  # Only the viewer process calls this adapter. Keep the bridge's nonce,
-  # revision, parked-state and library hash checks on every save.
-  # The old viewer always offered a generic internal option. Only offer
-  # the dedicated CD210 boot if the paired comma advertises the pinned model.
-  if not hasattr(bridge, '_cutin_choices'):
-    bridge._cutin_choices = bridge.choices
-
-    def compatible(current):
-      allow = current.get('cd210_sha256') == CD210 and (
-        current.get('effective') != INTERNAL or current.get('sha256') == CD210)
-      return tuple(key for key in bridge._cutin_choices(current) if key != INTERNAL or allow)
-    bridge.choices = compatible
-  bridge.MODELS[SPRINGBOCK] = ('Springbok · openpilot 1.0', SPRINGBOK_SHA, SPRINGBOK_HOST)
-  bridge.CHOICES = tuple(key for key in bridge.CHOICES if key not in (bridge.SPRINGBOK, SPRINGBOCK)) + (SPRINGBOCK,)
-
-
 NOO_V8 = 'springbock-noo-v8'
+MANUAL_REBOOT = (NOO_V8, SPRINGBOCK, 'scarab', INTERNAL)
 
 
-def noo_status(bridge):
-  # The preserved catalog cannot select NOO. Query only the fixed private
-  # status endpoint and return a display record, never a usable revision.
+def noo_ready(current):
+  # Parallax is shared by multiple variants. Only trust the NOO host of
+  # this boot, even while another model is queued for the next one.
   from .bootstrap import verified_boot
   from .observe import BOOT_READY, JETLINK, NOO_V8_HOST, NOO_V8_PREVIOUS_HOSTS, NOO_V8_STUDY_HOST
   from .wire import PARALLAX
-  if not verified_boot(JETLINK, BOOT_READY, (NOO_V8_HOST, NOO_V8_STUDY_HOST, *NOO_V8_PREVIOUS_HOSTS)):
-    return None
+  link = current.get('jetlink')
+  if (current.get('sha256') != PARALLAX or current.get('effective_noo') is not True
+      or not isinstance(link, dict) or link.get('fresh') is not True or link.get('state') != 'ready'
+      or link.get('severity') == 'error' or type(link.get('active')) is not bool
+      or not verified_boot(JETLINK, BOOT_READY, (NOO_V8_HOST, NOO_V8_STUDY_HOST, *NOO_V8_PREVIOUS_HOSTS))):
+    return False
   try:
     loaded = json.loads((JETLINK / 'cache/last-loaded.json').read_bytes())
-    if not isinstance(loaded, dict) or loaded.get('sha256') != PARALLAX:
-      return None
-    nonce = secrets.token_hex(16)
-    value = bridge._exchange(bridge.URL + '?nonce=' + nonce)
+    return isinstance(loaded, dict) and loaded.get('sha256') == PARALLAX
   except (OSError, ValueError):
-    return None
-  if (not isinstance(value, dict) or value.get('ok') is not True or value.get('nonce') != nonce
-      or value.get('protocol') != 'sidevision-driving-model-v1' or value.get('mode') != 'jetson-driving-v1'
-      or value.get('effective') != NOO_V8 or value.get('selected') != NOO_V8 or value.get('sha256') != PARALLAX
-      or value.get('effective_noo') is not True or value.get('read_only') is not True
-      or value.get('reboot_required') is not False or value.get('reboot_requested') is not False
-      or type(value.get('local_running')) is not bool):
-    return None
-  link = value.get('jetlink')
-  if (not isinstance(link, dict) or link.get('fresh') is not True or link.get('state') != 'ready'
-      or link.get('severity') == 'error' or type(link.get('active')) is not bool):
-    return None
-  name = 'Springbock NOO v8'
-  return {'ok': True, 'mode': value['mode'], 'local_running': value['local_running'], 'external_active': link['active'],
-          'effective': NOO_V8, 'selected': NOO_V8, 'effective_name': name, 'selected_name': name,
-          'models': [{'id': NOO_V8, 'name': name}], 'selection_revision': None, 'read_only': True,
-          'reboot_supported': False, 'reboot_required': False, 'reboot_requested': False,
-          'reason': '젯슨뷰어에서는 이 모델을 확인만 할 수 있습니다.'}
+    return False
 
 
-async def model_status(request, response, bridge):
-  # Only recover the archived catalog mismatch. Leave progress, USB
-  # failures, write requests and cross-origin requests untouched.
-  if (request.method != 'GET' or request.query or response.status != 503
-      or request.headers.get('Sec-Fetch-Site') == 'cross-site'
-      or request.headers.get('Origin') not in (None, 'http://' + request.host)):
-    return response
-  try:
-    if json.loads(response.body) != {'ok': False, 'error': '콤마 분산 처리 버전을 확인하세요.'}:
-      return response
-    value = await asyncio.wait_for(asyncio.to_thread(noo_status, bridge), 1.1)
-  except (TypeError, ValueError, asyncio.TimeoutError):  # noqa: UP041  Jetson Python 3.10.
-    return response
-  if value is None:
-    return response
-  from aiohttp import web
-  return web.json_response(value, headers={'Cache-Control': 'no-store'})
+def configure_models(bridge):
+  # Only the viewer imports this adapter. Keep the installed USB protocol,
+  # revision, vehicle checks and guarded Carrot Web save implementation.
+  from .observe import NOO_V8_HOST
+  from .wire import PARALLAX
+  if hasattr(bridge, '_cutin_choices'):
+    return
+  bridge.MODELS[SPRINGBOCK] = ('Springbock', SPRINGBOK_SHA, SPRINGBOK_HOST)
+  bridge.MODELS[NOO_V8] = ('Springbock NOO v8', PARALLAX, NOO_V8_HOST)
+  retired = (bridge.SPRINGBOK, SPRINGBOCK, NOO_V8, 'cd210-research')
+  bridge.CHOICES = tuple(key for key in bridge.CHOICES if key not in retired) + (SPRINGBOCK, NOO_V8)
+  bridge._cutin_choices = bridge.choices
+  request, check = bridge.request, bridge._check_library
+
+  def compatible(current):
+    choices = bridge._cutin_choices(current)
+    available = current.get('_cutin_models', choices)
+    allow = current.get('cd210_sha256') == CD210 and (
+      current.get('effective') != INTERNAL or current.get('sha256') == CD210)
+    return tuple(key for key in choices if key in available and (key != INTERNAL or allow))
+
+  def check_model(response, current, key, expected):
+    # Recheck the row from the fresh library on save, even for a direct POST.
+    if key not in compatible(current):
+      raise ValueError(bridge.INCOMPATIBLE)
+    check(response, current, key, expected)
+    if key in (INTERNAL, NOO_V8):
+      row = next(m for m in response['library']['models'] if isinstance(m, dict) and m.get('id') == key)
+      if (key == INTERNAL and row.get('sha256') != CD210) or (key == NOO_V8 and row.get('noo') is not True):
+        raise ValueError(bridge.INCOMPATIBLE)
+
+  def current_models():
+    # request() validates the nonce, both identities, active hash and pending
+    # flag. The private status is always read-only; eligibility is separate.
+    current = request()
+    current.pop('_cutin_models', None)
+    active, selected = current['effective'], current['selected']
+    if active == NOO_V8 and not noo_ready(current):
+      raise ValueError('젯슨의 NOO v8 실행 상태와 콤마 연결을 확인하세요.')
+    if active in MANUAL_REBOOT or selected in MANUAL_REBOOT:
+      current.pop('reboot_protocol', None)
+    if not bridge.eligible(current) or current.get('reboot_requested') is not False:
+      current['eligible'] = False
+      return current
+    try:
+      # Never trust names or arbitrary new identities from the network.
+      # Bind the intersection to this reply, never to a process-wide cache.
+      response = bridge._exchange(bridge.LIBRARY)
+      valid = []
+      for key in compatible(current):
+        try:
+          check_model(response, current, key, selected)
+        except ValueError:
+          continue
+        valid.append(key)
+      if active not in valid or selected not in valid:
+        raise ValueError(bridge.INCOMPATIBLE)
+      current['_cutin_models'] = tuple(valid)
+    except (ValueError, OSError):
+      current.update(eligible=False, reason='콤마의 모델 목록을 확인하지 못했습니다. 잠시 후 다시 확인하세요.')
+    return current
+
+  bridge.choices = compatible
+  bridge.request = current_models
+  bridge._check_library = check_model
 
 
 def adapt_selection(value):
@@ -158,7 +171,7 @@ def adapt_selection(value):
   for key in ('effective', 'selected'):
     if value.get(key) == INTERNAL:
       value[key + '_name'] = CD210_NAME
-  if any(key in (SPRINGBOCK, 'scarab', INTERNAL) for key in (value.get('effective'), value.get('selected'))):
+  if any(key in MANUAL_REBOOT for key in (value.get('effective'), value.get('selected'))):
     # The archived privileged helper cannot verify this host ID. Preserve
     # next-boot selection, but don't offer an unsupported paired reboot.
     value['reboot_supported'] = False
@@ -166,16 +179,36 @@ def adapt_selection(value):
 
 
 def model_markup(markup):
+  # Use an inline acknowledgement. Android WebViews may suppress JS dialogs.
   return (
     markup.replace('주행 모델 · YOLO 결합', '주행 모델')
-    .replace('modelApply.hidden=!pending||', 'modelApply.hidden=!pending||!d.reboot_supported||')
+    .replace('<div id="modelInstallProgress" hidden>', """<div id="nooNotice" hidden>
+  <p id="nooWarning" class="note">NOO v8은 실험 모델입니다. 조향과 가감속이 달라질 수 있고 도로 주행 성능은 검증되지 않았습니다.</p>
+  <label class="option"><input type="checkbox" id="nooAccept" aria-describedby="nooWarning">실험 모델 안내를 확인했습니다.</label>
+ </div>
+ <div id="modelInstallProgress" hidden>""", 1)
+    .replace('const options=JSON.stringify(d.models);',
+             'const draft=modelSelect.value,options=JSON.stringify(d.models);', 1)
+    .replace('modelSelect.dataset.options=options;', '''modelSelect.dataset.options=options;
+  modelSelect.value=d.models.some(m=>m.id===draft)?draft:d.selected;''', 1)
+    .replace('modelApply.hidden=!pending||', """const noo=modelSelect.value==='springbock-noo-v8';
+ const warn=noo&&d?.selected!==modelSelect.value&&d?.effective!==modelSelect.value;
+ $('nooNotice').hidden=!warn;
+ if(!warn||!enabled)$('nooAccept').checked=false;
+ if(warn&&!$('nooAccept').checked)modelSave.disabled=true;
+ modelApply.hidden=!pending||!d.reboot_supported||""", 1)
+    .replace("modelSave.addEventListener('click',saveDrivingModel);",
+             "$('nooAccept').addEventListener('change',modelControls);\nmodelSave.addEventListener('click',saveDrivingModel);", 1)
     .replace('renderModelPicker(d);\n  const local=',
              'renderModelPicker(d);\n  if(d.n16_cutin && window.n16RenderModel)return window.n16RenderModel(d.n16_cutin);\n  const local=', 1)
-    .replace("const rule=installing?", """const rule=d?.read_only&&d.effective==='springbock-noo-v8'?'모델 선택은 콤마의 당근웹에서 변경하세요.':
+    .replace("const rule=installing?", """const rule=pending&&saved&&!d.reboot_supported?
+  '시동을 끈 상태에서 콤마와 젯슨을 모두 재부팅하세요. 현재 모델을 다시 저장하면 예약이 취소됩니다.':
+  pending&&modelSelect.value===d.effective?'모델 선택 저장을 누르면 변경 예약이 취소됩니다.':
+  noo?'내비게이션 경로 입력을 지원합니다. 정차 후 주행보조를 해제하고 저장하세요.':
   ['springbock','scarab','comma-internal'].includes(modelSelect.value)?
   'YOLO26s로 끼어들기를 감지합니다. 내비 경로 입력은 지원하지 않습니다. 정차·주행보조 해제 후 저장하고 시동을 끈 상태에서 두 기기를 재부팅하세요.':
-  pending&&['springbock','scarab','comma-internal'].includes(d.effective)&&saved?'시동을 끈 상태에서 콤마와 젯슨을 재부팅하세요.':
-  installing?""")
+  pending&&!saved?'선택한 모델을 먼저 저장하세요.':
+  installing?""", 1)
   )
 
 
@@ -2329,6 +2362,9 @@ def application():
         return web.json_response({'error': '새 감지기 설정이 설치되어 있습니다. 새 버전 확인 메뉴를 사용해 주세요.'}, status=409)
     if request.path == '/api/traffic-signal' and (preview.stopping_signal or not secondary_allowed(read('link.json'))):
       return web.json_response({'state': 'unavailable', 'reason': 'cutin_priority'})
+    if request.path == '/api/driving-model' and (request.headers.get('Sec-Fetch-Site') == 'cross-site'
+                                                 or request.headers.get('Origin') not in (None, 'http://' + request.host)):
+      raise web.HTTPForbidden()
     if request.path == '/api/driving-model' and request.method == 'POST' and 0 < (request.content_length or 0) <= 256:
       if not same_origin(request):
         raise web.HTTPForbidden()
@@ -2339,8 +2375,6 @@ def application():
       if isinstance(action, dict) and action.get('action') == 'select' and action.get('model') == SPRINGBOCK and not springbok_prepared():
         return web.json_response({'error': '젯슨에 검증된 Springbok 엔진을 먼저 준비하세요.'}, status=409)
     response = await handler(request)
-    if request.path == '/api/driving-model':
-      response = await model_status(request, response, model_bridge)
     if request.path == '/api/network' and response.status == 200:
       state = json.loads(response.body)
       state['tailscale'] = vpn.describe()[0]

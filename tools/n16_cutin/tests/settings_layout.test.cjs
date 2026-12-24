@@ -6,7 +6,7 @@ const path = require('node:path');
 const {chromium} = require('playwright');
 
 const html = process.env.N16_VIEWER_HTML;
-test('link and update polling keep the strength editor and address card stationary',
+test('settings keep their layout and the NOO model picker preserves, saves and cancels a next-boot choice',
   {skip: !html && 'requires N16_VIEWER_HTML'}, async t => {
     const browser = await chromium.launch({channel: process.env.CHROMIUM_CHANNEL || undefined});
     t.after(() => browser.close());
@@ -129,24 +129,90 @@ test('link and update polling keep the strength editor and address card stationa
     assert.equal(versions[2], installed+' · 새 버전 2099.01.01.01');
     assert.equal(versions[3], '젯슨 뷰어 '+versions[0]+' · 감지기 previous');
     assert.equal(versions[4], installed+' · 채널 연결 오류');
-    const noo = await page.evaluate(async () => {
-      const id='springbock-noo-v8', name='Springbock NOO v8';
-      const model = drivingModelStatus();
-      pending['/api/driving-model'].reply({...modelData(true), mode:'jetson-driving-v1', effective:id, selected:id,
-        effective_name:name, selected_name:name, models:[{id,name}], selection_revision:null, read_only:true,
-        reboot_required:false, reboot_supported:false, reason:'젯슨뷰어에서는 이 모델을 확인만 할 수 있습니다.'});
-      await model;
-      return {header:$('drivingModelHeader').textContent, rule:$('drivingModelRule').textContent,
-        summary:$('drivingModelSummary').textContent, selected:$('drivingModelSelect').value,
-        locked:$('drivingModelSelect').disabled && $('saveDrivingModel').disabled &&
-               $('applyDrivingModel').hidden && $('applyDrivingModel').disabled && $('modelRebootConfirm').hidden};
+    const picker = await page.evaluate(async () => {
+      const key = 'springbock-noo-v8', name = 'Springbock NOO v8';
+      const models = [{id:'n16',name:'N16 Nav'},{id:key,name},{id:'scarab',name:'Scarab'}];
+      const title = k => models.find(m => m.id === k).name;
+      let active = key, selected = key, revision=1, locked=false;
+      const snapshot = () => ({...modelData(true), mode:'jetson-driving-v1', effective:active, selected,
+        effective_name:title(active), selected_name:title(selected), models, selection_revision:String(revision).repeat(64),
+        read_only:locked, reboot_required:selected!==active, reboot_supported:false, reason:locked?'주행보조를 해제하세요.':''});
+      const writes = [];
+      const otherFetch = window.fetch;
+      window.fetch = async (url, options) => {
+        if(url!=='/api/driving-model')return otherFetch(url, options);
+        if(options.method==='POST'){
+          const body=JSON.parse(options.body);
+          if(locked||body.expected!==snapshot().selection_revision||body.action!=='select')throw Error('invalid save');
+          writes.push(body.model);
+          selected=body.model;
+          revision++;
+        }
+        return {ok:true,json:async()=>snapshot()};
+      };
+      const dropdown=$('drivingModelSelect'), save=$('saveDrivingModel');
+      const choose=id=>{dropdown.value=id;dropdown.dispatchEvent(new Event('change'));};
+      const read=()=>({header:$('drivingModelHeader').textContent, rule:$('drivingModelRule').textContent,
+        summary:$('drivingModelSummary').textContent, choice:dropdown.value, locked:dropdown.disabled,
+        save:!save.disabled, direct:!$('applyDrivingModel').hidden, notice:!$('nooNotice').hidden});
+      await drivingModelStatus();
+      const first=read();
+      choose('n16');
+      models.unshift({id:'light-speed',name:'Light speed'});
+      await drivingModelStatus();
+      const draft=read();
+      await saveDrivingModel();
+      const saved=read();
+      choose(key);
+      const cancel=read();
+      await saveDrivingModel();
+      const restored=read();
+      active=selected='n16'; revision++;
+      await drivingModelStatus();
+      choose(key);
+      const warning=read();
+      $('nooAccept').click();
+      const checked=read();
+      choose('scarab');choose(key);
+      const reset=read();
+      $('nooAccept').click();
+      await saveDrivingModel();
+      const queued=read();
+      choose('scarab');
+      selected='n16'; revision++;
+      await drivingModelStatus();
+      const external=read();
+      active=selected=key; revision++; locked=true;
+      await drivingModelStatus();
+      const moving=read();
+      locked=false;
+      await drivingModelStatus();
+      return {first,draft,saved,cancel,restored,warning,checked,reset,queued,external,moving,unlocked:read(),writes};
     });
-    assert.equal(noo.selected, 'springbock-noo-v8');
-    assert.equal(noo.locked, true);
-    assert.match(noo.header, /Springbock NOO v8/);
-    assert.match(noo.summary, /현재 Springbock NOO v8/);
-    assert.match(noo.rule, /당근웹/);
-    assert.doesNotMatch(noo.rule, /재부팅/);
+    assert.match(picker.first.header, /Springbock NOO v8/);
+    assert.equal(picker.first.locked, false);
+    assert.equal(picker.first.save, false);
+    assert.equal(picker.first.notice, false);
+    assert.doesNotMatch(picker.first.rule, /당근웹/);
+    assert.equal(picker.draft.choice, 'n16');
+    assert.equal(picker.draft.save, true);
+    assert.match(picker.saved.summary, /현재 Springbock NOO v8.*재부팅 후 N16 Nav/);
+    assert.equal(picker.saved.direct, false);
+    assert.match(picker.saved.rule, /콤마와 젯슨/);
+    assert.equal(picker.cancel.notice, false);
+    assert.equal(picker.cancel.save, true);
+    assert.doesNotMatch(picker.restored.summary, /재부팅 후/);
+    assert.equal(picker.warning.notice, true);
+    assert.equal(picker.warning.save, false);
+    assert.equal(picker.checked.save, true);
+    assert.equal(picker.reset.save, false);
+    assert.match(picker.queued.summary, /현재 N16 Nav.*재부팅 후 Springbock NOO v8/);
+    assert.equal(picker.queued.direct, false);
+    assert.equal(picker.external.choice, 'n16');
+    assert.equal(picker.moving.locked, true);
+    assert.equal(picker.moving.save, false);
+    assert.equal(picker.unlocked.locked, false);
+    assert.deepEqual(picker.writes, ['n16','springbock-noo-v8','springbock-noo-v8']);
     const mismatch = await page.evaluate(() => {
       window.n16RenderModel({...info(true), state:'wrong_model'});
       return $('drivingModelStatus').textContent;

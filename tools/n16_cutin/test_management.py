@@ -192,25 +192,10 @@ class ManagementTest(unittest.TestCase):
       value = dict(protocol='sidevision-driving-model-v1', ok=True, mode='jetson-driving-v1', effective=key, selected=key,
                    effective_noo=True, sha256=wire.PARALLAX, local_running=False, read_only=True, reboot_required=False,
                    reboot_requested=False, jetlink=link, boot_id='private', reboot_ticket='private')
-      calls = []
-
-      def exchange(url):
-        calls.append(url)
-        self.assertRegex(url, r'^http://usb/model\?nonce=[a-f0-9]{32}$')
-        return {'nonce': url.split('=')[1], **value}
-
-      bridge = NS(URL='http://usb/model', _exchange=exchange)
       with patch.object(observe, 'JETLINK', root), patch.object(observe, 'BOOT_READY', ready):
-        result = viewer.noo_status(bridge)
-        self.assertEqual(result['models'], [{'id': key, 'name': 'Springbock NOO v8'}])
-        self.assertTrue(result['read_only'])
-        self.assertFalse(result['reboot_supported'])
-        self.assertIsNone(result['selection_revision'])
-        self.assertFalse({'nonce', 'reboot_ticket', 'boot_id', 'jetlink'} & result.keys())
-        self.assertFalse(result['external_active'])
-        with patch.dict(link, active=True):
-          self.assertTrue(viewer.noo_status(bridge)['external_active'])
-        self.assertNotEqual(calls[0], calls[1])
+        self.assertTrue(viewer.noo_ready(value))
+        with patch.dict(link, active=True), patch.dict(value, selected='n16', reboot_required=True):
+          self.assertTrue(viewer.noo_ready(value))
         self.assertEqual(observe.NOO_V8_PREVIOUS_HOSTS, ('729a89f5f415aa5153c870f4915c5eff86d236fd',
                                                          '9adb91e82842196d8073c7a3d07991e66b511e3c',
                                                          'cc8d3154df5f2c1ca054f19f7924b15052e494a4',
@@ -223,77 +208,156 @@ class ManagementTest(unittest.TestCase):
           with self.subTest(previous=previous):
             self.assertIn(previous, observe.HOSTS[wire.PARALLAX])
             source.write_text(previous)
-            self.assertIsNone(viewer.noo_status(bridge))
+            self.assertFalse(viewer.noo_ready(value))
             ready.write_bytes(dumps(dict(gate, source_commit=previous)))
-            self.assertEqual(viewer.noo_status(bridge), result)
+            self.assertTrue(viewer.noo_ready(value))
             with patch.dict(link, fresh=False):
-              self.assertIsNone(viewer.noo_status(bridge))
-            with patch.dict(value, read_only=False):
-              self.assertIsNone(viewer.noo_status(bridge))
+              self.assertFalse(viewer.noo_ready(value))
         source.write_text(observe.NOO_V8_HOST)
         ready.write_bytes(dumps(gate))
-        for name, bad in [('protocol', 'old'), ('ok', 1), ('nonce', 'old'), ('mode', 'local'), ('effective', 'n16'),
-                          ('selected', 'n16'), ('sha256', N16), ('effective_noo', False), ('local_running', 0),
-                          ('read_only', False), ('reboot_requested', True), ('reboot_required', True), ('jetlink', None)]:
+        for name, bad in [('sha256', N16), ('effective_noo', False), ('jetlink', None)]:
           with self.subTest(field=name), patch.dict(value, {name: bad}):
-            self.assertIsNone(viewer.noo_status(bridge))
+            self.assertFalse(viewer.noo_ready(value))
         for field, bad in [('state', 'loading'), ('fresh', 1), ('severity', 'error'), ('active', None)]:
           with self.subTest(field=field), patch.dict(link, {field: bad}):
-            self.assertIsNone(viewer.noo_status(bridge))
-        with patch.object(bridge, '_exchange', side_effect=ValueError('USB')):
-          self.assertIsNone(viewer.noo_status(bridge))
-        count = len(calls)
+            self.assertFalse(viewer.noo_ready(value))
         ready.write_bytes(dumps(dict(gate, boot_id='old')))
-        self.assertIsNone(viewer.noo_status(bridge))
+        self.assertFalse(viewer.noo_ready(value))
         for other in (observe.PARALLAX_HOST, '8b9029c9e5afc45975b0340d5e7971c9dc63eb45',
                       'd5ab51ed56c23fd32110091f1d5f816c29a6f1c4',
                       '723d12a1cb66a0b30d7a9b4e2e349b67799ec967', 'f' * 40):
           source.write_text(other)
           ready.write_bytes(dumps(dict(gate, source_commit=other)))
-          self.assertIsNone(viewer.noo_status(bridge))
+          self.assertFalse(viewer.noo_ready(value))
         source.write_text(observe.NOO_V8_HOST)
         ready.write_bytes(dumps(gate))
         for bad_model in (dumps({'sha256': N16}), b'{}', b'[]', b'bad'):
           model.write_bytes(bad_model)
-          self.assertIsNone(viewer.noo_status(bridge))
-        self.assertEqual(count, len(calls))
+          self.assertFalse(viewer.noo_ready(value))
 
-  def test_noo_fallback_only_for_plain_read_of_unknown_catalog_entry(self):
+  @unittest.skipUnless(os.environ.get('N16_PRESERVED_SOURCE'), 'archived Jetson viewer required')
+  def test_model_picker_uses_frozen_boot_and_carrot_library(self):
+    import tools
+    from openpilot.common import big_model_catalog as catalog, sidevision_split as split
+    from openpilot.selfdrive.modeld import model_library
     from . import viewer
-    request = NS(method='GET', query={}, host='viewer', headers={})
-    response = NS(status=503, body=dumps({'ok': False, 'error': '콤마 분산 처리 버전을 확인하세요.'}))
-    with patch.object(viewer, 'noo_status', return_value=None) as status:
-      for change in [dict(method='POST'), dict(method='HEAD'), dict(query={'progress': '1'}),
-                     dict(headers={'Origin': 'http://elsewhere'}), dict(headers={'Sec-Fetch-Site': 'cross-site'})]:
-        other = NS(**{**vars(request), **change})
-        self.assertIs(asyncio.run(viewer.model_status(other, response, None)), response)
-      for reply in (NS(status=200), NS(status=403), NS(status=503, body=b'bad'),
-                    NS(status=503, body=dumps({'ok': False, 'error': '콤마 USB 연결을 확인하세요.'}))):
-        self.assertIs(asyncio.run(viewer.model_status(request, reply, None)), reply)
-      status.assert_not_called()
-      self.assertIs(asyncio.run(viewer.model_status(request, response, None)), response)
-      status.assert_called_once_with(None)
-      status.return_value = dict(ok=True, read_only=True)
-      accepted = asyncio.run(viewer.model_status(request, response, None))
-      self.assertEqual(accepted.status, 200)
-      self.assertEqual(accepted.headers['Cache-Control'], 'no-store')
-      self.assertEqual(json.loads(accepted.body), status.return_value)
+    tools.__path__.append(str(Path(os.environ['N16_PRESERVED_SOURCE']) / 'tools'))
+    from tools.sidevision import model_switch as bridge, model_ui  # noqa: TID251  Real installed viewer.
+
+    writes, nonces = [], set()
+    state = dict(eligible=True, vehicle_mode='stationary_disengaged', reboot_requested=False)
+    invalid = set()
+
+    def exchange(url, data=None):
+      if url.startswith(bridge.URL + '?nonce='):
+        nonce = url.split('=')[1]
+        self.assertNotIn(nonce, nonces)
+        nonces.add(nonce)
+        return {**split.library(), 'ok': True, 'protocol': bridge.PROTOCOL, 'nonce': nonce, 'boot_id': catalog.boot_id(),
+                'reboot_protocol': bridge.REBOOT_PROTOCOL, 'reboot_ticket': 'private', **state}
+      if data is not None:
+        self.assertEqual(url, bridge.LIBRARY + '/library')
+        change = json.loads(data)
+        self.assertEqual(change['action'], 'select')
+        writes.append(change['model'])
+        split.select(change['model'])
+      else:
+        self.assertEqual(url, bridge.LIBRARY)
+      library = model_library.status()
+      for row in library['models']:
+        if row['id'] in invalid:
+          row.update(noo=False, sha256='wrong', jetson_sha256='wrong')
+      return dict(ok=True, library=library)
+
+    def read():
+      result = viewer.adapt_selection(model_ui.selection(bridge.request()))
+      self.assertFalse({'nonce', 'reboot_ticket', 'boot_id', 'jetlink', '_cutin_models'} & result.keys())
+      return result
+
+    with (tempfile.TemporaryDirectory() as root, patch.dict(os.environ, CARROT_BIG_MODEL_DIR=root),
+          patch.dict(vars(bridge)), patch.dict(bridge.MODELS), patch.object(bridge, '_exchange', exchange),
+          patch.object(viewer, 'noo_ready', return_value=True) as ready, patch.object(viewer, 'springbok_prepared', return_value=True)):
+      viewer.configure_models(bridge)
+      viewer.configure_models(bridge)
+      key = viewer.NOO_V8
+      catalog.select(key)
+      self.assertEqual(catalog.freeze_boot(), key)
+      current = read()
+      self.assertFalse(current['read_only'])
+      self.assertEqual({row['id'] for row in current['models']}, {row['id'] for row in model_library.status()['models']})
+      self.assertEqual(current['effective_name'], 'Springbock NOO v8')
+      rev = current['selection_revision']
+      self.assertEqual(len(rev), 64)
+      for other in ('n16', 'springbock', 'scarab', viewer.INTERNAL, 'light-speed-2', 'flip-flop', 'light-speed'):
+        with self.subTest(other=other):
+          bridge.save(other, rev)
+          after = read()
+          self.assertEqual((after['effective'], after['selected']), (key, other))
+          self.assertTrue(after['reboot_required'])
+          self.assertFalse(after['reboot_supported'])
+          self.assertEqual(catalog.freeze_boot(), key)
+          with self.assertRaises(ValueError):
+            bridge.save(key, rev)
+          bridge.save(key, after['selection_revision'])
+          self.assertFalse(read()['reboot_required'])
+      self.assertEqual(len(writes), 14)
+      for changes in (dict(eligible=False), dict(reboot_requested=True), dict(vehicle_mode='driving'),
+                      dict(boot_id=''), dict(jetlink=None, eligible=False)):
+        with patch.dict(state, changes):
+          self.assertTrue(read()['read_only'])
+          with self.assertRaises(ValueError):
+            bridge.save('n16', rev)
+      for changes in (dict(nonce='wrong'), dict(protocol='old'), dict(read_only=False), dict(local_running=0),
+                      dict(mode='local'), dict(sha256=N16), dict(selected='unknown'), dict(reboot_required=True)):
+        with patch.dict(state, changes), self.assertRaises(ValueError):
+          bridge.request()
+      with patch.object(bridge, '_exchange', side_effect=ValueError('USB')), self.assertRaises(ValueError):
+        bridge.request()
+      ready.return_value = False
+      with self.assertRaises(ValueError):
+        bridge.save('n16', rev)
+      ready.return_value = True
+      invalid.update(('n16', viewer.INTERNAL))
+      for other in invalid:
+        self.assertNotIn(other, {row['id'] for row in read()['models']})
+        with self.assertRaises(ValueError):
+          bridge.save(other, rev)
+      invalid.add(key)
+      self.assertTrue(read()['read_only'])
+      invalid.clear()
+      self.assertEqual(len(writes), 14)
+      # An intervening edit from Carrot Web invalidates the previous form.
+      catalog.select('n16')
+      with self.assertRaises(ValueError):
+        bridge.save('scarab', rev)
+      self.assertEqual(catalog.preferences()['selected'], 'n16')
+      with patch.object(catalog, 'boot_id', return_value='second'):
+        self.assertEqual(catalog.freeze_boot(), 'n16')
+        ready.return_value = False  # A queued NOO model is not the running host.
+        rev = read()['selection_revision']
+        bridge.save(key, rev)
+        after = read()
+        self.assertEqual((after['effective'], after['selected']), ('n16', key))
+        self.assertFalse(after['reboot_supported'])
+        self.assertFalse(after['read_only'])
+        bridge.save('n16', after['selection_revision'])
+        self.assertFalse(read()['reboot_required'])
 
   def test_springbok_uses_catalog_identity_and_never_legacy_install(self):
     from . import viewer
-    bridge = NS(MODELS={}, CHOICES=('n16', 'springbok'), SPRINGBOK='springbok')
+    bridge = NS(MODELS={}, CHOICES=('n16', 'cd210-research', 'springbok'), SPRINGBOK='springbok', request=None, _check_library=None)
     bridge.choices = lambda _: ('comma-internal', *bridge.CHOICES)
     viewer.configure_models(bridge)
     viewer.configure_models(bridge)
-    self.assertEqual(bridge.CHOICES, ('n16', 'springbock'))
+    self.assertEqual(bridge.CHOICES, ('n16', 'springbock', viewer.NOO_V8))
     self.assertEqual(bridge.MODELS['springbock'][1:], (viewer.SPRINGBOK_SHA, viewer.SPRINGBOK_HOST))
     n16 = {'effective': 'n16', 'selected': 'n16', 'models': [{'id': key} for key in bridge.CHOICES], 'reboot_supported': True}
     with patch.object(viewer, 'springbok_prepared', return_value=False):
-      self.assertEqual(viewer.adapt_selection(dict(n16))['models'], [{'id': 'n16'}])
+      self.assertEqual(viewer.adapt_selection(dict(n16))['models'], [{'id': 'n16'}, {'id': viewer.NOO_V8}])
       for key in ('effective', 'selected'):
         value = viewer.adapt_selection(dict(n16, **{key: 'springbock'}))
         self.assertFalse(value['reboot_supported'])
-        self.assertEqual(len(value['models']), 2)
+        self.assertEqual(len(value['models']), 3)
     with patch.object(viewer, 'springbok_prepared', return_value=True):
       self.assertEqual(viewer.adapt_selection(dict(n16)), n16)
     markup = viewer.model_markup('주행 모델 · YOLO 결합\nconst rule=installing?\nmodelApply.hidden=!pending||')
