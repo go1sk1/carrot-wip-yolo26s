@@ -691,7 +691,7 @@ class RoadDisplay:
     return screen
 
 
-def native_lead_marker(model, calibration, sensor, shape):
+def native_lead_marker(model, calibration, sensor, shape, *, path=()):
   """Project a native model lead's estimated ground point, never a vehicle box.
 
   Use the same calibrated full-camera projection as the existing road lines.
@@ -706,19 +706,27 @@ def native_lead_marker(model, calibration, sensor, shape):
     if not all(type(v) in (int, float) and math.isfinite(v) for v in lead[:2]) or not 1.5 <= x <= 65:
       return None
     lines, probabilities = model['laneLines'], model['laneLineProbs']
-    if len(lines) != 4 or len(probabilities) != 4 or not all(.35 <= p <= 1 for p in probabilities[1:3]):
-      return None
+    usable = len(lines) == len(probabilities) == 4 and all(.35 <= p <= 1 for p in probabilities[1:3])
     heights = []
-    for line in lines[1:3]:
+    for line in lines[1:3] if usable else ():
       for i, (a, b) in enumerate(zip(line['x'], line['x'][1:], strict=False)):
         if a <= x <= b and b > a:
           heights.append(line['z'][i] + (line['z'][i+1] - line['z'][i]) * (x-a)/(b-a))
           break
     projection = _camera(calibration, sensor, shape, False)
-    if projection is None or len(heights) != 2:
+    if projection is None:
       return None
+    if len(heights) == 2:
+      ground = sum(heights) / 2
+    else:
+      # Only interpolate along the current model's verified ground samples.
+      # Never extend a short path to reach a distant vehicle.
+      ground = next((za + (zb - za) * (x - a) / (b - a)
+                     for (a, _, za), (b, _, zb) in zip(path, path[1:], strict=False) if a <= x <= b and b > a), None)
+      if ground is None:
+        return None
     pixels, _ = projection
-    points = pixels(dict(x=[x], y=[y], z=[sum(heights)/2]), minimum=1)
+    points = pixels(dict(x=[x], y=[y], z=[ground]), minimum=1)
     if points:
       row, col, _ = points[0]
       if 0 < row < 1 and 0 < col < 1:
@@ -728,7 +736,7 @@ def native_lead_marker(model, calibration, sensor, shape):
   return None
 
 
-def native_road_screen(events, packet, received, *, clock=time.monotonic, counts=None):
+def native_road_screen(events, packet, received, *, clock=time.monotonic, counts=None, camera_history=None):
   """Display-only native geometry for the exact ordinary-camera exposure.
 
   Called after the existing outbound driving observation; no detector,
@@ -744,17 +752,33 @@ def native_road_screen(events, packet, received, *, clock=time.monotonic, counts
     return None
   try:
     session = packet['cutin_link']['session']
-    road = packet.get('cameras', {}).get('road') or packet.get('display_road')
-    if not session or not road or camera_size(road, 'road') != SD_SIZE:
+    headers = packet.get('native_road_headers')
+    if headers is None:  # Older receiver sending a sampled display JPEG.
+      headers = [packet.get('cameras', {}).get('road') or packet.get('display_road')]
+    candidates = [h for h in headers if h and camera_size(h, 'road') == SD_SIZE]
+    if not session or not candidates:
       return miss('no_image')
-    model = events.get('modelV2')
     camera = events.get('roadCameraState')
-    calibration = events.get('liveCalibration', .72)
-    frame, stamp = road['frame'], road['capture_ns']
-    if (type(frame) is not int or not 0 < frame < 2**32 or type(stamp) is not int or stamp <= 0
-        or camera['frameId'] != frame
-        or abs(camera['timestampEof'] - stamp) > 8_000_000):
+    model = events.get('modelV2')
+    if camera_history is not None and 'native_road_headers' in packet:
+      # At 20 Hz the camera state may advance during model execution.
+      # Only its own validated, adjacent state can identify that exposure.
+      previous = camera_history.pop() if camera_history else None
+      owner = session, packet['cutin_link'].get('model')
+      camera_history.append((owner, received, camera))
+      if previous and previous[0] == owner and 0 < received - previous[1] < .100:
+        prior = previous[2]
+        if (camera['frameId'] == prior['frameId'] + 1 and camera['sensor'] == prior['sensor']
+            and 0 < camera['timestampEof'] - prior['timestampEof'] < 100_000_000
+            and abs(camera['timestampEof'] - model['timestampEof']) > 8_000_000
+            and abs(prior['timestampEof'] - model['timestampEof']) <= 8_000_000):
+          camera = prior
+    road = next((h for h in candidates if type(h['frame']) is int and 0 < h['frame'] < 2**32
+                 and type(h['capture_ns']) is int and h['capture_ns'] > 0 and camera['frameId'] == h['frame']
+                 and abs(camera['timestampEof'] - h['capture_ns']) <= 8_000_000), None)
+    if not road:
       return miss('camera_mismatch')
+    frame, stamp = road['frame'], road['capture_ns']
     if abs(model['timestampEof'] - stamp) > 8_000_000:
       return miss('model_mismatch')
     age = packet['sent'] - stamp * 1e-9
@@ -763,23 +787,44 @@ def native_road_screen(events, packet, received, *, clock=time.monotonic, counts
     if not (0 <= age < MAX_INPUT and 0 <= transport < .018 and 0 <= elapsed
             and age + transport + elapsed < MAX_INPUT):
       return miss('stale')
-    from .tracking import project
-    lane = project(model, calibration, camera['sensor'], (road['source_width'], road['source_height']))
+    from .tracking import _camera, _stations, project
+    calibration = events.get('liveCalibration', .72)
+    shape = road['source_width'], road['source_height']
+    lane = project(model, calibration, camera['sensor'], shape)
     screen = dict(frame=frame, capture_ns=stamp, received=received, session=session,
                   independent=True, native_only=True, mode='display', detections=[])
+
+    def pixels(line):
+      return [[round(x * 384, 2), round(y * 240, 2)] for y, x, _ in line]
+
+    path = ()
     if lane:
-      def pixels(line):
-        return [[round(x * 384, 2), round(y * 240, 2)] for y, x, _ in line]
       screen.update(lanes_pixels=[pixels(lane.left), pixels(lane.right)], path_pixels=pixels(lane.path))
+    elif projection := _camera(calibration, camera['sensor'], shape, False):
+      # Stopped cars may have no forward path. Conversely, a road with
+      # weak paint can still have a well-constrained native driving path.
+      project_line, _ = projection
+      lines, probs = model['laneLines'], model['laneLineProbs']
+      if len(lines) == len(probs) == 4 and all(.35 <= p <= 1 for p in probs[1:3]):
+        boundaries = [pixels(project_line(line)) for line in lines[1:3]]
+        if all(len(line) >= 3 for line in boundaries):
+          screen['lanes_pixels'] = boundaries
+      heights = calibration.get('height', ())
+      if len(heights) == 1 and .7 <= heights[0] <= 2.5:
+        path = _stations(model['position'], heights[0])
+        if len(path) >= 3:
+          x, y, z = zip(*path, strict=True)
+          center = project_line(dict(x=x, y=y, z=z), minimum=3)
+          if len(center) >= 3:
+            screen['path_pixels'] = pixels(center)
     lead = model.get('current_lead')
     # An already valid native model estimate, not a radar reading or YOLO box.
     if lead and type(lead[0]) in (int, float) and 0 < lead[0] < 300:
       screen['native_lead_m'] = round(lead[0], 1)
-      if lane:
-        marker = native_lead_marker(model, calibration, camera['sensor'], (road['source_width'], road['source_height']))
-        if marker is not None:
-          screen['native_lead_point'] = marker
-    if not (screen.get('lanes_pixels') or 'native_lead_m' in screen):
+      marker = native_lead_marker(model, calibration, camera['sensor'], shape, path=path)
+      if marker is not None:
+        screen['native_lead_point'] = marker
+    if not (screen.get('lanes_pixels') or screen.get('path_pixels') or 'native_lead_m' in screen):
       return miss('empty')
     if age + transport + clock() - received >= MAX_INPUT:
       return miss('stale')
@@ -1372,7 +1417,8 @@ INPUT_HOLDS = frozenset(('n16_gap', 'n16_recovery', 'n16_timing', 'lane_unavaila
 
 
 def pause_after_hold(state, input_path, pause, last_launch, screen, clock=time.monotonic, sleep=time.sleep):
-  if input_path and state in INPUT_HOLDS and screen is None and last_launch < pause:
+  # A model overlay performs no inference and must not add a display sleep.
+  if input_path and state in INPUT_HOLDS and (screen is None or screen.get('native_only')) and last_launch < pause:
     return
   # Retain the pacing after display inference, including discarded results,
   # and the existing backoff for faults, thermal protection and cooldown.
@@ -1562,6 +1608,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
   notices = ApproachFilter()
   budget = ViewBudget()
   road_display = RoadDisplay()
+  native_cameras = deque(maxlen=1)
   lane_free_display = WideDisplay()
   priority = ModelPriority()
   boot = BootWindow() if input_path and not startup_before_host else None
@@ -1644,6 +1691,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           raise Hold('wrong_model')
         road_stream = (link.get('session'), data.get('preview_only'), data.get('dual_camera'), data.get('road_stream'))
         if (road_stream, driving) != camera_stream:
+          native_cameras.clear()
           pipeline.clear()
           dual.clear()
           status.wide_tracker.clear()
@@ -1764,7 +1812,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
             status.counts['radar_diagnostic_error'] += 1
         screen = road_display.finish(work, received, events)
         if camera == 'wide' and input_path and data.get('dual_camera') is not True:
-          screen = native_road_screen(events, data, received, counts=status.counts)
+          screen = native_road_screen(events, data, received, counts=status.counts, camera_history=native_cameras)
         if dual.compact is not None and ((screen and not screen.get('native_only')) or result.get('road_view')):
           result['road_limited'] = True
           budget.keep_scale(result, start)
@@ -1853,7 +1901,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           else:
             screen = road_display.on_hold(state, events, data, received, compact or detector, busy or budget.defer(pause), next_allowed)
           if data.get('dual_camera') is not True and state in RoadDisplay.INDEPENDENT | {'lane_unavailable', 'n16_recovery'}:
-            screen = native_road_screen(events, data, received, counts=status.counts)
+            screen = native_road_screen(events, data, received, counts=status.counts, camera_history=native_cameras)
           if screen and not screen.get('native_only'):
             budget.last_road = pause
           if compact is not None and screen and not screen.get('native_only'):

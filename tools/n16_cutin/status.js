@@ -658,7 +658,7 @@
         activeRoad.at=Math.min(roadAt,activeRoad.at);
         activeRoad.expires=activeRoad.at+240;
       }
-      if(data.lanes_pixels?.length===2||data.virtual_lane)geometry=activeRoad;
+      if(data.lanes_pixels?.length===2||data.virtual_lane||(data.native_only&&data.path_pixels?.length>1))geometry=activeRoad;
       clearTimeout(marksTimer);
       marksTimer=setTimeout(paintRoad,Math.max(0,Math.ceil(activeRoad.expires-now)));
     }
@@ -708,11 +708,21 @@
        Array.isArray(r.native_lead_point)&&r.native_lead_point.length===2&&r.native_lead_point.every(number)){
       const [x,y]=r.native_lead_point;
       if(x>0&&x<384&&y>0&&y<240){
-        c.save();c.strokeStyle='#6ed2ff';c.lineWidth=2.2;c.beginPath();
-        c.moveTo(x-8,y-8);c.lineTo(x,y);c.lineTo(x+8,y-8);c.stroke();
+        c.save();c.lineJoin='round';c.beginPath();
+        c.moveTo(x-8,y-8);c.lineTo(x,y);c.lineTo(x+8,y-8);
+        c.strokeStyle='#062535';c.lineWidth=4.5;c.stroke();
+        c.strokeStyle='#6ed2ff';c.lineWidth=2.2;c.stroke();
+        // Place the range beside the ground point, clear of the car above it.
+        if(number(r.native_lead_m)){
+          const text=r.native_lead_m.toFixed(1)+' m';
+          c.font='bold 11px sans-serif';c.textAlign='left';c.textBaseline='middle';
+          const width=Math.ceil(c.measureText(text).width)+9;
+          const left=Math.round(x+13+width<=382?x+13:x-13-width);
+          const top=Math.min(213,Math.round(y+3));
+          c.fillStyle='#082636eb';c.fillRect(left,top,width,16);
+          c.fillStyle='#acecff';c.fillText(text,left+4,top+8);
+        }
         c.restore();
-        obstacles.push([x-9,y-10,x+9,y+2]);
-        tags.push({box:[x-9,y-10,x+9,y+2],text:'콤마 앞차 추정',priority:0,bg:'#102c3be8',fg:'#b8eaff'});
       }
     }
     c.lineWidth=1.8;
@@ -783,8 +793,11 @@
       const label=lane?.lanes_pixels?.length!==2&&number(lane?.virtual_lane?.width_m)
         ?'가상차선 · '+lane.virtual_lane.width_m.toFixed(1)+' m 폭'
         :lane?.lanes_pixels?.length===2?(lane.mode==='dual'?'두 카메라 감지':'일반 카메라 · 표시 전용'):'차량 감지 · 차선 정보 대기';
+      const nativeLabel=lane?.lanes_pixels?.length===2
+        ?(lane.path_pixels?.length>1?'콤마 차선 · 경로':'콤마 차선')
+        :lane?.path_pixels?.length>1?'콤마 경로':'콤마 기본 인식';
       const text=visual?(rows.length?'영상 추적 · '+lag+'프레임 전 인식':'일반 영상 · 인식 대기'):r.native_only===true
-        ?'콤마 기본 인식'+(number(r.native_lead_m)?(lag===0?' · 앞차 추정 ':' · 최근 앞차 추정 ')+r.native_lead_m.toFixed(1)+' m':' · 앞차 정보 대기')
+        ?nativeLabel+(number(r.native_lead_m)?(lag===0?' · 앞차 추정 ':' · 최근 앞차 추정 ')+r.native_lead_m.toFixed(1)+' m':'')
         :r.mode==='vehicles'
         ?(r.cpu?'일반 YOLO · CPU 표시 전용':'차량 인식 · 표시 전용')+(lag?' · '+lag+'프레임 전':'')
         :label+(lag?' · '+lag+'프레임 전':'');
@@ -838,8 +851,25 @@
     const markAge=Math.max(r.age_ms,(capture-roadCapture)/1e6);
     window.n16Road({session:f.session,source_frame_id:r.frame,road_view:r},Math.max(performance.now()-roadAt,age+markAge));
   }
+  function paintPreviousNative(f,age){
+    // A late model result belongs only to the original photo. The current
+    // JPEG and its own marks stay independent, even during socket handoff.
+    const m=f.previous_native, capture=f.road_video?.capture_ns??f.capture_ns;
+    if(!roadEnabled||road.hidden||roadHeld||!nativeContext||f.session!==roadSession||
+       f.road_context?.[1]!==false||f.road_context[2]!==false||JSON.stringify(f.road_context)!==roadContext||
+       m?.native_only!==true||m.mode!=='display'||m.frame!==f.source_frame_id-1||
+       !Number.isSafeInteger(capture)||!Number.isSafeInteger(m.capture_ns)||m.capture_ns<=0||
+       capture<=m.capture_ns||capture-m.capture_ns>=100000000||!number(age)||age<0||!number(m.age_ms)||m.age_ms<0)return;
+    const pending=staged?.r.frame===m.frame&&staged.r.capture_ns===m.capture_ns&&
+      JSON.stringify(staged.f.road_context)===roadContext;
+    if(!pending&&(m.frame!==roadIndex||m.capture_ns!==roadCapture))return;
+    const elapsed=performance.now()-(pending?staged.frameAt:roadAt);
+    window.n16Road({session:f.session,source_frame_id:m.frame,road_view:m},
+                   Math.max(elapsed,age+Math.max(m.age_ms,(capture-m.capture_ns)/1e6)));
+  }
   window.n16RoadVideo=async(f,age,current=()=>true)=>{
     if(!road||!layer||!f.session||document.hidden)return;
+    if(f.previous_native&&current())paintPreviousNative(f,age);
     // At HTTP → WebSocket handoff the socket may repeat the last JPEG
     // with its first exact detections. Accept just the matching marks
     // through the normal late-result path, never a second image deadline.
@@ -1071,7 +1101,9 @@
                 last.road_video.capture_ns===f.capture_ns){
           // A result received during decode can go into the first paint.
           // The repeated marks-only callback cannot renew that paint.
-          last.road_display=f.road_display;last.road_context=f.road_context;
+          if(f.previous_native)last.previous_native=f.previous_native;
+          if(f.road_display)last.road_display=f.road_display;
+          last.road_context=f.road_context;
           if(f.road_display?.cpu&&f.image_tracks?.reviewed===f.road_display.frame)last.image_tracks=f.image_tracks;
           if(replacing&&(roadSession!==f.session||f.source_frame_id>newest))data.frame=last;
         }

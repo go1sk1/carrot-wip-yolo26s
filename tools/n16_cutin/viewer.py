@@ -1368,6 +1368,16 @@ def note_draws(request, now):
     return  # Diagnostics cannot interrupt a camera or its lease.
 
 
+def native_marks(road, received):
+  result = dict(frame=road['frame'], capture_ns=road['capture_ns'], mode='display',
+                detections=[], native_only=True, tracked=True,
+                age_ms=max(0., (received - road['received']) * 1000))
+  for name in ('lanes_pixels', 'path_pixels', 'native_lead_m', 'native_lead_point'):
+    if name in road:
+      result[name] = road[name]
+  return result
+
+
 def screen_boxes(observer, video):
   # A viewer result may finish after the video has already moved on.
   # Preserve the real road capture and age. Never synthesize a wide result.
@@ -1379,13 +1389,7 @@ def screen_boxes(observer, video):
   if road.get('native_only') is True:
     if lag or road.get('capture_ns') != image.get('capture_ns'):
       return None
-    result = dict(frame=road['frame'], capture_ns=road['capture_ns'], mode='display',
-                  detections=[], native_only=True, tracked=True,
-                  age_ms=max(0., (video['received'] - road['received']) * 1000))
-    for name in ('lanes_pixels', 'path_pixels', 'native_lead_m', 'native_lead_point'):
-      if name in road:
-        result[name] = road[name]
-    return result
+    return native_marks(road, video['received'])
   if lag and road.get('late_preview'):
     return None
   delta = image['capture_ns'] - road['capture_ns']
@@ -1440,11 +1444,12 @@ class RoadFeed:
       return None
     cursor = session + ':' + str(image['capture_ns'])
     previous_cpu = after == cursor + ':cpu'
-    same = after == cursor or previous_cpu
+    previous_native = after == cursor + ':native'
+    same = after == cursor or previous_cpu or previous_native
     if (same and not updates) or after == cursor + ':done':
       return None
     # The receiver publishes the JPEG before the detector finishes. Allow
-    # one CPU overlay arriving a frame late, then the exact result. Always
+    # one late CPU or native update, then the exact result. Always
     # preserve each source timestamp and never send the same JPEG twice.
     if same:
       try:
@@ -1455,7 +1460,7 @@ class RoadFeed:
         cpu_tag = (RUNTIME / 'road-cpu.json').stat().st_mtime_ns
       except OSError:
         cpu_tag = None
-      sample = (tag, meta.st_ino, meta.st_mtime_ns, cpu_tag, previous_cpu)
+      sample = (tag, meta.st_ino, meta.st_mtime_ns, cpu_tag, after)
       if sample == self.pending:
         return None
     link = read('link.json')
@@ -1463,10 +1468,22 @@ class RoadFeed:
       return None
     observer = with_cpu(read('status.json'), link)
     marks = screen_boxes(observer, video)
-    tracks = picture_tracks(self.pictures, video, observer, link, screen_result(observer, session))
+    road = screen_result(observer, session)
+    tracks = picture_tracks(self.pictures, video, observer, link, road)
+    # The next JPEG can already be in the mailbox while the page still
+    # shows the preceding image. Keep those marks separate from road_display.
+    prior = None
+    prior_done = updates and link.get('dual_camera') is False and (after or '').endswith(':done')
+    if (updates and not marks and not previous_native and not prior_done and road and road.get('native_only') is True
+        and link.get('dual_camera') is False and link.get('parked') is False and supported(link.get('driving_model'))
+        and observer.get('road_turning') is False and fresh(observer, .240)
+        and road['frame'] == image['frame'] - 1 and type(road.get('capture_ns')) is int
+        and 0 < image['capture_ns'] - road['capture_ns'] < 100_000_000):
+      prior = native_marks(road, video['received'])
+      prior['age_ms'] = max(prior['age_ms'], (image['capture_ns'] - road['capture_ns']) * 1e-6)
     late_cpu = (marks and marks.get('cpu') and marks['frame'] == image['frame'] - 1
                 and 0 < image['capture_ns'] - marks['capture_ns'] < 100_000_000)
-    if same and (not marks or (marks['frame'] != image['frame'] and (not late_cpu or previous_cpu))):
+    if same and not prior and (not marks or (marks['frame'] != image['frame'] and (not late_cpu or previous_cpu))):
       self.pending = sample
       return None
     frame = {'session': session, 'source_frame_id': image['frame'], 'road_display': marks}
@@ -1486,6 +1503,10 @@ class RoadFeed:
         frame['image_tracks'] = tracks
     if updates and marks and marks['frame'] == image['frame']:
       cursor += ':done'
+    elif prior or prior_done:
+      if prior:
+        frame['previous_native'] = prior
+      cursor += ':native'
     elif updates and late_cpu:
       cursor += ':cpu'
     return {'cursor': cursor, 'frame': frame, 'age_ms': (time.monotonic() - video['received']) * 1000}

@@ -90,6 +90,8 @@ function roadHarness(){
   const clock=timing(), paints=[], calls=[];
   const context=new Proxy({},{
     get(o,k){return k in o?o[k]:(...args)=>{
+      if(k==='measureText')return {width:36};
+      if(k==='fillText')calls.push([k,...args]);
       if(k==='drawImage')paints.push(clock.now());
       if(k==='clearRect')calls.length=0;
       if(k==='moveTo'||k==='lineTo'||k==='strokeRect')calls.push([k,...args]);
@@ -114,7 +116,7 @@ function roadHarness(){
   const late=(id,display,dual=false,s=session)=>window.n16RoadVideo({
       session:s,source_frame_id:id,capture_ns:id*50000000,road_context:roadContext(dual),
       marks_only:true,road_display:display},0);
-  return {...clock,paints,calls,picture,marks,late,ageLabel,road,layer};
+  return {...clock,paints,calls,picture,marks,late,ageLabel,road,layer,send:window.n16RoadVideo,document};
 }
 test('native and dual ordinary frames each receive a bounded wait; native marker exact only',async()=>{
   for(const dual of [false,true]){
@@ -127,6 +129,7 @@ test('native and dual ordinary frames each receive a bounded wait; native marker
     assert.equal(h.paints.length,2);
     if(!dual){
       assert.match(h.ageLabel.textContent,/앞차 추정 22.4/);
+      assert.ok(h.calls.some(([op,text,x,y])=>op==='fillText'&&text==='22.4 m'&&x>218&&y>160));
       assert.ok(h.calls.some(c=>c[0]==='lineTo'&&c[1]===210&&c[2]===160));
     }
     h.advance(100);await h.picture(3,dual);
@@ -150,4 +153,49 @@ test('native earlier pending picture paints before new one even with no model re
   assert.equal(h.paints.length,2);
   h.advance(110);assert.equal(h.paints.length,3);
   assert.ok(!h.calls.some(c=>c[0]==='lineTo'&&c[1]===210&&c[2]===160));
+});
+
+test('a late native result can paint only its original decoded photo, before or after the next JPEG',async()=>{
+  for(const order of ['with jpeg','after jpeg','pending jpeg']){
+    const h=roadHarness();
+    await h.picture(1,false,h.marks(1));
+    h.advance(50);await h.picture(2);
+    const next={session,source_frame_id:3,road_context:['native-model',false,false,1],
+      road_video:{frame:3,capture_ns:150000000,jpeg:'AA=='}};
+    const previous_native=h.marks(2,true,{age_ms:50,native_lead_point:[197,135]});
+    h.advance(order==='pending jpeg'?80:100);
+    if(order==='after jpeg'){
+      await h.send(next,0);
+      h.advance(107);
+      await h.send({...next,road_video:undefined,marks_only:true,capture_ns:150000000,previous_native},7);
+    }else await h.send({...next,previous_native},0);
+    assert.equal(h.paints.length,2);
+    assert.ok(h.calls.some(c=>c[0]==='lineTo'&&c[1]===197&&c[2]===135));
+    h.advance(115);await h.late(3,h.marks(3));
+    assert.equal(h.paints.length,3);
+    assert.ok(!h.calls.some(c=>c[0]==='lineTo'&&c[1]===197&&c[2]===135));
+    assert.ok(h.calls.some(c=>c[0]==='lineTo'&&c[1]===210&&c[2]===160));
+  }
+});
+
+test('previous native overlay rejects mismatched exposure, context, mode, stale and hidden data',async()=>{
+  for(const fault of ['stamp','session','context','mode','frame','age','missing','future','cancelled','hidden']){
+    const h=roadHarness();
+    await h.picture(1);h.advance(50);
+    const m=h.marks(1,true,{age_ms:50});
+    const f={session,source_frame_id:2,capture_ns:100000000,road_context:['native-model',false,false,1],
+      marks_only:true,previous_native:m};
+    if(fault==='stamp')m.capture_ns++;
+    if(fault==='session')f.session=other;
+    if(fault==='context')f.road_context[3]=2;
+    if(fault==='mode')f.road_context[1]=true;
+    if(fault==='frame')m.frame=2;
+    if(fault==='age')m.age_ms=240;
+    if(fault==='missing')delete m.capture_ns;
+    if(fault==='future')f.capture_ns=m.capture_ns;
+    if(fault==='hidden')h.document.hidden=true;
+    await h.send(f,0,()=>fault!=='cancelled');
+    assert.ok(!h.calls.some(c=>c[0]==='lineTo'),fault);
+    assert.equal(h.paints.length,1);
+  }
 });

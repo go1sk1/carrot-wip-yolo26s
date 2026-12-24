@@ -598,6 +598,76 @@ class TestRoadStream(unittest.TestCase):
     self.assertEqual(samples, [1,5,9,13,17])
     self.assertEqual(self.rx.road_stats['frames'], 20)
 
+  def test_native_viewer_gets_every_header_without_a_second_jpeg_or_grant(self):
+    from .snapshot import read_packet
+    for direct in (False, True):
+      self.rx.direct = direct
+      for i in range(1, 13):
+        self.now += 50_000_000
+        index = i + 12 * direct
+        self.tx.road_source.latest_road = dict(self.image(index), source_width=1928, source_height=1208)
+        self.publish({'wide': self.image(index)})
+        self.tx.snapshot.update(road_view=True, view_paused=False)
+        self.rx.exchange()
+        _, packet = read_packet(self.root / 'input.packet')
+        headers = packet['native_road_headers']
+        self.assertEqual([h['frame'] for h in headers], [index, index-1] if index > 1 else [1])
+        self.assertEqual(headers[0]['capture_ns'], self.now - 40_000_000)
+        self.assertEqual(headers[0]['source_width'], 1928)
+        self.assertFalse(any('jpeg' in h for h in headers))
+        self.assertNotIn('display_road', packet)
+        self.assertEqual(set(packet['cameras']), {'wide'})
+        self.assertFalse(self.tx.receipt.pairs)
+    sample = dict(self.tx.snapshot)
+    cutoff = headers[1]['capture_ns']
+    self.assertEqual(self.rx.observer_input(dict(sample, road_floor=cutoff))['native_road_headers'], headers[:1])
+    self.assertEqual(self.rx.observer_input(dict(sample, sent=sample['sent']+.16))['native_road_headers'], [])
+    for field, value in (('dual_camera', True), ('preview_only', True), ('view_paused', True),
+                         ('n16_ready', False), ('road_stream', False), ('road_view', False)):
+      self.assertNotIn('native_road_headers', self.rx.observer_input(dict(sample, **{field: value})))
+
+  def test_previous_native_marks_do_not_consume_the_next_jpeg_or_its_own_result(self):
+    from . import viewer
+    feed = viewer.RoadFeed()
+    now = time.monotonic()
+    link = dict(connected=True, session='session', updated=now, road_stream=True,
+                parked=False, driving_model=N16, dual_camera=False)
+    def photo(i):
+      return dict(frame=i, capture_ns=i * 50_000_000, jpeg='YQ==')
+    def publish(i):
+      road = dict(photo(i), native_only=True, independent=True, session='session', received=now,
+                  detections=[], native_lead_m=18., native_lead_point=[194,145])
+      atomic(self.root/'status.json', dumps(dict(road_display=road, road_turning=False, updated=now)))
+    def image(i):
+      atomic(self.root/'road-video.json', dumps(dict(session='session', received=now, road_video=photo(i))))
+    with patch.object(viewer, 'RUNTIME', self.root):
+      atomic(self.root/'link.json', dumps(link))
+      image(20)
+      first = feed.next_frame('', updates=True)
+      image(21)
+      second = feed.next_frame(first['cursor'], updates=True)
+      publish(20)
+      late = feed.next_frame(second['cursor'], updates=True)
+      self.assertIsNone(late['frame']['road_display'])
+      self.assertTrue(late['frame']['marks_only'])
+      self.assertNotIn('road_video', late['frame'])
+      prior = late['frame']['previous_native']
+      self.assertEqual((prior['frame'], prior['capture_ns'], prior['age_ms']), (20, 1_000_000_000, 50))
+      self.assertIsNone(feed.next_frame(late['cursor'], updates=True))
+      bundled = feed.next_frame(first['cursor'], updates=True)
+      self.assertEqual(bundled['frame']['previous_native'], prior)
+      self.assertEqual(bundled['frame']['road_video'], photo(21))
+      publish(21)
+      exact = feed.next_frame(late['cursor'], updates=True)
+      self.assertEqual(exact['frame']['road_display']['frame'], 21)
+      self.assertNotIn('previous_native', exact['frame'])
+      image(22)
+      next_image = feed.next_frame(exact['cursor'], updates=True)
+      self.assertNotIn('previous_native', next_image['frame'])
+      self.assertIsNone(feed.next_frame(next_image['cursor'], updates=True))
+      image(23)
+      self.assertNotIn('previous_native', feed.next_frame(next_image['cursor'], updates=True)['frame'])
+
   def test_road_cannot_replay_stale_corrupt_or_pre_switch_images(self):
     for lag in (-1, 200_000_000):
       self.tx.road_source.latest_road = self.image(3, lag)

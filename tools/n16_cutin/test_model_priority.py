@@ -755,6 +755,77 @@ class NativeRoadDisplayTest(unittest.TestCase):
       bad['road_video']['frame'] += 1
       self.assertIsNone(viewer.screen_boxes({}, bad))
 
+  def test_native_headers_require_the_same_camera_and_model_exposure(self):
+    newer = dict(self.road, frame=12, capture_ns=self.stamp+50_000_000)
+    packet = dict(self.packet, native_road_headers=[newer,self.road], sent=10.065)
+    screen = self.view(packet)
+    self.assertEqual((screen['frame'], screen['capture_ns']), (11, self.stamp))
+    for headers in ([], [newer], [dict(self.road, capture_ns=self.stamp-9_000_000)]):
+      self.assertIsNone(self.view(dict(packet, native_road_headers=headers)))
+    self.assertIsNone(self.view(dict(packet, cutin_link=dict(session='s',roundtrip_ms=18))))
+    self.assertIsNone(self.view(packet, now=10.130))
+
+  def test_advanced_camera_needs_a_validated_prior_state_in_the_same_stream(self):
+    from collections import deque
+    packet = dict(self.packet, native_road_headers=[self.road])
+    now = self.stamp + 50_000_000
+    newer = dict(self.events['roadCameraState'], frameId=12, timestampEof=now)
+    for fault in ('none', 'no_history', 'age', 'sensor', 'session', 'gap', 'model', 'stamp', 'image'):
+      history = deque(maxlen=1)
+      data, events = copy.deepcopy(packet), copy.deepcopy(self.events)
+      events['roadCameraState'] = dict(newer)
+      data['sent'] = 10.06
+      if fault == 'age':
+        gap = .11
+      else:
+        gap = .05
+      if fault == 'sensor':
+        events['roadCameraState']['sensor'] = 'ox03c10'
+      if fault == 'session':
+        data['cutin_link']['session'] = 'other'
+      if fault == 'gap':
+        events['roadCameraState']['frameId'] += 1
+      if fault == 'model':
+        data['cutin_link']['model'] = 'replacement'
+      if fault == 'stamp':
+        events['modelV2']['timestampEof'] += 9_000_000
+      if fault == 'image':
+        data['native_road_headers'][0]['frame'] -= 1
+      with patch('tools.n16_cutin.tracking.project', return_value=self.lane):
+        if fault != 'no_history':
+          observe.native_road_screen(self.events, packet, 10.025, clock=lambda:10.035, camera_history=history)
+        view = observe.native_road_screen(events, data, 10.025+gap, clock=lambda:10.035+gap, camera_history=history)
+        self.assertEqual(bool(view), fault == 'none', fault)
+        if view:
+          self.assertEqual((view['frame'], view['capture_ns']), (11, self.stamp))
+        self.assertEqual(len(history), 1)
+
+  def test_paint_and_grounded_lead_are_independent_of_a_complete_path(self):
+    x = [2, 10, 20, 30, 40]
+    lines = [dict(x=x, y=[y]*5, z=[1.2]*5) for y in (-4.,-1.6,1.6,4.)]
+    self.events['roadCameraState']['sensor'] = 'ox03c10'
+    self.events['liveCalibration'] = dict(calStatus='calibrated', rpyCalib=[0.,0.,0.], height=[1.2])
+    model = self.events['modelV2']
+    model.update(laneLines=lines, laneLineProbs=[.8]*4, position=dict(x=[],y=[],z=[]))
+    def show():
+      return observe.native_road_screen(self.events, self.packet, 10.025, clock=lambda:10.04)
+    stopped = show()
+    self.assertEqual(len(stopped['lanes_pixels']), 2)
+    self.assertIn('native_lead_point', stopped)
+    self.assertNotIn('path_pixels', stopped)
+    model.update(laneLineProbs=[0]*4, position=dict(x=[0,8,16,24,32], y=[0]*5, z=[0]*5,
+                                                  t=[0,.5,1.,1.5,2.], yStd=[.1]*5))
+    current = show()
+    self.assertNotIn('lanes_pixels', current)
+    self.assertIn('path_pixels', current)
+    self.assertIn('native_lead_point', current)
+    model['current_lead'] = (45., 0.)
+    self.assertNotIn('native_lead_point', show())
+    model['position']['yStd'] = [.9]*5
+    self.assertNotIn('path_pixels', show())
+    model.pop('current_lead')
+    self.assertIsNone(show())
+
   def test_missing_and_stale_never_reuse(self):
     for key, value in (('dual_camera',True),('road_stream',False),('preview_only',True),('view_paused',True),('n16_ready',False)):
       self.assertIsNone(self.view(dict(self.packet, **{key:value})))

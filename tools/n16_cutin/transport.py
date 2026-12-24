@@ -243,6 +243,7 @@ class Receiver(HttpPeer):
     self.last_road_ns = 0
     self.road_stream = False
     self.latest_road = None
+    self.road_headers = ()
     self.offered_ns = 0
     self.offered_frame = 0
     self.road_stats = Counter()
@@ -272,6 +273,10 @@ class Receiver(HttpPeer):
         or not isinstance(road.get('jpeg'), str) or not 0 < len(road['jpeg']) <= 27308):
       self.road_stats['invalid_or_repeat'] += 1
       return False
+    # The driving model can finish one exposure after the JPEG. Retain
+    # identifiers only, never a second image or an extra detector request.
+    header = {k: road.get(k) for k in ('frame', 'capture_ns', 'width', 'height', 'source_width', 'source_height')}
+    self.road_headers = (header, *self.road_headers[:1])
     self.latest_road = road
     self.record_road(stamp, arrival)
     self.road_stats['stream'] += 1
@@ -288,6 +293,13 @@ class Receiver(HttpPeer):
 
   def observer_input(self, packet):
     sample = detector_packet(packet)
+    if (packet.get('road_stream') is True and packet.get('dual_camera') is False and packet.get('road_view') is True
+        and packet.get('n16_ready') is True and packet.get('preview_only') is False and not packet.get('view_paused')):
+      # The one-in-four JPEG budget is for inference. Match every live
+      # native model output without copying image bytes into input.packet.
+      headers = [h for h in self.road_headers if h['capture_ns'] > packet.get('road_floor', 0)
+                 and 0 <= packet['sent'] - h['capture_ns'] * 1e-9 < .150]
+      return dict(sample, native_road_headers=headers)
     road = self.latest_road
     if (packet.get('road_stream') is True and road and self.last_road_ns > max(self.offered_ns, packet.get('road_floor', 0))
         and not (sample.get('cameras') or {}).get('road')
@@ -554,6 +566,7 @@ class Receiver(HttpPeer):
       self.last_road_ns = 0
       self.road_stream = False
       self.latest_road = None
+      self.road_headers = ()
       self.offered_ns = 0
       self.offered_frame = 0
       self.road_stats.clear()
