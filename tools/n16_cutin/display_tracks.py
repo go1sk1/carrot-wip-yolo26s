@@ -110,6 +110,8 @@ class ApproachFilter:
     radar = {m['track_id']: m for m in result.get('radar', {}).get('matches', ())}
     excluded = {}
     for tr in result['tracks']:
+      if tr.get('basis') == 'ego_path':
+        continue  # No lane gap. This track already requires compensated forward motion.
       hit = radar.get(tr['id']) or {}
       if (tr['state'] == 'approach' and tr.get('clipped') and not tr.get('entry') and tr['gap'] >= .05
           and hit.get('receding_side') is True and hit.get('side') == tr['side']):

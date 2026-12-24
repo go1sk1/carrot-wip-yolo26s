@@ -94,14 +94,18 @@ class NativeTest(unittest.TestCase):
   def test_cereal_k5_live_tracks_change_only_fresh_camera_confirmed_mock_plans(self):
     self.check_ego_path(True)
 
-  def check_ego_path(self, radar):
+  def test_lane_confidence_changes_reach_the_current_planner_on_both_sides(self):
+    for side in (-1, 1):
+      self.check_ego_path(False, side=side, flicker=True)
+
+  def check_ego_path(self, radar, *, side=1, flicker=False):
     import base64
     from openpilot.cereal import car
     from .radar import RadarFusion, RadarRelay
     from .observe import observation
     from .pipeline import Pipeline
     from .snapshot import Events, Input
-    from .test_cutin import EgoPathTest
+    from .test_cutin import EgoPathTest, VirtualLaneTest
     from .wire import Receipt
 
     class SM(dict):
@@ -122,13 +126,16 @@ class NativeTest(unittest.TestCase):
     raw_cp = cp.to_bytes()
     params = NS(get=lambda name: raw_cp, get_int=lambda name: 3 if name == 'EnableRadarTracks' else 0, get_bool=lambda name: False)
     for i in range(1, 13 if radar else 15):
-      original, box = fixture.scene(i, yaw=0. if radar else .04)
+      original, box = fixture.scene(i, side=side, yaw=0. if radar or flicker else .04)
       ev, data = fixture.inputs
       stamp = original.source_ns
       fields = {k: dict(ev.get(k)) for k in Events.FIELDS if k != 'roadCameraState'}
       pose = fields['livePose']
       pose['angularVelocityDevice'] = dict(valid=True, z=pose.pop('yaw'), zStd=.013)
       model = fields['modelV2']
+      if flicker:
+        lanes = VirtualLaneTest.model(i, 3.2)
+        model.update(laneLines=lanes['laneLines'], laneLineProbs=[0., .9, .9 if i % 2 else .01, 0.])
       lead = dict(prob=.9, probTime=0., t=[0., 2., 4., 6., 8., 10.])
       for k, v in zip(('x', 'y', 'v', 'xStd', 'yStd', 'vStd'), model.pop('current_lead'), strict=True):
         lead[k] = [v]*6
@@ -178,6 +185,18 @@ class NativeTest(unittest.TestCase):
         planner = NS(output_a_target=native, a_desired=native, output_v_target_now=15., output_j_target_now=0.,
                      coasting_target=0., coasting=NS(reset=lambda: None), CP=NS(openpilotLongitudinalControl=True),
                      mpc=NS(t_follow=follow), dt=.05)
+        if flicker and expected < native:
+          # Driver starts a lane change after the Jetson's exposure. The
+          # same packet must remain retired if the turn signal goes off.
+          consumer = Consumer(source, enabled)
+          sm['carState'].leftBlinker = True
+          turn = consumer.apply(planner, sm, False, carrot, lambda: now)
+          self.assertEqual(turn['reason'], 'ego_change')
+          self.assertFalse(turn['applied'])
+          sm['carState'].leftBlinker = False
+          old = consumer.apply(planner, sm, False, carrot, lambda: now+10_000_000)
+          self.assertFalse(old['applied'])
+          self.assertEqual(planner.output_a_target, native)
         value = Consumer(source, enabled).apply(planner, sm, False, carrot, lambda: now)
         self.assertEqual(value['applied'], expected < native, value)
         self.assertAlmostEqual(planner.output_a_target, expected)

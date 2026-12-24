@@ -10,7 +10,7 @@ from pathlib import Path
 import struct
 import time
 
-from .longitudinal import Motion
+from .longitudinal import Motion, changing_course
 from .tracking import EgoPath, VirtualPath, project
 from .wire import BINARY_V1, MODEL_SECONDS, NativeBlob, decode_snapshot, supported
 
@@ -220,6 +220,7 @@ class Sample:
   strength: int = 0
   preview_size: tuple = SD_SIZE
   ego_path: EgoPath | None = None
+  motion_path: EgoPath | None = None
 
   def age(self, now):
     # Both differences use a single clock. transport_excess includes the
@@ -274,13 +275,8 @@ def motion(get, cs, sd):
 
 
 def ego_changing(cs, model):
-  return (
-    cs.get('leftBlinker') is not False
-    or cs.get('rightBlinker') is not False
-    or model.get('meta', {}).get('laneChangeState') != 'off'
-    or not abs(cs['yawRate']) < 0.14
-    or not abs(cs['steeringAngleDeg']) < 20.0
-  )
+  return changing_course(cs.get('leftBlinker'), cs.get('rightBlinker'), model.get('meta', {}).get('laneChangeState'),
+                         cs['yawRate'], cs['steeringAngleDeg'])
 
 
 def check_alignment(sent, capture, frame, model, camera):
@@ -412,28 +408,33 @@ class Input:
         events.corridor = events.path_history.corridor()
       if events.corridor:
         virtual = events.corridor.project(calibration, camera['sensor'], shape, wide)
+    # The primary motion track runs on the same measured boxes even when
+    # paint is visible. Confidence changes do not reset this independent
+    # history. A turn/override changes its stream and grants observation only.
     path = car = None
-    if lane is None and virtual is None:
-      # Only a healthy primary exposure may enter the motion tracker.
-      # A display-only box, a road view or an incomplete event cannot.
-      link = data.get('cutin_link', {})
-      session, identity = link.get('session'), link.get('model')
-      if (wide and not ego and size == WIDE_SIZE and sd.get('alertStatus') == 'normal' and data.get('n16_ready') is True
-          and data.get('preview_only') is False and isinstance(session, str) and len(session) == 32
-          and supported(identity) and data.get('driving_model') == identity == model.get('meta', {}).get('cutinModelSha256')
-          and abs(frame - model['frameId']) <= 1 and abs(model['timestampEof'] * 1e-9 - capture) < .060
-          and 0 <= link.get('roundtrip_ms', -1) < 18 and 0 <= link.get('now_ns', 0) * 1e-9 - capture < MAX_INPUT):
-        car = motion(events.get, cs, sd)
-        if car.healthy and not car.override and car.gear in ('drive', 'low', 'sport', 'eco'):
-          stream = (session, identity, camera['sensor'], shape, car.active, data.get('dual_camera'))
-          path = EgoPath.create(stream, calibration, cs, events.get('livePose'), model)
-      if path is None:
-        raise Hold('lane_unavailable')
-      # Budget the camera age through the full request round trip, even
-      # right after the receiver reconnects and has no offset history.
-      extra = max(extra, link['now_ns'] * 1e-9 - sent + link['roundtrip_ms'] * .001)
-      if sent - capture + now - received + extra >= MAX_INPUT:
-        raise Hold('camera_stale')
+    link = data.get('cutin_link', {})
+    session, identity = link.get('session'), link.get('model')
+    if (wide and size == WIDE_SIZE and sd.get('alertStatus') == 'normal' and data.get('n16_ready') is True
+        and data.get('preview_only') is False and isinstance(session, str) and len(session) == 32
+        and supported(identity) and data.get('driving_model') == identity == model.get('meta', {}).get('cutinModelSha256')
+        and abs(frame - model['frameId']) <= 1 and abs(model['timestampEof'] * 1e-9 - capture) < .060
+        and 0 <= link.get('roundtrip_ms', -1) < 18 and 0 <= link.get('now_ns', 0) * 1e-9 - capture < MAX_INPUT
+        and abs(cs['steeringAngleDeg']) < 20.):
+      car = motion(events.get, cs, sd)
+      if car.healthy and car.gear in ('drive', 'low', 'sport', 'eco'):
+        stream = (session, identity, camera['sensor'], shape, car.active, data.get('dual_camera'), ego, car.override)
+        path = EgoPath.create(stream, calibration, cs, events.get('livePose'), model, events.path_history.width)
+      if path is not None:
+        # Include the complete request budget in every motion exposure.
+        upper = max(extra, link['now_ns'] * 1e-9 - sent + link['roundtrip_ms'] * .001)
+        if sent - capture + now - received + upper >= MAX_INPUT:
+          if lane is None and virtual is None:
+            raise Hold('camera_stale')
+          path = None
+        else:
+          extra = upper
+    if lane is None and virtual is None and path is None:
+      raise Hold('lane_unavailable')
     jpeg, capture_ns = camera_payload(cam, capture)
     return Sample(
       frame,
@@ -453,5 +454,6 @@ class Input:
       tuple(calibration.get('wideFromDeviceEuler', ())) if wide else (),
       strength=data.get('cutin_link', {}).get('strength', 0),
       preview_size=size,
-      ego_path=path,
+      ego_path=path if lane is None and virtual is None else None,
+      motion_path=path,
     )

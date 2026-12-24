@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .longitudinal import PROFILES, Motion, cutin_target, finite
+from .longitudinal import PROFILES, Motion, changing_course, cutin_target, finite
 from .wire import AGE_NS, EMPTY_REASONS, HOLD_REASONS, MODEL_SECONDS, PAIR_SCHEMA, SCHEMA, entries, pair_times, radar_context, source_clock_ns, supported
 
 OBSERVATION = Path('/dev/shm/n16-cutin-observations.json')
@@ -231,7 +231,16 @@ class Consumer:
       carrot.comfort_brake,
       carrot.stop_distance,
     )
-    candidate, using = self.step(native, car, packet, sm['modelV2'].timestampEof, now, dt, allowed=packet is not None, reason=reason)
+    # The driver can signal or turn after exposure, before this planner
+    # tick. Retire even a fresh contact so it cannot resume after the turn.
+    turning = changing_course(cs.leftBlinker, cs.rightBlinker, str(sm['modelV2'].meta.laneChangeState),
+                              cs.yawRate, cs.steeringAngleDeg)
+    if turning:
+      self.override_ns = max(self.override_ns, now)
+      if packet is not None:
+        reason = 'ego_change'
+    candidate, using = self.step(native, car, packet, sm['modelV2'].timestampEof, now, dt,
+                                 allowed=packet is not None and not turning, reason=reason)
     # Confirm the deadline again after file parsing, planning and Python scheduling.
     final = clock_ns()
     if using and (final < now or final - self.value.get('radar_ns', packet['source_ns']) >= AGE_NS):

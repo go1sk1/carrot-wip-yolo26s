@@ -562,13 +562,14 @@ class ConsumerTest(unittest.TestCase):
         return all(n in self for n in names)
 
     sm = SM(
-      carState=NS(vEgo=18.0, aEgo=0.0, gasPressed=False, brakePressed=False, steeringPressed=False, gearShifter='drive'),
+      carState=NS(vEgo=18.0, aEgo=0.0, gasPressed=False, brakePressed=False, steeringPressed=False, gearShifter='drive',
+                  leftBlinker=False, rightBlinker=False, yawRate=0., steeringAngleDeg=0.),
       selfdriveState=NS(active=True, enabled=True, alertStatus='normal'),
       carControl=NS(longActive=True),
       controlsState=NS(forceDecel=False),
       livePose=NS(inputsOK=True, posenetOK=True, sensorsOK=True),
       cameraOdometry=NS(),
-      modelV2=NS(meta=NS(cutinModelSha256=N16), timestampEof=1_050_000_000, frameAge=0, frameDropPerc=0.0, modelExecutionTime=0.025),
+      modelV2=NS(meta=NS(cutinModelSha256=N16, laneChangeState='off'), timestampEof=1_050_000_000, frameAge=0, frameDropPerc=0.0, modelExecutionTime=0.025),
     )
     planner = NS(output_a_target=0.1, CP=NS(openpilotLongitudinalControl=True), mpc=NS(t_follow=1.2), dt=0.05)
     carrot = NS(comfort_brake=2.5, stop_distance=6.0)

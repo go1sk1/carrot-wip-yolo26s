@@ -147,6 +147,44 @@ class CrossingTest(unittest.TestCase):
     self.assertIsNone(project(*args, wide=True))
 
 
+class AdjacentTest(unittest.TestCase):
+  @staticmethod
+  def vehicle(center, kind=2):
+    x = .5 + .15 * center
+    half = .038 if kind == 2 else .082
+    return Box(x-half, .45, x+half, .7, .82, kind)
+
+  def test_second_lane_inward_car_and_truck_are_boxes_only(self):
+    for side in (-1, 1):
+      for width in (0., 3.2):
+        for kind, final in ((2, 2.12), (7, 2.015), (2, 1.50)):
+          lane = Lane(((1., .425, 12.), (.5, .425, 12.)), ((1., .575, 12.), (.5, .575, 12.)),
+                      LANE.path, .5625, width)
+          pipe = Pipeline()
+          for i in range(6):
+            s = replace(sample(i), lane=lane)
+            target = self.vehicle(side*(final + (5-i)*.024), kind)
+            row = pipe.evaluate(s, [target], s.arrival+.003)
+            self.assertEqual(row['boxes'], 1)
+            self.assertEqual(row['tracks'], [])
+            self.assertEqual(row['measurements'], [])
+            self.assertFalse(row['plan']['would_decelerate'])
+
+  def test_exit_and_reentry_restarts_crossing_history(self):
+    lane = Lane(((1., .425, 12.), (.5, .425, 12.)), ((1., .575, 12.), (.5, .575, 12.)),
+                LANE.path, .5625)
+    for side in (-1, 1):
+      tracker = Tracker()
+      for i, offset in enumerate((1.44, 1.40, 1.36, 1.51, 1.32)):
+        tracks = tracker.observe(i, i*.1, [self.vehicle(side*offset)], lane)
+        if i == 2:
+          self.assertEqual(tracks[0]['state'], 'approach')
+        if i == 3:
+          self.assertEqual(tracks, [])
+      self.assertEqual(tracks[0]['state'], 'adjacent')
+      self.assertEqual(len(tracker.tracks[tracks[0]['id']].contacts), 1)
+
+
 class VirtualLaneTest(unittest.TestCase):
   calibration = dict(calStatus='calibrated', height=[1.2], rpyCalib=[0.] * 3, wideFromDeviceEuler=[0.] * 3)
   shape = (1928, 1208)
@@ -794,11 +832,86 @@ class EgoPathTest(unittest.TestCase):
         pipe.evaluate(sample(10), [box(0)], sample(10).arrival + .002)
       self.assertFalse(pipe.evaluate(s, [b], s.arrival + .002)['measurements'])
 
+  def test_monitor_during_turn_or_override_never_grants_or_seeds_a_brake(self):
+    from .observe import observation
+
+    for field in ('leftBlinker', 'rightBlinker', 'gasPressed', 'brakePressed', 'steeringPressed', 'laneChangeState'):
+      def opts(i, name=field):
+        if i >= 12:
+          return {}
+        if name == 'laneChangeState':
+          return dict(change=lambda f, d: f['modelV2']['meta'].update(laneChangeState='laneChangeStarting'))
+        return dict(car={name: True})
+      rows = self.run_series(opts)
+      self.assertIn('approach', [t['state'] for _, r in rows[:11] for t in r['tracks']], field)
+      for s, row in rows:
+        self.assertEqual(observation(s, row, self.session)['entries'], [], field)
+        self.assertFalse(row['plan']['would_decelerate'], field)
+
+  def test_approach_without_lead_or_lines_does_not_authorize_control(self):
+    for side in (-1, 1):
+      rows = self.run_series(lambda i: dict(lead=False, side=side))
+      self.assertIn('approach', [t['state'] for _, row in rows for t in row['tracks']])
+      self.assertFalse(any(r['measurements'] for _, r in rows))
+      for profile in (lambda i: 2.4, lambda i: 5.7-.06*i, lambda i: 2.4+.09*i):
+        rows = self.run_series(lambda i: dict(side=side, yaw=.045, offset=profile(i)))
+        self.assertFalse(any(t['state'] != 'adjacent' for _, row in rows for t in row['tracks']))
+
+  def test_flickering_lines_preserve_independent_motion_and_a_single_contact(self):
+    for side in (-1, 1):
+      self.reader, pipe = Input(None, 'wide'), Pipeline()
+      ids = set()
+      for i in range(1, 15):
+        def paint(fields, data, frame=i):
+          model = VirtualLaneTest.model(frame, 3.2)
+          fields['modelV2'].update(laneLines=model['laneLines'],
+                                   laneLineProbs=model['laneLineProbs'] if frame % 2 else [0.]*4)
+        s, b = self.scene(i, side=side, change=paint)
+        row = pipe.evaluate(s, [b], s.arrival+.003)
+        self.assertEqual(len(row['tracks']), 1)
+        t = row['tracks'][0]
+        ids.add(t.get('motion_id', t['id']))
+        self.assertLessEqual(len(row['measurements']), 1)
+        if i in (13, 14):
+          self.assertEqual(t['state'], 'confirmed')
+          self.assertTrue(row['plan']['would_decelerate'])
+      self.assertEqual(len(ids), 1)
+
+  def test_motion_respects_narrow_lane_and_measured_outer_boundary(self):
+    self.reader = Input(None, 'wide')
+    for side in (-1, 1):
+      s, b = self.scene(1, side=side, offset=4.2)
+      self.assertIsNotNone(s.ego_path.point(b, s.source_ns))
+      self.assertIsNone(replace(s.ego_path, width=2.7).point(b, s.source_ns))
+      # The metric path alone accepts this distance. A measured second
+      # lane must veto both possible tracks even when the two disagree.
+      center = .5
+      l = Lane(((1., center-.0276, 15.), (.5, center-.0276, 15.)),
+               ((1., center+.0276, 15.), (.5, center+.0276, 15.)),
+               LANE.path, .294)
+      self.assertGreater(abs(l.measure(b)[0]), 1.5)
+      r = Pipeline().evaluate(replace(s, lane=l, ego_path=None), [b], s.arrival+.002)
+      self.assertFalse(r['tracks'])
+      self.assertFalse(r['measurements'])
+      self.reader = Input(None, 'wide')
+
+  def test_measured_boundary_can_veto_motion_entry(self):
+    self.reader, pipe = Input(None, 'wide'), Pipeline()
+    for i in range(1, 15):
+      s, b = self.scene(i)
+      # The right lane line stays to the left of the box on this exposure.
+      l = Lane(((1., .42, 14.), (.5, .42, 14.)), ((1., .5, 14.), (.5, .5, 14.)),
+               ((1., .46, 14.), (.5, .46, 14.)), .32)
+      if i >= 8:
+        s = replace(s, lane=l, ego_path=None)
+      r = pipe.evaluate(s, [b], s.arrival+.002)
+      self.assertFalse(r['measurements'])
+      self.assertFalse(r['plan']['would_decelerate'])
+
   def test_fallback_only_with_complete_live_motion(self):
     self.reader = Input(None, 'wide')
     for kwargs in [dict(speed=0), dict(yaw=.13), dict(yaw=.04, angular=-.04), dict(warning=True),
-                   *(dict(car={field: True}) for field in ('leftBlinker', 'rightBlinker', 'gasPressed', 'brakePressed',
-                                                           'steeringPressed', 'canTimeout')),
+                   dict(car=dict(canTimeout=True)),
                    dict(car=dict(gearShifter='reverse')), dict(car=dict(steeringAngleDeg=-21)),
                    dict(change=lambda f, d: d.update(preview_only=True)),
                    dict(change=lambda f, d: d.pop('driving_model')),

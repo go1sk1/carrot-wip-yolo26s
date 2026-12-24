@@ -111,23 +111,59 @@ class Pipeline:
     # one-way transport delay is unknowable from a HUD snapshot.
     at = source + round(age * 1e9)
     path = sample.ego_path
+    motion_path = path or sample.motion_path
     if ((sample.lane is None) == (path is None)
-        or (path and (sample.camera != 'wide' or sample.ego_change or car.override or not car.healthy
-                     or car.gear not in ('drive', 'low', 'sport', 'eco')))):
+        or (motion_path and (sample.camera != 'wide' or not car.healthy
+                             or car.gear not in ('drive', 'low', 'sport', 'eco')))):
       self.clear()
       raise Hold('lane_unavailable')
-    identity = (sample.camera, path.stream if path else None)
+    stream = motion_path.stream if motion_path else None
+    identity = sample.camera, path is not None, stream, car.override
     if self.previous is not None:
-      stream, frame, stamp = self.previous
-      if stream != identity or source - stamp > MAX_GAP * 1e9 or sample.frame - frame > 6:
+      (camera, was_path, prior, override), frame, stamp = self.previous
+      switched = was_path != (path is not None)
+      comparable = prior is not None and stream is not None
+      if (camera != sample.camera or source - stamp > MAX_GAP * 1e9 or sample.frame - frame > 6
+          or override != car.override or ((switched or comparable) and prior != stream)):
         self.clear()
       elif sample.frame <= frame or source <= stamp:
         raise Hold('repeated_frame')
+      elif switched:
+        # Only the independent, ego-compensated observations can span
+        # this transition. A previous control decision cannot.
+        self.tracker.clear()
+        self.pending = None
+        self.decel.reset()
     dt = min(0.1, (source - self.previous[2]) * 1e-9) if self.previous else 0.05
     self.previous = identity, sample.frame, source
-    tracks = (self.path_tracker.observe(sample.frame, source, boxes, path) if path else
-              self.tracker.observe(sample.frame, source * 1e-9, boxes, sample.lane, sample.ego_change))
-    confirmed = [t for t in tracks if t['entry'] and t['state'] == 'confirmed']
+    observed = []
+    if motion_path is not None:
+      observed = self.path_tracker.observe(sample.frame, source, boxes, motion_path, lane=sample.lane,
+                                           allow_entry=car.active and not sample.ego_change and not car.override)
+    else:
+      self.path_tracker.clear()
+    tracks = self.tracker.observe(sample.frame, source * 1e-9, boxes, sample.lane, sample.ego_change)
+    if path or sample.ego_change:
+      tracks = observed
+    elif observed:
+      # Exactly one row per measured box. Keep a paint-based contact
+      # when available. An independent entry must pass both the physical
+      # footprint test and any visible boundary on the last two exposures.
+      by_box = {tuple(t['box']): i for i, t in enumerate(tracks)}
+      for other in observed:
+        i = by_box.get(tuple(other['box']))
+        if i is None:
+          tracks.append(other)
+          continue
+        tr = tracks[i]
+        if other['side'] != tr['side']:
+          continue
+        tr['motion_id'] = other['id']
+        if other['entry'] and not tr['entry']:
+          tracks[i] = other
+        elif other['state'] == 'approach' and tr['state'] == 'adjacent':
+          tr.update(state='approach', changed=other['changed'], entry_basis='ego_motion')
+    confirmed = [t for t in tracks if not sample.ego_change and t['entry'] and t['state'] == 'confirmed']
     # A preview can arrive before its matching model. Never move the model's
     # timestamp forward. Only evaluate a deferred measurement once, with fresh
     # corroboration from the same track and the new driver's inputs.

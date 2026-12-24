@@ -11,6 +11,12 @@ import math
 MAX_AGE_NS = 200_000_000
 
 
+def changing_course(left, right, state, yaw, steering):
+  """The observer and the current planner tick must both grant straight-ahead travel."""
+  return (left is not False or right is not False or state != 'off'
+          or not abs(yaw) < .14 or not abs(steering) < 20.)
+
+
 @dataclass(frozen=True)
 class CutinProfile:
   rate: float  # Acceleration reduction per second (m/s³).

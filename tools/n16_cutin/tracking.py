@@ -11,6 +11,9 @@ from .camera_entry import Contact, append_contact, partial_body_motion, straddli
 
 CLASSES = {2: 'car', 3: 'motorcycle', 5: 'bus', 7: 'truck'}
 MAX_GAP = 0.27
+# Coordinates are signed lane widths from the centre of our own lane.
+# At the outer boundary the centre may already belong to the next lane.
+ADJACENT_LIMIT = 1.5
 
 
 @dataclass(frozen=True)
@@ -628,7 +631,10 @@ class Tracker:
         continue
       unique.append(box)
       measure = lane.measure(box)
-      if not measure:
+      # Keep the raw detection for display and ambiguity checks. Never
+      # carry approach/contact history through a second neighbouring lane,
+      # including for an already matched truck or a virtual boundary.
+      if not measure or not abs(measure[0]) < ADJACENT_LIMIT:
         continue
       for key, tr in self.tracks.items():
         if stamp - tr.last > MAX_GAP or (tr.box.cls == 3) != (box.cls == 3):
@@ -659,7 +665,7 @@ class Tracker:
       if tr is not None and tr.box.cls != box.cls and not _same_vehicle(tr.box, box):
         tr = None
       if tr is None:
-        if abs(m[0]) < 0.5 or abs(m[0]) > 2.25:
+        if abs(m[0]) < 0.5:
           continue
         key, established, body, images = recovered.get(i) or (self.next_key, None, (), ())
         motion_restored = established is not None and not images
@@ -703,9 +709,10 @@ class EgoPath:
   yaw: float
   steering: float
   lead: tuple | None
+  width: float = DEFAULT_WIDTH
 
   @classmethod
-  def create(cls, stream, calibration, car, pose, model):
+  def create(cls, stream, calibration, car, pose, model, width=DEFAULT_WIDTH):
     _, _, sensor, shape, *_ = stream
     camera = _camera(calibration, sensor, shape, True)
     heights = calibration.get('height', ())
@@ -720,7 +727,7 @@ class EgoPath:
     # Columns of the forward rotation. Dot with each to invert a camera ray.
     axes = tuple(wide(*device(*axis)) for axis in ((1, 0, 0), (0, 1, 0), (0, 0, 1)))
     return cls(stream, axes, heights[0], camera[1], shape[1]/shape[0], speed, yaw,
-               car['steeringAngleDeg'], model.get('current_lead'))
+               car['steeringAngleDeg'], model.get('current_lead'), width)
 
   @property
   def curvature(self):
@@ -762,7 +769,7 @@ class EgoPath:
     # A turning side profile, a partial box or a suddenly wider detection
     # cannot reach into the ego footprint on width alone.
     half = abs(offset) - inner
-    if not (.24 <= half <= 1.45 and abs(offset) <= 4.6):
+    if not (.24 <= half <= 1.45 and abs(offset) <= 4.6 and abs(offset) < ADJACENT_LIMIT * self.width):
       return None
     gap = max(inner, abs(offset) - 1.0) - BODY_HALF
     contact = Contact(stamp, box.cls, False, side, x, abs(offset), abs(offset), gap,
@@ -777,6 +784,7 @@ class _PathPoint:
   x: float
   y: float
   contact: Contact
+  boundary_allows_entry: bool = True
 
   def compatible(self, previous):
     elapsed = self.contact.stamp - previous.contact.stamp
@@ -810,13 +818,31 @@ def _entry_motion(history):
   return forward, inward
 
 
+def _path_approach(history):
+  """An observation only. Require actual inward motion after ego compensation."""
+  if len(history) < 5:
+    return False
+  recent = history[-5:]
+  a, _, m, p, q = recent
+  if (q.contact.stamp - a.contact.stamp < 160_000_000 or a.contact.clearance < .10
+      or q.contact.offset < .12 or q.contact.clearance > .95
+      or q.contact.offset >= p.contact.offset or q.x > a.x + .15
+      or max(abs(s.path.curvature - q.path.curvature) * s.x**2 for s in recent) > .28):
+    return False
+  if any(b.contact.offset - c.contact.offset < .045 or b.contact.clearance - c.contact.clearance < .04
+         for b, c in ((a, m), (m, q))):
+    return False
+  forward, inward = _entry_motion(recent)
+  return 1. <= forward <= q.path.speed + 1. and .35 <= inward <= min(2.8, .45*forward)
+
+
 def _path_entry(key, history):
   if len(history) < 7 or history[-1].contact.stamp - history[0].contact.stamp < 300_000_000:
     return None
   p, q = history[-2:]
   # Current-model agreement on consecutive exposures. Never use a
   # forecast, a clipped box, or an extrapolated display track.
-  if not all(s.path.matches_lead(s.x, s.y) for s in (p, q)):
+  if not all(s.boundary_allows_entry and s.path.matches_lead(s.x, s.y) for s in (p, q)):
     return None
   if (q.path.lead[0] > p.path.lead[0] + .25 or abs(q.path.lead[2] - p.path.lead[2]) > 1.5
       or max(p.contact.clearance, q.contact.clearance) > -.08
@@ -851,7 +877,7 @@ class PathTracker:
     self.last_frame = None
     self.tracks = {}
 
-  def observe(self, frame, stamp, boxes, path):
+  def observe(self, frame, stamp, boxes, path, *, lane=None, allow_entry=False):
     if self.last_frame is None or frame != self.last_frame + 1:
       self.clear()
     self.last_frame = frame
@@ -863,34 +889,45 @@ class PathTracker:
       point = path.point(box, stamp)
       if point is None:
         continue
-      matches = [key for key, (hist, _) in self.tracks.items() if hist[-1].box.overlap(box) >= .40]
+      # A measured second lane must also veto the metric track. Keep all
+      # boxes above for the independent occlusion and unique-lead checks.
+      measure = lane.measure(box) if lane is not None else None
+      if measure is not None and not 0 < point.contact.side * measure[0] < ADJACENT_LIMIT:
+        continue
+      if lane is not None:
+        # A visible line can veto a motion entry. A shallow overlap or
+        # an unmeasurable boundary is insufficient for control in this mode.
+        inside = measure is not None and abs(measure[0]) - measure[1] <= .45
+        point = replace(point, boundary_allows_entry=inside)
+      matches = [key for key, (hist, _, _) in self.tracks.items() if hist[-1].box.overlap(box) >= .40]
       if len(matches) > 1:
         continue
-      history, entered = (), None
+      history, entered, previous = (), None, 'adjacent'
       if matches:
         key = matches[0]
-        past, at = self.tracks[key]
+        past, at, old_state = self.tracks[key]
         old = past[-1]
         if (point.compatible(old) and sum(old.box.overlap(b) >= .40 for b in candidates) == 1
             and len(append_contact((old.contact,), point.contact)) == 2):
-          history, entered = past, at
+          history, entered, previous = past, at, old_state
       if not history:
-        if point.contact.clearance < .10:
+        outside = abs(measure[0]) >= .5 if measure is not None else point.contact.offset >= .5 * path.width
+        if not outside or point.contact.clearance < .10:
           continue
         key = self.next_key
         self.next_key += 1
       history = history[-15:] + (point,)
-      entry = _path_entry(key, history)
+      entry = _path_entry(key, history) if allow_entry else None
       if entry and any(other is not box and (pos := path.ground(other.mid, other.y2))
                        and path.matches_lead(*pos) for other in candidates):
         entry = None
-      changed = (entered is None) != (entry is None)
       entered = (entered or stamp * 1e-9) if entry else None
-      current[key] = history, entered
+      state = 'confirmed' if entry else 'approach' if _path_approach(history) else 'adjacent'
+      current[key] = history, entered, state
       observations.append(dict(id=key, basis='ego_path', side='left' if point.contact.side < 0 else 'right',
                                kind=CLASSES[box.cls], box=[round(v, 5) for v in (box.x1, box.y1, box.x2, box.y2)],
-                               confidence=round(box.score, 4), clipped=False, changed=changed,
-                               state='confirmed' if entry else 'adjacent', entered_at=entered, entry=entry,
+                               confidence=round(box.score, 4), clipped=False, changed=state != previous,
+                               state=state, entered_at=entered, entry=entry,
                                range_estimate=round(point.x, 2), clearance_m=round(point.contact.clearance, 3),
                                lateral_m=round(point.contact.offset, 3), observations=len(history)))
     self.tracks = current
