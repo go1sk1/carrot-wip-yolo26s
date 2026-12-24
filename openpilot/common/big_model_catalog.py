@@ -185,12 +185,12 @@ def signed_parallax(*, noo=False, study=False):
 
 
 def standard_overlap_release():
-  # Only this reviewed dual-protocol build overlaps the complete V4.2.13
+  # Only this reviewed dual-protocol build overlaps the complete V4.2.14
   # forecast with vision for the standard HELLO. No route inputs are sent.
   release = signed_parallax(noo=True)
-  if (release and release.get('source_commit') == '729a89f5f415aa5153c870f4915c5eff86d236fd'
+  if (release and release.get('source_commit') == 'cc2894a857bb91195caf42b95b82f3bb1fa466e9'
       and isinstance(release.get('bundle'), dict)
-      and release['bundle'].get('sha256') == '47f8a36e3936d28437984602e8dd53497972c4940b3be12de1ede765b317b7b3'):
+      and release['bundle'].get('sha256') == '51a7e11a5bfa4f0845807009930ed00bdda58045d10e8e55135c8b7fc01cafb4'):
     return release
   return None
 

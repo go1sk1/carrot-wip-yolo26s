@@ -120,7 +120,8 @@ class ManagementTest(unittest.TestCase):
       self.assertIn(manifest['source_commit'], observe.HOSTS[wire.PARALLAX])
       self.assertNotIn(manifest['source_commit'], observe.HOSTS[wire.N16])
     self.assertIn(observe.PARALLAX_OPTIMIZED_HOST, observe.HOSTS[wire.PARALLAX])
-    self.assertEqual(len(set(observe.PARALLAX_PREVIOUS_HOSTS)), 11)
+    self.assertEqual(len(set(observe.PARALLAX_PREVIOUS_HOSTS)), 14)
+    self.assertIn('9eaffe2e8fe047cbedf8668b7ac9623109edcf5c', observe.PARALLAX_PREVIOUS_HOSTS)
     self.assertIn('cebfcc53bf73b3288e691549167d05c3b499fe89', observe.PARALLAX_PREVIOUS_HOSTS)
     self.assertIn('8214bed1ef9c159cf1bddee8de7bfef6444390d8', observe.PARALLAX_PREVIOUS_HOSTS)
     self.assertIn('8b9029c9e5afc45975b0340d5e7971c9dc63eb45', observe.PARALLAX_PREVIOUS_HOSTS)
@@ -210,7 +211,9 @@ class ManagementTest(unittest.TestCase):
         with patch.dict(link, active=True):
           self.assertTrue(viewer.noo_status(bridge)['external_active'])
         self.assertNotEqual(calls[0], calls[1])
-        self.assertEqual(observe.NOO_V8_PREVIOUS_HOSTS, ('cc8d3154df5f2c1ca054f19f7924b15052e494a4',
+        self.assertEqual(observe.NOO_V8_PREVIOUS_HOSTS, ('729a89f5f415aa5153c870f4915c5eff86d236fd',
+                                                         '9adb91e82842196d8073c7a3d07991e66b511e3c',
+                                                         'cc8d3154df5f2c1ca054f19f7924b15052e494a4',
                                                          '9fe970106cebc7c000443aaa7657aafe88c6759d',
                                                          '723ee648db66446adb5bb86dbd9378e3c53f6bb6',
                                                          '61263f3e465f4a6cf06065744364f1596f0309a6',

@@ -33,16 +33,19 @@ STATUS = Path('/run/n16-cutin/status.json')
 BOOT_READY = Path('/run/carrot-jetlink-boot-ready.json')
 # Match the active boot and graph even when the detector updates before
 # the paired computers. The v8 and standard releases share the same ONNX.
-PARALLAX_HOST = '9eaffe2e8fe047cbedf8668b7ac9623109edcf5c'
-NOO_V8_HOST = '729a89f5f415aa5153c870f4915c5eff86d236fd'
-NOO_V8_STUDY_HOST = '9adb91e82842196d8073c7a3d07991e66b511e3c'
+PARALLAX_HOST = '32af7d9ef2c5c72ba8be66899c0980ef18c92c5f'
+NOO_V8_HOST = 'cc2894a857bb91195caf42b95b82f3bb1fa466e9'
+NOO_V8_STUDY_HOST = '3662d56dcfc3fb98909fa145ef1c7a37fb60c86b'
 # During staged updates the paired devices can still be running the
-# previous V4.2.11 or an older signed host. Only NOO boots expose NOO status.
-NOO_V8_PREVIOUS_HOSTS = ('cc8d3154df5f2c1ca054f19f7924b15052e494a4',
+# previous V4.2.13 or an older signed host. Only NOO boots expose NOO status.
+NOO_V8_PREVIOUS_HOSTS = ('729a89f5f415aa5153c870f4915c5eff86d236fd',
+                         '9adb91e82842196d8073c7a3d07991e66b511e3c',
+                         'cc8d3154df5f2c1ca054f19f7924b15052e494a4',
                          '9fe970106cebc7c000443aaa7657aafe88c6759d',
                          '723ee648db66446adb5bb86dbd9378e3c53f6bb6',
                          '61263f3e465f4a6cf06065744364f1596f0309a6', 'f144298a2e8ad34f73c627ff20b58c1784e969d9', '7163939a3178100ec4d1f4a42a3c2ac70e212124')
-PARALLAX_PREVIOUS_HOSTS = ('cebfcc53bf73b3288e691549167d05c3b499fe89',
+PARALLAX_PREVIOUS_HOSTS = ('9eaffe2e8fe047cbedf8668b7ac9623109edcf5c',
+                           'cebfcc53bf73b3288e691549167d05c3b499fe89',
                            '8214bed1ef9c159cf1bddee8de7bfef6444390d8',
                            '8b9029c9e5afc45975b0340d5e7971c9dc63eb45', 'd5ab51ed56c23fd32110091f1d5f816c29a6f1c4', '723d12a1cb66a0b30d7a9b4e2e349b67799ec967',
                            *NOO_V8_PREVIOUS_HOSTS)
