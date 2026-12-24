@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 from collections import Counter, deque
-from concurrent.futures import TimeoutError as WorkerTimeout
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as WorkerTimeout
 import json
 import os
 from pathlib import Path
@@ -23,7 +23,7 @@ from .radar import RadarFusion
 from .pipeline import DetectionRows, Pipeline, decode_jpeg, filter_hood
 from .snapshot import (Events, Hold, Input, MAX_INPUT, OPTIONAL_LIMIT_MS, SD_SIZE, WIDE_SIZE,
                        camera_payload, camera_size, check_alignment, driving_health, ego_changing, input_bytes, read_packet)
-from .wire import HOLD_REASONS, SCHEMA, N16, SPRINGBOCK, PARALLAX, atomic, dumps, host_model, paired, supported, valid_center
+from .wire import HOLD_REASONS, SCHEMA, N16, SPRINGBOCK, PARALLAX, NativeBlob, atomic, dumps, host_model, paired, supported, valid_center
 
 JETLINK = Path('/opt/carrot-jetlink')
 HEALTH = Path('/dev/shm/carrot-jetlink-health.json')
@@ -242,6 +242,59 @@ class ModelPriority:
       raise Hold('n16_recovery')
 
 
+class WideDecode:
+  """One speculative CPU decode during geometry and host checks. No CUDA or frame queue."""
+
+  def __init__(self, counts):
+    self.counts = counts
+    self.pool = self.work = None
+
+  def start(self, frame, data, received, now):
+    if (not frame or data.get('driving_model') not in (SPRINGBOCK, PARALLAX, N16)
+        or data.get('preview_only') is not False or data.get('n16_ready') is not True
+        or camera_size(frame, 'wide') != WIDE_SIZE or not 0 <= now - received < .018):
+      return None
+    blob = frame.get('jpeg')
+    if not isinstance(blob, NativeBlob) or not 0 < len(blob) <= 20480:
+      return None
+    if self.work is not None and not self.work.done():
+      self.counts['cpu_wide_busy'] += 1
+      return None
+    try:
+      if self.pool is None:
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='wide-jpeg')
+      self.work = future = self.pool.submit(decode_jpeg, blob, WIDE_SIZE)
+    except (OSError, RuntimeError):
+      self.counts['cpu_wide_unavailable'] += 1
+      return None
+    self.counts['cpu_wide_started'] += 1
+    # Give the decoder a chance to enter libjpeg before the Python lane
+    # projection takes the GIL. Do not wait for a signal or a fixed delay.
+    time.sleep(0)
+
+    def take(jpeg, size):
+      # A result belongs only to the immutable bytes in this packet. Never
+      # look up a frame by number across sessions or reuse pixels after a hold.
+      if jpeg is not blob or size != WIDE_SIZE:
+        return decode_jpeg(jpeg, size)
+      if future.done():
+        self.counts['cpu_wide_ready'] += 1
+      elif future.cancel():
+        self.counts['cpu_wide_inline'] += 1
+        return decode_jpeg(jpeg, size)
+      try:
+        return future.result(timeout=.006)
+      except WorkerTimeout:
+        self.counts['cpu_wide_timeout'] += 1
+        raise Hold('decode_late') from None
+
+    return take
+
+  def close(self):
+    if self.pool:
+      self.pool.shutdown(wait=True, cancel_futures=True)
+
+
 class WideImage(NamedTuple):
   pixels: object
   frame: int
@@ -261,7 +314,7 @@ class WideDisplay:
     self.last_frame = self.last_ns = 0
     self.until = 0.
 
-  def prepare(self, events, data, received, start, next_allowed, checked, *, mailbox=None, sleep=time.sleep):
+  def prepare(self, events, data, received, start, next_allowed, checked, *, mailbox=None, sleep=time.sleep, decoder=None):
     link = data['cutin_link']
     session = link.get('session')
     frame = data.get('cameras', {}).get('wide')
@@ -299,7 +352,7 @@ class WideDisplay:
         or not 0 <= age < MAX_INPUT or not 0 <= transport < .018):
       return None
     deadline = received + MAX_INPUT - age - transport
-    launch = min(deadline, start + .018, received + .018)
+    launch = display_launch(data, received, min(deadline, start + .018, received + .018))
     model_ms = model['modelExecutionTime'] * 1000
     if max(now, due) >= launch:
       return None
@@ -307,11 +360,12 @@ class WideDisplay:
                       or due + .025 >= deadline):
       return None
     resources(link['model'])
-    pixels = decode_jpeg(blob, size)
+    pixels = (decoder or decode_jpeg)(blob, size)
     if now < due:
       # Absorb only short USB jitter within the original launch deadline.
       # Decode while waiting, then abandon a superseded exposure.
       sleep(max(0., due - self.clock()))
+    if now < due or (mailbox is not None and link.get('received') == received):
       path, tag = mailbox
       if path.stat().st_mtime_ns != tag:
         return None
@@ -342,6 +396,20 @@ class WideDisplay:
                 detections=DetectionRows(boxes))
 
 
+def display_launch(data, received, latest):
+  """Reserve time for the next 20 Hz drive output. Only trims optional GPU work."""
+  link = data['cutin_link']
+  published = data.get('mono', {}).get('modelV2')
+  if (link.get('model') not in (PARALLAX, SPRINGBOCK, N16) or link.get('received') != received
+      or type(published) is not int or type(link.get('now_ns')) is not int or not 0 < published <= link['now_ns']):
+    return latest
+  # Only subtract timestamps on the same device. Charge the entire request
+  # round trip, 7 ms for the pass and a 2 ms margin. A prediction limits
+  # admission only. Keep actual image expiry and overrun checks separate.
+  elapsed = (link['now_ns'] - published) * 1e-9 + link['roundtrip_ms'] * .001
+  return min(latest, received + .041 - elapsed)
+
+
 class ExtraDetections:
   """Optional YOLO passes for this exposure, after committing the driving result."""
 
@@ -351,11 +419,11 @@ class ExtraDetections:
     self.last_frame = self.last_ns = 0
     self.due = 0.
 
-  def measure(self, data, view, dual, status, screen, stream, *, turning=False):
+  def measure(self, data, view, dual, status, screen, stream, *, turning=False, mailbox=None):
     if not view or turning:
       return
     try:
-      self._measure(data, view, dual, status, screen, stream)
+      self._measure(data, view, dual, status, screen, stream, mailbox)
     except Exception:
       # Optional JPEG/OpenCV failures must not cancel a completed observation.
       status.counts['extra_rejected'] += 1
@@ -373,7 +441,7 @@ class ExtraDetections:
     return any(nested_car(old, old['box'], new) for old in prior['display'] if old['kind'] == 2 and old.get('trail')
                for new in view['detections'] if new['kind'] in (5, 7))
 
-  def _measure(self, data, view, dual, status, screen, stream):
+  def _measure(self, data, view, dual, status, screen, stream, mailbox):
     from .detector import center_detections, road_recheck
     from .pipeline import CENTER_SIZE
     link = data['cutin_link']
@@ -403,8 +471,11 @@ class ExtraDetections:
     if (not 0 <= age < MAX_INPUT or not 0 <= transport < .018 or not 0 <= now - received < .022 or now < self.due):
       return
     deadline = min(received + .030, received + MAX_INPUT - age - transport)
-    launch = min(received + .022, deadline - .007)
+    latest_pass = display_launch(data, received, deadline - .007)
+    launch = min(received + .022, latest_pass)
     if now >= launch:
+      if now < min(received + .022, deadline - .007):
+        status.counts['extra_drive_priority'] += 1
       return
     self.last_frame, self.last_ns = index, stamp
     counts = status.counts
@@ -437,10 +508,15 @@ class ExtraDetections:
     for position, (jpeg, size, infer, end_by) in enumerate(jobs):
       # A second job may use the remaining slot only with a full 7 ms
       # reserve. Both jobs still end within the same 30 ms / image limit.
-      latest = end_by - .007 if position else min(launch, end_by - .007)
+      latest = min(latest_pass if position else launch, end_by - .007)
       if self.clock() >= latest:
         continue
       image = decode_jpeg(input_bytes(jpeg), size)
+      if mailbox is not None:
+        path, tag = mailbox
+        if path.stat().st_mtime_ns != tag:
+          counts['extra_superseded'] += 1
+          return
       start = self.clock()
       if start >= latest:
         continue
@@ -560,6 +636,7 @@ class RoadDisplay:
       else:
         deadline = received + MAX_INPUT - (sent - stamp * 1e-9) - transport
         launch = min(deadline, received + .018 - queued - transport)
+      launch = display_launch(packet, received, launch)
       if now >= launch:
         return None
       blob = input_bytes(road['jpeg'])
@@ -1385,6 +1462,10 @@ class Status:
           self.counts['oncoming_notice_suppressed'] += 1
         if track.get('entry_basis') == 'camera_radar_body':
           self.counts['body_notices'] += 1
+          if track.get('kind') == 'car':
+            self.counts['car_body_notices'] += 1
+        if track.get('motion_id_restored'):
+          self.counts['motion_id_restored'] += 1
         if track.get('notice_suppressed') == 'receding_side':
           self.counts['receding_side_suppressed'] += 1
       changed = [(t['side'], t['kind'], t['state']) for t in result['tracks'] if t['changed']]
@@ -1653,6 +1734,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
   # once for both driving and parked previews. Road workers keep the original.
   detect = detector.detect_wide if camera == 'wide' else detector
   dual = DualCamera(schema, detector)
+  wide_decode = WideDecode(status.counts)
   extra = ExtraDetections()
   radar = RadarFusion()
   notice_radar = RadarFusion()
@@ -1670,6 +1752,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
       try:
         events = None
         timing_checked = False
+        decoder = None
         road_stream = None
         start = time.monotonic()
         if input_path:
@@ -1775,6 +1858,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           status.counts['verified_model_gap'] += 1
         priority.check(events, link.get('session'), link=link)
         timing_checked = True
+        if input_path and camera == 'wide':
+          decoder = wide_decode.start(frame, data, received, time.monotonic())
         sample = ready(samples, received, data, start, events=events)
         try:
           next_allowed = inference_slot(next_allowed, start, sample, input_path, last_file)
@@ -1799,7 +1884,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
           budget.last_road = start
         elif defer:
           status.counts['road_spaced'] += 1
-        result = pipeline.infer(sample, detect)
+        result = pipeline.infer(sample, detect, decoder=decoder) if decoder else pipeline.infer(sample, detect)
         outbound = STATUS.parent / 'outbound.json' if input_path else None
         result = finish_frame(dual, job, sample, result, link.get('session'), outbound, model=driving,
                               radar=radar if input_path else None, events=events, decision_model=decision_model)
@@ -1838,7 +1923,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         # and out of both camera trackers, their alerts and all braking decisions.
         stream = road_stream, driving, sample.preview_size
         if input_path and camera == 'wide' and not defer:
-          extra.measure(data, result, dual, status, screen, road_stream, turning=sample.ego_change)
+          extra.measure(data, result, dual, status, screen, road_stream, turning=sample.ego_change,
+                        mailbox=(input_path, last_file))
         if (camera == 'wide' and 'center_detections' not in result and not sample.ego_change
             and valid_center(data.get('center_v1'), data.get('cameras', {}).get('wide'))):
           result['center_skipped'] = True
@@ -1894,7 +1980,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
             dual.compact = compact
             item = None
             try:
-              item = lane_free_display.prepare(events, data, received, start, next_allowed, timing_checked, mailbox=(input_path, last_file))
+              item = lane_free_display.prepare(events, data, received, start, next_allowed, timing_checked,
+                                               mailbox=(input_path, last_file), decoder=decoder)
             except (ValueError, KeyError, TypeError, ArithmeticError, OSError):
               pass
             slot = (item.frame, item.stamp) if item is not None else None
@@ -1905,7 +1992,8 @@ def observe(path, camera, input_path=None, startup_before_host=False):
               next_allowed = max(next_allowed, lane_free_display.until)
             screen = road_display.finish(work, received, None)
             if wide is not None and not budget.defer(pause):
-              extra.measure(data, wide, dual, status, screen, road_stream, turning=road_turning(events))
+              extra.measure(data, wide, dual, status, screen, road_stream, turning=road_turning(events),
+                            mailbox=(input_path, last_file))
             if wide is not None and time.monotonic() >= item.deadline:
               wide = None
           else:
@@ -1947,6 +2035,7 @@ def observe(path, camera, input_path=None, startup_before_host=False):
         time.sleep(0.25)
   finally:
     wake.close()
+    wide_decode.close()
     dual.close()
     detector.close()
 

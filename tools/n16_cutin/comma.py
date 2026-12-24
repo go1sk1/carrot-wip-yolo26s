@@ -56,6 +56,44 @@ def braking_plan(application, now):
   return 0
 
 
+def fit_reply(reply, binary):
+  """Retain real paired inputs, radar and missed timing ahead of screen data."""
+  def pack():
+    body = encode_snapshot(reply, binary, bounded=True)
+    return body if body is not None and len(body) <= MAX_SNAPSHOT else None
+
+  body = pack()
+  if body is not None:
+    return body
+  packet = reply['snapshot']
+  if packet and 'center_v1' in packet:
+    packet = reply['snapshot'] = packet.copy()
+    packet.pop('center_v1')
+    body = pack()
+  for field in ('detail_v1', 'road_frame', 'parallax_park_v1', 'timing_v1'):
+    if body is None and field in reply:
+      reply.pop(field)
+      body = pack()
+  if body is None and packet and 'front_radar_v1' in packet:
+    packet = reply['snapshot'] = packet.copy()
+    packet.pop('front_radar_v1')
+    body = pack()
+  if body is None and 'road_stream' in reply:
+    reply.pop('road_stream')
+    body = pack()
+  if body is None and packet and any(packet.get(k) is True for k in ('dual_camera', 'road_view', 'view_paused')):
+    wide = packet.get('cameras', {}).get('wide')
+    if wide:
+      reply['snapshot'] = dict(packet, cameras={'wide': wide}, pair_entry=False, road_omitted=True)
+      body = pack()
+      if body is None:
+        reply['snapshot'].pop('road_omitted')
+        body = pack()
+  if body is None:
+    raise ValueError('Camera packet exceeds budget')
+  return body
+
+
 def timing_record(packet):
   """Keep one real model output, without images, settings, radar or camera grants."""
   if not (packet and packet.get('n16_ready') is True and packet.get('preview_only') is False):
@@ -503,52 +541,15 @@ class Relay:
       permit = self.host_permit
       if permit and 0 <= now - permit[0] < 160_000_000 and parked == (permit[1] == 'offroad'):
         reply['parallax_park_v1'] = {'mode': permit[1], 'target': permit[2]}
-      body = encode_snapshot(reply, binary)
-      if len(body) > MAX_SNAPSHOT and packet and 'center_v1' in packet:
-        # The native crop is optional, including when a timing record is present.
-        packet = packet.copy()
-        packet.pop('center_v1')
-        reply['snapshot'] = packet
-        body = encode_snapshot(reply, binary)
-      if len(body) > MAX_SNAPSHOT and 'parallax_park_v1' in reply:
-        reply.pop('parallax_park_v1')
-        body = encode_snapshot(reply, binary)
-      if len(body) > MAX_SNAPSHOT and 'timing_v1' in reply:
-        reply.pop('timing_v1')
-        body = encode_snapshot(reply, binary)
-      if len(body) > MAX_SNAPSHOT and 'detail_v1' in reply:
-        reply.pop('detail_v1')
-        body = encode_snapshot(reply, binary)
-      if len(body) > MAX_SNAPSHOT and packet and 'front_radar_v1' in packet:
-        packet = packet.copy()
-        packet.pop('front_radar_v1')
-        reply['snapshot'] = packet
-        body = encode_snapshot(reply, binary)
-      if len(body) > MAX_SNAPSHOT and 'road_frame' in reply:
-        reply.pop('road_frame')
-        body = encode_snapshot(reply, binary)
-      if len(body) > MAX_SNAPSHOT and 'road_stream' in reply:
-        reply.pop('road_stream')
-        body = encode_snapshot(reply, binary)
-      if len(body) > MAX_SNAPSHOT and packet and (packet.get('dual_camera') is True or packet.get('road_view') is True
-                                                  or packet.get('view_paused') is True):
-        # Secondary video must never displace a valid primary in a large snapshot.
-        wide = packet.get('cameras', {}).get('wide')
-        if wide:
-          reply['snapshot'] = dict(packet, cameras={'wide': wide}, pair_entry=False, road_omitted=True)
-          body = encode_snapshot(reply, binary)
-          if len(body) > MAX_SNAPSHOT:
-            # Even the diagnostic marker yields to the original wide budget.
-            reply['snapshot'].pop('road_omitted')
-            body = encode_snapshot(reply, binary)
-      if len(body) > MAX_SNAPSHOT:
-        raise ValueError('Camera packet exceeds budget')
+      body = fit_reply(reply, binary)
       sent = reply['snapshot']
       if sent and 'front_radar_v1' in sent:
         self.receipt.issue_radar(sent.get('cameras', {}).get('wide'), sent['front_radar_v1'])
       if can_pair and sent and sent.get('pair_entry') is True:
         self.receipt.issue_pair(sent['cameras']['wide'], sent['cameras']['road'])
-      return body, mac(secret, body)
+    # The response is immutable. Do not block a new camera publication or
+    # the result connection while signing it.
+    return body, mac(secret, body)
 
 
 def application_value(sm):
@@ -672,6 +673,27 @@ def preview_phase(until, now, path=Path('/dev/shm/n16-cutin-preview-phase.json')
   except (OSError, ValueError, TypeError, KeyError):
     pass
   return 0
+
+
+def capture_events(sm, cache, log):
+  """Serialize once per publication, before reading the current camera slot."""
+  for name in SERVICES:
+    if name == 'deviceState' or not sm.seen[name]:
+      continue
+    identity = sm.logMonoTime[name], sm.valid[name]
+    if name in cache and cache[name][0] == identity:
+      continue
+    event = log.Event.new_message(logMonoTime=sm.logMonoTime[name], valid=sm.valid[name])
+    setattr(event, name, sm[name])
+    cache[name] = identity, event.to_bytes()
+
+
+def live_images(sm, cache, log, camera):
+  # The JPEG producer can replace its single slot while we serialize modelV2.
+  # Read it at the last possible moment, once, without waiting on a camera.
+  # Keep the original camera IDs, timestamps and strict pair from that read.
+  capture_events(sm, cache, log)
+  return camera.latest
 
 
 def screen_cameras(frames, dual, display, video):
@@ -874,7 +896,10 @@ def capture_loop(relay, stop):
         # between model completions. Keep the same model-paced publication.
         if ready and onroad and not sm.updated['modelV2']:
           continue
-        if preview_only:
+        live = ready and onroad
+        if live:
+          images = live_images(sm, cache, log, camera)
+        elif preview_only:
           if previews is None:
             previews = ParkedImages()
           images = previews.read(camera)
@@ -900,16 +925,8 @@ def capture_loop(relay, stop):
         if not fresh:
           continue
         last_frame = frame_tag
-        for name in SERVICES:
-          if sm.seen[name] and name != 'deviceState':
-            # 20 Hz camera publications frequently share slow services
-            # (notably calibration). Reuse only the very same cereal event.
-            identity = sm.logMonoTime[name], sm.valid[name]
-            if name in cache and cache[name][0] == identity:
-              continue
-            event = log.Event.new_message(logMonoTime=sm.logMonoTime[name], valid=sm.valid[name])
-            setattr(event, name, sm[name])
-            cache[name] = identity, event.to_bytes()
+        if not live:
+          capture_events(sm, cache, log)
         # Capture identity is retained. Views and detections have separate expiry.
         packet = {
           'version': 1,

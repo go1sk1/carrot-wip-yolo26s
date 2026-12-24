@@ -76,13 +76,13 @@ class Pipeline:
     self.pending = None
     self.previous = None
 
-  def infer(self, sample, detector, clock=time.monotonic):
+  def infer(self, sample, detector, clock=time.monotonic, *, decoder=None):
     start = clock()
     if not 0 <= sample.age(start) < MAX_INPUT:
       self.clear()
       raise Hold('camera_stale')
     try:
-      pixels = decode_jpeg(sample.jpeg, sample.preview_size)
+      pixels = (decoder or decode_jpeg)(sample.jpeg, sample.preview_size)
       if sample.age(clock()) >= MAX_INPUT:
         raise Hold('decode_late')
       boxes = filter_hood(detector(pixels), sample.camera, sample.shape, sample.lane)

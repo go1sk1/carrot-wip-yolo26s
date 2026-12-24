@@ -65,6 +65,29 @@ def partial_body_motion(samples, lane_width):
   return 'approach' if min(lateral, offset) >= 0. else None
 
 
+def straddling_car(samples, width):
+  """A passenger car first seen across the line. Never a longitudinal contact."""
+  if len(samples) < 5 or width is None or not 2.5 <= width <= 4.8:
+    return False
+  seq = samples[-5:]
+  a, _, mid, _, c = seq
+  if (not 180_000_000 <= c.stamp-a.stamp <= 350_000_000 or not 6 <= c.distance <= 40
+      or any(p.kind != 2 or p.clipped or p.side != c.side or p.clearance >= 0 for p in seq)
+      or not -.42 <= c.clearance/width <= -.12 or not .50 <= c.lateral/width <= .85):
+    return False
+  # A widening silhouette or a moving painted line alone cannot qualify.
+  # Require the centre and inner edge to move in the image, and the car
+  # to approach both the lane centre and the projected path in two steps.
+  for p, q in zip(seq, seq[1:], strict=False):
+    if (not 35_000_000 <= q.stamp-p.stamp <= 100_000_000 or q.clearance > p.clearance+.02
+        or q.offset > p.offset+.02 or q.distance > p.distance+.10 or q.height < .99*p.height
+        or q.center < p.center-.001 or q.edge < p.edge-.001):
+      return False
+  return all(p.lateral-q.lateral >= .08 and p.offset-q.offset >= .08 and p.clearance-q.clearance >= .08
+             and q.edge-p.edge >= .002 and q.center-p.center >= .002 and p.distance-q.distance >= .25
+             and q.height >= 1.012*p.height for p, q in ((a, mid), (mid, c)))
+
+
 def visual_entry(track_id, samples, lane_width):
   """Return a current entry measurement, never a latched brake request."""
   if len(samples) < 5 or not 0 <= track_id <= 0xffffffff:

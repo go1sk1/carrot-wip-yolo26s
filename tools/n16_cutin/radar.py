@@ -149,11 +149,16 @@ def steady_side(points, side):
 
 def entering_body(track, points, speed):
   """Corroborate a current camera approach for the warning, without issuing a range."""
-  if (track.get('partial_body') not in ('approach', 'entering') or track['state'] not in ('adjacent', 'approach')
-      or track.get('basis') != 'real' or track.get('entry') or track.get('clipped')
-      or track['kind'] not in ('truck', 'bus') or track['confidence'] < .45 or len(points) != 3):
+  large = (track['kind'] in ('truck', 'bus') and track.get('partial_body') in ('approach', 'entering')
+           and track['confidence'] >= .45)
+  car = (track['kind'] == 'car' and track.get('partial_car') is True and track['confidence'] >= .60
+         and not track.get('partial_body') and -.42 <= track.get('gap', 1.) <= -.12)
+  if (not (large or car) or track['state'] not in ('adjacent', 'approach') or track['side'] not in ('left', 'right')
+      or track.get('basis') != 'real' or track.get('entry') or track.get('clipped') or len(points) != 3):
     return False
   sign = 1 if track['side'] == 'left' else -1
+  if car and (any(-sign*p[3] < .30 for p in points) or sign*(points[0][1]-points[-1][1]) < .06):
+    return False
   # A single noisy lateral velocity must not turn a neighbouring truck into
   # an entry. Check measured position AND velocity over the same three scans.
   return (all(1.5 <= sign*y <= 3.6 and .15 <= -sign*vy <= 3.5 and 2. <= -v <= speed - 1.
@@ -249,7 +254,7 @@ class RadarFusion:
         or type(road.get('capture_ns')) is not int or abs(road['capture_ns'] - sample.source_ns) > 8_000_000
         or result.get('measurements') != [] or result.get('camera_measurements') or result.get('camera_contact')
         or sample.ego_change or sample.ego_path or sample.motion.override or not sample.motion.healthy
-        or not any(t.get('kind') in ('truck', 'bus') and t.get('gap', 1.) < 0 for t in result.get('tracks', ()))):
+        or not any(t.get('kind') in ('truck', 'bus', 'car') and t.get('gap', 1.) < 0 for t in result.get('tracks', ()))):
       self.clear()
       return result
     view = dict(result, measurements=[], road_ns=road['capture_ns'])
@@ -343,17 +348,17 @@ class RadarFusion:
           continue
         identity = tid, tr['side'], tr.get('basis'), tr.get('camera', 'wide')
         self.links[identity] = key, scans[-1]
-        prior = previous.get(identity)
+        prior = None if tr.get('motion_id_restored') else previous.get(identity)
         if not prior or prior[0] != key or not _continuous((prior[1], scans[-1]), key):
           row['decision'] = 'new_match'
           continue
         row['decision'] = 'matched'
         paired_ns = (result.get('road_view') or {}).get('capture_ns', sample.source_ns)
-        if (tr.get('partial_body') and not sample.ego_path and type(paired_ns) is int
+        if ((tr.get('partial_body') or tr.get('partial_car')) and not sample.ego_path and type(paired_ns) is int
             and stamp <= paired_ns and entering_body(tr, points, sample.motion.speed)):
           # Measured body intrusion is actionable as a notice. No outside
           # crossing was observed. It cannot populate the contact list.
-          stage = tr['partial_body']
+          stage = 'entering' if tr['kind'] == 'car' else tr['partial_body']
           notices[tid] = dict(tr, state=stage, changed=stage != tr['state'], entry_basis='camera_radar_body',
                               entered_at=sample.source_ns * 1e-9 if stage == 'entering' else None)
         if tr['state'] in ('entering', 'confirmed') and tid not in by_id:

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 import math
 
-from .camera_entry import Contact, append_contact, partial_body_motion, visual_entry
+from .camera_entry import Contact, append_contact, partial_body_motion, straddling_car, visual_entry
 
 CLASSES = {2: 'car', 3: 'motorcycle', 5: 'bus', 7: 'truck'}
 MAX_GAP = 0.27
@@ -330,11 +330,12 @@ class _Track:
   contacts: tuple = ()
   identity_at: float | None = None
   body_history: tuple = ()
+  car_hits: int = 0
   # Time and image bounds from real YOLO hits only. Lane history, contacts
   # and warning evidence have separate lifetimes and cannot read this trail.
   images: tuple = ()
 
-  def sample(self, box, measure, now):
+  def sample(self, box, measure, now, *, real_lane=False):
     center, half_width, distance, path, width_m = measure
     pos = self.side * center
     # Positive clearance = outside. Negative = near corner over the lane boundary.
@@ -423,8 +424,13 @@ class _Track:
         self.entered = now
     partial = (not self.outside and entry is None and box.cls in (5, 7) and box.score >= .45
                and width_m is not None and partial_body_motion(self.body_history, width_m))
+    self.car_hits = (min(5, self.car_hits+1) if real_lane and box.cls == 2 and box.score >= .50
+                     and not clipped and not box.bottom_clipped and gap < 0 else 0)
+    car = (self.car_hits == 5 and entry is None and not self.outside and box.score >= .60
+           and straddling_car(self.contacts, width_m))
     return {
       **({'partial_body': partial} if partial else {}),
+      **({'partial_car': True} if car else {}),
       'id': self.key,
       'entry': entry,
       'side': 'left' if self.side < 0 else 'right',
@@ -480,6 +486,32 @@ class _Identity:
   body: tuple
   images: tuple
   interrupted: bool = False
+
+
+def moving_identity(prior, box, frame, stamp, visible):
+  """Use a short measured trajectory only to identify a fresh, uniquely placed hit."""
+  old = prior.box
+  dt = stamp - prior.last
+  if (prior.virtual or len(prior.images) < 3 or not 2 <= frame - prior.frame <= 3 or not .075 <= dt <= .155
+      or box.cls != old.cls or box.cls not in (2, 5, 7) or box.score < .55 or old.overlap(box) < .35):
+    return False
+  (ta, a), (tb, b), (tc, c) = prior.images[-3:]
+  width, height = old.x2-old.x1, old.y2-old.y1
+  if (tc != prior.last or not .035 <= tb-ta <= .065 or not .035 <= tc-tb <= .065
+      or any(q.cls != box.cls or q.score < .50 or q.bottom_clipped or not .004 < q.x1 < q.x2 < .996
+             or not .86 <= (q.x2-q.x1)/width <= 1.16 or not .86 <= (q.y2-q.y1)/height <= 1.16
+             for q in (a, b, c, box))):
+    return False
+  u, v = (b.mid-a.mid)/(tb-ta), (c.mid-b.mid)/(tc-tb)
+  if u*v <= 0 or abs(u-v) > .30 * max(abs(u), abs(v)):
+    return False
+  dx = (c.mid-a.mid) * dt/(tc-ta)
+  dy = (c.y2-a.y2) * dt/(tc-ta)
+  if abs(dx) > .48*width or abs(dy) > .18*height:
+    return False
+  expected = replace(old, x1=old.x1+dx, x2=old.x2+dx, y1=old.y1+dy, y2=old.y2+dy)
+  return (expected.overlap(box) >= .80
+          and all(q is box or (expected.overlap(q) < .15 and box.overlap(q) < .15) for q in visible))
 
 
 class Tracker:
@@ -547,9 +579,15 @@ class Tracker:
       if i is None or i in blocked:
         continue
       box, m = probes[i]
-      if (not _same_vehicle(old, box) or box.bottom_clipped
+      if (box.bottom_clipped
           or abs(prior.side*m[0] - prior.pos) > .20 or abs(m[2] - prior.distance) > min(4., .22 * prior.distance)
           or not .004 < box.x1 < box.x2 < .996 or not .004 < old.x1 < old.x2 < .996):
+        continue
+      if not _same_vehicle(old, box):
+        if not expired and moving_identity(prior, box, frame, stamp, visible):
+          # A displacement fit cannot supply past positions, radar evidence,
+          # lane contacts or an alert. Start over using only the real box.
+          recovered[i] = (key, stamp, (), ()) if i not in recovered else None
         continue
       if (len(prior.images) == 1 and (frame - prior.frame > 2 or stamp - prior.last > .105
           or old.overlap(box) < .80 or box.score < .45 or max(old.score, box.score) < .55
@@ -616,6 +654,7 @@ class Tracker:
     for i, (box, m) in enumerate(probes):
       if i in ambiguous:
         continue
+      motion_restored = False
       tr = self.tracks.get(assigned.get(i))
       if tr is not None and tr.box.cls != box.cls and not _same_vehicle(tr.box, box):
         tr = None
@@ -623,6 +662,7 @@ class Tracker:
         if abs(m[0]) < 0.5 or abs(m[0]) > 2.25:
           continue
         key, established, body, images = recovered.get(i) or (self.next_key, None, (), ())
+        motion_restored = established is not None and not images
         if established is None:
           self.next_key += 1
         tr = _Track(key, -1 if m[0] < 0 else 1, box, stamp, identity_at=established, body_history=body, images=images)
@@ -631,7 +671,9 @@ class Tracker:
         # Physical identity is continuous. Crossing evidence is not comparable.
         tr = _Track(tr.key, tr.side, box, stamp, images=tr.images)
       current[tr.key] = tr
-      observation = tr.sample(box, m, stamp)
+      observation = tr.sample(box, m, stamp, real_lane=not lane.virtual_width)
+      if motion_restored:
+        observation['motion_id_restored'] = True
       observation['basis'] = 'virtual' if lane.virtual_width else 'real'
       observations.append(observation)
     # A lost target must be reacquired from outside. No coasted confirmations.

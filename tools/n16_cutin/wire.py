@@ -105,7 +105,7 @@ def _snapshot_fields(value, convert, native=None):
   return result
 
 
-def encode_snapshot(value, binary=False):
+def encode_snapshot(value, binary=False, *, bounded=False):
   """Replace blobs with their byte counts in metadata traversal order."""
   if binary:
     parts = []
@@ -134,6 +134,10 @@ def encode_snapshot(value, binary=False):
     # even when binary packing would allow an oversized JSON packet to fit.
     if len(header) + adjustment <= MAX_SNAPSHOT:
       return b''.join([BINARY_V1, _LENGTH.pack(len(header)), header, *parts])
+    if bounded:
+      # The relay must trim this packet anyway. Don't expand every camera
+      # and model into base64 under the publication lock just to discard it.
+      return None
 
   def legacy(field):
     return base64.b64encode(field).decode('ascii') if isinstance(field, bytes) else field
