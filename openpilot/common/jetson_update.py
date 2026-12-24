@@ -9,6 +9,7 @@ import re
 import time
 
 from openpilot.common.async_process import prepare_repo, run_locked_thread, run_process
+from openpilot.common.git_build_outputs import STATUS_ARGS, has_local_changes
 from openpilot.common.repo_update import repo_lock
 
 
@@ -65,6 +66,10 @@ class PullJob:
       raise ValueError(output[-500:] or 'Git 명령 실패')
     return output
 
+  async def modified(self):
+    status = await self.git(*STATUS_ARGS)
+    return bool(status) and await run_locked_thread(has_local_changes, self.repo, status)
+
   async def stopped(self):
     start = time.monotonic()
     while True:
@@ -82,7 +87,7 @@ class PullJob:
           result.get('boot_id') != boot_id()
           or await self.git('rev-parse', 'HEAD') != result.get('target')
           or await self.git('symbolic-ref', '--short', 'HEAD') != result.get('branch')
-          or await self.git('status', '--porcelain', '--untracked-files=no')
+          or await self.modified()
         ):
           raise ValueError('콤마의 부팅 또는 소스가 변경되어 Git Pull을 다시 확인합니다.')
         result['verified'] = True
@@ -113,7 +118,8 @@ class PullJob:
         await self.stopped()
         await prepare_repo(self.repo)
         branch = await self.git('symbolic-ref', '--short', 'HEAD')
-        if await self.git('status', '--porcelain', '--untracked-files=no'):
+        before = await self.git('rev-parse', 'HEAD')
+        if await self.modified():
           raise ValueError('콤마에 수정된 소스가 있어 자동 Git Pull을 중단했습니다.')
         self.save(phase='fetching', branch=branch)
         rc, output, target = await run_locked_thread(self.prepare, self.repo)
@@ -123,10 +129,12 @@ class PullJob:
         await self.stopped()
         if await self.git('symbolic-ref', '--short', 'HEAD') != branch:
           raise ValueError('콤마 브랜치가 변경됐습니다.')
+        if await self.git('rev-parse', 'HEAD') != before or await self.modified():
+          raise ValueError('업데이트 확인 중 콤마의 소스가 변경되어 Git Pull을 중단했습니다.')
         self.save(phase='applying', target=target)
         await self.gate()
-        await self.git('merge', '--ff-only', target)
-        if await self.git('rev-parse', 'HEAD') != target or await self.git('status', '--porcelain', '--untracked-files=no'):
+        await self.git('merge', '--ff-only', '--no-autostash', target)
+        if await self.git('rev-parse', 'HEAD') != target or await self.modified():
           raise ValueError('Git Pull 후 원격 커밋과 일치하지 않습니다.')
         await self.gate()
         self.save(state='complete', phase='verified', head=target, error=None)

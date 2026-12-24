@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 
+from openpilot.common.git_build_outputs import STATUS_ARGS, has_local_changes
 from openpilot.common.repo_update import child_lock_kwargs, recover_stale_index_lock, repo_lock
 from openpilot.common.reboot import reboot_device
 from openpilot.common.rebuild_request import request_full_rebuild
@@ -65,16 +66,19 @@ def pull_current_branch(repo: Path) -> tuple[str, bool]:
 
   # Caller owns repo_lock for the complete update and reboot request.
   recover_stale_index_lock(str(repo))
-  if not git('symbolic-ref', '--quiet', '--short', 'HEAD'):
+  branch = git('symbolic-ref', '--quiet', '--short', 'HEAD')
+  if not branch:
     raise RuntimeError('Select a branch before updating.')
-  if git('status', '--porcelain', '--untracked-files=no'):
+  if has_local_changes(repo, git(*STATUS_ARGS)):
     raise RuntimeError('Local changes found. Resolve them in the recovery terminal; no files were reset.')
   before = git('rev-parse', 'HEAD')
   rc, detail, target = prepare_git_pull(str(repo))
   if rc or not target:
     raise RuntimeError(detail or 'Unable to fetch the current branch.')
-  git('merge', '--ff-only', target)
-  if git('rev-parse', 'HEAD') != target:
+  if git('symbolic-ref', '--quiet', '--short', 'HEAD') != branch or git('rev-parse', 'HEAD') != before or has_local_changes(repo, git(*STATUS_ARGS)):
+    raise RuntimeError('Checkout changed during the fetch. No files were reset.')
+  git('merge', '--ff-only', '--no-autostash', target)
+  if git('rev-parse', 'HEAD') != target or has_local_changes(repo, git(*STATUS_ARGS)):
     raise RuntimeError('Local commits differ from the update. Resolve them in the recovery terminal.')
   return target, target != before
 
