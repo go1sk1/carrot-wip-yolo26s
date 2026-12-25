@@ -105,7 +105,8 @@ def status():
             'channels': CHANNELS, 'job': read(ROOT / 'job.json', {}),
             'check_error': checked.get('error'), 'save_ready': save_ready,
             'save_reason': None if save_ready else ('콤마 연결·시동 꺼짐 확인 필요' if not fresh or not link.get('connected') or not link.get('parked') else 'PC 상태 저장 도우미 연결 필요'),
-            'save_job': read(ROOT / 'save-job.json', {}), 'checkpoint': update.status().get('checkpoint')}
+            'save_job': read(ROOT / 'save-job.json', {}), 'checkpoint': update.status().get('checkpoint'),
+            'restore_ready': update.status().get('restore_ready') is True}
 
 
 def check():
@@ -239,6 +240,13 @@ def prepare_runtime(directory, release):
 
 
 def boot_units():
+    if ROOT.is_symlink():
+        raise ValueError('잘못된 프로젝트 저장 경로')
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.geteuid() == 0:
+        import pwd
+        account = pwd.getpwnam('jetlink')
+        os.chown(ROOT, account.pw_uid, account.pw_gid)
     if selected() != 'yolop':
         return None
     unit = '''[Unit]
@@ -389,6 +397,15 @@ def restore_project(pin, guard):
 def attach(app, same_origin):
     from aiohttp import ClientSession, web
 
+    async def frame_headers(request, response):
+        if request.path.startswith('/yolop/'):
+            # The installed viewer otherwise denies all framing, including
+            # this same-origin embedded project surface.
+            response.headers['X-Frame-Options'] = 'SAMEORIGIN'
+            response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self'"
+
+    app.on_response_prepare.append(frame_headers)
+
     async def management(request):
         if request.method == 'GET':
             return web.json_response(status(), headers={'Cache-Control': 'no-store'})
@@ -447,7 +464,7 @@ def markup(html):
 <button id="restoreSavedState" type="button">저장한상태 복구</button></div>
 <p id="projectMessage" role="status"></p></section>'''
     html = html.replace('<section id="updates"', panel + '<section id="updates"', 1)
-    html = html.replace('</head>', '<style>#checkUpdate,#rollbackUpdate{display:none!important}.yolopSelected #screen,.yolopSelected #appliedPanel,.yolopSelected #trackPanel,.yolopSelected #strengthPanel{display:none!important}#yolopLive{width:100%;height:85vh;border:0;grid-column:1/-1}</style><script defer src="/n16-cutin/project_controls.js"></script></head>', 1)
+    html = html.replace('</head>', '<style>#checkUpdate,#rollbackUpdate{display:none!important}.yolopSelected #screen,.yolopSelected #appliedPanel,.yolopSelected #trackPanel,.yolopSelected #strengthPanel,.yolopSelected #updates{display:none!important}#yolopLive{width:100%;height:85vh;border:0;grid-column:1/-1}</style><script defer src="/n16-cutin/project_controls.js"></script></head>', 1)
     return html
 
 
