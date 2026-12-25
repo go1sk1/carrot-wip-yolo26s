@@ -8,6 +8,9 @@ from pathlib import Path
 
 # Active Jetlink contract, independent of the viewer's pending selection.
 N16_NAV = "01effc679eb46d6036ce0302673a87fe2dcfcc95a679daeeb929679e53c3647a"
+N16_PHASE_LIMIT_NS = 5_000_000
+DRIVE_SILENCE_NS = 80_000_000
+DRIVE_BUSY_S = .045
 
 
 @dataclass(frozen=True)
@@ -68,4 +71,3 @@ class Config:
 
     def to_dict(self):
         return asdict(self)
-

@@ -7,7 +7,11 @@ from typing import Any
 
 
 def finite(*values):
-    return all(isinstance(x, Real) and not isinstance(x, bool) and math.isfinite(x) for x in values)
+    # Hundreds of points per model are plain Cap'n Proto floats. Keep
+    # the same checks for other Real implementations, including NumPy.
+    return all((type(x) is float or type(x) is int or
+                (isinstance(x, Real) and not isinstance(x, bool))) and math.isfinite(x)
+               for x in values)
 
 
 @dataclass(frozen=True)
@@ -63,6 +67,8 @@ class Model:
     native_lead: tuple[float, ...] = ()
     # An explicit device/bus/data error must not look like a temporarily missed object.
     radar_fault: bool = False
+    # A tiny negative filtered speed may be used only for static geometry.
+    standstill_reference: bool = False
 
     def __post_init__(self):
         for name in ("model_frame_id", "road_frame_id", "wide_frame_id", "timestamp_ns"):
@@ -76,6 +82,12 @@ class Model:
             raise ValueError("non-finite model")
         if self.speed_mps < 0:
             raise ValueError("invalid path/speed")
+        if type(self.standstill_reference) is not bool:
+            raise ValueError("invalid standstill flag")
+        if self.standstill_reference and (self.speed_mps != 0. or self.gear != "drive" or not self.can_valid or
+                                          self.active or self.long_active or self.lateral_active or
+                                          abs(self.yaw_rate) > .02 or abs(self.a_ego) > .2):
+            raise ValueError("invalid standstill reference")
         if self.turn not in ("left", "right", "none") or not 0 <= self.route_confidence <= 1:
             raise ValueError("invalid turn")
         if self.mount and (len(self.mount) != 7 or not finite(*self.mount)
@@ -154,4 +166,3 @@ class CutIn:
     confidence: float
     observed_entry: bool
     evidence: dict | None = None
-

@@ -145,6 +145,19 @@ test('both cameras fit, application needs feedback and stale results clear on li
   }
   mock.status.application = {longitudinal_applied:true,lateral_applied:true};
   await frame.getByText('감속 · 경로 보정 계획 반영').waitFor();
+  mock.status.hold = 'drive_priority';
+  mock.status.source.priority = {ready:false,reason:'pose_unhealthy',streak:3,required:10,held:11,
+                                epoch:2,last_pause:'pose_unhealthy'};
+  mock.status.gpu_skipped = 7;
+  await frame.getByText('주행모델 우선 · 보조 연산 대기',{exact:true}).waitFor();
+  await frame.locator('#road').waitFor({state:'hidden'});
+  assert.equal(await frame.locator('#application').getAttribute('data-applied'),'false');
+  await page.waitForFunction(() => document.querySelector('#yolopStats').textContent.includes('복귀 확인 3/10'));
+  assert.match(await page.locator('#yolopStats').textContent(),/콤마 보류 11건 · 젯슨 연산 생략 7건/);
+  assert.match(await page.locator('#yolopStats').textContent(),/보조 중단 2회 · 최근 사유 위치 추정 입력 이상/);
+  mock.status.source.priority.ready = true;
+  mock.status.hold = 'gpu_budget';
+  await frame.getByText('주행모델 우선 · 이번 영상 건너뜀',{exact:true}).waitFor();
   mock.status.hold = 'source_expired';
   await frame.locator('#road').waitFor({state:'hidden'});
   assert.doesNotMatch(await page.locator('#yolopStats').textContent(),/최근 일치|실측 7회|결과 수락까지/);

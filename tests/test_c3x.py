@@ -44,7 +44,7 @@ def signals():
     sm.put("carState", leftBlinker=False, rightBlinker=False, vEgo=6., aEgo=0., canValid=True, canTimeout=False,
            gasPressed=False, brakePressed=False, steeringPressed=False, gearShifter="drive")
     sm.put("carControl", longActive=True, latActive=True)
-    sm.put("selfdriveState", enabled=True, active=True, alertStatus="normal")
+    sm.put("selfdriveState", enabled=True, active=True, alertStatus="normal", state="enabled", alertSound="none")
     sm.put("controlsState", forceDecel=False)
     sm.put("cameraOdometry")
     sm.put("roadCameraState", sensor="ox03c10")
@@ -225,6 +225,56 @@ class AdapterTests(unittest.TestCase):
         self.assertTrue(hook.longitudinal(self.planner,self.sm))
         self.assertEqual(self.planner.output_a_target, .3)
         self.assertFalse(json.loads(hook.receipt.read_bytes())["longitudinal_applied"])
+
+    def test_native_pause_overrides_an_existing_exact_file(self):
+        self.install()
+        hook = self.hooks["longitudinal"]
+        for name, bad in (("state", "softDisabling"), ("alertSound", "warningImmediate"),
+                          ("alertSound", "warningSoft"), ("alertStatus", "critical")):
+            state = self.sm["selfdriveState"]
+            prev = getattr(state, name)
+            setattr(state, name, bad)
+            self.assertTrue(hook.longitudinal(self.planner, self.sm))
+            self.assertEqual(self.planner.output_a_target, .3)
+            setattr(state, name, prev)
+        self.sm["modelV2"].modelExecutionTime = .045
+        self.assertTrue(hook.longitudinal(self.planner, self.sm))
+        self.assertEqual(self.planner.output_a_target, .3)
+        self.sm["modelV2"].modelExecutionTime = .037
+        self.clock = self.sm.logMonoTime["modelV2"] + 80_000_000
+        self.assertTrue(hook.longitudinal(self.planner, self.sm))
+        self.assertEqual(self.planner.output_a_target, .3)
+        self.assertTrue(hook.consumer.path.is_file())
+        with self.assertRaisesRegex(ValueError, "native driving model unavailable"):
+            self.hooks["lateral"]._current(self.sm)
+
+    def test_withdrawal_or_timeout_during_plan_preserves_native_acceleration(self):
+        from unittest.mock import patch
+        hook = self.hooks["longitudinal"]
+        original = hook.consumer.apply
+        for event in ("withdraw", "timeout", "replace"):
+            self.install()
+            proposed = []
+
+            def interrupt(*args):
+                result = original(*args)
+                proposed.append(result[2]["longitudinal_applied"])
+                if event == "withdraw":
+                    hook.consumer.path.unlink()
+                elif event == "replace":
+                    self.install(adjacent_verified=False)
+                else:
+                    self.clock = self.sm.logMonoTime["modelV2"] + 80_000_000
+                return result
+
+            with patch.object(hook.consumer, "apply", side_effect=interrupt) as apply:
+                self.assertTrue(hook.longitudinal(self.planner, self.sm))
+                apply.assert_called_once()
+            self.assertEqual(proposed, [True])
+            self.assertEqual(self.planner.output_a_target, .3)
+            self.assertEqual(self.planner.a_desired, .3)
+            self.assertFalse(hook.receipt.exists())
+            self.clock = 1_010_000_000
 
     def test_left_positive_correction_converts_back_to_right_positive_mpc(self):
         self.sm["carState"].leftBlinker = True

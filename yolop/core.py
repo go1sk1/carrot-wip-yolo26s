@@ -62,8 +62,9 @@ class Pipeline:
                           all(calibrations[k].validated for k in ("road", "wide")))
             conflicts = self.alignment.conflicts if self.alignment else ()
             detections = fuse_detections(road["detections"], wide["detections"])
-            if any(old is not new for old, new in zip(previous, calibrations.values())):
-                # Do not interpret a change in calibration as vehicle motion.
+            if m.standstill_reference or any(old is not new for old, new in zip(previous, calibrations.values())):
+                # Neither static calibration samples nor a coordinate change
+                # can start or extend a vehicle motion track.
                 self.tracker.clear()
                 self.cutin.clear()
                 self.control_cutin.clear()
@@ -71,7 +72,7 @@ class Pipeline:
                 detections = []
             hold = control_hold(m, c, calibrated)
             tracks = self.tracker.update(detections, m.timestamp_ns, m.speed_mps, m.yaw_rate)
-            if not calibrated or m.lane_change or not m.path_usable:
+            if m.standstill_reference or not calibrated or m.lane_change or not m.path_usable:
                 self.cutin.clear()
                 events = []
             else:

@@ -187,7 +187,9 @@ function mountViewer(frame) {
 mountViewer(window.frameElement);
 
 const reasons = {
+  drive_priority:'주행모델 우선 · 보조 연산 대기', gpu_budget:'주행모델 우선 · 이번 영상 건너뜀',
   waiting_model:'주행모델 입력 대기', waiting_exact_frames:'두 카메라 동기화 대기',
+  standstill_reference:'정차 확인 · 거리 보정만 진행',
   settings_changed:'새 설정으로 영상 동기화 중', source_expired:'새 프레임 대기',
   frame_mismatch:'카메라 프레임 불일치', camera_skew:'두 카메라 촬영 시각 불일치',
   model_skew:'주행모델과 촬영 시각 불일치', session_mismatch:'세션 불일치',
@@ -231,7 +233,7 @@ function render(s) {
   text(ui.yolopConnection, connection);
   ui.yolopConnection.dataset.live = String(live);
   const hold = live && s.hold !== 'comma_disconnected' ? s.hold : null;
-  const result = live && hold !== 'source_expired' && s.hold !== 'comma_disconnected' ? s.result : null;
+  const result = live && !['source_expired','drive_priority','gpu_budget','comma_disconnected'].includes(s.hold) ? s.result : null;
   const reason = reasons[hold] || (hold ? '입력 확인 필요' : '두 카메라 입력 대기');
   const events = result?.cutins || [];
   const radarTracks = events.filter(e => e.evidence?.source === 'radar').length;
@@ -293,6 +295,23 @@ function render(s) {
   }
   if (source && Number.isFinite(source.pairs)) {
     stats.push('동기화 ' + source.pairs + '건 · 수락 ' + source.accepted + '건 · 거절 ' + source.rejected + '건');
+    const gate = source.priority;
+    if (gate) {
+      const cause = {pose_unhealthy:'위치 추정 입력 이상',livePose_unhealthy:'위치 추정 수신 불안정',
+        cameraOdometry_unhealthy:'카메라 이동 추정 수신 불안정',model_busy:'주행모델 시간 초과',
+        model_gap:'주행 프레임 누락',model_stale:'주행모델 응답 지연',takeover:'운전자 인수 경고',
+        waiting_model:'정상 입력 대기',modelV2_unhealthy:'주행모델 수신 불안정',
+        selfdriveState_unhealthy:'주행보조 상태 수신 불안정',onroadEvents_unhealthy:'경고 정보 수신 불안정',
+        native_fault:'콤마 오류 감지',model_invalid:'주행모델 정보 확인 중',
+        roadCameraState_unhealthy:'일반 카메라 수신 불안정',wideRoadCameraState_unhealthy:'광각 카메라 수신 불안정'};
+      const state = gate.ready ? '보조 연산 허용' :
+        (cause[gate.reason] || '입력 확인 중') + ' · 복귀 확인 ' + gate.streak + '/' + gate.required;
+      stats.push('주행모델 우선 · ' + state);
+      stats.push('콤마 보류 ' + gate.held + '건 · 젯슨 연산 생략 ' + (s.gpu_skipped || 0) + '건');
+      if (gate.epoch && gate.last_pause) {
+        stats.push('보조 중단 ' + gate.epoch + '회 · 최근 사유 ' + (cause[gate.last_pause] || '입력 이상'));
+      }
+    }
     const timing = source.model_timing;
     if (timing?.samples) {
       stats.push(timing.model + ' 연산 · 중앙값 ' + ms(timing.median_ms) + ' · P95 ' + ms(timing.p95_ms));

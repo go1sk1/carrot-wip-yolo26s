@@ -9,12 +9,12 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from tests.helpers import pair
+from tests.helpers import model, pair
 from tests.test_perception import calibration
 from yolop.config import Config
 from yolop.relay import Relay, make_server
 from yolop.tensorrt_backend import TensorRTBackend
-from yolop.transport import Client, N16_NAV, N16_SLOT_NS, Worker, preview_start
+from yolop.transport import Client, GPU_WINDOW_NS, N16_NAV, Worker, gpu_deadline, local_origin
 from yolop.vision import Perception
 
 
@@ -72,21 +72,79 @@ class SharedGPU(unittest.TestCase):
         self.assertFalse(self.cv.cache)
         self.assertEqual(order[-2:],["wide launch","wide read"])
 
-    def test_delay_uses_elapsed_time_not_clock_offset(self):
-        road = self.p.road
-        local = 123_456_789_000_000
-        def timing(age=8, transfer=4, gap=50, previous=42, identity=N16_NAV):
-            prior = (identity,road.capture_ns-gap*1_000_000,previous*1_000_000)
-            return preview_start(road,road.capture_ns+age*1_000_000,local,local+transfer*1_000_000,prior)
-        for age in (0,6,12,15):
-            self.assertEqual(timing(age),local+N16_SLOT_NS-age*1_000_000)
-        self.assertEqual(timing(transfer=19),local+40_000_000)
-        self.assertEqual(timing(identity="a"*64),local)
-        self.assertIsNone(preview_start(road,road.capture_ns,local,local,None))
-        self.assertEqual(timing(previous=47),local+37_500_000)
-        self.assertEqual(timing(previous=51),local+39_000_000)
-        for params in (dict(age=16), dict(age=-1),dict(gap=100),dict(gap=35),dict(previous=53)):
-            self.assertIsNone(timing(**params))
+    def queue(self, p, local=None):
+        self.worker.incoming.put((p,p.road.capture_ns,local or time.monotonic_ns(),1,self.cfg,0,True,None))
+
+    def test_deadline_uses_elapsed_time_not_clock_offset(self):
+        p = pair(model(model_id=N16_NAV))
+        local, stamp = 123_456_789_000_000, p.road.capture_ns
+        priority = dict(ready=True, frame_id=p.model.model_frame_id, timestamp_ns=stamp, extra_ns=0)
+        for age in (0,8,15,44):
+            origin = local_origin(p.road,stamp+age*1_000_000,local+age*1_000_000)
+            self.assertEqual(origin,local)
+            self.assertEqual(gpu_deadline(p,stamp+41_000_000,local+40_000_000,origin,priority),local+GPU_WINDOW_NS)
+        self.assertIsNone(local_origin(p.road,stamp-1,local))
+        self.assertIsNone(local_origin(p.road,stamp+75_000_001,local))
+        for changed in (dict(ready=False),dict(timestamp_ns=stamp+1),dict(frame_id=99),dict(extra_ns=5_000_001),dict(extra_ns=-1)):
+            self.assertEqual(gpu_deadline(p,stamp,local,local,{**priority,**changed}),0)
+
+    def test_late_or_partial_pair_has_no_fallback_gpu_call(self):
+        w = self.worker
+        w.ready.set()
+        origin = time.monotonic_ns()-70_000_000
+        self.queue(self.p,origin)
+        for wide in (False,True):
+            self.assertFalse(w._preview_current(self.frames,self.cfg,0,origin,wide=wide))
+        self.cv.prefetch(self.frames,lambda:True,before_wide=lambda:False)
+        self.assertEqual(self.backend.calls,1)
+        self.assertFalse(self.cv.prepared(self.p))
+        self.cv.require_prepared = True
+        with self.assertRaisesRegex(ValueError,"drive_priority"):
+            self.cv.infer(self.p.road,self.p.model)
+        self.assertEqual(self.backend.calls,1)
+
+    def test_complete_pair_with_distinct_ids_needs_budget_and_cannot_launch_twice(self):
+        p, w = self.p, self.worker
+        self.assertNotEqual(p.road.frame_id, p.wide.frame_id)
+        origin = time.monotonic_ns()
+        entry = self.frames, self.cfg, 0, origin
+        w.preview.put(entry)
+        self.queue(p, origin)
+        item = w.incoming.take(0)
+        pending = w._retire_preview(p, 0)
+        self.assertIs(pending, entry)
+        w._prepare(pending, item)
+        self.assertEqual(self.backend.calls, 2)
+        self.assertTrue(self.cv.prepared(p))
+        self.assertIsNone(w._retire_preview(p, 0))
+        expired = origin - 100_000_000
+        self.queue(p, expired)
+        w._prepare((self.frames, self.cfg, 0, expired), w.incoming.take(0))
+        self.queue(pair())
+        w._prepare(entry, item)
+        self.assertEqual(self.backend.calls, 2)
+
+    def test_generation_change_between_camera_launches_drops_both_outputs(self):
+        w = self.worker
+        self.queue(self.p)
+        item = w.incoming.take(0)
+        call = self.backend.infer_borrowed
+        def pause(tensor):
+            w.reset_generation += 1
+            return call(tensor)
+        self.backend.infer_borrowed = pause
+        w._prepare((self.frames,self.cfg,0,time.monotonic_ns()), item)
+        self.assertEqual(self.backend.calls, 1)
+        self.assertFalse(self.cv.prepared(self.p))
+
+    def test_tensor_rt_aborts_before_wide_when_time_runs_out(self):
+        backend = SimpleNamespace(infer_borrowed=Mock(return_value={}),_launch=Mock(),_read=Mock())
+        decode = Mock()
+        self.assertIsNone(TensorRTBackend.infer_pair(backend,1,2,decode,before_wide=lambda:False))
+        backend.infer_borrowed.assert_called_once_with(1)
+        backend._launch.assert_not_called()
+        backend._read.assert_not_called()
+        decode.assert_not_called()
 
     def test_processing_one_pair_cannot_erase_the_next_preview_or_its_wakeup(self):
         w = self.worker
@@ -106,10 +164,29 @@ class SharedGPU(unittest.TestCase):
         w.ready.wait = Mock()
         self.assertFalse(w._preview_current(self.frames,self.cfg,0,None))
         w.ready.wait.assert_called_once_with(.060)
-        w.incoming.put((pair(),))
+        self.queue(pair())
         self.assertFalse(w._preview_current(self.frames,self.cfg,0,None))
-        w.incoming.put((self.p,))
-        self.assertTrue(w._preview_current(self.frames,self.cfg,0,None))
+        self.queue(self.p)
+        self.assertFalse(w._preview_current(self.frames,self.cfg,0,None))
+        self.assertTrue(w._preview_current(self.frames,self.cfg,0,time.monotonic_ns()))
+
+    def test_notice_is_bound_to_exact_frames_session_generation_and_deadline(self):
+        w = self.worker
+        w.ready.set()
+        def current(frames,wide=False):
+            return w._preview_current(frames,self.cfg,0,time.monotonic_ns(),wide=wide)
+        future = time.monotonic_ns() + 40_000_000
+        w.launch = (self.frames, 0, future)
+        self.assertTrue(current(self.frames))
+        self.assertFalse(current(self.frames,True))
+        self.assertFalse(current(dict(self.frames)))
+        w.launch = (self.frames, 1, future)
+        self.assertFalse(current(self.frames))
+        w.launch = (self.frames, 0, time.monotonic_ns() + 2_000_000)
+        self.assertFalse(current(self.frames,True))
+        w.launch = (self.frames, 0, future)
+        self.queue(pair())
+        self.assertFalse(current(self.frames,True))
 
     def test_expired_idle_connection_is_replaced_without_replaying_a_result(self):
         import threading
@@ -155,14 +232,14 @@ class SharedGPU(unittest.TestCase):
         w = self.worker
         w.ready.wait = Mock()
         def current():
-            return w._preview_current(self.frames,self.cfg,0,time.monotonic_ns()+20_000_000)
+            return w._preview_current(self.frames,self.cfg,0,time.monotonic_ns())
 
-        self.assertTrue(current())
+        self.assertFalse(current())
         self.assertTrue(w.ready.wait.called)
-        w.incoming.put((self.p,))
+        self.queue(self.p)
         w.ready.set()
         self.assertTrue(current())
-        w.incoming.put((pair(),))
+        self.queue(pair())
         self.cv.prefetch(self.frames,current)
         self.assertEqual(self.backend.calls,0)
         w.incoming.clear()
@@ -173,9 +250,9 @@ class SharedGPU(unittest.TestCase):
 
     def test_model_already_available_does_not_wait_for_scheduling_slot(self):
         self.worker.ready.set()
-        self.worker.incoming.put((self.p,))
+        self.queue(self.p)
         self.worker.ready.wait = Mock(wraps=self.worker.ready.wait)
-        self.assertTrue(self.worker._preview_current(self.frames,self.cfg,0,0))
+        self.assertTrue(self.worker._preview_current(self.frames,self.cfg,0,time.monotonic_ns()))
         self.worker.ready.wait.assert_not_called()
 
     def test_native_timings_keep_overruns_but_not_duplicates_other_models_or_stale_data(self):

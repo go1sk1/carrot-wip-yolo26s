@@ -1,0 +1,334 @@
+"""A native driving or localization problem must shed auxiliary work."""
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as NS
+import unittest
+
+from tests.helpers import model, pair
+from yolop.comma_source import CommaSource
+from yolop.config import Config, N16_NAV
+from yolop.relay import Relay, write_reply
+
+
+class NativePriority(unittest.TestCase):
+    def setUp(self):
+        root = TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.now = 1_000_000_000
+        self.frame = 0
+        self.r = Relay(Config(), Path(root.name)/"result.json", clock_ns=lambda: self.now)
+        self.r.enable_drive_priority()
+
+    def observe(self, issue=None, cost=.038, gap=1, age_ms=41, lag_ms=None, **changes):
+        self.frame += gap
+        self.now += gap * 50_000_000
+        md = NS(frameId=self.frame, frameAge=0, frameDropPerc=0., timestampEof=self.now-age_ms*1_000_000,
+                modelExecutionTime=cost, meta=NS(cutinModelSha256=N16_NAV))
+        vars(md).update(changes)
+        produced = 0 if lag_ms is None else self.now - lag_ms * 1_000_000
+        return self.r.observe_drive(md, self.now, issue, produced)
+
+    def ready(self, count=5):
+        for _ in range(count-1):
+            self.assertFalse(self.observe())
+            self.assertFalse(self.r.allow_camera())
+        self.assertTrue(self.observe())
+        self.assertTrue(self.r.allow_camera())
+
+    def test_pose_loss_withdraws_old_work_and_waits_for_consecutive_recovery(self):
+        self.assertFalse(self.r.allow_camera())
+        self.ready()
+        p = pair(model(model_id=N16_NAV,model_frame_id=self.frame,road_frame_id=self.frame,
+                       wide_frame_id=self.frame,timestamp_ns=self.now-41_000_000))
+        self.r.frame_seen(replace(p.road,image=b"one"))
+        self.r.frame_seen(replace(p.wide,image=b"two"))
+        self.assertTrue(self.r.early)
+        self.r.publish(p)
+        self.assertTrue(self.r.latest)
+        self.r.path.write_bytes(b"old")
+        self.assertFalse(self.observe("pose_unhealthy"))
+        self.assertFalse(self.r.path.exists())
+        self.assertFalse(self.r.latest or self.r.early or self.r.cameras or self.r.issued)
+        self.r.frame_seen(replace(p.road,image=b"later"))
+        self.r.publish(p)
+        self.assertFalse(self.r.latest or self.r.cameras)
+        reply = self.r.exchange(dict(request_id="1"*32,prefetch=True))
+        self.assertIsNone(reply["pair"])
+        self.assertNotIn("early",reply)
+        self.assertEqual(reply["source"]["priority"]["reason"],"pose_unhealthy")
+        self.assertEqual(reply["source"]["priority"]["epoch"],1)
+        for _ in range(4):
+            self.assertFalse(self.observe())
+        self.assertFalse(self.observe(cost=.043))
+        self.ready(10)
+
+    def test_overload_drops_and_missing_frames_pause_camera_work(self):
+        self.ready()
+        for kwargs in (dict(cost=.045),dict(cost=.051),dict(cost=float('nan')),dict(gap=2),
+                       dict(frameAge=1),dict(frameDropPerc=1.),dict(issue="takeover"),
+                       dict(issue="cameraOdometry_unhealthy"),dict(issue="selfdriveState_unhealthy")):
+            self.assertFalse(self.observe(**kwargs))
+            self.assertFalse(self.r.allow_camera())
+            self.ready(10)
+        self.now += 80_000_000
+        self.assertFalse(self.r.allow_camera())
+        state = self.r.exchange(dict(request_id="2"*32))["source"]["priority"]
+        self.assertFalse(state["ready"])
+        self.assertEqual(state["reason"],"model_stale")
+
+    def test_short_notice_needs_published_pair_and_cannot_issue_feedback(self):
+        from yolop.transport import GPU_WINDOW_NS, notice_deadline
+        self.ready()
+        m = model(model_id=N16_NAV, model_frame_id=self.frame, road_frame_id=self.frame,
+                  wide_frame_id=self.frame, timestamp_ns=self.now-41_000_000)
+        p = pair(m)
+        p = replace(p, road=replace(p.road, image=b"one"), wide=replace(p.wide, image=b"two"))
+        for f in (p.road,p.wide):
+            self.r.frame_seen(f)
+        early = self.r.exchange(dict(request_id="1"*32, prefetch=True))["early"]
+        self.assertFalse(self.r.latest)
+        self.r.publish(p)
+        token = early["token"]
+        req = dict(early_token=token, prefetch=True, wait=True, launch_notice=True,
+                   relay_id=self.r.relay_id, after_sequence=0)
+        first = self.r.exchange(dict(req,request_id="2"*32))
+        self.assertEqual(first["launch_notice"], token)
+        self.assertNotIn("pair", first)
+        self.assertNotIn("sequence", first)
+        self.assertFalse(self.r.issued)
+        frames = dict(road=p.road, wide=p.wide)
+        local = 123_000_000_000
+        def deadline(**change):
+            return notice_deadline(dict(first,**change), frames, token, 0, local + 41_000_000, local)
+        self.assertEqual(deadline(),local + GPU_WINDOW_NS + self.r.priority.extra_ns)
+        for bad in (dict(launch_notice="other"), dict(epoch=1), dict(frame_id=91), dict(wide_id=92),
+                    dict(timestamp_ns=m.timestamp_ns+1), dict(model_id="b"*64),
+                    dict(extra_ns=5_000_001), dict(source_now_ns=m.timestamp_ns-1)):
+            self.assertEqual(deadline(**bad),0)
+        full = self.r.exchange(dict(req,request_id="3"*32,launch_notice=False))
+        self.assertEqual(full["pair"]["early_token"],token)
+        self.assertIn(full["sequence"],self.r.issued)
+        self.r.pause_drive("native_fault")
+        self.assertFalse(self.r.issued)
+
+    def test_isolated_slow_delivery_does_not_extend_the_next_slot(self):
+        self.ready()
+        for i in range(7):
+            self.assertTrue(self.observe(age_ms=48, lag_ms=10))
+            self.assertEqual(self.r.priority.extra_ns, 0)
+        for i in range(6):
+            self.assertTrue(self.observe(age_ms=47,lag_ms=3))
+            self.assertEqual(self.r.priority.extra_ns, 0 if i < 5 else 5_000_000)
+        self.assertTrue(self.observe(age_ms=49,lag_ms=11))
+        self.assertEqual(self.r.priority.extra_ns, 0)
+        self.r.pause_drive("model_busy")
+        self.assertFalse(self.r.priority.offsets)
+
+    def test_withdrawal_completes_an_outstanding_network_wait_without_images(self):
+        self.ready()
+        self.r.exchange(dict(request_id="1"*32))
+        def stop_during_wait(predicate, timeout):
+            self.assertFalse(predicate())
+            self.r.pause_drive("takeover")
+            self.assertTrue(predicate())
+            return True
+        self.r.arrival.wait_for = stop_during_wait
+        response = self.r.exchange(dict(request_id="2"*32, relay_id=self.r.relay_id,
+                                        wait=True, prefetch=True, priority_epoch=0))
+        self.assertIsNone(response["pair"])
+        self.assertNotIn("launch_notice",response)
+        gate = response["source"]["priority"]
+        self.assertEqual(gate["epoch"],1)
+        self.assertEqual(gate["last_pause"],"takeover")
+        self.ready(10)
+        self.assertEqual(self.r.priority.report(self.now)["last_pause"],"takeover")
+
+    def test_health_alert_between_models_prevents_an_immediate_restart(self):
+        self.ready()
+        self.r.pause_drive("native_fault")
+        self.assertFalse(self.r.allow_camera())
+        self.ready(10)
+        self.assertEqual(self.r.priority.epoch,1)
+
+    def test_superseded_feedback_rejected_before_next_camera_pair(self):
+        from tests.helpers import result
+        self.ready()
+        m = model(model_id=N16_NAV, model_frame_id=self.frame, road_frame_id=self.frame,
+                  wide_frame_id=self.frame, timestamp_ns=self.now-41_000_000)
+        p = pair(m)
+        self.r.publish(replace(p, road=replace(p.road, image=b"one"), wide=replace(p.wide, image=b"two")))
+        self.r.exchange(dict(request_id="2"*32))
+        self.assertTrue(self.r.issued)
+        self.assertTrue(self.observe())
+        self.assertFalse(self.r._accept(result(m, sequence=self.r.sequence), self.now))
+        self.assertFalse(self.r.path.exists())
+
+    def test_native_advance_retires_packet_without_losing_newer_images(self):
+        from tests.helpers import result
+        self.ready()
+        m = model(model_id=N16_NAV, model_frame_id=self.frame, road_frame_id=self.frame,
+                  wide_frame_id=self.frame, timestamp_ns=self.now-41_000_000)
+        p = pair(m)
+        self.r.publish(replace(p, road=replace(p.road,image=b"one"), wide=replace(p.wide,image=b"two")))
+        self.r.exchange(dict(request_id="6"*32))
+        self.assertTrue(self.r._accept(result(m, sequence=self.r.sequence), self.now))
+        self.assertTrue(self.r.path.exists())
+        for f in (p.road,p.wide):
+            self.r.frame_seen(replace(f,image=b"next",frame_id=f.frame_id+1,capture_ns=f.capture_ns+50_000_000))
+        preview = self.r.early
+        self.assertIsNotNone(preview)
+        self.assertTrue(self.observe())
+        self.assertFalse(self.r.path.exists())
+        self.assertFalse(self.r.latest or self.r.issued)
+        self.assertIs(self.r.early,preview)
+        self.assertEqual(self.r.priority.epoch,0)
+
+    def test_model_vector_fast_path_preserves_strict_finite_checks(self):
+        import math
+        from fractions import Fraction
+        from numbers import Real
+
+        import numpy as np
+        from yolop.data import finite
+        for x in (0, 1.5, -1, 0., True, False, None, '3', 1j, Fraction(3, 5),
+                  np.float32(3), np.int32(2), np.bool_(True), np.float32('nan'),
+                  float('nan'), float('inf'), float('-inf')):
+            expected = isinstance(x, Real) and not isinstance(x, bool) and math.isfinite(x)
+            self.assertEqual(finite(0., 1, x, 2.), expected)
+        self.assertTrue(finite())
+        self.assertFalse(finite(*([1.] * 260), True))
+
+    def stopped(self):
+        from tests.test_c3x import signals
+        sm = signals()
+        car = sm["carState"]
+        car.vEgo, car.vEgoRaw, car.standstill = -.00086, 0., True
+        sm["livePose"].angularVelocityDevice.z = 0.
+        return sm, CommaSource(self.r, "offline")
+
+    def test_stationary_filter_undershoot_is_for_calibration_only(self):
+        from tests.helpers import FakePerception
+        from yolop.consumer import validate_result
+        from yolop.core import Pipeline
+        from yolop.protocol import pack_pair, unpack_pair
+        sm, source = self.stopped()
+        m = source.model_from_sm(sm, self.now)
+        self.assertTrue(m.standstill_reference and m.can_valid)
+        self.assertFalse(m.active or m.long_active or m.lateral_active)
+        self.assertEqual(m.speed_mps, 0.)
+        self.assertLess(sm["carState"].vEgo, 0.)
+        p = unpack_pair(pack_pair(pair(m)))
+        self.assertEqual(p.model,m)
+        output,_ = Pipeline(self.r.cfg,FakePerception(self.r.cfg)).process(p,self.now+10_000_000)
+        self.assertEqual(output["hold"], "standstill_reference")
+        self.assertIsNone(output["accel_limit_mps2"])
+        self.assertIsNone(output["path_correction"])
+        self.assertFalse(output["tracks"] or output["control_cutins"])
+        def validate(**changes):
+            return validate_result(dict(output,**changes), m, self.r.cfg, self.now+10_000_000)
+        validate()
+        for bad in (dict(hold=None),dict(accel_limit_mps2=-.1),dict(path_correction={})):
+            with self.assertRaisesRegex(ValueError, "control on standstill"):
+                validate(**bad)
+        for bad in (dict(active=True),dict(long_active=True),dict(lateral_active=True),
+                    dict(speed_mps=.01),dict(standstill_reference=1),dict(can_valid=False)):
+            with self.assertRaises(ValueError):
+                replace(m,**bad)
+
+    def test_reverse_motion_or_unconfirmed_stop_never_becomes_a_reference(self):
+        for key, bad in (("vEgo",-.00101),("standstill",False),("canValid",False),("vEgoRaw",.001),
+                         ("canTimeout",True),("gearShifter","reverse"),("aEgo",.21)):
+            sm,source = self.stopped()
+            setattr(sm["carState"], key, bad)
+            with self.assertRaises(ValueError):
+                source.model_from_sm(sm,self.now)
+        sm,source = self.stopped()
+        sm["livePose"].angularVelocityDevice.z = .03
+        with self.assertRaises(ValueError):
+            source.model_from_sm(sm,self.now)
+        sm["carState"].vEgo = 0.
+        self.assertFalse(source.model_from_sm(sm,self.now).standstill_reference)
+
+    def test_absent_result_skips_planner_model_copy(self):
+        from unittest.mock import Mock
+        from yolop.openpilot_hooks import OpenpilotHooks
+        for axis in ("longitudinal", "lateral"):
+            hooks = OpenpilotHooks(axis, root=self.r.path.parent, session="offline")
+            hooks.source.model_from_sm = Mock()
+            with self.assertRaisesRegex(ValueError, "no auxiliary result"):
+                hooks._current(None)
+            hooks.source.model_from_sm.assert_not_called()
+
+    def test_viewer_drops_cached_control_and_stale_overlay_on_pause(self):
+        import time
+        from yolop.viewer import ViewerState
+        v = ViewerState(Config(), self.r.path.with_name("unused"))
+        v.update(connected=True, hold=None, last_frame_at=time.monotonic(), heartbeat=time.monotonic(),
+                 control_requested=True, application={"longitudinal_applied": True}, result={"timestamp_ns": 1})
+        v.images["road"] = b"old"
+        v.update(source={"priority":{"ready": False, "reason": "waiting_model"}})
+        v.observation(None, {}, {}, {})
+        state = v.snapshot()
+        self.assertEqual(state["hold"], "waiting_model")
+        self.assertFalse(state["control_requested"])
+        self.assertNotIn("result", state)
+        self.assertIsNone(state["application"])
+        self.assertIsNone(v.image("road"))
+        v.update(source={"priority":{"ready": False, "reason": "native_fault"}})
+        self.assertEqual(v.snapshot()["hold"], "drive_priority")
+
+    def test_usb_pacing_keeps_every_byte_and_does_not_sleep_on_small_feedback(self):
+        from io import BytesIO
+        from unittest.mock import patch
+
+        data = bytes(range(256))*256
+        for usb,request,expected in ((False,data,0),(True,data[:900],0),(True,data,9)):
+            output = BytesIO()
+            with patch("yolop.relay.time.sleep") as wait:
+                write_reply(output,request,usb)
+            self.assertEqual(output.getvalue(),request)
+            self.assertEqual(wait.call_count,expected)
+
+    def test_healthy_inputs_are_all_required(self):
+        class Signals(dict):
+            pass
+        sm = Signals(onroadEvents=[],modelV2=NS(),roadCameraState=NS(),wideRoadCameraState=NS(),cameraOdometry=NS(),
+                     livePose=NS(inputsOK=True,sensorsOK=True,posenetOK=True,angularVelocityDevice=NS(valid=True)),
+                     selfdriveState=NS(active=True,state="enabled",alertStatus="normal",alertSound="none"))
+        sm.freq_ok,sm.valid,sm.alive = (dict.fromkeys(sm,True) for _ in range(3))
+        sm.logMonoTime = dict.fromkeys(sm,self.now)
+        def reason():
+            return CommaSource.drive_health(sm,self.now)
+        self.assertIsNone(reason())
+        for mapping in (sm.freq_ok,sm.valid,sm.alive):
+            for name in sm:
+                if name == "onroadEvents" and mapping is sm.freq_ok:
+                    continue
+                mapping[name] = False
+                self.assertEqual(reason(),name+"_unhealthy")
+                mapping[name] = True
+        sm.freq_ok["onroadEvents"] = False
+        sm.logMonoTime["onroadEvents"] -= 1_400_000_000
+        self.assertIsNone(reason())
+        sm.logMonoTime["onroadEvents"] -= 101_000_000
+        self.assertEqual(reason(), "onroadEvents_unhealthy")
+        sm.logMonoTime["onroadEvents"] = self.now
+        for name in ("locationdTemporaryError", "cameraFrameRate", "modeldLagging", "commIssue"):
+            sm["onroadEvents"] = [NS(name=name, softDisable=False, immediateDisable=False)]
+            self.assertEqual(reason(), "native_fault")
+        sm["onroadEvents"] = [NS(name="other", softDisable=True, immediateDisable=False)]
+        self.assertEqual(reason(), "takeover")
+        sm["onroadEvents"] = []
+        for prop in ("inputsOK","sensorsOK","posenetOK"):
+            setattr(sm["livePose"],prop,False)
+            self.assertEqual(reason(),"pose_unhealthy")
+            setattr(sm["livePose"],prop,True)
+        for prop, value in (("alertStatus","critical"),("state","softDisabling"),
+                            ("alertSound","warningSoft"),("alertSound","warningImmediate")):
+            sd = sm["selfdriveState"]
+            old = getattr(sd,prop)
+            setattr(sd,prop,value)
+            self.assertEqual(reason(),"takeover")
+            setattr(sd,prop,old)
+        self.assertIsNone(reason())

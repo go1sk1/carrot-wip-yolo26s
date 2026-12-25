@@ -12,6 +12,8 @@ from .geometry import Calibration, interp
 
 MEAN = np.array([.485, .456, .406], np.float32)
 STD = np.array([.229, .224, .225], np.float32)
+LANE_CENTERS_M = np.arange(3., 41., 2.)
+LANE_CENTERS_M.flags.writeable = False
 
 
 @dataclass(frozen=True)
@@ -100,52 +102,69 @@ def decode_detections(prediction, tx, calibration, confidence=.45, contacts=None
             for box, score, (x, y) in zip(boxes, scores, points) if np.isfinite([x, y]).all()]
 
 
-def extract_lane(mask, drive, calibration: Calibration, model: Model):
-    """Estimate both measured lane boundaries around the current model corridor."""
+def _lane_pixels(mask, calibration):
+    """Project only this frame. No road model, tracking or approval is inferred here."""
     coords = cv2.findNonZero(mask)
-    if coords is None or len(coords) < 30 or not model.path_usable:
+    if coords is None or len(coords) < 30:
         return None
     stride = max(1, len(coords) // 6000)
     pixels = coords[::stride, 0]
     ground = calibration.ground(pixels, (mask.shape[1], mask.shape[0]))
-    center = interp(ground[:, 0], model.path_x, model.path_y)
-    offset = ground[:, 1] - center
-    rows = []
-    for x in np.arange(3., 41., 2.):
-        band = (abs(ground[:, 0] - x) < 1.) & np.isfinite(offset)
-        left = offset[band & (offset > .8) & (offset < 3.)]
-        right = offset[band & (offset < -.8) & (offset > -3.)]
-        if len(left) < 2 or len(right) < 2:
-            continue
-        # Favor the nearest visible marking; other intersection branches are excluded.
-        l, r = _quartile(left, .25), _quartile(right, .75)
-        if not 2.4 <= l - r <= 4.8:
-            continue
-        base = float(interp(x, model.path_x, model.path_y))
-        # Measure the next marking on each side independently. A missing
-        # marking never creates an adjacent lane by copying the ego width.
-        outer_left = offset[band & (offset > l + 2.4) & (offset < l + 4.6)]
-        outer_right = offset[band & (offset < r - 2.4) & (offset > r - 4.6)]
-        ll = _quartile(outer_left,.25) + base if len(outer_left) >= 3 else np.nan
-        rr = _quartile(outer_right,.75) + base if len(outer_right) >= 3 else np.nan
-        rows.append((x, base + l, base + r, ll, rr))
-    if len(rows) < 5:
+    forward = ground[:, 0]
+    # Each two-metre band excludes the even-metre points at both ends.
+    valid = np.isfinite(ground).all(axis=1) & (forward > 2.) & (forward < 40.)
+    points = ground[valid]
+    band = (points[:, 0] * .5).astype(np.intp) - 1
+    valid = abs(points[:, 0] - LANE_CENTERS_M[band]) < 1.
+    return points[valid], band[valid]
+
+
+def _band_quartiles(bands, offset, use, q, required):
+    result = np.full(len(LANE_CENTERS_M), np.nan)
+    group, values = bands[use], offset[use]
+    counts = np.bincount(group, minlength=len(result))
+    ok = counts >= required
+    if not np.any(ok):
+        return result
+    # Sort by distance band, then by lateral position within the band.
+    ordered = values[np.lexsort((values, group))]
+    starts = np.cumsum(counts) - counts
+    ranks = (counts[ok] - 1) * q
+    lo = ranks.astype(np.intp)
+    a = ordered[starts[ok] + lo]
+    b = ordered[starts[ok] + lo + 1]
+    result[ok] = a + (b - a) * (ranks - lo)
+    return result
+
+
+def _lane_from_pixels(points, mask, drive, model):
+    if points is None or not model.path_usable:
         return None
-    a = np.asarray(rows)
-    if np.max(np.diff(a[:, 0])) > 6:
+    ground, band = points
+    offset = ground[:, 1] - interp(ground[:, 0], model.path_x, model.path_y)
+    left = _band_quartiles(band, offset, (offset > .8) & (offset < 3.), .25, 2)
+    right = _band_quartiles(band, offset, (offset < -.8) & (offset > -3.), .75, 2)
+    width = left - right
+    valid = (width >= 2.4) & (width <= 4.8)
+    x = LANE_CENTERS_M[valid]
+    if len(x) < 5 or np.max(np.diff(x)) > 6.:
         return None
-    # A segmentation line without a supporting road region cannot define a corridor.
+    base = interp(x, model.path_x, model.path_y)
+    # Missing outer markings remain unknown on each side independently.
+    l, r = left[band], right[band]
+    ll = _band_quartiles(band, offset, (offset > l + 2.4) & (offset < l + 4.6), .25, 3)
+    rr = _band_quartiles(band, offset, (offset < r - 2.4) & (offset > r - 4.6), .75, 3)
     region = drive[mask.shape[0] // 2:]
     road_support = cv2.countNonZero(region) / region.size
-    confidence = min(1., len(rows) / 12) * min(1., road_support / .20)
-    return Lane(a[:, 0], a[:, 1], a[:, 2], confidence, a[:, 3], a[:, 4])
+    confidence = min(1., len(x) / 12) * min(1., road_support / .20)
+    return Lane(x, base + left[valid], base + right[valid], confidence, ll[valid] + base, rr[valid] + base)
 
 
-def _quartile(values, q):
-    index = (len(values) - 1) * q
-    lo, hi = int(index), min(int(index) + 1, len(values) - 1)
-    values.partition((lo, hi))
-    return values[lo] + (values[hi] - values[lo]) * (index - lo)
+def extract_lane(mask, drive, calibration: Calibration, model: Model):
+    """Estimate measured lane boundaries around the current model corridor."""
+    if not model.path_usable:
+        return None
+    return _lane_from_pixels(_lane_pixels(mask, calibration), mask, drive, model)
 
 
 def fuse_lanes(road, wide):
@@ -193,10 +212,21 @@ class Perception:
         self.cache = {}
         self.cache_hits = 0
         self.last_preparation = None
+        self.require_prepared = False
 
-    def prefetch(self, images, before_launch=None):
+    def prepared(self, pair):
+        for frame in (pair.road, pair.wide):
+            entry = self.cache.get(frame.camera)
+            if (entry is None or entry[0] is not frame or entry[1] != self.cfg or
+                    entry[2] is not self.calibrations[frame.camera]):
+                return False
+        return True
+
+    def prefetch(self, images, before_launch=None, *, before_wide=None):
         # Only pixel-dependent work may run before modelV2. Keep at most one
         # result per camera, and require the very same Frame object at use.
+        self.cache.clear()
+        self.last_preparation = None
         start = perf_counter_ns()
         prepared = {name: prepare(images[name].image, self.backend.size) for name in ("road", "wide")}
         prepared_at = perf_counter_ns()
@@ -206,9 +236,15 @@ class Perception:
         if hasattr(self.backend, "infer_pair"):
             def decode(camera, outputs):
                 return self._decode(images[camera], prepared[camera][1], outputs)
-            results = self.backend.infer_pair(prepared["road"][0], prepared["wide"][0], decode)
+            checks = {} if before_wide is None else {"before_wide": before_wide}
+            results = self.backend.infer_pair(prepared["road"][0], prepared["wide"][0], decode, **checks)
+            if results is None:
+                return
         else:
-            results = tuple(self._pixels(images[k], prepared[k]) for k in ("road", "wide"))
+            first = self._pixels(images["road"], prepared["road"])
+            if before_wide is not None and not before_wide():
+                return
+            results = first, self._pixels(images["wide"], prepared["wide"])
         for camera, result in zip(("road", "wide"), results, strict=True):
             self.cache[camera] = (images[camera], self.cfg, self.calibrations[camera], result)
         # Queueing for a shared GPU is wall time, not inference work.
@@ -230,16 +266,18 @@ class Perception:
         cal = self.calibrations[frame.camera]
         contacts = []
         objects = decode_detections(outputs["det_out"], tx, cal, self.cfg.min_confidence, contacts)
-        return objects, drive, lane, contacts
+        return objects, drive, lane, contacts, _lane_pixels(lane, cal)
 
     def infer(self, frame, model):
         cache = self.cache.pop(frame.camera, None)
         if cache is not None and cache[0] is frame and cache[1] == self.cfg and cache[2] is self.calibrations[frame.camera]:
-            objects, drive, lane, contacts = cache[3]
+            objects, drive, lane, contacts, points = cache[3]
             self.cache_hits += 1
+        elif self.require_prepared:
+            # A model or calibration change cannot queue extra work outside the allotted slot.
+            raise ValueError("drive_priority")
         else:
-            objects, drive, lane, contacts = self._pixels(frame)
-        corridor = extract_lane(lane, drive, self.calibrations[frame.camera], model) if model.path_usable else None
+            objects, drive, lane, contacts, points = self._pixels(frame)
+        corridor = _lane_from_pixels(points, lane, drive, model)
         return {"detections": objects, "lane": corridor, "drive_mask": drive, "lane_mask": lane,
                 "alignment_contacts": contacts}
-

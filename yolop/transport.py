@@ -6,32 +6,60 @@ import secrets
 import threading
 import time
 
-from .config import Config, N16_NAV
+from .config import Config, N16_NAV, N16_PHASE_LIMIT_NS
 from .core import Pipeline
 from .protocol import MAX_BODY, atomic_json, decode, encode, signature, unpack_images, unpack_pair, verify
 from .sync import SyncError
 
 
-# N16 Nav is served by the same Orin GPU. Identify the model that actually
-# produced the pair, never the pending choice in the viewer.
-N16_SLOT_NS = 41_000_000
+# Timestamp comparisons use intervals on one device only. Reserve both
+# camera launches, then recheck the remaining budget before the second.
+GPU_PAIR_NS = 13_000_000
+GPU_WIDE_NS = 6_500_000
+GPU_WINDOW_NS = 59_000_000
 
 
-def preview_start(road, source_now, started, received, previous):
-    """None requires an exact pair. Compare intervals only within one clock."""
-    if previous is None:
-        return None
-    model_id, stamp, release_age = previous
-    if model_id != N16_NAV:
-        return started
+def local_origin(road, source_now, started):
     age = source_now - road.capture_ns
-    if not (45_000_000 <= road.capture_ns - stamp <= 55_000_000 and
-            0 < release_age < 53_000_000 and 0 <= age < 16_000_000):
+    if not 0 <= age <= 75_000_000:
         return None
-    # The local receive time limits how far an unusually slow request
-    # can move the estimated start into the native model's GPU work.
-    slot = max(N16_SLOT_NS, min(47_000_000, release_age - 1_500_000))
-    return max(started + slot - age, received + 21_000_000)
+    return started - age
+
+
+def gpu_deadline(pair, source_now, started, origin, priority):
+    """Bound the slot between native executions. Never use a predicted model reply."""
+    model = pair.model
+    anchor = local_origin(pair.road, source_now, started)
+    if anchor is None or origin is None:
+        return 0
+    extra = 0
+    if priority is not None:
+        if (not isinstance(priority, dict) or priority.get("ready") is not True or
+                priority.get("frame_id") != model.model_frame_id or
+                priority.get("timestamp_ns") != model.timestamp_ns):
+            return 0
+        extra = priority.get("extra_ns")
+        if type(extra) is not int or not 0 <= extra <= N16_PHASE_LIMIT_NS:
+            return 0
+    # Both requests started before the relay timestamped its reply. The
+    # tighter lower bound limits how late a long USB transfer can run.
+    window = GPU_WINDOW_NS + extra if model.model_id == N16_NAV else 50_000_000
+    return max(origin, anchor) + window
+
+
+def notice_deadline(reply, frames, expected_token, epoch, started, origin):
+    """Allow inference only for the exact images already matched on C3X."""
+    if (not expected_token or not frames or reply.get("launch_notice") != expected_token or
+            reply.get("epoch") != epoch or reply.get("model_id") != N16_NAV or
+            reply.get("frame_id") != frames["road"].frame_id or
+            reply.get("wide_id") != frames["wide"].frame_id or
+            reply.get("timestamp_ns") != frames["road"].capture_ns):
+        return 0
+    anchor = local_origin(frames["road"], reply["source_now_ns"], started)
+    extra = reply.get("extra_ns")
+    if anchor is None or origin is None or type(extra) is not int or not 0 <= extra <= N16_PHASE_LIMIT_NS:
+        return 0
+    return max(anchor, origin) + GPU_WINDOW_NS + extra
 
 
 class LatestSlot:
@@ -67,11 +95,12 @@ class Client:
         self.last_reply = 0
 
     def exchange(self, after_sequence, settings, result=None, *, prefetch=False, early_token=None,
-                 wait=False, result_only=False, relay_id=None):
+                 wait=False, result_only=False, relay_id=None, launch_notice=False, priority_epoch=None):
         request_id = secrets.token_hex(16)
         body = encode({"version": 1, "request_id": request_id, "after_sequence": after_sequence,
                        "settings": settings.to_dict(), "result": result,
                        "prefetch": prefetch, "early_token": early_token, "relay_id": relay_id,
+                       "launch_notice": launch_notice, "priority_epoch": priority_epoch,
                        "wait": wait, "result_only": result_only})
         # The relay closes idle connections after 2 s. Open a new one
         # before the first result after a pause, without retrying a command.
@@ -117,6 +146,8 @@ class Worker:
         self.return_thread = None
         self.relay_id = None
         self.split = False
+        self.gpu_skipped = 0
+        self.launch = None
         self.ready = threading.Event()
         self.viewer.set_config = self.configure
 
@@ -129,6 +160,7 @@ class Worker:
             if self.settings_path:
                 atomic_json(self.settings_path, desired.to_dict())
             self.desired = desired
+            self.launch = None
             self.reset_generation += 1
             self.incoming.clear()
             self.outgoing.clear()
@@ -138,15 +170,18 @@ class Worker:
 
     def receive_loop(self):
         sequence, pending, relay_id = 0, None, None
-        previous_model = None
+        priority_epoch = None
         early_token, images, interval = None, None, .005
+        want_notice, origin = False, None
         while not self.stop.is_set():
             try:
                 if not self.split:
                     pending = self.outgoing.take(interval)
                 desired = self.desired
+                requested, want_notice = want_notice and early_token is not None, False
                 response, started = self.client.exchange(sequence, desired, pending, prefetch=True, early_token=early_token,
-                                                        wait=self.split, relay_id=relay_id)
+                                                        wait=self.split, relay_id=relay_id, launch_notice=requested,
+                                                        priority_epoch=priority_epoch)
                 waited = response.get("wait_ns", 0)
                 if type(waited) is not int or not 0 <= waited <= time.monotonic_ns() - started:
                     raise ValueError("invalid source wait")
@@ -156,31 +191,59 @@ class Worker:
                     early_token, images = None, None
                     continue
                 if response.get("relay_id") != relay_id:
+                    self.launch = None
                     relay_id, sequence = response.get("relay_id"), 0
-                    previous_model = None
+                    priority_epoch = None
                     self.reset_generation += 1
                     self.preview.clear()
                     self.incoming.clear()
                     self.outgoing.clear()
                     early_token, images = None, None
+                if "launch_notice" in response:
+                    if not requested or images is None or priority_epoch is None:
+                        raise ValueError("unexpected launch notice")
+                    due = notice_deadline(response, images, early_token, priority_epoch, started, origin)
+                    if due and self.active == desired:
+                        self.launch = (images, self.reset_generation, due)
+                        self.ready.set()
+                    continue
                 self.split = response.get("split_feedback") is True
                 self.relay_id = relay_id
                 settings = Config(**response["settings"])
                 self.active = settings
                 source = response.get("source") or {}
+                priority = source.get("priority")
+                paused = False
+                if priority is not None:
+                    if not isinstance(priority, dict) or type(priority.get("epoch")) is not int:
+                        raise ValueError("invalid drive priority")
+                    paused = priority.get("ready") is not True
+                    if priority_epoch != priority["epoch"]:
+                        self.launch = None
+                        priority_epoch = priority["epoch"]
+                        self.reset_generation += 1
+                        self.incoming.clear()
+                        self.outgoing.clear()
+                        self.preview.clear()
+                        early_token, images = None, None
+                        self.ready.set()
                 interval = .002 if source.get("cameras") or response.get("pair") else .15
                 self.viewer.update(connected=True, heartbeat=time.monotonic(), settings=settings.to_dict(),
                                    source=source, error=None, relay_version=response.get("relay_version"),
                                    prefetched_frames=getattr(self.perception, "cache_hits", 0) // 2,
                                    settings_pending=settings != self.desired, settings_error=response.get("settings_error"),
                                    application=response.get("application"), roundtrip_ms=(time.monotonic_ns() - started) / 1e6)
+                if paused:
+                    self.viewer.update(hold="drive_priority", application=None, control_requested=False)
+                    continue
                 if response.get("early"):
                     early = response["early"]
                     images = unpack_images(early["session"], early["cameras"])
                     early_token = early["token"]
-                    start_at = preview_start(images["road"], response["source_now_ns"], started,
-                                             time.monotonic_ns(), previous_model)
-                    self.preview.put((images, settings, self.reset_generation, start_at))
+                    origin = local_origin(images["road"], response["source_now_ns"], started)
+                    self.launch = None
+                    want_notice = self.split and priority is not None and settings == desired
+                    self.preview.put((images, settings, self.reset_generation, origin))
                     self.ready.set()
                 if response.get("pair") is not None:
                     sequence = response["sequence"]
@@ -191,16 +254,20 @@ class Worker:
                         pair = unpack_pair(payload, images)
                     else:
                         pair = unpack_pair(payload)
-                    previous_model = (pair.model.model_id, pair.model.timestamp_ns,
-                                      response["source_now_ns"]-pair.model.timestamp_ns)
+                        # The two exact IDs can differ, so some models only
+                        # provide complete images after publishing the pair.
+                        frames = {"road": pair.road, "wide": pair.wide}
+                        origin = local_origin(pair.road, response["source_now_ns"], started)
+                        self.preview.put((frames, settings, self.reset_generation, origin))
                     # An older C3X cannot independently replay a single-sensor request.
                     continuity = response.get("cutin_continuity") is True
                     self.incoming.put((pair, response["source_now_ns"], started, sequence, settings,
-                                       self.reset_generation, continuity))
+                                       self.reset_generation, continuity, priority))
                     self.ready.set()
             except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as e:
                 pending, sequence = None, 0
-                previous_model = None
+                self.launch = None
+                priority_epoch = None
                 early_token, images = None, None
                 self.reset_generation += 1
                 self.incoming.clear()
@@ -233,19 +300,47 @@ class Worker:
         finally:
             client.close()
 
-    def _preview_current(self, frames, cfg, generation, start_at):
-        # Preprocess while N16 is running. Its reply can wake us early.
-        # Only this inference worker waits, never the receiver or the planner.
-        remaining = .060 if start_at is None else (start_at - time.monotonic_ns()) / 1e9
-        if remaining > 0:
-            self.ready.wait(remaining)
-        if self.stop.is_set() or generation != self.reset_generation or cfg != self.active:
+    def _preview_current(self, frames, cfg, generation, origin, *, wide=False, complete=None):
+        # The CPU may prepare pixels early. Neither GPU launch is speculative.
+        def launch_deadline():
+            notice = self.launch
+            return notice[2] if notice and notice[0] is frames and notice[1] == generation else 0
+
+        if complete is None and not wide and not launch_deadline() and not self.ready.is_set():
+            self.ready.wait(.060)
+        if self.stop.is_set() or generation != self.reset_generation or cfg != self.active or cfg != self.desired:
             return False
         with self.incoming.condition:
-            latest = self.incoming.item
-            if latest is not None:
-                return latest[0].road is frames["road"] and latest[0].wide is frames["wide"]
-        return start_at is not None and not self.ready.is_set()
+            if complete is not None and self.incoming.item is not None:
+                return False
+            latest = complete if complete is not None else self.incoming.item
+            reserve = GPU_WIDE_NS if wide else GPU_PAIR_NS
+            if latest is None:
+                # The small notice can start only the road image. A slow or
+                # lost full-model reply cancels the wide image and all output.
+                return not wide and time.monotonic_ns() + reserve <= launch_deadline()
+            pair, source_now, started, _, settings, epoch, _, priority = latest
+            if (pair.road is not frames["road"] or pair.wide is not frames["wide"] or
+                    generation != epoch or cfg != settings):
+                return False
+            deadline = gpu_deadline(pair, source_now, started, origin, priority)
+            return time.monotonic_ns() + reserve <= deadline
+
+    def _prepare(self, entry, complete=None):
+        frames, cfg, gen, origin = entry
+        if gen != self.reset_generation or cfg != self.active or cfg != self.desired:
+            return
+
+        def current(wide=False):
+            return self._preview_current(frames, cfg, gen, origin, wide=wide, complete=complete)
+
+        if complete is not None and not current():
+            return
+        self.perception.cfg = cfg
+        try:
+            self.perception.prefetch(frames, current, before_wide=lambda: current(wide=True))
+        except (ValueError, RuntimeError) as exc:
+            self.viewer.update(hold=str(exc)[:150], control_requested=False)
 
     def _retire_preview(self, pair, generation):
         # The receiver may already have delivered the next images while
@@ -262,8 +357,11 @@ class Worker:
                 self.ready.set()
             else:
                 self.preview.item = None
+                if epoch == generation and road is pair.road and frames["wide"] is pair.wide:
+                    return entry
 
     def run(self):
+        self.perception.require_prepared = True
         self.thread = threading.Thread(target=self.receive_loop, daemon=True)
         self.return_thread = threading.Thread(target=self.feedback_loop, daemon=True)
         self.return_thread.start()
@@ -277,18 +375,19 @@ class Worker:
                 if item is None:
                     early = self.preview.take(0)
                     if early is not None:
-                        frames, cfg, gen, start_at = early
-                        if gen == self.reset_generation and cfg == self.active:
-                            self.perception.cfg = cfg
-                            try:
-                                self.perception.prefetch(frames, lambda: self._preview_current(frames, cfg, gen, start_at))
-                            except (ValueError, RuntimeError) as exc:
-                                self.viewer.update(hold=str(exc)[:150], control_requested=False)
+                        self._prepare(early)
                     continue
-                pair, source_now, started, sequence, settings, current_generation, continuity = item
+                pair, source_now, started, sequence, settings, current_generation, continuity, _ = item
                 if current_generation != self.reset_generation or settings != self.desired:
                     continue
-                self._retire_preview(pair, current_generation)
+                unconsumed = self._retire_preview(pair, current_generation)
+                if unconsumed is not None:
+                    self._prepare(unconsumed, item)
+                if not self.perception.prepared(pair):
+                    self.gpu_skipped += 1
+                    self.viewer.update(hold="gpu_budget", gpu_skipped=self.gpu_skipped,
+                                       control_requested=False, application=None)
+                    continue
                 if (settings != previous_cfg or current_generation != generation or
                         pipeline.control_cutin.continuity != continuity):
                     self.perception.cfg = settings
@@ -318,4 +417,3 @@ class Worker:
             self.thread.join(timeout=1)
             self.return_thread.join(timeout=1)
             self.client.close()
-

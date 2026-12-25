@@ -65,6 +65,27 @@ class PerceptionTests(unittest.TestCase):
         self.assertGreater(result.confidence,.55)
         self.assertLess(abs(float(np.median(result.left))-1.8),.25)
 
+    def test_grouped_bands_exclude_edges_and_never_copy_the_other_side(self):
+        mask = np.ones((40,40),np.uint8)
+        cal = calibration()
+        data = []
+        for x in range(3,41,2):
+            for lateral in (1.6,2.,-2.,-1.6,5.,5.2,5.4,-5.,-5.2):
+                data.append((x,lateral))
+            # Larger numbers of misleading measurements at exact boundaries.
+            data.extend([(x+1,1.05),(x-1,-1.05),(x,.8),(x,3.),(x,-.8),(x,-3.)]*8)
+        data.extend([(np.nan,np.nan),(40.,1.6),(2.,-1.6)])
+        values = np.asarray(data)
+        np.random.default_rng(99).shuffle(values)
+        cal.ground = lambda *args: values
+        actual = extract_lane(mask,mask,cal,model())
+        np.testing.assert_array_equal(actual.x,np.arange(3.,41.,2.))
+        np.testing.assert_allclose(actual.left,1.7)
+        np.testing.assert_allclose(actual.right,-1.7)
+        np.testing.assert_allclose(actual.left_outer,5.1)
+        self.assertTrue(np.isnan(actual.right_outer).all())
+        self.assertIsNone(extract_lane(mask,mask,cal,model(path_y=(2.,)*21)))
+
     def test_conflicting_cameras_veto_lane(self):
         a, b = lane(), lane()
         b.left += 1
@@ -74,4 +95,3 @@ class PerceptionTests(unittest.TestCase):
         a=Detection((0,0,10,10),.9,'road',20,3)
         b=Detection((0,0,10,10),.8,'wide',20.5,3.1)
         self.assertEqual(len(fuse_detections([a],[b])),1)
-

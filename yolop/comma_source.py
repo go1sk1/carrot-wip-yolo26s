@@ -10,6 +10,15 @@ from .protocol import source_clock_ns
 from .sync import ExactSynchronizer
 
 
+# onroadEvents is emitted on changes and once per second. Its frequency
+# can be bursty, so check the latest report's age, never its mean rate.
+NATIVE_FAULTS = frozenset((
+    "locationdTemporaryError", "locationdPermanentError", "posenetInvalid", "sensorDataInvalid",
+    "modeldLagging", "cameraMalfunction", "cameraFrameRate", "commIssue", "commIssueAvgFreq",
+    "processNotRunning", "controlsdLagging", "selfdrivedLagging", "controlsMismatch",
+))
+
+
 def nv12_preview(buffer, width=640):
     """Read actual UV offset (Qualcomm aligns Y separately), scale before color conversion."""
     import cv2
@@ -132,6 +141,9 @@ class CommaSource:
                     client = None
                     self.stop.wait(.2)
                     continue
+                if not self.relay.allow_camera():
+                    self.stop.wait(.015)
+                    continue
                 if client is None:
                     client = vision("camerad", stream, True)
                 if not client.is_connected() and not client.connect(False):
@@ -146,6 +158,8 @@ class CommaSource:
                 # Cross-check the shared buffer itself on both sides of the copy.
                 if not 0 < int(client.timestamp_sof) <= eof or int(buf.frame_id) != frame_id:
                     raise ValueError("invalid_vision_frame")
+                if not self.relay.allow_camera():
+                    continue
                 image = nv12_preview(buf)
                 if int(buf.frame_id) != frame_id:
                     raise ValueError("recycled_vision_frame")
@@ -155,6 +169,8 @@ class CommaSource:
                     raise ValueError("jpeg_encode_failed")
                 frame = Frame(camera, frame_id, eof, self.session, encoded.tobytes())
                 with self.lock:
+                    if not self.relay.allow_camera():
+                        continue
                     self.sync.push(frame)
                 self.relay.frame_seen(frame)
             except Exception as exc:
@@ -169,6 +185,39 @@ class CommaSource:
                     0 <= now - int(sm.logMonoTime[name]) <= max_age_ms * 1_000_000)
         except KeyError:
             return False
+
+    @classmethod
+    def event_health(cls, sm, now):
+        if not cls.fresh(sm, "onroadEvents", now, 1500):
+            return "onroadEvents_unhealthy"
+        for event in sm["onroadEvents"]:
+            if str(event.name) in NATIVE_FAULTS:
+                return "native_fault"
+            if sm["selfdriveState"].active and (event.immediateDisable or event.softDisable):
+                return "takeover"
+        return None
+
+    @staticmethod
+    def takeover_alert(sd):
+        return (str(sd.state) == "softDisabling" or str(sd.alertStatus) == "critical" or
+                str(sd.alertSound) in ("warningSoft", "warningImmediate"))
+
+    @classmethod
+    def drive_health(cls, sm, now):
+        """Yield optional cameras before adding work to an unhealthy native stack."""
+        for name in ("modelV2", "livePose", "cameraOdometry", "selfdriveState",
+                     "roadCameraState", "wideRoadCameraState"):
+            if not cls.fresh(sm, name, now, 110) or not sm.freq_ok.get(name, False):
+                return name + "_unhealthy"
+        issue = cls.event_health(sm, now)
+        if issue:
+            return issue
+        pose = sm["livePose"]
+        if not (pose.inputsOK and pose.sensorsOK and pose.posenetOK and pose.angularVelocityDevice.valid):
+            return "pose_unhealthy"
+        if cls.takeover_alert(sm["selfdriveState"]):
+            return "takeover"
+        return None
 
     def model_from_sm(self, sm, now):
         cfg = self.relay.cfg
@@ -189,6 +238,13 @@ class CommaSource:
                    sm["livePose"].angularVelocityDevice.valid)
         # Native model/device axes are forward, right, down. Tracking uses forward, left, up.
         yaw_rate = -float(sm["livePose"].angularVelocityDevice.z) if pose_ok else 0.
+        speed = float(cs.vEgo)
+        # K5's filtered speed may undershoot zero at a full stop. This
+        # observation may help calibration but cannot carry a control request.
+        reference = bool(-.001 <= speed < 0. and getattr(cs, "standstill", False) and
+                         getattr(cs, "vEgoRaw", None) == 0. and str(cs.gearShifter) == "drive" and
+                         cs.canValid and not cs.canTimeout and pose_ok and abs(yaw_rate) <= .02 and
+                         abs(float(cs.aEgo)) <= .2)
         calibrated = (self.fresh(sm, "liveCalibration", now, 1500) and
                       str(sm["liveCalibration"].calStatus) == "calibrated")
         mount, sensor = (), ""
@@ -202,10 +258,11 @@ class CommaSource:
         return Model(
             session=self.session, model_frame_id=main_id, road_frame_id=road_id, wide_frame_id=wide_id,
             timestamp_ns=int(md.timestampEof), main_camera=cfg.model_main_camera, model_id=fingerprint,
-            path_x=tuple(md.position.x), path_y=tuple(-v for v in md.position.y), speed_mps=float(cs.vEgo),
+            path_x=tuple(md.position.x), path_y=tuple(-v for v in md.position.y),
+            speed_mps=0. if reference else speed, standstill_reference=reference,
             a_ego=float(cs.aEgo), yaw_rate=yaw_rate,
-            active=bool(sd.active and sd.enabled and str(sd.alertStatus) == "normal"),
-            long_active=bool(cc.longActive), lateral_active=bool(cc.latActive),
+            active=bool(not reference and sd.active and sd.enabled and str(sd.alertStatus) == "normal"),
+            long_active=bool(not reference and cc.longActive), lateral_active=bool(not reference and cc.latActive),
             can_valid=bool(cs.canValid and not cs.canTimeout and pose_ok), calibrated=bool(calibrated),
             gas_pressed=bool(cs.gasPressed), brake_pressed=bool(cs.brakePressed),
             steering_pressed=bool(cs.steeringPressed),
@@ -221,11 +278,13 @@ class CommaSource:
         from msgq.visionipc import VisionIpcClient, VisionStreamType
 
         cv2.setNumThreads(1)
+        self.relay.enable_drive_priority()
         params = Params()
         names = ["modelV2", "carState", "carControl", "selfdriveState", "liveCalibration",
                  "navInstruction", "carrotMan", "livePose", "roadCameraState", "wideRoadCameraState", "liveTracks",
-                 "longitudinalPlan"]
-        sm = messaging.SubMaster(names, poll="modelV2", ignore_avg_freq=["liveCalibration", "navInstruction"])
+                 "longitudinalPlan", "cameraOdometry", "onroadEvents"]
+        sm = messaging.SubMaster(names, poll=["modelV2", "onroadEvents"],
+                                 ignore_avg_freq=["liveCalibration", "navInstruction", "onroadEvents"])
         for camera, stream in (("road", VisionStreamType.VISION_STREAM_ROAD),
                                ("wide", VisionStreamType.VISION_STREAM_WIDE_ROAD)):
             thread = threading.Thread(target=self.camera_loop, args=(camera, VisionIpcClient, stream),
@@ -261,11 +320,31 @@ class CommaSource:
                 if sm.updated["longitudinalPlan"] and sm.valid["longitudinalPlan"]:
                     self.relay.record_plan(int(sm["longitudinalPlan"].modelMonoTime),
                                            int(sm.logMonoTime["longitudinalPlan"]), now)
+                # A fault can be reported and cleared between model frames.
+                # Revoke outstanding auxiliary work as soon as we receive it.
+                if sm.updated["onroadEvents"] and not sm.updated["modelV2"]:
+                    issue = self.event_health(sm, now)
+                    if issue:
+                        self.relay.pause_drive(issue)
+                        pending = None
+                        with self.lock:
+                            self.sync.reset(self.session)
+                        self.radar_scans.clear()
+                        continue
                 if sm.updated["modelV2"]:
-                    pending = self.model_from_sm(sm, now)
+                    observed = source_clock_ns()
+                    if not self.relay.observe_drive(sm["modelV2"], observed, self.drive_health(sm, observed),
+                                                    int(sm.logMonoTime["modelV2"])):
+                        pending = None
+                        with self.lock:
+                            self.sync.reset(self.session)
+                        self.radar_scans.clear()
+                        continue
+                    pending = self.model_from_sm(sm, observed)
+                    now = source_clock_ns()
                 if pending is None:
                     if not self.fresh(sm, "modelV2", now):
-                        self.relay.invalidate("waiting_model")
+                        self.relay.pause_drive("waiting_model")
                     continue
                 if now - pending.timestamp_ns > self.relay.cfg.max_source_age_ms * 1_000_000:
                     raise ValueError("model_expired")
@@ -279,4 +358,4 @@ class CommaSource:
                     self.relay.reason = "waiting_exact_frames"
             except (ValueError, AttributeError, OSError, IndexError, KeyError) as exc:
                 pending = None
-                self.relay.invalidate(str(exc)[:90] if isinstance(exc, ValueError) else type(exc).__name__)
+                self.relay.pause_drive(str(exc)[:90] if isinstance(exc, ValueError) else type(exc).__name__)

@@ -359,6 +359,7 @@ class RelayVerification(unittest.TestCase):
                 hook=OpenpilotHooks("longitudinal",self.root,lambda:next(times),m.session)
                 hook.source.model_from_sm=lambda *args:replace(m,radar=(),radar_motion=(),radar_stamp_ns=0)
                 sm=signals()
+                sm.logMonoTime.update(dict.fromkeys(sm, self.clock))
                 sm["carState"].leftBlinker = mode=="blinker"
                 before=-1. if mode=="native_brake" else .3
                 planner=NS(CP=NS(openpilotLongitudinalControl=True),output_a_target=before,dt=.05,

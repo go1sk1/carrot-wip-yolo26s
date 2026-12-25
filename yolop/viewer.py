@@ -28,12 +28,21 @@ class ViewerState:
 
     def update(self, **fields):
         with self.lock:
-            if fields.get("connected") is False:
+            priority = (fields.get("source") or {}).get("priority") or {}
+            if priority.get("ready") is False:
+                fields["hold"] = "drive_priority"
+            elif priority.get("ready") is True and self.data.get("hold") == "drive_priority":
+                fields.setdefault("hold", "waiting_exact_frames")
+            if fields.get("connected") is False or fields.get("hold") in ("drive_priority", "gpu_budget"):
                 self.images.clear()
                 self.pending_images.clear()
                 self.data.pop("wide_reflection_at", None)
-                for k in ("result", "profile", "source", "last_frame_at", "relay_version"):
+                for k in ("result", "profile", "last_frame_at"):
                     self.data.pop(k, None)
+                self.data.update(application=None, control_requested=False)
+            if fields.get("connected") is False:
+                self.data.pop("source", None)
+                self.data.pop("relay_version", None)
             self.data.update(fields)
 
     def has_cameras(self):
@@ -49,7 +58,14 @@ class ViewerState:
         frame_age = now - data.pop("last_frame_at", -1.)
         applied_at = data.pop("wide_reflection_at", -1.)
         data["wide_reflection_active"] = bool(live and 0 <= now - applied_at < .5 and 0 <= frame_age < .5)
-        if not live or not 0 <= frame_age <= .5:
+        priority = data.get("source", {}).get("priority") or {}
+        if live and priority.get("ready") is False:
+            data["hold"] = "waiting_model" if priority.get("reason") == "waiting_model" else "drive_priority"
+        if live and data.get("hold") in ("drive_priority", "gpu_budget", "waiting_model"):
+            data["wide_reflection_active"] = False
+            data.pop("result", None)
+            data.update(application=None, control_requested=False)
+        elif not live or not 0 <= frame_age <= .5:
             data.pop("result", None)
             data.update(application=None, control_requested=False)
             if live:
@@ -63,7 +79,7 @@ class ViewerState:
                         or receipt.get("session") != result.get("session")
                         or receipt.get("model_frame_id") != result.get("model_frame_id")):
             data["application"] = None
-        if data.get("alignment") and (not live or not 0 <= frame_age <= .20):
+        if data.get("alignment") and (not live or not 0 <= frame_age <= .20 or data.get("hold") == "drive_priority"):
             approved = data["alignment"].get("approved") is True
             data["alignment"] = dict(approved=approved, ready=False,
                                      reason="waiting_live_pose" if approved else "profile_unapproved")
@@ -73,6 +89,8 @@ class ViewerState:
         # A viewer request renders at its own cadence. Never encode two unused
         # overlays in the GPU/feedback loop, or hold the state lock while rendering.
         with self.lock:
+            if (self.data.get("source", {}).get("priority") or {}).get("ready") is False:
+                return
             self.images.clear()
             self.pending_images = {name: (getattr(pair, name), observations[name]) for name in ("road", "wide")}
             if "alignment" in result:
@@ -109,7 +127,7 @@ class ViewerState:
                 return None
             body = jpeg.tobytes()
             with self.lock:
-                if not self.data.get("connected"):
+                if not self.data.get("connected") or self.data.get("hold") in ("drive_priority", "gpu_budget"):
                     return None
                 if self.pending_images.get(name) is pending:
                     self.images[name] = body
@@ -169,4 +187,3 @@ def make_viewer(state, address):
     server = ThreadingHTTPServer(address, Handler)
     server.daemon_threads = True
     return server
-

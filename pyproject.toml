@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jetson-yolop-project"
-version = "0.2.2"
+version = "0.2.3"
 description = "Dual-camera YOLOP assistance for Jetson Orin Nano Super and comma C3X"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24,<3", "opencv-python-headless>=4.8,<5"]
@@ -21,4 +21,3 @@ include = ["yolop*"]
 
 [tool.setuptools.package-data]
 yolop = ["web/*.html"]
-

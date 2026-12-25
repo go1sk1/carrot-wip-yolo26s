@@ -134,9 +134,11 @@ class TensorRTBackend:
         self._launch(tensor)
         return self._read()
 
-    def infer_pair(self, road, wide, decode):
+    def infer_pair(self, road, wide, decode, *, before_wide=None):
         """Overlap the second inference with CPU decoding of the first transfer."""
         first = self.infer_borrowed(road)
+        if before_wide is not None and not before_wide():
+            return None
         self._launch(wide)
         # Neither the device computation nor the input copy touches the
         # pinned output views. Start overwriting them only after decode.
@@ -204,4 +206,3 @@ def build_engine(onnx_path, output, expected_sha256, workspace_mb=512):
     finally:
         backend.close()
     return meta
-
