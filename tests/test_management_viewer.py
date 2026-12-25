@@ -126,3 +126,20 @@ class ManagementTests(unittest.TestCase):
         value['files']['../outside']='a'*64
         with self.assertRaises(ValueError):m.validate_channel(value)
 
+    def test_mutable_channels_get_fresh_requests_immutable_sources_keep_urls(self):
+        import io
+        seen=[]
+        class Response(io.BytesIO):
+            def __init__(self,url):super().__init__(b'{}');self.url=url
+            def geturl(self):return self.url
+        def open_request(request,timeout):
+            seen.append(request.full_url)
+            return Response(request.full_url)
+        m=self.manager
+        with patch.object(m.urllib.request,'urlopen',side_effect=open_request):
+            m.fetch(m.CHANNELS['yolop'])
+            fixed=m.RAW+'a'*40+'/yolop/core.py'
+            m.fetch(fixed)
+        self.assertTrue(seen[0].startswith(m.CHANNELS['yolop']+'?check='))
+        self.assertEqual(seen[1],fixed)
+

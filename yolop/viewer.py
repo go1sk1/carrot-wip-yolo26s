@@ -11,12 +11,13 @@ import cv2
 import numpy as np
 
 from .protocol import encode
+from . import __version__
 
 
 class ViewerState:
     def __init__(self, cfg):
         self.lock = threading.RLock()
-        self.data = {"project": "yolop", "version": "0.1.0", "connected": False,
+        self.data = {"project": "yolop", "version": __version__, "connected": False,
                      "hold": "comma_disconnected", "settings": cfg.to_dict(), "application": None}
         self.images, self.set_config = {}, None
 

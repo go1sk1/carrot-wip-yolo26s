@@ -62,8 +62,9 @@ def digest(path):
 def fetch(url, maximum=262144):
     if not url.startswith(RAW) and not url.startswith('https://raw.githubusercontent.com/hustvl/YOLOP/'):
         raise ValueError('허용되지 않은 배포 주소')
-    with urllib.request.urlopen(urllib.request.Request(url, headers={'Cache-Control': 'no-cache'}), timeout=20) as response:
-        if response.geturl() != url:
+    target = url + ('?check=' + str(time.time_ns()) if '/jetson-updates/' in url and url.endswith('/channel.json') else '')
+    with urllib.request.urlopen(urllib.request.Request(target, headers={'Cache-Control': 'no-cache'}), timeout=20) as response:
+        if response.geturl() != target:
             raise ValueError('업데이트 주소 변경')
         value = response.read(maximum + 1)
     if len(value) > maximum:
@@ -113,7 +114,7 @@ def check():
     from . import update
     project = selected()
     try:
-        release = (validate_channel(json.loads(fetch(CHANNELS[project]))) if project == 'yolop' else update.check())
+        release = (validate_channel(json.loads(fetch(CHANNELS[project]))) if project == 'yolop' else update.check(download=fetch))
         store(ROOT / ('checked-' + project + '.json'), {'release': release, 'checked_at': int(time.time()), 'error': None})
         return release
     except Exception as exc:
@@ -297,8 +298,8 @@ def install(project):
             link_current(directory)
             store(ROOT / 'install.json', release)
         else:
-            release = update.check()
-            directory = update.cache_release(LEGACY, release, guard=guard)
+            release = update.check(download=fetch)
+            directory = update.cache_release(LEGACY, release, download=fetch, guard=guard)
             guard()
             update.switch(LEGACY, directory)
         store(ROOT / 'selection.json', {'project': project, 'updated': int(time.time())})
