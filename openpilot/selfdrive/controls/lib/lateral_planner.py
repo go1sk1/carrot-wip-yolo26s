@@ -31,6 +31,9 @@ LATERAL_JERK_COST = 0.04
 STEERING_RATE_COST = 700.0
 
 
+from yolop.turn_plan import TurnPlan
+
+
 class LateralPlanner:
   def __init__(self, CP, debug=False):
     #self.DH = DesireHelper()
@@ -77,6 +80,7 @@ class LateralPlanner:
     self.curve_speed = 0
     self.lane_model_speed_guard = LaneModelSpeedGuard(recovery_frames=int(1 / DT_MDL))
     self.laneless_only = True
+    self.yolop = TurnPlan(LateralMpc, yaw_from_path_no_scipy)
 
   def reset_mpc(self, x0=None):
     if x0 is None:
@@ -181,6 +185,8 @@ class LateralPlanner:
     assert len(yaw_rate_pts) == LAT_MPC_N + 1
     lateral_factor = np.clip(self.factor1 - (self.factor2 * self.v_plan**2), 0.0, np.inf)
     p = np.column_stack([self.v_plan, lateral_factor])
+    self.yolop.capture(self, sm, model_active, p, (self.lateralPathCost, self.lateralMotionCost,
+                                                 LATERAL_ACCEL_COST, LATERAL_JERK_COST, STEERING_RATE_COST))
     self.lat_mpc.run(self.x0,
                      p,
                      y_pts,

@@ -76,6 +76,10 @@ def n16_cutin_camera(started: bool, params: Params, CP: car.CarParams) -> bool:
           or os.path.isfile('/data/n16-cutin/link.key'))
 
 
+def yolop_link(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return os.path.isfile('/data/yolop-project/link.key')
+
+
 def signal_color_observer(started: bool, params: Params, CP: car.CarParams) -> bool:
   from openpilot.selfdrive.modeld.signal_color_shadow import requested
   return started and requested()
@@ -180,6 +184,7 @@ procs = [
   PythonProcess("pigeond", "openpilot.system.ubloxd.pigeond", ublox, enabled=TICI),
   PythonProcess("plannerd", "openpilot.selfdrive.controls.plannerd", not_long_maneuver),
   CutinObserverProcess("n16cutind", "tools.n16_cutin.comma", n16_cutin_camera, enabled=TICI, restart_if_crash=True, spawn=True),
+  CutinObserverProcess("yolopd", "yolop.comma_daemon", yolop_link, enabled=TICI, restart_if_crash=True, spawn=True),
   PythonProcess("maneuversd", "openpilot.tools.longitudinal_maneuvers.maneuversd", long_maneuver),
   PythonProcess("lateral_maneuversd", "openpilot.tools.lateral_maneuvers.lateral_maneuversd", lat_maneuver),
   PythonProcess("radard", "openpilot.selfdrive.carrot.radar.radard_dpath", only_onroad),
