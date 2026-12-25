@@ -1,0 +1,26 @@
+{
+  "note": "EXAMPLE ONLY. Measure K, distortion, rotation and camera height for each C3X. R maps optical coordinates (right,down,forward) to vehicle (forward,left,up). Never mark examples validated.",
+  "road": {
+    "camera": "road",
+    "image_size": [1928, 1208],
+    "K": [[2648.0, 0.0, 964.0], [0.0, 2648.0, 604.0], [0.0, 0.0, 1.0]],
+    "distortion": [0.0, 0.0, 0.0, 0.0, 0.0],
+    "distortion_model": "pinhole",
+    "R_camera_to_vehicle": [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]],
+    "translation_m": [0.0, 0.0, 1.3],
+    "validated": false,
+    "revision": "example-road"
+  },
+  "wide": {
+    "camera": "wide",
+    "image_size": [1928, 1208],
+    "K": [[567.0, 0.0, 964.0], [0.0, 567.0, 604.0], [0.0, 0.0, 1.0]],
+    "distortion": [0.0, 0.0, 0.0, 0.0],
+    "distortion_model": "fisheye",
+    "R_camera_to_vehicle": [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]],
+    "translation_m": [0.0, 0.0, 1.3],
+    "validated": false,
+    "revision": "example-wide"
+  }
+}
+

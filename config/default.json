@@ -1,0 +1,22 @@
+{
+  "control_enabled": true,
+  "cutin_enabled": true,
+  "turn_enabled": true,
+  "max_cutin_speed_kph": 50,
+  "max_turn_speed_kph": 30,
+  "max_source_age_ms": 200,
+  "max_pair_skew_ms": 8,
+  "max_model_skew_ms": 12,
+  "track_timeout_ms": 250,
+  "min_track_hits": 3,
+  "min_confidence": 0.45,
+  "max_deceleration_mps2": 1.5,
+  "max_jerk_mps3": 1.0,
+  "cutin_prediction_s": 0.7,
+  "cutin_confirm_frames": 2,
+  "max_turn_correction_m": 0.35,
+  "max_turn_blend": 0.25,
+  "turn_confirm_frames": 3,
+  "model_main_camera": "road"
+}
+

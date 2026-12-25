@@ -1,8 +1,0 @@
-# PC replay only. Do not install into Jetlink or the vehicle environment.
-av==19.1.0
-numpy==1.26.4
-onnxruntime==1.32.0
-opencv-python-headless==4.11.0.86
-pillow==12.3.0
-pycapnp==2.3.0
-zstandard==0.26.0

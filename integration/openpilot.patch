@@ -1,0 +1,69 @@
+--- a/openpilot/selfdrive/controls/lib/longitudinal_planner.py
++++ b/openpilot/selfdrive/controls/lib/longitudinal_planner.py
+@@ -57,6 +57,8 @@
+   return np.sin(pitch) * -5.65 - 0.3  # fitted from data using xx/projects/allow_throttle/compute_coast_accel.py
+ 
+ 
++from yolop.openpilot_hooks import OpenpilotHooks
++
+ class LongitudinalPlanner:
+   def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL):
+     self.CP = CP
+@@ -76,6 +78,7 @@
+     self.output_j_target_now = 0.0
+     self.output_should_stop = False
+     self.n16_cutin = N16CutinConsumer()
++    self.yolop = OpenpilotHooks("longitudinal")
+     self._signal_prepare_accel = PrepareAccel()
+     self._signal_prepare_time = None
+     self._signal_prepare_previous = None
+@@ -458,7 +461,8 @@
+     self.apply_signal_start_guard(carrot, v_ego)
+     if getattr(self, 'tesla_traffic_decision', None) is not None:
+       self.apply_tesla_traffic_stop()
+-    self.n16_cutin.apply(self, sm, reset_state, carrot)
++    # YOLOP owns external assistance in this project.
++    self.yolop.longitudinal(self, sm, reset_state)
+ 
+   def apply_signal_stop_prepare(self, sm, carrot, reset_state, now=None):
+     from openpilot.selfdrive.carrot.signal_stop_prepare import prepare_lead_blocked
+--- a/openpilot/selfdrive/controls/lib/lateral_planner.py
++++ b/openpilot/selfdrive/controls/lib/lateral_planner.py
+@@ -31,6 +31,8 @@
+ STEERING_RATE_COST = 700.0
+ 
+ 
++from yolop.openpilot_hooks import OpenpilotHooks
++
+ class LateralPlanner:
+   def __init__(self, CP, debug=False):
+     #self.DH = DesireHelper()
+@@ -77,6 +79,7 @@
+     self.curve_speed = 0
+     self.lane_model_speed_guard = LaneModelSpeedGuard(recovery_frames=int(1 / DT_MDL))
+     self.laneless_only = True
++    self.yolop = OpenpilotHooks("lateral")
+ 
+   def reset_mpc(self, x0=None):
+     if x0 is None:
+@@ -154,7 +157,8 @@
+     self.LP.curvature = measured_curvature
+     self.path_xyz, self.lanelines_active = self.LP.get_d_path(sm['carState'], v_ego_car, self.t_idxs, self.path_xyz, self.curve_speed)
+ 
+-    if self.lanelines_active:
++    yolop_corrected = self.yolop.lateral(self, sm)
++    if self.lanelines_active or yolop_corrected:
+       self.plan_yaw, self.plan_yaw_rate = yaw_from_path_no_scipy(
+         self.path_xyz, self.v_plan,
+         smooth_window=5,
+--- a/openpilot/selfdrive/controls/plannerd.py
++++ b/openpilot/selfdrive/controls/plannerd.py
+@@ -59,7 +59,7 @@
+   # Hyundai's two inputs wake this serial loop independently; no MPC overlaps.
+   sm = messaging.SubMaster(
+     ['carControl', 'carState', 'controlsState', 'liveParameters', 'radarState',
+-     'liveTracks', 'modelV2', 'selfdriveState', 'carrotMan', 'carrotNavi', 'livePose', 'cameraOdometry'],
++     'liveTracks', 'modelV2', 'selfdriveState', 'carrotMan', 'carrotNavi', 'livePose', 'cameraOdometry', 'liveCalibration', 'navInstruction'],
+     poll=(['modelV2', 'liveTracks'] if live_tracks_longitudinal else 'modelV2'),
+     ignore_avg_freq=['radarState'],
+   )
