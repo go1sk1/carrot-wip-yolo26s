@@ -8,6 +8,8 @@ from .geometry import interp
 def control_hold(model, cfg, calibration_ok):
     if not cfg.control_enabled:
         return "disabled"
+    if not model.path_usable:
+        return "model_path_invalid"
     if not model.can_valid or not model.calibrated or not calibration_ok:
         return "calibration_or_vehicle_invalid"
     if not model.active or model.gear != "drive":

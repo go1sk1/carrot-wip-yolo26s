@@ -20,6 +20,7 @@ class CutInTests(unittest.TestCase):
             m = model(timestamp_ns=1_000_000_000+i*50_000_000, **changes)
             y = 1.8 + .85 + margin
             if side == 'right': y = -y
+            m=replace(m, radar=((9,18.,y),), radar_motion=((9,7.-m.speed_mps,0.),),radar_stamp_ns=m.timestamp_ns)
             t=Track(1,18,y,7,0,m.timestamp_ns,i+1,.95)
             events.extend(detector.update([t],lane(),m))
         return events

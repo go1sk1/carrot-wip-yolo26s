@@ -24,7 +24,9 @@ class EndToEndTests(unittest.TestCase):
         cfg=Config(); perception=FakePerception(cfg); pipeline=Pipeline(cfg,perception)
         found=[]
         for i,margin in enumerate([1,.8,.5,.25,0,-.15,-.25]):
-            m=model(model_frame_id=10+i,road_frame_id=10+i,wide_frame_id=11+i,timestamp_ns=1_000_000_000+i*50_000_000)
+            stamp=1_000_000_000+i*50_000_000
+            m=model(model_frame_id=10+i,road_frame_id=10+i,wide_frame_id=11+i,timestamp_ns=stamp,
+                    radar=((2,18-i*.1,1.8+.85+margin),),radar_motion=((2,-2.,-2.),),radar_stamp_ns=stamp)
             perception.detections=[Detection((0,0,10,10),.95,'road',18-i*.1,1.8+.85+margin)]
             out,_=pipeline.process(pair(m),m.timestamp_ns+10_000_000)
             if out['accel_limit_mps2'] is not None:

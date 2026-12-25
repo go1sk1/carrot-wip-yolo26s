@@ -1,15 +1,16 @@
 --- a/openpilot/selfdrive/controls/lib/longitudinal_planner.py
 +++ b/openpilot/selfdrive/controls/lib/longitudinal_planner.py
-@@ -57,6 +57,8 @@
+@@ -57,6 +57,9 @@
    return np.sin(pitch) * -5.65 - 0.3  # fitted from data using xx/projects/allow_throttle/compute_coast_accel.py
- 
- 
+
+
 +from yolop.openpilot_hooks import OpenpilotHooks
++
 +
  class LongitudinalPlanner:
    def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL):
      self.CP = CP
-@@ -76,6 +78,7 @@
+@@ -76,6 +79,7 @@
      self.output_j_target_now = 0.0
      self.output_should_stop = False
      self.n16_cutin = N16CutinConsumer()
@@ -17,53 +18,99 @@
      self._signal_prepare_accel = PrepareAccel()
      self._signal_prepare_time = None
      self._signal_prepare_previous = None
-@@ -458,7 +461,8 @@
+@@ -458,7 +462,10 @@
      self.apply_signal_start_guard(carrot, v_ego)
      if getattr(self, 'tesla_traffic_decision', None) is not None:
        self.apply_tesla_traffic_stop()
 -    self.n16_cutin.apply(self, sm, reset_state, carrot)
-+    # YOLOP owns external assistance in this project.
-+    self.yolop.longitudinal(self, sm, reset_state)
- 
++    if self.yolop.longitudinal(self, sm, reset_state):
++      self.n16_cutin.value = {'applied': False, 'reason': 'yolop_selected'}
++    else:
++      self.n16_cutin.apply(self, sm, reset_state, carrot)
+
    def apply_signal_stop_prepare(self, sm, carrot, reset_state, now=None):
      from openpilot.selfdrive.carrot.signal_stop_prepare import prepare_lead_blocked
 --- a/openpilot/selfdrive/controls/lib/lateral_planner.py
 +++ b/openpilot/selfdrive/controls/lib/lateral_planner.py
-@@ -31,6 +31,8 @@
+@@ -31,6 +31,9 @@
  STEERING_RATE_COST = 700.0
- 
- 
-+from yolop.openpilot_hooks import OpenpilotHooks
+
+
++from yolop.turn_plan import TurnPlan
++
 +
  class LateralPlanner:
    def __init__(self, CP, debug=False):
      #self.DH = DesireHelper()
-@@ -77,6 +79,7 @@
+@@ -77,6 +80,7 @@
      self.curve_speed = 0
      self.lane_model_speed_guard = LaneModelSpeedGuard(recovery_frames=int(1 / DT_MDL))
      self.laneless_only = True
-+    self.yolop = OpenpilotHooks("lateral")
- 
++    self.yolop = TurnPlan(LateralMpc, yaw_from_path_no_scipy)
+
    def reset_mpc(self, x0=None):
      if x0 is None:
-@@ -154,7 +157,8 @@
-     self.LP.curvature = measured_curvature
-     self.path_xyz, self.lanelines_active = self.LP.get_d_path(sm['carState'], v_ego_car, self.t_idxs, self.path_xyz, self.curve_speed)
- 
--    if self.lanelines_active:
-+    yolop_corrected = self.yolop.lateral(self, sm)
-+    if self.lanelines_active or yolop_corrected:
-       self.plan_yaw, self.plan_yaw_rate = yaw_from_path_no_scipy(
-         self.path_xyz, self.v_plan,
-         smooth_window=5,
+@@ -181,6 +185,8 @@
+     assert len(yaw_rate_pts) == LAT_MPC_N + 1
+     lateral_factor = np.clip(self.factor1 - (self.factor2 * self.v_plan**2), 0.0, np.inf)
+     p = np.column_stack([self.v_plan, lateral_factor])
++    self.yolop.capture(self, sm, model_active, p, (self.lateralPathCost, self.lateralMotionCost,
++                                                 LATERAL_ACCEL_COST, LATERAL_JERK_COST, STEERING_RATE_COST))
+     self.lat_mpc.run(self.x0,
+                      p,
+                      y_pts,
 --- a/openpilot/selfdrive/controls/plannerd.py
 +++ b/openpilot/selfdrive/controls/plannerd.py
-@@ -59,7 +59,7 @@
+@@ -59,9 +59,9 @@
    # Hyundai's two inputs wake this serial loop independently; no MPC overlaps.
    sm = messaging.SubMaster(
      ['carControl', 'carState', 'controlsState', 'liveParameters', 'radarState',
 -     'liveTracks', 'modelV2', 'selfdriveState', 'carrotMan', 'carrotNavi', 'livePose', 'cameraOdometry'],
 +     'liveTracks', 'modelV2', 'selfdriveState', 'carrotMan', 'carrotNavi', 'livePose', 'cameraOdometry', 'liveCalibration', 'navInstruction'],
      poll=(['modelV2', 'liveTracks'] if live_tracks_longitudinal else 'modelV2'),
-     ignore_avg_freq=['radarState'],
+-    ignore_avg_freq=['radarState'],
++    ignore_avg_freq=['radarState', 'liveCalibration', 'navInstruction'],
    )
+   carrot = CarrotPlanner()
+   signal_shadow = SignalModelShadow(cloudlog.event)
+@@ -173,7 +173,8 @@
+       timings['model_age_at_lateral_ms'] = (lateral_start - sm.logMonoTime['modelV2'] * 1e-9) * 1000
+       model_frame += 1
+       lateral_planner.update(sm, carrot)
+-      lateral_planner.publish(sm, pm, carrot)
++      if not lateral_planner.yolop.publish_if_ready(lateral_planner, sm, pm, carrot):
++        lateral_planner.publish(sm, pm, carrot)
+
+       ldw.update(model_frame, sm['modelV2'], sm['carState'], sm['carControl'])
+       msg = messaging.new_message('driverAssistance')
+@@ -182,6 +183,9 @@
+       msg.driverAssistance.rightLaneDeparture = ldw.right
+       pm.send('driverAssistance', msg)
+       timings['lateral_and_assistance_ms'] = (time.monotonic() - lateral_start) * 1000
++
++    elif sm.updated['liveTracks'] and sm.seen['modelV2']:
++      lateral_planner.yolop.publish_if_ready(lateral_planner, sm, pm, carrot)
+
+     diagnostics.record(
+       context={'planning_trigger': planning_trigger, 'model_frame_id': int(sm['modelV2'].frameId)},
+--- a/openpilot/system/manager/process_config.py
++++ b/openpilot/system/manager/process_config.py
+@@ -74,6 +74,10 @@
+ def n16_cutin_camera(started: bool, params: Params, CP: car.CarParams) -> bool:
+   return (os.path.islink('/sys/kernel/config/usb_gadget/jetlink/configs/c.1/ncm.jetlink')
+           or os.path.isfile('/data/n16-cutin/link.key'))
++
++
++def yolop_link(started: bool, params: Params, CP: car.CarParams) -> bool:
++  return os.path.isfile('/data/yolop-project/link.key')
+
+
+ def signal_color_observer(started: bool, params: Params, CP: car.CarParams) -> bool:
+@@ -180,6 +184,7 @@
+   PythonProcess("pigeond", "openpilot.system.ubloxd.pigeond", ublox, enabled=TICI),
+   PythonProcess("plannerd", "openpilot.selfdrive.controls.plannerd", not_long_maneuver),
+   CutinObserverProcess("n16cutind", "tools.n16_cutin.comma", n16_cutin_camera, enabled=TICI, restart_if_crash=True, spawn=True),
++  CutinObserverProcess("yolopd", "yolop.comma_daemon", yolop_link, enabled=TICI, restart_if_crash=True, spawn=True),
+   PythonProcess("maneuversd", "openpilot.tools.longitudinal_maneuvers.maneuversd", long_maneuver),
+   PythonProcess("lateral_maneuversd", "openpilot.tools.lateral_maneuvers.lateral_maneuversd", lat_maneuver),
+   PythonProcess("radard", "openpilot.selfdrive.carrot.radar.radard_dpath", only_onroad),

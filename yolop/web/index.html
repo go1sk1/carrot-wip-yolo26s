@@ -233,7 +233,7 @@ function render(s) {
   const hold = live && s.hold !== 'comma_disconnected' ? s.hold : null;
   const result = live && hold !== 'source_expired' && s.hold !== 'comma_disconnected' ? s.result : null;
   const reason = reasons[hold] || (hold ? '입력 확인 필요' : '두 카메라 입력 대기');
-  text(ui.recognition, result ? '차량 추적 ' + result.tracks.length + '대' : reason);
+  text(ui.recognition, result ? '옆 차선 차량 추적 ' + result.tracks.length + '대' : reason);
   const events = result?.cutins || [];
   const sides = [...new Set(events.map(e => ({left:'좌측', right:'우측'})[e.side]).filter(Boolean))];
   ui.events.hidden = ui.timing.hidden = !result;
@@ -248,14 +248,39 @@ function render(s) {
   if (receipt?.longitudinal_applied === true) applied.push('감속');
   if (receipt?.lateral_applied === true) applied.push('경로 보정');
   text(ui.state, !result ? '입력 대기' : hold ? reason : (reasons[receipt?.hold] || '감시 중'));
-  text(ui.application, applied.length ? applied.join(' · ') + ' 적용' :
-       !s ? '적용 확인 대기' : result && s.control_requested && !receipt ? '적용 응답 대기' : '실제 제어 적용 없음');
+  text(ui.application, applied.length ? applied.join(' · ') + ' 계획 반영' :
+       !s ? '적용 확인 대기' : result && s.control_requested && !receipt ? '적용 응답 대기' : '보조 계획 반영 없음');
   ui.application.dataset.applied = String(applied.length > 0);
 
   text(ui.yolopReason, connection + ' · ' + (result && !hold ? '인식 중' : reason));
   text(ui.yolopProcessing, live ? '통신 왕복 ' + ms(s.roundtrip_ms) + ' · 영상 처리 ' + ms(result?.processing_ms) : '');
   const source = live && s.source;
   const stats = [];
+  const alignment = s?.alignment;
+  if (alignment) {
+    const phase = {waiting_live_pose:'카메라 자세 대기', mount_changed:'장착 위치 변경 감지',
+      waiting_radar_reference:'전방 레이더 기준 대기', checking_range:'거리 오차 확인 중',
+      profile_unapproved:'승인한 카메라와 일치하지 않음'};
+    stats.push((alignment.approved ? '제어용 보정 승인' : '보정 승인 확인 필요') + ' · ' +
+      (alignment.ready ? '거리 점검 통과' : phase[alignment.reason] || '자동 보정 대기'));
+    const model = alignment.model_range;
+    if (result && model?.model_id) {
+      const state = model.ready ? (model.scale === 1 ? '기본값 유지' :
+        '거리 보정 ' + ((model.scale-1)*100).toFixed(1) + '%') : '레이더 기준 ' + model.frames + '프레임 수집';
+      stats.push('주행모델 ' + model.model_id.slice(0,8) + ' · ' + state);
+      if (Number.isFinite(model.corrected_lead_m) && Number.isFinite(model.raw_lead_m)) {
+        stats.push('카메라 기준 선행차 ' + model.raw_lead_m.toFixed(1) + ' → ' +
+          model.corrected_lead_m.toFixed(1) + 'm' + (model.fused_track_id != null ? ' · 추적 거리에 반영' : ''));
+      }
+    }
+    for (const [key, label] of [['road','일반'],['wide','광각']]) {
+      const a = alignment[key];
+      if (!result || !a) continue;
+      const range = a.ready ? '거리 오차 중앙값 ' + (a.median_relative_error*100).toFixed(1) + '%' :
+        '기준 ' + a.frames + '프레임 수집' + (a.issue === 'range_disagreement' ? ' · 거리 재확인 중' : '');
+      stats.push(label + ' · ' + range + (a.radial_adjusted ? ' · 렌즈 보정 적용' : ' · 렌즈 기본값'));
+    }
+  }
   if (source && Number.isFinite(source.pairs)) {
     stats.push('동기화 ' + source.pairs + '건 · 수락 ' + source.accepted + '건 · 거절 ' + source.rejected + '건');
   }
@@ -272,7 +297,7 @@ function render(s) {
   text(ui.yolopStats, stats.join('\n'));
   text(ui.yolopData, s ? JSON.stringify({
     version:s.version, relay_version:s.relay_version, hold:s.hold, source:s.source,
-    prefetched_frames:s.prefetched_frames, profile:s.profile, settings:s.settings,
+    prefetched_frames:s.prefetched_frames, profile:s.profile, settings:s.settings, alignment:s.alignment,
     settings_pending:s.settings_pending, error:s.error, settings_error:s.settings_error
   }, null, 2) : '젯슨에서 상태를 받지 못했습니다.');
   syncSettings(s);

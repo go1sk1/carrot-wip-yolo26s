@@ -122,7 +122,7 @@ test('both cameras fit, application needs feedback and stale results clear on li
   assert.match(await frame.locator('#events').innerText(),/좌측 끼어들기 1대/);
   assert.match(await frame.locator('#timing').innerText(),/14.5 ms/);
   mock.status.application = {longitudinal_applied:true,lateral_applied:true};
-  await frame.getByText('감속 · 경로 보정 적용').waitFor();
+  await frame.getByText('감속 · 경로 보정 계획 반영').waitFor();
   mock.status.hold = 'source_expired';
   await frame.locator('#road').waitFor({state:'hidden'});
   assert.equal(await frame.locator('#application').getAttribute('data-applied'),'false');

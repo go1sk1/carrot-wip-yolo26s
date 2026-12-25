@@ -50,16 +50,26 @@ def main(argv=None):
         from .comma_source import CommaSource
         from .protocol import load_key
         from .relay import Relay, make_server
-        relay = Relay(cfg, args.result, args.config, application_path="/dev/shm/yolop-application.json")
+        owner = Path("/dev/shm/yolop-owner.json") if args.host == "192.168.60.1" else None
+        profile = Path("/data/yolop-project/calibration.json")
+        approval = json.loads(profile.read_bytes()) if owner and profile.is_file() else None
+        relay = Relay(cfg, args.result, args.config, application_path="/dev/shm/yolop-application.json",
+                      owner_path=owner, approved_profile=approval)
         source = CommaSource(relay)
         server = make_server(relay, load_key(args.key), (args.host, args.port))
+        relay.invalidate()
         thread = threading.Thread(target=source.run, daemon=True)
         thread.start()
         try:
-            server.serve_forever()
+            server.timeout = .5
+            while thread.is_alive():
+                server.handle_request()
+            raise RuntimeError("comma camera source stopped")
         finally:
             source.stop.set()
             relay.invalidate()
+            if owner is not None:
+                owner.unlink(missing_ok=True)
             server.server_close()
         return
     from .viewer import ViewerState, make_viewer
@@ -72,14 +82,22 @@ def main(argv=None):
             server.server_close()
         return
     from .geometry import load_calibrations
+    from .alignment import AutoAlignment
     from .protocol import load_key
     from .tensorrt_backend import TensorRTBackend
     from .transport import Client, Worker
     from .vision import Perception
+    import cv2
+    import numpy as np
+    cv2.setNumThreads(1)
     backend = TensorRTBackend(args.engine)
+    # Initialize TensorRT buffers before subscribing to live camera traffic.
+    backend(np.zeros(backend.shape, np.float32))
     perception = Perception(backend, load_calibrations(args.calibration), cfg)
+    perception.alignment = AutoAlignment(args.calibration, perception.calibrations)
+    state.update(alignment=perception.alignment.report())
     client = Client(args.comma, args.comma_port, load_key(args.key))
-    worker = Worker(cfg, perception, client, state)
+    worker = Worker(cfg, perception, client, state, settings_path=args.config)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from time import perf_counter_ns
 
 import cv2
 import numpy as np
@@ -32,15 +33,16 @@ def prepare(bgr, size):
     left, top = (w - rw) // 2, (h - rh) // 2
     image = np.full((h, w, 3), 114, np.uint8)
     image[top:top + rh, left:left + rw] = cv2.resize(bgr, (rw, rh))
-    rgb = image[:, :, ::-1].astype(np.float32) / 255.
-    tensor = np.ascontiguousarray(((rgb - MEAN) / STD).transpose(2, 0, 1)[None])
+    tensor = cv2.dnn.blobFromImage(image, 1. / 255., (w, h), tuple(float(v) * 255. for v in MEAN),
+                                  swapRB=True, crop=False)
+    tensor /= STD[None, :, None, None]
     return tensor, Letterbox((iw, ih), (rw, rh), left, top, scale)
 
 
 def restore_mask(scores, tx):
     if scores.ndim != 4 or scores.shape[:2] != (1, 2) or not np.isfinite(scores).all():
         raise ValueError("invalid YOLOP segmentation output")
-    mask = scores[0].argmax(0).astype(np.uint8)
+    mask = (scores[0, 1] > scores[0, 0]).astype(np.uint8)
     rw, rh = tx.resized
     crop = mask[tx.top:tx.top + rh, tx.left:tx.left + rw]
     if crop.shape != (rh, rw):
@@ -65,7 +67,13 @@ def nms(boxes, scores, threshold=.45, limit=64):
     return keep
 
 
-def decode_detections(prediction, tx, calibration, confidence=.45):
+@dataclass(frozen=True)
+class ContactBox:
+    box: tuple[float, float, float, float]
+    confidence: float
+
+
+def decode_detections(prediction, tx, calibration, confidence=.45, contacts=None):
     p = np.asarray(prediction)
     # Official export contains one traffic-object class, raw decoded xywh + obj + class.
     if p.ndim != 3 or p.shape[0] != 1 or p.shape[2] != 6 or not np.isfinite(p).all():
@@ -85,18 +93,20 @@ def decode_detections(prediction, tx, calibration, confidence=.45):
     boxes, scores = boxes[valid], scores[valid]
     keep = nms(boxes, scores)
     boxes, scores = boxes[keep], scores[keep]
-    points = calibration.ground(np.column_stack(((boxes[:, 0] + boxes[:, 2]) / 2, boxes[:, 3])), tx.original)
+    if contacts is not None:
+        contacts.extend(ContactBox(tuple(map(float, box)), float(score)) for box, score in zip(boxes, scores))
+    points = calibration.contacts(np.column_stack(((boxes[:, 0] + boxes[:, 2]) / 2, boxes[:, 3])), tx.original)
     return [Detection(tuple(map(float, box)), float(score), calibration.camera, float(x), float(y))
             for box, score, (x, y) in zip(boxes, scores, points) if np.isfinite([x, y]).all()]
 
 
 def extract_lane(mask, drive, calibration: Calibration, model: Model):
     """Estimate both measured lane boundaries around the current model corridor."""
-    ys, xs = np.nonzero(mask)
-    if len(xs) < 30:
+    coords = cv2.findNonZero(mask)
+    if coords is None or len(coords) < 30 or not model.path_usable:
         return None
-    stride = max(1, len(xs) // 6000)
-    pixels = np.column_stack((xs[::stride], ys[::stride]))
+    stride = max(1, len(coords) // 6000)
+    pixels = coords[::stride, 0]
     ground = calibration.ground(pixels, (mask.shape[1], mask.shape[0]))
     center = interp(ground[:, 0], model.path_x, model.path_y)
     offset = ground[:, 1] - center
@@ -108,20 +118,34 @@ def extract_lane(mask, drive, calibration: Calibration, model: Model):
         if len(left) < 2 or len(right) < 2:
             continue
         # Favor the nearest visible marking; other intersection branches are excluded.
-        l, r = np.percentile(left, 25), np.percentile(right, 75)
+        l, r = _quartile(left, .25), _quartile(right, .75)
         if not 2.4 <= l - r <= 4.8:
             continue
         base = float(interp(x, model.path_x, model.path_y))
-        rows.append((x, base + l, base + r))
+        # Measure the next marking on each side independently. A missing
+        # marking never creates an adjacent lane by copying the ego width.
+        outer_left = offset[band & (offset > l + 2.4) & (offset < l + 4.6)]
+        outer_right = offset[band & (offset < r - 2.4) & (offset > r - 4.6)]
+        ll = _quartile(outer_left,.25) + base if len(outer_left) >= 3 else np.nan
+        rr = _quartile(outer_right,.75) + base if len(outer_right) >= 3 else np.nan
+        rows.append((x, base + l, base + r, ll, rr))
     if len(rows) < 5:
         return None
     a = np.asarray(rows)
     if np.max(np.diff(a[:, 0])) > 6:
         return None
     # A segmentation line without a supporting road region cannot define a corridor.
-    road_support = float(np.mean(drive[mask.shape[0] // 2:]))
+    region = drive[mask.shape[0] // 2:]
+    road_support = cv2.countNonZero(region) / region.size
     confidence = min(1., len(rows) / 12) * min(1., road_support / .20)
-    return Lane(a[:, 0], a[:, 1], a[:, 2], confidence)
+    return Lane(a[:, 0], a[:, 1], a[:, 2], confidence, a[:, 3], a[:, 4])
+
+
+def _quartile(values, q):
+    index = (len(values) - 1) * q
+    lo, hi = int(index), min(int(index) + 1, len(values) - 1)
+    values.partition((lo, hi))
+    return values[lo] + (values[hi] - values[lo]) * (index - lo)
 
 
 def fuse_lanes(road, wide):
@@ -138,7 +162,21 @@ def fuse_lanes(road, wide):
     both = (a + b) / 2
     use = np.where(np.isfinite(both), both, np.where(np.isfinite(a), a, b))
     valid = np.isfinite(use).all(1)
-    return Lane(x[valid], use[valid, 0], use[valid, 1], min(road.confidence, wide.confidence)) if valid.sum() >= 5 else None
+    if valid.sum() < 5:
+        return None
+    def outer(name):
+        def project(lane):
+            values = getattr(lane, name)
+            return interp(x, lane.x, values) if values is not None else np.full_like(x, np.nan)
+        r, w = project(road), project(wide)
+        both = np.isfinite(r) & np.isfinite(w)
+        merged = np.where(both, (r+w)/2, np.where(np.isfinite(r), r, w))
+        conflict = np.isinf(r) | np.isinf(w)
+        conflict[both] |= abs(r[both]-w[both]) > .55
+        merged[conflict] = np.inf  # explicit conflict, veto this side
+        return merged[valid]
+    return Lane(x[valid], use[valid, 0], use[valid, 1], min(road.confidence, wide.confidence),
+                outer("left_outer"), outer("right_outer"))
 
 
 def fuse_detections(road, wide):
@@ -152,8 +190,20 @@ def fuse_detections(road, wide):
 class Perception:
     def __init__(self, backend, calibrations, cfg):
         self.backend, self.calibrations, self.cfg = backend, calibrations, cfg
+        self.cache = {}
+        self.cache_hits = 0
+        self.last_preparation = None
 
-    def infer(self, frame, model):
+    def prefetch(self, images):
+        # Only pixel-dependent work may run before modelV2. Keep at most one
+        # result per camera, and require the very same Frame object at use.
+        start = perf_counter_ns()
+        for camera in ("road", "wide"):
+            frame = images[camera]
+            self.cache[camera] = (frame, self.cfg, self.calibrations[camera], self._pixels(frame))
+        self.last_preparation = (images["road"], images["wide"], (perf_counter_ns() - start) / 1e6)
+
+    def _pixels(self, frame):
         tensor, tx = prepare(frame.image, self.backend.size)
         outputs = self.backend(tensor)
         if set(outputs) != {"det_out", "drive_area_seg", "lane_line_seg"}:
@@ -161,7 +211,18 @@ class Perception:
         drive = restore_mask(outputs["drive_area_seg"], tx)
         lane = restore_mask(outputs["lane_line_seg"], tx)
         cal = self.calibrations[frame.camera]
-        objects = decode_detections(outputs["det_out"], tx, cal, self.cfg.min_confidence)
-        corridor = extract_lane(lane, drive, cal, model)
-        return {"detections": objects, "lane": corridor, "drive_mask": drive, "lane_mask": lane}
+        contacts = []
+        objects = decode_detections(outputs["det_out"], tx, cal, self.cfg.min_confidence, contacts)
+        return objects, drive, lane, contacts
+
+    def infer(self, frame, model):
+        cache = self.cache.pop(frame.camera, None)
+        if cache is not None and cache[0] is frame and cache[1] == self.cfg and cache[2] is self.calibrations[frame.camera]:
+            objects, drive, lane, contacts = cache[3]
+            self.cache_hits += 1
+        else:
+            objects, drive, lane, contacts = self._pixels(frame)
+        corridor = extract_lane(lane, drive, self.calibrations[frame.camera], model) if model.path_usable else None
+        return {"detections": objects, "lane": corridor, "drive_mask": drive, "lane_mask": lane,
+                "alignment_contacts": contacts}
 

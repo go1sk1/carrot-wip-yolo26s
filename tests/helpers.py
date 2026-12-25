@@ -25,7 +25,8 @@ def pair(m=None):
 
 def lane():
     x = np.arange(2., 42., 2.)
-    return Lane(x, np.full_like(x, 1.8), np.full_like(x, -1.8), .95)
+    return Lane(x, np.full_like(x, 1.8), np.full_like(x, -1.8), .95,
+                np.full_like(x,5.4),np.full_like(x,-5.4))
 
 
 def result(m=None, **changes):
@@ -33,7 +34,7 @@ def result(m=None, **changes):
     values = dict(version=1, session=m.session, model_id=m.model_id, model_frame_id=m.model_frame_id,
                   road_frame_id=m.road_frame_id, wide_frame_id=m.wide_frame_id, timestamp_ns=m.timestamp_ns,
                   road_capture_ns=m.timestamp_ns, wide_capture_ns=m.timestamp_ns + 1_000_000,
-                  control_enabled=True, max_cutin_speed_kph=50, hold=None,
+                  control_enabled=True, max_cutin_speed_kph=50, hold=None, calibrated_projection=True,
                   accel_limit_mps2=-.2, path_correction=None, calibration={'road':'test','wide':'test'})
     values.update(changes)
     return values

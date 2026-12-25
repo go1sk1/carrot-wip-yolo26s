@@ -18,6 +18,8 @@ class Calibration:
     translation_m: np.ndarray
     validated: bool
     revision: str
+    contact_bias: float = 0.
+    max_radius: float | None = None
 
     def __post_init__(self):
         self.K = np.asarray(self.K, np.float64)
@@ -43,6 +45,16 @@ class Calibration:
             raise ValueError("invalid intrinsics")
         if type(self.validated) is not bool or not self.revision:
             raise ValueError("invalid calibration identity")
+        if not -.015 <= self.contact_bias <= .015 or (self.max_radius is not None and not .1 <= self.max_radius <= 2.):
+            raise ValueError("invalid calibrated image region")
+
+    def contacts(self, pixels, image_size):
+        """Box bottom bias is independent of the pose and lane pixel mapping."""
+        points = np.asarray(pixels, dtype=float).reshape(-1, 2).copy()
+        points[:, 1] += image_size[1] * self.contact_bias
+        result = self.ground(points, image_size)
+        result[(points[:, 1] < 0) | (points[:, 1] >= image_size[1])] = np.nan
+        return result
 
     def ground(self, pixels, image_size):
         """Flat-ground projection after lens correction. Invalid rays become NaN."""
@@ -56,10 +68,14 @@ class Calibration:
         points = np.asarray(pixels, np.float64).reshape(-1, 1, 2)
         if self.distortion_model == "fisheye":
             xy = cv2.fisheye.undistortPoints(points, k, self.distortion).reshape(-1, 2)
+        elif not np.any(self.distortion) and k[0, 1] == 0 and k[1, 0] == 0:
+            xy = (points.reshape(-1, 2) - k[:2, 2]) / (k[0, 0], k[1, 1])
         else:
             xy = cv2.undistortPoints(points, k, self.distortion).reshape(-1, 2)
         rays = np.column_stack((xy, np.ones(len(xy)))) @ self.R_camera_to_vehicle.T
         valid = rays[:, 2] < -1e-4
+        if self.max_radius is not None:
+            valid &= (xy[:, 0]**2 + xy[:, 1]**2) <= self.max_radius**2
         scale = np.full(len(rays), np.nan)
         scale[valid] = -self.translation_m[2] / rays[valid, 2]
         xyz = rays * scale[:, None] + self.translation_m

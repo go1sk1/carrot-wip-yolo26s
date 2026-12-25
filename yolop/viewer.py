@@ -20,37 +20,90 @@ class ViewerState:
         self.data = {"project": "yolop", "version": __version__, "connected": False,
                      "hold": "comma_disconnected", "settings": cfg.to_dict(), "application": None}
         self.images, self.set_config = {}, None
+        self.pending_images = {}
+        self.render_lock = threading.Lock()
 
     def update(self, **fields):
         with self.lock:
+            if fields.get("connected") is False:
+                self.images.clear()
+                self.pending_images.clear()
+                for k in ("result", "profile", "source", "last_frame_at", "relay_version"):
+                    self.data.pop(k, None)
             self.data.update(fields)
+
+    def has_cameras(self):
+        with self.lock:
+            return bool(self.data.get("source", {}).get("cameras"))
 
     def snapshot(self):
         with self.lock:
             data = dict(self.data)
-        age = time.monotonic() - data.pop("heartbeat", 0.)
-        if age > 1.:
+        now = time.monotonic()
+        age = now - data.pop("heartbeat", 0.)
+        live = data.get("connected") and 0 <= age <= 1.
+        frame_age = now - data.pop("last_frame_at", -1.)
+        if not live or not 0 <= frame_age <= .5:
+            data.pop("result", None)
+            data.update(application=None, control_requested=False)
+            if live:
+                data["hold"] = data.get("source", {}).get("reason") or "waiting_exact_frames"
+        elif frame_age > .20:
+            data.update(application=None, control_requested=False, hold="source_expired")
+        if not live:
             data.update(connected=False, hold="comma_disconnected", application=None, control_requested=False)
+        receipt, result = data.get("application"), data.get("result")
+        if receipt and (not result or receipt.get("source_timestamp_ns") != result.get("timestamp_ns")
+                        or receipt.get("session") != result.get("session")
+                        or receipt.get("model_frame_id") != result.get("model_frame_id")):
+            data["application"] = None
+        if data.get("alignment") and (not live or not 0 <= frame_age <= .20):
+            approved = data["alignment"].get("approved") is True
+            data["alignment"] = dict(approved=approved, ready=False,
+                                     reason="waiting_live_pose" if approved else "profile_unapproved")
         return data
 
     def observation(self, pair, result, observations, profile):
-        images = {}
-        for camera, frame in (("road", pair.road), ("wide", pair.wide)):
-            item, image = observations[camera], frame.image.copy()
-            road, lane = item["drive_mask"] > 0, item["lane_mask"] > 0
-            image[road] = (image[road] * .65 + np.array([40, 170, 40]) * .35).astype(np.uint8)
-            image[lane] = [0, 230, 255]
-            for d in item["detections"]:
-                x1, y1, x2, y2 = map(int, d.box)
-                cv2.rectangle(image, (x1, y1), (x2, y2), (0, 150, 255), 2)
-            ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
-            if ok:
-                images[camera] = jpeg.tobytes()
+        # A viewer request renders at its own cadence. Never encode two unused
+        # overlays in the GPU/feedback loop, or hold the state lock while rendering.
         with self.lock:
-            self.images = images
+            self.images.clear()
+            self.pending_images = {name: (getattr(pair, name), observations[name]) for name in ("road", "wide")}
+            if "alignment" in result:
+                self.data["alignment"] = result["alignment"]
             self.data.update(result=result, hold=result["hold"], profile=profile,
                              control_requested=result["accel_limit_mps2"] is not None or result["path_correction"] is not None,
                              last_frame_at=time.monotonic())
+
+    def image(self, name):
+        with self.render_lock:
+            with self.lock:
+                if not self.data.get("connected") or time.monotonic() - self.data.get("last_frame_at", -1.) >= .5:
+                    return None
+                if name in self.images:
+                    return self.images[name]
+                pending = self.pending_images.get(name)
+            if not pending:
+                return None
+            frame, item = pending
+            image = frame.image.copy()
+            mask = item["drive_mask"]
+            blend = cv2.addWeighted(image, .65, np.full_like(image, (40, 170, 40)), .35, 0)
+            cv2.copyTo(blend, mask, image)
+            image[item["lane_mask"] > 0] = [0, 230, 255]
+            for d in item.get("adjacent_detections", ()):
+                x1, y1, x2, y2 = map(int, d.box)
+                cv2.rectangle(image, (x1, y1), (x2, y2), (0, 150, 255), 2)
+            ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            if not ok:
+                return None
+            body = jpeg.tobytes()
+            with self.lock:
+                if not self.data.get("connected"):
+                    return None
+                if self.pending_images.get(name) is pending:
+                    self.images[name] = body
+            return body
 
 
 def make_viewer(state, address):
@@ -78,9 +131,7 @@ def make_viewer(state, address):
                 self.reply(encode(state.snapshot()))
             elif path in ("/camera/road.jpg", "/camera/wide.jpg"):
                 camera = path.split("/")[-1].split(".")[0]
-                with state.lock:
-                    recent = time.monotonic() - state.data.get("last_frame_at", 0.) < .5
-                    body = state.images.get(camera) if recent else None
+                body = state.image(camera)
                 self.reply(body, "image/jpeg") if body else self.reply(b"{}", status=404)
             else:
                 self.reply(b"{}", status=404)

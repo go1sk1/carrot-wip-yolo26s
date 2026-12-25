@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from .cutin import CutInDetector
 from .planning import Longitudinal, TurnCorrector, control_hold
@@ -16,15 +16,20 @@ class Pipeline:
         self.cfg, self.perception = cfg, perception
         self.tracker = Tracker(cfg.track_timeout_ms)
         self.cutin = CutInDetector(cfg)
+        self.control_cutin = CutInDetector(cfg)
         self.longitudinal, self.turn = Longitudinal(cfg), TurnCorrector(cfg)
         self.profiler = Profiler()
+        self.alignment = getattr(perception, "alignment", None)
         self.session, self.last_ns, self.model_id = None, 0, None
 
     def reset(self):
         self.tracker.clear()
         self.cutin.clear()
+        self.control_cutin.clear()
         self.longitudinal.reset()
         self.turn.reset()
+        if self.alignment is not None:
+            self.alignment.reset()
 
     def process(self, pair, source_now_ns, elapsed_ns=lambda: 0):
         m, c = pair.model, self.cfg
@@ -49,15 +54,45 @@ class Pipeline:
             lane = fuse_lanes(road["lane"], wide["lane"])
             detections = fuse_detections(road["detections"], wide["detections"])
             calibrations = self.perception.calibrations
-            calibrated = all(calibrations[k].validated for k in ("road", "wide"))
+            previous = tuple(calibrations.values())
+            calibrated = (self.alignment.observe(pair, {"road": road, "wide": wide}) if self.alignment else
+                          all(calibrations[k].validated for k in ("road", "wide")))
+            if any(old is not new for old, new in zip(previous, calibrations.values())):
+                # Do not interpret a change in calibration as vehicle motion.
+                self.tracker.clear()
+                self.cutin.clear()
+                detections = []
             hold = control_hold(m, c, calibrated)
             tracks = self.tracker.update(detections, m.timestamp_ns, m.speed_mps, m.yaw_rate)
-            events = self.cutin.update(tracks, lane, m)
-            if hold or m.lane_change:
-                self.reset()
+            if not calibrated or m.lane_change or not m.path_usable:
+                self.cutin.clear()
                 events = []
-            limit = self.longitudinal.update(events, m, dt, hold is None and c.cutin_enabled and not m.lane_change)
+            else:
+                events = self.cutin.update(tracks, lane, m)
+            if hold or m.lane_change or not m.long_active or m.turn != "none":
+                self.control_cutin.clear()
+                self.longitudinal.reset()
+                authorized = []
+            else:
+                authorized = self.control_cutin.update(tracks, lane, m)
+            if self.alignment and calibrated:
+                # Range-only refinement comes after crossing detection. The
+                # tracker retains its unmodified positions for the next velocity.
+                refined = self.alignment.model_range.adjust_tracks(tracks)
+                if refined is not tracks:
+                    distances = {t.id: t.x for t in refined}
+                    events = [replace(e, distance_m=distances[e.track_id]) for e in events]
+                    authorized = [replace(e, distance_m=distances[e.track_id]) for e in authorized]
+                    tracks = refined
+            if hold or m.lane_change:
+                self.turn.reset()
+            limit = self.longitudinal.update(authorized, m, dt, hold is None and c.cutin_enabled and not m.lane_change)
             correction = self.turn.update(wide["lane"], m, dt, hold is None)
+            visible = [t for t in tracks if t.id in self.cutin.visible]
+            for view in (road,wide):
+                view["adjacent_detections"] = [d for d in view["detections"]
+                                                if any(abs(d.x-t.x) <= max(1.5,.1*t.x) and
+                                                       abs(d.y-t.y) <= .65 for t in visible)]
         result = {
             "version": 1, "session": m.session, "model_id": m.model_id,
             "model_frame_id": m.model_frame_id, "road_frame_id": m.road_frame_id,
@@ -65,8 +100,14 @@ class Pipeline:
             "road_capture_ns": pair.road.capture_ns, "wide_capture_ns": pair.wide.capture_ns,
             "control_enabled": c.control_enabled, "max_cutin_speed_kph": c.max_cutin_speed_kph,
             "calibration": {k: calibrations[k].revision for k in ("road", "wide")},
+            "calibrated_projection": calibrated,
+            "lane_confidence": {k: float(v["lane"].confidence) if v["lane"] else 0.
+                                for k, v in (("road", road), ("wide", wide))},
             "hold": hold, "accel_limit_mps2": limit, "path_correction": correction,
-            "cutins": [asdict(e) for e in events], "tracks": [asdict(t) for t in tracks],
+            "cutins": [asdict(e) for e in events], "tracks": [asdict(t) for t in visible],
+            "control_cutins": [asdict(e) for e in authorized] if limit is not None else [],
             "processing_ms": (time.monotonic_ns() - start) / 1e6,
         }
+        if self.alignment:
+            result["alignment"] = self.alignment.report()
         return result, {"road": road, "wide": wide}

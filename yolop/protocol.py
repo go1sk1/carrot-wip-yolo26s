@@ -74,38 +74,53 @@ def atomic_json(path, value):
         temporary.unlink(missing_ok=True)
 
 
+def pack_camera(frame):
+    jpeg = frame.image
+    if not isinstance(jpeg, bytes):
+        import cv2
+        ok, jpeg = cv2.imencode(".jpg", jpeg, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if not ok:
+            raise ValueError("camera JPEG encoding")
+    if not 0 < len(jpeg) <= 500_000:
+        raise ValueError("camera JPEG size")
+    return {"frame_id": frame.frame_id, "capture_ns": frame.capture_ns,
+            "jpeg": base64.b64encode(jpeg).decode()}
+
+
 def pack_pair(pair):
-    import cv2
-
-    out = {"model": asdict(pair.model), "cameras": {}}
-    for frame in (pair.road, pair.wide):
-        ok, jpeg = cv2.imencode(".jpg", frame.image, [cv2.IMWRITE_JPEG_QUALITY, 85])
-        if not ok or len(jpeg) > 500_000:
-            raise ValueError("camera JPEG size")
-        out["cameras"][frame.camera] = {
-            "frame_id": frame.frame_id, "capture_ns": frame.capture_ns,
-            "jpeg": base64.b64encode(jpeg).decode(),
-        }
-    return out
+    return {"model": asdict(pair.model), "cameras": {
+        f.camera: pack_camera(f) for f in (pair.road, pair.wide)}}
 
 
-def unpack_pair(value):
+def unpack_images(session, cameras):
     import cv2
     import numpy as np
-    from .data import Frame, Model, Pair
-
-    m = dict(value["model"])
-    m["path_x"], m["path_y"] = tuple(m["path_x"]), tuple(m["path_y"])
-    model = Model(**m)
+    from .data import Frame
     frames = {}
     for name in ("road", "wide"):
-        v = value["cameras"][name]
+        v = cameras[name]
         if not isinstance(v["jpeg"], str) or len(v["jpeg"]) > 700_000:
             raise ValueError("camera JPEG size")
         blob = base64.b64decode(v["jpeg"], validate=True)
         image = cv2.imdecode(np.frombuffer(blob, np.uint8), cv2.IMREAD_COLOR)
         if image is None or not 64 <= image.shape[0] <= 720 or not 64 <= image.shape[1] <= 1280:
             raise ValueError("camera image size")
-        frames[name] = Frame(name, v["frame_id"], v["capture_ns"], model.session, image)
+        frames[name] = Frame(name, v["frame_id"], v["capture_ns"], session, image)
+    return frames
+
+
+def unpack_pair(value, images=None):
+    from .data import Model, Pair
+    m = dict(value["model"])
+    m["path_x"], m["path_y"] = tuple(m["path_x"]), tuple(m["path_y"])
+    m["mount"] = tuple(m.get("mount", ()))
+    m["radar"] = tuple(tuple(row) for row in m.get("radar", ()))
+    m["radar_motion"] = tuple(tuple(row) for row in m.get("radar_motion", ()))
+    m["lane_x"] = tuple(m.get("lane_x", ()))
+    m["lane_probs"] = tuple(m.get("lane_probs", ()))
+    m["lane_ys"] = tuple(tuple(y) for y in m.get("lane_ys", ()))
+    m["native_lead"] = tuple(m.get("native_lead", ()))
+    model = Model(**m)
+    frames = images if images is not None else unpack_images(model.session, value["cameras"])
     return Pair(frames["road"], frames["wide"], model)
 
