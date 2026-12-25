@@ -306,6 +306,7 @@ def install(project):
         if project == 'yolop':
             subprocess.run(['sudo', '-n', '/usr/bin/python3', '-B', '-m', 'tools.n16_cutin.project_manager', 'boot'],
                            cwd=LEGACY / 'current', check=True, timeout=45)
+            subprocess.run(['sudo', '-n', 'systemctl', 'restart', 'yolop-project.service'], check=True, timeout=25)
         else:
             subprocess.run(['sudo', '-n', 'systemctl', 'stop', 'yolop-project.service'], check=False, timeout=15)
             subprocess.run(['sudo', '-n', '/usr/bin/python3', '-B', str(directory / 'tools/n16_cutin/bootstrap.py'), 'restore'], check=True, timeout=45)
