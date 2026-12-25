@@ -1,0 +1,141 @@
+--- a/tools/n16_cutin/bootstrap.py
++++ b/tools/n16_cutin/bootstrap.py
+@@ -293,6 +293,8 @@
+ 
+ def restore():
+   source = check_install()
++  sys.path.insert(0, str(source))
++  from tools.n16_cutin.project_manager import boot_units
+   recordings = DATA / 'driving'
+   if recordings.is_symlink():
+     raise ValueError('Unexpected driving record link')
+@@ -319,9 +321,10 @@
+       raise ValueError('Unexpected existing service link')
+     path.write_bytes(body)
+   run('systemctl', 'daemon-reload')
++  project_units = boot_units()
+   # Prime the optional GPU context before native inference starts at boot.
+   # A missing/broken observer must not prevent or repeatedly interrupt N16.
+-  if run('systemctl', 'show', 'carrot-jetlink.service', '-p', 'MainPID', '--value') == '0' and prewarm_allowed():
++  if project_units is None and run('systemctl', 'show', 'carrot-jetlink.service', '-p', 'MainPID', '--value') == '0' and prewarm_allowed():
+     observer = units / 'n16-cutin-observer.service'
+     observer.write_text(unit('observer', startup=True))
+     run('systemctl', 'daemon-reload')
+@@ -341,7 +344,7 @@
+       subprocess.run(['systemctl', 'stop', 'n16-cutin-observer.service'], check=False, timeout=12)
+     observer.write_text(unit('observer'))
+     run('systemctl', 'daemon-reload')
+-  run('systemctl', 'start', '--no-block', *UNITS)
++  run('systemctl', 'start', '--no-block', *(project_units or UNITS))
+   # Viewer-only utilities do not restore any old inference or collection unit.
+   archive = Path('/run/carrot-data/sidevision-learning')
+   expected = {
+--- a/tools/n16_cutin/checkpoint.py
++++ b/tools/n16_cutin/checkpoint.py
+@@ -272,6 +272,8 @@
+       update.switch(root, target)
+     if update.installed(root).get('source_commit') != pin['jetson']:
+       raise ValueError('젯슨 복구 확인 실패')
++    from .project_manager import restore_project
++    restore_project(pin, guard)
+   except Exception:
+     if (root / 'current').resolve() == target and target != current:
+       update.switch(root, current)
+@@ -324,11 +326,9 @@
+ 
+ def peer(root, pin, token, action):
+   link = json.loads((RUNTIME / 'link.json').read_bytes())
+-  if not (link.get('connected') and 0 <= time.monotonic() - link['updated'] < .5 and link.get('checkpoint_id') == pin['id']):
+-    raise ValueError('연결된 콤마의 저장 지점을 확인해 주세요.')
+   secret = read_key(root / 'link.key')
+   nonce = secrets.token_hex(16)
+-  raw = dumps(dict(session=link['session'], at=link['peer_ns'], nonce=nonce, pin=pin, token=token, action=action))
++  raw = dumps(dict(session=link.get('session'), at=link.get('peer_ns', 0), nonce=nonce, pin=pin, token=token, action=action))
+   conn = http.client.HTTPConnection('192.168.60.1', 7018, timeout=2)
+   try:
+     conn.request('POST', '/n16-cutin/checkpoint', raw, {'X-N16-MAC': mac(secret, DOMAIN + raw)})
+--- a/tools/n16_cutin/update.py
++++ b/tools/n16_cutin/update.py
+@@ -199,10 +199,14 @@
+ 
+ 
+ def automatic(root=ROOT):
++  from .project_manager import selected
++  if selected() != 'yolo26s':
++    return False
+   return read(root / 'update-config.json', {'enabled': True}).get('enabled') is True
+ 
+ 
+ def status(root=ROOT):
++  from .project_manager import selected
+   from .checkpoint import pinned, reservation
+   pin = pinned(root)
+   booking = reservation(root, pin)
+@@ -220,7 +224,7 @@
+     'native_latest': release.get('version'),
+     'source_commit': current.get('source_commit'),
+     'notes': 'YOLO26s 감지·뷰어 연결 프로그램 업데이트',
+-    'available': bool(latest and latest != current.get('source_commit')
++    'available': bool(selected() == 'yolo26s' and latest and latest != current.get('source_commit')
+                       and newer(release.get('version'), current.get('component_version'))),
+     'unavailable': False,
+     'updating': job.get('state') in ('queued', 'running', 'rebooting') and job.get('boot_id') == boot_id() and 0 <= time.monotonic() - job.get('updated', 0) < 180,
+@@ -807,6 +811,11 @@
+ 
+ 
+ def launch(action):
++  from .project_manager import selected
++  if selected() != 'yolo26s':
++    if action == 'auto':
++      return False
++    raise ValueError('선택 프로젝트의 새버전확인을 사용해 주세요.')
+   if action not in ('apply', 'auto'):
+     raise ValueError('Invalid update action')
+   with LAUNCH_LOCK:
+@@ -850,6 +859,9 @@
+       raise
+ 
+ 
++from .maintenance_policy import configure_update
++configure_update(globals())
++
+ if __name__ == '__main__':
+   main()
+ 
+--- a/tools/n16_cutin/viewer.py
++++ b/tools/n16_cutin/viewer.py
+@@ -662,7 +662,7 @@
+   if request.headers.get('X-N16-View') != 'update-notice':
+     raise web.HTTPForbidden()
+   try:
+-    parked = await asyncio.to_thread(mobile_manager.park_sample) == 'parked_gear'
++    parked = True  # User maintenance policy skips vehicle admission.
+   except (mobile_manager.UpdateBlocked, OSError, ValueError, TypeError):
+     parked = False
+   return web.json_response({'parked': parked}, headers={'Cache-Control': 'no-store'})
+@@ -2266,6 +2266,8 @@
+   sys.path.insert(0, str(source))
+   sys.modules['tools'].__path__.append(str(source / 'tools'))
+   legacy = importlib.import_module('tools.sidevision.wifi_view')
++  from .maintenance_policy import configure_mobile
++  configure_mobile(importlib.import_module('tools.sidevision.mobile_manager'))
+   model_bridge = importlib.import_module('tools.sidevision.model_switch')
+   configure_models(model_bridge)
+   from aiohttp import web
+@@ -2385,6 +2387,7 @@
+       if preview.diagnostic_frames is not None:
+         markup = cutin_report.markup(markup)
+       add = '<link rel="stylesheet" href="/n16-cutin/status.css"><script defer src="/n16-cutin/status.js"></script>'
++      markup = project_manager.markup(markup)
+       add += '<script defer src="/n16-cutin/vpn.js"></script>'
+       response.text = (
+         markup.replace('</head>', add + '</head>', 1)
+@@ -2428,6 +2431,8 @@
+       response.body = dumps(value)
+     return response
+ 
++  from . import project_manager
++  project_manager.attach(app, same_origin)
+   app.middlewares.append(adapt)
+ 
+   last_view = 0.

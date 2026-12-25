@@ -55,13 +55,10 @@ class Relay:
             desired = Config(**request.get("settings", self.cfg.to_dict()))
             settings_error = None
             if desired != self.cfg:
-                if self.parked:
-                    self.cfg = desired
-                    self.invalidate()
-                    if self.settings_path:
-                        atomic_json(self.settings_path, desired.to_dict())
-                else:
-                    settings_error = "park_required"
+                self.cfg = desired
+                self.invalidate()
+                if self.settings_path:
+                    atomic_json(self.settings_path, desired.to_dict())
             accepted = False
             result = request.get("result")
             if result is not None:

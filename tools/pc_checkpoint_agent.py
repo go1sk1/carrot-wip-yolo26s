@@ -2,13 +2,15 @@
 
 Invokes the user's existing save_pair.py with NO arguments, then preserves the
 active YOLOP program/engine and verifies the PC copy before extending both pins.
-Never saves without an explicit queued viewer request and confirmed offroad.
+Never saves without an explicit queued viewer request. Vehicle/link admission
+checks are disabled by the user's maintenance policy.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -23,6 +25,12 @@ ROOT = '/run/carrot-data/yolop-project'
 LEGACY = '/run/carrot-data/n16-cutin'
 
 
+def run_hidden(*args, **kwargs):
+    if os.name == 'nt':
+        kwargs.setdefault('creationflags', subprocess.CREATE_NO_WINDOW)
+    return subprocess.run(*args, **kwargs)
+
+
 def connection(device):
     base = ['ssh','-T','-F',str(SSH_CONFIG)]
     return base + (['jetson-relay'] if device == 'jetson' else
@@ -30,7 +38,7 @@ def connection(device):
 
 
 def remote(device, code, *args, timeout=30):
-    result = subprocess.run(connection(device) + [shlex.join(['python3','-B','-',*args])],
+    result = run_hidden(connection(device) + [shlex.join(['python3','-B','-',*args])],
                             input=code.encode(),capture_output=True,timeout=timeout,check=True)
     return json.loads(result.stdout)
 
@@ -44,11 +52,7 @@ save(r/'pc-companion.json',{'updated':time.monotonic(),'version':1})
 p=r/'save-job.json'
 j=json.loads(p.read_bytes()) if p.exists() else {};claimed=False
 if j.get('state')=='queued':
- l=json.loads(Path('/run/n16-cutin/link.json').read_bytes())
- if not (l.get('connected') is True and l.get('parked') is True and 0<=time.monotonic()-l.get('updated',-10)<.5):
-  j.update(state='failed',error='콤마 연결과 시동 꺼짐 확인 필요');save(p,j)
- else:
-  j['state']='saving';save(p,j);claimed=True
+ j['state']='saving';save(p,j);claimed=True
 print(json.dumps(dict(j,claimed=claimed)))
 '''
 
@@ -83,11 +87,6 @@ import json,sys,os
 root=Path(sys.argv[1]);expected=json.loads(sys.argv[2]);desired=json.loads(sys.argv[3])
 p=root/'checkpoint.json';current=json.loads(p.read_bytes())
 assert current==expected
-if str(root).startswith('/data/'):
- for key,want in [('IsOffroad','1'),('IsOnroad','0'),('IsEngaged','0')]:assert Path('/data/params/d',key).read_text()==want
-else:
- import time
- l=json.loads(Path('/run/n16-cutin/link.json').read_bytes());assert l['connected'] and l['parked'] and 0<=time.monotonic()-l['updated']<.5
 t=p.with_suffix('.save-tmp');t.write_text(json.dumps(desired,sort_keys=True));os.replace(t,p)
 print(json.dumps(json.loads(p.read_bytes())))
 '''
@@ -121,7 +120,7 @@ def save(job, evidence):
     try:
         # Required existing procedure: no arguments are passed to save_pair.py.
         with (directory/'save-pair.log').open('wb') as output:
-            subprocess.run([sys.executable,'-B',str(SAVE_PAIR)],stdout=output,stderr=subprocess.STDOUT,
+            run_hidden([sys.executable,'-B',str(SAVE_PAIR)],stdout=output,stderr=subprocess.STDOUT,
                            check=True,timeout=2400)
         new=pin('jetson')
         if new!=pin('comma') or new==old:
@@ -133,7 +132,7 @@ def save(job, evidence):
             folder=LEGACY+'/checkpoints/'+new['id']
             archive=directory/'yolop-project.tar'
             with archive.open('wb') as output:
-                subprocess.run(connection('jetson')+[shlex.join(['tar','-C',folder,'-cf','-','project'])],
+                run_hidden(connection('jetson')+[shlex.join(['tar','-C',folder,'-cf','-','project'])],
                                stdout=output,check=True,timeout=120)
             with tarfile.open(archive) as t:
                 state_data=t.extractfile('project/state.json').read()
@@ -169,7 +168,11 @@ def main():
         try:
             job=remote('jetson',POLL)
             if job.get('claimed') is True:
-                save(job,args.evidence)
+                try:
+                    save(job,args.evidence)
+                except Exception as e:
+                    finish(job,state='failed',error='기기 응답 또는 저장 실패: '+str(e)[:160])
+                    raise
         except Exception as e:
             print(type(e).__name__+': '+str(e)[:180],flush=True)
         time.sleep(2)

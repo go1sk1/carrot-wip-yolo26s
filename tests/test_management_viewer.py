@@ -94,19 +94,15 @@ class ManagementTests(unittest.TestCase):
         self.assertEqual(m.status()['project'],'yolop')
         self.assertIn('/updates/yolop/channel.json',m.CHANNELS['yolop'])
 
-    def test_detached_install_allowed_driving_install_blocked(self):
+    def test_maintenance_does_not_gate_on_vehicle_or_link_state(self):
         m=self.manager;m.guard()
         m.store(m.LINK,{'connected':True,'parked':False,'updated':time.monotonic()})
-        with self.assertRaises(ValueError):m.guard()
+        m.guard()
         m.store(m.LINK,{'connected':True,'parked':True,'updated':time.monotonic()})
         m.guard()
 
-    def test_save_requires_both_devices_and_pc_companion(self):
+    def test_save_can_be_queued_without_vehicle_or_pc_admission(self):
         m=self.manager
-        with self.assertRaises(ValueError):m.save_current()
-        m.store(m.LINK,{'connected':True,'parked':True,'updated':time.monotonic()})
-        with self.assertRaises(ValueError):m.save_current()
-        m.store(m.ROOT/'pc-companion.json',{'updated':time.monotonic()})
         job=m.save_current()
         self.assertEqual(job['state'],'queued')
         with self.assertRaises(ValueError):m.guard()

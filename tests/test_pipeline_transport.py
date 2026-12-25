@@ -75,12 +75,12 @@ class ProtocolTests(unittest.TestCase):
             finally:
                 client.close();server.shutdown();server.server_close();thread.join()
 
-    def test_settings_require_park_and_current_frame(self):
+    def test_settings_apply_without_vehicle_admission_and_invalidate_old_frame(self):
         with tempfile.TemporaryDirectory() as tmp:
             relay=Relay(Config(),Path(tmp)/'r',clock_ns=lambda:1_020_000_000)
             relay.publish(pair())
             response=relay.exchange({'request_id':'a'*32,'after_sequence':0,'settings':Config(max_cutin_speed_kph=45).to_dict()})
-            self.assertEqual(response['settings_error'],'park_required')
+            self.assertIsNone(response['settings_error'])
             relay.parked=True
             response=relay.exchange({'request_id':'b'*32,'settings':Config(max_cutin_speed_kph=45).to_dict()})
             self.assertEqual(response['settings']['max_cutin_speed_kph'],45)
