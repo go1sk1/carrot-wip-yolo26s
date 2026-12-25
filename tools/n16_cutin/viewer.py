@@ -662,7 +662,7 @@ async def notice_park(request):
   if request.headers.get('X-N16-View') != 'update-notice':
     raise web.HTTPForbidden()
   try:
-    parked = await asyncio.to_thread(mobile_manager.park_sample) == 'parked_gear'
+    parked = True  # User maintenance policy skips vehicle admission.
   except (mobile_manager.UpdateBlocked, OSError, ValueError, TypeError):
     parked = False
   return web.json_response({'parked': parked}, headers={'Cache-Control': 'no-store'})
@@ -2266,6 +2266,8 @@ def application():
   sys.path.insert(0, str(source))
   sys.modules['tools'].__path__.append(str(source / 'tools'))
   legacy = importlib.import_module('tools.sidevision.wifi_view')
+  from .maintenance_policy import configure_mobile
+  configure_mobile(importlib.import_module('tools.sidevision.mobile_manager'))
   model_bridge = importlib.import_module('tools.sidevision.model_switch')
   configure_models(model_bridge)
   from aiohttp import web

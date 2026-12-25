@@ -326,11 +326,9 @@ def handle(relay, raw, signature):
 
 def peer(root, pin, token, action):
   link = json.loads((RUNTIME / 'link.json').read_bytes())
-  if not (link.get('connected') and 0 <= time.monotonic() - link['updated'] < .5 and link.get('checkpoint_id') == pin['id']):
-    raise ValueError('연결된 콤마의 저장 지점을 확인해 주세요.')
   secret = read_key(root / 'link.key')
   nonce = secrets.token_hex(16)
-  raw = dumps(dict(session=link['session'], at=link['peer_ns'], nonce=nonce, pin=pin, token=token, action=action))
+  raw = dumps(dict(session=link.get('session'), at=link.get('peer_ns', 0), nonce=nonce, pin=pin, token=token, action=action))
   conn = http.client.HTTPConnection('192.168.60.1', 7018, timeout=2)
   try:
     conn.request('POST', '/n16-cutin/checkpoint', raw, {'X-N16-MAC': mac(secret, DOMAIN + raw)})

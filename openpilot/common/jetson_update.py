@@ -71,12 +71,8 @@ class PullJob:
     return bool(status) and await run_locked_thread(has_local_changes, self.repo, status)
 
   async def stopped(self):
-    start = time.monotonic()
-    while True:
-      await self.gate()
-      if time.monotonic() - start >= 3:
-        return
-      await asyncio.sleep(0.2)
+    await self.gate()
+
 
   async def status(self):
     result = dict(self.value)
@@ -109,7 +105,7 @@ class PullJob:
     if self.task and not self.task.done():
       raise ValueError('업데이트가 진행 중입니다.')
     self.value = {'request_id': request_id, 'version': version, 'boot_id': boot_id()}
-    self.save(state='running', phase='waiting_vehicle', error=None)
+    self.save(state='running', phase='preparing_source', error=None)
     self.task = asyncio.create_task(self.run())
 
   async def run(self):

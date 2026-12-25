@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  let busy = false;
+  let busy = false, checkpointId = null;
   async function action(body) {
     if (busy) return;
     busy = true;
@@ -15,13 +15,14 @@
     finally { busy = false; }
   }
   function render(s) {
+    checkpointId = s.checkpoint?.id || null;
     $('projectCurrent').textContent = `현재 ${s.project} · 설치 ${s.installed || '확인 중'} · 최신 ${s.latest || '확인 전'}`;
     const running = ['queued','installing'].includes(s.job?.state);
     for (const id of ['selectYolo26s','selectYolop']) $(id).disabled = running || busy;
     $('saveCurrentState').disabled = !s.save_ready || ['queued','saving'].includes(s.save_job?.state);
     $('restoreSavedState').disabled = !s.checkpoint || !s.restore_ready;
     const save = s.save_job;
-    $('projectMessage').textContent = s.job?.state === 'failed' ? s.job.error : running ? '프로젝트 설치 중 · 완료 후 화면이 전환됩니다.' : save?.state === 'saving' ? '두 기기의 현재상태 저장 중' : save?.state === 'complete' ? `현재상태 저장 완료 · ${save.checkpoint}` : save?.state === 'failed' ? save.error : s.check_error || s.save_reason || (s.available ? '새 버전이 있습니다. 프로젝트 변경 버튼으로 설치할 수 있습니다.' : '선택 프로젝트 최신 버전 확인 가능');
+    $('projectMessage').textContent = s.job?.state === 'failed' ? s.job.error : running ? '프로젝트 설치 중 · 완료 후 화면이 전환됩니다.' : save?.state === 'saving' ? '두 기기의 현재상태 저장 중' : save?.state === 'complete' ? `현재상태 저장 완료 · ${save.checkpoint}` : save?.state === 'failed' ? save.error : s.check_error || '차량 상태 조건 확인 없이 실행합니다.';
     const yolop = s.project === 'yolop';
     document.body.classList.toggle('yolopSelected', yolop);
     let frame = $('yolopLive');
@@ -38,7 +39,7 @@
     $('selectYolo26s').onclick = () => action({action:'select',project:'yolo26s'});
     $('selectYolop').onclick = () => action({action:'select',project:'yolop'});
     $('saveCurrentState').onclick = () => action({action:'save'});
-    $('restoreSavedState').onclick = () => window.n16ConfirmRestore?.();
+    $('restoreSavedState').onclick = () => action({action:'restore',checkpoint:checkpointId});
     poll();
   }, {once:true});
 })();

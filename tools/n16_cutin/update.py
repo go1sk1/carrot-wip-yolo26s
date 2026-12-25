@@ -859,5 +859,8 @@ def main():
       raise
 
 
+from .maintenance_policy import configure_update
+configure_update(globals())
+
 if __name__ == '__main__':
   main()

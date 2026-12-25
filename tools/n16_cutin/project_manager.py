@@ -96,18 +96,16 @@ def status():
     current = read(ROOT / 'install.json', {}) if project == 'yolop' else update.installed()
     checked = read(ROOT / ('checked-' + project + '.json'), {})
     latest = checked.get('release', {})
-    link = read(LINK, {})
-    fresh = 0 <= time.monotonic() - link.get('updated', -10.) < .5
     pc = read(ROOT / 'pc-companion.json', {})
     pc_ready = 0 <= time.monotonic() - pc.get('updated', -10.) < 6
-    save_ready = fresh and link.get('connected') is True and link.get('parked') is True and pc_ready
+    save_ready = True
     return {'project': project, 'installed': current.get('component_version') or current.get('version'),
             'latest': latest.get('version'), 'available': bool(latest and latest.get('source_commit') != current.get('source_commit')),
             'channels': CHANNELS, 'job': read(ROOT / 'job.json', {}),
             'check_error': checked.get('error'), 'save_ready': save_ready,
-            'save_reason': None if save_ready else ('콤마 연결·시동 꺼짐 확인 필요' if not fresh or not link.get('connected') or not link.get('parked') else 'PC 상태 저장 도우미 연결 필요'),
+            'save_reason': None, 'pc_companion_available': pc_ready, 'maintenance_condition_checks': False,
             'save_job': read(ROOT / 'save-job.json', {}), 'checkpoint': update.status().get('checkpoint'),
-            'restore_ready': update.status().get('restore_ready') is True}
+            'restore_ready': bool(update.status().get('checkpoint'))}
 
 
 def check():
@@ -129,15 +127,7 @@ def guard():
         raise ValueError('업데이트·복구 작업을 먼저 완료해 주세요')
     if read(ROOT / 'save-job.json', {}).get('state') in ('queued', 'saving'):
         raise ValueError('현재상태 저장을 먼저 완료해 주세요')
-    link = read(LINK, {})
-    if not 0 <= time.monotonic() - link.get('updated', -10.) < .5:
-        raise ValueError('최신 기기 연결 상태 확인 필요')
-    # Manual installation is allowed when physically detached. A connected car
-    # must satisfy the existing authenticated offroad/parking gate.
-    if link.get('connected') is False:
-        return
-    if link.get('connected') is not True or link.get('parked') is not True:
-        raise ValueError('시동을 끄고 주행보조를 해제해 주세요')
+    # Vehicle/link/ignition/engagement are not maintenance admission conditions.
 
 
 def stage_yolop(release):
@@ -424,6 +414,9 @@ def attach(app, same_origin):
                 await asyncio.to_thread(launch, body['project'])
             elif action == 'save':
                 await asyncio.to_thread(save_current)
+            elif action == 'restore':
+                from .checkpoint import schedule
+                await asyncio.to_thread(schedule, LEGACY, body.get('checkpoint'))
             else:
                 raise ValueError('지원하지 않는 요청')
             return web.json_response(status(), headers={'Cache-Control': 'no-store'})
@@ -467,7 +460,8 @@ def markup(html):
 <p id="projectMessage" role="status"></p></section>'''
     html = html.replace('<section id="updates"', panel + '<section id="updates"', 1)
     html = html.replace('</head>', '<style>#checkUpdate,#rollbackUpdate{display:none!important}.yolopSelected #screen,.yolopSelected #appliedPanel,.yolopSelected #trackPanel,.yolopSelected #strengthPanel,.yolopSelected #updates{display:none!important}#yolopLive{width:100%;height:85vh;border:0;grid-column:1/-1}</style><script defer src="/n16-cutin/project_controls.js"></script></head>', 1)
-    return html
+    return (html.replace('정차 상태와 대상 커밋 확인 중…', '대상 커밋 확인 중…')
+            .replace('정차·주행보조 해제 상태에서 요청할 수 있습니다.', '차량 상태 조건 확인 없이 요청합니다.'))
 
 
 if __name__ == '__main__':

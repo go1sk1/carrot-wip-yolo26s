@@ -11,9 +11,8 @@ PROTOCOL = 'sidevision-update-v1'
 
 
 async def admission(request):
-  from .sidevision_model import admission as check
-
-  return await check(request)
+  # User policy: administrative Git Pull does not inspect vehicle state.
+  return None
 
 
 def prepare(repo):
