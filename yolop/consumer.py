@@ -25,6 +25,9 @@ def validate_result(result, model, cfg, now_ns):
         raise ValueError("settings mismatch")
     if "hold" not in result or (result["hold"] is not None and (not isinstance(result["hold"], str) or not result["hold"])):
         raise ValueError("invalid hold")
+    if model.standstill_reference and (result["hold"] is None or result.get("accel_limit_mps2") is not None
+                                       or result.get("path_correction") is not None or result.get("control_cutins")):
+        raise ValueError("control on standstill reference")
     if result.get("calibrated_projection") is not True and not result["hold"]:
         raise ValueError("projection not verified")
     r, w = result.get("road_capture_ns"), result.get("wide_capture_ns")
@@ -135,4 +138,3 @@ class Consumer:
         if self.application_path:
             atomic_json(self.application_path, application)
         return after, path, application
-
