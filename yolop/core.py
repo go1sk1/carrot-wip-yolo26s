@@ -3,7 +3,9 @@ from __future__ import annotations
 import time
 from dataclasses import asdict, replace
 
-from .cutin import CutInDetector
+from .adjacent import LIMITED_SOURCES, limited_expiry
+from .continuity import context
+from .cutin import CutInDetector, select_requests
 from .planning import Longitudinal, TurnCorrector, control_hold
 from .profile import Profiler
 from .sync import SyncError, validate_pair
@@ -12,11 +14,11 @@ from .vision import fuse_detections, fuse_lanes
 
 
 class Pipeline:
-    def __init__(self, cfg, perception):
+    def __init__(self, cfg, perception, *, continuity=True):
         self.cfg, self.perception = cfg, perception
         self.tracker = Tracker(cfg.track_timeout_ms)
-        self.cutin = CutInDetector(cfg)
-        self.control_cutin = CutInDetector(cfg)
+        self.cutin = CutInDetector(cfg,continuity)
+        self.control_cutin = CutInDetector(cfg,continuity)
         self.longitudinal, self.turn = Longitudinal(cfg), TurnCorrector(cfg)
         self.profiler = Profiler()
         self.alignment = getattr(perception, "alignment", None)
@@ -61,6 +63,8 @@ class Pipeline:
                 # Do not interpret a change in calibration as vehicle motion.
                 self.tracker.clear()
                 self.cutin.clear()
+                self.control_cutin.clear()
+                self.longitudinal.reset()
                 detections = []
             hold = control_hold(m, c, calibrated)
             tracks = self.tracker.update(detections, m.timestamp_ns, m.speed_mps, m.yaw_rate)
@@ -69,20 +73,31 @@ class Pipeline:
                 events = []
             else:
                 events = self.cutin.update(tracks, lane, m)
+            observations = None
             if hold or m.lane_change or not m.long_active or m.turn != "none":
                 self.control_cutin.clear()
                 self.longitudinal.reset()
                 authorized = []
             else:
-                authorized = self.control_cutin.update(tracks, lane, m)
+                authorized = select_requests(self.control_cutin.update(tracks, lane, m))
+                if self.control_cutin.continuity and self.control_cutin.history:
+                    observations = context(lane, tracks)
+                if authorized and authorized[0].evidence["source"] in LIMITED_SOURCES:
+                    if (not observations or
+                            source_now_ns + elapsed_ns() > limited_expiry(authorized[0].evidence,m,c)):
+                        authorized = []
             if self.alignment and calibrated:
                 # Range-only refinement comes after crossing detection. The
                 # tracker retains its unmodified positions for the next velocity.
                 refined = self.alignment.model_range.adjust_tracks(tracks)
                 if refined is not tracks:
                     distances = {t.id: t.x for t in refined}
-                    events = [replace(e, distance_m=distances[e.track_id]) for e in events]
-                    authorized = [replace(e, distance_m=distances[e.track_id]) for e in authorized]
+                    def adjust(e):
+                        if e.evidence["source"] in LIMITED_SOURCES:
+                            return e
+                        return replace(e, distance_m=distances.get(e.track_id,e.distance_m))
+                    events = [adjust(e) for e in events]
+                    authorized = [adjust(e) for e in authorized]
                     tracks = refined
             if hold or m.lane_change:
                 self.turn.reset()
@@ -106,8 +121,11 @@ class Pipeline:
             "hold": hold, "accel_limit_mps2": limit, "path_correction": correction,
             "cutins": [asdict(e) for e in events], "tracks": [asdict(t) for t in visible],
             "control_cutins": [asdict(e) for e in authorized] if limit is not None else [],
+            "cutin_source": authorized[0].evidence["source"] if limit is not None else None,
             "processing_ms": (time.monotonic_ns() - start) / 1e6,
         }
+        if observations is not None:
+            result["cutin_context"] = observations
         if self.alignment:
             result["alignment"] = self.alignment.report()
         return result, {"road": road, "wide": wide}

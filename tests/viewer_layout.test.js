@@ -121,6 +121,14 @@ test('both cameras fit, application needs feedback and stale results clear on li
   await frame.getByText('적용 응답 대기').waitFor();
   assert.match(await frame.locator('#events').innerText(),/좌측 끼어들기 1대/);
   assert.match(await frame.locator('#timing').innerText(),/14.5 ms/);
+  for (const [source, name] of [['camera','카메라'],['radar','레이더']]) {
+    mock.status.result.cutin_source = source;
+    mock.status.result.cutins[0].evidence = {source};
+    mock.status.result.tracks = source === 'radar' ? [] : [{}];
+    await frame.getByText(new RegExp(name+'로 제한 감속 요청')).waitFor();
+    assert.match(await frame.locator('#recognition').innerText(),/추적 1대/);
+    assert.equal(await frame.locator('#application').getAttribute('data-applied'),'false');
+  }
   mock.status.application = {longitudinal_applied:true,lateral_applied:true};
   await frame.getByText('감속 · 경로 보정 계획 반영').waitFor();
   mock.status.hold = 'source_expired';

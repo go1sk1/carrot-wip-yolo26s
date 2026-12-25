@@ -77,7 +77,8 @@ class ViewerState:
             self.pending_images = {name: (getattr(pair, name), observations[name]) for name in ("road", "wide")}
             if "alignment" in result:
                 self.data["alignment"] = result["alignment"]
-            self.data.update(result=result, hold=result["hold"], profile=profile,
+            display = {k:v for k,v in result.items() if k != "cutin_context"}
+            self.data.update(result=display, hold=result["hold"], profile=profile,
                              control_requested=result["accel_limit_mps2"] is not None or result["path_correction"] is not None,
                              last_frame_at=time.monotonic())
 

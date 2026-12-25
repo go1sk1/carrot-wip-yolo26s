@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from .adjacent import LIMITED_DECEL_MPS2, LIMITED_SOURCES
 from .geometry import interp
 
 
@@ -28,7 +29,7 @@ class Longitudinal:
 
     def update(self, events, model, dt, allowed):
         c = self.cfg
-        if not allowed or not model.long_active or model.speed_mps * 3.6 > c.max_cutin_speed_kph or not events:
+        if not allowed or not model.long_active or not c.cutin_speed_ok(model.speed_mps) or not events:
             self.reset()
             return None
         demand = 0.
@@ -40,6 +41,8 @@ class Longitudinal:
         desired = -demand
         change = c.max_jerk_mps3 * min(.1, max(.001, dt))
         self.previous = float(np.clip(desired, self.previous - change, self.previous + change))
+        if any((e.evidence or {}).get("source") in LIMITED_SOURCES for e in events):
+            self.previous = max(self.previous,-LIMITED_DECEL_MPS2)
         return self.previous
 
 

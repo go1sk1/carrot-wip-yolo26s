@@ -61,6 +61,8 @@ class Model:
     lane_probs: tuple[float, ...] = ()
     # Current (not predicted) native lead, in camera-origin metres, positive left.
     native_lead: tuple[float, ...] = ()
+    # An explicit device/bus/data error must not look like a temporarily missed object.
+    radar_fault: bool = False
 
     def __post_init__(self):
         for name in ("model_frame_id", "road_frame_id", "wide_frame_id", "timestamp_ns"):
@@ -85,9 +87,11 @@ class Model:
         ids = {row[0] for row in self.radar}
         if len(ids) != len(self.radar):
             raise ValueError("ambiguous radar ids")
+        if (type(self.radar_stamp_ns) is not int or self.radar_stamp_ns < 0 or
+                (self.radar_stamp_ns and not 0 <= self.timestamp_ns-self.radar_stamp_ns < 90_000_000)):
+            raise ValueError("invalid radar timestamp")
         if self.radar_motion:
-            if (type(self.radar_stamp_ns) is not int or self.radar_stamp_ns <= 0 or
-                    not 0 <= self.timestamp_ns-self.radar_stamp_ns < 90_000_000 or
+            if (not self.radar_stamp_ns or
                     len(ids) != len(self.radar_motion) or {row[0] for row in self.radar_motion} != ids or
                     any(type(t) is not int or not finite(v, vy) or abs(v) >= 75 or abs(vy) >= 20
                         for t, v, vy in self.radar_motion)):
@@ -104,7 +108,7 @@ class Model:
             x, y, probability, sx, sy = self.native_lead
             if not (2. <= x <= 65. and abs(y) <= 8. and 0 <= probability <= 1 and 0 < sx <= 30 and 0 < sy <= 8):
                 raise ValueError("invalid native range")
-        for name in ("active", "long_active", "lateral_active", "can_valid", "calibrated", "gas_pressed", "brake_pressed", "steering_pressed", "lane_change"):
+        for name in ("active", "long_active", "lateral_active", "can_valid", "calibrated", "gas_pressed", "brake_pressed", "steering_pressed", "lane_change", "radar_fault"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError("invalid boolean " + name)
 

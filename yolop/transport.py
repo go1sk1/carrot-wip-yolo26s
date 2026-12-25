@@ -158,7 +158,10 @@ class Worker:
                         pair = unpack_pair(payload, images)
                     else:
                         pair = unpack_pair(payload)
-                    self.incoming.put((pair, response["source_now_ns"], started, sequence, settings, self.reset_generation))
+                    # An older C3X cannot independently replay a single-sensor request.
+                    continuity = response.get("cutin_continuity") is True
+                    self.incoming.put((pair, response["source_now_ns"], started, sequence, settings,
+                                       self.reset_generation, continuity))
                     self.ready.set()
             except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as e:
                 pending, sequence = None, 0
@@ -216,13 +219,14 @@ class Worker:
                             except (ValueError, RuntimeError) as exc:
                                 self.viewer.update(hold=str(exc)[:150], control_requested=False)
                     continue
-                pair, source_now, started, sequence, settings, current_generation = item
+                pair, source_now, started, sequence, settings, current_generation, continuity = item
                 if current_generation != self.reset_generation or settings != self.desired:
                     continue
                 self.preview.clear()
-                if settings != previous_cfg or current_generation != generation:
+                if (settings != previous_cfg or current_generation != generation or
+                        pipeline.control_cutin.continuity != continuity):
                     self.perception.cfg = settings
-                    pipeline = Pipeline(settings, self.perception)
+                    pipeline = Pipeline(settings, self.perception, continuity=continuity)
                     previous_cfg, generation = settings, current_generation
                 try:
                     result, observations = pipeline.process(pair, source_now, lambda: time.monotonic_ns() - started)

@@ -10,9 +10,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import __version__
-from .adjacent import verified_cutins
+from .adjacent import LIMITED_SOURCES, verified_cutins
 from .config import Config
 from .consumer import validate_result
+from .continuity import ContinuityGuard
 from .protocol import MAX_BODY, atomic_json, decode, encode, pack_camera, pack_pair, signature, source_clock_ns, verify
 from .sync import validate_pair
 
@@ -47,6 +48,7 @@ class Relay:
         self.cameras, self.early = {}, None
         self.accepted_count = self.rejected_count = 0
         self.last_accepted_ms = None
+        self.continuity = ContinuityGuard()
 
     def subscribed(self):
         return bool(self.last_contact and 0 <= self.clock_ns() - self.last_contact < 1_000_000_000)
@@ -74,6 +76,8 @@ class Relay:
         with self.lock:
             early = self.early if matches_images(pair, self.early) else None
         packed = ({"model": asdict(pair.model), "cameras": early["cameras"]} if early else pack_pair(pair))
+        if not pair.model.radar_fault:
+            packed["model"].pop("radar_fault",None)
         with self.lock:
             if self.latest and (pair.model.session == self.latest[1].model.session and
                                 pair.model.timestamp_ns <= self.latest[1].model.timestamp_ns):
@@ -88,6 +92,7 @@ class Relay:
             self.latest = None
             self.reason = reason
             self.issued.clear()
+            self.continuity.reset()
             self.path.unlink(missing_ok=True)
 
     def _accept(self, result, now):
@@ -103,10 +108,6 @@ class Relay:
                     raise ValueError("capture mismatch")
                 validate_result(result, item.model, self.cfg, now)
                 verified = False
-                if self.owner_path and result.get("accel_limit_mps2") is not None:
-                    verified = verified_cutins(result,item.model)
-                    if not verified:
-                        raise ValueError("unverified adjacent movement")
                 if self.owner_path and result.get("hold") is None:
                     profile = self.approved_profile or {}
                     checked = result.get("alignment", {})
@@ -117,12 +118,29 @@ class Relay:
                             not isinstance(checked, dict) or checked.get("approved") is not True or
                             checked.get("ready") is not True):
                         raise ValueError("unverified calibration profile")
-                atomic_json(self.path, {**result, "relay_id": self.relay_id, "adjacent_verified": verified})
+                limited = result.get("cutin_source") in LIMITED_SOURCES
+                until = self.continuity.observe(result,item.model,self.cfg,now) if self.owner_path else None
+                if limited and until is None:
+                    raise ValueError("missing independent confirmation")
+                if self.owner_path and result.get("accel_limit_mps2") is not None:
+                    verified = until is not None if limited else verified_cutins(result,item.model)
+                    if not verified:
+                        raise ValueError("unverified adjacent movement")
+                output = {k:v for k,v in result.items() if k not in ("cutin_context","single_sensor_until_ns")}
+                if limited:
+                    if self.clock_ns() > until:
+                        raise ValueError("expired during verification")
+                    output["single_sensor_until_ns"] = until
+                atomic_json(self.path, {**output, "relay_id": self.relay_id, "adjacent_verified": verified})
                 self.accepted_count += 1
                 self.last_accepted_ms = (self.clock_ns() - item.model.timestamp_ns) / 1e6
                 return True
-            except (ValueError, TypeError, KeyError):
-                pass
+            except (ValueError, TypeError, KeyError, OverflowError):
+                self.continuity.reset()
+                self.path.unlink(missing_ok=True)
+            except OSError:
+                self.continuity.reset()
+                raise
         self.rejected_count += 1
         return False
 
@@ -189,6 +207,7 @@ class Relay:
             response = {"version": 1, "request_id": request_id, "source_now_ns": now,
                         "wait_ns": pause_ns, "split_feedback": True,
                         "relay_id": self.relay_id, "relay_version": __version__,
+                        "cutin_continuity": bool(self.owner_path and self.approved_profile),
                         "settings": self.cfg.to_dict(), "settings_error": None,
                         "accepted": accepted, "pair": None, "sequence": self.sequence,
                         "application": self._receipt(now)}

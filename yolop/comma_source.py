@@ -5,7 +5,7 @@ import threading
 from collections import deque
 from pathlib import Path
 
-from .data import Frame, Model
+from .data import Frame, Model, finite
 from .protocol import source_clock_ns
 from .sync import ExactSynchronizer
 
@@ -81,27 +81,36 @@ class CommaSource:
         self.lock, self.stop = threading.RLock(), threading.Event()
         self.threads = []
         self.radar_scans = deque(maxlen=5)
+        self.radar_fault = False
 
     def radar_sample(self, data, stamp):
         # Only original front radar measurements, never model leads or predictions.
         try:
-            if any(data.errors.to_dict().values()) or len(data.points) > 128:
+            if type(stamp) is not int or stamp <= 0 or any(data.errors.to_dict().values()) or len(data.points) > 128:
                 raise ValueError("invalid radar")
             rows = []
             for p in data.points:
                 if not p.measured or str(p.radarSource) != "frontRadar":
                     continue
-                if 1. < p.dRel < 60 and abs(p.yRel) < 7 and abs(p.vRel) < 75 and abs(p.yvRel) < 20:
+                if not finite(p.dRel, p.yRel, p.vRel, p.yvRel) or not 0 <= int(p.trackId) <= 65535:
+                    raise ValueError("invalid measured point")
+                if 1. < p.dRel < 60 and abs(p.yRel) < 7:
+                    if abs(p.vRel) >= 75 or abs(p.yvRel) >= 20:
+                        raise ValueError("invalid radar velocity")
                     rows.append((int(p.trackId), p.dRel, p.yRel, p.vRel, p.yvRel))
             if len(rows) > 32 or len(set(row[0] for row in rows)) != len(rows):
                 raise ValueError("ambiguous radar")
             if self.radar_scans and stamp <= self.radar_scans[-1][0]:
-                self.radar_scans.clear()
+                raise ValueError("radar time reversal")
             self.radar_scans.append((stamp, rows))
-        except (AttributeError, TypeError, ValueError):
+            self.radar_fault = False
+        except (AttributeError, TypeError, ValueError, OverflowError):
             self.radar_scans.clear()
+            self.radar_fault = True
 
     def radar_at(self, eof):
+        if self.radar_fault:
+            return dict(radar=(), radar_fault=True)
         for stamp, rows in reversed(self.radar_scans):
             if 0 <= eof - stamp < 90_000_000:
                 dt = (eof - stamp) * 1e-9
@@ -241,8 +250,9 @@ class CommaSource:
                     check_at = now + 1_000_000_000
                 if radar_ok and sm.updated["liveTracks"] and self.fresh(sm, "liveTracks", now):
                     self.radar_sample(sm["liveTracks"], int(sm.logMonoTime["liveTracks"]))
-                elif not radar_ok or not sm.valid["liveTracks"]:
+                elif not radar_ok or not sm.valid["liveTracks"] or not sm.alive["liveTracks"] or sm.updated["liveTracks"]:
                     self.radar_scans.clear()
+                    self.radar_fault = True
                 if not dual or self.relay.cfg.model_main_camera != "road":
                     raise ValueError("dual_model_required")
                 if sm.updated["modelV2"]:

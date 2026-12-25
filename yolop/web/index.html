@@ -233,12 +233,14 @@ function render(s) {
   const hold = live && s.hold !== 'comma_disconnected' ? s.hold : null;
   const result = live && hold !== 'source_expired' && s.hold !== 'comma_disconnected' ? s.result : null;
   const reason = reasons[hold] || (hold ? '입력 확인 필요' : '두 카메라 입력 대기');
-  text(ui.recognition, result ? '옆 차선 차량 추적 ' + result.tracks.length + '대' : reason);
   const events = result?.cutins || [];
+  const radarTracks = events.filter(e => e.evidence?.source === 'radar').length;
+  text(ui.recognition, result ? '옆 차선 차량 추적 ' + (result.tracks.length + radarTracks) + '대' : reason);
   const sides = [...new Set(events.map(e => ({left:'좌측', right:'우측'})[e.side]).filter(Boolean))];
   ui.events.hidden = ui.timing.hidden = !result;
   ui.events.dataset.alert = String(events.length > 0);
-  text(ui.events, !result ? '' : events.length ? sides.join('·') + ' 끼어들기 ' + events.length + '대' : '끼어들기 없음');
+  const sensorLabel = {camera:' · 카메라로 제한 감속 요청', radar:' · 레이더로 제한 감속 요청', dual:' · 카메라·레이더 확인'}[result?.cutin_source] || '';
+  text(ui.events, !result ? '' : events.length ? sides.join('·') + ' 끼어들기 ' + events.length + '대' + sensorLabel : '끼어들기 없음');
   text(ui.timing, result ? '모델 프레임 ' + result.model_frame_id + ' · 처리 ' + ms(result.processing_ms) : '');
   for (const image of cameras) showCamera(image, result);
 

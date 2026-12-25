@@ -10,6 +10,21 @@ from .geometry import interp
 
 MIN_FORWARD_MPS = .8
 HALF_CAR = .85
+LIMITED_SOURCES = ("camera", "radar")
+LIMITED_DECEL_MPS2 = .30
+MAX_GAP_FRAMES = 2
+MAX_GAP_NS = 120_000_000
+
+
+def limited_expiry(evidence, model, cfg):
+    """Use exposure time for continuity, and the oldest supporting scan for total age."""
+    frame, at, stamp = (evidence[k] for k in ("anchor_frame_id", "anchor_ns", "anchor_stamp_ns"))
+    if (not all(type(v) is int for v in (frame, at, stamp)) or
+            not 0 < model.model_frame_id-frame <= MAX_GAP_FRAMES or
+            not 0 < model.timestamp_ns-at <= min(MAX_GAP_NS, cfg.track_timeout_ms*1_000_000) or
+            stamp <= 0 or not 0 <= at-stamp < 90_000_000):
+        raise ValueError("invalid last joint observation")
+    return stamp + min(cfg.max_source_age_ms, 200)*1_000_000
 
 
 def native_bounds(model, side, x):
@@ -63,7 +78,7 @@ def boundaries(lane, model, x, y):
 
 def radar_match(model, x, y):
     """No predicted points, stale scans, ambiguous IDs or unconfirmed directions."""
-    if not model.radar_motion or not 0 <= model.timestamp_ns-model.radar_stamp_ns < 90_000_000:
+    if model.radar_fault or not model.radar_motion or not 0 <= model.timestamp_ns-model.radar_stamp_ns < 90_000_000:
         return None
     nearby = [(tid,d,lat) for tid,d,lat in model.radar
               if abs(d-x) <= min(3.,max(1.3,.15*d)) and abs(y-lat) <= .75]
@@ -84,7 +99,8 @@ def radar_match(model, x, y):
 def verified_cutins(result, model):
     """Recheck the actual scan on C3X. Never trust a claimed direction or an old ID."""
     try:
-        if model.turn != "none" or model.lane_change or abs(model.yaw_rate) > .15:
+        if (model.turn != "none" or model.lane_change or abs(model.yaw_rate) > .15 or
+                result.get("cutin_source", "dual") != "dual"):
             return False
         events = result["control_cutins"]
         if not isinstance(events,list) or not 1 <= len(events) <= 8:
@@ -92,7 +108,8 @@ def verified_cutins(result, model):
         seen = set()
         for ev in events:
             side, evidence = ev["side"],ev["evidence"]
-            if side not in ("left","right") or not isinstance(evidence,dict):
+            if (side not in ("left","right") or not isinstance(evidence,dict) or
+                    evidence.get("source", "dual") != "dual"):
                 return False
             sign = 1 if side=="left" else -1
             x,y = evidence["x"],evidence["y"]
@@ -116,7 +133,9 @@ def verified_cutins(result, model):
             if match is None:
                 return False
             tid,d,lat,forward = match
+            radar_vy = next(v for rid,_,v in model.radar_motion if rid == tid)
             if (tid in seen or type(evidence["radar_id"]) is not int or tid != evidence["radar_id"] or
+                    sign*radar_vy > .5 or
                     not inner-.25 <= sign*lat <= outer-.35 or abs(ev["distance_m"]-d) > min(3.,max(1.3,.15*d)) or
                     abs(ev["closing_mps"]-max(0.,model.speed_mps-forward)) > .01):
                 return False

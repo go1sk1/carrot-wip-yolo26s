@@ -28,6 +28,11 @@ class Config:
     turn_confirm_frames: int = 3
     model_main_camera: str = "road"
 
+    def cutin_speed_ok(self, speed_mps):
+        # Compare in the native unit. A round trip to km/h moves 15 and 30
+        # just above their inclusive caps in double precision.
+        return 0 <= speed_mps <= self.max_cutin_speed_kph / 3.6
+
     def __post_init__(self):
         for name in ("control_enabled", "cutin_enabled", "turn_enabled"):
             if type(getattr(self, name)) is not bool:

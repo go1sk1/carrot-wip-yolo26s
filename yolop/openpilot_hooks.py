@@ -89,7 +89,9 @@ class OpenpilotHooks:
                     raise ValueError("invalid native dynamics")
                 target_v = min(planner.output_v_target_now, max(0., model.speed_mps + after * dt))
                 target_j = min(planner.output_j_target_now, max(-self.cfg.max_jerk_mps3, (after - before) / dt))
-                if not 0 <= self.clock_ns() - model.timestamp_ns <= self.cfg.max_source_age_ms * 1_000_000:
+                commit_ns = self.clock_ns()
+                if (not 0 <= commit_ns - model.timestamp_ns <= self.cfg.max_source_age_ms * 1_000_000 or
+                        commit_ns > result.get("single_sensor_until_ns",commit_ns)):
                     raise ValueError("expired")
                 planner.coasting.reset()
                 planner.coasting_target = 0.
