@@ -156,8 +156,13 @@ test('both cameras fit, application needs feedback and stale results clear on li
   assert.match(await page.locator('#yolopStats').textContent(),/콤마 보류 11건 · 젯슨 연산 생략 7건/);
   assert.match(await page.locator('#yolopStats').textContent(),/보조 중단 2회 · 최근 사유 위치 추정 입력 이상/);
   mock.status.source.priority.ready = true;
+  mock.status.source.priority.phase_held = true;
+  mock.status.source.priority.phase_skips = 2;
   mock.status.hold = 'gpu_budget';
   await frame.getByText('주행모델 우선 · 이번 영상 건너뜀',{exact:true}).waitFor();
+  await page.waitForFunction(() => document.querySelector('#yolopStats').textContent.includes('촬영 시각 지연으로 이번 영상 생략'));
+  assert.match(await page.locator('#yolopStats').textContent(), /콤마 보류 중 촬영 시각 지연 2건/);
+  mock.status.source.priority.phase_held = false;
   mock.status.hold = 'source_expired';
   await frame.locator('#road').waitFor({state:'hidden'});
   assert.doesNotMatch(await page.locator('#yolopStats').textContent(),/최근 일치|실측 7회|결과 수락까지/);

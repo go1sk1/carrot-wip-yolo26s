@@ -112,6 +112,137 @@ class NativePriority(unittest.TestCase):
         self.r.pause_drive("native_fault")
         self.assertFalse(self.r.issued)
 
+    def camera_pair(self):
+        p = pair(model(model_id=N16_NAV, model_frame_id=self.frame, road_frame_id=self.frame,
+                       wide_frame_id=self.frame, timestamp_ns=self.now-41_000_000))
+        p = replace(p, road=replace(p.road, image=b"road"), wide=replace(p.wide, image=b"wide"))
+        self.r.frame_seen(p.road)
+        self.r.frame_seen(p.wide)
+        return p
+
+    def test_late_capture_prevents_notice_and_complete_pair_for_exact_frame(self):
+        self.ready()
+        self.r.publish(self.camera_pair())
+        previous = self.r.exchange(dict(request_id="1"*32))
+        self.assertIn(previous["sequence"], self.r.issued)
+        self.r.path.write_bytes(b"old")
+        self.r.last_result_stamp = self.r.priority.last
+        self.now += 7_930_000
+        self.assertTrue(self.observe())
+        self.assertTrue(self.r.allow_camera())
+        p = self.camera_pair()
+        early = self.r.exchange(dict(request_id="2"*32, prefetch=True))["early"]
+        self.r.publish(p)
+        self.r.publish(p)
+        req = dict(early_token=early["token"], prefetch=True, launch_notice=True,
+                   relay_id=self.r.relay_id, after_sequence=previous["sequence"])
+        reply = self.r.exchange(dict(req, request_id="3"*32))
+        self.assertNotIn("launch_notice", reply)
+        self.assertIsNone(reply["pair"])
+        self.assertIsNone(self.r.latest)
+        self.assertIsNone(self.r.early)
+        self.assertFalse(self.r.issued)
+        self.assertFalse(self.r.path.exists())
+        status = reply["source"]["priority"]
+        self.assertTrue(status["ready"])
+        self.assertTrue(status["phase_held"])
+        self.assertEqual(status["phase_skips"], 1)
+        self.assertEqual(status["held"], 5)
+        self.assertEqual(status["epoch"], 0)
+        self.now -= 8_711_000  # 41.289 ms until the next capture in the recording.
+        self.assertTrue(self.observe())
+        self.r.publish(self.camera_pair())
+        following = self.r.exchange(dict(request_id="4"*32, after_sequence=previous["sequence"]))
+        self.assertEqual(following["pair"]["model"]["model_frame_id"], self.frame)
+        self.assertFalse(following["source"]["priority"]["phase_held"])
+        self.assertEqual(following["sequence"], previous["sequence"]+1)
+
+    def test_phase_threshold_and_reanchoring_do_not_disable_a_shifted_clock(self):
+        self.ready()
+        self.now += 5_999_999
+        self.assertTrue(self.observe())
+        g = self.r.priority
+        self.assertFalse(g.phase_held)
+        self.now += 1
+        self.assertTrue(self.observe())
+        self.assertTrue(g.phase_held)
+        self.assertTrue(self.observe())
+        self.assertTrue(g.phase_held)
+        self.assertEqual(len(g.capture_phases), 1)
+        for _ in range(9):
+            self.assertTrue(self.observe())
+            self.assertFalse(g.phase_held)
+        self.assertEqual(g.phase_skips, 2)
+        self.assertEqual(g.epoch, 0)
+        # A persistent slower cadence cannot latch the soft skip.
+        run = 0
+        for _ in range(14):
+            self.now += 6_000_000
+            self.assertTrue(self.observe())
+            run = run+1 if g.phase_held else 0
+            self.assertLessEqual(run, 2)
+
+    def test_phase_baseline_uses_capture_time_and_forgets_old_offsets(self):
+        self.ready()
+        g = self.r.priority
+        for age in (48, 41, 49, 41, 46, 45, 42, 41):
+            self.now += (age-41)*1_000_000
+            self.assertTrue(self.observe(age_ms=age))
+            self.now -= (age-41)*1_000_000
+            self.assertFalse(g.phase_held)
+        self.assertEqual(len(g.capture_phases), 6)
+        for _ in range(6):
+            self.now += 900_000
+            self.assertTrue(self.observe())
+            self.assertFalse(g.phase_held)
+        self.now += 900_000
+        self.assertTrue(self.observe())
+        self.assertFalse(g.phase_held)
+        self.now += 3_000_000
+        self.assertTrue(self.observe())
+        self.assertTrue(g.phase_held)
+
+    def test_phase_skip_cannot_bypass_hard_fault_or_model_change(self):
+        self.ready()
+        g = self.r.priority
+        self.now += 7_000_000
+        self.assertTrue(self.observe())
+        self.assertTrue(g.phase_held)
+        self.assertFalse(self.observe(issue="takeover"))
+        self.assertFalse(g.phase_held)
+        self.assertFalse(g.capture_phases)
+        self.assertEqual(g.epoch, 1)
+        self.ready(10)
+        self.assertFalse(self.observe(gap=2))
+        self.assertFalse(g.capture_phases)
+        self.ready(10)
+        self.assertFalse(self.observe(meta=NS(cutinModelSha256="b"*64)))
+        for i in range(13):
+            self.now += 7_000_000 if i == 10 else 0
+            self.assertEqual(self.observe(meta=NS(cutinModelSha256="b"*64)), i>=9)
+            self.assertFalse(g.phase_held)
+            self.assertFalse(g.capture_phases)
+        self.assertEqual(g.phase_skips, 1)
+
+    def test_phase_skip_discards_stale_viewer_receipt_and_overlay(self):
+        import time
+        from yolop.viewer import ViewerState
+        v = ViewerState(Config(), self.r.path.with_name("unused"))
+        v.update(connected=True, hold=None, heartbeat=time.monotonic(), last_frame_at=time.monotonic(),
+                 result={"timestamp_ns":1}, control_requested=True)
+        v.images["road"] = b"old"
+        v.update(source={"priority":{"ready": True, "phase_held": True}},
+                 application={"longitudinal_applied":True})
+        v.observation(None, {}, {}, {})
+        status = v.snapshot()
+        self.assertEqual(status["hold"], "gpu_budget")
+        self.assertNotIn("result", status)
+        self.assertFalse(status["control_requested"])
+        self.assertIsNone(status["application"])
+        self.assertIsNone(v.image("road"))
+        v.update(source={"priority":{"ready": False, "reason":"pose_unhealthy"}})
+        self.assertEqual(v.snapshot()["hold"], "drive_priority")
+
     def test_isolated_slow_delivery_does_not_extend_the_next_slot(self):
         self.ready()
         for i in range(7):

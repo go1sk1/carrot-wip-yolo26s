@@ -304,10 +304,11 @@ function render(s) {
         selfdriveState_unhealthy:'주행보조 상태 수신 불안정',onroadEvents_unhealthy:'경고 정보 수신 불안정',
         native_fault:'콤마 오류 감지',model_invalid:'주행모델 정보 확인 중',
         roadCameraState_unhealthy:'일반 카메라 수신 불안정',wideRoadCameraState_unhealthy:'광각 카메라 수신 불안정'};
-      const state = gate.ready ? '보조 연산 허용' :
+      const state = gate.ready ? (gate.phase_held ? '촬영 시각 지연으로 이번 영상 생략' : '보조 연산 허용') :
         (cause[gate.reason] || '입력 확인 중') + ' · 복귀 확인 ' + gate.streak + '/' + gate.required;
       stats.push('주행모델 우선 · ' + state);
       stats.push('콤마 보류 ' + gate.held + '건 · 젯슨 연산 생략 ' + (s.gpu_skipped || 0) + '건');
+      if (gate.phase_skips) stats.push('콤마 보류 중 촬영 시각 지연 ' + gate.phase_skips + '건');
       if (gate.epoch && gate.last_pause) {
         stats.push('보조 중단 ' + gate.epoch + '회 · 최근 사유 ' + (cause[gate.last_pause] || '입력 이상'));
       }

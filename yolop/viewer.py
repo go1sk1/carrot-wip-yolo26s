@@ -31,6 +31,8 @@ class ViewerState:
             priority = (fields.get("source") or {}).get("priority") or {}
             if priority.get("ready") is False:
                 fields["hold"] = "drive_priority"
+            elif priority.get("phase_held") is True:
+                fields["hold"] = "gpu_budget"
             elif priority.get("ready") is True and self.data.get("hold") == "drive_priority":
                 fields.setdefault("hold", "waiting_exact_frames")
             if fields.get("connected") is False or fields.get("hold") in ("drive_priority", "gpu_budget"):
@@ -39,7 +41,7 @@ class ViewerState:
                 self.data.pop("wide_reflection_at", None)
                 for k in ("result", "profile", "last_frame_at"):
                     self.data.pop(k, None)
-                self.data.update(application=None, control_requested=False)
+                fields.update(application=None, control_requested=False)
             if fields.get("connected") is False:
                 self.data.pop("source", None)
                 self.data.pop("relay_version", None)
@@ -61,6 +63,8 @@ class ViewerState:
         priority = data.get("source", {}).get("priority") or {}
         if live and priority.get("ready") is False:
             data["hold"] = "waiting_model" if priority.get("reason") == "waiting_model" else "drive_priority"
+        elif live and priority.get("phase_held") is True:
+            data["hold"] = "gpu_budget"
         if live and data.get("hold") in ("drive_priority", "gpu_budget", "waiting_model"):
             data["wide_reflection_active"] = False
             data.pop("result", None)
@@ -89,7 +93,8 @@ class ViewerState:
         # A viewer request renders at its own cadence. Never encode two unused
         # overlays in the GPU/feedback loop, or hold the state lock while rendering.
         with self.lock:
-            if (self.data.get("source", {}).get("priority") or {}).get("ready") is False:
+            priority = self.data.get("source", {}).get("priority") or {}
+            if priority.get("ready") is False or priority.get("phase_held") is True:
                 return
             self.images.clear()
             self.pending_images = {name: (getattr(pair, name), observations[name]) for name in ("road", "wide")}
