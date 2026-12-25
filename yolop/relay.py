@@ -41,6 +41,9 @@ class DrivePriority:
         self.epoch = self.held = 0
         self.offsets = deque(maxlen=6)
         self.extra_ns = 0
+        self.capture_phases = deque(maxlen=6)
+        self.phase_held = False
+        self.phase_skips = 0
 
     def stop(self, reason, required=10):
         if self.reason is None:
@@ -51,9 +54,29 @@ class DrivePriority:
         self.required = required
         self.offsets.clear()
         self.extra_ns = 0
+        self.capture_phases.clear()
+        self.phase_held = False
 
     def ready(self, now):
         return self.reason is None and 0 <= now - self.last_seen < DRIVE_SILENCE_NS
+
+    def _check_capture_phase(self, stamp, fid, model):
+        # At 20 Hz a late capture can be followed by a compressed interval.
+        # Use only actual N16 capture timestamps, never USB arrival times.
+        if model != N16_NAV or (self.reason is not None and not self.streak):
+            self.capture_phases.clear()
+            self.phase_held = False
+            return
+        phase = stamp - fid * 50_000_000
+        late = (self.reason is None and len(self.capture_phases) >= 3 and
+                phase - min(self.capture_phases) >= 6_000_000)
+        if late and self.phase_held:
+            # Rebuild a baseline after two skips, including this sample.
+            self.capture_phases.clear()
+        self.capture_phases.append(phase)
+        self.phase_held = late
+        if late:
+            self.phase_skips += 1
 
     def observe(self, md, now, health=None, produced_ns=0):
         try:
@@ -78,6 +101,7 @@ class DrivePriority:
                 self.streak = self.streak + 1 if duration < 42. and now - stamp < 50_000_000 else 0
                 if self.streak >= self.required:
                     self.reason = None
+            self._check_capture_phase(stamp, fid, model)
             if self.reason is None or self.streak:
                 # This fork timestamps modelV2 immediately after inference.
                 # Receive delay must never extend the GPU slot. Account only
@@ -92,7 +116,7 @@ class DrivePriority:
                 self.offsets.clear()
         except (AttributeError, TypeError, ValueError, OverflowError):
             self.stop("model_invalid")
-        if self.reason is not None:
+        if self.reason is not None or self.phase_held:
             self.held += 1
         return self.reason is None
 
@@ -100,7 +124,7 @@ class DrivePriority:
         return dict(ready=self.ready(now), reason=self.reason or (None if self.ready(now) else "model_stale"),
                     streak=self.streak, required=self.required, held=self.held, epoch=self.epoch,
                     frame_id=self.frame_id, timestamp_ns=self.last, extra_ns=self.extra_ns,
-                    last_pause=self.last_pause)
+                    phase_held=self.phase_held, phase_skips=self.phase_skips, last_pause=self.last_pause)
 
 
 class Relay:
@@ -266,6 +290,13 @@ class Relay:
         with self.lock:
             if self.priority is not None and (not self.allow_camera() or
                     (pair.model.model_frame_id, pair.model.timestamp_ns) != (self.priority.frame_id, self.priority.last)):
+                return
+            if self.priority is not None and self.priority.phase_held:
+                # Keep the next camera prefetch alive, but issue neither a
+                # launch notice nor a complete pair for this model timestamp.
+                if matches_images(pair, self.early):
+                    self.early = None
+                self.invalidate("gpu_budget")
                 return
             if self.latest and (pair.model.session == self.latest[1].model.session and
                                 pair.model.timestamp_ns <= self.latest[1].model.timestamp_ns):
