@@ -20,6 +20,7 @@ class Calibration:
     revision: str
     contact_bias: float = 0.
     max_radius: float | None = None
+    max_contact_m: float | None = None
 
     def __post_init__(self):
         self.K = np.asarray(self.K, np.float64)
@@ -47,6 +48,8 @@ class Calibration:
             raise ValueError("invalid calibration identity")
         if not -.015 <= self.contact_bias <= .015 or (self.max_radius is not None and not .1 <= self.max_radius <= 2.):
             raise ValueError("invalid calibrated image region")
+        if self.max_contact_m is not None and not 1 <= self.max_contact_m <= 60:
+            raise ValueError("invalid contact range")
 
     def contacts(self, pixels, image_size):
         """Box bottom bias is independent of the pose and lane pixel mapping."""
@@ -54,6 +57,8 @@ class Calibration:
         points[:, 1] += image_size[1] * self.contact_bias
         result = self.ground(points, image_size)
         result[(points[:, 1] < 0) | (points[:, 1] >= image_size[1])] = np.nan
+        if self.max_contact_m is not None:
+            result[result[:, 0] > self.max_contact_m] = np.nan
         return result
 
     def ground(self, pixels, image_size):

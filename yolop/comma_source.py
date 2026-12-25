@@ -223,7 +223,8 @@ class CommaSource:
         cv2.setNumThreads(1)
         params = Params()
         names = ["modelV2", "carState", "carControl", "selfdriveState", "liveCalibration",
-                 "navInstruction", "carrotMan", "livePose", "roadCameraState", "wideRoadCameraState", "liveTracks"]
+                 "navInstruction", "carrotMan", "livePose", "roadCameraState", "wideRoadCameraState", "liveTracks",
+                 "longitudinalPlan"]
         sm = messaging.SubMaster(names, poll="modelV2", ignore_avg_freq=["liveCalibration", "navInstruction"])
         for camera, stream in (("road", VisionStreamType.VISION_STREAM_ROAD),
                                ("wide", VisionStreamType.VISION_STREAM_WIDE_ROAD)):
@@ -255,6 +256,11 @@ class CommaSource:
                     self.radar_fault = True
                 if not dual or self.relay.cfg.model_main_camera != "road":
                     raise ValueError("dual_model_required")
+                if sm.updated["modelV2"] and sm.valid["modelV2"]:
+                    self.relay.record_timing(sm["modelV2"], now, int(sm.logMonoTime["modelV2"]))
+                if sm.updated["longitudinalPlan"] and sm.valid["longitudinalPlan"]:
+                    self.relay.record_plan(int(sm["longitudinalPlan"].modelMonoTime),
+                                           int(sm.logMonoTime["longitudinalPlan"]), now)
                 if sm.updated["modelV2"]:
                     pending = self.model_from_sm(sm, now)
                 if pending is None:
