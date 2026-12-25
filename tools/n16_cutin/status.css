@@ -239,6 +239,22 @@
   scrollbar-gutter: stable;
 }
 
+/* Keep both power actions on the first row of the settings sheet. */
+#management #deviceActions {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:8px;
+}
+#deviceActions button {
+  min-height:46px; margin:0; padding-inline:6px;
+  font-size:clamp(14px,4vw,16px); font-weight:600;
+}
+#deviceActions #shutdownDevice { color:#ffd0bd; border-color:#985e48; background:#352320 }
+#deviceActions #rebootDevice { color:#c1e5ff; border-color:#486f89; background:#132937 }
+#deviceActions p { grid-column:1/-1; margin:0; word-break:keep-all }
+#deviceActions #deviceStatus { color:#c5dae5; font-size:14px }
+#deviceActions .note { color:#a7bfce; font-size:13px }
+
 /* The archive disabled scroll anchoring. Keep the visible controls in place
    when a notice or installation panel changes above the viewport. */
 #management .sheetContent { overflow-anchor:auto }
@@ -290,6 +306,34 @@
 #n16SaveBanner[hidden] { display: none; }
 #n16SaveBanner progress { grid-column: 1 / -1; width: 100%; height: 10px; accent-color: #74e9ad; }
 #n16SaveBanner[data-state="error"] { border-color: #ffc45e; background: #382814f5; }
+
+#diagnosticPanel summary {
+  min-height:44px;
+  padding-block:9px;
+  line-height:1.55;
+  font-size:clamp(14px,4vw,17px);
+  font-weight:700;
+  word-break:keep-all;
+}
+#diagnosticRecognition { font-variant-numeric:tabular-nums }
+#diagnosticRecognition p, #diagnosticRecognition ul { margin:6px 0 }
+#diagnosticRecognition #objects:empty { display:none }
+#diagnosticPanel #diagnosticText {
+  max-height:min(36vh,300px); overflow:auto; margin:10px 0 16px; padding:12px;
+  border-radius:8px; color:#c5dae5; background:#09141c;
+}
+#diagnosticPanel #sideSettings { margin-bottom:0; padding-bottom:0; border-bottom:none }
+#diagnosticActions {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:8px;
+  margin-top:14px;
+}
+#diagnosticActions button {
+  margin:0; padding-inline:4px; font-size:clamp(13px,3.8vw,15px);
+  color:#d8edfb; background:#182f3e; border-color:#43647b;
+}
+#diagnosticSubmission #diagnosticFeedback { margin:6px 0 0 }
 
 /* Cut-in diagnostics and independently verified video receipt. */
 #diagnosticSubmission[data-cutin-report] {

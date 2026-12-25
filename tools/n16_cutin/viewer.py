@@ -668,6 +668,82 @@ async def notice_park(request):
   return web.json_response({'parked': parked}, headers={'Cache-Control': 'no-store'})
 
 
+def settings_markup(markup):
+  """Keep power first in settings, independent of the APK title shortcut."""
+  sheet = '<div class="sheetContent">'
+  top = markup.find(sheet)
+  start = markup.find('<section id="deviceActions"')
+  reboot = markup.find('<button id="rebootDevice"', start)
+  shutdown = markup.find('<button id="shutdownDevice"', start)
+  status = markup.find('<p id="deviceStatus"', start)
+  end = markup.find('</section>', start)
+  if not 0 <= top < start < reboot < shutdown < status < end:
+    return markup
+  top += len(sheet)
+  end += len('</section>')
+  panel = markup[start:reboot] + markup[shutdown:status] + markup[reboot:shutdown] + markup[status:end]
+  return ((markup[:top] + panel + markup[top:start] + markup[end:])
+          .replace('아래 젯슨 재부팅 버튼', '설정 상단의 젯슨 재부팅 버튼')
+          .replace("$('management').hidden=!open;", """$('management').hidden=!open;
+ if(open)document.querySelector('#management .sheetContent').scrollTop=0;
+ """, 1))
+
+
+def diagnostic_markup(markup):
+  """Share one disclosure and keep local file actions separate from sending a report."""
+  start = markup.find('<section class="panel" id="recognitionDetails">')
+  detail = markup.find('<p id="detail">', start)
+  end = markup.find('</section>', start)
+  summary = '<summary>인식 대기 원인 · 진단 정보</summary>'
+  heading = markup.find(summary)
+  text = markup.find('<pre id="diagnosticText">', heading)
+  close = markup.find('</pre>', text)
+  if 0 <= start < detail < end < heading < text < close:
+    # The APK hides the old standalone #recognitionDetails as a duplicate.
+    recognition = '<div id="diagnosticRecognition">' + markup[detail:end] + '</div>'
+    close += len('</pre>')
+    diagnostics = markup[text:close].replace('<pre ', '<pre tabindex="0" aria-label="인식 대기 원인 및 진단 정보" ', 1)
+    markup = (markup[:start] + markup[end + len('</section>'):heading]
+              + '<summary>인식 상세 · 대기 원인 · 진단 정보</summary>' + recognition + diagnostics
+              + markup[heading + len(summary):text] + markup[close:])
+
+  start = markup.find('<button id="refreshDiagnostic"')
+  save = markup.find('<button id="saveDiagnostic"', start)
+  end = markup.find('</button>', save)
+  report = markup.find('<section id="diagnosticSubmission"')
+  choice = markup.find('<div id="crChoice">', report)
+  if choice == -1:
+    choice = markup.find('<button id="submitDiagnostic"', report)
+  load = 'async function diagnosticStatus(){'
+  success = "lastDiagnostic=d;$('saveDiagnostic').disabled=false;"
+  failure = "}catch{$('diagnosticText').textContent='진단 정보 연결 실패. 새로고침해 주세요.'}"
+  if not 0 <= start < save < end < report < choice or not all(part in markup for part in (load, success, failure)):
+    return markup
+  end += len('</button>')
+  actions = ('<div id="diagnosticActions">' + markup[start:end] + '</div>'
+             '<p id="diagnosticFeedback" class="cr-note" role="status"></p>')
+  markup = markup[:start] + markup[end:choice] + actions + markup[choice:]
+  # Android exports lastDiagnostic via its existing capture listener. Refresh
+  # it even when settings are opened without expanding the diagnostic panel.
+  return (markup
+    .replace(load, """$('openSettings').addEventListener('click',diagnosticStatus);
+async function diagnosticStatus(){
+ const refresh=$('refreshDiagnostic'), feedback=$('diagnosticFeedback');
+ if(refresh.disabled)return;
+ refresh.disabled=true;
+ $('saveDiagnostic').disabled=true;
+ feedback.textContent='진단 정보 확인 중…';""", 1)
+    .replace(success, '', 1)
+    .replace(failure, """
+  lastDiagnostic=d;
+  $('saveDiagnostic').disabled=false;
+  feedback.textContent='진단 정보 갱신 · '+new Date().toLocaleTimeString('ko-KR');
+ }catch{
+  lastDiagnostic=null;
+  feedback.textContent=$('diagnosticText').textContent='진단 정보 연결 실패. 새로고침해 주세요.';
+ }finally{refresh.disabled=false}""", 1))
+
+
 def update_markup(markup):
   return (markup
     .replace('</body>', UPDATE_NOTICE + '</body>', 1)
@@ -2386,6 +2462,7 @@ def application():
       markup = update_markup(split_markup(control_markup(strength_markup(camera_markup(cutin_markup(model_markup(response.text)))))))
       if preview.diagnostic_frames is not None:
         markup = cutin_report.markup(markup)
+      markup = diagnostic_markup(settings_markup(markup))
       add = '<link rel="stylesheet" href="/n16-cutin/status.css"><script defer src="/n16-cutin/status.js"></script>'
       markup = project_manager.markup(markup)
       add += '<script defer src="/n16-cutin/vpn.js"></script>'
