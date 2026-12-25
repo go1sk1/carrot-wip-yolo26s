@@ -24,13 +24,13 @@ class Pipeline:
         self.alignment = getattr(perception, "alignment", None)
         self.session, self.last_ns, self.model_id = None, 0, None
 
-    def reset(self):
+    def reset(self, *, keep_alignment=False):
         self.tracker.clear()
         self.cutin.clear()
         self.control_cutin.clear()
         self.longitudinal.reset()
         self.turn.reset()
-        if self.alignment is not None:
+        if self.alignment is not None and not keep_alignment:
             self.alignment.reset()
 
     def process(self, pair, source_now_ns, elapsed_ns=lambda: 0):
@@ -43,7 +43,9 @@ class Pipeline:
             raise SyncError("duplicate_or_reordered_model")
         dt = (m.timestamp_ns - self.last_ns) / 1e9 if self.last_ns else .05
         if dt > c.track_timeout_ms / 1000:
-            self.reset()
+            # AutoAlignment rechecks both ends of a standstill gap and
+            # withdraws every coefficient before considering raw samples.
+            self.reset(keep_alignment=.25 < dt <= .50 and m.speed_mps <= .10)
         self.last_ns = m.timestamp_ns
         start = time.monotonic_ns()
         with self.profiler.stage("road_inference_and_postprocess"):
@@ -54,11 +56,12 @@ class Pipeline:
         validate_pair(pair, source_now_ns + elapsed_ns(), c)
         with self.profiler.stage("fusion_tracking_planning"):
             lane = fuse_lanes(road["lane"], wide["lane"])
-            detections = fuse_detections(road["detections"], wide["detections"])
             calibrations = self.perception.calibrations
             previous = tuple(calibrations.values())
             calibrated = (self.alignment.observe(pair, {"road": road, "wide": wide}) if self.alignment else
                           all(calibrations[k].validated for k in ("road", "wide")))
+            conflicts = self.alignment.conflicts if self.alignment else ()
+            detections = fuse_detections(road["detections"], wide["detections"])
             if any(old is not new for old, new in zip(previous, calibrations.values())):
                 # Do not interpret a change in calibration as vehicle motion.
                 self.tracker.clear()
@@ -72,14 +75,14 @@ class Pipeline:
                 self.cutin.clear()
                 events = []
             else:
-                events = self.cutin.update(tracks, lane, m)
+                events = self.cutin.update(tracks, lane, m, conflicts)
             observations = None
             if hold or m.lane_change or not m.long_active or m.turn != "none":
                 self.control_cutin.clear()
                 self.longitudinal.reset()
                 authorized = []
             else:
-                authorized = select_requests(self.control_cutin.update(tracks, lane, m))
+                authorized = select_requests(self.control_cutin.update(tracks, lane, m, conflicts))
                 if self.control_cutin.continuity and self.control_cutin.history:
                     observations = context(lane, tracks)
                 if authorized and authorized[0].evidence["source"] in LIMITED_SOURCES:

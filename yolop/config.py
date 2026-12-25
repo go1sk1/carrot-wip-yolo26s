@@ -6,6 +6,10 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 
+# Active Jetlink contract, independent of the viewer's pending selection.
+N16_NAV = "01effc679eb46d6036ce0302673a87fe2dcfcc95a679daeeb929679e53c3647a"
+
+
 @dataclass(frozen=True)
 class Config:
     control_enabled: bool = True

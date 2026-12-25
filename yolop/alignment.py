@@ -39,41 +39,73 @@ def revision(desc, device, sensor):
     return f'{device}-{sensor}-{desc["camera"]}-{digest}'
 
 
-def matched_points(detections, radar, base, size):
+def matched_points(detections, radar, base, size, corroborated=(), *, links=None):
     """Conservative 1:1 association of bottom contacts to contemporaneous physical returns."""
     if not radar or not detections:
         return []
-    boxes = [d.box for d in detections if d.confidence >= .55]
+    boxes = [d for d in detections if d.confidence >= .55 or (corroborated and d.confidence >= .45)]
     if not boxes:
         return []
-    pixels = np.array([[(l+r)*.5, b] for l, _, r, b in boxes])
+    pixels = np.array([[(l+r)*.5, b] for l, _, r, b in (d.box for d in boxes)])
     xy = base.ground(pixels, size)
     matches, counts = [], {}
-    for pixel, (x, y) in zip(pixels, xy):
-        if not 3.5 <= x <= 42. or abs(y) > 6.0:
+    # A small contact-pixel error on the wide camera can create a large
+    # error in metres. Project the physical returns into the image instead.
+    # Test uniqueness among ALL returns before consulting the narrow camera.
+    projected = []
+    for tid, d, lat in radar:
+        if not 4. <= d <= 40.:
             continue
-        choices = [(i, d, lat) for i, d, lat in radar if 4. <= d <= 40. and
-                   abs(x - d) <= max(2.5, .35*d) and abs(y - lat) <= .95]
-        if len(choices) != 1:
+        ray = np.array([d, lat, -base.translation_m[2]]) @ base.R_camera_to_vehicle
+        if ray[2] > 0:
+            projected.append((tid, d, lat, ray[0]/ray[2], ray[1]/ray[2]))
+    for box, pixel, (x, y) in zip(boxes, pixels, xy):
+        if not math.isfinite(x) or not math.isfinite(y):
             continue
-        tid, d, lat = choices[0]
+        choices = [r for r in projected if 3.5 <= x <= 42. and abs(y) <= 6. and
+                   abs(x - r[1]) <= max(2.5, .35*r[1]) and abs(y - r[2]) <= .95]
+        if len(choices) > 1:
+            continue
         p = pixel * (np.asarray(base.image_size) / size)
         u, v = (p - base.K[:2, 2]) / (base.K[0, 0], base.K[1, 1])
-        expected = np.array([d, lat, -base.translation_m[2]]) @ base.R_camera_to_vehicle
-        if expected[2] <= 0:
+        if choices and box.confidence >= .55:
+            tid, d, lat, ex, ey = choices[0]
+        elif corroborated and base.camera == "wide":
+            scale = base.K[1, 1]/base.image_size[1]
+            nearby = [r for r in projected if abs(u-r[3])*r[1] < .85 and abs(v-r[4])*scale <= .015]
+            if len(nearby) != 1:
+                continue
+            tid, d, lat, ex, ey = nearby[0]
+            if (tid not in corroborated or (choices and choices[0][0] != tid) or
+                    ex*ex+ey*ey > .30**2 or abs(u-ex)*d > .55 or abs(v-ey)*scale > .012):
+                continue
+        else:
             continue
-        ex, ey = expected[:2] / expected[2]
         counts[tid] = counts.get(tid, 0) + 1
-        matches.append((tid, float(x), float(d), float(y - lat), float(u), float(ex), float(ex*ex+ey*ey),
-                        float(p[0]), float(p[1]), float(ey), float(lat)))
-    return [m for m in matches if counts[m[0]] == 1]
+        row = (tid, float(x), float(d), float(y - lat), float(u), float(ex), float(ex*ex+ey*ey),
+               float(p[0]), float(p[1]), float(ey), float(lat))
+        matches.append((tuple(box.box), row))
+    unique = [(box, row) for box, row in matches if counts[row[0]] == 1]
+    if links is not None:
+        links.update(unique)
+    return [row for _, row in unique]
 
 
 class RangeCheck:
+    FAST_FRAMES = 12
+    CENTER_RADIUS = .30
+
     def __init__(self, base):
         self.base = base
         self.samples = deque(maxlen=100)
+        self.measured = deque(maxlen=100)
+        self.last_scan = 0
+        self.mode = None
+        # Below ten pixels of parallax at preview resolution, one pixel
+        # of contact jitter can change the apparent range by over 10%.
+        self.center_limit = min(40., float(base.K[1, 1] * base.translation_m[2] * 40 / base.image_size[1]))
         self.bad_frames = 0
+        self.excluded = 0
         self.last_match = self.checked_at = self.tried_at = 0
         self.bias, self.k1, self.support = 0., 0., 0.
         self.p90, self.median, self.last_issue = None, None, "collecting"
@@ -83,6 +115,9 @@ class RangeCheck:
 
     def invalidate(self, reason):
         self.samples.clear()
+        self.measured.clear()
+        self.mode = None
+        self.tried_at = self.checked_at = 0
         self.ready = False
         self.bad_frames = 0
         self.last_issue = reason
@@ -112,6 +147,26 @@ class RangeCheck:
             return 0.
         return median
 
+    def _center(self, row):
+        return row[6] <= self.CENTER_RADIUS**2 and row[2] <= self.center_limit
+
+    def _fast_fit(self, frames, now, center=False):
+        # One vote per distinct physical scan, even if it contains many
+        # vehicles. Keep six complete, later scans out of the fit.
+        if len(frames) < self.FAST_FRAMES:
+            return
+        frames = frames[-self.FAST_FRAMES:]
+        if frames[-1][0] - frames[0][0] < 500_000_000:
+            return
+        c = self.base
+        train, check = frames[:-6], frames[-6:]
+        votes = [np.median([(c.K[1, 2] + c.K[1, 1]*r[9] - r[8])/c.image_size[1]
+                            for r in rows]) for _, rows in train]
+        bias = float(np.median(votes))
+        training = np.asarray([r for _, rows in train for r in rows])
+        validation = np.asarray([r for _, rows in check for r in rows])
+        self._verify(now, training, validation, bias, 0., "center" if center else "recent")
+
     def _fit(self, now, lens_only=False):
         frames = list(self.samples)
         if len(frames) < 20 or frames[-1][0] - frames[0][0] < 900_000_000:
@@ -131,15 +186,22 @@ class RangeCheck:
                 k1 = 0.
         if lens_only and not k1:
             return
-        distortion = self.base.distortion.copy()
-        distortion[0] = k1
         h = self.base.image_size[1]
         projected_rows = self.base.K[1, 2] + self.base.K[1, 1] * train[:, 9] * (1 + k1 * train[:, 6])
         bias = float(np.median(projected_rows - train[:, 8]) / h)
-        if not lens_only:
-            self.last_issue = "range_disagreement"
+        self._verify(now, train, check, bias, k1, "standard")
+
+    def _verify(self, now, train, check, bias, k1, mode):
+        # The accelerated path uses the same physical bounds and validation
+        # thresholds as the longer lens fit. Never clip an out-of-bounds fit.
         if not -.012 <= bias <= .012:
+            if not self.ready:
+                self.last_issue = "bias_limit"
             return
+        if not self.ready:
+            self.last_issue = "range_disagreement"
+        distortion = self.base.distortion.copy()
+        distortion[0] = k1
         projected = replace(self.base, distortion=distortion, contact_bias=bias)
         val = projected.contacts(check[:, 7:9], self.base.image_size)
         error = np.abs(val[:, 0] - check[:, 2]) / check[:, 2]
@@ -155,39 +217,84 @@ class RangeCheck:
         # Limit control to the central field. Unclipped contacts are used for
         # collecting further evidence only, never for tracking or planning.
         self.unclipped = projected
-        self.projector = replace(projected, max_radius=max(.30, min(.85, self.support + .05)))
+        radius = self.CENTER_RADIUS if mode == "center" else max(.30, min(.85, self.support + .05))
+        self.projector = replace(projected, max_radius=radius,
+                                 max_contact_m=self.center_limit if mode == "center" else None)
+        self.mode = mode
         self.checked_at, self.ready, self.last_issue = now, True, None
 
-    def observe(self, rows, now):
-        while self.samples and now - self.samples[0][0] > 5_000_000_000:
-            self.samples.popleft()
+    def observe(self, rows, now, stamp=0, measured=False):
+        for samples in (self.samples, self.measured):
+            while samples and now - samples[0][0] > 5_000_000_000:
+                samples.popleft()
         if self.ready and now - self.last_match > 20_000_000_000:
             self.invalidate("no_recent_reference")
-        if not rows or now <= self.last_match:
+        if not rows or now <= self.last_match or (stamp and stamp <= self.last_scan):
             return
-        self.last_match = now
+        fresh = bool(stamp and measured)
+        if stamp:
+            self.last_scan = stamp
+            if fresh:
+                self.measured.append((now, rows))
         self.samples.append((now, rows))
         if self.ready:
-            evidence = np.asarray(rows)
-            current = self.unclipped.contacts(evidence[:, 7:9], self.base.image_size)
-            consistent = ((np.abs(current[:, 0] - evidence[:, 2]) <= .20 * evidence[:, 2]) &
-                          (np.abs(current[:, 1] - evidence[:, 10]) <= .85))
-            if not consistent.any():
-                self.bad_frames += 1
-            else:
-                self.bad_frames = 0
+            # Off-axis returns cannot validate or revoke a central-only
+            # correction. They remain available for independent lens fitting.
+            relevant = [r for r in rows if self._center(r)] if self.mode == "center" else rows
+            if relevant:
+                evidence = np.asarray(relevant)
+                current = self.unclipped.contacts(evidence[:, 7:9], self.base.image_size)
+                consistent = ((np.abs(current[:, 0] - evidence[:, 2]) <= .20 * evidence[:, 2]) &
+                              (np.abs(current[:, 1] - evidence[:, 10]) <= .85))
+                if not consistent.any():
+                    self.bad_frames += 1
+                else:
+                    self.bad_frames = 0
+                    self.last_match = now
             if self.bad_frames >= 3:
                 self.invalidate("range_drift")
-            elif not self.k1 and now - self.tried_at >= 500_000_000 and len(self.edge_samples(evidence)):
+            elif (relevant and not self.bad_frames and not self.k1 and now - self.tried_at >= 500_000_000
+                  and len(self.edge_samples(np.asarray(rows)))):
                 self.tried_at = now
                 self._fit(now, lens_only=True)
             return
-        if now - self.tried_at >= 200_000_000:
-            self.tried_at = now
-            self._fit(now)
+        self.last_match = now
+        first_window = fresh and len(self.measured) == self.FAST_FRAMES
+        if not first_window and now - self.tried_at < (90_000_000 if fresh else 200_000_000):
+            return
+        self.tried_at = now
+        self._fit(now)
+        if not self.ready and fresh and len(self.measured) >= self.FAST_FRAMES:
+            frames = list(self.measured)
+            central = [(t, [r for r in group if self._center(r)]) for t, group in frames]
+            if central[-1][1]:
+                self._fast_fit([(t, group) for t, group in central if group], now, center=True)
+            if not self.ready:
+                self._fast_fit(frames, now)
 
-    def report(self):
+    def filter_contacts(self, detections, links, radar):
+        """A distance correction cannot silently move a box onto another radar return."""
+        kept, blocked = [], set()
+        for det in detections:
+            row = links.get(tuple(det.box))
+            if row is None or ((self.mode != "center" or self._center(row)) and
+                               abs(det.x-row[2]) <= .20*row[2] and abs(det.y-row[10]) <= .85):
+                kept.append(det)
+                continue
+            # Explicit disagreement must not turn into a missing-camera
+            # continuation for the original or the apparent nearer target.
+            blocked.add(row[0])
+            blocked.update(tid for tid, x, y in radar
+                           if abs(x-det.x) <= max(2., min(4., .16*x)) and abs(y-det.y) <= 1.)
+        self.excluded = len(detections)-len(kept)
+        return kept, blocked
+
+    def report(self, now=0):
         return dict(ready=self.ready, frames=len(self.samples), issue=self.last_issue, contact_bias=self.bias,
+                    mode=self.mode, scans=len(self.measured), min_scans=self.FAST_FRAMES,
+                    contact_limit_m=self.projector.max_contact_m, drift_count=self.bad_frames,
+                    excluded_contacts=self.excluded,
+                    reference_age_ms=(now-self.last_match)/1e6 if self.ready and now >= self.last_match else None,
                     contact_offset_px_402=self.bias*402, k1=self.k1,
                     median_relative_error=self.median, p90_relative_error=self.p90, observed_radius=self.support,
                     radial_adjusted=bool(self.k1))
@@ -209,18 +316,32 @@ class AutoAlignment:
         self.session, self.last = None, 0
         self.reset()
 
-    def reset(self):
+    def reset(self, *, keep_training=False):
+        previous = self.checks if keep_training else {}
         self.calibrations.update(self.original)
         self.checks = {n: RangeCheck(c) for n, c in self.original.items()}
+        for camera, prior in previous.items():
+            # Only raw training observations may span a short standstill
+            # gap. Six fresh complete scans must still validate both cameras.
+            check = self.checks[camera]
+            check.measured.extend(list(prior.measured)[-6:])
+            check.last_scan = prior.last_scan
         self.model_range = ModelRange()
+        self.conflicts = set()
+        self.stopped = False
         self.ready = False
         self.reason = "waiting_live_pose" if self.approved else "profile_unapproved"
 
     def observe(self, pair, observations):
         m = pair.model
+        self.conflicts.clear()
         key = (m.session, m.model_id)
-        if key != self.session or not 0 < m.timestamp_ns - self.last <= 300_000_000:
-            self.reset()
+        gap = m.timestamp_ns - self.last
+        stopped = (m.speed_mps <= .10 and abs(m.yaw_rate) <= .02 and m.gear == "drive" and
+                   m.can_valid and bool(m.radar_motion) and not m.radar_fault)
+        if key != self.session or not 0 < gap <= 250_000_000:
+            self.reset(keep_training=key == self.session and self.stopped and stopped and
+                       250_000_000 < gap <= 500_000_000)
         self.session, self.last = key, m.timestamp_ns
         if not self.approved:
             return False
@@ -233,14 +354,25 @@ class AutoAlignment:
                 self.reset()
                 self.reason = "mount_changed"
                 return False
+        self.stopped = stopped
         self.model_range.observe(m)
         changed = False
+        corroborated = set()
+        radar = m.radar if m.can_valid and not m.radar_fault else ()
         for n, frame in (("road", pair.road), ("wide", pair.wide)):
             obj = observations[n]
             refs = obj.get("alignment_contacts", obj["detections"])
-            rows = matched_points(refs, m.radar, self.original[n], frame.image.shape[1::-1])
+            links = {}
+            rows = matched_points(refs, radar, self.original[n], frame.image.shape[1::-1], corroborated,
+                                  links=links)
+            if n == "road" and m.radar_motion:
+                corroborated = {r[0] for r in rows if abs(r[1]/r[2]-1.) <= .18 and abs(r[3]) <= .65}
             check = self.checks[n]
-            check.observe(rows, m.timestamp_ns)
+            check.excluded = 0
+            if check.ready and links and m.radar_motion:
+                obj["detections"], blocked = check.filter_contacts(obj["detections"], links, radar)
+                self.conflicts.update(blocked)
+            check.observe(rows, m.timestamp_ns, m.radar_stamp_ns, bool(m.radar_motion))
             if self.calibrations[n] is not check.calibration():
                 self.calibrations[n] = check.calibration()
                 changed = True
@@ -248,10 +380,11 @@ class AutoAlignment:
         # New coefficients take effect on the next fully reprojected pair.
         valid = ready and self.ready and not changed
         self.ready = ready
-        self.reason = None if valid else "checking_range" if m.radar else "waiting_radar_reference"
+        self.reason = None if valid else ("reprojecting" if ready else
+                                         "checking_range" if radar else "waiting_radar_reference")
         return valid
 
     def report(self):
         return {"approved": self.approved, "ready": self.ready and self.reason is None, "reason": self.reason,
                 "model_range": self.model_range.report(),
-                **{name: c.report() for name, c in self.checks.items()}}
+                **{name: c.report(self.last) for name, c in self.checks.items()}}

@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import json
+import math
 import secrets
+import statistics
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import __version__
 from .adjacent import LIMITED_SOURCES, verified_cutins
-from .config import Config
+from .config import Config, N16_NAV
 from .consumer import validate_result
 from .continuity import ContinuityGuard
 from .protocol import MAX_BODY, atomic_json, decode, encode, pack_camera, pack_pair, signature, source_clock_ns, verify
@@ -49,6 +51,65 @@ class Relay:
         self.accepted_count = self.rejected_count = 0
         self.last_accepted_ms = None
         self.continuity = ContinuityGuard()
+        self.model_times = deque(maxlen=200)
+        self.model_publications = OrderedDict()
+        self.result_arrivals = OrderedDict()
+        self.plan_checks = deque(maxlen=200)
+        self.last_plan_stamp = 0
+        self.last_model_stamp = self.last_result_stamp = 0
+        self.timing_model = None
+        self.timing_report = None
+
+    def record_timing(self, md, now, published_ns=0):
+        """Observe native timing before the model health gate, including overruns."""
+        try:
+            stamp = int(md.timestampEof)
+            seconds = float(md.modelExecutionTime)
+            identity = str(md.meta.cutinModelSha256)
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return
+        if (len(identity) != 64 or any(c not in "0123456789abcdef" for c in identity) or
+                not math.isfinite(seconds) or seconds <= 0 or not 0 <= now-stamp < 1_000_000_000):
+            return
+        with self.lock:
+            if identity != self.timing_model or stamp-self.last_model_stamp > 1_000_000_000:
+                self.model_times.clear()
+                self.model_publications.clear()
+                self.result_arrivals.clear()
+                self.plan_checks.clear()
+                self.last_plan_stamp = 0
+                self.timing_model = identity
+                self.last_model_stamp = 0
+                self.last_result_stamp = 0
+            if stamp <= self.last_model_stamp:
+                return
+            self.last_model_stamp = stamp
+            if stamp <= published_ns <= now:
+                self.model_publications[published_ns] = stamp
+                if len(self.model_publications) > 32:
+                    self.model_publications.popitem(last=False)
+            self.model_times.append(seconds*1000)
+            values = sorted(self.model_times)
+            self.timing_report = dict(model="N16 Nav" if identity == N16_NAV else identity[:8],
+                                      samples=len(values), overrun=sum(x >= 50. for x in values),
+                                      median_ms=statistics.median(values),
+                                      p95_ms=values[math.ceil(len(values)*.95)-1])
+
+    def record_plan(self, model_ns, plan_ns, now):
+        """Read-only comparison with published plans. Arrival does not imply use."""
+        with self.lock:
+            stamp = self.model_publications.get(model_ns)
+            if (stamp is None or plan_ns <= self.last_plan_stamp or
+                    not model_ns <= plan_ns <= now or now-stamp >= 1_000_000_000):
+                return
+            arrival = self.result_arrivals.get(stamp)
+            self.plan_checks.append(arrival is not None and arrival <= plan_ns)
+            self.last_plan_stamp = plan_ns
+
+    def _plan_timing(self, now):
+        if not self.plan_checks or not 0 <= now-self.last_plan_stamp < 1_000_000_000:
+            return None
+        return dict(samples=len(self.plan_checks), accepted_by_publication=sum(self.plan_checks))
 
     def subscribed(self):
         return bool(self.last_contact and 0 <= self.clock_ns() - self.last_contact < 1_000_000_000)
@@ -133,7 +194,12 @@ class Relay:
                     output["single_sensor_until_ns"] = until
                 atomic_json(self.path, {**output, "relay_id": self.relay_id, "adjacent_verified": verified})
                 self.accepted_count += 1
-                self.last_accepted_ms = (self.clock_ns() - item.model.timestamp_ns) / 1e6
+                arrived = self.clock_ns()
+                self.last_accepted_ms = (arrived - item.model.timestamp_ns) / 1e6
+                self.last_result_stamp = item.model.timestamp_ns
+                self.result_arrivals[self.last_result_stamp] = arrived
+                if len(self.result_arrivals) > 32:
+                    self.result_arrivals.popitem(last=False)
                 return True
             except (ValueError, TypeError, KeyError, OverflowError):
                 self.continuity.reset()
@@ -230,7 +296,11 @@ class Relay:
                 response["early"] = self.early
             response["source"] = {
                 "reason": self.reason, "pairs": self.sequence, "accepted": self.accepted_count,
-                "rejected": self.rejected_count, "accepted_age_ms": self.last_accepted_ms,
+                "rejected": self.rejected_count,
+                "accepted_age_ms": (self.last_accepted_ms if self.latest and
+                                    0 <= now-self.last_result_stamp <= self.cfg.max_source_age_ms*1_000_000 else None),
+                "model_timing": self.timing_report if 0 <= now-self.last_model_stamp < 1_000_000_000 else None,
+                "plan_timing": self._plan_timing(now),
                 "cameras": {c: f["frame_id"] for c, (_, f) in self.cameras.items()
                             if 0 <= now - f["capture_ns"] <= 500_000_000}}
             return response

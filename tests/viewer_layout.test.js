@@ -121,6 +121,20 @@ test('both cameras fit, application needs feedback and stale results clear on li
   await frame.getByText('적용 응답 대기').waitFor();
   assert.match(await frame.locator('#events').innerText(),/좌측 끼어들기 1대/);
   assert.match(await frame.locator('#timing').innerText(),/14.5 ms/);
+  mock.status.source = {pairs:203,accepted:200,rejected:1,accepted_age_ms:62.8,
+    plan_timing:{samples:166,accepted_by_publication:42},
+    model_timing:{model:'N16 Nav',samples:200,overrun:2,median_ms:39.1,p95_ms:42.6}};
+  mock.status.alignment = {approved:true, ready:false, reason:'checking_range',
+    road:{ready:true,median_relative_error:.04,contact_limit_m:23.01,reference_age_ms:1500},
+    wide:{ready:false,frames:11,scans:7,min_scans:12,issue:'range_drift'}};
+  await page.waitForFunction(()=>document.querySelector('#yolopStats')?.textContent.includes('실측 불일치로 재검사'));
+  const range = await page.locator('#yolopStats').textContent();
+  assert.match(range,/일반 · 검증 오차 중앙값 4.0% · 중앙 차량 23.0m 이내 · 최근 일치 1.5초 전/);
+  assert.match(range,/광각 · 실측 7회 \/ 최소 12회/);
+  assert.match(range,/N16 Nav 연산 · 중앙값 39.1 ms · P95 42.6 ms/);
+  assert.match(range,/주행모델 50ms 이상 · 최근 200건 중 2건/);
+  assert.match(range,/촬영부터 콤마의 최근 결과 수락까지 62.8 ms/);
+  assert.match(range,/가감속 계획 발행 전 같은 프레임 수락 · 42\/166건/);
   for (const [source, name] of [['camera','카메라'],['radar','레이더']]) {
     mock.status.result.cutin_source = source;
     mock.status.result.cutins[0].evidence = {source};
@@ -133,6 +147,7 @@ test('both cameras fit, application needs feedback and stale results clear on li
   await frame.getByText('감속 · 경로 보정 계획 반영').waitFor();
   mock.status.hold = 'source_expired';
   await frame.locator('#road').waitFor({state:'hidden'});
+  assert.doesNotMatch(await page.locator('#yolopStats').textContent(),/최근 일치|실측 7회|결과 수락까지/);
   assert.equal(await frame.locator('#application').getAttribute('data-applied'),'false');
   mock.status.connected = false;
   await page.getByText('콤마 연결 대기',{exact:true}).waitFor();

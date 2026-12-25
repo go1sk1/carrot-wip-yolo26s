@@ -162,7 +162,7 @@ class CutInDetector:
         events.append(CutIn(key,side,x,max(0.,m.speed_mps-forward),
                             min(a.confidence,lane.confidence,t.confidence if t else 1.),entered,proof))
 
-    def update(self, tracks, lane, model):
+    def update(self, tracks, lane, model, conflicts=()):
         c = self.cfg
         self.visible.clear()
         if (not c.cutin_enabled or not c.cutin_speed_ok(model.speed_mps) or
@@ -250,6 +250,6 @@ class CutInDetector:
                 events.append(CutIn(t.id,side,t.x,max(0.,model.speed_mps-forward),
                                     min(t.confidence,lane.confidence),entered,proof))
         for key,h in previous.items():
-            if key not in self.history and h.joint:
+            if key not in self.history and h.joint and h.radar_id not in conflicts:
                 self._continue(key,h,tracks,lane,model,events)
         return events

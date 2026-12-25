@@ -194,18 +194,35 @@ class Perception:
         self.cache_hits = 0
         self.last_preparation = None
 
-    def prefetch(self, images):
+    def prefetch(self, images, before_launch=None):
         # Only pixel-dependent work may run before modelV2. Keep at most one
         # result per camera, and require the very same Frame object at use.
         start = perf_counter_ns()
-        for camera in ("road", "wide"):
-            frame = images[camera]
-            self.cache[camera] = (frame, self.cfg, self.calibrations[camera], self._pixels(frame))
-        self.last_preparation = (images["road"], images["wide"], (perf_counter_ns() - start) / 1e6)
+        prepared = {name: prepare(images[name].image, self.backend.size) for name in ("road", "wide")}
+        prepared_at = perf_counter_ns()
+        if before_launch is not None and not before_launch():
+            return
+        launched = perf_counter_ns()
+        if hasattr(self.backend, "infer_pair"):
+            def decode(camera, outputs):
+                return self._decode(images[camera], prepared[camera][1], outputs)
+            results = self.backend.infer_pair(prepared["road"][0], prepared["wide"][0], decode)
+        else:
+            results = tuple(self._pixels(images[k], prepared[k]) for k in ("road", "wide"))
+        for camera, result in zip(("road", "wide"), results, strict=True):
+            self.cache[camera] = (images[camera], self.cfg, self.calibrations[camera], result)
+        # Queueing for a shared GPU is wall time, not inference work.
+        elapsed = prepared_at - start + perf_counter_ns() - launched
+        self.last_preparation = (images["road"], images["wide"], elapsed / 1e6)
 
-    def _pixels(self, frame):
-        tensor, tx = prepare(frame.image, self.backend.size)
-        outputs = self.backend(tensor)
+    def _pixels(self, frame, prepared=None):
+        tensor, tx = prepared if prepared is not None else prepare(frame.image, self.backend.size)
+        # Masks, boxes and contact coordinates all own their data before
+        # the next camera overwrites the TensorRT staging buffers.
+        outputs = getattr(self.backend, "infer_borrowed", self.backend)(tensor)
+        return self._decode(frame, tx, outputs)
+
+    def _decode(self, frame, tx, outputs):
         if set(outputs) != {"det_out", "drive_area_seg", "lane_line_seg"}:
             raise ValueError("YOLOP output names mismatch")
         drive = restore_mask(outputs["drive_area_seg"], tx)

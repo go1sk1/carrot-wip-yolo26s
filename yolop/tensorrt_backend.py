@@ -1,6 +1,7 @@
 """TensorRT 10.x, one fixed-shape context and one low-priority CUDA stream."""
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 from pathlib import Path
@@ -24,7 +25,8 @@ class TensorRTBackend:
         except ImportError:
             from cuda import cudart as cuda
         self.cuda, self.trt = cuda, trt
-        self.ptrs, self.host, self.stream = {}, {}, None
+        self.ptrs, self.host, self.pinned = {}, {}, {}
+        self.stream = self.graph = None
         path = Path(path)
         meta = json.loads(path.with_suffix(".json").read_text())
         if meta.get("model") != "hustvl/YOLOP" or meta.get("engine_sha256") != digest(path):
@@ -55,7 +57,6 @@ class TensorRTBackend:
                 raise ValueError("invalid segmentation shape")
             if name == "det_out" and (len(shape) != 3 or shape[0] != 1 or shape[2] != 6):
                 raise ValueError("invalid detection shape")
-            self.host[name] = np.empty(shape, np.float32)
         self.context = self.engine.create_execution_context()
         if self.context is None:
             raise RuntimeError("cannot create TensorRT context")
@@ -63,10 +64,18 @@ class TensorRTBackend:
             lowest, _ = self._check(cuda.cudaDeviceGetStreamPriorityRange())
             self.stream, = self._check(cuda.cudaStreamCreateWithPriority(1, lowest))
             for name in names:
-                pointer, = self._check(cuda.cudaMalloc(self.host[name].nbytes))
+                shape = tuple(self.engine.get_tensor_shape(name))
+                count = int(np.prod(shape))
+                nbytes = count * np.dtype(np.float32).itemsize
+                address, = self._check(cuda.cudaMallocHost(nbytes))
+                self.pinned[name] = address
+                array = (ctypes.c_float * count).from_address(int(address))
+                self.host[name] = np.ctypeslib.as_array(array).reshape(shape)
+                pointer, = self._check(cuda.cudaMalloc(nbytes))
                 self.ptrs[name] = pointer
                 if not self.context.set_tensor_address(name, int(pointer)):
                     raise RuntimeError("failed to bind " + name)
+            self._capture()
         except Exception:
             self.close()
             raise
@@ -76,26 +85,80 @@ class TensorRTBackend:
             raise RuntimeError("CUDA error: " + str(status[0]))
         return status[1:]
 
-    def __call__(self, tensor):
-        if tensor.shape != self.shape or tensor.dtype != np.float32 or not tensor.flags.c_contiguous:
-            raise ValueError("invalid input tensor")
+    def _enqueue(self):
         cu = self.cuda
-        np.copyto(self.host["images"], tensor)
         x = self.host["images"]
         self._check(cu.cudaMemcpyAsync(self.ptrs["images"], x.ctypes.data, x.nbytes,
                                      cu.cudaMemcpyKind.cudaMemcpyHostToDevice, self.stream))
         if not self.context.execute_async_v3(stream_handle=int(self.stream)):
             raise RuntimeError("TensorRT execution failed")
+
+    def _capture(self):
+        # Fixed context, dimensions and pinned addresses for the entire graph
+        # lifetime. Finish TensorRT's lazy setup before entering capture.
+        cu = self.cuda
+        self.host["images"].fill(0.)
+        self._enqueue()
+        self._check(cu.cudaStreamSynchronize(self.stream))
+        self._check(cu.cudaStreamBeginCapture(self.stream, cu.cudaStreamCaptureMode.cudaStreamCaptureModeThreadLocal))
+        graph = None
+        try:
+            try:
+                self._enqueue()
+            finally:
+                graph, = self._check(cu.cudaStreamEndCapture(self.stream))
+            self.graph, = self._check(cu.cudaGraphInstantiate(graph, 0))
+        finally:
+            if graph is not None:
+                self._check(cu.cudaGraphDestroy(graph))
+
+    def _launch(self, tensor):
+        if self.graph is None:
+            raise RuntimeError("closed TensorRT backend")
+        if tensor.shape != self.shape or tensor.dtype != np.float32 or not tensor.flags.c_contiguous:
+            raise ValueError("invalid input tensor")
+        np.copyto(self.host["images"], tensor)
+        self._check(self.cuda.cudaGraphLaunch(self.graph, self.stream))
+
+    def _read(self):
+        cu = self.cuda
         for name, host in self.host.items():
             if name != "images":
                 self._check(cu.cudaMemcpyAsync(host.ctypes.data, self.ptrs[name], host.nbytes,
                                              cu.cudaMemcpyKind.cudaMemcpyDeviceToHost, self.stream))
-        self._check(cu.cudaStreamSynchronize(self.stream))
-        return {name: host.copy() for name, host in self.host.items() if name != "images"}
+        self._check(self.cuda.cudaStreamSynchronize(self.stream))
+        return {name: host for name, host in self.host.items() if name != "images"}
+
+    def infer_borrowed(self, tensor):
+        """Single worker only. Consume the views before reading the next result or closing."""
+        self._launch(tensor)
+        return self._read()
+
+    def infer_pair(self, road, wide, decode):
+        """Overlap the second inference with CPU decoding of the first transfer."""
+        first = self.infer_borrowed(road)
+        self._launch(wide)
+        # Neither the device computation nor the input copy touches the
+        # pinned output views. Start overwriting them only after decode.
+        try:
+            result = decode("road", first)
+        finally:
+            second = self._read()
+        return result, decode("wide", second)
+
+    def __call__(self, tensor):
+        return {name: output.copy() for name, output in self.infer_borrowed(tensor).items()}
 
     def close(self):
         if self.stream is not None:
             self.cuda.cudaStreamSynchronize(self.stream)
+        if self.graph is not None:
+            self.cuda.cudaGraphExecDestroy(self.graph)
+            self.graph = None
+        self.host.clear()
+        for ptr in self.pinned.values():
+            self.cuda.cudaFreeHost(ptr)
+        self.pinned.clear()
         for ptr in self.ptrs.values():
             self.cuda.cudaFree(ptr)
         self.ptrs.clear()
