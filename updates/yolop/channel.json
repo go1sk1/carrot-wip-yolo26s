@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "project": "yolop",
-  "version": "0.1.2",
-  "source_commit": "0651671bc80539b627d25f258aa4e17a7151fe8a",
+  "version": "0.1.3",
+  "source_commit": "4b6d9cfac4927f74a5f4b17115112730622fbb9f",
   "files": {
     ".gitignore": "ef721ae16b48a76d3ec858c3cec33a07a4aa50fc111062d1039d155ae7d2916d",
     "AGENTS.md": "f7eaa157914212f31fd5e6a96a1fa401ba9c1634039d6af1b8821304472eef00",
@@ -10,11 +10,11 @@
     "config/default.json": "8fba88ffa5b9e65a4877617c3db7879e33be3b96ef4067fb042419d85ec471fb",
     "integration/comma-maintenance.patch": "cf7494379e6e7203f5d35a1b5e5ac8d68d5ee0112e75dc1f225243ea654f9dd7",
     "integration/legacy/maintenance_policy.py": "417dd4c91a01576f340a437d601b0fbca36d28108847ab299a415b9b483804db",
-    "integration/legacy/project_controls.js": "1de0fa55f6cc5047818bdcb4c78814a4c284d24a74299ae02c7dbc75d75466d6",
+    "integration/legacy/project_controls.js": "761f417d59bc56cf5b07d6f9d092b77138c8a8f5aa9360e8242913f8f4bbda7e",
     "integration/legacy/project_manager.py": "c09c5c5055796061cf122535fc4ea6a6c51a857c85faf942c96ef290d139ed89",
     "integration/legacy-viewer.patch": "f6f823cc230a05cff29b30814b29a9a1c9c58a2d19824488105ab9fb7910ca02",
     "integration/openpilot.patch": "5ad789a51a42260ff1568db9fc95a608fda379b546cc2ad804f22d484835c9b3",
-    "pyproject.toml": "340c7c503c9a0ffff91b89d736214774cbe6f9f4ca349aab5e1131a54df4d402",
+    "pyproject.toml": "7e1770f9f2d8d2f8c763de12af4190b17e76e343faad93287e336dc77edd5917",
     "README.md": "19cd2ebcf0e33fca2c4a91f40a60ac704559c425f62c43e0fe8504ddf678d349",
     "tests/helpers.py": "bb20a13a3470090a0a8e5c9ca1c6cb0143667eb03baf43ceb91564fc0eac5e00",
     "tests/test_config_sync.py": "25fa292398b1e1836fce745c8509aabe7be93d51ae027bdb6bf9c308c55213fd",
@@ -46,9 +46,10 @@
     "yolop/transport.py": "f0f22aa37bc27f64c279de14aecc5ef98e84002ee704d0d1674a924e7c133989",
     "yolop/viewer.py": "594ed0d285a41abaa8bfc4d47d49022e7be4e2d3faf3b5bdb6fc3c64fbcd6f46",
     "yolop/vision.py": "44605a05325ea1d7eb997e2026b7ec8b2bfb35fe1de1e1838140e6fb8b6dbf7d",
-    "yolop/web/index.html": "ff8ab1517a04dc8faa3b5b84edd36bda240565f91689b8a656974a549b9304fe",
-    "yolop/__init__.py": "ec8c5a183cbf26076e164330371026f80de8cc428379dc0d84724b94138f7994",
-    "yolop/__main__.py": "6d8b7d7846a845059d7a3107143f11131f63c5511d669b44085b15ec5e3d2279"
+    "yolop/web/index.html": "fb6e9096e0b282eb3c9656fd01f1e9e90643dbdbf896fff22ee843f46208bdd6",
+    "yolop/__init__.py": "da6cea07e9f25a86b7d3aa9ed4374c5baeb41d4e7282f16ff20c6b00a592356e",
+    "yolop/__main__.py": "6d8b7d7846a845059d7a3107143f11131f63c5511d669b44085b15ec5e3d2279",
+    "tests/viewer_layout.test.js": "8d99fd7f799a49c1f2ee8d7a30cbff7983f9a24db4d0668b13eee8775ea61045"
   },
   "model": {
     "name": "hustvl/YOLOP",
