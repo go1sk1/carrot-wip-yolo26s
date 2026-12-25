@@ -32,6 +32,7 @@ async function settings(t) {
       if (url === '/api/setup') return Response.json({supported:true, complete:true, boot_id:'test'});
       if (url === '/api/diagnostics') {
         if (window.failRead) return Response.json({}, {status:503});
+        if (window.inactiveObserver) return Response.json({unavailable:true,recording_storage:{free_bytes:12300000000}});
         return Response.json({state:'camera_waiting', message:'진단 ' + ++reads});
       }
       if (url === '/api/diagnostic-report') return Response.json({events:[]});
@@ -79,6 +80,31 @@ test('settings start with both power controls and keep confirmation and model sh
   await page.locator('#closeSettings').tap();
   await page.locator('#drivingModelHeader').tap();
   assert.ok(await page.locator('.sheetContent').evaluate(el => el.scrollTop > 0));
+});
+
+test('YOLOP keeps both header labels visible and omits unavailable observer counters', {skip:!html}, async t => {
+  const page = await settings(t);
+  await page.evaluate(() => {
+    document.body.classList.add('yolopSelected');
+    window.inactiveObserver = true;
+    const model = document.getElementById('drivingModelHeader');
+    const status = document.createElement('small');
+    status.id = 'yolopConnection';
+    status.textContent = '콤마 연결 대기';
+    model.textContent = '주행모델 Springbock NOO v8 (내장 사용 중)';
+    model.after(status);
+  });
+  await page.locator('#refreshDiagnostic').tap();
+  await page.waitForFunction(() => document.getElementById('diagnosticText').textContent.includes('12.3 GB'));
+  assert.doesNotMatch(await page.locator('#diagnosticText').textContent(), /undefined/);
+  await page.locator('#closeSettings').tap();
+  for (const width of [320,360,390,560,640]) {
+    await page.setViewportSize({width,height:760});
+    const model = await page.locator('#drivingModelHeader').boundingBox();
+    const status = await page.locator('#yolopConnection').boundingBox();
+    assert.ok(model.x >= 0 && model.x + model.width <= status.x && status.x + status.width <= width);
+    assert.ok(Math.abs(model.y-status.y)<2);
+  }
 });
 
 test('merged diagnostics refresh and export independently of disclosure and public submission', {skip:!html}, async t => {

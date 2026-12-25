@@ -1,3 +1,25 @@
+/* Keep the driving model and connection next to each other on narrow screens.
+   Allow long model names to wrap without resizing either badge. */
+@media(max-width:700px) {
+  html:not(.carrotNativeApp) .yolopSelected #viewerShell #toolbar h1 {
+    display:grid!important;
+    align-items:baseline;
+    max-width:100%;
+  }
+  .yolopSelected #viewerShell #toolbar #viewerHeaderVersions,
+  html:not(.carrotNativeApp) .yolopSelected #viewerShell #toolbar h1 {
+    grid-template-columns:minmax(0,auto) auto;
+  }
+  .yolopSelected #viewerShell #toolbar #drivingModelHeader {
+    grid-column:1;
+    min-width:0;
+    white-space:normal;
+    overflow-wrap:anywhere;
+    word-break:keep-all;
+  }
+  .yolopSelected #viewerShell #toolbar #nextDrivingModel {grid-column:1/-1;white-space:normal}
+}
+
 /* Override both the archived page and Android WebView grids. The page keeps
    each 8:5 frame and its overlays aligned using object-fit:contain. */
 #viewerShell #screen {

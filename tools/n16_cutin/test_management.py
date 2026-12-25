@@ -376,6 +376,17 @@ class ManagementTest(unittest.TestCase):
     self.assertEqual(result['selected_name'], result['effective_name'])
     self.assertIn(viewer.INTERNAL, markup)
 
+  def test_yolop_header_uses_the_driving_model_without_a_yolo26s_suffix(self):
+    from . import viewer
+    for project, name in [('yolop', 'CD210 (콤마 내장)'), ('yolo26s', 'CD210 (콤마 내장) + Jetson YOLO26s')]:
+      current = dict(effective=viewer.INTERNAL, selected=viewer.INTERNAL, models=[dict(id=viewer.INTERNAL)])
+      result = viewer.adapt_selection(current, project=project)
+      self.assertEqual(result['effective_name'], name)
+      self.assertEqual(result['selected_name'], name)
+      self.assertEqual(result['models'][0], dict(id=viewer.INTERNAL, name=name))
+      self.assertEqual(result['effective'], viewer.INTERNAL)
+      self.assertFalse(result['reboot_supported'])
+
   def test_springbok_defers_optional_gpu_until_current_boot_confirms_n16(self):
     from . import bootstrap, viewer
     with tempfile.TemporaryDirectory() as t:

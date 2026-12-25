@@ -70,7 +70,8 @@ def springbok_loaded(host=Path('/opt/carrot-jetlink')):
 
 
 INTERNAL = 'comma-internal'
-CD210_NAME = 'CD210 (콤마 내장) + Jetson YOLO26s'
+CD210_MODEL = 'CD210 (콤마 내장)'
+CD210_NAME = CD210_MODEL + ' + Jetson YOLO26s'
 NOO_V8 = 'springbock-noo-v8'
 MANUAL_REBOOT = (NOO_V8, SPRINGBOCK, 'scarab', INTERNAL)
 
@@ -161,16 +162,17 @@ def configure_models(bridge):
   bridge._check_library = check_model
 
 
-def adapt_selection(value):
+def adapt_selection(value, *, project='yolo26s'):
   # Keep the current and pending choices visible even during recovery.
+  internal_name = CD210_MODEL if project == 'yolop' else CD210_NAME
   if 'models' in value and SPRINGBOCK not in (value.get('selected'), value.get('effective')) and not springbok_prepared():
     value['models'] = [entry for entry in value['models'] if entry['id'] != SPRINGBOCK]
   for entry in value.get('models', []):
     if entry.get('id') == INTERNAL:
-      entry['name'] = CD210_NAME
+      entry['name'] = internal_name
   for key in ('effective', 'selected'):
     if value.get(key) == INTERNAL:
-      value[key + '_name'] = CD210_NAME
+      value[key + '_name'] = internal_name
   if any(key in MANUAL_REBOOT for key in (value.get('effective'), value.get('selected'))):
     # The archived privileged helper cannot verify this host ID. Preserve
     # next-boot selection, but don't offer an unsupported paired reboot.
@@ -206,7 +208,9 @@ def model_markup(markup):
   pending&&modelSelect.value===d.effective?'모델 선택 저장을 누르면 변경 예약이 취소됩니다.':
   noo?'내비게이션 경로 입력을 지원합니다. 정차 후 주행보조를 해제하고 저장하세요.':
   ['springbock','scarab','comma-internal'].includes(modelSelect.value)?
-  'YOLO26s로 끼어들기를 감지합니다. 내비 경로 입력은 지원하지 않습니다. 정차·주행보조 해제 후 저장하고 시동을 끈 상태에서 두 기기를 재부팅하세요.':
+  (document.body.classList.contains('yolopSelected')?'YOLOP 설정에서 끼어들기 감속을 조정할 수 있습니다. ':
+   'YOLO26s로 끼어들기를 감지합니다. 내비 경로 입력은 지원하지 않습니다. ')+
+  '정차·주행보조 해제 후 저장하고 시동을 끈 상태에서 두 기기를 재부팅하세요.':
   pending&&!saved?'선택한 모델을 먼저 저장하세요.':
   installing?""", 1)
   )
@@ -735,6 +739,16 @@ async function diagnosticStatus(){
  feedback.textContent='진단 정보 확인 중…';""", 1)
     .replace(success, '', 1)
     .replace(failure, """
+  // The inactive observer has no PID or frame counters in the YOLOP project.
+  // Keep the complete diagnostic response for the existing export controls.
+  if(d.unavailable && document.body.classList.contains('yolopSelected')){
+   const lines=['공통 뷰어 진단 · '+UI_VERSION];
+   const free=d.recording_storage?.free_bytes, interval=d.periodic_capture?.interval_s;
+   if(Number.isFinite(free))lines.push('남은 저장 공간 '+(free/1e9).toFixed(1)+' GB');
+   if(Number.isFinite(interval)&&interval>0)lines.push('진단 기록 간격 '+interval+'초');
+   if(d.recording_storage?.maintenance_error)lines.push(d.recording_storage.maintenance_error);
+   $('diagnosticText').textContent=lines.join('\\n');
+  }
   lastDiagnostic=d;
   $('saveDiagnostic').disabled=false;
   feedback.textContent='진단 정보 갱신 · '+new Date().toLocaleTimeString('ko-KR');
@@ -2496,7 +2510,7 @@ def application():
     elif request.path == '/api/driving-model' and response.status == 200:
       value = json.loads(response.body)
       link = read('link.json')
-      adapt_selection(value)
+      adapt_selection(value, project=project_manager.selected())
       value['paired'] = fresh(link, 0.3) and link.get('connected') is True
       value['n16_cutin'] = summary()
       response.body = dumps(value)
