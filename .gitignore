@@ -12,5 +12,6 @@ models/*.pth
 config/local.json
 config/calibration.json
 *.key
+wide-reflection.rgba
 *.log
 

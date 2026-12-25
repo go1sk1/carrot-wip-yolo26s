@@ -1,0 +1,47 @@
+--- a/openpilot/selfdrive/ui/onroad/cameraview.py
++++ b/openpilot/selfdrive/ui/onroad/cameraview.py
+@@ -82,6 +82,8 @@
+     self._texture_needs_update = True
+     self.last_connection_attempt: float = 0.0
+     self.shader = rl.load_shader_from_memory(VERTEX_SHADER, FRAME_FRAGMENT_SHADER)
++    self._wide_shader = None
++    self._wide_unavailable = False
+     self._texture1_loc: int = rl.get_shader_location(self.shader, "texture1") if not TICI else -1
+
+     self.frame: VisionBuf | None = None
+@@ -151,6 +153,9 @@
+       self.egl_texture = None
+
+     # Clean up shader
++    if self._wide_shader is not None:
++      self._wide_shader.close()
++      self._wide_shader = None
+     if self.shader and self.shader.id:
+       rl.unload_shader(self.shader)
+
+@@ -253,9 +258,24 @@
+     bind_egl_image_to_texture(self.egl_texture.id, egl_image)
+
+     # Render with shader
+-    rl.begin_shader_mode(self.shader)
++    if not self._begin_wide_display():
++      rl.begin_shader_mode(self.shader)
+     rl.draw_texture_pro(self.egl_texture, src_rect, dst_rect, rl.Vector2(0, 0), 0.0, rl.WHITE)
+     rl.end_shader_mode()
++
++  def _begin_wide_display(self) -> bool:
++    if self._stream_type != VisionStreamType.VISION_STREAM_WIDE_ROAD or self._wide_unavailable:
++      return False
++    try:
++      if self._wide_shader is None:
++        from yolop.reflection_shader import WideShader
++        self._wide_shader = WideShader(rl, VERTEX_SHADER)
++        self._wide_unavailable = not self._wide_shader.ready
++      return self._wide_shader.begin(self.frame)
++    except Exception:
++      self._wide_unavailable = True
++      cloudlog.exception("Wide display correction unavailable")
++      return False
+
+   def _render_textures(self, src_rect: rl.Rectangle, dst_rect: rl.Rectangle) -> None:
+     """Render using texture copies"""

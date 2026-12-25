@@ -11,23 +11,27 @@ import cv2
 import numpy as np
 
 from .protocol import encode
+from .reflection import FILENAME, WidePreview
 from . import __version__
 
 
 class ViewerState:
-    def __init__(self, cfg):
+    def __init__(self, cfg, reflection_path=Path("/run/carrot-data/yolop-project") / FILENAME):
         self.lock = threading.RLock()
         self.data = {"project": "yolop", "version": __version__, "connected": False,
                      "hold": "comma_disconnected", "settings": cfg.to_dict(), "application": None}
         self.images, self.set_config = {}, None
         self.pending_images = {}
         self.render_lock = threading.Lock()
+        self.reflection = WidePreview(reflection_path)
+        self.data["wide_reflection_ready"] = self.reflection.ready
 
     def update(self, **fields):
         with self.lock:
             if fields.get("connected") is False:
                 self.images.clear()
                 self.pending_images.clear()
+                self.data.pop("wide_reflection_at", None)
                 for k in ("result", "profile", "source", "last_frame_at", "relay_version"):
                     self.data.pop(k, None)
             self.data.update(fields)
@@ -43,6 +47,8 @@ class ViewerState:
         age = now - data.pop("heartbeat", 0.)
         live = data.get("connected") and 0 <= age <= 1.
         frame_age = now - data.pop("last_frame_at", -1.)
+        applied_at = data.pop("wide_reflection_at", -1.)
+        data["wide_reflection_active"] = bool(live and 0 <= now - applied_at < .5 and 0 <= frame_age < .5)
         if not live or not 0 <= frame_age <= .5:
             data.pop("result", None)
             data.update(application=None, control_requested=False)
@@ -86,7 +92,10 @@ class ViewerState:
             if not pending:
                 return None
             frame, item = pending
-            image = frame.image.copy()
+            corrected = None
+            if name == "wide" and frame.camera == "wide":
+                corrected = self.reflection.render(frame.image)
+            image = frame.image.copy() if corrected is None else corrected
             mask = item["drive_mask"]
             blend = cv2.addWeighted(image, .65, np.full_like(image, (40, 170, 40)), .35, 0)
             cv2.copyTo(blend, mask, image)
@@ -103,6 +112,8 @@ class ViewerState:
                     return None
                 if self.pending_images.get(name) is pending:
                     self.images[name] = body
+                if name == "wide" and self.data.get("last_frame_at"):
+                    self.data["wide_reflection_at"] = time.monotonic() if corrected is not None else -1.
             return body
 
 
