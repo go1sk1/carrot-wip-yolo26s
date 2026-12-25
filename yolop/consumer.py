@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .adjacent import LIMITED_DECEL_MPS2, LIMITED_SOURCES, limited_expiry
 from .data import finite
 from .planning import control_hold
 from .protocol import atomic_json
@@ -38,6 +39,21 @@ def validate_result(result, model, cfg, now_ns):
     a = result.get("accel_limit_mps2")
     if a is not None and (not finite(a) or not -cfg.max_deceleration_mps2 <= a <= 0):
         raise ValueError("invalid acceleration limit")
+    source = result.get("cutin_source")
+    if source in LIMITED_SOURCES:
+        events = result.get("control_cutins")
+        if (a is None or a < -LIMITED_DECEL_MPS2 or not isinstance(events,list) or len(events) != 1 or
+                not isinstance(events[0],dict) or not isinstance(events[0].get("evidence"),dict) or
+                events[0]["evidence"].get("source") != source or result["hold"] is not None or
+                model.radar_fault or abs(model.yaw_rate) > .15):
+            raise ValueError("invalid limited request")
+        expiry = limited_expiry(events[0]["evidence"],model,cfg)
+        if now_ns > expiry or ("single_sensor_until_ns" in result and
+                              (type(result["single_sensor_until_ns"]) is not int or
+                               result["single_sensor_until_ns"] != expiry)):
+            raise ValueError("expired limited request")
+    elif source not in (None, "dual") or "single_sensor_until_ns" in result:
+        raise ValueError("invalid request source")
     correction = result.get("path_correction")
     if correction is not None:
         if not isinstance(correction, dict) or correction.get("turn") != model.turn or model.turn == "none":
@@ -79,6 +95,9 @@ class Consumer:
         try:
             if result is not None:
                 validate_result(result, model, self.cfg, now_ns)
+                if (result.get("cutin_source") in LIMITED_SOURCES and
+                        (result.get("adjacent_verified") is not True or "single_sensor_until_ns" not in result)):
+                    raise ValueError("limited request not verified by relay")
         except (ValueError, TypeError, KeyError):
             result = None
         if result is None:
@@ -89,12 +108,14 @@ class Consumer:
         if reason is None:
             limit = result.get("accel_limit_mps2")
             if (limit is not None and self.cfg.cutin_enabled and model.long_active and not model.lane_change and model.turn == "none" and
-                    model.speed_mps * 3.6 <= self.cfg.max_cutin_speed_kph):
+                    self.cfg.cutin_speed_ok(model.speed_mps)):
                 dt = (now_ns - self.last_at) / 1e9 if self.last_at else .05
                 previous = self.last_limit if self.last_limit is not None and 0 < dt <= .2 else model.a_ego
                 # Enforce jerk again at the consumer even if a remote result is malformed.
                 change = self.cfg.max_jerk_mps3 * min(max(dt, 0.), .1)
                 bounded = max(-self.cfg.max_deceleration_mps2, float(np.clip(limit, previous-change, previous+change)))
+                if result.get("cutin_source") in LIMITED_SOURCES:
+                    bounded = max(bounded, -LIMITED_DECEL_MPS2)
                 after = min(before, bounded)
                 self.last_limit = after if after < before else None
             else:
