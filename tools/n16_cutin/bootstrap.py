@@ -293,6 +293,8 @@ def verified_boot(host, ready, allowed):
 
 def restore():
   source = check_install()
+  sys.path.insert(0, str(source))
+  from tools.n16_cutin.project_manager import boot_units
   recordings = DATA / 'driving'
   if recordings.is_symlink():
     raise ValueError('Unexpected driving record link')
@@ -319,9 +321,10 @@ def restore():
       raise ValueError('Unexpected existing service link')
     path.write_bytes(body)
   run('systemctl', 'daemon-reload')
+  project_units = boot_units()
   # Prime the optional GPU context before native inference starts at boot.
   # A missing/broken observer must not prevent or repeatedly interrupt N16.
-  if run('systemctl', 'show', 'carrot-jetlink.service', '-p', 'MainPID', '--value') == '0' and prewarm_allowed():
+  if project_units is None and run('systemctl', 'show', 'carrot-jetlink.service', '-p', 'MainPID', '--value') == '0' and prewarm_allowed():
     observer = units / 'n16-cutin-observer.service'
     observer.write_text(unit('observer', startup=True))
     run('systemctl', 'daemon-reload')
@@ -341,7 +344,7 @@ def restore():
       subprocess.run(['systemctl', 'stop', 'n16-cutin-observer.service'], check=False, timeout=12)
     observer.write_text(unit('observer'))
     run('systemctl', 'daemon-reload')
-  run('systemctl', 'start', '--no-block', *UNITS)
+  run('systemctl', 'start', '--no-block', *(project_units or UNITS))
   # Viewer-only utilities do not restore any old inference or collection unit.
   archive = Path('/run/carrot-data/sidevision-learning')
   expected = {

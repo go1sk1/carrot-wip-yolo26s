@@ -199,10 +199,14 @@ def check(root=ROOT, download=fetch):
 
 
 def automatic(root=ROOT):
+  from .project_manager import selected
+  if selected() != 'yolo26s':
+    return False
   return read(root / 'update-config.json', {'enabled': True}).get('enabled') is True
 
 
 def status(root=ROOT):
+  from .project_manager import selected
   from .checkpoint import pinned, reservation
   pin = pinned(root)
   booking = reservation(root, pin)
@@ -220,7 +224,7 @@ def status(root=ROOT):
     'native_latest': release.get('version'),
     'source_commit': current.get('source_commit'),
     'notes': 'YOLO26s 감지·뷰어 연결 프로그램 업데이트',
-    'available': bool(latest and latest != current.get('source_commit')
+    'available': bool(selected() == 'yolo26s' and latest and latest != current.get('source_commit')
                       and newer(release.get('version'), current.get('component_version'))),
     'unavailable': False,
     'updating': job.get('state') in ('queued', 'running', 'rebooting') and job.get('boot_id') == boot_id() and 0 <= time.monotonic() - job.get('updated', 0) < 180,
@@ -807,6 +811,11 @@ class ParallaxSync:
 
 
 def launch(action):
+  from .project_manager import selected
+  if selected() != 'yolo26s':
+    if action == 'auto':
+      return False
+    raise ValueError('선택 프로젝트의 새버전확인을 사용해 주세요.')
   if action not in ('apply', 'auto'):
     raise ValueError('Invalid update action')
   with LAUNCH_LOCK:

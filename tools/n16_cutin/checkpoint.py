@@ -272,6 +272,8 @@ def jetson_at_boot(root, pin, guard):
       update.switch(root, target)
     if update.installed(root).get('source_commit') != pin['jetson']:
       raise ValueError('젯슨 복구 확인 실패')
+    from .project_manager import restore_project
+    restore_project(pin, guard)
   except Exception:
     if (root / 'current').resolve() == target and target != current:
       update.switch(root, current)

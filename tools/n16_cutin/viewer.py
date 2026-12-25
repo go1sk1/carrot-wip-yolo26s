@@ -2385,6 +2385,7 @@ def application():
       if preview.diagnostic_frames is not None:
         markup = cutin_report.markup(markup)
       add = '<link rel="stylesheet" href="/n16-cutin/status.css"><script defer src="/n16-cutin/status.js"></script>'
+      markup = project_manager.markup(markup)
       add += '<script defer src="/n16-cutin/vpn.js"></script>'
       response.text = (
         markup.replace('</head>', add + '</head>', 1)
@@ -2428,6 +2429,8 @@ def application():
       response.body = dumps(value)
     return response
 
+  from . import project_manager
+  project_manager.attach(app, same_origin)
   app.middlewares.append(adapt)
 
   last_view = 0.
