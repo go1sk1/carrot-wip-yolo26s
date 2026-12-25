@@ -1,18 +1,360 @@
 <!doctype html>
-<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>젯슨 YOLOP</title>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>인식 상세 · 일반 및 광각 카메라</title>
 <style>
-:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#0b1119;color:#e5edf5}body{margin:0;padding:18px}header{display:flex;align-items:center;justify-content:space-between;gap:16px}h1{font-size:24px;margin:0}.tag{border-radius:20px;background:#283947;padding:7px 14px}.on{background:#15533e}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px}section,details{border:1px solid #304050;border-radius:12px;padding:16px;background:#101e2b}h2{font-size:17px;margin-top:0}.video{min-height:160px;background:#070c12;display:grid;place-items:center;border-radius:8px;overflow:hidden}.video img{max-width:100%;width:100%}.video img[hidden]{display:none}p,small{color:#adbfce}label{display:inline-flex;gap:8px;align-items:center;margin:10px 18px 10px 0}select,button{font:inherit;padding:9px 14px;border:1px solid #47667e;border-radius:7px;background:#163248;color:inherit}button{cursor:pointer}.wide{grid-column:1/-1}pre{white-space:pre-wrap;font-size:12px}summary{cursor:pointer}@media(max-width:700px){.grid{grid-template-columns:1fr}header{align-items:flex-start}h1{font-size:20px}}
-</style></head><body>
-<header><div><h1>젯슨 YOLOP</h1><small>Orin Nano Super 8GB · comma C3X</small></div><span class="tag" id="connection">콤마 연결 대기</span></header>
-<main class="grid"><section><h2>일반 카메라</h2><div class="video"><span>동기화 영상 대기</span><img id="road" alt="일반 카메라 도로·차선·차량" hidden></div></section><section><h2>광각 카메라</h2><div class="video"><span>동기화 영상 대기</span><img id="wide" alt="광각 카메라 도로·차선·차량" hidden></div></section>
-<section class="wide"><h2>주행 보조</h2><p id="state">기기 연결과 유효한 카메라 보정값을 기다립니다.</p><p id="application">실제 제어 적용 없음</p><p id="timing"></p></section>
-<section class="wide"><h2>설정</h2><label><input id="control_enabled" type="checkbox" checked>실제 제어 사용</label><label><input id="cutin_enabled" type="checkbox" checked>끼어들기 감속</label><label><input id="turn_enabled" type="checkbox" checked>교차로 경로 보정</label><label>끼어들기 최대 속도 <select id="max_cutin_speed_kph"><option>5</option><option>10</option><option>15</option><option>20</option><option>25</option><option>30</option><option>35</option><option>40</option><option>45</option><option selected>50</option></select>km/h</label><button id="save">설정 저장</button><p id="settingsMessage">설정 변경은 콤마 응답을 받으면 두 기기에 함께 적용됩니다.</p></section>
-<details class="wide"><summary>연결·처리 정보</summary><pre id="diagnostics"></pre></details></main>
+:root{color-scheme:dark;font-family:system-ui,"Malgun Gothic",sans-serif;background:#080d11;color:#e8f0f2}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body,h1,h2,p{margin:0}
+body{padding:6px}
+body.embedded{padding:0;overflow:hidden}
+main{height:calc(100vh - 12px);height:calc(100dvh - 12px);min-height:280px;display:grid;
+  grid-template-rows:auto minmax(0,1fr) auto;gap:6px;font-variant-numeric:tabular-nums}
+.embedded main{height:100vh;height:100dvh;min-height:0}
+.strip{display:flex;flex-wrap:wrap;align-items:center;gap:3px 15px;padding:7px 11px;
+  background:#101c24;border:1px solid #283d48;border-radius:9px;color:#c4d6df;
+  font-size:clamp(13px,1.5vw,16px);line-height:1.4;word-break:keep-all}
+.strip h1,.strip h2{display:flex;align-items:center;gap:7px;font-size:1.05em;color:#f2f8fa}
+.strip svg{width:1.25em;height:1.25em;color:#83e4c4}
+#events[data-alert=true]{color:#ffcd83;font-weight:700}
+#timing,#application,#yolopConnection{margin-inline-start:auto}
+#timing{color:#abc3d0}
+#application[data-applied=true]{color:#8fe2be;font-weight:700}
+.cameras{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr);gap:6px}
+.video{position:relative;min-width:0;min-height:0;overflow:hidden;background:#04090d;
+  border:1px solid #2b404c;border-radius:10px;display:grid;place-items:center}
+.video img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.video h2,.confidence{position:absolute;top:8px;left:8px;z-index:1;font-size:clamp(13px,1.55vw,17px);
+  padding:4px 9px;background:#0e1b24db;border:1px solid #344b57;border-radius:6px;line-height:1.35}
+.confidence{left:auto;right:8px;color:#d4e7ef;font-size:clamp(12px,1.45vw,16px)}
+.confidence:empty{display:none}
+.wait{display:grid;justify-items:center;gap:10px;font-size:clamp(13px,1.6vw,17px);color:#9ab0bd}
+.wait svg{width:clamp(32px,5vw,54px);aspect-ratio:4/3;color:#577688}
+#localOptions{margin-top:10px;padding:12px;background:#101c24;border-radius:10px}
+#localOptions summary{cursor:pointer}
+#localOptions section{margin-top:16px}
+@media(max-aspect-ratio:1/1){
+  .cameras{grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:660px),(max-height:330px){
+  main,.cameras{gap:4px}
+  .strip{gap:2px 10px;padding:4px 7px;font-size:13px}
+  .video h2,.confidence{top:5px;padding:3px 6px}
+  .video h2{left:5px}.confidence{right:5px}
+}
+@media(max-height:270px){.wait svg{display:none}}
+</style>
+<style id="yolopStyles">
+/* These elements also live in the same-origin viewer's toolbar and settings sheet. */
+.yolopSelected #viewerShell #yolopLive{flex:1 1 0%;min-height:0;min-width:0;height:auto;display:block}
+.yolopSelected #statusBar>span:first-child,.yolopSelected #statusBar>#timing,
+.yolopSelected #diagnosticRecognition,.yolopSelected #recognitionDetails,
+.yolopSelected #diagnosticPanel #sideSettings{display:none!important}
+#toolbar #yolopConnection{margin:0;white-space:nowrap}
+#viewerHeaderVersions #yolopConnection{margin-inline-start:9px;padding-inline-start:9px;border-inline-start:1px solid #536b7a}
+@media(max-width:570px){
+  .yolopSelected #toolbar #viewerHeaderVersions{display:grid;grid-template-columns:auto auto;align-items:baseline}
+  .yolopSelected #viewerHeaderVersions :is(#jetsonHeaderVersion,#drivingModelHeader){justify-self:end}
+  .yolopSelected #viewerHeaderVersions #drivingModelHeader{margin:0;padding:0;border:0}
+  .yolopSelected #viewerHeaderVersions :is(#androidHeaderVersion,#yolopConnection){justify-self:start}
+  .yolopSelected #viewerHeaderVersions #nextDrivingModel{grid-column:1/-1;border:0;margin:0;padding:0}
+}
+#toolbar #yolopConnection,#yolopConnection{color:#ffce87}
+#toolbar #yolopConnection[data-live=true],#yolopConnection[data-live=true]{color:#8fe2be}
+#yolopSettings fieldset{border:0;margin:6px 0 0;padding:0;min-width:0}
+#yolopSettings label{display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer}
+#yolopSettings input{width:21px;height:21px;accent-color:#81e4bc;margin:0}
+#yolopSettings .speed{flex-wrap:wrap;gap:6px;justify-content:space-between;margin:5px 0 10px}
+#yolopSettings select,#yolopSettings button{font:inherit;min-height:44px;border-radius:9px;padding:7px 13px;
+  border:1px solid #547282;background:#0b141b;color:#eef7fa;cursor:pointer}
+#yolopSettings button{width:100%;margin:0;background:#8fe2be;color:#09291d;font-weight:650}
+#yolopSettings button:disabled{opacity:.55}
+#yolopSettings p,#yolopDiagnostics p{font-size:14px;line-height:1.5;color:#bbcfdb;margin:8px 0 0;overflow-wrap:anywhere}
+#yolopSettings p[data-error=true]{color:#ffcd83}
+#yolopDiagnostics{margin:9px 0 12px}
+#yolopDiagnostics details{margin:9px 0;color:#a9c1ce}
+#yolopDiagnostics details summary{font-size:14px;font-weight:500;min-height:24px}
+#yolopDiagnostics #yolopStats{white-space:pre-line;font-variant-numeric:tabular-nums}
+#yolopDiagnostics pre{font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;
+  border-radius:8px;background:#09141c;padding:10px;margin:8px 0;color:#c5dae5;max-height:36vh;overflow:auto}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="cameraIcon" viewBox="0 0 48 36">
+    <g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+      <path d="M6 8h8l3-5h14l3 5h8a4 4 0 0 1 4 4v18a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V12a4 4 0 0 1 4-4Z"/>
+      <circle cx="24" cy="20" r="9"/><path d="M37 14h4"/>
+    </g>
+  </symbol>
+</svg>
+<main>
+  <header class="strip">
+    <h1><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5M2 12h20"/></svg>인식 상세</h1>
+    <span id="recognition">영상 대기 중</span><span id="events" hidden></span><span id="timing" hidden></span>
+    <small id="yolopConnection" role="status">콤마 연결 대기</small>
+  </header>
+  <div class="cameras">
+    <section class="video" aria-labelledby="roadTitle">
+      <h2 id="roadTitle">일반 카메라</h2><span class="confidence" id="roadConfidence"></span>
+      <div class="wait"><svg viewBox="0 0 48 36" aria-hidden="true"><use href="#cameraIcon"/></svg><span>영상 대기 중</span></div>
+      <img id="road" alt="일반 카메라 도로·차선·차량" hidden>
+    </section>
+    <section class="video" aria-labelledby="wideTitle">
+      <h2 id="wideTitle">광각 카메라</h2><span class="confidence" id="wideConfidence"></span>
+      <div class="wait"><svg viewBox="0 0 48 36" aria-hidden="true"><use href="#cameraIcon"/></svg><span>영상 대기 중</span></div>
+      <img id="wide" alt="광각 카메라 도로·차선·차량" hidden>
+    </section>
+  </div>
+  <section class="strip" id="assistance" aria-label="주행 보조 적용 상태">
+    <h2>주행 보조</h2><span id="state">입력 대기</span><span id="application">적용 확인 대기</span>
+  </section>
+</main>
+<details id="localOptions">
+  <summary>설정 및 진단</summary>
+  <section class="panel" id="yolopSettings" aria-labelledby="yolopSettingsLabel">
+    <strong id="yolopSettingsLabel">YOLOP 설정</strong>
+    <fieldset disabled>
+      <label><input type="checkbox" id="control_enabled">실제 제어 사용</label>
+      <label><input type="checkbox" id="cutin_enabled">끼어들기 감속</label>
+      <label><input type="checkbox" id="turn_enabled">교차로 경로 보정</label>
+      <label class="speed">끼어들기 최대 속도
+        <span><select id="max_cutin_speed_kph">
+          <option>5</option><option>10</option><option>15</option><option>20</option><option>25</option>
+          <option>30</option><option>35</option><option>40</option><option>45</option><option>50</option>
+        </select> km/h</span>
+      </label>
+      <button type="button" id="yolopSave">설정 저장</button>
+    </fieldset>
+    <p id="yolopSettingsMessage" role="status">설정 확인 중</p>
+  </section>
+  <section id="yolopDiagnostics" aria-labelledby="yolopInfoLabel">
+    <strong id="yolopInfoLabel">YOLOP 연결·처리 정보</strong>
+    <p id="yolopReason"></p><p id="yolopProcessing"></p><p id="yolopStats"></p>
+    <details><summary>세부 측정값과 설정</summary><pre id="yolopData"></pre></details>
+  </section>
+</details>
 <script>
-const token='__TOKEN__', $=id=>document.getElementById(id);let settingsLoaded=false,busy=false;
-const reasons={comma_disconnected:'콤마 연결 대기',calibration_or_vehicle_invalid:'카메라 보정·차량 신호 확인 필요',inactive:'주행보조 대기',driver_override:'운전자 조작으로 보조 중지',disabled:'실제 제어 꺼짐'};
-async function poll(){try{const response=await fetch('api/status',{cache:'no-store'});if(!response.ok)throw Error('status');const s=await response.json();$('connection').textContent=s.connected?'콤마 연결됨':'콤마 연결 대기';$('connection').classList.toggle('on',s.connected);$('state').textContent=reasons[s.hold]||s.hold||(s.result?.cutins?.length?'끼어들기 감지됨':'유효한 입력 감시 중');const a=s.application;$('application').textContent=a&&(a.longitudinal_applied||a.lateral_applied)?`실제 적용: ${a.longitudinal_applied?'감속 ':''}${a.lateral_applied?'경로 보정':''}`:'실제 제어 적용 없음';$('timing').textContent=s.result?`모델 프레임 ${s.result.model_frame_id} · 처리 ${s.result.processing_ms.toFixed(1)}ms · 추적 ${s.result.tracks.length}대`:'';if(!settingsLoaded&&s.settings){for(const key of ['control_enabled','cutin_enabled','turn_enabled'])$(key).checked=s.settings[key];$('max_cutin_speed_kph').value=s.settings.max_cutin_speed_kph;settingsLoaded=true;}if(s.settings_pending)$('settingsMessage').textContent='설정 변경 대기 · 콤마 응답을 기다립니다.';for(const camera of ['road','wide']){const img=$(camera);if(s.connected&&s.result){img.src=`camera/${camera}.jpg?t=${Date.now()}`;img.hidden=false;img.previousElementSibling.hidden=true;}else{img.hidden=true;img.previousElementSibling.hidden=false;}}$('diagnostics').textContent=JSON.stringify({profile:s.profile,settings:s.settings,error:s.error,settings_error:s.settings_error},null,2);}catch(e){$('connection').textContent='젯슨 연결 대기';for(const name of ['road','wide']){$(name).hidden=true;$(name).previousElementSibling.hidden=false;}}finally{setTimeout(poll,250)}}
-for(const name of ['road','wide'])$(name).onerror=()=>{$(name).hidden=true;$(name).previousElementSibling.hidden=false;};
-$('save').onclick=async()=>{if(busy)return;busy=true;try{const data={max_cutin_speed_kph:Number($('max_cutin_speed_kph').value)};for(const key of ['control_enabled','cutin_enabled','turn_enabled'])data[key]=$(key).checked;const r=await fetch('api/settings',{method:'POST',headers:{'Content-Type':'application/json','X-Yolop-Token':token},body:JSON.stringify(data)});const s=await r.json();if(!r.ok)throw Error(s.error||'저장 실패');$('settingsMessage').textContent='설정 적용 대기';}catch(e){$('settingsMessage').textContent=e.message;}finally{busy=false;}};poll();
-</script></body></html>
+'use strict';
+const token='__TOKEN__';
+const ui = Object.fromEntries(Array.from(document.querySelectorAll('[id]'), node => [node.id, node]));
+const toggles = ['control_enabled', 'cutin_enabled', 'turn_enabled'];
+const fields = ui.yolopSettings.querySelector('fieldset');
+const cameras = [ui.road, ui.wide];
 
+// The APK replaces the heading and inserts its update panel asynchronously.
+// Move existing nodes so an edit survives both changes, even on an older viewer.
+function mountViewer(frame) {
+  if (frame?.id !== 'yolopLive') return;
+  const host = frame.ownerDocument;
+  const toolbar = host.getElementById('toolbar');
+  const sheet = host.querySelector('#management .sheetContent');
+  const summary = sheet?.querySelector('#diagnosticPanel > summary');
+  if (!toolbar || !summary) return;
+  const styles = ui.yolopStyles.cloneNode(true);
+  host.head.append(styles);
+  document.body.classList.add('embedded');
+  ui.localOptions.hidden = true;
+  summary.after(ui.yolopDiagnostics);
+
+  function place() {
+    const model = toolbar.querySelector('#drivingModelHeader');
+    if (model && model.nextElementSibling !== ui.yolopConnection) model.after(ui.yolopConnection);
+    const anchor = sheet.querySelector('#carrotAppUpdate')?.closest('section') ||
+        sheet.querySelector('#updateProgress') || sheet.querySelector('#projectSettings');
+    if (anchor && anchor.nextElementSibling !== ui.yolopSettings) anchor.after(ui.yolopSettings);
+  }
+  place();
+  const observer = new MutationObserver(place);
+  observer.observe(toolbar, {childList:true, subtree:true});
+  observer.observe(sheet, {childList:true});
+  // Older versions keep the inactive iframe instead of removing it.
+  const visibility = new MutationObserver(() => {
+    if (frame.hidden) detach();
+    else if (!styles.isConnected) location.reload();
+  });
+  visibility.observe(frame, {attributes:true, attributeFilter:['hidden']});
+  function detach() {
+    observer.disconnect();
+    for (const node of [ui.yolopConnection, ui.yolopSettings, ui.yolopDiagnostics, styles]) node.remove();
+  }
+  window.addEventListener('pagehide', () => {visibility.disconnect(); detach();}, {once:true});
+}
+mountViewer(window.frameElement);
+
+const reasons = {
+  waiting_model:'주행모델 입력 대기', waiting_exact_frames:'두 카메라 동기화 대기',
+  settings_changed:'새 설정으로 영상 동기화 중', source_expired:'새 프레임 대기',
+  frame_mismatch:'카메라 프레임 불일치', camera_skew:'두 카메라 촬영 시각 불일치',
+  model_skew:'주행모델과 촬영 시각 불일치', session_mismatch:'세션 불일치',
+  camera_mapping:'주 카메라 설정 확인 필요', model_path_invalid:'주행모델 경로 확인 필요',
+  calibration_or_vehicle_invalid:'카메라 보정·차량 신호 확인 필요', inactive:'주행보조 비활성',
+  driver_override:'운전자 조작으로 보조 중지', disabled:'실제 제어 꺼짐',
+  missing_or_invalid_result:'유효한 인식 결과 대기'
+};
+const ms = n => Number.isFinite(n) ? n.toFixed(1) + ' ms' : '대기';
+function text(node, value) {
+  if (node.textContent !== value) node.textContent = value;
+}
+function showCamera(image, result) {
+  const wait = image.previousElementSibling;
+  const confidence = ui[image.id + 'Confidence'];
+  function clear() {
+    image.hidden = true;
+    wait.hidden = false;
+    text(confidence, '');
+  }
+  if (!result) {
+    image.onload = null;
+    image.removeAttribute('src');
+    clear();
+    return;
+  }
+  if (image.hasAttribute('src') && !image.complete) return;
+  image.onload = () => {
+    image.hidden = false;
+    wait.hidden = true;
+    const score = result.lane_confidence?.[image.id];
+    text(confidence, Number.isFinite(score) ? '차선 신뢰도 ' + Math.round(score * 100) + '%' : '');
+  };
+  image.onerror = clear;
+  image.src = 'camera/' + image.id + '.jpg?t=' + Date.now();
+}
+
+function render(s) {
+  const live = s?.connected === true;
+  const connection = !s ? '젯슨 연결 대기' : live ? '콤마 연결됨' : '콤마 연결 대기';
+  text(ui.yolopConnection, connection);
+  ui.yolopConnection.dataset.live = String(live);
+  const hold = live && s.hold !== 'comma_disconnected' ? s.hold : null;
+  const result = live && hold !== 'source_expired' && s.hold !== 'comma_disconnected' ? s.result : null;
+  const reason = reasons[hold] || (hold ? '입력 확인 필요' : '두 카메라 입력 대기');
+  text(ui.recognition, result ? '차량 추적 ' + result.tracks.length + '대' : reason);
+  const events = result?.cutins || [];
+  const sides = [...new Set(events.map(e => ({left:'좌측', right:'우측'})[e.side]).filter(Boolean))];
+  ui.events.hidden = ui.timing.hidden = !result;
+  ui.events.dataset.alert = String(events.length > 0);
+  text(ui.events, !result ? '' : events.length ? sides.join('·') + ' 끼어들기 ' + events.length + '대' : '끼어들기 없음');
+  text(ui.timing, result ? '모델 프레임 ' + result.model_frame_id + ' · 처리 ' + ms(result.processing_ms) : '');
+  for (const image of cameras) showCamera(image, result);
+
+  // A detection or an outgoing request does not confirm application by the comma planner.
+  const receipt = result && !hold && !s.settings_pending ? s.application : null;
+  const applied = [];
+  if (receipt?.longitudinal_applied === true) applied.push('감속');
+  if (receipt?.lateral_applied === true) applied.push('경로 보정');
+  text(ui.state, !result ? '입력 대기' : hold ? reason : (reasons[receipt?.hold] || '감시 중'));
+  text(ui.application, applied.length ? applied.join(' · ') + ' 적용' :
+       !s ? '적용 확인 대기' : result && s.control_requested && !receipt ? '적용 응답 대기' : '실제 제어 적용 없음');
+  ui.application.dataset.applied = String(applied.length > 0);
+
+  text(ui.yolopReason, connection + ' · ' + (result && !hold ? '인식 중' : reason));
+  text(ui.yolopProcessing, live ? '통신 왕복 ' + ms(s.roundtrip_ms) + ' · 영상 처리 ' + ms(result?.processing_ms) : '');
+  const source = live && s.source;
+  const stats = [];
+  if (source && Number.isFinite(source.pairs)) {
+    stats.push('동기화 ' + source.pairs + '건 · 수락 ' + source.accepted + '건 · 거절 ' + source.rejected + '건');
+  }
+  if (live && s.profile) {
+    const stages = {road_inference_and_postprocess:'일반', wide_inference_and_postprocess:'광각',
+                    fusion_tracking_planning:'통합·추적'};
+    for (const [key, label] of Object.entries(stages)) {
+      const stage = s.profile[key];
+      if (stage) stats.push(label + ' · 중앙값 ' + ms(stage.p50_ms) + ' · P95 ' + ms(stage.p95_ms));
+    }
+  }
+  if (!live && s?.error) stats.push('통신 오류 · ' + s.error);
+  if (s?.settings_error) stats.push('설정 오류 · ' + s.settings_error);
+  text(ui.yolopStats, stats.join('\n'));
+  text(ui.yolopData, s ? JSON.stringify({
+    version:s.version, relay_version:s.relay_version, hold:s.hold, source:s.source,
+    prefetched_frames:s.prefetched_frames, profile:s.profile, settings:s.settings,
+    settings_pending:s.settings_pending, error:s.error, settings_error:s.settings_error
+  }, null, 2) : '젯슨에서 상태를 받지 못했습니다.');
+  syncSettings(s);
+}
+
+let edited = false, saving = false, submitted = null, saveError = '', saved = false;
+fields.addEventListener('change', () => {
+  edited = true;
+  submitted = null;
+  saved = false;
+  saveError = '';
+  text(ui.yolopSettingsMessage, '변경한 설정을 저장해 주세요.');
+});
+function syncSettings(s) {
+  if (saving) return;
+  fields.disabled = !s?.settings;
+  const message = ui.yolopSettingsMessage;
+  message.dataset.error = String(Boolean(saveError || s?.settings_error));
+  if (!s?.settings) return text(message, '젯슨 설정 확인 대기');
+  const values = (s.settings_pending && s.desired_settings) || s.settings;
+  const confirmed = submitted && Object.keys(submitted).every(key => s.settings[key] === submitted[key]);
+  if (confirmed && !s.settings_pending && s.connected) {
+    saved = true;
+    submitted = null;
+  }
+  if (!edited && (!submitted || confirmed || s.settings_pending)) {
+    for (const key of toggles) ui[key].checked = values[key];
+    ui.max_cutin_speed_kph.value = values.max_cutin_speed_kph;
+  }
+  text(message, saveError || s.settings_error || (edited ? '변경한 설정을 저장해 주세요.' :
+    s.settings_pending || submitted ? '설정 적용 대기 · 콤마 응답을 기다립니다.' :
+    saved ? '설정 적용 완료' : '설정을 저장하면 콤마 응답 후 두 기기에 적용됩니다.'));
+}
+
+async function request(path, options, timeout) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await fetch(path, {...options, cache:'no-store', signal:controller.signal});
+    if (response.status === 403) throw Error('인증이 만료됐습니다. 뷰어를 다시 연결해 주세요.');
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || '젯슨 응답 오류');
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+ui.yolopSave.addEventListener('click', async () => {
+  if (saving || fields.disabled) return;
+  saving = fields.disabled = true;
+  const changes = {max_cutin_speed_kph:Number(ui.max_cutin_speed_kph.value)};
+  for (const key of toggles) changes[key] = ui[key].checked;
+  text(ui.yolopSettingsMessage, '저장 중…');
+  try {
+    await request('api/settings', {
+      method:'POST', headers:{'Content-Type':'application/json','X-Yolop-Token':token},
+      body:JSON.stringify(changes)
+    }, 5000);
+    edited = false;
+    submitted = changes;
+    saveError = '';
+    text(ui.yolopSettingsMessage, '설정 적용 대기');
+  } catch (error) {
+    saveError = error.message;
+    text(ui.yolopSettingsMessage, saveError);
+  } finally {
+    saving = fields.disabled = false;
+  }
+});
+
+async function poll() {
+  if (window.frameElement?.hidden) return;
+  try {
+    render(await request('api/status', {}, 1200));
+  } catch {
+    render(null);
+  } finally {
+    setTimeout(poll, 250);
+  }
+}
+poll();
+</script>
+</body>
+</html>

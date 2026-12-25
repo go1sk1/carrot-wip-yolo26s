@@ -26,11 +26,29 @@
     const yolop = s.project === 'yolop';
     document.body.classList.toggle('yolopSelected', yolop);
     let frame = $('yolopLive');
-    if (yolop && !frame) {
-      frame = document.createElement('iframe'); frame.id = 'yolopLive'; frame.title = 'YOLOP 일반·광각 인식과 주행 보조'; frame.src = '/yolop/';
-      $('screen').before(frame);
+    // Each service start issues a new settings token. Retire its document and
+    // mounted controls together, even after reinstalling the same version.
+    const install = String(s.installed) + '/' + (s.job?.updated ?? '');
+    if (frame && (!yolop || (!running && frame.dataset.install !== install))) {
+      frame.remove();
+      frame = null;
     }
-    if (frame) frame.hidden = !yolop;
+    if (yolop && !frame) {
+      frame = document.createElement('iframe');
+      frame.id = 'yolopLive';
+      frame.title = 'YOLOP 일반·광각 인식과 주행 보조';
+      frame.dataset.install = install;
+      // Selection can finish before the YOLOP HTTP service is ready. Retry
+      // an initial proxy error on the next project poll, not a healthy page.
+      frame.addEventListener('load', () => {
+        if (!frame.contentDocument?.getElementById('road')) frame.dataset.retry = 'true';
+      });
+      frame.src = '/yolop/';
+      $('screen').before(frame);
+    } else if (frame?.dataset.retry) {
+      delete frame.dataset.retry;
+      frame.contentWindow.location.replace('/yolop/');
+    }
     for (const id of ['screen','appliedPanel','trackPanel','strengthPanel']) if ($(id)) $(id).hidden = yolop;
   }
   async function poll() { try { const r=await fetch('/api/projects',{cache:'no-store'});if(r.ok&&!busy)render(await r.json()); } catch(e) {} finally { setTimeout(poll,2000); } }

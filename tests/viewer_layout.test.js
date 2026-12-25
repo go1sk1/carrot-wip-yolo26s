@@ -1,0 +1,154 @@
+// CHROMIUM_CHANNEL=chrome node --test tests/viewer_layout.test.js (requires Playwright).
+// All interactions use local fixtures, including the management and settings requests.
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {chromium} = require('playwright');
+
+const source = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+const viewer = source('yolop/web/index.html');
+const controls = source('integration/legacy/project_controls.js');
+const shell = `<!doctype html><meta charset="utf-8">
+<style>body{margin:0}#viewerShell{display:flex;flex-direction:column;height:100vh}
+#toolbar h1{margin:0}#toolbar h1 small{font:normal 12px/1.3 system-ui}
+#yolopLive{height:85vh;width:100%;border:none}#management{position:absolute;top:30px;background:black}</style>
+<main id="viewerShell">
+<header id="toolbar"><h1><small id="drivingModelHeader">주행모델 테스트</small></h1></header>
+<div id="screen">YOLO26s</div>
+<div id="management" hidden><div class="sheetContent">
+<section id="projectSettings"><div id="projectCurrent"></div><div id="projectMessage"></div>
+<button id="selectYolo26s"></button><button id="selectYolop"></button><button id="projectCheck"></button>
+<button id="restoreSavedState"></button><button id="saveCurrentState"></button></section>
+<section id="updateProgress"></section>
+<details id="diagnosticPanel"><summary>인식 상세 · 대기 원인 · 진단 정보</summary><pre id="diagnosticText"></pre></details>
+</div></div></main><script>${controls}</script>`;
+
+async function setup(t, firstError = false) {
+  const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
+  const page = await browser.newPage({viewport:{width:844,height:390}});
+  page.setDefaultTimeout(6500);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  t.after(async () => { await browser.close(); assert.deepEqual(errors, []); });
+  const mock = {
+    version:1, loads:0, writes:[], project:'yolop', fail:firstError,
+    status:{connected:false, hold:'comma_disconnected', settings:JSON.parse(source('config/default.json'))}
+  };
+  await page.route('**/*', route => {
+    const req = route.request(), url = new URL(req.url());
+    if (url.pathname === '/') return route.fulfill({contentType:'text/html',body:shell});
+    if (url.pathname === '/api/projects') {
+      return route.fulfill({json:{project:mock.project,installed:'test',job:{updated:mock.version,state:'complete'}}});
+    }
+    if (url.pathname === '/yolop/') {
+      mock.loads++;
+      if (mock.fail) {
+        mock.fail = false;
+        return route.fulfill({status:503,body:'시작 대기'});
+      }
+      return route.fulfill({contentType:'text/html',body:viewer.replace('__TOKEN__',String(mock.version).repeat(48))});
+    }
+    if (url.pathname === '/yolop/api/status') {
+      if (mock.offline) return route.fulfill({status:503,json:{}});
+      return route.fulfill({json:mock.status});
+    }
+    if (url.pathname === '/yolop/api/settings') {
+      mock.writes.push({token:req.headers()['x-yolop-token'], body:req.postDataJSON(),method:req.method()});
+      mock.status.settings_pending = true;
+      mock.status.desired_settings = {...mock.status.settings,...req.postDataJSON()};
+      return route.fulfill({json:{pending:true,settings:mock.status.desired_settings}});
+    }
+    if (url.pathname.startsWith('/yolop/camera/')) {
+      return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="navy"/></svg>'});
+    }
+    return route.abort();
+  });
+  await page.goto('http://localhost/');
+  await page.waitForSelector('#yolopConnection');
+  return {page, mock, frame:page.frameLocator('#yolopLive')};
+}
+
+test('settings follow a late Android panel and header replacement without losing edits', async t => {
+  const {page, mock, frame} = await setup(t);
+  assert.equal(await page.locator('#updateProgress + #yolopSettings').count(),1);
+  assert.equal(await frame.locator('#yolopSettings, #yolopDiagnostics, #yolopConnection').count(),0);
+  await page.evaluate(() => {document.getElementById('management').hidden = false;});
+  await page.locator('#max_cutin_speed_kph').selectOption('35');
+  await page.locator('#turn_enabled').uncheck();
+  await page.evaluate(() => {
+    const h = document.querySelector('h1'), model = document.getElementById('drivingModelHeader');
+    h.innerHTML = '<button id="apkShutdownTitle">캐롯젯슨뷰어</button><span id="viewerHeaderVersions"></span>';
+    h.lastElementChild.append(model);
+    const anchor = document.getElementById('updateProgress');
+    anchor.insertAdjacentHTML('afterend','<section><button id="carrotAppUpdate"></button></section><section id="carlinkit"></section>');
+    document.getElementById('diagnosticPanel').open = true;
+  });
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('#drivingModelHeader + #yolopConnection').innerText(),'콤마 연결 대기');
+  assert.deepEqual(await page.locator('#toolbar small').evaluateAll(nodes=>nodes.map(x=>getComputedStyle(x).fontSize)),['12px','12px']);
+  assert.equal(await page.locator('#carrotAppUpdate').evaluate(b => b.closest('section').nextElementSibling.id),'yolopSettings');
+  assert.equal(await page.locator('#diagnosticPanel #yolopDiagnostics').count(),1);
+  assert.equal(await page.locator('#max_cutin_speed_kph option').count(),10);
+  await page.locator('#yolopSave').click();
+  await page.waitForFunction(()=>document.getElementById('yolopSettingsMessage').textContent.includes('콤마 응답을 기다립니다'));
+  assert.deepEqual(mock.writes,[{token:'1'.repeat(48),method:'POST',
+    body:{max_cutin_speed_kph:35,control_enabled:true,cutin_enabled:true,turn_enabled:false}}]);
+  mock.status.connected = true;
+  mock.status.settings = mock.status.desired_settings;
+  mock.status.settings_pending = false;
+  await page.getByText('설정 적용 완료',{exact:true}).waitFor();
+  assert.equal(await page.locator('#max_cutin_speed_kph').inputValue(),'35');
+});
+
+test('both cameras fit, application needs feedback and stale results clear on link loss', async t => {
+  const {page, mock, frame} = await setup(t);
+  const video = frame.locator('.video');
+  for (const [width,height] of [[844,390],[1280,720],[390,844],[320,640]]) {
+    await page.setViewportSize({width,height});
+    const [a,b] = await video.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().toJSON()));
+    assert(a.height>160 && a.width>300 && a.height===b.height && a.width===b.width);
+    assert(width>height ? a.right<=b.x : a.bottom<=b.y);
+    assert(await frame.locator('#assistance').evaluate(n=>n.getBoundingClientRect().bottom<=innerHeight+1));
+  }
+  Object.assign(mock.status,{connected:true,hold:'waiting_model',roundtrip_ms:4});
+  await page.getByText('콤마 연결됨',{exact:true}).waitFor();
+  await frame.getByText('주행모델 입력 대기').waitFor();
+  Object.assign(mock.status,{hold:null,control_requested:true,
+    result:{tracks:[{}],cutins:[{side:'left'}],model_frame_id:15,processing_ms:14.5,lane_confidence:{road:.81,wide:.72}}});
+  await frame.locator('#road').waitFor();
+  await frame.locator('#wide').waitFor();
+  await frame.getByText('적용 응답 대기').waitFor();
+  assert.match(await frame.locator('#events').innerText(),/좌측 끼어들기 1대/);
+  assert.match(await frame.locator('#timing').innerText(),/14.5 ms/);
+  mock.status.application = {longitudinal_applied:true,lateral_applied:true};
+  await frame.getByText('감속 · 경로 보정 적용').waitFor();
+  mock.status.hold = 'source_expired';
+  await frame.locator('#road').waitFor({state:'hidden'});
+  assert.equal(await frame.locator('#application').getAttribute('data-applied'),'false');
+  mock.status.connected = false;
+  await page.getByText('콤마 연결 대기',{exact:true}).waitFor();
+  assert.equal(await frame.locator('#timing').innerText(),'');
+  mock.offline = true;
+  await page.getByText('젯슨 연결 대기',{exact:true}).waitFor();
+  assert.equal(await frame.locator('img:visible').count(),0);
+});
+
+test('startup retry, project switches and same-version reinstalls retire the previous controls', async t => {
+  const {page,mock} = await setup(t,true);
+  assert.equal(mock.loads,2);
+  mock.project = 'yolo26s';
+  await page.locator('#screen').waitFor();
+  assert.equal(await page.locator('#yolopConnection, #yolopSettings, #yolopDiagnostics, #yolopLive').count(),0);
+  mock.project = 'yolop';
+  await page.waitForSelector('#yolopConnection');
+  mock.version++;
+  const first = await page.locator('#yolopConnection').elementHandle();
+  await page.waitForFunction(el=>!el.isConnected,first);
+  await page.waitForSelector('#yolopConnection');
+  assert.equal(await page.locator('#yolopSettings').count(),1);
+  await page.evaluate(()=>{document.getElementById('management').hidden=false;});
+  await page.locator('#yolopSave').click();
+  await page.waitForFunction(()=>document.getElementById('yolopSettingsMessage').textContent.includes('적용 대기'));
+  assert.equal(mock.writes[0].token,'2'.repeat(48));
+});
