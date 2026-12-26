@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import math
 from pathlib import Path
 
 from .data import Frame, Model
@@ -37,22 +38,69 @@ def nv12_preview(buffer, width=640):
     return cv2.cvtColorTwoPlane(y, chroma, cv2.COLOR_YUV2BGR_NV12)
 
 
-def route_turn(sm, cs, now):
+def _guidance(sm, cs, now):
     if cs.leftBlinker == cs.rightBlinker:
-        return "none", 0.
+        return "none", 0., "none", False
     intent = "left" if cs.leftBlinker else "right"
     turns = set()
+    other = False
     if CommaSource.fresh(sm, "navInstruction", now, 2500):
         nav = sm["navInstruction"]
         if (str(nav.maneuverType) == "turn" and -3 < nav.maneuverDistance < 45 and
                 str(nav.maneuverModifier) in ("left", "right")):
             turns.add(str(nav.maneuverModifier))
+        elif str(nav.maneuverType):
+            other = True
+    elif sm.valid.get("navInstruction", False):
+        other = True
     if CommaSource.fresh(sm, "carrotMan", now, 500):
         man = sm["carrotMan"]
-        if (man.externalRouteActive or man.vehicleNaviAtcActive) and 0 < man.xDistToTurn < 45:
-            if man.xTurnInfo in (1, 2):
+        if man.externalRouteActive or man.vehicleNaviAtcActive:
+            if 0 < man.xDistToTurn < 45 and man.xTurnInfo in (1, 2):
                 turns.add("left" if man.xTurnInfo == 1 else "right")
-    return (intent, .95) if turns == {intent} else ("none", 0.)
+            elif man.xTurnInfo > 0 or man.xDistToTurn > 0 or man.vehicleNaviAtcActive:
+                other = True
+    else:
+        other = True
+    matching = turns == {intent}
+    return (intent if matching else "none", .95 if matching else 0., intent, other or bool(turns and not matching))
+
+
+def route_turn(sm, cs, now):
+    """A blinker alone never supplies navigation evidence."""
+    return _guidance(sm, cs, now)[:2]
+
+
+def model_turn_intent(md, indicator, conflict):
+    """Read the native maneuver and its probabilities, independent of the lamps."""
+    meta = md.meta
+    desire = str(getattr(meta, "desire", "none"))
+    if (str(meta.laneChangeState) != "off" or desire in ("laneChangeLeft", "laneChangeRight") or
+            getattr(meta, "atcLaneChange", False) or getattr(meta, "autoTurnSignalLaneChange", False) or
+            str(getattr(meta, "laneChangeBlinkerHold", "none")) != "none"):
+        return "lane_change"
+    if indicator == "none":
+        return "none"
+    if conflict:
+        return "conflict"
+    state = getattr(meta, "desireState", ())
+    if len(state) < 5 or not all(math.isfinite(state[i]) and 0 <= state[i] <= 1 for i in range(5)):
+        return "unknown"
+    if not .95 <= sum(state) <= 1.05:
+        return "unknown"
+    if state[3] + state[4] >= .05:
+        return "lane_change"
+    if (getattr(meta, "hardBrakePredicted", False) or getattr(meta, "indicatorIsolationMask", 0) or
+            str(getattr(meta, "observedIndicator", "none")) != "none" or
+            str(getattr(meta, "manualLaneIndicator", "none")) != "none"):
+        return "conflict"
+    side = "left" if desire == "turnLeft" else "right" if desire == "turnRight" else "none"
+    if side != indicator:
+        return "conflict" if side != "none" else "unknown"
+    same, opposite = (1, 2) if side == "left" else (2, 1)
+    if state[opposite] >= .05 or state[same] < .10:
+        return "unknown"
+    return side
 
 
 def approaching_turn(sm, now):
@@ -60,7 +108,9 @@ def approaching_turn(sm, now):
     if not CommaSource.fresh(sm, "carState", now, 110):
         return False
     cs = sm["carState"]
-    if not 0. <= cs.vEgo <= 40. / 3.6 or str(cs.gearShifter) != "drive" or not cs.canValid or cs.canTimeout:
+    if not -.001 <= cs.vEgo <= 40. / 3.6 or str(cs.gearShifter) != "drive" or not cs.canValid or cs.canTimeout:
+        return False
+    if cs.vEgo < 0 and not (cs.standstill and getattr(cs, "vEgoRaw", None) == 0.):
         return False
     if cs.leftBlinker != cs.rightBlinker:
         return True
@@ -285,7 +335,8 @@ class CommaSource:
         fingerprint = str(md.meta.cutinModelSha256)
         if len(fingerprint) != 64 or any(c not in '0123456789abcdef' for c in fingerprint):
             raise ValueError("unknown_model")
-        turn, route_confidence = route_turn(sm, cs, now)
+        turn, route_confidence, indicator, conflict = _guidance(sm, cs, now)
+        intent = model_turn_intent(md, indicator, conflict)
         pose_ok = (self.fresh(sm, "livePose", now) and sm["livePose"].inputsOK and
                    sm["livePose"].posenetOK and sm["livePose"].sensorsOK and
                    sm["livePose"].angularVelocityDevice.valid)
@@ -320,6 +371,7 @@ class CommaSource:
             gas_pressed=bool(cs.gasPressed), brake_pressed=bool(cs.brakePressed),
             steering_pressed=bool(cs.steeringPressed),
             lane_change=str(md.meta.laneChangeState) != "off", gear=str(cs.gearShifter),
+            indicator=indicator, turn_intent=intent, steering_torque=getattr(cs, "steeringTorque", None),
             turn=turn, route_confidence=route_confidence, sensor=sensor, mount=mount, camera_motion=camera_motion(sm, mount) if pose_ok else (),
             **lane_lines(md),
         )

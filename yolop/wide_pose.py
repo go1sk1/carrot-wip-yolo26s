@@ -107,6 +107,7 @@ class WidePose:
         import cv2
         self.anchor = None
         self.travel = 0.
+        self.next_check = .40
         self.orientation = np.eye(3)
         self.shift.fill(0.)
         h, w = gray.shape
@@ -223,12 +224,23 @@ class WidePose:
             self.travel += step[0]
             self.shift += self.orientation @ cv2.Rodrigues(step[3:]*.5)[0] @ step[:3]
             self.orientation = self.orientation @ cv2.Rodrigues(step[3:])[0]
-            if self.travel >= .40:
-                if self._check(gray, drive, camera, stamp) is False:
+            age = stamp-self.anchor[3]
+            # Limit each feature track to 700 ms even when the previous
+            # attempt could not measure enough motion on a slow launch.
+            max_track_ns = 700_000_000
+            if age > max_track_ns:
+                self.anchor = None
+            elif self.travel >= self.next_check:
+                checked = self._check(gray, drive, camera, stamp)
+                if checked is False:
                     return self._drop("projection_drift")
-                self.anchor = None
-            elif stamp-self.anchor[3] > 450_000_000:
-                self.anchor = None
+                # On a slow launch 40 cm can yield less than two pixels
+                # of parallax. Retain the very same continuous observation
+                # until enough travel, never duplicate a successful check.
+                if checked is None and age < max_track_ns and self.travel < .68:
+                    self.next_check = self.travel + .10
+                else:
+                    self.anchor = None
         if self.anchor is None:
             self._new_anchor(gray, drive, camera, stamp)
         self.last = model, stamp

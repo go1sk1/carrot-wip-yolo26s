@@ -116,7 +116,7 @@ def _response_state(planner, sm, now):
     previous = sm["controlsState"].desiredCurvature
     last = sm["carControl"].actuators
     state = (manual, smooth, live, previous, last.curvature, sm["liveParameters"].roll, sm["carState"].vEgo)
-    if last.parallaxActive or not np.isfinite(state).all() or not 2. <= state[-1] <= 30./3.6:
+    if last.parallaxActive or not np.isfinite(state).all() or not 1. <= state[-1] <= 30./3.6:
         return None
     return state
 
@@ -232,7 +232,8 @@ class TurnPlan:
                     self.vehicle is None or car.leftBlinker == car.rightBlinker or
                     not sm["carControl"].latActive or planner.laneless_only or
                     planner.useLaneLineSpeedApply <= 0 or not self.hooks.selected() or
-                    not self.hooks.cfg.control_enabled or not self.hooks.cfg.turn_enabled):
+                    not self.hooks.cfg.control_enabled or not self.hooks.cfg.turn_enabled or
+                    car.steeringPressed or car.brakePressed):
                 return
             self.hooks.source.params = planner.params
             authority = lateral_authority(car, sm["carControl"], sm["selfdriveState"], planner.params)
@@ -261,7 +262,7 @@ class TurnPlan:
             stamp, owner, x0, params, weights, authority, history = self.frame
             if (stamp != sm.logMonoTime["modelV2"] or not 0 <= self.hooks.clock_ns()-stamp < 31_000_000 or
                     not sm.all_checks(["liveParameters","carrotMan"]) or
-                    not 2. <= sm["carState"].vEgo <= self.hooks.cfg.max_turn_speed_kph/3.6 or
+                    not 1. <= sm["carState"].vEgo <= self.hooks.cfg.max_turn_speed_kph/3.6 or
                     abs(sm["carrotMan"].vTurnSpeed) <= planner.params.get_int("UseLaneLineCurveSpeed")):
                 self.frame = None
                 return False
@@ -275,6 +276,7 @@ class TurnPlan:
                 return False
             self.frame = None
             checked = app.pop("_checked")
+            context = app.pop("_context")
             if not 0 <= self.hooks.clock_ns()-stamp < 35_000_000:
                 return False
             reason = vehicle_hold(sm, self.hooks.clock_ns())
@@ -331,9 +333,12 @@ class TurnPlan:
                     vehicle_hold(sm, self.hooks.clock_ns()) is not None or
                     not 0 <= self.hooks.clock_ns()-stamp < 45_000_000 or
                     result.get("path_correction") != checked or model.always_lateral != app["always_lateral"] or
+                    model.context != context or model.steering_pressed or model.brake_pressed or
                     model.speed_mps > self.hooks.cfg.max_turn_speed_kph/3.6 or
                     not 0 <= now-model.timestamp_ns <= self.hooks.cfg.max_source_age_ms*1e6):
                 return False
+            if model.evaluation_only:
+                return self._hold(app, stamp, "turn_evaluation")
             # This copy carries the supplied wide-lane plan for this publication
             # only. The native planner, controlsd, its safety limits and CAN stay unchanged.
             plan.lanelines_active = True
