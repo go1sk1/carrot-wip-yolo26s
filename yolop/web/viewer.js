@@ -2,21 +2,22 @@
 const ui = Object.fromEntries(Array.from(document.querySelectorAll('[id]'), node => [node.id, node]));
 const toggles = ['control_enabled', 'turn_enabled'];
 const fields = ui.yolopSettings.querySelector('fieldset');
+const camera = wideCamera(ui, text, request);
 
 // The APK replaces the heading and inserts its update panel asynchronously.
 // Move existing nodes so an edit survives both changes, even on an older viewer.
 function mountViewer(frame) {
   if (frame?.id !== 'yolopLive') return;
-  const host = frame.ownerDocument;
-  const toolbar = host.getElementById('toolbar');
-  const sheet = host.querySelector('#management .sheetContent');
-  const summary = sheet?.querySelector('#diagnosticPanel > summary');
-  if (!toolbar || !summary) return;
   // The installed shell checks for the retired road camera on load. A
   // successful wide-only view must survive its two-second retry cycle.
   frame.addEventListener('load', () => {
     if (frame.contentDocument === document && ui.wide) delete frame.dataset.retry;
   }, {once:true});
+  const host = frame.ownerDocument;
+  const toolbar = host.getElementById('toolbar');
+  const sheet = host.querySelector('#management .sheetContent');
+  const summary = sheet?.querySelector('#diagnosticPanel > summary');
+  if (!toolbar || !summary) return;
   const styles = ui.yolopStyles.cloneNode(true);
   host.head.append(styles);
   document.body.classList.add('embedded');
@@ -36,7 +37,7 @@ function mountViewer(frame) {
   observer.observe(sheet, {childList:true});
   // Older versions keep the inactive iframe instead of removing it.
   const visibility = new MutationObserver(() => {
-    if (frame.hidden) { stopCamera(); detach(); }
+    if (frame.hidden) { camera.stop(); detach(); }
     else if (!styles.isConnected) location.reload();
   });
   visibility.observe(frame, {attributes:true, attributeFilter:['hidden']});
@@ -96,171 +97,6 @@ function text(node, value) {
   if (node.classList.contains('readout')) fitReadout(node);
 }
 
-// One network request, one decode, and at most one newer frame waiting.
-// An empty response never clears a valid exposure or extends its deadline.
-const context = ui.wide.getContext('2d', {alpha:false});
-let cameraTimer, frameExpiry, pathExpiry, cameraGeneration = 0, cursor = -1, shown = -1;
-let queued = null, drawing = false, drawn = 0, lastDraw = 0, maxGap = 0, gaps = 0;
-const times = [];
-function meter(now) {
-  while (times.length && now - times[0] > 1500) times.shift();
-  const fps = times.length >= 2 ? (times.length - 1) * 1000 / Math.max(1, now - times[0]) : 0;
-  text(ui.wideFps, fps.toFixed(1) + ' FPS');
-  text(ui.wideCount, drawn.toLocaleString('ko-KR') + '장');
-  text(ui.yolopVideo, '광각 표시 ' + ui.wideFps.textContent + ' · 누적 ' + drawn +
-    '프레임 · 최대 간격 ' + Math.round(maxGap) + ' ms · 100 ms 이상 ' + gaps + '회');
-}
-// Use the exact coordinates supplied with this JPEG. A dashed centre
-// keeps both paths distinguishable even for a subpixel correction.
-function paintPaths(paths) {
-  ui.commaKey.hidden = !paths?.comma?.length;
-  ui.yolopKey.hidden = ui.commaKey.hidden || !paths?.yolop?.length;
-  if (ui.commaKey.hidden) return;
-  context.save();
-  context.lineJoin = 'round';
-  const scale = ui.wide.width / 640;
-  function stroke(runs, color, width, dash) {
-    context.beginPath();
-    for (const points of runs) {
-      context.moveTo(...points[0]);
-      for (let i = 1; i < points.length; ++i) context.lineTo(...points[i]);
-    }
-    context.lineWidth = width * scale;
-    context.strokeStyle = color;
-    context.setLineDash(dash.map(length => length * scale));
-    context.stroke();
-  }
-  stroke(paths.comma, '#002432df', 8, []);
-  stroke(paths.comma, '#48d7ff', 5.5, []);
-  if (!ui.yolopKey.hidden) {
-    stroke(paths.yolop, '#562604', 5.5, [9, 6]);
-    stroke(paths.yolop, '#ffa438', 3.8, [9, 6]);
-  }
-  context.restore();
-}
-function hidePicture() {
-  clearTimeout(frameExpiry);
-  clearTimeout(pathExpiry);
-  ui.wide.hidden = true;
-  context.clearRect(0, 0, ui.wide.width, ui.wide.height);
-  paintPaths(null);
-  delete ui.wide.dataset.source;
-  delete ui.wide.dataset.frame;
-  ui.wide.previousElementSibling.hidden = false;
-  text(ui.wideConfidence, '');
-  times.length = 0;
-  cursor = -1;
-  meter(performance.now());
-}
-function stopCamera() {
-  ++cameraGeneration;
-  clearTimeout(cameraTimer);
-  queued = null;
-  lastDraw = 0;
-  hidePicture();
-}
-async function drawCamera() {
-  if (drawing) return;
-  drawing = true;
-  let caughtUp = false;
-  try {
-    while (queued) {
-      const {frame, deadline, pathDeadline, generation} = queued;
-      queued = null;
-      const next = new Image();
-      next.src = 'data:image/jpeg;base64,' + frame.jpeg;
-      try { await next.decode(); } catch { continue; }
-      await new Promise(requestAnimationFrame);
-      const now = performance.now();
-      if (generation !== cameraGeneration || document.hidden || window.frameElement?.hidden ||
-          now + 17 >= deadline || frame.capture_ms === shown) continue;
-      // The first paint of a WebView may take several camera periods. Skip
-      // the backlog once, without starving a consistently slow display.
-      if (!caughtUp && queued && queued.frame.capture_ms - frame.capture_ms >= 100) {
-        caughtUp = true;
-        continue;
-      }
-      caughtUp = false;
-      if (ui.wide.width !== next.naturalWidth || ui.wide.height !== next.naturalHeight) {
-        ui.wide.width = next.naturalWidth;
-        ui.wide.height = next.naturalHeight;
-      }
-      clearTimeout(pathExpiry);
-      context.drawImage(next, 0, 0);
-      // A native camera frame can only carry the comma line. Its model
-      // expires sooner than the JPEG, even if all subsequent requests stall.
-      const turn = frame.source === 'turn';
-      const paths = turn ? frame.paths : {comma:frame.paths?.comma};
-      paintPaths(now + 17 < pathDeadline ? paths : null);
-      if (!turn && !ui.commaKey.hidden) {
-        pathExpiry = setTimeout(() => {
-          if (generation !== cameraGeneration || shown !== frame.capture_ms || ui.wide.hidden) return;
-          context.drawImage(next, 0, 0);
-          paintPaths(null);
-        }, Math.max(0, pathDeadline - performance.now()));
-      }
-      shown = frame.capture_ms;
-      ui.wide.hidden = false;
-      ui.wide.dataset.source = frame.source;
-      ui.wide.dataset.frame = frame.frame_id;
-      ui.wide.previousElementSibling.hidden = true;
-      const score = frame.source === 'turn' ? frame.confidence : null;
-      text(ui.wideConfidence, Number.isFinite(score) ? '경로 일치도 ' + Math.round(score * 100) + '%' : '');
-      clearTimeout(frameExpiry);
-      frameExpiry = setTimeout(hidePicture, Math.max(0, deadline - performance.now()));
-      if (lastDraw) {
-        maxGap = Math.max(maxGap, now - lastDraw);
-        if (now - lastDraw >= 100) ++gaps;
-      }
-      lastDraw = now;
-      times.push(now);
-      ++drawn;
-      meter(now);
-    }
-  } finally {
-    drawing = false;
-  }
-}
-async function pollCamera() {
-  if (document.hidden || window.frameElement?.hidden) return;
-  const generation = cameraGeneration;
-  const start = performance.now();
-  let delay = 45;
-  try {
-    // The server waits about 110 ms at most. Leave enough of the displayed
-    // exposure's lifetime to retry a stuck request before the screen expires.
-    const timeout = ui.wide.dataset.source === 'turn' ? 145 : 225;
-    const frame = await request(cursor < 0 ? 'api/wide' : 'api/wide/' + cursor, {}, timeout);
-    if (generation !== cameraGeneration || document.hidden || window.frameElement?.hidden) return;
-    if (frame.unchanged) {
-      delay = 5;
-      meter(performance.now());
-      return;
-    }
-    // A turn picture expires before the raw mailbox. Never step back to an
-    // older exposure there. A restarted camera clock can recover after 500 ms.
-    if (!frame.jpeg || !Number.isFinite(frame.valid_ms) || frame.valid_ms <= 0 ||
-        !Number.isSafeInteger(frame.capture_ms) || frame.capture_ms <= cursor || frame.capture_ms === shown ||
-        (frame.capture_ms < shown && performance.now() - lastDraw < 500) ||
-        !Number.isSafeInteger(frame.frame_id) || !['camera','turn'].includes(frame.source)) return;
-    const wait = Math.max(0, Math.min(120, frame.wait_ms || 0, performance.now() - start));
-    const deadline = start + wait + Math.min(frame.valid_ms, frame.source === 'turn' ? 200 : 500);
-    if (deadline <= performance.now()) return;
-    cursor = frame.capture_ms;
-    const pathDeadline = frame.source === 'turn' ? deadline :
-      start + wait + Math.min(200, frame.path_valid_ms || 0);
-    queued = {frame, deadline, pathDeadline, generation};
-    drawCamera();
-    delay = 0;
-  } catch {
-    // The last successfully drawn frame has its own expiry timer.
-    if (!ui.wide.hidden) delay = 5;
-  } finally {
-    if (generation === cameraGeneration && !document.hidden && !window.frameElement?.hidden) {
-      cameraTimer = setTimeout(pollCamera, delay);
-    }
-  }
-}
 
 let expiry;
 function clearApplication() {
@@ -270,11 +106,11 @@ function clearApplication() {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    stopCamera();
+    camera.stop();
     clearApplication();
-  } else pollCamera();
+  } else camera.start();
 });
-window.addEventListener('pagehide', () => { stopCamera(); clearApplication(); });
+window.addEventListener('pagehide', () => { camera.stop(); clearApplication(); });
 
 function render(s, transit = 0) {
   const live = s?.connected === true;
@@ -466,8 +302,7 @@ function syncSettings(s) {
     saved ? '설정 적용 완료' : '설정을 저장하면 콤마 응답 후 두 기기에 적용됩니다.'));
 }
 
-async function request(path, options, timeout) {
-  const controller = new AbortController();
+async function request(path, options, timeout, controller = new AbortController()) {
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
     const response = await fetch(path, {...options, cache:'no-store', signal:controller.signal});
@@ -518,4 +353,4 @@ async function poll(after = null) {
   }
 }
 poll();
-pollCamera();
+camera.start();

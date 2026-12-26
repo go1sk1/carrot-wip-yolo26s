@@ -198,6 +198,76 @@ class NativePreviewTests(unittest.TestCase):
         self.publish(index=FRAME+2,stamp=STAMP+100_000_000)
         self.check()
 
+    def test_camera_moves_twice_before_its_model_arrives(self):
+        # Different dimensions make attaching the correct line to the
+        # latest (incorrect) JPEG detectable even without inspecting pixels.
+        expected = self.jpeg
+        self.publish(index=FRAME-2, stamp=STAMP-100_000_000)
+        offsets = iter((1, 2))
+
+        def advance(_):
+            offset = next(offsets)
+            self.video((640, 400), index=FRAME+offset, stamp=STAMP+offset*50_000_000)
+            self.publish(index=FRAME+offset-2, stamp=STAMP+(offset-2)*50_000_000)
+
+        with patch("time.sleep", side_effect=advance) as wait:
+            packet = self.state.wide_response(STAMP//1_000_000-50)
+        self.assertEqual(wait.call_count, 2)
+        self.assertEqual((packet["frame_id"], base64.b64decode(packet["jpeg"])), (FRAME, expected))
+        self.assertEqual(set(packet["paths"]), {"comma"})
+        self.assertLess(np.vstack(packet["paths"]["comma"])[:, 1].max(), 145)
+        self.video((640, 400), index=FRAME+3, stamp=STAMP+150_000_000)
+        self.publish(index=FRAME+1, stamp=STAMP+50_000_000)
+        following = self.state.wide_response(packet["capture_ms"])
+        self.assertEqual(following["frame_id"], FRAME+1)
+        self.assertTrue(following["paths"]["comma"])
+        self.assertLessEqual(len(self.reader.pictures), 3)
+
+    def test_two_models_ahead_retain_only_the_exact_exposure(self):
+        for i in range(6):
+            self.video(index=FRAME+i, stamp=STAMP+i*50_000_000)
+            self.publish(index=FRAME+i+2, stamp=STAMP+(i+2)*50_000_000)
+            self.check(i >= 2)
+        self.assertLessEqual(len(self.reader.ahead), 3)
+        self.video(index=FRAME+6, stamp=STAMP+300_000_000)
+        self.publish(index=FRAME+8, stamp=STAMP+400_000_000, corrupt="modelV2")
+        self.check(False)
+        self.assertFalse(self.reader.ahead)
+        self.publish(index=FRAME+8, stamp=STAMP+400_000_000)
+        self.check(False)
+
+    def test_matched_history_cannot_rewind_or_cross_owners(self):
+        self.publish()
+        displayed = self.check()
+        self.video(index=FRAME+1, stamp=STAMP+50_000_000)
+        # A previous match must neither bypass the cursor nor outlive
+        # receiver withdrawal when the next model is late.
+        def withdraw(_):
+            (self.root/"input.packet").unlink()
+        with patch("time.sleep", side_effect=withdraw):
+            frame = self.state.wide_response(displayed["capture_ms"])
+        self.assertEqual(frame["frame_id"], FRAME+1)
+        self.assertIsNone(frame["paths"])
+        self.assertFalse(self.reader.pictures)
+        self.publish(index=FRAME+2, stamp=STAMP+100_000_000)
+        self.check(False)
+        self.video(index=FRAME+2, stamp=STAMP+100_000_000)
+        self.publish(index=FRAME+3, stamp=STAMP+150_000_000, link={"model": "c"*64})
+        self.check(False)
+
+    def test_older_picture_bounds_a_recent_prediction(self):
+        self.publish()
+        path = self.check()
+        video = json.loads((self.root/"video.json").read_bytes())
+        video["source_age"] = .18
+        (self.root/"video.json").write_bytes(encode(video))
+        newer = self.state.wide_response()
+        self.assertLessEqual(newer["path_valid_ms"], 20)
+        self.assertLess(newer["path_valid_ms"], path["path_valid_ms"])
+        video["source_age"] = .21
+        (self.root/"video.json").write_bytes(encode(video))
+        self.check(False)
+
     def test_turn_waiting_for_projection_has_comma_only(self):
         self.state.update(settings=Config().to_dict(),connected=True,heartbeat=time.monotonic())
         model = turn_model()

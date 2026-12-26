@@ -76,6 +76,7 @@ class ViewerState:
         self.receiver = receiver
         self.comma_paths = CommaPaths(receiver) if receiver is not None else None
         self.preview_source, self.preview_until, self.preview_corrected = None, 0., False
+        self.last_turn_capture = None
         self.reflection = WidePreview(reflection_path)
         self.data["wide_reflection_ready"] = self.reflection.ready
 
@@ -198,43 +199,71 @@ class ViewerState:
         return picture.jpeg if picture else None
 
     def wide_response(self, after=-1):
-        """Wait briefly for a new exposure. The installed proxy forwards paths only."""
+        """Watch both mailboxes during one bounded HTTP request, never the control loop."""
         start = time.monotonic()
-        previous = None
+        previous = waiting = checked_fallback = None
+        floor = after
+
+        def reply(picture, native=None):
+            response = picture.response(native)
+            if response:
+                response["wait_ms"] = int((time.monotonic() - start)*1000)
+            return response
+
+        def tag(path):
+            try:
+                st = path.stat()
+                return st.st_ino, st.st_mtime_ns, st.st_size
+            except OSError:
+                return None
+
         while True:
             with self.lock:
                 pending = self.pending_images.get("wide")
                 observed = self.data.get("last_frame_at", -1.)
+                last_turn = self.last_turn_capture
             # Both sources use the same C3X camera EOF clock. While the
             # overlay is keeping up, let its next frame arrive first.
             turn = pending is not None and pending[0].capture_ns // 1_000_000 > after
             allow_plain = pending is None or time.monotonic() - observed >= .075
-            stamp = None
-            if self.receiver is not None and allow_plain:
-                try:
-                    st = (self.receiver / "video.json").stat()
-                    stamp = (st.st_ino, st.st_mtime_ns)
-                except OSError:
-                    pass
-            key = (observed, stamp, allow_plain)
-            if after < 0 or ((turn or allow_plain) and key != previous):
+            stamp = tag(self.receiver / "video.json") if self.receiver and allow_plain else None
+            model_tag = tag(self.comma_paths.path) if self.comma_paths and allow_plain else None
+            key = (observed, stamp, allow_plain, model_tag)
+            if (after < 0 or turn or allow_plain) and key != previous:
+                same_image = previous and key[:3] == previous[:3]
                 previous = key
-                picture = self.picture(after=after)
+                picture = waiting if same_image and waiting else self.picture(after=after)
+                waiting = None
                 if picture:
-                    native = None
+                    native, lagging = None, False
                     if picture.exposure and self.comma_paths:
-                        until = min(time.monotonic()+.060, start+.110)
-                        native = self.comma_paths.match(picture.exposure, until)
-                    result = picture.response(native)
-                    if result:
-                        result["wait_ms"] = int((time.monotonic() - start)*1000)
-                        return result
-            if after < 0:
+                        if floor < 0:
+                            floor = picture.capture_ms - 1
+                        picture, native, lagging = self.comma_paths.match(picture, floor)
+                    if lagging:
+                        waiting = picture
+                    else:
+                        result = reply(picture, native)
+                        if result:
+                            return result
+            if after < 0 and not waiting:
                 return {}
-            if time.monotonic() - start >= .105:
-                return {"unchanged": True}
+            elapsed = time.monotonic() - start
+            if (not waiting and elapsed >= .085 and self.receiver and last_turn and stamp != checked_fallback and
+                    last_turn[1] // 1_000_000 == after):
+                # No new turn frame. Supply the unpainted camera copy of this
+                # exact exposure before the masks expire. Never renew its age.
+                checked_fallback = stamp
+                raw = read_preview(self.receiver, self.reflection, after - 1, exact=last_turn)
+                if raw:
+                    result = reply(raw)
+                    if result:
+                        result["fallback"] = True
+                        return result
+            if elapsed >= .115:
+                return (reply(waiting) if waiting else None) or {"unchanged": True}
             # No decoder, render lock or inference worker is held while waiting.
-            time.sleep(.005)
+            time.sleep(.004)
 
     def picture(self, name="wide", *, after=-1):
         # HTTP only. No shared model locks during JPEG/file I/O and no work
@@ -316,6 +345,7 @@ class ViewerState:
                 return None
             if current is pending:
                 self.images[name] = picture
+            self.last_turn_capture = (frame.frame_id, frame.capture_ns)
         return picture
 
 
@@ -349,8 +379,8 @@ def make_viewer(state, address):
             if path in ("/", "/index.html"):
                 html = (Path(__file__).parent / "web/index.html").read_text(encoding="utf-8")
                 self.reply(html.replace("__TOKEN__", token).encode(), "text/html; charset=utf-8")
-            elif path == "/viewer.js":
-                self.reply((Path(__file__).parent / "web/viewer.js").read_bytes(), "text/javascript; charset=utf-8")
+            elif path in ("/viewer.js", "/camera.js"):
+                self.reply((Path(__file__).parent / "web" / path[1:]).read_bytes(), "text/javascript; charset=utf-8")
             elif path == "/api/status":
                 self.reply(encode(state.snapshot()))
             elif path == "/api/wide":

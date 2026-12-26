@@ -13,7 +13,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .preview_paths import Exposure, segments
+from .preview_paths import MAX_AGE, Exposure, segments
 
 
 RECEIVER = Path("/run/n16-cutin")
@@ -61,7 +61,8 @@ class Picture:
         paths, path_ms = self.paths, remaining
         if self.source == "camera" and native:
             line, expires = native
-            path_ms = min(remaining, int((expires - now)*1000))
+            path_ms = min(remaining - int((PREVIEW_LIFETIME - MAX_AGE)*1000),
+                          int((expires - now)*1000))
             paths = {"comma": line} if path_ms > 0 else None
         return dict(jpeg=base64.b64encode(self.jpeg).decode("ascii"), source=self.source,
                     capture_ms=self.capture_ms, frame_id=self.frame_id,
@@ -121,7 +122,7 @@ def _read(path):
     return record
 
 
-def read_preview(root, reflection, after=-1):
+def read_preview(root, reflection, after=-1, *, exact=None):
     """Use only matching live receiver records, independently of the YOLOP relay."""
     try:
         video = _read(root / "video.json")
@@ -129,7 +130,7 @@ def read_preview(root, reflection, after=-1):
         if not isinstance(frame, dict) or type(frame["capture_ns"]) is not int or frame["capture_ns"] <= 0:
             return None
         capture_ms = frame["capture_ns"] // 1_000_000
-        if capture_ms <= after:
+        if capture_ms <= after or (exact is not None and (frame["frame"], frame["capture_ns"]) != exact):
             return None
         link = _read(root / "link.json")
         now = time.monotonic()

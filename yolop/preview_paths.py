@@ -7,6 +7,7 @@ different origins. Match exposures in the camera clock and expire locally.
 from __future__ import annotations
 
 import base64
+from collections import deque
 from dataclasses import dataclass
 from functools import lru_cache
 import json
@@ -202,13 +203,16 @@ def _prediction(schema, packet, received, exposure):
 
 
 class CommaPaths:
-    """Match a model to one exposure, including a one-frame publication lag."""
+    """Join the two replace-only mailboxes by exposure, in either arrival order."""
     def __init__(self, root, schema=None):
         self.path = root / "input.packet"
         self.schema = schema
         self.retry_at = 0.
         self.lock = threading.Lock()
-        self.ahead = None
+        # The camera runs at 20 Hz. A pair displaced by two slots can still
+        # be current. Keep compressed pictures only, never an inference queue.
+        self.pictures = deque(maxlen=3)
+        self.ahead = deque(maxlen=3)
 
     def _read(self, exposure):
         with self.path.open("rb") as stream:
@@ -229,37 +233,56 @@ class CommaPaths:
     @staticmethod
     def _matches(model, exposure):
         return (model and model.session == exposure.session and model.model_id == exposure.model_id and
+                LENSES[model.sensor][:2] == exposure.sensor_size and
                 model.frame_id == exposure.frame_id and abs(model.stamp-exposure.capture_ns) <= PAIR_NS and
                 time.monotonic() < model.expires)
 
-    def match(self, exposure, until):
-        # This runs on an HTTP thread outside the rendering and inference locks.
-        # Never hold the camera when there is no model or calibration.
+    def match(self, picture, after):
+        """Return a complete picture, its own line, and whether a pair is pending.
+
+        The newest valid packet is mandatory even on a history hit. If the
+        receiver withdraws a packet, do not replay a previously valid model.
+        """
+        exposure = picture.exposure
         try:
-            previous = None
-            while True:
-                stat = self.path.stat()
-                key = stat.st_ino, stat.st_mtime_ns
-                if key != previous:
-                    previous = key
-                    model = self._read(exposure)
-                    if not model:
-                        return None
-                    with self.lock:
-                        prior = self.ahead
-                        self.ahead = model if model.frame_id == exposure.frame_id+1 else None
-                    for candidate in (model, prior):
-                        if self._matches(candidate, exposure):
-                            path = native_line(candidate.sensor, candidate.mount, candidate.x, candidate.y, exposure.size)
-                            return (path, candidate.expires) if path else None
-                    if (model.frame_id+1 != exposure.frame_id or
-                            not 30_000_000 <= exposure.capture_ns-model.stamp <= 75_000_000):
-                        return None
-                remaining = until-time.monotonic()
-                if remaining <= 0:
-                    return None
-                time.sleep(min(.004, remaining))
+            model = self._read(exposure)
+            with self.lock:
+                last = self.pictures[-1].exposure if self.pictures else None
+                if (not model or (last and (last.session, last.model_id, last.sensor_size) !=
+                                  (exposure.session, exposure.model_id, exposure.sensor_size))):
+                    self.ahead.clear()
+                    self.pictures.clear()
+                if not model:
+                    return picture, None, False
+                if last != exposure:
+                    self.pictures.append(picture)
+                if 0 < model.frame_id - exposure.frame_id <= 2 and (not self.ahead or self.ahead[-1] != model):
+                    self.ahead.append(model)
+                # A newer JPEG may have arrived while waiting for modelV2.
+                # Return the matching JPEG too, never its path on the newer one.
+                older = next((p for p in reversed(self.pictures)
+                              if after < p.capture_ms < picture.capture_ms and
+                              0 < exposure.frame_id - p.frame_id <= 2 and
+                              0 < exposure.capture_ns - p.exposure.capture_ns < 125_000_000 and
+                              self._matches(model, p.exposure)), None)
+                paired = next((m for m in reversed(self.ahead) if self._matches(m, exposure)), None)
+            if self._matches(model, exposure):
+                paired = model
+            elif model.frame_id == exposure.frame_id:
+                return picture, None, False
+            elif not paired and older:
+                picture, paired = older, model
+            if paired:
+                line = native_line(paired.sensor, paired.mount, paired.x, paired.y, picture.exposure.size)
+                return picture, (line, paired.expires) if line else None, False
+            lag = exposure.frame_id - model.frame_id
+            wait = (lag in (1, 2) and
+                    abs(exposure.capture_ns - model.stamp - lag*50_000_000) <= 25_000_000)
+            return picture, None, wait
         except Exception:
             # Decoding the optional native schema can raise a pycapnp-specific
             # exception. A missing, changing or damaged packet never blanks video.
-            return None
+            with self.lock:
+                self.ahead.clear()
+                self.pictures.clear()
+            return picture, None, False

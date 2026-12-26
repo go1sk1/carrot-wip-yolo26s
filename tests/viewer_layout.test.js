@@ -9,6 +9,7 @@ const {chromium} = require('playwright');
 const source = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 const viewer = source('yolop/web/index.html');
 const script = source('yolop/web/viewer.js');
+const cameraScript = source('yolop/web/camera.js');
 const controls = source('integration/legacy/project_controls.js');
 const shell = `<!doctype html><meta charset="utf-8">
 <style>body{margin:0}#viewerShell{display:flex;flex-direction:column;height:100vh}
@@ -25,7 +26,7 @@ const shell = `<!doctype html><meta charset="utf-8">
 <details id="diagnosticPanel"><summary>인식 상세 · 대기 원인 · 진단 정보</summary><pre id="diagnosticText"></pre></details>
 </div></div></main><script>${controls}</script>`;
 
-async function setup(t, firstError = false) {
+async function setup(t, firstError = false, withoutPanel = false) {
   const browser = await chromium.launch({channel:process.env.CHROMIUM_CHANNEL || undefined});
   const page = await browser.newPage({viewport:{width:844,height:390}});
   page.setDefaultTimeout(6500);
@@ -48,11 +49,13 @@ async function setup(t, firstError = false) {
   };
   await page.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url());
-    if (url.pathname === '/') return route.fulfill({contentType:'text/html',body:shell});
+    if (url.pathname === '/') return route.fulfill({contentType:'text/html',
+      body:withoutPanel ? shell.replace('id="diagnosticPanel"','id="panelPending"') : shell});
     if (url.pathname === '/api/projects') {
       return route.fulfill({json:{project:mock.project,installed:'test',job:{updated:mock.version,state:'complete'}}});
     }
     if (url.pathname === '/yolop/viewer.js') return route.fulfill({contentType:'text/javascript',body:script});
+    if (url.pathname === '/yolop/camera.js') return route.fulfill({contentType:'text/javascript',body:cameraScript});
     if (url.pathname === '/yolop/') {
       mock.loads++;
       if (mock.fail) {
@@ -76,6 +79,7 @@ async function setup(t, firstError = false) {
     }
     if (/^\/yolop\/api\/wide(\/\d+)?$/.test(url.pathname)) {
       mock.cameraRequests++;
+      if (mock.onCamera) return mock.onCamera(route, url);
       if (mock.cameraStall) return;
       if (mock.hangOnce) { mock.hangOnce=false; return; }
       const wait_ms = url.pathname.endsWith('wide') ? 0 : 45;
@@ -97,6 +101,7 @@ async function setup(t, firstError = false) {
     return route.abort();
   });
   await page.goto('http://localhost/');
+  if (withoutPanel) return {page,mock,frame:page.frameLocator('#yolopLive')};
   await page.waitForSelector('#yolopConnection');
   await page.waitForSelector('#turn_enabled:enabled',{state:'attached'});
   return {page, mock, frame:page.frameLocator('#yolopLive')};
@@ -132,6 +137,15 @@ test('settings follow a late Android panel and header replacement without losing
   mock.status.settings_pending = false;
   await page.getByText('설정 적용 완료',{exact:true}).waitFor();
   assert.equal(await page.locator('#turn_enabled').isChecked(),false);
+});
+
+test('a missing optional settings panel cannot trigger the old two-second reload',async t=>{
+  const {page,mock,frame}=await setup(t,false,true);
+  await frame.locator('#wide').waitFor();
+  const start=Number(await frame.locator('#wide').getAttribute('data-frame'));
+  await page.waitForTimeout(2450);
+  assert.equal(mock.loads,1);
+  assert.ok(Number(await frame.locator('#wide').getAttribute('data-frame'))>start+20);
 });
 
 test('the camera keeps updating independently of turn status and expires on missing or late video', async t => {
@@ -397,6 +411,132 @@ test('comma stays on the native wide view while only a turn can show the YOLOP p
   assert.equal(await frame.locator('#commaKey').isVisible(),false);
   assert.deepEqual(await colors(),[false,false]);
   assert.equal(mock.writes.length,0);
+});
+
+test('two blocked replies cannot starve the camera or rewind a later exposure', async t => {
+  const {page,mock,frame}=await setup(t);
+  const canvas=frame.locator('#wide');
+  await canvas.waitFor();
+  await canvas.evaluate(el=>{
+    window.paints=[];
+    new MutationObserver(()=>window.paints.push(el.hidden ? null : Number(el.dataset.frame)))
+      .observe(el,{attributeFilter:['data-frame']});
+  });
+  let sent=0;
+  mock.onCamera=async route=>{
+    const id=++mock.frame;
+    const stalled=++sent <= 2;
+    await new Promise(resolve=>setTimeout(resolve,stalled ? 390 : 42));
+    return route.fulfill({json:{source:'camera',jpeg:mock.pictures[0],valid_ms:450,
+      capture_ms:id*50,frame_id:id,wait_ms:42,paths:null}});
+  };
+  await page.waitForTimeout(760);
+  const paints=await canvas.evaluate(()=>window.paints);
+  assert.ok(paints.length>=5,JSON.stringify(paints));
+  assert.ok(paints.every((n,i)=>n && (!i || n>paints[i-1])),JSON.stringify(paints));
+  assert.match(await page.locator('#yolopVideo').textContent(),/영상 만료 0회 · 지연 재요청 [1-9]/);
+});
+
+test('an isolated missing projection is skipped as a whole, a longer loss leaves live bare video',async t=>{
+  const {page,mock,frame}=await setup(t);
+  mock.paths={comma:[[[120,130],[190,66]]]};
+  const canvas=frame.locator('#wide');
+  await frame.locator('#commaKey').waitFor();
+  await canvas.evaluate(el=>{
+    window.paints=[];
+    new MutationObserver(()=>window.paints.push([Number(el.dataset.frame),document.querySelector('#commaKey').hidden]))
+      .observe(el,{attributeFilter:['data-frame']});
+  });
+  let enabled=true;
+  const omitted=[];
+  mock.onCamera=async route=>{
+    await new Promise(r=>setTimeout(r,42));
+    const n=++mock.frame;
+    const missing=!enabled || n%5===0;
+    if (missing) omitted.push(n);
+    return route.fulfill({json:{source:'camera',jpeg:mock.pictures[missing ? 2 : 0],
+      valid_ms:420,frame_id:n,capture_ms:n*50,wait_ms:42,paths:missing?null:mock.paths,
+      path_valid_ms:missing?0:170}});
+  };
+  await page.waitForTimeout(880);
+  const first=await canvas.evaluate(()=>window.paints.slice());
+  assert.ok(first.length>8 && omitted.length>=2);
+  assert.ok(first.every(([n,bare])=>!bare && !omitted.includes(n)),JSON.stringify(first));
+  enabled=false;
+  await frame.locator('#commaKey').waitFor({state:'hidden'});
+  const before=Number(await canvas.getAttribute('data-frame'));
+  await page.waitForTimeout(200);
+  assert.ok(Number(await canvas.getAttribute('data-frame'))>before);
+  const bare=await canvas.evaluate(el=>Array.from(el.getContext('2d').getImageData(10,10,1,1).data));
+  assert.ok(bare[0]>135 && bare[2]<40);
+  enabled=true;
+  await frame.locator('#commaKey').waitFor();
+});
+
+test('turn overlays expire into the same clean exposure without counting or renewing it',async t=>{
+  const {page,mock,frame}=await setup(t);
+  const canvas=frame.locator('#wide');
+  await canvas.waitFor();
+  const id=mock.frame+10;
+  let seen=false;
+  mock.onCamera=async route=>{
+    await new Promise(resolve=>setTimeout(resolve,44));
+    const first=!seen;
+    seen=true;
+    return route.fulfill({json:{frame_id:id,capture_ms:id*50,wait_ms:44,
+      source:first?'turn':'camera',jpeg:mock.pictures[first?1:2],valid_ms:first?195:365,
+      fallback:!first,confidence:first ? .92 : null,paths:first?{comma:[[[120,130],[190,66]]]}:null}});
+  };
+  await frame.locator('#wide[data-source="turn"]').waitFor();
+  const count=await frame.locator('#wideCount').innerText();
+  await frame.locator('#wide[data-source="camera"]').waitFor({timeout:600});
+  assert.equal(await canvas.getAttribute('data-frame'),String(id));
+  assert.equal(await frame.locator('#wideCount').innerText(),count);
+  assert.equal(await frame.locator('#commaKey').isVisible(),false);
+  assert.equal(await frame.locator('#wideConfidence').textContent(),'');
+  await canvas.waitFor({state:'hidden',timeout:800});
+  await page.waitForTimeout(125);
+  assert.equal(await canvas.isVisible(),false);
+  assert.equal(await frame.locator('#wideFps').innerText(),'0.0 FPS');
+});
+
+test('repeated sub-frame lifetimes do not strobe and stable pairs restore the line',async t=>{
+  const {page,mock,frame}=await setup(t);
+  const canvas=frame.locator('#wide'), key=frame.locator('#commaKey');
+  mock.paths={comma:[[[120,130],[190,65]]]};
+  await key.waitFor();
+  mock.pathLifetime=36;
+  await page.waitForTimeout(460);
+  await canvas.evaluate(el=>{
+    window.toggles=0;
+    new MutationObserver(()=>window.toggles++)
+      .observe(document.querySelector('#commaKey'),{attributeFilter:['hidden']});
+  });
+  const first=Number(await canvas.getAttribute('data-frame'));
+  await page.waitForTimeout(410);
+  assert.ok(Number(await canvas.getAttribute('data-frame'))>first+3);
+  assert.equal(await key.isVisible(),false);
+  assert.equal(await canvas.evaluate(()=>window.toggles),0);
+  assert.match(await page.locator('#yolopVideo').textContent(),/경로 지연으로 생략 [1-9]/);
+  mock.pathLifetime=155;
+  await key.waitFor({timeout:850});
+});
+
+test('a wedged decoder relinquishes the queue before the previous picture expires',async t=>{
+  const {page,frame}=await setup(t);
+  const canvas=frame.locator('#wide');
+  await canvas.waitFor();
+  const start=await canvas.evaluate(el=>{
+    const decode=HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode=function() {
+      HTMLImageElement.prototype.decode=decode;
+      return new Promise(()=>{});
+    };
+    return Number(el.dataset.frame);
+  });
+  await page.waitForTimeout(575);
+  assert.ok(Number(await canvas.getAttribute('data-frame'))>start+2);
+  assert.match(await page.locator('#yolopVideo').textContent(),/영상 만료 0회/);
 });
 
 test('turn badge requires a current plan, respects holds and expires even when the network hangs', async t => {

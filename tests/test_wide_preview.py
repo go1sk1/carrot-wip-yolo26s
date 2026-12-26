@@ -214,6 +214,30 @@ class WidePreviewTests(unittest.TestCase):
         self.publish(frame=dict(frame=568, capture_ns=192_100_000_000), reply_ns=192_130_000_000)
         self.assertEqual(self.state.wide_response(192050)["source"], "camera")
 
+    def test_turn_expiry_can_remove_masks_without_losing_the_same_exposure(self):
+        stamp = 192_050_000_000
+        self.publish(frame=dict(frame=567, capture_ns=stamp), reply_ns=stamp+40_000_000)
+        m = turn_model(wide_frame_id=567, timestamp_ns=stamp-1_000_000)
+        self.state.update(connected=True, heartbeat=time.monotonic())
+        self.state.observation(pair(m), result(m, hold=None), {"wide": synthetic_view(m)}, {})
+        overlay = self.state.wide_response(192000)
+        self.assertEqual(overlay["source"], "turn")
+        clean = self.state.wide_response(overlay["capture_ms"])
+        self.assertTrue(clean["fallback"])
+        self.assertEqual((clean["source"], clean["frame_id"], clean["capture_ms"]), ("camera", 567, 192050))
+        self.assertIsNone(clean["paths"])
+        self.assertEqual(clean["path_valid_ms"], 0)
+        self.assertIsNone(clean["confidence"])
+        self.assertNotEqual(clean["jpeg"], overlay["jpeg"])
+        self.assertLessEqual(clean["valid_ms"], 460 - clean["wait_ms"])
+        # A difference inside a single millisecond cannot pass the fallback check.
+        for i, ns in ((567, stamp+1), (568, stamp)):
+            self.publish(frame=dict(frame=i, capture_ns=ns), reply_ns=stamp+40_000_000)
+            self.assertEqual(self.state.wide_response(192050), {"unchanged": True})
+        self.publish(frame=dict(frame=567, capture_ns=stamp), reply_ns=stamp+40_000_000,
+                     link={"connected":False})
+        self.assertEqual(self.state.wide_response(192050), {"unchanged": True})
+
     def test_two_paths_use_the_current_pose_and_exact_model_plus_delta(self):
         for direction, sign in (("left",1.), ("right",-1.)):
             m = turn_model(direction=direction)
