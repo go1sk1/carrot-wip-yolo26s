@@ -31,8 +31,18 @@ async function setup(t, firstError = false) {
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   t.after(async () => { await browser.close(); assert.deepEqual(errors, []); });
+  const pictures = await page.evaluate(() => ['#2155aa','#127a33','#994411'].map(color => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 384;
+    canvas.height = 240;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = color;
+    ctx.fillRect(0,0,384,240);
+    return canvas.toDataURL('image/jpeg').split(',')[1];
+  }));
   const mock = {
     version:1, loads:0, writes:[], project:'yolop', fail:firstError,
+    camera:0, pictures, cameraRequests:0,
     status:{connected:false, hold:'comma_disconnected', settings:JSON.parse(source('config/default.json'))}
   };
   await page.route('**/*', async route => {
@@ -62,8 +72,18 @@ async function setup(t, firstError = false) {
       mock.status.desired_settings = {...mock.status.settings,...req.postDataJSON()};
       return route.fulfill({json:{pending:true,settings:mock.status.desired_settings}});
     }
-    if (url.pathname.startsWith('/yolop/camera/')) {
-      return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="navy"/></svg>'});
+    if (url.pathname === '/yolop/api/wide') {
+      mock.cameraRequests++;
+      if (mock.cameraStall) return;
+      if (mock.offline || mock.camera === null) return route.fulfill({json:{}});
+      const s = mock.status;
+      const overlay = s.connected && s.result && s.settings.turn_enabled && !s.settings_pending &&
+        !['waiting_turn','waiting_model','source_expired','drive_priority','gpu_budget'].includes(s.hold);
+      const json = overlay
+        ? {source:'turn',jpeg:pictures[1],confidence:s.result.guide?.confidence,valid_ms:190}
+        : {source:'camera',jpeg:pictures[mock.camera],confidence:null,valid_ms:450};
+      if (mock.cameraDelay) await new Promise(r=>setTimeout(r,mock.cameraDelay));
+      return route.fulfill({json});
     }
     return route.abort();
   });
@@ -105,6 +125,45 @@ test('settings follow a late Android panel and header replacement without losing
   assert.equal(await page.locator('#turn_enabled').isChecked(),false);
 });
 
+test('the camera keeps updating independently of turn status and expires on missing or late video', async t => {
+  const {page, mock, frame} = await setup(t);
+  const image = frame.locator('#wide');
+  const sample = async () => image.evaluate(img => {
+    const c = document.createElement('canvas'), ctx = c.getContext('2d');
+    ctx.drawImage(img,0,0,1,1);
+    return Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3);
+  });
+  await frame.locator('#wide[data-source=camera]').waitFor();
+  assert.ok((await sample())[2] > 150);
+  Object.assign(mock.status,{connected:true,hold:'waiting_turn'});
+  await frame.getByText('회전 진입 대기').waitFor();
+  mock.status.settings.turn_enabled = false;
+  await frame.getByText('회전 분석 꺼짐').waitFor();
+  mock.stall = true;
+  mock.camera = 2;
+  await frame.locator('#wide[src="data:image/jpeg;base64,'+mock.pictures[2]+'"]').waitFor();
+  assert.ok((await sample())[0] > 135);
+  assert.equal(await frame.locator('#steeringBadge').isVisible(),false);
+  assert.equal(await frame.locator('#wideConfidence').innerText(),'');
+  mock.cameraStall = true;
+  await image.waitFor({state:'hidden',timeout:1000});
+  assert.equal(await image.getAttribute('src'),null);
+  assert.equal(await frame.getByText('광각 영상 대기 중').isVisible(),true);
+  mock.cameraStall = false;
+  mock.cameraDelay = 510;
+  await page.waitForTimeout(1000);
+  assert.equal(await image.isVisible(),false,'late responses cannot renew an expired exposure');
+  mock.cameraDelay = 0;
+  await image.waitFor();
+  mock.camera = null;
+  await image.waitFor({state:'hidden'});
+  mock.camera = 0;
+  await image.waitFor();
+  assert.equal(mock.loads,1);
+  assert.equal(mock.writes.length,0);
+  assert.ok(mock.cameraRequests >= 6);
+});
+
 test('one wide camera fits, application needs feedback and stale results clear on link loss', async t => {
   const {page, mock, frame} = await setup(t);
   const video = frame.locator('.video');
@@ -118,10 +177,12 @@ test('one wide camera fits, application needs feedback and stale results clear o
   Object.assign(mock.status,{connected:true,hold:'waiting_model',roundtrip_ms:4});
   await page.getByText('콤마 연결됨',{exact:true}).waitFor();
   await frame.getByText('주행모델 입력 대기').waitFor();
+  await frame.locator('#wide[data-source=camera]').waitFor();
   Object.assign(mock.status,{hold:null,control_requested:true,
     result:{turn:'left',guide:{mode:'left',bands:7,width:3.51,confidence:.88},model_frame_id:15,processing_ms:14.5}});
   assert.equal(await frame.locator('#road').count(),0);
-  await frame.locator('#wide').waitFor();
+  await frame.locator('#wide[data-source=turn]').waitFor();
+  assert.equal(await frame.locator('#wideConfidence').innerText(),'경로 일치도 88%');
   await frame.getByText('적용 응답 대기').waitFor();
   assert.match(await frame.locator('#events').innerText(),/왼쪽 유도선 후보/);
   assert.match(await frame.locator('#timing').innerText(),/14.5 ms/);
@@ -165,7 +226,8 @@ test('one wide camera fits, application needs feedback and stale results clear o
                                 epoch:2,last_pause:'pose_unhealthy'};
   mock.status.gpu_skipped = 7;
   await frame.getByText('주행모델 우선 · 보조 연산 대기',{exact:true}).waitFor();
-  await frame.locator('#wide').waitFor({state:'hidden'});
+  await frame.locator('#wide[data-source=camera]').waitFor();
+  assert.equal(await frame.locator('#wideConfidence').innerText(),'');
   assert.equal(await frame.locator('#application').getAttribute('data-applied'),'false');
   await page.waitForFunction(() => document.querySelector('#yolopStats').textContent.includes('복귀 확인 3/10'));
   assert.doesNotMatch(await page.locator('#yolopStats').textContent(),/상시 조향 중/);
@@ -181,14 +243,16 @@ test('one wide camera fits, application needs feedback and stale results clear o
   assert.match(await page.locator('#yolopStats').textContent(), /콤마 보류 중 촬영 시각 지연 2건/);
   mock.status.source.priority.phase_held = false;
   mock.status.hold = 'source_expired';
-  await frame.locator('#wide').waitFor({state:'hidden'});
+  await frame.locator('#wide[data-source=camera]').waitFor();
   assert.doesNotMatch(await page.locator('#yolopStats').textContent(),/최근 일치|실측 7회|결과 수락까지/);
   assert.equal(await frame.locator('#application').getAttribute('data-applied'),'false');
   mock.status.connected = false;
   await page.getByText('콤마 연결 대기',{exact:true}).waitFor();
+  await frame.locator('#wide[data-source=camera]').waitFor();
   assert.equal(await frame.locator('#timing').innerText(),'');
   mock.offline = true;
   await page.getByText('젯슨 연결 대기',{exact:true}).waitFor();
+  await frame.locator('#wide').waitFor({state:'hidden'});
   assert.equal(await frame.locator('img:visible').count(),0);
 });
 

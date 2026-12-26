@@ -15,7 +15,10 @@ from .config import DRIVE_SILENCE_NS
 from .planning import MODES
 from .protocol import encode
 from .reflection import FILENAME, WidePreview
+from .wide_preview import Picture, RECEIVER, read_preview
 from . import __version__
+
+NO_OVERLAY = ("drive_priority", "gpu_budget", "waiting_model", "waiting_turn", "source_expired")
 
 
 def live_application(data, relay, source_now, source_at):
@@ -59,14 +62,18 @@ def live_application(data, relay, source_now, source_at):
 
 
 class ViewerState:
-    def __init__(self, cfg, reflection_path=Path("/run/carrot-data/yolop-project") / FILENAME):
+    def __init__(self, cfg, reflection_path=Path("/run/carrot-data/yolop-project") / FILENAME,
+                 *, receiver=RECEIVER):
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
         self.data = {"project": "yolop", "version": __version__, "connected": False,
                      "hold": "comma_disconnected", "settings": cfg.to_dict(), "application": None}
         self.images, self.set_config = {}, None
         self.pending_images = {}
+        self.overlay_epoch = 0
         self.render_lock = threading.Lock()
+        self.receiver = receiver
+        self.preview_source, self.preview_until, self.preview_corrected = None, 0., False
         self.reflection = WidePreview(reflection_path)
         self.data["wide_reflection_ready"] = self.reflection.ready
 
@@ -81,10 +88,13 @@ class ViewerState:
                 fields["hold"] = "gpu_budget"
             elif priority.get("ready") is True and self.data.get("hold") == "drive_priority":
                 fields.setdefault("hold", "waiting_exact_frames")
-            if fields.get("connected") is False or fields.get("hold") in ("drive_priority", "gpu_budget", "waiting_turn"):
+            if (fields.get("connected") is False or fields.get("hold") in NO_OVERLAY or
+                    fields.get("settings_pending") or (fields.get("settings") or {}).get("turn_enabled") is False):
+                self.overlay_epoch += 1
                 self.images.clear()
                 self.pending_images.clear()
-                self.data.pop("wide_reflection_at", None)
+                if self.preview_source == "turn":
+                    self.preview_until = 0.
                 for k in ("result", "profile", "last_frame_at"):
                     self.data.pop(k, None)
                 fields.update(application=None, control_requested=False)
@@ -105,6 +115,9 @@ class ViewerState:
     def snapshot(self):
         with self.lock:
             data = dict(self.data)
+            showing = time.monotonic() < self.preview_until
+            data["wide_preview"] = self.preview_source if showing else None
+            data["wide_reflection_active"] = showing and self.preview_corrected
         now = time.monotonic()
         age = now - data.pop("heartbeat", 0.)
         live = data.get("connected") and 0 <= age <= 1.
@@ -114,8 +127,6 @@ class ViewerState:
         if not live or not relay or relay != source or not 0 <= now-compared <= .5:
             data.pop("comparison", None)
         frame_age = now - data.pop("last_frame_at", -1.)
-        applied_at = data.pop("wide_reflection_at", -1.)
-        data["wide_reflection_active"] = bool(live and 0 <= now - applied_at < .5 and 0 <= frame_age < .5)
         priority = data.get("source", {}).get("priority") or {}
         if live and priority.get("ready") is False:
             data.pop("comparison", None)
@@ -123,7 +134,6 @@ class ViewerState:
         elif live and priority.get("phase_held") is True:
             data["hold"] = "gpu_budget"
         if live and data.get("hold") in ("drive_priority", "gpu_budget", "waiting_model", "waiting_turn"):
-            data["wide_reflection_active"] = False
             data.pop("result", None)
             data.update(application=None, control_requested=False)
         elif not live or not 0 <= frame_age <= .5:
@@ -165,7 +175,9 @@ class ViewerState:
         # Only render overlays at viewer cadence, outside the feedback loop.
         with self.lock:
             priority = self.data.get("source", {}).get("priority") or {}
-            if priority.get("ready") is False or priority.get("phase_held") is True:
+            if (priority.get("ready") is False or priority.get("phase_held") is True or
+                    self.data.get("source", {}).get("reason") == "waiting_turn" or
+                    not self.data["settings"]["turn_enabled"] or self.data.get("settings_pending")):
                 return
             self.images.clear()
             self.pending_images = {"wide": (pair.wide, observations["wide"])}
@@ -178,44 +190,77 @@ class ViewerState:
                 self.changed.notify_all()
 
     def image(self, name):
+        picture = self.picture(name)
+        return picture.jpeg if picture else None
+
+    def picture(self, name="wide"):
+        # HTTP only. No shared model locks during JPEG/file I/O and no work
+        # when the viewer is closed. A raw preview never becomes an observation.
         with self.render_lock:
-            with self.lock:
-                if not self.data.get("connected") or time.monotonic() - self.data.get("last_frame_at", -1.) >= .5:
-                    return None
-                if name in self.images:
-                    return self.images[name]
-                pending = self.pending_images.get(name)
-            if not pending:
+            try:
+                picture = self._overlay(name)
+            except cv2.error:
+                picture = None
+            if name == "wide":
+                if picture is None and self.receiver is not None:
+                    picture = read_preview(self.receiver, self.reflection)
+                with self.lock:
+                    self.preview_source = picture.source if picture else None
+                    self.preview_until = picture.expires if picture else 0.
+                    self.preview_corrected = bool(picture and picture.corrected)
+            return picture
+
+    def _overlay(self, name):
+        with self.lock:
+            now = time.monotonic()
+            pending = self.pending_images.get(name)
+            if (not pending or not self.data.get("connected") or
+                    not 0 <= now - self.data.get("heartbeat", 0.) <= 1. or
+                    self.data.get("hold") in NO_OVERLAY or self.data.get("settings_pending") or
+                    not self.data["settings"]["turn_enabled"]):
                 return None
-            frame, item = pending
-            corrected = None
-            if name == "wide" and frame.camera == "wide":
-                corrected = self.reflection.render(frame.image)
-            image = frame.image.copy() if corrected is None else corrected
-            mask = item["drive_mask"]
-            blend = cv2.addWeighted(image, .65, np.full_like(image, (40, 170, 40)), .35, 0)
-            cv2.copyTo(blend, mask, image)
-            image[item["lane_mask"] > 0] = [0, 230, 255]
-            guide = item.get("guide")
-            if guide is not None:
-                points = np.rint(guide.pixels).astype(np.int32)
-                if guide.mode == "virtual":
-                    for a, b in zip(points[::2], points[1::2]):
-                        cv2.line(image, tuple(a), tuple(b), (245, 172, 255), 2, cv2.LINE_AA)
-                else:
-                    cv2.polylines(image, [points], False, (250, 218, 36), 2, cv2.LINE_AA)
-            ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
-            if not ok:
+            result = self.data.get("result") or {}
+            epoch = self.overlay_epoch
+            observed = self.data.get("last_frame_at", -1.)
+            expires = observed + .20
+            if not observed <= now < expires:
                 return None
-            body = jpeg.tobytes()
-            with self.lock:
-                if not self.data.get("connected") or self.data.get("hold") in ("drive_priority", "gpu_budget", "waiting_turn"):
-                    return None
-                if self.pending_images.get(name) is pending:
-                    self.images[name] = body
-                if name == "wide" and self.data.get("last_frame_at"):
-                    self.data["wide_reflection_at"] = time.monotonic() if corrected is not None else -1.
-            return body
+            if name in self.images:
+                return self.images[name]
+        frame, item = pending
+        corrected = None
+        if name == "wide" and frame.camera == "wide":
+            corrected = self.reflection.render(frame.image)
+        image = frame.image.copy() if corrected is None else corrected
+        mask = item["drive_mask"]
+        blend = cv2.addWeighted(image, .65, np.full_like(image, (40, 170, 40)), .35, 0)
+        cv2.copyTo(blend, mask, image)
+        image[item["lane_mask"] > 0] = [0, 230, 255]
+        guide = item.get("guide")
+        if guide is not None:
+            points = np.rint(guide.pixels).astype(np.int32)
+            if guide.mode == "virtual":
+                for a, b in zip(points[::2], points[1::2]):
+                    cv2.line(image, tuple(a), tuple(b), (245, 172, 255), 2, cv2.LINE_AA)
+            else:
+                cv2.polylines(image, [points], False, (250, 218, 36), 2, cv2.LINE_AA)
+        ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        if not ok:
+            return None
+        score = (result.get("guide") or {}).get("confidence")
+        picture = Picture(jpeg.tobytes(), expires, "turn", score, corrected is not None)
+        with self.lock:
+            # A newer observation can arrive during JPEG encoding. Its masks
+            # stay with its pixels. Only a withdrawal invalidates this epoch.
+            current = self.pending_images.get(name)
+            if (not current or current[0].session != frame.session or self.overlay_epoch != epoch or
+                    not self.data.get("connected") or
+                    self.data.get("hold") in NO_OVERLAY or self.data.get("settings_pending") or
+                    time.monotonic() >= expires):
+                return None
+            if current is pending:
+                self.images[name] = picture
+        return picture
 
 
 def make_viewer(state, address):
@@ -245,11 +290,13 @@ def make_viewer(state, address):
                 self.reply(html.replace("__TOKEN__", token).encode(), "text/html; charset=utf-8")
             elif path == "/api/status":
                 self.reply(encode(state.snapshot()))
+            elif path == "/api/wide":
+                picture = state.picture()
+                self.reply(encode(picture.response() if picture else {}))
             elif match := re.fullmatch(r"/api/status/([0-9]{1,16})", path):
                 self.reply(encode(state.next_status(int(match[1]))))
             elif path == "/camera/wide.jpg":
-                camera = path.split("/")[-1].split(".")[0]
-                body = state.image(camera)
+                body = state.image("wide")
                 self.reply(body, "image/jpeg") if body else self.reply(b"{}", status=404)
             else:
                 self.reply(b"{}", status=404)

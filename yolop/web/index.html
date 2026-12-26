@@ -122,8 +122,8 @@ main{height:calc(100vh - 12px);height:calc(100dvh - 12px);min-height:280px;displ
           <path d="M19 21v-7a7 7 0 0 0-7-7H4m5-5L4 7l5 5"/>
         </svg>조향보정중</strong>
       <div class="cameraInfo"><h2 id="wideTitle">광각 카메라</h2><span class="confidence" id="wideConfidence"></span></div>
-      <div class="wait"><svg viewBox="0 0 48 36" aria-hidden="true"><use href="#cameraIcon"/></svg><span>영상 대기 중</span></div>
-      <img id="wide" alt="광각 카메라 도로·유도선·경로 후보" hidden>
+      <div class="wait"><svg viewBox="0 0 48 36" aria-hidden="true"><use href="#cameraIcon"/></svg><span>광각 영상 대기 중</span></div>
+      <img id="wide" alt="실시간 광각 카메라 영상" hidden>
     </section>
   </div>
   <section class="strip" id="assistance" aria-label="주행 보조 적용 상태">
@@ -153,7 +153,6 @@ const token='__TOKEN__';
 const ui = Object.fromEntries(Array.from(document.querySelectorAll('[id]'), node => [node.id, node]));
 const toggles = ['control_enabled', 'turn_enabled'];
 const fields = ui.yolopSettings.querySelector('fieldset');
-const cameras = [ui.wide];
 
 // The APK replaces the heading and inserts its update panel asynchronously.
 // Move existing nodes so an edit survives both changes, even on an older viewer.
@@ -188,7 +187,7 @@ function mountViewer(frame) {
   observer.observe(sheet, {childList:true});
   // Older versions keep the inactive iframe instead of removing it.
   const visibility = new MutationObserver(() => {
-    if (frame.hidden) detach();
+    if (frame.hidden) { stopCamera(); detach(); }
     else if (!styles.isConnected) location.reload();
   });
   visibility.observe(frame, {attributes:true, attributeFilter:['hidden']});
@@ -215,7 +214,7 @@ const reasons = {
   drive_priority:'주행모델 우선 · 보조 연산 대기', gpu_budget:'주행모델 우선 · 이번 영상 건너뜀',
   waiting_model:'주행모델 입력 대기', waiting_exact_frames:'광각과 주행모델 동기화 대기',
   standstill_reference:'정차 중 · 회전 보정 없음',
-  settings_changed:'새 설정으로 영상 동기화 중', source_expired:'새 프레임 대기',
+  settings_changed:'새 설정으로 영상 동기화 중', source_expired:'새 분석 결과 대기',
   frame_mismatch:'카메라 프레임 불일치', camera_skew:'두 카메라 촬영 시각 불일치',
   model_skew:'주행모델과 촬영 시각 불일치', session_mismatch:'세션 불일치',
   camera_mapping:'주 카메라 설정 확인 필요', model_path_invalid:'주행모델 경로 확인 필요',
@@ -227,32 +226,57 @@ const ms = n => Number.isFinite(n) ? n.toFixed(1) + ' ms' : '대기';
 function text(node, value) {
   if (node.textContent !== value) node.textContent = value;
 }
-let nextImageAt = 0;
-function showCamera(image, result) {
-  const wait = image.previousElementSibling;
-  const confidence = ui[image.id + 'Confidence'];
-  function clear() {
-    image.hidden = true;
-    wait.hidden = false;
-    text(confidence, '');
+// Camera availability comes from the receiver, not from the turn result or
+// the slower status long poll. Keep only one image request in flight.
+let cameraTimer, frameExpiry, cameraGeneration = 0;
+function hidePicture() {
+  clearTimeout(frameExpiry);
+  ui.wide.hidden = true;
+  ui.wide.removeAttribute('src');
+  delete ui.wide.dataset.source;
+  ui.wide.previousElementSibling.hidden = false;
+  text(ui.wideConfidence, '');
+}
+function stopCamera() {
+  ++cameraGeneration;
+  clearTimeout(cameraTimer);
+  hidePicture();
+}
+async function pollCamera() {
+  if (document.hidden || window.frameElement?.hidden) return;
+  const generation = cameraGeneration;
+  const start = performance.now();
+  let period = 200;
+  try {
+    const frame = await request('api/wide', {}, 650);
+    if (generation !== cameraGeneration) return;
+    if (!frame.jpeg || !Number.isFinite(frame.valid_ms) || frame.valid_ms <= 0 ||
+        !['camera','turn'].includes(frame.source)) {
+      hidePicture();
+      return;
+    }
+    const next = new Image();
+    next.src = 'data:image/jpeg;base64,' + frame.jpeg;
+    await next.decode();
+    if (generation !== cameraGeneration || document.hidden || window.frameElement?.hidden) return;
+    const remaining = Math.min(frame.valid_ms, frame.source === 'turn' ? 200 : 500) - (performance.now() - start);
+    period = 100;
+    if (remaining <= 0) return;
+    ui.wide.src = next.src;
+    ui.wide.hidden = false;
+    ui.wide.dataset.source = frame.source;
+    ui.wide.previousElementSibling.hidden = true;
+    const score = frame.source === 'turn' ? frame.confidence : null;
+    text(ui.wideConfidence, Number.isFinite(score) ? '경로 일치도 ' + Math.round(score * 100) + '%' : '');
+    clearTimeout(frameExpiry);
+    frameExpiry = setTimeout(hidePicture, remaining);
+  } catch {
+    // A stalled response cannot keep the preceding exposure on screen.
+  } finally {
+    if (generation === cameraGeneration && !document.hidden && !window.frameElement?.hidden) {
+      cameraTimer = setTimeout(pollCamera, Math.max(15, period - (performance.now() - start)));
+    }
   }
-  if (!result) {
-    nextImageAt = 0;
-    image.onload = null;
-    image.removeAttribute('src');
-    clear();
-    return;
-  }
-  if (performance.now() < nextImageAt || (image.hasAttribute('src') && !image.complete)) return;
-  nextImageAt = performance.now() + 240;
-  image.onload = () => {
-    image.hidden = false;
-    wait.hidden = true;
-    const score = result.guide?.confidence;
-    text(confidence, Number.isFinite(score) ? '경로 일치도 ' + Math.round(score * 100) + '%' : '');
-  };
-  image.onerror = clear;
-  image.src = 'camera/' + image.id + '.jpg?t=' + Date.now();
 }
 
 let expiry;
@@ -262,9 +286,12 @@ function clearApplication() {
   text(ui.application, '보조 계획 반영 없음');
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) clearApplication();
+  if (document.hidden) {
+    stopCamera();
+    clearApplication();
+  } else pollCamera();
 });
-window.addEventListener('pagehide', clearApplication);
+window.addEventListener('pagehide', () => { stopCamera(); clearApplication(); });
 
 function render(s, transit = 0) {
   const live = s?.connected === true;
@@ -272,8 +299,9 @@ function render(s, transit = 0) {
   text(ui.yolopConnection, connection);
   ui.yolopConnection.dataset.live = String(live);
   const hold = live && s.hold !== 'comma_disconnected' ? s.hold : null;
-  const result = live && !['source_expired','drive_priority','gpu_budget','comma_disconnected'].includes(s.hold) ? s.result : null;
-  const reason = reasons[hold] || (hold ? '입력 확인 필요' : '광각 입력 대기');
+  const result = live && !['source_expired','drive_priority','gpu_budget','comma_disconnected','waiting_model','waiting_turn'].includes(s.hold) ? s.result : null;
+  const reason = live && s.settings?.turn_enabled === false ? '회전 분석 꺼짐' :
+    reasons[hold] || (hold ? '입력 확인 필요' : '회전 분석 대기');
   const guide = result?.guide;
   const direction = {left:'좌회전',right:'우회전'}[result?.turn] || '회전 방향 대기';
   const context = result?.context;
@@ -285,7 +313,6 @@ function render(s, transit = 0) {
   ui.events.dataset.alert = 'false';
   text(ui.events, guide ? guides[guide.mode] + ' 후보' : (reasons[result?.guide_reason] || '기본 경로 유지'));
   text(ui.timing, result ? '모델 프레임 ' + result.model_frame_id + ' · 처리 ' + ms(result.processing_ms) : '');
-  for (const image of cameras) showCamera(image, result);
 
   // A guide or an outgoing request does not confirm application by the comma planner.
   const receipt = result && !evaluation && !hold && !s.settings_pending && s.control_requested === true ? s.application : null;
@@ -418,7 +445,7 @@ function render(s, transit = 0) {
   if (s?.settings_error) stats.push('설정 오류 · ' + s.settings_error);
   text(ui.yolopStats, stats.join('\n'));
   text(ui.yolopData, s ? JSON.stringify({
-    version:s.version, relay_version:s.relay_version, hold:s.hold, source:s.source, recording:s.recording,
+    version:s.version, relay_version:s.relay_version, wide_preview:s.wide_preview, hold:s.hold, source:s.source, recording:s.recording,
     comparison:live ? s.comparison : undefined, comparison_counts:s.comparison_counts,
     prefetched_frames:s.prefetched_frames, profile:s.profile, settings:s.settings, alignment:s.alignment,
     settings_pending:s.settings_pending, error:s.error, settings_error:s.settings_error
@@ -506,6 +533,7 @@ async function poll(after = null) {
   }
 }
 poll();
+pollCamera();
 </script>
 </body>
 </html>
