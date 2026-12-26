@@ -1,0 +1,8 @@
+turn.ico
+*.spec
+*.npz
+*.hevc
+*.zst
+설정.json
+학습자료/
+학습결과/

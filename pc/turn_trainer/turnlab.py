@@ -1,0 +1,375 @@
+"""K5 Turn Lab, native Windows desktop and batch entry point."""
+from __future__ import annotations
+import os
+for variable in ('OPENBLAS_NUM_THREADS','OMP_NUM_THREADS','MKL_NUM_THREADS'):
+    os.environ[variable]='1'
+import argparse
+import ctypes
+from datetime import datetime
+import json
+from pathlib import Path
+import queue
+import sys
+import threading
+import time
+import traceback
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+import archive
+from pipeline import run, VERSION
+
+FROZEN = getattr(sys,'frozen',False)
+BASE = Path(sys.executable).parent if FROZEN else Path(os.environ.get(
+    'TURNLAB_HOME',Path.home()/'K5-TurnLab'))
+BG,INK,ACCENT,MUTED,LINE = '#eff4f6','#16343c','#08786e','#526b73','#d8e3e6'
+WHITE = '#ffffff'
+
+
+def latest(output):
+    paths=sorted(output.glob("*/summary.json"),reverse=True)
+    for f in paths:
+        if not f.parent.name.startswith('20') or not all((f.parent/k).is_file() for k in ('결과.html','turn_model.npz')):
+            continue
+        try:
+            data=json.loads(f.read_text(encoding='utf-8'))
+            if data.get('version')==VERSION:
+                return f.parent,data
+        except (ValueError,OSError):
+            pass
+    return None,None
+
+
+def write_settings(path,obj):
+    tmp=path.with_suffix('.new')
+    tmp.write_text(json.dumps(obj,ensure_ascii=False,indent=2),encoding='utf-8')
+    tmp.replace(path)
+
+
+def open_path(path):
+    try:
+        os.startfile(str(path.resolve()))
+    except OSError as exc:
+        messagebox.showerror("열기 실패",str(exc))
+
+
+def label(parent,text='',size=10,fg=INK,bold=False,**kw):
+    return tk.Label(parent,text=text,font=('Malgun Gothic',size,'bold' if bold else 'normal'),
+                    fg=fg,bg=parent.cget('bg'),anchor='w',**kw)
+
+
+def button(parent,text,fn,primary=False):
+    return tk.Button(parent,text=text,command=fn,font=('Malgun Gothic',11 if primary else 10,'bold'),
+                     fg=WHITE if primary else INK,bg=ACCENT if primary else '#e6eff1',
+                     activebackground='#095c56' if primary else LINE,
+                     activeforeground=WHITE if primary else INK,
+                     cursor='hand2',relief='flat',bd=0,padx=16,pady=8)
+
+
+class Window:
+    def __init__(self,root,home=BASE):
+        self.root=root
+        self.home=home
+        self.home.mkdir(parents=True,exist_ok=True)
+        self.output=home/'학습결과'
+        self.settings=home/'설정.json'
+        self.folder,self.info=latest(self.output)
+        try:
+            cfg=json.loads(self.settings.read_text(encoding='utf-8'))
+        except (OSError,ValueError):
+            cfg={}
+        self.custom=cfg.get('custom','')
+        self.manual=tk.BooleanVar(value=cfg.get('manual',False))
+        self.slow=tk.BooleanVar(value=cfg.get('slow',False))
+        self.excluded=set(cfg.get('exclude',[]))
+        self.busy=False
+        self.closing=False
+        self.msg=queue.Queue()
+        self.cancel=threading.Event()
+        root.title('K5 회전경로 학습기')
+        root.configure(bg=BG)
+        root.protocol('WM_DELETE_WINDOW',self.close)
+        icon=Path(__file__).with_name('turn.ico')
+        if icon.is_file():
+            root.iconbitmap(default=str(icon))
+        style=ttk.Style()
+        style.theme_use('clam')
+        style.configure("Turn.Horizontal.TProgressbar",troughcolor='#e2edef',
+                        background='#16a093',borderwidth=0,lightcolor=ACCENT,darkcolor=ACCENT)
+        bar=tk.Frame(root,bg='#133941',padx=26,pady=15)
+        bar.pack(fill='x')
+        label(bar,'K5   /   TURN LAB',15,'#79e2cf',True).pack(side='left')
+        label(bar,'PC 녹화 학습   ·   v'+VERSION,10,'#d3e7e8').pack(side='right')
+        self.body=tk.Frame(root,bg=BG,padx=24,pady=14)
+        self.body.pack(fill='both',expand=True)
+        label(self.body,'회전 경로 학습',18,INK,True).pack(fill='x')
+        label(self.body,'원본은 읽기만 합니다. 영상과 모델은 이 PC에 저장하며 차량에는 연결하지 않습니다.',10,MUTED).pack(fill='x',pady=(1,10))
+        first=self.card()
+        row=tk.Frame(first,bg=WHITE)
+        row.pack(fill='x')
+        label(row,'녹화 위치',11,INK,True).pack(side='left')
+        self.pick=button(row,'폴더 선택',self.browse)
+        self.pick.pack(side='right',padx=(5,0))
+        self.reset=button(row,'기본 위치',self.default)
+        self.reset.pack(side='right')
+        self.where=label(first,size=10,fg=ACCENT,wraplength=680,justify='left')
+        self.where.pack(fill='x',pady=(3,9))
+        self.show_path()
+        self.options=[]
+        row=tk.Frame(first,bg=WHITE)
+        row.pack(fill='x')
+        for text,var in [('조향 보조 꺼진 구간만',self.manual),('저속 · 연속 회전도 포함',self.slow)]:
+            cb=tk.Checkbutton(row,text=text,variable=var,font=('Malgun Gothic',10),fg=INK,
+                              bg=WHITE,activebackground=WHITE,highlightthickness=0,
+                              padx=0,cursor='hand2',command=self.update_mode)
+            cb.pack(side='left',padx=(0,20))
+            self.options.append(cb)
+        self.mode_note=label(first,size=9,fg='#936322',wraplength=680,justify='left')
+        self.mode_note.pack(fill='x',pady=(3,0))
+        self.update_mode()
+        sec=self.card()
+        row=tk.Frame(sec,bg=WHITE)
+        row.pack(fill='x')
+        self.start=button(row,'자동 학습 시작', self.train, True)
+        self.start.pack(side='right',padx=(10,0))
+        self.stop=button(row,'중지',self.interrupt)
+        self.stop.pack(side='right')
+        self.stop['state']='disabled'
+        self.state=label(row,'준비 완료',11,INK,True)
+        self.state.pack(side='left',fill='x',expand=True)
+        self.progress=ttk.Progressbar(sec,maximum=100,style='Turn.Horizontal.TProgressbar')
+        self.progress.pack(fill='x',pady=(10,4))
+        self.elapsed=label(sec,'녹화 검색  →  회전 선별  →  학습 · 검증  →  보고서',9,MUTED)
+        self.elapsed.pack(fill='x')
+        third=self.card()
+        row=tk.Frame(third,bg=WHITE)
+        row.pack(fill='x')
+        label(row,'최근 학습 결과',11,INK,True).pack(side='left')
+        self.when=label(row,size=9,fg=MUTED)
+        self.when.pack(side='right')
+        self.metric=[]
+        cards=tk.Frame(third,bg=WHITE)
+        cards.pack(fill='x',pady=8)
+        for i,text in enumerate(['학습한 회전','광각 사진','AI  ·  3초 오차','콤마  ·  3초 오차']):
+            cards.columnconfigure(i,weight=1,uniform='value')
+            b=tk.Frame(cards,bg='#dff4ef' if i==2 else '#eff4f6',padx=11,pady=6)
+            b.grid(row=0,column=i,sticky='ew',padx=(0,6 if i!=3 else 0))
+            label(b,text,9,MUTED).pack(fill='x')
+            n=label(b,'—',14,ACCENT if i==2 else INK,True)
+            n.pack(fill='x')
+            self.metric.append(n)
+        self.summary=label(third,size=10,fg=MUTED,wraplength=680,justify='left')
+        self.summary.pack(fill='x',pady=(0,9))
+        row=tk.Frame(third,bg=WHITE)
+        row.pack(fill='x')
+        self.view=button(row,'결과 보기',self.report,True)
+        self.view.pack(side='left')
+        self.choose=button(row,'학습 제외 설정',self.exclusions)
+        self.choose.pack(side='left',padx=8)
+        self.files=button(row,'결과 폴더',self.history)
+        self.files.pack(side='left')
+        button(row,'사용 방법',self.help).pack(side='right')
+        self.display()
+        root.update_idletasks()
+        root.minsize(root.winfo_reqwidth(),root.winfo_reqheight())
+        scale=root.winfo_fpixels('1i')/96
+        width=max(root.winfo_reqwidth(),int(812*scale))
+        root.geometry(f'{width}x{root.winfo_reqheight()+8}')
+        root.after(140,self.poll)
+
+    def card(self):
+        frame=tk.Frame(self.body,bg=WHITE,highlightbackground=LINE,highlightthickness=1,padx=17,pady=11)
+        frame.pack(fill='x',pady=(0,10))
+        return frame
+
+    def display(self):
+        for b in (self.view,self.choose,self.files):
+            b['state']='normal' if self.info else 'disabled'
+        if not self.info:
+            self.summary['text']='자동 학습을 시작하면 주행별 검증 결과가 여기에 표시됩니다.'
+            return
+        s=self.info
+        self.when['text']=s['when']
+        comp=s['comparison']
+        error=lambda x:f"{x[-1]:.2f} m" if x else '비교 불가'
+        for b,val in zip(self.metric,[f"{s['turns']}건",f"{s['samples']:,}장",error(comp['ai']),error(comp['comma'])]):
+            b['text']=val
+        self.summary['text']=(f"좌회전 {s['left']}건   ·   우회전 {s['turns']-s['left']}건   ·   조향 보조 포함 {s['assist']}건"
+                              f"   ·   검증 {s['routes']}개 주행   ·   오차가 작을수록 좋습니다.")
+
+    def report(self):
+        if self.folder:
+            open_path(self.folder/'결과.html')
+
+    def history(self):
+        open_path(self.output)
+
+    def show_path(self):
+        self.where['text']=self.custom or '   +   '.join(str(p) for p in archive.DEFAULTS)
+
+    def browse(self):
+        p=filedialog.askdirectory(title='주행 자료가 들어 있는 폴더 선택',mustexist=True)
+        if p:
+            self.custom=p
+            self.show_path()
+
+    def default(self):
+        self.custom=''
+        self.show_path()
+
+    def update_mode(self):
+        text='실제 조향 보조와 토크가 꺼진 기록만 사용합니다.' if self.manual.get() else '기존 녹화를 위해 조향 보조가 섞인 기록도 학습합니다.'
+        if self.slow.get():
+            text+='  주차장도 포함될 수 있습니다.'
+        if self.excluded:
+            text+=f'  직접 제외 {len(self.excluded)}건'
+        self.mode_note['text']=text
+
+    def save(self):
+        write_settings(self.settings,dict(custom=self.custom,manual=self.manual.get(),
+                                          slow=self.slow.get(),exclude=sorted(self.excluded)))
+
+    def help(self):
+        file=Path(__file__).with_name('guide.txt')
+        if file.is_file():
+            open_path(file)
+        else:
+            messagebox.showinfo("사용 방법","기본 위치에서 자동 학습 시작을 누릅니다. 완료 후 결과 보기를 선택하세요.")
+
+    def exclusions(self):
+        if not self.info or self.busy:
+            return
+        pop=tk.Toplevel(self.root,bg=BG)
+        pop.title('다음 학습에서 제외할 회전 선택')
+        pop.transient(self.root)
+        pop.grab_set()
+        label(pop,'선택한 장면을 다음 학습에서 제외합니다. 원본은 그대로 유지됩니다.',10,INK,True).pack(padx=20,pady=14)
+        box=tk.Frame(pop,bg=BG)
+        box.pack(fill='both',expand=True,padx=16)
+        lb=tk.Listbox(box,selectmode=tk.MULTIPLE,exportselection=False,font=('Malgun Gothic',10),
+                      activestyle='none',selectbackground='#a94a37',selectforeground=WHITE,width=70,height=16)
+        scroll=ttk.Scrollbar(box,command=lb.yview)
+        scroll.pack(side='right',fill='y')
+        lb.configure(yscrollcommand=scroll.set)
+        lb.pack(fill='both',expand=True)
+        keys=[]
+        for row in self.info['records']:
+            keys.append(row['key'])
+            state=row['reason'] or row['mode']
+            lb.insert('end',f"  #{row['id']:02d}     {row['direction']}      {row['speed']:.1f} km/h     {state}")
+            if row['key'] in self.excluded:
+                lb.selection_set(len(keys)-1)
+        def apply():
+            self.excluded.difference_update(keys)
+            self.excluded.update(keys[i] for i in lb.curselection())
+            self.update_mode()
+            self.save()
+            pop.destroy()
+        button(pop,'설정 저장',apply,True).pack(side='right',padx=16,pady=12)
+        button(pop,'모두 해제',lambda:lb.selection_clear(0,'end')).pack(side='left',padx=16,pady=12)
+
+    def train(self):
+        if self.busy:
+            return
+        self.save()
+        roots=[Path(self.custom)] if self.custom else archive.DEFAULTS
+        manual,slow,excluded=self.manual.get(),self.slow.get(),self.excluded.copy()
+        self.busy=True
+        self.cancel.clear()
+        self.started=time.monotonic()
+        self.state.configure(text='시작하는 중',fg=INK)
+        for widget in (self.start,self.reset,self.pick,self.choose,*self.options):
+            widget.configure(state='disabled')
+        self.stop['state']='normal'
+        self.progress['value']=0
+        def worker():
+            try:
+                res=run(roots,self.output,manual,slow,excluded,
+                        lambda p,t:self.msg.put(('step',p,t)),self.cancel)
+                self.msg.put(('done',*res))
+            except archive.Stop as exc:
+                self.msg.put(('stop',str(exc)))
+            except Exception as exc:
+                self.msg.put(('error',str(exc),traceback.format_exc()))
+        threading.Thread(target=worker,daemon=False).start()
+
+    def interrupt(self):
+        self.cancel.set()
+        self.stop['state']='disabled'
+        self.state['text']='중지하는 중'
+
+    def poll(self):
+        while not self.msg.empty():
+            event,*args=self.msg.get_nowait()
+            if event=='step':
+                if not self.cancel.is_set():
+                    self.progress['value'],self.state['text']=args
+                continue
+            self.busy=False
+            if self.closing:
+                self.root.destroy()
+                return
+            for b in (self.start,self.reset,self.pick,*self.options):
+                b['state']='normal'
+            self.stop['state']='disabled'
+            if event=='done':
+                self.folder,self.info=args
+                self.state['fg']=ACCENT
+                self.elapsed['text']=f"완료까지 {time.monotonic()-self.started:.1f}초   ·   이전 학습자료 {self.info['reused']}건 재사용   ·   결과 보기에서 비교 가능"
+            else:
+                self.progress['value']=0
+                self.state.configure(text='중지됨' if event=='stop' else '학습을 마치지 못했습니다',fg='#99442e')
+                self.elapsed['text']='이전 학습 결과가 유지됩니다.'
+                if event=='error':
+                    messagebox.showwarning("자료 확인",args[0])
+            self.display()
+        if self.busy:
+            self.elapsed['text']=f"{int(self.progress['value'])}%    ·    {int(time.monotonic()-self.started)}초 경과    ·    첫 분석에서는 영상 처리에 시간이 걸립니다."
+        self.root.after(140,self.poll)
+
+    def close(self):
+        if self.busy:
+            if not messagebox.askyesno("학습 중지","진행 중인 작업을 중지하고 닫을까요?"):
+                return
+            self.closing=True
+            self.interrupt()
+        else:
+            self.save()
+            self.root.destroy()
+
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('--train',action='store_true')
+    p.add_argument('--input',type=Path,action='append')
+    p.add_argument('--home',type=Path,default=BASE)
+    p.add_argument('--manual',action='store_true')
+    p.add_argument('--slow',action='store_true')
+    p.add_argument('--log',type=Path)
+    args=p.parse_args()
+    if args.train:
+        def status(progress,text):
+            line=f"{datetime.now().isoformat(timespec='seconds')}   {progress}%  {text}"
+            if args.log:
+                with args.log.open('a',encoding='utf-8') as f:
+                    f.write(line+'\n')
+            if sys.stdout:
+                print(line,flush=True)
+        try:
+            folder,_=run(args.input or archive.DEFAULTS,args.home/'학습결과',
+                         manual=args.manual,slow=args.slow,log=status)
+            status(100,str(folder))
+        except Exception:
+            status(-1,traceback.format_exc())
+            return 1
+    else:
+        if os.name=='nt':
+            ctypes.windll.user32.SetProcessDPIAware()
+        root=tk.Tk()
+        Window(root,args.home)
+        root.mainloop()
+    return 0
+
+
+if __name__=='__main__':
+    raise SystemExit(main())

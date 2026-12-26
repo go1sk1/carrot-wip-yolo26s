@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>K5 회전 경로 · 검증 보고서</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f0f4f6;color:#152f38;font:15px/1.6 "Malgun Gothic",sans-serif;letter-spacing:-.02em}
+main,.bar{max-width:1160px;margin:auto;padding:0 24px}
+header{background:#12343e;color:#fff;border-bottom:4px solid #31b7a7}
+.bar,.row,nav,.legend{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.bar{padding-block:22px}.bar strong{letter-spacing:.07em;font-size:19px}.bar span{font-size:13px;color:#c5e5e2}
+h1{font-size:30px;line-height:1.35;margin:24px 0 3px}h2{font-size:19px;margin:0 0 8px}p{margin:6px 0;color:#4e646c}
+section,details{margin:18px 0;padding:22px;background:white;border:1px solid #dde6e8;border-radius:14px}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:18px}
+.metric{padding:13px 16px;background:#eaf2f4;border-radius:10px}.metric.primary{background:#d8f4ed;color:#006958}
+.metric b{display:block;font:700 27px/1.4 "Segoe UI",sans-serif}.metric span,.small{font-size:13px}
+.muted{color:#61747b}#notice{background:#fff5dd;color:#83500b;padding:11px 15px;border-radius:9px;margin-top:14px}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}
+td,th{text-align:right;padding:9px 12px;border-bottom:1px solid #e2eaec}th{color:#647780;background:#f7fafb}td:first-child,th:first-child{text-align:left}
+tr.hit{color:#00756a;font-weight:bold}.view{display:grid;grid-template-columns:1.18fr 1fr;gap:18px;align-items:center;margin-top:16px}
+img{width:100%;display:block;border-radius:9px;background:#eff4f4}canvas{width:100%;display:block;background:#f3f7f8;border-radius:9px}
+select,button{font:inherit;padding:8px 13px;border:1px solid #c4d3d7;border-radius:7px;background:#fff;color:inherit;cursor:pointer}
+select{max-width:100%}button{font-weight:600}button:hover{background:#ecf6f4}#play{background:#087a70;color:white;min-width:94px}
+input{accent-color:#087a70;cursor:pointer;min-width:110px;flex:1}.legend{font-size:13px;justify-content:center;margin-top:10px;gap:16px}
+.legend i{display:inline-block;width:14px;height:4px;border-radius:2px;margin-right:5px;vertical-align:middle}
+#frame{color:#536a73;margin-top:6px}#desc{font-weight:bold;margin:16px 0 5px}summary{cursor:pointer;font-weight:bold}details table{margin-top:12px}
+footer{font-size:12px;overflow-wrap:anywhere;color:#5a727c;margin-bottom:40px}.grid-note{margin-top:12px}
+@media(max-width:780px){.view{grid-template-columns:1fr}.metrics{grid-template-columns:1fr 1fr}main,.bar{padding-inline:12px}section,details{padding:14px}.bar span{font-size:12px}h1{font-size:25px}}
+.query{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:12px 0}.query input{max-width:88px;min-width:55px;background:#fff;border:1px solid #c4d3d7;border-radius:7px;padding:9px;font:inherit;cursor:text}
+.query label{color:#45606b}.query select{padding:9px}
+#pattern{color:#086c62;font-weight:bold;background:#ebfaf7;padding:12px;border-radius:8px}
+</style>
+<header><div class="bar"><strong>K5 &nbsp; / &nbsp; TURN LAB</strong><span id="date"></span></div></header>
+<main>
+<h1>처음 보는 주행의 회전 경로 예측</h1>
+<p id="sub"></p>
+<section>
+<div class="row"><h2>복원 경로와의 평균 거리</h2><span class="muted small">단위 m &nbsp; · &nbsp; 작을수록 가까움</span></div>
+<div class="metrics" id="metrics"></div><p id="takeaway"></p>
+<div class="scroll"><table><thead><tr><th>예측 방법</th><th>1초 뒤</th><th>2초 뒤</th><th>3초 뒤</th></tr></thead><tbody id="score"></tbody></table></div>
+<p class="small grid-note" id="matched"></p><p id="notice"></p>
+</section>
+<section>
+<h2>비슷한 회전 찾기</h2>
+<div class="query">
+<select id="side" aria-label="회전 방향"><option>우회전</option><option>좌회전</option></select>
+<label>방향 변화 <input id="degrees" type="number" min="54" max="127" value="90"> °</label>
+<label>평균 속도 <input id="velocity" type="number" min="4" max="40" value="25"> km/h</label>
+<label>반경 <input id="radius" type="number" min="1" max="200" placeholder="선택"> m</label>
+</div>
+<p id="pattern"></p>
+<div class="scroll"><table><thead><tr><th>회전</th><th>차량 방향</th><th>km/h</th><th>반경</th><th>시간</th><th>핸들 10%</th><th>50%</th><th>90%</th><th>최대</th><th>유사</th></tr></thead><tbody id="lookup"></tbody></table></div>
+<p class="small">같은 방향에서 방향 변화 ±15°, 평균 속도 ±5 km/h, 반경 선택 시 ±3m를 적용합니다. 조건에 맞는 사례부터 표시합니다. 반경은 주행거리와 방향 변화로 구한 원호의 추정값입니다. 핸들각은 회전 쪽이 양수이며 회전 시간의 10%, 50%, 90% 시점과 관측 최댓값을 표시합니다. 5Hz 기록에 기반한 과거 관찰값으로 조향 지시가 아닙니다. 신호가 불연속인 사례는 생략합니다.</p>
+</section>
+<section>
+<div class="row"><h2>장면별 비교</h2><select id="turn" aria-label="회전 선택"></select></div>
+<div class="view"><div><img alt="녹화 광각 영상" id="wide"><div class="small" id="frame"></div></div>
+<div><canvas width="880" height="660" id="plot" aria-label="차량 기준 위에서 본 예측 경로"></canvas>
+<div class="legend"><span><i style="background:#192f39"></i>로그 복원</span><span><i style="background:#009a88"></i>광각 AI</span><span><i style="background:#d9761d"></i>콤마</span><span><i style="background:#8271bc"></i>차량 신호만</span></div></div></div>
+<div id="desc"></div>
+<nav><button id="play">재생</button><input type="range" id="pos" min="0" value="0" aria-label="프레임 이동"><span id="num"></span></nav>
+<p class="small">그림은 차를 위에서 본 모습입니다. 출발점에서 위쪽이 전방이고 오른쪽이 차량 오른쪽입니다. 점은 0.5초 간격으로 표시됩니다. 촬영 시각이 맞는 콤마 예측이 없으면 해당 선은 생략합니다.</p>
+</section>
+<details><summary id="selection"></summary><div class="scroll"><table><thead><tr><th>회전 번호</th><th>평균 km/h</th><th>방향 변화</th><th>조향 신호</th><th>표본</th><th>처리</th></tr></thead><tbody id="items"></tbody></table></div><div id="notes" class="small"></div></details>
+<details><summary>수치 해석과 한계</summary>
+<p>각 프레임 이후의 차속과 차체 회전 속도로 복원한 궤적을 기준으로 삼았습니다. 외부 측량 결과나 차선의 정중앙을 뜻하지 않습니다. 운전자가 이미 핸들을 돌린 뒤에는 현재 조향각과 차량 움직임만으로도 예측이 쉬워질 수 있습니다.</p>
+<p>검증할 주행 전체를 학습에서 제외하고 예측한 다음, 마지막에 전체 표본으로 새 모델을 학습했습니다. 같은 도로나 교차로가 다른 날의 주행에도 있을 수 있습니다. 점수는 교차 검증 모델의 결과입니다. 실제 조향 성능이나 주행 안전성을 보증하지 않습니다.</p>
+<p>회전 장면은 이후의 차량 움직임으로 골랐습니다. 모델은 현재 광각 영상과 현재까지의 차량 신호만 받습니다. 회전 여부를 미리 판단하거나 진출 차로를 선택하는 기능은 없습니다. 신호등·보행자·장애물 판단도 하지 않습니다.</p>
+</details>
+<footer id="hash"></footer>
+</main>
+<script>
+"use strict";
+const data=/*DATA*/,s=data.summary,c=s.comparison, $=id=>document.getElementById(id);
+const add=(id,text)=>$(id).textContent=text, fmt=x=>x==null?'—':x.toFixed(2), dist=(v,i)=>v?fmt(v[i])+' m':'비교 불가';
+add('date',s.when+'   ·   PC 녹화 검증용   ·   v'+s.version);
+add('sub',s.segments+'개 녹화 구간에서 '+s.turns+'건 학습  ·  좌회전 '+s.left+'건, 우회전 '+(s.turns-s.left)+'건  ·  '+s.routes+'개 주행 / '+s.folds+'개 검증 그룹');
+for(const [label,value] of [['광각 AI · 3초 뒤',dist(c.ai,5)],['콤마 · 3초 뒤',dist(c.comma,5)],['차량 신호만 · 3초 뒤',dist(c.motion,5)],['전체 학습 표본',s.samples.toLocaleString()+'장']]){
+ const a=document.createElement('div');a.className='metric'+(!$('metrics').childElementCount?' primary':'');
+ const t=document.createElement('span'),b=document.createElement('b'); t.textContent=label;b.textContent=value;a.append(t,b);$('metrics').append(a);
+}
+function tr(id,arr,css=''){let row=document.createElement('tr');row.className=css;for(const a of arr){let td=document.createElement('td');td.textContent=a;row.append(td)}$(id).append(row)}
+for(const [label,z] of [['광각 AI',c.ai],['기록 당시 콤마',c.comma],['차량 신호만 학습',c.motion],['현재 속도·회전 속도 유지',c.basic]])tr('score',[label,...[1,3,5].map(i=>fmt(z?.[i]))],z===c.ai?'hit':'');
+if(c.ai){
+ const diff=(z)=>Math.abs(z)<.005?'거의 같습니다':fmt(Math.abs(z))+' m '+(z<0?'작습니다':'큽니다');
+ add('takeaway','광각 AI의 3초 뒤 오차는 콤마보다 '+diff(c.ai[5]-c.comma[5])+'. 차량 신호만 쓴 모델보다 '+diff(c.ai[5]-c.motion[5])+'.');
+}else add('takeaway','같은 시각의 콤마 경로가 없어 직접 비교할 수 없습니다.');
+add('matched','같은 시각의 콤마 기록이 있는 '+c.turns+'건, '+c.samples+'장을 비교했습니다. 회전별 평균에 같은 비중을 줬습니다. 전체 표본에서 광각 AI의 3초 뒤 오차는 '+dist(s.all_ai,5)+'입니다.');
+add('notice',(s.assist?'조향 보조가 포함된 회전이 '+s.assist+'건입니다. 운전자 단독 주행과 구분해 해석하세요. ':'조향 보조가 꺼진 기록만 포함됐습니다. ')+'녹화 검증용이며 차량 조향에는 사용하지 마세요.');
+add('selection','선별 기록과 제외 사유 · 후보 '+s.records.length+'건');
+for(const r of s.records){
+ tr('items',['#'+r.id+'  '+r.direction,r.speed,r.angle+'°',r.mode,r.frames||'—',r.reason||'학습'],r.frames?'hit':'');
+ if(r.frames){let opt=new Option('#'+r.id+'  '+r.direction+'   ·   '+r.speed+' km/h   ·   '+r.mode,r.key);$('turn').add(opt)}
+}
+for(const t of s.notes){let p=document.createElement('p');p.textContent=t;$('notes').append(p)}
+add('hash','모델 파일   turn_model.npz   /   SHA-256   '+s.sha256);
+let group=[], timer=0,extent;
+function stop(){clearInterval(timer);timer=0;add('play','재생')}
+function set(){stop();group=data.frames.filter(a=>a.key===$('turn').value);
+ $('pos').max=group.length-1;$('pos').value=Math.floor(group.length*.32);
+ extent=Math.max(12,...group.flatMap(f=>[f.y,f.pred,f.comma,f.motion].filter(Boolean).flat().map(([x,y])=>Math.max(x,1.55*Math.abs(y),-x*5))));
+ draw()}
+function draw(){
+ const i=+$('pos').value,f=group[i];$('wide').src='data:image/jpeg;base64,'+f.img;
+ add('frame','광각 #'+f.frame+'   ·   진입 기준 '+(f.sec>=0?'+':'')+f.sec.toFixed(1)+'초   ·   '+f.kph.toFixed(1)+' km/h');
+ add('num',(i+1)+' / '+group.length);
+ const err=x=>x?Math.hypot(x[5][0]-f.y[5][0],x[5][1]-f.y[5][1]).toFixed(2)+' m':'자료 없음';
+ add('desc','이 장면의 3초 뒤 오차  ·  광각 AI '+err(f.pred)+'   /   콤마 '+err(f.comma));
+ const g=$('plot').getContext('2d'),sc=484/extent,x=y=>440+sc*y,y=x=>536-sc*x;
+ g.clearRect(0,0,880,660);g.font='22px Segoe UI';g.lineWidth=1.5;
+ for(let n=-50;n<60;n+=5){g.beginPath();g.strokeStyle='#d6e1e4';g.moveTo(x(n),0);g.lineTo(x(n),660);g.moveTo(0,y(n));g.lineTo(880,y(n));g.stroke();
+ if(n>=0){g.fillStyle='#68828b';g.fillText(n+' m',13,y(n)-7)}}
+ g.lineCap='round';g.lineJoin='round';
+ for(let [a,color,dash] of [[f.motion,'#8271bc',[6,9]],[f.comma,'#d9761d',[18,10]],[f.y,'#192f39',[]],[f.pred,'#009a88',[]]]){
+ if(!a)continue;g.strokeStyle=g.fillStyle=color;g.setLineDash(dash);g.lineWidth=6;g.beginPath();g.moveTo(x(0),y(0));
+ for(const [u,v] of a)g.lineTo(x(v),y(u));g.stroke();g.setLineDash([]);
+ for(const [u,v] of a){g.beginPath();g.arc(x(v),y(u),7,0,Math.PI*2);g.fill()}}
+ g.fillStyle='#12343e';g.beginPath();g.moveTo(440,521);g.lineTo(427,557);g.lineTo(440,551);g.lineTo(453,557);g.fill();
+}
+function cases(){
+ const side=$('side').value,degree=+$('degrees').value,speed=+$('velocity').value,r=$('radius').value;
+ $('lookup').replaceChildren();
+ const all=s.records.filter(t=>t.example&&t.direction===side);
+ const delta=t=>[Math.abs(Math.abs(t.angle)-degree)/15,Math.abs(t.speed-speed)/5,r===''?0:Math.abs(t.example.radius-Number(r))/3];
+ const hit=t=>Math.max(...delta(t))<=1;
+ all.sort((a,b)=>Number(hit(b))-Number(hit(a))||Math.hypot(...delta(a))-Math.hypot(...delta(b)));
+ const matches=all.filter(hit);
+ for(const t of all){
+ const e=t.example;
+ tr('lookup',['#'+t.id+' '+side,Math.abs(t.angle)+'°',t.speed,e.radius+' m',e.duration+'초',...[0,4,8].map(i=>e.wheel[i]+'°'),e.peak+'°',hit(t)?'해당':'—'],hit(t)?'hit':'');
+ }
+ const mid=arr=>{arr.sort((a,b)=>a-b);return ((arr[Math.floor((arr.length-1)/2)]+arr[Math.floor(arr.length/2)])/2).toFixed(1)};
+ let msg=matches.length+'건 해당';
+ if(matches.length>=2)msg+='   ·   핸들각 중앙값   '+[0,4,8].map(i=>mid(matches.map(t=>t.example.wheel[i]))+'°').join('  →  ')+'   ·   조향 보조 포함 '+matches.filter(t=>t.mode==='보조 포함').length+'건';
+ else msg+=matches.length?'   ·   한 건으로는 공통 패턴을 판단하기 어렵습니다.':'   ·   해당 조건의 예시가 없습니다. 아래는 같은 방향의 다른 기록입니다.';
+ add('pattern',msg);
+}
+for(const id of ['side','velocity','degrees','radius'])$(id).oninput=cases;
+cases();
+$('turn').onchange=set;$('pos').oninput=()=>{stop();draw()};
+$('play').onclick=()=>{if(timer)return stop();if(+$('pos').value>=group.length-1)$('pos').value=0;add('play','일시정지');
+ timer=setInterval(()=>{if(+$('pos').value>=group.length-1)return stop();$('pos').value++;draw()},200)};
+set();
+</script></html>
