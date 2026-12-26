@@ -77,7 +77,9 @@ class OpenpilotHooks:
 
     def _record(self, app):
         try:
-            atomic_json(self.receipt, dict(app, relay_id=self.owner))
+            path = (self.receipt.with_name("yolop-lateral-hold.json")
+                    if app.get("stage") == "lateralHold" else self.receipt)
+            atomic_json(path, dict(app, relay_id=self.owner))
         except OSError:
             pass
 

@@ -11,7 +11,25 @@ from tests.test_c3x import signals
 from yolop.config import Config
 from yolop.openpilot_hooks import OpenpilotHooks
 from yolop.protocol import atomic_json
-from yolop.turn_plan import TurnPlan, _current_delay, _k5_delay_contract, bounded_plan
+from yolop.turn_plan import TurnPlan, _current_delay, _k5_delay_contract, _response_aligned, bounded_plan
+
+
+class Helpers:
+    DT_CTRL = .01
+    ModelConstants = NS(T_IDXS=np.arange(33, dtype=float)**2*(10./1024.))
+
+    @classmethod
+    def get_lag_adjusted_curvature(cls, vehicle, speed, yaw, curve, delay, distance):
+        ts = cls.ModelConstants.T_IDXS[:17]
+        return 2.*np.interp(delay, ts, yaw)/np.interp(delay, ts, distance) - curve[0]
+
+    @staticmethod
+    def clip_curvature(speed, previous, value, roll):
+        return value, False
+
+    @staticmethod
+    def laneless_curvature_smooth_tau(speed, target, previous):
+        return .1
 
 
 class Solver:
@@ -33,6 +51,7 @@ class Solver:
     def run(self,x0,p,y,heading,yaw_rate):
         self.initial = x0.copy()
         self.x_sol[:,1] = y
+        self.x_sol[:,2] = -.00015*np.arange(33)
         self.heading, self.yaw_rate = heading.copy(), yaw_rate.copy()
 
 
@@ -68,14 +87,21 @@ class TurnFixture(unittest.TestCase):
         self.sm["carState"].leftBlinker = True
         self.sm.put("navInstruction",maneuverType="turn",maneuverDistance=14.,maneuverModifier="left")
         self.sm.put("carrotMan",externalRouteActive=False,vehicleNaviAtcActive=False,vTurnSpeed=20.)
-        self.sm.put("liveParameters")
+        self.sm.put("liveParameters", roll=0.)
+        self.sm.put("liveDelay", lateralDelay=.37)
+        self.sm["controlsState"].desiredCurvature = 0.
+        self.sm["carControl"].actuators = NS(curvature=0.,parallaxActive=False)
         self.lease = dict(at=self.now,relay_id="a"*32,cfg=Config().to_dict())
         atomic_json(self.hooks.owner_path,self.lease)
         self.pm = []
         self.planner = Planner()
+        self.planner.params.get_float = {"SteerActuatorDelay":0., "LatSmoothSec":13.}.__getitem__
         self.planner.path_xyz[:, 1] = self.sm["modelV2"].position.y
         self.planner.lat_mpc.x_sol[:, 1] = self.sm["modelV2"].position.y
         self.turn = TurnPlan(Solver,lambda path,speeds,**kw:(np.zeros(33),np.zeros(33)),self.hooks)
+        self.turn.vehicle = NS(carFingerprint="KIA_K5_DL3_24",notCar=False)
+        self.turn.k5_delay = True
+        self.turn.drive_helpers = Helpers
         self.capture()
 
     def capture(self):
@@ -422,3 +448,114 @@ class TurnFixture(unittest.TestCase):
         self.assertEqual(len(reads), 2)
         self.assertFalse(self.pm)
         self.assertFalse(self.hooks.receipt.exists())
+
+    def test_unverified_vehicle_or_controller_never_enters_handoff(self):
+        self.always_lateral()
+        self.complete()
+        for field, value in (("k5_delay",False),("drive_helpers",None),("vehicle",None)):
+            old = getattr(self.turn, field)
+            setattr(self.turn, field, value)
+            self.capture()
+            self.assertIsNone(self.turn.frame)
+            setattr(self.turn, field, old)
+        self.assertFalse(self.attempt())
+        self.assertFalse(self.pm)
+
+    def test_opposite_effect_and_handoff_larger_than_path_change_are_vetoed(self):
+        self.always_lateral()
+        self.complete()
+        # Image asks for a leftward change (negative curvature). At first
+        # the MPC delta is negative, but it has not overcome the change of
+        # controller. In the second case the handoff dominates the edit.
+        for native, model in ((.0002,-.0005),(-.00025,0.),(-.0007,0.)):
+            self.capture()
+            self.planner.lat_mpc.x_sol[:,2] = np.arange(33)*native*.5
+            self.sm["modelV2"].action.desiredCurvature = model
+            self.sm["controlsState"].desiredCurvature = model
+            self.sm["carControl"].actuators.curvature = model
+            self.assertFalse(self.attempt())
+            hold = json.loads((self.root/"yolop-lateral-hold.json").read_text())
+            self.assertEqual(hold["hold"],"response_mismatch")
+            self.assertEqual(hold["stage"],"lateralHold")
+            self.assertFalse(hold["lateral_applied"])
+            self.assertFalse(hold["longitudinal_applied"])
+            self.assertFalse(self.hooks.receipt.exists())
+        self.assertFalse(self.pm)
+
+    def test_missing_stale_or_conflicting_controller_signal_keeps_native(self):
+        self.always_lateral()
+        self.complete()
+        for name,age in (("controlsState",51),("carState",51),("carControl",51),
+                         ("liveDelay",501),("liveParameters",251)):
+            self.capture()
+            saved = self.sm.logMonoTime[name]
+            self.sm.logMonoTime[name] = self.now-age*1_000_000
+            self.assertFalse(self.attempt())
+            self.sm.logMonoTime[name] = saved
+        for owner,key,value in ((self.sm["carControl"].actuators,"parallaxActive",True),
+                                (self.sm["controlsState"],"desiredCurvature",float("nan")),
+                                (self.sm["liveParameters"],"roll",float("inf"))):
+            self.capture()
+            old = getattr(owner,key)
+            setattr(owner,key,value)
+            self.assertFalse(self.attempt())
+            setattr(owner,key,old)
+        self.assertFalse(self.pm)
+        self.assertFalse(self.hooks.receipt.exists())
+
+    def test_recheck_even_a_valid_delay_change_after_calculation(self):
+        self.always_lateral()
+        self.complete()
+        original = self.hooks._current
+        calls = []
+        def read(*args):
+            result = original(*args)
+            calls.append(1)
+            if len(calls)==2:
+                self.sm["liveDelay"].lateralDelay = .46
+            return result
+        self.hooks._current = read
+        self.assertFalse(self.attempt())
+        self.assertEqual(len(calls),2)
+        self.assertFalse(self.pm)
+
+    def test_direction_check_both_signs_mixed_path_clipping_and_smoothing(self):
+        a, b = self.planner, Planner()
+        a.lat_mpc.x_sol[:,2] = 0.
+        state = (0., .13, .37, 0., 0., 0., 6.)
+        for sign in (-1.,1.):
+            delta = np.zeros(33)
+            delta[10:13] = sign*.01
+            b.lat_mpc.x_sol[:,2] = -sign*.00015*np.arange(33)
+            def aligned(s=state, helpers=Helpers):
+                return _response_aligned(a,b,0.,{"delta_y":delta},s,self.turn.vehicle,helpers)
+            self.assertTrue(aligned())
+            a.lanelines_active = True
+            self.assertTrue(aligned())
+            a.lanelines_active = False
+            # A different filter time constant can reverse the finite-step
+            # effect even when steady-state curvatures agree.
+            self.assertFalse(aligned((0.,.13,.37,sign*.01,0.,0.,6.)))
+            self.assertFalse(aligned((0.,.13,.37,0.,sign*.01,0.,6.)))
+            class Clipped(Helpers):
+                @staticmethod
+                def clip_curvature(speed, previous, value, roll):
+                    return 0., True
+            self.assertFalse(aligned(helpers=Clipped))
+            delta[15] = -sign*.005
+            self.assertFalse(aligned())
+            delta[:] = 0.
+            self.assertFalse(aligned())
+
+    def test_lag_neighbourhood_and_intermediate_knots(self):
+        a, b = self.planner, Planner()
+        dy = np.zeros(33)
+        dy[12] = .01
+        b.lat_mpc.x_sol[:,2] = -.00015*np.arange(33)
+        def aligned(manual):
+            return _response_aligned(a,b,0.,{"delta_y":dy},(manual,.13,.37,0.,0.,0.,6.),
+                                     self.turn.vehicle,Helpers)
+        self.assertTrue(aligned(0.))
+        b.lat_mpc.x_sol[7,2] = .00005
+        self.assertFalse(aligned(0.))
+        self.assertTrue(aligned(.20))

@@ -165,7 +165,7 @@ class TurnRecorder:
         self.thread = threading.Thread(target=self._run, daemon=True, name="turn-recorder")
         self.status = "starting"
         self.written = self.frames = self.dropped = self.errors = self.total = 0
-        self.last_ns = self.last_receipt = 0
+        self.last_ns = self.last_receipt = self.last_veto = 0
         self.relay_id = None
 
     def start(self):
@@ -197,12 +197,14 @@ class TurnRecorder:
         elif kind == "trace":
             trace = args[0]
             data = dict(samples=trace.get("samples", []), errors=trace.get("errors", 0))
-            receipt = trace.get("receipt")
+            receipt, veto = trace.get("receipt"), trace.get("veto")
             if relay != self.relay_id:
-                self.last_receipt, self.relay_id = 0, relay
+                self.last_receipt, self.last_veto, self.relay_id = 0, 0, relay
             if receipt and receipt["timestamp_ns"] > self.last_receipt:
                 data["receipt"] = receipt
-            if not data["samples"] and "receipt" not in data:
+            if veto and veto["timestamp_ns"] > self.last_veto:
+                data["veto"] = veto
+            if not data["samples"] and "receipt" not in data and "veto" not in data:
                 return None
         elif kind == "ack":
             result, accepted, stamp = args
@@ -248,6 +250,8 @@ class TurnRecorder:
                         self.frames += 1
                     if row["kind"] == "trace" and "receipt" in row["data"]:
                         self.last_receipt = row["data"]["receipt"]["timestamp_ns"]
+                    if row["kind"] == "trace" and "veto" in row["data"]:
+                        self.last_veto = row["data"]["veto"]["timestamp_ns"]
                 except OSError:
                     raise
                 except Exception:

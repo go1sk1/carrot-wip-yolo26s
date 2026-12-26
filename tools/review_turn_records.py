@@ -117,6 +117,7 @@ def review(directory=ROOT, after_ns=0, limit_files=32):
     selected = [p for p in paths if daytime(int(p.name[5:24])) and
                 p.stat().st_mtime_ns >= after_ns][-limit_files:]
     frames, acks, receipts, samples = {}, {}, {}, {}
+    vetoes, planner_holds = {}, Counter()
     issues, counts, holds, authority, published, actions = (Counter() for _ in range(6))
     last_ns = 0
     gaps = defaultdict(lambda: [0, 0])
@@ -141,6 +142,10 @@ def review(directory=ROOT, after_ns=0, limit_files=32):
                     r = data.get("receipt")
                     if r and r["stage"] == "lateralPlan":
                         receipts[(identity(relay, r), r["candidate_sequence"])] = r
+                    v = data.get("veto")
+                    if v and v["stage"] == "lateralHold" and v.get("hold") in (
+                            "response_mismatch", "response_unavailable", "native_bounds"):
+                        vetoes[(identity(relay, v), v["candidate_sequence"])] = v
                 elif kind == "ack":
                     acks[(identity(relay, data), data["sequence"])] = data
                 elif kind == "frame":
@@ -187,14 +192,24 @@ def review(directory=ROOT, after_ns=0, limit_files=32):
             counts["relay_rejected"] += 1
         else:
             counts["relay_unknown"] += 1
-        if (receipt and receipt["always_lateral"] is m.get("always_lateral", False) and
-                receipt["mode"] == result["path_correction"]["mode"] and
-                0 <= receipt["timestamp_ns"] - key[-1] <= 200_000_000 and
-                (ack is None or ack["accepted"] is True)):
+        veto = vetoes.get(ref)
+        if receipt and veto:
+            issues["conflicting_decisions"] += 1
+            continue
+        event = receipt or veto
+        if not event:
+            continue
+        stamp = event.get("timestamp_ns")
+        if (event.get("always_lateral") is not m.get("always_lateral", False) or
+                event.get("mode") != result["path_correction"]["mode"] or
+                type(stamp) is not int or not 0 <= stamp - key[-1] <= 200_000_000 or
+                (ack is not None and ack["accepted"] is not True)):
+            issues["receipt_mismatch" if receipt else "veto_mismatch"] += 1
+        elif receipt:
             applied[key] = receipt
             published[mode] += 1
-        elif receipt:
-            issues["receipt_mismatch"] += 1
+        else:
+            planner_holds[veto["hold"]] += 1
     model_ms = [s["model_ms"] for s in samples.values() if s.get("model_ms") is not None]
     return dict(files=len(selected), total_files=len(paths),
                 last_kst=datetime.fromtimestamp(last_ns*1.e-9, KST).isoformat() if last_ns else None,
@@ -203,7 +218,8 @@ def review(directory=ROOT, after_ns=0, limit_files=32):
                 diagnostics=dict(dropped=sum(x[0] for x in gaps.values()), errors=sum(x[1] for x in gaps.values()),
                                  source_errors=sum(source_errors.values())),
                 counts=counts, requests_by_authority=actions, published_by_authority=published,
-                published=len(applied), unconfirmed=counts["requested"]-len(applied),
+                published=len(applied), planner_holds=planner_holds,
+                unconfirmed=counts["requested"]-len(applied)-sum(planner_holds.values()),
                 model_p95_ms=round(float(np.percentile(model_ms, 95)), 3) if model_ms else None,
                 model_over_50_ms=sum(x >= 50. for x in model_ms), issues=issues,
                 observations_within_250ms=_followup(samples, applied),

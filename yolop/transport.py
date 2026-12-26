@@ -177,7 +177,7 @@ class Worker:
                 if self.recorder is not None:
                     trace = response.get("trace") or {}
                     samples = trace.get("samples")
-                    if samples or trace.get("receipt"):
+                    if samples or trace.get("receipt") or trace.get("veto"):
                         self.recorder.put("trace", relay_id, trace)
                     if samples:
                         self.client.trace_after_ns = samples[-1]["timestamp_ns"]

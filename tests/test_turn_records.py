@@ -191,6 +191,16 @@ class TestRecords(unittest.TestCase):
         self.assertNotIn("receipt", relay._trace(0, now+2_000_000_000))
         atomic_json(path, dict(app, relay_id="x"*32))
         self.assertNotIn("receipt", relay._trace(0, now))
+        held = dict(app,stage="lateralHold",lateral_applied=False,hold="response_mismatch")
+        hold_path = folder/"yolop-lateral-hold.json"
+        atomic_json(hold_path,held)
+        self.assertNotIn("receipt",relay._trace(0, now))
+        self.assertEqual(relay._trace(0, now)["veto"]["hold"],"response_mismatch")
+        self.assertIsNone(relay._receipt(now))
+        for bad in (dict(lateral_applied=True),dict(longitudinal_applied=True),dict(relay_id="y"*32),
+                    dict(mode="left"),dict(always_lateral=1),dict(model_id="0"*64),dict(hold="unknown")):
+            atomic_json(hold_path,dict(held,**bad))
+            self.assertNotIn("veto",relay._trace(0, now))
 
     def test_sample_reports_steering_only_without_requiring_output(self):
         sm = signals()
@@ -260,3 +270,48 @@ class TestRecords(unittest.TestCase):
         self.path = self.path.with_name("no_samples")
         self.save(self.rows())
         self.assertEqual(review(self.path)["observations_within_250ms"], {"no_followup":1})
+
+    def test_verified_planner_hold_is_not_a_receipt(self):
+        rows = self.rows(app=False)
+        rows[-1]["data"]["veto"] = self.app(stage="lateralHold",hold="response_mismatch")
+        self.save(rows)
+        result = review(self.path)
+        self.assertEqual(result["planner_holds"], {"response_mismatch":1})
+        self.assertEqual(result["requests_by_authority"], {"always_lateral":1})
+        self.assertEqual(result["published"], 0)
+        self.assertEqual(result["unconfirmed"], 0)
+        self.assertFalse(result["observations_within_250ms"])
+        self.assertNotIn("published",result["local_error_10m"])
+        for key, changes in enumerate((dict(always_lateral=False),dict(candidate_sequence=6),
+                                        dict(mode="other"),dict(timestamp_ns=self.m.timestamp_ns+200_000_001),
+                                        dict(stage="lateralPlan"),dict(hold="invalid"))):
+            self.path = self.path.with_name(f"rejected{key}")
+            rows[-1]["data"]["veto"] = dict(self.app(stage="lateralHold",hold="native_bounds"),**changes)
+            self.save(rows)
+            result = review(self.path)
+            self.assertEqual(result["planner_holds"], {})
+            self.assertEqual(result["published"], 0)
+            self.assertEqual(result["unconfirmed"], 1)
+        self.path = self.path.with_name("conflict")
+        rows = self.rows()
+        rows[-1]["data"]["veto"] = self.app(stage="lateralHold",hold="response_unavailable")
+        self.save(rows)
+        result = review(self.path)
+        self.assertEqual(result["published"],0)
+        self.assertEqual(result["unconfirmed"],1)
+        self.assertEqual(result["issues"],{"conflicting_decisions":1})
+
+    def test_distinct_hold_and_publication_last_seen_across_restarts(self):
+        r = TurnRecorder(self.path)
+        veto = self.app(stage="lateralHold",hold="native_bounds")
+        receipt = self.app(timestamp_ns=veto["timestamp_ns"]-1)
+        data = r._build(DAY,"trace",self.relay,[dict(veto=veto)])["data"]
+        self.assertNotIn("receipt",data)
+        self.assertEqual(data["veto"],veto)
+        r.last_veto = veto["timestamp_ns"]
+        self.assertIsNone(r._build(DAY,"trace",self.relay,[dict(veto=veto)]))
+        data = r._build(DAY,"trace",self.relay,[dict(veto=veto,receipt=receipt)])["data"]
+        self.assertNotIn("veto",data)
+        self.assertEqual(data["receipt"],receipt)
+        data = r._build(DAY,"trace","x"*32,[dict(veto=veto)])["data"]
+        self.assertEqual(data["veto"],veto)

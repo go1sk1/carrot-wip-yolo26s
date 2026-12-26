@@ -25,14 +25,18 @@ def _k5_delay_contract(vehicle):
 
 
 def _current_delay(planner, sm, now):
+    """Snapshot the checked delay inputs for the final equality test."""
     try:
         if not CommaSource.fresh(sm, "liveDelay", now, 500):
             return False
         # The active fork uses either 0 (automatic lag) or a manual
         # hundredths-of-a-second value. Include every lag in [0, 1 s].
-        return (0. < sm["liveDelay"].lateralDelay <= 1. and
-                0. <= planner.params.get_float("SteerActuatorDelay") <= 100. and
-                0. <= planner.params.get_float("LatSmoothSec") <= 15.)
+        live = sm["liveDelay"].lateralDelay
+        manual = planner.params.get_float("SteerActuatorDelay")
+        smooth = planner.params.get_float("LatSmoothSec")
+        if 0. < live <= 1. and 0. <= manual <= 100. and 0. <= smooth <= 15.:
+            return manual*.01, smooth*.01, live
+        return False
     except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, OSError, OverflowError):
         return False
 
@@ -98,6 +102,86 @@ def bounded_plan(baseline, proposed, md, speed, *, verified_delay=False):
     return True
 
 
+def _response_state(planner, sm, now):
+    """Inputs used by this K5's native curvature selector. Read only."""
+    if not all(CommaSource.fresh(sm, name, now, age) for name, age in (
+            ("controlsState", 50), ("carControl", 50), ("carState", 50),
+            ("liveParameters", 250))):
+        return None
+    delay = _current_delay(planner, sm, now)
+    if not delay:
+        return None
+    manual, smooth, live = delay
+    previous = sm["controlsState"].desiredCurvature
+    last = sm["carControl"].actuators
+    state = (manual, smooth, live, previous, last.curvature, sm["liveParameters"].roll, sm["carState"].vEgo)
+    if last.parallaxActive or not np.isfinite(state).all() or not 2. <= state[-1] <= 30./3.6:
+        return None
+    return state
+
+
+def _response_aligned(baseline, proposed, desired, change, state, vehicle, helpers):
+    """Veto a lane-mode handoff that moves against the requested path.
+
+    A change of sign between left-positive images and right-positive
+    curvatures is intentional. Reject paths asking for both directions.
+    Never adjust a solver output, controller parameter or actuator here.
+    """
+    manual, smooth, live, previous, last, roll, speed = state
+    delta = np.asarray(change["delta_y"], dtype=float)
+    if delta.shape != (33,) or not np.isfinite(delta).all() or not np.isfinite(desired):
+        return False
+    direction = -np.sign(delta[np.argmax(abs(delta))])
+    if direction == 0 or np.any(direction*delta > 1.e-7):
+        return False
+
+    # Use the same float32 samples as the published cereal lateralPlan.
+    # Check the measured lag and a 100 ms neighbourhood, including every
+    # intervening interpolation knot. Manual lag is fixed by the user.
+    lag = (manual or live) + smooth
+    delays = [lag]
+    if not manual:
+        lo, hi = max(.01, live-.1)+smooth, min(1., live+.1)+smooth
+        delays.extend([lo, hi])
+        delays.extend(t for t in helpers.ModelConstants.T_IDXS[:17] if lo < t < hi)
+    v = np.maximum(baseline.v_plan[:17], 6.)
+
+    def targets(plan):
+        x = plan.lat_mpc.x_sol[:17]
+        yaw = x[:, 2].astype(np.float32).tolist()
+        curve = (x[:, 3]/v).astype(np.float32).tolist()
+        distance = x[:, 0].astype(np.float32).tolist()
+        return np.asarray([helpers.get_lag_adjusted_curvature(
+            vehicle, speed, yaw, curve, d, distance) for d in delays])
+
+    old, new = targets(baseline), targets(proposed)
+    native = old if baseline.lanelines_active else desired
+    isolated = direction*(new-old)
+    effect = direction*(new-native)
+    if (not np.isfinite([old, new]).all() or np.min(isolated) < 1.e-6 or np.min(effect) < 1.e-6 or
+            np.max(effect) > min(.004, .20/speed**2) or np.any(effect > 2.*isolated)):
+        return False
+
+    # Changing useLaneLines also changes smoothing. Check the next native
+    # control step from both reported previous targets. Curvature clipping
+    # is monotone but can hide the whole benefit, in which case abstain.
+    worst = new[np.argmin(direction*new)]
+    reference = old[np.argmax(direction*old)] if baseline.lanelines_active else desired
+
+    def step(start, target, tau):
+        alpha = 1.-np.exp(-helpers.DT_CTRL/tau) if tau > 0. else 1.
+        value = start + alpha*(target-start)
+        return helpers.clip_curvature(speed, start, value, roll)[0]
+
+    for start in (previous, last):
+        tau = smooth if baseline.lanelines_active else helpers.laneless_curvature_smooth_tau(speed, desired, start)
+        actual = step(start, worst, smooth)
+        original = step(start, reference, tau)
+        if not 1.e-8 <= direction*(actual-original) <= min(.004, .20/speed**2):
+            return False
+    return True
+
+
 def _native_history(native):
     # update() overwrites both buffers in place. Save the previous native
     # iterate before its solve, never the next (possibly corrected) path.
@@ -125,12 +209,16 @@ def _seed_solver(solver, native, history):
 
 class TurnPlan:
     def __init__(self, solver_factory, heading, hooks=None, *, vehicle=None):
+        self.vehicle = vehicle
         self.k5_delay = _k5_delay_contract(vehicle)
         self.hooks = hooks or OpenpilotHooks("lateral")
         self.heading = heading
         self.frame = None
-        self.solver = None
+        self.solver = self.drive_helpers = None
         try:
+            if self.k5_delay:
+                from openpilot.selfdrive.controls.lib import drive_helpers
+                self.drive_helpers = drive_helpers
             self.solver = solver_factory()
         except Exception:
             pass
@@ -139,7 +227,8 @@ class TurnPlan:
         self.frame = None
         try:
             car = sm["carState"]
-            if (not active or self.solver is None or car.leftBlinker == car.rightBlinker or
+            if (not active or self.solver is None or not self.k5_delay or self.drive_helpers is None or
+                    self.vehicle is None or car.leftBlinker == car.rightBlinker or
                     not sm["carControl"].latActive or planner.laneless_only or
                     planner.useLaneLineSpeedApply <= 0 or not self.hooks.selected() or
                     not self.hooks.cfg.control_enabled or not self.hooks.cfg.turn_enabled):
@@ -152,6 +241,15 @@ class TurnPlan:
                           parameters.copy(), weights, authority, _native_history(planner.lat_mpc))
         except Exception:
             self.frame = None
+
+    def _hold(self, app, stamp, reason):
+        # No diagnostic work near the publication deadline. Keep a veto
+        # separate from a receipt, including across adjacent frames.
+        now = self.hooks.clock_ns()
+        if 0 <= now-stamp < 40_000_000:
+            self.hooks._record(dict(app, timestamp_ns=now, stage="lateralHold",
+                                    lateral_applied=False, hold=reason))
+        return False
 
     def publish_if_ready(self, planner, sm, pm, carrot):
         # Try on the model wake and, on the K5, on the independent radar wake.
@@ -205,10 +303,18 @@ class TurnPlan:
             self.solver.run(x0,params,plan.y_pts,plan.plan_yaw,plan.plan_yaw_rate)
             plan.x_sol = self.solver.x_sol
             now = self.hooks.clock_ns()
-            delay = self.k5_delay and _current_delay(planner, sm, now)
-            if (not 0 <= now-stamp < 42_000_000 or
-                    not bounded_plan(planner,plan,sm["modelV2"],sm["carState"].vEgo,verified_delay=delay)):
+            if not 0 <= now-stamp < 42_000_000:
                 return False
+            state = _response_state(planner, sm, now)
+            if not self.k5_delay or state is None:
+                return self._hold(app, stamp, "response_unavailable")
+            if not bounded_plan(planner, plan, sm["modelV2"], sm["carState"].vEgo, verified_delay=True):
+                return self._hold(app, stamp, "native_bounds")
+            if not 0 <= self.hooks.clock_ns()-stamp < 42_000_000:
+                return False
+            if not _response_aligned(planner, plan, sm["modelV2"].action.desiredCurvature, checked,
+                                     state, self.vehicle, self.drive_helpers):
+                return self._hold(app, stamp, "response_mismatch")
             if (not self.hooks.selected() or self.hooks.owner != owner or
                     not self.hooks.cfg.control_enabled or not self.hooks.cfg.turn_enabled or
                     not 0 <= self.hooks.clock_ns()-stamp < 45_000_000):
@@ -217,7 +323,7 @@ class TurnPlan:
             if (model.timestamp_ns != app["source_timestamp_ns"] or result["hold"] is not None or
                     result.get("sequence") != app.get("candidate_sequence") or
                     result.get("guide", {}).get("mode") != app["mode"] or
-                    (delay and not _current_delay(planner, sm, self.hooks.clock_ns())) or
+                    state != _response_state(planner, sm, self.hooks.clock_ns()) or
                     not 0 <= self.hooks.clock_ns()-stamp < 45_000_000 or
                     result.get("path_correction") != checked or model.always_lateral != app["always_lateral"] or
                     model.speed_mps > self.hooks.cfg.max_turn_speed_kph/3.6 or
