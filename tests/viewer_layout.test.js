@@ -196,3 +196,35 @@ test('startup retry, project switches and same-version reinstalls retire the pre
   await page.waitForFunction(()=>document.getElementById('yolopSettingsMessage').textContent.includes('적용 대기'));
   assert.equal(mock.writes[0].token,'2'.repeat(48));
 });
+
+test('the diagnostic comparison is distinct from a steering receipt and clears on disconnect', async t => {
+  const {page, mock, frame} = await setup(t);
+  const stats = page.locator('#yolopStats');
+  Object.assign(mock.status, {connected:true,hold:'waiting_turn',comparison:{
+    kind:'comparison',model_frame_id:31,speed_kph:22.3,sensor_times_ok:true,
+    long_active:false, authority:'always_lateral',guide:'left',wheel_deg:64.,native_deg:65.4,comparison_deg:66.2,
+    measured_accel_mps2:-.08,comparison_k:.021,sensed_k:.0198,
+    control_deg:65.2,steering_rate_dps:17.,lateral_delay_s:.371,
+    lead:{state:'on_path',distance_m:12.,relative_mps:-1.1},
+    longitudinal:{native_mps2:-.2,comparison_mps2:-.3,estimated_gap_1s_m:10.82,gap_spread_1s_m:.16}
+  }});
+  await page.waitForFunction(()=>document.querySelector('#yolopStats').textContent.includes('비교 계산'));
+  const shown=await stats.textContent();
+  assert.match(shown,/실제 명령 아님 · 프레임 31 · 22.3km\/h/);
+  assert.match(shown,/실측 64.0° · 모델 환산 65.4° · 비교 66.2°/);
+  assert.match(shown,/내 경로 일치 · 12.0m · 상대속도 -1.1m\/s/);
+  assert.match(shown,/계획 -0.20m\/s² · 비교 -0.30m\/s²/);
+  assert.match(shown,/가감속 권한 꺼짐/);
+  assert.match(shown,/콤마 제어 목표 환산 65.2° · 핸들 각속도 17.0°\/s · 조향 지연 371ms/);
+  assert.match(shown,/1초 후 예상 간격 10.82m · 두 예측의 차이 0.16m/);
+  assert.doesNotMatch(shown,/콤마 가속도 요청/);
+  assert.equal(await frame.locator('#application').getAttribute('data-applied'),'false');
+  Object.assign(mock.status.comparison,{long_active:true,control_accel_mps2:-.3,output_accel_mps2:-.22});
+  mock.status.comparison.longitudinal.comparison_mps2=null;
+  await page.waitForFunction(()=>document.querySelector('#yolopStats').textContent.includes('계산 보류'));
+  assert.match(await stats.textContent(),/콤마 가속도 요청 -0.30m\/s² · 차량 출력 신호 -0.22m\/s²/);
+  mock.status.connected=false;
+  await page.waitForFunction(()=>!document.querySelector('#yolopStats').textContent.includes('비교 계산'));
+  assert.doesNotMatch(await page.locator('#yolopData').textContent(),/66.2/);
+  assert.equal(mock.writes.length,0);
+});

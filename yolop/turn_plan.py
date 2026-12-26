@@ -7,6 +7,7 @@ import numpy as np
 
 from .comma_source import CommaSource, lateral_authority
 from .openpilot_hooks import OpenpilotHooks
+from .vehicle import vehicle_hold
 
 
 def _k5_delay_contract(vehicle):
@@ -276,6 +277,9 @@ class TurnPlan:
             checked = app.pop("_checked")
             if not 0 <= self.hooks.clock_ns()-stamp < 35_000_000:
                 return False
+            reason = vehicle_hold(sm, self.hooks.clock_ns())
+            if reason:
+                return self._hold(app, stamp, reason)
             plan.path_xyz[:,1] += planner.pathOffset
             # Preserve native yaw and rate. A path tangent can include side
             # slip and camera lever arm. Recomputing absolute headings here
@@ -324,6 +328,7 @@ class TurnPlan:
                     result.get("sequence") != app.get("candidate_sequence") or
                     result.get("guide", {}).get("mode") != app["mode"] or
                     state != _response_state(planner, sm, self.hooks.clock_ns()) or
+                    vehicle_hold(sm, self.hooks.clock_ns()) is not None or
                     not 0 <= self.hooks.clock_ns()-stamp < 45_000_000 or
                     result.get("path_correction") != checked or model.always_lateral != app["always_lateral"] or
                     model.speed_mps > self.hooks.cfg.max_turn_speed_kph/3.6 or

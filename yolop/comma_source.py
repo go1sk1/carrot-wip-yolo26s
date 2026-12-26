@@ -7,6 +7,7 @@ from pathlib import Path
 from .data import Frame, Model
 from .protocol import source_clock_ns
 from .sync import ExactSynchronizer
+from .vehicle import AngleModel, SignalSampler, SignalWindow, live, vehicle_hold
 
 
 # onroadEvents is emitted on changes and once per second. Its frequency
@@ -175,6 +176,8 @@ class CommaSource:
         self.relay = relay
         self.params = None
         self.trace_until = 0
+        self.signals = SignalWindow()
+        self.angle_model = AngleModel()
         self.session = session or Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         self.sync = ExactSynchronizer(relay.cfg)
         self.lock, self.stop = threading.RLock(), threading.Event()
@@ -325,18 +328,33 @@ class CommaSource:
         # Keep driver overrides, exits and aborted turns for later analysis.
         # Never open a camera solely for logging or suppress the native stack.
         if not self.relay.trace_enabled:
+            self.signals.clear()
             return
         try:
             cs = sm["carState"]
-            if (self.fresh(sm, "carState", now) and cs.canValid and not cs.canTimeout and
+            capture = sm.updated["modelV2"] and sm.valid["modelV2"]
+            if (capture and self.fresh(sm, "carState", now) and cs.canValid and not cs.canTimeout and
                     str(cs.gearShifter) == "drive" and 0. <= cs.vEgo <= 65./3.6 and
                     (approaching or (cs.vEgo >= 1. and (abs(cs.yawRate) >= .075 or
                      abs(cs.steeringAngleDeg) >= 45. or getattr(cs, "vehicleNaviCurveIsRamp", False))))):
                 self.trace_until = now + 4_000_000_000
-            if now <= self.trace_until:
+            sample = None
+            if capture and now <= self.trace_until:
                 sample = motion_sample(sm, now, self.session, self.params)
                 if sample is not None:
-                    self.relay.record_motion(sample)
+                    priority = self.relay.priority
+                    sample["priority"] = ((priority.reason or ("gpu_budget" if priority.phase_held else None))
+                                          if priority is not None else None)
+                    if (live(sm, "controlsState", now, 50) and live(sm, "livePose", now, 110) and
+                            sm["livePose"].angularVelocityDevice.valid):
+                        sample["vehicle_hold"] = vehicle_hold(sm, now)
+                    else:
+                        sample["vehicle_hold"] = "vehicle_inconsistent"
+                    self.angle_model.update(self.params, now)
+            errors = self.signals.errors
+            for completed in self.signals.update(sm, now, sample, self.angle_model):
+                self.relay.record_motion(completed)
+            self.relay.motion_errors += self.signals.errors - errors
         except Exception:
             self.relay.motion_errors += 1
 
@@ -349,24 +367,31 @@ class CommaSource:
         cv2.setNumThreads(1)
         self.relay.enable_drive_priority()
         self.params = params = Params()
+        self.angle_model.update(params, source_clock_ns())
         names = ["modelV2", "carState", "carControl", "selfdriveState", "liveCalibration",
                  "navInstruction", "carrotMan", "livePose", "roadCameraState", "wideRoadCameraState",
-                 "lateralPlan", "cameraOdometry", "onroadEvents", "carOutput"]
+                 "lateralPlan", "cameraOdometry", "onroadEvents", "carOutput", "controlsState",
+                 "radarState", "liveTracks", "longitudinalPlan", "liveParameters", "liveDelay", "liveTorqueParameters"]
         sm = messaging.SubMaster(names, poll=["modelV2", "onroadEvents", "roadCameraState"],
-                                 ignore_avg_freq=["liveCalibration", "navInstruction", "onroadEvents"])
+                                 ignore_avg_freq=["liveCalibration", "navInstruction", "onroadEvents", "radarState"])
         thread = threading.Thread(target=self.camera_loop,
                                   args=(VisionIpcClient, VisionStreamType.VISION_STREAM_WIDE_ROAD),
                                   name="yolop-wide", daemon=True)
         thread.start()
         self.threads.append(thread)
+        sampler = SignalSampler(self)
+        sampler.thread.start()
+        self.threads.append(sampler.thread)
         pending, check_at, dual = None, 0, False
         while not self.stop.is_set():
             if not self.relay.subscribed():
+                sampler.generation += 1
                 pending = None
                 self.wide_requested.clear()
                 self.stop.wait(.2)
                 continue
             sm.update(5 if pending else 100)
+            approaching = False
             now = source_clock_ns()
             try:
                 if now >= check_at:
@@ -401,7 +426,6 @@ class CommaSource:
                     healthy = self.relay.observe_drive(sm["modelV2"], observed, self.drive_health(sm, observed),
                                                        int(sm.logMonoTime["modelV2"]))
                     approaching = approaching_turn(sm, observed)
-                    self.trace_motion(sm, observed, approaching)
                     if not healthy:
                         pending = None
                         with self.lock:
@@ -437,3 +461,6 @@ class CommaSource:
                 pending = None
                 self.wide_requested.clear()
                 self.relay.pause_drive(str(exc)[:90] if isinstance(exc, ValueError) else type(exc).__name__)
+            finally:
+                # Capture after matching and handing the frame to the relay. Never wait for a plan.
+                sampler.post(sm, source_clock_ns(), approaching)

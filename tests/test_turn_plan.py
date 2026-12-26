@@ -89,7 +89,9 @@ class TurnFixture(unittest.TestCase):
         self.sm.put("carrotMan",externalRouteActive=False,vehicleNaviAtcActive=False,vTurnSpeed=20.)
         self.sm.put("liveParameters", roll=0.)
         self.sm.put("liveDelay", lateralDelay=.37)
-        self.sm["controlsState"].desiredCurvature = 0.
+        self.sm["controlsState"].desiredCurvature = self.sm["controlsState"].curvature = 0.
+        cs = self.sm["carState"]
+        cs.steeringAngleDeg = cs.steeringRateDeg = cs.steeringTorque = cs.steeringTorqueEps = cs.yawRate = 0.
         self.sm["carControl"].actuators = NS(curvature=0.,parallaxActive=False)
         self.lease = dict(at=self.now,relay_id="a"*32,cfg=Config().to_dict())
         atomic_json(self.hooks.owner_path,self.lease)
@@ -559,3 +561,46 @@ class TurnFixture(unittest.TestCase):
         b.lat_mpc.x_sol[7,2] = .00005
         self.assertFalse(aligned(0.))
         self.assertTrue(aligned(.20))
+
+    def test_car_intervention_and_conflicting_yaw_veto_both_authorities(self):
+        cs = self.sm["carState"]
+        for always in (False, True):
+            if always:
+                self.always_lateral()
+            self.complete()
+            for flag in ("stockAeb","stockFcw","espActive","vehicleSensorsInvalid","brakeHoldActive",
+                         "parkingBrake","paddleStopActive"):
+                self.capture()
+                setattr(cs,flag,True)
+                self.assertFalse(self.attempt(),flag)
+                hold=json.loads((self.root/"yolop-lateral-hold.json").read_text())
+                self.assertEqual(hold["hold"],"vehicle_intervention")
+                self.assertIs(hold["always_lateral"],always)
+                setattr(cs,flag,False)
+            self.capture()
+            cs.yawRate = .16
+            self.sm["controlsState"].curvature = .02
+            self.assertFalse(self.attempt())
+            hold=json.loads((self.root/"yolop-lateral-hold.json").read_text())
+            self.assertEqual(hold["hold"],"vehicle_inconsistent")
+            self.sm["controlsState"].curvature = 0.
+            cs.yawRate=0.
+            self.assertFalse(self.pm)
+            self.assertFalse(self.hooks.receipt.exists())
+
+    def test_vehicle_observation_rechecked_just_before_publication(self):
+        self.always_lateral()
+        self.complete()
+        original = self.hooks._current
+        calls = []
+        def read(*args):
+            result = original(*args)
+            calls.append(1)
+            if len(calls) == 2:
+                self.sm["carState"].stockAeb=True
+            return result
+        self.hooks._current = read
+        self.assertFalse(self.attempt())
+        self.assertEqual(len(calls),2)
+        self.assertFalse(self.pm)
+        self.assertFalse(self.hooks.receipt.exists())

@@ -262,6 +262,46 @@ function render(s) {
     }
   }
   if (result?.always_lateral) stats.push('상시 조향 중 · 주행보조 꺼짐');
+  const c = live && s.comparison;
+  if (c?.kind === 'comparison') {
+    const unit = (x, suffix, n=1) => Number.isFinite(x) ? x.toFixed(n) + suffix : '—';
+    const a = c.longitudinal || {};
+    const lead = c.lead || {};
+    const state = {none:'감지 없음',on_path:'내 경로 일치',outside_or_opposing:'경로 밖 또는 반대 방향',
+      invalid:'정보 오류',unverified:'일치 미확인',unavailable:'동기화 대기'};
+    stats.push('비교 계산 · 실제 명령 아님 · 프레임 ' + c.model_frame_id + ' · ' + unit(c.speed_kph,'km/h'));
+    stats.push('핸들각(좌회전 +) · 실측 ' + unit(c.wheel_deg,'°') +
+      ' · 모델 환산 ' + unit(c.native_deg,'°') + ' · 비교 ' + unit(c.comparison_deg,'°'));
+    if (Number.isFinite(c.control_deg)) {
+      stats.push('콤마 제어 목표 환산 ' + unit(c.control_deg,'°') + ' · 핸들 각속도 ' +
+        unit(c.steering_rate_dps,'°/s') + ' · 조향 지연 ' + unit(c.lateral_delay_s*1000 || null,'ms',0));
+    }
+    const support = {supported:'유도선과 조향 추세 일치', unsupported:'조향 추세 불일치로 기본 모델 유지',
+      unavailable:'조향 추세 확인 대기'};
+    if (support[c.trend_support]) stats.push(support[c.trend_support]);
+    if (c.driver) stats.push('운전자 입력 감지 · 실측에 반영됨');
+    stats.push('곡률 · 실측 추정 ' + unit(c.sensed_k,'/m',4) + ' · 비교 ' + unit(c.comparison_k,'/m',4) +
+      ' · ' + (guides[c.guide] || '기본 모델'));
+    const front = lead.front || lead;
+    stats.push('앞차 · ' + (state[lead.state] || '확인 대기') +
+      (Number.isFinite(front.distance_m) ? ' · ' + unit(front.distance_m,'m') + ' · 상대속도 ' +
+      unit(front.relative_mps,'m/s') : ''));
+    if (front.basis === 'selection_only') stats.push('계획에 쓰인 앞차 측정값 확인 대기');
+    if (Number.isFinite(a.estimated_gap_1s_m)) {
+      stats.push('1초 후 예상 간격 ' + unit(a.estimated_gap_1s_m,'m',2) +
+        ' · 두 예측의 차이 ' + unit(a.gap_spread_1s_m,'m',2));
+    }
+    stats.push('가속도 · 실측 ' + unit(c.measured_accel_mps2,'m/s²',2) + ' · 계획 ' + unit(a.native_mps2,'m/s²',2) +
+      ' · ' + (Number.isFinite(a.comparison_mps2) ? '비교 ' + unit(a.comparison_mps2,'m/s²',2) : '계산 보류'));
+    if (c.long_active) {
+      stats.push('콤마 가속도 요청 ' + unit(c.control_accel_mps2,'m/s²',2) + ' · 차량 출력 신호 ' +
+        unit(c.output_accel_mps2,'m/s²',2));
+    } else stats.push('가감속 권한 꺼짐');
+    if (c.vehicle_hold || !c.sensor_times_ok) stats.push('차량 개입 또는 신호 불일치');
+  }
+  if (s?.comparison_counts?.errors || s?.comparison_counts?.dropped) {
+    stats.push('비교 누락 ' + s.comparison_counts.dropped + '건 · 계산 오류 ' + s.comparison_counts.errors + '건');
+  }
   const rec = s?.recording;
   if (rec) {
     const state = {ready:'저장 준비됨',starting:'준비 중',space:'여유 공간 부족',quota:'보관 한도 도달',unavailable:'저장 불가'};
@@ -316,6 +356,7 @@ function render(s) {
   text(ui.yolopStats, stats.join('\n'));
   text(ui.yolopData, s ? JSON.stringify({
     version:s.version, relay_version:s.relay_version, hold:s.hold, source:s.source, recording:s.recording,
+    comparison:live ? s.comparison : undefined, comparison_counts:s.comparison_counts,
     prefetched_frames:s.prefetched_frames, profile:s.profile, settings:s.settings, alignment:s.alignment,
     settings_pending:s.settings_pending, error:s.error, settings_error:s.settings_error
   }, null, 2) : '젯슨에서 상태를 받지 못했습니다.');

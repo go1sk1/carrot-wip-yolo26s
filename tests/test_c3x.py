@@ -135,10 +135,20 @@ class SourceTests(unittest.TestCase):
         sm["carState"].vEgo=15.
         self.assertFalse(approaching_turn(sm, now))
 
-    def test_no_radar_or_road_image_in_source(self):
+    def test_wide_image_only_and_no_raw_radar_input_to_the_turn_path(self):
         import inspect
         code = inspect.getsource(CommaSource.run)
-        self.assertNotIn("liveTracks", code)
+        # A read-only subscription is used for matching the K5's own lead.
+        # It must not start a radar-driven planning loop or steer toward a track.
+        self.assertIn('"liveTracks"', code)
+        self.assertNotIn("PubMaster", code)
+        self.assertNotIn("liveTracks", inspect.getsource(CommaSource.model_from_sm))
+        sm = signals()
+        src = CommaSource(NS(cfg=Config()), "test")
+        before = src.model_from_sm(sm, 1_010_000_000)
+        sm.put("liveTracks", points=[NS(trackId=9, dRel=5., yRel=2., vRel=-10.)])
+        sm.put("radarState", leadOne=NS(status=True, radar=True, dRel=5., yRel=-2.))
+        self.assertEqual(before, src.model_from_sm(sm, 1_010_000_000))
         self.assertNotIn("VISION_STREAM_ROAD", code)
         self.assertEqual(1,code.count("VISION_STREAM_WIDE_ROAD"))
 

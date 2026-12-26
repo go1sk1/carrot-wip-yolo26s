@@ -8,6 +8,7 @@ import time
 
 from .config import Config, N16_NAV, N16_PHASE_LIMIT_NS, WIRE_VERSION
 from .core import Pipeline
+from .fusion import ComparisonWorker
 from .protocol import MAX_BODY, atomic_json, decode, encode, signature, unpack_images, unpack_pair, verify
 
 
@@ -123,6 +124,7 @@ class Worker:
         self.ready = threading.Event()
         self.viewer.set_config = self.configure
         self.recorder = recorder
+        self.compare = ComparisonWorker(viewer, recorder) if recorder is not None else None
         if recorder is not None:
             self.client.trace_after_ns = 0
 
@@ -181,7 +183,9 @@ class Worker:
                         self.recorder.put("trace", relay_id, trace)
                     if samples:
                         self.client.trace_after_ns = samples[-1]["timestamp_ns"]
-                    self.viewer.update(recording=self.recorder.report())
+                        self.compare.put("samples", relay_id, samples, response.get("source_now_ns", 0))
+                    self.viewer.update(recording=self.recorder.report(), comparison_counts=self.compare.report(),
+                                       current_relay=relay_id)
                 settings = Config(**response["settings"])
                 self.active = settings
                 source = response.get("source") or {}
@@ -313,6 +317,8 @@ class Worker:
         self.perception.require_prepared = True
         self.thread = threading.Thread(target=self.receive_loop, daemon=True)
         self.return_thread = threading.Thread(target=self.feedback_loop, daemon=True)
+        if self.compare is not None:
+            self.compare.start()
         self.return_thread.start()
         self.thread.start()
         pipeline, previous_cfg, generation, report, reported = None, None, -1, {}, 0.
@@ -336,7 +342,9 @@ class Worker:
                 if not self.perception.prepared(pair):
                     self.gpu_skipped += 1
                     if self.recorder is not None and self.reset_generation == current_generation:
-                        self.recorder.put("frame", relay, pair, dict(hold="gpu_budget", sequence=sequence), None)
+                        skipped = dict(hold="gpu_budget", sequence=sequence)
+                        self.recorder.put("frame", relay, pair, skipped, None)
+                        self.compare.put("frame", relay, vars(pair.model), skipped, None)
                     self.viewer.update(hold="gpu_budget", gpu_skipped=self.gpu_skipped,
                                        control_requested=False, application=None)
                     continue
@@ -356,6 +364,7 @@ class Worker:
                     self.outgoing.put((result, generation, settings, relay) if self.split else result)
                     if self.recorder is not None:
                         self.recorder.put("frame", relay, pair, result, observations["wide"])
+                        self.compare.put("frame", relay, vars(pair.model), result, observations["wide"].get("guide"))
                     if time.monotonic() - reported > 1.:
                         report = pipeline.profiler.report()
                         reported = time.monotonic()
@@ -367,4 +376,6 @@ class Worker:
             self.stop.set()
             self.thread.join(timeout=1)
             self.return_thread.join(timeout=1)
+            if self.compare is not None:
+                self.compare.close()
             self.client.close()

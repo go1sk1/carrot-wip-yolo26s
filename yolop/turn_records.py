@@ -15,6 +15,7 @@ import time
 import zlib
 
 from . import __version__
+from .fusion import guide_points
 from .protocol import decode, encode, MAX_BODY
 
 ROOT = Path("/run/carrot-data/yolop-project/turn-records")
@@ -147,7 +148,7 @@ def frame_record(pair, result, view):
     data = dict(model=vars(pair.model), result=result, image_size=[w, h])
     if view is not None:
         mask = view["drive_mask"] | (view["lane_mask"] << 1)
-        data.update(mask=_image(mask, ".png"), roi=view.get("roi"))
+        data.update(mask=_image(mask, ".png"), roi=view.get("roi"), guide=guide_points(view))
     if pair.model.model_frame_id % 5 == 0 or result.get("path_correction"):
         # Exterior forward road strip only. Exclude the windshield edges,
         # dashboard and lower part of the original wide image.
@@ -194,6 +195,8 @@ class TurnRecorder:
     def _build(self, at, kind, relay, args):
         if kind == "frame":
             data = frame_record(*args)
+        elif kind == "comparison":
+            data = args[0]
         elif kind == "trace":
             trace = args[0]
             data = dict(samples=trace.get("samples", []), errors=trace.get("errors", 0))

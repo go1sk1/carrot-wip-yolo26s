@@ -47,6 +47,8 @@ class ViewerState:
             if fields.get("connected") is False:
                 self.data.pop("source", None)
                 self.data.pop("relay_version", None)
+                self.data.pop("current_relay", None)
+                self.data.pop("comparison", None)
             self.data.update(fields)
 
     def has_cameras(self):
@@ -59,11 +61,17 @@ class ViewerState:
         now = time.monotonic()
         age = now - data.pop("heartbeat", 0.)
         live = data.get("connected") and 0 <= age <= 1.
+        relay = data.pop("current_relay", None)
+        source = data.pop("comparison_relay", None)
+        compared = data.pop("comparison_at", -1.)
+        if not live or not relay or relay != source or not 0 <= now-compared <= .5:
+            data.pop("comparison", None)
         frame_age = now - data.pop("last_frame_at", -1.)
         applied_at = data.pop("wide_reflection_at", -1.)
         data["wide_reflection_active"] = bool(live and 0 <= now - applied_at < .5 and 0 <= frame_age < .5)
         priority = data.get("source", {}).get("priority") or {}
         if live and priority.get("ready") is False:
+            data.pop("comparison", None)
             data["hold"] = "waiting_model" if priority.get("reason") == "waiting_model" else "drive_priority"
         elif live and priority.get("phase_held") is True:
             data["hold"] = "gpu_budget"
