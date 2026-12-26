@@ -208,8 +208,9 @@ class Relay:
             if self.motion and sample["timestamp_ns"] <= self.motion[-1]["timestamp_ns"]:
                 return
             priority = self.priority
-            self.motion.append(dict(sample, priority=(priority.reason or ("gpu_budget" if priority.phase_held else None))
-                                    if priority is not None else None))
+            current = ((priority.reason or ("gpu_budget" if priority.phase_held else None))
+                       if priority is not None else None)
+            self.motion.append(dict(sample, priority=sample.get("priority", current)))
 
     def _trace(self, after, now):
         # Diagnostic only. A planner receipt can arrive after the model
@@ -245,7 +246,8 @@ class Relay:
                 fields = ("session", "model_id", "model_frame_id", "source_timestamp_ns", "candidate_sequence",
                           "timestamp_ns", "always_lateral", "mode", "stage")
                 if not applied:
-                    if app["hold"] not in ("response_mismatch", "response_unavailable", "native_bounds"):
+                    if app["hold"] not in ("response_mismatch", "response_unavailable", "native_bounds",
+                                           "vehicle_intervention", "vehicle_inconsistent"):
                         continue
                     fields += ("hold",)
                 report[token] = {k: app[k] for k in fields}
