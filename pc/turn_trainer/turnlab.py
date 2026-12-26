@@ -37,9 +37,9 @@ def latest(output):
             continue
         try:
             data=json.loads(f.read_text(encoding='utf-8'))
-            if data.get('version') in ('1.2.0','1.3.0',VERSION) and not (f.parent/'cnn_gru.npz').is_file():
+            if data.get('version') in ('1.2.0','1.3.0','1.3.1',VERSION) and not (f.parent/'cnn_gru.npz').is_file():
                 continue
-            if data.get('version') in ('1.0.0','1.1.0','1.2.0','1.3.0',VERSION):
+            if data.get('version') in ('1.0.0','1.1.0','1.2.0','1.3.0','1.3.1',VERSION):
                 return f.parent,data
         except (ValueError,OSError):
             pass
@@ -92,7 +92,7 @@ class Window:
         self.closing=False
         self.msg=queue.Queue()
         self.cancel=threading.Event()
-        root.title('K5 회전경로 학습기')
+        root.title('K5 회전경로 학습기  ·  측면 끼어들기')
         root.configure(bg=BG)
         root.protocol('WM_DELETE_WINDOW',self.close)
         icon=Path(__file__).with_name('turn.ico')
@@ -112,6 +112,9 @@ class Window:
         review_button=button(bar,'AI 분석',self.coaching)
         review_button.configure(pady=4,padx=13)
         review_button.pack(side='right')
+        self.cut_button=button(bar,'측면 끼어들기',self.cutin,True)
+        self.cut_button.configure(pady=4,padx=13)
+        self.cut_button.pack(side='right',padx=(0,12))
         self.body=tk.Frame(root,bg=BG,padx=24,pady=14)
         self.body.pack(fill='both',expand=True)
         label(self.body,'회전 경로 학습   ·   MLP와 CNN+GRU',18,INK,True).pack(fill='x')
@@ -193,6 +196,10 @@ class Window:
                 auto.launch(home)
         except (KeyError,ValueError,OSError):
             self.auto_button.configure(text='자동 수집 설정 확인')
+
+    def cutin(self):
+        import cutin_ui
+        cutin_ui.Panel(self)
 
     def coaching(self):
         pop=tk.Toplevel(self.root,bg=BG,padx=22,pady=16)
@@ -301,7 +308,7 @@ class Window:
             return
         store=Path(cfg['store'])
         pop=tk.Toplevel(self.root,bg=BG,padx=22,pady=19)
-        pop.title('콤마 자동 수집 · 수동 주행 학습')
+        pop.title('콤마 자동 수집 · 주행 학습')
         pop.transient(self.root)
         pop.grab_set()
         enabled=tk.BooleanVar(value=cfg.get('enabled') is True)
@@ -322,7 +329,7 @@ class Window:
         label(top,'콤마 자동 수집',16,INK,True).pack(side='left')
         tk.Checkbutton(top,text='자동 수집 켜기',variable=enabled,command=toggle,bg=BG,fg=ACCENT,
                        activebackground=BG,font=('Malgun Gothic',11,'bold'),cursor='hand2').pack(side='right')
-        label(pop,'주행 전에 상시조향을 끄세요. 주행 종료 후 콤마의 전원과 연결을 유지하세요.',10,MUTED).pack(fill='x',pady=(6,14))
+        label(pop,'회전 학습은 상시조향을 끈 주행만 사용합니다. 끼어들기는 별도 메뉴에서 설정합니다.',10,MUTED).pack(fill='x',pady=(6,14))
         def panel(title):
             box=tk.Frame(pop,bg=WHITE,padx=16,pady=12)
             box.pack(fill='x',pady=(0,10))
@@ -473,7 +480,7 @@ class Window:
         self.cancel.clear()
         self.started=time.monotonic()
         self.state.configure(text='시작하는 중',fg=INK)
-        for widget in (self.start,self.reset,self.pick,self.choose,*self.options):
+        for widget in (self.start,self.reset,self.pick,self.choose,self.cut_button,*self.options):
             widget.configure(state='disabled')
         self.stop['state']='normal'
         self.progress['value']=0
@@ -504,7 +511,7 @@ class Window:
             if self.closing:
                 self.root.destroy()
                 return
-            for b in (self.start,self.reset,self.pick,*self.options):
+            for b in (self.start,self.reset,self.pick,self.cut_button,*self.options):
                 b['state']='normal'
             self.stop['state']='disabled'
             if event=='done':
@@ -541,11 +548,16 @@ def review_roots(home):
     except (KeyError,OSError,ValueError):
         pass
     yield 'PC 폴더 학습',home/'학습결과'
+    import cutin
+    yield cutin.TITLE,cutin.output(home)
 
 
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--train',action='store_true')
+    p.add_argument('--cutin',action='store_true')
+    p.add_argument('--cutin-ui',action='store_true')
+    p.add_argument('--offline',action='store_true')
     p.add_argument('--watch',action='store_true')
     p.add_argument('--sync-now',action='store_true')
     p.add_argument('--review-pending',action='store_true')
@@ -555,6 +567,8 @@ def main():
     p.add_argument('--slow',action='store_true')
     p.add_argument('--log',type=Path)
     args=p.parse_args()
+    if args.offline and (not (args.train or args.cutin) or args.watch or args.sync_now or args.review_pending):
+        p.error('--offline은 --train 또는 --cutin 단독 실행에서 사용하세요.')
     if args.review_pending:
         for _,root in review_roots(args.home):
             folder,_=coach.latest(root)
@@ -564,7 +578,7 @@ def main():
     if args.watch or args.sync_now:
         args.home.mkdir(parents=True,exist_ok=True)
         return auto.watch(args.home,once=args.sync_now)
-    if args.train:
+    if args.train or args.cutin:
         def status(progress,text):
             line=f"{datetime.now().isoformat(timespec='seconds')}   {progress}%  {text}"
             if args.log:
@@ -573,8 +587,12 @@ def main():
             if sys.stdout:
                 print(line,flush=True)
         try:
-            folder,_=run(args.input or archive.DEFAULTS,args.home/'학습결과',
-                         manual=args.manual,slow=args.slow,log=status,coach_home=args.home)
+            if args.cutin:
+                import cutin
+                folder,_=cutin.run(args.home,args.input,log=status,offline=args.offline)
+            else:
+                folder,_=run(args.input or archive.DEFAULTS,args.home/'학습결과',
+                             manual=args.manual,slow=args.slow,log=status,coach_home=None if args.offline else args.home)
             status(100,str(folder))
         except Exception:
             status(-1,traceback.format_exc())
@@ -583,7 +601,9 @@ def main():
         if os.name=='nt':
             ctypes.windll.user32.SetProcessDPIAware()
         root=tk.Tk()
-        Window(root,args.home)
+        app=Window(root,args.home)
+        if args.cutin_ui:
+            root.after(160,app.cutin)
         root.mainloop()
     return 0
 

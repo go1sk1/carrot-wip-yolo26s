@@ -76,14 +76,14 @@ class ApiFailure(RuntimeError):
         super().__init__(f'{msg} (HTTP {status})')
 
 
-def ask(stats,check):
+def ask(stats,check,*,prompt=PROMPT):
     key=local_key.read()
     if not key:
         raise NoKey()
     body={'model':MODEL,'store':False,'tools':[],'reasoning':{'effort':'low'},
-          'max_output_tokens':1600,'instructions':PROMPT,
+          'max_output_tokens':1600,'instructions':prompt,
           'input':json.dumps(stats,allow_nan=False,separators=(',',':')),
-          'text':{'format':{'type':'json_schema','name':'turn_settings',
+          'text':{'format':{'type':'json_schema','name':'turn_settings' if prompt==PROMPT else 'cutin_settings',
                             'schema':SCHEMA,'strict':True}}}
     check()
     # A fixed HTTPS endpoint, no redirects, no shell, no ambient login or API environment.

@@ -16,10 +16,10 @@ docs={'사용방법.txt':(root/'guide.txt').read_bytes()}
 for path in [Path(sys.base_prefix)/'LICENSE.txt',Path(sys.base_prefix)/'tcl'/'tk8.6'/'license.terms']:
     if path.is_file():
         docs['licenses/python/'+path.name]=path.read_bytes()
-for key in ('numpy','av','pillow','pycapnp','pyinstaller','markupsafe','jinja2'):
+for key in ('numpy','av','pillow','pycapnp','pyinstaller','markupsafe','jinja2','onnxruntime','msvc-runtime','protobuf','flatbuffers'):
     pkg=distribution(key)
     for file in pkg.files:
-        if 'licenses' in file.parts and 'numpy'!=key:
+        if ('licenses' in file.parts and 'numpy'!=key) or (key=='onnxruntime' and file.name in ('LICENSE','ThirdPartyNotices.txt')):
             docs['licenses/'+key+'/'+file.name]=pkg.locate_file(file).read_bytes()
 docs['licenses/SOURCES.txt']=b"""K5 Turn Lab PC
 https://github.com/go1sk1/carrot-wip-yolo26s/tree/yolop-project/pc/turn_trainer
@@ -33,6 +33,9 @@ Cap'n Proto https://github.com/capnproto/capnproto
 Openpilot wire field definitions https://github.com/commaai/openpilot
 Car data fields https://github.com/commaai/opendbc
 PyInstaller https://pyinstaller.org/
+ONNX Runtime https://onnxruntime.ai/
+MSVC runtime https://pypi.org/project/msvc-runtime/
+Ultralytics YOLO26s is supplied separately by the user. https://github.com/ultralytics/ultralytics
 """
 hashes=[]
 with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as z:
@@ -40,7 +43,7 @@ with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=6
         z.writestr('K5-TurnLab/'+name,data)
         hashes.append(hashlib.sha256(data).hexdigest()+'  '+name)
     for p in files:
-        if p.is_symlink() or (p.suffix.lower() in ('.npz','.hevc','.zst','.ytr','.key','.log','.csv','.zip') and
+        if p.is_symlink() or (p.suffix.lower() in ('.onnx','.npz','.hevc','.zst','.ytr','.key','.log','.csv','.zip') and
                              p.relative_to(dist).as_posix() != '_internal/base_library.zip'):
             raise ValueError(p)
         write(p.relative_to(dist).as_posix(),p.read_bytes())

@@ -236,7 +236,7 @@ def validate(name,files):
                     and 0<v[0]<=LIMITS[k] and v[1]>0 for k,v in files.items()))
 
 
-def check_log(buf,check):
+def check_log(buf,check,*,require_k5=False):
     options=set()
     models=set()
     off=0
@@ -254,6 +254,8 @@ def check_log(buf,check):
                 off+=1
     if models and models!={archive.FINGERPRINT}:
         return 'vehicle'
+    if require_k5 and models!={archive.FINGERPRINT}:
+        return 'unknown'
     if options!={b'0'}:
         return 'on' if b'1' in options else 'unknown'
     if not off:
@@ -266,7 +268,7 @@ def file_hash(p):
         return hashlib.file_digest(f,'sha256').hexdigest()
 
 
-def inspect_segment(ch,name,files,root,check,progress):
+def inspect_segment(ch,name,files,root,check,progress,assisted=False):
     # Inspect the small qlog in memory. Refuse to assume that a missing flag means off.
     key='qlog.zst' if 'qlog.zst' in files else 'rlog.zst'
     summary=BytesIO()
@@ -276,11 +278,12 @@ def inspect_segment(ch,name,files,root,check,progress):
         full=BytesIO()
         ch.copy(name,'rlog.zst',full,check)
         condition=check_log(full.getvalue(),check)
-    if condition!='off':
+    allowed=('off','on','active') if assisted else ('off',)
+    if condition not in allowed:
         return dict(meta=files,kind=condition)
     dest=root/'realdata'/name
     hashes={}
-    progress(f"{name[-8:]}  ·  수동 주행 기록 확인")
+    progress(f"{name[-8:]}  ·  주행 기록 확인")
     if dest.exists() or dest.is_symlink():
         raise ValueError('원본과 이름이 같은 다른 폴더가 있습니다. 덮어쓰지 않았습니다.')
     if shutil.disk_usage(root).free < RESERVE + sum(v[0] for v in files.values()):
@@ -302,17 +305,19 @@ def inspect_segment(ch,name,files,root,check,progress):
             if f.stat().st_size!=files[k][0] or file_hash(f)!=hashes[k]:
                 raise IOError('PC 파일 대조 실패')
             if k=='rlog.zst':
-                reason=check_log(f.read_bytes(),check)
-                if reason!='off':
+                reason=check_log(f.read_bytes(),check,require_k5=assisted)
+                if reason not in allowed or (condition!='off' and reason=='off'):
+                    if reason=='off':
+                        reason='unknown'
                     return dict(meta=files,kind=reason)
-        record=dict(meta=files,kind='off',sha256=hashes)
+        record=dict(meta=files,kind=reason,sha256=hashes)
         write_json(temp/'verified.json',record)
         check()
         temp.rename(dest)
     return record
 
 
-def sync(ch,root,check,progress):
+def sync(ch,root,check,progress,assisted=False):
     if not ch.parked:
         raise ValueError('주행이 끝나면 자동으로 다시 확인합니다')
     raw=root/'realdata'
@@ -333,8 +338,11 @@ def sync(ch,root,check,progress):
             raise ValueError('개별 녹화 폴더가 링크입니다')
         if dest.is_dir():
             receipt=read_json(dest/'verified.json')
-            if (receipt.get('meta')==files and receipt.get('kind')=='off'
-                and all((dest/k).is_file() and (dest/k).stat().st_size==v[0] for k,v in files.items())):
+            if (receipt.get('meta')==files and receipt.get('kind') in ('off','on','active')
+                and not (dest/'verified.json').is_symlink()
+                and set(receipt.get('sha256',{}))==set(files)
+                and all((dest/k).is_file() and not (dest/k).is_symlink() and
+                        (dest/k).stat().st_size==v[0] for k,v in files.items())):
                 if item!=receipt:
                     idx[name]=receipt
                     write_json(root/INDEX,idx)
@@ -342,11 +350,12 @@ def sync(ch,root,check,progress):
             failed+=1
             first=first or '이미 있는 다른 파일은 덮어쓰지 않았습니다'
             continue
-        if item.get('meta')==files and item.get('kind') in ('on','vehicle','active','unknown'):
+        skip=('vehicle','unknown') if assisted else ('on','vehicle','active','unknown')
+        if item.get('meta')==files and item.get('kind') in skip:
             continue
         progress(f"녹화 확인   {n} / {len(ch.files)}   ·   새 구간 {new}개")
         try:
-            record=inspect_segment(ch,name,files,root,check,progress)
+            record=inspect_segment(ch,name,files,root,check,progress,assisted)
         except (OSError,archive.Stop):
             raise
         except Exception as exc:
@@ -355,7 +364,7 @@ def sync(ch,root,check,progress):
             continue
         idx[name]=record
         write_json(root/INDEX,idx)
-        if record['kind']=='off':
+        if 'sha256' in record:
             new+=1
         else:
             skipped+=1
@@ -394,7 +403,8 @@ def train(root,exclude,check,progress,coach_home=None):
     items=approved(root)
     if not items:
         return '상시조향을 끄고 녹화한 주행을 기다립니다.'
-    inputs=[pipeline.VERSION,sorted(exclude),[(p.name,files) for p,files in items]]
+    # Turn training parameters and data are unchanged in the cut-in release.
+    inputs=['1.3.1',sorted(exclude),[(p.name,files) for p,files in items]]
     token=hashlib.sha256(json.dumps(inputs,sort_keys=True).encode()).hexdigest()
     last=read_json(root/TRAIN)
     if token==last.get('token'):
@@ -451,8 +461,12 @@ class Monitor:
             self.next_check=time.monotonic()+1
 
     def cycle(self,cfg):
+        import cutin_source as src
+        import cutin
         self.cfg=cfg
         root=Path(cfg['store'])
+        cut_cfg=src.settings(self.home)
+        enabled=cut_cfg.get('automatic') is True
         root.mkdir(exist_ok=True,parents=True)
         self.say('콤마 연결 확인 중',True)
         ch=None
@@ -465,7 +479,7 @@ class Monitor:
                 message=ch.name+'   ·   주행 종료 대기 중'
             else:
                 self.prefer=ch.route
-                result=sync(ch,root,self.check,self.say)
+                result=sync(ch,root,self.check,self.say,assisted=enabled and cut_cfg.get('assisted') is True)
                 totals={}
                 for rec in read_json(root/INDEX).values():
                     k=rec['kind']
@@ -488,10 +502,14 @@ class Monitor:
         self.check()
         if self.state.get('count') and self.state.get('received'):
             self.state['last_copy']=f"{self.state['received']}   ·   {self.state['count']}개"
-        self.state['training']=train(root,read_json(self.home/'설정.json').get('exclude',[]),
-                                     self.check,self.say,self.home)
         import coach
-        coach.resume(self.home,[root/'학습결과',self.home/'학습결과'],self.check,self.say)
+        try:
+            self.state['training']=train(root,read_json(self.home/'설정.json').get('exclude',[]),
+                                         self.check,self.say,self.home)
+        finally:
+            if enabled:
+                cutin.automatic(self.home,root,self.check,self.say)
+        coach.resume(self.home,[root/'학습결과',self.home/'학습결과',cutin.output(self.home)],self.check,self.say)
         self.say(message,True)
         return message
 

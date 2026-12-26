@@ -98,6 +98,10 @@ def process(home,folder,check=lambda:None,progress=lambda msg:None,force=False):
                 raise analysis_api.NoKey()
             say('AI 분석용 자료 확인 중')
             info=auto.read_json(folder/'summary.json')
+            if info.get('task')=='cutin':
+                import cutin
+                say(cutin.review(folder,info,poll,say)+' · 차량 전송 없음','done')
+                return
             for k,file in (('MLP','turn_model.npz'),('CNN+GRU','cnn_gru.npz')):
                 if (folder/file).is_symlink() or exp.digest(folder/file)!=info['models'][k]['sha256']:
                     raise ValueError('기준 모델 파일 확인 필요')

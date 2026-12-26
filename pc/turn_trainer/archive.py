@@ -8,10 +8,20 @@ from pathlib import Path
 import re
 import math
 import os
+import sys
 from io import BytesIO
 
 import av
 import numpy as np
+
+# Load ORT before the Cap'n Proto extension. On Windows the reverse order can
+# abort the interpreter during DLL initialisation. Turn-only use needs no ONNX.
+if sys.platform=='win32' and not getattr(sys,'frozen',False):
+    _dll_dir=os.add_dll_directory(sys.prefix)
+try:
+    import onnxruntime as ort
+except (ImportError,OSError):
+    ort=None
 
 # On Windows the native schema loader cannot resolve paths across drive roots.
 # Load once from the packaged schema directory before starting worker threads.
@@ -179,11 +189,13 @@ def scan(segs, notes, check, progress):
     return [turn for r in read for turn in detect(r, read[r], bounds[r])]
 
 
-def detail(seg, check):
+def detail(seg, check, observe=None):
     states, control, out, frames = [], [], [], []
     model, road = {}, {}
     for name, ev in events(seg.log, check):
         t = ev.logMonoTime*1e-9
+        if observe and name in ('liveTracks','liveCalibration','modelV2'):
+            observe(name,ev,t)
         if name == "carParams":
             fp = ev.carParams.fingerprint
             if fp and fp != FINGERPRINT:
@@ -221,7 +233,7 @@ def detail(seg, check):
     return states, control, out, frames, model, road
 
 
-def decode(seg, frames, selected, check):
+def decode(seg, frames, selected, check, size=(320,200)):
     if not selected:
         return
     # Raw HEVC and index must match in packet size (except VPS/SPS/PPS).
@@ -258,7 +270,7 @@ def decode(seg, frames, selected, check):
                 if frame.pict_type == av.video.frame.PictureType.B or frame.is_corrupt:
                     raise ValueError("순서가 다른 영상 또는 손상 프레임")
                 if index in selected:
-                    yield index, frame.reformat(width=320, height=200, format="rgb24").to_ndarray()
+                    yield index, frame.reformat(width=size[0], height=size[1], format="rgb24").to_ndarray()
                 index += 1
                 if index > end:
                     return

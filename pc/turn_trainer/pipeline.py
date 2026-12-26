@@ -18,7 +18,7 @@ import archive
 import cnn_gru as seq
 import trajectory as ai
 
-VERSION = '1.3.1'
+VERSION = '1.4.0'
 # Feature extraction is unchanged. Existing 1.2.0 caches remain usable.
 FEATURE_VERSION = '1.2.0'
 ASSIST, OFF, MISSING = '보조 포함', '조향 보조 꺼짐', '신호 불충분'

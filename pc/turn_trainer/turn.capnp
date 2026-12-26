@@ -23,7 +23,7 @@ struct Event {
     slot16 @16 :AnyPointer;
     slot17 @17 :AnyPointer;
     slot18 @18 :AnyPointer;
-    slot19 @19 :AnyPointer;
+    liveCalibration @19 :Calibration;
     slot20 @20 :AnyPointer;
     slot21 @21 :AnyPointer;
     carState @22 :CarState;
@@ -134,7 +134,7 @@ struct Event {
     slot128 @128 :AnyPointer;
     slot129 @129 :AnyPointer;
     slot130 @130 :AnyPointer;
-    slot131 @131 :AnyPointer;
+    liveTracks @131 :Radar;
     slot132 @132 :AnyPointer;
     slot133 @133 :AnyPointer;
     slot134 @134 :AnyPointer;
@@ -304,8 +304,8 @@ struct Model {
   a @5 :AnyPointer;
   b @6 :AnyPointer;
   c @7 :AnyPointer;
-  d @8 :AnyPointer;
-  e @9 :AnyPointer;
+  laneLines @8 :List(Path);
+  laneLineProbs @9 :List(Float32);
   f @10 :AnyPointer;
   g @11 :AnyPointer;
   h @12 :AnyPointer;
@@ -317,4 +317,46 @@ struct Model {
   l @18 :AnyPointer;
   m @19 :AnyPointer;
   frameIdExtra @20 :UInt32;
+}
+
+struct Calibration {
+  unused @0 :AnyPointer;
+  old @1 :Int8;
+  cycle @2 :Int32;
+  percent @3 :Int8;
+  extrinsic @4 :AnyPointer;
+  a @5 :AnyPointer;
+  b @6 :AnyPointer;
+  rpy @7 :List(Float32);
+  spread @8 :AnyPointer;
+  blocks @9 :Int32;
+  wide @10 :List(Float32);
+  status @11 :UInt16;
+  height @12 :List(Float32);
+}
+struct Radar {
+  unused @0 :AnyPointer;
+  points @1 :List(Point);
+  times @2 :AnyPointer;
+  errors @3 :Errors;
+  flipped @4 :Bool;
+  struct Errors {
+    can @0 :Bool;
+    fault @1 :Bool;
+    wrong @2 :Bool;
+    unavailable @3 :Bool;
+  }
+  struct Point {
+    id @0 :UInt64;
+    d @1 :Float32;
+    y @2 :Float32;
+    v @3 :Float32;
+    a @4 :Float32;
+    vy @5 :Float32;
+    measured @6 :Bool;
+    speed @7 :Float32;
+    accel @8 :Float32;
+    jerk @9 :Float32;
+    source @10 :UInt16;
+  }
 }
