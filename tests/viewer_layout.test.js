@@ -8,6 +8,7 @@ const {chromium} = require('playwright');
 
 const source = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 const viewer = source('yolop/web/index.html');
+const script = source('yolop/web/viewer.js');
 const controls = source('integration/legacy/project_controls.js');
 const shell = `<!doctype html><meta charset="utf-8">
 <style>body{margin:0}#viewerShell{display:flex;flex-direction:column;height:100vh}
@@ -42,7 +43,7 @@ async function setup(t, firstError = false) {
   }));
   const mock = {
     version:1, loads:0, writes:[], project:'yolop', fail:firstError,
-    camera:0, pictures, cameraRequests:0,
+    camera:0, pictures, cameraRequests:0, frame:566,
     status:{connected:false, hold:'comma_disconnected', settings:JSON.parse(source('config/default.json'))}
   };
   await page.route('**/*', async route => {
@@ -51,6 +52,7 @@ async function setup(t, firstError = false) {
     if (url.pathname === '/api/projects') {
       return route.fulfill({json:{project:mock.project,installed:'test',job:{updated:mock.version,state:'complete'}}});
     }
+    if (url.pathname === '/yolop/viewer.js') return route.fulfill({contentType:'text/javascript',body:script});
     if (url.pathname === '/yolop/') {
       mock.loads++;
       if (mock.fail) {
@@ -72,9 +74,13 @@ async function setup(t, firstError = false) {
       mock.status.desired_settings = {...mock.status.settings,...req.postDataJSON()};
       return route.fulfill({json:{pending:true,settings:mock.status.desired_settings}});
     }
-    if (url.pathname === '/yolop/api/wide') {
+    if (/^\/yolop\/api\/wide(\/\d+)?$/.test(url.pathname)) {
       mock.cameraRequests++;
       if (mock.cameraStall) return;
+      if (mock.hangOnce) { mock.hangOnce=false; return; }
+      const wait_ms = url.pathname.endsWith('wide') ? 0 : 45;
+      if (wait_ms) await new Promise(r=>setTimeout(r,wait_ms));
+      if (mock.drop) { mock.drop--; return route.fulfill({json:{}}); }
       if (mock.offline || mock.camera === null) return route.fulfill({json:{}});
       const s = mock.status;
       const overlay = s.connected && s.result && s.settings.turn_enabled && !s.settings_pending &&
@@ -82,6 +88,8 @@ async function setup(t, firstError = false) {
       const json = overlay
         ? {source:'turn',jpeg:pictures[1],confidence:s.result.guide?.confidence,valid_ms:190}
         : {source:'camera',jpeg:pictures[mock.camera],confidence:null,valid_ms:450};
+      if (!mock.freeze) mock.frame++;
+      Object.assign(json,{capture_ms:mock.frame*50,frame_id:mock.frame,wait_ms,paths:mock.paths});
       if (mock.cameraDelay) await new Promise(r=>setTimeout(r,mock.cameraDelay));
       return route.fulfill({json});
     }
@@ -141,13 +149,15 @@ test('the camera keeps updating independently of turn status and expires on miss
   await frame.getByText('회전 분석 꺼짐').waitFor();
   mock.stall = true;
   mock.camera = 2;
-  await frame.locator('#wide[src="data:image/jpeg;base64,'+mock.pictures[2]+'"]').waitFor();
+  await page.waitForFunction(() => document.querySelector('#yolopLive').contentDocument.querySelector('#wide')
+    .getContext('2d').getImageData(0,0,1,1).data[0] > 135);
   assert.ok((await sample())[0] > 135);
   assert.equal(await frame.locator('#steeringBadge').isVisible(),false);
   assert.equal(await frame.locator('#wideConfidence').innerText(),'');
   mock.cameraStall = true;
   await image.waitFor({state:'hidden',timeout:1000});
-  assert.equal(await image.getAttribute('src'),null);
+  assert.equal(await image.getAttribute('data-frame'),null);
+  assert.equal(await frame.locator('#wideFps').innerText(),'0.0 FPS');
   assert.equal(await frame.getByText('광각 영상 대기 중').isVisible(),true);
   mock.cameraStall = false;
   mock.cameraDelay = 510;
@@ -170,7 +180,8 @@ test('one wide camera fits, application needs feedback and stale results clear o
   for (const [width,height] of [[844,390],[1280,720],[390,844],[320,640]]) {
     await page.setViewportSize({width,height});
     const [a] = await video.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().toJSON()));
-    assert(a.height>160 && a.width>300);
+    assert.ok(a.width>140 && Math.abs(a.width/a.height-1.6)<.01);
+    assert.ok(a.left >= width/2 && a.right <= width+1);
     assert.equal(await video.count(),1);
     assert(await frame.locator('#assistance').evaluate(n=>n.getBoundingClientRect().bottom<=innerHeight+1));
   }
@@ -253,7 +264,120 @@ test('one wide camera fits, application needs feedback and stale results clear o
   mock.offline = true;
   await page.getByText('젯슨 연결 대기',{exact:true}).waitFor();
   await frame.locator('#wide').waitFor({state:'hidden'});
-  assert.equal(await frame.locator('img:visible').count(),0);
+  assert.equal(await frame.locator('canvas:visible').count(),0);
+});
+
+test('the fixed half-width panels never move as the Korean readouts change', async t => {
+  const {page,mock,frame} = await setup(t);
+  const geometry = () => frame.locator('main').evaluate(el => {
+    const box = id => {
+      const node = el.querySelector(id), b = node.getBoundingClientRect();
+      return [b.x,b.y,b.width,b.height];
+    };
+    const ids = ['#recognitionPanel','#recognition','#assistance','#state','#application','.cameras','.video'];
+    const clipped = [...el.querySelectorAll('.readout:not([hidden])')].filter(n =>
+      n.scrollHeight > n.clientHeight + 1 || n.scrollWidth > n.clientWidth + 1).map(n => n.id);
+    return {boxes:ids.map(box),clipped,sizes:['h1','h2','#state','#application'].map(id =>
+      parseFloat(getComputedStyle(el.querySelector(id)).fontSize))};
+  });
+  for (const [width,height] of [[915,331],[1024,366],[1280,436],[844,390],[1920,720],[390,844],[320,640]]) {
+    await page.setViewportSize({width,height});
+    Object.assign(mock.status,{connected:true,hold:'waiting_turn',result:null});
+    await frame.getByText('회전 진입 대기').waitFor();
+    await frame.getByText('콤마 경로 유지').waitFor();
+    const a = await geometry();
+    const [upper,, lower,,, right,video] = a.boxes;
+    // An odd subpixel remaining after the grid gap is rounded to one track.
+    assert.ok(Math.abs(upper[2]-right[2])<=1/64);
+    assert.ok(Math.abs(upper[3]-lower[3])<=1/64);
+    assert.equal(lower[2],upper[2]);
+    assert.ok(Math.abs(video[2] - Math.min(right[2],right[3]*1.6)) < 1, 'no black bars');
+    assert.deepEqual(a.clipped,[]);
+    if (width >= 844) assert.ok(a.sizes[0]>=16 && a.sizes[2]>=24 && a.sizes[3]>=20);
+    Object.assign(mock.status,{hold:'calibration_or_vehicle_invalid',control_requested:true,
+      result:{context:[false,true,false],turn:'left',model_frame_id:12345678,processing_ms:132.45,
+        guide:{mode:'virtual',confidence:.91,width:3.54,bands:12}}});
+    await frame.getByText('카메라 보정·차량 신호 확인 필요').waitFor();
+    const b = await geometry();
+    assert.deepEqual(b.boxes,a.boxes);
+    assert.deepEqual(b.clipped,[],width+'px');
+    mock.status.hold = null;
+    await frame.getByText('보정값 비교 중 · 조향 미적용').waitFor();
+    const c = await geometry();
+    assert.deepEqual(c.boxes,a.boxes);
+    assert.deepEqual(c.clipped,[]);
+    mock.status.hold = 'gpu_budget';
+    await frame.getByText('주행모델 우선 · 이번 영상 건너뜀').waitFor();
+    const d = await geometry();
+    assert.deepEqual(d.boxes,a.boxes);
+    assert.deepEqual(d.clipped,[]);
+  }
+});
+
+test('FPS counts only newly painted exposures and a brief missing response does not flash', async t => {
+  const {page,mock,frame} = await setup(t);
+  const canvas = frame.locator('#wide');
+  const total = () => frame.locator('#wideCount').evaluate(el=>parseInt(el.textContent.replaceAll(',','')));
+  await canvas.waitFor();
+  await page.waitForFunction(()=>parseFloat(document.querySelector('#yolopLive').contentDocument.querySelector('#wideFps').textContent)>10);
+  await page.waitForTimeout(1000);
+  const count = await total();
+  assert.ok(count > 10 && count <= mock.frame - 566);
+  assert.match(await page.locator('#yolopVideo').textContent(),/광각 표시 .* FPS · 누적 .*프레임 · 최대 간격/);
+  await canvas.evaluate(el => {
+    el.dataset.blanks = '0';
+    new MutationObserver(()=>{if(el.hidden) el.dataset.blanks = '1';}).observe(el,{attributeFilter:['hidden']});
+  });
+  mock.drop=2;
+  await page.waitForTimeout(315);
+  assert.ok(await total() > count);
+  assert.equal(await canvas.getAttribute('data-blanks'),'0');
+  const beforeHang = await total();
+  mock.hangOnce=true;
+  await page.waitForTimeout(445);
+  assert.equal(mock.hangOnce,false);
+  assert.ok(await total() > beforeHang);
+  assert.equal(await canvas.getAttribute('data-blanks'),'0');
+  mock.freeze=true;
+  await page.waitForTimeout(125);
+  const stopped = await total();
+  await canvas.waitFor({state:'hidden',timeout:850});
+  assert.equal(await frame.locator('#wideFps').innerText(),'0.0 FPS');
+  await page.waitForTimeout(150);
+  assert.equal(await total(),stopped);
+  assert.equal(await canvas.isVisible(),false);
+  mock.frame=1;
+  mock.freeze=false;
+  await canvas.waitFor();
+  assert.ok(await total()>stopped);
+});
+
+test('only paths supplied with the displayed turn frame appear and clear together with it', async t => {
+  const {page,mock,frame}=await setup(t);
+  const canvas=frame.locator('#wide');
+  mock.paths={comma:[[[120,209],[192,65]]],yolop:[[[121,209],[193,65]]]};
+  Object.assign(mock.status,{connected:true,hold:null,control_requested:true,
+    result:{turn:'left',model_frame_id:120,guide:{mode:'both',confidence:.9,width:3.46,bands:12}}});
+  await frame.locator('#yolopKey').waitFor();
+  const colors = () => canvas.evaluate(c => {
+    const data=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+    let blue=0,orange=0;
+    for(let i=0;i<data.length;i+=4) {
+      if(data[i+2]>240 && data[i+1]>190 && data[i]<100) blue++;
+      if(data[i]>245 && data[i+1]>135 && data[i+2]<80) orange++;
+    }
+    return [blue>20,orange>20];
+  });
+  assert.deepEqual(await colors(),[true,true]);
+  assert.equal(await frame.locator('#steeringBadge').isVisible(),false);
+  delete mock.paths.yolop;
+  await frame.locator('#yolopKey').waitFor({state:'hidden'});
+  assert.deepEqual(await colors(),[true,false]);
+  mock.status.hold='waiting_turn';
+  await frame.locator('#wide[data-source=camera]').waitFor();
+  assert.equal(await frame.locator('#commaKey').isVisible(),false);
+  assert.deepEqual(await colors(),[false,false]);
+  assert.equal(mock.writes.length,0);
 });
 
 test('turn badge requires a current plan, respects holds and expires even when the network hangs', async t => {
@@ -274,8 +398,8 @@ test('turn badge requires a current plan, respects holds and expires even when t
       const b = el.getBoundingClientRect(), camera = el.parentElement.getBoundingClientRect();
       const labels = ['wideTitle','wideConfidence'].map(id => document.getElementById(id).getBoundingClientRect());
       return Math.abs(b.width-1.8*el.offsetWidth)<1 && Math.abs(b.height-1.8*el.offsetHeight)<1 &&
-        b.left>=camera.left && b.bottom<=camera.bottom && Math.abs(camera.right-b.right-9)<1 &&
-        Math.abs(b.top-camera.top-9)<1 && labels.every(l => l.width>0 && (l.right<b.left || l.top>b.bottom));
+        b.left>=camera.left && b.bottom<=camera.bottom && Math.abs(camera.right-b.right-camera.width*.018)<1 &&
+        Math.abs(b.top-camera.top-camera.height*.028)<1 && labels.every(l => l.width>0 && (l.right<b.left || l.top>b.bottom));
     }), `badge placement at ${width}x${height}`);
   }
   s.result.turn = 'right';

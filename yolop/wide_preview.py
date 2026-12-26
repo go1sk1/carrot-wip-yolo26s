@@ -19,13 +19,34 @@ PREVIEW_LIFETIME = .5
 MAX_JPEG = 20 * 1024
 
 
+def preview_jpeg(image):
+    """Fit the display copy in the same budget as the receiver JPEG.
+
+    The deployed proxy may return only the first 32 KiB of a response.
+    Reserve room for base64 expansion, path points, metadata and HTTP headers.
+    Do not resize, recompress or overwrite the image used by the model.
+    """
+    quality = 80
+    for _ in range(4):
+        ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
+        if not ok:
+            return None
+        if len(encoded) <= MAX_JPEG:
+            return encoded.tobytes()
+        quality = max(3, int(quality * min(.8, MAX_JPEG / len(encoded))))
+    return None
+
+
 @dataclass(frozen=True)
 class Picture:
     jpeg: bytes
     expires: float
     source: str
+    capture_ms: int
+    frame_id: int
     confidence: float | None = None
     corrected: bool = False
+    paths: dict | None = None
 
     def response(self):
         # The installed same-origin proxy forwards the body, not custom headers.
@@ -34,7 +55,59 @@ class Picture:
         if remaining <= 0:
             return {}
         return dict(jpeg=base64.b64encode(self.jpeg).decode("ascii"), source=self.source,
-                    valid_ms=remaining, confidence=self.confidence)
+                    capture_ms=self.capture_ms, frame_id=self.frame_id,
+                    valid_ms=remaining, confidence=self.confidence, paths=self.paths)
+
+
+def projected_paths(frame, model, camera, result):
+    """Viewer only. The guide centre is not the model path or its correction."""
+    alignment = result.get("alignment") or {}
+    if (camera is None or model is None or not model.path_usable or
+            frame.camera != "wide" or camera.camera != "wide" or
+            frame.session != model.session or result.get("session") != model.session or
+            result.get("model_id") != model.model_id or result.get("timestamp_ns") != model.timestamp_ns or
+            result.get("model_frame_id") != model.model_frame_id or
+            frame.frame_id != model.wide_frame_id or result.get("wide_frame_id") != frame.frame_id or
+            result.get("wide_capture_ns") != frame.capture_ns or
+            result.get("calibrated_projection") is not True or alignment.get("approved") is not True or
+            alignment.get("ready") is not True or alignment.get("reason") or
+            alignment.get("camera") != "wide" or (result.get("calibration") or {}).get("wide") != camera.revision):
+        return None
+
+    x, y = np.asarray(model.path_x), np.asarray(model.path_y)
+
+    def segments(values, start, end):
+        lo, hi = max(x[0], start), min(x[-1], end)
+        if not 1 <= lo < hi <= 60:
+            return []
+        # Project in vehicle coordinates. Do not connect across out-of-view samples.
+        samples = np.linspace(lo, hi, int(np.ceil((hi-lo)*4)) + 1)
+        ground = np.column_stack((samples, np.interp(samples, x, values)))
+        pixels = camera.pixels(ground, frame.image.shape[1::-1])
+        valid = np.flatnonzero(np.isfinite(pixels).all(axis=1))
+        runs = np.split(valid, np.flatnonzero(np.diff(valid) > 1) + 1)
+        return [pixels[run].round(2).tolist() for run in runs if len(run) >= 2]
+
+    paths = {}
+    try:
+        base = segments(y, 1., 30.)
+        if not base:
+            return None
+        paths["comma"] = base
+        change, guide = result.get("path_correction"), result.get("guide")
+        if (not result.get("hold") and change and guide and change["turn"] == model.direction and
+                change["mode"] == guide["mode"] and tuple(change["x"]) == model.path_x):
+            dy = np.asarray(change["delta_y"], dtype=float)
+            lo, hi = max(5., guide["start"]), min(30., guide["end"])
+            if (dy.shape == x.shape and np.isfinite(dy).all() and 0 < np.max(abs(dy)) <= .35 and
+                    not np.any(dy[(x < lo) | (x > hi)])):
+                corrected = segments(y + dy, lo, hi)
+                if corrected:
+                    paths["yolop"] = corrected
+    except (KeyError, ValueError, TypeError, OverflowError, cv2.error):
+        # A missing line must not blank a valid video frame.
+        pass
+    return paths or None
 
 
 def _read(path):
@@ -48,10 +121,16 @@ def _read(path):
     return record
 
 
-def read_preview(root, reflection):
+def read_preview(root, reflection, after=-1):
     """Use only matching live receiver records, independently of the YOLOP relay."""
     try:
         video = _read(root / "video.json")
+        frame = video["frame"]
+        if not isinstance(frame, dict) or type(frame["capture_ns"]) is not int or frame["capture_ns"] <= 0:
+            return None
+        capture_ms = frame["capture_ns"] // 1_000_000
+        if capture_ms <= after:
+            return None
         link = _read(root / "link.json")
         now = time.monotonic()
         session, received, updated = video["session"], video["received"], link["updated"]
@@ -60,13 +139,9 @@ def read_preview(root, reflection):
                 any(type(t) not in (int, float) or not 0 <= now - t < PREVIEW_LIFETIME
                     for t in (received, updated))):
             return None
-        frame = video["frame"]
-        if not isinstance(frame, dict):
-            return None
         size = frame["width"], frame["height"]
         jpeg = frame["jpeg"]
         if (size not in ((384, 240), (640, 400)) or type(frame["frame"]) is not int or frame["frame"] < 0 or
-                type(frame["capture_ns"]) is not int or frame["capture_ns"] <= 0 or
                 not isinstance(jpeg, str) or not 0 < len(jpeg) <= 27308):
             return None
         # Epochs differ between devices. Only subtract times from the same clock.
@@ -96,11 +171,11 @@ def read_preview(root, reflection):
         try:
             clean = reflection.render(image)
             if clean is not None:
-                ok, encoded = cv2.imencode(".jpg", clean, [cv2.IMWRITE_JPEG_QUALITY, 80])
-                if ok:
-                    blob, corrected = encoded.tobytes(), True
+                encoded = preview_jpeg(clean)
+                if encoded:
+                    blob, corrected = encoded, True
         except cv2.error:
             pass
     if time.monotonic() >= expires:
         return None
-    return Picture(blob, expires, "camera", corrected=corrected)
+    return Picture(blob, expires, "camera", capture_ms, frame["frame"], corrected=corrected)

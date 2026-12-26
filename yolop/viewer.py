@@ -15,7 +15,7 @@ from .config import DRIVE_SILENCE_NS
 from .planning import MODES
 from .protocol import encode
 from .reflection import FILENAME, WidePreview
-from .wide_preview import Picture, RECEIVER, read_preview
+from .wide_preview import Picture, RECEIVER, preview_jpeg, projected_paths, read_preview
 from . import __version__
 
 NO_OVERLAY = ("drive_priority", "gpu_budget", "waiting_model", "waiting_turn", "source_expired")
@@ -171,7 +171,7 @@ class ViewerState:
             waited = time.monotonic() - start
             return dict(self.snapshot(), wait_ms=int(waited * 1000))
 
-    def observation(self, pair, result, observations, profile):
+    def observation(self, pair, result, observations, profile, *, projector=None):
         # Only render overlays at viewer cadence, outside the feedback loop.
         with self.lock:
             priority = self.data.get("source", {}).get("priority") or {}
@@ -180,7 +180,9 @@ class ViewerState:
                     not self.data["settings"]["turn_enabled"] or self.data.get("settings_pending")):
                 return
             self.images.clear()
-            self.pending_images = {"wide": (pair.wide, observations["wide"])}
+            # Capture this frame's validated camera, never the next live pose.
+            view = dict(observations["wide"], model=pair.model, projector=projector)
+            self.pending_images = {"wide": (pair.wide, view)}
             if "alignment" in result:
                 self.data["alignment"] = result["alignment"]
             self.data.update(result=result, hold=result["hold"], profile=profile,
@@ -193,28 +195,65 @@ class ViewerState:
         picture = self.picture(name)
         return picture.jpeg if picture else None
 
-    def picture(self, name="wide"):
+    def wide_response(self, after=-1):
+        """Wait briefly for a new exposure. The installed proxy forwards paths only."""
+        start = time.monotonic()
+        previous = None
+        while True:
+            with self.lock:
+                pending = self.pending_images.get("wide")
+                observed = self.data.get("last_frame_at", -1.)
+            # Both sources use the same C3X camera EOF clock. While the
+            # overlay is keeping up, let its next frame arrive first.
+            turn = pending is not None and pending[0].capture_ns // 1_000_000 > after
+            allow_plain = pending is None or time.monotonic() - observed >= .075
+            stamp = None
+            if self.receiver is not None and allow_plain:
+                try:
+                    st = (self.receiver / "video.json").stat()
+                    stamp = (st.st_ino, st.st_mtime_ns)
+                except OSError:
+                    pass
+            key = (observed, stamp, allow_plain)
+            if after < 0 or ((turn or allow_plain) and key != previous):
+                previous = key
+                waited = int((time.monotonic() - start) * 1000)
+                picture = self.picture(after=after)
+                if picture:
+                    result = picture.response()
+                    if result:
+                        result["wait_ms"] = waited
+                        return result
+            if after < 0:
+                return {}
+            if time.monotonic() - start >= .105:
+                return {"unchanged": True}
+            # No decoder, render lock or inference worker is held while waiting.
+            time.sleep(.005)
+
+    def picture(self, name="wide", *, after=-1):
         # HTTP only. No shared model locks during JPEG/file I/O and no work
         # when the viewer is closed. A raw preview never becomes an observation.
         with self.render_lock:
             try:
-                picture = self._overlay(name)
+                picture = self._overlay(name, after)
             except cv2.error:
                 picture = None
             if name == "wide":
                 if picture is None and self.receiver is not None:
-                    picture = read_preview(self.receiver, self.reflection)
-                with self.lock:
-                    self.preview_source = picture.source if picture else None
-                    self.preview_until = picture.expires if picture else 0.
-                    self.preview_corrected = bool(picture and picture.corrected)
+                    picture = read_preview(self.receiver, self.reflection, after)
+                if picture or after < 0:
+                    with self.lock:
+                        self.preview_source = picture.source if picture else None
+                        self.preview_until = picture.expires if picture else 0.
+                        self.preview_corrected = bool(picture and picture.corrected)
             return picture
 
-    def _overlay(self, name):
+    def _overlay(self, name, after):
         with self.lock:
             now = time.monotonic()
             pending = self.pending_images.get(name)
-            if (not pending or not self.data.get("connected") or
+            if (not pending or pending[0].capture_ns // 1_000_000 <= after or not self.data.get("connected") or
                     not 0 <= now - self.data.get("heartbeat", 0.) <= 1. or
                     self.data.get("hold") in NO_OVERLAY or self.data.get("settings_pending") or
                     not self.data["settings"]["turn_enabled"]):
@@ -236,19 +275,22 @@ class ViewerState:
         blend = cv2.addWeighted(image, .65, np.full_like(image, (40, 170, 40)), .35, 0)
         cv2.copyTo(blend, mask, image)
         image[item["lane_mask"] > 0] = [0, 230, 255]
+        paths = projected_paths(frame, item.get("model"), item.get("projector"), result)
         guide = item.get("guide")
-        if guide is not None:
+        if guide is not None and not paths:
             points = np.rint(guide.pixels).astype(np.int32)
             if guide.mode == "virtual":
                 for a, b in zip(points[::2], points[1::2]):
                     cv2.line(image, tuple(a), tuple(b), (245, 172, 255), 2, cv2.LINE_AA)
             else:
-                cv2.polylines(image, [points], False, (250, 218, 36), 2, cv2.LINE_AA)
-        ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
-        if not ok:
+                # Unconfirmed guide geometry must not look like the blue model path.
+                cv2.polylines(image, [points], False, (245, 172, 255), 2, cv2.LINE_AA)
+        jpeg = preview_jpeg(image)
+        if not jpeg:
             return None
         score = (result.get("guide") or {}).get("confidence")
-        picture = Picture(jpeg.tobytes(), expires, "turn", score, corrected is not None)
+        picture = Picture(jpeg, expires, "turn", frame.capture_ns // 1_000_000,
+                          frame.frame_id, confidence=score, corrected=corrected is not None, paths=paths)
         with self.lock:
             # A newer observation can arrive during JPEG encoding. Its masks
             # stay with its pixels. Only a withdrawal invalidates this epoch.
@@ -267,6 +309,10 @@ def make_viewer(state, address):
     token = secrets.token_hex(24)
 
     class Handler(BaseHTTPRequestHandler):
+        # The installed proxy reads the first local chunk. Send headers and
+        # body together, including for the initial HTML and script requests.
+        wbufsize = 64 * 1024
+
         def log_message(self, *_):
             pass
 
@@ -279,6 +325,7 @@ def make_viewer(state, address):
             try:
                 self.end_headers()
                 self.wfile.write(body)
+                self.wfile.flush()
             except ConnectionError:
                 # A page change can cancel the outstanding status request.
                 self.close_connection = True
@@ -288,11 +335,14 @@ def make_viewer(state, address):
             if path in ("/", "/index.html"):
                 html = (Path(__file__).parent / "web/index.html").read_text(encoding="utf-8")
                 self.reply(html.replace("__TOKEN__", token).encode(), "text/html; charset=utf-8")
+            elif path == "/viewer.js":
+                self.reply((Path(__file__).parent / "web/viewer.js").read_bytes(), "text/javascript; charset=utf-8")
             elif path == "/api/status":
                 self.reply(encode(state.snapshot()))
             elif path == "/api/wide":
-                picture = state.picture()
-                self.reply(encode(picture.response() if picture else {}))
+                self.reply(encode(state.wide_response()))
+            elif match := re.fullmatch(r"/api/wide/([0-9]{1,16})", path):
+                self.reply(encode(state.wide_response(int(match[1]))))
             elif match := re.fullmatch(r"/api/status/([0-9]{1,16})", path):
                 self.reply(encode(state.next_status(int(match[1]))))
             elif path == "/camera/wide.jpg":

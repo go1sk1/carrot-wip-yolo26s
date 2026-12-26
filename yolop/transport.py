@@ -368,7 +368,8 @@ class Worker:
                     if time.monotonic() - reported > 1.:
                         report = pipeline.profiler.report()
                         reported = time.monotonic()
-                    self.viewer.observation(pair, result, observations, report)
+                    self.viewer.observation(pair, result, observations, report,
+                                            projector=pipeline.alignment.projector)
                 except (ValueError, RuntimeError) as e:
                     pipeline.reset()
                     self.viewer.update(hold=str(e)[:150], control_requested=False)

@@ -44,7 +44,12 @@ class ViewerTests(unittest.TestCase):
             self.assertIn('실제 제어 사용',html)
             self.assertNotIn('끼어들기',html)
             self.assertNotIn('id="road"',html)
-            self.assertIn('가상 차선',html)
+            self.assertIn('src="viewer.js"',html)
+            with urllib.request.urlopen(base+'/viewer.js') as response:
+                self.assertEqual(response.headers.get_content_type(),'text/javascript')
+                script = response.read()
+            self.assertIn('가상 차선',script.decode())
+            self.assertLess(max(len(html.encode()),len(script)), 31*1024)
             import re
             token=re.search("const token='([a-f0-9]+)'",html)[1]
             state.update(connected=True,heartbeat=time.monotonic()-2,application={'longitudinal_applied':True})

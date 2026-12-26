@@ -13,11 +13,13 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from tests.helpers import guide_evidence, pair, result, synthetic_view, turn_model
+from tests.helpers import Aligned, candidate, guide_evidence, pair, result, synthetic_view, turn_model
 from tests.test_c3x import signals
 from yolop.comma_source import approaching_turn
 from yolop.config import Config
 from yolop.viewer import ViewerState, make_viewer
+from yolop.protocol import encode
+from yolop.wide_preview import MAX_JPEG, projected_paths
 
 
 class WidePreviewTests(unittest.TestCase):
@@ -168,6 +170,98 @@ class WidePreviewTests(unittest.TestCase):
         raw = self.publish()
         self.assertEqual(self.state.image("wide"), raw)
 
+    def test_detailed_overlay_and_paths_fit_first_legacy_proxy_read(self):
+        m = turn_model()
+        image = np.random.default_rng(104).integers(0, 256, (400,640,3), dtype=np.uint8)
+        image.flags.writeable = False
+        self.assertGreater(len(cv2.imencode(".jpg",image)[1]), 32768)
+        self.state.update(connected=True, heartbeat=time.monotonic())
+        self.state.observation(pair(m,image), candidate(m), {"wide":synthetic_view(m)}, {},
+                               projector=Aligned().projector)
+        response = self.state.wide_response()
+        self.assertEqual(set(response["paths"]), {"comma","yolop"})
+        self.assertLess(len(encode(response)), 31*1024)
+        jpeg = base64.b64decode(response["jpeg"],validate=True)
+        self.assertLessEqual(len(jpeg), MAX_JPEG)
+        self.assertEqual(cv2.imdecode(np.frombuffer(jpeg,np.uint8),cv2.IMREAD_COLOR).shape, image.shape)
+
+    def test_cursor_suppresses_duplicates_and_wakes_for_next_exposure(self):
+        self.publish()
+        self.assertEqual(self.state.wide_response()["capture_ms"], 192000)
+        with patch("cv2.imdecode", side_effect=AssertionError("duplicate decoded")):
+            self.assertEqual(self.state.wide_response(192000), {"unchanged": True})
+        next_frame = dict(frame=567, capture_ns=192_050_000_000)
+        timer = threading.Timer(.025, self.publish, kwargs=dict(frame=next_frame, reply_ns=192_065_000_000))
+        timer.start()
+        self.addCleanup(timer.join, 1)
+        packet = self.state.wide_response(192000)
+        self.assertEqual((packet["capture_ms"],packet["frame_id"]), (192050,567))
+        self.assertIsNone(packet["paths"])
+        self.assertGreater(packet["wait_ms"], 0)
+        self.assertTrue(0 < packet["valid_ms"] <= 485)
+
+    def test_turn_and_plain_feeds_share_one_exposure_cursor(self):
+        self.publish()
+        m = turn_model(wide_frame_id=567, timestamp_ns=192_049_000_000)
+        self.state.update(connected=True, heartbeat=time.monotonic())
+        self.state.observation(pair(m), result(m, hold=None), {"wide": synthetic_view(m)}, {})
+        overlay = self.state.wide_response(192000)
+        self.assertEqual((overlay["source"],overlay["capture_ms"]), ("turn",192050))
+        self.state.update(hold="waiting_turn")
+        self.assertIsNone(self.state.picture(after=192050))
+        self.publish(frame=dict(frame=567, capture_ns=192_050_000_000), reply_ns=192_090_000_000)
+        self.assertIsNone(self.state.picture(after=192050))
+        self.publish(frame=dict(frame=568, capture_ns=192_100_000_000), reply_ns=192_130_000_000)
+        self.assertEqual(self.state.wide_response(192050)["source"], "camera")
+
+    def test_two_paths_use_the_current_pose_and_exact_model_plus_delta(self):
+        for direction, sign in (("left",1.), ("right",-1.)):
+            m = turn_model(direction=direction)
+            cam = Aligned().projector
+            item = pair(m)
+            view = synthetic_view(m)
+            r = candidate(m, change=sign*.08)
+            original = item.wide.image.copy()
+            self.state.update(connected=True, heartbeat=time.monotonic())
+            self.state.observation(item, r, {"wide":view}, {}, projector=cam)
+            with patch.object(cam, "pixels", wraps=cam.pixels) as project:
+                with self.subTest(direction=direction):
+                    self.assertEqual(project.call_count, 0)
+                    packet = self.state.wide_response()
+                    self.assertEqual(project.call_count, 2)
+                    paths = packet["paths"]
+                    self.assertEqual(set(paths), {"comma", "yolop"})
+                    self.assertEqual(packet["frame_id"], item.wide.frame_id)
+                    self.assertIsNone(self.state.snapshot()["application"])
+                    for key, delta in (("comma",0.), ("yolop",sign*.08)):
+                        expected = cam.pixels([[14., m.path_y[14]+delta]], (640,400))[0]
+                        pixels = np.vstack(paths[key])
+                        self.assertTrue(np.isfinite(pixels).all())
+                        self.assertLess(np.linalg.norm(pixels-expected,axis=1).min(), .01)
+                    np.testing.assert_array_equal(original,item.wide.image)
+                    self.assertNotIn("paths",r)
+                    self.assertNotIn("model",view)
+                    self.assertNotIn("projector",view)
+
+    def test_path_lines_require_matching_projection_and_real_correction(self):
+        m = turn_model()
+        camera = Aligned().projector
+        frame = pair(m).wide
+        r = candidate(m)
+        def paths(**changes):
+            return projected_paths(frame, m, camera, {**r, **changes})
+        for change in (dict(wide_capture_ns=1), dict(wide_frame_id=1), dict(model_frame_id=0),
+                       dict(timestamp_ns=1), dict(session="old"), dict(calibration={"wide":"other"}),
+                       dict(alignment={"approved":True, "ready":False}), dict(calibrated_projection=False)):
+            self.assertIsNone(paths(**change))
+        for change in (dict(hold="confirming_guide"),dict(path_correction=None),
+                       dict(path_correction=dict(r["path_correction"], x=[1])),
+                       dict(path_correction=dict(r["path_correction"], delta_y=[np.nan]*33))):
+            self.assertEqual(set(paths(**change)), {"comma"})
+        self.assertIsNone(projected_paths(frame, m, None, r))
+        with patch.object(camera, "pixels", side_effect=cv2.error("bad projection")):
+            self.assertIsNone(paths())
+
     def test_http_preview_jpeg_compatibility_and_recovery(self):
         server = make_viewer(self.state, ("127.0.0.1", 0))
         thread = threading.Thread(target=server.serve_forever, args=(.02,), daemon=True)
@@ -195,6 +289,9 @@ class WidePreviewTests(unittest.TestCase):
             self.assertEqual(get("/camera/wide.jpg?t=2"), blob)
             packet = json.loads(get("/api/wide"))
             self.assertEqual(packet["source"], "camera")
+            self.assertEqual(packet["frame_id"], 566)
+            self.assertEqual(packet["capture_ms"], 192000)
+            self.assertEqual(json.loads(get("/api/wide/192000")), {"unchanged": True})
             self.assertEqual(base64.b64decode(packet["jpeg"], validate=True), blob)
             self.assertNotIn("session", packet)
             self.assertTrue(0 < packet["valid_ms"] <= 500)
