@@ -101,9 +101,80 @@ def lane_lines(md):
     return {}
 
 
+def lateral_authority(cs, cc, sd, params):
+    """Identify an existing steering permission. Never enable steering here."""
+    if (cc.latActive is not True or cs.latEnabled is not True or cs.steerFaultTemporary is not False or
+            cs.steerFaultPermanent is not False or cs.standstill is not False or
+            str(cs.gearShifter) != "drive" or str(sd.alertStatus) != "normal" or
+            CommaSource.takeover_alert(sd)):
+        return None
+    if sd.active is True and sd.enabled is True and cc.enabled is True:
+        return "active"
+    if (sd.active is not False or sd.enabled is not False or str(sd.state) != "disabled" or
+            cc.enabled is not False or cc.longActive is not False or params is None):
+        return None
+    try:
+        if params.get_bool("AlwaysLateral") is True:
+            return "always_lateral"
+    except (OSError, KeyError, AttributeError, TypeError, ValueError, RuntimeError):
+        pass
+    return None
+
+
+def motion_sample(sm, now, session, params):
+    """Local diagnostic sample, never a control input. All times are C3X boot ns."""
+    import math
+
+    def number(value):
+        value = float(value)
+        return round(value, 7) if math.isfinite(value) else None
+
+    md, cs, cc, sd = (sm[k] for k in ("modelV2", "carState", "carControl", "selfdriveState"))
+    if not all(CommaSource.fresh(sm, n, now) for n in ("modelV2", "carState", "carControl", "selfdriveState")):
+        return None
+    stamp, published = int(md.timestampEof), int(sm.logMonoTime["modelV2"])
+    if not 0 < stamp <= published <= now or now-stamp > 250_000_000:
+        return None
+    model_id = str(md.meta.cutinModelSha256)
+    if len(model_id) != 64 or any(ch not in "0123456789abcdef" for ch in model_id):
+        return None
+    trace = dict(session=session, model_id=model_id, model_frame_id=int(md.frameId),
+                 wide_frame_id=int(md.frameIdExtra), timestamp_ns=stamp, published_ns=published,
+                 car_ns=int(sm.logMonoTime["carState"]), control_ns=int(sm.logMonoTime["carControl"]),
+                 model_ms=number(md.modelExecutionTime*1000), speed=number(cs.vEgo),
+                 yaw=number(cs.yawRate), wheel=number(cs.steeringAngleDeg), rate=number(cs.steeringRateDeg),
+                 valid=bool(cs.canValid and not cs.canTimeout), gear=str(cs.gearShifter),
+                 pressed=bool(cs.steeringPressed), gas=bool(cs.gasPressed), brake=bool(cs.brakePressed),
+                 enabled=bool(sd.enabled), active=bool(sd.active), lat_enabled=bool(cs.latEnabled),
+                 lat_active=bool(cc.latActive), long_active=bool(cc.longActive),
+                 authority=lateral_authority(cs, cc, sd, params),
+                 turn=route_turn(sm, cs, now)[0], indicator=int(cs.leftBlinker)-int(cs.rightBlinker),
+                 model_curvature=number(md.action.desiredCurvature), requested=number(cc.actuators.curvature),
+                 torque=number(cc.actuators.torque))
+    if CommaSource.fresh(sm, "livePose", now) and CommaSource.fresh(sm, "liveCalibration", now, 1500):
+        pose, cal = sm["livePose"], sm["liveCalibration"]
+        if (pose.inputsOK and pose.sensorsOK and pose.posenetOK and str(cal.calStatus) == "calibrated" and
+                len(cal.rpyCalib) == 3):
+            motion = camera_motion(sm, tuple(cal.rpyCalib))
+            if motion and all(math.isfinite(x) for x in motion):
+                stamp_pose = int(pose.timestamp)
+                if 0 < stamp_pose <= now and now-stamp_pose <= 150_000_000:
+                    trace.update(motion=list(map(number, motion)), pose_ns=stamp_pose)
+    if CommaSource.fresh(sm, "carOutput", now):
+        trace.update(output=number(sm["carOutput"].actuatorsOutput.torque),
+                     output_ns=int(sm.logMonoTime["carOutput"]))
+    if CommaSource.fresh(sm, "wideRoadCameraState", now):
+        sensor = sm["wideRoadCameraState"]
+        trace.update(grey=number(sensor.measuredGreyFraction), gain=number(sensor.gain),
+                     exposure=int(sensor.integLines), exposure_frame=int(sensor.frameId))
+    return trace
+
+
 class CommaSource:
     def __init__(self, relay, session=None):
         self.relay = relay
+        self.params = None
+        self.trace_until = 0
         self.session = session or Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         self.sync = ExactSynchronizer(relay.cfg)
         self.lock, self.stop = threading.RLock(), threading.Event()
@@ -171,7 +242,8 @@ class CommaSource:
         for event in sm["onroadEvents"]:
             if str(event.name) in NATIVE_FAULTS:
                 return "native_fault"
-            if sm["selfdriveState"].active and (event.immediateDisable or event.softDisable):
+            if ((sm["selfdriveState"].active or ("carControl" in sm.alive and sm["carControl"].latActive)) and
+                    (event.immediateDisable or event.softDisable)):
                 return "takeover"
         return None
 
@@ -232,13 +304,14 @@ class CommaSource:
                 mount = (*cal.rpyCalib, *cal.wideFromDeviceEuler, cal.height[0])
         if self.fresh(sm, "wideRoadCameraState", now):
             sensor = str(sm["wideRoadCameraState"].sensor)
+        authority = None if reference else lateral_authority(cs, cc, sd, self.params)
         return Model(
             session=self.session, model_frame_id=main_id, road_frame_id=road_id, wide_frame_id=wide_id,
             timestamp_ns=int(md.timestampEof), main_camera=cfg.model_main_camera, model_id=fingerprint,
             path_x=tuple(md.position.x), path_y=tuple(-v for v in md.position.y),
             speed_mps=0. if reference else speed, standstill_reference=reference,
             a_ego=float(cs.aEgo), yaw_rate=yaw_rate,
-            active=bool(not reference and sd.active and sd.enabled and str(sd.alertStatus) == "normal"),
+            active=authority == "active", always_lateral=authority == "always_lateral",
             long_active=bool(not reference and cc.longActive), lateral_active=bool(not reference and cc.latActive),
             can_valid=bool(cs.canValid and not cs.canTimeout and pose_ok), calibrated=bool(calibrated),
             gas_pressed=bool(cs.gasPressed), brake_pressed=bool(cs.brakePressed),
@@ -248,6 +321,25 @@ class CommaSource:
             **lane_lines(md),
         )
 
+    def trace_motion(self, sm, now, approaching):
+        # Keep driver overrides, exits and aborted turns for later analysis.
+        # Never open a camera solely for logging or suppress the native stack.
+        if not self.relay.trace_enabled:
+            return
+        try:
+            cs = sm["carState"]
+            if (self.fresh(sm, "carState", now) and cs.canValid and not cs.canTimeout and
+                    str(cs.gearShifter) == "drive" and 0. <= cs.vEgo <= 65./3.6 and
+                    (approaching or (cs.vEgo >= 1. and (abs(cs.yawRate) >= .075 or
+                     abs(cs.steeringAngleDeg) >= 45. or getattr(cs, "vehicleNaviCurveIsRamp", False))))):
+                self.trace_until = now + 4_000_000_000
+            if now <= self.trace_until:
+                sample = motion_sample(sm, now, self.session, self.params)
+                if sample is not None:
+                    self.relay.record_motion(sample)
+        except Exception:
+            self.relay.motion_errors += 1
+
     def run(self):
         import cv2
         from openpilot.cereal import messaging
@@ -256,10 +348,10 @@ class CommaSource:
 
         cv2.setNumThreads(1)
         self.relay.enable_drive_priority()
-        params = Params()
+        self.params = params = Params()
         names = ["modelV2", "carState", "carControl", "selfdriveState", "liveCalibration",
                  "navInstruction", "carrotMan", "livePose", "roadCameraState", "wideRoadCameraState",
-                 "lateralPlan", "cameraOdometry", "onroadEvents"]
+                 "lateralPlan", "cameraOdometry", "onroadEvents", "carOutput"]
         sm = messaging.SubMaster(names, poll=["modelV2", "onroadEvents", "roadCameraState"],
                                  ignore_avg_freq=["liveCalibration", "navInstruction", "onroadEvents"])
         thread = threading.Thread(target=self.camera_loop,
@@ -306,14 +398,17 @@ class CommaSource:
                         continue
                 if sm.updated["modelV2"]:
                     observed = source_clock_ns()
-                    if not self.relay.observe_drive(sm["modelV2"], observed, self.drive_health(sm, observed),
-                                                    int(sm.logMonoTime["modelV2"])):
+                    healthy = self.relay.observe_drive(sm["modelV2"], observed, self.drive_health(sm, observed),
+                                                       int(sm.logMonoTime["modelV2"]))
+                    approaching = approaching_turn(sm, observed)
+                    self.trace_motion(sm, observed, approaching)
+                    if not healthy:
                         pending = None
                         with self.lock:
                             self.sync.reset(self.session)
                         self.wide_requested.clear()
                         continue
-                    if not self.relay.cfg.turn_enabled or not approaching_turn(sm, observed):
+                    if not self.relay.cfg.turn_enabled or not approaching:
                         if self.wide_requested.is_set():
                             self.wide_requested.clear()
                             with self.lock:

@@ -15,7 +15,7 @@ _FIELDS = frozenset("""
 version session model_id model_frame_id road_frame_id wide_frame_id timestamp_ns
 road_capture_ns wide_capture_ns control_enabled turn_enabled calibration
 calibrated_projection alignment guide guide_reason turn hold path_correction
-processing_ms prefetch_ms sequence relay_id
+processing_ms prefetch_ms sequence relay_id always_lateral
 """.split())
 
 
@@ -28,7 +28,8 @@ def validate_result(result, model, cfg, now_ns):
         raise ValueError("result/model identity mismatch")
     if not 0 <= now_ns - model.timestamp_ns <= cfg.max_source_age_ms * 1_000_000:
         raise ValueError("result expired")
-    if (result.get("turn") != model.turn or result.get("control_enabled") is not cfg.control_enabled or
+    if (result.get("turn") != model.turn or result.get("always_lateral", False) is not model.always_lateral or
+            result.get("control_enabled") is not cfg.control_enabled or
             result.get("turn_enabled") is not cfg.turn_enabled):
         raise ValueError("turn or settings mismatch")
     r, w = result.get("road_capture_ns"), result.get("wide_capture_ns")

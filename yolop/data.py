@@ -64,6 +64,8 @@ class Model:
     lane_probs: tuple[float, ...] = ()
     # A tiny negative filtered speed may be used only for static geometry.
     standstill_reference: bool = False
+    # True only for verified native steering with selfdrive disabled.
+    always_lateral: bool = False
 
     def __post_init__(self):
         for name in ("model_frame_id", "road_frame_id", "wide_frame_id", "timestamp_ns"):
@@ -83,6 +85,9 @@ class Model:
                                           self.active or self.long_active or self.lateral_active or
                                           abs(self.yaw_rate) > .02 or abs(self.a_ego) > .2):
             raise ValueError("invalid standstill reference")
+        if type(self.always_lateral) is not bool or (self.always_lateral and (
+                self.active or self.long_active or not self.lateral_active or self.standstill_reference)):
+            raise ValueError("invalid always lateral authority")
         if self.turn not in ("left", "right", "none") or not 0 <= self.route_confidence <= 1:
             raise ValueError("invalid turn")
         if self.mount and (len(self.mount) != 7 or not finite(*self.mount)

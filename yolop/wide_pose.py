@@ -112,11 +112,14 @@ class WidePose:
         h, w = gray.shape
         # Restrict corner detection to the projected ground band. Exclude
         # the dashboard, hood and sky also from the feature detector itself.
-        x, y = w//4, h//2 - 6
-        region = drive[y:y+41, x:x+w//2]
+        # On the approved 640-wide K5 stream, the windscreen reflection
+        # and near bonnet contaminate flow below the useful road band.
+        # Use interior points and keep room for a forward consistency check.
+        x, y = w//4, h//2 - 1
+        region = drive[y:y+21, x:x+w//2]
         if cv2.countNonZero(region) < 400:
             return
-        points = cv2.goodFeaturesToTrack(gray[y:y+41, x:x+w//2], 150, .005, 3.5, mask=region, blockSize=5)
+        points = cv2.goodFeaturesToTrack(gray[y:y+21, x:x+w//2], 150, .005, 2.75, mask=region, blockSize=3)
         if points is None:
             return
         uv = points.reshape(-1, 2)
@@ -139,15 +142,15 @@ class WidePose:
         old, expect = uv[valid], predicted[valid]
         patch = gray[150:310, 112:528]
         shift = np.array([112., 150.], np.float32)
-        new, ok, _ = cv2.calcOpticalFlowPyrLK(previous, patch, old-shift, None, winSize=(13, 13), maxLevel=2)
-        back, back_ok, _ = cv2.calcOpticalFlowPyrLK(patch, previous, new, None, winSize=(13, 13), maxLevel=2)
+        new, ok, _ = cv2.calcOpticalFlowPyrLK(previous, patch, old-shift, None, winSize=(13, 13), maxLevel=1)
+        back, back_ok, _ = cv2.calcOpticalFlowPyrLK(patch, previous, new, None, winSize=(13, 13), maxLevel=1)
         new += shift
         back += shift
         good = ((ok.ravel() == 1) & (back_ok.ravel() == 1) & (np.linalg.norm(back-old, axis=1) < .65) &
                 np.isfinite(new).all(1) & (new >= 1.).all(1) & (new < [w-1, h-1]).all(1))
         i = np.flatnonzero(good)
         pixels = np.rint(new[i]).astype(int)
-        i = i[drive[pixels[:, 1], pixels[:, 0]] != 0]
+        i = i[(drive[pixels[:, 1], pixels[:, 0]] != 0) & (new[i,1] <= h//2+22)]
         if len(i) < 10:
             return None
         err = np.linalg.norm(new[i] - expect[i], axis=1)

@@ -21,7 +21,7 @@ def control_hold(model, cfg, calibration_ok):
         return "model_path_invalid"
     if not model.can_valid or not model.calibrated or not calibration_ok:
         return "calibration_or_vehicle_invalid"
-    if not model.active or not model.lateral_active or model.gear != "drive":
+    if not (model.active or model.always_lateral) or not model.lateral_active or model.gear != "drive":
         return "inactive"
     if model.brake_pressed or model.gas_pressed or model.steering_pressed:
         return "driver_override"
@@ -100,7 +100,7 @@ class TurnCorrector:
                 not compatible(model, guide.x, np.interp(guide.x, x, native), guide.center) or
                 not np.all(np.isfinite(clearance))):
             return self.reset("native_path_disagrees")
-        key = (model.session, model.model_id, model.turn, guide.mode)
+        key = (model.session, model.model_id, model.always_lateral, model.turn, guide.mode)
         if (key != self.key or abs(guide.offset-self.offset) > .16 or abs(guide.width-self.width) > .35):
             self.reset("confirming_guide")
             self.key = key

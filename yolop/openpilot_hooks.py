@@ -103,9 +103,9 @@ class OpenpilotHooks:
             if not 0 <= self.clock_ns()-model.timestamp_ns <= self.cfg.max_source_age_ms * 1_000_000:
                 return False
             change = result["path_correction"]
-            receipt = dict(session=model.session, source_timestamp_ns=model.timestamp_ns,
+            receipt = dict(session=model.session, model_id=model.model_id, source_timestamp_ns=model.timestamp_ns,
                            model_frame_id=model.model_frame_id, longitudinal_applied=False,
-                           lateral_applied=True, mode=change["mode"], native_accel=None,
+                           lateral_applied=True, always_lateral=model.always_lateral, mode=change["mode"], native_accel=None,
                            final_accel=None, hold=None, candidate_sequence=result["sequence"],
                            _checked=change)
             path[:, 1] -= np.asarray(change["delta_y"])  # left-positive to right-positive

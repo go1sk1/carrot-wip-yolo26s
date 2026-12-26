@@ -5,6 +5,7 @@ from copy import copy
 
 import numpy as np
 
+from .comma_source import lateral_authority
 from .openpilot_hooks import OpenpilotHooks
 
 
@@ -68,8 +69,12 @@ class TurnPlan:
                     planner.useLaneLineSpeedApply <= 0 or not self.hooks.selected() or
                     not self.hooks.cfg.control_enabled or not self.hooks.cfg.turn_enabled):
                 return
+            self.hooks.source.params = planner.params
+            authority = lateral_authority(car, sm["carControl"], sm["selfdriveState"], planner.params)
+            if authority is None:
+                return
             self.frame = (sm.logMonoTime["modelV2"], self.hooks.owner, planner.x0.copy(),
-                          parameters.copy(), weights)
+                          parameters.copy(), weights, authority)
         except Exception:
             self.frame = None
 
@@ -79,7 +84,7 @@ class TurnPlan:
         if self.frame is None:
             return False
         try:
-            stamp, owner, x0, params, weights = self.frame
+            stamp, owner, x0, params, weights, authority = self.frame
             if (stamp != sm.logMonoTime["modelV2"] or not 0 <= self.hooks.clock_ns()-stamp < 31_000_000 or
                     not sm.all_checks(["liveParameters","carrotMan"]) or
                     not 2. <= sm["carState"].vEgo <= self.hooks.cfg.max_turn_speed_kph/3.6 or
@@ -92,7 +97,7 @@ class TurnPlan:
             plan.path_xyz = planner.path_xyz.copy()
             plan.path_xyz[:,1] -= planner.pathOffset
             app = self.hooks.lateral_candidate(plan,sm)
-            if not app or owner != self.hooks.owner:
+            if not app or owner != self.hooks.owner or app['always_lateral'] != (authority == 'always_lateral'):
                 return False
             self.frame = None
             checked = app.pop("_checked")
@@ -134,7 +139,8 @@ class TurnPlan:
                     result.get("sequence") != app.get("candidate_sequence") or
                     result.get("guide", {}).get("mode") != app["mode"] or
                     not 0 <= self.hooks.clock_ns()-stamp < 45_000_000 or
-                    result.get("path_correction") != checked or model.speed_mps*3.6 > self.hooks.cfg.max_turn_speed_kph or
+                    result.get("path_correction") != checked or model.always_lateral != app["always_lateral"] or
+                    model.speed_mps > self.hooks.cfg.max_turn_speed_kph/3.6 or
                     not 0 <= now-model.timestamp_ns <= self.hooks.cfg.max_source_age_ms*1e6):
                 return False
             # This copy carries the supplied wide-lane plan for this publication

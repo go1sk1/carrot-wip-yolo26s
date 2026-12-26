@@ -97,7 +97,9 @@ def main(argv=None):
     perception.alignment = alignment
     state.update(alignment=alignment.report(), segmentation_only=backend.segmentation_only)
     client = Client(args.comma, args.comma_port, load_key(args.key))
-    worker = Worker(cfg, perception, client, state, settings_path=args.config)
+    from .turn_records import TurnRecorder
+    recorder = TurnRecorder().start()
+    worker = Worker(cfg, perception, client, state, settings_path=args.config, recorder=recorder)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -106,6 +108,7 @@ def main(argv=None):
         pass
     finally:
         worker.stop.set()
+        recorder.close()
         server.shutdown()
         server.server_close()
         backend.close()
