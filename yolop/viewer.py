@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import threading
 import time
@@ -10,14 +11,56 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .config import DRIVE_SILENCE_NS
+from .planning import MODES
 from .protocol import encode
 from .reflection import FILENAME, WidePreview
 from . import __version__
 
 
+def live_application(data, relay, source_now, source_at):
+    """Only a current, published correction can light the turn indicator."""
+    app, result = data.get("application"), data.get("result")
+    settings = data["settings"]
+    source = data.get("source") or {}
+    if (not isinstance(app, dict) or not result or not relay or not data.get("control_requested") or
+            data.get("hold") or data.get("settings_pending") or source.get("reason") or
+            not settings["control_enabled"] or not settings["turn_enabled"]):
+        return None
+    change = result.get("path_correction") or {}
+    priority = source.get("priority") or {}
+    stamp, published = result.get("timestamp_ns"), app.get("timestamp_ns")
+    if (result.get("hold") or result.get("turn") not in ("left", "right") or
+            change.get("turn") != result["turn"] or change.get("mode") not in MODES or
+            app.get("mode") != change["mode"] or app["mode"] != (result.get("guide") or {}).get("mode") or
+            app.get("stage") != "lateralPlan" or app.get("hold") is not None or
+            app.get("lateral_applied") is not True or app.get("longitudinal_applied") is not False):
+        return None
+    if (app.get("relay_id") != relay or
+            type(app.get("candidate_sequence")) is not int or app["candidate_sequence"] != result.get("sequence") or
+            type(app.get("always_lateral")) is not bool or app["always_lateral"] is not result.get("always_lateral") or
+            any(result.get(k) is None or result[k] != app.get(k) for k in ("session", "model_id", "model_frame_id")) or
+            app.get("source_timestamp_ns") != stamp or priority.get("timestamp_ns") != stamp or
+            priority.get("frame_id") != result["model_frame_id"] or priority.get("ready") is not True or
+            priority.get("phase_held") is not False):
+        return None
+    if (not all(type(n) is int for n in (stamp, published, source_now, source_at)) or
+            not 0 < stamp <= published <= source_now):
+        return None
+    # Subtract durations on each clock separately. A repeated reply cannot
+    # renew a stale receipt, even if the camera or the network stalls.
+    elapsed = time.monotonic_ns() - source_at
+    remaining = min(settings["max_source_age_ms"] * 1_000_000 - (source_now - stamp),
+                    DRIVE_SILENCE_NS - (source_now - published)) - elapsed
+    if elapsed >= 0 and remaining >= 1_000_000:
+        return dict(app, valid_ms=remaining // 1_000_000)
+    return None
+
+
 class ViewerState:
     def __init__(self, cfg, reflection_path=Path("/run/carrot-data/yolop-project") / FILENAME):
         self.lock = threading.RLock()
+        self.changed = threading.Condition(self.lock)
         self.data = {"project": "yolop", "version": __version__, "connected": False,
                      "hold": "comma_disconnected", "settings": cfg.to_dict(), "application": None}
         self.images, self.set_config = {}, None
@@ -50,6 +93,9 @@ class ViewerState:
                 self.data.pop("current_relay", None)
                 self.data.pop("comparison", None)
             self.data.update(fields)
+            if (fields.get("application") or fields.get("hold") or fields.get("settings_pending") or
+                    fields.get("connected") is False):
+                self.changed.notify_all()
 
     def has_cameras(self):
         with self.lock:
@@ -88,16 +134,31 @@ class ViewerState:
             data.update(application=None, control_requested=False, hold="source_expired")
         if not live:
             data.update(connected=False, hold="comma_disconnected", application=None, control_requested=False)
-        receipt, result = data.get("application"), data.get("result")
-        if receipt and (not result or receipt.get("source_timestamp_ns") != result.get("timestamp_ns")
-                        or receipt.get("session") != result.get("session")
-                        or receipt.get("model_frame_id") != result.get("model_frame_id")):
-            data["application"] = None
+        data["application"] = live_application(data, relay, data.pop("source_now_ns", None),
+                                               data.pop("source_at_ns", None))
         if data.get("alignment") and (not live or not 0 <= frame_age <= .20 or data.get("hold") == "drive_priority"):
             approved = data["alignment"].get("approved") is True
             data["alignment"] = dict(approved=approved, ready=False,
                                      reason="waiting_live_pose" if approved else "profile_unapproved")
         return data
+
+    def next_status(self, after):
+        # The normal 4 Hz refresh can skip an entire 20 Hz plan. Wake the
+        # HTTP reader on a new receipt or withdrawal, never the control loop.
+        def ready():
+            if after and (not self.data.get("connected") or self.data.get("hold") or
+                          self.data.get("settings_pending") or not self.data.get("control_requested")):
+                return True
+            if self.data.get("application"):
+                app = self.snapshot()["application"]
+                return app and app["candidate_sequence"] != after
+            return False
+
+        start = time.monotonic()
+        with self.changed:
+            self.changed.wait_for(ready, timeout=.060 if after else .245)
+            waited = time.monotonic() - start
+            return dict(self.snapshot(), wait_ms=int(waited * 1000))
 
     def observation(self, pair, result, observations, profile):
         # Only render overlays at viewer cadence, outside the feedback loop.
@@ -112,6 +173,8 @@ class ViewerState:
             self.data.update(result=result, hold=result["hold"], profile=profile,
                              control_requested=result.get("path_correction") is not None,
                              last_frame_at=time.monotonic())
+            if result["hold"] or not self.data["control_requested"] or self.data.get("application"):
+                self.changed.notify_all()
 
     def image(self, name):
         with self.render_lock:
@@ -167,8 +230,12 @@ def make_viewer(state, address):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+            except ConnectionError:
+                # A page change can cancel the outstanding status request.
+                self.close_connection = True
 
         def do_GET(self):
             path = self.path.split("?", 1)[0]
@@ -177,6 +244,8 @@ def make_viewer(state, address):
                 self.reply(html.replace("__TOKEN__", token).encode(), "text/html; charset=utf-8")
             elif path == "/api/status":
                 self.reply(encode(state.snapshot()))
+            elif match := re.fullmatch(r"/api/status/([0-9]{1,16})", path):
+                self.reply(encode(state.next_status(int(match[1]))))
             elif path == "/camera/wide.jpg":
                 camera = path.split("/")[-1].split(".")[0]
                 body = state.image(camera)

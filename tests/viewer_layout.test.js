@@ -35,7 +35,7 @@ async function setup(t, firstError = false) {
     version:1, loads:0, writes:[], project:'yolop', fail:firstError,
     status:{connected:false, hold:'comma_disconnected', settings:JSON.parse(source('config/default.json'))}
   };
-  await page.route('**/*', route => {
+  await page.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url());
     if (url.pathname === '/') return route.fulfill({contentType:'text/html',body:shell});
     if (url.pathname === '/api/projects') {
@@ -49,9 +49,12 @@ async function setup(t, firstError = false) {
       }
       return route.fulfill({contentType:'text/html',body:viewer.replace('__TOKEN__',String(mock.version).repeat(48))});
     }
-    if (url.pathname === '/yolop/api/status') {
+    if (/^\/yolop\/api\/status(\/\d+)?$/.test(url.pathname)) {
+      if (mock.stall) return;
+      const wait_ms = url.pathname.endsWith('status') ? 0 : mock.status.application ? 25 : 80;
+      await new Promise(resolve=>setTimeout(resolve,wait_ms));
       if (mock.offline) return route.fulfill({status:503,json:{}});
-      return route.fulfill({json:mock.status});
+      return route.fulfill({json:{...mock.status,wait_ms}});
     }
     if (url.pathname === '/yolop/api/settings') {
       mock.writes.push({token:req.headers()['x-yolop-token'], body:req.postDataJSON(),method:req.method()});
@@ -66,6 +69,7 @@ async function setup(t, firstError = false) {
   });
   await page.goto('http://localhost/');
   await page.waitForSelector('#yolopConnection');
+  await page.waitForSelector('#turn_enabled:enabled',{state:'attached'});
   return {page, mock, frame:page.frameLocator('#yolopLive')};
 }
 
@@ -144,7 +148,9 @@ test('one wide camera fits, application needs feedback and stale results clear o
     await frame.getByText(name+' 후보').waitFor();
     assert.equal(await frame.locator('#application').getAttribute('data-applied'),'false');
   }
-  mock.status.application = {longitudinal_applied:false,lateral_applied:true,mode:'virtual'};
+  mock.status.result.sequence = 8;
+  mock.status.application = {stage:'lateralPlan',candidate_sequence:8,valid_ms:80,
+                             longitudinal_applied:false,lateral_applied:true,mode:'virtual'};
   await frame.getByText('가상 차선 계획 반영').waitFor();
   mock.status.recording.status = 'quota';
   mock.status.hold = 'drive_priority';
@@ -179,9 +185,53 @@ test('one wide camera fits, application needs feedback and stale results clear o
   assert.equal(await frame.locator('img:visible').count(),0);
 });
 
+test('turn badge requires a current plan, respects holds and expires even when the network hangs', async t => {
+  const {page,mock,frame} = await setup(t);
+  const badge = frame.locator('#steeringBadge');
+  const s = mock.status;
+  Object.assign(s,{connected:true,hold:null,control_requested:true,feedback_accepted:true,
+    result:{turn:'left',sequence:21,model_frame_id:33,guide:{mode:'right',confidence:.92,width:3.4,bands:9}}});
+  await frame.getByText('적용 응답 대기').waitFor();
+  assert.equal(await badge.isVisible(),false);
+  s.application = {stage:'lateralPlan',candidate_sequence:21,lateral_applied:true,
+                   longitudinal_applied:false,mode:'right',valid_ms:80};
+  await frame.getByRole('status',{name:'좌회전 조향보정중'}).waitFor();
+  for (const [width,height] of [[844,390],[1280,720],[390,844],[320,640],[640,280]]) {
+    await page.setViewportSize({width,height});
+    await frame.locator('#wideConfidence').waitFor();
+    assert(await badge.evaluate(el => {
+      const b = el.getBoundingClientRect(), camera = el.parentElement.getBoundingClientRect();
+      const score = document.getElementById('wideConfidence').getBoundingClientRect();
+      return b.width>0 && b.left>=camera.left && b.right<=camera.right && b.top>score.bottom && b.bottom<=camera.bottom;
+    }));
+  }
+  s.result.turn = 'right';
+  s.result.sequence++;
+  await badge.waitFor({state:'hidden'});
+  s.application.candidate_sequence++;
+  await frame.getByRole('status',{name:'우회전 조향보정중'}).waitFor();
+  for (const [target,key,value] of [[s,'hold','driver_override'],[s,'settings_pending',true],
+      [s.settings,'turn_enabled',false],[s.settings,'control_enabled',false],[s,'control_requested',false],
+      [s.result,'turn','none'],[s.application,'stage','lateralHold'],[s.application,'lateral_applied',false],
+      [s.application,'valid_ms',0],[s,'connected',false],[mock,'offline',true]]) {
+    const old = target[key];
+    target[key] = value;
+    await badge.waitFor({state:'hidden'});
+    target[key] = old;
+    await badge.waitFor();
+  }
+  mock.stall = true;
+  await badge.waitFor({state:'hidden',timeout:450});
+  assert.equal(await frame.locator('#application').getAttribute('data-applied'),'false');
+  assert.equal(mock.loads,1);
+  assert.equal(mock.writes.length,0);
+});
+
 test('startup retry, project switches and same-version reinstalls retire the previous controls', async t => {
   const {page,mock} = await setup(t,true);
   assert.equal(mock.loads,2);
+  await page.waitForTimeout(2150);
+  assert.equal(mock.loads,2,'a healthy wide-only frame must not be reloaded every two seconds');
   mock.project = 'yolo26s';
   await page.locator('#screen').waitFor();
   assert.equal(await page.locator('#yolopConnection, #yolopSettings, #yolopDiagnostics, #yolopLive').count(),0);

@@ -184,8 +184,7 @@ class Worker:
                     if samples:
                         self.client.trace_after_ns = samples[-1]["timestamp_ns"]
                         self.compare.put("samples", relay_id, samples, response.get("source_now_ns", 0))
-                    self.viewer.update(recording=self.recorder.report(), comparison_counts=self.compare.report(),
-                                       current_relay=relay_id)
+                    self.viewer.update(recording=self.recorder.report(), comparison_counts=self.compare.report())
                 settings = Config(**response["settings"])
                 self.active = settings
                 source = response.get("source") or {}
@@ -205,6 +204,7 @@ class Worker:
                         self.ready.set()
                 interval = .002 if source.get("cameras") or response.get("pair") else .15
                 self.viewer.update(connected=True, heartbeat=time.monotonic(), settings=settings.to_dict(),
+                                   current_relay=relay_id, source_now_ns=response["source_now_ns"], source_at_ns=started,
                                    source=source, error=None, relay_version=response.get("relay_version"),
                                    prefetched_frames=getattr(self.perception, "cache_hits", 0),
                                    settings_pending=settings != self.desired, settings_error=response.get("settings_error"),

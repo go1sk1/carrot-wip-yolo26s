@@ -31,6 +31,18 @@ main{height:calc(100vh - 12px);height:calc(100dvh - 12px);min-height:280px;displ
   padding:4px 9px;background:#0e1b24db;border:1px solid #344b57;border-radius:6px;line-height:1.35}
 .confidence{left:auto;right:8px;color:#d4e7ef;font-size:clamp(12px,1.45vw,16px)}
 .confidence:empty{display:none}
+#steeringBadge{position:absolute;z-index:2;top:44px;right:8px;display:flex;align-items:center;gap:.36em;
+  padding:6px 12px;border:1.5px solid currentColor;border-radius:15px;box-shadow:0 2px 9px #0007;
+  color:#76ffc3;background:#032f26f5;line-height:1.3;font-size:clamp(14px,2vw,23px);font-weight:750;
+  white-space:nowrap;pointer-events:none}
+#steeringBadge svg{width:1.15em;height:1.15em}
+#steeringBadge[data-turn=right] svg{transform:scaleX(-1)}
+@supports (width:1cqw){
+  .video{container-type:size}
+  /* Anchor the badge to the 640 × 400 picture, including in portrait. */
+  #steeringBadge{right:max(8px,calc(50cqw - 80cqh + 8px));top:max(44px,calc(50cqh - 31.25cqw + 7px));
+    font-size:clamp(14px,min(4.6cqw,7.36cqh),23px)}
+}
 .wait{display:grid;justify-items:center;gap:10px;font-size:clamp(13px,1.6vw,17px);color:#9ab0bd}
 .wait svg{width:clamp(32px,5vw,54px);aspect-ratio:4/3;color:#577688}
 #localOptions{margin-top:10px;padding:12px;background:#101c24;border-radius:10px}
@@ -101,6 +113,11 @@ main{height:calc(100vh - 12px);height:calc(100dvh - 12px);min-height:280px;displ
   <div class="cameras">
     <section class="video" aria-labelledby="wideTitle">
       <h2 id="wideTitle">광각 카메라</h2><span class="confidence" id="wideConfidence"></span>
+      <strong id="steeringBadge" role="status" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19 21v-7a7 7 0 0 0-7-7H4m5-5L4 7l5 5"/>
+        </svg>조향보정중</strong>
       <div class="wait"><svg viewBox="0 0 48 36" aria-hidden="true"><use href="#cameraIcon"/></svg><span>영상 대기 중</span></div>
       <img id="wide" alt="광각 카메라 도로·유도선·경로 후보" hidden>
     </section>
@@ -143,6 +160,11 @@ function mountViewer(frame) {
   const sheet = host.querySelector('#management .sheetContent');
   const summary = sheet?.querySelector('#diagnosticPanel > summary');
   if (!toolbar || !summary) return;
+  // The installed shell checks for the retired road camera on load. A
+  // successful wide-only view must survive its two-second retry cycle.
+  frame.addEventListener('load', () => {
+    if (frame.contentDocument === document && ui.wide) delete frame.dataset.retry;
+  }, {once:true});
   const styles = ui.yolopStyles.cloneNode(true);
   host.head.append(styles);
   document.body.classList.add('embedded');
@@ -198,6 +220,7 @@ const ms = n => Number.isFinite(n) ? n.toFixed(1) + ' ms' : '대기';
 function text(node, value) {
   if (node.textContent !== value) node.textContent = value;
 }
+let nextImageAt = 0;
 function showCamera(image, result) {
   const wait = image.previousElementSibling;
   const confidence = ui[image.id + 'Confidence'];
@@ -207,12 +230,14 @@ function showCamera(image, result) {
     text(confidence, '');
   }
   if (!result) {
+    nextImageAt = 0;
     image.onload = null;
     image.removeAttribute('src');
     clear();
     return;
   }
-  if (image.hasAttribute('src') && !image.complete) return;
+  if (performance.now() < nextImageAt || (image.hasAttribute('src') && !image.complete)) return;
+  nextImageAt = performance.now() + 240;
   image.onload = () => {
     image.hidden = false;
     wait.hidden = true;
@@ -223,7 +248,18 @@ function showCamera(image, result) {
   image.src = 'camera/' + image.id + '.jpg?t=' + Date.now();
 }
 
-function render(s) {
+let expiry;
+function clearApplication() {
+  ui.steeringBadge.hidden = true;
+  ui.application.dataset.applied = 'false';
+  text(ui.application, '보조 계획 반영 없음');
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearApplication();
+});
+window.addEventListener('pagehide', clearApplication);
+
+function render(s, transit = 0) {
   const live = s?.connected === true;
   const connection = !s ? '젯슨 연결 대기' : live ? '콤마 연결됨' : '콤마 연결 대기';
   text(ui.yolopConnection, connection);
@@ -241,13 +277,24 @@ function render(s) {
   for (const image of cameras) showCamera(image, result);
 
   // A guide or an outgoing request does not confirm application by the comma planner.
-  const receipt = result && !hold && !s.settings_pending ? s.application : null;
-  const applied = [];
-  if (receipt?.lateral_applied === true) applied.push((guides[receipt.mode] || '회전 보정'));
+  const receipt = result && !hold && !s.settings_pending && s.control_requested === true ? s.application : null;
+  const remaining = receipt?.valid_ms - transit;
+  const applied = receipt?.stage === 'lateralPlan' && receipt.lateral_applied === true &&
+      receipt.longitudinal_applied === false && !receipt.hold && receipt.mode === guide?.mode &&
+      Number.isInteger(result.sequence) && receipt.candidate_sequence === result.sequence &&
+      ['left','right'].includes(result.turn) && s.settings?.control_enabled === true &&
+      s.settings.turn_enabled === true && Number.isFinite(remaining) && remaining > 0 && !document.hidden;
   text(ui.state, !result ? (live ? '콤마 경로 유지' : '입력 대기') : hold ? reason : (reasons[receipt?.hold] || '감시 중'));
-  text(ui.application, applied.length ? applied.join(' · ') + ' 계획 반영' :
+  text(ui.application, applied ? guides[receipt.mode] + ' 계획 반영' :
        !s ? '적용 확인 대기' : result && s.control_requested && !receipt ? '적용 응답 대기' : '보조 계획 반영 없음');
-  ui.application.dataset.applied = String(applied.length > 0);
+  ui.application.dataset.applied = String(applied);
+  clearTimeout(expiry);
+  ui.steeringBadge.hidden = !applied;
+  if (applied) {
+    ui.steeringBadge.dataset.turn = result.turn;
+    ui.steeringBadge.setAttribute('aria-label', direction + ' 조향보정중');
+    expiry = setTimeout(clearApplication, remaining);
+  }
 
   text(ui.yolopReason, connection + ' · ' + (result && !hold ? '인식 중' : reason));
   text(ui.yolopProcessing, live ? '통신 왕복 ' + ms(s.roundtrip_ms) + ' · 영상 처리 ' + ms(result?.processing_ms) : '');
@@ -430,14 +477,18 @@ ui.yolopSave.addEventListener('click', async () => {
   }
 });
 
-async function poll() {
+async function poll(after = null) {
   if (window.frameElement?.hidden) return;
+  const start = performance.now();
+  let next = null;
   try {
-    render(await request('api/status', {}, 1200));
+    const s = await request(after === null ? 'api/status' : 'api/status/' + after, {}, 1200);
+    render(s, Math.max(0, performance.now() - start - (s.wait_ms || 0)));
+    next = s.application?.candidate_sequence || 0;
   } catch {
     render(null);
   } finally {
-    setTimeout(poll, 250);
+    setTimeout(() => poll(next), next === null ? 250 : 0);
   }
 }
 poll();
