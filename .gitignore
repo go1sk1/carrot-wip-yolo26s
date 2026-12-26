@@ -15,3 +15,5 @@ config/calibration.json
 wide-reflection.rgba
 *.log
 
+turn-records/
+*.ytr

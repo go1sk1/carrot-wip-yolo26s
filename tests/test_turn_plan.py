@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -178,5 +179,116 @@ class TurnFixture(unittest.TestCase):
             self.now += 43_000_000
         self.turn.solver.run = overrun
         self.assertFalse(self.attempt())
+        self.assertFalse(self.pm)
+        self.assertFalse(self.hooks.receipt.exists())
+
+    def always_lateral(self):
+        sd, cc = self.sm["selfdriveState"], self.sm["carControl"]
+        sd.active = sd.enabled = cc.enabled = cc.longActive = False
+        sd.state = "disabled"
+        self.planner.params.get_bool = lambda key: key == "AlwaysLateral"
+        self.capture()
+
+    def test_always_lateral_without_engagement_can_publish_a_lateral_plan_only(self):
+        self.always_lateral()
+        self.complete()
+        self.assertTrue(self.attempt())
+        receipt = json.loads(self.hooks.receipt.read_text())
+        self.assertTrue(receipt["always_lateral"])
+        self.assertTrue(receipt["lateral_applied"])
+        self.assertFalse(receipt["longitudinal_applied"])
+        self.assertFalse(self.sm["carControl"].enabled)
+        self.assertFalse(self.sm["carControl"].longActive)
+        self.assertEqual(len(self.pm), 1)
+        self.assertFalse(self.attempt())
+
+    def test_always_lateral_veto_before_native_capture_and_before_read(self):
+        self.always_lateral()
+        self.complete()
+        for stream, field, bad in (
+                ("carControl", "latActive", False), ("carControl", "enabled", True),
+                ("carControl", "longActive", True), ("carState", "latEnabled", False),
+                ("carState", "steerFaultTemporary", True), ("carState", "steerFaultPermanent", True),
+                ("carState", "standstill", True), ("carState", "gearShifter", "reverse"),
+                ("selfdriveState", "active", True), ("selfdriveState", "enabled", True),
+                ("selfdriveState", "alertStatus", "critical"), ("selfdriveState", "alertSound", "warningImmediate"),
+                ("selfdriveState", "state", "softDisabling"), ("selfdriveState", "state", "preEnabled")):
+            with self.subTest(stream=stream, field=field):
+                self.capture()
+                obj = self.sm[stream]
+                old = getattr(obj, field)
+                setattr(obj, field, bad)
+                self.assertFalse(self.attempt())
+                self.capture()
+                self.assertIsNone(self.turn.frame)
+                setattr(obj, field, old)
+        self.assertFalse(self.pm)
+        self.assertFalse(self.hooks.receipt.exists())
+
+    def test_always_lateral_revoked_during_native_solve(self):
+        self.always_lateral()
+        self.complete()
+        run = self.turn.solver.run
+        def revoke(*args):
+            run(*args)
+            self.planner.params.get_bool = lambda key: False
+        self.turn.solver.run = revoke
+        self.assertFalse(self.attempt())
+        self.assertTrue(hasattr(self.turn.solver, "initial"))
+        self.assertFalse(self.pm)
+        self.assertFalse(self.hooks.receipt.exists())
+
+    def test_always_lateral_does_not_inherit_authority(self):
+        self.complete()
+        self.always_lateral()
+        self.assertFalse(self.attempt())
+        self.complete()
+        self.sm["selfdriveState"].active = self.sm["selfdriveState"].enabled = True
+        self.sm["carControl"].enabled = True
+        self.sm["selfdriveState"].state = "enabled"
+        self.assertFalse(self.attempt())
+        self.capture()
+        self.always_lateral()
+        for value in (False, None, 1, "1"):
+            self.planner.params.get_bool = lambda key: value
+            self.capture()
+            self.assertIsNone(self.turn.frame)
+        self.planner.params.get_bool = lambda key: 1/0
+        self.capture()
+        self.assertIsNone(self.turn.frame)
+        self.assertFalse(self.pm)
+
+    def test_pedals_wheel_can_and_native_force_decel_still_take_priority(self):
+        self.always_lateral()
+        self.complete()
+        for attr in ("gasPressed", "brakePressed", "steeringPressed", "canTimeout"):
+            setattr(self.sm["carState"], attr, True)
+            self.assertFalse(self.attempt())
+            setattr(self.sm["carState"], attr, False)
+        self.sm["controlsState"].forceDecel = True
+        self.assertFalse(self.attempt())
+        self.assertFalse(self.pm)
+
+    def test_always_lateral_rechecks_driver_and_native_state_after_mpc(self):
+        self.always_lateral()
+        self.complete()
+        run = self.turn.solver.run
+        for stream, field, bad in (
+                ("carState", "steeringPressed", True), ("carState", "gasPressed", True),
+                ("carState", "brakePressed", True), ("carState", "canValid", False),
+                ("carControl", "latActive", False), ("carState", "latEnabled", False),
+                ("controlsState", "forceDecel", True), ("selfdriveState", "state", "preEnabled"),
+                ("selfdriveState", "alertSound", "warningImmediate")):
+            with self.subTest(stream=stream, field=field):
+                self.capture()
+                obj = self.sm[stream]
+                old = getattr(obj, field)
+                def interrupt(*args):
+                    run(*args)
+                    setattr(obj, field, bad)
+                self.turn.solver.run = interrupt
+                self.assertFalse(self.attempt())
+                self.assertEqual(getattr(obj, field), bad)
+                setattr(obj, field, old)
         self.assertFalse(self.pm)
         self.assertFalse(self.hooks.receipt.exists())

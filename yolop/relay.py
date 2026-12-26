@@ -147,6 +147,11 @@ class Relay:
         self.last_accepted_ms = None
         self.profile_camera = approved_wide(approved_profile or {})
         self.previous_turn = None
+        self.trace_enabled = False
+        self.last_trace_ns = 0
+        self.motion = deque(maxlen=40)
+        self.motion_errors = 0
+        self.audit_candidates = OrderedDict()
         self.model_times = deque(maxlen=200)
         self.model_publications = OrderedDict()
         self.result_arrivals = OrderedDict()
@@ -197,6 +202,46 @@ class Relay:
                 self.priority.stop(reason)
                 if self.latest or self.early or self.cameras or self.reason != "drive_priority":
                     self._pause_auxiliary()
+
+    def record_motion(self, sample):
+        with self.lock:
+            if self.motion and sample["timestamp_ns"] <= self.motion[-1]["timestamp_ns"]:
+                return
+            priority = self.priority
+            self.motion.append(dict(sample, priority=(priority.reason or ("gpu_budget" if priority.phase_held else None))
+                                    if priority is not None else None))
+
+    def _trace(self, after, now):
+        # Diagnostic only. A planner receipt can arrive after the model
+        # that it belongs to has been retired from the live viewer.
+        recent = []
+        for sample in reversed(self.motion):
+            if sample["timestamp_ns"] <= after or now-sample["timestamp_ns"] > 2_000_000_000:
+                break
+            recent.append(sample)
+            if len(recent) >= 12:
+                break
+        report = dict(samples=recent[::-1], errors=self.motion_errors)
+        if not self.application_path or not self.audit_candidates:
+            return report
+        try:
+            path = self.application_path.with_name("yolop-lateral-application.json")
+            with path.open("rb") as handle:
+                app = decode(handle.read(4097))
+            seq = app["candidate_sequence"]
+            if type(seq) is not int:
+                return report
+            identity = self.audit_candidates.get(seq)
+            if (identity and app.get("relay_id") == self.relay_id and app["stage"] == "lateralPlan" and
+                    app["lateral_applied"] is True and app["longitudinal_applied"] is False and
+                    (app["session"], app["model_id"], app["model_frame_id"], app["source_timestamp_ns"],
+                     app["always_lateral"], app["mode"]) == identity and
+                    identity[3] <= app["timestamp_ns"] <= now and now-identity[3] <= 2_000_000_000):
+                report["receipt"] = {k: app[k] for k in ("session", "model_id", "model_frame_id", "source_timestamp_ns",
+                                     "candidate_sequence", "timestamp_ns", "always_lateral", "mode", "stage")}
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            pass
+        return report
 
     def record_timing(self, md, now, published_ns=0):
         """Observe native timing before the model health gate, including overruns."""
@@ -327,7 +372,7 @@ class Relay:
         if (guide["bands"] < bands or not confidence <= guide["confidence"] <= 1. or
                 not 2.6 <= guide["width"] <= 4.25 or not abs(guide["offset"]) <= .7):
             raise ValueError("unverified guide")
-        key = (m.session, m.model_id, m.turn, mode)
+        key = (m.session, m.model_id, m.always_lateral, m.turn, mode)
         count, dt = 1, .05
         previous = [0.] * len(m.path_x)
         if self.previous_turn:
@@ -367,6 +412,13 @@ class Relay:
                         self.rejected_count += 1
                         return False
                     atomic_json(self.path, {**result, "relay_id": self.relay_id})
+                    if self.trace_enabled:
+                        m = item.model
+                        self.audit_candidates[result["sequence"]] = (m.session, m.model_id, m.model_frame_id,
+                                                                   m.timestamp_ns, m.always_lateral,
+                                                                   result["path_correction"]["mode"])
+                        if len(self.audit_candidates) > 48:
+                            self.audit_candidates.popitem(last=False)
                 else:
                     self.path.unlink(missing_ok=True)
                 self.accepted_count += 1
@@ -479,6 +531,16 @@ class Relay:
                     0 <= now - self.early["cameras"]["wide"]["capture_ns"] < 75_000_000 and
                     (not self.latest or self.early["cameras"]["wide"]["capture_ns"] > self.latest[1].wide.capture_ns)):
                 response["early"] = self.early
+            after = request.get("trace_after_ns")
+            self.trace_enabled = type(after) is int and after >= 0
+            # Prefer early camera or idle replies for diagnostic data. Keep
+            # the model -> GPU packet small. A missing prefetch can defer
+            # samples only briefly before a bounded catch-up batch.
+            if self.trace_enabled and (response["pair"] is None or now-self.last_trace_ns >= 150_000_000):
+                self.last_trace_ns = now
+                while self.audit_candidates and now-next(iter(self.audit_candidates.values()))[3] > 2_000_000_000:
+                    self.audit_candidates.popitem(last=False)
+                response["trace"] = self._trace(after if request.get("relay_id") == self.relay_id else 0, now)
             response["source"] = {
                 "priority": self.priority.report(now) if self.priority is not None else None,
                 "reason": self.reason, "pairs": self.sequence, "accepted": self.accepted_count,

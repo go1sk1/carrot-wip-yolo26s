@@ -58,7 +58,7 @@ def result(m=None, **changes):
     values = dict(version=2, session=m.session, model_id=m.model_id, model_frame_id=m.model_frame_id,
                   road_frame_id=m.road_frame_id, wide_frame_id=m.wide_frame_id, timestamp_ns=m.timestamp_ns,
                   road_capture_ns=m.timestamp_ns, wide_capture_ns=m.timestamp_ns+1_000_000,
-                  control_enabled=True, turn_enabled=True, turn=m.turn, hold="waiting_guide",
+                  control_enabled=True, turn_enabled=True, turn=m.turn, always_lateral=m.always_lateral, hold="waiting_guide",
                   calibrated_projection=True, path_correction=None, calibration=profile()["approval_revisions"],
                   alignment=dict(approved=True, ready=True, camera="wide", checks=3, radius=.82, residual_px=.45),
                   guide=None, guide_reason=None)

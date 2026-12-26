@@ -145,3 +145,26 @@ class TurnTests(unittest.TestCase):
                     d=np.array(out["path_correction"]["delta_y"])
                     self.assertFalse(np.any(d[(x<max(5.,g["start"]))|(x>g["end"])]))
                     self.assertTrue(np.any(sign*d>0.))
+
+    def test_steering_only_permission_requires_new_confirmation_in_each_direction(self):
+        for direction in ("left", "right"):
+            pipeline = Pipeline(self.cfg, FakePerception(self.cfg))
+            for i in range(9):
+                only = 3 <= i < 6
+                m = turn_model(direction, i, active=not only, long_active=not only, always_lateral=only)
+                r, _ = pipeline.process(pair(m), m.timestamp_ns+45_000_000)
+                self.assertIs(r["always_lateral"], only)
+                self.assertEqual(r["path_correction"] is not None, i % 3 == 2)
+                validate_result(r, m, self.cfg, m.timestamp_ns+50_000_000)
+                with self.assertRaises(ValueError):
+                    validate_result(dict(r, always_lateral=not only), m, self.cfg, m.timestamp_ns+50_000_000)
+                if only:
+                    del r["always_lateral"]
+                    with self.assertRaises(ValueError):
+                        validate_result(r, m, self.cfg, m.timestamp_ns+50_000_000)
+
+    def test_contradictory_steering_only_signals_are_rejected(self):
+        for bad in (dict(active=True), dict(long_active=True), dict(lateral_active=False),
+                    dict(always_lateral="1"), dict(always_lateral=1), dict(always_lateral=None)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                turn_model(**dict(dict(active=False, long_active=False, always_lateral=True), **bad))

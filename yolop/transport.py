@@ -65,6 +65,7 @@ class Client:
         self.host, self.port, self.key = host, port, key
         self.connection = None
         self.last_reply = 0
+        self.trace_after_ns = None
 
     def exchange(self, after_sequence, settings, result=None, *, prefetch=False, early_token=None,
                  wait=False, result_only=False, relay_id=None, priority_epoch=None):
@@ -73,7 +74,7 @@ class Client:
                        "settings": settings.to_dict(), "result": result,
                        "prefetch": prefetch, "early_token": early_token, "relay_id": relay_id,
                        "priority_epoch": priority_epoch,
-                       "wait": wait, "result_only": result_only})
+                       "wait": wait, "result_only": result_only, "trace_after_ns": self.trace_after_ns})
         # The relay closes idle connections after 2 s. Open a new one
         # before the first result after a pause, without retrying a command.
         if self.connection is not None and time.monotonic_ns()-self.last_reply > 1_500_000_000:
@@ -105,7 +106,7 @@ class Client:
 
 
 class Worker:
-    def __init__(self, cfg, perception, client, viewer, settings_path=None):
+    def __init__(self, cfg, perception, client, viewer, settings_path=None, recorder=None):
         self.desired, self.active = cfg, cfg
         self.perception, self.client, self.viewer = perception, client, viewer
         self.incoming, self.outgoing = LatestSlot(), LatestSlot()
@@ -121,6 +122,9 @@ class Worker:
         self.gpu_skipped = 0
         self.ready = threading.Event()
         self.viewer.set_config = self.configure
+        self.recorder = recorder
+        if recorder is not None:
+            self.client.trace_after_ns = 0
 
     def configure(self, changes):
         allowed = {"control_enabled", "turn_enabled"}
@@ -160,6 +164,8 @@ class Worker:
                     continue
                 if response.get("relay_id") != relay_id:
                     relay_id, sequence = response.get("relay_id"), 0
+                    if self.recorder is not None:
+                        self.client.trace_after_ns = 0
                     priority_epoch = None
                     self.reset_generation += 1
                     self.preview.clear()
@@ -168,6 +174,14 @@ class Worker:
                     early_token, images = None, None
                 self.split = response.get("split_feedback") is True
                 self.relay_id = relay_id
+                if self.recorder is not None:
+                    trace = response.get("trace") or {}
+                    samples = trace.get("samples")
+                    if samples or trace.get("receipt"):
+                        self.recorder.put("trace", relay_id, trace)
+                    if samples:
+                        self.client.trace_after_ns = samples[-1]["timestamp_ns"]
+                    self.viewer.update(recording=self.recorder.report())
                 settings = Config(**response["settings"])
                 self.active = settings
                 source = response.get("source") or {}
@@ -241,6 +255,8 @@ class Worker:
                     continue
                 try:
                     ack, started = client.exchange(0, settings, result, result_only=True, relay_id=relay)
+                    if self.recorder is not None and ack.get("relay_id") == relay:
+                        self.recorder.put("ack", relay, result, ack.get("accepted"), ack.get("source_now_ns"))
                     self.viewer.update(feedback_accepted=bool(ack.get("accepted")),
                                        feedback_roundtrip_ms=(time.monotonic_ns() - started) / 1e6)
                 except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
@@ -313,11 +329,14 @@ class Worker:
                 pair, source_now, started, sequence, settings, current_generation, _ = item
                 if current_generation != self.reset_generation or settings != self.desired:
                     continue
+                relay = self.relay_id
                 unconsumed = self._retire_preview(pair, current_generation)
                 if unconsumed is not None:
                     self._prepare(unconsumed, item)
                 if not self.perception.prepared(pair):
                     self.gpu_skipped += 1
+                    if self.recorder is not None and self.reset_generation == current_generation:
+                        self.recorder.put("frame", relay, pair, dict(hold="gpu_budget", sequence=sequence), None)
                     self.viewer.update(hold="gpu_budget", gpu_skipped=self.gpu_skipped,
                                        control_requested=False, application=None)
                     continue
@@ -334,7 +353,9 @@ class Worker:
                     if prep and prep[0] is pair.wide:
                         result["prefetch_ms"] = prep[1]
                         result["processing_ms"] += prep[1]
-                    self.outgoing.put((result, generation, settings, self.relay_id) if self.split else result)
+                    self.outgoing.put((result, generation, settings, relay) if self.split else result)
+                    if self.recorder is not None:
+                        self.recorder.put("frame", relay, pair, result, observations["wide"])
                     if time.monotonic() - reported > 1.:
                         report = pipeline.profiler.report()
                         reported = time.monotonic()

@@ -96,6 +96,7 @@ class Pipeline:
             "wide_frame_id": m.wide_frame_id, "timestamp_ns": m.timestamp_ns,
             "road_capture_ns": pair.road.capture_ns, "wide_capture_ns": pair.wide.capture_ns,
             "control_enabled": c.control_enabled, "turn_enabled": c.turn_enabled,
+            "always_lateral": m.always_lateral,
             "calibration": {"wide": self.alignment.base.revision},
             "calibrated_projection": self.alignment.ready, "alignment": self.alignment.report(),
             "guide": guide.evidence() if guide is not None else None,

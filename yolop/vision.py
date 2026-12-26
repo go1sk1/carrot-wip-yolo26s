@@ -21,21 +21,43 @@ class Letterbox:
     scale: float
 
 
-def prepare(bgr, size):
+def normalization():
+    # Use the platform's existing conversion to keep all 256 byte values
+    # bit-identical to the DNN preprocessing pipeline.
+    raw = np.repeat(np.arange(256, dtype=np.uint8)[None, :, None], 3, axis=2)
+    ref = cv2.dnn.blobFromImage(raw, 1./255., (256, 1), tuple(float(v)*255. for v in MEAN),
+                                swapRB=True, crop=False)
+    ref /= STD[None, :, None, None]
+    return ref.reshape(3,256)
+
+
+_NORM = normalization()
+
+
+def prepare(bgr, size, tensor=None):
     if bgr.dtype != np.uint8 or bgr.ndim != 3 or bgr.shape[2] != 3:
         raise ValueError("expected uint8 BGR image")
     w, h = size
     ih, iw = bgr.shape[:2]
     scale = min(w / iw, h / ih)
     rw, rh = round(iw * scale), round(ih * scale)
-    left, top = (w - rw) // 2, (h - rh) // 2
-    image = np.full((h, w, 3), 114, np.uint8)
-    image[top:top + rh, left:left + rw] = cv2.resize(bgr, (rw, rh))
-    tensor = cv2.dnn.blobFromImage(image, 1. / 255., (w, h), tuple(float(v) * 255. for v in MEAN),
-                                  swapRB=True, crop=False)
-    tensor /= STD[None, :, None, None]
+    left, top = (w-rw)//2, (h-rh)//2
+    if tensor is None:
+        tensor = np.empty((1,3,h,w), np.float32)
+    elif tensor.shape != (1,3,h,w) or tensor.dtype != np.float32 or not tensor.flags.c_contiguous:
+        raise ValueError("invalid preprocessing workspace")
+    resized = cv2.resize(bgr, (rw, rh))
+    for c, plane in enumerate(cv2.split(resized)[::-1]):
+        channel = tensor[0, c]
+        pad = _NORM[c, 114]
+        if top or rh < h:
+            channel[:top] = pad
+            channel[top+rh:] = pad
+        if left or rw < w:
+            channel[:, :left] = pad
+            channel[:, left+rw:] = pad
+        cv2.LUT(plane, _NORM[c], dst=channel[top:top+rh, left:left+rw])
     return tensor, Letterbox((iw, ih), (rw, rh), left, top, scale)
-
 
 def restore_mask(scores, tx):
     if scores.ndim != 4 or scores.shape[:2] != (1, 2) or not np.isfinite(scores).all():
@@ -70,6 +92,7 @@ class Perception:
         self.calibrations = {"wide": calibrations["wide"]}
         self.cache = None
         self.cache_hits = 0
+        self.input_tensor = None
         self.last_preparation = None
         self.require_prepared = False
 
@@ -89,7 +112,9 @@ class Perception:
             return
         start = perf_counter_ns()
         roi, region = turn_crop(frame.image, current)
-        tensor, tx = prepare(roi, self.backend.size)
+        # Single inference owner. CPU preprocessing never starts GPU work.
+        tensor, tx = prepare(roi, self.backend.size, self.input_tensor)
+        self.input_tensor = tensor
         prepared_at = perf_counter_ns()
         if before_launch() is not current:
             return

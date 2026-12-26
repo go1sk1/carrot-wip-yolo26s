@@ -42,8 +42,9 @@ def signals():
            meta=NS(cutinModelSha256="a"*64, laneChangeState="off"),
            position=NS(x=list(range(21)), y=[.4]*21))
     sm.put("carState", leftBlinker=False, rightBlinker=False, vEgo=6., aEgo=0., canValid=True, canTimeout=False,
-           gasPressed=False, brakePressed=False, steeringPressed=False, gearShifter="drive")
-    sm.put("carControl", longActive=True, latActive=True)
+           gasPressed=False, brakePressed=False, steeringPressed=False, gearShifter="drive", latEnabled=True,
+           steerFaultTemporary=False, steerFaultPermanent=False, standstill=False)
+    sm.put("carControl", enabled=True, longActive=True, latActive=True)
     sm.put("selfdriveState", enabled=True, active=True, alertStatus="normal", state="enabled", alertSound="none")
     sm.put("controlsState", forceDecel=False)
     sm.put("cameraOdometry")
@@ -73,6 +74,14 @@ class SourceTests(unittest.TestCase):
             self.assertEqual(mod.complete_prefix(one+two[:-1]),one)
         with self.assertRaises(ValueError):
             mod.complete_prefix(struct.pack("<II",600,0))
+
+    def test_offline_steering_setting_is_not_assumed(self):
+        from tools.replay_c3x import RecordedSteering
+        yes = NS(key="AlwaysLateral", value=b"1")
+        no = NS(key="AlwaysLateral", value=b"0")
+        self.assertTrue(RecordedSteering([yes]).get_bool("AlwaysLateral"))
+        for bad in ([], [no], [yes,no], [NS(key="other",value=b"1")]):
+            self.assertFalse(RecordedSteering(bad).get_bool("AlwaysLateral"))
 
     def test_padded_nv12_reads_uv_offset_not_luma_padding(self):
         y = np.full((8, 12), 100, np.uint8)

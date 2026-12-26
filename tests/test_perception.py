@@ -136,3 +136,22 @@ class PerceptionTests(unittest.TestCase):
             self.assertEqual(select_engine(original),wide)
             wide.write_bytes(b"corrupt")
             self.assertEqual(select_engine(original),original)
+
+    def test_lut_is_bit_identical_to_normalized_dnn_input_on_reused_memory(self):
+        from yolop.vision import MEAN, STD
+        workspace = np.full((1,3,320,320), np.nan, dtype=np.float32)
+        rng = np.random.default_rng(246)
+        for h, w in ((160,256), (402,640), (111,100), (320,320), (141,264), (256,160)):
+            image = rng.integers(0,256,size=(h,w+8,3),dtype=np.uint8)[:,4:-4]
+            tensor, tx = prepare(image, (320,320), workspace)
+            x, y = tx.left, tx.top
+            rw, rh = tx.resized
+            original = np.full((320,320,3), 114, dtype=np.uint8)
+            original[y:y+rh,x:x+rw] = cv2.resize(image, (rw,rh))
+            ref = cv2.dnn.blobFromImage(original, 1./255., (320,320), tuple(float(v)*255 for v in MEAN),
+                                        swapRB=True, crop=False)
+            ref /= STD[None,:,None,None]
+            self.assertIs(tensor, workspace)
+            np.testing.assert_array_equal(tensor, ref)
+        with self.assertRaises(ValueError):
+            prepare(image, (320,320), workspace[:,:,:,:-1])

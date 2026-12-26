@@ -261,6 +261,14 @@ function render(s) {
       stats.push('광각 움직임 일치 ' + alignment.matches + '점 · 검증 ' + alignment.checks + '회');
     }
   }
+  if (result?.always_lateral) stats.push('상시 조향 중 · 주행보조 꺼짐');
+  const rec = s?.recording;
+  if (rec) {
+    const state = {ready:'저장 준비됨',starting:'준비 중',space:'여유 공간 부족',quota:'보관 한도 도달',unavailable:'저장 불가'};
+    stats.push('젯슨 회전 기록 · ' + (state[rec.status] || '상태 확인 중') +
+      ' · 이번 실행 ' + rec.frames + '프레임 · 보관 ' + (rec.bytes / 1048576).toFixed(1) + 'MiB');
+    if (rec.dropped || rec.errors) stats.push('기록 누락 ' + rec.dropped + '건 · 저장 오류 ' + rec.errors + '건');
+  }
   if (guide) stats.push(guides[guide.mode] + ' · 관측 ' + guide.bands + '구간 · 추정 폭 ' + guide.width.toFixed(2) + 'm');
   if (s?.settings) stats.push('교차로 보정 상한 ' + s.settings.max_turn_speed_kph + 'km/h');
   if (source && Number.isFinite(source.pairs)) {
@@ -307,7 +315,7 @@ function render(s) {
   if (s?.settings_error) stats.push('설정 오류 · ' + s.settings_error);
   text(ui.yolopStats, stats.join('\n'));
   text(ui.yolopData, s ? JSON.stringify({
-    version:s.version, relay_version:s.relay_version, hold:s.hold, source:s.source,
+    version:s.version, relay_version:s.relay_version, hold:s.hold, source:s.source, recording:s.recording,
     prefetched_frames:s.prefetched_frames, profile:s.profile, settings:s.settings, alignment:s.alignment,
     settings_pending:s.settings_pending, error:s.error, settings_error:s.settings_error
   }, null, 2) : '젯슨에서 상태를 받지 못했습니다.');

@@ -103,3 +103,10 @@ class ReceivedFrameChecks(unittest.TestCase):
                 self.assertTrue(self.send(m, result(m)))
             self.assertFalse(self.path.exists())
             self.assertIsNone(self.relay.previous_turn)
+
+    def test_engagement_transition_starts_fresh_at_the_relay(self):
+        for i in range(9):
+            only = 3 <= i < 6
+            m = turn_model(i=i, active=not only, long_active=not only, always_lateral=only)
+            self.assertEqual(i % 3 == 2, self.send(m, candidate(m)))
+            self.assertEqual(i % 3 == 2, self.path.exists())

@@ -52,6 +52,15 @@ def complete_prefix(data):
     return data[:i]
 
 
+class RecordedSteering:
+    """Read the recorded boot flag only. Never consult today's vehicle settings."""
+    def __init__(self, entries):
+        self.enabled = [p.value for p in entries if p.key == "AlwaysLateral"] == [b"1"]
+
+    def get_bool(self, name):
+        return name == "AlwaysLateral" and self.enabled
+
+
 def sample_models(directory, first, count, *, verify_primary_index=False):
     import zstandard
     from openpilot.cereal import log
@@ -68,7 +77,9 @@ def sample_models(directory, first, count, *, verify_primary_index=False):
             data = stream.read()
     for ev in log.Event.read_multiple_bytes(complete_prefix(data)):
         name = ev.which()
-        if ev.valid and (name == "wideRoadEncodeIdx" or (verify_primary_index and name == "roadEncodeIdx")):
+        if name == "initData":
+            source.params = RecordedSteering(ev.initData.params.entries)
+        elif ev.valid and (name == "wideRoadEncodeIdx" or (verify_primary_index and name == "roadEncodeIdx")):
             info = getattr(ev, name)
             key = "wide" if name == "wideRoadEncodeIdx" else "road"
             if info.segmentNum == number:

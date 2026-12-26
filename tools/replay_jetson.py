@@ -34,6 +34,7 @@ def replay(source, engine, calibration):
         timing, skew, age = [], [], []
         modes, holds, rejects = Counter(), Counter(), Counter()
         ready = 0
+        authority = Counter()
         for line in iter(lambda: source.readline(MAX_BODY + 2), b""):
             val = decode(line)
             pair = unpack_pair(val["pair"])
@@ -45,6 +46,8 @@ def replay(source, engine, calibration):
             except ValueError as exc:
                 rejects[str(exc)] += 1
                 continue
+            authority["always_lateral" if pair.model.always_lateral else
+                      "active" if pair.model.active else "inactive"] += 1
             timing.append((time.monotonic_ns() - start) / 1e6)
             if "accel_limit_mps2" in out or out["path_correction"] is not None or set(obs) != {"wide"}:
                 raise AssertionError("unexpected offline control request")
@@ -55,7 +58,7 @@ def replay(source, engine, calibration):
             ready += int(alignment.ready)
         if not timing:
             raise ValueError("no matched camera/model input")
-        return {"pairs": len(timing), "processing_ms": percentiles(timing), "model_age_ms": percentiles(age),
+        return {"pairs": len(timing), "authority": authority, "processing_ms": percentiles(timing), "model_age_ms": percentiles(age),
                 "camera_skew_ms": percentiles(skew), "rejected": rejects, "guide": modes,
                 "reasons": holds, "projection_ready": ready, "control_requests": 0, "offline": True}
     finally:

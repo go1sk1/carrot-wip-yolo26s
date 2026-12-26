@@ -124,9 +124,14 @@ test('one wide camera fits, application needs feedback and stale results clear o
   mock.status.source = {pairs:203,accepted:200,rejected:1,accepted_age_ms:62.8,
     plan_timing:{samples:166,accepted_by_publication:42},
     model_timing:{model:'N16 Nav',samples:200,overrun:2,median_ms:39.1,p95_ms:42.6}};
+  mock.status.result.always_lateral = true;
+  mock.status.recording = {status:'ready', frames:19, dropped:2, errors:0, bytes:1572864};
   mock.status.alignment = {approved:true, ready:false, reason:'projection_drift', matches:14,checks:2};
   await page.waitForFunction(()=>document.querySelector('#yolopStats')?.textContent.includes('광각 투영 불일치'));
   const range = await page.locator('#yolopStats').textContent();
+  assert.match(range,/상시 조향 중 · 주행보조 꺼짐/);
+  assert.match(range,/젯슨 회전 기록 · 저장 준비됨 · 이번 실행 19프레임 · 보관 1\.5MiB/);
+  assert.match(range,/기록 누락 2건 · 저장 오류 0건/);
   assert.match(range,/광각 움직임 일치 14점 · 검증 2회/);
   assert.match(range,/왼쪽 유도선 · 관측 7구간 · 추정 폭 3.51m/);
   assert.match(range,/N16 Nav 연산 · 중앙값 39.1 ms · P95 42.6 ms/);
@@ -140,6 +145,7 @@ test('one wide camera fits, application needs feedback and stale results clear o
   }
   mock.status.application = {longitudinal_applied:false,lateral_applied:true,mode:'virtual'};
   await frame.getByText('가상 차선 계획 반영').waitFor();
+  mock.status.recording.status = 'quota';
   mock.status.hold = 'drive_priority';
   mock.status.source.priority = {ready:false,reason:'pose_unhealthy',streak:3,required:10,held:11,
                                 epoch:2,last_pause:'pose_unhealthy'};
@@ -148,6 +154,8 @@ test('one wide camera fits, application needs feedback and stale results clear o
   await frame.locator('#wide').waitFor({state:'hidden'});
   assert.equal(await frame.locator('#application').getAttribute('data-applied'),'false');
   await page.waitForFunction(() => document.querySelector('#yolopStats').textContent.includes('복귀 확인 3/10'));
+  assert.doesNotMatch(await page.locator('#yolopStats').textContent(),/상시 조향 중/);
+  assert.match(await page.locator('#yolopStats').textContent(),/젯슨 회전 기록 · 보관 한도 도달/);
   assert.match(await page.locator('#yolopStats').textContent(),/콤마 보류 11건 · 젯슨 연산 생략 7건/);
   assert.match(await page.locator('#yolopStats').textContent(),/보조 중단 2회 · 최근 사유 위치 추정 입력 이상/);
   mock.status.source.priority.ready = true;
