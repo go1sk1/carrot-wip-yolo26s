@@ -81,21 +81,21 @@ def main(argv=None):
         finally:
             server.server_close()
         return
-    from .geometry import load_calibrations
-    from .alignment import AutoAlignment
+    from .wide_pose import WidePose
     from .protocol import load_key
-    from .tensorrt_backend import TensorRTBackend
+    from .tensorrt_backend import TensorRTBackend, select_engine
     from .transport import Client, Worker
     from .vision import Perception
     import cv2
     import numpy as np
     cv2.setNumThreads(1)
-    backend = TensorRTBackend(args.engine)
+    backend = TensorRTBackend(select_engine(args.engine))
     # Initialize TensorRT buffers before subscribing to live camera traffic.
     backend(np.zeros(backend.shape, np.float32))
-    perception = Perception(backend, load_calibrations(args.calibration), cfg)
-    perception.alignment = AutoAlignment(args.calibration, perception.calibrations)
-    state.update(alignment=perception.alignment.report())
+    alignment = WidePose(args.calibration)
+    perception = Perception(backend, {"wide": alignment.base}, cfg)
+    perception.alignment = alignment
+    state.update(alignment=alignment.report(), segmentation_only=backend.segmentation_only)
     client = Client(args.comma, args.comma_port, load_key(args.key))
     worker = Worker(cfg, perception, client, state, settings_path=args.config)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -109,4 +109,3 @@ def main(argv=None):
         server.shutdown()
         server.server_close()
         backend.close()
-

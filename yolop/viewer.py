@@ -29,13 +29,15 @@ class ViewerState:
     def update(self, **fields):
         with self.lock:
             priority = (fields.get("source") or {}).get("priority") or {}
+            if (fields.get("source") or {}).get("reason") == "waiting_turn":
+                fields["hold"] = "waiting_turn"
             if priority.get("ready") is False:
                 fields["hold"] = "drive_priority"
             elif priority.get("phase_held") is True:
                 fields["hold"] = "gpu_budget"
             elif priority.get("ready") is True and self.data.get("hold") == "drive_priority":
                 fields.setdefault("hold", "waiting_exact_frames")
-            if fields.get("connected") is False or fields.get("hold") in ("drive_priority", "gpu_budget"):
+            if fields.get("connected") is False or fields.get("hold") in ("drive_priority", "gpu_budget", "waiting_turn"):
                 self.images.clear()
                 self.pending_images.clear()
                 self.data.pop("wide_reflection_at", None)
@@ -65,7 +67,7 @@ class ViewerState:
             data["hold"] = "waiting_model" if priority.get("reason") == "waiting_model" else "drive_priority"
         elif live and priority.get("phase_held") is True:
             data["hold"] = "gpu_budget"
-        if live and data.get("hold") in ("drive_priority", "gpu_budget", "waiting_model"):
+        if live and data.get("hold") in ("drive_priority", "gpu_budget", "waiting_model", "waiting_turn"):
             data["wide_reflection_active"] = False
             data.pop("result", None)
             data.update(application=None, control_requested=False)
@@ -90,19 +92,17 @@ class ViewerState:
         return data
 
     def observation(self, pair, result, observations, profile):
-        # A viewer request renders at its own cadence. Never encode two unused
-        # overlays in the GPU/feedback loop, or hold the state lock while rendering.
+        # Only render overlays at viewer cadence, outside the feedback loop.
         with self.lock:
             priority = self.data.get("source", {}).get("priority") or {}
             if priority.get("ready") is False or priority.get("phase_held") is True:
                 return
             self.images.clear()
-            self.pending_images = {name: (getattr(pair, name), observations[name]) for name in ("road", "wide")}
+            self.pending_images = {"wide": (pair.wide, observations["wide"])}
             if "alignment" in result:
                 self.data["alignment"] = result["alignment"]
-            display = {k:v for k,v in result.items() if k != "cutin_context"}
-            self.data.update(result=display, hold=result["hold"], profile=profile,
-                             control_requested=result["accel_limit_mps2"] is not None or result["path_correction"] is not None,
+            self.data.update(result=result, hold=result["hold"], profile=profile,
+                             control_requested=result.get("path_correction") is not None,
                              last_frame_at=time.monotonic())
 
     def image(self, name):
@@ -124,15 +124,20 @@ class ViewerState:
             blend = cv2.addWeighted(image, .65, np.full_like(image, (40, 170, 40)), .35, 0)
             cv2.copyTo(blend, mask, image)
             image[item["lane_mask"] > 0] = [0, 230, 255]
-            for d in item.get("adjacent_detections", ()):
-                x1, y1, x2, y2 = map(int, d.box)
-                cv2.rectangle(image, (x1, y1), (x2, y2), (0, 150, 255), 2)
+            guide = item.get("guide")
+            if guide is not None:
+                points = np.rint(guide.pixels).astype(np.int32)
+                if guide.mode == "virtual":
+                    for a, b in zip(points[::2], points[1::2]):
+                        cv2.line(image, tuple(a), tuple(b), (245, 172, 255), 2, cv2.LINE_AA)
+                else:
+                    cv2.polylines(image, [points], False, (250, 218, 36), 2, cv2.LINE_AA)
             ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
             if not ok:
                 return None
             body = jpeg.tobytes()
             with self.lock:
-                if not self.data.get("connected") or self.data.get("hold") in ("drive_priority", "gpu_budget"):
+                if not self.data.get("connected") or self.data.get("hold") in ("drive_priority", "gpu_budget", "waiting_turn"):
                     return None
                 if self.pending_images.get(name) is pending:
                     self.images[name] = body
@@ -164,7 +169,7 @@ def make_viewer(state, address):
                 self.reply(html.replace("__TOKEN__", token).encode(), "text/html; charset=utf-8")
             elif path == "/api/status":
                 self.reply(encode(state.snapshot()))
-            elif path in ("/camera/road.jpg", "/camera/wide.jpg"):
+            elif path == "/camera/wide.jpg":
                 camera = path.split("/")[-1].split(".")[0]
                 body = state.image(camera)
                 self.reply(body, "image/jpeg") if body else self.reply(b"{}", status=404)

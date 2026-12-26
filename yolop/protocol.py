@@ -8,7 +8,6 @@ import json
 import os
 import secrets
 import time
-from dataclasses import asdict
 from pathlib import Path
 
 MAX_BODY = 2 * 1024 * 1024
@@ -75,6 +74,8 @@ def atomic_json(path, value):
 
 
 def pack_camera(frame):
+    if frame.camera != "wide":
+        raise ValueError("only wide images are permitted")
     jpeg = frame.image
     if not isinstance(jpeg, bytes):
         import cv2
@@ -87,40 +88,41 @@ def pack_camera(frame):
             "jpeg": base64.b64encode(jpeg).decode()}
 
 
+def pack_model(pair):
+    return {"model": vars(pair.model).copy(), "road_capture_ns": pair.road.capture_ns}
+
+
 def pack_pair(pair):
-    return {"model": asdict(pair.model), "cameras": {
-        f.camera: pack_camera(f) for f in (pair.road, pair.wide)}}
+    return {**pack_model(pair), "cameras": {"wide": pack_camera(pair.wide)}}
 
 
 def unpack_images(session, cameras):
     import cv2
     import numpy as np
     from .data import Frame
-    frames = {}
-    for name in ("road", "wide"):
-        v = cameras[name]
-        if not isinstance(v["jpeg"], str) or len(v["jpeg"]) > 700_000:
-            raise ValueError("camera JPEG size")
-        blob = base64.b64decode(v["jpeg"], validate=True)
-        image = cv2.imdecode(np.frombuffer(blob, np.uint8), cv2.IMREAD_COLOR)
-        if image is None or not 64 <= image.shape[0] <= 720 or not 64 <= image.shape[1] <= 1280:
-            raise ValueError("camera image size")
-        frames[name] = Frame(name, v["frame_id"], v["capture_ns"], session, image)
-    return frames
+    if not isinstance(cameras, dict) or set(cameras) != {"wide"}:
+        raise ValueError("expected only wide camera")
+    v = cameras["wide"]
+    if not isinstance(v["jpeg"], str) or len(v["jpeg"]) > 700_000:
+        raise ValueError("camera JPEG size")
+    blob = base64.b64decode(v["jpeg"], validate=True)
+    image = cv2.imdecode(np.frombuffer(blob, np.uint8), cv2.IMREAD_COLOR)
+    if image is None or not 64 <= image.shape[0] <= 720 or not 64 <= image.shape[1] <= 1280:
+        raise ValueError("camera image size")
+    return {"wide": Frame("wide", v["frame_id"], v["capture_ns"], session, image)}
 
 
 def unpack_pair(value, images=None):
-    from .data import Model, Pair
+    from .data import Frame, Model, Pair
     m = dict(value["model"])
-    m["path_x"], m["path_y"] = tuple(m["path_x"]), tuple(m["path_y"])
-    m["mount"] = tuple(m.get("mount", ()))
-    m["radar"] = tuple(tuple(row) for row in m.get("radar", ()))
-    m["radar_motion"] = tuple(tuple(row) for row in m.get("radar_motion", ()))
-    m["lane_x"] = tuple(m.get("lane_x", ()))
-    m["lane_probs"] = tuple(m.get("lane_probs", ()))
+    if {"native_lead", "radar", "radar_stamp_ns", "radar_motion", "radar_fault"}.intersection(m):
+        raise ValueError("unexpected object data")
+    for key in ("path_x", "path_y", "mount", "camera_motion", "lane_x", "lane_probs"):
+        m[key] = tuple(m.get(key, ()))
     m["lane_ys"] = tuple(tuple(y) for y in m.get("lane_ys", ()))
-    m["native_lead"] = tuple(m.get("native_lead", ()))
     model = Model(**m)
     frames = images if images is not None else unpack_images(model.session, value["cameras"])
-    return Pair(frames["road"], frames["wide"], model)
-
+    if set(frames) != {"wide"} or (images is not None and "cameras" in value):
+        raise ValueError("ambiguous image set")
+    reference = Frame("road", model.road_frame_id, value["road_capture_ns"], model.session, None)
+    return Pair(reference, frames["wide"], model)

@@ -11,20 +11,26 @@ class ConfigTests(unittest.TestCase):
     def test_defaults_enable_actual_control(self):
         cfg = Config.load('config/default.json')
         self.assertEqual(cfg, Config())
-        self.assertTrue(cfg.control_enabled and cfg.cutin_enabled and cfg.turn_enabled)
+        self.assertTrue(cfg.control_enabled and cfg.turn_enabled)
 
-    def test_all_five_kph_steps(self):
-        for value in range(5, 51, 5):
-            self.assertEqual(Config(max_cutin_speed_kph=value).max_cutin_speed_kph, value)
+    def test_legacy_disk_settings_migrate_without_enabling_old_features(self):
+        import tempfile, json
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"old.json"
+            path.write_text(json.dumps(dict(control_enabled=False, cutin_enabled=True, max_cutin_speed_kph=40)))
+            self.assertEqual(Config.load(path), Config(control_enabled=False))
+            self.assertNotIn("cutin_enabled", Config.load(path).to_dict())
+            self.assertTrue(json.loads(path.read_bytes())["cutin_enabled"])
 
     def test_invalid_caps(self):
         for value in (0, 1, 49, 55, 50., True, '50'):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                Config(max_cutin_speed_kph=value)
+                Config(max_turn_speed_kph=value)
 
     def test_invalid_policy_values(self):
-        for change in ({'control_enabled':1}, {'max_source_age_ms':201}, {'max_jerk_mps3':float('nan')},
-                       {'cutin_confirm_frames':2.5}, {'model_main_camera':'auto'}):
+        for change in ({'control_enabled':1}, {'max_source_age_ms':201}, {'max_turn_blend':float('nan')},
+                       {'turn_confirm_frames':2.5}, {'model_main_camera':'auto'}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 Config(**change)
 
@@ -66,4 +72,3 @@ class SyncTests(unittest.TestCase):
         s.push(replace(p.wide, session='new'))
         self.assertEqual(len(s.frames['road']), 0)
         self.assertIsNone(s.match(p.model, 1_010_000_000))
-

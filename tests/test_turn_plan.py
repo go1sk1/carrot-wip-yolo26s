@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 
 import numpy as np
 
-from tests.helpers import result
+from tests.helpers import candidate
 from tests.test_c3x import signals
 from yolop.config import Config
 from yolop.openpilot_hooks import OpenpilotHooks
@@ -29,6 +29,7 @@ class Solver:
 
     def run(self,x0,p,y,heading,yaw_rate):
         self.x_sol[:,1] = y
+        self.heading, self.yaw_rate = heading.copy(), yaw_rate.copy()
 
 
 class Planner:
@@ -39,6 +40,8 @@ class Planner:
         self.x0 = np.zeros(4)
         self.path_xyz = np.column_stack((np.arange(33,dtype=float),np.zeros((33,2))))
         self.v_plan = np.full(33,6.)
+        self.plan_yaw = np.zeros(33)
+        self.plan_yaw_rate = np.zeros(33)
         self.pathOffset = 0.
         self.lat_mpc = Solver()
         self.solution_invalid_cnt = 0
@@ -56,7 +59,7 @@ class TurnFixture(unittest.TestCase):
         self.now = 1_005_000_000
         self.hooks = OpenpilotHooks("lateral",self.root,lambda:self.now,"test")
         self.sm = signals()
-        self.sm["modelV2"].position = NS(x=list(range(33)),y=[0.]*33)
+        self.sm["modelV2"].position = NS(x=list(range(33)),y=[-.01*i*i for i in range(33)])
         self.sm["modelV2"].action = NS(desiredCurvature=0.)
         self.sm["carState"].leftBlinker = True
         self.sm.put("navInstruction",maneuverType="turn",maneuverDistance=14.,maneuverModifier="left")
@@ -66,6 +69,8 @@ class TurnFixture(unittest.TestCase):
         atomic_json(self.hooks.owner_path,self.lease)
         self.pm = []
         self.planner = Planner()
+        self.planner.path_xyz[:, 1] = self.sm["modelV2"].position.y
+        self.planner.lat_mpc.x_sol[:, 1] = self.sm["modelV2"].position.y
         self.turn = TurnPlan(Solver,lambda path,speeds,**kw:(np.zeros(33),np.zeros(33)),self.hooks)
         self.capture()
 
@@ -74,9 +79,7 @@ class TurnFixture(unittest.TestCase):
 
     def complete(self):
         m=self.hooks.source.model_from_sm(self.sm,self.now)
-        delta = [.025*max(0.,1.-abs(i-15)/10.) for i in m.path_x]
-        r=result(m,relay_id=self.lease["relay_id"],accel_limit_mps2=None,
-                 path_correction=dict(turn="left",x=list(m.path_x),delta_y=delta))
+        r=candidate(m,relay_id=self.lease["relay_id"],sequence=1)
         atomic_json(self.root/"yolop-result.json",r)
 
     def attempt(self):
@@ -91,10 +94,10 @@ class TurnFixture(unittest.TestCase):
         self.assertFalse(self.attempt())
         self.assertEqual(len(self.pm),1)
         self.assertTrue(self.pm[0][1])
-        self.assertLess(self.pm[0][2][15,1],0.)
+        self.assertLess(self.pm[0][2][15,1],self.sm["modelV2"].position.y[15])
         self.assertFalse(self.planner.lanelines_active)
-        self.assertTrue(np.all(self.planner.path_xyz[:,1]==0.))
-        self.assertTrue(np.all(self.planner.lat_mpc.x_sol[:,1]==0.))
+        np.testing.assert_allclose(self.planner.path_xyz[:,1],self.sm["modelV2"].position.y)
+        np.testing.assert_allclose(self.planner.lat_mpc.x_sol[:,1],self.sm["modelV2"].position.y)
         self.assertTrue(self.hooks.receipt.exists())
 
     def test_clock_driver_solution_and_new_frame_vetoes(self):
@@ -129,6 +132,51 @@ class TurnFixture(unittest.TestCase):
     def test_inconsistent_native_reference_does_not_publish(self):
         self.complete()
         self.sm["modelV2"].action.desiredCurvature=.08
+        self.assertFalse(self.attempt())
+        self.assertFalse(self.pm)
+        self.assertFalse(self.hooks.receipt.exists())
+
+    def test_no_global_heading_change_from_reference_geometry(self):
+        self.planner.plan_yaw[:] = .28
+        self.planner.plan_yaw_rate[:] = .14
+        def heading(path, speed, **opts):
+            change = path[:,1]-self.planner.path_xyz[:,1]
+            return .45 + change, -.2 + 2.*change
+        self.turn.heading = heading
+        self.complete()
+        self.assertTrue(self.attempt())
+        delta = self.pm[0][2][:,1]-self.planner.path_xyz[:,1]
+        np.testing.assert_allclose(self.turn.solver.heading, .28+delta)
+        np.testing.assert_allclose(self.turn.solver.yaw_rate, .14+2.*delta)
+        np.testing.assert_allclose(self.planner.plan_yaw, .28)
+        np.testing.assert_allclose(self.planner.plan_yaw_rate, .14)
+        self.assertNotIn("_checked",self.hooks.receipt.read_text())
+
+    def test_too_late_to_start_skips_auxiliary_solve(self):
+        self.complete()
+        self.now=1_031_000_000
+        self.assertFalse(self.attempt())
+        self.assertFalse(hasattr(self.turn.solver,"initial"))
+
+    def test_changed_candidate_with_identical_sequence_blocked_before_publication(self):
+        self.complete()
+        run = self.turn.solver.run
+        def substitute(*args):
+            run(*args)
+            m = self.hooks.source.model_from_sm(self.sm,self.now)
+            atomic_json(self.hooks.consumer.path,candidate(m,change=-.01,relay_id=self.lease["relay_id"],sequence=1))
+        self.turn.solver.run=substitute
+        self.assertFalse(self.attempt())
+        self.assertFalse(self.pm)
+        self.assertFalse(self.hooks.receipt.exists())
+
+    def test_overrun_during_solve_has_no_publication(self):
+        self.complete()
+        run = self.turn.solver.run
+        def overrun(*args):
+            run(*args)
+            self.now += 43_000_000
+        self.turn.solver.run = overrun
         self.assertFalse(self.attempt())
         self.assertFalse(self.pm)
         self.assertFalse(self.hooks.receipt.exists())

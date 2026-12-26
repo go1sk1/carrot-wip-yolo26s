@@ -3,10 +3,11 @@ import unittest
 import cv2
 import numpy as np
 
-from yolop.data import Detection
 from yolop.geometry import Calibration, load_calibrations
-from yolop.vision import decode_detections, extract_lane, fuse_detections, fuse_lanes, prepare, restore_mask
-from tests.helpers import lane, model
+from yolop.vision import prepare, restore_mask, turn_crop
+from yolop.guides import extract_guide
+from yolop.wide_pose import WidePose
+from tests.helpers import turn_model, profile, synthetic_view, pair
 
 
 def calibration():
@@ -45,53 +46,93 @@ class PerceptionTests(unittest.TestCase):
         self.assertEqual(restored.shape, (100,200))
         self.assertTrue(restored.all())
 
-    def test_detection_decode_nms_and_bad_output(self):
-        _, tx = prepare(np.zeros((400,640,3),np.uint8),(640,416))
-        p = np.array([[[320,260,60,80,.9,.9],[321,260,60,80,.8,.9]]], np.float32)
-        d = decode_detections(p, tx, calibration())
-        self.assertEqual(len(d), 1)
-        self.assertGreater(d[0].x, 0)
+    def test_segmentation_must_be_finite(self):
+        image = np.zeros((400,640,3),np.uint8)
+        _, tx = prepare(image,(320,320))
+        bad = np.zeros((1,2,320,320),np.float32)
+        bad[0,1,0,0] = np.nan
         with self.assertRaises(ValueError):
-            decode_detections(np.ones((1,6,2)), tx, calibration())
+            restore_mask(bad,tx)
 
-    def test_measured_lane_extraction(self):
-        mask = np.zeros((400,640),np.uint8)
-        for side in (-1.8,1.8):
-            x = np.linspace(3,42,300)
-            points = np.column_stack((320-400*side/x,200+400*1.3/x)).round().astype(np.int32)
-            cv2.polylines(mask,[points],False,1,3)
-        result = extract_lane(mask,np.ones_like(mask),calibration(),model())
-        self.assertIsNotNone(result)
-        self.assertGreater(result.confidence,.55)
-        self.assertLess(abs(float(np.median(result.left))-1.8),.25)
+    def test_turn_crop_follows_native_path_in_correct_image_direction(self):
+        for direction in ("left","right"):
+            m = turn_model(direction)
+            roi,(x,y,w,h) = turn_crop(pair(m).wide.image, m)
+            self.assertEqual((160,256,3),roi.shape)
+            self.assertEqual(x<192,direction=="left")
+            self.assertEqual((120,640,400),(y,w,h))
 
-    def test_grouped_bands_exclude_edges_and_never_copy_the_other_side(self):
-        mask = np.ones((40,40),np.uint8)
-        cal = calibration()
-        data = []
-        for x in range(3,41,2):
-            for lateral in (1.6,2.,-2.,-1.6,5.,5.2,5.4,-5.,-5.2):
-                data.append((x,lateral))
-            # Larger numbers of misleading measurements at exact boundaries.
-            data.extend([(x+1,1.05),(x-1,-1.05),(x,.8),(x,3.),(x,-.8),(x,-3.)]*8)
-        data.extend([(np.nan,np.nan),(40.,1.6),(2.,-1.6)])
-        values = np.asarray(data)
-        np.random.default_rng(99).shuffle(values)
-        cal.ground = lambda *args: values
-        actual = extract_lane(mask,mask,cal,model())
-        np.testing.assert_array_equal(actual.x,np.arange(3.,41.,2.))
-        np.testing.assert_allclose(actual.left,1.7)
-        np.testing.assert_allclose(actual.right,-1.7)
-        np.testing.assert_allclose(actual.left_outer,5.1)
-        self.assertTrue(np.isnan(actual.right_outer).all())
-        self.assertIsNone(extract_lane(mask,mask,cal,model(path_y=(2.,)*21)))
+    def test_all_eight_perspective_cases(self):
+        cal = WidePose(profile()).base
+        for direction in ("left","right"):
+            m = turn_model(direction)
+            for mode in ("both","left","right","virtual"):
+                for offset in (-.23,.23):
+                    with self.subTest(direction=direction,mode=mode,offset=offset):
+                        guide,reason = extract_guide(synthetic_view(m,mode,offset),cal,m)
+                        self.assertIsNone(reason)
+                        self.assertEqual(guide.mode,mode)
+                        self.assertGreater(guide.offset*offset,0.)
+                        self.assertGreaterEqual(guide.bands,5)
+                        self.assertTrue(np.all(np.diff(guide.x)>0))
+                        self.assertTrue(np.isfinite(guide.pixels).all())
 
-    def test_conflicting_cameras_veto_lane(self):
-        a, b = lane(), lane()
-        b.left += 1
-        self.assertIsNone(fuse_lanes(a,b))
+    def test_virtual_needs_visible_two_sided_road_and_native_support(self):
+        m=turn_model()
+        cal=WidePose(profile()).base
+        for width in (1.65, 5.5, 7.5):
+            with self.subTest(width=width):
+                v=synthetic_view(m,"virtual",width=width)
+                self.assertIsNone(extract_guide(v,cal,m)[0])
+        for value in (0,1):
+            v=synthetic_view(m,"virtual")
+            v["drive_mask"].fill(value)
+            self.assertIsNone(extract_guide(v,cal,m)[0])
+        for boundary in (0, 1):
+            v=synthetic_view(m,"virtual")
+            v["drive_mask"][:,:320]=boundary
+            self.assertIsNone(extract_guide(v,cal,m)[0])
 
-    def test_cross_camera_duplicate_is_one_car(self):
-        a=Detection((0,0,10,10),.9,'road',20,3)
-        b=Detection((0,0,10,10),.8,'wide',20.5,3.1)
-        self.assertEqual(len(fuse_detections([a],[b])),1)
+    def test_out_of_view_cannot_create_virtual_edges(self):
+        v=synthetic_view(turn_model(),"virtual")
+        v["roi"]=(300,140,50,100)
+        self.assertIsNone(extract_guide(v,WidePose(profile()).base,turn_model())[0])
+
+    def test_road_fragment_or_crosswalk_cannot_be_a_line(self):
+        cal=WidePose(profile()).base
+        for disruption in ("crosswalk","occluded","two_exits"):
+            v=synthetic_view(turn_model(),"both")
+            if disruption=="crosswalk":
+                v["lane_mask"][:]=1
+            elif disruption=="occluded":
+                v["drive_mask"][:]=0
+            else:
+                v["drive_mask"][:,280:335]=0
+            self.assertIsNone(extract_guide(v,cal,turn_model())[0])
+
+    def test_do_not_treat_unclear_mark_as_missing(self):
+        v=synthetic_view(turn_model(),"virtual")
+        v["lane_mask"][:,270:360]=1
+        self.assertIsNone(extract_guide(v,WidePose(profile()).base,turn_model())[0])
+
+    def test_only_matching_wide_engine_can_override_legacy(self):
+        from pathlib import Path
+        import json
+        import tempfile
+        from yolop.tensorrt_backend import digest, select_engine
+        with tempfile.TemporaryDirectory() as tmp:
+            original = Path(tmp, "yolop.engine")
+            wide = Path(tmp, "yolop-wide.engine")
+            original.write_bytes(b"legacy")
+            meta = dict(model="hustvl/YOLOP", onnx_sha256="a"*64, precision="fp16", tensorrt="10")
+            original.with_suffix(".json").write_text(json.dumps(meta))
+            self.assertEqual(select_engine(original),original)
+            wide.write_bytes(b"two outputs")
+            candidate = dict(meta,variant="wide-seg-v1",engine_sha256=digest(wide))
+            for key in candidate:
+                wide.with_suffix(".json").write_text(json.dumps(dict(candidate, **{key:"wrong"})))
+                self.assertEqual(select_engine(original),original)
+            wide.with_suffix(".json").write_text(json.dumps(candidate))
+            self.assertEqual(select_engine(original),wide)
+            wide.write_bytes(b"corrupt")
+            self.assertEqual(select_engine(original),original)

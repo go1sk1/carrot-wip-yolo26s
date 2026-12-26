@@ -51,6 +51,32 @@ class Calibration:
         if self.max_contact_m is not None and not 1 <= self.max_contact_m <= 60:
             raise ValueError("invalid contact range")
 
+    def pixels(self, ground, image_size):
+        """Project ground points using the same lens model and ROI as ground()."""
+        import cv2
+        points = np.asarray(ground, np.float64)
+        if points.ndim != 2 or points.shape[1] not in (2, 3):
+            raise ValueError("expected ground plane coordinates")
+        xy = points[:, :2]
+        xyz = points if points.shape[1] == 3 else np.column_stack((xy, np.zeros(len(xy))))
+        rays = (xyz - self.translation_m) @ self.R_camera_to_vehicle
+        valid = (np.isfinite(rays).all(axis=1) & (rays[:, 2] > 1e-4) &
+                 (xy[:, 0] >= 1.) & (xy[:, 0] <= 60.) & (abs(xy[:, 1]) <= 20.))
+        rays[~valid] = (0., 0., 1.)
+        norm = rays[:, :2] / rays[:, 2, None]
+        if self.max_radius is not None:
+            valid &= np.sum(norm * norm, axis=1) <= self.max_radius ** 2
+        if self.distortion_model == "fisheye":
+            uv = cv2.fisheye.distortPoints(norm.reshape(-1, 1, 2), self.K, self.distortion).reshape(-1, 2)
+        elif np.any(self.distortion):
+            uv = cv2.projectPoints(rays, np.zeros(3), np.zeros(3), self.K, self.distortion)[0].reshape(-1, 2)
+        else:
+            uv = norm @ self.K[:2, :2].T + self.K[:2, 2]
+        uv *= np.asarray(image_size) / self.image_size
+        valid &= (uv >= 1.).all(1) & (uv < np.asarray(image_size) - 1.).all(1)
+        uv[~valid] = np.nan
+        return uv
+
     def contacts(self, pixels, image_size):
         """Box bottom bias is independent of the pose and lane pixel mapping."""
         points = np.asarray(pixels, dtype=float).reshape(-1, 2).copy()

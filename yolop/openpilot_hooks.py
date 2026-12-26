@@ -10,7 +10,6 @@ import numpy as np
 from .comma_source import CommaSource
 from .config import Config, DRIVE_BUSY_S, DRIVE_SILENCE_NS
 from .consumer import Consumer
-from .data import finite
 from .protocol import atomic_json, source_clock_ns
 
 
@@ -40,13 +39,11 @@ class OpenpilotHooks:
                 raise ValueError("expired owner")
             if identity != self.owner or lease["at"] != self.last_at:
                 new = Config(**lease["cfg"])
-                if identity != self.owner or new != self.cfg:
-                    self.consumer.last_limit = None
                 self.source.relay.cfg = self.consumer.cfg = self.cfg = new
                 self.owner, self.last_at = identity, lease["at"]
             return True
         except (OSError, TypeError, ValueError, KeyError, OverflowError):
-            self.owner, self.consumer.last_limit = None, None
+            self.owner = None
             return False
 
     @staticmethod
@@ -85,48 +82,9 @@ class OpenpilotHooks:
             pass
 
     def longitudinal(self, planner, sm, reset_state=False):
-        if not self.selected():
-            return False  # Return ownership to the original YOLO26s consumer.
-        try:
-            if reset_state or not planner.CP.openpilotLongitudinalControl or not self.cfg.control_enabled:
-                self.consumer.last_limit = None
-                return True
-            model, result, now = self._current(sm)
-            cs = sm["carState"]
-            if result.get("accel_limit_mps2") is not None and result.get("adjacent_verified") is not True:
-                self.consumer.last_limit = None
-                return True
-            if cs.leftBlinker or cs.rightBlinker or abs(model.yaw_rate) > .15:
-                self.consumer.last_limit = None
-                return True
-            before = float(planner.output_a_target)
-            after, _, app = self.consumer.apply(before, model.path_y, model, now, result)
-            if app["longitudinal_applied"]:
-                dt = float(planner.dt)
-                if not 0 < dt <= .1 or not finite(planner.output_v_target_now, planner.output_j_target_now, planner.a_desired):
-                    raise ValueError("invalid native dynamics")
-                target_v = min(planner.output_v_target_now, max(0., model.speed_mps + after * dt))
-                target_j = min(planner.output_j_target_now, max(-self.cfg.max_jerk_mps3, (after - before) / dt))
-                # The relay may have withdrawn or replaced the packet while
-                # the plan was computed. Recheck only on an actual reduction.
-                if self.consumer.read(model, now) != result:
-                    raise ValueError("withdrawn")
-                commit_ns = self.clock_ns()
-                if (not self._drive_current(sm, commit_ns) or
-                        not 0 <= commit_ns - model.timestamp_ns <= self.cfg.max_source_age_ms * 1_000_000 or
-                        commit_ns > result.get("single_sensor_until_ns",commit_ns)):
-                    raise ValueError("expired")
-                planner.coasting.reset()
-                planner.coasting_target = 0.
-                planner.output_a_target = after
-                planner.a_desired = min(planner.a_desired, after)
-                planner.output_v_target_now = target_v
-                planner.output_j_target_now = target_j
-            self._record(dict(app, lateral_applied=False))
-        except Exception:
-            # Auxiliary I/O and optional signals must never stop plannerd.
-            self.consumer.last_limit = None
-        return True
+        # This hook is ownership only. While YOLOP is selected, the legacy
+        # project must not be given an opportunity to apply a cut-in either.
+        return self.selected()
 
     def lateral_candidate(self, planner, sm):
         if not self.selected() or not self.cfg.control_enabled or not self.cfg.turn_enabled:
@@ -137,11 +95,20 @@ class OpenpilotHooks:
             if (path.shape != (len(model.path_y), 3) or not np.allclose(path[:, 0], model.path_x, atol=.01, rtol=0.)
                     or not np.allclose(-path[:, 1], model.path_y, atol=.10, rtol=0.)):
                 return False
-            _, corrected, app = self.consumer.apply(0., -path[:, 1], model, now, result)
-            if app["lateral_applied"]:
-                if not 0 <= self.clock_ns() - model.timestamp_ns <= self.cfg.max_source_age_ms * 1_000_000:
-                    return False
-                path[:, 1] = -corrected  # Convert left-positive back to openpilot right-positive.
-            return dict(app, longitudinal_applied=False, native_accel=None, final_accel=None) if app["lateral_applied"] else None
+            # _current() reads and validates this exact file against the
+            # current model and all driver, geometry and freshness gates.
+            # Do not validate the same in-memory copy a third time here.
+            if result["hold"] is not None or not self._drive_current(sm, self.clock_ns()):
+                return False
+            if not 0 <= self.clock_ns()-model.timestamp_ns <= self.cfg.max_source_age_ms * 1_000_000:
+                return False
+            change = result["path_correction"]
+            receipt = dict(session=model.session, source_timestamp_ns=model.timestamp_ns,
+                           model_frame_id=model.model_frame_id, longitudinal_applied=False,
+                           lateral_applied=True, mode=change["mode"], native_accel=None,
+                           final_accel=None, hold=None, candidate_sequence=result["sequence"],
+                           _checked=change)
+            path[:, 1] -= np.asarray(change["delta_y"])  # left-positive to right-positive
+            return receipt
         except Exception:
             return False

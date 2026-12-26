@@ -14,28 +14,22 @@ from unittest.mock import patch
 from yolop.config import Config
 from yolop.consumer import Consumer
 from yolop.core import Pipeline
-from yolop.data import Detection
 from yolop.viewer import ViewerState, make_viewer
-from tests.helpers import FakePerception, model, pair
+from tests.helpers import FakePerception, model, pair, turn_model
 
 
 class EndToEndTests(unittest.TestCase):
-    def test_camera_observations_to_actual_planner_limit(self):
-        cfg=Config(); perception=FakePerception(cfg); pipeline=Pipeline(cfg,perception)
-        found=[]
-        for i,margin in enumerate([1,.8,.5,.25,0,-.15,-.25]):
-            stamp=1_000_000_000+i*50_000_000
-            m=model(model_frame_id=10+i,road_frame_id=10+i,wide_frame_id=11+i,timestamp_ns=stamp,
-                    radar=((2,18-i*.1,1.8+.85+margin),),radar_motion=((2,-2.,-2.),),radar_stamp_ns=stamp)
-            perception.detections=[Detection((0,0,10,10),.95,'road',18-i*.1,1.8+.85+margin)]
-            out,_=pipeline.process(pair(m),m.timestamp_ns+10_000_000)
-            if out['accel_limit_mps2'] is not None:
-                found.append(out)
-                c=Consumer(cfg,application_path=None)
-                accel,_,app=c.apply(.5,m.path_y,m,m.timestamp_ns+20_000_000,out)
-                self.assertLess(accel,0)
-                self.assertTrue(app['longitudinal_applied'])
-        self.assertTrue(found)
+    def test_only_lateral_corrections_reach_planner(self):
+        cfg = Config()
+        pipeline = Pipeline(cfg, FakePerception(cfg))
+        for i in range(4):
+            m = turn_model(i=i)
+            r, _ = pipeline.process(pair(m), m.timestamp_ns+30_000_000)
+            c = Consumer(cfg, application_path=None)
+            accel, _, app = c.apply(.5, m.path_y, m, m.timestamp_ns+50_000_000, r)
+            self.assertEqual(.5, accel)
+            self.assertFalse(app["longitudinal_applied"])
+            self.assertEqual(app["lateral_applied"], i >= 2)
 
 
 class ViewerTests(unittest.TestCase):
@@ -48,16 +42,18 @@ class ViewerTests(unittest.TestCase):
         try:
             html=urllib.request.urlopen(base+'/').read().decode()
             self.assertIn('실제 제어 사용',html)
-            self.assertIn('끼어들기 최대 속도',html)
+            self.assertNotIn('끼어들기',html)
+            self.assertNotIn('id="road"',html)
+            self.assertIn('가상 차선',html)
             import re
             token=re.search("const token='([a-f0-9]+)'",html)[1]
             state.update(connected=True,heartbeat=time.monotonic()-2,application={'longitudinal_applied':True})
             status=json.load(urllib.request.urlopen(base+'/api/status'))
             self.assertFalse(status['connected'])
             self.assertIsNone(status['application'])
-            request=urllib.request.Request(base+'/api/settings',data=b'{"max_cutin_speed_kph":45}',
+            request=urllib.request.Request(base+'/api/settings',data=b'{"turn_enabled":false}',
                                            headers={'X-Yolop-Token':token,'Content-Type':'application/json'})
-            self.assertEqual(json.load(urllib.request.urlopen(request))['settings']['max_cutin_speed_kph'],45)
+            self.assertFalse(json.load(urllib.request.urlopen(request))['settings']['turn_enabled'])
             request.add_header('Origin','http://example.invalid')
             with self.assertRaises(urllib.error.HTTPError) as e:urllib.request.urlopen(request)
             self.assertEqual(e.exception.code,403)
@@ -140,4 +136,3 @@ class ManagementTests(unittest.TestCase):
             m.fetch(fixed)
         self.assertTrue(seen[0].startswith(m.CHANNELS['yolop']+'?check='))
         self.assertEqual(seen[1],fixed)
-

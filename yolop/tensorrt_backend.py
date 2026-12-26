@@ -39,9 +39,12 @@ class TensorRTBackend:
         if self.engine is None:
             raise ValueError("TensorRT cannot load engine")
         names = [self.engine.get_tensor_name(i) for i in range(self.engine.num_io_tensors)]
-        expected = {"images", "det_out", "drive_area_seg", "lane_line_seg"}
-        if set(names) != expected:
-            raise ValueError("expected three-head official YOLOP engine")
+        expected = {"images", "drive_area_seg", "lane_line_seg"}
+        if set(names) not in (expected, expected | {"det_out"}):
+            raise ValueError("expected YOLOP segmentation outputs")
+        self.segmentation_only = set(names) == expected
+        if meta.get("variant") == "wide-seg-v1" and not self.segmentation_only:
+            raise ValueError("inconsistent wide engine")
         self.shape = tuple(self.engine.get_tensor_shape("images"))
         if len(self.shape) != 4 or self.shape[:2] != (1, 3) or any(d <= 0 for d in self.shape):
             raise ValueError("only fixed batch-1 YOLOP is supported")
@@ -123,30 +126,16 @@ class TensorRTBackend:
     def _read(self):
         cu = self.cuda
         for name, host in self.host.items():
-            if name != "images":
+            if name in ("drive_area_seg", "lane_line_seg"):
                 self._check(cu.cudaMemcpyAsync(host.ctypes.data, self.ptrs[name], host.nbytes,
                                              cu.cudaMemcpyKind.cudaMemcpyDeviceToHost, self.stream))
         self._check(self.cuda.cudaStreamSynchronize(self.stream))
-        return {name: host for name, host in self.host.items() if name != "images"}
+        return {name: host for name, host in self.host.items() if name in ("drive_area_seg", "lane_line_seg")}
 
     def infer_borrowed(self, tensor):
         """Single worker only. Consume the views before reading the next result or closing."""
         self._launch(tensor)
         return self._read()
-
-    def infer_pair(self, road, wide, decode, *, before_wide=None):
-        """Overlap the second inference with CPU decoding of the first transfer."""
-        first = self.infer_borrowed(road)
-        if before_wide is not None and not before_wide():
-            return None
-        self._launch(wide)
-        # Neither the device computation nor the input copy touches the
-        # pinned output views. Start overwriting them only after decode.
-        try:
-            result = decode("road", first)
-        finally:
-            second = self._read()
-        return result, decode("wide", second)
 
     def __call__(self, tensor):
         return {name: output.copy() for name, output in self.infer_borrowed(tensor).items()}
@@ -185,6 +174,11 @@ def build_engine(onnx_path, output, expected_sha256, workspace_mb=512):
         raise ValueError("ONNX parse failed: " + "; ".join(str(parser.get_error(i)) for i in range(parser.num_errors)))
     if network.num_inputs != 1 or network.num_outputs != 3:
         raise ValueError("a three-head YOLOP ONNX is required")
+    outputs = {network.get_output(i).name: network.get_output(i) for i in range(network.num_outputs)}
+    if set(outputs) != {"det_out", "drive_area_seg", "lane_line_seg"}:
+        raise ValueError("unexpected YOLOP outputs")
+    # Do not schedule the detection head or copy any bounding boxes.
+    network.unmark_output(outputs["det_out"])
     config = builder.create_builder_config()
     config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, workspace_mb * 1024 * 1024)
     config.set_flag(trt.BuilderFlag.FP16)
@@ -196,7 +190,7 @@ def build_engine(onnx_path, output, expected_sha256, workspace_mb=512):
     output.write_bytes(bytes(engine))
     meta = {"model": "hustvl/YOLOP", "onnx_sha256": expected_sha256,
             "engine_sha256": digest(output), "tensorrt": trt.__version__,
-            "precision": "fp16", "input_shape": list(network.get_input(0).shape)}
+            "precision": "fp16", "variant": "wide-seg-v1", "input_shape": list(network.get_input(0).shape)}
     output.with_suffix(".json").write_text(json.dumps(meta, indent=2) + "\n")
     backend = TensorRTBackend(output)
     try:
@@ -206,3 +200,17 @@ def build_engine(onnx_path, output, expected_sha256, workspace_mb=512):
     finally:
         backend.close()
     return meta
+
+def select_engine(path):
+    """Prefer a separately built two-output engine for this exact ONNX/TRT pair."""
+    path = Path(path)
+    wide = path.with_name(path.stem + "-wide.engine")
+    if not wide.is_file() or not wide.with_suffix(".json").is_file():
+        return path
+    meta = json.loads(path.with_suffix(".json").read_text())
+    candidate = json.loads(wide.with_suffix(".json").read_text())
+    if (candidate.get("variant") != "wide-seg-v1" or not meta.get("onnx_sha256") or
+            any(meta.get(k) != candidate.get(k) for k in ("model", "onnx_sha256", "tensorrt", "precision")) or
+            candidate.get("engine_sha256") != digest(wide)):
+        return path
+    return wide

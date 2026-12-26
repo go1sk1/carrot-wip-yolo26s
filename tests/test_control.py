@@ -1,115 +1,147 @@
+"""End-to-end bounded turn corrections for every supported source of guidance."""
+import copy
 import unittest
 from dataclasses import replace
 
 import numpy as np
 
+from tests.helpers import candidate, FakePerception, pair, turn_model
 from yolop.config import Config
-from yolop.consumer import Consumer
-from yolop.cutin import CutInDetector
-from yolop.data import CutIn, Detection
-from yolop.planning import Longitudinal, TurnCorrector
-from yolop.tracking import Track, Tracker
-from tests.helpers import lane, model, result
+from yolop.consumer import Consumer, validate_result
+from yolop.core import Pipeline
+from yolop.planning import MODES
 
 
-class CutInTests(unittest.TestCase):
-    def run_sequence(self, margins, side='left', **changes):
-        detector = CutInDetector(Config())
-        events = []
-        for i, margin in enumerate(margins):
-            m = model(timestamp_ns=1_000_000_000+i*50_000_000, **changes)
-            y = 1.8 + .85 + margin
-            if side == 'right': y = -y
-            m=replace(m, radar=((9,18.,y),), radar_motion=((9,7.-m.speed_mps,0.),),radar_stamp_ns=m.timestamp_ns)
-            t=Track(1,18,y,7,0,m.timestamp_ns,i+1,.95)
-            events.extend(detector.update([t],lane(),m))
-        return events
+class TurnTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = Config()
+        self.consumer = Consumer(self.cfg, application_path=None)
 
-    def test_left_and_right_crossing(self):
-        for side in ('left','right'):
-            events=self.run_sequence([1,.8,.5,.25,0,-.15,-.25],side)
-            self.assertTrue(events)
-            self.assertEqual(events[-1].side,side)
+    def test_every_mode_and_direction_has_separate_confirmation_and_bounds(self):
+        for mode,(cap,_,extra,_,_) in MODES.items():
+            for direction in ("left","right"):
+                for sign in (-1,1):
+                    with self.subTest(mode=mode,direction=direction,offset_sign=sign):
+                        vision = FakePerception(self.cfg, mode=mode, offset=.25*sign)
+                        pipeline = Pipeline(self.cfg,vision)
+                        last = np.zeros(33)
+                        for i in range(10):
+                            m = turn_model(direction,i)
+                            r,views = pipeline.process(pair(m),m.timestamp_ns+40_000_000)
+                            self.assertEqual({"wide"},set(views))
+                            validate_result(r,m,self.cfg,m.timestamp_ns+50_000_000)
+                            a,path,app = self.consumer.apply(-.3,m.path_y,m,m.timestamp_ns+55_000_000,r)
+                            self.assertEqual(a,-.3)
+                            self.assertFalse(app["longitudinal_applied"])
+                            self.assertEqual(app["lateral_applied"], i+1>=3+extra)
+                            dy = path - m.path_y
+                            self.assertLessEqual(np.max(abs(dy)),cap+1e-9)
+                            self.assertLessEqual(np.max(abs(dy-last)),.012501)
+                            self.assertFalse(np.any(dy[:5]) or np.any(dy[25:]))
+                            last = dy
+                        self.assertGreater(max(last*sign),0.)
+                        self.assertEqual(vision.calls,["wide"]*10)
 
-    def test_parallel_car_and_car_first_seen_inside(self):
-        self.assertFalse(self.run_sequence([.4]*10))
-        self.assertFalse(self.run_sequence([-.2]*10))
+    def test_driver_authority_route_and_engagement(self):
+        for key,value in (("steering_pressed",True),("gas_pressed",True),("brake_pressed",True),
+                          ("lane_change",True),("active",False),("lateral_active",False),
+                          ("can_valid",False),("gear","reverse"),("turn","none"),
+                          ("route_confidence",.79),("speed_mps",1.999),("speed_mps",30/3.6+.001),
+                          ("yaw_rate",-.12),("calibrated",False),("mount",()),("camera_motion",())):
+            with self.subTest(key=key,value=value):
+                m = replace(turn_model(),**{key:value})
+                a,path,app = self.consumer.apply(.3,m.path_y,m,m.timestamp_ns+40_000_000,candidate(m))
+                np.testing.assert_array_equal(path,m.path_y)
+                self.assertEqual(a,.3)
+                self.assertFalse(app["lateral_applied"])
 
-    def test_speed_limit_and_ego_lane_change(self):
-        self.assertFalse(self.run_sequence([1,.8,.5,.25,0,-.15],speed_mps=51/3.6))
-        self.assertFalse(self.run_sequence([1,.8,.5,.25,0,-.15],lane_change=True))
+    def test_confirmation_resets_on_missing_frame_change_of_side_source_or_model(self):
+        for change in ("gap","source","direction","session","driver","model","reboot"):
+            vision = FakePerception(self.cfg)
+            pipeline = Pipeline(self.cfg,vision)
+            for i in range(4):
+                m=turn_model(i=i)
+                out,_=pipeline.process(pair(m),m.timestamp_ns+45_000_000)
+            self.assertIsNotNone(out["path_correction"])
+            if change=="source":
+                vision.mode="left"
+            if change=="reboot":
+                pipeline.reset()
+            sample=turn_model("right" if change=="direction" else "left", 5 if change=="gap" else 4)
+            if change=="model":sample=replace(sample,model_id="b"*64)
+            if change=="session":sample=replace(sample,session="other")
+            if change=="driver":sample=replace(sample,steering_pressed=True)
+            out,_=pipeline.process(pair(sample),sample.timestamp_ns+45_000_000)
+            self.assertIsNone(out["path_correction"],change)
 
-    def test_tracker_ego_compensation_and_expiry(self):
-        tracker=Tracker()
-        first=Detection((0,0,1,1),.9,'road',20,3)
-        a=tracker.update([first],1_000_000_000,10,0)[0]
-        b=tracker.update([replace(first,x=19.5)],1_050_000_000,10,0)[0]
-        self.assertEqual(a.id,b.id)
-        self.assertLess(b.vx,10)
-        self.assertEqual(tracker.update([],1_400_000_000,10,0),[])
+    def test_hard_caps_cannot_be_raised(self):
+        for item in (dict(max_turn_blend=.251),dict(max_turn_correction_m=.351),
+                     dict(max_turn_speed_kph=31),dict(turn_confirm_frames=2)):
+            with self.assertRaises(ValueError):
+                Config(**item)
 
+    def test_invalid_or_unbounded_proposal_is_never_applied(self):
+        m=turn_model()
+        for mode in MODES:
+            base=candidate(m,mode)
+            for target,key,bad in (("path_correction","confirmed",1),("path_correction","turn","right"),
+                                   ("path_correction","mode","unknown"),("path_correction","x",[1.]*33),
+                                   ("guide","confidence",.5),("guide","offset",.85),("guide","end",6.),
+                                   ("guide","bands",1),("alignment","approved",False),
+                                   ("alignment","checks",1),("alignment","radius",1.01),
+                                   ("alignment","residual_px",float("nan"))):
+                r=copy.deepcopy(base)
+                r[target][key]=bad
+                with self.subTest(mode=mode,key=key),self.assertRaises(ValueError):
+                    validate_result(r,m,self.cfg,m.timestamp_ns+40_000_000)
+            for value in (float("inf"),MODES[mode][0]+.01):
+                r=candidate(m,mode)
+                r["path_correction"]["delta_y"][14]=value
+                with self.assertRaises(ValueError):
+                    validate_result(r,m,self.cfg,m.timestamp_ns+40_000_000)
 
-class PlanningTests(unittest.TestCase):
-    def test_jerk_and_deceleration_bounds(self):
-        planner=Longitudinal(Config())
-        m=model()
-        event=CutIn(1,'left',8,8,.9,True)
-        last=0
-        for i in range(60):
-            value=planner.update([event],m,.05,True)
-            self.assertLessEqual(abs(value-last),.0500001)
-            self.assertGreaterEqual(value,-1.5)
-            last=value
-        self.assertEqual(value,-1.5)
+    def test_no_offset_into_unobserved_road(self):
+        m=turn_model()
+        r=candidate(m)
+        r["path_correction"]["delta_y"][1]=.01
+        with self.assertRaises(ValueError):
+            validate_result(r,m,self.cfg,m.timestamp_ns+40_000_000)
 
-    def test_absence_and_overspeed_release_to_native(self):
-        p=Longitudinal(Config())
-        e=CutIn(1,'left',10,3,.9,True)
-        self.assertIsNone(p.update([e],model(speed_mps=51/3.6),.05,True))
-        self.assertIsNone(p.update([],model(),.05,True))
+    def test_straight_native_path_overrules_visual_turn_and_route(self):
+        m=turn_model(path_y=(0.,)*33)
+        with self.assertRaises(ValueError):
+            validate_result(candidate(m),m,self.cfg,m.timestamp_ns+40_000_000)
 
-    def test_turn_bounded_and_directional(self):
-        cfg=Config()
-        turn=TurnCorrector(cfg)
-        l=lane()
-        center=.004*l.x**2
-        l.left=center+1.8;l.right=center-1.8
-        m=model(turn='left',route_confidence=.95,speed_mps=5,path_y=tuple(.003*np.asarray(model().path_x)**2))
-        out=None
-        for _ in range(20):out=turn.update(l,m,.05,True)
-        self.assertIsNotNone(out)
-        self.assertLessEqual(max(map(abs,out['delta_y'])),.35)
-        self.assertIsNone(turn.update(l,replace(m,turn='right'),.05,True))
-        self.assertIsNone(turn.update(l,replace(m,route_confidence=.5),.05,True))
+    def test_bad_or_expired_model_never_reuses_last_correction(self):
+        m=turn_model()
+        for key in ("model_frame_id","wide_frame_id","road_frame_id","timestamp_ns"):
+            r=candidate(m)
+            r[key]+=1
+            self.assertFalse(self.consumer.apply(1.,m.path_y,m,m.timestamp_ns+40_000_000,r)[2]["lateral_applied"])
+        self.assertFalse(self.consumer.apply(1.,m.path_y,m,m.timestamp_ns+201_000_000,candidate(m))[2]["lateral_applied"])
 
+    def test_diagonal_path_does_not_establish_a_turn(self):
+        for direction, sign in (("left",1),("right",-1)):
+            m=turn_model(direction,path_y=tuple(sign*.2*i for i in range(33)))
+            with self.assertRaises(ValueError):
+                validate_result(candidate(m),m,self.cfg,m.timestamp_ns+40_000_000)
 
-class ConsumerTests(unittest.TestCase):
-    def consumer(self,cfg=None):
-        return Consumer(cfg or Config(),application_path=None)
-
-    def test_can_only_reduce_acceleration(self):
-        m=model(); c=self.consumer()
-        a,_,app=c.apply(.5,m.path_y,m,1_010_000_000,result(m))
-        self.assertLess(a,.5)
-        a,_,_=self.consumer().apply(-2,m.path_y,m,1_010_000_000,result(m))
-        self.assertEqual(a,-2)
-
-    def test_override_inactive_speed_and_invalid_results(self):
-        changes=[{'gas_pressed':True},{'brake_pressed':True},{'steering_pressed':True},{'active':False},
-                 {'can_valid':False},{'calibrated':False},{'speed_mps':51/3.6},{'long_active':False}]
-        for change in changes:
-            m=model(**change)
-            a,_,_=self.consumer().apply(.5,m.path_y,m,1_010_000_000,result(m))
-            self.assertEqual(a,.5,change)
-        m=model()
-        for bad in [result(m,accel_limit_mps2=-9),result(m,timestamp_ns=900_000_000),result(m,model_id='other'),
-                    result(m,accel_limit_mps2=float('nan')), result(m,max_cutin_speed_kph=45)]:
-            a,_,_=self.consumer().apply(.5,m.path_y,m,1_010_000_000,bad)
-            self.assertEqual(a,.5)
-
-    def test_result_expiry_and_frame_mismatch(self):
-        m=model();r=result(m)
-        for now,current in [(1_210_000_000,m),(1_010_000_000,replace(m,model_frame_id=12))]:
-            a,_,_=self.consumer().apply(.5,current.path_y,current,now,r)
-            self.assertEqual(a,.5)
-
+    def test_native_time_spacing_and_both_joins(self):
+        for direction, sign in (("left",1),("right",-1)):
+            arc=60.*(np.arange(33)/32.)**2
+            angle=np.minimum(arc/22.,.92)
+            x=22.*np.sin(angle)+np.maximum(arc-22.*.92,0.)*np.cos(angle)+1.28*(np.cos(angle)-1.)
+            y=sign*(22.*(1.-np.cos(angle))+np.maximum(arc-22.*.92,0.)*np.sin(angle)+1.28*np.sin(angle))
+            for mode in MODES:
+                pipeline=Pipeline(self.cfg,FakePerception(self.cfg,mode=mode,offset=sign*.25))
+                for i in range(7):
+                    m=turn_model(direction,i,path_x=tuple(x),path_y=tuple(y),
+                                 yaw_rate=sign*6./22.,camera_motion=(6.,0.,0.,0.,0.,sign*6./22.))
+                    out,_=pipeline.process(pair(m),m.timestamp_ns+54_000_000)
+                    validate_result(out,m,self.cfg,m.timestamp_ns+60_000_000)
+                with self.subTest(mode=mode,direction=direction):
+                    self.assertIsNotNone(out['path_correction'])
+                    g=out["guide"]
+                    d=np.array(out["path_correction"]["delta_y"])
+                    self.assertFalse(np.any(d[(x<max(5.,g["start"]))|(x>g["end"])]))
+                    self.assertTrue(np.any(sign*d>0.))

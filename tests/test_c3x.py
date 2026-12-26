@@ -8,7 +8,7 @@ from types import SimpleNamespace as NS
 import cv2
 import numpy as np
 
-from yolop.comma_source import CommaSource, nv12_preview, route_turn
+from yolop.comma_source import CommaSource, nv12_preview, route_turn, approaching_turn
 from yolop.config import Config
 from yolop.consumer import validate_result
 from yolop.core import Pipeline
@@ -49,7 +49,8 @@ def signals():
     sm.put("cameraOdometry")
     sm.put("roadCameraState", sensor="ox03c10")
     sm.put("wideRoadCameraState", sensor="ox03c10")
-    sm.put("livePose", inputsOK=True, posenetOK=True, sensorsOK=True, angularVelocityDevice=NS(valid=True, z=.03))
+    sm.put("livePose", inputsOK=True, posenetOK=True, sensorsOK=True, angularVelocityDevice=NS(valid=True,x=0.,y=0.,z=.03),
+           velocityDevice=NS(valid=True,x=6.,y=0.,z=0.))
     sm.put("liveCalibration", calStatus="calibrated", height=[1.22], rpyCalib=[0., .02, -.01],
            wideFromDeviceEuler=[0., .03, -.015])
     return sm
@@ -111,23 +112,33 @@ class SourceTests(unittest.TestCase):
         sm["carState"].leftBlinker = False
         self.assertEqual(turn(), "right")
 
-    def test_only_pre_exposure_measured_front_scans(self):
-        src = CommaSource(NS(cfg=Config()), "test")
-        pts = [NS(trackId=i, measured=measured, radarSource=source, dRel=18., yRel=1., vRel=-2., yvRel=0.)
-               for i, measured, source in ((1, True, "frontRadar"), (2, False, "frontRadar"), (3, True, "cornerRadar"))]
-        scan = NS(points=pts, errors=NS(to_dict=lambda: {"canError": False}))
-        src.radar_sample(scan, 1_000_000_000)
-        self.assertFalse(src.ranges(999_000_000))
-        self.assertFalse(src.ranges(1_090_000_000))
-        self.assertEqual(len(src.ranges(1_050_000_000)), 1)
-        self.assertAlmostEqual(src.ranges(1_050_000_000)[0][1], 19.42)
+    def test_prewarm_is_not_authorization(self):
+        sm = signals()
+        now = 1_010_000_000
+        self.assertFalse(approaching_turn(sm, now))
+        sm.put("navInstruction", maneuverType="turn", maneuverDistance=60., maneuverModifier="left")
+        self.assertTrue(approaching_turn(sm, now))
+        self.assertEqual(("none",0.),route_turn(sm,sm["carState"],now))
+        sm.valid["navInstruction"]=False
+        sm["carState"].leftBlinker=True
+        self.assertTrue(approaching_turn(sm, now))
+        self.assertEqual(("none",0.),route_turn(sm,sm["carState"],now))
+        sm["carState"].vEgo=15.
+        self.assertFalse(approaching_turn(sm, now))
+
+    def test_no_radar_or_road_image_in_source(self):
+        import inspect
+        code = inspect.getsource(CommaSource.run)
+        self.assertNotIn("liveTracks", code)
+        self.assertNotIn("VISION_STREAM_ROAD", code)
+        self.assertEqual(1,code.count("VISION_STREAM_WIDE_ROAD"))
 
     def test_nonmonotone_path_keeps_masks_holds_requests(self):
         m = model(path_x=(1., 2., 2., 3.), path_y=(0.,)*4)
         out, obs = Pipeline(Config(), FakePerception(Config())).process(pair(m), m.timestamp_ns+10_000_000)
         self.assertIn("wide", obs)
         self.assertEqual(out["hold"], "model_path_invalid")
-        self.assertIsNone(out["accel_limit_mps2"])
+        self.assertNotIn("accel_limit_mps2",out)
 
 
 class EarlyImagesTests(unittest.TestCase):
@@ -137,17 +148,17 @@ class EarlyImagesTests(unittest.TestCase):
             p = pair(model(wide_frame_id=10))
             relay.frame_seen(p.road)
             relay.frame_seen(p.wide)
-            e = relay.exchange({"request_id": "a"*32, "prefetch": True})
+            e = relay.exchange({"version":2,"request_id": "a"*32, "prefetch": True})
             self.assertIsNone(e["pair"])
             self.assertFalse(relay.issued)
             early = e["early"]
             imgs = unpack_images(early["session"], early["cameras"])
             relay.publish(p)
-            r = relay.exchange({"request_id": "b"*32, "prefetch": True, "early_token": early["token"]})
+            r = relay.exchange({"version":2,"request_id": "b"*32, "prefetch": True, "early_token": early["token"]})
             self.assertNotIn("cameras", r["pair"])
             validate_pair(unpack_pair(r["pair"], imgs), 1_015_000_000, Config())
             evil = result(p.model, sequence=r["sequence"], wide_capture_ns=p.wide.capture_ns+1)
-            self.assertFalse(relay.exchange({"request_id":"c"*32,"result":evil})["accepted"])
+            self.assertFalse(relay.exchange({"version":2,"request_id":"c"*32,"result":evil})["accepted"])
             self.assertFalse(relay.path.exists())
 
     def test_unpaired_extra_id_never_assumes_main_id(self):
@@ -156,9 +167,11 @@ class EarlyImagesTests(unittest.TestCase):
             p = pair()
             relay.frame_seen(p.road)
             relay.frame_seen(p.wide)
-            self.assertNotIn("early", relay.exchange({"request_id":"a"*32,"prefetch":True}))
+            early = relay.exchange({"version":2,"request_id":"a"*32,"prefetch":True})["early"]
+            self.assertEqual(set(early["cameras"]),{"wide"})
+            self.assertEqual(early["cameras"]["wide"]["frame_id"],11)
             relay.publish(p)
-            response = relay.exchange({"request_id":"b"*32,"early_token":"stale"})
+            response = relay.exchange({"version":2,"request_id":"b"*32,"early_token":"stale"})
             self.assertIn("cameras", response["pair"])
 
     def test_reconnected_no_model_clears_stale_error_and_image(self):
@@ -170,7 +183,8 @@ class EarlyImagesTests(unittest.TestCase):
         state.observation(p, out, obs, {})
         state.update(application={"model_frame_id":p.model.model_frame_id-1,"lateral_applied":True})
         self.assertIsNone(state.snapshot()["application"])
-        self.assertTrue(state.image("road").startswith(b"\xff\xd8"))
+        self.assertIsNone(state.image("road"))
+        self.assertTrue(state.image("wide").startswith(b"\xff\xd8"))
         state.update(connected=False)
         self.assertNotIn("result", state.snapshot())
         self.assertIsNone(state.image("road"))
@@ -179,11 +193,11 @@ class EarlyImagesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             p = Path(root)/"settings.json"
             worker = Worker(Config(), None, None, ViewerState(Config()), settings_path=p)
-            worker.configure({"max_cutin_speed_kph": 25, "turn_enabled": False})
-            self.assertEqual(Config.load(p), Config(max_cutin_speed_kph=25, turn_enabled=False))
+            worker.configure({"turn_enabled": False})
+            self.assertEqual(Config.load(p), Config(turn_enabled=False))
             with self.assertRaises(ValueError):
                 worker.configure({"max_cutin_speed_kph": 54})
-            self.assertEqual(Config.load(p).max_cutin_speed_kph, 25)
+            self.assertNotIn("max_cutin_speed_kph", Config.load(p).to_dict())
 
 
 class AdapterTests(unittest.TestCase):
@@ -202,7 +216,7 @@ class AdapterTests(unittest.TestCase):
     def install(self, **kwargs):
         atomic_json(self.root/"yolop-owner.json", self.owner)
         m = self.hooks["longitudinal"].source.model_from_sm(self.sm,self.clock)
-        r = result(m, relay_id=self.owner["relay_id"], **{"adjacent_verified":True,**kwargs})
+        r = result(m, relay_id=self.owner["relay_id"], **kwargs)
         atomic_json(self.root/"yolop-result.json",r)
 
     def test_legacy_fallback_and_lease_expiry(self):
@@ -210,7 +224,7 @@ class AdapterTests(unittest.TestCase):
         self.assertFalse(hook.longitudinal(self.planner,self.sm))
         self.install()
         self.assertTrue(hook.longitudinal(self.planner,self.sm))
-        self.assertLess(self.planner.output_a_target, .3)
+        self.assertEqual(self.planner.output_a_target, .3)
         self.clock += 1_001_000_000
         self.assertFalse(hook.longitudinal(self.planner,self.sm))
 
@@ -224,7 +238,7 @@ class AdapterTests(unittest.TestCase):
         self.sm["carState"].steeringPressed = True
         self.assertTrue(hook.longitudinal(self.planner,self.sm))
         self.assertEqual(self.planner.output_a_target, .3)
-        self.assertFalse(json.loads(hook.receipt.read_bytes())["longitudinal_applied"])
+        self.assertFalse(hook.receipt.exists())
 
     def test_native_pause_overrides_an_existing_exact_file(self):
         self.install()
@@ -248,50 +262,16 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "native driving model unavailable"):
             self.hooks["lateral"]._current(self.sm)
 
-    def test_withdrawal_or_timeout_during_plan_preserves_native_acceleration(self):
-        from unittest.mock import patch
+    def test_injected_longitudinal_limit_does_not_touch_native_values(self):
         hook = self.hooks["longitudinal"]
-        original = hook.consumer.apply
-        for event in ("withdraw", "timeout", "replace"):
-            self.install()
-            proposed = []
+        self.install(accel_limit_mps2=-1.,adjacent_verified=True)
+        original = vars(self.planner).copy()
+        self.assertTrue(hook.longitudinal(self.planner, self.sm))
+        self.assertEqual(vars(self.planner), original)
+        self.assertFalse(hook.receipt.exists())
 
-            def interrupt(*args):
-                result = original(*args)
-                proposed.append(result[2]["longitudinal_applied"])
-                if event == "withdraw":
-                    hook.consumer.path.unlink()
-                elif event == "replace":
-                    self.install(adjacent_verified=False)
-                else:
-                    self.clock = self.sm.logMonoTime["modelV2"] + 80_000_000
-                return result
-
-            with patch.object(hook.consumer, "apply", side_effect=interrupt) as apply:
-                self.assertTrue(hook.longitudinal(self.planner, self.sm))
-                apply.assert_called_once()
-            self.assertEqual(proposed, [True])
-            self.assertEqual(self.planner.output_a_target, .3)
-            self.assertEqual(self.planner.a_desired, .3)
-            self.assertFalse(hook.receipt.exists())
-            self.clock = 1_010_000_000
-
-    def test_left_positive_correction_converts_back_to_right_positive_mpc(self):
-        self.sm["carState"].leftBlinker = True
-        self.sm.put("navInstruction", maneuverType="turn", maneuverDistance=12, maneuverModifier="left")
-        correction = dict(turn="left", x=list(range(21)), delta_y=[0.]*7+[.02]*14)
-        self.install(accel_limit_mps2=None,path_correction=correction)
-        self.assertTrue(self.hooks["lateral"].lateral_candidate(self.planner,self.sm))
-        self.assertAlmostEqual(self.planner.path_xyz[12,1],.38)
-        self.assertAlmostEqual(self.planner.path_xyz[3,1],.4)
-
-    def test_profile_without_live_verification_denies_unheld_result(self):
-        m = model()
-        for kw in ({"calibrated_projection":False}, {"road_frame_id":11}, {"timestamp_ns":float(m.timestamp_ns)}):
-            with self.assertRaises(ValueError):
-                validate_result(result(m,**kw),m,Config(),1_010_000_000)
-
-    def test_planner_rejects_unverified_direction(self):
-        self.install(adjacent_verified=False)
-        self.assertTrue(self.hooks["longitudinal"].longitudinal(self.planner,self.sm))
-        self.assertEqual(self.planner.output_a_target,.3)
+    def test_wrong_direction_or_unverified_result_cannot_reach_lateral_planner(self):
+        self.install(hold=None, turn="right", path_correction=dict(turn="right"))
+        before = self.planner.path_xyz.copy()
+        self.assertFalse(self.hooks["lateral"].lateral_candidate(self.planner,self.sm))
+        np.testing.assert_array_equal(before,self.planner.path_xyz)

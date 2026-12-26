@@ -1,4 +1,4 @@
-"""Extract time-aligned front camera pairs from one local C3X segment, for offline testing only.
+"""Extract time-aligned wide frames and native model metadata from one local C3X segment, for offline testing only.
 
 Outputs JSON lines to a pipe. No publishers, service sockets, planner files or controls.
 """
@@ -52,14 +52,14 @@ def complete_prefix(data):
     return data[:i]
 
 
-def sample_models(directory, first, count):
+def sample_models(directory, first, count, *, verify_primary_index=False):
     import zstandard
     from openpilot.cereal import log
 
     cfg = Config()
     source = CommaSource(SimpleNamespace(cfg=cfg), "offline")
     wanted = {"carState", "modelV2", "liveCalibration", "livePose", "carControl", "selfdriveState",
-              "navInstruction", "carrotMan", "liveTracks", "roadCameraState", "wideRoadCameraState"}
+              "navInstruction", "carrotMan", "roadCameraState", "wideRoadCameraState"}
     events, idx, camera = [], {"road": {}, "wide": {}}, {"road": {}, "wide": {}}
     failures = Counter()
     number = int(directory.name.split("--")[-1])
@@ -68,9 +68,9 @@ def sample_models(directory, first, count):
             data = stream.read()
     for ev in log.Event.read_multiple_bytes(complete_prefix(data)):
         name = ev.which()
-        if name in ("roadEncodeIdx", "wideRoadEncodeIdx") and ev.valid:
+        if ev.valid and (name == "wideRoadEncodeIdx" or (verify_primary_index and name == "roadEncodeIdx")):
             info = getattr(ev, name)
-            key = "road" if name == "roadEncodeIdx" else "wide"
+            key = "wide" if name == "wideRoadEncodeIdx" else "road"
             if info.segmentNum == number:
                 idx[key][info.frameId] = info.segmentId, info.timestampEof
         elif name in ("roadCameraState", "wideRoadCameraState") and ev.valid:
@@ -84,15 +84,16 @@ def sample_models(directory, first, count):
     selected = []
     for ev in sorted(events, key=lambda e: e.logMonoTime):
         sm.feed(ev)
-        if ev.which() == "liveTracks" and ev.valid:
-            source.radar_sample(ev.liveTracks, int(ev.logMonoTime))
         if ev.which() != "modelV2":
             continue
         try:
             m = source.model_from_sm(sm, ev.logMonoTime)
-            r, rt = idx["road"][m.road_frame_id]
             w, wt = idx["wide"][m.wide_frame_id]
-            if not first <= r < first + count:
+            # A wide-only replay never invents the other encoder's index.
+            # Optional native-model benchmarking must match *both* ledgers.
+            r, rt = (idx["road"][m.road_frame_id] if verify_primary_index else
+                     (None, camera["road"][m.road_frame_id][0]))
+            if not first <= w < first + count:
                 continue
             for cam, fid, stamp in (("road", m.road_frame_id, rt), ("wide", m.wide_frame_id, wt)):
                 observed, sensor = camera[cam][fid]
@@ -128,17 +129,14 @@ def samples(directory, first, count):
     import cv2
     cv2.setNumThreads(1)
     selected = sample_models(directory, first, count)
-    road = decode_images(directory / "fcamera.hevc", {v[1] for v in selected})
     wide = decode_images(directory / "ecamera.hevc", {v[2] for v in selected})
-    ri, wi, a, b = -1, -1, None, None
+    wi, b = -1, None
     for m, r, w, rt, wt, now in selected:
-        while ri < r:
-            ri, a = next(road)
         while wi < w:
             wi, b = next(wide)
-        if ri != r or wi != w:
+        if wi != w:
             raise ValueError("unexpected video order")
-        pair = Pair(Frame("road", m.road_frame_id, rt, m.session, a),
+        pair = Pair(Frame("road", m.road_frame_id, rt, m.session, None),
                     Frame("wide", m.wide_frame_id, wt, m.session, b), m)
         validate_pair(pair, now, Config())
         yield now, pair

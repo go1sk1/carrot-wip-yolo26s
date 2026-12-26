@@ -74,7 +74,7 @@ test('settings follow a late Android panel and header replacement without losing
   assert.equal(await page.locator('#updateProgress + #yolopSettings').count(),1);
   assert.equal(await frame.locator('#yolopSettings, #yolopDiagnostics, #yolopConnection').count(),0);
   await page.evaluate(() => {document.getElementById('management').hidden = false;});
-  await page.locator('#max_cutin_speed_kph').selectOption('35');
+  assert.equal(await page.locator('#max_cutin_speed_kph,#cutin_enabled').count(),0);
   await page.locator('#turn_enabled').uncheck();
   await page.evaluate(() => {
     const h = document.querySelector('h1'), model = document.getElementById('drivingModelHeader');
@@ -89,68 +89,63 @@ test('settings follow a late Android panel and header replacement without losing
   assert.deepEqual(await page.locator('#toolbar small').evaluateAll(nodes=>nodes.map(x=>getComputedStyle(x).fontSize)),['12px','12px']);
   assert.equal(await page.locator('#carrotAppUpdate').evaluate(b => b.closest('section').nextElementSibling.id),'yolopSettings');
   assert.equal(await page.locator('#diagnosticPanel #yolopDiagnostics').count(),1);
-  assert.equal(await page.locator('#max_cutin_speed_kph option').count(),10);
+  assert.equal(await page.locator('#yolopSettings input').count(),2);
   await page.locator('#yolopSave').click();
   await page.waitForFunction(()=>document.getElementById('yolopSettingsMessage').textContent.includes('콤마 응답을 기다립니다'));
   assert.deepEqual(mock.writes,[{token:'1'.repeat(48),method:'POST',
-    body:{max_cutin_speed_kph:35,control_enabled:true,cutin_enabled:true,turn_enabled:false}}]);
+    body:{control_enabled:true,turn_enabled:false}}]);
   mock.status.connected = true;
   mock.status.settings = mock.status.desired_settings;
   mock.status.settings_pending = false;
   await page.getByText('설정 적용 완료',{exact:true}).waitFor();
-  assert.equal(await page.locator('#max_cutin_speed_kph').inputValue(),'35');
+  assert.equal(await page.locator('#turn_enabled').isChecked(),false);
 });
 
-test('both cameras fit, application needs feedback and stale results clear on link loss', async t => {
+test('one wide camera fits, application needs feedback and stale results clear on link loss', async t => {
   const {page, mock, frame} = await setup(t);
   const video = frame.locator('.video');
   for (const [width,height] of [[844,390],[1280,720],[390,844],[320,640]]) {
     await page.setViewportSize({width,height});
-    const [a,b] = await video.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().toJSON()));
-    assert(a.height>160 && a.width>300 && a.height===b.height && a.width===b.width);
-    assert(width>height ? a.right<=b.x : a.bottom<=b.y);
+    const [a] = await video.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().toJSON()));
+    assert(a.height>160 && a.width>300);
+    assert.equal(await video.count(),1);
     assert(await frame.locator('#assistance').evaluate(n=>n.getBoundingClientRect().bottom<=innerHeight+1));
   }
   Object.assign(mock.status,{connected:true,hold:'waiting_model',roundtrip_ms:4});
   await page.getByText('콤마 연결됨',{exact:true}).waitFor();
   await frame.getByText('주행모델 입력 대기').waitFor();
   Object.assign(mock.status,{hold:null,control_requested:true,
-    result:{tracks:[{}],cutins:[{side:'left'}],model_frame_id:15,processing_ms:14.5,lane_confidence:{road:.81,wide:.72}}});
-  await frame.locator('#road').waitFor();
+    result:{turn:'left',guide:{mode:'left',bands:7,width:3.51,confidence:.88},model_frame_id:15,processing_ms:14.5}});
+  assert.equal(await frame.locator('#road').count(),0);
   await frame.locator('#wide').waitFor();
   await frame.getByText('적용 응답 대기').waitFor();
-  assert.match(await frame.locator('#events').innerText(),/좌측 끼어들기 1대/);
+  assert.match(await frame.locator('#events').innerText(),/왼쪽 유도선 후보/);
   assert.match(await frame.locator('#timing').innerText(),/14.5 ms/);
   mock.status.source = {pairs:203,accepted:200,rejected:1,accepted_age_ms:62.8,
     plan_timing:{samples:166,accepted_by_publication:42},
     model_timing:{model:'N16 Nav',samples:200,overrun:2,median_ms:39.1,p95_ms:42.6}};
-  mock.status.alignment = {approved:true, ready:false, reason:'checking_range',
-    road:{ready:true,median_relative_error:.04,contact_limit_m:23.01,reference_age_ms:1500},
-    wide:{ready:false,frames:11,scans:7,min_scans:12,issue:'range_drift'}};
-  await page.waitForFunction(()=>document.querySelector('#yolopStats')?.textContent.includes('실측 불일치로 재검사'));
+  mock.status.alignment = {approved:true, ready:false, reason:'projection_drift', matches:14,checks:2};
+  await page.waitForFunction(()=>document.querySelector('#yolopStats')?.textContent.includes('광각 투영 불일치'));
   const range = await page.locator('#yolopStats').textContent();
-  assert.match(range,/일반 · 검증 오차 중앙값 4.0% · 중앙 차량 23.0m 이내 · 최근 일치 1.5초 전/);
-  assert.match(range,/광각 · 실측 7회 \/ 최소 12회/);
+  assert.match(range,/광각 움직임 일치 14점 · 검증 2회/);
+  assert.match(range,/왼쪽 유도선 · 관측 7구간 · 추정 폭 3.51m/);
   assert.match(range,/N16 Nav 연산 · 중앙값 39.1 ms · P95 42.6 ms/);
   assert.match(range,/주행모델 50ms 이상 · 최근 200건 중 2건/);
   assert.match(range,/촬영부터 콤마의 최근 결과 수락까지 62.8 ms/);
-  assert.match(range,/가감속 계획 발행 전 같은 프레임 수락 · 42\/166건/);
-  for (const [source, name] of [['camera','카메라'],['radar','레이더']]) {
-    mock.status.result.cutin_source = source;
-    mock.status.result.cutins[0].evidence = {source};
-    mock.status.result.tracks = source === 'radar' ? [] : [{}];
-    await frame.getByText(new RegExp(name+'로 제한 감속 요청')).waitFor();
-    assert.match(await frame.locator('#recognition').innerText(),/추적 1대/);
+  assert.match(range,/횡방향 계획 발행 전 같은 프레임 수락 · 42\/166건/);
+  for (const [mode, name] of [['right','오른쪽 유도선'],['both','양쪽 유도선'],['virtual','가상 차선']]) {
+    mock.status.result.guide.mode = mode;
+    await frame.getByText(name+' 후보').waitFor();
     assert.equal(await frame.locator('#application').getAttribute('data-applied'),'false');
   }
-  mock.status.application = {longitudinal_applied:true,lateral_applied:true};
-  await frame.getByText('감속 · 경로 보정 계획 반영').waitFor();
+  mock.status.application = {longitudinal_applied:false,lateral_applied:true,mode:'virtual'};
+  await frame.getByText('가상 차선 계획 반영').waitFor();
   mock.status.hold = 'drive_priority';
   mock.status.source.priority = {ready:false,reason:'pose_unhealthy',streak:3,required:10,held:11,
                                 epoch:2,last_pause:'pose_unhealthy'};
   mock.status.gpu_skipped = 7;
   await frame.getByText('주행모델 우선 · 보조 연산 대기',{exact:true}).waitFor();
-  await frame.locator('#road').waitFor({state:'hidden'});
+  await frame.locator('#wide').waitFor({state:'hidden'});
   assert.equal(await frame.locator('#application').getAttribute('data-applied'),'false');
   await page.waitForFunction(() => document.querySelector('#yolopStats').textContent.includes('복귀 확인 3/10'));
   assert.match(await page.locator('#yolopStats').textContent(),/콤마 보류 11건 · 젯슨 연산 생략 7건/);
@@ -164,7 +159,7 @@ test('both cameras fit, application needs feedback and stale results clear on li
   assert.match(await page.locator('#yolopStats').textContent(), /콤마 보류 중 촬영 시각 지연 2건/);
   mock.status.source.priority.phase_held = false;
   mock.status.hold = 'source_expired';
-  await frame.locator('#road').waitFor({state:'hidden'});
+  await frame.locator('#wide').waitFor({state:'hidden'});
   assert.doesNotMatch(await page.locator('#yolopStats').textContent(),/최근 일치|실측 7회|결과 수락까지/);
   assert.equal(await frame.locator('#application').getAttribute('data-applied'),'false');
   mock.status.connected = false;

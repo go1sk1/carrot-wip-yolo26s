@@ -14,18 +14,18 @@ from tests.helpers import FakePerception, model, pair, result
 
 
 class PipelineTests(unittest.TestCase):
-    def test_dual_camera_and_no_duplicate(self):
+    def test_wide_only_and_no_duplicate(self):
         cfg=Config();p=Pipeline(cfg,FakePerception(cfg));sample=pair()
         out,observations=p.process(sample,1_020_000_000)
-        self.assertEqual(set(observations),{'road','wide'})
+        self.assertEqual(set(observations),{'wide'})
         self.assertTrue(out['control_enabled'])
         with self.assertRaises(SyncError):p.process(sample,1_030_000_000)
 
     def test_unvalidated_calibration_holds_actual_control(self):
         cfg=Config();p=Pipeline(cfg,FakePerception(cfg,False))
         out,_=p.process(pair(),1_020_000_000)
-        self.assertEqual(out['hold'],'calibration_or_vehicle_invalid')
-        self.assertIsNone(out['accel_limit_mps2'])
+        self.assertEqual(out['hold'],'waiting_live_pose')
+        self.assertNotIn('accel_limit_mps2',out)
 
     def test_late_inference_and_reconnect_reset(self):
         cfg=Config();p=Pipeline(cfg,FakePerception(cfg))
@@ -66,7 +66,7 @@ class ProtocolTests(unittest.TestCase):
                 good=result(sequence=response['sequence'])
                 response,_=client.exchange(response['sequence'],Config(),good)
                 self.assertTrue(response['accepted'])
-                self.assertTrue((Path(tmp)/'result.json').exists())
+                self.assertFalse((Path(tmp)/'result.json').exists())
                 response,_=client.exchange(0,Config(),good)
                 self.assertFalse(response['accepted'])
                 bad=Client('127.0.0.1',server.server_port,b'y'*32)
@@ -79,9 +79,9 @@ class ProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             relay=Relay(Config(),Path(tmp)/'r',clock_ns=lambda:1_020_000_000)
             relay.publish(pair())
-            response=relay.exchange({'request_id':'a'*32,'after_sequence':0,'settings':Config(max_cutin_speed_kph=45).to_dict()})
+            response=relay.exchange({'version':2,'request_id':'a'*32,'after_sequence':0,'settings':Config(turn_enabled=False).to_dict()})
             self.assertIsNone(response['settings_error'])
             relay.parked=True
-            response=relay.exchange({'request_id':'b'*32,'settings':Config(max_cutin_speed_kph=45).to_dict()})
-            self.assertEqual(response['settings']['max_cutin_speed_kph'],45)
+            response=relay.exchange({'version':2,'request_id':'b'*32,'settings':Config(turn_enabled=False).to_dict()})
+            self.assertFalse(response['settings']['turn_enabled'])
             self.assertIsNone(response['pair'])

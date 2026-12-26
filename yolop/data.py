@@ -57,16 +57,11 @@ class Model:
     route_confidence: float = 0.
     mount: tuple[float, ...] = ()
     sensor: str = ""
-    radar: tuple[tuple[int, float, float], ...] = ()
-    radar_motion: tuple[tuple[int, float, float], ...] = ()
-    radar_stamp_ns: int = 0
+    # Calibrated-frame motion of the camera, forward/left/up and roll/pitch/yaw.
+    camera_motion: tuple[float, ...] = ()
     lane_x: tuple[float, ...] = ()
     lane_ys: tuple[tuple[float, ...], ...] = ()
     lane_probs: tuple[float, ...] = ()
-    # Current (not predicted) native lead, in camera-origin metres, positive left.
-    native_lead: tuple[float, ...] = ()
-    # An explicit device/bus/data error must not look like a temporarily missed object.
-    radar_fault: bool = False
     # A tiny negative filtered speed may be used only for static geometry.
     standstill_reference: bool = False
 
@@ -93,34 +88,17 @@ class Model:
         if self.mount and (len(self.mount) != 7 or not finite(*self.mount)
                            or max(map(abs, self.mount[:6])) > .30 or not .7 <= self.mount[6] <= 2.5):
             raise ValueError("invalid mounting pose")
-        if len(self.radar) > 32 or any(type(t) is not int or not 0 <= t <= 65535 or not finite(x, y)
-                                       or not 1. <= x <= 65 or abs(y) > 8 for t, x, y in self.radar):
-            raise ValueError("invalid radar measurement")
-        ids = {row[0] for row in self.radar}
-        if len(ids) != len(self.radar):
-            raise ValueError("ambiguous radar ids")
-        if (type(self.radar_stamp_ns) is not int or self.radar_stamp_ns < 0 or
-                (self.radar_stamp_ns and not 0 <= self.timestamp_ns-self.radar_stamp_ns < 90_000_000)):
-            raise ValueError("invalid radar timestamp")
-        if self.radar_motion:
-            if (not self.radar_stamp_ns or
-                    len(ids) != len(self.radar_motion) or {row[0] for row in self.radar_motion} != ids or
-                    any(type(t) is not int or not finite(v, vy) or abs(v) >= 75 or abs(vy) >= 20
-                        for t, v, vy in self.radar_motion)):
-                raise ValueError("invalid radar motion")
+        if self.camera_motion and (len(self.camera_motion) != 6 or not finite(*self.camera_motion) or
+                                   max(map(abs, self.camera_motion[:3])) > 85. or
+                                   max(map(abs, self.camera_motion[3:])) > 3.):
+            raise ValueError("invalid camera motion")
         if self.lane_x or self.lane_ys or self.lane_probs:
             if (not 4 <= len(self.lane_x) <= 64 or len(self.lane_ys) != 4 or len(self.lane_probs) != 4 or
                     not finite(*self.lane_x, *self.lane_probs) or any(not 0 <= p <= 1 for p in self.lane_probs) or
                     any(a >= b for a,b in zip(self.lane_x, self.lane_x[1:])) or
                     any(len(ys) != len(self.lane_x) or not finite(*ys) for ys in self.lane_ys)):
                 raise ValueError("invalid lane data")
-        if self.native_lead:
-            if len(self.native_lead) != 5 or not finite(*self.native_lead):
-                raise ValueError("invalid native lead")
-            x, y, probability, sx, sy = self.native_lead
-            if not (2. <= x <= 65. and abs(y) <= 8. and 0 <= probability <= 1 and 0 < sx <= 30 and 0 < sy <= 8):
-                raise ValueError("invalid native range")
-        for name in ("active", "long_active", "lateral_active", "can_valid", "calibrated", "gas_pressed", "brake_pressed", "steering_pressed", "lane_change", "radar_fault"):
+        for name in ("active", "long_active", "lateral_active", "can_valid", "calibrated", "gas_pressed", "brake_pressed", "steering_pressed", "lane_change"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError("invalid boolean " + name)
 
@@ -136,33 +114,3 @@ class Pair:
     road: Frame
     wide: Frame
     model: Model
-
-
-@dataclass(frozen=True)
-class Detection:
-    box: tuple[float, float, float, float]
-    confidence: float
-    camera: str
-    x: float
-    y: float
-
-
-@dataclass
-class Lane:
-    x: Any
-    left: Any
-    right: Any
-    confidence: float
-    left_outer: Any = None
-    right_outer: Any = None
-
-
-@dataclass(frozen=True)
-class CutIn:
-    track_id: int
-    side: str
-    distance_m: float
-    closing_mps: float
-    confidence: float
-    observed_entry: bool
-    evidence: dict | None = None

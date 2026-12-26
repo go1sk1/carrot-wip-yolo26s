@@ -53,7 +53,7 @@ class NativePriority(unittest.TestCase):
         self.r.frame_seen(replace(p.road,image=b"later"))
         self.r.publish(p)
         self.assertFalse(self.r.latest or self.r.cameras)
-        reply = self.r.exchange(dict(request_id="1"*32,prefetch=True))
+        reply = self.r.exchange(dict(version=2, request_id="1"*32,prefetch=True))
         self.assertIsNone(reply["pair"])
         self.assertNotIn("early",reply)
         self.assertEqual(reply["source"]["priority"]["reason"],"pose_unhealthy")
@@ -73,41 +73,21 @@ class NativePriority(unittest.TestCase):
             self.ready(10)
         self.now += 80_000_000
         self.assertFalse(self.r.allow_camera())
-        state = self.r.exchange(dict(request_id="2"*32))["source"]["priority"]
+        state = self.r.exchange(dict(version=2, request_id="2"*32))["source"]["priority"]
         self.assertFalse(state["ready"])
         self.assertEqual(state["reason"],"model_stale")
 
-    def test_short_notice_needs_published_pair_and_cannot_issue_feedback(self):
-        from yolop.transport import GPU_WINDOW_NS, notice_deadline
+    def test_prefetch_has_no_authority_or_launch_notice(self):
         self.ready()
-        m = model(model_id=N16_NAV, model_frame_id=self.frame, road_frame_id=self.frame,
-                  wide_frame_id=self.frame, timestamp_ns=self.now-41_000_000)
-        p = pair(m)
-        p = replace(p, road=replace(p.road, image=b"one"), wide=replace(p.wide, image=b"two"))
-        for f in (p.road,p.wide):
-            self.r.frame_seen(f)
-        early = self.r.exchange(dict(request_id="1"*32, prefetch=True))["early"]
-        self.assertFalse(self.r.latest)
+        p = self.camera_pair()
+        early = self.r.exchange(dict(version=2, request_id="1"*32, prefetch=True))["early"]
+        self.assertEqual(set(early["cameras"]), {"wide"})
+        self.assertFalse(self.r.latest or self.r.issued)
         self.r.publish(p)
-        token = early["token"]
-        req = dict(early_token=token, prefetch=True, wait=True, launch_notice=True,
-                   relay_id=self.r.relay_id, after_sequence=0)
-        first = self.r.exchange(dict(req,request_id="2"*32))
-        self.assertEqual(first["launch_notice"], token)
-        self.assertNotIn("pair", first)
-        self.assertNotIn("sequence", first)
-        self.assertFalse(self.r.issued)
-        frames = dict(road=p.road, wide=p.wide)
-        local = 123_000_000_000
-        def deadline(**change):
-            return notice_deadline(dict(first,**change), frames, token, 0, local + 41_000_000, local)
-        self.assertEqual(deadline(),local + GPU_WINDOW_NS + self.r.priority.extra_ns)
-        for bad in (dict(launch_notice="other"), dict(epoch=1), dict(frame_id=91), dict(wide_id=92),
-                    dict(timestamp_ns=m.timestamp_ns+1), dict(model_id="b"*64),
-                    dict(extra_ns=5_000_001), dict(source_now_ns=m.timestamp_ns-1)):
-            self.assertEqual(deadline(**bad),0)
-        full = self.r.exchange(dict(req,request_id="3"*32,launch_notice=False))
-        self.assertEqual(full["pair"]["early_token"],token)
+        full = self.r.exchange(dict(version=2, request_id="2"*32, early_token=early["token"], wait=True,
+                                    prefetch=True, launch_notice=True, relay_id=self.r.relay_id))
+        self.assertNotIn("launch_notice", full)
+        self.assertEqual(full["pair"]["early_token"],early["token"])
         self.assertIn(full["sequence"],self.r.issued)
         self.r.pause_drive("native_fault")
         self.assertFalse(self.r.issued)
@@ -123,7 +103,7 @@ class NativePriority(unittest.TestCase):
     def test_late_capture_prevents_notice_and_complete_pair_for_exact_frame(self):
         self.ready()
         self.r.publish(self.camera_pair())
-        previous = self.r.exchange(dict(request_id="1"*32))
+        previous = self.r.exchange(dict(version=2, request_id="1"*32))
         self.assertIn(previous["sequence"], self.r.issued)
         self.r.path.write_bytes(b"old")
         self.r.last_result_stamp = self.r.priority.last
@@ -131,12 +111,12 @@ class NativePriority(unittest.TestCase):
         self.assertTrue(self.observe())
         self.assertTrue(self.r.allow_camera())
         p = self.camera_pair()
-        early = self.r.exchange(dict(request_id="2"*32, prefetch=True))["early"]
+        early = self.r.exchange(dict(version=2, request_id="2"*32, prefetch=True))["early"]
         self.r.publish(p)
         self.r.publish(p)
         req = dict(early_token=early["token"], prefetch=True, launch_notice=True,
                    relay_id=self.r.relay_id, after_sequence=previous["sequence"])
-        reply = self.r.exchange(dict(req, request_id="3"*32))
+        reply = self.r.exchange(dict(req, version=2, request_id="3"*32))
         self.assertNotIn("launch_notice", reply)
         self.assertIsNone(reply["pair"])
         self.assertIsNone(self.r.latest)
@@ -152,7 +132,7 @@ class NativePriority(unittest.TestCase):
         self.now -= 8_711_000  # 41.289 ms until the next capture in the recording.
         self.assertTrue(self.observe())
         self.r.publish(self.camera_pair())
-        following = self.r.exchange(dict(request_id="4"*32, after_sequence=previous["sequence"]))
+        following = self.r.exchange(dict(version=2, request_id="4"*32, after_sequence=previous["sequence"]))
         self.assertEqual(following["pair"]["model"]["model_frame_id"], self.frame)
         self.assertFalse(following["source"]["priority"]["phase_held"])
         self.assertEqual(following["sequence"], previous["sequence"]+1)
@@ -258,14 +238,14 @@ class NativePriority(unittest.TestCase):
 
     def test_withdrawal_completes_an_outstanding_network_wait_without_images(self):
         self.ready()
-        self.r.exchange(dict(request_id="1"*32))
+        self.r.exchange(dict(version=2, request_id="1"*32))
         def stop_during_wait(predicate, timeout):
             self.assertFalse(predicate())
             self.r.pause_drive("takeover")
             self.assertTrue(predicate())
             return True
         self.r.arrival.wait_for = stop_during_wait
-        response = self.r.exchange(dict(request_id="2"*32, relay_id=self.r.relay_id,
+        response = self.r.exchange(dict(version=2, request_id="2"*32, relay_id=self.r.relay_id,
                                         wait=True, prefetch=True, priority_epoch=0))
         self.assertIsNone(response["pair"])
         self.assertNotIn("launch_notice",response)
@@ -289,7 +269,7 @@ class NativePriority(unittest.TestCase):
                   wide_frame_id=self.frame, timestamp_ns=self.now-41_000_000)
         p = pair(m)
         self.r.publish(replace(p, road=replace(p.road, image=b"one"), wide=replace(p.wide, image=b"two")))
-        self.r.exchange(dict(request_id="2"*32))
+        self.r.exchange(dict(version=2, request_id="2"*32))
         self.assertTrue(self.r.issued)
         self.assertTrue(self.observe())
         self.assertFalse(self.r._accept(result(m, sequence=self.r.sequence), self.now))
@@ -302,9 +282,10 @@ class NativePriority(unittest.TestCase):
                   wide_frame_id=self.frame, timestamp_ns=self.now-41_000_000)
         p = pair(m)
         self.r.publish(replace(p, road=replace(p.road,image=b"one"), wide=replace(p.wide,image=b"two")))
-        self.r.exchange(dict(request_id="6"*32))
+        self.r.exchange(dict(version=2, request_id="6"*32))
         self.assertTrue(self.r._accept(result(m, sequence=self.r.sequence), self.now))
-        self.assertTrue(self.r.path.exists())
+        self.assertFalse(self.r.path.exists())  # held telemetry stays off the planner path
+        self.r.path.write_bytes(b"previous plan")
         for f in (p.road,p.wide):
             self.r.frame_seen(replace(f,image=b"next",frame_id=f.frame_id+1,capture_ns=f.capture_ns+50_000_000))
         preview = self.r.early
@@ -353,14 +334,14 @@ class NativePriority(unittest.TestCase):
         self.assertEqual(p.model,m)
         output,_ = Pipeline(self.r.cfg,FakePerception(self.r.cfg)).process(p,self.now+10_000_000)
         self.assertEqual(output["hold"], "standstill_reference")
-        self.assertIsNone(output["accel_limit_mps2"])
+        self.assertNotIn("accel_limit_mps2", output)
         self.assertIsNone(output["path_correction"])
-        self.assertFalse(output["tracks"] or output["control_cutins"])
+        self.assertFalse({"tracks", "control_cutins"}.intersection(output))
         def validate(**changes):
             return validate_result(dict(output,**changes), m, self.r.cfg, self.now+10_000_000)
         validate()
         for bad in (dict(hold=None),dict(accel_limit_mps2=-.1),dict(path_correction={})):
-            with self.assertRaisesRegex(ValueError, "control on standstill"):
+            with self.assertRaises(ValueError):
                 validate(**bad)
         for bad in (dict(active=True),dict(long_active=True),dict(lateral_active=True),
                     dict(speed_mps=.01),dict(standstill_reference=1),dict(can_valid=False)):
