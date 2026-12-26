@@ -133,6 +133,10 @@ class TurnFixture(unittest.TestCase):
         np.testing.assert_allclose(self.planner.path_xyz[:,1],self.sm["modelV2"].position.y)
         np.testing.assert_allclose(self.planner.lat_mpc.x_sol[:,1],self.sm["modelV2"].position.y)
         self.assertTrue(self.hooks.receipt.exists())
+        receipt = json.loads(self.hooks.receipt.read_bytes())
+        self.assertEqual(receipt["turn"], "left")
+        self.assertEqual(receipt["model_mono_ns"], self.sm.logMonoTime["modelV2"])
+        self.assertLessEqual(receipt["plan_start_ns"], receipt["plan_end_ns"])
 
     def test_clock_driver_solution_and_new_frame_vetoes(self):
         self.complete()

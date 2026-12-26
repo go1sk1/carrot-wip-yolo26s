@@ -203,14 +203,16 @@ test('turn badge requires a current plan, respects holds and expires even when t
   s.application = {stage:'lateralPlan',candidate_sequence:21,lateral_applied:true,
                    longitudinal_applied:false,mode:'right',valid_ms:80};
   await frame.getByRole('status',{name:'좌회전 조향보정중'}).waitFor();
-  for (const [width,height] of [[844,390],[1280,720],[390,844],[320,640],[640,280]]) {
+  for (const [width,height] of [[844,390],[1280,720],[390,844],[320,640],[416,850],[500,900],[640,280]]) {
     await page.setViewportSize({width,height});
     await frame.locator('#wideConfidence').waitFor();
     assert(await badge.evaluate(el => {
       const b = el.getBoundingClientRect(), camera = el.parentElement.getBoundingClientRect();
-      const score = document.getElementById('wideConfidence').getBoundingClientRect();
-      return b.width>0 && b.left>=camera.left && b.right<=camera.right && b.top>score.bottom && b.bottom<=camera.bottom;
-    }));
+      const labels = ['wideTitle','wideConfidence'].map(id => document.getElementById(id).getBoundingClientRect());
+      return Math.abs(b.width-1.8*el.offsetWidth)<1 && Math.abs(b.height-1.8*el.offsetHeight)<1 &&
+        b.left>=camera.left && b.bottom<=camera.bottom && Math.abs(camera.right-b.right-9)<1 &&
+        Math.abs(b.top-camera.top-9)<1 && labels.every(l => l.width>0 && (l.right<b.left || l.top>b.bottom));
+    }), `badge placement at ${width}x${height}`);
   }
   s.result.turn = 'right';
   s.result.sequence++;
