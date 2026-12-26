@@ -13,6 +13,7 @@ import analysis_api
 import local_key
 import experiments as exp
 import coach_report
+import turn_compute as pc
 
 CONFIG='코덱스.json'
 JOB='코덱스상태.json'
@@ -68,6 +69,7 @@ def saved_plan(folder,key):
     return None
 
 
+@pc.session
 def process(home,folder,check=lambda:None,progress=lambda msg:None,force=False):
     if not enabled(home) or not entry(folder) or not (folder/JOB).exists():
         return
@@ -127,7 +129,7 @@ def process(home,folder,check=lambda:None,progress=lambda msg:None,force=False):
                 output=Path(td)/RESULT
                 output.mkdir()
                 result=exp.run(data,base,plan,output,poll,say)
-                result.update(source_version=info['version'],engine=ENGINE,when=auto.now(),api_model=analysis_api.MODEL,
+                result.update(compute=pc.current().report(),source_version=info['version'],engine=ENGINE,when=auto.now(),api_model=analysis_api.MODEL,
                               api=receipt,reused_plan=bool(saved),
                               assist=info['assist'],turns=info['turns'],automatic=info['automatic'])
                 auto.write_json(output/'analysis.json',result)

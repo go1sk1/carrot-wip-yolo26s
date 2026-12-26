@@ -16,15 +16,25 @@ docs={'사용방법.txt':(root/'guide.txt').read_bytes()}
 for path in [Path(sys.base_prefix)/'LICENSE.txt',Path(sys.base_prefix)/'tcl'/'tk8.6'/'license.terms']:
     if path.is_file():
         docs['licenses/python/'+path.name]=path.read_bytes()
-for key in ('numpy','av','pillow','pycapnp','pyinstaller','markupsafe','jinja2','onnxruntime','msvc-runtime','protobuf','flatbuffers'):
+for key in ('numpy','av','pillow','pycapnp','pyinstaller','markupsafe','jinja2','pyopencl','pytools','platformdirs','typing_extensions','onnxruntime','msvc-runtime','protobuf','flatbuffers'):
     pkg=distribution(key)
     for file in pkg.files:
         if ('licenses' in file.parts and 'numpy'!=key) or (key=='onnxruntime' and file.name in ('LICENSE','ThirdPartyNotices.txt')):
             docs['licenses/'+key+'/'+file.name]=pkg.locate_file(file).read_bytes()
+# PyOpenCL's license file also contains the Apache-2.0 text for the ICD loader.
+docs['licenses/siphash24/NOTICE.txt']=distribution('siphash24').read_text('METADATA').encode('utf8')
+docs['licenses/siphash24/LICENSE.APACHE']=next(
+    distribution('packaging').locate_file(f).read_bytes() for f in distribution('packaging').files
+    if f.name=='LICENSE.APACHE')
 docs['licenses/SOURCES.txt']=b"""K5 Turn Lab PC
 https://github.com/go1sk1/carrot-wip-yolo26s/tree/yolop-project/pc/turn_trainer
 Python https://www.python.org/
 NumPy https://numpy.org/
+PyOpenCL https://github.com/inducer/pyopencl
+pytools https://github.com/inducer/pytools
+platformdirs https://github.com/tox-dev/platformdirs
+typing_extensions https://github.com/python/typing_extensions
+siphash24 https://github.com/dnicolodi/python-siphash24
 PyAV https://github.com/PyAV-Org/PyAV
 FFmpeg https://ffmpeg.org/   PyAV binary builds https://github.com/PyAV-Org/pyav-ffmpeg
 Pillow https://github.com/python-pillow/Pillow

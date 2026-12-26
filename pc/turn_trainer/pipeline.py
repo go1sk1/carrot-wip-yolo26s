@@ -16,9 +16,10 @@ import numpy as np
 from PIL import Image
 import archive
 import cnn_gru as seq
+import turn_compute as pc
 import trajectory as ai
 
-VERSION = '1.4.0'
+VERSION = '1.5.0'
 # Feature extraction is unchanged. Existing 1.2.0 caches remain usable.
 FEATURE_VERSION = '1.2.0'
 ASSIST, OFF, MISSING = '보조 포함', '조향 보조 꺼짐', '신호 불충분'
@@ -113,7 +114,13 @@ def extract(turn, parts, check, manual):
                 continue
             selected[idx] = (fid,t,h,dest,recorded(road,models,fid,stamp))
             previous = t
-        for idx,rgb in archive.decode(seg,frames,selected,check):
+        if not selected:
+            continue
+        job=pc.current()
+        def read(hardware):
+            return archive.decode(seg,frames,selected,check,hardware=hardware)
+        decoded=job.decode(read,selected,archive.Stop) if job else read(False)
+        for idx,rgb in decoded:
             fid,t,h,dest,comma = selected[idx]
             result.append(dict(route=turn.route, key=turn.key, number=seg.number,
                                frame=fid, sec=round(t-turn.a,3), kph=round(float(h[-1,0]*3.6),2),
@@ -164,7 +171,12 @@ def fit(samples, check, log, provisional=False):
             reduced=ai.train(x[train],origin[train],y[train],ids[train],check,True)
             val[holdout]=ai.run_net(base,x[holdout],origin[holdout])
             motion[holdout]=ai.run_net(reduced,x[holdout],origin[holdout])
-        log(percent+1,title+'   ·   CNN+GRU 학습')
+        job=pc.current()
+        mode=''
+        if job:
+            mode=('GPU + CPU' if job.enabled and train.sum()>=64 else
+                  'CPU' if job.enabled is False or train.sum()<64 else 'GPU 속도 확인')
+        log(percent+1,title+'   ·   CNN+GRU   '+mode)
         recurrent=seq.train(images[train],states[train],origin[train],y[train],ids[train],check)
         if holdout is not None:
             deep[holdout]=seq.run_net(recurrent,images[holdout],states[holdout],origin[holdout])
@@ -323,6 +335,7 @@ def load_examples(file, signature):
         return None
 
 
+@pc.session
 def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None, stop=None,
         automatic=False,coach_home=None):
     import coach
@@ -402,8 +415,12 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
         raise error(f"후보 {len(turns)}건 중 조건을 통과한 회전이 없습니다. {why} 이전 학습 결과는 유지됩니다.")
     if automatic and (not manual or any(z['mode']!=OFF for z in chosen)):
         raise ValueError('자동 학습에는 조향 보조 꺼짐 기록만 허용됩니다.')
+    started=perf_counter()
     nets, scores=fit(samples,check,log,provisional=automatic)
-    info=dict(version=VERSION,segments=len(segs), records=records, turns=len(chosen), samples=len(samples),reused=reused,
+    compute=pc.current().report()
+    compute['fit_s']=round(perf_counter()-started,3)
+    log(95,compute['label'])
+    info=dict(compute=compute,version=VERSION,segments=len(segs), records=records, turns=len(chosen), samples=len(samples),reused=reused,
               manual=manual, slow=slow, automatic=automatic, assist=sum(z['mode']==ASSIST for z in chosen),
               left=sum(z['direction']=='좌회전' for z in chosen), notes=notes,
               when=datetime.now().strftime('%Y-%m-%d %H:%M:%S'), **scores)

@@ -233,7 +233,7 @@ def detail(seg, check, observe=None):
     return states, control, out, frames, model, road
 
 
-def decode(seg, frames, selected, check, size=(320,200)):
+def decode(seg, frames, selected, check, size=(320,200), *, hardware=False):
     if not selected:
         return
     # Raw HEVC and index must match in packet size (except VPS/SPS/PPS).
@@ -254,9 +254,14 @@ def decode(seg, frames, selected, check, size=(320,200)):
                 start = 0
     else:
         start = 0
-    with av.open(source, format='hevc') as video:
+    hw=None
+    if hardware:
+        from av.codec.hwaccel import HWAccel
+        hw=HWAccel('d3d11va',allow_software_fallback=False)
+    with av.open(source, format='hevc', hwaccel=hw) as video:
         stream = video.streams.video[0]
-        stream.codec_context.thread_count = 5
+        if not hardware:
+            stream.codec_context.thread_count = 5
         end = max(selected)
         index = start
         for pid, pkt in enumerate(video.demux(stream),start):
@@ -269,6 +274,8 @@ def decode(seg, frames, selected, check, size=(320,200)):
             for frame in pkt.decode():
                 if frame.pict_type == av.video.frame.PictureType.B or frame.is_corrupt:
                     raise ValueError("순서가 다른 영상 또는 손상 프레임")
+                if hardware and not stream.codec_context.is_hwaccel:
+                    raise ValueError('GPU 디코더 비활성')
                 if index in selected:
                     yield index, frame.reformat(width=size[0], height=size[1], format="rgb24").to_ndarray()
                 index += 1

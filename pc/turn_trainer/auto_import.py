@@ -435,6 +435,8 @@ def train(root,exclude,check,progress,coach_home=None):
         if data['folds']:
             s=data['full']
             summary+=f"\n3초 오차   MLP {s['ai'][-1]:.2f} m   ·   CNN+GRU {s['cnn_gru'][-1]:.2f} m"
+        if 'compute' in data:
+            summary+='   ·   '+('GPU + CPU' if data['compute']['cnn_gpu'] else 'CPU')
         last=dict(token=token,summary=summary,when=now(),result=out.name)
     write_json(root/TRAIN,last)
     return summary

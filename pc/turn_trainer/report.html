@@ -46,7 +46,8 @@ footer{font-size:12px;overflow-wrap:anywhere;color:#5a727c;margin-bottom:40px}.g
 <p class="small grid-note" id="matched"></p><p id="notice"></p>
 </section>
 <section>
-<h2>이 PC에서의 예측 시간</h2>
+<h2>이 PC에서의 학습과 예측</h2>
+<p id="training"></p><p class="small" id="devices"></p>
 <div class="scroll"><table><thead><tr><th>모델</th><th>중앙값</th><th>95백분위</th><th>저장 용량</th></tr></thead><tbody id="runtime"></tbody></table></div>
 <p class="small">입력을 준비한 뒤 CPU에서 한 건씩 100번 측정했습니다. 영상 디코딩과 특징 추출 시간은 제외했습니다. 젯슨에서 실행했을 때의 지연은 별도로 측정해야 합니다.</p>
 </section>
@@ -89,6 +90,17 @@ footer{font-size:12px;overflow-wrap:anywhere;color:#5a727c;margin-bottom:40px}.g
 const data=/*DATA*/,s=data.summary,c=s.comparison, $=id=>document.getElementById(id);
 const add=(id,text)=>$(id).textContent=text, fmt=x=>x==null?'—':x.toFixed(2), dist=(v,i)=>v?fmt(v[i])+' m':'비교 불가';
 add('date',s.when+'   ·   PC 녹화 검증용   ·   v'+s.version);
+if(s.compute){
+ const d=s.compute;
+ add('training',d.label+'   ·   기본 학습과 주행별 검증 '+d.fit_s.toFixed(2)+'초');
+ const info=[];
+ if(d.cnn_gpu) info.push((d.gpu||'GPU')+'에서 CNN의 두 합성곱 층을 학습했습니다.');
+ if(d.cnn_gpu && d.cnn_cpu) info.push('일부 회전 모델은 CPU로 학습했습니다.');
+ if(d.cnn_fallback) info.push('GPU 점검 후 CPU로 전환했습니다.');
+ if(d.video_fallback) info.push('광각 영상은 CPU로 다시 읽었습니다.');
+ info.push('MLP와 GRU, 아래 예측 시간 측정에는 CPU를 사용했습니다.');
+ add('devices',info.join(' '));
+}
 add('sub',s.segments+'개 녹화 구간에서 '+s.turns+'건 학습  ·  좌회전 '+s.left+'건, 우회전 '+(s.turns-s.left)+'건  ·  '+s.routes+'개 주행 / '+s.folds+'개 검증 그룹');
 function tr(id,arr,css=''){let row=document.createElement('tr');row.className=css;for(const a of arr){let td=document.createElement('td');td.textContent=a;row.append(td)}$(id).append(row)}
 function compare(){

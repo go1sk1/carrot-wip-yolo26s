@@ -37,9 +37,9 @@ def latest(output):
             continue
         try:
             data=json.loads(f.read_text(encoding='utf-8'))
-            if data.get('version') in ('1.2.0','1.3.0','1.3.1',VERSION) and not (f.parent/'cnn_gru.npz').is_file():
+            if data.get('version') in ('1.2.0','1.3.0','1.3.1','1.4.0',VERSION) and not (f.parent/'cnn_gru.npz').is_file():
                 continue
-            if data.get('version') in ('1.0.0','1.1.0','1.2.0','1.3.0','1.3.1',VERSION):
+            if data.get('version') in ('1.0.0','1.1.0','1.2.0','1.3.0','1.3.1','1.4.0',VERSION):
                 return f.parent,data
         except (ValueError,OSError):
             pass
@@ -154,7 +154,8 @@ class Window:
         self.state.pack(side='left',fill='x',expand=True)
         self.progress=ttk.Progressbar(sec,maximum=100,style='Turn.Horizontal.TProgressbar')
         self.progress.pack(fill='x',pady=(10,4))
-        self.elapsed=label(sec,'녹화 검색  →  회전 선별  →  두 모델 학습  →  같은 주행에서 성능 비교',9,MUTED)
+        device='GPU 가속 자동 선택' if os.environ.get('K5_TURN_DEVICE','auto').lower()=='auto' else 'CPU 전용'
+        self.elapsed=label(sec,f'PC에서만 학습   ·   {device}   ·   학습에 쓰지 않은 주행으로 성능 비교',9,MUTED)
         self.elapsed.pack(fill='x')
         third=self.card()
         row=tk.Frame(third,bg=WHITE)
@@ -388,7 +389,8 @@ class Window:
             self.summary['text']='자동 학습을 시작하면 주행별 검증 결과가 여기에 표시됩니다.'
             return
         s=self.info
-        self.when['text']=s['when']
+        label=s.get('compute',{}).get('label')
+        self.when['text']=(label+'    ·    ' if label else '')+s['when']
         comp=s.get('full',s['comparison'])
         error=lambda x:f"{x[-1]:.2f} m" if x else '—'
         for b,val in zip(self.metric,[f"{s['turns']}건",f"{s['samples']:,}개",error(comp['ai']),error(comp.get('cnn_gru'))]):

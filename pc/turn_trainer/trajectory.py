@@ -119,17 +119,27 @@ def train(x, origin, target, ids, check=lambda: None, state_only=False,
     m, v = {}, {}
     _, inv, counts = np.unique(ids, return_inverse=True, return_counts=True)
     weight = (1./counts[inv]/len(counts)).astype(np.float32).reshape(-1,1)
+    # In the vehicle-only control, 384 vision inputs are exactly zero.
+    # Skip their products but keep the same initialization, shape and decay.
+    if state_only:
+        batch = np.ascontiguousarray(z[:, :N_STATE])
+        dw = np.zeros_like(net['w1'])
     for step in range(1, steps+1):
         if step % 10 == 0:
             check()
         # Downweight frame-specific cues in very small archives.
-        batch = z.copy()
-        batch[:, N_STATE:] *= rng.integers(0, 2, (len(z),1)) * 2
-        h = np.tanh(batch @ net['w1'] + net['b1'])
+        if not state_only:
+            batch = z.copy()
+            batch[:, N_STATE:] *= (rng.integers(0, 2, (len(z),1)) * 2).astype(np.float32)
+        h = np.tanh(batch @ net['w1'][:batch.shape[1]] + net['b1'])
         err = h @ net['w2'] + net['b2'] - y
         d = np.clip(err,-1.6,1.6)*weight
         dh = (d @ net["w2"].T)*(1-h*h)
-        for name,g in (("w1",batch.T@dh),("b1",dh.sum(0)),("w2",h.T@d),("b2",d.sum(0))):
+        if state_only:
+            dw[:N_STATE] = batch.T@dh
+        else:
+            dw = batch.T@dh
+        for name,g in (("w1",dw),("b1",dh.sum(0)),("w2",h.T@d),("b2",d.sum(0))):
             m[name] = .9*m.get(name,0.) + .1*g
             v[name] = .999*v.get(name,0.) + .001*g*g
             lr = .008*(1-.8*step/steps)

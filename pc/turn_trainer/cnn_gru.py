@@ -1,8 +1,9 @@
-"""Trainable wide-camera CNN and causal GRU. NumPy CPU, offline comparisons only."""
+"""Trainable wide-camera CNN and causal GRU. PC CPU and optional OpenCL image layers, offline comparisons only."""
 from __future__ import annotations
 
 import numpy as np
 import trajectory as mlp
+import turn_compute as pc
 
 STEPS=4
 HEIGHT,WIDTH=24,48
@@ -57,16 +58,26 @@ def _init(rng):
     return weights
 
 
-def _forward(pixels,signals,net):
-    # The recurrent state starts at zero independently for each four-frame window.
+def _conv(pixels,net):
     n=len(pixels)
     a=_patches(pixels.reshape(n*STEPS,HEIGHT,WIDTH,1),4)
     f=np.tanh(a@net['w1']+net['b1'])
     b=_patches(f.reshape(n*STEPS,6,12,4),2)
     g=np.tanh(b@net['w2']+net['b2'])
+    return g,(a,f,b)
+
+
+def _forward(pixels,signals,net):
+    g,conv=_conv(pixels,net)
+    return _recurrent(g,signals,net,conv)
+
+
+def _recurrent(g,signals,net,conv):
+    # Each four-frame window starts with zero recurrent state.
+    n=len(signals)
     x=np.concatenate([signals,g.reshape(n,STEPS,-1)*net.get('vision',1.)],axis=2)
     gates=(x.reshape(-1,WIDTH_IN)@net['wx']+net['b']).reshape(n,STEPS,-1)
-    h=np.zeros((n,HIDDEN),dtype=pixels.dtype)
+    h=np.zeros((n,HIDDEN),dtype=g.dtype)
     steps=[]
     k=2*HIDDEN
     for i in range(STEPS):
@@ -76,12 +87,12 @@ def _forward(pixels,signals,net):
         candidate=np.tanh(gates[:,i,k:]+(r*h)@net['wh'][:,k:])
         steps.append((h,r,z,candidate))
         h=h+z*(candidate-h)
-    return h@net['out']+net['bias'],(a,f,b,g,x,steps,h)
+    return h@net['out']+net['bias'],(conv,g,x,steps,h)
 
 
-def _backward(net,cache,dy):
+def _backward(net,cache,dy,accelerator=None):
     """Backpropagate through the full GRU sequence, then both convolution layers."""
-    a,f,b,g,x,steps,h=cache
+    conv,g,x,steps,h=cache
     grads={'out':h.T@dy,'bias':dy.sum(0),'wh':np.zeros_like(net['wh'])}
     dh=dy@net['out'].T
     da=np.empty((len(dy),STEPS,HIDDEN*3),dtype=dy.dtype)
@@ -102,6 +113,17 @@ def _backward(net,cache,dy):
     grads['wx']=x.reshape(-1,WIDTH_IN).T@da
     grads['b']=da.sum(0)
     dg=(da@net['wx'][STATE:].T).reshape(g.shape)*(1-g*g)*net.get('vision',1.)
+    if accelerator:
+        gpu,data=accelerator
+        grads.update(pc.compute(gpu.backward,data,dg))
+    else:
+        grads.update(_conv_grad(net,conv,dg))
+    return grads
+
+
+def _conv_grad(net,conv,dg):
+    a,f,b=conv
+    grads={}
     grads['w2']=b.T@dg
     grads['b2']=dg.sum(0)
     df=(dg@net['w2'].T).reshape(-1,3,6,2,2,4).transpose(0,1,3,2,4,5).reshape(f.shape)
@@ -119,6 +141,30 @@ def _pixels(images):
 
 
 def train(images,states,origin,target,ids,check=lambda:None,epochs=40,*,rate=.008,vision=1.):
+    """Restart this fold from the original seed if the GPU stops working."""
+    job=pc.current()
+    try:
+        return _fit(images,states,origin,target,ids,check,epochs,rate,vision,job)
+    except pc.DeviceFailure as exc:
+        job.disable(str(exc))
+        check()
+        return _fit(images,states,origin,target,ids,check,epochs,rate,vision,job)
+
+
+def _stats(images,check):
+    # Compute exactly the CPU normalization once, in bounded chunks.
+    stats=np.empty((len(images),STEPS,2),np.float32)
+    for i in range(0,len(images),128):
+        check()
+        v=images[i:i+128].astype(np.float32)
+        mean=v.mean(axis=(2,3))
+        v-=mean[:,:,None,None]
+        stats[i:i+128,:,0]=mean
+        stats[i:i+128,:,1]=v.std(axis=(2,3))+15.
+    return stats
+
+
+def _fit(images,states,origin,target,ids,check,epochs,rate,vision,job):
     """Fit only on training routes. Each turn has equal total loss weight."""
     rng=np.random.default_rng(512)
     net=_init(rng)
@@ -139,18 +185,34 @@ def train(images,states,origin,target,ids,check=lambda:None,epochs=40,*,rate=.00
     weight=(len(y)/len(unique)/count[inv]).astype(np.float32)
     m={k:np.zeros_like(net[k]) for k in SHAPES}
     v={k:np.zeros_like(net[k]) for k in SHAPES}
+    stats=_stats(images,check)
+    def pixels(idx):
+        rows=idx%len(images)
+        norm=stats[rows]
+        p=images[rows].astype(np.float32)
+        p-=norm[:,:,0,None,None]
+        p/=norm[:,:,1,None,None]
+        flip=idx>=len(images)
+        p[flip]=p[flip,:,:,::-1]
+        return p
+    def reference(idx,dg):
+        g,conv=_conv(pixels(idx),net)
+        return g,_conv_grad(net,conv,dg)
+    accelerator=job.prepare(images,stats,net,reference) if job else None
     step=0
     for epoch in range(epochs):
         order=rng.permutation(len(y))
         for start in range(0,len(order),128):
             check()
             idx=order[start:start+128]
-            pixels=_pixels(images[idx%len(images)])
-            mirror=idx>=len(images)
-            pixels[mirror]=pixels[mirror,:,:,::-1]
-            pred,cache=_forward(pixels,signals[idx],net)
+            if accelerator:
+                gpu,data=accelerator
+                g=pc.compute(gpu.forward,data,idx,net)
+                pred,cache=_recurrent(g,signals[idx],net,None)
+            else:
+                pred,cache=_forward(pixels(idx),signals[idx],net)
             delta=np.clip(pred-y[idx],-1.6,1.6)*weight[idx,None]/len(idx)
-            grads=_backward(net,cache,delta)
+            grads=_backward(net,cache,delta,accelerator)
             step+=1
             lr=rate*(1-.85*epoch/epochs)
             for key,d in grads.items():
@@ -158,7 +220,11 @@ def train(images,states,origin,target,ids,check=lambda:None,epochs=40,*,rate=.00
                 v[key]=.999*v[key]+.001*d*d
                 net[key]-=lr*(m[key]/(1-.9**step)/(np.sqrt(v[key]/(1-.999**step))+1.e-7)+.01*net[key])
     if not all(np.isfinite(z).all() for z in net.values()):
+        if accelerator:
+            raise pc.DeviceFailure('nonfinite_weights')
         raise ValueError('CNN+GRU 학습값 범위 오류')
+    if job:
+        job.events['cnn_gpu' if accelerator else 'cnn_cpu']+=1
     return net
 
 
