@@ -11,24 +11,27 @@ from tests.test_c3x import signals
 from yolop.config import Config
 from yolop.openpilot_hooks import OpenpilotHooks
 from yolop.protocol import atomic_json
-from yolop.turn_plan import TurnPlan
+from yolop.turn_plan import TurnPlan, _current_delay, _k5_delay_contract, bounded_plan
 
 
 class Solver:
     def __init__(self):
+        self.solver = self
+        self.seed = {}
         self.solution_status = 0
         self.x_sol = np.zeros((33,4))
         self.x_sol[:,0] = np.arange(33)
         self.u_sol = np.zeros((32,1))
         self.cost = self.solve_time = 0.
 
-    def reset(self,x0):
-        self.initial = x0.copy()
+    def set(self, index, field, value):
+        self.seed[field, index] = value.copy()
 
     def set_weights(self,*weights):
         self.weights = weights
 
     def run(self,x0,p,y,heading,yaw_rate):
+        self.initial = x0.copy()
         self.x_sol[:,1] = y
         self.heading, self.yaw_rate = heading.copy(), yaw_rate.copy()
 
@@ -290,5 +293,132 @@ class TurnFixture(unittest.TestCase):
                 self.assertFalse(self.attempt())
                 self.assertEqual(getattr(obj, field), bad)
                 setattr(obj, field, old)
+        self.assertFalse(self.pm)
+        self.assertFalse(self.hooks.receipt.exists())
+
+    def test_auxiliary_uses_native_pre_solve_state_and_input_only(self):
+        self.always_lateral()
+        baseline = self.planner.lat_mpc
+        old_x = np.arange(132, dtype=float).reshape(33,4) * .00001
+        old_u = np.arange(32, dtype=float).reshape(32,1) * .00003
+        final = baseline.x_sol.copy()
+        baseline.x_sol[:] = old_x
+        baseline.u_sol[:] = old_u
+        self.capture()
+        baseline.x_sol[:] = final
+        baseline.u_sol[:] = 0.
+        self.complete()
+        self.assertTrue(self.attempt())
+        seed = self.turn.solver.seed
+        self.assertEqual(len(seed), 65)
+        np.testing.assert_array_equal([seed["x", i] for i in range(33)], old_x)
+        np.testing.assert_array_equal([seed["u", i] for i in range(32)], old_u)
+        np.testing.assert_array_equal(baseline.x_sol, final)
+        np.testing.assert_array_equal(baseline.u_sol, np.zeros_like(old_u))
+        self.assertFalse(baseline.seed)
+
+    def test_bad_native_history_and_shared_solver_fail_closed(self):
+        self.always_lateral()
+        self.complete()
+        baseline = self.planner.lat_mpc
+        for name, value in (("x_sol", np.zeros((32,4))), ("u_sol", np.zeros((32,))),
+                            ("u_sol", np.full((32,1), np.nan)), ("x_sol", np.full((33,4), np.inf)),
+                            ("solution_status", 1)):
+            with self.subTest(field=name):
+                saved = getattr(baseline, name)
+                setattr(baseline, name, value)
+                self.capture()
+                self.assertIsNone(self.turn.frame)
+                setattr(baseline, name, saved)
+        self.capture()
+        self.turn.solver.solver = baseline.solver
+        self.assertFalse(self.attempt())
+        self.assertFalse(baseline.seed)
+        self.assertFalse(self.pm)
+
+    def test_seed_failure_or_overrun_never_publishes(self):
+        self.always_lateral()
+        self.complete()
+        def fail(index, field, value):
+            if index == 7 and field == "u":
+                raise ValueError("incomplete iterate")
+        self.turn.solver.set = fail
+        self.assertFalse(self.attempt())
+        self.capture()
+        def delay(index, field, value):
+            self.now += 1_000_000
+        self.turn.solver.set = delay
+        self.assertFalse(self.attempt())
+        self.assertFalse(hasattr(self.turn.solver, "initial"))
+        self.assertFalse(self.pm)
+        self.assertFalse(self.hooks.receipt.exists())
+
+    def test_verified_k5_delay_keeps_the_full_future_bound(self):
+        proposed = Planner()
+        old, new = self.planner.lat_mpc, proposed.lat_mpc
+        old.x_sol[:,1] = 0.
+        target = .02
+        self.sm["modelV2"].action.desiredCurvature = target
+        idx = np.arange(33)
+        forecast = target + np.clip(idx-11,0,5) * .0013
+        for s in (old, new):
+            s.x_sol[:,3] = target*6.
+            s.x_sol[:,2] = (forecast+target)*idx*.5
+
+        def allowed(known):
+            return bounded_plan(self.planner, proposed, self.sm["modelV2"], 6., verified_delay=known)
+        self.assertFalse(allowed(False))
+        self.assertTrue(allowed(True))
+        new.x_sol[11,2] += .025
+        self.assertFalse(allowed(True))
+        new.x_sol[11] = old.x_sol[11]
+        new.x_sol[16,2] += .034
+        self.assertFalse(allowed(True))
+        new.x_sol[16] = old.x_sol[16]
+        new.x_sol[15,2] += .024
+        self.assertFalse(allowed(True))  # crossed interpolation endpoints
+        new.x_sol[15] = old.x_sol[15]
+        old.x_sol[5,2] += .015
+        self.assertFalse(allowed(True))
+        old.x_sol[5] = new.x_sol[5]
+        old.x_sol[13,0] = old.x_sol[12,0]
+        self.assertFalse(allowed(True))
+
+    def test_verified_lag_requires_fresh_source_and_bounded_settings(self):
+        self.sm.put("liveDelay", lateralDelay=.37)
+        settings = {"SteerActuatorDelay":0., "LatSmoothSec":13.}
+        self.planner.params.get_float = settings.__getitem__
+        self.assertTrue(_current_delay(self.planner, self.sm, self.now))
+        for k, bad in (("SteerActuatorDelay",101.), ("LatSmoothSec",16.),
+                       ("LatSmoothSec",-1.), ("LatSmoothSec",float("nan"))):
+            saved = settings[k]
+            settings[k] = bad
+            self.assertFalse(_current_delay(self.planner, self.sm, self.now))
+            settings[k] = saved
+        self.assertFalse(_current_delay(self.planner, self.sm, self.now+500_000_000))
+        for lag in (0., 1.01, float("nan")):
+            self.sm["liveDelay"].lateralDelay = lag
+            self.assertFalse(_current_delay(self.planner, self.sm, self.now))
+        self.assertFalse(_k5_delay_contract(NS(carFingerprint="other")))
+        self.assertFalse(_k5_delay_contract(NS(carFingerprint="KIA_K5_DL3_24",notCar=True)))
+        self.assertFalse(_k5_delay_contract(None))
+
+    def test_delay_settings_changed_before_publication_keep_native_plan(self):
+        self.always_lateral()
+        self.complete()
+        self.turn.k5_delay = True
+        self.sm.put("liveDelay", lateralDelay=.37)
+        self.planner.params.get_float = lambda key: 0.
+        original = self.hooks._current
+        reads = []
+        def read(*args):
+            result = original(*args)
+            reads.append(1)
+            if len(reads) == 2:
+                self.sm.valid["liveDelay"] = False
+            return result
+        self.hooks._current = read
+        self.assertFalse(self.attempt())
+        self.assertEqual(len(reads), 2)
         self.assertFalse(self.pm)
         self.assertFalse(self.hooks.receipt.exists())

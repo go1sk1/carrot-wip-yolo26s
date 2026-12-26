@@ -33,7 +33,7 @@ def changes_for(root):
     old = (base/name).read_text(encoding='utf-8')
     new = once(old, 'class LateralPlanner:', 'from yolop.turn_plan import TurnPlan\n\n\nclass LateralPlanner:')
     new = once(new, '    self.laneless_only = True\n\n  def reset_mpc',
-               '    self.laneless_only = True\n    self.yolop = TurnPlan(LateralMpc, yaw_from_path_no_scipy)\n\n  def reset_mpc')
+               '    self.laneless_only = True\n    self.yolop = TurnPlan(LateralMpc, yaw_from_path_no_scipy, vehicle=CP)\n\n  def reset_mpc')
     new = once(new, '    self.lat_mpc.run(self.x0,',
                '    self.yolop.capture(self, sm, model_active, p, (self.lateralPathCost, self.lateralMotionCost,\n'
                '                                                 LATERAL_ACCEL_COST, LATERAL_JERK_COST, STEERING_RATE_COST))\n'
@@ -41,7 +41,7 @@ def changes_for(root):
     changes[name] = (old, new)
     name = 'openpilot/selfdrive/controls/plannerd.py'
     old = (base/name).read_text(encoding='utf-8')
-    new = once(old, "'livePose', 'cameraOdometry'],", "'livePose', 'cameraOdometry', 'liveCalibration', 'navInstruction'],")
+    new = once(old, "'livePose', 'cameraOdometry'],", "'livePose', 'cameraOdometry', 'liveCalibration', 'navInstruction', 'liveDelay'],")
     new = once(new, "ignore_avg_freq=['radarState'],", "ignore_avg_freq=['radarState', 'liveCalibration', 'navInstruction'],")
     new = once(new, '      lateral_planner.publish(sm, pm, carrot)',
                '      if not lateral_planner.yolop.publish_if_ready(lateral_planner, sm, pm, carrot):\n'
