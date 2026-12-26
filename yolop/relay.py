@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import math
 import secrets
 import statistics
@@ -141,6 +140,7 @@ class Relay:
         self.priority = None
         self.arrival = threading.Condition(self.lock)
         self.latest = None
+        self.awaiting_receipt = None
         self.sequence = 0
         self.issued = OrderedDict()
         self.requests = OrderedDict()
@@ -467,22 +467,21 @@ class Relay:
         if not self.application_path or not self.latest:
             return None
         model = self.latest[1].model
-        current = None
-        for axis in ("lateral",):
-            path = self.application_path.with_name("yolop-" + axis + "-application.json")
-            try:
-                app = json.loads(path.read_bytes())
-                if (not 0 <= now - app["timestamp_ns"] <= self.cfg.max_source_age_ms * 1_000_000 or
-                        app.get("source_timestamp_ns") != model.timestamp_ns or
-                        app.get("session") != model.session or app.get("model_frame_id") != model.model_frame_id or
-                        app.get("relay_id") != self.relay_id):
-                    continue
-                if current is None:
-                    current = dict(app, longitudinal_applied=False, lateral_applied=False)
-                current[axis + "_applied"] = app.get(axis + "_applied") is True
-            except (OSError, ValueError, TypeError, KeyError):
-                pass
-        return current
+        try:
+            with self.application_path.with_name("yolop-lateral-application.json").open("rb") as handle:
+                app = decode(handle.read(4097))
+            if (type(app["timestamp_ns"]) is int and model.timestamp_ns <= app["timestamp_ns"] <= now and
+                    now - model.timestamp_ns < self.cfg.max_source_age_ms * 1_000_000 and
+                    app.get("stage") == "lateralPlan" and app.get("lateral_applied") is True and
+                    app.get("longitudinal_applied") is False and app.get("hold") is None and
+                    app.get("candidate_sequence") == self.latest[0] and app.get("model_id") == model.model_id and
+                    app.get("always_lateral") is model.always_lateral and
+                    app.get("source_timestamp_ns") == model.timestamp_ns and app.get("session") == model.session and
+                    app.get("model_frame_id") == model.model_frame_id and app.get("relay_id") == self.relay_id):
+                return app
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        return None
 
     def exchange(self, request):
         with self.lock:
@@ -499,6 +498,9 @@ class Relay:
             if request.get("result_only") is True:
                 accepted = (self.subscribed() and request.get("relay_id") == self.relay_id and
                             desired == self.cfg and self._accept(request.get("result"), now))
+                if accepted and self.application_path and request["result"].get("path_correction") is not None:
+                    self.awaiting_receipt = request["result"]["sequence"]
+                    self.arrival.notify_all()
                 return {"version": WIRE_VERSION, "request_id": request_id, "relay_id": self.relay_id,
                         "source_now_ns": now, "accepted": bool(accepted)}
             pause_ns = 0
@@ -515,8 +517,20 @@ class Relay:
                              self.early["token"] != request.get("early_token") and
                              0 <= self.clock_ns() - self.early["cameras"]["wide"]["capture_ns"] < 75_000_000 and
                              (not self.latest or self.early["cameras"]["wide"]["capture_ns"] > self.latest[1].wide.capture_ns)))
+
+                def watching():
+                    return self.latest and self.awaiting_receipt == self.latest[0]
+
+                # A plan may be published after the next camera prefetch but
+                # before the next model retires this frame. Only the waiting
+                # HTTP reader checks the receipt. A camera/model wake wins.
                 before = time.monotonic_ns()
-                self.arrival.wait_for(available, timeout=.105)
+                self.arrival.wait_for(lambda: available() or watching(), timeout=.105)
+                while watching() and not available():
+                    remaining = (before + 105_000_000 - time.monotonic_ns()) / 1e9
+                    if remaining <= 0 or self._receipt(self.clock_ns()):
+                        break
+                    self.arrival.wait(min(.005, remaining))
                 pause_ns = time.monotonic_ns() - before
                 now = self.clock_ns()
             if desired != self.cfg:
@@ -539,6 +553,8 @@ class Relay:
                         "settings": self.cfg.to_dict(), "settings_error": None,
                         "accepted": accepted, "pair": None, "sequence": self.sequence,
                         "application": self._receipt(now)}
+            if response["application"]:
+                self.awaiting_receipt = None
             if self.latest:
                 seq, pair, packed, token = self.latest
                 try:
