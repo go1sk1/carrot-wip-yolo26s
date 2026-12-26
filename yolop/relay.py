@@ -224,23 +224,33 @@ class Relay:
         report = dict(samples=recent[::-1], errors=self.motion_errors)
         if not self.application_path or not self.audit_candidates:
             return report
-        try:
-            path = self.application_path.with_name("yolop-lateral-application.json")
-            with path.open("rb") as handle:
-                app = decode(handle.read(4097))
-            seq = app["candidate_sequence"]
-            if type(seq) is not int:
-                return report
-            identity = self.audit_candidates.get(seq)
-            if (identity and app.get("relay_id") == self.relay_id and app["stage"] == "lateralPlan" and
-                    app["lateral_applied"] is True and app["longitudinal_applied"] is False and
-                    (app["session"], app["model_id"], app["model_frame_id"], app["source_timestamp_ns"],
-                     app["always_lateral"], app["mode"]) == identity and
-                    identity[3] <= app["timestamp_ns"] <= now and now-identity[3] <= 2_000_000_000):
-                report["receipt"] = {k: app[k] for k in ("session", "model_id", "model_frame_id", "source_timestamp_ns",
-                                     "candidate_sequence", "timestamp_ns", "always_lateral", "mode", "stage")}
-        except (OSError, ValueError, KeyError, TypeError, OverflowError):
-            pass
+        for token, suffix, stage, applied in (
+                ("receipt", "application", "lateralPlan", True),
+                ("veto", "hold", "lateralHold", False)):
+            try:
+                path = self.application_path.with_name("yolop-lateral-" + suffix + ".json")
+                with path.open("rb") as handle:
+                    app = decode(handle.read(4097))
+                seq = app["candidate_sequence"]
+                if type(seq) is not int or type(app["timestamp_ns"]) is not int:
+                    continue
+                identity = self.audit_candidates.get(seq)
+                if (not identity or app.get("relay_id") != self.relay_id or app["stage"] != stage or
+                        app["lateral_applied"] is not applied or app["longitudinal_applied"] is not False or
+                        type(app["always_lateral"]) is not bool or
+                        (app["session"], app["model_id"], app["model_frame_id"], app["source_timestamp_ns"],
+                         app["always_lateral"], app["mode"]) != identity or
+                        not identity[3] <= app["timestamp_ns"] <= now or now-identity[3] > 2_000_000_000):
+                    continue
+                fields = ("session", "model_id", "model_frame_id", "source_timestamp_ns", "candidate_sequence",
+                          "timestamp_ns", "always_lateral", "mode", "stage")
+                if not applied:
+                    if app["hold"] not in ("response_mismatch", "response_unavailable", "native_bounds"):
+                        continue
+                    fields += ("hold",)
+                report[token] = {k: app[k] for k in fields}
+            except (OSError, ValueError, KeyError, TypeError, OverflowError):
+                pass
         return report
 
     def record_timing(self, md, now, published_ns=0):
