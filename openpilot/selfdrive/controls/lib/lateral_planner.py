@@ -80,7 +80,7 @@ class LateralPlanner:
     self.curve_speed = 0
     self.lane_model_speed_guard = LaneModelSpeedGuard(recovery_frames=int(1 / DT_MDL))
     self.laneless_only = True
-    self.yolop = TurnPlan(LateralMpc, yaw_from_path_no_scipy)
+    self.yolop = TurnPlan(LateralMpc, yaw_from_path_no_scipy, vehicle=CP)
 
   def reset_mpc(self, x0=None):
     if x0 is None:
