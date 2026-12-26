@@ -13,6 +13,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .preview_paths import Exposure, segments
+
 
 RECEIVER = Path("/run/n16-cutin")
 PREVIEW_LIFETIME = .5
@@ -47,16 +49,24 @@ class Picture:
     confidence: float | None = None
     corrected: bool = False
     paths: dict | None = None
+    exposure: Exposure | None = None
 
-    def response(self):
+    def response(self, native=None):
         # The installed same-origin proxy forwards the body, not custom headers.
         # Repeated reads of one exposure must not renew its lifetime.
-        remaining = int((self.expires - time.monotonic()) * 1000)
+        now = time.monotonic()
+        remaining = int((self.expires - now) * 1000)
         if remaining <= 0:
             return {}
+        paths, path_ms = self.paths, remaining
+        if self.source == "camera" and native:
+            line, expires = native
+            path_ms = min(remaining, int((expires - now)*1000))
+            paths = {"comma": line} if path_ms > 0 else None
         return dict(jpeg=base64.b64encode(self.jpeg).decode("ascii"), source=self.source,
                     capture_ms=self.capture_ms, frame_id=self.frame_id,
-                    valid_ms=remaining, confidence=self.confidence, paths=self.paths)
+                    valid_ms=remaining, confidence=self.confidence, paths=paths,
+                    path_valid_ms=path_ms if paths else 0)
 
 
 def projected_paths(frame, model, camera, result):
@@ -76,21 +86,11 @@ def projected_paths(frame, model, camera, result):
 
     x, y = np.asarray(model.path_x), np.asarray(model.path_y)
 
-    def segments(values, start, end):
-        lo, hi = max(x[0], start), min(x[-1], end)
-        if not 1 <= lo < hi <= 60:
-            return []
-        # Project in vehicle coordinates. Do not connect across out-of-view samples.
-        samples = np.linspace(lo, hi, int(np.ceil((hi-lo)*4)) + 1)
-        ground = np.column_stack((samples, np.interp(samples, x, values)))
-        pixels = camera.pixels(ground, frame.image.shape[1::-1])
-        valid = np.flatnonzero(np.isfinite(pixels).all(axis=1))
-        runs = np.split(valid, np.flatnonzero(np.diff(valid) > 1) + 1)
-        return [pixels[run].round(2).tolist() for run in runs if len(run) >= 2]
+    size = frame.image.shape[1::-1]
 
     paths = {}
     try:
-        base = segments(y, 1., 30.)
+        base = segments(camera, size, x, y)
         if not base:
             return None
         paths["comma"] = base
@@ -101,7 +101,7 @@ def projected_paths(frame, model, camera, result):
             lo, hi = max(5., guide["start"]), min(30., guide["end"])
             if (dy.shape == x.shape and np.isfinite(dy).all() and 0 < np.max(abs(dy)) <= .35 and
                     not np.any(dy[(x < lo) | (x > hi)])):
-                corrected = segments(y + dy, lo, hi)
+                corrected = segments(camera, size, x, y + dy, lo, hi)
                 if corrected:
                     paths["yolop"] = corrected
     except (KeyError, ValueError, TypeError, OverflowError, cv2.error):
@@ -178,4 +178,10 @@ def read_preview(root, reflection, after=-1):
             pass
     if time.monotonic() >= expires:
         return None
-    return Picture(blob, expires, "camera", capture_ms, frame["frame"], corrected=corrected)
+    exposure = None
+    owner = link.get("driving_model")
+    if (isinstance(owner, str) and len(owner) == 64 and all(c in "0123456789abcdef" for c in owner)
+            and video.get("driving_model", owner) == owner):
+        sensor_size = frame.get("source_width"), frame.get("source_height")
+        exposure = Exposure(session, owner, frame["frame"], frame["capture_ns"], sensor_size, size)
+    return Picture(blob, expires, "camera", capture_ms, frame["frame"], corrected=corrected, exposure=exposure)

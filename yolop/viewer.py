@@ -13,6 +13,7 @@ import numpy as np
 
 from .config import DRIVE_SILENCE_NS
 from .planning import MODES
+from .preview_paths import PAIR_NS, CommaPaths, native_line
 from .protocol import encode
 from .reflection import FILENAME, WidePreview
 from .wide_preview import Picture, RECEIVER, preview_jpeg, projected_paths, read_preview
@@ -73,6 +74,7 @@ class ViewerState:
         self.overlay_epoch = 0
         self.render_lock = threading.Lock()
         self.receiver = receiver
+        self.comma_paths = CommaPaths(receiver) if receiver is not None else None
         self.preview_source, self.preview_until, self.preview_corrected = None, 0., False
         self.reflection = WidePreview(reflection_path)
         self.data["wide_reflection_ready"] = self.reflection.ready
@@ -217,12 +219,15 @@ class ViewerState:
             key = (observed, stamp, allow_plain)
             if after < 0 or ((turn or allow_plain) and key != previous):
                 previous = key
-                waited = int((time.monotonic() - start) * 1000)
                 picture = self.picture(after=after)
                 if picture:
-                    result = picture.response()
+                    native = None
+                    if picture.exposure and self.comma_paths:
+                        until = min(time.monotonic()+.060, start+.110)
+                        native = self.comma_paths.match(picture.exposure, until)
+                    result = picture.response(native)
                     if result:
-                        result["wait_ms"] = waited
+                        result["wait_ms"] = int((time.monotonic() - start)*1000)
                         return result
             if after < 0:
                 return {}
@@ -275,7 +280,16 @@ class ViewerState:
         blend = cv2.addWeighted(image, .65, np.full_like(image, (40, 170, 40)), .35, 0)
         cv2.copyTo(blend, mask, image)
         image[item["lane_mask"] > 0] = [0, 230, 255]
-        paths = projected_paths(frame, item.get("model"), item.get("projector"), result)
+        model = item.get("model")
+        paths = projected_paths(frame, model, item.get("projector"), result)
+        # While YOLOP verifies the ground, the paired native path is already
+        # displayable from comma's live camera calibration. No proposal here.
+        if (not paths and model and model.calibrated and frame.camera == "wide" and
+                frame.session == model.session and frame.frame_id == model.wide_frame_id and
+                abs(frame.capture_ns-model.timestamp_ns) <= PAIR_NS):
+            line = native_line(model.sensor, model.mount, model.path_x, model.path_y, image.shape[1::-1])
+            if line:
+                paths = {"comma": line}
         guide = item.get("guide")
         if guide is not None and not paths:
             points = np.rint(guide.pixels).astype(np.int32)

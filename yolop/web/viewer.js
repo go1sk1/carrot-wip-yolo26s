@@ -99,7 +99,7 @@ function text(node, value) {
 // One network request, one decode, and at most one newer frame waiting.
 // An empty response never clears a valid exposure or extends its deadline.
 const context = ui.wide.getContext('2d', {alpha:false});
-let cameraTimer, frameExpiry, cameraGeneration = 0, cursor = -1, shown = -1;
+let cameraTimer, frameExpiry, pathExpiry, cameraGeneration = 0, cursor = -1, shown = -1;
 let queued = null, drawing = false, drawn = 0, lastDraw = 0, maxGap = 0, gaps = 0;
 const times = [];
 function meter(now) {
@@ -114,19 +114,20 @@ function meter(now) {
 // keeps both paths distinguishable even for a subpixel correction.
 function paintPaths(paths) {
   ui.commaKey.hidden = !paths?.comma?.length;
-  ui.yolopKey.hidden = !paths?.yolop?.length;
+  ui.yolopKey.hidden = ui.commaKey.hidden || !paths?.yolop?.length;
   if (ui.commaKey.hidden) return;
   context.save();
   context.lineJoin = 'round';
+  const scale = ui.wide.width / 640;
   function stroke(runs, color, width, dash) {
     context.beginPath();
     for (const points of runs) {
       context.moveTo(...points[0]);
       for (let i = 1; i < points.length; ++i) context.lineTo(...points[i]);
     }
-    context.lineWidth = width;
+    context.lineWidth = width * scale;
     context.strokeStyle = color;
-    context.setLineDash(dash);
+    context.setLineDash(dash.map(length => length * scale));
     context.stroke();
   }
   stroke(paths.comma, '#002432df', 8, []);
@@ -139,6 +140,7 @@ function paintPaths(paths) {
 }
 function hidePicture() {
   clearTimeout(frameExpiry);
+  clearTimeout(pathExpiry);
   ui.wide.hidden = true;
   context.clearRect(0, 0, ui.wide.width, ui.wide.height);
   paintPaths(null);
@@ -163,7 +165,7 @@ async function drawCamera() {
   let caughtUp = false;
   try {
     while (queued) {
-      const {frame, deadline, generation} = queued;
+      const {frame, deadline, pathDeadline, generation} = queued;
       queued = null;
       const next = new Image();
       next.src = 'data:image/jpeg;base64,' + frame.jpeg;
@@ -183,8 +185,20 @@ async function drawCamera() {
         ui.wide.width = next.naturalWidth;
         ui.wide.height = next.naturalHeight;
       }
+      clearTimeout(pathExpiry);
       context.drawImage(next, 0, 0);
-      paintPaths(frame.source === 'turn' ? frame.paths : null);
+      // A native camera frame can only carry the comma line. Its model
+      // expires sooner than the JPEG, even if all subsequent requests stall.
+      const turn = frame.source === 'turn';
+      const paths = turn ? frame.paths : {comma:frame.paths?.comma};
+      paintPaths(now + 17 < pathDeadline ? paths : null);
+      if (!turn && !ui.commaKey.hidden) {
+        pathExpiry = setTimeout(() => {
+          if (generation !== cameraGeneration || shown !== frame.capture_ms || ui.wide.hidden) return;
+          context.drawImage(next, 0, 0);
+          paintPaths(null);
+        }, Math.max(0, pathDeadline - performance.now()));
+      }
       shown = frame.capture_ms;
       ui.wide.hidden = false;
       ui.wide.dataset.source = frame.source;
@@ -213,7 +227,7 @@ async function pollCamera() {
   const start = performance.now();
   let delay = 45;
   try {
-    // The server waits at most 105 ms. Leave enough of the displayed
+    // The server waits about 110 ms at most. Leave enough of the displayed
     // exposure's lifetime to retry a stuck request before the screen expires.
     const timeout = ui.wide.dataset.source === 'turn' ? 145 : 225;
     const frame = await request(cursor < 0 ? 'api/wide' : 'api/wide/' + cursor, {}, timeout);
@@ -233,7 +247,9 @@ async function pollCamera() {
     const deadline = start + wait + Math.min(frame.valid_ms, frame.source === 'turn' ? 200 : 500);
     if (deadline <= performance.now()) return;
     cursor = frame.capture_ms;
-    queued = {frame, deadline, generation};
+    const pathDeadline = frame.source === 'turn' ? deadline :
+      start + wait + Math.min(200, frame.path_valid_ms || 0);
+    queued = {frame, deadline, pathDeadline, generation};
     drawCamera();
     delay = 0;
   } catch {

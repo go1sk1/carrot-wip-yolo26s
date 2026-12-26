@@ -89,7 +89,8 @@ async function setup(t, firstError = false) {
         ? {source:'turn',jpeg:pictures[1],confidence:s.result.guide?.confidence,valid_ms:190}
         : {source:'camera',jpeg:pictures[mock.camera],confidence:null,valid_ms:450};
       if (!mock.freeze) mock.frame++;
-      Object.assign(json,{capture_ms:mock.frame*50,frame_id:mock.frame,wait_ms,paths:mock.paths});
+      Object.assign(json,{capture_ms:mock.frame*50,frame_id:mock.frame,wait_ms,paths:mock.paths,
+        path_valid_ms:mock.pathLifetime ?? 170});
       if (mock.cameraDelay) await new Promise(r=>setTimeout(r,mock.cameraDelay));
       return route.fulfill({json});
     }
@@ -352,7 +353,7 @@ test('FPS counts only newly painted exposures and a brief missing response does 
   assert.ok(await total()>stopped);
 });
 
-test('only paths supplied with the displayed turn frame appear and clear together with it', async t => {
+test('comma stays on the native wide view while only a turn can show the YOLOP proposal', async t => {
   const {page,mock,frame}=await setup(t);
   const canvas=frame.locator('#wide');
   mock.paths={comma:[[[120,209],[192,65]]],yolop:[[[121,209],[193,65]]]};
@@ -373,8 +374,26 @@ test('only paths supplied with the displayed turn frame appear and clear togethe
   delete mock.paths.yolop;
   await frame.locator('#yolopKey').waitFor({state:'hidden'});
   assert.deepEqual(await colors(),[true,false]);
+  mock.paths.yolop=[[[121,209],[193,65]]];
+  await frame.locator('#yolopKey').waitFor();
   mock.status.hold='waiting_turn';
   await frame.locator('#wide[data-source=camera]').waitFor();
+  assert.equal(await frame.locator('#commaKey').isVisible(),true);
+  assert.deepEqual(await colors(),[true,false]);
+  mock.status.settings.turn_enabled=false;
+  await frame.getByText('회전 분석 꺼짐').waitFor();
+  assert.deepEqual(await colors(),[true,false]);
+  mock.status.connected=false;
+  await page.getByText('콤마 연결 대기',{exact:true}).waitFor();
+  assert.deepEqual(await colors(),[true,false]);
+  mock.cameraStall=true;
+  await frame.locator('#commaKey').waitFor({state:'hidden'});
+  assert.ok(await canvas.isVisible(),'an expired path must not blank the current image');
+  assert.deepEqual(await colors(),[false,false]);
+  mock.cameraStall=false;
+  await frame.locator('#commaKey').waitFor();
+  mock.pathLifetime=0;
+  await frame.locator('#commaKey').waitFor({state:'hidden'});
   assert.equal(await frame.locator('#commaKey').isVisible(),false);
   assert.deepEqual(await colors(),[false,false]);
   assert.equal(mock.writes.length,0);
