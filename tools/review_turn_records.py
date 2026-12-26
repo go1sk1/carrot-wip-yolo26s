@@ -441,7 +441,7 @@ def review(directory=ROOT, after_ns=0, limit_files=32):
                     v = data.get("veto")
                     if v and v["stage"] == "lateralHold" and v.get("hold") in (
                             "response_mismatch", "response_unavailable", "native_bounds",
-                            "vehicle_intervention", "vehicle_inconsistent"):
+                            "vehicle_intervention", "vehicle_inconsistent", "turn_evaluation"):
                         vetoes[(identity(relay, v), v["candidate_sequence"])] = v
                 elif kind == "comparison":
                     try:
@@ -485,6 +485,13 @@ def review(directory=ROOT, after_ns=0, limit_files=32):
             issues["missing_request"] += 1
             continue
         counts["requested"] += 1
+        context = result.get("context", [])
+        evaluation = isinstance(context, list) and len(context) == 3 and any(context)
+        if evaluation:
+            counts["evaluation_requests"] += 1
+            for flag, name in zip(context, ("unguided", "pedal", "launch")):
+                if flag:
+                    counts["evaluation_"+name] += 1
         actions[mode] += 1
         ref = key, result["sequence"]
         ack, receipt = acks.get(ref), receipts.get(ref)
@@ -508,6 +515,8 @@ def review(directory=ROOT, after_ns=0, limit_files=32):
                 (ack is not None and ack["accepted"] is not True)):
             issues["receipt_mismatch" if receipt else "veto_mismatch"] += 1
         elif receipt:
+            if evaluation:
+                issues["unexpected_evaluation_publication"] += 1
             applied[key] = receipt
             published[mode] += 1
         else:

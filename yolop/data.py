@@ -66,6 +66,10 @@ class Model:
     standstill_reference: bool = False
     # True only for verified native steering with selfdrive disabled.
     always_lateral: bool = False
+    # The physical lamps, guidance, model intent and driver input are distinct.
+    indicator: str = "none"
+    turn_intent: str = "unknown"
+    steering_torque: float | None = None
 
     def __post_init__(self):
         for name in ("model_frame_id", "road_frame_id", "wide_frame_id", "timestamp_ns"):
@@ -90,6 +94,10 @@ class Model:
             raise ValueError("invalid always lateral authority")
         if self.turn not in ("left", "right", "none") or not 0 <= self.route_confidence <= 1:
             raise ValueError("invalid turn")
+        if (self.indicator not in ("left", "right", "none") or
+                self.turn_intent not in ("unknown", "conflict", "lane_change", "left", "right", "none") or
+                (self.steering_torque is not None and not finite(self.steering_torque))):
+            raise ValueError("invalid driver or turn evidence")
         if self.mount and (len(self.mount) != 7 or not finite(*self.mount)
                            or max(map(abs, self.mount[:6])) > .30 or not .7 <= self.mount[6] <= 2.5):
             raise ValueError("invalid mounting pose")
@@ -106,6 +114,20 @@ class Model:
         for name in ("active", "long_active", "lateral_active", "can_valid", "calibrated", "gas_pressed", "brake_pressed", "steering_pressed", "lane_change"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError("invalid boolean " + name)
+
+    @property
+    def evaluation_only(self):
+        """Supplemental conditions must not be mistaken for a guided turn."""
+        return any(self.context)
+
+    @property
+    def direction(self):
+        return self.turn if self.turn != "none" else self.indicator
+
+    @property
+    def context(self):
+        """Wire order: missing guidance, accelerator input, below 7.2 km/h."""
+        return (self.turn == "none", self.gas_pressed, self.speed_mps < 2.)
 
     @property
     def path_usable(self):

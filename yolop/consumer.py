@@ -8,14 +8,14 @@ import numpy as np
 
 from .config import WIRE_VERSION
 from .data import finite
-from .planning import MODES, compatible, control_hold, path_window
+from .planning import MODES, compatible, control_hold, candidate_hold, limits, path_window
 from .protocol import atomic_json
 
 _FIELDS = frozenset("""
 version session model_id model_frame_id road_frame_id wide_frame_id timestamp_ns
 road_capture_ns wide_capture_ns control_enabled turn_enabled calibration
 calibrated_projection alignment guide guide_reason turn hold path_correction
-processing_ms prefetch_ms sequence relay_id always_lateral
+processing_ms prefetch_ms sequence relay_id always_lateral context
 """.split())
 
 
@@ -28,7 +28,16 @@ def validate_result(result, model, cfg, now_ns):
         raise ValueError("result/model identity mismatch")
     if not 0 <= now_ns - model.timestamp_ns <= cfg.max_source_age_ms * 1_000_000:
         raise ValueError("result expired")
-    if (result.get("turn") != model.turn or result.get("always_lateral", False) is not model.always_lateral or
+    context = result.get("context")
+    # Older peers can send a negative acknowledgement. It never counts as
+    # a confirmation, never gives the receiver an executable candidate.
+    if context is None and "context" not in result and (
+            not model.evaluation_only or (result.get("path_correction") is None and
+                                 result.get("hold") not in (None, "confirming_guide", "native_centered"))):
+        context = list(model.context)
+    if (not isinstance(context, list) or len(context) != 3 or
+            any(a is not b for a, b in zip(context, model.context)) or
+            result.get("turn") != model.direction or result.get("always_lateral", False) is not model.always_lateral or
             result.get("control_enabled") is not cfg.control_enabled or
             result.get("turn_enabled") is not cfg.turn_enabled):
         raise ValueError("turn or settings mismatch")
@@ -50,7 +59,7 @@ def validate_result(result, model, cfg, now_ns):
     # Confirmation-only messages count toward authorization on the C3X.
     # Apply the exact same projection and evidence checks to them.
     alignment, guide = result.get("alignment"), result.get("guide")
-    if (control_hold(model, cfg, result.get("calibrated_projection") is True) or
+    if (candidate_hold(model, cfg, result.get("calibrated_projection") is True) or
             not isinstance(alignment, dict) or alignment.get("approved") is not True or
             alignment.get("ready") is not True or alignment.get("camera") != "wide" or alignment.get("reason") or
             type(alignment.get("checks")) is not int or alignment["checks"] < 2 or
@@ -62,9 +71,9 @@ def validate_result(result, model, cfg, now_ns):
             abs(model.camera_motion[2]) > 1. or abs(model.camera_motion[5]-model.yaw_rate) > .05 or
             not isinstance(guide, dict) or result.get("guide_reason") is not None):
         raise ValueError("unverified wide projection")
-    if guide.get("mode") not in MODES:
+    if guide.get("mode") not in MODES or (model.turn == "none" and guide["mode"] != "virtual"):
         raise ValueError("invalid mode")
-    cap, _, extra, bands, confidence = MODES[guide["mode"]]
+    cap, _, extra, bands, confidence = limits(model, guide["mode"])
     if (type(guide.get("bands")) is not int or not bands <= guide["bands"] <= 21 or
             not finite(*(guide.get(k) for k in ("confidence", "start", "end", "width", "offset"))) or
             not confidence <= guide["confidence"] <= 1. or not 2.6 <= guide["width"] <= 4.25 or
@@ -73,7 +82,7 @@ def validate_result(result, model, cfg, now_ns):
     if hold is not None:
         return result
     if (not isinstance(correction, dict) or set(correction) != {"turn","x","delta_y","mode","confirmed"} or
-            correction["turn"] != model.turn or correction["mode"] != guide["mode"] or
+            correction["turn"] != model.direction or correction["mode"] != guide["mode"] or
             type(correction["confirmed"]) is not int or correction["confirmed"] < cfg.turn_confirm_frames+extra):
         raise ValueError("turn mismatch")
     x, delta = correction.get("x"), correction.get("delta_y")

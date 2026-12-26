@@ -271,6 +271,22 @@ class TestRecords(unittest.TestCase):
         self.save(self.rows())
         self.assertEqual(review(self.path)["observations_within_250ms"], {"no_followup":1})
 
+    def test_evaluation_and_real_publication_are_reported_separately(self):
+        self.r["context"] = [True, True, False]
+        rows = self.rows(app=False)
+        rows[-1]["data"]["veto"] = self.app(stage="lateralHold",hold="turn_evaluation")
+        self.save(rows)
+        data = review(self.path)
+        self.assertEqual(data["planner_holds"], {"turn_evaluation":1})
+        self.assertEqual(data["counts"]["evaluation_requests"], 1)
+        self.assertEqual(data["counts"]["evaluation_unguided"], 1)
+        self.assertEqual(data["counts"]["evaluation_pedal"], 1)
+        self.assertEqual(data["published"], 0)
+        self.assertEqual(data["unconfirmed"], 0)
+        self.path = self.path.with_name("unexpected")
+        self.save(self.rows())
+        self.assertEqual(review(self.path)["issues"], {"unexpected_evaluation_publication":1})
+
     def test_verified_planner_hold_is_not_a_receipt(self):
         rows = self.rows(app=False)
         rows[-1]["data"]["veto"] = self.app(stage="lateralHold",hold="response_mismatch")

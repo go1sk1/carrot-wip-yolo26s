@@ -30,7 +30,8 @@ def live_application(data, relay, source_now, source_at):
     change = result.get("path_correction") or {}
     priority = source.get("priority") or {}
     stamp, published = result.get("timestamp_ns"), app.get("timestamp_ns")
-    if (result.get("hold") or result.get("turn") not in ("left", "right") or
+    if (result.get("context", [False]*3) != [False]*3 or
+            result.get("hold") or result.get("turn") not in ("left", "right") or
             change.get("turn") != result["turn"] or change.get("mode") not in MODES or
             app.get("mode") != change["mode"] or app["mode"] != (result.get("guide") or {}).get("mode") or
             app.get("stage") != "lateralPlan" or app.get("hold") is not None or
@@ -171,7 +172,7 @@ class ViewerState:
             if "alignment" in result:
                 self.data["alignment"] = result["alignment"]
             self.data.update(result=result, hold=result["hold"], profile=profile,
-                             control_requested=result.get("path_correction") is not None,
+                              control_requested=result.get("path_correction") is not None and not pair.model.evaluation_only,
                              last_frame_at=time.monotonic())
             if result["hold"] or not self.data["control_requested"] or self.data.get("application"):
                 self.changed.notify_all()

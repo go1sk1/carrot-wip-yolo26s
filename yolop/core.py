@@ -8,7 +8,7 @@ import numpy as np
 
 from .config import WIRE_VERSION
 from .guides import extract_guide
-from .planning import TurnCorrector, control_hold
+from .planning import TurnCorrector, candidate_hold
 from .profile import Profiler
 from .sync import SyncError, validate_pair
 
@@ -69,7 +69,8 @@ class Pipeline:
             camera = self.alignment.projector if self.alignment.ready else preview
         with self.profiler.stage("turn_guide"):
             guide, reason = None, self.alignment.reason
-            if not self.alignment.ready or m.lane_change:
+            changing = m.lane_change or m.turn_intent == "lane_change"
+            if not self.alignment.ready or changing:
                 self.widths.clear()
             while self.widths and m.timestamp_ns-self.widths[0][0] > 3_000_000_000:
                 self.widths.popleft()
@@ -79,12 +80,13 @@ class Pipeline:
                 if np.ptp(values) < .4:
                     prior = float(np.median(values))
             if camera is not None:
-                guide, reason = extract_guide(wide, camera, m, prior)
+                edges = m.turn == "none" and m.indicator != "none" and m.turn_intent == m.indicator
+                guide, reason = extract_guide(wide, camera, m, prior, require_edges=edges)
             if guide is not None:
                 wide["guide"] = guide
-                if guide.mode == "both" and self.alignment.ready and not m.lane_change:
+                if guide.mode == "both" and self.alignment.ready and not changing:
                     self.widths.append((m.timestamp_ns, guide.width))
-            hold = control_hold(m, c, self.alignment.ready)
+            hold = candidate_hold(m, c, self.alignment.ready)
             correction = self.turn.update(guide, m, dt, hold is None)
             if hold == "calibration_or_vehicle_invalid" and self.alignment.reason:
                 hold = self.alignment.reason
@@ -100,7 +102,8 @@ class Pipeline:
             "calibration": {"wide": self.alignment.base.revision},
             "calibrated_projection": self.alignment.ready, "alignment": self.alignment.report(),
             "guide": guide.evidence() if guide is not None else None,
-            "guide_reason": reason, "turn": m.turn, "hold": hold, "path_correction": correction,
+            "guide_reason": reason, "turn": m.direction, "hold": hold, "path_correction": correction,
+            "context": list(m.context),
             "processing_ms": (time.monotonic_ns() - start) / 1e6,
         }
         return result, {"wide": wide}

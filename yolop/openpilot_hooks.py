@@ -111,7 +111,7 @@ class OpenpilotHooks:
                            model_frame_id=model.model_frame_id, longitudinal_applied=False,
                            lateral_applied=True, always_lateral=model.always_lateral, mode=change["mode"], native_accel=None,
                            final_accel=None, hold=None, candidate_sequence=result["sequence"],
-                           _checked=change)
+                           _checked=change, _context=model.context)
             path[:, 1] -= np.asarray(change["delta_y"])  # left-positive to right-positive
             return receipt
         except Exception:

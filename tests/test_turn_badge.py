@@ -34,7 +34,9 @@ class TurnBadgeTests(unittest.TestCase):
         self.r = candidate(self.m, sequence=7)
 
     def update(self, r, **changes):
-        self.state.observation(pair(), r, {"wide":{}}, {})
+        always = r["always_lateral"]
+        m = turn_model(r["turn"], always_lateral=always, active=not always, long_active=not always)
+        self.state.observation(pair(m), r, {"wide":{}}, {})
         gate = dict(ready=True, phase_held=False, timestamp_ns=r["timestamp_ns"], frame_id=r["model_frame_id"])
         data = dict(heartbeat=time.monotonic(), connected=True, source={"priority":gate}, current_relay=self.relay,
                     source_now_ns=r["timestamp_ns"]+70_000_000, source_at_ns=time.monotonic_ns(),
@@ -52,6 +54,11 @@ class TurnBadgeTests(unittest.TestCase):
                     self.assertEqual(app["always_lateral"], always)
                     self.assertTrue(0 < app["valid_ms"] <= 74)
                     self.assertNotIn("valid_ms", self.state.data["application"])
+
+    def test_no_evaluation_can_light_badge_even_with_a_matching_receipt(self):
+        for ctx in ([False, True, False], [True, False, False], [False, False, True], [True]*3):
+            result = dict(self.r, context=ctx)
+            self.assertIsNone(self.update(result, control_requested=True))
 
     def test_no_request_ack_hold_or_unmatched_receipt_can_light_badge(self):
         app = receipt(self.r, self.relay)
@@ -83,7 +90,7 @@ class TurnBadgeTests(unittest.TestCase):
             self.assertIsNone(self.update(self.r, settings=Config(max_source_age_ms=65).to_dict()))
         self.state.update(settings=Config().to_dict())
         self.assertIsNotNone(self.update(self.r))
-        self.state.observation(pair(), candidate(turn_model(i=1), sequence=8), {"wide":{}}, {})
+        self.state.observation(pair(turn_model(i=1)), candidate(turn_model(i=1), sequence=8), {"wide":{}}, {})
         self.assertIsNone(self.state.snapshot()["application"])
 
     def test_http_reader_wakes_for_confirmation_and_withdrawal(self):

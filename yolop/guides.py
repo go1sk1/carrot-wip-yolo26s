@@ -164,7 +164,7 @@ def _fit(mode, idx, offsets, widths, clearance, base, normals, camera, size):
                  len(idx), float(np.median(widths[idx])), float(intercept), uv)
 
 
-def extract_guide(view, camera, model, prior=None):
+def extract_guide(view, camera, model, prior=None, *, require_edges=False):
     """Prefer markings. An unmarked junction needs two real, continuous edges."""
     sections = _sections(model)
     if sections is None:
@@ -188,6 +188,35 @@ def extract_guide(view, camera, model, prior=None):
 
     def fit(mode, idx, center, widths):
         return _fit(mode, idx, center, widths, road_margin, base, normals, camera, size)
+
+    if require_edges:
+        # A lane marker by itself can be a separator in a multi-lane road.
+        # Require the indicated road edge and an independently observed
+        # opposite boundary. Never infer the latter from an assumed width.
+        lo, ro = left_edge, right_edge
+        if model.indicator == "left":
+            ro = np.where(b, right, right_edge)
+        elif model.indicator == "right":
+            lo = np.where(a, left, left_edge)
+        else:
+            return None, "no_unique_exit"
+        width = lo + ro
+        boundary = np.isfinite(width) & (width >= 2.7) & (width <= 4.1)
+        conflict = (stop | (a & (abs(left-lo) > .30)) | (b & (abs(right-ro) > .30)))
+        if prior is not None:
+            boundary &= abs(width-prior) <= .45
+        # Never bridge a gap, cropping boundary, branch or obstacle.
+        valid = boundary & ~conflict
+        # Use the near field (4–15 m). Do not join two disconnected runs.
+        count = int(np.logical_and.accumulate(valid[:12]).sum())
+        if count < 8:
+            return None, "no_unique_exit"
+        idx = np.arange(count)
+        if (np.any(valid[count+1:12]) or np.any(center_mark[:12]) or
+                np.max(abs(np.diff(lo[idx]))) > .30 or np.max(abs(np.diff(ro[idx]))) > .30):
+            return None, "road_or_branch_unclear"
+        guide = fit("virtual", idx, .5*(lo-ro), width)
+        return (guide, None) if guide is not None else (None, "no_unique_exit")
 
     guide = fit("both", _interval(a & b, stop), .5*(left-right), width)
     if guide is not None:

@@ -152,6 +152,13 @@ test('one wide camera fits, application needs feedback and stale results clear o
   mock.status.application = {stage:'lateralPlan',candidate_sequence:8,valid_ms:80,
                              longitudinal_applied:false,lateral_applied:true,mode:'virtual'};
   await frame.getByText('가상 차선 계획 반영').waitFor();
+  mock.status.result.context = [true,true,false];
+  await frame.getByText('보정값 비교 중 · 조향 미적용').waitFor();
+  assert.equal(await frame.locator('#steeringBadge').isVisible(),false);
+  assert.equal(await frame.locator('#application').getAttribute('data-applied'),'false');
+  mock.status.hold = 'lane_change';
+  await frame.getByText('차선 변경',{exact:true}).waitFor();
+  delete mock.status.result.context;
   mock.status.recording.status = 'quota';
   mock.status.hold = 'drive_priority';
   mock.status.source.priority = {ready:false,reason:'pose_unhealthy',streak:3,required:10,held:11,

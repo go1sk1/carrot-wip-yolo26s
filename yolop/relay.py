@@ -13,7 +13,7 @@ from . import __version__
 from .config import Config, DRIVE_BUSY_S, DRIVE_PUBLISH_NS, DRIVE_SILENCE_NS, N16_NAV, N16_PHASE_LIMIT_NS, WIRE_VERSION
 from .consumer import validate_result
 from .wide_pose import approved_wide, live_projection
-from .planning import MODES, control_hold
+from .planning import MODES, candidate_hold, limits
 from .protocol import MAX_BODY, atomic_json, decode, encode, pack_camera, pack_model, pack_pair, signature, source_clock_ns, verify
 from .sync import validate_pair
 
@@ -253,7 +253,7 @@ class Relay:
                           "timestamp_ns", "always_lateral", "mode", "stage")
                 if not applied:
                     if app["hold"] not in ("response_mismatch", "response_unavailable", "native_bounds",
-                                           "vehicle_intervention", "vehicle_inconsistent"):
+                                           "vehicle_intervention", "vehicle_inconsistent", "turn_evaluation"):
                         continue
                     fields += ("hold",)
                 report[token] = {k: app[k] for k in fields}
@@ -383,7 +383,7 @@ class Relay:
         guide, correction = result.get("guide"), result["path_correction"]
         if (result["hold"] not in (None, "confirming_guide", "native_centered") or
                 not isinstance(guide, dict) or guide.get("mode") not in MODES or
-                control_hold(m, self.cfg, result.get("calibrated_projection") is True)):
+                candidate_hold(m, self.cfg, result.get("calibrated_projection") is True)):
             self.previous_turn = None
             return False
         profile = self.approved_profile or {}
@@ -393,11 +393,11 @@ class Relay:
                                 result.get("calibration") != {"wide": camera.revision}):
             raise ValueError("unverified calibration profile")
         mode = guide["mode"]
-        _, _, extra, bands, confidence = MODES[mode]
+        _, _, extra, bands, confidence = limits(m, mode)
         if (guide["bands"] < bands or not confidence <= guide["confidence"] <= 1. or
                 not 2.6 <= guide["width"] <= 4.25 or not abs(guide["offset"]) <= .7):
             raise ValueError("unverified guide")
-        key = (m.session, m.model_id, m.always_lateral, m.turn, mode)
+        key = (m.session, m.model_id, m.always_lateral, m.direction, mode, m.context)
         count, dt = 1, .05
         previous = [0.] * len(m.path_x)
         if self.previous_turn:
@@ -410,7 +410,7 @@ class Relay:
         values = correction["delta_y"] if correction else [0.] * len(m.path_x)
         ready = (correction and count >= self.cfg.turn_confirm_frames+extra and
                  len(previous) == len(values) and
-                 all(abs(x-y) <= .25*dt+1e-8 for x,y in zip(previous, values)))
+                 all(abs(x-y) <= (.10 if m.evaluation_only else .25)*dt+1e-8 for x,y in zip(previous, values)))
         # A lost message cannot give a remote count or a large offset a head start.
         self.previous_turn = key, m, count, guide.copy(), values if ready else [0.] * len(values)
         return bool(ready)
@@ -467,6 +467,8 @@ class Relay:
         if not self.application_path or not self.latest:
             return None
         model = self.latest[1].model
+        if model.evaluation_only:
+            return None
         try:
             with self.application_path.with_name("yolop-lateral-application.json").open("rb") as handle:
                 app = decode(handle.read(4097))
@@ -498,7 +500,8 @@ class Relay:
             if request.get("result_only") is True:
                 accepted = (self.subscribed() and request.get("relay_id") == self.relay_id and
                             desired == self.cfg and self._accept(request.get("result"), now))
-                if accepted and self.application_path and request["result"].get("path_correction") is not None:
+                if (accepted and self.application_path and request["result"].get("path_correction") is not None
+                        and not any(request["result"].get("context", ()))):
                     self.awaiting_receipt = request["result"]["sequence"]
                     self.arrival.notify_all()
                 return {"version": WIRE_VERSION, "request_id": request_id, "relay_id": self.relay_id,

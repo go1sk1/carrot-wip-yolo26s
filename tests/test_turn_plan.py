@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,9 +7,10 @@ from types import SimpleNamespace as NS
 
 import numpy as np
 
-from tests.helpers import candidate
+from tests.helpers import FakePerception, candidate, pair
 from tests.test_c3x import signals
 from yolop.config import Config
+from yolop.core import Pipeline
 from yolop.openpilot_hooks import OpenpilotHooks
 from yolop.protocol import atomic_json
 from yolop.turn_plan import TurnPlan, _current_delay, _k5_delay_contract, _response_aligned, bounded_plan
@@ -219,6 +221,50 @@ class TurnFixture(unittest.TestCase):
         sd.state = "disabled"
         self.planner.params.get_bool = lambda key: key == "AlwaysLateral"
         self.capture()
+
+    def supplemental(self, guided, gas, speed):
+        self.always_lateral()
+        self.sm.valid["navInstruction"] = guided
+        cs = self.sm["carState"]
+        cs.gasPressed, cs.vEgo, cs.yawRate = gas, speed, .12
+        self.sm["livePose"].angularVelocityDevice.z = -.12
+        self.sm["livePose"].velocityDevice.x = speed
+        meta = self.sm["modelV2"].meta
+        meta.desire, meta.desireState = "turnLeft", [.2, .8, 0., 0., 0.]
+        self.capture()
+        m = self.hooks.source.model_from_sm(self.sm, self.now)
+        pipe = Pipeline(Config(), FakePerception(Config(), mode="virtual"))
+        for j in reversed(range(6)):
+            frame = replace(m, model_frame_id=m.model_frame_id-j, road_frame_id=m.road_frame_id-j,
+                            wide_frame_id=m.wide_frame_id-j, timestamp_ns=m.timestamp_ns-j*50_000_000)
+            result, _ = pipe.process(pair(frame), frame.timestamp_ns+4_000_000)
+        self.assertIsNone(result["hold"])
+        atomic_json(self.root/"yolop-result.json", dict(result, relay_id=self.lease["relay_id"], sequence=1))
+
+    def test_supplemental_turns_are_solved_without_publication(self):
+        for guided, gas, speed in ((False, True, 6.), (False, False, 6.), (True, True, 6.), (True, False, 1.5)):
+            with self.subTest(guided=guided, gas=gas, speed=speed):
+                self.supplemental(guided, gas, speed)
+                self.assertFalse(self.attempt())
+                path = self.root/"yolop-lateral-hold.json"
+                record = json.loads(path.read_text())
+                self.assertEqual(record["hold"], "turn_evaluation")
+                self.assertFalse(record["lateral_applied"] or record["longitudinal_applied"])
+                path.unlink()
+                self.assertFalse(self.pm or self.hooks.receipt.exists())
+                np.testing.assert_allclose(self.planner.path_xyz[:,1],self.sm["modelV2"].position.y)
+
+    def test_wheel_takes_priority_during_supplemental_solve(self):
+        self.supplemental(False, True, 6.)
+        run = self.turn.solver.run
+        def intervene(*args):
+            run(*args)
+            self.sm["carState"].steeringPressed = True
+        self.turn.solver.run = intervene
+        self.assertFalse(self.attempt())
+        self.assertTrue(self.sm["carState"].steeringPressed)
+        self.assertFalse((self.root/"yolop-lateral-hold.json").exists())
+        self.assertFalse(self.pm or self.hooks.receipt.exists())
 
     def test_always_lateral_without_engagement_can_publish_a_lateral_plan_only(self):
         self.always_lateral()
