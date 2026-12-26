@@ -1,13 +1,19 @@
+"""Native-model-relative turn residuals. No longitudinal channel."""
 from __future__ import annotations
 
 import numpy as np
 
-from .adjacent import LIMITED_DECEL_MPS2, LIMITED_SOURCES
-from .geometry import interp
+
+# (maximum lateral displacement, maximum blend, extra confirmation frames,
+#  minimum sections, minimum guide confidence)
+MODES = {"both": (.35, .25, 0, 5, .70),
+         "left": (.18, .15, 1, 6, .75),
+         "right": (.18, .15, 1, 6, .75),
+         "virtual": (.10, .10, 2, 8, .86)}
 
 
 def control_hold(model, cfg, calibration_ok):
-    if not cfg.control_enabled:
+    if not cfg.control_enabled or not cfg.turn_enabled:
         return "disabled"
     if model.standstill_reference:
         return "standstill_reference"
@@ -15,89 +21,111 @@ def control_hold(model, cfg, calibration_ok):
         return "model_path_invalid"
     if not model.can_valid or not model.calibrated or not calibration_ok:
         return "calibration_or_vehicle_invalid"
-    if not model.active or model.gear != "drive":
+    if not model.active or not model.lateral_active or model.gear != "drive":
         return "inactive"
     if model.brake_pressed or model.gas_pressed or model.steering_pressed:
         return "driver_override"
+    if model.lane_change:
+        return "lane_change"
+    if not 2. <= model.speed_mps <= cfg.max_turn_speed_kph / 3.6:
+        return "turn_speed"
+    if model.turn == "none" or model.route_confidence < .8:
+        return "turn_not_confirmed"
     return None
 
 
-class Longitudinal:
-    def __init__(self, cfg):
-        self.cfg, self.previous = cfg, 0.
+def follows_turn(x, y, direction, minimum_bend=.012):
+    if direction not in ("left", "right") or len(x) < 5:
+        return False
+    sign = 1 if direction == "left" else -1
+    if not np.isfinite(x).all() or not np.isfinite(y).all() or np.min(np.diff(x)) < .1:
+        return False
+    angle = np.arctan2(np.diff(y), np.diff(x))
+    ds = np.hypot(np.diff(y), np.diff(x))
+    curve = np.diff(angle) * 2. / (ds[1:] + ds[:-1])
+    return bool(sign*(y[-1]-y[0]) > .1 and sign*angle[-1] > .06 and
+                sign*(np.mean(angle[-2:])-np.mean(angle[:2])) > minimum_bend and
+                np.min(sign*angle) > -.06 and np.max(abs(curve)) <= .18 and
+                np.max(abs(np.diff(y))) <= 3.)
 
-    def reset(self):
-        self.previous = 0.
 
-    def update(self, events, model, dt, allowed):
-        c = self.cfg
-        if not allowed or not model.long_active or not c.cutin_speed_ok(model.speed_mps) or not events:
-            self.reset()
-            return None
-        demand = 0.
-        for e in events:
-            distance = max(.5, e.distance_m * .8 - 4.)
-            closing_demand = e.closing_mps ** 2 / (2 * distance)
-            gap_demand = max(0., 4. + model.speed_mps * 1.5 - e.distance_m) * .12
-            demand = max(demand, min(c.max_deceleration_mps2, max(.2, closing_demand, gap_demand)))
-        desired = -demand
-        change = c.max_jerk_mps3 * min(.1, max(.001, dt))
-        self.previous = float(np.clip(desired, self.previous - change, self.previous + change))
-        if any((e.evidence or {}).get("source") in LIMITED_SOURCES for e in events):
-            self.previous = max(self.previous,-LIMITED_DECEL_MPS2)
-        return self.previous
+def compatible(model, x, y, target):
+    if model.turn not in ("left", "right"):
+        return False
+    sign = 1 if model.turn == "left" else -1
+    return (sign*model.yaw_rate >= -.035 and abs(model.yaw_rate) <= .65 and
+            follows_turn(x, y, model.turn, minimum_bend=.035) and follows_turn(x, target, model.turn))
+
+
+def path_window(x, lower, upper):
+    """Test both joins against unchanged native samples flanking the edit."""
+    indices = np.flatnonzero((x >= lower) & (x <= upper))
+    if len(indices) < 3 or indices[0] == 0 or indices[-1] == len(x)-1:
+        return None
+    window = slice(int(indices[0])-1, int(indices[-1])+2)
+    span = x[window]
+    # The native path is time-spaced. A short image interval can contain
+    # many independent paint observations and only three editable knots.
+    if span[-1]-span[0] < 3.5 or np.max(np.diff(span)) > 2.75:
+        return None
+    return window
 
 
 class TurnCorrector:
     def __init__(self, cfg):
         self.cfg = cfg
-        self.count = 0
-        self.direction = None
-        self.previous = None
+        self.reset()
 
-    def reset(self):
-        self.count, self.direction, self.previous = 0, None, None
+    def reset(self, reason="waiting_guide"):
+        self.count, self.key = 0, None
+        self.previous = self.offset = self.width = None
+        self.reason = reason
 
-    def update(self, wide_lane, model, dt, allowed):
-        c = self.cfg
-        if (not allowed or not c.turn_enabled or not model.lateral_active or model.lane_change or
-                model.turn == "none" or model.route_confidence < .8 or model.speed_mps * 3.6 > c.max_turn_speed_kph or
-                wide_lane is None or wide_lane.confidence < .7):
-            self.reset()
-            return None
-        x = np.asarray(model.path_x, float)
-        native = np.asarray(model.path_y, float)
-        center = (np.asarray(wide_lane.left) + np.asarray(wide_lane.right)) / 2
-        target = interp(x, wide_lane.x, center)
-        valid = np.isfinite(target) & (x >= 5) & (x <= 30)
-        if valid.sum() < 5:
-            self.reset()
-            return None
-        sx, sy = x[valid], target[valid]
-        direction = 1 if model.turn == "left" else -1
-        slope = np.gradient(sy, sx)
-        curvature = np.gradient(slope, sx) / (1 + slope * slope) ** 1.5
-        # Avoid a discontinuous branch, implausible bend, or a corridor turning against the route.
-        if direction * (sy[-1] - sy[0]) < .1 or np.max(abs(curvature)) > .18 or np.max(abs(np.diff(sy))) > 3.:
-            self.reset()
-            return None
-        if self.direction != model.turn:
-            self.reset()
-            self.direction = model.turn
+    def update(self, guide, model, dt, allowed):
+        if not allowed or control_hold(model, self.cfg, True) or guide is None or guide.mode not in MODES:
+            return self.reset()
+        cap, gain, extra, bands, confidence = MODES[guide.mode]
+        if (guide.confidence < confidence or guide.bands < bands or
+                not 2.6 <= guide.width <= 4.25 or not .03 <= dt <= .08):
+            return self.reset("guide_unstable")
+        x = np.asarray(model.path_x, dtype=float)
+        native = np.asarray(model.path_y, dtype=float)
+        lower, upper = max(5., guide.x[0]), min(30., guide.x[-1])
+        valid = (x >= lower) & (x <= upper)
+        sx, sy = x[valid], native[valid]
+        target = np.interp(sx, guide.x, guide.center)
+        clearance = np.interp(sx, guide.x, guide.clearance)
+        window = path_window(x, lower, upper)
+        if (window is None or guide.x[0] < x[0] or guide.x[-1] > x[-1] or
+                not compatible(model, guide.x, np.interp(guide.x, x, native), guide.center) or
+                not np.all(np.isfinite(clearance))):
+            return self.reset("native_path_disagrees")
+        key = (model.session, model.model_id, model.turn, guide.mode)
+        if (key != self.key or abs(guide.offset-self.offset) > .16 or abs(guide.width-self.width) > .35):
+            self.reset("confirming_guide")
+            self.key = key
+        self.offset, self.width = guide.offset, guide.width
         self.count += 1
-        if self.count < c.turn_confirm_frames:
+        if self.count < self.cfg.turn_confirm_frames+extra:
+            self.reason = "confirming_guide"
             return None
+        # Taper both ends to zero. No continuation outside known support.
+        cap = min(cap, self.cfg.max_turn_correction_m)
+        gain = min(gain, self.cfg.max_turn_blend)
+        fade = np.clip(np.minimum(sx-lower, upper-sx) / 3., 0., 1.)
         delta = np.zeros_like(native)
-        fade = np.minimum(1., np.maximum(0., (x - 5) / 5)) * np.minimum(1., np.maximum(0., (30 - x) / 5))
-        delta[valid] = np.clip((target[valid] - native[valid]) * c.max_turn_blend,
-                               -c.max_turn_correction_m, c.max_turn_correction_m) * fade[valid]
-        previous = self.previous if self.previous is not None and len(self.previous) == len(delta) else np.zeros_like(delta)
-        delta = np.clip(delta, previous - .25 * min(dt, .1), previous + .25 * min(dt, .1))
-        # Corrected path must remain within the observed lane, with an ego-width margin.
-        left, right = interp(x, wide_lane.x, wide_lane.left), interp(x, wide_lane.x, wide_lane.right)
-        if np.any((native[valid] + delta[valid] > left[valid] - .9) |
-                  (native[valid] + delta[valid] < right[valid] + .9)):
-            self.reset()
-            return None
+        delta[valid] = np.clip((target-sy)*gain, -cap, cap)*fade
+        previous = self.previous if self.previous is not None and self.previous.shape == x.shape else np.zeros_like(delta)
+        delta = np.clip(delta, previous-.25*dt, previous+.25*dt)
+        delta[~valid] = 0.
+        if (not np.isfinite(delta).all() or np.any(abs(delta[valid])+.95 > clearance) or
+                np.any((target-sy)*delta[valid] < -1e-6) or
+                not compatible(model, x[window], native[window], (native+delta)[window])):
+            return self.reset("native_path_disagrees")
         self.previous = delta
-        return {"x": x.tolist(), "delta_y": delta.tolist(), "turn": model.turn}
+        if np.max(abs(delta)) < .002:
+            self.reason = "native_centered"
+            return None
+        self.reason = None
+        return dict(x=x.tolist(), delta_y=delta.tolist(), turn=model.turn,
+                    mode=guide.mode, confirmed=self.count)

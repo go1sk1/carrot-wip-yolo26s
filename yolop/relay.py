@@ -11,22 +11,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import __version__
-from .adjacent import LIMITED_SOURCES, verified_cutins
-from .config import Config, DRIVE_BUSY_S, DRIVE_SILENCE_NS, N16_NAV, N16_PHASE_LIMIT_NS
+from .config import Config, DRIVE_BUSY_S, DRIVE_SILENCE_NS, N16_NAV, N16_PHASE_LIMIT_NS, WIRE_VERSION
 from .consumer import validate_result
-from .continuity import ContinuityGuard
-from .protocol import MAX_BODY, atomic_json, decode, encode, pack_camera, pack_pair, signature, source_clock_ns, verify
+from .wide_pose import approved_wide, live_projection
+from .planning import MODES, control_hold
+from .protocol import MAX_BODY, atomic_json, decode, encode, pack_camera, pack_model, pack_pair, signature, source_clock_ns, verify
 from .sync import validate_pair
 
 
 def matches_images(pair, early):
     if not early or pair.model.session != early["session"]:
         return False
-    for f in (pair.road, pair.wide):
-        item = early["cameras"][f.camera]
-        if f.frame_id != item["frame_id"] or f.capture_ns != item["capture_ns"]:
-            return False
-    return True
+    item = early["cameras"]["wide"]
+    return pair.wide.frame_id == item["frame_id"] and pair.wide.capture_ns == item["capture_ns"]
 
 
 class DrivePriority:
@@ -148,7 +145,8 @@ class Relay:
         self.cameras, self.early = {}, None
         self.accepted_count = self.rejected_count = 0
         self.last_accepted_ms = None
-        self.continuity = ContinuityGuard()
+        self.profile_camera = approved_wide(approved_profile or {})
+        self.previous_turn = None
         self.model_times = deque(maxlen=200)
         self.model_publications = OrderedDict()
         self.result_arrivals = OrderedDict()
@@ -254,25 +252,27 @@ class Relay:
     def subscribed(self):
         return bool(self.last_contact and 0 <= self.clock_ns() - self.last_contact < 1_000_000_000)
 
+    def standby(self):
+        with self.lock:
+            if self.reason != "waiting_turn" or self.latest or self.early or self.cameras:
+                self.cameras.clear()
+                self.early = None
+                self.invalidate("waiting_turn")
+                self.arrival.notify_all()
+
     def frame_seen(self, frame):
-        # Only transmission and CPU input preparation can start early.
-        # Wait for both IDs from the native model before any GPU work.
+        if frame.camera != "wide":
+            return
         packed = pack_camera(frame)
         with self.lock:
             if not self.allow_camera():
                 return
-            prev = self.cameras.get(frame.camera)
+            prev = self.cameras.get("wide")
             if prev and prev[0] == frame.session and prev[1]["capture_ns"] >= frame.capture_ns:
                 return
-            self.cameras[frame.camera] = frame.session, packed
-            if len(self.cameras) == 2:
-                session, road = self.cameras["road"]
-                other, wide = self.cameras["wide"]
-                if (session == other and road["frame_id"] == wide["frame_id"] and
-                        abs(road["capture_ns"] - wide["capture_ns"]) <= self.cfg.max_pair_skew_ms * 1_000_000):
-                    self.early = {"token": secrets.token_hex(12), "session": session,
-                                  "cameras": {"road": road, "wide": wide}}
-                    self.arrival.notify_all()
+            self.cameras["wide"] = frame.session, packed
+            self.early = {"token": secrets.token_hex(12), "session": frame.session, "cameras": {"wide": packed}}
+            self.arrival.notify_all()
 
     def publish(self, pair):
         if not self.allow_camera():
@@ -280,20 +280,14 @@ class Relay:
         validate_pair(pair, self.clock_ns(), self.cfg)
         with self.lock:
             early = self.early if matches_images(pair, self.early) else None
-        # Model is immutable with tuple-valued vectors. Avoid deep-copying
-        # every lane coordinate under the native 20 Hz deadline.
-        packed = ({"model": vars(pair.model).copy(), "cameras": early["cameras"]} if early else pack_pair(pair))
-        if not pair.model.radar_fault:
-            packed["model"].pop("radar_fault",None)
-        if not pair.model.standstill_reference:
-            packed["model"].pop("standstill_reference",None)
+        packed = {**pack_model(pair), "cameras": early["cameras"]} if early else pack_pair(pair)
         with self.lock:
             if self.priority is not None and (not self.allow_camera() or
                     (pair.model.model_frame_id, pair.model.timestamp_ns) != (self.priority.frame_id, self.priority.last)):
                 return
             if self.priority is not None and self.priority.phase_held:
-                # Keep the next camera prefetch alive, but issue neither a
-                # launch notice nor a complete pair for this model timestamp.
+                # Keep the next camera prefetch alive, but issue no
+                # wide turn packet for this model timestamp.
                 if matches_images(pair, self.early):
                     self.early = None
                 self.invalidate("gpu_budget")
@@ -311,8 +305,45 @@ class Relay:
             self.latest = None
             self.reason = reason
             self.issued.clear()
-            self.continuity.reset()
+            self.previous_turn = None
             self.path.unlink(missing_ok=True)
+
+    def _confirm_turn(self, result, m):
+        """Re-count messages that actually arrived on the C3X, including rate."""
+        guide, correction = result.get("guide"), result["path_correction"]
+        if (result["hold"] not in (None, "confirming_guide", "native_centered") or
+                not isinstance(guide, dict) or guide.get("mode") not in MODES or
+                control_hold(m, self.cfg, result.get("calibrated_projection") is True)):
+            self.previous_turn = None
+            return False
+        profile = self.approved_profile or {}
+        camera = self.profile_camera
+        if self.owner_path and (camera is None or m.sensor != profile.get("sensor") or
+                                live_projection(camera, m) is None or
+                                result.get("calibration") != {"wide": camera.revision}):
+            raise ValueError("unverified calibration profile")
+        mode = guide["mode"]
+        _, _, extra, bands, confidence = MODES[mode]
+        if (guide["bands"] < bands or not confidence <= guide["confidence"] <= 1. or
+                not 2.6 <= guide["width"] <= 4.25 or not abs(guide["offset"]) <= .7):
+            raise ValueError("unverified guide")
+        key = (m.session, m.model_id, m.turn, mode)
+        count, dt = 1, .05
+        previous = [0.] * len(m.path_x)
+        if self.previous_turn:
+            old, prev, seen, prior, delta = self.previous_turn
+            dt = (m.timestamp_ns-prev.timestamp_ns)*1e-9
+            if (key == old and m.model_frame_id == prev.model_frame_id+1 and
+                    m.wide_frame_id == prev.wide_frame_id+1 and .03 <= dt <= .08 and
+                    abs(guide["offset"]-prior["offset"]) <= .16 and abs(guide["width"]-prior["width"]) <= .35):
+                count, previous = seen+1, delta
+        values = correction["delta_y"] if correction else [0.] * len(m.path_x)
+        ready = (correction and count >= self.cfg.turn_confirm_frames+extra and
+                 len(previous) == len(values) and
+                 all(abs(x-y) <= .25*dt+1e-8 for x,y in zip(previous, values)))
+        # A lost message cannot give a remote count or a large offset a head start.
+        self.previous_turn = key, m, count, guide.copy(), values if ready else [0.] * len(values)
+        return bool(ready)
 
     def _accept(self, result, now):
         if result is None or (self.priority is not None and not self.priority.ready(now)):
@@ -329,31 +360,15 @@ class Relay:
                         item.wide.capture_ns != result.get("wide_capture_ns")):
                     raise ValueError("capture mismatch")
                 validate_result(result, item.model, self.cfg, now)
-                verified = False
-                if self.owner_path and result.get("hold") is None:
-                    profile = self.approved_profile or {}
-                    checked = result.get("alignment", {})
-                    if (not item.model.mount or not item.model.calibrated or not item.model.can_valid or
-                            not item.model.sensor or item.model.sensor != profile.get("sensor") or
-                            profile.get("control_approved") is not True or
-                            profile.get("approval_revisions") != result.get("calibration") or
-                            not isinstance(checked, dict) or checked.get("approved") is not True or
-                            checked.get("ready") is not True):
-                        raise ValueError("unverified calibration profile")
-                limited = result.get("cutin_source") in LIMITED_SOURCES
-                until = self.continuity.observe(result,item.model,self.cfg,now) if self.owner_path else None
-                if limited and until is None:
-                    raise ValueError("missing independent confirmation")
-                if self.owner_path and result.get("accel_limit_mps2") is not None:
-                    verified = until is not None if limited else verified_cutins(result,item.model)
-                    if not verified:
-                        raise ValueError("unverified adjacent movement")
-                output = {k:v for k,v in result.items() if k not in ("cutin_context","single_sensor_until_ns")}
-                if limited:
-                    if self.clock_ns() > until:
-                        raise ValueError("expired during verification")
-                    output["single_sensor_until_ns"] = until
-                atomic_json(self.path, {**output, "relay_id": self.relay_id, "adjacent_verified": verified})
+                confirmed = self._confirm_turn(result, item.model)
+                if result.get("path_correction") is not None:
+                    if not confirmed:
+                        self.path.unlink(missing_ok=True)
+                        self.rejected_count += 1
+                        return False
+                    atomic_json(self.path, {**result, "relay_id": self.relay_id})
+                else:
+                    self.path.unlink(missing_ok=True)
                 self.accepted_count += 1
                 arrived = self.clock_ns()
                 self.last_accepted_ms = (arrived - item.model.timestamp_ns) / 1e6
@@ -363,10 +378,10 @@ class Relay:
                     self.result_arrivals.popitem(last=False)
                 return True
             except (ValueError, TypeError, KeyError, OverflowError):
-                self.continuity.reset()
+                self.previous_turn = None
                 self.path.unlink(missing_ok=True)
             except OSError:
-                self.continuity.reset()
+                self.previous_turn = None
                 raise
         self.rejected_count += 1
         return False
@@ -376,7 +391,7 @@ class Relay:
             return None
         model = self.latest[1].model
         current = None
-        for axis in ("longitudinal", "lateral"):
+        for axis in ("lateral",):
             path = self.application_path.with_name("yolop-" + axis + "-application.json")
             try:
                 app = json.loads(path.read_bytes())
@@ -394,6 +409,8 @@ class Relay:
 
     def exchange(self, request):
         with self.lock:
+            if request.get("version") != WIRE_VERSION:
+                raise ValueError("wide-only relay required")
             request_id = request.get("request_id")
             if not isinstance(request_id, str) or len(request_id) != 32 or request_id in self.requests:
                 raise ValueError("duplicate/invalid request")
@@ -405,7 +422,7 @@ class Relay:
             if request.get("result_only") is True:
                 accepted = (self.subscribed() and request.get("relay_id") == self.relay_id and
                             desired == self.cfg and self._accept(request.get("result"), now))
-                return {"version": 1, "request_id": request_id, "relay_id": self.relay_id,
+                return {"version": WIRE_VERSION, "request_id": request_id, "relay_id": self.relay_id,
                         "source_now_ns": now, "accepted": bool(accepted)}
             pause_ns = 0
             if (request.get("wait") is True and desired == self.cfg and request.get("result") is None and
@@ -419,29 +436,12 @@ class Relay:
                     return ((self.latest and self.latest[0] > request.get("after_sequence", 0)) or
                             (request.get("prefetch") is True and self.early and
                              self.early["token"] != request.get("early_token") and
-                             0 <= self.clock_ns() - self.early["cameras"]["road"]["capture_ns"] < 75_000_000 and
-                             (not self.latest or self.early["cameras"]["road"]["capture_ns"] > self.latest[1].model.timestamp_ns)))
+                             0 <= self.clock_ns() - self.early["cameras"]["wide"]["capture_ns"] < 75_000_000 and
+                             (not self.latest or self.early["cameras"]["wide"]["capture_ns"] > self.latest[1].wide.capture_ns)))
                 before = time.monotonic_ns()
                 self.arrival.wait_for(available, timeout=.105)
                 pause_ns = time.monotonic_ns() - before
                 now = self.clock_ns()
-                if (request.get("launch_notice") is True and self.priority is not None and
-                        self.priority.ready(now) and self.latest and self.latest[3] and
-                        self.latest[3] == request.get("early_token") and
-                        self.latest[0] > request.get("after_sequence", 0)):
-                    # The complete pair has already passed publish(). Return a
-                    # short authenticated notice first. Only a subsequent full
-                    # exchange issues the sequence needed to accept any result.
-                    _, pair, _, token = self.latest
-                    m = pair.model
-                    if (m.model_id == N16_NAV and m.model_frame_id == self.priority.frame_id and
-                            m.timestamp_ns == self.priority.last == pair.road.capture_ns and
-                            0 <= now - m.timestamp_ns < 50_000_000):
-                        return dict(version=1, request_id=request_id, relay_id=self.relay_id,
-                                    source_now_ns=now, wait_ns=pause_ns, launch_notice=token,
-                                    frame_id=m.model_frame_id, timestamp_ns=m.timestamp_ns,
-                                    wide_id=m.wide_frame_id, model_id=m.model_id,
-                                    epoch=self.priority.epoch, extra_ns=self.priority.extra_ns)
             if desired != self.cfg:
                 self.invalidate("settings_changed")
                 if self.settings_path:
@@ -455,10 +455,10 @@ class Relay:
             if self.priority is not None and not self.priority.ready(now) and self.priority.reason is None:
                 self.pause_drive("model_stale")
             accepted = self._accept(request.get("result"), now)
-            response = {"version": 1, "request_id": request_id, "source_now_ns": now,
+            response = {"version": WIRE_VERSION, "request_id": request_id, "source_now_ns": now,
                         "wait_ns": pause_ns, "split_feedback": True,
                         "relay_id": self.relay_id, "relay_version": __version__,
-                        "cutin_continuity": bool(self.owner_path and self.approved_profile),
+                        "wide_only": True,
                         "settings": self.cfg.to_dict(), "settings_error": None,
                         "accepted": accepted, "pair": None, "sequence": self.sequence,
                         "application": self._receipt(now)}
@@ -467,7 +467,7 @@ class Relay:
                 try:
                     validate_pair(pair, now, self.cfg)
                     if seq > request.get("after_sequence", 0):
-                        response["pair"] = ({"model": packed["model"], "early_token": token}
+                        response["pair"] = ({**pack_model(pair), "early_token": token}
                                             if token and token == request.get("early_token") else packed)
                         self.issued[seq] = pair
                         while len(self.issued) > 4:
@@ -476,8 +476,8 @@ class Relay:
                     self.invalidate("source_expired")
             if (request.get("prefetch") is True and self.early and response["pair"] is None and
                     self.early["token"] != request.get("early_token") and
-                    0 <= now - self.early["cameras"]["road"]["capture_ns"] < 75_000_000 and
-                    (not self.latest or self.early["cameras"]["road"]["capture_ns"] > self.latest[1].model.timestamp_ns)):
+                    0 <= now - self.early["cameras"]["wide"]["capture_ns"] < 75_000_000 and
+                    (not self.latest or self.early["cameras"]["wide"]["capture_ns"] > self.latest[1].wide.capture_ns)):
                 response["early"] = self.early
             response["source"] = {
                 "priority": self.priority.report(now) if self.priority is not None else None,

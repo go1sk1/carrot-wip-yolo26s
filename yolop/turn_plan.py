@@ -31,7 +31,19 @@ def bounded_plan(baseline, proposed, md, speed):
     if not baseline.lanelines_active:
         desired = float(md.action.desiredCurvature)
         initial = float(new.x_sol[0,3]/v[0])
-        if not np.isfinite(desired) or abs(initial-desired) > min(.004,.20/speed**2):
+        bound = min(.004, .20/speed**2)
+        if not np.isfinite(desired) or abs(initial-desired) > bound:
+            return False
+        # controlsd uses 2*psi/distance - k0 and then clips towards k0.
+        # The ratio of linearly interpolated psi and distance lies between
+        # endpoint ratios on monotone positive distances. Check the entire
+        # delay horizon before allowing a move off the raw model.
+        dist = new.x_sol[1:17, 0]
+        if np.any(dist <= 0.) or abs(new.x_sol[0, 0]) > 1e-5 or abs(new.x_sol[0, 2]) > 1e-5:
+            return False
+        effective = 2.*new.x_sol[1:17, 2]/dist-initial
+        if (np.max(abs(effective-desired)) > bound or
+                (abs(desired) >= .001 and np.any(effective*desired <= 0.))):
             return False
     return True
 
@@ -68,11 +80,13 @@ class TurnPlan:
             return False
         try:
             stamp, owner, x0, params, weights = self.frame
-            if (stamp != sm.logMonoTime["modelV2"] or not 0 <= self.hooks.clock_ns()-stamp < 45_000_000 or
+            if (stamp != sm.logMonoTime["modelV2"] or not 0 <= self.hooks.clock_ns()-stamp < 31_000_000 or
                     not sm.all_checks(["liveParameters","carrotMan"]) or
                     not 2. <= sm["carState"].vEgo <= self.hooks.cfg.max_turn_speed_kph/3.6 or
                     abs(sm["carrotMan"].vTurnSpeed) <= planner.params.get_int("UseLaneLineCurveSpeed")):
                 self.frame = None
+                return False
+            if not self.hooks.consumer.path.is_file():
                 return False
             plan = copy(planner)
             plan.path_xyz = planner.path_xyz.copy()
@@ -81,20 +95,35 @@ class TurnPlan:
             if not app or owner != self.hooks.owner:
                 return False
             self.frame = None
+            checked = app.pop("_checked")
+            if not 0 <= self.hooks.clock_ns()-stamp < 35_000_000:
+                return False
             plan.path_xyz[:,1] += planner.pathOffset
-            plan.plan_yaw, plan.plan_yaw_rate = self.heading(plan.path_xyz,plan.v_plan,
-                                                            smooth_window=5,clip_rate=2.,align_first_yaw=None)
+            # Preserve native yaw and rate. A path tangent can include side
+            # slip and camera lever arm. Recomputing absolute headings here
+            # would change the reference even at zero lateral correction.
+            ref, rate = self.heading(planner.path_xyz, planner.v_plan,
+                                     smooth_window=5, clip_rate=2., align_first_yaw=None)
+            new, new_rate = self.heading(plan.path_xyz, plan.v_plan,
+                                        smooth_window=5, clip_rate=2., align_first_yaw=None)
+            plan.plan_yaw = planner.plan_yaw + (new-ref)
+            plan.plan_yaw_rate = planner.plan_yaw_rate + (new_rate-rate)
+            if np.max(abs(new-ref)) > .06 or np.max(abs(new_rate-rate)) > .35:
+                return False
             plan.y_pts = plan.path_xyz[:,1].copy()
             if not all(np.isfinite(a).all() for a in (plan.y_pts,plan.plan_yaw,plan.plan_yaw_rate,x0,params)):
                 return False
             # The reference and initial state are from exactly the same native
             # solve. Never call the main planner update twice for one frame.
+            if not 0 <= self.hooks.clock_ns()-stamp < 38_000_000:
+                return False
             plan.lat_mpc = self.solver
             self.solver.reset(x0=x0)
             self.solver.set_weights(*weights)
             self.solver.run(x0,params,plan.y_pts,plan.plan_yaw,plan.plan_yaw_rate)
             plan.x_sol = self.solver.x_sol
-            if not bounded_plan(planner,plan,sm["modelV2"],sm["carState"].vEgo):
+            if (not 0 <= self.hooks.clock_ns()-stamp < 42_000_000 or
+                    not bounded_plan(planner,plan,sm["modelV2"],sm["carState"].vEgo)):
                 return False
             if (not self.hooks.selected() or self.hooks.owner != owner or
                     not self.hooks.cfg.control_enabled or not self.hooks.cfg.turn_enabled or
@@ -102,7 +131,10 @@ class TurnPlan:
                 return False
             model,result,now = self.hooks._current(sm)
             if (model.timestamp_ns != app["source_timestamp_ns"] or result["hold"] is not None or
-                    not result.get("path_correction") or model.speed_mps*3.6 > self.hooks.cfg.max_turn_speed_kph or
+                    result.get("sequence") != app.get("candidate_sequence") or
+                    result.get("guide", {}).get("mode") != app["mode"] or
+                    not 0 <= self.hooks.clock_ns()-stamp < 45_000_000 or
+                    result.get("path_correction") != checked or model.speed_mps*3.6 > self.hooks.cfg.max_turn_speed_kph or
                     not 0 <= now-model.timestamp_ns <= self.hooks.cfg.max_source_age_ms*1e6):
                 return False
             # This copy carries the supplied wide-lane plan for this publication

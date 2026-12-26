@@ -2,10 +2,9 @@
 from __future__ import annotations
 
 import threading
-from collections import deque
 from pathlib import Path
 
-from .data import Frame, Model, finite
+from .data import Frame, Model
 from .protocol import source_clock_ns
 from .sync import ExactSynchronizer
 
@@ -55,19 +54,39 @@ def route_turn(sm, cs, now):
     return (intent, .95) if turns == {intent} else ("none", 0.)
 
 
-def native_lead(md):
-    """Only the lead at t=0 is an observation. Other hypotheses are future offsets."""
+def approaching_turn(sm, now):
+    """Pre-roll only the wide stream. This is never permission to steer."""
+    if not CommaSource.fresh(sm, "carState", now, 110):
+        return False
+    cs = sm["carState"]
+    if not 0. <= cs.vEgo <= 40. / 3.6 or str(cs.gearShifter) != "drive" or not cs.canValid or cs.canTimeout:
+        return False
+    if cs.leftBlinker != cs.rightBlinker:
+        return True
+    if CommaSource.fresh(sm, "navInstruction", now, 2500):
+        nav = sm["navInstruction"]
+        if (str(nav.maneuverType) == "turn" and -3 < nav.maneuverDistance < 75 and
+                str(nav.maneuverModifier) in ("left", "right")):
+            return True
+    if CommaSource.fresh(sm, "carrotMan", now, 500):
+        man = sm["carrotMan"]
+        if (man.externalRouteActive or man.vehicleNaviAtcActive) and 0 < man.xDistToTurn < 75 and man.xTurnInfo in (1, 2):
+            return True
+    return False
+
+
+def camera_motion(sm, mount):
     try:
-        lead = md.leadsV3[0]
-        if abs(float(lead.probTime)) > 1e-4 or abs(float(lead.t[0])) > 1e-4:
+        from .wide_pose import rotation
+        v, w = sm["livePose"].velocityDevice, sm["livePose"].angularVelocityDevice
+        if not mount or not (v.valid and w.valid):
             return ()
-        x, y, p = float(lead.x[0]), -float(lead.y[0]), float(lead.prob)
-        sx, sy = float(lead.xStd[0]), float(lead.yStd[0])
-        if 2 <= x <= 65 and abs(y) <= 8 and 0 <= p <= 1 and 0 < sx <= 30 and 0 < sy <= 8:
-            return (x, y, p, sx, sy)
-    except (IndexError, AttributeError, ValueError, TypeError, OverflowError):
-        pass
-    return ()
+        axes = rotation(mount[:3]).T
+        linear = axes @ [v.x, v.y, v.z]
+        angular = axes @ [w.x, w.y, w.z]
+        return tuple(map(float, (linear[0], -linear[1], -linear[2], angular[0], -angular[1], -angular[2])))
+    except (TypeError, ValueError, AttributeError, KeyError):
+        return ()
 
 
 def lane_lines(md):
@@ -89,57 +108,16 @@ class CommaSource:
         self.sync = ExactSynchronizer(relay.cfg)
         self.lock, self.stop = threading.RLock(), threading.Event()
         self.threads = []
-        self.radar_scans = deque(maxlen=5)
-        self.radar_fault = False
+        self.wide_requested = threading.Event()
 
-    def radar_sample(self, data, stamp):
-        # Only original front radar measurements, never model leads or predictions.
-        try:
-            if type(stamp) is not int or stamp <= 0 or any(data.errors.to_dict().values()) or len(data.points) > 128:
-                raise ValueError("invalid radar")
-            rows = []
-            for p in data.points:
-                if not p.measured or str(p.radarSource) != "frontRadar":
-                    continue
-                if not finite(p.dRel, p.yRel, p.vRel, p.yvRel) or not 0 <= int(p.trackId) <= 65535:
-                    raise ValueError("invalid measured point")
-                if 1. < p.dRel < 60 and abs(p.yRel) < 7:
-                    if abs(p.vRel) >= 75 or abs(p.yvRel) >= 20:
-                        raise ValueError("invalid radar velocity")
-                    rows.append((int(p.trackId), p.dRel, p.yRel, p.vRel, p.yvRel))
-            if len(rows) > 32 or len(set(row[0] for row in rows)) != len(rows):
-                raise ValueError("ambiguous radar")
-            if self.radar_scans and stamp <= self.radar_scans[-1][0]:
-                raise ValueError("radar time reversal")
-            self.radar_scans.append((stamp, rows))
-            self.radar_fault = False
-        except (AttributeError, TypeError, ValueError, OverflowError):
-            self.radar_scans.clear()
-            self.radar_fault = True
-
-    def radar_at(self, eof):
-        if self.radar_fault:
-            return dict(radar=(), radar_fault=True)
-        for stamp, rows in reversed(self.radar_scans):
-            if 0 <= eof - stamp < 90_000_000:
-                dt = (eof - stamp) * 1e-9
-                # K5 bumper to camera offset from controls/radar_constants.py
-                points = tuple((t, x, y, v, vy) for t, d, lat, v, vy in rows
-                               if 2. <= (x := d + 1.52 + v * dt) <= 60 and abs(y := lat + vy * dt) < 7)
-                return dict(radar=tuple(row[:3] for row in points),
-                            radar_motion=tuple((t,v,vy) for t,_,_,v,vy in points), radar_stamp_ns=stamp)
-        return dict(radar=())
-
-    def ranges(self, eof):
-        return self.radar_at(eof)["radar"]
-
-    def camera_loop(self, camera, vision, stream):
+    def camera_loop(self, vision, stream):
+        camera = "wide"
         client = None
         while not self.stop.is_set():
             try:
-                if not self.relay.subscribed():
+                if not self.relay.subscribed() or not self.wide_requested.is_set():
                     client = None
-                    self.stop.wait(.2)
+                    self.stop.wait(.025)
                     continue
                 if not self.relay.allow_camera():
                     self.stop.wait(.015)
@@ -169,7 +147,7 @@ class CommaSource:
                     raise ValueError("jpeg_encode_failed")
                 frame = Frame(camera, frame_id, eof, self.session, encoded.tobytes())
                 with self.lock:
-                    if not self.relay.allow_camera():
+                    if not self.relay.allow_camera() or not self.wide_requested.is_set():
                         continue
                     self.sync.push(frame)
                 self.relay.frame_seen(frame)
@@ -236,7 +214,7 @@ class CommaSource:
         pose_ok = (self.fresh(sm, "livePose", now) and sm["livePose"].inputsOK and
                    sm["livePose"].posenetOK and sm["livePose"].sensorsOK and
                    sm["livePose"].angularVelocityDevice.valid)
-        # Native model/device axes are forward, right, down. Tracking uses forward, left, up.
+        # Native model/device axes are forward, right, down. Turn geometry uses forward, left, up.
         yaw_rate = -float(sm["livePose"].angularVelocityDevice.z) if pose_ok else 0.
         speed = float(cs.vEgo)
         # K5's filtered speed may undershoot zero at a full stop. This
@@ -252,9 +230,8 @@ class CommaSource:
             cal = sm["liveCalibration"]
             if len(cal.rpyCalib) == len(cal.wideFromDeviceEuler) == 3 and len(cal.height) == 1:
                 mount = (*cal.rpyCalib, *cal.wideFromDeviceEuler, cal.height[0])
-        if (self.fresh(sm, "roadCameraState", now) and self.fresh(sm, "wideRoadCameraState", now) and
-                str(sm["roadCameraState"].sensor) == str(sm["wideRoadCameraState"].sensor)):
-            sensor = str(sm["roadCameraState"].sensor)
+        if self.fresh(sm, "wideRoadCameraState", now):
+            sensor = str(sm["wideRoadCameraState"].sensor)
         return Model(
             session=self.session, model_frame_id=main_id, road_frame_id=road_id, wide_frame_id=wide_id,
             timestamp_ns=int(md.timestampEof), main_camera=cfg.model_main_camera, model_id=fingerprint,
@@ -267,13 +244,13 @@ class CommaSource:
             gas_pressed=bool(cs.gasPressed), brake_pressed=bool(cs.brakePressed),
             steering_pressed=bool(cs.steeringPressed),
             lane_change=str(md.meta.laneChangeState) != "off", gear=str(cs.gearShifter),
-            turn=turn, route_confidence=route_confidence, sensor=sensor, mount=mount, native_lead=native_lead(md),
-            **self.radar_at(int(md.timestampEof)), **lane_lines(md),
+            turn=turn, route_confidence=route_confidence, sensor=sensor, mount=mount, camera_motion=camera_motion(sm, mount) if pose_ok else (),
+            **lane_lines(md),
         )
 
     def run(self):
         import cv2
-        from openpilot.cereal import messaging, car
+        from openpilot.cereal import messaging
         from openpilot.common.params import Params
         from msgq.visionipc import VisionIpcClient, VisionStreamType
 
@@ -281,20 +258,20 @@ class CommaSource:
         self.relay.enable_drive_priority()
         params = Params()
         names = ["modelV2", "carState", "carControl", "selfdriveState", "liveCalibration",
-                 "navInstruction", "carrotMan", "livePose", "roadCameraState", "wideRoadCameraState", "liveTracks",
-                 "longitudinalPlan", "cameraOdometry", "onroadEvents"]
-        sm = messaging.SubMaster(names, poll=["modelV2", "onroadEvents"],
+                 "navInstruction", "carrotMan", "livePose", "roadCameraState", "wideRoadCameraState",
+                 "lateralPlan", "cameraOdometry", "onroadEvents"]
+        sm = messaging.SubMaster(names, poll=["modelV2", "onroadEvents", "roadCameraState"],
                                  ignore_avg_freq=["liveCalibration", "navInstruction", "onroadEvents"])
-        for camera, stream in (("road", VisionStreamType.VISION_STREAM_ROAD),
-                               ("wide", VisionStreamType.VISION_STREAM_WIDE_ROAD)):
-            thread = threading.Thread(target=self.camera_loop, args=(camera, VisionIpcClient, stream),
-                                      name="yolop-" + camera, daemon=True)
-            thread.start()
-            self.threads.append(thread)
-        pending, check_at, dual, radar_ok = None, 0, False, False
+        thread = threading.Thread(target=self.camera_loop,
+                                  args=(VisionIpcClient, VisionStreamType.VISION_STREAM_WIDE_ROAD),
+                                  name="yolop-wide", daemon=True)
+        thread.start()
+        self.threads.append(thread)
+        pending, check_at, dual = None, 0, False
         while not self.stop.is_set():
             if not self.relay.subscribed():
                 pending = None
+                self.wide_requested.clear()
                 self.stop.wait(.2)
                 continue
             sm.update(5 if pending else 100)
@@ -302,24 +279,20 @@ class CommaSource:
             try:
                 if now >= check_at:
                     dual = bool(params.get("UseWideCamera", return_default=True))
-                    radar_ok = False
-                    raw = params.get("CarParams")
-                    if raw and params.get_int("EnableRadarTracks") > 0 and not params.get_bool("RadarTrackFlip"):
-                        with car.CarParams.from_bytes(raw) as cp:
-                            radar_ok = (cp.carFingerprint == "KIA_K5_DL3_24" and not cp.radarUnavailable and cp.radarDelay == 0.)
                     check_at = now + 1_000_000_000
-                if radar_ok and sm.updated["liveTracks"] and self.fresh(sm, "liveTracks", now):
-                    self.radar_sample(sm["liveTracks"], int(sm.logMonoTime["liveTracks"]))
-                elif not radar_ok or not sm.valid["liveTracks"] or not sm.alive["liveTracks"] or sm.updated["liveTracks"]:
-                    self.radar_scans.clear()
-                    self.radar_fault = True
+                # The native primary stream contributes only a hardware time and ID.
+                # Do not subscribe to its VisionIPC queue or touch its image buffer.
+                if sm.updated["roadCameraState"] and self.fresh(sm, "roadCameraState", now, 110):
+                    ref = sm["roadCameraState"]
+                    with self.lock:
+                        self.sync.push(Frame("road", int(ref.frameId), int(ref.timestampEof), self.session, None))
                 if not dual or self.relay.cfg.model_main_camera != "road":
                     raise ValueError("dual_model_required")
                 if sm.updated["modelV2"] and sm.valid["modelV2"]:
                     self.relay.record_timing(sm["modelV2"], now, int(sm.logMonoTime["modelV2"]))
-                if sm.updated["longitudinalPlan"] and sm.valid["longitudinalPlan"]:
-                    self.relay.record_plan(int(sm["longitudinalPlan"].modelMonoTime),
-                                           int(sm.logMonoTime["longitudinalPlan"]), now)
+                if sm.updated["lateralPlan"] and sm.valid["lateralPlan"]:
+                    self.relay.record_plan(int(sm["lateralPlan"].modelMonoTime),
+                                           int(sm.logMonoTime["lateralPlan"]), now)
                 # A fault can be reported and cleared between model frames.
                 # Revoke outstanding auxiliary work as soon as we receive it.
                 if sm.updated["onroadEvents"] and not sm.updated["modelV2"]:
@@ -329,7 +302,7 @@ class CommaSource:
                         pending = None
                         with self.lock:
                             self.sync.reset(self.session)
-                        self.radar_scans.clear()
+                        self.wide_requested.clear()
                         continue
                 if sm.updated["modelV2"]:
                     observed = source_clock_ns()
@@ -338,8 +311,17 @@ class CommaSource:
                         pending = None
                         with self.lock:
                             self.sync.reset(self.session)
-                        self.radar_scans.clear()
+                        self.wide_requested.clear()
                         continue
+                    if not self.relay.cfg.turn_enabled or not approaching_turn(sm, observed):
+                        if self.wide_requested.is_set():
+                            self.wide_requested.clear()
+                            with self.lock:
+                                self.sync.reset(self.session)
+                        self.relay.standby()
+                        pending = None
+                        continue
+                    self.wide_requested.set()
                     pending = self.model_from_sm(sm, observed)
                     now = source_clock_ns()
                 if pending is None:
@@ -358,4 +340,5 @@ class CommaSource:
                     self.relay.reason = "waiting_exact_frames"
             except (ValueError, AttributeError, OSError, IndexError, KeyError) as exc:
                 pending = None
+                self.wide_requested.clear()
                 self.relay.pause_drive(str(exc)[:90] if isinstance(exc, ValueError) else type(exc).__name__)
