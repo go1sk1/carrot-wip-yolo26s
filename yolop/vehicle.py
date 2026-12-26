@@ -37,11 +37,15 @@ def live(sm, name, now, ms):
 
 
 class AngleModel:
-    """Use the current K5 VehicleModel only for comparing wheel angles."""
+    """Current K5 geometry and timing for comparisons only."""
     def __init__(self):
         self.model = self.params = self.identity = None
         self.checked = 0
-        self.front_delay = None
+        self.front_delay = self.actuator_s = self.plan_horizon_s = None
+
+    def _clear(self):
+        self.model = self.params = self.identity = None
+        self.front_delay = self.actuator_s = self.plan_horizon_s = None
 
     def update(self, params, now):
         if now < self.checked:
@@ -53,20 +57,30 @@ class AngleModel:
             from opendbc.car.vehicle_model import VehicleModel
             raw = params.get("CarParams", block=False)
             if not raw:
-                self.model = self.params = self.identity = self.front_delay = None
+                self._clear()
                 return
             if self.model is None or raw != self.identity:
                 with car.CarParams.from_bytes(raw) as cp:
                     if cp.notCar or cp.carFingerprint != "KIA_K5_DL3_24":
-                        self.model = self.params = self.identity = self.front_delay = None
+                        self._clear()
                         return
                     self.model = VehicleModel(cp)
                     self.identity = raw
                     self.front_delay = number(cp.radarDelay)
+                    self.actuator_s = number(getattr(cp, "longitudinalActuatorDelay", None))
             self.params = (resolve_vehicle_model_steer_ratio, params.get_float("SteerRatioRate"),
                            params.get_float("CustomSR"))
         except Exception:
-            self.model = self.params = self.identity = self.front_delay = None
+            self._clear()
+            return
+        # The fork uses a configurable MPC sample time. This is separate
+        # from CarParams' nominal delay and neither is a measured response.
+        try:
+            from openpilot.common.realtime import DT_MDL
+            delay = params.get_float("LongActuatorDelay")
+            self.plan_horizon_s = number(.01*delay+DT_MDL) if 0. <= delay <= 200. else None
+        except Exception:
+            self.plan_horizon_s = None
 
     def coefficients(self, lp, speed):
         # VehicleModel is affine in curvature at fixed speed, roll and geometry.
@@ -96,6 +110,9 @@ def vehicle_snapshot(sm, now, angle=None):
     """Only motion, lane, scene, control and health data used by this analysis."""
     car, control, md = (sm[k] for k in ("carState", "carControl", "modelV2"))
     result = {}
+    timing = fields(angle, "actuator_s plan_horizon_s")
+    if timing:
+        result["accel_timing"] = {k:v for k,v in timing.items() if type(v) is float and .01 <= v <= 2.05}
     result["car"] = fields(car, "vEgoRaw vEgoCluster aEgo steeringTorque steeringTorqueEps steeringCurvature "
         "steeringAngleOffsetDeg gas brake brakeLights brakeHoldActive parkingBrake regenBraking "
         "steerFaultTemporary steerFaultPermanent vehicleSensorsInvalid espActive espDisabled "

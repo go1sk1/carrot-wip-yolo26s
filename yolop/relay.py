@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import __version__
-from .config import Config, DRIVE_BUSY_S, DRIVE_SILENCE_NS, N16_NAV, N16_PHASE_LIMIT_NS, WIRE_VERSION
+from .config import Config, DRIVE_BUSY_S, DRIVE_PUBLISH_NS, DRIVE_SILENCE_NS, N16_NAV, N16_PHASE_LIMIT_NS, WIRE_VERSION
 from .consumer import validate_result
 from .wide_pose import approved_wide, live_projection
 from .planning import MODES, control_hold
@@ -90,6 +90,11 @@ class DrivePriority:
             elif (len(model) != 64 or any(c not in "0123456789abcdef" for c in model) or
                   not 0. < duration < DRIVE_BUSY_S * 1e3 or not 0 <= now - stamp < 53_000_000):
                 self.stop("model_busy")
+            elif produced_ns != 0 and (type(produced_ns) is not int or produced_ns > now or
+                    not 0 <= produced_ns - stamp < DRIVE_PUBLISH_NS):
+                # Include camera-to-start backlog even when inference alone
+                # is below budget. USB receive time is not a model timestamp.
+                self.stop("model_busy")
             elif not consecutive or md.frameAge != 0 or not 0 <= md.frameDropPerc < 1:
                 self.stop("model_gap")
             elif stale:
@@ -153,6 +158,7 @@ class Relay:
         self.motion_errors = 0
         self.audit_candidates = OrderedDict()
         self.model_times = deque(maxlen=200)
+        self.publish_times = deque(maxlen=200)
         self.model_publications = OrderedDict()
         self.result_arrivals = OrderedDict()
         self.plan_checks = deque(maxlen=200)
@@ -269,6 +275,7 @@ class Relay:
         with self.lock:
             if identity != self.timing_model or stamp-self.last_model_stamp > 1_000_000_000:
                 self.model_times.clear()
+                self.publish_times.clear()
                 self.model_publications.clear()
                 self.result_arrivals.clear()
                 self.plan_checks.clear()
@@ -283,12 +290,18 @@ class Relay:
                 self.model_publications[published_ns] = stamp
                 if len(self.model_publications) > 32:
                     self.model_publications.popitem(last=False)
+            self.publish_times.append(published_ns-stamp if stamp <= published_ns <= now else None)
             self.model_times.append(seconds*1000)
             values = sorted(self.model_times)
             self.timing_report = dict(model="N16 Nav" if identity == N16_NAV else identity[:8],
                                       samples=len(values), overrun=sum(x >= 50. for x in values),
                                       median_ms=statistics.median(values),
                                       p95_ms=values[math.ceil(len(values)*.95)-1])
+            measured = sorted(t for t in self.publish_times if t is not None)
+            if measured:
+                self.timing_report.update(publications=len(measured),
+                    publication_overrun=sum(t>=DRIVE_PUBLISH_NS for t in measured),
+                    publication_p95_ms=round(measured[math.ceil(len(measured)*.95)-1]*1.e-6,3))
 
     def record_plan(self, model_ns, plan_ns, now):
         """Read-only comparison with published plans. Arrival does not imply use."""
