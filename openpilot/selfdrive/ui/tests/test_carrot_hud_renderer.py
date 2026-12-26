@@ -706,11 +706,8 @@ def test_vehicle_navigation_profile_does_not_force_speed_with_cruise_off(hud_mod
   assert not override.force_persist
 
 
-@pytest.mark.parametrize("source", ["vturn", "vturn:v", "vturn:c"])
-@pytest.mark.parametrize(("metric", "speed"), [(True, "70"), (False, "43")])
-@pytest.mark.parametrize("noo", [None, "ACTIVE", "INACTIVE"])
-@pytest.mark.parametrize("mode", ["", "PX READY", "당크 작동"])
-def test_mici_vturn_uses_cam_position_without_a_second_preview(hud_module, monkeypatch, source, metric, speed, noo, mode):
+@pytest.fixture
+def mici_hud_module(hud_module, monkeypatch):
   _, state = hud_module
   path = HUD_RENDERER_PATH.parents[1] / "mici" / "onroad" / "hud_renderer.py"
   monkeypatch.setitem(sys.modules, "openpilot.common.params", SimpleNamespace(Params=FakeParams))
@@ -718,6 +715,39 @@ def test_mici_vturn_uses_cam_position_without_a_second_preview(hud_module, monke
   module = importlib.util.module_from_spec(spec)
   monkeypatch.setitem(sys.modules, spec.name, module)
   spec.loader.exec_module(module)
+  return module, state
+
+
+def test_c4_moves_link_for_steering_then_restores_it(mici_hud_module, monkeypatch):
+  from openpilot.common import indicator_display
+  module, state = mici_hud_module
+  state.jetlink_badge = ('jetSON', 'active')
+  renderer = object.__new__(module.HudRenderer)
+  renderer._font_display = renderer._font_semi_bold = object()
+  renderer._overlay_state = renderer._traffic_light_info = renderer.noo_status = None
+  renderer._can_draw_top_icons = renderer._show_wheel_critical = False
+  renderer._draw_cruise_speed_animation = lambda rect: None
+  tags, indicators, keys = [], [], []
+  renderer._overlay = SimpleNamespace(draw=lambda rect, callback, key, **kw: keys.append(key))
+  monkeypatch.setattr(module.rl, 'draw_rectangle_rounded', lambda box, *_: tags.append(box))
+  monkeypatch.setattr(indicator_display, 'draw', lambda *a: indicators.append(a))
+  rect = module.rl.Rectangle(0, 0, 476, 240)
+  for active in (False, True, False):
+    renderer.steering_at_top = active
+    renderer._render(rect)
+    renderer._draw_egpu_badge(rect)
+  assert keys[0] == keys[2] != keys[1]
+  assert tags[0] == tags[2] and tags[0].y == 12
+  assert tags[1].y == 52 and tags[1].x + tags[1].width < 324  # S3
+  assert 77 < indicators[1][1] and indicators[1][1] + indicators[1][-1] * 2.7 < 120
+
+
+@pytest.mark.parametrize("source", ["vturn", "vturn:v", "vturn:c"])
+@pytest.mark.parametrize(("metric", "speed"), [(True, "70"), (False, "43")])
+@pytest.mark.parametrize("noo", [None, "ACTIVE", "INACTIVE"])
+@pytest.mark.parametrize("mode", ["", "PX READY", "당크 작동"])
+def test_mici_vturn_uses_cam_position_without_a_second_preview(mici_hud_module, monkeypatch, source, metric, speed, noo, mode):
+  module, state = mici_hud_module
   renderer = object.__new__(module.HudRenderer)
   renderer._set_speed_override = module.SetSpeedOverride()
   renderer.noo_status = module.noo_badge.NooState[noo] if noo else None

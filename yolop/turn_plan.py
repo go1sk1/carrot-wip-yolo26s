@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import copy
+import time
 
 import numpy as np
 
@@ -342,8 +343,13 @@ class TurnPlan:
             # This copy carries the supplied wide-lane plan for this publication
             # only. The native planner, controlsd, its safety limits and CAN stay unchanged.
             plan.lanelines_active = True
+            # The native plan for this same model frame may already be on
+            # screen. Bound the corrected message's cereal logMonoTime.
+            start_ns = time.monotonic_ns()
             plan.publish(sm,pm,carrot)
-            self.hooks._record(dict(app,timestamp_ns=self.hooks.clock_ns(),stage="lateralPlan"))
+            self.hooks._record(dict(app, plan_start_ns=start_ns, plan_end_ns=time.monotonic_ns(),
+                                    model_mono_ns=stamp, turn=model.direction,
+                                    timestamp_ns=self.hooks.clock_ns(), stage="lateralPlan"))
             return True
         except Exception:
             self.frame = None

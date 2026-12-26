@@ -254,6 +254,7 @@ class HudRenderer(Widget):
     self._engaged: bool = False
 
     self.noo_status: noo_badge.NooState | None = None
+    self.steering_at_top = False
     self._wheel_scale = 1.
     self._can_draw_top_icons = True
     self._show_wheel_critical = False
@@ -367,11 +368,16 @@ class HudRenderer(Widget):
   def _render(self, rect: rl.Rectangle) -> None:
     """Render HUD elements to the screen."""
     state = self._overlay_state
-    key = (state.key if state else None, self._traffic_light_info, self._can_draw_top_icons, self._show_wheel_critical, self.noo_status)
+    key = (state.key if state else None, self._traffic_light_info, self._can_draw_top_icons,
+           self._show_wheel_critical, self.noo_status, self.steering_at_top)
     self._overlay.draw(rect, self._paint, key, enabled=state is not None and state.enabled,
                        urgent=state is not None and state.urgent)
     self._draw_cruise_speed_animation(rect)
     from openpilot.common.indicator_display import draw as draw_indicator
+    if self.steering_at_top:
+      # Keep both indicator lines below the compact link tags and above the speed.
+      draw_indicator(rect.x + 86, rect.y + 82, rect.width - 232, self._font_display, 13)
+      return
     badge_width = min(500, rect.width * .62)
     draw_indicator(rect.x + (rect.width-badge_width)/2, rect.y+rect.height*.16,
                    badge_width, self._font_display, 26 if rect.width > 1200 else 19)
@@ -410,13 +416,14 @@ class HudRenderer(Widget):
     if getattr(ui_state, 'usbgpu_recovery_badge', None) and not ui_state.usbgpu_active:
       text, state = ui_state.usbgpu_recovery_badge
     font = gui_app.font(FontWeight.DISPLAY) if not text.isascii() else self._font_semi_bold
-    font_size = 22
+    # Use the space immediately left of the 128px S3 tag during a correction.
+    font_size = 15 if self.steering_at_top else 22
     text_size = measure_text_cached(font, text, font_size)
-    pad_x, pad_y = 10, 5
+    pad_x, pad_y = (6, 3) if self.steering_at_top else (10, 5)
     badge_w = text_size.x + pad_x * 2
     badge = rl.Rectangle(
-      rect.x + rect.width - badge_w - 24,
-      rect.y + 12,
+      rect.x + rect.width - badge_w - (160 if self.steering_at_top else 24),
+      rect.y + (52 if self.steering_at_top else 12),
       badge_w,
       text_size.y + pad_y * 2,
     )
@@ -568,7 +575,7 @@ class HudRenderer(Widget):
 
     self._draw_steering_wheel_icon(wheel_txt, pos_x, pos_y)
     # Reserve the right status column (128px link badge plus an 8px gap).
-    self._draw_wheel_side_info(wheel_txt, pos_x, pos_y, info_right=rect.x + rect.width - 24 - 128 - 8)
+    self._draw_wheel_side_info(wheel_txt, pos_x, pos_y, info_right=rect.x + rect.width - (250 if self.steering_at_top else 160))
 
 
   def _draw_steering_wheel_icon(self, wheel_txt, pos_x: int, pos_y: int) -> None:

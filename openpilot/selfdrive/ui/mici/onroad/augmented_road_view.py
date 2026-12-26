@@ -3,7 +3,7 @@ import numpy as np
 import pyray as rl
 from openpilot.cereal import messaging, car, log
 from msgq.visionipc import VisionStreamType
-from openpilot.selfdrive.ui import cutin_badge, noo_badge
+from openpilot.selfdrive.ui import cutin_badge, noo_badge, steering_badge
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.render_diagnostics import RenderDiagnostics
 from openpilot.selfdrive.ui.overlay_state import OverlayState
@@ -288,6 +288,10 @@ class AugmentedRoadView(CameraView):
 
     noo = noo_badge.status(ui_state, alert=alert_to_render is not None)
     self._hud_renderer.noo_status = noo
+    notice = cutin_badge.current(ui_state, alert=alert_to_render is not None)
+    turn = steering_badge.current(ui_state, alert=alert_to_render is not None) if notice is None else None
+    top_free = turn is not None and steering_badge.c4_top_free(ui_state)
+    self._hud_renderer.steering_at_top = top_free
     self._hud_renderer.set_can_draw_top_icons(alert_to_render is None)
     self._hud_renderer.set_wheel_critical_icon(alert_to_render is not None and not not_animating_out and
                                                alert_to_render.visual_alert == car.CarControl.HUDControl.VisualAlert.steerRequired)
@@ -295,7 +299,10 @@ class AugmentedRoadView(CameraView):
     _t = time.monotonic()
     self._hud_renderer.render(self._content_rect)
     self._vision_renderer.render(self._content_rect)
-    cutin_badge.draw(self._content_rect, cutin_badge.current(ui_state, alert=alert_to_render is not None), compact=True)
+    if notice is not None:
+      cutin_badge.draw(self._content_rect, notice, compact=True)
+    else:
+      steering_badge.draw(self._content_rect, turn, compact=True, top_free=top_free)
     hud_ms = (time.monotonic() - _t) * 1000.0
     if ui_state.started:
       _t = time.monotonic()

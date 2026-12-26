@@ -3,7 +3,7 @@ import numpy as np
 import pyray as rl
 from openpilot.cereal import log, messaging
 from msgq.visionipc import VisionStreamType
-from openpilot.selfdrive.ui import UI_BORDER_SIZE, cutin_badge, noo_badge
+from openpilot.selfdrive.ui import UI_BORDER_SIZE, cutin_badge, noo_badge, steering_badge
 from openpilot.selfdrive.ui.carrot_param_cache import BorderParamSnapshot, TimedSnapshotCache, read_border_params
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.onroad.alert_renderer import AlertRenderer
@@ -143,8 +143,13 @@ class AugmentedRoadView(CameraView):
     ds_ms = (time.monotonic() - _t) * 1000.0
 
     noo_badge.draw_c3x(self._content_rect, noo_badge.status(ui_state, alert=alert_visible))
-    cutin_badge.draw(self._content_rect, cutin_badge.current(ui_state, alert=alert_visible),
-                     inset=UI_CONFIG.border_size, min_top=UI_CONFIG.border_size + UI_CONFIG.button_size + 24)
+    notice = cutin_badge.current(ui_state, alert=alert_visible)
+    min_top = UI_CONFIG.border_size + UI_CONFIG.button_size + 24
+    if notice is not None:
+      cutin_badge.draw(self._content_rect, notice, inset=UI_CONFIG.border_size, min_top=min_top)
+    else:
+      steering_badge.draw(self._content_rect, steering_badge.current(ui_state, alert=alert_visible),
+                          inset=UI_CONFIG.border_size, min_top=min_top)
 
     # End clipping region
     rl.end_scissor_mode()
