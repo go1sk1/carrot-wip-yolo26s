@@ -4,6 +4,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const {chromium} = require('playwright');
 
 const source = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
@@ -435,6 +436,55 @@ test('two blocked replies cannot starve the camera or rewind a later exposure', 
   assert.ok(paints.length>=5,JSON.stringify(paints));
   assert.ok(paints.every((n,i)=>n && (!i || n>paints[i-1])),JSON.stringify(paints));
   assert.match(await page.locator('#yolopVideo').textContent(),/영상 만료 0회 · 지연 재요청 [1-9]/);
+});
+
+test('a 110 ms pair survives a single 50 ms hole but never survives its own deadline',async ()=>{
+  // Drive the real camera scheduler with a precise clock. Browser scheduling
+  // jitter is larger than the 10 ms margin under test.
+  let now=100, frame;
+  const timers=new Map();
+  const realm=vm.createContext({
+    window:{}, document:{hidden:false}, performance:{now:()=>now}, AbortController,
+    Image:class {naturalWidth=384; naturalHeight=240; async decode() {}},
+    setTimeout(fn,ms) {timers.set(fn,now+ms); return fn;},
+    clearTimeout(fn) {timers.delete(fn);}
+  });
+  vm.runInContext(cameraScript,realm);
+  const ctx=new Proxy({}, {get:()=>()=>{}});
+  const wide={dataset:{},previousElementSibling:{},getContext:()=>ctx};
+  const ui={wide,commaKey:{hidden:true},yolopKey:{hidden:true},wideCount:{},wideFps:{}};
+  const camera=realm.wideCamera(ui,(node,s)=>{if(node)node.textContent=s;},async()=>frame);
+  function advance(at) {
+    now=at;
+    for (const [fn,due] of [...timers]) {
+      if (fn!==camera.start && due<=now && timers.delete(fn)) fn();
+    }
+  }
+  async function receive(id,line) {
+    frame={frame_id:id,capture_ms:id*50,jpeg:'fixture',source:'camera',wait_ms:0,valid_ms:410,
+      paths:line?{comma:[[[130,140],[170,80]]]}:null,path_valid_ms:line?110:0};
+    await camera.start();
+    await new Promise(resolve=>setImmediate(resolve));
+  }
+  await receive(1,true);
+  advance(150);
+  await receive(2,false);
+  advance(200);
+  assert.equal(wide.dataset.frame,1);
+  assert.equal(ui.commaKey.hidden,false);
+  await receive(3,true);
+  assert.equal(wide.dataset.frame,3);
+  assert.equal(ui.wideCount.textContent,'2장');
+  advance(250);
+  await receive(4,false);
+  advance(309);
+  assert.equal(wide.dataset.frame,3);
+  advance(310);
+  assert.equal(wide.dataset.frame,4);
+  assert.equal(ui.commaKey.hidden,true);
+  advance(660);
+  assert.equal(wide.hidden,true);
+  camera.stop();
 });
 
 test('an isolated missing projection is skipped as a whole, a longer loss leaves live bare video',async t=>{

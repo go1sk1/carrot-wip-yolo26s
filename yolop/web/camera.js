@@ -216,7 +216,9 @@ function wideCamera(ui, text, request) {
         // missing pair immediately shows bare video. Never move an old line.
         if (!deferred && current?.frame.source === 'camera' && frame.source === 'camera' &&
             !ui.commaKey.hidden && !frame.paths?.comma?.length) {
-          const left = Math.min(current.pathDeadline, item.deadline) - performance.now() - 17;
+          // Only the incoming JPEG needs a refresh of paint headroom. The
+          // current line is already on screen and has its own expiry timer.
+          const left = Math.min(current.pathDeadline, item.deadline - 17) - performance.now();
           if (left > 0) {
             deferred = item;
             pairTimer = setTimeout(() => {
