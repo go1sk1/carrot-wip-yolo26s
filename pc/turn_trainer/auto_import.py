@@ -421,7 +421,10 @@ def train(root,exclude,check,progress):
         last.update(token=token,summary=summary,when=now())
     else:
         stage='예비 모델 · 검증 전' if not data['folds'] else f"{data['routes']}개 주행 분리 검증"
-        summary=f"{stage}   ·   회전 {data['turns']}건   ·   광각 {data['samples']:,}장"
+        summary=f"{stage}   ·   회전 {data['turns']}건   ·   {data['samples']:,}시점"
+        if data['folds']:
+            s=data['full']
+            summary+=f"\n3초 오차   MLP {s['ai'][-1]:.2f} m   ·   CNN+GRU {s['cnn_gru'][-1]:.2f} m"
         last=dict(token=token,summary=summary,when=now(),result=out.name)
     write_json(root/TRAIN,last)
     return summary

@@ -59,13 +59,19 @@ def features(rgb, h):
     dy = np.diff(p, axis=0, append=p[-1:])
     dx = np.diff(p, axis=1, append=p[:, -1:])
     image = np.concatenate([pool(p), pool(abs(dx+dy)), pool(abs(dx-dy))])
+    return np.r_[vehicle_features(h), image].astype(np.float32)
+
+
+def vehicle_features(h):
+    if h.shape!=(3,4) or not np.isfinite(h).all():
+        raise ValueError("차량 이력 확인 필요")
     v,w,a,b = h[-1]
-    vehicle = np.r_[h.ravel(), (h[-1]-h[0])[:3], v*w, v*a, abs(w), w*abs(w), v*v*w, v*v,
-                    np.sin(np.radians(a)), b*v, b*w]
-    return np.r_[vehicle, image].astype(np.float32)
+    return np.r_[h.ravel(), (h[-1]-h[0])[:3], v*w, v*a, abs(w), w*abs(w), v*v*w, v*v,
+                 np.sin(np.radians(a)), b*v, b*w].astype(np.float32)
 
 
 N_STATE = 24
+SIGNED = [1,2,3,5,6,7,9,10,11,13,14,15,16,18,19,21,22]
 
 
 def standardize(x, net):
@@ -82,7 +88,7 @@ def mirror(x):
     # Mirror the descriptor grid, exchanging diagonal gradients. Keep speed and
     # quantities even under a left-right reflection unchanged.
     reflected = x.copy()
-    reflected[:, [1,2,3,5,6,7,9,10,11,13,14,15,16,18,19,21,22]] *= -1
+    reflected[:, SIGNED] *= -1
     cells = x[:, N_STATE:].reshape(-1,3,8,16)
     reflected[:, N_STATE:] = cells[:, [0,2,1], :, ::-1].reshape(len(x), -1)
     return reflected

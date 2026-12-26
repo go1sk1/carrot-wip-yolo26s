@@ -26,17 +26,29 @@ footer{font-size:12px;overflow-wrap:anywhere;color:#5a727c;margin-bottom:40px}.g
 @media(max-width:780px){.view{grid-template-columns:1fr}.metrics{grid-template-columns:1fr 1fr}main,.bar{padding-inline:12px}section,details{padding:14px}.bar span{font-size:12px}h1{font-size:25px}}
 .query{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:12px 0}.query input{max-width:88px;min-width:55px;background:#fff;border:1px solid #c4d3d7;border-radius:7px;padding:9px;font:inherit;cursor:text}
 .query label{color:#45606b}.query select{padding:9px}
+.metric.blue{color:#2357ba;background:#e7f0ff}
+.legend label{display:inline-flex;align-items:center;gap:5px;cursor:pointer}
+.legend input{flex:none;min-width:0;width:16px;height:16px;margin:0}
+.legend label b{font-weight:600}
+#takeaway{font-size:17px;font-weight:bold;color:#143f46;margin:15px 0}
+#scope{min-width:118px}
+#hash{white-space:pre-line}
 #pattern{color:#086c62;font-weight:bold;background:#ebfaf7;padding:12px;border-radius:8px}
 </style>
 <header><div class="bar"><strong>K5 &nbsp; / &nbsp; TURN LAB</strong><span id="date"></span></div></header>
 <main>
-<h1>처음 보는 주행의 회전 경로 예측</h1>
+<h1>회전 경로 비교 · MLP와 CNN+GRU</h1>
 <p id="sub"></p>
 <section>
-<div class="row"><h2>복원 경로와의 평균 거리</h2><span class="muted small">단위 m &nbsp; · &nbsp; 작을수록 가까움</span></div>
+<div class="row"><h2>주행별 검증 오차</h2><select id="scope" aria-label="비교할 회전 방향"><option>전체</option><option>좌회전</option><option>우회전</option><option>콤마 동시 기록</option></select></div>
 <div class="metrics" id="metrics"></div><p id="takeaway"></p>
 <div class="scroll"><table><thead><tr><th>예측 방법</th><th>1초 뒤</th><th>2초 뒤</th><th>3초 뒤</th></tr></thead><tbody id="score"></tbody></table></div>
 <p class="small grid-note" id="matched"></p><p id="notice"></p>
+</section>
+<section>
+<h2>이 PC에서의 예측 시간</h2>
+<div class="scroll"><table><thead><tr><th>모델</th><th>중앙값</th><th>95백분위</th><th>저장 용량</th></tr></thead><tbody id="runtime"></tbody></table></div>
+<p class="small">입력을 준비한 뒤 CPU에서 한 건씩 100번 측정했습니다. 영상 디코딩과 특징 추출 시간은 제외했습니다. 젯슨에서 실행했을 때의 지연은 별도로 측정해야 합니다.</p>
 </section>
 <section>
 <h2>비슷한 회전 찾기</h2>
@@ -54,8 +66,13 @@ footer{font-size:12px;overflow-wrap:anywhere;color:#5a727c;margin-bottom:40px}.g
 <div class="row"><h2>장면별 비교</h2><select id="turn" aria-label="회전 선택"></select></div>
 <div class="view"><div><img alt="녹화 광각 영상" id="wide"><div class="small" id="frame"></div></div>
 <div><canvas width="880" height="660" id="plot" aria-label="차량 기준 위에서 본 예측 경로"></canvas>
-<div class="legend"><span><i style="background:#192f39"></i>로그 복원</span><span><i style="background:#009a88"></i>광각 AI</span><span><i style="background:#d9761d"></i>콤마</span><span><i style="background:#8271bc"></i>차량 신호만</span></div></div></div>
+<div class="legend"><span><i style="background:#192f39"></i>로그 복원</span>
+<label><input type="checkbox" checked id="showMlp"><b style="color:#00776b">MLP</b></label>
+<label><input type="checkbox" checked id="showSeq"><b style="color:#245bbb">CNN+GRU</b></label>
+<label><input type="checkbox" checked id="showComma"><b style="color:#ac520b">콤마</b></label>
+<label><input type="checkbox" id="showMotion"><b style="color:#8271bc">차량 신호만</b></label></div></div></div>
 <div id="desc"></div>
+<p id="turnScore" class="small"></p>
 <nav><button id="play">재생</button><input type="range" id="pos" min="0" value="0" aria-label="프레임 이동"><span id="num"></span></nav>
 <p class="small">그림은 차를 위에서 본 모습입니다. 출발점에서 위쪽이 전방이고 오른쪽이 차량 오른쪽입니다. 점은 0.5초 간격으로 표시됩니다. 촬영 시각이 맞는 콤마 예측이 없으면 해당 선은 생략합니다.</p>
 </section>
@@ -63,7 +80,7 @@ footer{font-size:12px;overflow-wrap:anywhere;color:#5a727c;margin-bottom:40px}.g
 <details><summary>수치 해석과 한계</summary>
 <p>각 프레임 이후의 차속과 차체 회전 속도로 복원한 궤적을 기준으로 삼았습니다. 외부 측량 결과나 차선의 정중앙을 뜻하지 않습니다. 운전자가 이미 핸들을 돌린 뒤에는 현재 조향각과 차량 움직임만으로도 예측이 쉬워질 수 있습니다.</p>
 <p>검증할 주행 전체를 학습에서 제외하고 예측한 다음, 마지막에 전체 표본으로 새 모델을 학습했습니다. 같은 도로나 교차로가 다른 날의 주행에도 있을 수 있습니다. 점수는 교차 검증 모델의 결과입니다. 실제 조향 성능이나 주행 안전성을 보증하지 않습니다.</p>
-<p>회전 장면은 이후의 차량 움직임으로 골랐습니다. 모델은 현재 광각 영상과 현재까지의 차량 신호만 받습니다. 회전 여부를 미리 판단하거나 진출 차로를 선택하는 기능은 없습니다. 신호등·보행자·장애물 판단도 하지 않습니다.</p>
+<p>회전 장면은 이후의 차량 움직임으로 골랐습니다. MLP는 현재 광각 영상의 특징을, CNN+GRU는 현재까지 연속된 광각 영상 네 장의 특징을 사용합니다. 두 모델 모두 해당 시각까지의 차량 신호를 받습니다. 회전 여부를 미리 판단하거나 진출 차로를 선택하는 기능은 없습니다. 신호등·보행자·장애물 판단도 하지 않습니다.</p>
 </details>
 <footer id="hash"></footer>
 </main>
@@ -73,17 +90,29 @@ const data=/*DATA*/,s=data.summary,c=s.comparison, $=id=>document.getElementById
 const add=(id,text)=>$(id).textContent=text, fmt=x=>x==null?'—':x.toFixed(2), dist=(v,i)=>v?fmt(v[i])+' m':'비교 불가';
 add('date',s.when+'   ·   PC 녹화 검증용   ·   v'+s.version);
 add('sub',s.segments+'개 녹화 구간에서 '+s.turns+'건 학습  ·  좌회전 '+s.left+'건, 우회전 '+(s.turns-s.left)+'건  ·  '+s.routes+'개 주행 / '+s.folds+'개 검증 그룹');
-for(const [label,value] of [['광각 AI · 3초 뒤',dist(c.ai,5)],['콤마 · 3초 뒤',dist(c.comma,5)],['차량 신호만 · 3초 뒤',dist(c.motion,5)],['전체 학습 표본',s.samples.toLocaleString()+'장']]){
- const a=document.createElement('div');a.className='metric'+(!$('metrics').childElementCount?' primary':'');
- const t=document.createElement('span'),b=document.createElement('b'); t.textContent=label;b.textContent=value;a.append(t,b);$('metrics').append(a);
-}
 function tr(id,arr,css=''){let row=document.createElement('tr');row.className=css;for(const a of arr){let td=document.createElement('td');td.textContent=a;row.append(td)}$(id).append(row)}
-for(const [label,z] of [['광각 AI',c.ai],['기록 당시 콤마',c.comma],['차량 신호만 학습',c.motion],['현재 속도·회전 속도 유지',c.basic]])tr('score',[label,...[1,3,5].map(i=>fmt(z?.[i]))],z===c.ai?'hit':'');
-if(c.ai){
- const diff=(z)=>Math.abs(z)<.005?'거의 같습니다':fmt(Math.abs(z))+' m '+(z<0?'작습니다':'큽니다');
- add('takeaway','광각 AI의 3초 뒤 오차는 콤마보다 '+diff(c.ai[5]-c.comma[5])+'. 차량 신호만 쓴 모델보다 '+diff(c.ai[5]-c.motion[5])+'.');
-}else add('takeaway','같은 시각의 콤마 경로가 없어 직접 비교할 수 없습니다.');
-add('matched','같은 시각의 콤마 기록이 있는 '+c.turns+'건, '+c.samples+'장을 비교했습니다. 회전별 평균에 같은 비중을 줬습니다. 전체 표본에서 광각 AI의 3초 뒤 오차는 '+dist(s.all_ai,5)+'입니다.');
+function compare(){
+ const scope=$('scope').value;
+ const q=scope==='콤마 동시 기록'?c:s.by_side[scope]||s.full;
+ $('metrics').replaceChildren();$('score').replaceChildren();
+ for(const [label,value,css] of [['MLP · 3초',dist(q.ai,5),' primary'],['CNN+GRU · 3초',dist(q.cnn_gru,5),' blue'],['검증한 회전',q.turns+'건',''],['공통 비교 시점',q.samples.toLocaleString()+'개','']]){
+  const a=document.createElement('div');a.className='metric'+css;
+  const t=document.createElement('span'),b=document.createElement('b'); t.textContent=label;b.textContent=value;a.append(t,b);$('metrics').append(a);
+ }
+ for(const [label,z] of [['MLP',q.ai],['CNN+GRU',q.cnn_gru],['차량 신호만 학습',q.motion],['현재 속도·회전 속도 유지',q.basic],['기록 당시 콤마',q.comma]]){
+  if(z)tr('score',[label,...[1,3,5].map(i=>fmt(z[i])+' m')],label==='MLP'||label==='CNN+GRU'?'hit':'');
+ }
+ if(q.ai&&q.cnn_gru){
+  const d=q.cnn_gru[5]-q.ai[5];
+  add('takeaway',Math.abs(d)<.005?'두 모델의 3초 오차 차이는 0.005 m 미만입니다.':(d>0?'MLP':'CNN+GRU')+'의 3초 오차가 '+fmt(Math.abs(d))+' m 더 작았습니다.');
+ } else add('takeaway','이 범위에서 비교할 기록이 없습니다.');
+ add('matched','작을수록 복원한 경로에 가깝습니다. 회전마다 같은 비중을 줬습니다. 콤마 예측과 함께 비교하려면 위에서 ‘콤마 동시 기록’을 선택하세요.');
+}
+$('scope').onchange=compare;
+compare();
+for(const [key,m] of Object.entries(s.models)){
+ tr('runtime',[key,m.pc_median_ms.toFixed(3)+' ms',m.pc_p95_ms.toFixed(3)+' ms',(m.bytes/1024).toFixed(1)+' KiB']);
+}
 add('notice',(s.assist?'조향 보조가 포함된 회전이 '+s.assist+'건입니다. 운전자 단독 주행과 구분해 해석하세요. ':'조향 보조가 꺼진 기록만 포함됐습니다. ')+'녹화 검증용이며 차량 조향에는 사용하지 마세요.');
 add('selection','선별 기록과 제외 사유 · 후보 '+s.records.length+'건');
 for(const r of s.records){
@@ -91,25 +120,30 @@ for(const r of s.records){
  if(r.frames){let opt=new Option('#'+r.id+'  '+r.direction+'   ·   '+r.speed+' km/h   ·   '+r.mode,r.key);$('turn').add(opt)}
 }
 for(const t of s.notes){let p=document.createElement('p');p.textContent=t;$('notes').append(p)}
-add('hash','모델 파일   turn_model.npz   /   SHA-256   '+s.sha256);
+add('hash',Object.values(s.models).map(m=>m.file+'   /   SHA-256   '+m.sha256).join('\n'));
 let group=[], timer=0,extent;
 function stop(){clearInterval(timer);timer=0;add('play','재생')}
 function set(){stop();group=data.frames.filter(a=>a.key===$('turn').value);
  $('pos').max=group.length-1;$('pos').value=Math.floor(group.length*.32);
- extent=Math.max(12,...group.flatMap(f=>[f.y,f.pred,f.comma,f.motion].filter(Boolean).flat().map(([x,y])=>Math.max(x,1.55*Math.abs(y),-x*5))));
+ const row=s.by_turn[$('turn').value];
+ add('turnScore',row?'이 회전 평균  ·  3초 뒤   MLP '+dist(row.ai,5)+'   /   CNN+GRU '+dist(row.cnn_gru,5):'');
+ extent=Math.max(12,...group.flatMap(f=>[f.y,f.pred,f.seq,f.comma,f.motion].filter(Boolean).flat().map(([x,y])=>Math.max(x,1.55*Math.abs(y),-x*5))));
  draw()}
 function draw(){
  const i=+$('pos').value,f=group[i];$('wide').src='data:image/jpeg;base64,'+f.img;
  add('frame','광각 #'+f.frame+'   ·   진입 기준 '+(f.sec>=0?'+':'')+f.sec.toFixed(1)+'초   ·   '+f.kph.toFixed(1)+' km/h');
  add('num',(i+1)+' / '+group.length);
  const err=x=>x?Math.hypot(x[5][0]-f.y[5][0],x[5][1]-f.y[5][1]).toFixed(2)+' m':'자료 없음';
- add('desc',s.folds?'이 장면의 3초 뒤 오차  ·  광각 AI '+err(f.pred)+'   /   콤마 '+err(f.comma):'학습 장면 재현 · 다른 주행에서의 검증 대기');
+ add('desc',s.folds?'이 시점의 3초 오차  ·  MLP '+err(f.pred)+'   /   CNN+GRU '+err(f.seq)+'   /   콤마 '+err(f.comma):'학습 장면 재현 · 다른 주행에서의 검증 대기');
  const g=$('plot').getContext('2d'),sc=484/extent,x=y=>440+sc*y,y=x=>536-sc*x;
  g.clearRect(0,0,880,660);g.font='22px Segoe UI';g.lineWidth=1.5;
  for(let n=-50;n<60;n+=5){g.beginPath();g.strokeStyle='#d6e1e4';g.moveTo(x(n),0);g.lineTo(x(n),660);g.moveTo(0,y(n));g.lineTo(880,y(n));g.stroke();
  if(n>=0){g.fillStyle='#68828b';g.fillText(n+' m',13,y(n)-7)}}
  g.lineCap='round';g.lineJoin='round';
- for(let [a,color,dash] of [[f.motion,'#8271bc',[6,9]],[f.comma,'#d9761d',[18,10]],[f.y,'#192f39',[]],[f.pred,'#009a88',[]]]){
+ for(let [a,color,dash] of [
+  [$('showMotion').checked&&f.motion,'#8271bc',[6,9]],
+  [$('showComma').checked&&f.comma,'#d9761d',[18,10]],[f.y,'#192f39',[]],
+  [$('showMlp').checked&&f.pred,'#009a88',[]],[$('showSeq').checked&&f.seq,'#245bbb',[10,7]]]){
  if(!a)continue;g.strokeStyle=g.fillStyle=color;g.setLineDash(dash);g.lineWidth=6;g.beginPath();g.moveTo(x(0),y(0));
  for(const [u,v] of a)g.lineTo(x(v),y(u));g.stroke();g.setLineDash([]);
  for(const [u,v] of a){g.beginPath();g.arc(x(v),y(u),7,0,Math.PI*2);g.fill()}}
@@ -134,7 +168,10 @@ function cases(){
  add('pattern',msg);
 }
 for(const id of ['side','velocity','degrees','radius'])$(id).oninput=cases;
+for(const id of ['showMlp','showSeq','showMotion','showComma'])$(id).onchange=draw;
 if(!s.folds){
+ $('scope').hidden=true;$('metrics').hidden=true;$('metrics').style.display='none';
+ $('score').closest('.scroll').hidden=true;
  document.querySelector('h1').textContent='첫 주행으로 학습한 예비 모델';
  document.querySelector('.metrics').parentElement.querySelector('h2').textContent='주행 분리 검증 대기';
  add('takeaway','현재 자료는 주행 1개입니다. 다음 주행 자료가 모이면 자동으로 나눠 검증합니다.');

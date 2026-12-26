@@ -34,7 +34,9 @@ def latest(output):
             continue
         try:
             data=json.loads(f.read_text(encoding='utf-8'))
-            if data.get('version') in ('1.0.0',VERSION):
+            if data.get('version')==VERSION and not (f.parent/'cnn_gru.npz').is_file():
+                continue
+            if data.get('version') in ('1.0.0','1.1.0',VERSION):
                 return f.parent,data
         except (ValueError,OSError):
             pass
@@ -106,7 +108,7 @@ class Window:
         self.auto_button.pack(side='right',padx=20)
         self.body=tk.Frame(root,bg=BG,padx=24,pady=14)
         self.body.pack(fill='both',expand=True)
-        label(self.body,'회전 경로 학습',18,INK,True).pack(fill='x')
+        label(self.body,'회전 경로 학습   ·   MLP와 CNN+GRU',18,INK,True).pack(fill='x')
         label(self.body,'연결 후 자동 학습은 위의 ‘콤마 자동 수집’에서 확인하세요. 아래는 PC에 보관한 녹화용입니다.',10,MUTED).pack(fill='x',pady=(1,10))
         first=self.card()
         row=tk.Frame(first,bg=WHITE)
@@ -143,7 +145,7 @@ class Window:
         self.state.pack(side='left',fill='x',expand=True)
         self.progress=ttk.Progressbar(sec,maximum=100,style='Turn.Horizontal.TProgressbar')
         self.progress.pack(fill='x',pady=(10,4))
-        self.elapsed=label(sec,'녹화 검색  →  회전 선별  →  학습 · 검증  →  보고서',9,MUTED)
+        self.elapsed=label(sec,'녹화 검색  →  회전 선별  →  두 모델 학습  →  같은 주행에서 성능 비교',9,MUTED)
         self.elapsed.pack(fill='x')
         third=self.card()
         row=tk.Frame(third,bg=WHITE)
@@ -154,12 +156,12 @@ class Window:
         self.metric=[]
         cards=tk.Frame(third,bg=WHITE)
         cards.pack(fill='x',pady=8)
-        for i,text in enumerate(['학습한 회전','광각 사진','AI  ·  3초 오차','콤마  ·  3초 오차']):
+        for i,text in enumerate(['학습한 회전','공통 비교 시점','MLP  ·  3초 오차','CNN+GRU  ·  3초 오차']):
             cards.columnconfigure(i,weight=1,uniform='value')
-            b=tk.Frame(cards,bg='#dff4ef' if i==2 else '#eff4f6',padx=11,pady=6)
+            b=tk.Frame(cards,bg=('#eff4f6','#eff4f6','#dff4ef','#e2edff')[i],padx=10,pady=6)
             b.grid(row=0,column=i,sticky='ew',padx=(0,6 if i!=3 else 0))
             label(b,text,9,MUTED).pack(fill='x')
-            n=label(b,'—',14,ACCENT if i==2 else INK,True)
+            n=label(b,'—',14,(INK,INK,ACCENT,'#245bbb')[i],True)
             n.pack(fill='x')
             self.metric.append(n)
         self.summary=label(third,size=10,fg=MUTED,wraplength=680,justify='left')
@@ -229,7 +231,7 @@ class Window:
             b.pack(fill='x')
             return a,b
         msg,history=panel('연결 상태   /   약 2분마다 확인')
-        result,folder=panel('자동 학습   /   조향 보조 꺼짐 기록만')
+        result,folder=panel('MLP와 CNN+GRU 자동 학습   /   조향 보조 꺼짐 기록만')
         row=tk.Frame(pop,bg=BG)
         row.pack(fill='x',pady=(6,0))
         check=button(row,'지금 확인',request,True)
@@ -278,12 +280,15 @@ class Window:
             return
         s=self.info
         self.when['text']=s['when']
-        comp=s['comparison']
-        error=lambda x:f"{x[-1]:.2f} m" if x else '비교 불가'
-        for b,val in zip(self.metric,[f"{s['turns']}건",f"{s['samples']:,}장",error(comp['ai']),error(comp['comma'])]):
+        comp=s.get('full',s['comparison'])
+        error=lambda x:f"{x[-1]:.2f} m" if x else '—'
+        for b,val in zip(self.metric,[f"{s['turns']}건",f"{s['samples']:,}개",error(comp['ai']),error(comp.get('cnn_gru'))]):
             b['text']=val
+        note='이전 버전 · 다시 학습하면 두 모델을 비교합니다.'
+        if 'full' in s:
+            note=f"{s['routes']}개 주행 분리 검증 · 작을수록 좋습니다." if s['folds'] else '예비 결과 · 다음 주행에서 검증합니다.'
         self.summary['text']=(f"좌회전 {s['left']}건   ·   우회전 {s['turns']-s['left']}건   ·   조향 보조 포함 {s['assist']}건"
-                              f"   ·   검증 {s['routes']}개 주행   ·   오차가 작을수록 좋습니다.")
+                              f"   ·   {note}")
 
     def report(self):
         if self.folder:

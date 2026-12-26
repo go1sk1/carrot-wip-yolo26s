@@ -129,6 +129,9 @@ class AutoTests(unittest.TestCase):
             self.assertEqual(len(ch.sent),3)
             first,s=turnlab.latest(self.root/'학습결과')
             self.assertTrue(s['automatic'] and s['manual'])
+            self.assertIsNone(s['full']['cnn_gru'])
+            self.assertTrue((first/'cnn_gru.npz').is_file())
+            self.assertTrue((first/'성능비교.csv').is_file())
             self.assertEqual((s['turns'],s['folds'],s['assist'],s['all_ai']),(1,0,0,None))
             self.assertEqual(s['records'][0]['speed'],round(6.9*3.6,1))
             self.assertEqual(s['records'][0]['direction'],'우회전')
@@ -144,6 +147,10 @@ class AutoTests(unittest.TestCase):
         self.assertNotEqual(first,second)
         self.assertEqual((s['turns'],s['folds'],s['assist'],s['reused']),(2,2,0,1))
         self.assertEqual(len(s['all_ai']),6)
+        self.assertEqual(len(s['full']['cnn_gru']),6)
+        self.assertEqual(s['full']['samples'],s['samples'])
+        self.assertEqual(auto.file_hash(second/'cnn_gru.npz'),s['models']['CNN+GRU']['sha256'])
+        self.assertTrue(all(m['pc_p95_ms']>=m['pc_median_ms']>0 for m in s['models'].values()))
         self.assertEqual(auto.file_hash(second/'turn_model.npz'),s['sha256'])
 
     def test_on_missing_and_conflicting_logs(self):

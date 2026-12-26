@@ -9,14 +9,16 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from time import perf_counter
 import zipfile
 
 import numpy as np
 from PIL import Image
 import archive
+import cnn_gru as seq
 import trajectory as ai
 
-VERSION = '1.1.0'
+VERSION = '1.2.0'
 ASSIST, OFF, MISSING = '보조 포함', '조향 보조 꺼짐', '신호 불충분'
 
 
@@ -114,7 +116,7 @@ def extract(turn, parts, check, manual):
             result.append(dict(route=turn.route, key=turn.key, number=seg.number,
                                frame=fid, sec=round(t-turn.a,3), kph=round(float(h[-1,0]*3.6),2),
                                x=ai.features(rgb,h), origin=ai.baseline(h), y=dest, comma=comma,
-                               img=thumbnail(rgb)))
+                               gray=seq.image(rgb),img=thumbnail(rgb)))
     if len(result) < 8 or result[-1]['sec'] < (turn.b-turn.a)*.5:
         return kind, [], '연속된 유효 표본 부족'
     return kind, result, ''
@@ -131,54 +133,63 @@ def equal_turn_error(y, pred, ids, mask):
 
 
 def fit(samples, check, log, provisional=False):
-    data = {k:np.stack([a[k] for a in samples]) for k in ('x','origin','y','comma')}
-    ids = np.array([a['key'] for a in samples])
-    routes = np.array([a['route'] for a in samples])
-    x, origin, y, comma = (data[k] for k in ('x','origin','y','comma'))
-    folds = groups(routes)
+    x,origin,y,comma,images,states=(np.stack([a[k] for a in samples])
+                                   for k in ('x','origin','y','comma','images','states'))
+    ids=np.array([a['key'] for a in samples])
+    routes=np.array([a['route'] for a in samples])
+    sides=np.array([a['side'] for a in samples])
+    folds=groups(routes)
     if not folds and not provisional:
         raise ValueError("서로 다른 주행이 2개 이상 필요합니다. 다른 시동에서 녹화한 자료를 추가해 주세요.")
-    if not folds:
-        log(88,"첫 주행 · 검증 전 예비 모델 학습 중")
-        final=ai.train(x,origin,y,ids,check)
-        fitted=ai.run_net(final,x,origin)
-        reduced=ai.train(x,origin,y,ids,check,True)
-        motion=ai.run_net(reduced,x,origin)
-        for i,s in enumerate(samples):
-            s.update(pred=fitted[i],fold=0,motion=motion[i])
-        return final,dict(comparison=dict(samples=0,turns=0,ai=None,comma=None,motion=None,basic=None),
-                          routes=1,folds=0,all_ai=None,by_turn={})
-    val = np.full_like(y,np.nan)
-    motion = np.full_like(y,np.nan)
-    split = np.full(len(samples),-1)
-    for j,test in enumerate(folds,1):
-        check()
-        log(73+int(18*(j-1)/len(folds)),f"주행을 분리해 검증 중   {j} / {len(folds)}")
-        split[test] = j
-        for track, simple in ((val,False),(motion,True)):
-            model = ai.train(x[~test],origin[~test],y[~test],ids[~test],check,simple)
-            track[test] = ai.run_net(model,x[test],origin[test])
-    if not np.isfinite(val).all() or not np.isfinite(motion).all():
-        raise ValueError("검증 예측 누락")
-    matched = np.isfinite(comma).all(axis=(1,2))
+    all_rows=np.ones(len(ids),bool)
+    val,deep,motion=[np.full_like(y,np.nan) for _ in range(3)]
+    split=np.zeros(len(ids),int)
+    matched=np.isfinite(comma).all(axis=(1,2))
+
     def score(mask):
-        return dict(samples=int(mask.sum()), turns=len(set(ids[mask])),
+        if not folds:
+            return dict(samples=0,turns=0,ai=None,cnn_gru=None,motion=None,comma=None,basic=None)
+        return dict(samples=int(mask.sum()),turns=len(set(ids[mask])),
                     **{k:equal_turn_error(y,v,ids,mask)
-                       for k,v in [('ai',val),('motion',motion),('comma',comma),('basic',origin)]})
-    log(92,"전체 자료로 최종 신경망 학습 중")
-    final = ai.train(x,origin,y,ids,check)
-    scores = dict(comparison=score(matched), routes=len(set(routes)), folds=len(folds),
-                  all_ai=equal_turn_error(y,val,ids,np.ones(len(y),bool)),
-                  by_turn={key:score((ids==key)&matched) for key in set(ids)})
+                       for k,v in [('ai',val),('cnn_gru',deep),('motion',motion),('basic',origin)]},
+                    comma=equal_turn_error(y,comma,ids,mask) if matched[mask].all() else None)
+
+    def models(train,holdout,percent,title):
+        check()
+        log(percent,title+'   ·   MLP 학습')
+        base=ai.train(x[train],origin[train],y[train],ids[train],check)
+        if holdout is not None:
+            reduced=ai.train(x[train],origin[train],y[train],ids[train],check,True)
+            val[holdout]=ai.run_net(base,x[holdout],origin[holdout])
+            motion[holdout]=ai.run_net(reduced,x[holdout],origin[holdout])
+        log(percent+1,title+'   ·   CNN+GRU 학습')
+        recurrent=seq.train(images[train],states[train],origin[train],y[train],ids[train],check)
+        if holdout is not None:
+            deep[holdout]=seq.run_net(recurrent,images[holdout],states[holdout],origin[holdout])
+        return base,recurrent
+
+    for j,test in enumerate(folds,1):
+        if set(routes[test]) & set(routes[~test]):
+            raise ValueError('학습과 검증 주행이 겹칩니다.')
+        models(~test,test,73+int(17*(j-1)/len(folds)),f'주행 분리 검증   {j} / {len(folds)}')
+        split[test]=j
+    # For the single-route preview only, display fitted curves and suppress every score.
+    final=models(all_rows,None if folds else all_rows,91,'전체 자료' if folds else '첫 주행 · 예비 모델')
+    if not all(np.isfinite(pred).all() for pred in (val,deep,motion)) or (folds and not split.all()):
+        raise ValueError("비교 예측 누락")
     for i,s in enumerate(samples):
-        s.update(pred=val[i],fold=int(split[i]), motion=motion[i])
-    return final, scores
+        s.update(pred=val[i],seq=deep[i],motion=motion[i],fold=int(split[i]))
+    overall=score(all_rows)
+    return final,dict(comparison=score(matched),routes=len(set(routes)),folds=len(folds),
+                      full=overall,all_ai=overall['ai'],window=seq.STEPS,
+                      by_side={side:score(sides==side) for side in ('좌회전','우회전')},
+                      by_turn={key:score(ids==key) for key in sorted(set(ids))} if folds else {})
 
 
 def public_sample(s):
     return {**{k:s[k] for k in ('key','number','frame','sec','kph','fold','img')},
             **{k:(s[k].round(4).tolist() if np.isfinite(s[k]).all() else None)
-               for k in ('y','pred','comma','motion')}}
+               for k in ('y','pred','seq','comma','motion')}}
 
 
 def example(turn, samples):
@@ -200,15 +211,39 @@ def example(turn, samples):
                 wheel=angles.round(1).tolist())
 
 
-def export(out, info, samples, net):
-    ai.save(out/'turn_model.npz',net)
-    again = ai.load(out/'turn_model.npz')
-    test_x=np.stack([s['x'] for s in samples])
-    test_o=np.stack([s['origin'] for s in samples])
-    result = ai.run_net(again,test_x,test_o)
-    if not np.isfinite(result).all() or not np.allclose(ai.run_net(net,test_x,test_o),result):
-        raise ValueError("저장한 모델을 다시 읽을 수 없습니다.")
-    info['sha256'] = hashlib.sha256((out/'turn_model.npz').read_bytes()).hexdigest()
+def verify_models(out,samples,nets):
+    paths=[out/'turn_model.npz',out/'cnn_gru.npz']
+    ai.save(paths[0],nets[0])
+    seq.save(paths[1],nets[1])
+    m,g=ai.load(paths[0]),seq.load(paths[1])
+    x,origin,images,states=(np.stack([s[k] for s in samples]) for k in ('x','origin','images','states'))
+    calls=[lambda model,b:ai.run_net(model,x[b],origin[b]),
+           lambda model,b:seq.run_net(model,images[b],states[b],origin[b])]
+    perf={}
+    for label,net,again,call,path in zip(('MLP','CNN+GRU'),nets,(m,g),calls,paths):
+        output=call(again,slice(None))
+        if not np.isfinite(output).all() or not np.allclose(output,call(net,slice(None))):
+            raise ValueError(label+' 저장 모델 재검사 실패')
+        perf[label]=dict(file=path.name,bytes=path.stat().st_size,
+                         sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    # Interleave calls, warm up, then time CPU prediction on a prepared input (no video I/O).
+    timings={name:[] for name in perf}
+    for i in range(110):
+        j=i%len(samples)
+        for name,net,call in zip(perf,(m,g),calls):
+            start=perf_counter()
+            call(net,slice(j,j+1))
+            if i>=10:
+                timings[name].append((perf_counter()-start)*1.e3)
+    for name,t in timings.items():
+        perf[name].update(pc_median_ms=round(float(np.median(t)),4),
+                          pc_p95_ms=round(float(np.percentile(t,95)),4))
+    return perf
+
+
+def export(out,info,samples,nets):
+    info['models']=verify_models(out,samples,nets)
+    info['sha256']=info['models']['MLP']['sha256']
     info['times'] = ai.TIMES.tolist()
     info['purpose'] = "K5 DL3 24 · 녹화 재생 전용 · 차량 제어용 아님"
     text = json.dumps(info,ensure_ascii=False,indent=2,allow_nan=False)
@@ -221,14 +256,27 @@ def export(out, info, samples, net):
             if e:=r.get('example'):
                 writer.writerow([r['id'],r['direction'],r['speed'],abs(r['angle']),e['duration'],
                                  e['radius'],r['mode'],e['peak'],*e['wheel']])
+    with (out/'성능비교.csv').open('w',encoding='utf-8-sig',newline='') as f:
+        w=csv.writer(f)
+        w.writerow(['범위','모델','회전 수','표본 수','1초 오차 m','2초 오차 m','3초 오차 m',
+                    'PC 중앙값 ms','PC 95백분위 ms','파일 크기 B','검증 상태'])
+        for group,row in [('전체',info['full']),*info['by_side'].items(),('콤마 동시 기록',info['comparison'])]:
+            for name,key in [('MLP','ai'),('CNN+GRU','cnn_gru'),('차량 신호','motion'),('콤마','comma')]:
+                m=info['models'].get(name,{})
+                if key=='comma' and group!='콤마 동시 기록':
+                    continue
+                w.writerow([group,name,row['turns'],row['samples']]+
+                           [row[key][i] if row[key] else '' for i in (1,3,5)]+
+                           [m.get(k,'') for k in ('pc_median_ms','pc_p95_ms','bytes')]+
+                           ['주행 분리 검증' if row[key] else '검증 자료 없음'])
     with (out/'검증.csv').open('w',encoding='utf-8-sig',newline='') as f:
         writer = csv.writer(f)
         writer.writerow(['회전','구간 번호','광각 프레임','진입 기준 초','검증 그룹','속도 km/h','예측 시간 초']
-                        +[name+axis for name in ['복원','AI','차량만','콤마'] for axis in (' 전방 m',' 오른쪽 m')])
+                        +[name+axis for name in ['복원','MLP','CNN+GRU','차량만','콤마'] for axis in (' 전방 m',' 오른쪽 m')])
         for s in samples:
             for i,at in enumerate(ai.TIMES):
                 writer.writerow([s['key'],s['number'],s['frame'],s['sec'],s['fold'],s['kph'],at]+
-                                [round(float(z),5) if np.isfinite(z) else '' for k in ('y','pred','motion','comma')
+                                [round(float(z),5) if np.isfinite(z) else '' for k in ('y','pred','seq','motion','comma')
                                  for z in s[k][i]])
     template=Path(__file__).with_name('report.html').read_text(encoding='utf-8')
     view=json.dumps(dict(summary=info, frames=[public_sample(a) for a in samples]),
@@ -247,11 +295,11 @@ def identity(turn):
 
 def save_examples(file, signature, mode, samples):
     # Keep a portable local training set with the data needed to replay individual examples.
-    meta=json.dumps([signature,mode,[{k:v for k,v in s.items() if k not in ('x','y','origin','comma')}
+    meta=json.dumps([signature,mode,[{k:v for k,v in s.items() if k not in ('x','y','origin','comma','gray')}
                                      for s in samples]],separators=(',',':')).encode()
     with file.open('wb') as stream:
         np.savez_compressed(stream,meta=np.frombuffer(meta,np.uint8),
-                            **{k:np.stack([s[k] for s in samples]) for k in ('x','y','origin','comma')})
+                            **{k:np.stack([s[k] for s in samples]) for k in ('x','y','origin','comma','gray')})
 
 
 def load_examples(file, signature):
@@ -261,7 +309,8 @@ def load_examples(file, signature):
             if signature!=expected or mode not in (OFF,ASSIST) or not samples:
                 return None
             for k,shape in [('x',(len(samples),408)),('origin',(len(samples),6,2)),
-                            ('y',(len(samples),6,2)),('comma',(len(samples),6,2))]:
+                            ('y',(len(samples),6,2)),('comma',(len(samples),6,2)),
+                            ('gray',(len(samples),seq.HEIGHT,seq.WIDTH))]:
                 arr=f[k]
                 if arr.shape!=shape or (k!='comma' and not np.isfinite(arr).all()):
                     return None
@@ -324,10 +373,16 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
                 raise
             except Exception as exc:
                 reason=f"구간 읽기 실패 · {str(exc)[:130]}"
+        paired=list(seq.windows(group))
+        if group and (len(paired)<5 or paired[-1]['sec']<(a.b-a.a)*.5):
+            reason='연속된 광각 4장으로 구성한 비교 표본 부족'
+            paired=[]
         records.append(dict(id=n,key=a.key,direction=a.direction,speed=round(float(a.speed),1),
-                            angle=round(float(a.angle),1),mode=kind,frames=len(group),reason=reason,
-                            example=example(a,group) if group else None))
-        samples.extend(group)
+                            angle=round(float(a.angle),1),mode=kind,frames=len(paired),reason=reason,
+                            example=example(a,group) if paired else None))
+        for sample in paired:
+            sample['side']=a.direction
+        samples.extend(paired)
     chosen = [z for z in records if z['frames']]
     if not samples:
         failures=[z['reason'] for z in records if '실패' in z['reason']]
@@ -336,7 +391,7 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
         raise error(f"후보 {len(turns)}건 중 조건을 통과한 회전이 없습니다. {why} 이전 학습 결과는 유지됩니다.")
     if automatic and (not manual or any(z['mode']!=OFF for z in chosen)):
         raise ValueError('자동 학습에는 조향 보조 꺼짐 기록만 허용됩니다.')
-    net, scores=fit(samples,check,log,provisional=automatic)
+    nets, scores=fit(samples,check,log,provisional=automatic)
     info=dict(version=VERSION,segments=len(segs), records=records, turns=len(chosen), samples=len(samples),reused=reused,
               manual=manual, slow=slow, automatic=automatic, assist=sum(z['mode']==ASSIST for z in chosen),
               left=sum(z['direction']=='좌회전' for z in chosen), notes=notes,
@@ -350,7 +405,7 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
     with tempfile.TemporaryDirectory(dir=output,prefix='.building-') as tmp:
         work=Path(tmp)/name
         work.mkdir()
-        export(work,info,samples,net)
+        export(work,info,samples,nets)
         check()
         work.rename(final)
     log(100, f"학습 완료   ·   회전 {len(chosen)}건   ·   광각 {len(samples):,}장")
