@@ -9,6 +9,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -18,6 +19,8 @@ from tkinter import filedialog, messagebox, ttk
 
 import archive
 import auto_import as auto
+import coach
+import local_key
 from pipeline import run, VERSION
 
 FROZEN = getattr(sys,'frozen',False)
@@ -34,9 +37,9 @@ def latest(output):
             continue
         try:
             data=json.loads(f.read_text(encoding='utf-8'))
-            if data.get('version')==VERSION and not (f.parent/'cnn_gru.npz').is_file():
+            if data.get('version') in ('1.2.0','1.3.0',VERSION) and not (f.parent/'cnn_gru.npz').is_file():
                 continue
-            if data.get('version') in ('1.0.0','1.1.0',VERSION):
+            if data.get('version') in ('1.0.0','1.1.0','1.2.0','1.3.0',VERSION):
                 return f.parent,data
         except (ValueError,OSError):
             pass
@@ -106,6 +109,9 @@ class Window:
         self.auto_button=button(bar,'콤마 자동 수집',self.automatic,True)
         self.auto_button.configure(pady=4,padx=13)
         self.auto_button.pack(side='right',padx=20)
+        review_button=button(bar,'AI 분석',self.coaching)
+        review_button.configure(pady=4,padx=13)
+        review_button.pack(side='right')
         self.body=tk.Frame(root,bg=BG,padx=24,pady=14)
         self.body.pack(fill='both',expand=True)
         label(self.body,'회전 경로 학습   ·   MLP와 CNN+GRU',18,INK,True).pack(fill='x')
@@ -187,6 +193,102 @@ class Window:
                 auto.launch(home)
         except (KeyError,ValueError,OSError):
             self.auto_button.configure(text='자동 수집 설정 확인')
+
+    def coaching(self):
+        pop=tk.Toplevel(self.root,bg=BG,padx=22,pady=16)
+        pop.title('AI 분석 · API 크레딧 전용')
+        pop.transient(self.root)
+        pop.grab_set()
+        top=tk.Frame(pop,bg=BG)
+        top.pack(fill='x')
+        label(top,'AI 분석과 재학습',15,INK,True).pack(side='left')
+        on=tk.BooleanVar(value=coach.enabled(self.home))
+        def save_setting():
+            cfg=auto.read_json(self.home/coach.CONFIG)
+            cfg.update(enabled=on.get())
+            auto.write_json(self.home/coach.CONFIG,cfg)
+        tk.Checkbutton(top,text='학습 후 자동 분석',variable=on,command=save_setting,bg=BG,
+                       activebackground=BG,fg=ACCENT,font=('Malgun Gothic',10,'bold')).pack(side='right')
+        label(pop,'검증 통계만 OpenAI Responses API에 보냅니다. 키가 없으면 분석은 대기합니다.',10,MUTED).pack(fill='x',pady=(4,10))
+        box=tk.Frame(pop,bg=WHITE,padx=14,pady=12)
+        box.pack(fill='x')
+        key_status=label(box,'API 키 등록',11,INK,True)
+        key_status.pack(fill='x')
+        row=tk.Frame(box,bg=WHITE)
+        row.pack(fill='x',pady=8)
+        secret=tk.Entry(row,show='●',font=('Segoe UI',12),width=30,exportselection=False)
+        secret.pack(side='left',fill='x',expand=True,ipady=5,padx=(0,8))
+        def present():
+            try:
+                registered=bool(local_key.read())
+                key_status.configure(text='API 키 등록   ·   '+('저장됨' if registered else '등록 대기'),fg=ACCENT)
+            except OSError:
+                key_status.configure(text='Windows 자격 증명 관리자 확인 필요',fg='#99442e')
+        def retry():
+            if not local_key.read():
+                secret.focus_set()
+                present()
+                return
+            if not coach.enabled(self.home):
+                messagebox.showinfo('분석 꺼짐','학습 후 자동 분석을 켜 주세요.',parent=pop)
+                return
+            cmd=[sys.executable]
+            if not FROZEN:
+                cmd.append(str(Path(__file__)))
+            subprocess.Popen(cmd+['--review-pending','--home',str(self.home)],
+                             creationflags=subprocess.CREATE_NO_WINDOW,stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        def register():
+            try:
+                local_key.store(secret.get())
+                secret.delete(0,'end')
+                on.set(True)
+                save_setting()
+                present()
+                retry()
+            except (OSError,ValueError) as exc:
+                messagebox.showwarning('API 키 등록',str(exc),parent=pop)
+        def forget():
+            if messagebox.askyesno('키 삭제','이 PC에서 학습기 전용 API 키를 지울까요? OpenAI의 키는 유지됩니다.',parent=pop):
+                local_key.forget()
+                secret.delete(0,'end')
+                present()
+        button(row,'저장 및 분석',register,True).pack(side='left')
+        button(row,'키 삭제',forget).pack(side='right',padx=(8,0))
+        label(box,'이 PC의 Windows 자격 증명 관리자에 저장합니다. 저장 시 대기 중인 분석이 시작됩니다.',9,MUTED).pack(fill='x')
+        present()
+        panels=[]
+        for title,root in review_roots(self.home):
+            panel=tk.Frame(pop,bg=WHITE,padx=14,pady=10)
+            panel.pack(fill='x',pady=(9,0))
+            row=tk.Frame(panel,bg=WHITE)
+            row.pack(fill='x')
+            label(row,title,11,INK,True).pack(side='left')
+            def view(root=root):
+                folder,_=coach.latest(root)
+                if folder and coach.completed(folder):
+                    open_path(folder/coach.RESULT/coach.REPORT)
+            btn=button(row,'개선 결과 보기',view)
+            btn.pack(side='right')
+            note=label(panel,'',10,ACCENT,wraplength=545,justify='left')
+            note.pack(fill='x',pady=(5,0))
+            panels.append((root,btn,note))
+        def update():
+            for root,btn,note in panels:
+                try:
+                    folder,state=coach.latest(root)
+                    done=folder and coach.completed(folder)
+                    note['text']=state.get('message','새 학습 결과를 기다립니다.')
+                    btn['state']='normal' if done else 'disabled'
+                except (ValueError,OSError):
+                    note['text']='저장 위치 확인 필요'
+            pop.after(1400,update)
+        row=tk.Frame(pop,bg=BG)
+        row.pack(fill='x',pady=(12,0))
+        button(row,'대기 분석 재시도',retry).pack(side='left')
+        button(row,'닫기',pop.destroy).pack(side='right')
+        label(pop,'API 사용료가 발생할 수 있습니다. 후보는 PC에만 저장되며 젯슨에 자동 적용되지 않습니다.',9,MUTED).pack(fill='x',pady=(10,0))
+        update()
 
     def automatic(self):
         try:
@@ -378,7 +480,7 @@ class Window:
         def worker():
             try:
                 res=run(roots,self.output,manual,slow,excluded,
-                        lambda p,t:self.msg.put(('step',p,t)),self.cancel)
+                        lambda p,t:self.msg.put(('step',p,t)),self.cancel,coach_home=self.home)
                 self.msg.put(('done',*res))
             except archive.Stop as exc:
                 self.msg.put(('stop',str(exc)))
@@ -431,17 +533,34 @@ class Window:
             self.root.destroy()
 
 
+def review_roots(home):
+    try:
+        cfg=auto.profile(home)
+        if cfg:
+            yield '콤마 자동 수집',Path(cfg['store'])/'학습결과'
+    except (KeyError,OSError,ValueError):
+        pass
+    yield 'PC 폴더 학습',home/'학습결과'
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--train',action='store_true')
     p.add_argument('--watch',action='store_true')
     p.add_argument('--sync-now',action='store_true')
+    p.add_argument('--review-pending',action='store_true')
     p.add_argument('--input',type=Path,action='append')
     p.add_argument('--home',type=Path,default=BASE)
     p.add_argument('--manual',action='store_true')
     p.add_argument('--slow',action='store_true')
     p.add_argument('--log',type=Path)
     args=p.parse_args()
+    if args.review_pending:
+        for _,root in review_roots(args.home):
+            folder,_=coach.latest(root)
+            if folder:
+                coach.process(args.home,folder,force=True)
+        return 0
     if args.watch or args.sync_now:
         args.home.mkdir(parents=True,exist_ok=True)
         return auto.watch(args.home,once=args.sync_now)
@@ -455,7 +574,7 @@ def main():
                 print(line,flush=True)
         try:
             folder,_=run(args.input or archive.DEFAULTS,args.home/'학습결과',
-                         manual=args.manual,slow=args.slow,log=status)
+                         manual=args.manual,slow=args.slow,log=status,coach_home=args.home)
             status(100,str(folder))
         except Exception:
             status(-1,traceback.format_exc())

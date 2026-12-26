@@ -64,7 +64,7 @@ def _forward(pixels,signals,net):
     f=np.tanh(a@net['w1']+net['b1'])
     b=_patches(f.reshape(n*STEPS,6,12,4),2)
     g=np.tanh(b@net['w2']+net['b2'])
-    x=np.concatenate([signals,g.reshape(n,STEPS,-1)],axis=2)
+    x=np.concatenate([signals,g.reshape(n,STEPS,-1)*net.get('vision',1.)],axis=2)
     gates=(x.reshape(-1,WIDTH_IN)@net['wx']+net['b']).reshape(n,STEPS,-1)
     h=np.zeros((n,HIDDEN),dtype=pixels.dtype)
     steps=[]
@@ -101,7 +101,7 @@ def _backward(net,cache,dy):
     da=da.reshape(-1,3*HIDDEN)
     grads['wx']=x.reshape(-1,WIDTH_IN).T@da
     grads['b']=da.sum(0)
-    dg=(da@net['wx'][STATE:].T).reshape(g.shape)*(1-g*g)
+    dg=(da@net['wx'][STATE:].T).reshape(g.shape)*(1-g*g)*net.get('vision',1.)
     grads['w2']=b.T@dg
     grads['b2']=dg.sum(0)
     df=(dg@net['w2'].T).reshape(-1,3,6,2,2,4).transpose(0,1,3,2,4,5).reshape(f.shape)
@@ -118,10 +118,11 @@ def _pixels(images):
     return v
 
 
-def train(images,states,origin,target,ids,check=lambda:None,epochs=40):
+def train(images,states,origin,target,ids,check=lambda:None,epochs=40,*,rate=.008,vision=1.):
     """Fit only on training routes. Each turn has equal total loss weight."""
     rng=np.random.default_rng(512)
     net=_init(rng)
+    net['vision']=np.array(vision,np.float32)
     signals=states.astype(np.float32)
     flipped=signals.copy()
     flipped[:,:,mlp.SIGNED]*=-1
@@ -151,7 +152,7 @@ def train(images,states,origin,target,ids,check=lambda:None,epochs=40):
             delta=np.clip(pred-y[idx],-1.6,1.6)*weight[idx,None]/len(idx)
             grads=_backward(net,cache,delta)
             step+=1
-            lr=.008*(1-.85*epoch/epochs)
+            lr=rate*(1-.85*epoch/epochs)
             for key,d in grads.items():
                 m[key]=.9*m[key]+.1*d
                 v[key]=.999*v[key]+.001*d*d
@@ -191,6 +192,11 @@ def load(path):
                 not np.array_equal(f['seconds'],mlp.TIMES)):
             raise ValueError('CNN+GRU 버전 확인 필요')
         net={k:f[k] for k in shapes}
+        if 'vision' in f:
+            gain=f['vision']
+            if gain.shape!=() or not .01<=float(gain)<=2.:
+                raise ValueError('CNN 영상 가중치 확인 필요')
+            net['vision']=gain
         if any(net[k].shape!=shape or not np.isfinite(net[k]).all() for k,shape in shapes.items()):
             raise ValueError('CNN+GRU 가중치 확인 필요')
         if (net['sd']<=0).any() or (net['ys']<=0).any():

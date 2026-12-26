@@ -18,7 +18,9 @@ import archive
 import cnn_gru as seq
 import trajectory as ai
 
-VERSION = '1.2.0'
+VERSION = '1.3.1'
+# Feature extraction is unchanged. Existing 1.2.0 caches remain usable.
+FEATURE_VERSION = '1.2.0'
 ASSIST, OFF, MISSING = '보조 포함', '조향 보조 꺼짐', '신호 불충분'
 
 
@@ -285,7 +287,7 @@ def export(out,info,samples,nets):
 
 
 def identity(turn):
-    sig = [VERSION,turn.key,turn.b]
+    sig = [FEATURE_VERSION,turn.key,turn.b]
     for seg in turn.segs:
         for file in (seg.log,seg.video):
             st=file.stat()
@@ -322,7 +324,9 @@ def load_examples(file, signature):
 
 
 def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None, stop=None,
-        automatic=False):
+        automatic=False,coach_home=None):
+    import coach
+    review=coach.enabled(coach_home)
     def check():
         if stop is not None and stop.is_set():
             raise archive.Stop('중지했습니다. 이전 결과는 보존됩니다.')
@@ -340,6 +344,7 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
     cache={}
     for n,a in enumerate(turns,1):
         check()
+        source=None
         log(20+int(52*(n-1)/len(turns)),f"{a.direction} 확인 중   {n} / {len(turns)}   ·   {len(samples):,}장 확보")
         reason = "직접 제외" if a.key in exclude else screen(a,turns,slow)
         kind, group = '미분류', []
@@ -377,9 +382,15 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
         if group and (len(paired)<5 or paired[-1]['sec']<(a.b-a.a)*.5):
             reason='연속된 광각 4장으로 구성한 비교 표본 부족'
             paired=[]
+        if review and paired and file.is_file():
+            try:
+                with file.open('rb') as stream:
+                    source=[signature,hashlib.file_digest(stream,'sha256').hexdigest()]
+            except OSError:
+                notes.append('AI 분석용 캐시 확인 실패')
         records.append(dict(id=n,key=a.key,direction=a.direction,speed=round(float(a.speed),1),
                             angle=round(float(a.angle),1),mode=kind,frames=len(paired),reason=reason,
-                            example=example(a,group) if paired else None))
+                            source=source,example=example(a,group) if paired else None))
         for sample in paired:
             sample['side']=a.direction
         samples.extend(paired)
@@ -406,7 +417,14 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
         work=Path(tmp)/name
         work.mkdir()
         export(work,info,samples,nets)
+        if review:
+            coach.queue(work)
         check()
         work.rename(final)
+    if review:
+        try:
+            coach.process(coach_home,final,check,lambda message:log(98,message))
+        except (OSError,ValueError,KeyError) as exc:
+            log(99,'API 재시도 대기 · '+type(exc).__name__)
     log(100, f"학습 완료   ·   회전 {len(chosen)}건   ·   광각 {len(samples):,}장")
     return final,info

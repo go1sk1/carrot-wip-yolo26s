@@ -94,7 +94,8 @@ def mirror(x):
     return reflected
 
 
-def train(x, origin, target, ids, check=lambda: None, state_only=False):
+def train(x, origin, target, ids, check=lambda: None, state_only=False,
+          *,size=32,steps=100,vision=.012):
     """One-hidden-layer supervised regression, deterministic Adam. Equal turn weights."""
     x = np.asarray(x, dtype=np.float32)
     assert x.shape[1] == N_STATE + 384
@@ -109,17 +110,16 @@ def train(x, origin, target, ids, check=lambda: None, state_only=False):
     mu, sd = x.mean(0), x.std(0)
     y0, ys = residual.mean(0), residual.std(0).clip(.04)
     net = dict(mu=mu, sd=np.maximum(sd, 1.e-4), y0=y0, ys=ys,
-               scale=np.r_[np.ones(N_STATE), np.full(384,0. if state_only else .012)].astype(np.float32))
+               scale=np.r_[np.ones(N_STATE), np.full(384,0. if state_only else vision)].astype(np.float32))
     z = standardize(x,net)
     y = (residual-y0)/ys
-    size = 32
     net.update(w1=rng.normal(0,.115,(z.shape[1],size)).astype(np.float32),
                b1=np.zeros(size,np.float32), w2=rng.normal(0,.05,(size,12)).astype(np.float32),
                b2=np.zeros(12,np.float32))
     m, v = {}, {}
     _, inv, counts = np.unique(ids, return_inverse=True, return_counts=True)
     weight = (1./counts[inv]/len(counts)).astype(np.float32).reshape(-1,1)
-    for step in range(1, 101):
+    for step in range(1, steps+1):
         if step % 10 == 0:
             check()
         # Downweight frame-specific cues in very small archives.
@@ -132,7 +132,7 @@ def train(x, origin, target, ids, check=lambda: None, state_only=False):
         for name,g in (("w1",batch.T@dh),("b1",dh.sum(0)),("w2",h.T@d),("b2",d.sum(0))):
             m[name] = .9*m.get(name,0.) + .1*g
             v[name] = .999*v.get(name,0.) + .001*g*g
-            lr = .008*(1-.8*step/100)
+            lr = .008*(1-.8*step/steps)
             net[name] -= lr * (m[name]/(1-.9**step)/(np.sqrt(v[name]/(1-.999**step))+1e-7)
                                + .02*net[name])
     if not all(np.isfinite(a).all() for a in net.values()):

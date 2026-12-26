@@ -15,3 +15,11 @@ agent.lock
 지금확인.request
 .receiving-*/
 .turn-*.json
+코덱스.json
+코덱스상태.json
+코덱스제안.json
+코덱스분석/
+coach.lock
+.candidate-*/
+AI분석/
+API제안.json

@@ -390,7 +390,7 @@ def approved(root):
     return paths
 
 
-def train(root,exclude,check,progress):
+def train(root,exclude,check,progress,coach_home=None):
     items=approved(root)
     if not items:
         return '상시조향을 끄고 녹화한 주행을 기다립니다.'
@@ -414,7 +414,7 @@ def train(root,exclude,check,progress):
             check()
             return False
     try:
-        out,data=pipeline.run([p for p,_ in items],root/'학습결과',manual=True,automatic=True,
+        out,data=pipeline.run([p for p,_ in items],root/'학습결과',manual=True,automatic=True,coach_home=coach_home,
                               exclude=exclude,stop=Stopper(),log=lambda n,s:progress(f'{n}%   {s}'))
     except pipeline.NoTurns as exc:
         summary='추가 주행 대기 · '+str(exc)[:140]
@@ -489,7 +489,9 @@ class Monitor:
         if self.state.get('count') and self.state.get('received'):
             self.state['last_copy']=f"{self.state['received']}   ·   {self.state['count']}개"
         self.state['training']=train(root,read_json(self.home/'설정.json').get('exclude',[]),
-                                     self.check,self.say)
+                                     self.check,self.say,self.home)
+        import coach
+        coach.resume(self.home,[root/'학습결과',self.home/'학습결과'],self.check,self.say)
         self.say(message,True)
         return message
 
