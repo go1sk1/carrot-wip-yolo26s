@@ -7,5 +7,5 @@ if not defined TURN_PYTHON (
 )
 "%TURN_PYTHON%" -B -m pip install --only-binary=:all: -r requirements.txt || exit /b 1
 "%TURN_PYTHON%" -B make_icon.py || exit /b 1
-"%TURN_PYTHON%" -B -m PyInstaller --noconfirm --noupx --onedir --windowed --name K5TurnLab --icon turn.ico --add-data "turn.ico;." --add-data "turn.capnp;." --add-data "report.html;." --add-data "guide.txt;." --collect-all capnp --collect-submodules av turnlab.py
+"%TURN_PYTHON%" -B -m PyInstaller --noconfirm --noupx --onedir --windowed --name K5TurnLab --icon turn.ico --add-data "turn.ico;." --add-data "turn.capnp;." --add-data "report.html;." --add-data "guide.txt;." --add-data "read_comma.py;." --collect-all capnp --collect-submodules av turnlab.py
 exit /b %errorlevel%

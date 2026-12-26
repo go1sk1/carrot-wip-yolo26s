@@ -17,6 +17,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import archive
+import auto_import as auto
 from pipeline import run, VERSION
 
 FROZEN = getattr(sys,'frozen',False)
@@ -33,7 +34,7 @@ def latest(output):
             continue
         try:
             data=json.loads(f.read_text(encoding='utf-8'))
-            if data.get('version')==VERSION:
+            if data.get('version') in ('1.0.0',VERSION):
                 return f.parent,data
         except (ValueError,OSError):
             pass
@@ -100,10 +101,13 @@ class Window:
         bar.pack(fill='x')
         label(bar,'K5   /   TURN LAB',15,'#79e2cf',True).pack(side='left')
         label(bar,'PC 녹화 학습   ·   v'+VERSION,10,'#d3e7e8').pack(side='right')
+        self.auto_button=button(bar,'콤마 자동 수집',self.automatic,True)
+        self.auto_button.configure(pady=4,padx=13)
+        self.auto_button.pack(side='right',padx=20)
         self.body=tk.Frame(root,bg=BG,padx=24,pady=14)
         self.body.pack(fill='both',expand=True)
         label(self.body,'회전 경로 학습',18,INK,True).pack(fill='x')
-        label(self.body,'원본은 읽기만 합니다. 영상과 모델은 이 PC에 저장하며 차량에는 연결하지 않습니다.',10,MUTED).pack(fill='x',pady=(1,10))
+        label(self.body,'연결 후 자동 학습은 위의 ‘콤마 자동 수집’에서 확인하세요. 아래는 PC에 보관한 녹화용입니다.',10,MUTED).pack(fill='x',pady=(1,10))
         first=self.card()
         row=tk.Frame(first,bg=WHITE)
         row.pack(fill='x')
@@ -144,7 +148,7 @@ class Window:
         third=self.card()
         row=tk.Frame(third,bg=WHITE)
         row.pack(fill='x')
-        label(row,'최근 학습 결과',11,INK,True).pack(side='left')
+        label(row,'PC 폴더 학습 결과',11,INK,True).pack(side='left')
         self.when=label(row,size=9,fg=MUTED)
         self.when.pack(side='right')
         self.metric=[]
@@ -176,6 +180,90 @@ class Window:
         width=max(root.winfo_reqwidth(),int(812*scale))
         root.geometry(f'{width}x{root.winfo_reqheight()+8}')
         root.after(140,self.poll)
+        try:
+            if auto.profile(home).get('enabled') is True:
+                auto.launch(home)
+        except (KeyError,ValueError,OSError):
+            self.auto_button.configure(text='자동 수집 설정 확인')
+
+    def automatic(self):
+        try:
+            cfg=auto.profile(self.home)
+            if not cfg:
+                messagebox.showinfo('콤마 자동 수집','연결 설정이 없습니다. 사용 방법의 자동 수집 항목을 확인하세요.')
+                return
+        except (ValueError,OSError,KeyError) as exc:
+            messagebox.showerror('연결 설정 확인',str(exc))
+            return
+        store=Path(cfg['store'])
+        pop=tk.Toplevel(self.root,bg=BG,padx=22,pady=19)
+        pop.title('콤마 자동 수집 · 수동 주행 학습')
+        pop.transient(self.root)
+        pop.grab_set()
+        enabled=tk.BooleanVar(value=cfg.get('enabled') is True)
+        def request():
+            (self.home/auto.REQUEST).touch()
+            auto.launch(self.home)
+        def toggle():
+            try:
+                current=auto.profile(self.home)
+                current['enabled']=enabled.get()
+                auto.write_json(self.home/auto.PROFILE,current)
+                if enabled.get():
+                    request()
+            except (OSError,KeyError,ValueError) as exc:
+                messagebox.showerror('설정 확인',str(exc),parent=pop)
+        top=tk.Frame(pop,bg=BG)
+        top.pack(fill='x')
+        label(top,'콤마 자동 수집',16,INK,True).pack(side='left')
+        tk.Checkbutton(top,text='자동 수집 켜기',variable=enabled,command=toggle,bg=BG,fg=ACCENT,
+                       activebackground=BG,font=('Malgun Gothic',11,'bold'),cursor='hand2').pack(side='right')
+        label(pop,'주행 전에 상시조향을 끄세요. 주행 종료 후 콤마의 전원과 연결을 유지하세요.',10,MUTED).pack(fill='x',pady=(6,14))
+        def panel(title):
+            box=tk.Frame(pop,bg=WHITE,padx=16,pady=12)
+            box.pack(fill='x',pady=(0,10))
+            label(box,title,10,MUTED).pack(fill='x')
+            a=label(box,size=12,fg=ACCENT,bold=True,wraplength=540,justify='left')
+            a.pack(fill='x',pady=(4,5))
+            b=label(box,size=10,fg=INK,wraplength=540,justify='left')
+            b.pack(fill='x')
+            return a,b
+        msg,history=panel('연결 상태   /   약 2분마다 확인')
+        result,folder=panel('자동 학습   /   조향 보조 꺼짐 기록만')
+        row=tk.Frame(pop,bg=BG)
+        row.pack(fill='x',pady=(6,0))
+        check=button(row,'지금 확인',request,True)
+        check.pack(side='left')
+        def show_report():
+            path,_=latest(store/'학습결과')
+            if path:
+                open_path(path/'결과.html')
+        report=button(row,'자동 결과 보기',show_report)
+        report.pack(side='left',padx=8)
+        files=button(row,'수집 폴더',lambda:open_path(store))
+        files.pack(side='left')
+        button(row,'닫기',pop.destroy).pack(side='right')
+        def refresh():
+            try:
+                state=auto.read_json(self.home/auto.STATUS)
+                live=auto.active(self.home)
+                msg['text']=('자동 수집 꺼짐' if not enabled.get() else
+                             state.get('message','시작하는 중') if live else '대기 프로그램 정지 · 지금 확인을 누르세요')
+                check['state']='normal' if enabled.get() else 'disabled'
+                totals=state.get('total',{})
+                history['text']=(f"최근 확인   {state.get('checked','—')}   ·   {state.get('via','연결 대기')}\n"
+                                 f"누적 수집 {totals.get('off',0)}개   ·   상시조향 켜짐 {totals.get('on',0)}개   ·   "
+                                 f"녹화 완료 미확인 {state.get('pending',0)}개\n"
+                                 f"최근 복사   {state.get('last_copy','—')}")
+                result['text']=state.get('training','조건에 맞는 수동 주행을 기다립니다.')
+                path,data=latest(store/'학습결과')
+                folder['text']=str(store)+'   ·   '+('최근 결과 '+data['when'] if data else '아직 결과 없음')
+                files['state']='normal' if store.is_dir() else 'disabled'
+                report['state']='normal' if path else 'disabled'
+            except (ValueError,OSError,KeyError) as exc:
+                msg['text']=str(exc)
+            pop.after(1500,refresh)
+        refresh()
 
     def card(self):
         frame=tk.Frame(self.body,bg=WHITE,highlightbackground=LINE,highlightthickness=1,padx=17,pady=11)
@@ -341,12 +429,17 @@ class Window:
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--train',action='store_true')
+    p.add_argument('--watch',action='store_true')
+    p.add_argument('--sync-now',action='store_true')
     p.add_argument('--input',type=Path,action='append')
     p.add_argument('--home',type=Path,default=BASE)
     p.add_argument('--manual',action='store_true')
     p.add_argument('--slow',action='store_true')
     p.add_argument('--log',type=Path)
     args=p.parse_args()
+    if args.watch or args.sync_now:
+        args.home.mkdir(parents=True,exist_ok=True)
+        return auto.watch(args.home,once=args.sync_now)
     if args.train:
         def status(progress,text):
             line=f"{datetime.now().isoformat(timespec='seconds')}   {progress}%  {text}"

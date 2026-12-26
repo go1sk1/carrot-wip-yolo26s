@@ -16,8 +16,12 @@ from PIL import Image
 import archive
 import trajectory as ai
 
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 ASSIST, OFF, MISSING = '보조 포함', '조향 보조 꺼짐', '신호 불충분'
+
+
+class NoTurns(ValueError):
+    """A valid collection without an eligible turn. Wait for different inputs."""
 
 
 def groups(routes):
@@ -126,14 +130,24 @@ def equal_turn_error(y, pred, ids, mask):
     return [round(float(d),4) for d in mean]
 
 
-def fit(samples, check, log):
+def fit(samples, check, log, provisional=False):
     data = {k:np.stack([a[k] for a in samples]) for k in ('x','origin','y','comma')}
     ids = np.array([a['key'] for a in samples])
     routes = np.array([a['route'] for a in samples])
     x, origin, y, comma = (data[k] for k in ('x','origin','y','comma'))
     folds = groups(routes)
-    if not folds:
+    if not folds and not provisional:
         raise ValueError("서로 다른 주행이 2개 이상 필요합니다. 다른 시동에서 녹화한 자료를 추가해 주세요.")
+    if not folds:
+        log(88,"첫 주행 · 검증 전 예비 모델 학습 중")
+        final=ai.train(x,origin,y,ids,check)
+        fitted=ai.run_net(final,x,origin)
+        reduced=ai.train(x,origin,y,ids,check,True)
+        motion=ai.run_net(reduced,x,origin)
+        for i,s in enumerate(samples):
+            s.update(pred=fitted[i],fold=0,motion=motion[i])
+        return final,dict(comparison=dict(samples=0,turns=0,ai=None,comma=None,motion=None,basic=None),
+                          routes=1,folds=0,all_ai=None,by_turn={})
     val = np.full_like(y,np.nan)
     motion = np.full_like(y,np.nan)
     split = np.full(len(samples),-1)
@@ -258,7 +272,8 @@ def load_examples(file, signature):
         return None
 
 
-def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None, stop=None):
+def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None, stop=None,
+        automatic=False):
     def check():
         if stop is not None and stop.is_set():
             raise archive.Stop('중지했습니다. 이전 결과는 보존됩니다.')
@@ -269,7 +284,7 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
         raise ValueError("ecamera.hevc와 rlog.zst가 함께 있는 구간을 찾지 못했습니다. realdata 또는 상위 폴더를 선택하세요.")
     turns = archive.scan(segs,notes,check,lambda i,n,t:log(2+int(17*i/n),t))
     if not turns:
-        raise ValueError(f"{len(segs)}개 구간에서 유효한 회전을 찾지 못했습니다. "+(' '.join(notes[:2])))
+        raise NoTurns(f"{len(segs)}개 구간에서 유효한 회전을 찾지 못했습니다. "+(' '.join(notes[:2])))
     samples, records = [], []
     examples=output.parent/'학습자료'
     reused=0
@@ -317,10 +332,13 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
     if not samples:
         failures=[z['reason'] for z in records if '실패' in z['reason']]
         why = failures[0] if failures else ('조향 보조가 꺼진 상태의 연속 신호가 필요합니다.' if manual else '속도와 기록 조건을 확인하세요.')
-        raise ValueError(f"후보 {len(turns)}건 중 조건을 통과한 회전이 없습니다. {why} 이전 학습 결과는 유지됩니다.")
-    net, scores=fit(samples,check,log)
+        error=ValueError if failures else NoTurns
+        raise error(f"후보 {len(turns)}건 중 조건을 통과한 회전이 없습니다. {why} 이전 학습 결과는 유지됩니다.")
+    if automatic and (not manual or any(z['mode']!=OFF for z in chosen)):
+        raise ValueError('자동 학습에는 조향 보조 꺼짐 기록만 허용됩니다.')
+    net, scores=fit(samples,check,log,provisional=automatic)
     info=dict(version=VERSION,segments=len(segs), records=records, turns=len(chosen), samples=len(samples),reused=reused,
-              manual=manual, slow=slow, assist=sum(z['mode']==ASSIST for z in chosen),
+              manual=manual, slow=slow, automatic=automatic, assist=sum(z['mode']==ASSIST for z in chosen),
               left=sum(z['direction']=='좌회전' for z in chosen), notes=notes,
               when=datetime.now().strftime('%Y-%m-%d %H:%M:%S'), **scores)
     check()

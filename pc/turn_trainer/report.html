@@ -103,7 +103,7 @@ function draw(){
  add('frame','광각 #'+f.frame+'   ·   진입 기준 '+(f.sec>=0?'+':'')+f.sec.toFixed(1)+'초   ·   '+f.kph.toFixed(1)+' km/h');
  add('num',(i+1)+' / '+group.length);
  const err=x=>x?Math.hypot(x[5][0]-f.y[5][0],x[5][1]-f.y[5][1]).toFixed(2)+' m':'자료 없음';
- add('desc','이 장면의 3초 뒤 오차  ·  광각 AI '+err(f.pred)+'   /   콤마 '+err(f.comma));
+ add('desc',s.folds?'이 장면의 3초 뒤 오차  ·  광각 AI '+err(f.pred)+'   /   콤마 '+err(f.comma):'학습 장면 재현 · 다른 주행에서의 검증 대기');
  const g=$('plot').getContext('2d'),sc=484/extent,x=y=>440+sc*y,y=x=>536-sc*x;
  g.clearRect(0,0,880,660);g.font='22px Segoe UI';g.lineWidth=1.5;
  for(let n=-50;n<60;n+=5){g.beginPath();g.strokeStyle='#d6e1e4';g.moveTo(x(n),0);g.lineTo(x(n),660);g.moveTo(0,y(n));g.lineTo(880,y(n));g.stroke();
@@ -134,6 +134,14 @@ function cases(){
  add('pattern',msg);
 }
 for(const id of ['side','velocity','degrees','radius'])$(id).oninput=cases;
+if(!s.folds){
+ document.querySelector('h1').textContent='첫 주행으로 학습한 예비 모델';
+ document.querySelector('.metrics').parentElement.querySelector('h2').textContent='주행 분리 검증 대기';
+ add('takeaway','현재 자료는 주행 1개입니다. 다음 주행 자료가 모이면 자동으로 나눠 검증합니다.');
+ add('matched','아래 그래프는 학습에 사용한 장면의 재현입니다. 검증 성능으로 해석할 수 없습니다.');
+ add('notice','예비 모델 · 같은 자료로 맞춰 본 경로입니다. 주행 제어용이 아닙니다.');
+ document.querySelector('details:last-of-type').hidden=true;
+}
 cases();
 $('turn').onchange=set;$('pos').oninput=()=>{stop();draw()};
 $('play').onclick=()=>{if(timer)return stop();if(+$('pos').value>=group.length-1)$('pos').value=0;add('play','일시정지');

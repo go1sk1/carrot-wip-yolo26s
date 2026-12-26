@@ -5,7 +5,7 @@ struct Event {
   logMonoTime @0 :UInt64;
   valid @67 :Bool = true;
   union {
-    slot1 @1 :AnyPointer;
+    initData @1 :InitData;
     slot2 @2 :AnyPointer;
     slot3 @3 :AnyPointer;
     slot4 @4 :AnyPointer;
@@ -183,6 +183,33 @@ struct Event {
   }
 }
 
+struct InitData {
+  a @0 :AnyPointer;
+  b @1 :AnyPointer;
+  c @2 :AnyPointer;
+  device @3 :UInt16;
+  d @4 :AnyPointer;
+  e @5 :AnyPointer;
+  f @6 :AnyPointer;
+  g @7 :AnyPointer;
+  h @8 :AnyPointer;
+  dirty @9 :Bool;
+  i @10 :AnyPointer;
+  j @11 :AnyPointer;
+  passive @12 :Bool;
+  k @13 :AnyPointer;
+  l @14 :AnyPointer;
+  m @15 :AnyPointer;
+  n @16 :AnyPointer;
+  params @17 :Params;
+}
+struct Params {
+  entries @0 :List(Entry);
+  struct Entry {
+    key @0 :Text;
+    value @1 :Data;
+  }
+}
 struct CarState {
   e @0 :AnyPointer;
   vEgo @1 :Float32;

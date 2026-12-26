@@ -73,20 +73,24 @@ def discover(roots, notes, check):
 
 
 def events(file, check):
+    with file.open('rb') as f:
+        yield from read_events(f,check)
+
+
+def read_events(f, check):
     # A camera stopped mid-segment may leave a partial compressed tail.
     # Retain only complete Cap'n Proto messages before that boundary.
-    with file.open('rb') as f:
-        data = bytearray()
-        dec = zstd.ZstdDecompressor()
-        while chunk := f.read(256 * 1024):
-            check()
-            while chunk:
-                if dec.eof:
-                    dec = zstd.ZstdDecompressor()
-                data.extend(dec.decompress(chunk, max_length=256*1024*1024-len(data)))
-                if len(data) >= 256*1024*1024:
-                    raise ValueError("한 구간의 로그가 처리 한도 초과")
-                chunk = dec.unused_data
+    data = bytearray()
+    dec = zstd.ZstdDecompressor()
+    while chunk := f.read(256 * 1024):
+        check()
+        while chunk:
+            if dec.eof:
+                dec = zstd.ZstdDecompressor()
+            data.extend(dec.decompress(chunk, max_length=256*1024*1024-len(data)))
+            if len(data) >= 256*1024*1024:
+                raise ValueError("한 구간의 로그가 처리 한도 초과")
+            chunk = dec.unused_data
     try:
         for i, event in enumerate(SCHEMA.Event.read_multiple_bytes(data, traversal_limit_in_words=1<<24)):
             if i % 2048 == 0:

@@ -6,3 +6,12 @@ turn.ico
 설정.json
 학습자료/
 학습결과/
+자동수집.json
+수집목록.json
+학습상태.json
+연결상태.json
+realdata/
+agent.lock
+지금확인.request
+.receiving-*/
+.turn-*.json
