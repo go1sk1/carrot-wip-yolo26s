@@ -276,16 +276,20 @@ def test_only_badge_text_is_cached(monkeypatch):
 
   monkeypatch.setattr(catalog, 'model_spec', count)
   link._display_name.cache_clear()
+  contracts._catalog_model_name.cache_clear()
   try:
     initial = link.cached_model_name(SPEC)
     assert calls and initial.startswith('N16')
     calls.clear()
+    # The upstream catalog now has its own one-entry cache. Isolate the hybrid badge cache.
+    contracts._catalog_model_name.cache_clear()
     assert link.cached_model_name(SPEC) == initial
     assert not calls
     assert link.cached_model_name(model.SPEC) != initial
     assert calls
   finally:
     link._display_name.cache_clear()
+    contracts._catalog_model_name.cache_clear()
 
 
 def test_camera_poll_between_dispatch_and_reply_keeps_one_deadline(monkeypatch):

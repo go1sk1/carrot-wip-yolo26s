@@ -113,14 +113,18 @@ class ManagementTest(unittest.TestCase):
     study = json.loads((modeld / 'model_catalog/noo-study-release.json').read_bytes())
     self.assertEqual(study['model'], noo['model'])
     self.assertEqual(study['source_commit'], observe.NOO_V8_STUDY_HOST)
-    active = {observe.PARALLAX_HOST, observe.NOO_V8_HOST, observe.NOO_V8_STUDY_HOST}
-    self.assertEqual(len(active), 3)
+    lab = json.loads((modeld / 'model_catalog/noo-lab-release.json').read_bytes())
+    self.assertEqual(lab['model'], noo['model'])
+    self.assertEqual(lab['source_commit'], observe.NOO_V8_LAB_HOST)
+    active = {observe.PARALLAX_HOST, observe.NOO_V8_HOST, observe.NOO_V8_STUDY_HOST, observe.NOO_V8_LAB_HOST}
+    self.assertEqual(len(active), 4)
     self.assertFalse(set(observe.PARALLAX_PREVIOUS_HOSTS) & active)
-    for manifest in (parallax, noo, study):
+    for manifest in (parallax, noo, study, lab):
       self.assertIn(manifest['source_commit'], observe.HOSTS[wire.PARALLAX])
       self.assertNotIn(manifest['source_commit'], observe.HOSTS[wire.N16])
     self.assertIn(observe.PARALLAX_OPTIMIZED_HOST, observe.HOSTS[wire.PARALLAX])
-    self.assertEqual(len(set(observe.PARALLAX_PREVIOUS_HOSTS)), 14)
+    self.assertEqual(len(set(observe.PARALLAX_PREVIOUS_HOSTS)), 17)
+    self.assertIn('32af7d9ef2c5c72ba8be66899c0980ef18c92c5f', observe.PARALLAX_PREVIOUS_HOSTS)
     self.assertIn('9eaffe2e8fe047cbedf8668b7ac9623109edcf5c', observe.PARALLAX_PREVIOUS_HOSTS)
     self.assertIn('cebfcc53bf73b3288e691549167d05c3b499fe89', observe.PARALLAX_PREVIOUS_HOSTS)
     self.assertIn('8214bed1ef9c159cf1bddee8de7bfef6444390d8', observe.PARALLAX_PREVIOUS_HOSTS)
@@ -196,7 +200,9 @@ class ManagementTest(unittest.TestCase):
         self.assertTrue(viewer.noo_ready(value))
         with patch.dict(link, active=True), patch.dict(value, selected='n16', reboot_required=True):
           self.assertTrue(viewer.noo_ready(value))
-        self.assertEqual(observe.NOO_V8_PREVIOUS_HOSTS, ('729a89f5f415aa5153c870f4915c5eff86d236fd',
+        self.assertEqual(observe.NOO_V8_PREVIOUS_HOSTS, ('cc2894a857bb91195caf42b95b82f3bb1fa466e9',
+                                                         '3662d56dcfc3fb98909fa145ef1c7a37fb60c86b',
+                                                         '729a89f5f415aa5153c870f4915c5eff86d236fd',
                                                          '9adb91e82842196d8073c7a3d07991e66b511e3c',
                                                          'cc8d3154df5f2c1ca054f19f7924b15052e494a4',
                                                          '9fe970106cebc7c000443aaa7657aafe88c6759d',
@@ -204,7 +210,7 @@ class ManagementTest(unittest.TestCase):
                                                          '61263f3e465f4a6cf06065744364f1596f0309a6',
                                                          'f144298a2e8ad34f73c627ff20b58c1784e969d9',
                                                          '7163939a3178100ec4d1f4a42a3c2ac70e212124'))
-        for previous in (observe.NOO_V8_STUDY_HOST, *observe.NOO_V8_PREVIOUS_HOSTS):
+        for previous in (observe.NOO_V8_STUDY_HOST, observe.NOO_V8_LAB_HOST, *observe.NOO_V8_PREVIOUS_HOSTS):
           with self.subTest(previous=previous):
             self.assertIn(previous, observe.HOSTS[wire.PARALLAX])
             source.write_text(previous)

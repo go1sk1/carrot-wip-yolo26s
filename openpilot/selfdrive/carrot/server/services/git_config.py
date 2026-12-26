@@ -213,6 +213,15 @@ def _remote_heads(repo_dir: str, remote: str, *patterns: str) -> dict[str, str]:
   return heads
 
 
+def official_reset_branches(repo_dir: str, url: str) -> dict:
+  """Preview the official server without repairing or writing the local checkout."""
+  try:
+    branches = sorted(_remote_heads(repo_dir, url))
+  except (GitConfigError, ValueError) as exc:
+    return {"ok": False, "error": str(exc)}
+  return {"ok": True, "branches": branches, "summary_key": "git_result_reset_repo_fetch_done", "summary_vars": {"count": len(branches)}}
+
+
 def fetch_all_commands(repo_dir: str, command: list[str]) -> Iterator[list[str]]:
   """Yield the git command(s) replacing `command`, a fetch of every branch of `--all` or the named remotes.
 
@@ -301,6 +310,20 @@ def switch_branch_commands(repo_dir: str, remote: str | None, name: str, *, gues
         same_repo = _git(repo_dir, "remote", "get-url", tracked) == _git(repo_dir, "remote", "get-url", remote)
       if not same_repo or source != local:
         raise GitConfigError(f"Local branch {name} has a different upstream. Select it under local to keep its history.")
+      # Selecting a remote row requests its current tip. Local rows and
+      # unqualified legacy calls keep the previous offline switch semantics.
+      tracking = f"refs/remotes/{remote}/{name}"
+      yield ["git", "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, f"+{local}:{tracking}"]
+      current = _git(repo_dir, "rev-parse", "--verify", local)
+      selected = _git(repo_dir, "rev-parse", "--verify", tracking)
+      if current != selected:
+        if _git(repo_dir, "status", "--porcelain", "--untracked-files=no"):
+          raise GitConfigError("Save local changes before selecting an updated remote branch.")
+        if _git(repo_dir, "merge-base", current, selected) != current:
+          raise GitConfigError(f"Local history differs from {remote}/{name}. Select the local branch to review it.")
+        yield ["git", "switch", "--no-guess", "--", name]
+        yield ["git", "merge", "--ff-only", "--no-edit", selected]
+        return
     yield ["git", "switch", "--no-guess", "--", name]
     return
   if not remote:

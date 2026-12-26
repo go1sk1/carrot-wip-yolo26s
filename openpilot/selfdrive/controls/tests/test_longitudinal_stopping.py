@@ -33,9 +33,10 @@ def test_planner_uses_current_mpc_or_model_stop_without_early_override(mode, mpc
   start = next(i for i, n in enumerate(update.body) if isinstance(n, ast.If)
                and any(isinstance(x, ast.Assign) and any(ast.unparse(t) == 'self.output_should_stop' for t in x.targets)
                        for x in n.body))
-  # Keep this baseline independent of optional coasting, signal and N16 overrides.
+  # Keep this baseline independent of optional coasting, signal, YOLOP and N16 overrides.
   state = SimpleNamespace(mpc=SimpleNamespace(mode=mode), update_coasting=Mock(), apply_signal_stop_prepare=Mock(),
-                          apply_signal_start_guard=Mock(), n16_cutin=SimpleNamespace(apply=Mock()))
+                          apply_signal_start_guard=Mock(), n16_cutin=SimpleNamespace(apply=Mock()),
+                          yolop=SimpleNamespace(longitudinal=Mock(return_value=False)))
   ns = {'self': state, 'output_should_stop_mpc': mpc_stop, 'output_should_stop_e2e': model_stop,
         'output_a_target_mpc': -.3, 'output_a_target_e2e': -.5, 'output_a_target_base': -.3,
         'output_v_target_mpc': .6, 'output_v_target_now_e2e': .4}
@@ -52,6 +53,7 @@ def test_planner_uses_current_mpc_or_model_stop_without_early_override(mode, mpc
   state.update_coasting.assert_called_once_with(ns['sm'], ns['carrot'], 36., 10., False, False, False, None)
   state.apply_signal_stop_prepare.assert_called_once_with(ns['sm'], ns['carrot'], False)
   state.apply_signal_start_guard.assert_called_once_with(ns['carrot'], .6)
+  state.yolop.longitudinal.assert_called_once_with(state, ns['sm'], False)
   state.n16_cutin.apply.assert_called_once_with(state, ns['sm'], False, ns['carrot'])
   assert state.output_should_stop == (mpc_stop if mode == 'acc' else mpc_stop or model_stop)
 

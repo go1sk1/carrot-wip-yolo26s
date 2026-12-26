@@ -80,13 +80,13 @@ def noo_ready(current):
   # Parallax is shared by multiple variants. Only trust the NOO host of
   # this boot, even while another model is queued for the next one.
   from .bootstrap import verified_boot
-  from .observe import BOOT_READY, JETLINK, NOO_V8_HOST, NOO_V8_PREVIOUS_HOSTS, NOO_V8_STUDY_HOST
+  from .observe import BOOT_READY, JETLINK, NOO_V8_HOST, NOO_V8_LAB_HOST, NOO_V8_PREVIOUS_HOSTS, NOO_V8_STUDY_HOST
   from .wire import PARALLAX
   link = current.get('jetlink')
   if (current.get('sha256') != PARALLAX or current.get('effective_noo') is not True
       or not isinstance(link, dict) or link.get('fresh') is not True or link.get('state') != 'ready'
       or link.get('severity') == 'error' or type(link.get('active')) is not bool
-      or not verified_boot(JETLINK, BOOT_READY, (NOO_V8_HOST, NOO_V8_STUDY_HOST, *NOO_V8_PREVIOUS_HOSTS))):
+      or not verified_boot(JETLINK, BOOT_READY, (NOO_V8_HOST, NOO_V8_STUDY_HOST, NOO_V8_LAB_HOST, *NOO_V8_PREVIOUS_HOSTS))):
     return False
   try:
     loaded = json.loads((JETLINK / 'cache/last-loaded.json').read_bytes())

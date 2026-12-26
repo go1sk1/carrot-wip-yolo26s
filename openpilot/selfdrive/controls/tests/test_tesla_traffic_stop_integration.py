@@ -80,7 +80,8 @@ def planner_factory(native, monkeypatch):
   monkeypatch.setattr(module, "Params", lambda: params)
   monkeypatch.setattr(module.cloudlog, "event", lambda *args, **kwargs: None)
   clock = [N]
-  monkeypatch.setattr(module.time, "clock_gettime_ns", lambda _: clock[0])
+  monkeypatch.setattr(module, "time", NS(CLOCK_MONOTONIC=module.time.CLOCK_MONOTONIC, clock_gettime_ns=lambda _: clock[0],
+                                        monotonic_ns=lambda: clock[0], monotonic=lambda: clock[0] * 1e-9))
 
   class Messages(dict):
     healthy = True
@@ -117,7 +118,8 @@ def planner_factory(native, monkeypatch):
 
     def update(t, *, light="red", distance=30.):
       clock[0] = N + round(t * 1e9)
-      sm.logMonoTime = {"carState": clock[0], "radarState": clock[0]}
+      sm.valid = dict.fromkeys(sm, sm.healthy)
+      sm.logMonoTime = dict.fromkeys(sm, clock[0])
       sm['carState'].teslaTrafficControl.sampleMonoTime = clock[0]
       sm['carState'].teslaTrafficControl.light = light
       sm['carState'].teslaTrafficControl.stopLineDistance = distance
