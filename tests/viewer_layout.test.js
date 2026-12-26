@@ -123,7 +123,7 @@ test('one wide camera fits, application needs feedback and stale results clear o
   assert.match(await frame.locator('#timing').innerText(),/14.5 ms/);
   mock.status.source = {pairs:203,accepted:200,rejected:1,accepted_age_ms:62.8,
     plan_timing:{samples:166,accepted_by_publication:42},
-    model_timing:{model:'N16 Nav',samples:200,overrun:2,median_ms:39.1,p95_ms:42.6}};
+    model_timing:{model:'N16 Nav',samples:200,overrun:2,median_ms:39.1,p95_ms:42.6,publications:199,publication_overrun:4,publication_p95_ms:48.1}};
   mock.status.result.always_lateral = true;
   mock.status.recording = {status:'ready', frames:19, dropped:2, errors:0, bytes:1572864};
   mock.status.alignment = {approved:true, ready:false, reason:'projection_drift', matches:14,checks:2};
@@ -136,6 +136,7 @@ test('one wide camera fits, application needs feedback and stale results clear o
   assert.match(range,/왼쪽 유도선 · 관측 7구간 · 추정 폭 3.51m/);
   assert.match(range,/N16 Nav 연산 · 중앙값 39.1 ms · P95 42.6 ms/);
   assert.match(range,/주행모델 50ms 이상 · 최근 200건 중 2건/);
+  assert.match(range,/촬영 종료부터 주행모델 발행 시각까지 · P95 .*50ms 이상 4\/199건/);
   assert.match(range,/촬영부터 콤마의 최근 결과 수락까지 62.8 ms/);
   assert.match(range,/횡방향 계획 발행 전 같은 프레임 수락 · 42\/166건/);
   for (const [mode, name] of [['right','오른쪽 유도선'],['both','양쪽 유도선'],['virtual','가상 차선']]) {

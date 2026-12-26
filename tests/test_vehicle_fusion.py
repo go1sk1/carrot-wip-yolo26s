@@ -184,8 +184,9 @@ class TestSignals(unittest.TestCase):
         a.model=object()
         a.params=object()
         a.front_delay=.1
+        a.actuator_s,a.plan_horizon_s=.5,.25
         a.update(NS(get=lambda *args,**kwargs:None),T)
-        self.assertTrue(all(v is None for v in (a.identity,a.model,a.params,a.front_delay)))
+        self.assertTrue(all(v is None for v in (a.identity,a.model,a.params,a.front_delay,a.actuator_s,a.plan_horizon_s)))
 
     def test_disagreement_observed_and_radar_warning_requires_matching_model(self):
         sm = services()
@@ -472,6 +473,57 @@ class TestWorker(unittest.TestCase):
         del future[2]
         self.assertEqual(result(),{})
 
+    def test_accel_settings_and_continuity_use_the_selected_plan_clock(self):
+        from tools.review_turn_records import _accel_sample, _compact, _future_accel, identity
+        sm=services()
+        timing=vehicle_snapshot(sm,T+10_000_000,NS(actuator_s=.5,plan_horizon_s=.25))["accel_timing"]
+        self.assertEqual(timing,dict(actuator_s=.5,plan_horizon_s=.25))
+        _,s,f,_=fixture()
+        s.update(brake=False,gas=False)
+        s["vehicle"]["accel_timing"]=timing
+        _,data=_compact(dict(comparison=calculate(s,f),wide_frame_id=s["wide_frame_id"]))
+        key=identity("c",s)
+        stamp=s["vehicle"]["matched"]["longitudinalPlan"]["ns"]
+        samples={}
+        for i in range(13):
+            q=deepcopy(s)
+            for k in ("timestamp_ns","car_ns","control_ns","published_ns"):
+                q[k]+=i*50_000_000
+            q["model_frame_id"]+=i
+            q["vehicle"]["car"]["aEgo"]=(q["car_ns"]-stamp)*1.e-9
+            samples[identity("c",q)]={"accel_sample":_accel_sample(q)}
+        def run():
+            return _future_accel({key:data},samples)
+        made=run()
+        self.assertEqual(made["plan_horizon_s"]["native_mae_mps2"],.35)
+        self.assertEqual(made["actuator_s"]["native_mae_mps2"],.60)
+        self.assertEqual(made["actuator_s"]["comparison_mae_mps2"],1.50)
+        self.assertEqual(made["actuator_s"]["changed"],1)
+        data["comparison_mps2"]=None
+        self.assertEqual(run()["plan_horizon_s"]["paired"],0)
+        samples[list(samples)[7]]["accel_sample"]=None
+        self.assertEqual(run()["plan_horizon_s"]["n"],1)
+        self.assertEqual(run()["actuator_s"]["n"],0)
+        data["native_mps2"]=1.
+        self.assertEqual(run()["plan_horizon_s"]["excluded"]["unmatched_or_inactive"],1)
+
+    def test_accel_observations_require_valid_measurement_and_permission(self):
+        from tools.review_turn_records import _accel_sample
+        _,s,_,_=fixture()
+        s.update(brake=False,gas=False)
+        s["vehicle"]["car"]["aEgo"]=.4
+        self.assertIsNone(_accel_sample(s))
+        s["vehicle"]["accel_timing"]=dict(actuator_s=.5,plan_horizon_s=None)
+        self.assertIsNotNone(_accel_sample(s))
+        for change in (dict(gas=True),dict(brake=True),dict(long_active=False),
+                       dict(vehicle_hold="vehicle_intervention"),dict(car_ns=T-55_000_000)):
+            self.assertIsNone(_accel_sample(dict(s,**change)))
+        s["vehicle"]["matched"]["controlsState"]["longitudinal_ns"]+=1
+        self.assertIsNone(_accel_sample(s)[4])
+        for v in (None,True,float("nan"),float("inf"),-30.):
+            s["vehicle"]["car"]["aEgo"]=v
+            self.assertIsNone(_accel_sample(s))
+
     def test_recheck_gap_uses_continuous_real_measurements(self):
         from tools.review_turn_records import _compact, _front_sample, _future_gap, identity
         _,s,f,_=fixture()
@@ -533,6 +585,9 @@ class TestWorker(unittest.TestCase):
         self.assertEqual(data["comparisons"]["links"]["longitudinalPlan"],1)
         self.assertEqual(data["comparisons"]["lead"],{"on_path":1})
         self.assertEqual(data["published"],0)
+        self.assertEqual(data["publication_samples"],1)
+        self.assertEqual(data["publication_p95_ms"],round((T-m.timestamp_ns)*1.e-6,3))
+        self.assertEqual(data["publication_over_50_ms"],int(T-m.timestamp_ns>=50_000_000))
         self.assertEqual(run("orphan",[row])["issues"]["comparison_unmatched"],1)
         self.assertEqual(run("dropped",[trace,row])["issues"]["comparison_missing_frame"],1)
         for i,change in enumerate((dict(model_ns=T+1),dict(model_frame_id=0),dict(authority="always_lateral"))):

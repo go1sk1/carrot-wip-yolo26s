@@ -335,6 +335,8 @@ function render(s) {
     if (timing?.samples) {
       stats.push(timing.model + ' 연산 · 중앙값 ' + ms(timing.median_ms) + ' · P95 ' + ms(timing.p95_ms));
       stats.push('주행모델 50ms 이상 · 최근 ' + timing.samples + '건 중 ' + timing.overrun + '건');
+      if (timing.publications) stats.push('촬영 종료부터 주행모델 발행 시각까지 · P95 ' +
+        ms(timing.publication_p95_ms) + ' · 50ms 이상 ' + timing.publication_overrun + '/' + timing.publications + '건');
     }
     if (result && Number.isFinite(source.accepted_age_ms)) {
       stats.push('촬영부터 콤마의 최근 결과 수락까지 ' + ms(source.accepted_age_ms));

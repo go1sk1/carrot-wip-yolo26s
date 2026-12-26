@@ -228,6 +228,96 @@ def _future_gap(rows, samples):
     return summary
 
 
+def _accel_sample(s):
+    """Keep physical acceleration, permission clocks and independent horizons."""
+    from yolop.fusion import _matched
+    try:
+        if (s.get("valid") is not True or s.get("gear")!="drive" or s.get("long_active") is not True or
+                s.get("vehicle_hold") or s.get("gas") is not False or s.get("brake") is not False or
+                any(type(s.get(k)) is not int or s[k]<=0 for k in ("car_ns","control_ns","published_ns")) or
+                max(abs(s[k]-s["published_ns"]) for k in ("car_ns","control_ns"))>50_000_000):
+            return None
+        vehicle = s["vehicle"]
+        value = vehicle["car"]["aEgo"]
+        if type(value) not in (float,int) or not -20.<=value<=20.:
+            return None
+        clocks = vehicle.get("accel_timing",{})
+        horizons = tuple(x if type(x) in (float,int) and .01<=x<=2.05 else None
+                         for x in (clocks.get("plan_horizon_s"),clocks.get("actuator_s")))
+        if horizons == (None,None):
+            return None
+        links = _matched(vehicle, s["published_ns"])
+        plan = links.get("longitudinalPlan",{})
+        seen = links.get("controlsState",{}).get("longitudinal_ns")
+        stamp = plan.get("ns") if plan.get("ns")==seen else None
+        return s["car_ns"], s["control_ns"], value, horizons, stamp, plan.get("aTarget")
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def _future_accel(rows, samples):
+    """Retrospective comparison only. Do not cross a pedal input or missed frame."""
+    runs = defaultdict(list)
+    for key, sample in samples.items():
+        runs[key[:3]].append((key, sample.get("accel_sample")))
+    metrics = ("plan_horizon_s", "actuator_s")
+    errors, excluded = defaultdict(list), defaultdict(Counter)
+    for line in runs.values():
+        line.sort(key=lambda item:item[0][-1])
+        for i, (key, start) in enumerate(line):
+            item = rows.get(key)
+            if not item or not item.get("long_active") or not item.get("seen_by_controller"):
+                continue
+            if (not start or start[4] is None or item.get("native_mps2") is None or
+                    start[5]!=item["native_mps2"] or not item.get("sensor_times_ok")):
+                for label in metrics:
+                    excluded[label]["unmatched_or_inactive"] += 1
+                continue
+            for index,label in enumerate(metrics):
+                delay = start[3][index]
+                if delay is None:
+                    excluded[label]["missing_setting"] += 1
+                    continue
+                target = start[4]+round(delay*1.e9)
+                before = start
+                if target<=before[0]:
+                    excluded[label]["timing"] += 1
+                    continue
+                for _,current in line[i+1:i+61]:
+                    if (not current or current[3][index]!=delay or
+                            not 0<current[0]-before[0]<=90_000_000 or
+                            not 0<current[1]-before[1]<=90_000_000):
+                        excluded[label]["intervention_or_gap"] += 1
+                        break
+                    if current[0]>=target:
+                        alpha = (target-before[0])/(current[0]-before[0])
+                        observed = before[2]+alpha*(current[2]-before[2])
+                        comparison = item.get("comparison_mps2")
+                        errors[label].append((delay, abs(observed-start[5]),
+                            None if comparison is None else abs(observed-comparison),
+                            comparison is not None and comparison!=start[5]))
+                        break
+                    before = current
+                else:
+                    excluded[label]["end_of_run"] += 1
+    result = {}
+    for label in metrics:
+        values = errors[label]
+        if not values and not excluded[label]:
+            continue
+        stats = result[label] = dict(n=len(values), excluded=excluded[label])
+        if not values:
+            continue
+        stats.update(min_s=min(r[0] for r in values), max_s=max(r[0] for r in values),
+                     native_mae_mps2=round(sum(r[1] for r in values)/len(values),5))
+        paired = [row for row in values if row[2] is not None]
+        stats.update(paired=len(paired),changed=sum(r[3] for r in paired))
+        if paired:
+            stats.update(native_paired_mae_mps2=round(sum(r[1] for r in paired)/len(paired),5),
+                         comparison_mae_mps2=round(sum(r[2] for r in paired)/len(paired),5))
+    return result
+
+
 def _comparisons(rows, samples, frames, applied, issues):
     """Count independently matched diagnostic values, never as publications."""
     counters, sensors, guides, lead, basis, modes = (Counter() for _ in range(6))
@@ -284,6 +374,7 @@ def _comparisons(rows, samples, frames, applied, issues):
     return dict(counts=counters, links=sensors, guides=guides, lead=lead, acceleration=basis, authority=modes,
                 front=front, trend=trend, measured_at_lag=_future_wheel(aligned, samples),
                 same_radar_at_1s=_future_gap(aligned, samples),
+                measured_acceleration=_future_accel(aligned, samples),
                 abs_angle_difference_p95_deg=p95(change), abs_acceleration_difference_p95_mps2=p95(longitudinal))
 
 
@@ -343,6 +434,7 @@ def review(directory=ROOT, after_ns=0, limit_files=32):
                             "brake", "gas", "lat_active", "requested", "output", "output_ns", "car_ns", "control_ns"
                         ) if k in s}
                         saved["front_sample"] = _front_sample(s)
+                        saved["accel_sample"] = _accel_sample(s)
                     r = data.get("receipt")
                     if r and r["stage"] == "lateralPlan":
                         receipts[(identity(relay, r), r["candidate_sequence"])] = r
@@ -421,6 +513,8 @@ def review(directory=ROOT, after_ns=0, limit_files=32):
         else:
             planner_holds[veto["hold"]] += 1
     model_ms = [s["model_ms"] for s in samples.values() if s.get("model_ms") is not None]
+    publication_ns = [s["published_ns"]-key[-1] for key,s in samples.items()
+                      if type(s.get("published_ns")) is int and 0 < key[-1] <= s["published_ns"]]
     return dict(files=len(selected), total_files=len(paths),
                 last_kst=datetime.fromtimestamp(last_ns*1.e-9, KST).isoformat() if last_ns else None,
                 motion_samples=len(samples), frames=len(frames), authority=authority, holds=holds,
@@ -432,6 +526,9 @@ def review(directory=ROOT, after_ns=0, limit_files=32):
                 unconfirmed=counts["requested"]-len(applied)-sum(planner_holds.values()),
                 model_p95_ms=round(float(np.percentile(model_ms, 95)), 3) if model_ms else None,
                 model_over_50_ms=sum(x >= 50. for x in model_ms), issues=issues,
+                publication_samples=len(publication_ns),
+                publication_p95_ms=round(float(np.percentile(publication_ns,95))*1.e-6,3) if publication_ns else None,
+                publication_over_50_ms=sum(x >= 50_000_000 for x in publication_ns),
                 comparisons=_comparisons(comparisons, samples, frames, applied, issues),
                 observations_within_250ms=_followup(samples, applied),
                 local_error_10m=_score(samples, frames, applied, 10.))

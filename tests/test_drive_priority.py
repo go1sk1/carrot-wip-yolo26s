@@ -77,6 +77,31 @@ class NativePriority(unittest.TestCase):
         self.assertFalse(state["ready"])
         self.assertEqual(state["reason"],"model_stale")
 
+    def test_camera_to_model_deadline_is_independent_of_reported_execution(self):
+        self.ready()
+        self.assertTrue(self.observe(cost=.040, age_ms=51, lag_ms=2))
+        self.assertFalse(self.observe(cost=.040, age_ms=51, lag_ms=1))
+        self.assertEqual(self.r.priority.reason, "model_busy")
+        self.assertFalse(self.r.allow_camera())
+        self.ready(10)
+        self.assertFalse(self.observe(age_ms=41,lag_ms=-1))
+        self.ready(10)
+        self.assertFalse(self.observe(age_ms=41,lag_ms=42))
+
+    def test_timing_separates_inference_and_camera_backlog(self):
+        stamp = self.now
+        md = NS(timestampEof=stamp, modelExecutionTime=.040,meta=NS(cutinModelSha256=N16_NAV))
+        for age in [49_999_999, 50_000_000, None]:
+            self.r.record_timing(md,md.timestampEof+55_000_000,md.timestampEof+age if age else 0)
+            md.timestampEof+=50_000_000
+        report=self.r.timing_report
+        self.assertEqual((report["samples"], report["overrun"]), (3,0))
+        self.assertEqual((report["publications"],report["publication_overrun"],report["publication_p95_ms"]),(2,1,50.))
+        md.meta.cutinModelSha256="a"*64
+        self.r.record_timing(md,md.timestampEof+40_000_000,md.timestampEof+40_000_000)
+        self.assertEqual(self.r.timing_report["publication_overrun"],0)
+        self.assertEqual(self.r.timing_report["publications"],1)
+
     def test_prefetch_has_no_authority_or_launch_notice(self):
         self.ready()
         p = self.camera_pair()

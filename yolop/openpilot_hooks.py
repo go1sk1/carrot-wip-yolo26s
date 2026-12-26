@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from .comma_source import CommaSource
-from .config import Config, DRIVE_BUSY_S, DRIVE_SILENCE_NS
+from .config import Config, DRIVE_BUSY_S, DRIVE_PUBLISH_NS, DRIVE_SILENCE_NS
 from .consumer import Consumer
 from .protocol import atomic_json, source_clock_ns
 
@@ -50,7 +50,9 @@ class OpenpilotHooks:
     def _drive_current(sm, now):
         # A stalled relay cannot withdraw a file on time. Use the native
         # publication clock independently on the planner side.
-        return (0 <= now - int(sm.logMonoTime["modelV2"]) < DRIVE_SILENCE_NS and
+        published = int(sm.logMonoTime["modelV2"])
+        return (0 <= now - published < DRIVE_SILENCE_NS and
+                0 <= published-int(sm["modelV2"].timestampEof) < DRIVE_PUBLISH_NS and
                 0 < sm["modelV2"].modelExecutionTime < DRIVE_BUSY_S and
                 not CommaSource.takeover_alert(sm["selfdriveState"]) and
                 all(CommaSource.fresh(sm, k, now, 110)

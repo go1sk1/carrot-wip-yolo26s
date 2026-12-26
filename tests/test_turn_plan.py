@@ -562,6 +562,18 @@ class TurnFixture(unittest.TestCase):
         self.assertFalse(aligned(0.))
         self.assertTrue(aligned(.20))
 
+    def test_planner_rejects_late_source_even_with_fast_execution(self):
+        self.complete()
+        pub = self.sm.logMonoTime["modelV2"]
+        md = self.sm["modelV2"]
+        md.modelExecutionTime = .039
+        md.timestampEof = pub-49_999_999
+        self.assertTrue(self.hooks._drive_current(self.sm, pub+1))
+        for end in (pub-50_000_000,pub+1):
+            md.timestampEof = end
+            self.assertFalse(self.hooks._drive_current(self.sm, pub+1))
+        self.assertFalse(self.pm)
+
     def test_car_intervention_and_conflicting_yaw_veto_both_authorities(self):
         cs = self.sm["carState"]
         for always in (False, True):
