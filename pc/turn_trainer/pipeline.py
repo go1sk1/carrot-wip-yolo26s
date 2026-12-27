@@ -23,12 +23,14 @@ import turn_models as tm
 import turn_memory as memory
 import turn_scene as scene
 import turn_review
+import hybrid_fit
+import hybrid_study
 import road_metrics as road
 
-VERSION = '1.9.0'
+VERSION = '1.10.0'
 MAX_MEAN_KPH = 50
-# Earlier caches have no perception lines or measured acceleration.
-FEATURE_VERSION = '1.9.0'
+# Keep prior reports and training sets. Re-read publication times once.
+FEATURE_VERSION = '1.10.0'
 ASSIST, OFF, MISSING = '보조 포함', '조향 보조 꺼짐', '신호 불충분'
 
 
@@ -90,11 +92,46 @@ def thumbnail(rgb):
     return base64.b64encode(f.getvalue()).decode('ascii')
 
 
-def extract(turn, parts, check, manual):
+def _row(part,history,surroundings,fid,stamp,h,dest,wheel):
+    t = stamp*1.e-9
+    models,road = part[4:6]
+    comma = recorded(road,models,fid,stamp)
+    main,model_ns,published = -1,0,0
+    equivalent = np.full(len(ai.TIMES),np.nan)
+    if np.isfinite(comma).all():
+        main,model_ns,_ = models[fid]
+        if len(part)>6:
+            equivalent = part[6].compare(fid,stamp,main,model_ns)
+            published = part[6].scene.publication(fid,stamp,main,model_ns)
+    return (fid,t,h,dest,comma,dict(stamp_ns=stamp,main_id=main,model_ns=model_ns,
+            published_ns=published,wheel_now=float(wheel[0]),turn_context=memory.context(history,t),
+            recent_peak=hybrid_fit.recent_peak(history,t),
+            scene=surroundings.sample(stamp,h),hybrid=len(part)>6 and part[6].scene.hybrid,
+            wheel_deg=wheel[1:],comma_deg=equivalent))
+
+
+def _decode(seg,frames,selected,turn,check,*,pictures=True):
+    job=pc.current()
+    def read(hardware):
+        return archive.decode(seg,frames,selected,check,hardware=hardware)
+    decoded=job.decode(read,selected,archive.Stop) if job else read(False)
+    for idx,rgb in decoded:
+        fid,t,h,dest,comma,labels = selected[idx]
+        yield dict(route=turn.route,key=turn.key,number=seg.number,
+                   frame=fid,sec=round(t-turn.a,3),kph=round(float(h[-1,0]*3.6),2),
+                   x=ai.features(rgb,h),origin=ai.baseline(h),y=dest,comma=comma,
+                   gray=seq.image(rgb),img=thumbnail(rgb) if pictures else '',**labels)
+
+
+def _signals(parts):
     def rows(slot, n):
         array = np.array([a for p in parts.values() for a in p[slot]],float).reshape(-1,n)
         return array[array[:,0].argsort()]
-    state, control, out = rows(0,5), rows(1,3), rows(2,2)
+    return rows(0,5), rows(1,3), rows(2,2)
+
+
+def extract(turn, parts, check, manual):
+    state, control, out = _signals(parts)
     kind = status(control, out, turn.a-.5, turn.b)
     if kind == MISSING or manual and kind != OFF:
         return kind, [], '조향 보조 기록 또는 불확실한 구간' if manual else '조향 신호 불충분'
@@ -103,7 +140,7 @@ def extract(turn, parts, check, manual):
     result = []
     previous = -1
     for seg, part in parts.items():
-        frames, models, road = part[3:6]
+        frames = part[3]
         check()
         selected = {}
         for idx,fid,stamp,_,_ in frames:
@@ -121,35 +158,52 @@ def extract(turn, parts, check, manual):
             wheel = steering.measured(state,t)
             if wheel is None:
                 continue
-            comma = recorded(road,models,fid,stamp)
-            main, model_ns = -1, 0
-            equivalent = np.full(len(ai.TIMES),np.nan)
-            if np.isfinite(comma).all():
-                main, model_ns, _ = models[fid]
-                if len(part)>6:
-                    equivalent = part[6].compare(fid,stamp,main,model_ns)
-            selected[idx] = (fid,t,h,dest,comma,dict(
-                stamp_ns=stamp,main_id=main,model_ns=model_ns,wheel_now=float(wheel[0]),
-                turn_context=memory.context(history,t),
-                scene=surroundings.sample(stamp,h),
-                hybrid=len(part)>6 and part[6].scene.hybrid,
-                wheel_deg=wheel[1:],comma_deg=equivalent))
+            selected[idx] = _row(part,history,surroundings,fid,stamp,h,dest,wheel)
             previous = t
         if not selected:
             continue
-        job=pc.current()
-        def read(hardware):
-            return archive.decode(seg,frames,selected,check,hardware=hardware)
-        decoded=job.decode(read,selected,archive.Stop) if job else read(False)
-        for idx,rgb in decoded:
-            fid,t,h,dest,comma,labels = selected[idx]
-            result.append(dict(route=turn.route, key=turn.key, number=seg.number,
-                               frame=fid, sec=round(t-turn.a,3), kph=round(float(h[-1,0]*3.6),2),
-                               x=ai.features(rgb,h), origin=ai.baseline(h), y=dest, comma=comma,
-                               gray=seq.image(rgb),img=thumbnail(rgb),**labels))
+        result.extend(_decode(seg,frames,selected,turn,check))
     if len(result) < 8 or result[-1]['sec'] < (turn.b-turn.a)*.5:
         return kind, [], '연속된 유효 표본 부족'
     return kind, result, ''
+
+
+def margins(turn,parts,check):
+    """Extra manual labels only. Keep the original 4-image windows unchanged."""
+    state,control,out = _signals(parts)
+    surroundings = scene.History(parts.values())
+    pending = {}
+    # Use the last exposure at or before each nominal anchor, never a later one.
+    order = sorted(((stamp*1.e-9,seg,i) for seg,p in parts.items()
+                    for i,_,stamp,_,_ in p[3]),key=lambda r:r[0])
+    at = np.array([r[0] for r in order])
+    grid = [('before',-j/5.) for j in range(16,2,-1)]+[('exit',j/5.) for j in range(1,11)]
+    for phase,offset in grid:
+        check()
+        origin = round(turn.a,3) if phase=='before' else turn.b
+        target = origin+offset
+        n = at.searchsorted(target,side='right')-1
+        if n<0 or target-at[n]>.06:
+            continue
+        t,seg,i = order[n]
+        if status(control,out,t-.5,t+3.)!=OFF:
+            continue
+        h = ai.history(state,t)
+        if h is None or h[-1,0]>MAX_MEAN_KPH/3.6:
+            continue
+        dest,wheel = ai.reference(state,t),steering.measured(state,t)
+        if dest is None or wheel is None:
+            continue
+        part = parts[seg]
+        fid,stamp = part[3][i][1:3]
+        values = _row(part,state,surroundings,fid,stamp,h,dest,wheel)
+        labels = values[-1]
+        if not labels['published_ns'] or not np.isfinite(labels['comma_deg']).all():
+            continue
+        labels.update(phase=phase,offset=offset,relative=round(t-origin,4))
+        pending.setdefault(seg,{})[i] = values
+    return [s for seg,sel in pending.items()
+            for s in _decode(seg,parts[seg][3],sel,turn,check,pictures=False)]
 
 
 def equal_turn_error(y, pred, ids, mask):
@@ -429,12 +483,14 @@ def export(out,info,samples,nets):
     (out/'결과.html').write_text(template.replace('/*DATA*/',view),encoding='utf-8')
 
 
-def identity(turn):
+def identity(turn, *, extended=False):
     sig = [FEATURE_VERSION,turn.key,turn.b]
     if turn.prior is not None:
         prior = turn.prior.log
         sig.extend((str(prior.resolve()),prior.stat().st_size,prior.stat().st_mtime_ns))
-    for seg in turn.segs:
+    if extended:
+        sig.append('before-exit')
+    for seg in (*turn.segs,*(turn.margins if extended else ())):
         for file in (seg.log,seg.video):
             st=file.stat()
             sig.extend((str(file.resolve()),st.st_size,st.st_mtime_ns))
@@ -494,6 +550,41 @@ def load_examples(file, signature):
         return None
 
 
+def _save_set(where,signature,mode,group):
+    where.mkdir(exist_ok=True,parents=True)
+    with tempfile.TemporaryDirectory(dir=where) as scratch:
+        building=Path(scratch)/'examples.npz'
+        save_examples(building,signature,mode,group)
+        building.replace(where/(signature+'.npz'))
+
+
+def _extend(turn,examples,cache,check,notes):
+    where = examples/'진입복귀'
+    signature = identity(turn,extended=True)
+    file = where/(signature+'.npz')
+    prior = load_examples(file,signature) if file.is_file() else None
+    if prior and prior[0]==OFF and all(
+            r.get('phase') in ('before','exit') and r.get('key')==turn.key
+            and r.get('route')==turn.route and r.get('published_ns') and 'recent_peak' in r
+            and 0<=r['published_ns']-r['stamp_ns']<=200_000_000 for r in prior[1]):
+        return prior[1],True
+    keys = (*turn.segs,*turn.margins)
+    for old in list(cache):
+        if old not in keys:
+            del cache[old]
+    for seg in keys:
+        if seg not in cache:
+            check()
+            cache[seg] = archive.detail(seg,check,steering=steering.Signals())
+    rows = margins(turn,{k:cache[k] for k in keys},check)
+    if rows:
+        try:
+            _save_set(where,signature,OFF,rows)
+        except OSError as exc:
+            notes.append(f'진입·복귀 캐시 건너뜀 · {exc}')
+    return rows,False
+
+
 @pc.session
 def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None, stop=None,
         automatic=False,coach_home=None):
@@ -511,6 +602,7 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
     if not turns:
         raise NoTurns(f"{len(segs)}개 구간에서 유효한 회전을 찾지 못했습니다. "+(' '.join(notes[:2])))
     samples, records = [], []
+    extended, reused_extra = [],0
     examples=output.parent/'학습자료'
     reused=0
     cache={}
@@ -525,7 +617,7 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
                 signature=identity(a)
                 file=examples/(signature+'.npz')
                 prior=load_examples(file,signature) if file.is_file() else None
-                if prior and all(k in prior[1][0] for k in ('wheel_deg','turn_context','scene')):
+                if prior and all(k in prior[1][0] for k in ('wheel_deg','turn_context','scene','recent_peak')):
                     kind,group=prior
                     if manual and kind!=OFF:
                         reason,group='조향 보조 기록',[]
@@ -539,11 +631,7 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
                     kind,group,reason = extract(a,{k:cache[k] for k in a.segs},check,manual)
                     if group:
                         try:
-                            examples.mkdir(exist_ok=True,parents=True)
-                            with tempfile.TemporaryDirectory(dir=examples) as scratch:
-                                building=Path(scratch)/'examples.npz'
-                                save_examples(building,signature,kind,group)
-                                building.replace(file)
+                            _save_set(examples,signature,kind,group)
                         except OSError as exc:
                             notes.append(f'학습자료 저장 건너뜀 · {exc}')
             except archive.Stop:
@@ -568,6 +656,17 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
             sample['turn_speed']=float(a.speed)
             sample['manual']=kind==OFF
         samples.extend(paired)
+        if paired and kind==OFF and any(s.get('hybrid') for s in paired):
+            try:
+                more,hit = _extend(a,examples,cache,check,notes)
+                for row in more:
+                    row['manual'] = True
+                extended.extend(more)
+                reused_extra += int(hit)
+            except archive.Stop:
+                raise
+            except (ValueError,OSError,KeyError) as exc:
+                notes.append(f'{n}번 진입·복귀 추가 자료 제외 · {str(exc)[:120]}')
     chosen = [z for z in records if z['frames']]
     if not samples:
         failures=[z['reason'] for z in records if '실패' in z['reason']]
@@ -614,6 +713,9 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
                 raise ValueError('영상용 주행 분리 모델 검증 실패')
             info['replay'][str(j)]=dict(sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                                         turns=sorted({a['key'] for a in held}))
+        log(97,'진입·복귀와 기본 조향 부족 구간 비교 중')
+        info['supplement']=hybrid_study.run(work,info,samples,extended,replay,check)
+        info['supplement']['reused']=reused_extra
         export(work,info,samples,nets)
         if review:
             coach.queue(work)

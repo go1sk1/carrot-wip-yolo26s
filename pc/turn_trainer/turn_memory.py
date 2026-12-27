@@ -91,13 +91,14 @@ def _drive_dist(a, b):
             + common*_sqdist(a[:,2:4],b[:,2:4])/.020**2)
 
 
-def _compress(table, mass):
+def _compress(table, mass, *, coords=None):
     """Pool local neighbours in input space. Carry each turn's original mass."""
     if len(mass) <= LIMIT:
         return table, mass
     # Split on the highest-variance coordinate at each level. Sorting by
     # heading alone can cancel opposite steering trends at the same heading.
-    coords = np.column_stack((table['key'], _phase_key(table['key'], table['phase'], 3.)))
+    if coords is None:
+        coords = np.column_stack((table['key'], _phase_key(table['key'], table['phase'], 3.)))
     groups = []
 
     def split(indices, leaves):

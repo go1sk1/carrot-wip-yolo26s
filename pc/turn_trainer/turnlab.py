@@ -31,7 +31,7 @@ WHITE = '#ffffff'
 
 
 def latest(output):
-    fusion_versions=('1.6.0','1.7.0','1.8.0',VERSION)
+    fusion_versions=('1.6.0','1.7.0','1.8.0','1.9.0',VERSION)
     sequence_versions=('1.2.0','1.3.0','1.3.1','1.4.0','1.5.0',*fusion_versions)
     paths=sorted(output.glob("*/summary.json"),reverse=True)
     for f in paths:
@@ -42,6 +42,9 @@ def latest(output):
             if data.get('version') in sequence_versions and not (f.parent/'cnn_gru.npz').is_file():
                 continue
             if data.get('version') in fusion_versions and not all((f.parent/k).is_file() for k in ('fusion.npz','vehicle_mlp.npz')):
+                continue
+            if data.get('supplement',{}).get('ready') and not all((f.parent/k).is_file()
+                    for k in ('hybrid_residual.npz','보정비교.html','보정비교.csv')):
                 continue
             if data.get('version') in ('1.0.0','1.1.0',*sequence_versions):
                 return f.parent,data
@@ -479,7 +482,13 @@ class Window:
         if index!=1 and pair.get('wheel_common',{}).get('fusion'):
             details+=f"  ·  결합 핸들각 오차 {pair['wheel_common']['fusion'][-1]:.1f}°"
         direction=pair.get('direction_common',{})
-        if index==1 and count and all(k in direction for k in ('legacy','fusion')):
+        study=s.get('supplement',{})
+        if index==1 and study.get('ready'):
+            m=study['groups']['main']
+            err=m['mae']
+            details=(f"3초 오차 {m['n']}장 · 콤마 환산 {err['comma'][-1]:.1f}° · 독립 결합 {err['independent'][-1]:.1f}°"
+                     f" · 운전자 추정 {err['paired'][-1]:.1f}° · 가상 추가 {m['changed']}장")
+        elif index==1 and count and all(k in direction for k in ('legacy','fusion')):
             before=direction['legacy']['opposite'][-1]
             after=direction['fusion']['opposite'][-1]
             details+=f"  ·  반대 예측(±10°) 기존 {before} → 결합 {after}시점"

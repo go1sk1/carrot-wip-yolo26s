@@ -432,7 +432,11 @@ def train(root,exclude,check,progress,coach_home=None):
     else:
         stage='예비 모델 · 검증 전' if not data['folds'] else f"{data['routes']}개 주행 분리 검증"
         summary=f"{stage}   ·   회전 {data['turns']}건   ·   {data['samples']:,}시점"
-        if driver:=data.get('driver'):
+        if data.get('supplement',{}).get('ready'):
+            m=data['supplement']['groups']['main']
+            summary+=(f"\n운전자 추정 3초 오차 {m['mae']['paired'][-1]:.1f}° · 가상 추가 {m['changed']}장"
+                      f" · 실측도 부족 {m['confirmed']}장 (PC 비교)")
+        elif driver:=data.get('driver'):
             summary+=(f"\n전방 곡률 {driver['geometry']}개 · 가감속 실측 {driver['measured']}개"
                       f" · 회전 부족 후보 {driver['candidates']}개 (PC 비교)")
         if data['folds']:

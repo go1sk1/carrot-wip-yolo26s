@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>K5 회전 학습기 · 기본 조향 부족 비교</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f6f6;color:#173840;font:15px/1.65 "Malgun Gothic",sans-serif;word-break:keep-all;font-variant-numeric:tabular-nums}
+header{background:#10353c;color:white;border-bottom:4px solid #47c2b2}
+main,header div{max-width:1170px;margin:auto;padding:18px 24px}
+header div,.row{display:flex;align-items:center;justify-content:space-between;gap:8px 20px;flex-wrap:wrap}
+header a{color:white}a{color:#006862;font-weight:600;text-underline-offset:4px}h1,h2,h3,p{margin:0 0 12px}h1{font-size:28px;line-height:1.4}h2{font-size:20px}h3{font-size:16px;margin-top:20px}
+section,.tile{background:white;border:1px solid #d7e4e4;border-radius:14px;padding:22px;margin:16px 0}
+.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.tile{margin:0;color:#425c63;padding:17px 20px}
+.tile b{display:block;font-size:25px;color:#06685f;margin:2px 0 4px}
+small,.note{font-size:13px;color:#48646d}.note{margin-top:12px}.scroll{overflow:auto}
+table{width:100%;border-spacing:0;border-collapse:collapse;white-space:nowrap;text-align:right;font-size:14px}td,th{padding:9px 12px;border-bottom:1px solid #e1e9eb}
+th{color:#3a5b65;background:#edf4f4}th:first-child,td:first-child{text-align:left}td b,.new{color:#006a61}#scores td:nth-child(5){font-weight:bold;color:#006a61;background:#f0faf7}
+select,button{font:inherit;border:1px solid #acc4c7;background:white;color:#163d49;border-radius:7px;padding:6px 12px;max-width:100%}button{cursor:pointer}button:disabled{opacity:.5;cursor:default}
+button:hover{background:#edf4f4}input[type=range]{width:100%;accent-color:#007c70;margin:13px 0}label{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;max-width:100%}
+#plot{width:100%;max-height:300px;display:block}#plot text{font:14px "Malgun Gothic",sans-serif;fill:#57717c}#plot polyline{stroke-linejoin:round}
+#verdict{border-left:4px solid #12867c;background:#ecf8f6;padding:11px 14px;margin-top:8px}
+#location{font-weight:650;margin:0 0 8px}.key{display:inline-block;margin:5px 16px 0 0;font-weight:650}
+#summary{font-size:15px}.key i{display:inline-block;width:12px;height:3px;vertical-align:middle;margin-right:5px}
+summary{font-weight:600;cursor:pointer}details{margin-top:16px}details p{margin:8px 0 0}
+@media(max-width:760px){.tiles{grid-template-columns:1fr;gap:8px}main,header div{padding:15px}section,.tile{padding:15px}.tile b{font-size:21px}h1{font-size:23px}table{font-size:13px}td,th{padding:7px 9px}#plot text{font-size:21px}}
+</style>
+<header><div><strong>K5　/　TURN LAB</strong><a href="결과.html">← 전체 학습 결과</a></div></header>
+<main>
+<p class="note" id="stamp"></p>
+<div class="row"><h1>기본 조향이 부족했던 순간</h1><a href="보정비교.csv">전체 기록 CSV</a></div>
+<p>기준은 운전자가 직접 돌린 핸들각입니다. 콤마의 예측을 기준으로 부족한 양만 따로 더해 보았습니다. 모든 수치는 녹화 자료에서 계산했고 차량으로 보낸 값은 없습니다.</p>
+<div class="tiles" id="tiles"></div>
+<section>
+<div class="row"><h2>추가분을 허용한 경우</h2><strong id="counts"></strong></div>
+<p id="summary"></p>
+<div class="scroll"><table><thead><tr><th>평가 범위</th><th>시점 수</th><th>콤마 0.5초</th><th>가상 합계 0.5초</th><th>콤마 1초</th><th>가상 합계 1초</th></tr></thead><tbody id="impact"></tbody></table></div>
+<p class="note" id="method"></p>
+<details><summary>좌우회전별로 부족했지만 더하지 않은 이유</summary>
+<div class="scroll"><table><thead><tr><th>구간</th><th>실측 부족</th><th>가상 추가</th><th>추가 중 실측도 부족</th><th>실측 부족 중 보류</th></tr></thead><tbody id="sides"></tbody></table></div>
+<div id="reasons" class="note"></div>
+</details>
+<details><summary>어떻게 판단했나요?</summary>
+<p>수동 주행과 기본 브랜치가 확인되고 시각이 맞는 영상·차량 신호, 가감속과 양쪽 도로 관측이 있어야 비교합니다. 현재 핸들과 차체 회전, 도로 곡률, 콤마와 두 운전자 예측의 방향도 확인합니다. 핸들을 풀거나 감는 속도가 크게 줄면 기본 예측을 유지합니다.</p>
+<p>콤마 환산각은 그 시점에 발표된 modelV2의 예상 속도와 회전율에서 계산했습니다. 수동 주행 기록에는 조향 보조가 꺼져 있었습니다. 실제 조향 명령, 보정했을 때의 이동 경로와 차량 반응은 알 수 없습니다. 굽은 도로도 포함될 수 있으며 실시간 교차로 판정은 검증하지 않았습니다.</p>
+</details></section>
+<section>
+<div class="row"><h2>운전자가 돌릴 핸들각 예측 오차</h2><label>예측 시점 <select id="horizon" aria-label="예측 시간"></select></label></div>
+<p>각 회전의 평균 절대 오차를 먼저 구하고 회전마다 같은 비중으로 평균했습니다. 독립 결합은 콤마의 경로와 환산각을 쓰지 않습니다. 운전자 추정은 같은 영상의 콤마 예측이 발표된 후 두 모델을 함께 씁니다.</p>
+<div class="scroll"><table id="scores"><thead><tr><th>구간</th><th>회전 / 시점</th><th>콤마 환산</th><th>독립 결합</th><th>운전자 추정</th><th>큰 반대</th><th>반대 부호 전체</th></tr></thead><tbody id="lines"></tbody></table></div>
+<p class="note" id="directions"></p>
+<details><summary>구간과 부호를 세는 기준</summary>
+<p>기본 표본에는 진입 직전과 복귀 중이 포함됩니다. 복귀 중은 현재 핸들각이 15° 이상이고 앞서 관측한 최대 각도보다 10° 이상 작아졌으며 최근 0.5초에 5° 이상 풀었을 때입니다. 진입 전 추가 자료는 3.2초 전부터 0.6초 전까지, 종료 후는 0.2초부터 2초까지 별도로 뽑았습니다. 진입 1·2·3초 전은 세 시점 모두 존재하는 회전끼리 비교합니다. 각 기준 시점 직전 60ms 이내의 영상을 씁니다.</p>
+<p>실측 크기가 10° 이상일 때 예측도 10° 이상이고 부호가 다르면 큰 반대입니다. 부호만 다르고 예측이 작은 경우도 반대 부호 전체에 셉니다. 두 열은 운전자 추정 기준입니다. 회전을 고를 때 쓴 미래 정보와 진입 기준 시간은 예측에 넣지 않습니다. 연속된 시점은 하나의 실제 회전에서 나올 수 있습니다.</p>
+</details></section>
+<section>
+<h2>한 시점에서 본 다음 3초</h2>
+<div class="row"><label>회전 <select id="turn"></select></label><label>조건 <select id="mode"></select></label><div><button id="back">이전</button> <button id="next">다음</button></div></div>
+<input type="range" aria-label="기록 시점" id="step" min="0" value="0">
+<p id="location"></p>
+<div id="detail"><p id="verdict"></p><div id="legend"></div>
+<svg id="plot" viewBox="0 0 820 278" role="img" aria-label="실측과 모델별 시간에 따른 핸들각"></svg>
+<div class="scroll"><table><thead><tr><th>촬영 후</th><th>수동 실측</th><th>콤마 환산</th><th>독립 결합</th><th>운전자 추정</th><th>가상 추가</th><th>가상 합계</th></tr></thead><tbody id="detailRows"></tbody></table></div>
+<p class="note">핸들각은 왼쪽이 +, 오른쪽이 −입니다. 이 그래프에서 가운데 0° 선을 지나는 순간이 핸들 중심을 넘는 시점입니다. 1초 이후에는 운전자 예측만 비교하고 추가분은 계산하지 않습니다.</p></div>
+</section>
+<p class="note" id="foot"></p>
+</main>
+<script>
+const payload=/*DATA*/, study=payload.report, g=study.groups, m=g.main;
+const $=id=>document.getElementById(id), set=(id,v)=>$(id).textContent=v, deg=v=>v.toFixed(2)+'°', signed=v=>(v>0?'+':'')+deg(v);
+const put=(id,r)=>$(id).innerHTML=r.map(fields=>'<tr>'+fields.map(t=>'<td>'+t+'</td>').join('')+'</tr>').join('');
+const seconds=[.5,1,1.5,2,2.5,3], vs=['comma','independent','paired'];
+const phaseNames={main:'기본 전체',left:'좌회전',right:'우회전',entry:'진입 직전',release:'핸들 복귀 중',before:'진입 전 추가',early1:'진입 1초 전',early2:'진입 2초 전',early3:'진입 3초 전',exit:'회전 종료 후'};
+set('stamp',payload.when+'　·　PC 녹화 검증　·　v'+payload.version+'　·　시동별 '+study.model.folds.length+'개 그룹');
+const tiles=[['기본 표본',m.turns+'회전 · '+m.n+'장','비교에서 제외한 시점 '+study.omitted+'개'],['기본 유지 / 비교 보류',m.kept+' / '+m.unknown+'장','가상 추가한 시점 '+m.changed+'개'],['가상 추가 중 실측도 부족',m.confirmed+' / '+m.changed+'장','두 시점 모두 오차 감소 '+m.improved+'장']];
+$('tiles').innerHTML=tiles.map(a=>'<div class="tile">'+a[0]+'<b>'+a[1]+'</b><small>'+a[2]+'</small></div>').join('');
+set('counts','두 시점 중 오차가 커진 경우 '+m.worse+'장');
+const sides=[['좌회전',g.left],['우회전',g.right]];
+put('sides',sides.map(([name,r])=>[name,r.shortage,r.changed,r.confirmed,r.shortage-r.confirmed]));
+for(const [name,r] of sides){
+ const desc=Object.entries(r.withheld).sort((a,b)=>b[1]-a[1]).map(([s,n])=>s+' '+n+'장');
+ const p=document.createElement('p');p.textContent=name+'　'+(desc.join(' · ')||'실측 부족 중 보류한 시점이 없습니다.');
+ $('reasons').appendChild(p);
+}
+set('summary','사후 실측으로 두 시점 모두 '+study.gap_deg+'° 이상 더 감았던 '+m.shortage+'장 중 '+m.confirmed+'장에서만 가상 추가했습니다. 나머지 '+(m.shortage-m.confirmed)+'장은 관측 및 복귀 조건 등을 고려해 기본값을 유지했습니다.');
+put('impact',[['기본 전체',m],['가상 추가한 시점',g.changed],['복귀 중',g.release]].map(([title,r])=>[title,r.n,...[0,1].flatMap(i=>['comma','added'].map(k=>r.n?deg(r.mae[k][i]):'—'))]));
+set('method','현재 방향과 콤마의 예측이 같고 두 추정 모두 0.5초와 1초 뒤에 각각 '+study.gap_deg+'° 이상 더 감는다고 볼 때 작은 차이의 '+Math.round(study.share*100)+'%만 더했습니다. 최대 '+study.cap_deg+'°는 비교를 위해 정한 가정입니다. 실제 차량 설정은 그대로입니다.');
+set('foot','다른 주행으로 예측한 결과만 평가했습니다. 촬영부터 같은 영상의 콤마 예측 발표까지 '+study.lag_ms.join(' ~ ')+'ms가 걸렸습니다. 학습 자료 '+study.model.examples+'장은 별도 저장한 최종 모델에 쓰였습니다. 아직 새로운 주행에서의 성능이나 안전성을 보장할 수 없습니다.');
+seconds.forEach((v,i)=>$('horizon').add(new Option(v+'초 뒤',i)));$('horizon').value=5;
+function scores(){
+ const j=+$('horizon').value;
+ put('lines',Object.entries(phaseNames).map(([key,label])=>{
+  const r=g[key]; if(!r.n)return [label,'0 / 0','—','—','—','—','—'];
+  const d=r.direction.paired;
+  return [label,r.turns+' / '+r.n,...vs.map(k=>deg(r.mae[k][j])),d.opposite[j],d.opposite_any[j]];
+ }));
+ const d=m.direction.paired,labels=['콤마','독립 결합','운전자 추정'];
+ set('directions','실측 10° 이상 '+d.measured[j]+'장 중 운전자 추정이 같은 방향으로 10° 이상인 경우 '+d.same[j]+'장, 10° 미만 '+d.weak[j]+'장입니다. 큰 반대 / 반대 부호 전체는 '+vs.map((k,i)=>labels[i]+' '+m.direction[k].opposite[j]+' / '+m.direction[k].opposite_any[j]+'장').join(', ')+'입니다.');
+}
+$('horizon').onchange=scores;scores();
+const frames=payload.frames.sort((a,b)=>a.id-b.id||a.sec-b.sec);
+const changed=f=>f.status==='회전 부족 후보', main=f=>f.phase==='main';
+const wrong=(f,k)=>Math.abs(f.truth[5])>=10&&f.truth[5]*f[k][5]<0;
+const filters={
+ old:['독립 결합 큰 반대 · 3초',f=>main(f)&&wrong(f,'independent')&&Math.abs(f.independent[5])>=10],
+ miss:['운전자 추정 반대 부호 · 3초',f=>main(f)&&wrong(f,'paired')],
+ allow:['가상 추가',f=>main(f)&&changed(f)],
+ kept:['실측 부족 중 보류',f=>main(f)&&f.shortage&&!changed(f)],
+ release:['핸들 복귀 중',f=>main(f)&&f.release],
+ entry:['진입 전',f=>f.sec<0],all:['추가 표본 포함 전체',()=>true]};
+$('turn').add(new Option('전체','all'));
+[...new Set(frames.map(f=>f.id))].forEach(id=>$('turn').add(new Option(id+'번',id)));
+Object.entries(filters).forEach(([key,[value]])=>$('mode').add(new Option(value,key)));
+$('mode').value=frames.some(filters.old[1])?'old':'all';
+const keys=['truth','comma','independent','paired','added'];
+const lines=[['수동 실측','#162f42'],['콤마 환산','#925600'],['독립 결합','#7669ae'],['운전자 추정','#00766d'],['가상 합계','#c4442d']];
+$('legend').innerHTML=lines.map(([title,color])=>'<span class="key" style="color:'+color+'"><i style="background:'+color+'"></i>'+title+'</span>').join('');
+let visible=[];
+function graph(f){
+ const limit=Math.max(20,Math.ceil(Math.max(...keys.flatMap(k=>f[k]).map(Math.abs),Math.abs(f.now))/20)*20);
+ const x=i=>70+i*120,y=v=>126-v/limit*105;
+ let svg=[-limit,-limit/2,0,limit/2,limit].map(v=>'<path d="M70 '+y(v)+'H790" stroke="'+(v?'#dce6e9':'#779099')+'"/><text text-anchor="end" x="61" y="'+(y(v)+5)+'">'+v+'°</text>').join('');
+ svg+=[0,...seconds].map((h,i)=>'<text text-anchor="middle" x="'+x(i)+'" y="263">'+(h?h+'초':'현재')+'</text>').join('');
+ keys.forEach((k,j)=>{
+  const points=[f.now,...f[k].slice(0,k==='added'?2:6)];
+  const color=lines[j][1];
+  svg+='<polyline fill="none" stroke="'+color+'" stroke-width="'+(j===0?4:2.7)+'" stroke-dasharray="'+([2,4].includes(j)?'8 4':'none')+'" points="'+points.map((v,i)=>x(i)+','+y(v)).join(' ')+'"/>';
+  svg+=points.map((v,i)=>'<circle cx="'+x(i)+'" cy="'+y(v)+'" r="'+(j===4?5:3)+'" fill="'+(j===4?'white':color)+'" stroke="'+color+'" stroke-width="2"/>').join('');
+ });$('plot').innerHTML=svg;
+}
+function show(){
+ const n=+$('step').value,f=visible[n];
+ $('back').disabled=n<=0;$('next').disabled=n>=visible.length-1;
+ $('detail').hidden=!f;
+ if(!f){set('location','이 조건에 맞는 시점이 없습니다.');return;}
+ set('location',(n+1)+' / '+visible.length+'　·　'+f.id+'번　·　진입 기준 '+f.sec.toFixed(2)+'초　·　'+f.speed.toFixed(1)+' km/h　·　핸들 '+signed(f.now)+'　·　광각 '+f.frame);
+ set('verdict',f.status+'　·　'+f.reason+'　·　'+(f.shortage?'실측 두 시점 모두 부족 확인':'실측 부족 기준 미충족'));
+ put('detailRows',seconds.map((v,i)=>[v+'초',...keys.slice(0,4).map(k=>signed(f[k][i])),i<2?signed(f.added[i]-f.comma[i]):'—',i<2?signed(f.added[i]):'—']));
+ graph(f);
+}
+function filter(){
+ const id=$('turn').value, pick=filters[$('mode').value][1];
+ visible=frames.filter(f=>(id==='all'||f.id===+id)&&pick(f));
+ $('step').max=Math.max(0,visible.length-1);$('step').value=0;$('step').disabled=visible.length<2;show();
+}
+$('mode').onchange=$('turn').onchange=filter;
+$('step').oninput=show;
+$('back').onclick=()=>{$('step').stepDown();show()};
+$('next').onclick=()=>{$('step').stepUp();show()};
+filter();
+</script></html>

@@ -93,6 +93,7 @@ class Readings:
     def __init__(self):
         self.accel = []
         self.road = []
+        self.publications = {}
         self.hybrid = False
 
     def observe_model(self, event):
@@ -101,6 +102,14 @@ class Readings:
         if not 0 < t <= published or published-t > 200_000_000:
             return
         self.road.append((published,t,m.frameId,m.frameIdExtra,geometry(m)))
+        pair = (m.frameIdExtra,m.frameId,t)
+        self.publications[pair] = published if pair not in self.publications else 0
+
+    def publication(self, extra, stamp, main, model_ns):
+        """The paired study waits for publication. The independent model never does."""
+        pub = self.publications.get((extra,main,model_ns),0)
+        return pub if (0 < stamp <= pub and pub-stamp <= 200_000_000
+                       and abs(stamp-model_ns) <= 20_000_000) else 0
 
 
 class History:

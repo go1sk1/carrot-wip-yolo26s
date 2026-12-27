@@ -126,6 +126,7 @@ class Turn:
     segs: list
     edge: bool
     prior: Segment | None = None
+    margins: tuple = ()
 
     @property
     def key(self):
@@ -196,6 +197,10 @@ def scan(segs, notes, check, progress):
             previous = lookup.get(turn.segs[0].number-1) if turn.segs else None
             if previous and previous[1] >= turn.a-16.2:
                 turn.prior = previous[0]
+            # A separate study needs more history at entry and 3 s of CAN
+            # labels after exit. Do not alter the original eligible frames.
+            turn.margins = tuple(s for s,lo,hi in bounds[r]
+                                 if hi >= turn.a-18.5 and lo <= turn.b+5.2 and s not in turn.segs)
             result.append(turn)
     return result
 

@@ -71,6 +71,11 @@ th[rowspan]{text-align:left}thead tr:nth-child(2) th:first-child{text-align:righ
 <main>
 <h1>수동 조향과 모델 예측 비교</h1>
 <p id="sub"></p>
+<section id="supplement" hidden>
+<div class="row"><h2>기본 조향이 부족할 때만 더하면 어떻게 될까요?</h2><a id="studyLink" href="보정비교.html">진입·복귀와 보정 결과 열기 →</a></div>
+<p id="pairedNote"></p>
+<p class="small">위 링크에서 콤마의 같은 시점 예측을 포함한 운전자 추정과 가상 추가분을 따로 볼 수 있습니다. 아래의 독립 결합은 콤마의 경로와 환산각을 입력으로 쓰지 않습니다. 모든 결과는 녹화 비교 전용입니다.</p>
+</section>
 <section>
 <div class="row"><h2>주행을 분리해 검증한 오차</h2><div class="row">
 <select id="scope" aria-label="비교할 자료"><option>콤마 동시 기록</option><option>전체</option><option>좌회전</option><option>우회전</option><option>진입 전</option><option>회전 중</option><option value="평균 30 이하">평균 30 km/h 이하</option><option value="평균 30 초과~50">평균 30 초과 ~ 50 km/h</option></select>
@@ -94,7 +99,7 @@ th[rowspan]{text-align:left}thead tr:nth-child(2) th:first-child{text-align:righ
 </details><p id="notice"></p>
 </section>
 <section id="driving" hidden>
-<div class="row"><h2>수동 조향 학습과 회전 부족 후보</h2><a href="감기풀기.csv">감기·풀기 기록 CSV</a></div>
+<div class="row"><h2>독립 결합으로 본 1차 부족 후보</h2><a href="감기풀기.csv">감기·풀기 기록 CSV</a></div>
 <p>기본 주행은 <b>carrot-wip-hybrid</b>가 담당합니다. 여기서는 수동운전 시 기록된 모델의 환산각을 기준으로, 회전이 부족해 보이는 장면만 찾습니다. 실제 제어 명령은 보내지 않습니다.</p>
 <div class="metrics" id="coverage"></div>
 <p id="reviewNote"></p>
@@ -172,6 +177,14 @@ th[rowspan]{text-align:left}thead tr:nth-child(2) th:first-child{text-align:righ
 "use strict";
 const data=/*DATA*/,s=data.summary,c=s.comparison, $=id=>document.getElementById(id);
 const add=(id,text)=>$(id).textContent=text, fmt=x=>x==null?'—':x.toFixed(2), dist=(v,i)=>v?fmt(v[i])+' m':'비교 불가';
+if(s.supplement?.ready){
+ const m=s.supplement.groups.main;
+ $('supplement').hidden=false;
+ add('pairedNote','검증 '+m.n+'장 중 '+m.changed+'장에서 가상 추가를 검토했고 그중 '+m.confirmed+'장은 실측과 일치했습니다. 1초 뒤 전체 핸들각 오차는 콤마 '+fmt(m.mae.comma[1])+'°에서 가상 추가 후 '+fmt(m.mae.added[1])+'°로 바뀌었습니다.');
+}else if(s.supplement?.reason){
+ $('supplement').hidden=false;$('studyLink').hidden=true;
+ add('pairedNote',s.supplement.reason);$('supplement').querySelector('.small').hidden=true;
+}
 add('date',s.when+'   ·   PC 녹화 검증용   ·   v'+s.version);
 if(s.compute){
  const d=s.compute;
