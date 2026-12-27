@@ -1,6 +1,6 @@
 //! 주행 중에만 그리는 하이브리드 안내. 만료되거나 경고가 오면 잔상 없이 지운다.
 use model::{HybridNotice, NooState};
-use scene::{Painter, Point, Rect, Rgba, StrokeStyle};
+use scene::{Painter, Point, Rect, Rgba};
 
 use crate::{Look, Ui};
 
@@ -60,44 +60,41 @@ fn noo(ui: &Ui<'_>, state: NooState, p: &mut Painter<'_>) {
 }
 
 fn notice_plate(ui: &Ui<'_>, notice: HybridNotice, p: &mut Painter<'_>) {
-    use HybridNotice::*;
-    let (label, color, fill) = match notice {
-        Braking => ("끼어들기 감속", 0xFF4747, 0x260405),
-        Approach => ("끼어들기 접근", 0xFFEB3B, 0x2C2602),
-        Left | Right => ("조향보정중", 0x76FFC3, 0x032F26),
+    let (label, accent) = match notice {
+        HybridNotice::Under => ("자동보정중 - 회전률 추가", 0x70E1CD),
+        HybridNotice::Over => ("자동보정중 - 회전률 감소", 0xD5B6FF),
     };
-    let color = Rgba::hex(color);
+    let color = Rgba::hex(accent);
     let (pad, top, size, stroke) = if ui.is_c3() {
-        (24.0, (ui.height() * 0.16 + 90.0).max(308.0), 88.0_f32, 5.0)
+        (24.0, (ui.height() * 0.16 + 90.0).max(308.0), 56.0_f32, 4.0)
     } else {
-        (8.0, 98.0, 23.0, 2.0)
+        (8.0, 116.0, 18.0, 2.0)
     };
-    let size = size.min((ui.width() * 0.5 - 4.0 * pad) / 6.5);
-    let turn = matches!(notice, Left | Right);
-    let arrow = if turn { size * 1.35 } else { 0.0 };
-    let width = 2.0 * pad + arrow + size * if turn { 5.1 } else { 6.4 };
-    let height = 1.24 * size + pad;
-    if size < 16.0 || top + height > ui.height() {
+    // On C4 the last 80 px carry the speed limit, driver icon and turn arrow.
+    let (right, left) = if ui.is_c3() { (pad, ui.width() * 0.5) } else { (80.0, 156.0) };
+    let size = size.min((ui.width() - left - right - 2.0 * pad) / 12.2);
+    let width = 2.0 * pad + 12.2 * size;
+    let height = 2.40 * size + pad;
+    if size < 14.0 || top + height > ui.height() {
         return;
     }
-    let rect = Rect::new(ui.width() - pad - width, top, width, height);
-    p.fill_rounded(rect, 0.23 * height, Rgba::hex(fill));
-    p.stroke_rounded(rect, 0.23 * height, stroke, color);
-    let mid = top + height * 0.5;
-    if turn {
-        let sign = if notice == Left { 1.0 } else { -1.0 };
-        let at = |x: f32, y: f32| Point::new(rect.x + pad + size * (0.6 + sign * x), mid + size * y);
-        let tip = at(-0.38, -0.23);
-        let line = StrokeStyle::round(0.12 * size);
-        p.stroke(&[at(0.32, 0.42), at(0.32, 0.03), at(0.25, -0.15), at(0.08, -0.23), tip], line, |_| color);
-        p.stroke(&[at(-0.14, -0.47), tip, at(-0.14, 0.01)], line, |_| color);
-    }
+    let rect = Rect::new(ui.width() - right - width, top, width, height);
+    p.fill_rounded(rect, 0.16 * height, Rgba::hex(0x102A3B));
+    p.stroke_rounded(rect, 0.16 * height, stroke, color);
+    let cx = rect.x + width * 0.5;
+    ui.text(
+        p,
+        "모의 계산 · 조향 미반영",
+        cx,
+        top + pad * 0.5 + size * 0.88,
+        Look::text(size * 0.90, Rgba::hex(0xFFFFFF)).centered().within(width - 2.0 * pad).plain(),
+    );
     ui.text(
         p,
         label,
-        rect.x + (width + arrow) * 0.5,
-        mid + size * 0.36,
-        Look::text(size, color).centered().within(width - arrow - 2.0 * pad).plain(),
+        cx,
+        top + pad * 0.5 + size * 2.04,
+        Look::text(size, color).centered().within(width - 2.0 * pad).plain(),
     );
 }
 
@@ -125,9 +122,7 @@ mod tests {
             now.hybrid.noo = Some(NooState::Checking);
             let tag = shown(&now);
             assert!(tag > 0);
-            for notice in
-                [HybridNotice::Left, HybridNotice::Right, HybridNotice::Braking, HybridNotice::Approach]
-            {
+            for notice in [HybridNotice::Under, HybridNotice::Over] {
                 now.hybrid.notice = Some(notice);
                 assert!(shown(&now) > tag);
             }

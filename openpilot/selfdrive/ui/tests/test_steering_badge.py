@@ -1,10 +1,18 @@
-import json
+"""A turn comparison is visual information, never a control receipt."""
+import os
 import sys
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace as NS
+from unittest.mock import Mock
 
 import pytest
 
+from openpilot.common.internal_identity import CD210, INTERNAL_BY_HASH
 from openpilot.selfdrive.ui import steering_badge as badge
+
+MS = badge.MS
+NOW, BOOT = 5_000 * MS, 7_000 * MS
 
 
 class Messages(dict):
@@ -12,129 +20,123 @@ class Messages(dict):
 
 
 @pytest.fixture
-def live(tmp_path, monkeypatch):
-  monkeypatch.setattr(badge, 'RECEIPT', tmp_path / 'application.json')
-  monkeypatch.setattr(badge, 'OWNER', tmp_path / 'owner.json')
+def live(monkeypatch):
   monkeypatch.setattr(badge, '_boot_id', lambda: 'boot')
-  monkeypatch.setattr(badge, 'time', NS(monotonic_ns=lambda: 20_000_000_000, CLOCK_BOOTTIME=1,
-                                       clock_gettime_ns=lambda _: 30_000_000_000))
-  cs = NS(latEnabled=True, leftBlinker=True, rightBlinker=False, steeringPressed=False, gasPressed=False, brakePressed=False)
-  sm = Messages(carState=cs, carControl=NS(latActive=True), lateralPlan=NS(modelMonoTime=19_955_000_000, useLaneLines=True))
-  sm.valid = {k: True for k in sm}
-  sm.alive = sm.valid.copy()
-  sm.logMonoTime = {'lateralPlan': 19_979_500_000}
-  ui = NS(started=True, started_time=10., sm=sm)
-  lease = dict(at=29_990_000_000, relay_id='a'*32, cfg=dict(turn_enabled=True, control_enabled=True, max_source_age_ms=200))
-  app = dict(stage='lateralPlan', hold=None, lateral_applied=True, longitudinal_applied=False, turn='left', mode='right',
-             model_mono_ns=sm['lateralPlan'].modelMonoTime, plan_start_ns=19_979_000_000, plan_end_ns=19_980_000_000,
-             source_timestamp_ns=29_911_000_000, timestamp_ns=29_980_000_000, candidate_sequence=5,
-             session='boot', relay_id=lease['relay_id'])
-  def check(alert=False):
-    badge.RECEIPT.write_text(json.dumps(app))
-    badge.OWNER.write_text(json.dumps(lease))
-    return badge.current(ui, alert=alert)
-  return ui, app, lease, check
+  monkeypatch.setattr(badge, 'time', NS(monotonic_ns=lambda: NOW, CLOCK_BOOTTIME=1, clock_gettime_ns=lambda _: BOOT))
+  cs = NS(latEnabled=True, leftBlinker=True, rightBlinker=False, steeringPressed=False, gasPressed=False, brakePressed=False, vEgo=5.)
+  sm = Messages(carState=cs, carControl=NS(latActive=True), modelV2=NS(meta=NS(cutinModelSha256=CD210), frameId=100))
+  sm.valid, sm.alive = dict.fromkeys(sm, True), dict.fromkeys(sm, True)
+  sm.logMonoTime = dict.fromkeys(sm, NOW - 2 * MS)
+  app = dict(schema=2, shift_um=90000, boot='boot', sent=False, frame=98, side=-1, mode=1,
+             model='cd210', capture=BOOT - 125 * MS, decision=BOOT - 70 * MS)
+  monkeypatch.setattr(badge, '_read', lambda _: app)
+  return NS(sm=sm, started=True, started_time=1.), app
 
 
-def test_only_the_received_correction_controls_the_arrow(live):
-  ui, app, _, check = live
-  assert check() == 'left'  # The observed guide is on the opposite side.
-  assert check(alert=True) is None
-  app['turn'] = 'right'
-  assert check() is None
+@pytest.mark.parametrize('mode', (1, -1))
+@pytest.mark.parametrize('side,kph', ((-1, 60), (1, 40)))
+@pytest.mark.parametrize('identity,model', INTERNAL_BY_HASH.items())
+def test_matched_model(live, identity, model, mode, side, kph):
+  ui, app = live
   cs = ui.sm['carState']
-  cs.rightBlinker = True
-  assert check() is None
-  cs.leftBlinker = False
-  assert check() == 'right'
-  ui.sm.logMonoTime['lateralPlan'] = app['plan_start_ns'] - 1  # same-frame native plan
-  assert check() is None
-  ui.sm.logMonoTime['lateralPlan'] = app['plan_end_ns'] + 1
-  assert check() is None
+  cs.leftBlinker, cs.rightBlinker = side < 0, side > 0
+  cs.vEgo = kph / 3.6
+  ui.sm['modelV2'].meta.cutinModelSha256 = identity
+  app.update(model=model, mode=mode, shift_um=mode * 90000, side=side)
+  assert badge.current(ui, alert=False) == mode
+  assert badge.current(ui, alert=True) is None
+  cs.vEgo += .001
+  assert badge.current(ui, alert=False) is None
+
+
+@pytest.mark.parametrize('change', [
+  dict(boot='other'), dict(sent=True), dict(schema=True), dict(side=1), dict(mode=True), dict(mode=0), dict(shift_um=0), dict(shift_um=-50000),
+  dict(schema=1), dict(shift_um=150001), dict(mode=3),
+  dict(frame=101), dict(frame=93), dict(frame=0), dict(model='scarab'), dict(model='other'),
+  dict(capture=BOOT - 350 * MS), dict(capture=BOOT - 271 * MS), dict(decision=BOOT + 1),
+  dict(decision=BOOT - 126 * MS), dict(capture=BOOT - 300 * MS, decision=BOOT - 285 * MS),
+])
+def test_invalid_or_stale(live, change):
+  ui, app = live
+  app.update(change)
+  assert badge.current(ui, alert=False) is None
 
 
 @pytest.mark.parametrize('key,value', [
-  ('stage', 'lateralHold'), ('hold', 'turn_evaluation'), ('lateral_applied', False), ('longitudinal_applied', True),
-  ('timestamp_ns', 29_920_000_000), ('timestamp_ns', 30_000_000_001), ('source_timestamp_ns', 29_800_000_000),
-  ('source_timestamp_ns', 29_981_000_000), ('plan_end_ns', 20_000_000_001), ('model_mono_ns', 19_951_000_000),
-  ('candidate_sequence', True), ('candidate_sequence', 0), ('relay_id', 'b'*32), ('session', 'other'), ('turn', 'none'),
+  ('steeringPressed', True), ('brakePressed', True), ('gasPressed', True), ('latEnabled', False),
+  ('leftBlinker', False), ('rightBlinker', True), ('vEgo', float('nan')),
 ])
-def test_wrong_or_expired_receipt(live, key, value):
-  _, app, _, check = live
-  app[key] = value
-  assert check() is None
-
-
-def test_project_selection_drive_and_control_gates(live):
-  ui, _, owner, check = live
-  for target, key, value in [(owner, 'at', 29_000_000_000), (owner['cfg'], 'max_source_age_ms', 80),
-                             (owner['cfg'], 'turn_enabled', False), (owner['cfg'], 'control_enabled', False),
-                             (vars(ui), 'started', False), (vars(ui), 'started_time', 19.98),
-                             (ui.sm.valid, 'carState', False), (ui.sm.alive, 'lateralPlan', False),
-                             (vars(ui.sm['carControl']), 'latActive', False), (vars(ui.sm['lateralPlan']), 'useLaneLines', False),
-                             (vars(ui.sm['carState']), 'latEnabled', False), (vars(ui.sm['carState']), 'steeringPressed', True),
-                             (vars(ui.sm['carState']), 'brakePressed', True), (vars(ui.sm['carState']), 'gasPressed', True)]:
-    old, target[key] = target[key], value
-    assert check() is None
-    target[key] = old
-    assert check() == 'left'
-
-
-def test_missing_incomplete_and_oversized_records(live):
-  ui, _, _, check = live
+def test_driver_and_indicator(live, key, value):
+  ui, _ = live
+  setattr(ui.sm['carState'], key, value)
   assert badge.current(ui, alert=False) is None
-  for file in (badge.OWNER, badge.RECEIPT):
-    check()
-    data = file.read_bytes()
-    for raw in (b'{', b'[]', b'null', b'{}', data + b' '*4096):
-      file.write_bytes(raw)
-      assert badge.current(ui, alert=False) is None
 
 
-@pytest.mark.parametrize('width,height,compact', [(2100, 1020, False), (1400, 1020, False), (1050, 1020, False), (476, 240, True)])
-def test_c3x_and_c4_clear_wheel_indicators_panel_and_driver(monkeypatch, width, height, compact):
-  boxes, texts, lines = [], [], []
-  rl = NS(Rectangle=lambda x, y, w, h: NS(x=x, y=y, width=w, height=h), Vector2=lambda *a: a, Color=lambda *a: a,
-          draw_rectangle_rounded=lambda box, *_: boxes.append(box), draw_rectangle_rounded_lines_ex=lambda *_: None,
-          draw_text_ex=lambda *a: texts.append(a), draw_line_ex=lambda *a: lines.append(a), draw_circle_v=lambda *_: None)
-  monkeypatch.setitem(sys.modules, 'pyray', rl)
-  monkeypatch.setitem(sys.modules, 'openpilot.system.ui.lib.application', NS(gui_app=NS(font=lambda _: None), FontWeight=NS(DISPLAY=1)))
-  scale = 1.16 if compact else 1.242
-  monkeypatch.setitem(sys.modules, 'openpilot.system.ui.lib.text_measure',
-                      NS(measure_text_cached=lambda _, s, size: NS(x=len(s)*size*scale, y=size*scale)))
-  rect = rl.Rectangle(30, 30, width, height)
-  inset = 24 if compact else 30
-  badge.draw(rect, None)
-  assert not boxes
-  for turn in ('left', 'right'):
-    lines.clear()
-    badge.draw(rect, turn, compact=compact, inset=inset, min_top=0 if compact else 246)
-    box = boxes[-1]
-    assert texts[-1][1] == '조향보정중'
-    assert box.x >= rect.x + width / 2 + (8 if compact else 24)
-    assert box.x + box.width == pytest.approx(rect.x + width - inset)
-    assert (lines[0][0][0] > lines[5][1][0]) == (turn == 'left')
-    if compact:
-      assert box.y == rect.y + 9 and box.y + box.height + 2 < rect.y + 52 and texts[-1][3] == 25
-      badge.draw(rect, turn, compact=True, top_free=False)
-      assert boxes[-1].y >= rect.y + height * .16 + 54
-      assert boxes[-1].y + boxes[-1].height < rect.y + height - 96
-    else:
-      assert box.y >= rect.y + height * .16 + 71
-      assert box.y >= rect.y + 246 and box.y + box.height < rect.y + height / 2
-      if width == 2100:
-        assert texts[-1][3] == 96
+def test_cancel_and_restart(live):
+  ui, _ = live
+  ui.sm['carControl'].latActive = False
+  assert badge.current(ui, alert=False) is None
+  ui.sm['carControl'].latActive = True
+  ui.started_time = 4.98
+  assert badge.current(ui, alert=False) is None
+  ui.started = False
+  assert badge.current(ui, alert=False) is None
 
 
-def test_c4_preserves_connection_faults_and_updates():
-  ui = NS(usbgpu_active=False, usbgpu_loading=False, usbgpu_startup_failed=False, usbgpu_present=False,
-          usbgpu_recovery_badge=None, usbgpu_delivery_badge=None, jetlink_badge=None)
-  assert badge.c4_top_free(ui)
-  ui.jetlink_badge = ('jetSON', 'active')
-  assert badge.c4_top_free(ui)
-  ui.usbgpu_recovery_badge = ('복구 중', 'loading')
-  assert not badge.c4_top_free(ui)
-  ui.usbgpu_recovery_badge = None
-  for status in [('jetSON HOT', 'loading'), ('ERROR', 'error'), ('Jetson 업데이트 중', 'loading')]:
-    ui.jetlink_badge = status
-    assert not badge.c4_top_free(ui)
+@pytest.mark.parametrize('service,ms', badge.LIMITS)
+def test_old_logged_sample_or_dead_service(live, service, ms):
+  ui, _ = live
+  ui.sm.logMonoTime[service] = NOW - ms * MS - 1
+  assert badge.current(ui, alert=False) is None
+  ui.sm.logMonoTime[service] = NOW
+  ui.sm.valid[service] = False
+  assert badge.current(ui, alert=False) is None
+  ui.sm.valid[service] = True
+  ui.sm.alive[service] = False
+  assert badge.current(ui, alert=False) is None
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='Linux private shared memory')
+def test_private_read():
+  with tempfile.TemporaryDirectory() as folder:
+    tmp_path = Path(folder)
+    path = tmp_path / 'sample'
+    path.write_text('{}')
+    path.chmod(0o600)
+    assert badge._read(path) == {}
+    path.chmod(0o644)
+    with pytest.raises(ValueError):
+      badge._read(path)
+    path.chmod(0o600)
+    path.write_text(' ' * 1025)
+    with pytest.raises(ValueError):
+      badge._read(path)
+    link = tmp_path / 'link'
+    link.symlink_to(path)
+    with pytest.raises(OSError):
+      badge._read(link)
+
+
+@pytest.mark.parametrize('compact,w,h', [(False, 2160, 1080), (False, 1080, 1080), (True, 556, 360), (True, 510, 360), (True, 476, 240)])
+@pytest.mark.parametrize('mode', (1, -1))
+def test_unambiguous_label_stays_inside_camera(monkeypatch, compact, w, h, mode):
+  rl = Mock()
+  rl.Vector2 = lambda x, y: NS(x=x, y=y)
+  rl.Rectangle = lambda x, y, width, height: NS(x=x, y=y, width=width, height=height)
+  def measure(font, text, size):
+    return NS(x=sum(.4 if ch in ' ·' else 1. for ch in text) * size, y=size)
+  for key, value in (('pyray', rl), ('openpilot.system.ui.lib.application', Mock()),
+                     ('openpilot.system.ui.lib.text_measure', NS(measure_text_cached=measure))):
+    monkeypatch.setitem(sys.modules, key, value)
+  rect = rl.Rectangle(42, 8, w, h)
+  badge.draw(rect, None, compact=compact)
+  rl.draw_rectangle_rounded.assert_not_called()
+  badge.draw(rect, mode, compact=compact, min_top=310, top_free=False)
+  box = rl.draw_rectangle_rounded.call_args.args[0]
+  assert rect.x + (156 if compact else w / 2) <= box.x < box.x + box.width <= rect.x + w - (80 if compact else 0)
+  assert rect.y + (90 if compact else 310) <= box.y < box.y + box.height <= rect.y + h
+  assert [call.args[1] for call in rl.draw_text_ex.call_args_list] == ['모의 계산 · 조향 미반영', badge.LABELS[mode][0]]
+  for call in rl.draw_text_ex.call_args_list:
+    font, text, point, size = call.args[:4]
+    assert box.x <= point.x and point.x + measure(font, text, size).x <= box.x + box.width
+    assert box.y <= point.y and point.y + size <= box.y + box.height

@@ -5,13 +5,20 @@ Selections use the upstream boot-frozen big-model catalog. The default remains N
 
 from openpilot.common import big_model_catalog as catalog
 from openpilot.selfdrive.modeld.cheddar_runtime import MODEL_SHA256 as SCARAB_SHA256
-from tools.n16_cutin.wire import CD210, LOCAL_MODELS, supported  # noqa: TID251  Shared comma/Jetson model identities.
+from openpilot.common.internal_identity import CD210, INTERNAL_BY_HASH
+
+LOCAL_MODELS = tuple(INTERNAL_BY_HASH)
+EXTERNAL_MODELS = frozenset({
+  '01effc679eb46d6036ce0302673a87fe2dcfcc95a679daeeb929679e53c3647a',
+  '833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432',
+  '74830595ed4276e9b897b3a38bb214f93fa58e684e1d1ccd3ee47241813e8be9',
+})
 
 EXTERNAL_MODE = 'jetson-driving-v1'
 LOCAL_MODE = 'comma-local-yolo-v1'
 # The preserved viewer uses 'comma-internal' for its built-in CD210 row.
-LOCAL = {'comma-internal': ('cd210', 'CD210 (comma) + Jetson YOLO26s', CD210),
-         'scarab': ('scarab', 'Scarab (comma) + Jetson YOLO26s', SCARAB_SHA256)}
+LOCAL = {'comma-internal': ('cd210', 'CD210 (comma)', CD210),
+         'scarab': ('scarab', 'Scarab (comma, openpilot 1.0)', SCARAB_SHA256)}
 LOCAL_KEYS = {model: key for key, (model, _, _) in LOCAL.items()}
 
 
@@ -24,7 +31,7 @@ def output_sha256(model, local_model):
   client = getattr(model, 'client', None)
   if getattr(model, 'active', False) is True and getattr(client, 'jetson', False) is True:
     sha = getattr(getattr(client, 'spec', None), 'sha256', None)
-    return sha if supported(sha) and sha not in LOCAL_MODELS else ''
+    return sha if isinstance(sha, str) and sha in EXTERNAL_MODELS else ''
   return ''
 
 

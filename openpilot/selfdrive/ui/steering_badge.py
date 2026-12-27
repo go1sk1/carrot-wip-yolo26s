@@ -1,15 +1,22 @@
-"""Show a published YOLOP turn correction on the live, uncached HUD."""
+"""Local, read-only turn comparison. Never imply that a steering command was sent."""
 from functools import lru_cache
 import json
+import os
 from pathlib import Path
+import stat
 import time
 
-from yolop.config import DRIVE_SILENCE_NS
+from openpilot.common.internal_identity import INTERNAL_BY_HASH
+from openpilot.selfdrive.turnlab.turn_observer import eligible
 
-
-RECEIPT = Path('/dev/shm/yolop-lateral-application.json')
-OWNER = Path('/dev/shm/yolop-owner.json')
-LABEL = '조향보정중'
+RECEIPT = Path('/dev/shm/carrot-turnlab.json')
+MS = 1_000_000
+LABELS = {
+  1: ('자동보정중 - 회전률 추가', (112, 225, 205)),
+  -1: ('자동보정중 - 회전률 감소', (213, 182, 255)),
+}
+LIMITS = (('carState', 100), ('carControl', 100), ('modelV2', 180))
+NOTE = '모의 계산 · 조향 미반영'
 
 
 @lru_cache(maxsize=1)
@@ -18,73 +25,51 @@ def _boot_id():
 
 
 def _read(path):
-  with path.open('rb') as f:
-    data = f.read(4097)
-  if len(data) > 4096:
-    raise ValueError('oversize receipt')
+  with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as f:
+    st = os.fstat(f.fileno())
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid() or st.st_mode & 0o077:
+      raise ValueError('unsafe comparison file')
+    data = f.read(1025)
+  if len(data) > 1024:
+    raise ValueError('oversize comparison')
   return json.loads(data)
+
+
+def _mode(ui, app, boot_id, boot, now):
+  sm = ui.sm
+  cs, md = sm['carState'], sm['modelV2']
+  side = int(cs.rightBlinker) - int(cs.leftBlinker)
+  if (not sm['carControl'].latActive or not cs.latEnabled or cs.steeringPressed or cs.brakePressed or cs.gasPressed
+      or not eligible(cs.vEgo, side)
+      or not all(sm.valid[k] and sm.alive[k] and 0 <= now - sm.logMonoTime[k] <= age * MS for k, age in LIMITS)):
+    return None
+  if (not isinstance(app, dict) or not boot_id or app.get('boot') != boot_id or app.get('sent') is not False
+      or not all(type(app.get(k)) is int for k in ('schema', 'frame', 'side', 'mode', 'shift_um', 'capture', 'decision'))
+      or app['schema'] != 2 or app['side'] != side or app['mode'] not in LABELS or not 0 < app['mode'] * app['shift_um'] <= 150_000
+      or app['model'] not in INTERNAL_BY_HASH.values() or app['model'] != INTERNAL_BY_HASH.get(str(md.meta.cutinModelSha256))):
+    return None
+  capture, decision = app['capture'], app['decision']
+  if (not 0 < app['frame'] <= md.frameId <= app['frame'] + 6 or capture <= 0
+      or not 0 <= boot - capture < min(350 * MS, now - int(ui.started_time * 1e9))
+      or not 0 <= decision - capture <= 200 * MS or not 0 <= boot - decision < 285 * MS):
+    return None
+  return app['mode']
 
 
 def current(ui, *, alert):
   if alert or not ui.started:
     return None
-  sm = ui.sm
-  cs = sm['carState']
-  if (cs.leftBlinker == cs.rightBlinker or not sm['carControl'].latActive or not cs.latEnabled or
-      cs.steeringPressed or cs.brakePressed or cs.gasPressed or not sm['lateralPlan'].useLaneLines or
-      not all(sm.valid[k] and sm.alive[k] for k in ('carState', 'carControl', 'lateralPlan'))):
-    return None
   try:
     app = _read(RECEIPT)
-    turn = 'left' if cs.leftBlinker else 'right'
-    if (app['stage'] != 'lateralPlan' or app['lateral_applied'] is not True or app['longitudinal_applied'] is not False or
-        app['hold'] is not None or app['turn'] != turn or app['session'] != _boot_id() or
-        type(app['candidate_sequence']) is not int or app['candidate_sequence'] <= 0):
+    if not app:
       return None
-    # The base and corrected plans can share modelMonoTime. Match only the
-    # message sent inside the recorded publication interval on cereal's clock.
-    start, end, model = app['plan_start_ns'], app['plan_end_ns'], app['model_mono_ns']
-    source, published = app['source_timestamp_ns'], app['timestamp_ns']
-    if (not all(type(t) is int for t in (start, end, model, source, published)) or
-        model != sm['lateralPlan'].modelMonoTime or not 0 < model <= start <= sm.logMonoTime['lateralPlan'] <= end or
-        start <= ui.started_time * 1e9 or end > time.monotonic_ns()):
-      return None
-    owner = _read(OWNER)
-    cfg = owner['cfg']
-    age = cfg['max_source_age_ms']
-    now = time.clock_gettime_ns(time.CLOCK_BOOTTIME) if hasattr(time, 'CLOCK_BOOTTIME') else time.monotonic_ns()
-    if (not isinstance(owner['relay_id'], str) or len(owner['relay_id']) != 32 or owner['relay_id'] != app['relay_id'] or
-        type(owner['at']) is not int or not 0 <= now - owner['at'] < 1_000_000_000 or
-        cfg['control_enabled'] is not True or cfg['turn_enabled'] is not True or
-        type(age) is not int or not 50 <= age <= 200 or not 0 < source <= published <= now or
-        now - published >= DRIVE_SILENCE_NS or now - source >= age * 1_000_000):
-      return None
-    return turn
-  except (OSError, KeyError, TypeError, ValueError, RecursionError):
+    return _mode(ui, app, _boot_id(), time.clock_gettime_ns(time.CLOCK_BOOTTIME), time.monotonic_ns())
+  except (OSError, AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
     return None
-
-
-def _arrow(rl, cx, cy, size, turn, color):
-  # Mirror the viewer's bent arrow without relying on font glyph coverage.
-  scale = size / 24
-  sign = 1 if turn == 'left' else -1
-  def point(x, y):
-    return rl.Vector2(cx + sign * (x - 12) * scale, cy + (y - 12) * scale)
-
-  stroke = 2.6 * scale
-  for vertices in (((19, 21), (19, 14), (18.5, 11.3), (17, 9), (14.7, 7.5), (12, 7), (4, 7)),
-                   ((9, 2), (4, 7), (9, 12))):
-    prev = None
-    for xy in vertices:
-      p = point(*xy)
-      if prev is not None:
-        rl.draw_line_ex(prev, p, stroke, color)
-      rl.draw_circle_v(p, stroke / 2, color)
-      prev = p
 
 
 def c4_top_free(ui):
-  """The normal Jetson tag can share the S3 row. Leave faults and updates in place."""
+  """Preserve existing connection, update and fault indicators."""
   if ui.usbgpu_active or ui.usbgpu_loading or ui.usbgpu_startup_failed or ui.usbgpu_recovery_badge:
     return False
   if ui.jetlink_badge:
@@ -94,35 +79,39 @@ def c4_top_free(ui):
 
 
 def draw(rect, turn, *, compact=False, inset=24, min_top=0, top_free=True):
-  if turn is None:
+  if type(turn) is not int or turn not in LABELS:
     return
   import pyray as rl
   from openpilot.system.ui.lib.application import FontWeight, gui_app
   from openpilot.system.ui.lib.text_measure import measure_text_cached
 
-  # C4's rect already excludes the side panel. Leave room for the S3 row.
-  # With a link warning, use the gap above the driver preview instead.
-  if compact:
-    top = rect.y + (9 if top_free else rect.height * .16 + 58)
-  else:
-    top = rect.y + max(min_top, rect.height * .16 + 90)
-  right = rect.x + rect.width - inset
-  available = right - (rect.x + rect.width / 2 + (8 if compact else 24))
+  label, rgb = LABELS[turn]
   font = gui_app.font(FontWeight.DISPLAY)
-  size = 25 if compact else 96
+  if compact:
+    # Leave the compact turn arrow, limit and driver icon on the right.
+    top, inset = rect.y + 116, 80
+  else:
+    top = rect.y + max(min_top, 308, rect.height * .16 + 90)
   pad = 8 if compact else 24
-  extent = measure_text_cached(font, LABEL, size)
-  if extent.x + size * 1.45 + 2 * pad > available:
-    size = int(size * (available - 2 * pad) / (extent.x + size * 1.45))
-    if size < (18 if compact else 42):
+  right = rect.x + rect.width - inset
+  available = right - rect.x - (156 if compact else rect.width / 2 + pad)
+  size = 18 if compact else 56
+  # Reserve the same area for both labels, including when the state changes.
+  max_width = max(measure_text_cached(font, s, size).x for s, _ in LABELS.values())
+  if max_width + pad * 2 > available:
+    size = int(size * (available - 2 * pad) / max(1, max_width))
+    if size < (14 if compact else 30):
       return
-    extent = measure_text_cached(font, LABEL, size)
-  width, height = extent.x + size * 1.45 + 2 * pad, extent.y + pad
-  if width > available or top + height > rect.y + rect.height - (100 if compact else 0):
+    max_width = max(measure_text_cached(font, s, size).x for s, _ in LABELS.values())
+  sub = int(size * .90)
+  primary, secondary = measure_text_cached(font, label, size), measure_text_cached(font, NOTE, sub)
+  width, height = max(max_width, secondary.x) + 2 * pad, 2.40 * size + pad
+  if width > available or top + height > rect.y + rect.height - (64 if compact else 0):
     return
-  accent, fill = rl.Color(118, 255, 195, 255), rl.Color(3, 47, 38, 248)
+  accent = rl.Color(*rgb, 255)
   box = rl.Rectangle(right - width, top, width, height)
-  rl.draw_rectangle_rounded(box, .60, 10, fill)
-  rl.draw_rectangle_rounded_lines_ex(box, .60, 10, 2 if compact else 5, accent)
-  _arrow(rl, box.x + pad + size * .57, top + height / 2, size * 1.15, turn, accent)
-  rl.draw_text_ex(font, LABEL, rl.Vector2(right - pad - extent.x, top + pad / 2), size, 0, accent)
+  rl.draw_rectangle_rounded(box, .32, 10, rl.Color(16, 42, 59, 248))
+  rl.draw_rectangle_rounded_lines_ex(box, .32, 10, 2 if compact else 4, accent)
+  mid = right - width / 2
+  rl.draw_text_ex(font, NOTE, rl.Vector2(mid - secondary.x / 2, top + pad / 2), sub, 0, rl.WHITE)
+  rl.draw_text_ex(font, label, rl.Vector2(mid - primary.x / 2, top + pad / 2 + 1.06 * size), size, 0, accent)

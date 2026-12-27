@@ -20,7 +20,7 @@ def config(owner='a', password='synthetic pass'):
 
 
 def test_observer_session_is_private_optional_and_bounded(tmp_path, monkeypatch):
-  from tools.n16_cutin import usb_session  # noqa: TID251  Standalone Jetson package.
+  from tools.paired_maintenance import usb_session  # noqa: TID251  Standalone Jetson package.
   monkeypatch.setattr(protocol, 'PACKET', tmp_path/'wifi.packet')
   monkeypatch.setattr(protocol, 'CONTROL', tmp_path/'control.json')
   value = config()

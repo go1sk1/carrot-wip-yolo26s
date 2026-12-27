@@ -77,7 +77,7 @@ pub struct UiSnapshot {
     pub plot: Option<PlotSample>,
 }
 
-/// 화면에만 쓰는 상태. 끼어들기 안내가 조향 안내보다 먼저다.
+/// 경로 안내 및 관찰용 경로의 변화만 표시한다.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HybridHud {
     pub noo: Option<NooState>,
@@ -93,8 +93,6 @@ pub enum NooState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HybridNotice {
-    Braking,
-    Approach,
-    Left,
-    Right,
+    Under,
+    Over,
 }

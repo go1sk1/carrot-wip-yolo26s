@@ -1,0 +1,226 @@
+"""One-way processing of local, already published car, camera and model samples."""
+from __future__ import annotations
+
+from collections import deque
+import math
+import time
+
+import numpy as np
+from PIL import Image
+
+from . import inference, turn_observer as checks
+from .learned import trajectory, turn_memory, turn_scene
+from openpilot.common.internal_identity import INTERNAL_BY_HASH
+
+MS = 1_000_000
+PERIOD = 165*MS
+TOPICS = ('carState','carControl','roadCameraState','wideRoadCameraState','modelV2','deviceState')
+
+
+def clock():
+    return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+
+
+def read_image(buf, frame):
+    """Use the wide Y plane. The learned RGB descriptor only uses BT.601 luma."""
+    if int(buf.frame_id)!=frame:
+        raise ValueError('reused image')
+    w,h,stride = int(buf.width),int(buf.height),int(buf.stride)
+    pixels = buf.data
+    if ((w,h) not in ((1928,1208),(1344,760)) or not w<=stride<=4096
+            or int(buf.uv_offset)<h*stride or len(pixels)<h*stride):
+        raise ValueError('invalid wide buffer')
+    image = Image.frombuffer('L',(w,h),pixels,'raw','L',stride,1)
+    small = image.resize((320,96),Image.Resampling.BILINEAR,
+                         box=(0.,.22*h,float(w),.70*h),reducing_gap=1.25)
+    y = np.asarray(small,dtype=np.float32)
+    if int(buf.frame_id)!=frame or y.std()<3.:
+        raise ValueError('image unavailable')
+    return np.clip((y-16.)*(255./219.),0.,255.)
+
+
+def sensor_row(cs, stamp):
+    v,yaw,wheel,accel = float(cs.vEgo),-float(cs.yawRate),-float(cs.steeringAngleDeg),float(cs.aEgo)
+    if (not cs.canValid or cs.canTimeout or not stamp or not 0<=v<75
+            or not abs(yaw)<=2. or not abs(wheel)<760 or not math.isfinite(accel)):
+        raise ValueError('carState')
+    indicator = int(cs.rightBlinker)-int(cs.leftBlinker)
+    return stamp,v,yaw,wheel,indicator,accel
+
+
+def permit(cs,cc,scene):
+    """Scope of a *comparison*, always isolated from the active control path."""
+    if not cc.latActive or not cs.latEnabled:
+        return 'lateral_inactive'
+    if cs.steeringPressed or cs.gasPressed or cs.brakePressed:
+        return 'driver'
+    if cs.steerFaultTemporary or cs.steerFaultPermanent or cs.standstill:
+        return 'steering'
+    if int(scene[6]) not in (1,2,3) or not .0<scene[5]<=1.:
+        return 'road'
+    return ''
+
+
+class History:
+    def __init__(self):
+        self.rows = np.empty((4000,6),float)
+        self.n = 0
+        self.last = 0
+        self.roads = deque(maxlen=12)
+
+    def add(self,row):
+        if self.last and not 0<row[0]-self.last<=55*MS:
+            self.n = 0
+            self.roads.clear()
+        self.last = row[0]
+        # Compact once every 20 seconds. Keep at least the complete 15 s lookback.
+        if self.n==len(self.rows):
+            self.rows[:2000] = self.rows[2000:]
+            self.n = 2000
+        self.rows[self.n] = row
+        self.n += 1
+
+    def sample(self,stamp,image):
+        start,end = np.searchsorted(self.rows[:self.n,0],[stamp-15_500*MS,stamp],side='right')
+        rows = self.rows[start:end]
+        if len(rows)==0 or stamp-rows[0,0]<500*MS:
+            raise ValueError('short history')
+        state = rows.copy()
+        state[:,0] *= 1.e-9
+        t = stamp*1.e-9
+        h = trajectory.history(state,t)
+        if h is None:
+            raise ValueError('state hole')
+        history = turn_scene.History([])
+        history.accel = [(r[0],r[5]) for r in rows[-96:] if r[0]>=stamp-550*MS]
+        history.at = [r[0] for r in history.accel]
+        history.road = list(self.roads)
+        history.rt = [r[0] for r in history.road]
+        return dict(x=trajectory.road_features(image,h)[None], origin=trajectory.baseline(h)[None],
+                    turn_context=turn_memory.context(state,t)[None], scene=history.sample(stamp,h)[None])
+
+
+def fresh(sm,name,now,ms):
+    return sm.valid[name] and sm.alive[name] and 0<=now-int(sm.logMonoTime[name])<=ms*MS
+
+
+class ReadOnly:
+    """No publisher, planner, service request, vehicle parameter or writable frame."""
+    def __init__(self,cfg,net,now=clock):
+        self.left,self.right = cfg['left_kph'],cfg['right_kph']
+        self.model,self.net,self.now = cfg['sha256'],net,now
+        self.voter = checks.Observer(self.left,self.right)
+        self.history = History()
+        self.owner = ''
+        self.road,self.wide,self.images = (deque(maxlen=8) for _ in range(3))
+        self.last_image = self.last_model = self.blocked_until = 0
+        self.reason = 'starting'
+
+    def reset(self,reason,*,clear=False):
+        self.reason = reason
+        self.voter.reset()
+        if clear:
+            self.images.clear()
+            self.history = History()
+            self.last_image = self.last_model = 0
+            self.road.clear()
+            self.wide.clear()
+
+    def collect(self,sm,client):
+        now = self.now()
+        if not fresh(sm,'carState',now,55):
+            self.reset('can',clear=True)
+            return
+        cs = sm['carState']
+        if sm.updated['carState']:
+            self.history.add(sensor_row(cs,int(sm.logMonoTime['carState'])))
+        if (not fresh(sm,'deviceState',now,3000) or sm['deviceState'].thermalStatus.raw not in (0,1)
+                or sm['deviceState'].memoryUsagePercent>88):
+            self.reset('resources',clear=True)
+            return
+        cc_ok = fresh(sm,'carControl',now,100)
+        if (not cs.latEnabled or cs.steeringPressed or cs.gasPressed or cs.brakePressed or not cc_ok
+                or not sm['carControl'].latActive or cs.steerFaultTemporary or cs.steerFaultPermanent):
+            self.blocked_until = now+300*MS
+            self.reset('recent_override')
+        for topic,q in (('roadCameraState',self.road),('wideRoadCameraState',self.wide)):
+            if sm.updated[topic] and fresh(sm,topic,now,160):
+                ref = sm[topic]
+                q.append((int(ref.frameId),int(ref.timestampEof)))
+        # Only the intrinsic driving model which produced this exact modelV2 can opt in.
+        md = sm['modelV2']
+        if not fresh(sm,'modelV2',now,180):
+            self.reset('model')
+            return
+        owner = INTERNAL_BY_HASH.get(str(md.meta.cutinModelSha256))
+        if owner!=self.owner:
+            self.owner = owner
+            self.reset('owner',clear=True)
+            return
+        if not owner:
+            self.reset('not_internal')
+            return
+        indicator = int(cs.rightBlinker)-int(cs.leftBlinker)
+        if not checks.eligible(float(cs.vEgo),indicator,self.left,self.right):
+            self.images.clear()
+            self.reset('speed_or_indicator')
+            return
+        if md.meta.laneChangeState.raw!=0:
+            self.images.clear()
+            self.reset('lane_change')
+            return
+        if not client.is_connected() and not client.connect(False):
+            self.reset('camera')
+            return
+        buf = client.recv(0)
+        if buf is not None:
+            fid,stamp = int(client.frame_id),int(client.timestamp_eof)
+            if (stamp-self.last_image>=PERIOD and 0<=now-stamp<=110*MS
+                    and 0<int(client.timestamp_sof)<=stamp and fid>0):
+                self.images.append((fid,stamp,read_image(buf,fid)))
+                self.last_image = stamp
+        if not sm.updated['modelV2']:
+            return
+        pub = int(sm.logMonoTime['modelV2'])
+        road,wide,ts = int(md.frameId),int(md.frameIdExtra),int(md.timestampEof)
+        candidates = [t for k,t in self.wide if k==wide]
+        if (ts<=self.last_model or
+                sum(pair==(road,ts) for pair in self.road)!=1 or len(candidates)!=1
+                or min(road,wide,ts)<=0 or not 0<=pub-ts<50*MS or
+                not 0<md.modelExecutionTime<.050 or abs(candidates[0]-ts)>8*MS
+                or candidates[0]>pub or not 0<=now-min(candidates[0],ts)<=200*MS):
+            self.reset('sync')
+            return
+        self.last_model = ts
+        stamp = candidates[0]
+        self.history.roads.append((pub,min(ts,stamp),turn_scene.geometry(md)))
+        found = [im for k,t,im in self.images if (k,t)==(wide,stamp)]
+        if len(found)!=1:
+            return
+        self.images.clear()
+        f = self.history.sample(stamp,found[0])
+        native = inference.forecast(md.position)
+        a,b,_ = inference.predict(self.net,f,native[None])
+        decision = self.now()
+        reason = permit(cs,sm['carControl'],f['scene'][0]) if cc_ok else 'car_control'
+        if not reason and (now<self.blocked_until or indicator!=f['x'][0,11]):
+            reason = 'recent_override'
+        if decision-min(ts,stamp)>200*MS or decision<pub or not fresh(sm,'carState',decision,55):
+            self.reset('expired')
+            return
+        if reason:
+            self.reset(reason)
+            vote = dict(reason=reason,raw=0,confirmed=0,proposal=0,count=0)
+        else:
+            vote = self.voter.observe(stamp,ts,pub,decision,f['x'][0],f['turn_context'][0],
+                                      native,a[0],b[0],matched=True)
+        copied,delta = checks.shadow_path(native,vote,indicator)
+        self.reason = vote['reason']
+        return dict(version=1,weight=self.model,source=owner,frame=road,wide=wide,
+                    capture_ns=stamp,model_ns=ts,published_ns=pub,decision_ns=decision,
+                    v_kph=round(float(f['x'][0,8])*3.6,3),indicator=indicator,
+                    lateral_active=bool(sm['carControl'].latActive),measured_deg=float(cs.steeringAngleDeg),
+                    guide=int(f['scene'][0,6]),vote=vote,peak_m=delta,
+                    native=native.round(5).tolist(),independent=a[0].round(5).tolist(),
+                    paired=b[0].round(5).tolist(),shadow=copied.round(5).tolist(),
+                    sent_to_planner=False,steering_request=False)

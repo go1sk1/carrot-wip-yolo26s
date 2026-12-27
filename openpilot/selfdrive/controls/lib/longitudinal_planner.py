@@ -37,7 +37,6 @@ from openpilot.selfdrive.carrot.signal_stop_prepare import PrepareAccel
 from openpilot.selfdrive.carrot.signal_model_course import CourseSession
 from openpilot.selfdrive.controls.lib.cruise_coasting import CruiseCoastingPlan, coasting_percent, no_coasting_lead
 from openpilot.selfdrive.controls.lib.tesla_traffic_stop import STOP_BUFFER, create_tesla_traffic_stop
-from tools.n16_cutin.consumer import Consumer as N16CutinConsumer  # noqa: TID251  Shared standalone cut-in implementation.
 
 
 REPLAY = "REPLAY" in os.environ
@@ -58,9 +57,6 @@ def get_coast_accel(pitch):
   return np.sin(pitch) * -5.65 - 0.3  # fitted from data using xx/projects/allow_throttle/compute_coast_accel.py
 
 
-from yolop.openpilot_hooks import OpenpilotHooks
-
-
 class LongitudinalPlanner:
   def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL):
     self.CP = CP
@@ -79,8 +75,6 @@ class LongitudinalPlanner:
     self.output_v_target_now = 0.0
     self.output_j_target_now = 0.0
     self.output_should_stop = False
-    self.n16_cutin = N16CutinConsumer()
-    self.yolop = OpenpilotHooks("longitudinal")
     self._signal_prepare_accel = PrepareAccel()
     self._signal_prepare_time = None
     self._signal_prepare_previous = None
@@ -476,10 +470,6 @@ class LongitudinalPlanner:
     self.apply_signal_start_guard(carrot, v_ego)
     if getattr(self, 'tesla_traffic_decision', None) is not None:
       self.apply_tesla_traffic_stop()
-    if self.yolop.longitudinal(self, sm, reset_state):
-      self.n16_cutin.value = {'applied': False, 'reason': 'yolop_selected'}
-    else:
-      self.n16_cutin.apply(self, sm, reset_state, carrot)
 
   def apply_signal_stop_prepare(self, sm, carrot, reset_state, now=None):
     from openpilot.selfdrive.carrot.signal_stop_prepare import prepare_lead_blocked
@@ -609,13 +599,6 @@ class LongitudinalPlanner:
     longitudinalPlan.fcw = self.fcw
 
     longitudinalPlan.aTarget = float(self.output_a_target)
-    applied = self.n16_cutin.value
-    longitudinalPlan.n16Cutin.applied = bool(applied.get('applied', False))
-    longitudinalPlan.n16Cutin.frameId = int(applied.get('frame') or 0)
-    longitudinalPlan.n16Cutin.sourceTimestampNs = int(applied.get('source_ns') or 0)
-    longitudinalPlan.n16Cutin.beforeAcceleration = float(applied.get('before', self.output_a_target))
-    longitudinalPlan.n16Cutin.afterAcceleration = float(applied.get('after', self.output_a_target))
-    longitudinalPlan.n16Cutin.reason = str(applied.get('reason', 'unavailable'))
     longitudinalPlan.aTargetBase = float(self.output_a_target_base)
     longitudinalPlan.leadPreviewSeconds = float(self.lead_preview)
     longitudinalPlan.leadPreviewActionTime = float(self.lead_preview_action_time)

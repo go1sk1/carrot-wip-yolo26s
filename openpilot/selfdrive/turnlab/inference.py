@@ -1,0 +1,95 @@
+"""Optional private TurnLab v5. Inference only, no messaging or vehicle authority."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import zipfile
+
+import numpy as np
+
+from .learned import trajectory as tr, turn_memory, turn_models, turn_motion, turn_path
+
+
+def _private(path, limit):
+    with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)), 'rb') as stream:
+        st = os.fstat(stream.fileno())
+        if not stat.S_ISREG(st.st_mode) or not 1 <= st.st_size <= limit or st.st_nlink != 1:
+            raise ValueError('turnlab file')
+        if hasattr(os,'getuid') and (st.st_uid != os.getuid() or st.st_mode & 0o077):
+            raise ValueError('turnlab ownership')
+        payload = stream.read(limit+1)
+        if len(payload)!=st.st_size:
+            raise ValueError('turnlab file changed')
+        return payload
+
+
+def load(root):
+    root = Path(root)
+    if root.resolve()!=root.absolute():
+        raise ValueError('turnlab path')
+    st = root.stat()
+    if hasattr(os,'getuid') and (st.st_uid!=os.getuid() or st.st_mode & 0o077):
+        raise ValueError('turnlab directory')
+    cfg = json.loads(_private(root/'observer.json',4096))
+    if (not isinstance(cfg,dict) or set(cfg)!={'schema','role','sha256','left_kph','right_kph'}
+            or type(cfg['schema'])!=int or cfg['schema']!=1 or not isinstance(cfg['sha256'],str) or
+            cfg['role']!='observe' or not re.fullmatch('[a-f0-9]{64}',cfg['sha256'])
+            or type(cfg['left_kph'])!=int or not 8<=cfg['left_kph']<=60
+            or type(cfg['right_kph'])!=int or not 8<=cfg['right_kph']<=40):
+        raise ValueError('turnlab settings')
+    payload = _private(root/(cfg['sha256']+'.npz'),8<<20)
+    if hashlib.sha256(payload).hexdigest()!=cfg['sha256']:
+        raise ValueError('turnlab hash')
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        items = archive.infolist()
+        if (not 40<=len(items)<=100 or sum(i.file_size for i in items)>16<<20
+                or len({i.filename for i in items})!=len(items)
+                or any(not re.fullmatch(r'[A-Za-z0-9_]+\.npy',i.filename) for i in items)):
+            raise ValueError('turnlab archive')
+    net = turn_models.load_fusion(io.BytesIO(payload))
+    if 'motion' not in net or not net['motion']['support'][0]:
+        raise ValueError('synchronized v5 required')
+    return cfg,net
+
+
+def predict(net, features, pair):
+    """Compute independent and paired paths from a single shared encoder pass."""
+    x = features['x']
+    base = features['origin']
+    if (x.ndim!=2 or x.shape[1]!=408 or base.shape!=(len(x),6,2) or pair.shape!=base.shape
+            or not np.isfinite(x).all() or not np.isfinite(base).all() or not np.isfinite(pair).all()):
+        raise ValueError('turnlab inputs')
+    results = []
+    for key in ('visual','vehicle'):
+        expert = net[key]
+        positions,latent = tr.run_net(expert,x,base,with_hidden=True)
+        h = expert['wheel_head']
+        angle = -x[:,10:11]+latent@h[:-1]+h[-1]
+        results.append((positions,angle))
+    (pa,wa),(pb,wb) = results
+    w = turn_models.contribution(net,x)[:,None]
+    origin,wheel = turn_memory.predict(net['memory'],features,
+            pb+w[:,:,None]*(pa-pb),wb+w*(wa-wb))
+    paths = []
+    weight = turn_path.probability(net['path'],x)[:,None,None]
+    direct = turn_path.direct(net['path'],net,features)
+    for f in (features,dict(features,paired=pair)):
+        motion = turn_motion.predict(net['motion'],f,origin)
+        path = weight*direct+(1.-weight)*motion
+        if not np.isfinite(path).all() or np.max(abs(path))>150:
+            raise ValueError('turnlab output')
+        paths.append(path)
+    return paths[0],paths[1],wheel
+
+
+def forecast(position):
+    t,x,y = [np.asarray(list(v),float) for v in (position.t,position.x,position.y)]
+    if (any(a.shape!=(33,) for a in (t,x,y)) or not np.isfinite([t,x,y]).all()
+            or np.any(np.diff(t)<=0) or not 0<=t[0]<=.01 or t[-1]<3.):
+        raise ValueError('model trajectory')
+    return np.column_stack([np.interp(tr.TIMES,t,p-p[0]) for p in (x,y)])

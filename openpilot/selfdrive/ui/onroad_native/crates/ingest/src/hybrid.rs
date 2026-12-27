@@ -1,4 +1,4 @@
-//! NOO와 끼어들기·조향 안내. 제어 입력은 만들지 않는다.
+//! 주행 모델과 학습 경로의 비교 표시. 조향과 가감속에는 반영하지 않는다.
 use model::{HybridHud, HybridNotice, NooState};
 
 use crate::derive::Frame;
@@ -8,39 +8,25 @@ const MS: u64 = 1_000_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Events {
-    pub(crate) braking: u64,
-    pub(crate) approach: u64,
-    pub(crate) applied: Option<Application>,
+    pub(crate) comparison: Option<Comparison>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Application {
+pub(crate) struct Comparison {
     pub left: bool,
-    pub model: u64,
-    pub start: u64,
-    pub end: u64,
-    pub source: u64,
-    pub published: u64,
-    pub owner: u64,
-    pub max_age_ms: u64,
+    pub graph: &'static str,
+    pub frame: u32,
+    pub capture: u64,
+    pub decision: u64,
+    pub mode: HybridNotice,
 }
 
 impl Events {
-    // 끼어들기와 릴레이 시각은 절전 시간을 포함한다. 계획 발행 구간은 cereal의 단조 시계다.
     fn notice(&self, f: &Frame<'_>, boot: u64) -> Option<HybridNotice> {
-        let now = f.link.now_ns();
-        let elapsed = now.saturating_sub(f.session.started_ns);
-        let fresh = |at, limit| at > 0 && boot.checked_sub(at).is_some_and(|age| age < limit);
-        if fresh(self.braking, elapsed.min(200 * MS)) {
-            return Some(HybridNotice::Braking);
-        }
-        if fresh(self.approach, elapsed.min(550 * MS)) {
-            return Some(HybridNotice::Approach);
-        }
-        let a = self.applied?;
+        let a = self.comparison?;
         let car = &f.msg.car;
-        let plan = &f.msg.lateral_plan;
-        let logged = f.link.logged_ns(S::LateralPlan);
+        let elapsed = f.link.now_ns().saturating_sub(f.session.started_ns);
+        let age = boot.checked_sub(a.capture)?;
         if car.blinker.left != a.left
             || car.blinker.right == a.left
             || !car.lat_enabled
@@ -48,19 +34,21 @@ impl Events {
             || car.steering_pressed
             || car.brake_pressed
             || car.gas_pressed
-            || !plan.use_lane_lines
-            || ![S::CarState, S::CarControl, S::LateralPlan].iter().all(|&s| f.link.healthy(s))
-            || a.model != plan.model_ns
-            || a.start <= f.session.started_ns
-            || !(a.start..=a.end).contains(&logged)
-            || a.end > now
-            || !fresh(a.owner, 1_000 * MS)
-            || !fresh(a.published, 80 * MS)
-            || !fresh(a.source, a.max_age_ms * MS)
+            || !(2.0..=if a.left { 60.0 / 3.6 } else { 40.0 / 3.6 }).contains(&car.v_ego)
+            || ![(S::CarState, 100), (S::CarControl, 100), (S::ModelV2, 180)].iter().all(|&(s, limit)| {
+                f.link.healthy(s)
+                    && f.link.now_ns().checked_sub(f.link.logged_ns(s)).is_some_and(|age| age <= limit * MS)
+            })
+            || a.capture == 0
+            || a.graph != f.msg.model.graph?
+            || f.msg.model.frame.checked_sub(a.frame)? > 6
+            || age >= elapsed.min(350 * MS)
+            || a.decision.checked_sub(a.capture)? > 200 * MS
+            || boot.checked_sub(a.decision)? >= 285 * MS
         {
             return None;
         }
-        Some(if a.left { HybridNotice::Left } else { HybridNotice::Right })
+        Some(a.mode)
     }
 }
 
@@ -133,10 +121,10 @@ impl History {
 mod tests {
     use super::*;
     use crate::{decode::Messages, derive::Session, inputs::Inputs, link::Links};
-    use model::HybridNotice::{Approach, Braking, Left, Right};
+    use model::HybridNotice::{Over, Under};
 
     #[test]
-    fn only_current_applied_turns_are_shown_and_cutin_takes_priority() {
+    fn expired_or_unrelated_predictions_do_not_show() {
         let mut msg = Messages::default();
         let mut links = Links::new();
         let mut session = Session::default();
@@ -148,62 +136,60 @@ mod tests {
         links.finish_frame();
         let now = 1000 * MS;
         let boot = 3000 * MS;
-        for s in [S::CarState, S::CarControl, S::LateralPlan] {
+        for s in [S::CarState, S::CarControl, S::ModelV2] {
             links.receive(s, now - 2 * MS, true, now);
         }
         links.check(now);
         session.update(&msg, &links);
         msg.car.lat_enabled = true;
         msg.car.blinker.left = true;
+        msg.car.v_ego = 10.0;
         msg.control.lat_active = true;
-        msg.lateral_plan.model_ns = now - 12 * MS;
-        msg.lateral_plan.use_lane_lines = true;
-        let receipt = Application {
+        msg.model.graph = Some("cd210");
+        msg.model.frame = 48;
+        let receipt = Comparison {
             left: true,
-            model: msg.lateral_plan.model_ns,
-            start: now - 3 * MS,
-            end: now - MS,
-            source: boot - 40 * MS,
-            published: boot - MS,
-            owner: boot - 90 * MS,
-            max_age_ms: 120,
+            graph: "cd210",
+            frame: 47,
+            capture: boot - 90 * MS,
+            decision: boot - 30 * MS,
+            mode: Under,
         };
-        inputs.files.hybrid.applied = Some(receipt);
         let show = |msg: &Messages, inputs: &Inputs| {
             inputs.files.hybrid.notice(&Frame { msg, link: &links, inputs, session: &session }, boot)
         };
-        assert_eq!(show(&msg, &inputs), Some(Left));
+        for mode in [Under, Over] {
+            inputs.files.hybrid.comparison = Some(Comparison { mode, ..receipt });
+            assert_eq!(show(&msg, &inputs), Some(mode));
+        }
         for invalid in [
-            Application { left: false, ..receipt },
-            Application { model: 1, ..receipt },
-            Application { end: now - 3 * MS, ..receipt },
-            Application { start: now - MS, ..receipt },
-            Application { source: boot - 120 * MS, ..receipt },
-            Application { source: boot - 90 * MS, published: boot - 80 * MS, ..receipt },
-            Application { owner: boot - 1000 * MS, ..receipt },
+            Comparison { left: false, ..receipt },
+            Comparison { graph: "scarab", ..receipt },
+            Comparison { frame: 41, ..receipt },
+            Comparison { frame: 49, ..receipt },
+            Comparison { decision: boot + MS, ..receipt },
+            Comparison { capture: boot - 340 * MS, decision: boot - 300 * MS, ..receipt },
+            Comparison { capture: boot - 250 * MS, ..receipt },
+            Comparison { decision: boot - 100 * MS, ..receipt },
         ] {
-            inputs.files.hybrid.applied = Some(invalid);
+            inputs.files.hybrid.comparison = Some(invalid);
             assert_eq!(show(&msg, &inputs), None);
         }
-        inputs.files.hybrid.applied = Some(Application { left: false, ..receipt });
-        msg.car.blinker.right = true;
-        assert_eq!(show(&msg, &inputs), None);
-        msg.car.blinker.left = false;
-        assert_eq!(show(&msg, &inputs), Some(Right));
+        inputs.files.hybrid.comparison = Some(receipt);
         msg.car.steering_pressed = true;
         assert_eq!(show(&msg, &inputs), None);
         msg.car.steering_pressed = false;
-        inputs.files.hybrid.approach = boot - 549 * MS;
-        inputs.files.hybrid.braking = boot - 199 * MS;
-        assert_eq!(show(&msg, &inputs), Some(Braking));
-        inputs.files.hybrid.braking -= MS;
-        assert_eq!(show(&msg, &inputs), Some(Approach));
-        inputs.files.hybrid.approach -= MS;
-        assert_eq!(show(&msg, &inputs), Some(Right));
-        let f = Frame { msg: &msg, link: &links, inputs: &inputs, session: &session };
-        assert_eq!(History::default().update(&f, true), HybridHud::default());
-        links.receive(S::CarControl, now, false, now);
-        let f = Frame { msg: &msg, link: &links, inputs: &inputs, session: &session };
-        assert_eq!(inputs.files.hybrid.notice(&f, boot), None);
+        msg.car.v_ego = 17.0;
+        assert_eq!(show(&msg, &inputs), None);
+        msg.car.v_ego = 10.0;
+        msg.control.lat_active = false;
+        assert_eq!(show(&msg, &inputs), None);
+        msg.control.lat_active = true;
+        for stale in [now + MS, now - 181 * MS] {
+            links.receive(S::ModelV2, stale, true, now);
+            links.check(now);
+            let f = Frame { msg: &msg, link: &links, inputs: &inputs, session: &session };
+            assert_eq!(inputs.files.hybrid.notice(&f, boot), None);
+        }
     }
 }

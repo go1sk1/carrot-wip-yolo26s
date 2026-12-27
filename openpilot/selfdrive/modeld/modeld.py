@@ -16,6 +16,7 @@ from openpilot.selfdrive.modeld.egpu_events import log_event
 from openpilot.common.runtime_diagnostics import RuntimeDiagnostics
 from openpilot.common.params import Params
 from openpilot.common import big_model_catalog, sidevision_split
+from openpilot.common.internal_identity import internal_output_sha
 from openpilot.common.stopping_params import get_stopping_speed
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import config_realtime_process, DT_MDL
@@ -360,8 +361,7 @@ def main(demo=False):
     model = small_model
   # Keep the existing eGPU selection unchanged. A separate USB owner handles
   # external computers and late server startup through the selected Jetlink model.
-  # A dedicated internal YOLO boot retains the USB daemon for the observer, but
-  # never hands these frames to its standby N16 engine.
+  # Keep the existing internal-only boot preference, including previously saved keys.
   local_yolo = big_model_catalog.local_yolo() if not USBGPU else None
   if not USBGPU and not local_yolo and os.path.isfile('/AGNOS'):
     phase_start = time.monotonic()
@@ -737,7 +737,7 @@ def main(demo=False):
 
       # Classify the actual published frame after a possible same-frame fallback.
       fill_noo_metadata(modelv2_send.modelV2.meta, model, inputs)
-      modelv2_send.modelV2.meta.cutinModelSha256 = sidevision_split.output_sha256(model, local_yolo)
+      modelv2_send.modelV2.meta.cutinModelSha256 = internal_output_sha(model) or sidevision_split.output_sha256(model, local_yolo)
       modelv2_send.modelV2.meta.laneWidthLeft = float(DH.left.lane_width)
       modelv2_send.modelV2.meta.laneWidthRight = float(DH.right.lane_width)
       modelv2_send.modelV2.meta.distanceToRoadEdgeLeft = float(DH.left.dist_to_edge)

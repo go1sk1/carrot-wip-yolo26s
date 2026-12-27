@@ -268,7 +268,7 @@ class CameraView(Widget):
       return False
     try:
       if self._wide_shader is None:
-        from yolop.reflection_shader import WideShader
+        from openpilot.selfdrive.ui.wide_reflection_shader import WideShader
         self._wide_shader = WideShader(rl, VERTEX_SHADER)
         self._wide_unavailable = not self._wide_shader.ready
       return self._wide_shader.begin(self.frame)

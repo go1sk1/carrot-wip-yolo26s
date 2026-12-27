@@ -54,6 +54,8 @@ const LEAN_SECONDS: f32 = 6.5;
 
 #[derive(Debug, Default)]
 pub(crate) struct Model {
+    pub graph: Option<&'static str>,
+    pub frame: u32,
     pub native_noo: bool,
     pub noo_map: bool,
     pub motion: Option<Motion>,
@@ -91,6 +93,13 @@ impl Model {
             *lead = leads.try_get(i as u32).map(read_lead).transpose()?.flatten();
         }
         let meta = m.get_meta()?;
+        self.frame = m.get_frame_id();
+        self.graph = match meta.get_cutin_model_sha256().ok().and_then(|text| text.to_str().ok()) {
+            Some("f73a9e535523d5e9acb9e642c64e33d631825dc8ba74123757d107cedd047bb5") => Some("cd210"),
+            Some("586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c") => Some("scarab"),
+            Some("12d1f814523f55349ea00e45485865c24096b4fc2398c0d088c89e6f06722423") => Some("k-model"),
+            _ => None,
+        };
         self.native_noo = meta.get_noo_backend() == Ok(model_data_v2::meta_data::NooBackend::JetsonNative);
         self.noo_map = meta.get_noo_map_present();
         let change = meta.get_lane_change_state();

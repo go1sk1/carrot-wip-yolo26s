@@ -173,8 +173,7 @@ def main():
       timings['model_age_at_lateral_ms'] = (lateral_start - sm.logMonoTime['modelV2'] * 1e-9) * 1000
       model_frame += 1
       lateral_planner.update(sm, carrot)
-      if not lateral_planner.yolop.publish_if_ready(lateral_planner, sm, pm, carrot):
-        lateral_planner.publish(sm, pm, carrot)
+      lateral_planner.publish(sm, pm, carrot)
 
       ldw.update(model_frame, sm['modelV2'], sm['carState'], sm['carControl'])
       msg = messaging.new_message('driverAssistance')
@@ -183,9 +182,6 @@ def main():
       msg.driverAssistance.rightLaneDeparture = ldw.right
       pm.send('driverAssistance', msg)
       timings['lateral_and_assistance_ms'] = (time.monotonic() - lateral_start) * 1000
-
-    elif sm.updated['liveTracks'] and sm.seen['modelV2']:
-      lateral_planner.yolop.publish_if_ready(lateral_planner, sm, pm, carrot)
 
     diagnostics.record(
       context={'planning_trigger': planning_trigger, 'model_frame_id': int(sm['modelV2'].frameId)},

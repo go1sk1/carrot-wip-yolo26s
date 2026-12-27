@@ -1,0 +1,140 @@
+"""Optional Turn Lab reader. Never imported by the planner and never a message publisher."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import stat
+import time
+
+ROOT = Path('/data/k5-turnlab')
+HUD = Path('/dev/shm/carrot-turnlab.json')
+LIMIT_BYTES = 4*1024*1024
+HIDE = frozenset(('resources','camera','driver','steering','car_control','model','not_internal',
+                  'sync','expired','owner','can','recent_override','lateral_inactive','speed_or_indicator',
+                  'road','invalid','unwinding','release','lane_change','missing','clock'))
+
+
+def encode(record):
+    return json.dumps(record,allow_nan=False,separators=(',',':')).encode()+b'\n'
+
+
+def badge(record,boot):
+    """A positive value denotes a sampled path turning further, never a steering command."""
+    vote = record['vote']
+    if (not record['lateral_active'] or record['sent_to_planner'] or record['steering_request']
+            or vote['reason'] in HIDE or record['indicator'] not in (-1,1)):
+        return {}
+    mode = vote['proposal']
+    if (type(mode)!=int or mode not in (-1,1) or mode!=vote['confirmed'] or mode!=vote['raw']
+            or vote['count']<3 or not 0.<mode*record['peak_m']<=.15 or vote['reason']!='shadow'
+            or record['guide'] not in (1,2,3) or record['native']==record['shadow']):
+        return {}
+    shift_um = round(1e6*record['peak_m'])
+    if not 0<mode*shift_um<=150000:
+        return {}
+    return dict(schema=2,shift_um=shift_um,boot=boot,frame=record['frame'],capture=record['capture_ns'],
+                decision=record['decision_ns'],side=record['indicator'],model=record['source'],
+                mode=mode,sent=False)
+
+
+def replace(path,value):
+    # Use a unique owner-only file, including on the shared RAM filesystem.
+    import tempfile
+    with tempfile.NamedTemporaryFile(dir=path.parent,prefix='.turnlab-',delete=False) as temp:
+        name = temp.name
+        try:
+            temp.write(encode(value))
+            temp.close()
+            os.replace(name,path)
+        finally:
+            Path(name).unlink(missing_ok=True)
+
+
+def append(root,record):
+    path = root/'comparisons.jsonl'
+    data = encode(record)
+    if len(data)>4096:
+        raise ValueError('comparison size')
+    try:
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_uid!=os.getuid() or st.st_mode&0o077:
+            raise ValueError('comparison permissions')
+        if st.st_size+len(data)>LIMIT_BYTES:
+            os.replace(path,root/'comparisons.previous.jsonl')
+    except FileNotFoundError:
+        pass
+    with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_APPEND|os.O_NOFOLLOW,0o600),'ab') as stream:
+        stream.write(data)
+
+
+@contextmanager
+def exclusive(root, *, create=False):
+    import fcntl
+    if not root.is_absolute() or root.resolve()!=root:
+        raise ValueError('private directory path')
+    if create:
+        root.mkdir(mode=0o700,exist_ok=True)
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode & 0o077:
+        raise ValueError('private directory permissions')
+    flags = os.O_CREAT|os.O_WRONLY|os.O_NOFOLLOW|os.O_NONBLOCK
+    with os.fdopen(os.open(root/'observer.lock',flags,0o600),'wb') as handle:
+        st = os.fstat(handle.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_nlink!=1 or st.st_mode & 0o077:
+            raise ValueError('lock permissions')
+        fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        yield
+
+
+def run(root,display):
+    from openpilot.cereal import messaging
+    from msgq.visionipc import VisionIpcClient, VisionStreamType
+    from .inference import load
+    from .observations import ReadOnly, TOPICS, clock
+    with exclusive(root):
+        cfg,net = load(root)
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        sm = messaging.SubMaster(list(TOPICS),poll='carState')
+        reader = ReadOnly(cfg,net)
+        client = VisionIpcClient('camerad',VisionStreamType.VISION_STREAM_WIDE_ROAD,True)
+        shown = 0
+        previous = 0
+        replace(display,{})
+        while True:
+            sm.update(100)
+            try:
+                record = reader.collect(sm,client)
+            except (ValueError,ArithmeticError,AttributeError,IndexError,TypeError,BufferError,RuntimeError):
+                reader.reset('invalid',clear=True)
+                record = None
+            now = clock()
+            if record:
+                value = badge(record,boot)
+                replace(display,value)
+                shown = now if value else 0
+                append(root,record)
+            elif shown and (reader.reason in HIDE or now-shown>=285_000_000):
+                replace(display,{})
+                shown = 0
+            if now-previous>5_000_000_000:
+                replace(root/'status.json',dict(schema=1,role='observe',weight=cfg['sha256'],
+                        boot=boot,at=now,model=reader.owner,reason=reader.reason,
+                        left_kph=reader.left,right_kph=reader.right,sent_to_planner=False))
+                previous = now
+
+
+def main():
+    # A missing/malformed private file disables this optional reader for this session.
+    os.nice(10)
+    try:
+        run(ROOT,HUD)
+    except Exception as exc:
+        print('TurnLab observer unavailable:',type(exc).__name__,flush=True)
+        while True:
+            time.sleep(30)
+
+
+if __name__=='__main__':
+    main()

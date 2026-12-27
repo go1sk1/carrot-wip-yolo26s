@@ -32,7 +32,7 @@ def test_selection_waits_for_real_reboot_and_recovers_corrupt_settings(store, mo
 
 def test_cd210_yolo_is_opt_in_and_preserves_fallback(store, monkeypatch):
   from openpilot.common import sidevision_split as split
-  from tools.n16_cutin.wire import CD210
+  from openpilot.common.internal_identity import CD210
   import hashlib
   from pathlib import Path
   model = Path(library.__file__).parent / 'models/driving_supercombo.onnx'
