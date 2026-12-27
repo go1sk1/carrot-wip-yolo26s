@@ -1,10 +1,10 @@
-# 콤마·젯슨 분산처리
+# Carrot · 기기 및 PC 소프트웨어
 
-콤마에는 [carrot-wip-hybrid](https://github.com/go1sk1/carrot-wip-yolo26s/tree/carrot-wip-hybrid)를 선택하세요. 콤마가 기본 주행 모델을 실행하고 젯슨은 YOLO26s·YOLOP 인식을 담당합니다. 젯슨의 [SSD 설치와 복구](updates/ssd/README.md) 및 [서명 업데이트 안내](docs/SIDEVISION-APP-UPDATES-KO.md)를 참고하세요.
+콤마 소스는 [carrot-wip-hybrid](https://github.com/go1sk1/carrot-wip-yolo26s/tree/carrot-wip-hybrid)에서 관리합니다. [K5 Turn Lab과 교차로 시뮬레이터](https://github.com/go1sk1/carrot-wip-yolo26s/tree/k5-turnlab-pc)는 Windows PC에서 사용합니다.
 
-Use [carrot-wip-hybrid](https://github.com/go1sk1/carrot-wip-yolo26s/tree/carrot-wip-hybrid) on comma for the local driving model paired with YOLO on Jetson. See the [split SSD instructions](updates/ssd/README.md) for installation and recovery.
+젯슨 YOLO26s 끼어들기와 YOLOP 회전 보조 프로그램, 전용 설치 이미지 및 업데이트 배포를 종료했습니다. 이 변경은 기기에 이미 저장된 소프트웨어, 운행 기록 및 복구 지점을 지우지 않습니다.
 
-[젯슨 SSD 저장 공간 확장 방법과 지원 조건](docs/jetson_storage_expansion.md) · 업데이트 후 정차 상태에서 직접 확인하고 실행합니다.
+[기존 뷰어의 서명 업데이트 안내](docs/SIDEVISION-APP-UPDATES-KO.md) · [저장 공간 지원 조건](docs/jetson_storage_expansion.md)
 
 ## 캐롯 가상 주행 · Windows
 
@@ -16,7 +16,7 @@ Use [carrot-wip-hybrid](https://github.com/go1sk1/carrot-wip-yolo26s/tree/carrot
 
 ## 이전 원본 설치 안내 · Legacy upstream installer
 
-아래 원본 `carrot-wip` 안내는 이전 설치본용입니다. 분산처리 구성에는 위의 SSD 안내를 사용하세요.
+아래 원본 `carrot-wip` 안내는 이전 설치본용입니다.
 
 # 🥕 Jetson 설치 안내
 
