@@ -98,7 +98,7 @@ def private_payload(value, session=None):
   if session is not None:
     # Never truncate provisioning or delay the primary host on an auxiliary error.
     try:
-      from tools.n16_cutin.usb_session import FIELD, announce  # noqa: TID251  Optional USB observer.
+      from tools.paired_maintenance.usb_session import FIELD, announce  # noqa: TID251  Optional USB observer.
       extended = json.dumps({**value, FIELD: session.hex()}, separators=(',', ':')).encode()
       if len(extended) <= LIMIT and announce(session):
         return extended

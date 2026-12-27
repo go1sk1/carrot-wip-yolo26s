@@ -676,7 +676,7 @@ function launch {
   # Consume only a signed request from a different kernel boot. The startup
   # lock is already held. No manager or controller has been started yet.
   if [ "$DIR" = /data/openpilot ] && [ -f /data/n16-cutin/restore-on-boot.json ]; then
-    if [ "$(cd "$DIR" && python3 -B -m tools.n16_cutin.checkpoint comma)" = reload-launcher ]; then
+    if [ "$(cd "$DIR" && python3 -B -m tools.paired_maintenance.checkpoint comma)" = reload-launcher ]; then
       exec 9>&-
       unset AGNOS_VERSION CARROT_BOOT_LOCK_FD
       exec "$DIR/launch_openpilot.sh"

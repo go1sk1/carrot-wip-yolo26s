@@ -17,8 +17,8 @@ WEBCAM = os.getenv("USE_WEBCAM") is not None
 CARROT_WEB_EXTERNAL = os.getenv("CARROT_WEB_EXTERNAL") == "1"
 
 class CutinObserverProcess(PythonProcess):
-  # This independent observer may withdraw while native driving continues.
-  # Its health is visible in the viewer; it is not a required driving service.
+  # Keep the historical constructor name recognized by hybrid_sync.process_units.
+  # Optional maintenance and read-only tools have no driving responsibilities.
   def get_process_state_msg(self):
     state = super().get_process_state_msg()
     state.shouldBeRunning = False
@@ -71,9 +71,8 @@ def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started
 
 
-def n16_cutin_camera(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return (os.path.islink('/sys/kernel/config/usb_gadget/jetlink/configs/c.1/ncm.jetlink')
-          or os.path.isfile('/data/n16-cutin/link.key'))
+def paired_recovery(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return os.path.isfile('/data/n16-cutin/link.key')
 
 
 def signal_color_observer(started: bool, params: Params, CP: car.CarParams) -> bool:
@@ -173,7 +172,7 @@ procs = [
   PythonProcess("ubloxd", "openpilot.system.ubloxd.ubloxd", ublox, enabled=TICI),
   PythonProcess("pigeond", "openpilot.system.ubloxd.pigeond", ublox, enabled=TICI),
   PythonProcess("plannerd", "openpilot.selfdrive.controls.plannerd", not_long_maneuver),
-  CutinObserverProcess("n16cutind", "tools.n16_cutin.comma", n16_cutin_camera, enabled=TICI, restart_if_crash=True, spawn=True),
+  CutinObserverProcess("pairedrecoveryd", "tools.paired_maintenance.server", paired_recovery, enabled=TICI, restart_if_crash=True, spawn=True),
   PythonProcess("maneuversd", "openpilot.tools.longitudinal_maneuvers.maneuversd", long_maneuver),
   PythonProcess("lateral_maneuversd", "openpilot.tools.lateral_maneuvers.lateral_maneuversd", lat_maneuver),
   PythonProcess("radard", "openpilot.selfdrive.carrot.radar.radard_dpath", only_onroad),

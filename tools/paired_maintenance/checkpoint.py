@@ -3,14 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import http.client
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import subprocess
-import time
 
 from .wire import dumps, mac, read_key, verify
 
@@ -193,51 +191,6 @@ def reserve_comma(request):
   return {'token': token, 'id': pin['id'], 'state': status}
 
 
-def schedule(root, expected, cancel=False):
-  import fcntl
-  with (root / '.reservation.lock').open('a') as fd:
-    fcntl.flock(fd, fcntl.LOCK_EX)
-    pin = pinned(root)
-    if not pin or pin['id'] != expected:
-      raise ValueError('저장 지점이 변경됐습니다. 화면을 새로 열어 주세요.')
-    folder, state = record(root, pin, 'jetson')
-    if digest(plain(folder / 'source/manifest.json')) != state['files']['source/manifest.json']:
-      raise ValueError('젯슨 저장 기록을 확인해 주세요.')
-    job = ticket(root)
-    same = job.get('pin') == pin and job.get('state') in ('requesting', 'scheduled', 'cancelling')
-    if cancel and not same:
-      raise ValueError('취소할 예약이 없습니다.')
-    if same and job['state'] == 'cancelling' and not cancel:
-      raise ValueError('예약 취소를 완료해 주세요.')
-    if not same:
-      job = dict(pin=pin, token=secrets.token_hex(16), boot=boot(), device='jetson')
-    if job['boot'] != boot():
-      # Never activate an unacknowledged request. An explicit retry after
-      # a Jetson restart needs a new boot boundary, with the same peer token.
-      if job['state'] not in ('requesting', 'cancelling'):
-        raise ValueError('이전 부팅의 복구 기록을 확인해 주세요.')
-      job = dict(job, boot=boot())
-    pending, final, command = ('cancelling', 'cancelled', 'cancel') if cancel else ('requesting', 'scheduled', 'reserve')
-    if job.get('state') == final:
-      return
-    # Reuse a durable transaction ID if an acknowledgement was lost.
-    persist(root, job, pending)
-    last = None
-    for _ in range(2):
-      try:
-        reply = peer(root, pin, job['token'], command)
-        if reply.get('state') != final or reply.get('token') != job['token']:
-          raise ValueError('복구 예약 응답 불일치')
-        if pinned(root) != pin:
-          raise ValueError('저장 지점 변경')
-        persist(root, job, final)
-        return
-      except (OSError, ValueError, http.client.HTTPException) as exc:
-        last = exc
-        time.sleep(.12)
-    raise ValueError('양쪽 확인 미완료 · 재부팅 전 다시 눌러 주세요. ' + str(last)[:95])
-
-
 def comma_at_boot(pin, guard):
   folder, state = record(COMMA, pin, 'comma')
   pack = plain(folder / 'source.pack')
@@ -257,29 +210,6 @@ def comma_at_boot(pin, guard):
   return old
 
 
-def jetson_at_boot(root, pin, guard):
-  from . import update
-  target = destination(root, pin)
-  current = (root / 'current').resolve(strict=True)
-  if current.parent != root / 'releases':
-    raise ValueError('잘못된 설치 경로')
-  update.verify_release(current, update.installed(root))
-  config = update.read(root / 'update-config.json', {'enabled': update.automatic(root)})
-  guard()
-  store(root / 'update-config.json', {'enabled': False})
-  try:
-    if current != target:
-      update.switch(root, target)
-    if update.installed(root).get('source_commit') != pin['jetson']:
-      raise ValueError('젯슨 복구 확인 실패')
-  except Exception:
-    if (root / 'current').resolve() == target and target != current:
-      update.switch(root, current)
-    store(root / 'update-config.json', config)
-    raise
-  return current.name
-
-
 def activate(root, device):
   """Called by the existing startup path before the manager or viewer starts."""
   job = ticket(root)
@@ -289,12 +219,12 @@ def activate(root, device):
 
   def guard():
     if (job.get('device') != device or job != ticket(root) or pin != pinned(root)
-        or job['boot'] == boot() or device not in ('comma', 'jetson')):
+        or job['boot'] == boot() or device != 'comma'):
       raise ValueError('저장 지점 또는 부팅 기록 불일치')
 
   try:
     guard()
-    previous = comma_at_boot(pin, guard) if device == 'comma' else jetson_at_boot(root, pin, guard)
+    previous = comma_at_boot(pin, guard)
   except Exception as exc:
     persist(root, job, 'failed', error=type(exc).__name__)
     raise
@@ -322,58 +252,6 @@ def handle(relay, raw, signature):
   return payload, mac(relay.key, DOMAIN + payload)
 
 
-def peer(root, pin, token, action):
-  link = json.loads((RUNTIME / 'link.json').read_bytes())
-  if not (link.get('connected') and 0 <= time.monotonic() - link['updated'] < .5 and link.get('checkpoint_id') == pin['id']):
-    raise ValueError('연결된 콤마의 저장 지점을 확인해 주세요.')
-  secret = read_key(root / 'link.key')
-  nonce = secrets.token_hex(16)
-  raw = dumps(dict(session=link['session'], at=link['peer_ns'], nonce=nonce, pin=pin, token=token, action=action))
-  conn = http.client.HTTPConnection('192.168.60.1', 7018, timeout=2)
-  try:
-    conn.request('POST', '/n16-cutin/checkpoint', raw, {'X-N16-MAC': mac(secret, DOMAIN + raw)})
-    response = conn.getresponse()
-    data = response.read(4097)
-    if response.status != 200 or len(data) > 4096 or not verify(secret, DOMAIN + data, response.getheader('X-N16-MAC')):
-      raise ValueError('콤마 복구 응답 검증 실패')
-    result = json.loads(data)
-    if result.get('nonce') != nonce or result.get('id') != pin['id'] or result.get('token') != token:
-      raise ValueError(result.get('error') or '다른 복구 요청의 응답입니다.')
-    return result
-  finally:
-    conn.close()
-
-
-def destination(root, pin):
-  from . import update
-  folder, state = record(root, pin, 'jetson')
-  target = root / 'releases' / pin['jetson'][:12]
-  source = folder / 'source'
-  manifest = json.loads(plain(source / 'manifest.json').read_bytes())
-  if (manifest.get('source_commit') != pin['jetson'] or manifest.get('component_version') != pin['version']
-      or digest(source / 'manifest.json') != state['files']['source/manifest.json']
-      or digest(plain(root / 'models/cutin-384x256.plan')) != manifest['engine_sha256']):
-    raise ValueError('젯슨 복구본 또는 엔진이 일치하지 않습니다.')
-  update.verify_release(source, manifest)
-  if not target.exists():
-    import shutil
-    stage = target.with_name('.recovery-' + secrets.token_hex(8))
-    stage.mkdir(mode=0o700)
-    try:
-      for name in ('manifest.json', *manifest['files']):
-        (stage / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(plain(source / name), stage / name)
-      update.verify_release(stage, manifest)
-      stage.rename(target)
-    finally:
-      if stage.is_dir() and stage.resolve() == stage:
-        shutil.rmtree(stage)
-  if digest(plain(target / 'manifest.json')) != digest(source / 'manifest.json'):
-    raise ValueError('젯슨 설치 기록이 변경됐습니다.')
-  update.verify_release(target, manifest)
-  return target
-
-
 if __name__ == '__main__':
   import sys
   if sys.argv[1:] == ['comma']:
@@ -384,10 +262,5 @@ if __name__ == '__main__':
       raise RuntimeError('Missing startup lock')
     if activate(COMMA, 'comma'):
       print('reload-launcher')
-  elif sys.argv[1:] == ['jetson']:
-    from .update import ROOT
-    if Path.cwd() != (ROOT / 'current').resolve() or os.geteuid() != ROOT.stat().st_uid:
-      raise RuntimeError('Unexpected viewer startup')
-    activate(ROOT, 'jetson')
   else:
     raise SystemExit(2)
