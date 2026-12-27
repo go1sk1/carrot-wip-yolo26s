@@ -1,0 +1,8 @@
+numpy==1.26.4
+onnxruntime==1.32.0
+pillow==13.0.0
+panda3d==1.10.14
+panda3d-gltf==0.13
+panda3d-simplepbr==0.13.1
+msvc-runtime==14.44.35112
+pyinstaller==6.22.3

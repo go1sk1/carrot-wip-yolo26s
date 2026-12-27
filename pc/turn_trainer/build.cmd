@@ -1,0 +1,12 @@
+@echo off
+setlocal
+cd /d "%~dp0"
+if not defined TURN_PYTHON (
+  py -3.14 -m venv .venv || exit /b 1
+  set "TURN_PYTHON=.venv\Scripts\python.exe"
+)
+"%TURN_PYTHON%" -B -m pip install --only-binary=:all: -r requirements.txt || exit /b 1
+"%TURN_PYTHON%" -B make_icon.py || exit /b 1
+for %%I in ("%TURN_PYTHON%") do set "RUNTIME=%%~dpI"
+"%TURN_PYTHON%" -B -m PyInstaller --noconfirm --noupx --onedir --windowed --name K5TurnLab --icon turn.ico --add-data "turn.ico;." --add-data "turn.capnp;." --add-data "report.html;." --add-data "hybrid.html;." --add-data "guide.txt;." --add-data "read_comma.py;." --add-binary "%RUNTIME%msvcp140_1.dll;." --add-binary "%RUNTIME%msvcp140.dll;." --collect-data pyopencl --hidden-import pyopencl.invoker --collect-all capnp --collect-submodules av turnlab.py
+exit /b %errorlevel%
