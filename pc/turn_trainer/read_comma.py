@@ -10,7 +10,9 @@ import time
 
 DATA = Path('/data/media/0/realdata')
 PARAMS = Path('/data/params/d')
-ALLOWED = {'ecamera.hevc', 'qlog.zst', 'rlog.zst'}
+BASE = {'ecamera.hevc', 'qlog.zst', 'rlog.zst'}
+FRONT = 'fcamera.hevc'
+ALLOWED = BASE | {FRONT}
 SEGMENT = re.compile(r'[0-9a-fA-F]{8}--[0-9a-fA-F]{10}--[0-9]{1,6}')
 
 
@@ -37,10 +39,19 @@ def inventory():
             names={q.name for q in p.iterdir()}
             if not {'ecamera.hevc','rlog.zst'}.issubset(names):
                 continue
-            files={k:info(p/k) for k in ALLOWED & names}
+            files={k:info(p/k) for k in BASE & names}
             if any(k.endswith('.lock') for k in names) or any(v[1]>cutoff for v in files.values()):
                 pending+=1
                 continue
+            # An absent, damaged or still settling front file must not mask a
+            # completed wide recording. Only advertise metadata at this stage.
+            if FRONT in names:
+                try:
+                    front=info(p/FRONT)
+                    if front[1]<=cutoff:
+                        files[FRONT]=front
+                except (OSError,ValueError):
+                    pass
             ans[p.name]=files
         except (OSError,ValueError):
             pending+=1

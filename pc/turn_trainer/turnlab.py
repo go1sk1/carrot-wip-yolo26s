@@ -31,7 +31,7 @@ WHITE = '#ffffff'
 
 
 def latest(output):
-    fusion_versions=('1.6.0','1.7.0','1.8.0','1.9.0',VERSION)
+    fusion_versions=('1.6.0','1.7.0','1.8.0','1.9.0','1.10.0',VERSION)
     sequence_versions=('1.2.0','1.3.0','1.3.1','1.4.0','1.5.0',*fusion_versions)
     paths=sorted(output.glob("*/summary.json"),reverse=True)
     for f in paths:
@@ -318,6 +318,7 @@ class Window:
         update()
 
     def automatic(self):
+        import front_capture
         try:
             cfg=auto.profile(self.home)
             if not cfg:
@@ -332,6 +333,7 @@ class Window:
         pop.transient(self.root)
         pop.grab_set()
         enabled=tk.BooleanVar(value=cfg.get('enabled') is True)
+        front=tk.BooleanVar(value=cfg.get('front_turns') is True)
         def request():
             (self.home/auto.REQUEST).touch()
             auto.launch(self.home)
@@ -339,6 +341,7 @@ class Window:
             try:
                 current=auto.profile(self.home)
                 current['enabled']=enabled.get()
+                current['front_turns']=front.get()
                 auto.write_json(self.home/auto.PROFILE,current)
                 if enabled.get():
                     request()
@@ -349,7 +352,16 @@ class Window:
         label(top,'콤마 자동 수집',16,INK,True).pack(side='left')
         tk.Checkbutton(top,text='자동 수집 켜기',variable=enabled,command=toggle,bg=BG,fg=ACCENT,
                        activebackground=BG,font=('Malgun Gothic',11,'bold'),cursor='hand2').pack(side='right')
-        label(pop,'회전 학습은 상시조향을 끈 주행만 사용합니다. 끼어들기는 별도 메뉴에서 설정합니다.',10,MUTED).pack(fill='x',pady=(6,14))
+        label(pop,'회전 학습은 상시조향을 끈 주행만 사용합니다. 끼어들기는 별도 메뉴에서 설정합니다.',10,MUTED).pack(fill='x',pady=(6,2))
+        extra=tk.Frame(pop,bg=BG)
+        extra.pack(fill='x',pady=(2,8))
+        tk.Checkbutton(extra,text='수동 회전 구간의 일반 전방 영상도 저장',variable=front,command=toggle,
+                       bg=BG,fg=INK,activebackground=BG,font=('Malgun Gothic',10,'bold'),
+                       cursor='hand2').pack(side='left')
+        front_dir=store/front_capture.FOLDER
+        front_files=button(extra,'일반 전방 폴더',lambda:open_path(front_dir))
+        front_files.pack(side='right')
+        label(pop,'진입 3.2초 전부터 종료 2초 뒤까지 겹치는 원본 파일을 분 단위로 보관합니다.',10,MUTED).pack(fill='x',pady=(0,10))
         def panel(title):
             box=tk.Frame(pop,bg=WHITE,padx=16,pady=12)
             box.pack(fill='x',pady=(0,10))
@@ -386,6 +398,9 @@ class Window:
                                  f"누적 수집 {totals.get('off',0)}개   ·   상시조향 켜짐 {totals.get('on',0)}개   ·   "
                                  f"녹화 완료 미확인 {state.get('pending',0)}개\n"
                                  f"최근 복사   {state.get('last_copy','—')}")
+                if front.get():
+                    history['text']+='\n'+state.get('front',{}).get('summary','일반 전방 · 다음 수집 때 확인')
+                front_files['state']='normal' if front_dir.is_dir() else 'disabled'
                 result['text']=state.get('training','조건에 맞는 수동 주행을 기다립니다.')
                 path,data=latest(store/'학습결과')
                 folder['text']=str(store)+'   ·   '+('최근 결과 '+data['when'] if data else '아직 결과 없음')

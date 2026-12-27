@@ -329,7 +329,9 @@ def sync(ch,root,check,progress,assisted=False):
     first=''
     for n,name in enumerate(sorted(ch.files,reverse=True),1):
         check()
-        files=ch.files[name]
+        # Keep the wide/log receipt (also used by cut-in training) independent
+        # of a front camera that can appear or expire at a different time.
+        files={k:v for k,v in ch.files[name].items() if k!='fcamera.hevc'}
         if not validate(name,files):
             continue
         item=idx.get(name,{})
@@ -404,7 +406,7 @@ def train(root,exclude,check,progress,coach_home=None):
     if not items:
         return '상시조향을 끄고 녹화한 주행을 기다립니다.'
     # Re-score cached examples once per scoring or selection revision.
-    inputs=[pipeline.VERSION,sorted(exclude),[(p.name,files) for p,files in items]]
+    inputs=[pipeline.TRAINING_REVISION,sorted(exclude),[(p.name,files) for p,files in items]]
     token=hashlib.sha256(json.dumps(inputs,sort_keys=True).encode()).hexdigest()
     last=read_json(root/TRAIN)
     if token==last.get('token'):
@@ -463,6 +465,7 @@ class Monitor:
         self.prefer=''
         self.last=0
         self.next_check=0
+        self.front_cache={}
 
     def say(self,text,force=False):
         if force or time.monotonic()-self.last>.65:
@@ -479,11 +482,15 @@ class Monitor:
     def cycle(self,cfg):
         import cutin_source as src
         import cutin
+        import front_capture
         self.cfg=cfg
         root=Path(cfg['store'])
         cut_cfg=src.settings(self.home)
         enabled=cut_cfg.get('automatic') is True
         root.mkdir(exist_ok=True,parents=True)
+        front=cfg.get('front_turns') is True
+        if not front:
+            self.state.pop('front',None)
         self.say('콤마 연결 확인 중',True)
         ch=None
         try:
@@ -507,6 +514,18 @@ class Monitor:
                 message=ch.name+'   ·   수집 확인 완료'
                 if result['failed']:
                     message=f"확인 필요 {result['failed']}개 · {result['reason']}"
+                if front:
+                    try:
+                        excluded=read_json(self.home/'설정.json').get('exclude',[])
+                        self.state['front']=front_capture.sync(
+                            ch,root,excluded,self.check,self.say,self.front_cache)
+                    except archive.Stop:
+                        raise
+                    except Exception as exc:
+                        # Front-only failures should not prevent wide training.
+                        self.state['front']=dict(summary=f'일반 전방 확인 필요 · {str(exc)[:100]}',failed=1)
+                    if self.state['front']['failed']:
+                        message+='   ·   일반 전방 확인 필요'
         except (ConnectionError,TimeoutError) as exc:
             message=f'{exc} · 재연결 대기 중'
         except OSError as exc:
@@ -546,6 +565,17 @@ def watch(home,once=False):
                 (home/REQUEST).unlink(missing_ok=True)
                 agent.cycle(cfg)
             except archive.Stop:
+                # A checkbox can change the profile during a transfer. launch()
+                # saw this process owning the lock, so resume with the new
+                # enabled profile instead of silently losing the watcher.
+                if not once:
+                    try:
+                        current=profile(home)
+                        if current.get('enabled') is True and current!=cfg:
+                            agent=Monitor(home)
+                            continue
+                    except (ValueError,OSError,KeyError):
+                        pass
                 agent.say('자동 수집 중단됨',True)
                 return 0
             except Exception as exc:
