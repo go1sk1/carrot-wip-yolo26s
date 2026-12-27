@@ -8,8 +8,18 @@ import trajectory as tr
 from sim_world import BASE, RATIO, REAR, Route, environment, reset
 
 # No default test junction. None of the selectable evaluation speeds are training speeds.
-CORNERS = (8.,9.25,10.75,12.,14.5)
-SPEEDS = (10.,13.,16.,19.,22.,25.,28.)
+TIGHT = (8.,9.25,10.75,12.,14.5)
+CORNERS = TIGHT+(17.5,21.,23.,27.,30.5,35.,38.5,42.,49.,58.,63.,68.,76.,85.)
+LOW = (10.,13.,16.,19.,22.,25.,28.)
+SPEEDS = LOW+(32.,36.,39.,43.,47.,51.,55.,59.,62.)
+
+
+def training_speeds(route):
+    corner = route.radius-(7. if route.sign>0 else 0.)
+    if corner<15.:
+        return LOW
+    return tuple(k for k in SPEEDS if 16<=k<= (62 if route.sign>0 else 43)
+                 and .38 <= (k/3.6)**2/route.radius <= 6.6)
 
 
 def point(route,s):
@@ -19,7 +29,7 @@ def point(route,s):
 
 def observation(route,rng,sign):
     """Randomize lateral drift, yaw error, steering lag, indicator timing and speed."""
-    v = float(rng.choice(SPEEDS))/3.6
+    v = float(rng.choice(training_speeds(route)))/3.6
     end = route.end-route.start
     station = rng.uniform(*[(-15,-3),(-4,4),(0,end),(end-5,end+5),(end+3,end+12)][
         rng.choice(5,p=[.09,.22,.38,.2,.11])])
@@ -48,7 +58,7 @@ def observation(route,rng,sign):
     if rng.random()<.24 or abs(h[-1][1])<.045:
         progress = 0.
     recent = bool(lamp or 0<station<end+v*2.6)
-    ctx = np.array([progress,abs(progress)*route.radius/v,current, float(recent and sign==1),
+    ctx = np.array([progress,min(15.,abs(progress)*route.radius/v),current, float(recent and sign==1),
                     float(recent and sign==-1)])
     # Absolute future positions are labels only. No station, map angle or radius is saved as input.
     future = point(route,station+v*tr.TIMES)-location

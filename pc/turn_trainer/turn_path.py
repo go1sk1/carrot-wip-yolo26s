@@ -20,7 +20,7 @@ HIDDEN = 64
 EPOCHS = 115
 
 
-def manual_examples(folder,summary):
+def manual_examples(folder,summary,*,supervised=False):
     """Use precisely the validated clips referenced by the completed automatic run."""
     groups = []
     root = folder.parent.parent/'학습자료'
@@ -49,6 +49,14 @@ def manual_examples(folder,summary):
                 if len(indices)!=r['frames']:
                     raise ValueError('공통 학습 표본 시점 불일치')
                 part = {k:z[k][indices] for k in ('x','y','origin','turn_context','scene')}
+                if supervised:
+                    import turn_motion
+                    def field(name):
+                        return np.array([rows[j].get(name,0) for j in indices],np.int64)
+                    part['wheel_deg'] = z['wheel_deg'][indices]
+                    pub = field('published_ns')
+                    part['paired'] = turn_motion.paired(z['comma'][indices],field('stamp_ns'),
+                        field('model_ns'),pub,pub,field('main_id')>0)
                 part.update(route=np.repeat(rows[0]['route'],len(indices)),id=np.repeat(r['id'],len(indices)))
                 groups.append(part)
     if not groups or len(groups)!=summary['turns'] or sum(len(g['x']) for g in groups)!=summary['samples']:
@@ -236,9 +244,16 @@ def train(base,real,views,check=lambda:None,progress=lambda f:None,epochs=EPOCHS
         raise ValueError('경로 재학습에는 서로 다른 수동 주행 두 건 이상이 필요합니다.')
     held = real['route']==routes[counts.argmax()]
     val = np.arange(len(views['x']))%9==0
-    branch = _fit(base,_subset(real,~held),_subset(views,~val),check,
+    reference = base
+    if 'wheel_deg' in real:
+        # Fit the comparison expert on exactly the same split as the branch.
+        # Otherwise the memory readout could retrieve its own validation labels.
+        import turn_models as tm
+        import turn_motion
+        reference = tm.fit_fusion(real,~held,turn_motion.PROPOSAL,check)[tm.FUSION]
+    branch = _fit(reference,_subset(real,~held),_subset(views,~val),check,
                   lambda f:progress(.30*f),max(8,epochs//3))
     check()
-    mix = _calibrate(base,branch,_subset(real,held),_subset(views,val))
+    mix = _calibrate(reference,branch,_subset(real,held),_subset(views,val))
     net = _fit(base,real,views,check,lambda f:progress(.35+.65*f),epochs)
     return validate(dict(net,**mix),base)

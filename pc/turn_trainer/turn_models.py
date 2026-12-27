@@ -16,6 +16,7 @@ CANDIDATES = {VISION:'mlp_candidate.npz', GRU:'cnn_gru_candidate.npz',
 PRIOR = np.array([.85,.10])  # visual expert contribution at low/high rotation
 FORMAT = 3
 DIRECT_PATH = 4
+MOTION_PATH = 5
 
 
 def groups(routes):
@@ -39,7 +40,10 @@ def pack(samples):
 
 def inputs(data, rows):
     # No labelled turn times, future states, or comma trajectory/steering forecasts.
-    result = {key:data[key][rows] for key in ('x','states','images','origin')}
+    result = {key:data[key][rows] for key in ('x','origin')}
+    for key in ('states','images'):
+        if key in data:
+            result[key] = data[key][rows]
     for key in ('turn_context','scene'):
         if key in data:
             result[key] = data[key][rows]
@@ -109,6 +113,9 @@ def predict(name,net,features,*,legacy=False):
         angle = None if wa is None else wb + weight*(wa-wb)
         if 'memory' in net and not legacy:
             path,angle = memory.predict(net['memory'],features,path,angle)
+        if 'motion' in net and not legacy:
+            import turn_motion
+            path = turn_motion.predict(net['motion'],features,path)
         if 'path' in net and not legacy:
             import turn_path
             path = turn_path.forward(net['path'],net,features,path)
@@ -180,20 +187,29 @@ def _gate(data,rows,config,check):
     return min(options,key=lambda g:float(g@gram@g-2*target@g)),len(inner)
 
 
-def fit(data,rows,settings,check,progress=lambda text:None):
+def fit_fusion(data,rows,config,check,progress=lambda text:None):
+    """Refit just the two experts and the fusion model on the named drives."""
     rows = np.asarray(rows)
     if rows.dtype == bool:
         rows = np.flatnonzero(rows)
     progress('광각 MLP · 차량 MLP')
-    nets = _pair(data,rows,settings[VISION],check)
+    nets = _pair(data,rows,config,check)
     progress('결합 모델 · 진입과 회전 중 비중 학습')
-    gate,folds = _gate(data,rows,settings[VISION],check)
+    gate,folds = _gate(data,rows,config,check)
     nets[FUSION] = dict(visual=nets[VISION],vehicle=nets[STATE],gate=gate,folds=folds)
     if 'turn_context' in data and 'wheel_deg' in data:
         check()
         progress('결합 모델 · 전방 곡률과 가감속에 따른 핸들 감기·풀기 학습')
         nets[FUSION]['memory'] = memory.train(
             inputs(data,rows),data['y'][rows],data['wheel_deg'][rows],_weights(data['id'][rows]))
+    return nets
+
+
+def fit(data,rows,settings,check,progress=lambda text:None):
+    rows = np.asarray(rows)
+    if rows.dtype == bool:
+        rows = np.flatnonzero(rows)
+    nets = fit_fusion(data,rows,settings[VISION],check,progress)
     progress('CNN+GRU')
     args = [data[k][rows] for k in ('images','states','origin','y','id')]
     nets[GRU] = gru.train(*args,check=check,**settings[GRU])
@@ -215,6 +231,12 @@ def save(name,path,net):
             raise ValueError('수동 조향 결합 모델이 필요합니다.')
         payload.update({'path_'+k:v for k,v in turn_path.validate(net['path'],net).items()})
         version = DIRECT_PATH
+    if 'motion' in net:
+        import turn_motion
+        if version!=DIRECT_PATH:
+            raise ValueError('실주행 경로에는 결합 모델과 경로 가중치가 필요합니다.')
+        payload.update({'motion_'+k:v for k,v in turn_motion.validate(net['motion']).items()})
+        version = MOTION_PATH
     np.savez_compressed(path,version=version,
                         seconds=mlp.TIMES,gate=net['gate'],folds=net['folds'],**payload)
 
@@ -222,10 +244,14 @@ def save(name,path,net):
 def load(name,path):
     if name!=FUSION:
         return (gru if name==GRU else mlp).load(path)
+    return load_fusion(path)
+
+
+def load_fusion(path):
     with np.load(path,allow_pickle=False) as pack:
         gate,folds = pack['gate'],int(pack['folds'])
         version = int(pack['version'])
-        if (version not in (1,2,FORMAT,DIRECT_PATH) or not np.array_equal(pack['seconds'],mlp.TIMES)
+        if (version not in (1,2,FORMAT,DIRECT_PATH,MOTION_PATH) or not np.array_equal(pack['seconds'],mlp.TIMES)
                 or gate.shape!=(2,) or not .55<=gate[0]<=.95 or not 0.<=gate[1]<=.35
                 or folds not in (0,2,3,4,5)):
             raise ValueError('결합 모델 비중 또는 형식 오류')
@@ -254,11 +280,17 @@ def load(name,path):
         elif keys:
             raise ValueError('결합 모델 버전 불일치')
         path = {k[5:]:pack[k] for k in pack.files if k.startswith('path_')}
-        if version==DIRECT_PATH:
+        if version>=DIRECT_PATH:
             import turn_path
             net['path'] = turn_path.validate(path,net)
         elif path:
             raise ValueError('경로 가중치와 모델 버전 불일치')
+        motion = {k[7:]:pack[k] for k in pack.files if k.startswith('motion_')}
+        if version==MOTION_PATH:
+            import turn_motion
+            net['motion'] = turn_motion.validate(motion)
+        elif motion:
+            raise ValueError('실주행 가중치와 모델 버전 불일치')
         return net
 
 
@@ -278,6 +310,6 @@ def verify(folder,nets,data,candidate=False):
         if name==FUSION:
             report[name].update(gate=loaded['gate'].tolist(),inner_folds=loaded['folds'])
             if 'memory' in loaded:
-                report[name].update(format=DIRECT_PATH if 'path' in loaded else FORMAT if 'drive' in loaded['memory'] else 2,lookback_s=memory.LOOKBACK,
+                report[name].update(format=MOTION_PATH if 'motion' in loaded else DIRECT_PATH if 'path' in loaded else FORMAT if 'drive' in loaded['memory'] else 2,lookback_s=memory.LOOKBACK,
                                     prototypes=len(loaded['memory']['key']))
     return report

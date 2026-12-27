@@ -15,6 +15,18 @@ RATIO = 14.0
 WIDTH = 3.5
 ENTRY_X = 54.
 APPROACH = 5.5
+SPEEDS = (12,15,18,20,24,30,40,50,60)
+MAX_KPH = {1:60,-1:40}
+RADII = {'standard':{1:17.,-1:10.},'medium':{1:32.,-1:24.},'wide':{1:72.,-1:40.}}
+
+
+def corner_for(sign, kph, layout):
+    if (sign not in MAX_KPH or kph not in SPEEDS or kph>MAX_KPH[sign]
+            or layout not in (*RADII,'auto')):
+        raise ValueError('좌회전은 최대 60 km/h, 우회전은 최대 40 km/h입니다. 방향과 도로를 확인하세요.')
+    if layout=='auto':
+        layout = 'standard' if kph<=24 else 'medium' if kph<=30 or (kph==40 and sign==1) else 'wide'
+    return RADII[layout][sign]-(2*WIDTH if sign==1 else 0.)
 
 
 def _missing(*a,**kw):
@@ -55,7 +67,12 @@ def environment(sign, speed, corner=10.):
         degrees = 120
 
     # The pinned engine reads its radius during construction, before map_config.
+    long_road = speed>28/3.6 or corner>14.5
+    entry = 114 if long_road else int(ENTRY_X)
+
     class Junction(InterSection):
+        EXIT_PART_LENGTH = 75 if long_road else InterSection.EXIT_PART_LENGTH
+
         def __init__(self,*args,**kw):
             super().__init__(*args,radius=corner,**kw)
 
@@ -68,13 +85,13 @@ def environment(sign, speed, corner=10.):
     ImageObservation.observe = lambda self,*a,**kw: self.state
     DefaultVehicle.FRONT_WHEELBASE,DefaultVehicle.REAR_WHEELBASE = BASE-REAR,REAR
     lane, exit_node = (0, '1X2_1_') if sign == 1 else (1, '1X0_1_')
-    seed = dict(spawn_lane_index=('>>','>>>',lane), spawn_longitude=ENTRY_X-10-speed*APPROACH,
+    seed = dict(spawn_lane_index=('>>','>>>',lane), spawn_longitude=entry-10-speed*APPROACH,
                 destination=exit_node, spawn_velocity=[speed,0.])
     block = dict(id='X', pre_block_socket_index=0, radius=corner, change_lane_num=0, decrease_increase=0)
     return MetaDriveEnv(dict(
-        block_dist_config=Blocks if corner!=10. else PGBlockDistConfig,
+        block_dist_config=Blocks if corner!=10. or long_road else PGBlockDistConfig,
         map_config=dict(type=MapGenerateMethod.PG_MAP_FILE, lane_num=2,lane_width=WIDTH,
-                        exit_length=int(ENTRY_X),config=[None,block]),
+                        exit_length=entry,config=[None,block]),
         agent_configs=dict(default_agent=seed), random_spawn_lane_index=False,
         use_render=False,image_observation=True,image_on_cuda=False,interface_panel=[],
         show_logo=False,anisotropic_filtering=False,preload_models=False,traffic_density=0.,

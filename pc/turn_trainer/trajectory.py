@@ -53,6 +53,13 @@ def features(rgb, h):
         raise ValueError("입력 영상 크기 또는 차량 상태 오류")
     # 8 x 16 road cells. Shared visual descriptors cost no second image model.
     p = rgb[44:140].astype(np.float32) @ np.array([.299, .587, .114],np.float32)
+    return road_features(p,h)
+
+
+def road_features(p,h):
+    """The same descriptor on the 96-row BT.601 luma strip from an NV12 camera."""
+    if p.shape!=(96,320) or h.shape!=(3,4) or not np.isfinite(h).all() or not np.isfinite(p).all():
+        raise ValueError("광각 도로 영상 또는 차량 이력 오류")
     p = (p - p.mean()) / (p.std() + 12.)
     def pool(x):
         return x.reshape(8,12,16,20).mean((1, 3)).reshape(-1)

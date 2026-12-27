@@ -15,14 +15,15 @@ os.environ['OPENBLAS_NUM_THREADS'] = '1'
 os.environ['OMP_NUM_THREADS'] = '1'
 from sim_models import ONNX, choices, latest
 from simulation import VERSION, run
+from sim_world import SPEEDS, corner_for
 from live_view import LiveView, Publisher
 
 FROZEN = getattr(sys,'frozen',False)
 ROOT = Path(sys.executable if FROZEN else __file__).resolve().parent
 HOME = Path('E:/K5-TurnLab')
 DATA = ROOT/'시뮬레이션결과'
-SPEEDS = (12,15,18,20,24)
 DIRECTIONS = {'양방향':(1,-1),'좌회전':(1,),'우회전':(-1,)}
+LAYOUTS = {'auto':'속도별 자동','standard':'기본','medium':'중간','wide':'넓은 도로'}
 
 
 def worker(args):
@@ -46,6 +47,8 @@ def worker(args):
             raise InterruptedError
 
     try:
+        for sign in DIRECTIONS[args.direction]:
+            corner_for(sign,args.speed,args.layout)
         options = choices(args.result or latest(args.home))
         choice = options[0] if args.model=='auto' else next((x for x in options if x.key==args.model),None)
         if not choice or (args.expect and args.expect != choice.digest):
@@ -61,7 +64,7 @@ def worker(args):
         start = 50 if args.train else 0
         report = run(choice,args.comma,DIRECTIONS[args.direction],args.speed,args.partial,
                      not args.shared_only,args.output,
-                     lambda f,s:emit(percent=start+int((100-start)*f),message=s),check,live)
+                     lambda f,s:emit(percent=start+int((100-start)*f),message=s),check,live,args.layout)
         emit(percent=100,message='비교 완료',report=str(report.resolve()))
         return 0
     except InterruptedError:
@@ -126,19 +129,40 @@ def gui(args):
     def box(col,title,values,default,width):
         label(fields,title,10,ink,True).grid(row=0,column=col,sticky='w',pady=(0,6))
         combo = ttk.Combobox(fields,state='readonly',values=values,width=width)
-        combo.grid(row=1,column=col,sticky='ew',padx=(0,12 if col<2 else 0))
+        combo.grid(row=1,column=col,sticky='ew',padx=(0,9 if col<3 else 0))
         combo.current(default)
         fields.columnconfigure(col,weight=1)
         return combo
-    direction = box(0,'방향',list(DIRECTIONS),list(DIRECTIONS).index(args.direction),10)
-    speed = box(1,'목표 속도',[f'{v} km/h' for v in SPEEDS],SPEEDS.index(args.speed),10)
-    start = box(2,'모델 주행 시작',['교차로 2 m 전','20° 회전 후','같은 장면만 비교'],
-                2 if args.shared_only else int(args.partial),18)
+    direction = box(0,'방향',list(DIRECTIONS),list(DIRECTIONS).index(args.direction),7)
+    speed = box(1,'목표 속도',[f'{v} km/h' for v in SPEEDS],SPEEDS.index(args.speed),9)
+    layout = box(2,'교차로',list(LAYOUTS.values()),list(LAYOUTS).index(args.layout),12)
+    start = box(3,'모델 주행 시작',['교차로 2 m 전','20° 회전 후','같은 장면만 비교'],
+                2 if args.shared_only else int(args.partial),16)
+    geometry = label(fields,'',9,blue,True)
+    geometry.grid(row=2,column=0,columnspan=4,sticky='w',pady=(9,0))
+    def refresh_road(event=None):
+        kph = SPEEDS[speed.current()]
+        if kph>40 and direction.get()!='좌회전':
+            if event and event.widget==direction:
+                speed.current(SPEEDS.index(40))
+                kph = 40
+            else:
+                direction.set('좌회전')
+        road = list(LAYOUTS)[layout.current()]
+        radii = [corner_for(side,kph,road)+(7 if side==1 else 0) for side in DIRECTIONS[direction.get()]]
+        description = '   /   '.join(f"{'좌' if side==1 else '우'} {r:g} m"
+                                     for side,r in zip(DIRECTIONS[direction.get()],radii))
+        hard = (kph/3.6)**2/min(radii)>6.
+        geometry.config(text='차로 반경   '+description+('     ·     급회전 한계 시험' if hard else '     ·     좌 최대 60, 우 최대 40 km/h'),
+                        fg='#9d4615' if hard else blue)
+    for control in (direction,speed,layout):
+        control.bind('<<ComboboxSelected>>',refresh_road)
+    refresh_road()
     method=label(fields,'',9,muted)
     method.grid(
-        row=2,column=0,columnspan=3,sticky='w',pady=(12,0))
+        row=3,column=0,columnspan=4,sticky='w',pady=(6,0))
     label(fields,'경로 재학습은 원본을 보존하고 별도 가중치를 학습한 뒤 비교합니다.',9,muted).grid(
-        row=3,column=0,columnspan=3,sticky='w')
+        row=4,column=0,columnspan=4,sticky='w')
     foot = tk.Frame(win,bg=win['bg'])
     foot.pack(fill='x',padx=23,pady=(13,20))
     status = label(foot,'',10,ink,True,wraplength=510,justify='left')
@@ -218,7 +242,7 @@ def gui(args):
         if closing:
             win.destroy()
             return
-        for box in (model,speed,direction,start):
+        for box in (model,speed,direction,layout,start):
             box.config(state='readonly')
         for b in (browse,link,launch):
             b.config(state='normal')
@@ -243,7 +267,7 @@ def gui(args):
         cmd = [sys.executable] + ([] if FROZEN else [str(Path(__file__).resolve())])
         cmd += ['--run','--result',str(c.folder),'--model',c.key,'--expect',c.digest,'--direction',direction.get(),
                 '--speed',str(SPEEDS[speed.current()]),'--job',tmp.name,'--output',str(args.output),'--comma',str(args.comma)]
-        cmd += ['--preview']+[[],['--partial'],['--shared-only']][start.current()]
+        cmd += ['--preview','--layout',list(LAYOUTS)[layout.current()]]+[[],['--partial'],['--shared-only']][start.current()]
         if fit:
             cmd.append('--train')
         try:
@@ -255,7 +279,7 @@ def gui(args):
             return
         bar['value'] = 0
         status.config(text='시뮬레이터를 준비하고 있습니다.')
-        for f in (model,speed,direction,start,browse,link,train):
+        for f in (model,speed,direction,layout,start,browse,link,train):
             f.config(state='disabled')
         launch.config(text='중지',command=stop)
         train.pack_forget()
@@ -297,6 +321,7 @@ def main():
     p.add_argument('--model',choices=('auto','path','candidate','base'),default='auto')
     p.add_argument('--direction',choices=DIRECTIONS,default='양방향')
     p.add_argument('--speed',type=int,choices=SPEEDS,default=18)
+    p.add_argument('--layout',choices=LAYOUTS,default='auto')
     p.add_argument('--partial',action='store_true')
     p.add_argument('--shared-only',action='store_true')
     p.add_argument('--output',type=Path,default=DATA)

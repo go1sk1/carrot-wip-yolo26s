@@ -125,10 +125,15 @@ class LiveView:
         self.text(32,604,'같은 가상 시각에 맞춘',13,'#516775')
         self.text(32,625,'순차 시험입니다.',13,'#516775')
         center = d['center']
+        # The approach and connector can exceed 100 metres on the wide course.
+        bounds = center+[xy for p in d['panels'] for xy in (p['forecast'] or [])+p['trail']]
+        xs,ys = zip(*bounds)
+        scale = min(388/max(1,max(xs)-min(xs)),175/max(1,max(ys)-min(ys)))
+        mx,my = (min(xs)+max(xs))*.5,(min(ys)+max(ys))*.5
         def point(p):
-            return 222+(p[0]-20)*4.45, 540-(p[1]-(11 if d['sign']>0 else -4))*4.45
-        self.line([point(p) for p in center if 8<p[0]<90 and 440<point(p)[1]<641],16,'#d8e1e4')
-        self.line([point(p) for p in center if 8<p[0]<90 and 440<point(p)[1]<641],2,'#8399a5',dash=(5,4))
+            return 385+(p[0]-mx)*scale,540-(p[1]-my)*scale
+        self.line([point(p) for p in center],max(6,3.5*scale),'#d8e1e4')
+        self.line([point(p) for p in center],2,'#8399a5',dash=(5,4))
         self.text(613,454,'차로 중심에서 벗어난 거리',15)
         for j,p in enumerate(d['panels']):
             x = 16+444*j

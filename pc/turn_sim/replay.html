@@ -50,6 +50,7 @@ summary{cursor:pointer;font-weight:700}details p{overflow-wrap:anywhere;color:va
 <main>
 <nav><div class="line"><div id="sides" class="group"></div><div id="meta"></div></div>
 <div class="group" id="modes"><button id="same">같은 장면 예측</button><button id="drive">콤마 ↔ 자동학습</button><button id="improve">자동학습 보정 전후</button><button id="versus">콤마 ↔ 보정 후</button></div></nav>
+<div class="note warn" id="limit" role="status" hidden></div>
 <div class="grid">
 <section><div class="strip"><h2>광각 카메라 <span class="unit">120°</span></h2><select id="viewpick" aria-label="가상차 카메라"><option value="comma">콤마 차량</option><option value="learned">자동학습 차량</option></select><span id="sharedtag" class="chip">공통 입력</span></div>
 <div class="cam"><img id="photo" alt="가상차 전방 영상"><canvas id="overlay" width="1280" height="800"></canvas><div id="phase"></div><div class="reading" id="velocity"></div></div>
@@ -97,29 +98,32 @@ function car(c,r,project,col){
 }
 function planView(){
  const cv=$('map'),c=cv.getContext('2d'),w=cv.width,h=cv.height;
- const scale=Math.min(w/79,h/56),xMid=56,yMid=sc.sign>0?10.5:-3.5;
+ const entry=sc.entry_x, bend=sc.corner+5.25, xx=entry+bend,yy=5.25;
+ const minX=sc.shared.rows[0].xy[0]-9, maxX=entry+sc.radius+18;
+ const away=Math.max(15,3.2*sc.kph/3.6), far=sc.sign*(sc.radius+away+9)+(sc.sign>0?3.5:0);
+ const near=sc.sign>0?-13:17,scale=Math.min(w/(maxX-minX),h/Math.abs(far-near));
+ const xMid=(minX+maxX)/2,yMid=(near+far)/2;
  const P=([x,y])=>[w/2+(x-xMid)*scale,h/2-(y-yMid)*scale];
  c.clearRect(0,0,w,h);c.fillStyle='#e0ebe6';c.fillRect(0,0,w,h);
  c.lineCap='butt';c.lineJoin='round';
- const xx=69.25,yy=5.25;
  for(let i=0;i<2;i++){
   const col=i?'#c4d1d4':'#f7fafb',width=(i?14:15)*scale;
-  path(c,[P([-10,yy]),P([130,yy])],col,width);path(c,[P([xx,-70]),P([xx,75])],col,width);
+  path(c,[P([-100,yy]),P([400,yy])],col,width);path(c,[P([xx,-220]),P([xx,220])],col,width);
   for(let d of [-1,1])for(let e of [-1,1]){
-   const arc=Array.from({length:51},(_,j)=>{const t=j*Math.PI/100;return P([xx+e*15.25*(1-Math.cos(t)),yy+d*15.25*(1-Math.sin(t))])});
+   const arc=Array.from({length:81},(_,j)=>{const t=j*Math.PI/160;return P([xx+e*bend*(1-Math.cos(t)),yy+d*bend*(1-Math.sin(t))])});
    path(c,arc,col,width);
   }
  }
  for(let s of [-1,1])for(let off of [-3.5,0,3.5]){
   const col=off?'#fff':'#ddac42',dash=off?[22,17]:[];
-  path(c,[P([xx+s*15.25,yy+off]),P([xx+s*70,yy+off])],col,3,dash);
-  path(c,[P([xx+off,yy+s*15.25]),P([xx+off,yy+s*70])],col,3,dash);
+  path(c,[P([xx+s*bend,yy+off]),P([xx+s*320,yy+off])],col,3,dash);
+  path(c,[P([xx+off,yy+s*bend]),P([xx+off,yy+s*320])],col,3,dash);
  }
  c.lineCap='round';
  path(c,sc.center.map(P),'#66808c',3.6,[11,10]);
  c.font='bold 23px Malgun Gothic, sans-serif';c.fillStyle='#506c70';
  c.fillText('진입 →',36,P([0,-2])[1]+34);
- const target=P(sc.sign>0?[79,31]:[53,-23]);
+ const target=P([xx+(sc.sign>0?12:-13),far-sc.sign*9]);
  c.fillText(sc.sign>0?'↑ 진출':'↓ 진출',target[0]-30,target[1]);
  if(!loop){
   const r=row('shared'),history=sc.shared.rows.slice(0,idx+1).map(z=>P(z.xy));
@@ -200,6 +204,9 @@ function draw(){
 }
 function scores(){
  const a=sc.shared.scores;
+ $('limit').hidden=a.valid&&sc.demand<=6;
+ txt('limit',(!a.valid?'기준 차량도 차로를 벗어나 같은 장면 예측 점수는 제외했습니다. ':'')+
+   '목표 속도와 반경으로 계산한 횡가속도는 '+fmt(sc.demand)+' m/s²입니다. 실차 권장 속도가 아닙니다.');
  const feedback=keys.includes('tracked'),fits=sc.tracked?.scores;
  txt('heading',mode==='improve'?'같은 자동학습 모델의 조향 보정 전후':loop?'모델별 주행 결과':'같은 시점의 평균 위치 오차');
  txt('basis',loop?m.handoff+(feedback?'  ·  카메라 추정 반경 '+fmt(fits.estimated_radius)+' m  ·  보정 '+fits.corrections+' / '+fits.active+'시점':'부터 각 모델 경로 사용'):a.count+'개 공통 시점  ·  낮을수록 정확');
@@ -216,7 +223,7 @@ function scores(){
   const card=document.createElement('div');card.className='card score';
   const s=loop?sc[keys[j]]:null;
   const fields=loop?['종료 상태','최대 거리','이탈 시간']:['1초 뒤','2초 뒤','3초 뒤'];
-  const vals=loop?[s.status,fmt(s.scores.maximum)+' m',fmt(s.scores.outside)+' s']:a.error[j].map(v=>fmt(v)+' m');
+  const vals=loop?[s.status,fmt(s.scores.maximum)+' m',fmt(s.scores.outside)+' s']:a.valid?a.error[j].map(v=>fmt(v)+' m'):['제외','제외','제외'];
   for(const v of ['',...fields]){const t=document.createElement('span');t.textContent=v;card.appendChild(t)}
   const b=document.createElement('b');b.textContent=names[j];b.className=j?'auto':'comma';card.appendChild(b);
   vals.forEach((v,i)=>{const t=document.createElement('strong');t.textContent=v;if(loop&&i===0){t.style.fontSize='15px';if(v!=='진출 완료')t.className='warn'}if(loop&&i===2&&s.scores.outside>0)t.className='warn';card.appendChild(t)});
@@ -239,7 +246,7 @@ function select(i,choice){
  const exits=loop?keys.map(k=>sc[k].scores.first_outside).filter(t=>t!=null):[];
  eventIndex=exits.length?Math.round(F*Math.min(...exits)):null;
  $('jump').hidden=eventIndex===null;
- txt('meta',m.kph+' km/h   ·   반경 '+sc.radius+' m');txt('maptitle',loop?'차량별 궤적':'3초 예측 경로');
+ txt('meta',sc.kph+' km/h   ·   반경 '+sc.radius+' m');txt('maptitle',loop?'차량별 궤적':'3초 예측 경로');
  n=loop?Math.max(...keys.map(k=>sc[k].rows.length)):sc.shared.rows.length;
  $('seek').max=n-1;scores();go(loop?n-1:sc.shared.rows.findIndex(r=>r.s>sc.radius*.52));
 }

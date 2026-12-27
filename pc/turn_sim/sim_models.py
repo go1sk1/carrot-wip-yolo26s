@@ -65,11 +65,13 @@ class Choice:
     samples: int
     parent_sha256: str = ''
     views: int = 0
+    format: int = 0
 
     @property
     def label(self):
         if self.key=='path':
-            return '경로 재학습 · 결합 (보정 없음)'
+            return ('실주행 재학습 · 결합 (보정 없음)' if self.format==tm.MOTION_PATH
+                    else '경로 재학습 · 결합 (보정 없음)')
         return ('AI 개선 후보' if self.key == 'candidate' else '기존 학습본') + ' · ' + self.name
 
     def load(self):
@@ -82,6 +84,8 @@ class Choice:
         model = tm.load(self.name, BytesIO(data))
         if self.key=='path' and 'path' not in model:
             raise ValueError('재학습 경로 가중치가 없습니다.')
+        if self.key=='path' and (self.format==tm.MOTION_PATH)!=('motion' in model):
+            raise ValueError('실주행 경로 가중치 버전이 다릅니다.')
         return model
 
 
@@ -117,18 +121,24 @@ def choices(folder):
     add('base', name, folder, base[name], tm.FILES)
     parent = options[0]
     root = path_store(parent)
-    record = root/'current.json'
+    record = root/'current-v5.json'
+    fmt = tm.MOTION_PATH
+    if not record.is_file():
+        record = root/'current.json'
+        fmt = tm.DIRECT_PATH
     if record.is_file() and parent.name==tm.FUSION:
+        if record.resolve()!=record.absolute():
+            raise ValueError('경로 재학습 기록이 외부에 연결되어 있습니다.')
         trained = json_file(record)
         sha = trained.get('sha256','')
         if (trained.get('parent_sha256')!=parent.digest or trained.get('result')!=folder.name
-                or trained.get('format')!=tm.DIRECT_PATH or not re.fullmatch('[0-9a-f]{64}',sha)):
+                or trained.get('format')!=fmt or not re.fullmatch('[0-9a-f]{64}',sha)):
             raise ValueError('경로 재학습 기록과 원본이 다릅니다.')
         path = root/('fusion_path_'+sha+'.npz')
         if path.resolve().parent!=root.resolve() or root.resolve()!=root.absolute():
             raise ValueError('경로 가중치가 외부에 연결되어 있습니다.')
         options.insert(0,Choice(folder,'path',tm.FUSION,path,sha,int(trained['bytes']),parent.status,
-                                parent.version,parent.turns,parent.samples,parent.digest,int(trained['views'])))
+                                parent.version,parent.turns,parent.samples,parent.digest,int(trained['views']),fmt))
     return options
 
 
@@ -222,6 +232,7 @@ class Learned:
         self.motion = deque(maxlen=310)
         self.frames = deque(maxlen=13)
         self.last_geometry = None
+        self.last_features = None
         self.original = False
 
     def run(self, tick, wide, speed, yaw, wheel, signal, scene):
@@ -249,6 +260,8 @@ class Learned:
             a = np.clip(4. * np.diff(h[:,0]),-12.,12.)
             g = (*past,1./FPS) if past and past[2] > 0 else turn_scene.MISSING
             f['scene'] = np.array([[a[1],a[0],0.,*g]])
-        net = self.net if not self.original else {k:v for k,v in self.net.items() if k!='path'}
+        net = self.net if not self.original else {k:v for k,v in self.net.items() if k not in ('path','motion')}
+        # Expose only this exposure's causal inputs for optional paired PC replay.
+        self.last_features = f
         path,wheel = tm.predict(self.name,net,f)
         return path[0], None if wheel is None else wheel[0]
