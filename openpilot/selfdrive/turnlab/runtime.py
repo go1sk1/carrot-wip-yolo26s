@@ -13,7 +13,7 @@ HUD = Path('/dev/shm/carrot-turnlab.json')
 LIMIT_BYTES = 4*1024*1024
 HIDE = frozenset(('resources','camera','driver','steering','car_control','model','not_internal',
                   'sync','expired','owner','can','recent_override','lateral_inactive','speed_or_indicator',
-                  'road','invalid','unwinding','release','lane_change','missing','clock'))
+                  'road','invalid','unwinding','release','lane_change','missing','clock','winding','weak_motion'))
 
 
 def encode(record):

@@ -116,6 +116,31 @@ def replay(cfg, net, sha, side, *, real=False, last=16, reader_fn=None):
 
 
 class TestObservation(unittest.TestCase):
+
+  def test_steering_trend_suppresses_a_reduction_but_keeps_stable_large_gaps(self):
+    for side in (-1, 1):
+      x = np.zeros(408)
+      x[:12] = [5., .15 * side, 37. * side, side, 5., .15 * side, 48. * side, side, 5., .15 * side, 68. * side, side]
+      ctx = np.array([-.3 * side, 1., -68. * side, 0., 0.])
+      path = np.column_stack((np.arange(1, 7) * 2.5, side * .1 * np.arange(1., 7.) ** 2))
+      saved = path.copy()
+      alt = path - np.array([0., .65 * side])
+      reader = check.Observer()
+      for seq in range(4):
+        t = START + 200 * MS * seq
+        result = reader.observe(t, t, t + 15 * MS, t + 25 * MS, x, ctx, path, alt, alt, matched=True)
+        self.assertEqual(check.shadow_path(path, result, side)[1], 0.)
+      self.assertEqual(result["reason"], "winding")
+      x[6] = x[10]
+      for seq in range(4, 7):
+        t = START + 200 * MS * seq
+        result = reader.observe(t, t, t + 15 * MS, t + 25 * MS, x, ctx, path, alt, alt, matched=True)
+      self.assertEqual(result["proposal"], check.OVER)
+      self.assertGreater(result["sustained_m"], check.LARGE_GAP_M)
+      copied, shift = check.shadow_path(path, result, side)
+      self.assertEqual(shift, -check.MAX_SHIFT_M)
+      self.assertFalse(np.shares_memory(path, copied))
+      np.testing.assert_array_equal(path, saved)
   def test_all_internal_models_and_local_fallback(self):
     self.assertEqual(set(INTERNAL_BY_HASH.values()), {'cd210', 'scarab', 'k-model'})
     for sha in INTERNAL_BY_HASH:
