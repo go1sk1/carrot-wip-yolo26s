@@ -65,7 +65,7 @@ struct Event {
     slot58 @58 :AnyPointer;
     slot59 @59 :AnyPointer;
     slot60 @60 :AnyPointer;
-    slot61 @61 :AnyPointer;
+    liveParameters @61 :LiveParameters;
     slot62 @62 :AnyPointer;
     slot63 @63 :AnyPointer;
     slot64 @64 :AnyPointer;
@@ -270,6 +270,53 @@ struct CarControl {
 struct CarParams {
   brand @0 :Text;
   fingerprint @1 :Text;
+  a @2 :Bool;
+  b @3 :Bool;
+  c @4 :Bool;
+  d @5 :Bool;
+  e @6 :Bool;
+  f @7 :Float32;
+  g @8 :Float32;
+  h @9 :UInt16;
+  i @10 :Int16;
+  j @11 :AnyPointer;
+  k @12 :AnyPointer;
+  l @13 :AnyPointer;
+  m @14 :AnyPointer;
+  n @15 :AnyPointer;
+  o @16 :AnyPointer;
+  mass @17 :Float32;
+  wheelbase @18 :Float32;
+  centerToFront @19 :Float32;
+  steerRatio @20 :Float32;
+  steerRatioRear @21 :Float32;
+  inertia @22 :Float32;
+  tireStiffnessFront @23 :Float32;
+  tireStiffnessRear @24 :Float32;
+}
+struct LiveParameters {
+  valid @0 :Bool;
+  gyroBias @1 :Float32;
+  angleOffsetDeg @2 :Float32;
+  average @3 :Float32;
+  stiffnessFactor @4 :Float32;
+  steerRatio @5 :Float32;
+  sensorValid @6 :Bool;
+  yaw @7 :Float32;
+  speed @8 :Float32;
+  posenetValid @9 :Bool;
+  fastStd @10 :Float32;
+  avgStd @11 :Float32;
+  stiffnessStd @12 :Float32;
+  ratioStd @13 :Float32;
+  roll @14 :Float32;
+  filter @15 :AnyPointer;
+  debug @16 :AnyPointer;
+  angleOffsetValid @17 :Bool = true;
+  angleOffsetAverageValid @18 :Bool = true;
+  steerRatioValid @19 :Bool = true;
+  stiffnessFactorValid @20 :Bool = true;
+  centerToFrontRatio @21 :Float32;
 }
 struct Actuators {
   g @0 :Float32;
@@ -301,9 +348,9 @@ struct Model {
   drop @2 :Float32;
   timestampEof @3 :UInt64;
   position @4 :Path;
-  a @5 :AnyPointer;
-  b @6 :AnyPointer;
-  c @7 :AnyPointer;
+  orientation @5 :Path;
+  velocity @6 :Path;
+  orientationRate @7 :Path;
   laneLines @8 :List(Path);
   laneLineProbs @9 :List(Float32);
   f @10 :AnyPointer;

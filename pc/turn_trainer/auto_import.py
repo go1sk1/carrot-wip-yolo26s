@@ -403,8 +403,8 @@ def train(root,exclude,check,progress,coach_home=None):
     items=approved(root)
     if not items:
         return '상시조향을 끄고 녹화한 주행을 기다립니다.'
-    # Turn training parameters and data are unchanged in the cut-in release.
-    inputs=['1.3.1',sorted(exclude),[(p.name,files) for p,files in items]]
+    # One new training cycle for the steering labels and the fusion model.
+    inputs=['1.6.0',sorted(exclude),[(p.name,files) for p,files in items]]
     token=hashlib.sha256(json.dumps(inputs,sort_keys=True).encode()).hexdigest()
     last=read_json(root/TRAIN)
     if token==last.get('token'):
@@ -434,7 +434,11 @@ def train(root,exclude,check,progress,coach_home=None):
         summary=f"{stage}   ·   회전 {data['turns']}건   ·   {data['samples']:,}시점"
         if data['folds']:
             s=data['full']
-            summary+=f"\n3초 오차   MLP {s['ai'][-1]:.2f} m   ·   CNN+GRU {s['cnn_gru'][-1]:.2f} m"
+            summary+=(f"\n3초 오차   차량 {s['motion'][-1]:.2f} m   ·   광각 {s['ai'][-1]:.2f} m"
+                      f"   ·   CNN+GRU {s['cnn_gru'][-1]:.2f} m   ·   결합 {s['fusion'][-1]:.2f} m")
+            pair=data['comparison']
+            if pair['comma']:
+                summary+=f"\n콤마 동시 기록 {pair['samples']:,}개   ·   콤마 {pair['comma'][-1]:.2f} m   ·   결합 {pair['fusion'][-1]:.2f} m"
         if 'compute' in data:
             summary+='   ·   '+('GPU + CPU' if data['compute']['cnn_gpu'] else 'CPU')
         last=dict(token=token,summary=summary,when=now(),result=out.name)

@@ -14,13 +14,14 @@ import local_key
 import experiments as exp
 import coach_report
 import turn_compute as pc
+import turn_models as tm
 
 CONFIG='코덱스.json'
 JOB='코덱스상태.json'
 RESULT='AI분석'
 PLAN='API제안.json'
 REPORT='개선결과.html'
-ENGINE=2
+ENGINE=3
 
 
 def enabled(home):
@@ -104,7 +105,8 @@ def process(home,folder,check=lambda:None,progress=lambda msg:None,force=False):
                 import cutin
                 say(cutin.review(folder,info,poll,say)+' · 차량 전송 없음','done')
                 return
-            for k,file in (('MLP','turn_model.npz'),('CNN+GRU','cnn_gru.npz')):
+            files=tm.FILES if 'steering_truth' in info else {k:tm.FILES[k] for k in (tm.VISION,tm.GRU)}
+            for k,file in files.items():
                 if (folder/file).is_symlink() or exp.digest(folder/file)!=info['models'][k]['sha256']:
                     raise ValueError('기준 모델 파일 확인 필요')
             data=exp.inputs(folder,info,poll)

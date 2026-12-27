@@ -189,11 +189,13 @@ def scan(segs, notes, check, progress):
     return [turn for r in read for turn in detect(r, read[r], bounds[r])]
 
 
-def detail(seg, check, observe=None):
+def detail(seg, check, observe=None, *, steering=None):
     states, control, out, frames = [], [], [], []
     model, road = {}, {}
     for name, ev in events(seg.log, check):
         t = ev.logMonoTime*1e-9
+        if steering is not None and name in ('initData','carParams','liveParameters','modelV2'):
+            steering.observe(name,ev)
         if observe and name in ('liveTracks','liveCalibration','modelV2'):
             observe(name,ev,t)
         if name == "carParams":
@@ -230,7 +232,11 @@ def detail(seg, check, observe=None):
     if any(i != idx or end <= 0 or size <= 0 or (i and frames[i-1][2] >= end)
            for i, (idx, fid, end, size, flags) in enumerate(frames)):
         raise ValueError("광각 프레임 번호·시각 불연속")
-    return states, control, out, frames, model, road
+    result = states, control, out, frames, model, road
+    if steering is not None:
+        steering.finish()
+        return (*result, steering)
+    return result
 
 
 def decode(seg, frames, selected, check, size=(320,200), *, hardware=False):

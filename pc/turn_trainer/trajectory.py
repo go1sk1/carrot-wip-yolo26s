@@ -78,10 +78,12 @@ def standardize(x, net):
     return np.clip((x-net['mu'])/net['sd'], -4., 4.) * net['scale']
 
 
-def run_net(net, x, origin):
+def run_net(net, x, origin, *, with_hidden=False):
     z = standardize(x, net)
-    y = np.tanh(z @ net["w1"] + net["b1"]) @ net["w2"] + net["b2"]
-    return origin + (net["y0"] + y * net["ys"]).reshape(-1,6,2)
+    hidden = np.tanh(z @ net["w1"] + net["b1"])
+    y = hidden @ net["w2"] + net["b2"]
+    paths = origin + (net["y0"] + y * net["ys"]).reshape(-1,6,2)
+    return (paths,hidden) if with_hidden else paths
 
 
 def mirror(x):
@@ -158,7 +160,12 @@ def load(path):
     with np.load(path, allow_pickle=False) as f:
         if int(f["version"]) != FORMAT or not np.array_equal(f["seconds"], TIMES):
             raise ValueError("지원하지 않는 경로 모델")
-        return {k:f[k] for k in ('w1','b1','w2','b2','mu','sd','y0','ys','scale')}
+        net = {k:f[k] for k in ('w1','b1','w2','b2','mu','sd','y0','ys','scale')}
+        if 'wheel_head' in f:
+            net['wheel_head']=f['wheel_head']
+            if net['wheel_head'].shape!=(len(net['b1'])+1,len(TIMES)) or not np.isfinite(net['wheel_head']).all():
+                raise ValueError('핸들각 예측 계수 확인 필요')
+        return net
 
 
 def predict(net, rgb, vehicle_history):

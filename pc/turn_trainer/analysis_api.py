@@ -30,7 +30,12 @@ each at most 240 characters. No commands, URLs or deployment advice. Distinguish
 facts and hypotheses. Pick ONE set of permitted hyperparameters for EACH model to improve
 3-second mean displacement error without degrading 1/2-second error or either direction.
 Do not claim improvement until tested. Inputs are grouped by drive, equal weights per turn.
-Errors are metres at 1/2/3 seconds. 'left' and 'right' denote turn direction. All validation
+errors_m compares positions in metres. When present, wheel_mae_deg compares predictions
+against the driver's measured steering wheel angle in degrees. Both are at 1/2/3 seconds.
+Do not trade worse steering MAE for a lower position error. 'left' and 'right' denote turn direction.
+The MLP settings also fit the vehicle-only MLP (vision forced to zero) and both experts
+of 결합, a learned blend favoring wide MLP before entry and vehicle MLP during rotation.
+Weights of that blend are trained locally. Suggest only MLP and GRU settings. All validation
 drives are held out of fitting in their fold. Null scores mean there is no validation yet:
 explain this, choose conservative settings and avoid comparisons.
 MLP baseline is tanh hidden width 32, 100 Adam steps, vision multiplier 12 thousandths.

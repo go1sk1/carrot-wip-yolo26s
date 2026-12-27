@@ -228,14 +228,18 @@ def _fit(images,states,origin,target,ids,check,epochs,rate,vision,job):
     return net
 
 
-def run_net(net,images,states,origin):
+def run_net(net,images,states,origin,*,with_hidden=False):
     results=[]
+    hidden=[]
     for start in range(0,len(images),128):
         batch=slice(start,start+128)
         inputs=np.clip((states[batch]-net['mu'])/net['sd'],-4.,4.)
-        z,_=_forward(_pixels(images[batch]),inputs,net)
+        z,cache=_forward(_pixels(images[batch]),inputs,net)
+        if with_hidden:
+            hidden.append(cache[-1])
         results.append(origin[batch]+(net['y0']+net['ys']*z).reshape(-1,6,2))
-    return np.concatenate(results)
+    paths=np.concatenate(results)
+    return (paths,np.concatenate(hidden)) if with_hidden else paths
 
 
 def predict(net,frames,histories,seconds):
@@ -254,6 +258,8 @@ def save(path,net):
 def load(path):
     with np.load(path,allow_pickle=False) as f:
         shapes=dict(SHAPES,mu=(STATE,),sd=(STATE,),y0=(12,),ys=(12,))
+        if 'wheel_head' in f:
+            shapes['wheel_head']=(HIDDEN+1,len(mlp.TIMES))
         if (int(f['version'])!=FORMAT or int(f['steps'])!=STEPS or
                 not np.array_equal(f['seconds'],mlp.TIMES)):
             raise ValueError('CNN+GRU 버전 확인 필요')

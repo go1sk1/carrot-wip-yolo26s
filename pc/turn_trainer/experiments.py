@@ -4,11 +4,11 @@ import re
 import numpy as np
 
 import cnn_gru as gru
-import trajectory as mlp
+import turn_models as tm
 import pipeline
 import analysis_api
 
-MODELS=('MLP','CNN+GRU')
+MODELS=tm.NAMES
 DEFAULT={k:{} for k in MODELS}
 STRATA=('all','left','right','below20','from20','under85','85to100','over100')
 
@@ -46,6 +46,10 @@ def inputs(folder,info,check):
     if len(rows)!=info['samples']:
         raise ValueError('학습 표본 수 불일치')
     data={k:np.stack([a[k] for a,_ in rows]) for k in ('x','states','images','origin','y')}
+    if info.get('steering_truth'):
+        if any(r['mode']!=pipeline.OFF or 'wheel_deg' not in a for a,r in rows):
+            raise ValueError('수동 조향 정답 누락')
+        data['wheel_deg']=np.stack([a['wheel_deg'] for a,_ in rows])
     for k in ('id','speed','angle'):
         data[k]=np.array([r[k] for _,r in rows])
     data['route']=np.unique([a['route'] for a,_ in rows],return_inverse=True)[1]
@@ -68,7 +72,7 @@ def folds(data,dev):
         yield rows[~test],rows[test]
 
 
-def summarize(data,rows,pred=None):
+def summarize(data,rows,pred=None,wheel=None):
     out=dict(drives=len(np.unique(data['route'][rows])),turns=len(np.unique(data['id'][rows])),
              samples=len(rows))
     angle=data['angle'][rows]
@@ -83,43 +87,37 @@ def summarize(data,rows,pred=None):
             values=pipeline.equal_turn_error(data['y'][rows],pred,ids,mask)
             score=[values[i] for i in (1,3,5)]
         out[name]={'turns':len(np.unique(ids[mask])),'errors_m':score}
+        if wheel is not None and mask.any():
+            errors=pipeline.equal_turn_error(data['wheel_deg'][rows,:,None],wheel[:,:,None],ids,mask)
+            out[name]['wheel_mae_deg']=[errors[i] for i in (1,3,5)]
     return out
 
 
-def fit(data,model,train,params,check):
-    check()
-    common=[data[k][train] for k in ('origin','y','id')]
-    if model=='MLP':
-        return mlp.train(data['x'][train],*common,check=check,**params)
-    return gru.train(data['images'][train],data['states'][train],*common,check=check,**params)
-
-
-def predict(data,model,net,rows):
-    if model=='MLP':
-        out=mlp.run_net(net,data['x'][rows],data['origin'][rows])
-    else:
-        out=gru.run_net(net,data['images'][rows],data['states'][rows],data['origin'][rows])
-    if not np.isfinite(out).all():
-        raise ValueError('비정상 후보 예측')
-    return out
-
-
-def evaluate(data,dev,settings,check,progress,label):
-    rows=np.flatnonzero(dev)
-    splits=list(folds(data,dev))
-    answer={}
+def evaluate(data,dev,settings,check,progress,label,reserve=None):
+    rows=np.flatnonzero(dev if reserve is None else reserve)
+    splits=list(folds(data,dev)) if reserve is None else [(np.flatnonzero(dev),rows)]
+    predictions={name:np.full_like(data['y'],np.nan) for name in MODELS}
+    wheels=({name:np.full_like(data['wheel_deg'],np.nan) for name in MODELS}
+            if 'wheel_deg' in data else {})
+    for i,(train,test) in enumerate(splits,1):
+        if set(data['route'][test]) & set(data['route'][train]):
+            raise ValueError('같은 주행 중복')
+        nets=tm.fit(data,train,settings,check,
+                    lambda msg:progress(f'{label} · {i}/{len(splits)} · {msg}'))
+        inputs=tm.inputs(data,test)
+        for name in MODELS:
+            path,angle=tm.predict(name,nets[name],inputs)
+            predictions[name][test]=path
+            if wheels:
+                wheels[name][test]=angle
+    result={}
     for name in MODELS:
-        pred=np.full_like(data['y'],np.nan)
-        for i,(train,test) in enumerate(splits,1):
-            progress(f'{label} · {name} 검증 {i}/{len(splits)}')
-            if set(data['route'][test]) & set(data['route'][train]):
-                raise ValueError('같은 주행 중복')
-            net=fit(data,name,train,settings[name],check)
-            pred[test]=predict(data,name,net,test)
-        if splits and not np.isfinite(pred[rows]).all():
+        path=predictions[name][rows] if splits else None
+        angle=wheels[name][rows] if wheels and splits else None
+        if any(v is not None and not np.isfinite(v).all() for v in (path,angle)):
             raise ValueError('주행별 예측 누락')
-        answer[name]=summarize(data,rows,pred[rows] if splits else None)
-    return answer
+        result[name]=summarize(data,rows,path,angle)
+    return result
 
 
 def select(stats):
@@ -129,12 +127,19 @@ def select(stats):
 
 
 def improves(base,test):
-    # Strict improvement at 3 s with no degradation at shorter horizons or per direction.
+    # Require actual handwheel predictions to remain at least as accurate too.
     x,y=base['all']['errors_m'],test['all']['errors_m']
     if not x or not y or y[-1]>=x[-1] or any(b>a for a,b in zip(x,y)):
         return False
-    return all(not base[k]['turns'] or test[k]['errors_m'][-1]<=base[k]['errors_m'][-1]
-               for k in ('left','right'))
+    for k in ('all','left','right'):
+        if not base[k]['turns']:
+            continue
+        if test[k]['errors_m'][-1]>base[k]['errors_m'][-1]:
+            return False
+        a,b=base[k].get('wheel_mae_deg'),test[k].get('wheel_mae_deg')
+        if a and (not b or b[-1]>a[-1] or (k=='all' and any(n>o for o,n in zip(a,b)))):
+            return False
+    return True
 
 
 def run(data,base,plan,output,check,progress):
@@ -143,28 +148,18 @@ def run(data,base,plan,output,check,progress):
     tuned=evaluate(data,dev,settings,check,progress,'변경 후')
     reference=select(base)
     candidate=select(tuned)
-    held={}
+    held,all_held={},{}
     decision='검증 대기'
     if reserve.any():
-        # Fix both winners before inspecting the independent drive(s).
-        train,test=np.flatnonzero(dev),np.flatnonzero(reserve)
-        for key,name,params in (('base',reference,{}),('tuned',candidate,settings[candidate])):
-            progress('분리해 둔 주행으로 확인 중 · '+name)
-            net=fit(data,name,train,params,check)
-            held[key]=summarize(data,test,predict(data,name,net,test))
+        # Lock both choices before inspecting *any* independent-drive score.
+        for key,params in (('base',DEFAULT),('tuned',settings)):
+            all_held[key]=evaluate(data,dev,params,check,progress,'별도 주행 검증',reserve)
+        held=dict(base=all_held['base'][reference],tuned=all_held['tuned'][candidate])
         ok=improves(base[reference],tuned[candidate]) and improves(held['base'],held['tuned'])
         decision='개선 관측' if ok else '기존 모델 유지'
-    weights={}
-    all_rows=np.arange(len(data['id']))
-    for name,module,file in [('MLP',mlp,'mlp_candidate.npz'),('CNN+GRU',gru,'cnn_gru_candidate.npz')]:
-        progress(name+' 후보 전체 자료 재학습 중')
-        net=fit(data,name,all_rows,settings[name],check)
-        dest=output/file
-        module.save(dest,net)
-        again=module.load(dest)
-        if not np.allclose(predict(data,name,net,all_rows),predict(data,name,again,all_rows)):
-            raise ValueError('후보 다시 읽기 실패')
-        weights[name]=dict(file=file,sha256=digest(dest),bytes=dest.stat().st_size)
+    nets=tm.fit(data,np.arange(len(data['id'])),settings,check,
+                lambda msg:progress('후보 전체 자료 학습 · '+msg))
+    weights=tm.verify(output,nets,data,candidate=True)
     return dict(status=decision,baseline=base,tuned=tuned,reference=reference,candidate=candidate,
-                holdout=held,weights=weights,settings=settings,plan=plan,
+                holdout=held,holdout_models=all_held,weights=weights,settings=settings,plan=plan,
                 scope='offline_only',deployment=False)

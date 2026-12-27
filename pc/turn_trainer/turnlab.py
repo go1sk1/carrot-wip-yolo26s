@@ -37,9 +37,11 @@ def latest(output):
             continue
         try:
             data=json.loads(f.read_text(encoding='utf-8'))
-            if data.get('version') in ('1.2.0','1.3.0','1.3.1','1.4.0',VERSION) and not (f.parent/'cnn_gru.npz').is_file():
+            if data.get('version') in ('1.2.0','1.3.0','1.3.1','1.4.0','1.5.0',VERSION) and not (f.parent/'cnn_gru.npz').is_file():
                 continue
-            if data.get('version') in ('1.0.0','1.1.0','1.2.0','1.3.0','1.3.1','1.4.0',VERSION):
+            if data.get('version')==VERSION and not all((f.parent/k).is_file() for k in ('fusion.npz','vehicle_mlp.npz')):
+                continue
+            if data.get('version') in ('1.0.0','1.1.0','1.2.0','1.3.0','1.3.1','1.4.0','1.5.0',VERSION):
                 return f.parent,data
         except (ValueError,OSError):
             pass
@@ -85,7 +87,7 @@ class Window:
         except (OSError,ValueError):
             cfg={}
         self.custom=cfg.get('custom','')
-        self.manual=tk.BooleanVar(value=cfg.get('manual',False))
+        self.manual=tk.BooleanVar(value=cfg.get('manual',True))
         self.slow=tk.BooleanVar(value=cfg.get('slow',False))
         self.excluded=set(cfg.get('exclude',[]))
         self.busy=False
@@ -117,8 +119,8 @@ class Window:
         self.cut_button.pack(side='right',padx=(0,12))
         self.body=tk.Frame(root,bg=BG,padx=24,pady=14)
         self.body.pack(fill='both',expand=True)
-        label(self.body,'회전 경로 학습   ·   MLP와 CNN+GRU',18,INK,True).pack(fill='x')
-        label(self.body,'연결 후 자동 학습은 위의 ‘콤마 자동 수집’에서 확인하세요. 아래는 PC에 보관한 녹화용입니다.',10,MUTED).pack(fill='x',pady=(1,10))
+        label(self.body,'회전 경로와 핸들각 학습',18,INK,True).pack(fill='x')
+        label(self.body,'차량 MLP · 광각 MLP · CNN+GRU · 결합 모델을 함께 학습하고 수동 주행과 비교합니다.',10,MUTED).pack(fill='x',pady=(1,10))
         first=self.card()
         row=tk.Frame(first,bg=WHITE)
         row.pack(fill='x')
@@ -160,21 +162,25 @@ class Window:
         third=self.card()
         row=tk.Frame(third,bg=WHITE)
         row.pack(fill='x')
-        label(row,'PC 폴더 학습 결과',11,INK,True).pack(side='left')
+        self.source=ttk.Combobox(row,state='readonly',width=20,
+                                 values=('콤마 자동 수집 결과','PC 폴더 학습 결과'))
+        self.source.pack(side='left')
+        self.source.bind('<<ComboboxSelected>>',lambda event:self.refresh_result(force=True))
+        self.source.current(1)
         self.when=label(row,size=9,fg=MUTED)
         self.when.pack(side='right')
         self.metric=[]
         cards=tk.Frame(third,bg=WHITE)
         cards.pack(fill='x',pady=8)
-        for i,text in enumerate(['학습한 회전','공통 비교 시점','MLP  ·  3초 오차','CNN+GRU  ·  3초 오차']):
+        for i,text in enumerate(['차량 MLP · 3초','광각 MLP · 3초','CNN+GRU · 3초','결합 · 3초']):
             cards.columnconfigure(i,weight=1,uniform='value')
-            b=tk.Frame(cards,bg=('#eff4f6','#eff4f6','#dff4ef','#e2edff')[i],padx=10,pady=6)
+            b=tk.Frame(cards,bg=('#eff4f6','#eff4f6','#e2edff','#dff4ef')[i],padx=10,pady=6)
             b.grid(row=0,column=i,sticky='ew',padx=(0,6 if i!=3 else 0))
             label(b,text,9,MUTED).pack(fill='x')
-            n=label(b,'—',14,(INK,INK,ACCENT,'#245bbb')[i],True)
+            n=label(b,'—',14,(INK,INK,'#245bbb',ACCENT)[i],True)
             n.pack(fill='x')
             self.metric.append(n)
-        self.summary=label(third,size=10,fg=MUTED,wraplength=680,justify='left')
+        self.summary=label(third,size=10,fg=MUTED,wraplength=710,justify='left',height=2)
         self.summary.pack(fill='x',pady=(0,9))
         row=tk.Frame(third,bg=WHITE)
         row.pack(fill='x')
@@ -185,7 +191,8 @@ class Window:
         self.files=button(row,'결과 폴더',self.history)
         self.files.pack(side='left')
         button(row,'사용 방법',self.help).pack(side='right')
-        self.display()
+        self.refresh_result(force=True,initial=True)
+        root.after(3000,self.watch_result)
         root.update_idletasks()
         root.minsize(root.winfo_reqwidth(),root.winfo_reqheight())
         scale=root.winfo_fpixels('1i')/96
@@ -341,7 +348,7 @@ class Window:
             b.pack(fill='x')
             return a,b
         msg,history=panel('연결 상태   /   약 2분마다 확인')
-        result,folder=panel('MLP와 CNN+GRU 자동 학습   /   조향 보조 꺼짐 기록만')
+        result,folder=panel('회전 모델 4개 자동 학습   /   조향 보조 꺼짐 기록만')
         row=tk.Frame(pop,bg=BG)
         row.pack(fill='x',pady=(6,0))
         check=button(row,'지금 확인',request,True)
@@ -382,31 +389,68 @@ class Window:
         frame.pack(fill='x',pady=(0,10))
         return frame
 
+    def refresh_result(self,force=False,initial=False):
+        enabled=False
+        try:
+            cfg=auto.profile(self.home)
+            store=Path(cfg['store']) if cfg else None
+            enabled=bool(cfg and cfg.get('enabled'))
+            stamp=(store/auto.TRAIN).stat().st_mtime_ns if store and (store/auto.TRAIN).is_file() else None
+        except (KeyError,OSError,ValueError):
+            store,stamp=None,None
+        marker=(store,stamp)
+        if not force and marker==self.last_auto:
+            return
+        self.last_auto=marker
+        auto_folder,auto_info=latest(store/'학습결과') if store else (None,None)
+        if initial:
+            if (auto_folder and (not self.folder or auto_folder.name>=self.folder.name)) or (enabled and not self.folder):
+                self.source.current(0)
+        elif not force and auto_folder and (not self.folder or auto_folder.name>self.folder.name):
+            self.source.current(0)
+        if self.source.current()==0:
+            self.folder,self.info=auto_folder,auto_info
+        elif force:
+            self.folder,self.info=latest(self.output)
+        self.display()
+
+    def watch_result(self):
+        if not self.busy:
+            self.refresh_result()
+        self.root.after(3000,self.watch_result)
+
     def display(self):
         for b in (self.view,self.choose,self.files):
             b['state']='normal' if self.info else 'disabled'
         if not self.info:
-            self.summary['text']='자동 학습을 시작하면 주행별 검증 결과가 여기에 표시됩니다.'
+            self.when['text']=''
+            for item in self.metric:
+                item['text']='—'
+            self.summary['text']='이 위치에 완료된 학습 결과가 없습니다. 위 목록에서 다른 결과를 선택할 수 있습니다.'
             return
         s=self.info
         label=s.get('compute',{}).get('label')
         self.when['text']=(label+'    ·    ' if label else '')+s['when']
         comp=s.get('full',s['comparison'])
         error=lambda x:f"{x[-1]:.2f} m" if x else '—'
-        for b,val in zip(self.metric,[f"{s['turns']}건",f"{s['samples']:,}개",error(comp['ai']),error(comp.get('cnn_gru'))]):
-            b['text']=val
-        note='이전 버전 · 다시 학습하면 두 모델을 비교합니다.'
+        for b,key in zip(self.metric,('motion','ai','cnn_gru','fusion')):
+            b['text']=error(comp.get(key))
+        note='이전 버전 · 다시 학습하면 네 모델을 비교합니다.'
         if 'full' in s:
-            note=f"{s['routes']}개 주행 분리 검증 · 작을수록 좋습니다." if s['folds'] else '예비 결과 · 다음 주행에서 검증합니다.'
-        self.summary['text']=(f"좌회전 {s['left']}건   ·   우회전 {s['turns']-s['left']}건   ·   조향 보조 포함 {s['assist']}건"
-                              f"   ·   {note}")
+            note=f"{s['routes']}개 주행 분리 검증" if s['folds'] else '예비 결과 · 다음 주행에서 검증합니다.'
+        pair=s['comparison']
+        details=f"콤마 동시 기록 {pair['samples']:,}개  ·  콤마 {error(pair.get('comma'))}  ·  결합 {error(pair.get('fusion'))}"
+        if pair.get('wheel_common',{}).get('fusion'):
+            details+=f"  ·  결합 핸들각 오차 {pair['wheel_common']['fusion'][-1]:.1f}°"
+        self.summary['text']=(f"좌회전 {s['left']}건 · 우회전 {s['turns']-s['left']}건 · {s['samples']:,}시점 · 보조 포함 {s['assist']}건 · {note}\n"
+                              +(details if s.get('folds') and 'fusion' in comp else '결과 보기에서 회전별 기록을 확인하세요.'))
 
     def report(self):
         if self.folder:
             open_path(self.folder/'결과.html')
 
     def history(self):
-        open_path(self.output)
+        open_path(self.folder.parent if self.folder else self.output)
 
     def show_path(self):
         self.where['text']=self.custom or '   +   '.join(str(p) for p in archive.DEFAULTS)
@@ -518,6 +562,7 @@ class Window:
             self.stop['state']='disabled'
             if event=='done':
                 self.folder,self.info=args
+                self.source.current(1)
                 self.state['fg']=ACCENT
                 self.elapsed['text']=f"완료까지 {time.monotonic()-self.started:.1f}초   ·   이전 학습자료 {self.info['reused']}건 재사용   ·   결과 보기에서 비교 가능"
             else:
