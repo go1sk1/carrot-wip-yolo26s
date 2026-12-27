@@ -1,6 +1,7 @@
 """Portable test suite. No GPU, camera, network, trained weights or full openpilot checkout required."""
 import hashlib
 import json
+import math
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,6 +12,8 @@ import numpy as np
 import sim_models as models
 import sim_world as world
 import simulation
+import live_view
+import turn_feedback as feedback
 
 
 class TwoModels(unittest.TestCase):
@@ -147,6 +150,67 @@ class Geometry(unittest.TestCase):
         self.assertEqual(simulation.measure(rows,2),
                          dict(count=2,error=[[0.,0.,0.],[2.,2.,2.]]))
         self.assertNotIn('errors',rows[1])
+
+
+def camera(half_fov,offset,near,far):
+    # Synthetic yellow median with an arbitrary break. No MetaDrive map is present.
+    focal = 320/math.tan(math.radians(half_fov))
+    im = np.zeros((400,640,3),dtype=np.uint8)
+    for row in range(200,400):
+        dist = 1.75*focal/(row-199.5+focal*math.tan(math.radians(.5)))
+        col = round(320-offset*focal/dist)
+        if (dist<=near or dist>=far) and 1<col<639:
+            im[row,col-1:col+2] = [220,187,44]
+    return im
+
+
+class VisualFeedback(unittest.TestCase):
+    def test_two_different_intersections_from_pixels_only(self):
+        for sign,offset,gap in [(1,1.9,24.),(-1,4.7,34.)]:
+            control = feedback.TurnFeedback(sign)
+            for step in range(20):
+                near = 11.-step*.25
+                cams = [camera(f,offset,near,near+gap) for f in (20,60)]
+                control.update([5,0],0,*cams)
+            entry,radius = control.fit
+            self.assertAlmostEqual(entry,11.,delta=.35)
+            self.assertAlmostEqual(radius,gap/2+sign*offset,delta=.6)
+            self.assertAlmostEqual(control.xy[0],4.75)
+            # On a straight, keep small nonzero learned steering, constrain gross error.
+            self.assertEqual(control.command(.5,0,5)[0],.5)
+            self.assertLess(control.command(20,0,5)[0],5)
+            self.assertEqual(control.command(None,0,5),(None,None))
+            for _ in range(36):
+                control.update([5,0],0,*[np.zeros_like(c) for c in cams])
+            angle,trace = control.command(-12*sign,0,5)
+            self.assertGreater(sign*angle,0)
+            self.assertAlmostEqual(angle,trace['raw']+trace['delta'],places=3)
+            self.assertGreaterEqual(trace['samples'],8)
+
+    def test_inconsistent_or_missing_markings_keep_original(self):
+        control = feedback.TurnFeedback(1)
+        road,wide = camera(20,1.75,9,37),camera(60,1.75,9,37)
+        for _ in range(20):
+            control.update([4.,0],0,road,camera(60,5.25,9,37))
+            control.update([4.,0],0,road,np.zeros_like(wide))
+        for _ in range(7):
+            control.update([4.,0],0,road,wide)
+        self.assertIsNone(control.fit)
+        self.assertEqual(control.command(13.,0,5),(13.,None))
+        control.update([float('nan'),0],0,road,wide)
+        self.assertFalse(control.samples)
+
+    def test_live_frames_do_not_use_future_and_hold_stopped_run(self):
+        def row(t):
+            return dict(xy=[t,0.],hd=.1,learned=[[t+1,0]],wheel=1,kph=10,dev=.1,t=t,feedback=None)
+        route = type('Road',(),dict(center=np.array([[0.,0.],[1.,0.]])))()
+        prior = {'learned':dict(rows=[row(i) for i in range(3)],photos=['a','b','c'])}
+        for tick,expected,ended in [(1,'b',False),(3,'c',True)]:
+            frame = live_view.frame_pair(1,'tracked',tick,[row(i) for i in range(tick+1)],
+                                         ['d']*(tick+1),route,prior)
+            a,b = frame['panels']
+            self.assertEqual((a['photo'],a['still'],b['photo']),(expected,ended,'d'))
+            self.assertEqual(a['trail'][-1][0],min(2,tick))
 
 
 if __name__ == '__main__':

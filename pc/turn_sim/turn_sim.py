@@ -8,12 +8,14 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
 os.environ['OMP_NUM_THREADS'] = '1'
 from sim_models import ONNX, choices, latest
 from simulation import VERSION, run
+from live_view import LiveView, Publisher
 
 FROZEN = getattr(sys,'frozen',False)
 ROOT = Path(sys.executable if FROZEN else __file__).resolve().parent
@@ -28,7 +30,14 @@ def worker(args):
         if args.job:
             tmp = args.job/'tmp'
             tmp.write_text(json.dumps(record,ensure_ascii=False),encoding='utf8')
-            os.replace(tmp,args.job/'progress')
+            for attempt in range(8):
+                try:
+                    os.replace(tmp,args.job/'progress')
+                    break
+                except PermissionError:
+                    if attempt==7:
+                        raise
+                    time.sleep(.01)
         elif sys.stdout:
             print(record,flush=True)
 
@@ -41,8 +50,9 @@ def worker(args):
         choice = options[0] if args.model=='auto' else next((x for x in options if x.key==args.model),None)
         if not choice or (args.expect and args.expect != choice.digest):
             raise ValueError('선택한 자동학습 모델을 다시 확인하세요.')
+        live = Publisher(args.job) if args.job and args.preview else None
         report = run(choice,args.comma,DIRECTIONS[args.direction],args.speed,args.partial,
-                     not args.shared_only,args.output,lambda f,s:emit(percent=int(100*f),message=s),check)
+                     not args.shared_only,args.output,lambda f,s:emit(percent=int(100*f),message=s),check,live)
         emit(percent=100,message='비교 완료',report=str(report.resolve()))
         return 0
     except InterruptedError:
@@ -111,10 +121,11 @@ def gui(args):
         combo.current(default)
         fields.columnconfigure(col,weight=1)
         return combo
-    direction = box(0,'방향',list(DIRECTIONS),0,10)
-    speed = box(1,'목표 속도',[f'{v} km/h' for v in SPEEDS],2,10)
-    start = box(2,'모델 주행 시작',['교차로 2 m 전','20° 회전 후','같은 장면만 비교'],0,18)
-    label(fields,'같은 장면에서 경로를 예측한 뒤 각 경로로 가상차를 따로 운전합니다.',9,muted).grid(
+    direction = box(0,'방향',list(DIRECTIONS),list(DIRECTIONS).index(args.direction),10)
+    speed = box(1,'목표 속도',[f'{v} km/h' for v in SPEEDS],SPEEDS.index(args.speed),10)
+    start = box(2,'모델 주행 시작',['교차로 2 m 전','20° 회전 후','같은 장면만 비교'],
+                2 if args.shared_only else int(args.partial),18)
+    label(fields,'실시간으로 콤마와 자동학습 주행을 비교한 뒤 같은 학습본의 보정 전후를 봅니다.',9,muted).grid(
         row=2,column=0,columnspan=3,sticky='w',pady=(12,0))
     label(fields,'20° 회전 후 모드는 진입을 도와준 뒤 감기와 풀기를 비교합니다.',9,muted).grid(
         row=3,column=0,columnspan=3,sticky='w')
@@ -124,7 +135,7 @@ def gui(args):
     status.pack(fill='x')
     bar = ttk.Progressbar(foot,maximum=100)
     bar.pack(fill='x',pady=(7,14))
-    options, process, tmp, closing = [],None,None,False
+    options, process, tmp, closing, viewer = [],None,None,False,None
 
     def select(folder=None):
         nonlocal options
@@ -134,8 +145,9 @@ def gui(args):
             path = folder or args.home
             options = choices(path if (path/'summary.json').is_file() else latest(path))
             model['values'] = [x.label for x in options]
-            model.current(0)
-            c = options[0]
+            index = next((i for i,o in enumerate(options) if o.key==args.model),0)
+            model.current(index)
+            c = options[index]
             info.config(text=f'TurnLab {c.version}   ·   회전 {c.turns}건   ·   {c.samples:,}시점   ·   분석 판정  {c.status}\n{c.folder}')
             status.config(text='준비 완료   ·   개인 학습 파일은 이 PC에서만 사용합니다.')
         except Exception as e:
@@ -162,7 +174,7 @@ def gui(args):
             launch.config(state='disabled',text='중지 중')
 
     def poll():
-        nonlocal process,tmp
+        nonlocal process,tmp,viewer
         code = process.poll()
         try:
             state = json.loads((Path(tmp.name)/'progress').read_text(encoding='utf8'))
@@ -175,6 +187,9 @@ def gui(args):
             win.after(250,poll)
             return
         process = None
+        viewer.win.destroy()
+        viewer = None
+        watch.pack_forget()
         tmp.cleanup()
         tmp = None
         if closing:
@@ -191,13 +206,13 @@ def gui(args):
             status.config(text='시험 중단   ·   '+state.get('message','그래픽 드라이버와 실행 파일을 확인하세요.'))
 
     def begin():
-        nonlocal process,tmp
+        nonlocal process,tmp,viewer
         c = options[model.current()]
         tmp = tempfile.TemporaryDirectory(prefix='K5-MetaDrive-')
         cmd = [sys.executable] + ([] if FROZEN else [str(Path(__file__).resolve())])
         cmd += ['--run','--result',str(c.folder),'--model',c.key,'--expect',c.digest,'--direction',direction.get(),
                 '--speed',str(SPEEDS[speed.current()]),'--job',tmp.name,'--output',str(args.output),'--comma',str(args.comma)]
-        cmd += [[],['--partial'],['--shared-only']][start.current()]
+        cmd += ['--preview']+[[],['--partial'],['--shared-only']][start.current()]
         try:
             process = subprocess.Popen(cmd,creationflags=subprocess.CREATE_NO_WINDOW,stdin=subprocess.DEVNULL,
                                        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -210,6 +225,8 @@ def gui(args):
         for f in (model,speed,direction,start,browse,link):
             f.config(state='disabled')
         launch.config(text='중지',command=stop)
+        viewer = LiveView(win,Path(tmp.name))
+        watch.pack(side='right',padx=7)
         win.after(250,poll)
 
     def close():
@@ -221,16 +238,21 @@ def gui(args):
             win.destroy()
     launch = button(foot,'비교 시작',begin,True)
     launch.pack(side='right')
+    watch = button(foot,'실시간 보기',lambda:viewer.show())
     button(foot,'최근 결과',latest_report).pack(side='left')
     button(foot,'저장 폴더',lambda:(args.output.mkdir(parents=True,exist_ok=True),os.startfile(args.output))).pack(side='left',padx=7)
     win.protocol('WM_DELETE_WINDOW',close)
     select(args.result)
+    if args.watch and options:
+        win.after(300,begin)
     win.mainloop()
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--run',action='store_true')
+    p.add_argument('--watch',action='store_true',help='실시간 비교 창으로 바로 시작')
+    p.add_argument('--preview',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--home',type=Path,default=HOME)
     p.add_argument('--result',type=Path)
     p.add_argument('--comma',type=Path,default=ROOT/'models'/ONNX)
@@ -244,7 +266,14 @@ def main():
     p.add_argument('--expect',help=argparse.SUPPRESS)
     args = p.parse_args()
     if args.run:
-        return worker(args)
+        # The MetaDrive asset loader creates transient .bam files on each reset.
+        previous = tempfile.tempdir
+        with tempfile.TemporaryDirectory(prefix='K5-render-') as cache:
+            try:
+                tempfile.tempdir = cache
+                return worker(args)
+            finally:
+                tempfile.tempdir = previous
     gui(args)
     return 0
 

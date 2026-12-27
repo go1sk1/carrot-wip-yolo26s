@@ -17,8 +17,10 @@ from sim_models import CARROT, ENGINE, COMMA_SHA, FPS, Comma, Learned
 from sim_world import (SIZE, WIDTH, APPROACH, RATIO, Route, environment, reset,
                        follow, actuator, world_xy)
 
-VERSION = '1.0.0'
-NAMES = {'shared':'같은 장면', 'comma':'콤마 주행', 'learned':'자동학습 주행'}
+from turn_feedback import TurnFeedback
+
+VERSION = '1.1.0'
+NAMES = {'shared':'같은 장면', 'comma':'콤마 주행', 'learned':'자동학습 원본', 'tracked':'자동학습 보정'}
 SIDES = {1:'좌회전', -1:'우회전'}
 
 
@@ -51,13 +53,14 @@ def measure(rows, end):
     return dict(count=len(errors), error=np.mean(errors,axis=0).round(4).tolist())
 
 
-def trial(env, sign, speed, kind, models, switch, partial, progress, check):
+def trial(env, sign, speed, kind, models, switch, partial, progress, check, preview=None):
     road,wide = reset(env,sign)
     route = Route(env,sign)
     comma,learned = models
     comma.reset()
     learned.reset()
     last = 0.
+    tracker = TurnFeedback(sign) if kind=='tracked' else None
     rows, images = [],[]
     start = None if kind == 'shared' else switch
     status = '시간 초과'
@@ -82,15 +85,25 @@ def trial(env, sign, speed, kind, models, switch, partial, progress, check):
         # A single rising desire pulse. The blinker history has a fixed duration for both.
         signal = sign if 2.5 <= tick/FPS < APPROACH+math.pi*route.radius/(2*speed)+.5 else 0
         img = wide.perceive(to_float=False)
-        c,scene = comma.run(road.perceive(to_float=False), img, signal)
+        narrow = road.perceive(to_float=False)
+        c,scene = comma.run(narrow,img,signal)
         a,wheel = learned.run(tick,img,v,yaw,steer*RATIO,signal,scene)
         images.append(snapshot(img))
         target = follow(c if kind=='comma' else a) if active else route.guide(pos,hd,v)
+        feedback = None
+        if tracker:
+            tracker.update(car.velocity,hd,narrow,img)
+            if active:
+                target,feedback = tracker.command(target,hd,v)
+                if feedback:
+                    feedback['point'] = world_xy(pos,hd,np.array(feedback['point'])).round(4).tolist()
         rows.append(dict(t=tick/FPS, xy=pos.round(5).tolist(), hd=round(hd,6), kph=round(v*3.6,3),
                          s=round(float(s),4), dev=round(dev,4), signal=signal, active=active,
                          wheel=round(steer*RATIO,2), target=None if target is None else round(target,3),
-                         comma=path_points(pos,hd,c), learned=path_points(pos,hd,a),
+                         comma=path_points(pos,hd,c), learned=path_points(pos,hd,a), feedback=feedback,
                          predicted_wheel=None if wheel is None else wheel.round(3).tolist()))
+        if preview:
+            preview(kind,tick,rows,images,route)
         if target is None or v < 1.:
             status = '경로 짧음' if target is None else '저속 중단'
             break
@@ -117,21 +130,30 @@ def trial(env, sign, speed, kind, models, switch, partial, progress, check):
         scores = measure(rows, route.end-route.start)
     else:
         scores = dict(maximum=maximum, outside=round(sum(r['dev']>WIDTH/2 for r in rows[start:])/FPS,2),
+                      first_outside=next((r['t'] for r in rows[start:] if r['dev']>WIDTH/2),None),
                       final_heading=round(math.degrees(rows[-1]['hd']),1))
+        if tracker:
+            fits = [r['feedback'] for r in rows if r['feedback']]
+            scores.update(estimated_radius=fits[0]['radius'] if fits else None,
+                          observations=fits[0]['samples'] if fits else 0,
+                          active=len(rows)-start, supported=len(fits),
+                          corrections=sum(abs(f['delta'])>.001 for f in fits))
     result = dict(rows=rows, photos=images, start=start, status=status, scores=scores)
     return result, route
 
 
-def compare(sign, kph, models, partial, loop, progress, check):
+def compare(sign, kph, models, partial, loop, progress, check, live=None):
     speed = kph/3.6
     env = environment(sign,speed)
     data = {}
+    def preview(kind,tick,rows,images,route):
+        live(sign,kind,tick,rows,images,route,data)
     try:
         kinds = list(NAMES) if loop else ['shared']
         for j,kind in enumerate(kinds):
             sync = data.get('shared',{}).get('start')
             data[kind],route = trial(env,sign,speed,kind,models,sync,partial,
-                                     lambda f,s:progress((j+f)/len(kinds),s),check)
+                                     lambda f,s:progress((j+f)/len(kinds),s),check,preview if live else None)
             if j:
                 for a,b in zip(data['shared']['rows'][:sync+1],data[kind]['rows'][:sync+1],strict=True):
                     if math.dist(a['xy'],b['xy'])>.02 or abs(a['hd']-b['hd'])>.002:
@@ -143,7 +165,7 @@ def compare(sign, kph, models, partial, loop, progress, check):
         env.close()
 
 
-def run(choice, onnx, signs, kph, partial, loop, out, progress=lambda f,s:None,check=lambda:None):
+def run(choice, onnx, signs, kph, partial, loop, out, progress=lambda f,s:None,check=lambda:None,live=None):
     if kph not in (12,15,18,20,24) or not signs or any(sign not in SIDES for sign in signs):
         raise ValueError('방향과 시험 속도를 확인하세요.')
     progress(0.,'모델 두 개의 SHA-256 확인 중')
@@ -158,7 +180,7 @@ def run(choice, onnx, signs, kph, partial, loop, out, progress=lambda f,s:None,c
         check()
         progress(i/len(signs),SIDES[sign]+'  ·  MetaDrive 사거리 준비 중')
         scenarios.append(compare(sign,kph,models,partial,loop,
-                                 lambda f,s:progress((i+f)/len(signs),s),check))
+                                 lambda f,s:progress((i+f)/len(signs),s),check,live))
     check()
     progress(.99,'재생 화면과 비교표 저장 중')
     return save(out,meta,scenarios)
@@ -180,7 +202,8 @@ def save(out,meta,scenarios):
             w = csv.writer(stream)
             w.writerow(['방향','시험','시각_s','모델로 조향','속도_kmh','위치X_m','위치Y_m','차체각_좌양수_deg',
                         '회전시점부터_m','중심선거리_m','모의핸들각_좌양수_deg','목표앞바퀴각_deg','학습예측핸들각_0.5s_deg']
-                       + [f'{m}_{t}초위치오차_m' for m in ('콤마','자동학습') for t in (1,2,3)])
+                       + [f'{m}_{t}초위치오차_m' for m in ('콤마','자동학습') for t in (1,2,3)]
+                       + ['관측반경_m','관측수','보정전앞바퀴각_deg','앞바퀴보정량_deg'])
             for scenario in scenarios:
                 for key,label in NAMES.items():
                     if key not in scenario:
@@ -188,7 +211,8 @@ def save(out,meta,scenarios):
                     for r in scenario[key]['rows']:
                         w.writerow([scenario['name'],label,r['t'],int(r['active']),r['kph'],*r['xy'],
                                     round(math.degrees(r['hd']),3),r['s'],r['dev'],r['wheel'],r['target'],
-                                    (r['predicted_wheel'] or [''])[0]] + sum(r.get('errors',[[None]*6]),[]))
+                                    (r['predicted_wheel'] or [''])[0]] + sum(r.get('errors',[[None]*6]),[])
+                                   + [(r['feedback'] or {}).get(k) for k in ('radius','samples','raw','delta')])
         target = out / datetime.now().strftime('%Y%m%d-%H%M%S-%f')
         os.rename(tmp,target)
     return target/'시뮬레이션.html'
