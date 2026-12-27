@@ -1,0 +1,194 @@
+"""Paired evaluation at 20 Hz, isolated from the real car and the training process."""
+from __future__ import annotations
+
+import base64
+import csv
+from datetime import datetime
+from io import BytesIO
+import json
+import math
+from pathlib import Path
+import tempfile
+import os
+
+import numpy as np
+from PIL import Image
+from sim_models import CARROT, ENGINE, COMMA_SHA, FPS, Comma, Learned
+from sim_world import (SIZE, WIDTH, APPROACH, RATIO, Route, environment, reset,
+                       follow, actuator, world_xy)
+
+VERSION = '1.0.0'
+NAMES = {'shared':'같은 장면', 'comma':'콤마 주행', 'learned':'자동학습 주행'}
+SIDES = {1:'좌회전', -1:'우회전'}
+
+
+def snapshot(wide):
+    buf = BytesIO()
+    Image.fromarray(wide).save(buf,'JPEG',quality=74)
+    return base64.b64encode(buf.getvalue()).decode('ascii')
+
+
+def path_points(position, heading, forecast):
+    if forecast is not None:
+        return world_xy(position,heading,forecast).round(4).tolist()
+
+
+def measure(rows, end):
+    """Match identical frames and future endpoints, through the connector only."""
+    errors = []
+    for i,row in enumerate(rows):
+        if not (-5 <= row['s'] <= end and i + 3*FPS < len(rows)):
+            continue
+        if row['comma'] is None or row['learned'] is None:
+            continue
+        actual = np.array([rows[i+dt*FPS]['xy'] for dt in (1,2,3)])
+        err = np.array([np.linalg.norm(np.array(row[k])[1::2]-actual,axis=1)
+                        for k in ('comma','learned')])
+        row['errors'] = err.round(4).tolist()
+        errors.append(err)
+    if not errors:
+        raise ValueError('세 예측 시점이 모두 있는 비교 표본이 없습니다.')
+    return dict(count=len(errors), error=np.mean(errors,axis=0).round(4).tolist())
+
+
+def trial(env, sign, speed, kind, models, switch, partial, progress, check):
+    road,wide = reset(env,sign)
+    route = Route(env,sign)
+    comma,learned = models
+    comma.reset()
+    learned.reset()
+    last = 0.
+    rows, images = [],[]
+    start = None if kind == 'shared' else switch
+    status = '시간 초과'
+    limit = int(FPS*(APPROACH+(route.end-route.start+18)/speed+3))
+    for tick in range(limit):
+        check()
+        if tick % 10 == 0:
+            progress(tick/limit, f'{SIDES[sign]}  ·  {NAMES[kind]}   {tick/FPS:.1f}초')
+        car = env.agent
+        hd = float(car.heading_theta)
+        yaw = math.remainder(hd-last,2*math.pi)*FPS
+        last = hd
+        pos = np.asarray(car.position,dtype=float)
+        v = float(car.speed_km_h)/3.6
+        steer = float(car.steering * car.max_steering)
+        station,dev = route.nearest(pos)
+        s = station-route.start
+        if kind=='shared' and start is None and (
+                (partial and hd*sign >= math.radians(20)) or (not partial and s >= -2.)):
+            start = tick
+        active = kind!='shared' and tick>=switch
+        # A single rising desire pulse. The blinker history has a fixed duration for both.
+        signal = sign if 2.5 <= tick/FPS < APPROACH+math.pi*route.radius/(2*speed)+.5 else 0
+        img = wide.perceive(to_float=False)
+        c,scene = comma.run(road.perceive(to_float=False), img, signal)
+        a,wheel = learned.run(tick,img,v,yaw,steer*RATIO,signal,scene)
+        images.append(snapshot(img))
+        target = follow(c if kind=='comma' else a) if active else route.guide(pos,hd,v)
+        rows.append(dict(t=tick/FPS, xy=pos.round(5).tolist(), hd=round(hd,6), kph=round(v*3.6,3),
+                         s=round(float(s),4), dev=round(dev,4), signal=signal, active=active,
+                         wheel=round(steer*RATIO,2), target=None if target is None else round(target,3),
+                         comma=path_points(pos,hd,c), learned=path_points(pos,hd,a),
+                         predicted_wheel=None if wheel is None else wheel.round(3).tolist()))
+        if target is None or v < 1.:
+            status = '경로 짧음' if target is None else '저속 중단'
+            break
+        if dev > 5 or abs(hd) > math.radians(140):
+            status = '경로 이탈'
+            break
+        exit_distance = max(11.,3.2*speed) if kind=='shared' else 10.
+        if station >= route.end + exit_distance:
+            status = ('진출 완료' if dev <= WIDTH/2 and abs(hd-sign*math.pi/2) < math.radians(15)
+                      else '진출 오차')
+            break
+        throttle = float(np.clip((speed-v)*.8, -1,1))
+        _,_,done,truncated,details = env.step([actuator(target,steer)/car.max_steering,throttle])
+        if done or truncated:
+            status = ('도로 이탈' if details.get('out_of_road') else '충돌' if details.get('crash')
+                      else '시간 초과' if truncated else '환경 종료')
+            break
+    if start is None or start >= len(rows):
+        raise ValueError('교차로 진입 전에 시험이 끝났습니다.')
+    maximum = max(r['dev'] for r in rows[start:])
+    if kind=='shared':
+        if status != '진출 완료' or maximum > WIDTH/2:
+            raise ValueError('기준 차량이 진출 차로에 도달하지 못했습니다. 다른 속도를 선택하세요.')
+        scores = measure(rows, route.end-route.start)
+    else:
+        scores = dict(maximum=maximum, outside=round(sum(r['dev']>WIDTH/2 for r in rows[start:])/FPS,2),
+                      final_heading=round(math.degrees(rows[-1]['hd']),1))
+    result = dict(rows=rows, photos=images, start=start, status=status, scores=scores)
+    return result, route
+
+
+def compare(sign, kph, models, partial, loop, progress, check):
+    speed = kph/3.6
+    env = environment(sign,speed)
+    data = {}
+    try:
+        kinds = list(NAMES) if loop else ['shared']
+        for j,kind in enumerate(kinds):
+            sync = data.get('shared',{}).get('start')
+            data[kind],route = trial(env,sign,speed,kind,models,sync,partial,
+                                     lambda f,s:progress((j+f)/len(kinds),s),check)
+            if j:
+                for a,b in zip(data['shared']['rows'][:sync+1],data[kind]['rows'][:sync+1],strict=True):
+                    if math.dist(a['xy'],b['xy'])>.02 or abs(a['hd']-b['hd'])>.002:
+                        raise ValueError('반복 시험의 출발 궤적이 다릅니다.')
+        data.update(name=SIDES[sign], sign=sign, radius=round(route.radius,1),
+                    center=route.center[::6].round(3).tolist())
+        return data
+    finally:
+        env.close()
+
+
+def run(choice, onnx, signs, kph, partial, loop, out, progress=lambda f,s:None,check=lambda:None):
+    if kph not in (12,15,18,20,24) or not signs or any(sign not in SIDES for sign in signs):
+        raise ValueError('방향과 시험 속도를 확인하세요.')
+    progress(0.,'모델 두 개의 SHA-256 확인 중')
+    models = Comma(onnx,SIZE),Learned(choice)
+    meta = dict(version=VERSION,carrot=CARROT,engine=ENGINE,comma_sha256=COMMA_SHA,
+                learned_sha256=choice.digest,model=choice.label,file=choice.file.name,
+                result=choice.folder.name,status=choice.status,turnlab=choice.version,
+                samples=choice.samples,turns=choice.turns, kph=kph, fps=FPS,
+                handoff='20° 회전 후' if partial else '교차로 2 m 전', loop=loop)
+    scenarios = []
+    for i,sign in enumerate(signs):
+        check()
+        progress(i/len(signs),SIDES[sign]+'  ·  MetaDrive 사거리 준비 중')
+        scenarios.append(compare(sign,kph,models,partial,loop,
+                                 lambda f,s:progress((i+f)/len(signs),s),check))
+    check()
+    progress(.99,'재생 화면과 비교표 저장 중')
+    return save(out,meta,scenarios)
+
+
+def save(out,meta,scenarios):
+    out.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.sim-',dir=out) as temp:
+        tmp = Path(temp)
+        js = json.dumps(dict(meta=meta,scenarios=scenarios),ensure_ascii=False,
+                        allow_nan=False,separators=(',',':')).replace('<','\\u003c')
+        page = Path(__file__).with_name('replay.html').read_text(encoding='utf8')
+        (tmp/'시뮬레이션.html').write_text(page.replace('/*RUN_DATA*/',js),encoding='utf8')
+        summary = {s['name']:{k:dict(result=s[k]['status'],**s[k]['scores']) for k in NAMES if k in s}
+                   for s in scenarios}
+        (tmp/'summary.json').write_text(json.dumps(dict(meta=meta,runs=summary),ensure_ascii=False,
+                                                   allow_nan=False,indent=2),encoding='utf8')
+        with (tmp/'비교.csv').open('w',encoding='utf-8-sig',newline='') as stream:
+            w = csv.writer(stream)
+            w.writerow(['방향','시험','시각_s','모델로 조향','속도_kmh','위치X_m','위치Y_m','차체각_좌양수_deg',
+                        '회전시점부터_m','중심선거리_m','모의핸들각_좌양수_deg','목표앞바퀴각_deg','학습예측핸들각_0.5s_deg']
+                       + [f'{m}_{t}초위치오차_m' for m in ('콤마','자동학습') for t in (1,2,3)])
+            for scenario in scenarios:
+                for key,label in NAMES.items():
+                    if key not in scenario:
+                        continue
+                    for r in scenario[key]['rows']:
+                        w.writerow([scenario['name'],label,r['t'],int(r['active']),r['kph'],*r['xy'],
+                                    round(math.degrees(r['hd']),3),r['s'],r['dev'],r['wheel'],r['target'],
+                                    (r['predicted_wheel'] or [''])[0]] + sum(r.get('errors',[[None]*6]),[]))
+        target = out / datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+        os.rename(tmp,target)
+    return target/'시뮬레이션.html'

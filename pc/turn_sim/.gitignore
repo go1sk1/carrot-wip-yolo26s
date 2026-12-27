@@ -1,0 +1,5 @@
+*.spec
+models/
+시뮬레이션결과/
+*.npz
+*.onnx

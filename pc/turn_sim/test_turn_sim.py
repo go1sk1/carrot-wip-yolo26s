@@ -1,0 +1,153 @@
+"""Portable test suite. No GPU, camera, network, trained weights or full openpilot checkout required."""
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+import sim_models as models
+import sim_world as world
+import simulation
+
+
+class TwoModels(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        store = self.home/'자동수집'
+        self.folder = store/'학습결과/20261227-191956-263489'
+        ai = self.folder/'AI분석'
+        ai.mkdir(parents=True)
+        self.write(store/'학습상태.json',dict(result=self.folder.name))
+        self.write(self.home/'자동수집.json',dict(store=str(store)))
+        reco = dict(sha256=hashlib.sha256(b'example').hexdigest(),bytes=7)
+        self.meta = dict(version='1.9.0',automatic=True,assist=0,turns=2,samples=90,
+                         models={'결합':dict(reco,file='fusion.npz')})
+        self.write(self.folder/'summary.json',self.meta)
+        self.write(ai/'analysis.json',dict(automatic=True,turns=2,candidate='결합',source_version='1.9.0',
+                                          status='기존 모델 유지',weights={'결합':dict(reco,file='fusion_candidate.npz')}))
+        (ai/'fusion_candidate.npz').write_bytes(b'example')
+
+    @staticmethod
+    def write(path,data):
+        path.write_text(json.dumps(data),encoding='utf8')
+
+    def test_select_exactly_one_and_check_hash(self):
+        self.assertEqual(models.latest(self.home),self.folder)
+        opts = models.choices(self.folder)
+        self.assertEqual([o.key for o in opts],['candidate','base'])
+        with patch.object(models.tm,'load',return_value={}) as load:
+            models.Learned(opts[0])
+            load.assert_called_once()
+            self.assertEqual(load.call_args.args[1].getvalue(),b'example')
+            opts[0].file.write_bytes(b'tainted')
+            with self.assertRaisesRegex(ValueError,'해시'):
+                opts[0].load()
+            self.assertEqual(load.call_count,1)
+
+    def test_no_unapproved_folders(self):
+        self.write(self.folder/'summary.json',dict(self.meta,automatic=False))
+        with self.assertRaises(ValueError):
+            models.choices(self.folder)
+        self.write(self.home/'자동수집/학습상태.json',dict(result='../other'))
+        with self.assertRaises(ValueError):
+            models.latest(self.home)
+
+    def test_no_promoting_a_candidate_from_another_version(self):
+        self.write(self.folder/'summary.json',dict(self.meta,version='2.0'))
+        self.assertEqual([c.key for c in models.choices(self.folder)],['base'])
+
+    def test_vision_history_without_future_or_stale_road(self):
+        with patch.object(models.Choice,'load',return_value={}):
+            model = models.Learned(models.choices(self.folder)[0])
+        image = np.zeros((400,640,3),np.uint8)
+        seen = []
+        def fake(_,net,f):
+            seen.append(f)
+            return f['origin'],None
+        with patch.object(models.tm,'predict',side_effect=fake):
+            for i in range(12):
+                model.run(i,image,5.,.2,70.,1,(i*.01,0.,1.,1))
+        self.assertEqual(len(seen),2)
+        np.testing.assert_allclose(seen[0]['x'][0,8:12],[5.,-.2,-70.,-1.])
+        self.assertAlmostEqual(seen[0]['scene'][0,3],.09)
+        self.assertAlmostEqual(seen[0]['scene'][0,7],.05)
+        model.reset()
+        self.assertEqual(len(model.motion),0)
+        self.assertIsNone(model.last_geometry)
+
+    def test_project_and_pack(self):
+        for wide in (False,True):
+            p = models.Projection(640,400,wide)
+            rgb = np.zeros((400,640,3),np.uint8)
+            rgb[:,:,0] = 255
+            packed = p.pack(rgb)
+            self.assertEqual(packed.shape,(6,128,256))
+            # Carrot sim/lib/camerad.py shifts chroma coefficients by 8, luma by 7.
+            np.testing.assert_equal(packed[:,0,0],[82,82,82,82,109,184])
+
+    def test_comma_temporal_queues(self):
+        class Cam:
+            def pack(self,image):
+                return np.full((6,128,256),image,np.uint8)
+        seen = []
+        class Session:
+            def run(self,out,inputs):
+                seen.append((inputs['img'][0,::6,0,0].tolist(),
+                             float(inputs['features_buffer'][0,-1,0]),
+                             inputs['desire_pulse'][0].sum(0).tolist()))
+                out = np.zeros((1,2576))
+                out[:,1064:1576] = len(seen)
+                return [out]
+        c = models.Comma.__new__(models.Comma)
+        c.session,c.cameras = Session(),[Cam(),Cam()]
+        c.reset()
+        for i in range(9):
+            c.run(i+1,i+2,1)
+        self.assertEqual(seen[-1][:2],([5,9],5.))
+        self.assertEqual(seen[-1][2],[0,1,0,0,0,0,0,0])
+        c.reset()
+        c.run(44,45,-1)
+        self.assertEqual(seen[-1],([0,44],0.,[0,0,1,0,0,0,0,0]))
+
+    def test_path_uses_clock_not_linear_indices(self):
+        raw=np.zeros(2576)
+        plan=raw[1576:2071].reshape(33,15)
+        plan[:,0]=models.T*4+2.
+        plan[:,1]=-models.T
+        pred,_ = models.decode(raw)
+        np.testing.assert_allclose(pred[-1],[12,-3])
+        raw[-1]=np.nan
+        with self.assertRaises(ValueError):
+            models.decode(raw)
+
+
+class Geometry(unittest.TestCase):
+    def test_left_right_and_rate_limits(self):
+        left = np.tile([5.,-1.],(6,1))
+        right = left*[1,-1]
+        self.assertGreater(world.follow(left),0)
+        self.assertAlmostEqual(world.follow(left),-world.follow(right))
+        self.assertIsNone(world.follow(np.zeros((6,2))))
+        np.testing.assert_allclose(world.world_xy([0.,0.],0.,left)[0],[5.,1.])
+        np.testing.assert_allclose(world.world_xy([0.,0.],np.pi/2,right)[0],[1.,5.])
+        self.assertAlmostEqual(world.actuator(14.,0.),1.4)
+        self.assertAlmostEqual(world.actuator(-40.,-32.),-32.)
+
+    def test_evaluation_uses_common_future(self):
+        rows = [dict(xy=[float(i),0],s=i) for i in range(63)]
+        for i in range(3):
+            target = np.array([[i+10*j,0.] for j in range(1,7)])
+            rows[i].update(comma=target,learned=target+[0.,2.])
+        rows[1]['learned']=None
+        self.assertEqual(simulation.measure(rows,2),
+                         dict(count=2,error=[[0.,0.,0.],[2.,2.,2.]]))
+        self.assertNotIn('errors',rows[1])
+
+
+if __name__ == '__main__':
+    unittest.main()
