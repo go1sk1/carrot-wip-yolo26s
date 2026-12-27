@@ -21,7 +21,7 @@ JOB='코덱스상태.json'
 RESULT='AI분석'
 PLAN='API제안.json'
 REPORT='개선결과.html'
-ENGINE=3
+ENGINE=4
 
 
 def enabled(home):
@@ -111,9 +111,9 @@ def process(home,folder,check=lambda:None,progress=lambda msg:None,force=False):
                     raise ValueError('기준 모델 파일 확인 필요')
             data=exp.inputs(folder,info,poll)
             dev,_=exp.partition(data)
-            base=exp.evaluate(data,dev,exp.DEFAULT,poll,say,'분석 전')
+            base=exp.forecast(data,dev,exp.DEFAULT,poll,say,'분석 전')
             # No route names, identifiers, imagery, GPS, filenames, free-text logs or hidden scores.
-            stats={'metrics':base,'assistance_present':bool(info['assist'])}
+            stats={'metrics':exp.comparison(data,{'base':base})['base'],'assistance_present':bool(info['assist'])}
             sources=[r['source'] for r in info['records'] if r['frames']]
             key=hashlib.sha256(json.dumps([ENGINE,analysis_api.MODEL,stats,sources],
                                           sort_keys=True,allow_nan=False).encode()).hexdigest()

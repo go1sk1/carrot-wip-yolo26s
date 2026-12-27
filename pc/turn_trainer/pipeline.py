@@ -20,8 +20,10 @@ import turn_compute as pc
 import trajectory as ai
 import steering
 import turn_models as tm
+import road_metrics as road
 
-VERSION = '1.6.0'
+VERSION = '1.7.0'
+MAX_MEAN_KPH = 50
 # Earlier caches contain positions but no raw steering labels. Keep them for old reports.
 FEATURE_VERSION = '1.6.0'
 ASSIST, OFF, MISSING = '보조 포함', '조향 보조 꺼짐', '신호 불충분'
@@ -62,7 +64,7 @@ def screen(turn, turns, slow):
                for t in turns)
     if not slow and (turn.speed < 12 or near >= 2):
         return '저속 또는 저속 연속 회전'
-    if not 4 <= turn.speed <= 40:
+    if not 4 <= turn.speed <= MAX_MEAN_KPH:
         return '평균 속도 범위 밖'
     return ''
 
@@ -152,7 +154,7 @@ def equal_turn_error(y, pred, ids, mask):
     return [round(float(d),4) for d in mean]
 
 
-def fit(samples, check, log, provisional=False):
+def fit(samples, check, log, provisional=False, *, replay=None):
     data=tm.pack(samples)
     ids,routes=data['id'],data['route']
     sides=np.array([a['side'] for a in samples])
@@ -192,6 +194,8 @@ def fit(samples, check, log, provisional=False):
         if set(routes[test]) & set(routes[~test]):
             raise ValueError('학습과 검증 주행이 겹칩니다.')
         nets=learn(~test,test,73+int(17*(j-1)/len(folds)),f'주행 분리 검증   {j} / {len(folds)}')
+        if replay is not None:
+            replay[j]=nets[tm.FUSION]
         split[test]=j
         gates.append(dict(fold=j,training_drives=len(set(routes[~test])),
                           inner_folds=nets[tm.FUSION]['folds'],gate=nets[tm.FUSION]['gate'].tolist()))
@@ -200,9 +204,12 @@ def fit(samples, check, log, provisional=False):
             or any(not np.isfinite(v).all() for d in (paths,angles) for k,v in d.items() if k!='comma')):
         raise ValueError("비교 예측 누락")
 
+    geometry=road.measure(data['y'],{k:paths[k] for k in (*tm.KEYS.values(),'comma')},optional=('comma',))
+
     def score(mask):
         use=mask if folds else np.zeros(n,bool)
         result=dict(samples=int(use.sum()),turns=len(set(ids[use])))
+        result['geometry']=road.summarize(geometry,ids,use,() if matched[use].all() else ('comma',))
         for k,pred in paths.items():
             result[k]=(equal_turn_error(data['y'],pred,ids,use)
                        if k!='comma' or matched[use].all() else None)
@@ -220,11 +227,14 @@ def fit(samples, check, log, provisional=False):
     for i,s in enumerate(samples):
         s.update(pred=paths['ai'][i],seq=paths['cnn_gru'][i],motion=paths['motion'][i],
                  fusion=paths['fusion'][i],blend=float(visual[i]),fold=int(split[i]),
-                 wheel_predictions={k:v[i] for k,v in angles.items()})
+                 geometry=road.vector(geometry,i),wheel_predictions={k:v[i] for k,v in angles.items()})
     overall=score(all_rows)
     seconds=np.array([s.get('sec',0.) for s in samples])
     return final,dict(comparison=score(matched),routes=len(set(routes)),folds=len(folds),
                       full=overall,all_ai=overall['ai'],window=seq.STEPS,gate_folds=gates,
+                      max_mean_kph=MAX_MEAN_KPH,
+                      by_speed={'평균 30 이하':score(np.array([s.get('turn_speed',0.)<=30 for s in samples])),
+                                '평균 30 초과~50':score(np.array([s.get('turn_speed',0.)>30 for s in samples]))},
                       steering_truth=bool(angles),
                       by_phase={'진입 전':score(seconds<0),'회전 중':score(seconds>=0)},
                       by_side={side:score(sides==side) for side in ('좌회전','우회전')},
@@ -238,6 +248,9 @@ def public_sample(s):
             'skew_ms':round((s['stamp_ns']-s['model_ns'])/1.e6,3) if s['model_ns'] else None,
             'blend':round(s['blend'],4),'wheel_deg':vector(s['wheel_deg']),
             'wheel_predictions':{k:vector(v) for k,v in s['wheel_predictions'].items()},
+            'geometry':dict(span_m=vector(s['geometry']['span_m']),
+                            paths={name:{key:vector(line) for key,line in values.items()}
+                                   for name,values in s['geometry']['paths'].items()}),
             **{k:(s[k].round(4).tolist() if np.isfinite(s[k]).all() else None)
                for k in ('y','pred','seq','comma','motion','fusion')}}
 
@@ -285,6 +298,8 @@ def export(out,info,samples,nets):
     info['sha256']=info['models']['MLP']['sha256']
     info['times'] = ai.TIMES.tolist()
     info['truth']=dict(path='carState.vEgo + carState.yawRate',wheel='carState.steeringAngleDeg',
+                       lateral='normal to last observed half-second segment at each horizon',
+                       distance='10 equal arc-length stations over shared span, origin excluded',
                        positive='path right / wheel left',comparison='modelV2.position',
                        equivalent='modelV2.orientationRate.z + velocity.x + carParams + liveParameters',
                        matched=len([s for s in samples if s['model_ns']]),
@@ -308,26 +323,34 @@ def export(out,info,samples,nets):
         w=csv.writer(f)
         w.writerow(['범위','모델','회전 수','표본 수','1초 오차 m','2초 오차 m','3초 오차 m',
                     'PC 중앙값 ms','PC 95백분위 ms','파일 크기 B','검증 상태',
-                    '핸들각 공통 시점','1초 각도 MAE °','2초 각도 MAE °','3초 각도 MAE °'])
+                    '핸들각 공통 시점','1초 각도 MAE °','2초 각도 MAE °','3초 각도 MAE °']+
+                   [f'{sec}초 {unit}' for unit in ('옆방향 m','진행방향 m','동일거리 m','공통 길이 m','옆방향 시점','동일거리 시점') for sec in (1,2,3)])
         for group,row in [('전체',info['full']),*info['by_side'].items(),
-                          *info['by_phase'].items(),('콤마 동시 기록',info['comparison'])]:
+                          *info['by_phase'].items(),*info['by_speed'].items(),('콤마 동시 기록',info['comparison'])]:
             for name,key in [*tm.KEYS.items(),('콤마','comma')]:
                 m=info['models'].get(name,{})
-                if key=='comma' and group!='콤마 동시 기록':
+                if key=='comma' and not row[key]:
                     continue
-                wheel=row.get('wheel_common',{}).get(key)
+                wheel=row.get('wheel_common' if row.get('wheel_samples') else 'wheel',{}).get(key)
+                spatial=row['geometry']
+                numbers=spatial['paths'][key]
                 w.writerow([group,name,row['turns'],row['samples']]+
                            [row[key][i] if row[key] else '' for i in (1,3,5)]+
                            [m.get(k,'') for k in ('pc_median_ms','pc_p95_ms','bytes')]+
                            ['주행 분리 검증' if row[key] else '검증 자료 없음',row.get('wheel_samples',0)]+
-                           [wheel[i] if wheel else '' for i in (1,3,5)])
+                           [wheel[i] if wheel else '' for i in (1,3,5)]+
+                           [line[i] if line else '' for line in
+                            (*[numbers[q] for q in road.KEYS],spatial['span_m'],spatial['lateral_n'],spatial['distance_n'])
+                            for i in (1,3,5)])
     with (out/'검증.csv').open('w',encoding='utf-8-sig',newline='') as f:
         writer = csv.writer(f)
         writer.writerow(['회전','구간 번호','광각 프레임','진입 기준 초','검증 그룹','속도 km/h','예측 시간 초']
                         +[name+axis for name in ['복원','MLP','CNN+GRU','차량만','콤마','결합'] for axis in (' 전방 m',' 오른쪽 m')]
                         +['결합 중 광각 MLP 비중','주 카메라 프레임','광각 촬영 ns','콤마 촬영 ns','광각-콤마 ms',
                           '입력 직전 센서 °','촬영 시 실측 °','미래 실측 °','콤마 환산 °','광각 MLP °',
-                          'CNN+GRU °','차량 MLP °','결합 °','실측 부호','조향 구분'])
+                          'CNN+GRU °','차량 MLP °','결합 °','실측 부호','조향 구분','공통 길이 m','실측 길이 m']+
+                        [name+' '+unit for name in ('광각 MLP','CNN+GRU','차량 MLP','결합','콤마')
+                         for unit in ('옆방향 m','진행방향 m','동일거리 m')])
         for s in samples:
             for i,at in enumerate(ai.TIMES):
                 writer.writerow([s['key'],s['number'],s['frame'],s['sec'],s['fold'],s['kph'],at]+
@@ -339,7 +362,10 @@ def export(out,info,samples,nets):
                                  numeric(-s['x'][10]),numeric(s['wheel_now']),numeric(s['wheel_deg'][i])]+
                                 [numeric(s['wheel_predictions'][k][i]) if k in s['wheel_predictions'] else ''
                                  for k in ('comma','ai','cnn_gru','motion','fusion')]+
-                                ['좌 + / 우 −',OFF if s['manual'] else ASSIST])
+                                ['좌 + / 우 −',OFF if s['manual'] else ASSIST]+
+                                [numeric(s['geometry'][q][i]) for q in ('span_m','reference_m')]+
+                                [numeric(s['geometry']['paths'][key][q][i])
+                                 for key in (*tm.KEYS.values(),'comma') for q in road.KEYS])
     template=Path(__file__).with_name('report.html').read_text(encoding='utf-8')
     view=json.dumps(dict(summary=info, frames=[public_sample(a) for a in samples]),
                     ensure_ascii=False,separators=(',',':'),allow_nan=False).replace('<',r'\u003c')
@@ -467,6 +493,7 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
                             source=source,example=example(a,group) if paired else None))
         for sample in paired:
             sample['side']=a.direction
+            sample['turn_speed']=float(a.speed)
             sample['manual']=kind==OFF
         samples.extend(paired)
     chosen = [z for z in records if z['frames']]
@@ -478,7 +505,8 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
     if automatic and (not manual or any(z['mode']!=OFF for z in chosen)):
         raise ValueError('자동 학습에는 조향 보조 꺼짐 기록만 허용됩니다.')
     started=perf_counter()
-    nets, scores=fit(samples,check,log,provisional=automatic)
+    replay={}
+    nets, scores=fit(samples,check,log,provisional=automatic,replay=replay)
     compute=pc.current().report()
     compute['fit_s']=round(perf_counter()-started,3)
     log(95,compute['label'])
@@ -495,6 +523,22 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
     with tempfile.TemporaryDirectory(dir=output,prefix='.building-') as tmp:
         work=Path(tmp)/name
         work.mkdir()
+        # Replay frames between scored exposures must use the held-out fold,
+        # never the final model fitted on every drive.
+        info['replay']={}
+        for j,net in replay.items():
+            check()
+            path=work/f'replay-{j}.npz'
+            tm.save(tm.FUSION,path,net)
+            restored=tm.load(tm.FUSION,path)
+            held=[s for s in samples if s['fold']==j]
+            features={k:np.stack([a[k] for a in held]) for k in ('x','origin')}
+            pred,wheel=tm.predict(tm.FUSION,restored,features)
+            if (not np.allclose(pred,[a['fusion'] for a in held]) or
+                    (wheel is not None and not np.allclose(wheel,[a['wheel_predictions']['fusion'] for a in held]))):
+                raise ValueError('영상용 주행 분리 모델 검증 실패')
+            info['replay'][str(j)]=dict(sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                                        turns=sorted({a['key'] for a in held}))
         export(work,info,samples,nets)
         if review:
             coach.queue(work)

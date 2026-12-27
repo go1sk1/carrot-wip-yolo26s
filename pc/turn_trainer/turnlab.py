@@ -37,11 +37,11 @@ def latest(output):
             continue
         try:
             data=json.loads(f.read_text(encoding='utf-8'))
-            if data.get('version') in ('1.2.0','1.3.0','1.3.1','1.4.0','1.5.0',VERSION) and not (f.parent/'cnn_gru.npz').is_file():
+            if data.get('version') in ('1.2.0','1.3.0','1.3.1','1.4.0','1.5.0','1.6.0',VERSION) and not (f.parent/'cnn_gru.npz').is_file():
                 continue
-            if data.get('version')==VERSION and not all((f.parent/k).is_file() for k in ('fusion.npz','vehicle_mlp.npz')):
+            if data.get('version') in ('1.6.0',VERSION) and not all((f.parent/k).is_file() for k in ('fusion.npz','vehicle_mlp.npz')):
                 continue
-            if data.get('version') in ('1.0.0','1.1.0','1.2.0','1.3.0','1.3.1','1.4.0','1.5.0',VERSION):
+            if data.get('version') in ('1.0.0','1.1.0','1.2.0','1.3.0','1.3.1','1.4.0','1.5.0','1.6.0',VERSION):
                 return f.parent,data
         except (ValueError,OSError):
             pass
@@ -167,6 +167,11 @@ class Window:
         self.source.pack(side='left')
         self.source.bind('<<ComboboxSelected>>',lambda event:self.refresh_result(force=True))
         self.source.current(1)
+        self.criterion=ttk.Combobox(row,state='readonly',width=18,
+                                    values=('옆 방향 오차','핸들각 오차','동일 거리 오차','진행 방향 오차','같은 시각 위치 오차'))
+        self.criterion.pack(side='left',padx=10)
+        self.criterion.current(0)
+        self.criterion.bind('<<ComboboxSelected>>',lambda event:self.display())
         self.when=label(row,size=9,fg=MUTED)
         self.when.pack(side='right')
         self.metric=[]
@@ -186,6 +191,8 @@ class Window:
         row.pack(fill='x')
         self.view=button(row,'결과 보기',self.report,True)
         self.view.pack(side='left')
+        self.movie=button(row,'비교 영상 만들기',self.video)
+        self.movie.pack(side='left',padx=(8,0))
         self.choose=button(row,'학습 제외 설정',self.exclusions)
         self.choose.pack(side='left',padx=8)
         self.files=button(row,'결과 폴더',self.history)
@@ -421,7 +428,11 @@ class Window:
 
     def display(self):
         for b in (self.view,self.choose,self.files):
-            b['state']='normal' if self.info else 'disabled'
+            b['state']='normal' if self.info and not self.busy else 'disabled'
+        present=bool(self.info and self.info.get('comparison',{}).get('geometry'))
+        self.criterion['state']='readonly' if present and not self.busy else 'disabled'
+        self.movie['state']=('normal' if present and not self.busy and self.info.get('replay')
+                             and self.info['comparison']['samples'] else 'disabled')
         if not self.info:
             self.when['text']=''
             for item in self.metric:
@@ -431,16 +442,39 @@ class Window:
         s=self.info
         label=s.get('compute',{}).get('label')
         self.when['text']=(label+'    ·    ' if label else '')+s['when']
-        comp=s.get('full',s['comparison'])
-        error=lambda x:f"{x[-1]:.2f} m" if x else '—'
-        for b,key in zip(self.metric,('motion','ai','cnn_gru','fusion')):
-            b['text']=error(comp.get(key))
-        note='이전 버전 · 다시 학습하면 네 모델을 비교합니다.'
-        if 'full' in s:
-            note=f"{s['routes']}개 주행 분리 검증" if s['folds'] else '예비 결과 · 다음 주행에서 검증합니다.'
         pair=s['comparison']
-        details=f"콤마 동시 기록 {pair['samples']:,}개  ·  콤마 {error(pair.get('comma'))}  ·  결합 {error(pair.get('fusion'))}"
-        if pair.get('wheel_common',{}).get('fusion'):
+        comp=pair if present and pair['samples'] else s.get('full',pair)
+        if not present:
+            self.criterion.current(4)
+        elif getattr(self,'old_report',False):
+            self.criterion.current(0)
+        self.old_report=not present
+        index=self.criterion.current()
+        def error(key):
+            if index==1:
+                wheel=comp.get('wheel_common' if comp.get('wheel_samples') else 'wheel',{})
+                seq=wheel.get(key)
+                return f"{seq[-1]:.1f}°" if seq and seq[-1] is not None else '—'
+            if index==4:
+                seq=comp.get(key)
+            else:
+                metric=('lateral_m','','equal_distance_m','longitudinal_m')[index]
+                seq=comp['geometry']['paths'].get(key,{}).get(metric)
+            return f"{seq[-1]:.2f} m" if seq and seq[-1] is not None else '—'
+        for b,key in zip(self.metric,('motion','ai','cnn_gru','fusion')):
+            b['text']=error(key)
+        note='이전 버전 · 다시 학습하면 새 지표를 비교합니다.'
+        if present:
+            note=f"{s['routes']}개 주행 분리 검증" if s['folds'] else '예비 결과 · 다음 주행에서 검증합니다.'
+        count=pair['samples']
+        if index==1:
+            count=pair.get('wheel_samples',0)
+        elif index!=4:
+            count=pair['geometry']['distance_n' if index==2 else 'lateral_n'][-1]
+        caption='콤마 환산' if index==1 else '콤마'
+        details=(f"동시 기록 {count:,}개  ·  {caption} {error('comma')}  ·  결합 {error('fusion')}"
+                 if count else '콤마와 비교할 기록이 없어 PC 모델만 표시합니다.')
+        if index!=1 and pair.get('wheel_common',{}).get('fusion'):
             details+=f"  ·  결합 핸들각 오차 {pair['wheel_common']['fusion'][-1]:.1f}°"
         self.summary['text']=(f"좌회전 {s['left']}건 · 우회전 {s['turns']-s['left']}건 · {s['samples']:,}시점 · 보조 포함 {s['assist']}건 · {note}\n"
                               +(details if s.get('folds') and 'fusion' in comp else '결과 보기에서 회전별 기록을 확인하세요.'))
@@ -516,20 +550,44 @@ class Window:
         button(pop,'설정 저장',apply,True).pack(side='right',padx=16,pady=12)
         button(pop,'모두 해제',lambda:lb.selection_clear(0,'end')).pack(side='left',padx=16,pady=12)
 
+    def video(self):
+        if self.busy or not self.folder:
+            return
+        folder=self.folder
+        if self.source.current()==0:
+            roots=[folder.parent.parent/'realdata']
+        else:
+            roots=[Path(self.custom)] if self.custom else archive.DEFAULTS
+        def worker():
+            try:
+                import turn_video
+                path=turn_video.export(folder,roots,lambda p,t:self.msg.put(('step',p,t)),self.cancel)
+                self.msg.put(('video',path))
+            except archive.Stop as exc:
+                self.msg.put(('stop',str(exc)))
+            except Exception as exc:
+                self.msg.put(('error',str(exc),traceback.format_exc()))
+        self.begin('비교 영상 만드는 중')
+        threading.Thread(target=worker,daemon=False).start()
+
+    def begin(self,title):
+        self.busy=True
+        self.cancel.clear()
+        self.started=time.monotonic()
+        self.state.configure(text=title,fg=INK)
+        for widget in (self.start,self.reset,self.pick,self.cut_button,self.source,*self.options):
+            widget.configure(state='disabled')
+        self.display()
+        self.stop['state']='normal'
+        self.progress['value']=0
+
     def train(self):
         if self.busy:
             return
         self.save()
         roots=[Path(self.custom)] if self.custom else archive.DEFAULTS
         manual,slow,excluded=self.manual.get(),self.slow.get(),self.excluded.copy()
-        self.busy=True
-        self.cancel.clear()
-        self.started=time.monotonic()
-        self.state.configure(text='시작하는 중',fg=INK)
-        for widget in (self.start,self.reset,self.pick,self.choose,self.cut_button,*self.options):
-            widget.configure(state='disabled')
-        self.stop['state']='normal'
-        self.progress['value']=0
+        self.begin('시작하는 중')
         def worker():
             try:
                 res=run(roots,self.output,manual,slow,excluded,
@@ -559,15 +617,20 @@ class Window:
                 return
             for b in (self.start,self.reset,self.pick,self.cut_button,*self.options):
                 b['state']='normal'
+            self.source['state']='readonly'
             self.stop['state']='disabled'
-            if event=='done':
+            if event=='video':
+                self.state.configure(text='비교 영상 저장 완료',fg=ACCENT)
+                self.elapsed['text']=str(args[0].name)+'   ·   결과 폴더에서 다시 열 수 있습니다.'
+                open_path(args[0])
+            elif event=='done':
                 self.folder,self.info=args
                 self.source.current(1)
                 self.state['fg']=ACCENT
                 self.elapsed['text']=f"완료까지 {time.monotonic()-self.started:.1f}초   ·   이전 학습자료 {self.info['reused']}건 재사용   ·   결과 보기에서 비교 가능"
             else:
                 self.progress['value']=0
-                self.state.configure(text='중지됨' if event=='stop' else '학습을 마치지 못했습니다',fg='#99442e')
+                self.state.configure(text='중지됨' if event=='stop' else '작업을 마치지 못했습니다',fg='#99442e')
                 self.elapsed['text']='이전 학습 결과가 유지됩니다.'
                 if event=='error':
                     messagebox.showwarning("자료 확인",args[0])
@@ -602,6 +665,7 @@ def review_roots(home):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--train',action='store_true')
+    p.add_argument('--video',type=Path,help='학습 결과 폴더에서 콤마와 결합 모델의 비교 MP4 만들기')
     p.add_argument('--cutin',action='store_true')
     p.add_argument('--cutin-ui',action='store_true')
     p.add_argument('--offline',action='store_true')
@@ -614,8 +678,10 @@ def main():
     p.add_argument('--slow',action='store_true')
     p.add_argument('--log',type=Path)
     args=p.parse_args()
-    if args.offline and (not (args.train or args.cutin) or args.watch or args.sync_now or args.review_pending):
-        p.error('--offline은 --train 또는 --cutin 단독 실행에서 사용하세요.')
+    if args.video and (args.watch or args.sync_now or args.review_pending or args.train or args.cutin or args.cutin_ui):
+        p.error('--video는 다른 작업과 함께 사용할 수 없습니다.')
+    if args.offline and (not (args.train or args.cutin or args.video) or args.watch or args.sync_now or args.review_pending):
+        p.error('--offline은 --train, --cutin 또는 --video 단독 실행에서 사용하세요.')
     if args.review_pending:
         for _,root in review_roots(args.home):
             folder,_=coach.latest(root)
@@ -625,7 +691,7 @@ def main():
     if args.watch or args.sync_now:
         args.home.mkdir(parents=True,exist_ok=True)
         return auto.watch(args.home,once=args.sync_now)
-    if args.train or args.cutin:
+    if args.train or args.cutin or args.video:
         def status(progress,text):
             line=f"{datetime.now().isoformat(timespec='seconds')}   {progress}%  {text}"
             if args.log:
@@ -634,7 +700,11 @@ def main():
             if sys.stdout:
                 print(line,flush=True)
         try:
-            if args.cutin:
+            if args.video:
+                import turn_video
+                roots=args.input or [args.video.resolve().parent.parent/'realdata',*archive.DEFAULTS]
+                folder=turn_video.export(args.video,roots,status)
+            elif args.cutin:
                 import cutin
                 folder,_=cutin.run(args.home,args.input,log=status,offline=args.offline)
             else:

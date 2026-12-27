@@ -119,6 +119,10 @@ def score(y,p):
         target=y[:,j].astype(bool)
         hit=p[:,j]>=.5
         row=detector.scores([sum(target&hit),sum(~target&hit),sum(target&~hit)])
+        if not target.any():
+            # False alarms can be measured on a negative-only drive. A
+            # positive-class F1 or winner would be misleading here.
+            row.update(f1=None,precision=None,recall=None)
         row.update(seconds=h,tn=int(sum(~target&~hit)),brier=round(float(np.mean((target-p[:,j])**2)),6))
         out.append(row)
     return out
@@ -202,7 +206,8 @@ statistics. Respond in the required JSON. Korean text fields, each under 230 cha
 not give code, commands, URLs or driving/deployment advice. Select one configuration per
 model as a hypothesis. Reduce Brier score and both false positives and missed entries across
 0.5, 1, 2 s horizons. Approximate camera labels include unconfirmed examples. Never treat
-these as truth, or missing validation as a success. Only development validation metrics are
+these as truth, or missing validation as a success. If no positive validation target
+exists, explicitly state that recall remains unknown. Only development validation metrics are
 provided. With sparse data choose conservative settings. MLP baseline width 32, 45 epochs,
 image gain .4; mlp_steps sets epochs and mlp_vision_thousandths sets gain as value / 20.
 CNN+GRU baseline epochs 24, rate .005, gain 1.0, set gru_rate_thousandths /1000 and

@@ -5,6 +5,7 @@ from html import escape
 import numpy as np
 import coach
 import cutin_models as models
+import cutin_tracks as tracks
 from cutin_tracks import LABELS, HORIZONS
 
 GROUP=('학습','개발 검증','별도 평가')
@@ -73,6 +74,8 @@ def comparison(work,sets):
     body='<section><h2>진입 시점별 비교</h2><p>예측값이 50% 이상이면 진입으로 셉니다. 한 장면에 시점이 여러 개 있을 수 있습니다. 브라이어 점수는 예측 확률과 실제 표시의 제곱 오차 평균으로, 낮을수록 좋습니다.</p>'
     if not rows:
         body+='<aside>평가할 다른 주행이 부족합니다. 점수를 매기지 않았습니다.</aside>'
+    elif any(r[2]=='별도 평가' and r[3]=='전체' and r[4]==2 and r[5]+r[8]==0 for r in rows):
+        body+='<aside>별도 평가에 진입 장면이 없습니다. 비진입 시점의 오탐만 확인할 수 있습니다. 진입 재현율과 F1은 판정 보류입니다.</aside>'
     for part in ('별도 평가','개발 검증'):
         for side in labels.values():
             shown=[r[:2]+[r[4],r[5],r[7],r[8],fmt(r[9]),fmt(r[10]),fmt(r[11]),r[12]]
@@ -95,13 +98,20 @@ def write(work,info,records,data):
     body=grid([('사용 구간',info['segments']),('광각 프레임',c['frames']),('진입 표시',c['enter']),
                ('비진입 표시',c['pass']),('확인 필요',c['review'])])
     body+=f"""<aside><b>자동 분류는 검토 전 추정입니다.</b> {len(records):,}개 장면 중 직접 검토한 표시는 {c['verified']:,}개입니다.
-광각 영상에서 차량과 내 차선의 겹침이 이어지는지 추정했습니다. 오르막, 가림, 차선 오차, 자차 차선 변경으로 판정이 달라질 수 있습니다.
+차량 상자와 경계가 겹친 뒤 2초 안에 같은 차량의 중심이 두 번 연속 차로 안으로 들어와야 진입 후보로 남깁니다. 전후로 레이더 관측이 충분하면 같은 대상이 안쪽으로 이동했는지도 확인합니다. 오르막, 가림, 차선 오차, 자차 차선 변경으로 판정이 달라질 수 있습니다.
 학습기에서 ‘장면 검토’를 열어 진입 순간을 바로잡거나 제외할 수 있습니다.</aside>"""
+    held=[r for r in records if not r['manual'] and r.get('evidence') in tracks.HOLD_REASONS]
+    body+='<section><h2>진입 후보 재확인</h2>'
+    body+=f"<p>판정 보류 {len(held)}건 · 레이더 이동까지 일치한 자동 후보 {c.get('paired',0)}건. 보류한 장면은 양쪽 학습과 평가에서 모두 뺐습니다. 직접 검토한 표시는 우선합니다.</p>"
+    if held:
+        body+=table(['번호','방향','보류 근거'],[[r['event']+1,'왼쪽' if r['side']<0 else '오른쪽',escape(r['reason'])] for r in held])
+    body+='<p>추가 관측은 정답 표시를 확인할 때만 사용합니다. 예측에는 경계를 넘기 전까지의 네 장만 씁니다.</p></section>'
     body+='<section><h2>학습에 사용한 기록</h2>'
     body+=f"<p>주행 {info['drives']}회 · 차선과 보정값이 있는 화면 {c['lanes']:,}장 · 검출 상자 {c['boxes']:,}개 · 예측 시점 {info['samples']:,}개 · 레이더 대응 {c['radar']:,}개</p>"
     if info['splits']:
-        body+=table(['구분','주행','장면','예측 시점','2초 내 진입 시점'],
-                    [[GROUP[i],s['drives'],s['events'],s['samples'],s['positive']] for i,s in enumerate(info['splits'])])
+        body+=table(['구분','주행','장면','예측 시점','진입 주행','진입 장면','2초 내 진입 시점'],
+                    [[GROUP[i],s['drives'],s['events'],s['samples'],s.get('positive_drives','—'),
+                      s.get('positive_events','—'),s['positive']] for i,s in enumerate(info['splits'])])
     if not info['models']:
         body+='<p class="warn">학습 가능한 진입 및 비진입 시점이 모두 필요합니다. 자료를 더 모으거나 장면을 확인하세요.</p>'
     elif not models.choice(info['models']) or not models.sufficient(info['models'][models.MLP]['holdout']):
@@ -132,8 +142,9 @@ def write(work,info,records,data):
                   for j,ev in enumerate(data['event']) for k,h in enumerate(HORIZONS)))
         body+='<section><h2>예측 상세</h2><a href="진입확률.csv">장면별 진입 확률 열기</a> &nbsp; · &nbsp; 학습기에서 AI 분석이 끝나면 개선 결과를 따로 열 수 있습니다.</section>'
     rows=[[r['event']+1,'왼쪽' if r['side']<0 else '오른쪽',LABELS[r['weak']],LABELS[r['label']],
-           '직접' if r['manual'] else '자동',GROUP[r['split']],r['samples']] for r in records]
-    head=['번호','방향','자동 분류','사용 표시','표시 출처','자료','예측 시점']
+           '직접' if r['manual'] else '자동',GROUP[r['split']],r['samples'],r.get('reason',''),
+           r['confirmation']+1 if r.get('confirmation') is not None else ''] for r in records]
+    head=['번호','방향','자동 분류','사용 표시','표시 출처','자료','예측 시점','자동 판정 근거','자동 확인 장면 내 번호']
     csv_file(work/'장면목록.csv',head,rows)
     body+=f'<section><details><summary>장면 목록 · {len(records)}건</summary>'+table(head,rows)+'</details>'
     if info['notes']:

@@ -182,23 +182,80 @@ def features(seq,side):
     return np.asarray(out,np.float32)
 
 
-def classify(block,side):
-    """Weak label only. A sustained overlap plus inward movement is a review candidate."""
+# The edge crossing timestamps the *candidate*. Later observations certify
+# this label only, never the four-frame predictor or live vehicle control.
+HOLD_REASONS={
+    'center':'검출 상자 가장자리만 겹침 · 차체 중심의 차로 진입 미확인',
+    'short':'중심 이동 뒤 연속 관측 부족',
+    'retreat':'진입 후 옆 차로 쪽으로 복귀',
+    'geometry':'차로 폭 또는 추적 간격 급변',
+    'radar':'동일 레이더 대상의 안쪽 이동과 불일치',
+    'identity':'전후 레이더 대상 변경',
+}
+REASONS={**HOLD_REASONS,
+         'vision':'연속된 차체 중심 진입 · 영상 기준',
+         'paired':'차체 중심 진입과 동일 레이더의 안쪽 이동 일치',
+         'clear':'경계 밖에서 비진입 유지',
+         'ambiguous':'진입 또는 비진입 근거 부족'}
+
+
+def _confirm(block,side,at,center,g):
+    # Normalised lane centre is zero. 0.5 is the boundary on the observed
+    # side. Preserve the early edge time if the subsequent crossing persists.
+    end=at
+    while end+1<len(block) and block[end+1].t-block[at].t<=2.:
+        end+=1
+    before=np.median(center[max(0,at-9):at-2])
+    prior=[p.radar for p in block[max(0,at-5):at] if p.radar is not None]
+    peak=0
+    for j in range(at,end+1):
+        prev,p=block[j-1],block[j]
+        if (not .18<=p.t-prev.t<=.36 or not .74<=p.lane/prev.lane<=1.35):
+            return 'geometry',None
+        inside=(-.28<center[j]<=.5 and g[j]<=-.10 and before-center[j]>=.25)
+        peak=peak+1 if inside else 0
+        if peak<2:
+            continue
+        # Reject a momentary excursion if the following half-second is
+        # available and would put this track back in the adjacent lane.
+        if np.any(center[j+1:min(j+3,end+1)]>.62):
+            return 'retreat',None
+        follow=[a.radar for a in block[at:j+1] if a.radar is not None]
+        if len(prior)>=2 and len(follow)>=2:
+            if len({a[0] for a in prior[-2:]+follow[-2:]})>1:
+                return 'identity',None
+            # Radar y is left-positive. Use two hits on either side; a
+            # single or missing hit must never create a positive label.
+            inward=-side*(np.mean([a[2] for a in prior[-2:]])-np.mean([a[2] for a in follow[-2:]]))
+            if not np.isfinite(inward) or inward<.35:
+                return 'radar',None
+            return 'paired',j
+        return 'vision',j
+    return ('short' if np.any(center[at:end+1]<=.5) else 'center'),None
+
+
+def assess(block,side):
+    """Return weak class, edge index, evidence code and confirmation index."""
     g=np.asarray([p.gap(side) for p in block])
     center=np.asarray([side*p.center for p in block])
-    # Median-filter the *labels*, never the model inputs.
     for i in range(4,len(block)-1):
+        prior=slice(max(0,i-9),i-2)
         if (max(g[i],g[i+1])<=-.10 and min(center[i],center[i+1])>-.28 and
-            np.median(g[max(0,i-9):i-2])>.015 and
-            np.median(center[max(0,i-9):i-2])-max(center[i],center[i+1])>.13):
-            return 'enter',i
+            np.median(g[prior])>.015 and
+            np.median(center[prior])-max(center[i],center[i+1])>.13):
+            code,confirmed=_confirm(block,side,i,center,g)
+            return ('enter' if confirmed is not None else 'review'),i,code,confirmed
     pos=int(np.argmin(g[4:]))+4
     if block[-1].t-block[3].t>=2 and np.min(g)>-.025 and np.max(center)-np.min(center)<.55:
-        return 'pass',pos
-    return 'review',pos
+        return 'pass',pos,'clear',None
+    return 'review',pos,'ambiguous',None
 
 
-def scenes(meta):
+def classify(block,side):
+    return assess(block,side)[:2]
+
+
+def scenes(meta,*,evidence=False):
     rows=meta['rows']
     lines={r['i']:project(r) for r in rows}
     for group in tracks(rows):
@@ -211,12 +268,13 @@ def scenes(meta):
             if (not .48<side*block[0].center<1.75 or block[0].gap(side)<-.06 or
                 min(p.gap(side) for p in block)>.55 or max(p.speed for p in block)<1.0):
                 continue
-            kind,mark=classify(block,side)
+            kind,mark,code,confirmed=assess(block,side)
             if kind=='review' and min(p.gap(side) for p in block)>.09 and len(block)<12:
                 continue
             first=block[0]
             key=sha256(repr((meta['source'],first.frame,first.box)).encode()).hexdigest()[:32]
-            yield key,block,side,kind,mark
+            row=key,block,side,kind,mark
+            yield (*row,code,confirmed) if evidence else row
 
 
 def windows(block,side,label,mark):

@@ -28,11 +28,15 @@ numeric aggregate statistics. Do not open files, call tools, use the network or 
 Respond in the required JSON. Write concise Korean for analysis, mlp_reason, gru_reason,
 each at most 240 characters. No commands, URLs or deployment advice. Distinguish measured
 facts and hypotheses. Pick ONE set of permitted hyperparameters for EACH model to improve
-3-second mean displacement error without degrading 1/2-second error or either direction.
+three equally important criteria at 3 s without degrading 1/2-second error or either direction.
 Do not claim improvement until tested. Inputs are grouped by drive, equal weights per turn.
-errors_m compares positions in metres. When present, wheel_mae_deg compares predictions
-against the driver's measured steering wheel angle in degrees. Both are at 1/2/3 seconds.
-Do not trade worse steering MAE for a lower position error. 'left' and 'right' denote turn direction.
+lateral_m is absolute cross-track error normal to the last observed half-second.
+equal_distance_m averages displacement at ten equal travelled distances along the shared
+path length span_m. wheel_mae_deg compares predictions with measured steering in degrees
+when manual. Minimise these three. Keep errors_m (time-aligned endpoint displacement)
+as a non-regression check. longitudinal_m measures along-track error. All at 1/2/3 s.
+Do not trade worse steering for displacement. 'left' and 'right' denote turn direction.
+through30 and over30 refer to mean turn speed in km/h.
 The MLP settings also fit the vehicle-only MLP (vision forced to zero) and both experts
 of 결합, a learned blend favoring wide MLP before entry and vehicle MLP during rotation.
 Weights of that blend are trained locally. Suggest only MLP and GRU settings. All validation

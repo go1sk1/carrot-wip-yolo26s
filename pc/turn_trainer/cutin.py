@@ -23,7 +23,7 @@ TITLE='측면 끼어들기'
 REPORT='끼어들기결과.html'
 REVIEWS='장면검토.json'
 STATUS='진행상태.json'
-ENGINE=1
+ENGINE=2
 
 
 def output(home):
@@ -117,7 +117,7 @@ def examples(paths,edits,check,log):
         clips.append((path,dict(route=route,rows=[dict(i=r['i'],boxes=r['boxes']) for r in frames])))
         with ZipFile(path) as z:
             cache={}
-            for key,block,side,kind,mark in tracks.scenes(meta):
+            for key,block,side,kind,mark,code,confirmed in tracks.scenes(meta,evidence=True):
                 check()
                 if key in used:
                     continue
@@ -127,8 +127,10 @@ def examples(paths,edits,check,log):
                 event=len(records)
                 rec=dict(key=key,event=event,clip=path.stem,route=route,number=meta['number'],side=side,
                          weak=kind,original=mark,label=label,mark=index,manual=manual,samples=len(windows),
+                         evidence=code,reason=tracks.REASONS[code],confirmation=confirmed,
                          frames=[dict(i=p.frame,t=p.t,box=p.box,gap=round(p.gap(side),4),
-                                      speed=round(p.speed*3.6,1),radar=bool(p.radar)) for p in block])
+                                      center=round(side*p.center,4),speed=round(p.speed*3.6,1),
+                                      radar=bool(p.radar)) for p in block])
                 records.append(rec)
                 for i,y in windows:
                     seq=block[i-3:i+1]
@@ -271,10 +273,18 @@ def run(home,roots=None,check=lambda:None,log=lambda n,s:None,automatic=False,of
                     sig=auto.file_hash(work/'windows.npz')
                     fitted=models.experiment(data,models.BASE,work,check,lambda msg:update(85,msg))
                     for m in models.masks(data):
+                        positive=m & (data['y'][:,-1]>0)
                         splits.append(dict(drives=len(set(data['route'][m])),samples=int(m.sum()),
-                                           events=len(set(data['event'][m])),positive=int(data['y'][m,-1].sum())))
+                                           events=len(set(data['event'][m])),positive=int(positive.sum()),
+                                           positive_events=len(set(data['event'][positive])),
+                                           positive_drives=len(set(data['route'][positive]))))
                 counts.update({k:sum(r['label']==k for r in records) for k in tracks.LABELS})
                 counts['verified']=sum(r['manual'] for r in records)
+                counts['withheld']=sum(not r['manual'] and r['evidence'] in tracks.HOLD_REASONS for r in records)
+                counts['paired']=sum(not r['manual'] and r['evidence']=='paired' for r in records)
+                counts['unconfirmed_training']=sum(not r['manual'] and r['label']=='review' and r['samples']>0 for r in records)
+                if counts['unconfirmed_training']:
+                    raise ValueError('확인 필요 장면이 입력에 섞였습니다.')
                 info=dict(version=pipeline.VERSION,engine=ENGINE,task='cutin',token=token,when=auto.now(),
                           automatic=automatic,segments=len(paths),skipped=len(skipped),reused=reused,
                           drives=len({m['route'] for _,m in clips}),detector=det,models=fitted,settings=models.BASE,

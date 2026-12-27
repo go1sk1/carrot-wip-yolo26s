@@ -239,7 +239,7 @@ def detail(seg, check, observe=None, *, steering=None):
     return result
 
 
-def decode(seg, frames, selected, check, size=(320,200), *, hardware=False):
+def decode(seg, frames, selected, check, size=(320,200), *, hardware=False, preview=None):
     if not selected:
         return
     # Raw HEVC and index must match in packet size (except VPS/SPS/PPS).
@@ -283,7 +283,12 @@ def decode(seg, frames, selected, check, size=(320,200), *, hardware=False):
                 if hardware and not stream.codec_context.is_hwaccel:
                     raise ValueError('GPU 디코더 비활성')
                 if index in selected:
-                    yield index, frame.reformat(width=size[0], height=size[1], format="rgb24").to_ndarray()
+                    rgb=frame.reformat(width=size[0], height=size[1], format="rgb24").to_ndarray()
+                    if preview is not None:
+                        large=frame.reformat(width=preview[0],height=preview[1],format="rgb24").to_ndarray()
+                        yield index,rgb,large
+                    else:
+                        yield index,rgb
                 index += 1
                 if index > end:
                     return

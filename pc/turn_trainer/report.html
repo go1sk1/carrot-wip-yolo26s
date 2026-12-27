@@ -31,7 +31,25 @@ footer{font-size:12px;overflow-wrap:anywhere;color:#5a727c;margin-bottom:40px}.g
 .legend input{flex:none;min-width:0;width:16px;height:16px;margin:0}
 .legend label b{font-weight:600}
 #takeaway{font-size:17px;font-weight:bold;color:#143f46;margin:15px 0}
+p,h2{word-break:keep-all;overflow-wrap:anywhere}
+#matched{line-height:1.65}
 #scope{min-width:118px}
+#metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+#metrics .metric{background:#f2f7f8;border:1px solid #e4ecee}
+#metrics .pair{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px}
+#metrics b{font-size:22px;font-variant-numeric:tabular-nums}
+#metrics b:first-child{color:#00776b}#metrics b:last-child{color:#ad530b}
+#metrics small{font-size:13px;font-weight:500}
+#detailTable{margin:12px 0 0;padding:12px}
+#chooseTurns{padding:14px;background:#f4f8fa;border-radius:10px;margin:14px 0}
+#turnOptions{display:grid;grid-template-columns:repeat(auto-fill,minmax(152px,1fr));gap:10px;max-height:336px;overflow:auto}
+#turnOptions label{padding:8px;background:white;border-radius:8px;cursor:pointer;font-weight:600}
+#turnOptions label:has(:checked){box-shadow:inset 0 0 0 2px #088577}
+#turnOptions input{min-width:0;width:16px;height:16px;vertical-align:middle}
+#turnOptions img{height:74px;object-fit:cover;object-position:center;margin-bottom:5px}
+#geometry .best{box-shadow:inset 0 -3px #57b9a5;color:#124741;font-weight:bold}
+#sampleNote{color:#875017}
+@media(max-width:680px){#metrics{grid-template-columns:1fr}#metrics .metric{padding:8px 12px}}
 #hash{white-space:pre-line}
 #pattern{color:#086c62;font-weight:bold;background:#ebfaf7;padding:12px;border-radius:8px}
 .metric.warm{background:#fff1e1;color:#904918}
@@ -49,12 +67,20 @@ th[rowspan]{text-align:left}thead tr:nth-child(2) th:first-child{text-align:righ
 <h1>수동 조향과 모델 예측 비교</h1>
 <p id="sub"></p>
 <section>
-<div class="row"><h2>주행을 분리해 검증한 오차</h2><select id="scope" aria-label="비교할 자료"><option>콤마 동시 기록</option><option>전체</option><option>좌회전</option><option>우회전</option><option>진입 전</option><option>회전 중</option></select></div>
+<div class="row"><h2>주행을 분리해 검증한 오차</h2><div class="row">
+<select id="scope" aria-label="비교할 자료"><option>콤마 동시 기록</option><option>전체</option><option>좌회전</option><option>우회전</option><option>진입 전</option><option>회전 중</option><option value="평균 30 이하">평균 30 km/h 이하</option><option value="평균 30 초과~50">평균 30 초과 ~ 50 km/h</option></select>
+<select id="horizon" aria-label="예측 시간"><option value="1">1초 예측</option><option value="3">2초 예측</option><option value="5" selected>3초 예측</option></select></div></div>
 <p id="reference"></p>
+<div id="chooseTurns" hidden><div class="row"><b id="chosen"></b><div><button id="pickAll">모두 선택</button> <button id="clearAll">선택 해제</button></div></div>
+<p class="small">곡선로도 회전으로 잡힐 수 있습니다. 모든 시점에 콤마가 기록된 회전 중 원하는 장면을 고르세요. 여기서는 점수만 다시 계산합니다.</p>
+<div id="turnOptions"></div></div>
 <div class="metrics" id="metrics"></div><p id="takeaway"></p>
+<div class="scroll" id="geometryTable"><table><thead><tr><th>예측 모델</th><th>옆 방향 · m</th><th>핸들각 · °</th><th>동일 거리 · m</th><th>진행 방향 · m</th><th>같은 시각 위치 · m</th></tr></thead><tbody id="geometry"></tbody></table></div>
+<p class="small grid-note" id="matched"></p><p class="small" id="sampleNote"></p>
+<details id="detailTable"><summary>1 · 2 · 3초 위치와 핸들각 오차 전체 보기</summary>
 <div class="scroll"><table><thead><tr><th rowspan="2">예측 방법</th><th colspan="3">위치 오차 · m</th><th colspan="3">핸들각 평균 절대 오차 · °</th></tr>
 <tr><th>1초</th><th>2초</th><th>3초</th><th>1초</th><th>2초</th><th>3초</th></tr></thead><tbody id="score"></tbody></table></div>
-<p class="small grid-note" id="matched"></p><p id="notice"></p>
+</details><p id="notice"></p>
 </section>
 <section id="replay">
 <div class="row"><h2>회전별 영상과 실측 기록</h2><select id="turn" aria-label="회전 선택"></select></div>
@@ -83,6 +109,8 @@ th[rowspan]{text-align:left}thead tr:nth-child(2) th:first-child{text-align:righ
 <section>
 <h2>무엇을 정답으로 썼나요?</h2>
 <p>위치의 기준은 촬영 뒤 실제 차속과 차체 회전율로 복원한 주행 경로입니다. 같은 시간이 지난 뒤의 두 위치 사이 거리를 구하므로 속도 차이도 반영됩니다. 차선 중앙과의 거리나 GPS 측량값을 뜻하지 않습니다.</p>
+<p><b>옆 방향 오차</b>는 선택한 시간까지의 마지막 0.5초 동안 실측 차량이 진행한 방향에 수직인 위치 차이입니다. <b>진행 방향 오차</b>는 그 방향을 따라 앞서거나 뒤처진 차이입니다. 두 값은 모두 절댓값으로 계산하며 멈춰 방향을 알 수 없는 시점은 뺍니다.</p>
+<p><b>동일 거리 오차</b>는 속도 차이를 줄이고 경로 모양을 비교합니다. 실측과 각 모델이 공통으로 이동한 거리까지만 0.5초 간격의 경로를 이어서, 10%부터 100%까지 열 지점에서 두 위치 사이의 거리를 평균합니다. 공통 거리가 없는 시점과 범위 밖의 예측은 사용하지 않습니다.</p>
 <p>핸들각의 기준은 <b>carState.steeringAngleDeg</b>의 미래 실측값입니다. PC 모델은 수동 주행에서 이 각도를 별도로 학습합니다. 콤마는 <b>modelV2.position</b>을 경로 비교에만 쓰고, 예측 회전율과 속도를 녹화 당시 조향비와 차량 특성으로 환산해 핸들각을 비교합니다. 콤마 환산각은 실제 핸들 명령이 아니며 환산 과정의 오차도 포함됩니다.</p>
 <p id="sync" class="small"></p>
 <a href="검증.csv">시점별 측정과 예측 CSV</a>　<a href="성능비교.csv">모델별 오차 CSV</a>
@@ -98,7 +126,7 @@ th[rowspan]{text-align:left}thead tr:nth-child(2) th:first-child{text-align:righ
 <div class="query">
 <select id="side" aria-label="회전 방향"><option>우회전</option><option>좌회전</option></select>
 <label>방향 변화 <input id="degrees" type="number" min="54" max="127" value="90"> °</label>
-<label>평균 속도 <input id="velocity" type="number" min="4" max="40" value="25"> km/h</label>
+<label>평균 속도 <input id="velocity" type="number" min="4" max="50" value="25"> km/h</label>
 <label>반경 <input id="radius" type="number" min="1" max="200" placeholder="선택"> m</label>
 </div>
 <p id="pattern"></p>
@@ -134,36 +162,96 @@ function tr(id,arr,css=''){let row=document.createElement('tr');row.className=cs
 const angle=z=>z==null?'—':z.toFixed(1)+'°';
 const models=[['결합','fusion','showFusion','#00776b',[]],['콤마','comma','showComma','#c26417',[16,9]],
  ['광각 MLP','ai','showMlp','#aa377b',[]],['CNN+GRU','cnn_gru','showSeq','#245bbb',[10,7]],['차량 MLP','motion','showMotion','#7456af',[6,9]]];
+const spatial=(g,k,which,i)=>g?.paths[k]?.[which]?.[i];
+const metres=x=>x==null?'—':fmt(x)+' m';
+const options=[],custom='직접 고른 회전';
+function pickTurns(){
+ if(!s.folds)return;
+ const views=new Map(),initial=new Set((location.hash.match(/^#turns=([0-9,]+)$/)?.[1]||'').split(',').map(Number));
+ for(const f of data.frames){
+  if(!views.has(f.key))views.set(f.key,[]);
+  views.get(f.key).push(f);
+ }
+ for(const r of s.records){
+  if(!s.by_turn[r.key]?.comma)continue;
+  const label=document.createElement('label'),check=document.createElement('input'),img=document.createElement('img');
+  check.type='checkbox';check.value=r.id;check.checked=initial.has(r.id);check.onchange=compare;
+  const frames=views.get(r.key);
+  img.src='data:image/jpeg;base64,'+frames[Math.floor(.4*frames.length)].img;img.alt='';img.loading='lazy';
+  label.append(img,check,' #'+r.id+' '+r.direction+' '+r.speed);$('turnOptions').append(label);
+  options.push([check,s.by_turn[r.key]]);
+ }
+ if(!options.length)return;
+ $('scope').add(new Option(custom,custom));
+ if(options.some(([input])=>input.checked))$('scope').value=custom;
+ for(const id of ['pickAll','clearAll'])$(id).onclick=()=>{for(const [input] of options)input.checked=id==='pickAll';compare()};
+}
+function selectedTurns(){
+ const rows=options.filter(([input])=>input.checked).map(([,row])=>row);
+ add('chosen',rows.length+'건 선택  /  '+options.length+'건');
+ const sum=fn=>rows.reduce((v,row)=>v+(fn(row)||0),0);
+ const seq=fn=>Array.from({length:6},(_,j)=>fn(j));
+ const mean=fn=>{
+  const out=seq(j=>{const m=rows.map(r=>fn(r)?.[j]).filter(Number.isFinite);return m.length?m.reduce((a,b)=>a+b,0)/m.length:null});
+  return out.some(Number.isFinite)?out:null;
+ };
+ const g={paths:{},span_m:mean(r=>r.geometry.span_m)};
+ for(const n of ['lateral_n','distance_n'])g[n]=seq(j=>sum(r=>r.geometry[n][j]));
+ const result={geometry:g,samples:sum(r=>r.samples),turns:rows.length,wheel_samples:sum(r=>r.wheel_samples),wheel_common:{},wheel:{}};
+ for(const [,key] of [...models,['현재','basic']]){
+  result[key]=mean(r=>r[key]);
+  const w=key==='basic'?'hold':key;
+  for(const type of ['wheel_common','wheel'])result[type][w]=mean(r=>r[type]?.[w]);
+  g.paths[key]={};
+  for(const channel of ['lateral_m','longitudinal_m','equal_distance_m'])g.paths[key][channel]=mean(r=>r.geometry.paths[key]?.[channel]);
+ }
+ return result;
+}
 function compare(){
- const scope=$('scope').value;
- const q=scope==='콤마 동시 기록'?c:s.by_side[scope]||s.by_phase[scope]||s.full;
- const common=q.wheel_samples>0, w=(common?q.wheel_common:q.wheel)||{};
- const angle3=k=>w[k]?angle(w[k][5]):'—';
- $('metrics').replaceChildren();$('score').replaceChildren();
- for(const [label,value,css] of [['결합 위치 오차 · 3초',dist(q.fusion,5),' primary'],['콤마 위치 오차 · 3초',dist(q.comma,5),' warm'],['결합 핸들각 오차 · 3초',angle3('fusion'),' primary'],['콤마 환산각 오차 · 3초',angle3('comma'),' warm']]){
-  const a=document.createElement('div');a.className='metric'+css;
-  const t=document.createElement('span'),b=document.createElement('b'); t.textContent=label;b.textContent=value;a.append(t,b);$('metrics').append(a);
- }
+ const scope=$('scope').value,i=+$('horizon').value,h=(i+1)/2+'초';
+ $('chooseTurns').hidden=scope!==custom;
+ const q=scope===custom?selectedTurns():scope==='콤마 동시 기록'?c:s.by_side[scope]||s.by_phase[scope]||s.by_speed[scope]||s.full;
+ const common=q.wheel_samples>0,w=(common?q.wheel_common:q.wheel)||{},g=q.geometry;
+ const values=k=>[spatial(g,k,'lateral_m',i),w[k]?.[i],spatial(g,k,'equal_distance_m',i),spatial(g,k,'longitudinal_m',i),q[k]?.[i]];
+ for(const id of ['metrics','score','geometry'])$(id).replaceChildren();
+ const titles=['옆 방향','핸들각','동일 거리'];
+ titles.forEach((label,j)=>{
+  const a=document.createElement('div'),t=document.createElement('span'),pair=document.createElement('div');
+  a.className='metric';pair.className='pair';t.textContent=h+' · '+label+' 오차';
+  for(const [name,k] of models.slice(0,2)){
+   const e=document.createElement('b'),l=document.createElement('small'),v=values(k)[j];
+   l.textContent=(k==='comma'&&j===1?'콤마 환산':name)+' ';
+   e.append(l,j===1?angle(v):metres(v));pair.append(e);
+  }
+  a.append(t,pair);$('metrics').append(a);
+ });
+ const mins=titles.map((_,j)=>Math.min(...models.map(([,k])=>values(k)[j]).filter(Number.isFinite)));
  for(const [label,key] of [...models,['현재 움직임 유지','basic']]){
-  const path=q[key], wheel=w[key==='basic'?'hold':key];
-  tr('score',[label,...[1,3,5].map(i=>path?fmt(path[i]):'—'),...[1,3,5].map(i=>wheel?wheel[i].toFixed(1):'—')],key==='fusion'?'hit':key==='comma'?'orange':'');
+  const path=q[key],wheel=w[key==='basic'?'hold':key],css=key==='fusion'?'hit':key==='comma'?'orange':'';
+  if(key!=='basic'){
+   const a=values(key);
+   tr('geometry',[label,...a.map((v,j)=>j===1&&v!=null?v.toFixed(1):fmt(v))],css);
+   mins.forEach((m,j)=>{if(a[j]===m)$('geometry').lastChild.cells[j+1].className='best'});
+  }
+  tr('score',[label,...[1,3,5].map(j=>fmt(path?.[j])),...[1,3,5].map(j=>wheel?.[j]?.toFixed(1)??'—')],css);
  }
- const best=(pairs)=>pairs.filter(([,a])=>a!=null).sort((a,b)=>a[1]-b[1])[0];
- const pm=best(models.map(([name,k])=>[name,q[k]?.[5]])), wm=best(models.map(([name,k])=>[name,w[k]?.[5]]));
- const leaders=[];
- if(pm)leaders.push('위치 '+pm[0]+' '+fmt(pm[1])+' m');
- if(wm)leaders.push('핸들각 '+(wm[0]==='콤마'?'콤마 환산':wm[0])+' '+angle(wm[1]));
- add('takeaway',leaders.length?'3초 오차가 가장 작은 모델　'+leaders.join('　·　'):'이 범위에서 비교할 기록이 없습니다.');
- add('matched','위치 '+q.turns+'건 / '+q.samples+'개 시점　·　핸들각 '+(common?q.wheel_samples:w.fusion?q.samples:0)+'개 시점. 회전별 평균을 같은 비중으로 비교합니다. 작을수록 실측에 가깝습니다.'+
+ const leaders=titles.flatMap((label,j)=>Number.isFinite(mins[j])?[label+' '+models.filter(([,k])=>values(k)[j]===mins[j]).map(([name])=>name).join(' · ')]:[]);
+ const sweep=models.filter(([,k])=>mins.every((m,j)=>Number.isFinite(m)&&values(k)[j]===m));
+ add('takeaway',sweep.length===1?h+' 예측에서 '+sweep[0][0]+' 모델이 세 가지 기준 모두 실측에 가장 가깝습니다.':
+     leaders.length?h+' 기준 최소 오차　'+leaders.join('　/　'):'이 범위에서 비교할 기록이 없습니다.');
+ add('matched','회전 '+q.turns+'건, '+q.samples+'개 시점　·　옆 방향 '+g.lateral_n[i]+'개　·　핸들각 '+(common?q.wheel_samples:w.fusion?q.samples:0)+'개　·　동일 거리 '+g.distance_n[i]+'개 (평균 공통 거리 '+metres(g.span_m?.[i])+'). 각 회전의 평균을 같은 비중으로 비교합니다. 오차가 작을수록 실측에 가깝습니다.'+
  (q.samples&&!q.comma?' 콤마 예측이 일부 빠져 있습니다. 같은 시점만 비교하려면 콤마 동시 기록을 선택하세요.':'')+
  (w.fusion&&!common?' 콤마 각도를 환산할 공통 표본이 없어 PC 모델만 표시합니다.':''));
+ const fast=s.by_speed['평균 30 초과~50'];
+ add('sampleNote',s.folds?'전체 회전 중 평균 30 초과 ~ 50 km/h는 '+fast.turns+'건입니다.'+(fast.turns<3?' 이 속도 범위의 성능을 판단하기에는 사례가 부족합니다.':'')+' 곡선로가 포함될 수 있습니다.':'');
 }
 if(!c.samples)$('scope').value='전체';
+pickTurns();
 if(s.assist)document.querySelector('h1').textContent='녹화 경로와 모델 예측 비교';
 add('reference',s.steering_truth?'수동운전한 경로와 실측 핸들각이 정답입니다. 콤마 핸들각은 예측을 환산한 값입니다.':'조향 보조가 포함된 자료는 수동 핸들각 학습에서 제외합니다. 여기서는 기록된 경로만 비교합니다.');
 const truth=s.truth;
 add('sync','주 카메라와 광각 프레임을 대조한 시점 '+truth.matched+'개'+(truth.skew_ms==null?'':' · 최대 촬영 시차 '+truth.skew_ms.toFixed(2)+' ms')+' · 콤마 예측은 학습 입력이나 정답에 포함하지 않았습니다.');
-$('scope').onchange=compare;
+$('scope').onchange=$('horizon').onchange=compare;
 compare();
 for(const [key,m] of Object.entries(s.models)){
  tr('runtime',[key,m.pc_median_ms.toFixed(3)+' ms',m.pc_p95_ms.toFixed(3)+' ms',(m.bytes/1024).toFixed(1)+' KiB']);
@@ -181,7 +269,7 @@ function stop(){clearInterval(timer);timer=0;add('play','재생')}
 function set(){stop();group=data.frames.filter(a=>a.key===$('turn').value);
  $('pos').max=group.length-1;$('pos').value=Math.floor(group.length*.32);
  const row=s.by_turn[$('turn').value];
- add('turnScore',row?'이 회전 평균  ·  3초 뒤  '+models.map(([name,k])=>name+' '+dist(row[k],5)).join('  /  '):'');
+  add('turnScore',row?'이 회전의 3초 옆 방향 평균 오차  ·  '+models.map(([name,k])=>name+' '+metres(spatial(row.geometry,k,'lateral_m',5))).join('  /  '):'');
  wheelLimit=50*Math.ceil(Math.max(50,...group.flatMap(f=>[f.wheel_now,...f.wheel_deg,...Object.values(f.wheel_predictions).flat()].filter(Number.isFinite).map(Math.abs)))/50);
  extent=Math.max(12,...group.flatMap(f=>[f.y,f.pred,f.seq,f.comma,f.motion,f.fusion].filter(Boolean).flat().map(([x,y])=>Math.max(x,1.55*Math.abs(y),-x*5))));
  draw()}
@@ -217,8 +305,8 @@ function draw(){
  const i=+$('pos').value,f=group[i];$('wide').src='data:image/jpeg;base64,'+f.img;
  add('frame','광각 #'+f.frame+'   ·   진입 기준 '+(f.sec>=0?'+':'')+f.sec.toFixed(1)+'초   ·   '+f.kph.toFixed(1)+' km/h');
  add('num',(i+1)+' / '+group.length);
- const err=x=>x?Math.hypot(x[5][0]-f.y[5][0],x[5][1]-f.y[5][1]).toFixed(2)+' m':'자료 없음';
- add('desc',s.folds?'이 시점의 3초 위치 오차  ·  결합 '+err(f.fusion)+'   /   콤마 '+err(f.comma):'학습 장면 재현 · 다른 주행에서의 검증 대기');
+ const pair=which=>models.slice(0,2).map(([name,k])=>name+' '+metres(spatial(f.geometry,k,which,5))).join(' / ');
+ add('desc',s.folds?'현재 3초 예측　·　옆 방향 '+pair('lateral_m')+'　·　동일 거리 '+pair('equal_distance_m')+'　·　공통 거리 '+metres(f.geometry.span_m[5]):'학습 장면 재현 · 다른 주행에서의 검증 대기');
  const percent=Math.round(f.blend*100);
  add('blendText','광각 MLP '+percent+'%　·　차량 MLP '+(100-percent)+'%');
  $('blendBar').firstElementChild.style.width=percent+'%';
@@ -258,7 +346,7 @@ for(const id of ['side','velocity','degrees','radius'])$(id).oninput=cases;
 for(const id of ['showFusion','showMlp','showSeq','showMotion','showComma'])$(id).onchange=draw;
 if(!s.folds){
  $('scope').hidden=true;$('metrics').hidden=true;$('metrics').style.display='none';
- $('score').closest('.scroll').hidden=true;
+ for(const id of ['geometryTable','horizon','detailTable'])$(id).hidden=true;
  document.querySelector('h1').textContent='첫 주행으로 학습한 예비 모델';
  document.querySelector('.metrics').parentElement.querySelector('h2').textContent='주행 분리 검증 대기';
  add('takeaway','현재 자료는 주행 1개입니다. 다음 주행 자료가 모이면 자동으로 나눠 검증합니다.');

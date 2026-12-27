@@ -206,7 +206,7 @@ class Panel:
         c=info['counts']
         for w,v in zip(self.numbers,[info['segments'],c['enter'],c['pass'],c['review'],info['samples']]):
             w['text']=f'{v:,}'
-        self.summary['text']=(f"직접 검토 {c['verified']}건   ·   장면 제외 {c['skip']}건   ·   구간 제외 {info['skipped']}개   ·   "+
+        self.summary['text']=(f"직접 검토 {c['verified']}건   ·   진입 재확인 보류 {c.get('withheld',0)}건   ·   장면 제외 {c['skip']}건   ·   "+
              ('MLP와 CNN+GRU 학습 완료' if info['models'] else '진입과 비진입 자료를 더 모아 주세요.'))
         state=auto.read_json(self.folder/coach.JOB)
         msg=state.get('message','예측 모델 학습 대기')
@@ -270,9 +270,23 @@ def preview(image,lines,box):
     if lines:
         for pts in lines:
             draw.line([(float(x)*614/384,float(y)*1.6) for x,y in pts],fill='#36e5cc',width=2)
-    x1,y1,x2,y2=box[:4]
-    draw.rectangle((x1*614/384,y1*1.6,x2*614/384,y2*1.6),outline='#ffbb26',width=3)
+    if box is not None:
+        x1,y1,x2,y2=box[:4]
+        draw.rectangle((x1*614/384,y1*1.6,x2*614/384,y2*1.6),outline='#ffbb26',width=3)
     return pic
+
+
+def review_frames(record,index):
+    """An unlabelled replay tail helps inspect an occlusion or a near pass."""
+    frames=list(record['frames'])
+    end=frames[-1]['t']
+    for item in sorted(index.values(),key=lambda x:x['t']):
+        if item['t']<=end:
+            continue
+        if item['t']-end>4. or not .18<=item['t']-frames[-1]['t']<=.36:
+            break
+        frames.append(dict(i=item['i'],t=item['t'],box=None,radar=False,speed=item['car'][0]*3.6))
+    return frames
 
 
 class Review:
@@ -296,7 +310,7 @@ class Review:
         left=tk.Frame(body,bg=BG)
         left.pack(side='left',fill='y',padx=(0,14))
         self.category=ttk.Combobox(left,state='readonly',width=19,font=('Malgun Gothic',10),
-                                  values=('모든 장면','진입','비진입','확인 필요','제외','직접 검토'))
+                                  values=('모든 장면','진입 재확인 보류','진입','비진입','확인 필요','제외','직접 검토'))
         self.category.current(0)
         self.category.pack(fill='x',pady=(0,5))
         self.category.bind('<<ComboboxSelected>>',lambda e:self.fill())
@@ -338,15 +352,23 @@ class Review:
         self.list.delete(0,'end')
         self.items=[]
         index=0
-        for r in sorted(self.records,key=lambda x:({'enter':0,'review':1,'pass':2,'skip':3}[x['weak']],x['event'])):
+        def held(r):
+            return r.get('evidence') in tracks.HOLD_REASONS and not self.info(r)[2]
+        for r in sorted(self.records,key=lambda x:(0 if held(x) else {'enter':1,'review':2,'pass':3,'skip':4}[x['weak']],x['event'])):
             kind,_,manual=self.info(r)
-            if self.category.get() not in ('모든 장면',tracks.LABELS[kind]) and not (manual and self.category.get()=='직접 검토'):
+            options=['모든 장면',tracks.LABELS[kind]]
+            if held(r):
+                options.append('진입 재확인 보류')
+            if manual:
+                options.append('직접 검토')
+            if self.category.get() not in options:
                 continue
             if r['event']==target:
                 index=len(self.items)
             self.items.append(r)
             side='좌' if r['side']<0 else '우'
-            self.list.insert('end',f" #{r['event']+1:03d}  {side}   {tracks.LABELS[kind]}"+(' ✓' if manual else ''))
+            status='진입 보류' if held(r) else tracks.LABELS[kind]
+            self.list.insert('end',f" #{r['event']+1:03d}  {side}   {status}"+(' ✓' if manual else ''))
         self.current=None
         self.pause()
         if not self.items:
@@ -367,30 +389,33 @@ class Review:
                 raise ValueError('장면 식별 오류')
             p=self.base/src.CACHE/(r['clip']+'.zip')
             self.index={x['i']:x for x in src.read(p)['rows']}
+            self.timeline=review_frames(r,self.index)
             self.current=r
             self.path_zip=p
-            self.slider.configure(to=len(r['frames'])-1)
+            self.slider.configure(to=len(self.timeline)-1)
             _,mark,_=self.info(r)
             self.slider.set(mark)
             self.paint(mark)
-            self.status['text']='진입한 첫 화면에서 ‘이 시점에 진입’을 누르세요. 앞선 네 장이 필요합니다. 표시는 즉시 PC에 저장됩니다.'
+            self.status['text']=r.get('reason','자동 표시 검토')+' · 노란 상자가 끝난 뒤 최대 4초는 확인용입니다. 직접 표시는 PC에 저장됩니다.'
         except Exception as exc:
             self.current=None
             self.status['text']='영상 확인 필요 · '+str(exc)[:90]
 
     def paint(self,i):
         r=self.current
-        if not r or not 0<=i<len(r['frames']):
+        if not r or not 0<=i<len(self.timeline):
             return
-        f=r['frames'][i]
+        f=self.timeline[i]
         with ZipFile(self.path_zip) as z:
             im=src.frame(z,f['i'])
         pic=preview(im,tracks.project(self.index[f['i']]),f['box'])
         self.photo=ImageTk.PhotoImage(pic,master=self.win)
         self.pic.configure(image=self.photo,text='',width=614,height=384)
-        self.pos['text']=f"{i+1} / {len(r['frames'])}장   ·   {f['t']-r['frames'][0]['t']:.2f}초   ·   {f['speed']:.1f} km/h"+('   ·   레이더 대응' if f['radar'] else '')
+        self.pos['text']=f"{i+1} / {len(self.timeline)}장   ·   {f['t']-r['frames'][0]['t']:.2f}초   ·   {f['speed']:.1f} km/h"+('   ·   레이더 대응' if f['radar'] else '')
         kind,mark,manual=self.info(r)
         self.title['text']=('직접' if manual else '자동')+' · '+tracks.LABELS[kind]+(f' {mark+1}장' if kind=='enter' else '')
+        if f['box'] is None:
+            self.title['text']='추적 이후 · 확인용'
 
     def pause(self):
         self.running=False
@@ -408,7 +433,7 @@ class Review:
     def tick(self):
         if self.running and self.current:
             i=round(self.slider.get())+1
-            if i<len(self.current['frames']):
+            if i<len(self.timeline):
                 self.slider.set(i)
                 self.win.after(250,self.tick)
             else:
@@ -420,6 +445,9 @@ class Review:
         self.pause()
         r=self.current
         i=round(self.slider.get()) if action=='enter' else r['original']
+        if i>=len(r['frames']):
+            self.status['text']='추적 이후의 화면은 확인용입니다. 노란 상자가 있는 화면에서 진입 시점을 선택하세요.'
+            return
         if i<4:
             self.status['text']='앞선 영상이 네 장 이상이어야 합니다. 진입 전 기록이 부족하면 제외하세요.'
             return

@@ -7,10 +7,11 @@ import cnn_gru as gru
 import turn_models as tm
 import pipeline
 import analysis_api
+import road_metrics as road
 
 MODELS=tm.NAMES
 DEFAULT={k:{} for k in MODELS}
-STRATA=('all','left','right','below20','from20','under85','85to100','over100')
+STRATA=('all','left','right','below20','from20','under85','85to100','over100','through30','over30')
 
 
 def digest(path):
@@ -72,28 +73,31 @@ def folds(data,dev):
         yield rows[~test],rows[test]
 
 
-def summarize(data,rows,pred=None,wheel=None):
+def summarize(data,rows,pred=None,wheel=None,spatial=None,span=None):
     out=dict(drives=len(np.unique(data['route'][rows])),turns=len(np.unique(data['id'][rows])),
              samples=len(rows))
     angle=data['angle'][rows]
     speed=data['speed'][rows]
     abs_a=np.abs(angle)
+    ids=data['id'][rows]
     parts=[np.ones(len(rows),bool),angle>0,angle<0,speed<20,speed>=20,abs_a<85,
-           (abs_a>=85)&(abs_a<=100),abs_a>100]
-    for name,mask in zip(STRATA,parts):
-        ids=data['id'][rows]
-        score=None
+           (abs_a>=85)&(abs_a<=100),abs_a>100,speed<=30,speed>30]
+    def at_seconds(values):
+        return [values[i] for i in (1,3,5)] if values else None
+    for name,mask in zip(STRATA,parts,strict=True):
+        cell={'turns':len(np.unique(ids[mask])),'errors_m':None}
         if pred is not None and mask.any():
-            values=pipeline.equal_turn_error(data['y'][rows],pred,ids,mask)
-            score=[values[i] for i in (1,3,5)]
-        out[name]={'turns':len(np.unique(ids[mask])),'errors_m':score}
-        if wheel is not None and mask.any():
-            errors=pipeline.equal_turn_error(data['wheel_deg'][rows,:,None],wheel[:,:,None],ids,mask)
-            out[name]['wheel_mae_deg']=[errors[i] for i in (1,3,5)]
+            cell['errors_m']=at_seconds(pipeline.equal_turn_error(data['y'][rows],pred,ids,mask))
+            for key,values in {**spatial,'span_m':span}.items():
+                cell[key]=at_seconds(road.mean_by_turn(values,ids,mask))
+            if wheel is not None:
+                diff=np.abs(data['wheel_deg'][rows]-wheel)
+                cell['wheel_mae_deg']=at_seconds(road.mean_by_turn(diff,ids,mask))
+        out[name]=cell
     return out
 
 
-def evaluate(data,dev,settings,check,progress,label,reserve=None):
+def forecast(data,dev,settings,check,progress,label,reserve=None):
     rows=np.flatnonzero(dev if reserve is None else reserve)
     splits=list(folds(data,dev)) if reserve is None else [(np.flatnonzero(dev),rows)]
     predictions={name:np.full_like(data['y'],np.nan) for name in MODELS}
@@ -116,44 +120,77 @@ def evaluate(data,dev,settings,check,progress,label,reserve=None):
         angle=wheels[name][rows] if wheels and splits else None
         if any(v is not None and not np.isfinite(v).all() for v in (path,angle)):
             raise ValueError('주행별 예측 누락')
-        result[name]=summarize(data,rows,path,angle)
-    return result
+        result[name]=path,angle
+    return rows,result
+
+
+def comparison(data,batches):
+    """Freeze one support for every baseline and tuned path in the same split."""
+    rows=next(iter(batches.values()))[0]
+    if any(not np.array_equal(rows,idx) for idx,_ in batches.values()):
+        raise ValueError('모델별 검증 대상 불일치')
+    paths={(key,name):p for key,(_,models) in batches.items()
+           for name,(p,_) in models.items() if p is not None}
+    geom=road.measure(data['y'][rows],paths)
+    results={}
+    for key,(_,models) in batches.items():
+        results[key]={n:summarize(data,rows,path,angle,geom['paths'].get((key,n)),geom['span_m'])
+                      for n,(path,angle) in models.items()}
+    return results
+
+
+def ranks(stats):
+    return road.primary_rank({name:stats[name]['all'] for name in MODELS})
 
 
 def select(stats):
-    if not stats['MLP']['all']['errors_m']:
+    scores=ranks(stats)
+    if not scores:
         return None
-    return min(MODELS,key=lambda name:stats[name]['all']['errors_m'][-1])
+    return min(MODELS,key=lambda n:(scores[n],stats[n]['all']['lateral_m'][-1],
+                                    stats[n]['all']['equal_distance_m'][-1]))
 
 
 def improves(base,test):
-    # Require actual handwheel predictions to remain at least as accurate too.
-    x,y=base['all']['errors_m'],test['all']['errors_m']
-    if not x or not y or y[-1]>=x[-1] or any(b>a for a,b in zip(x,y)):
+    """No regression in any measured criterion. Never offset angle with length."""
+    primary=('lateral_m','equal_distance_m','wheel_mae_deg')
+    spatial='lateral_m' in base['all']
+    if not base['all'].get('errors_m') or not test['all'].get('errors_m'):
         return False
+    improved=False
     for k in ('all','left','right'):
+        if base[k]['turns']!=test[k]['turns']:
+            return False
         if not base[k]['turns']:
             continue
-        if test[k]['errors_m'][-1]>base[k]['errors_m'][-1]:
-            return False
-        a,b=base[k].get('wheel_mae_deg'),test[k].get('wheel_mae_deg')
-        if a and (not b or b[-1]>a[-1] or (k=='all' and any(n>o for o,n in zip(a,b)))):
-            return False
-    return True
+        for key in (*primary,'errors_m'):
+            x,y=base[k].get(key),test[k].get(key)
+            if x is None and y is None and (not spatial or key=='wheel_mae_deg'):
+                continue
+            if not x or not y or len(x)!=3 or len(y)!=3:
+                return False
+            for j in ((0,1,2) if k=='all' else (2,)):
+                if x[j] is None or y[j] is None or not np.isfinite([x[j],y[j]]).all() or y[j]>x[j]:
+                    return False
+                if k=='all' and j==2 and y[j]<x[j] and (key in primary or not spatial):
+                    improved=True
+    return improved
 
 
-def run(data,base,plan,output,check,progress):
+def run(data,base_forecast,plan,output,check,progress):
     dev,reserve=partition(data)
     settings=analysis_api.options(plan)
-    tuned=evaluate(data,dev,settings,check,progress,'변경 후')
+    both=comparison(data,dict(base=base_forecast,tuned=forecast(data,dev,settings,check,progress,'변경 후')))
+    base,tuned=both['base'],both['tuned']
     reference=select(base)
     candidate=select(tuned)
     held,all_held={},{}
     decision='검증 대기'
-    if reserve.any():
+    if reserve.any() and reference and candidate:
         # Lock both choices before inspecting *any* independent-drive score.
-        for key,params in (('base',DEFAULT),('tuned',settings)):
-            all_held[key]=evaluate(data,dev,params,check,progress,'별도 주행 검증',reserve)
+        validation={key:forecast(data,dev,params,check,progress,'별도 주행 검증',reserve)
+                    for key,params in (('base',DEFAULT),('tuned',settings))}
+        all_held=comparison(data,validation)
         held=dict(base=all_held['base'][reference],tuned=all_held['tuned'][candidate])
         ok=improves(base[reference],tuned[candidate]) and improves(held['base'],held['tuned'])
         decision='개선 관측' if ok else '기존 모델 유지'
@@ -161,5 +198,6 @@ def run(data,base,plan,output,check,progress):
                 lambda msg:progress('후보 전체 자료 학습 · '+msg))
     weights=tm.verify(output,nets,data,candidate=True)
     return dict(status=decision,baseline=base,tuned=tuned,reference=reference,candidate=candidate,
+                rank_sums={group:ranks(scores) for group,scores in both.items()},
                 holdout=held,holdout_models=all_held,weights=weights,settings=settings,plan=plan,
                 scope='offline_only',deployment=False)
