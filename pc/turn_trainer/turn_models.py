@@ -15,6 +15,7 @@ CANDIDATES = {VISION:'mlp_candidate.npz', GRU:'cnn_gru_candidate.npz',
               STATE:'vehicle_candidate.npz', FUSION:'fusion_candidate.npz'}
 PRIOR = np.array([.85,.10])  # visual expert contribution at low/high rotation
 FORMAT = 3
+DIRECT_PATH = 4
 
 
 def groups(routes):
@@ -108,6 +109,9 @@ def predict(name,net,features,*,legacy=False):
         angle = None if wa is None else wb + weight*(wa-wb)
         if 'memory' in net and not legacy:
             path,angle = memory.predict(net['memory'],features,path,angle)
+        if 'path' in net and not legacy:
+            import turn_path
+            path = turn_path.forward(net['path'],net,features,path)
     else:
         path, h = _representation(name,net,features)
         head = net.get('wheel_head')
@@ -205,6 +209,12 @@ def save(name,path,net):
     if 'memory' in net:
         payload.update({'memory_'+k:v for k,v in net['memory'].items()})
     version = FORMAT if 'drive' in net.get('memory',{}) else 2 if 'memory' in net else 1
+    if 'path' in net:
+        import turn_path
+        if version!=FORMAT:
+            raise ValueError('수동 조향 결합 모델이 필요합니다.')
+        payload.update({'path_'+k:v for k,v in turn_path.validate(net['path'],net).items()})
+        version = DIRECT_PATH
     np.savez_compressed(path,version=version,
                         seconds=mlp.TIMES,gate=net['gate'],folds=net['folds'],**payload)
 
@@ -215,7 +225,7 @@ def load(name,path):
     with np.load(path,allow_pickle=False) as pack:
         gate,folds = pack['gate'],int(pack['folds'])
         version = int(pack['version'])
-        if (version not in (1,2,FORMAT) or not np.array_equal(pack['seconds'],mlp.TIMES)
+        if (version not in (1,2,FORMAT,DIRECT_PATH) or not np.array_equal(pack['seconds'],mlp.TIMES)
                 or gate.shape!=(2,) or not .55<=gate[0]<=.95 or not 0.<=gate[1]<=.35
                 or folds not in (0,2,3,4,5)):
             raise ValueError('결합 모델 비중 또는 형식 오류')
@@ -240,9 +250,15 @@ def load(name,path):
         if version >= 2:
             if 'wheel_head' not in net['visual']:
                 raise ValueError('수동 조향 학습값 누락')
-            net['memory'] = memory.validated({k[7:]:pack[k] for k in keys},driver=version==FORMAT)
+            net['memory'] = memory.validated({k[7:]:pack[k] for k in keys},driver=version>=FORMAT)
         elif keys:
             raise ValueError('결합 모델 버전 불일치')
+        path = {k[5:]:pack[k] for k in pack.files if k.startswith('path_')}
+        if version==DIRECT_PATH:
+            import turn_path
+            net['path'] = turn_path.validate(path,net)
+        elif path:
+            raise ValueError('경로 가중치와 모델 버전 불일치')
         return net
 
 
@@ -262,6 +278,6 @@ def verify(folder,nets,data,candidate=False):
         if name==FUSION:
             report[name].update(gate=loaded['gate'].tolist(),inner_folds=loaded['folds'])
             if 'memory' in loaded:
-                report[name].update(format=FORMAT if 'drive' in loaded['memory'] else 2,lookback_s=memory.LOOKBACK,
+                report[name].update(format=DIRECT_PATH if 'path' in loaded else FORMAT if 'drive' in loaded['memory'] else 2,lookback_s=memory.LOOKBACK,
                                     prototypes=len(loaded['memory']['key']))
     return report

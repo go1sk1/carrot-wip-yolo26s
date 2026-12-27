@@ -51,8 +51,17 @@ def worker(args):
         if not choice or (args.expect and args.expect != choice.digest):
             raise ValueError('선택한 자동학습 모델을 다시 확인하세요.')
         live = Publisher(args.job) if args.job and args.preview else None
+        if args.train:
+            from retrain import retrain
+            if choice.key=='path':
+                choice = next(c for c in options if c.digest==choice.parent_sha256)
+            if choice!=next(c for c in options if c.key!='path'):
+                raise ValueError('이 회차의 기본 AI 개선 후보로 재학습하세요.')
+            choice = retrain(choice,lambda f,s:emit(percent=int(50*f),message=s),check)
+        start = 50 if args.train else 0
         report = run(choice,args.comma,DIRECTIONS[args.direction],args.speed,args.partial,
-                     not args.shared_only,args.output,lambda f,s:emit(percent=int(100*f),message=s),check,live)
+                     not args.shared_only,args.output,
+                     lambda f,s:emit(percent=start+int((100-start)*f),message=s),check,live)
         emit(percent=100,message='비교 완료',report=str(report.resolve()))
         return 0
     except InterruptedError:
@@ -125,9 +134,10 @@ def gui(args):
     speed = box(1,'목표 속도',[f'{v} km/h' for v in SPEEDS],SPEEDS.index(args.speed),10)
     start = box(2,'모델 주행 시작',['교차로 2 m 전','20° 회전 후','같은 장면만 비교'],
                 2 if args.shared_only else int(args.partial),18)
-    label(fields,'실시간으로 콤마와 자동학습 주행을 비교한 뒤 같은 학습본의 보정 전후를 봅니다.',9,muted).grid(
+    method=label(fields,'',9,muted)
+    method.grid(
         row=2,column=0,columnspan=3,sticky='w',pady=(12,0))
-    label(fields,'20° 회전 후 모드는 진입을 도와준 뒤 감기와 풀기를 비교합니다.',9,muted).grid(
+    label(fields,'경로 재학습은 원본을 보존하고 별도 가중치를 학습한 뒤 비교합니다.',9,muted).grid(
         row=3,column=0,columnspan=3,sticky='w')
     foot = tk.Frame(win,bg=win['bg'])
     foot.pack(fill='x',padx=23,pady=(13,20))
@@ -136,6 +146,19 @@ def gui(args):
     bar = ttk.Progressbar(foot,maximum=100)
     bar.pack(fill='x',pady=(7,14))
     options, process, tmp, closing, viewer = [],None,None,False,None
+
+    def describe(event=None):
+        if not options:
+            method.config(text='')
+            train.config(state='disabled')
+            return
+        c = options[model.current()]
+        default = next(o for o in options if o.key!='path')
+        train.config(state='normal' if c.name=='결합' and c.key in ('path',default.key) else 'disabled')
+        method.config(text=('콤마와 재학습 전후 모델의 1초 예측을 같은 방식으로 따라갑니다. 조향 보정은 꺼집니다.'
+                            if c.key=='path' else '콤마와 자동학습 원본을 비교한 뒤 카메라 조향 보정도 따로 시험합니다.'))
+        extra = f'   ·   가상 {c.views:,}건' if c.views else ''
+        info.config(text=f'TurnLab {c.version}   ·   회전 {c.turns}건   ·   {c.samples:,}시점{extra}   ·   원본 판정  {c.status}\n{c.folder}')
 
     def select(folder=None):
         nonlocal options
@@ -147,14 +170,13 @@ def gui(args):
             model['values'] = [x.label for x in options]
             index = next((i for i,o in enumerate(options) if o.key==args.model),0)
             model.current(index)
-            c = options[index]
-            info.config(text=f'TurnLab {c.version}   ·   회전 {c.turns}건   ·   {c.samples:,}시점   ·   분석 판정  {c.status}\n{c.folder}')
             status.config(text='준비 완료   ·   개인 학습 파일은 이 PC에서만 사용합니다.')
         except Exception as e:
             model['values'] = []
             info.config(text='자동수집 폴더 또는 완료된 학습결과 폴더를 선택하세요.')
             status.config(text=f'불러오기 확인 필요   {e}')
         launch.config(state='normal' if options else 'disabled')
+        describe()
 
     def browse_folder():
         folder = filedialog.askdirectory(title='자동학습 폴더 선택',initialdir=args.home)
@@ -190,6 +212,7 @@ def gui(args):
         viewer.win.destroy()
         viewer = None
         watch.pack_forget()
+        train.pack(side='right',padx=5)
         tmp.cleanup()
         tmp = None
         if closing:
@@ -200,19 +223,29 @@ def gui(args):
         for b in (browse,link,launch):
             b.config(state='normal')
         launch.config(text='비교 시작',command=begin)
+        if training and options:
+            select(options[model.current()].folder)
+            if options and options[0].key=='path':
+                model.current(0)
+        describe()
         if code==0 and state.get('report'):
+            status.config(text=state['message'])
             os.startfile(state['report'])
         elif not state.get('cancelled'):
             status.config(text='시험 중단   ·   '+state.get('message','그래픽 드라이버와 실행 파일을 확인하세요.'))
 
-    def begin():
-        nonlocal process,tmp,viewer
+    training = False
+    def begin(fit=False):
+        nonlocal process,tmp,viewer,training
+        training = fit
         c = options[model.current()]
         tmp = tempfile.TemporaryDirectory(prefix='K5-MetaDrive-')
         cmd = [sys.executable] + ([] if FROZEN else [str(Path(__file__).resolve())])
         cmd += ['--run','--result',str(c.folder),'--model',c.key,'--expect',c.digest,'--direction',direction.get(),
                 '--speed',str(SPEEDS[speed.current()]),'--job',tmp.name,'--output',str(args.output),'--comma',str(args.comma)]
         cmd += ['--preview']+[[],['--partial'],['--shared-only']][start.current()]
+        if fit:
+            cmd.append('--train')
         try:
             process = subprocess.Popen(cmd,creationflags=subprocess.CREATE_NO_WINDOW,stdin=subprocess.DEVNULL,
                                        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -222,10 +255,11 @@ def gui(args):
             return
         bar['value'] = 0
         status.config(text='시뮬레이터를 준비하고 있습니다.')
-        for f in (model,speed,direction,start,browse,link):
+        for f in (model,speed,direction,start,browse,link,train):
             f.config(state='disabled')
         launch.config(text='중지',command=stop)
-        viewer = LiveView(win,Path(tmp.name))
+        train.pack_forget()
+        viewer = LiveView(win,Path(tmp.name),fit)
         watch.pack(side='right',padx=7)
         win.after(250,poll)
 
@@ -239,12 +273,15 @@ def gui(args):
     launch = button(foot,'비교 시작',begin,True)
     launch.pack(side='right')
     watch = button(foot,'실시간 보기',lambda:viewer.show())
+    train = button(foot,'경로 재학습',lambda:begin(True))
+    train.pack(side='right',padx=5)
+    model.bind('<<ComboboxSelected>>',describe)
     button(foot,'최근 결과',latest_report).pack(side='left')
     button(foot,'저장 폴더',lambda:(args.output.mkdir(parents=True,exist_ok=True),os.startfile(args.output))).pack(side='left',padx=7)
     win.protocol('WM_DELETE_WINDOW',close)
     select(args.result)
     if args.watch and options:
-        win.after(300,begin)
+        win.after(300,lambda:begin(args.train))
     win.mainloop()
 
 
@@ -252,11 +289,12 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('--run',action='store_true')
     p.add_argument('--watch',action='store_true',help='실시간 비교 창으로 바로 시작')
+    p.add_argument('--train',action='store_true',help='수동 조향 기록과 별도 교차로로 경로 재학습 후 비교')
     p.add_argument('--preview',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--home',type=Path,default=HOME)
     p.add_argument('--result',type=Path)
     p.add_argument('--comma',type=Path,default=ROOT/'models'/ONNX)
-    p.add_argument('--model',choices=('auto','candidate','base'),default='auto')
+    p.add_argument('--model',choices=('auto','path','candidate','base'),default='auto')
     p.add_argument('--direction',choices=DIRECTIONS,default='양방향')
     p.add_argument('--speed',type=int,choices=SPEEDS,default=18)
     p.add_argument('--partial',action='store_true')

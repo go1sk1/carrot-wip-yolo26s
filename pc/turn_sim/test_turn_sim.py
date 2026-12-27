@@ -14,6 +14,8 @@ import sim_world as world
 import simulation
 import live_view
 import turn_feedback as feedback
+import turn_path
+import training_views
 
 
 class TwoModels(unittest.TestCase):
@@ -130,6 +132,27 @@ class TwoModels(unittest.TestCase):
 
 
 class Geometry(unittest.TestCase):
+    def test_independent_raw_target_reconstruction(self):
+        path = np.tile([5.,.75],(6,1))
+        target = world.follow(path)
+        row = dict(active=True,feedback=None,hd=-1.2,xy=[19.,8.],
+                   learned=world.world_xy([19.,8.],-1.2,path).round(4).tolist(),target=round(target,3))
+        case = dict(rows=[row])
+        simulation.verify_unassisted(case,'learned')
+        simulation.verify_unassisted(case,'before')
+        row['target']+=.1
+        with self.assertRaises(ValueError):
+            simulation.verify_unassisted(case,'learned')
+        row.update(feedback={'delta':0.},target=target)
+        with self.assertRaises(ValueError):
+            simulation.verify_unassisted(case,'learned')
+
+    def test_no_test_geometry_in_generation(self):
+        self.assertNotIn(10.,training_views.CORNERS)
+        self.assertTrue(set(training_views.SPEEDS).isdisjoint({12,15,18,20,24}))
+        with self.assertRaises(ValueError):
+            training_views.render(10.,1,0,None,None)
+
     def test_left_right_and_rate_limits(self):
         left = np.tile([5.,-1.],(6,1))
         right = left*[1,-1]
@@ -211,6 +234,40 @@ class VisualFeedback(unittest.TestCase):
             a,b = frame['panels']
             self.assertEqual((a['photo'],a['still'],b['photo']),(expected,ended,'d'))
             self.assertEqual(a['trail'][-1][0],min(2,tick))
+
+
+class TrainedPath(unittest.TestCase):
+    def test_calibration_and_output_shape(self):
+        rng=np.random.default_rng(23)
+        params=dict(whiten=np.eye(27),loc=np.zeros(27),mix=np.array([-2.,1.]))
+        x=rng.normal(size=(3,408))
+        p=turn_path.probability(params,x)
+        self.assertTrue(np.all((p>=0)&(p<=1)))
+        sample=dict(x=x)
+        prior=np.zeros((3,6,2))
+        predicted=np.ones_like(prior)
+        with patch.object(turn_path,'direct',return_value=predicted):
+            np.testing.assert_allclose(turn_path.forward(params,{},sample,prior),p[:,None,None]*predicted)
+        with self.assertRaises(ValueError):
+            turn_path.validate(params,dict(visual=dict(b1=np.zeros(4)),vehicle=dict(b1=np.zeros(4))))
+
+    def test_only_identical_parent_and_result_can_supply_weights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)/'학습결과/20261227-123456-123456'
+            folder.mkdir(parents=True)
+            summary=dict(automatic=True,assist=0,version='1.10.0',samples=99,turns=3,
+                         models={'결합':dict(file='fusion.npz',bytes=123,sha256='a'*64)})
+            (folder/'summary.json').write_text(json.dumps(summary),encoding='utf8')
+            parent=models.choices(folder)[0]
+            path=models.path_store(parent)
+            path.mkdir(parents=True)
+            rec=dict(parent_sha256=parent.digest,result=folder.name,sha256='b'*64,bytes=11,format=4,views=9000)
+            (path/'current.json').write_text(json.dumps(rec),encoding='utf8')
+            self.assertEqual([c.key for c in models.choices(folder)],['path','base'])
+            rec['parent_sha256']='c'*64
+            (path/'current.json').write_text(json.dumps(rec),encoding='utf8')
+            with self.assertRaisesRegex(ValueError,'원본'):
+                models.choices(folder)
 
 
 if __name__ == '__main__':

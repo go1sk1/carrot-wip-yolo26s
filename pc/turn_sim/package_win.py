@@ -9,9 +9,9 @@ from simulation import VERSION
 
 ROOT = Path(__file__).resolve().parent
 TRAINER = ('cnn_gru.py','turn_compute.py','gpu_conv.py','turn_models.py','turn_scene.py',
-           'turn_memory.py','trajectory.py')
+           'turn_memory.py','trajectory.py','turn_path.py')
 SOURCES = ('README.md','build.py','turn_sim.py','sim_models.py','sim_world.py','simulation.py','live_view.py','turn_feedback.py',
-           'test_turn_sim.py','package_win.py','requirements.txt','replay.html')
+           'test_turn_sim.py','package_win.py','requirements.txt','replay.html','training_views.py','retrain.py')
 NAME = f'K5-MetaDrive-{VERSION}'
 
 

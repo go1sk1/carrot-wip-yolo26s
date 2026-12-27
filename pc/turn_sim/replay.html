@@ -77,8 +77,11 @@ const data=/*RUN_DATA*/;
 const $=id=>document.getElementById(id), txt=(id,s)=>{$(id).textContent=s},m=data.meta,F=m.fps;
 let sc,idx=0,loop=false,n=0,playing=false,t0=0,origin=0,shot='',activeSide=0;
 let mode='same',keys,names,colors,eventIndex;
-const modes={same:['comma','learned'],drive:['comma','learned'],improve:['learned','tracked'],versus:['comma','tracked']};
-const labels={comma:'콤마',learned:'자동학습',tracked:'보정 후'};
+const modes=m.retrained?{same:['comma','learned'],drive:['comma','before'],improve:['before','learned'],versus:['comma','learned']}:
+ {same:['comma','learned'],drive:['comma','learned'],improve:['learned','tracked'],versus:['comma','tracked']};
+const labels={comma:'콤마',learned:m.retrained?'재학습 후':'자동학습',tracked:'보정 후',before:'재학습 전'};
+const forecastKey=k=>k==='comma'?'comma':'learned';
+if(m.retrained){txt('drive','콤마 ↔ 원본');txt('improve','재학습 전후');txt('versus','콤마 ↔ 재학습 후')}
 const fmt=(x,p=2)=>x==null?'—':x.toFixed(p), clip=(x,lo,hi)=>Math.min(Math.max(x,lo),hi);
 const row=(k,i=idx)=>sc[k].rows[Math.min(i,sc[k].rows.length-1)];
 const degree=r=>r.hd*180/Math.PI;
@@ -134,7 +137,7 @@ function planView(){
    path(c,pts,'white',12);path(c,pts,colors[j],7);
   }
   for(let j=0;j<2;j++){
-   const k=keys[j],r=row(k),pred=r[k==='tracked'?'learned':k];
+   const k=keys[j],r=row(k),pred=r[forecastKey(k)];
    if(pred&&idx<sc[k].rows.length-1)path(c,[P(r.xy),...pred.map(P)],colors[j],4,[8,7]);
    car(c,r,P,colors[j])
   }
@@ -147,7 +150,7 @@ function camera(k,r){
  if(id!==shot){$('photo').src='data:image/jpeg;base64,'+sc[k].photos[pic];shot=id}
  const c=$('overlay').getContext('2d');c.clearRect(0,0,1280,800);c.lineCap='round';c.lineJoin='round';
  for(let j=0;j<2;j++){
-  const preds=r[keys[j]==='tracked'?'learned':keys[j]];if(!preds||(loop&&keys[j]!==k))continue;
+  const preds=r[forecastKey(keys[j])];if(!preds||(loop&&keys[j]!==k))continue;
   const pts=[];
   for(const [x,y] of preds){
    const dx=x-r.xy[0],dy=y-r.xy[1],d=dx*Math.cos(r.hd)+dy*Math.sin(r.hd),v=dx*Math.sin(r.hd)-dy*Math.cos(r.hd);
@@ -202,6 +205,11 @@ function scores(){
  txt('basis',loop?m.handoff+(feedback?'  ·  카메라 추정 반경 '+fmt(fits.estimated_radius)+' m  ·  보정 '+fits.corrections+' / '+fits.active+'시점':'부터 각 모델 경로 사용'):a.count+'개 공통 시점  ·  낮을수록 정확');
  txt('explainer',loop?'각 모델이 예측한 1초 뒤 위치를 같은 조향 방식으로 따라갑니다. 진출 도달 여부와 차로 중심에서 벗어난 정도는 따로 평가합니다. 중심선 거리 1.75 m 초과를 이탈로 집계하며 5 m 초과 또는 도로 밖으로 나가면 중지합니다.':'가상차 한 대가 차로 중심선을 따라갑니다. 교차로 진입 5 m 전부터 회전이 끝날 때까지 두 모델의 예측을 가상차가 실제로 도달한 위치와 비교합니다. 위치 오차에는 진행 방향의 속도 차이도 포함됩니다.');
  if(feedback)txt('explainer','보정 전후의 학습 파일은 같습니다. 카메라로 중앙선의 빈 구간을 관측하고 모의 속도와 방향으로 위치를 갱신합니다. 보정 후에는 1초 예측을 따르되 추정한 회전 경로를 벗어나는 조향을 제한합니다. 노란 점은 관측으로 계산한 목표점입니다. 관측이 부족하면 원래 조향을 씁니다. 중심선에서 1.75 m 넘게 벗어난 시간을 따로 집계합니다.');
+ if(m.retrained&&loop){
+  txt('heading',mode==='improve'?'자동학습 모델 재학습 전후':'모델별 주행 결과');
+  txt('basis',m.handoff+'부터 · 1초 예측 직접 추종 · 조향 보정 없음');
+  txt('explainer','세 주행 모두 모델이 예측한 1초 뒤 위치를 같은 방식으로 따라갑니다. 재학습 전은 기존 가중치로, 재학습 후는 수동 주행과 별도 가상 장면으로 경로 출력을 다시 학습한 가중치로 계산합니다. 관측 반경 보정은 사용하지 않습니다. 중심선에서 1.75 m를 넘긴 시간을 이탈로 집계합니다.')
+ }
  if(loop)$('explainer').append(' 평면도의 실선은 주행 궤적이고 점선은 각 차량의 원래 예측입니다. 그래프를 누르면 그 시각으로 이동합니다. 일찍 종료한 차량은 마지막 화면을 유지합니다.');
  $('scores').replaceChildren();
  for(let j=0;j<2;j++){
@@ -219,8 +227,9 @@ function pause(){playing=false;txt('play','▶ 재생')}
 function go(i){pause();idx=clip(i,0,n-1);draw()}
 function select(i,choice){
  pause();sc=data.scenarios[i];activeSide=i;mode=m.loop?choice:'same';loop=mode!=='same';
- keys=modes[mode];names=keys.map(k=>mode==='improve'&&k==='learned'?'보정 전':labels[k]);
- colors=[mode==='improve'?'#bb561c':'#2664d9','#00806c'];
+ keys=modes[mode];names=keys.map(k=>!m.retrained&&mode==='improve'&&k==='learned'?'보정 전':labels[k]);
+ colors=[mode==='improve'?'#bb561c':'#2664d9',keys[1]==='before'?'#bb561c':'#00806c'];
+ document.documentElement.style.setProperty('--a',colors[1]);
  document.documentElement.style.setProperty('--c',colors[0]);txt('first',names[0]);txt('second',names[1]);
  $('viewpick').replaceChildren(...keys.map((k,j)=>new Option(names[j]+' 차량',k)));
  $('viewpick').selectedIndex=1;
@@ -251,8 +260,12 @@ $('seek').oninput=e=>go(+e.target.value);$('viewpick').onchange=draw;$('play').o
 document.addEventListener('keydown',e=>{if(e.target.closest('select,button,input'))return;
  if(e.code==='Space'){e.preventDefault();toggle()}if(e.code==='ArrowLeft')go(idx-1);if(e.code==='ArrowRight')go(idx+1)});
 data.scenarios.forEach((s,i)=>{const b=document.createElement('button');b.textContent=(s.sign>0?'↰  ':'↱  ')+s.name;b.onclick=()=>select(i,mode);$('sides').appendChild(b)});
-txt('model','콤마   /   '+m.model+'    ·    학습 판정  '+m.status);
+txt('model','콤마   /   '+m.model+(m.retrained?'':'    ·    학습 판정  '+m.status));
 txt('source','TurnLab '+m.turnlab+'   ·   '+m.result+'   ·   회전 '+m.turns+'건 / '+m.samples+'시점   ·   '+m.file+'   ·   '+m.status);
 txt('hash','콤마 SHA-256  '+m.comma_sha256+'  /  자동학습 SHA-256  '+m.learned_sha256+'  /  MetaDrive  '+m.engine.slice(0,10)+'  /  Carrot  '+m.carrot.slice(0,10));
+if(m.retrained){
+ txt('source','TurnLab '+m.turnlab+'   ·   '+m.result+'   ·   수동 회전 '+m.turns+'건 / '+m.samples+'시점   ·   가상 학습 '+m.views.toLocaleString('ko-KR')+'시점   ·   원본 판정 '+m.status);
+ $('hash').append('  /  재학습 전 SHA-256  '+m.parent_sha256);
+}
 select(0,'improve');
 </script></body></html>

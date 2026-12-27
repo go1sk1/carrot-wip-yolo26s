@@ -16,13 +16,17 @@ PAIRS = {
     'comma': (('shared',None,'기준 차량','#4e6977'),('comma','comma','콤마',BLUE)),
     'learned': (('comma','comma','콤마',BLUE),('learned','learned','자동학습 원본',AMBER)),
     'tracked': (('learned','learned','자동학습 원본',AMBER),('tracked','learned','자동학습 보정',GREEN)),
+    'before': (('comma','comma','콤마',BLUE),('before','learned','재학습 전',AMBER)),
+    'direct': (('before','learned','재학습 전',AMBER),('learned','learned','재학습 후',GREEN)),
 }
-PHASES = {'shared':'같은 장면 예측','comma':'콤마 주행','learned':'자동학습 주행','tracked':'보정 전후 비교'}
+PHASES = {'shared':'같은 장면 예측','comma':'콤마 주행','learned':'자동학습 주행','tracked':'보정 전후 비교',
+          'before':'원본 주행  ·  보정 없음','direct':'재학습 전후  ·  보정 없음'}
 
 
 def frame_pair(sign,kind,tick,rows,images,route,completed):
     panels = []
-    for case,model,label,color in PAIRS[kind]:
+    stage = 'direct' if kind=='learned' and 'before' in completed else kind
+    for case,model,label,color in PAIRS[stage]:
         history,photos = (rows,images) if case==kind else (completed[case]['rows'],completed[case]['photos'])
         index = min(tick,len(history)-1)
         row = history[index]
@@ -30,7 +34,7 @@ def frame_pair(sign,kind,tick,rows,images,route,completed):
         panels.append(dict(label=label,color=color,still=tick>index,photo=photos[index],
                            trail=trail,heading=row['hd'],forecast=row.get(model),wheel=row['wheel'],
                            speed=row['kph'],dev=row['dev'],feedback=row['feedback']))
-    return dict(sign=sign,phase=PHASES[kind],shared=kind=='shared',time=rows[-1]['t'],
+    return dict(sign=sign,phase=PHASES[stage],shared=kind=='shared',time=rows[-1]['t'],
                 center=route.center[::18].round(2).tolist(),panels=panels)
 
 
@@ -54,7 +58,7 @@ class Publisher:
 
 
 class LiveView:
-    def __init__(self,parent,job):
+    def __init__(self,parent,job,training=False):
         import tkinter as tk
         self.job = job
         self.win = tk.Toplevel(parent)
@@ -67,7 +71,8 @@ class LiveView:
         self.win.resizable(False,False)
         self.last = None
         self.images = []
-        self.text(452,310,'가상 카메라를 준비하고 있습니다',19,INK,'center')
+        self.training = training
+        self.text(452,310,'경로 재학습' if training else '가상 카메라를 준비하고 있습니다',19,INK,'center')
         self.text(452,347,'차량을 차례로 계산하고 같은 시각에 맞춰 보여줍니다.',14,'#516775','center')
         self.win.after(80,self.poll)
 
@@ -78,6 +83,12 @@ class LiveView:
     def poll(self):
         path = self.job/'preview'
         try:
+            if self.training and not path.exists():
+                state = json.loads((self.job/'progress').read_text(encoding='utf8'))
+                self.box(100,369,804,460,'#edf2f5')
+                self.text(452,391,state['message'],15,GREEN,'center')
+                self.box(185,424,719,432,'#d5dfe4')
+                self.box(185,424,185+534*min(1.,state.get('percent',0)/50),432,GREEN)
             modified = path.stat().st_mtime_ns
             if self.last!=modified and self.win.winfo_viewable():
                 self.paint(json.loads(path.read_text(encoding='utf8')))

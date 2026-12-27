@@ -21,7 +21,7 @@ def _missing(*a,**kw):
     raise RuntimeError('MetaDrive assets 폴더와 버전을 확인하세요. 배포 ZIP을 전부 풀어 주세요.')
 
 
-def environment(sign, speed):
+def environment(sign, speed, corner=10.):
     # The upstream asset downloader imports Unix fcntl. Use only preverified bundled assets.
     offline = ModuleType('metadrive.pull_asset')
     offline.pull_asset = _missing
@@ -30,6 +30,8 @@ def environment(sign, speed):
     loadPrcFileData('', 'model-cache-dir\nsync-video false\nnotify-level warning\n')
     from metadrive.envs.metadrive_env import MetaDriveEnv
     from metadrive.component.map.pg_map import MapGenerateMethod
+    from metadrive.component.algorithm.blocks_prob_dist import PGBlockDistConfig
+    from metadrive.component.pgblock.intersection import InterSection
     from metadrive.component.sensors.rgb_camera import RGBCamera
     from metadrive.component.vehicle.vehicle_type import DefaultVehicle
     from metadrive.obs.image_obs import ImageObservation
@@ -52,14 +54,25 @@ def environment(sign, speed):
     class Wide(Road):
         degrees = 120
 
+    # The pinned engine reads its radius during construction, before map_config.
+    class Junction(InterSection):
+        def __init__(self,*args,**kw):
+            super().__init__(*args,radius=corner,**kw)
+
+    class Blocks(PGBlockDistConfig):
+        @classmethod
+        def get_block(cls, block_id, version='v2'):
+            return Junction if block_id=='X' else super().get_block(block_id,version)
+
     # One worker owns the complete engine lifetime. Snapshot the two sensors after each step.
     ImageObservation.observe = lambda self,*a,**kw: self.state
     DefaultVehicle.FRONT_WHEELBASE,DefaultVehicle.REAR_WHEELBASE = BASE-REAR,REAR
     lane, exit_node = (0, '1X2_1_') if sign == 1 else (1, '1X0_1_')
     seed = dict(spawn_lane_index=('>>','>>>',lane), spawn_longitude=ENTRY_X-10-speed*APPROACH,
                 destination=exit_node, spawn_velocity=[speed,0.])
-    block = dict(id='X', pre_block_socket_index=0, radius=10, change_lane_num=0, decrease_increase=0)
+    block = dict(id='X', pre_block_socket_index=0, radius=corner, change_lane_num=0, decrease_increase=0)
     return MetaDriveEnv(dict(
+        block_dist_config=Blocks if corner!=10. else PGBlockDistConfig,
         map_config=dict(type=MapGenerateMethod.PG_MAP_FILE, lane_num=2,lane_width=WIDTH,
                         exit_length=int(ENTRY_X),config=[None,block]),
         agent_configs=dict(default_agent=seed), random_spawn_lane_index=False,
@@ -92,7 +105,7 @@ def world_xy(pos, angle, path):
 
 class Route:
     """Samples only the requested incoming lane, turn connector and exit lane."""
-    def __init__(self,env,sign):
+    def __init__(self,env,sign,corner=10.):
         lane, branch = (0,'1X2') if sign == 1 else (1,'1X0')
         mid = branch+'_0_'
         roads = [('>>','>>>'), ('>>>',mid), (mid,branch+'_1_')]
@@ -104,7 +117,7 @@ class Route:
         self.center = np.concatenate([np.asarray([line.position(d,0.) for d in np.linspace(
             0., line.length, 1+round(line.length*20))[:-1]]) for line in lanes])
         self.dist = np.r_[0.,np.linalg.norm(np.diff(self.center,axis=0),axis=1).cumsum()]
-        if abs(self.radius - (17 if sign==1 else 10)) > .05:
+        if abs(self.radius - (corner+2*WIDTH if sign==1 else corner)) > .05:
             raise RuntimeError('교차로 연결 차선이 다릅니다.')
 
     def nearest(self,xy):

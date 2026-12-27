@@ -19,8 +19,9 @@ from sim_world import (SIZE, WIDTH, APPROACH, RATIO, Route, environment, reset,
 
 from turn_feedback import TurnFeedback
 
-VERSION = '1.1.0'
-NAMES = {'shared':'같은 장면', 'comma':'콤마 주행', 'learned':'자동학습 원본', 'tracked':'자동학습 보정'}
+VERSION = '1.2.0'
+NAMES = {'shared':'같은 장면', 'comma':'콤마 주행', 'before':'재학습 전',
+         'learned':'자동학습', 'tracked':'자동학습 보정'}
 SIDES = {1:'좌회전', -1:'우회전'}
 
 
@@ -59,6 +60,7 @@ def trial(env, sign, speed, kind, models, switch, partial, progress, check, prev
     comma,learned = models
     comma.reset()
     learned.reset()
+    learned.original = kind=='before'
     last = 0.
     tracker = TurnFeedback(sign) if kind=='tracked' else None
     rows, images = [],[]
@@ -149,11 +151,15 @@ def compare(sign, kph, models, partial, loop, progress, check, live=None):
     def preview(kind,tick,rows,images,route):
         live(sign,kind,tick,rows,images,route,data)
     try:
-        kinds = list(NAMES) if loop else ['shared']
+        trained = 'path' in models[1].net
+        kinds = (['shared','comma','before','learned'] if trained else
+                 ['shared','comma','learned','tracked']) if loop else ['shared']
         for j,kind in enumerate(kinds):
             sync = data.get('shared',{}).get('start')
             data[kind],route = trial(env,sign,speed,kind,models,sync,partial,
                                      lambda f,s:progress((j+f)/len(kinds),s),check,preview if live else None)
+            if trained:
+                verify_unassisted(data[kind],kind)
             if j:
                 for a,b in zip(data['shared']['rows'][:sync+1],data[kind]['rows'][:sync+1],strict=True):
                     if math.dist(a['xy'],b['xy'])>.02 or abs(a['hd']-b['hd'])>.002:
@@ -165,15 +171,35 @@ def compare(sign, kph, models, partial, loop, progress, check, live=None):
         env.close()
 
 
+def verify_unassisted(case,kind):
+    """Reconstruct every steering target from the recorded raw one-second point."""
+    for row in case['rows']:
+        if row['feedback'] is not None:
+            raise ValueError('재학습 비교에 조향 보정이 사용되었습니다.')
+        if not row['active']:
+            continue
+        c,s = math.cos(row['hd']),math.sin(row['hd'])
+        xy = np.array(row['comma' if kind=='comma' else 'learned'])
+        path = (xy-row['xy'])@np.array([[c,s],[s,-c]])
+        expected = follow(path)
+        target = row['target']
+        if (expected is None)!=(target is None) or (expected is not None and abs(expected-target)>.03):
+            raise ValueError('기록된 예측 위치와 실제 목표 조향이 다릅니다.')
+
+
 def run(choice, onnx, signs, kph, partial, loop, out, progress=lambda f,s:None,check=lambda:None,live=None):
     if kph not in (12,15,18,20,24) or not signs or any(sign not in SIDES for sign in signs):
         raise ValueError('방향과 시험 속도를 확인하세요.')
     progress(0.,'모델 두 개의 SHA-256 확인 중')
     models = Comma(onnx,SIZE),Learned(choice)
+    if ('path' in models[1].net)!=(choice.key=='path'):
+        raise ValueError('모델 형식과 시험 설정이 다릅니다.')
     meta = dict(version=VERSION,carrot=CARROT,engine=ENGINE,comma_sha256=COMMA_SHA,
                 learned_sha256=choice.digest,model=choice.label,file=choice.file.name,
                 result=choice.folder.name,status=choice.status,turnlab=choice.version,
                 samples=choice.samples,turns=choice.turns, kph=kph, fps=FPS,
+                retrained=choice.key=='path',parent_sha256=choice.parent_sha256,views=choice.views,
+                controller='raw_1s' if choice.key=='path' or not loop else 'raw_and_camera',
                 handoff='20° 회전 후' if partial else '교차로 2 m 전', loop=loop)
     scenarios = []
     for i,sign in enumerate(signs):
@@ -208,6 +234,8 @@ def save(out,meta,scenarios):
                 for key,label in NAMES.items():
                     if key not in scenario:
                         continue
+                    if key=='learned' and meta.get('retrained'):
+                        label = '재학습 후'
                     for r in scenario[key]['rows']:
                         w.writerow([scenario['name'],label,r['t'],int(r['active']),r['kph'],*r['xy'],
                                     round(math.degrees(r['hd']),3),r['s'],r['dev'],r['wheel'],r['target'],
