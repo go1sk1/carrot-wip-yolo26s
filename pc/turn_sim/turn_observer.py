@@ -12,6 +12,28 @@ MAX_GAP_NS = 260_000_000
 UNDER, OVER, KEEP = 1, -1, 0
 MAX_SHIFT_M = .15
 
+# Comparison-only uncertainty checks. No control gains or steering limits.
+WHEEL_WINDOW_S = .25
+RAPID_WINDING_DEG_S = 40.
+ENTRY_S = 1.
+LARGE_GAP_M = 2.*MAX_SHIFT_M
+
+
+def measured_offset(reference, distance, speed, yaw, side):
+    """Signed normal offset if current speed and yaw persisted to this station.
+
+    Use only as a consistency check, never as a replacement trajectory.
+    The half-angle expression stays precise at very low curvature.
+    """
+    center,normal = reference
+    theta = distance*yaw/speed
+    if abs(theta)<1.e-6:
+        travel = np.array([distance,.5*distance*theta])
+    else:
+        scale = distance/theta
+        travel = scale*np.array([math.sin(theta),2.*math.sin(.5*theta)**2])
+    return float(side*((travel-center)@normal))
+
 
 def eligible(speed, indicator, left=LEFT_KPH, right=RIGHT_KPH):
     if (indicator not in (-1,1) or not math.isfinite(speed) or type(left)!=int or type(right)!=int
@@ -75,7 +97,10 @@ def shadow_path(comma, vote, side):
     ref = geometry(out,distance)
     if ref is None:
         return out,0.
-    amount = kind*min(MAX_SHIFT_M,.25*support)
+    # Only repeated large discrepancies earn a larger share of the gap.
+    # The upper bound is unchanged and the value is used only on the copy.
+    sustained = min(support,max(0.,vote.get('sustained_m',0.)))
+    amount = kind*min(MAX_SHIFT_M,.25*support+.25*max(0.,sustained-LARGE_GAP_M))
     arc = np.linalg.norm(np.diff(np.vstack(([0.,0.],out)),axis=0),axis=1).cumsum()
     scale = .5-.5*np.cos(np.pi*np.clip(arc/distance,0.,2.))
     out += np.outer(scale,ref[1]*(side*amount))
@@ -96,6 +121,7 @@ class Observer:
     def reset(self):
         self.last = self.start = self.count = 0
         self.key = None
+        self.support = []
 
     def _hold(self,reason):
         self.reset()
@@ -128,19 +154,30 @@ class Observer:
             return self._hold('clock')
         if self.key!=key or stamp-self.last>self.max_gap_ns:
             self.count,self.start = 0,stamp
+            self.support = []
+        self.support = self.support[-2:]+[min(abs(a),abs(b))]
         self.count += 1
         self.key,self.last = key,stamp
         stable = self.count>=3 and stamp-self.start>=MIN_EVIDENCE_NS
         result = dict(raw=raw,confirmed=raw if stable else KEEP,station=station,
-                      independent_m=a,joint_m=b,count=self.count,proposal=KEEP)
+                      independent_m=a,joint_m=b,count=self.count,proposal=KEEP,
+                      sustained_m=min(self.support) if stable else 0.)
         # Near release, an intersection followed by another bend can look like
         # excess steering. Suppress this phase without reading the future angle.
+        # During entry or a rapid change of lock the measured turn is still
+        # developing. A steady, established bend does not need this extra veto.
+        winding = side*(hand-x[6])>=WHEEL_WINDOW_S*RAPID_WINDING_DEG_S
         if not stable:
             reason = 'waiting'
         elif -side*context[0]>=1.1 or -side*context[2]-side*hand>=30.:
             reason = 'release'
         elif side*(hand-x[2])<0. or side*(hand-x[6])<0.:
             reason = 'unwinding'
+        elif raw==OVER and winding:
+            reason = 'winding'
+        elif (raw==UNDER and (winding or context[1]<ENTRY_S) and min(abs(a),abs(b))<LARGE_GAP_M
+                and measured_offset(check,station,v,yaw,side)<-LARGE_GAP_M):
+            reason = 'weak_motion'
         else:
             reason = 'shadow'
             result['proposal'] = raw

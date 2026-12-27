@@ -149,6 +149,62 @@ class CompareOnly(unittest.TestCase):
         self.assertIsNone(ob.point(self.c*.01,6.))
 
 
+    def test_turning_in_suppresses_early_reduction_both_sides(self):
+        for side in (-1,1):
+            self.make(side,ob.OVER)
+            self.x[6] = 55.*side
+            self.x[2] = 50.*side
+            for _ in range(4):
+                vote = self.tick()
+                self.assertEqual(vote['proposal'],ob.KEEP)
+                path,delta = ob.shadow_path(self.c,vote,side)
+                self.assertEqual(delta,0.)
+                np.testing.assert_array_equal(path,self.c)
+            self.assertEqual(vote['reason'],'winding')
+            self.x[6] = self.x[10]
+            self.assertEqual(self.tick()['proposal'],ob.OVER)
+
+    def test_weak_addition_conflicts_with_present_motion(self):
+        for side in (-1,1):
+            self.make(side,ob.UNDER)
+            self.x[9] = .05*side
+            for _ in range(3):
+                vote = self.tick()
+            self.assertEqual(vote['reason'],'weak_motion')
+            self.assertEqual(vote['proposal'],ob.KEEP)
+            self.assertEqual(ob.shadow_path(self.c,vote,side)[1],0.)
+            self.ctx[1] = 2.
+            self.assertEqual(self.tick()['proposal'],ob.UNDER)
+            self.x[2] = self.x[6] = 45.*side
+            self.assertEqual(self.tick()['reason'],'weak_motion')
+            self.ind[:,1] += .30*side
+            self.joint[:,1] += .30*side
+            vote = self.tick()
+            self.assertEqual(vote['proposal'],ob.UNDER)
+            first = ob.shadow_path(self.c,vote,side)[1]
+            self.assertAlmostEqual(first,.25*min(vote['independent_m'],vote['joint_m']))
+            self.tick()
+            last = self.tick()
+            self.assertGreater(ob.shadow_path(self.c,last,side)[1],first)
+            self.assertEqual(self.tick(advance=300_000_000)['sustained_m'],0.)
+
+    def test_motion_check_and_large_gap_limit(self):
+        for side in (-1,1):
+            ref = (np.array([5.,0.]),np.array([0.,1.]))
+            self.assertAlmostEqual(ob.measured_offset(ref,5.,5.,0.,side),0.)
+            self.assertAlmostEqual(ob.measured_offset(ref,5.,5.,.1*side,side),50.*(1.-np.cos(.1)))
+            for kind in (ob.UNDER,ob.OVER):
+                self.make(side,kind)
+                self.ind[:,1] += 1.2*side*kind
+                self.joint[:,1] += .9*side*kind
+                for _ in range(3):
+                    vote = self.tick()
+                result,delta = ob.shadow_path(self.c,vote,side)
+                self.assertAlmostEqual(delta,kind*ob.MAX_SHIFT_M)
+                self.assertLessEqual(np.linalg.norm(result-self.c,axis=1).max(),ob.MAX_SHIFT_M+1.e-10)
+                self.assertFalse(np.shares_memory(result,self.c))
+
+
 class TestComparisonReport(unittest.TestCase):
     def test_extra_road_and_unsafe_links(self):
         import tempfile
@@ -162,6 +218,8 @@ class TestComparisonReport(unittest.TestCase):
             text = dest.read_text(encoding='utf8')
             self.assertTrue(all(row['link'] in text for row in links))
             self.assertIn('모의 계산 · 조향 미반영',text)
+            self.assertIn('감소 보류 예시',text)
+            self.assertIn('수정 전 m',text)
             for path in ('B18/../시뮬레이션.html','L50/123/시뮬레이션Xhtml','R40/1/시뮬레이션.html?bad',
                          'B18/--/시뮬레이션.html','//a.test/B18/1/시뮬레이션.html'):
                 with self.assertRaises(ValueError):
