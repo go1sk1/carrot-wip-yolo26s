@@ -438,6 +438,117 @@ test('two blocked replies cannot starve the camera or rewind a later exposure', 
   assert.match(await page.locator('#yolopVideo').textContent(),/영상 만료 0회 · 지연 재요청 [1-9]/);
 });
 
+async function shareCamera(page) {
+  // Install late, as the host's deferred script can run after the iframe.
+  await page.evaluate(() => {
+    window.original = function(f) {
+      if (this !== window.n16Wide) throw Error('wrong host');
+      return f.source_frame_id;
+    };
+    window.n16Wide = {image:window.original};
+    window.exposure = (id,jpeg) => ({source_frame_id:id,capture_ns:id*50e6,index:'video-'+id,
+      session:'d'.repeat(32),width:384,height:240,jpeg});
+  });
+  await page.waitForFunction(() => window.n16Wide.image !== window.original);
+}
+
+test('the embedded wide JPEG bridges a stuck project without clearing, stale paths or a rewind',async t=>{
+  const {page,mock,frame}=await setup(t);
+  const canvas=frame.locator('#wide');
+  mock.paths={comma:[[[120,209],[192,65]]]};
+  await frame.locator('#commaKey').waitFor();
+  await shareCamera(page);
+  mock.cameraStall=true;
+  const start=mock.frame+5;
+  const paints=await page.evaluate(async ({start,jpeg})=>{
+    const doc=document.querySelector('#yolopLive').contentDocument;
+    const wide=doc.querySelector('#wide');
+    const seen={ids:[],clears:0,returns:0};
+    new MutationObserver(events=>{
+      for (const e of events) {
+        if (e.attributeName==='data-frame') seen.ids.push(Number(wide.dataset.frame));
+        else ++seen.clears;
+      }
+    }).observe(wide,{attributeFilter:['hidden','width','height','data-frame']});
+    const blob=new Blob([Uint8Array.from(atob(jpeg),c=>c.charCodeAt(0))],{type:'image/jpeg'});
+    for(let n=0;n<18;++n) {
+      const id=start+n, f=exposure(id,jpeg);
+      if(n>=9) {delete f.jpeg;f.jpeg_blob=blob;}
+      if(n16Wide.image(f,30)===id) ++seen.returns;
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    seen.pixel=Array.from(wide.getContext('2d').getImageData(15,15,1,1).data);
+    window.sharedPaints=seen;
+    // Keep the actual 20 Hz source running through HTTP recovery.
+    let id=start+17;
+    window.feedTimer=setInterval(()=>n16Wide.image(exposure(++id,jpeg),30),50);
+    window.latest=()=>id;
+    return seen;
+  },{start,jpeg:mock.pictures[2]});
+  assert.equal(paints.returns,18);
+  assert.equal(paints.clears,0);
+  assert.ok(paints.ids.some(id=>id>=start&&id<start+9)&&paints.ids.includes(start+17));
+  assert.ok(paints.pixel[0]>135 && paints.pixel[2]<40);
+  assert.equal(await frame.locator('#commaKey').isVisible(),false);
+  assert.match(await page.locator('#yolopVideo').textContent(),/공통 광각 전환 1회/);
+  // The first returning HTTP response trails by a frame. It must not repaint.
+  let returning=true;
+  mock.onCamera=async route=>{
+    await new Promise(resolve=>setTimeout(resolve,36));
+    const id=await page.evaluate(()=>window.latest());
+    mock.frame=returning ? id-1 : Math.max(id,mock.frame+1);
+    returning=false;
+    return route.fulfill({json:{source:'camera',valid_ms:350,wait_ms:36,jpeg:mock.pictures[0],
+      paths:mock.paths,path_valid_ms:150,capture_ms:mock.frame*50,frame_id:mock.frame}});
+  };
+  await frame.locator('#commaKey').waitFor({timeout:1600});
+  const ids=await page.evaluate(()=>{clearInterval(window.feedTimer);return window.sharedPaints.ids;});
+  assert.ok(ids.at(-1)>start+17);
+  assert.ok(ids.every((n,i)=>i===0||n>ids[i-1]),JSON.stringify(ids));
+  delete mock.onCamera;
+  mock.cameraStall=false;
+  assert.equal(mock.loads,1);
+  assert.equal(mock.writes.length,0);
+  mock.project='yolo26s';
+  await page.locator('#screen').waitFor();
+  assert.equal(await page.evaluate(()=>window.n16Wide.image===window.original),true);
+});
+
+test('only fresh full wide exposures can fill a gap, with a bounded shared lifetime',async t=>{
+  const {page,mock,frame}=await setup(t);
+  const canvas=frame.locator('#wide');
+  await canvas.waitFor();
+  await shareCamera(page);
+  mock.camera=null;
+  await canvas.waitFor({state:'hidden'});
+  const id=mock.frame+20;
+  const before=await frame.locator('#wideCount').textContent();
+  await page.evaluate(({id,jpeg})=>{
+    const f=exposure(id,jpeg);
+    for(const age of [-1,NaN,200,Infinity]) n16Wide.image(f,age);
+    for(const change of [{capture_ns:0},{source_frame_id:-1},{session:null},{index:'road-'+id},
+        {width:640,height:400},{jpeg:'not-a-jpeg'},{jpeg:'a'.repeat(27309)}]) {
+      n16Wide.image({...f,...change},20);
+    }
+  },{id,jpeg:mock.pictures[0]});
+  await page.waitForTimeout(270);
+  assert.equal(await frame.locator('#wideCount').textContent(),before);
+  await page.evaluate(({id,jpeg})=>{
+    const f=exposure(id,jpeg);
+    n16Wide.image(f,20);
+    window.replay=setInterval(()=>n16Wide.image(f,20),30);
+  },{id,jpeg:mock.pictures[1]});
+  await canvas.waitFor();
+  assert.equal(await canvas.getAttribute('data-frame'),String(id));
+  const count=await frame.locator('#wideCount').textContent();
+  await canvas.waitFor({state:'hidden',timeout:500});
+  await page.waitForTimeout(220);
+  await page.evaluate(()=>clearInterval(window.replay));
+  assert.equal(await frame.locator('#wideCount').textContent(),count);
+  assert.equal(await frame.locator('#wideFps').textContent(),'0.0 FPS');
+  assert.equal(await canvas.isVisible(),false);
+});
+
 test('a 110 ms pair survives a single 50 ms hole but never survives its own deadline',async ()=>{
   // Drive the real camera scheduler with a precise clock. Browser scheduling
   // jitter is larger than the 10 ms margin under test.
