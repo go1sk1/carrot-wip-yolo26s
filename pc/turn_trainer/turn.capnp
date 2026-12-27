@@ -195,7 +195,7 @@ struct InitData {
   h @8 :AnyPointer;
   dirty @9 :Bool;
   i @10 :AnyPointer;
-  j @11 :AnyPointer;
+  gitBranch @11 :Text;
   passive @12 :Bool;
   k @13 :AnyPointer;
   l @14 :AnyPointer;
@@ -227,7 +227,7 @@ struct CarState {
   events @13 :AnyPointer;
   gear @14 :UInt16;
   rate @15 :Float32;
-  accel @16 :Float32;
+  aEgo @16 :Float32;
   raw @17 :Float32;
   standstill @18 :Bool;
   lights @19 :Bool;
@@ -353,11 +353,11 @@ struct Model {
   orientationRate @7 :Path;
   laneLines @8 :List(Path);
   laneLineProbs @9 :List(Float32);
-  f @10 :AnyPointer;
+  roadEdges @10 :List(Path);
   g @11 :AnyPointer;
   h @12 :AnyPointer;
-  i @13 :AnyPointer;
-  j @14 :AnyPointer;
+  laneLineStds @13 :List(Float32);
+  roadEdgeStds @14 :List(Float32);
   runtime @15 :Float32;
   raw @16 :AnyPointer;
   k @17 :Float32;

@@ -14,7 +14,7 @@ FILES = {VISION:'turn_model.npz', GRU:'cnn_gru.npz', STATE:'vehicle_mlp.npz', FU
 CANDIDATES = {VISION:'mlp_candidate.npz', GRU:'cnn_gru_candidate.npz',
               STATE:'vehicle_candidate.npz', FUSION:'fusion_candidate.npz'}
 PRIOR = np.array([.85,.10])  # visual expert contribution at low/high rotation
-FORMAT = 2
+FORMAT = 3
 
 
 def groups(routes):
@@ -28,18 +28,20 @@ def pack(samples):
     """Only manual, complete sets may fit a driver steering readout."""
     data = {k:np.stack([s[k] for s in samples]) for k in ('x','states','images','origin','y')}
     data.update(id=np.array([s['key'] for s in samples]),route=np.array([s['route'] for s in samples]))
-    if all('turn_context' in s for s in samples):
-        data['turn_context'] = np.stack([s['turn_context'] for s in samples])
+    for key in ('turn_context','scene'):
+        if all(key in s for s in samples):
+            data[key] = np.stack([s[key] for s in samples])
     if all(s.get('manual') and 'wheel_deg' in s for s in samples):
         data['wheel_deg'] = np.stack([s['wheel_deg'] for s in samples])
     return data
 
 
 def inputs(data, rows):
-    # No time relative to a labelled turn, no future state, no comma predictions.
+    # No labelled turn times, future states, or comma trajectory/steering forecasts.
     result = {key:data[key][rows] for key in ('x','states','images','origin')}
-    if 'turn_context' in data:
-        result['turn_context'] = data['turn_context'][rows]
+    for key in ('turn_context','scene'):
+        if key in data:
+            result[key] = data[key][rows]
     return result
 
 
@@ -185,7 +187,7 @@ def fit(data,rows,settings,check,progress=lambda text:None):
     nets[FUSION] = dict(visual=nets[VISION],vehicle=nets[STATE],gate=gate,folds=folds)
     if 'turn_context' in data and 'wheel_deg' in data:
         check()
-        progress('결합 모델 · 회전 진행량과 핸들 복귀 학습')
+        progress('결합 모델 · 전방 곡률과 가감속에 따른 핸들 감기·풀기 학습')
         nets[FUSION]['memory'] = memory.train(
             inputs(data,rows),data['y'][rows],data['wheel_deg'][rows],_weights(data['id'][rows]))
     progress('CNN+GRU')
@@ -202,7 +204,8 @@ def save(name,path,net):
     payload = {side+'_'+key:value for side in ('vehicle','visual') for key,value in net[side].items()}
     if 'memory' in net:
         payload.update({'memory_'+k:v for k,v in net['memory'].items()})
-    np.savez_compressed(path,version=FORMAT if 'memory' in net else 1,
+    version = FORMAT if 'drive' in net.get('memory',{}) else 2 if 'memory' in net else 1
+    np.savez_compressed(path,version=version,
                         seconds=mlp.TIMES,gate=net['gate'],folds=net['folds'],**payload)
 
 
@@ -212,7 +215,7 @@ def load(name,path):
     with np.load(path,allow_pickle=False) as pack:
         gate,folds = pack['gate'],int(pack['folds'])
         version = int(pack['version'])
-        if (version not in (1,FORMAT) or not np.array_equal(pack['seconds'],mlp.TIMES)
+        if (version not in (1,2,FORMAT) or not np.array_equal(pack['seconds'],mlp.TIMES)
                 or gate.shape!=(2,) or not .55<=gate[0]<=.95 or not 0.<=gate[1]<=.35
                 or folds not in (0,2,3,4,5)):
             raise ValueError('결합 모델 비중 또는 형식 오류')
@@ -234,10 +237,10 @@ def load(name,path):
         if ('wheel_head' in net['visual'])!=('wheel_head' in net['vehicle']):
             raise ValueError('핸들각 계수 누락')
         keys = [k for k in pack.files if k.startswith('memory_')]
-        if version == FORMAT:
+        if version >= 2:
             if 'wheel_head' not in net['visual']:
                 raise ValueError('수동 조향 학습값 누락')
-            net['memory'] = memory.validated({k[7:]:pack[k] for k in keys})
+            net['memory'] = memory.validated({k[7:]:pack[k] for k in keys},driver=version==FORMAT)
         elif keys:
             raise ValueError('결합 모델 버전 불일치')
         return net
@@ -259,6 +262,6 @@ def verify(folder,nets,data,candidate=False):
         if name==FUSION:
             report[name].update(gate=loaded['gate'].tolist(),inner_folds=loaded['folds'])
             if 'memory' in loaded:
-                report[name].update(format=FORMAT,lookback_s=memory.LOOKBACK,
+                report[name].update(format=FORMAT if 'drive' in loaded['memory'] else 2,lookback_s=memory.LOOKBACK,
                                     prototypes=len(loaded['memory']['key']))
     return report

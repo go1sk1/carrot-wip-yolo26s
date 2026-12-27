@@ -31,7 +31,7 @@ WHITE = '#ffffff'
 
 
 def latest(output):
-    fusion_versions=('1.6.0','1.7.0',VERSION)
+    fusion_versions=('1.6.0','1.7.0','1.8.0',VERSION)
     sequence_versions=('1.2.0','1.3.0','1.3.1','1.4.0','1.5.0',*fusion_versions)
     paths=sorted(output.glob("*/summary.json"),reverse=True)
     for f in paths:
@@ -122,7 +122,7 @@ class Window:
         self.body=tk.Frame(root,bg=BG,padx=24,pady=14)
         self.body.pack(fill='both',expand=True)
         label(self.body,'회전 경로와 핸들각 학습',18,INK,True).pack(fill='x')
-        label(self.body,'차량 MLP · 광각 MLP · CNN+GRU · 결합 모델을 함께 학습하고 수동 주행과 비교합니다.',10,MUTED).pack(fill='x',pady=(1,10))
+        label(self.body,'전방 곡률과 가감속으로 핸들 감기·풀기를 학습하고 회전이 부족한 장면을 찾습니다.',10,MUTED).pack(fill='x',pady=(1,10))
         first=self.card()
         row=tk.Frame(first,bg=WHITE)
         row.pack(fill='x')

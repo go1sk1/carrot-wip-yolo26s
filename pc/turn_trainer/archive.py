@@ -243,6 +243,8 @@ def detail(seg, check, observe=None, *, steering=None):
             row = motion_row(ev.carState, t)
             if row:
                 states.append(row)
+                if steering is not None:
+                    steering.scene.accel.append((ev.logMonoTime,ev.carState.aEgo))
         elif name == "carControl":
             c = ev.carControl
             control.append((t, c.latActive, c.actuators.torque))

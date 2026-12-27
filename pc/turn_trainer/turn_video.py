@@ -28,6 +28,7 @@ import steering
 import trajectory
 import turn_models as tm
 import turn_memory as memory
+import turn_scene
 
 FPS=20
 SIZE=(1920,1080)
@@ -163,6 +164,7 @@ def scenes(segments,item,check):
     if 'memory' in net:
         prior=segments.get((drive,min(seg.number for seg in parts)-1))
         history=archive.prefix_motion(state,prior,a*1.e-9,check)
+        surroundings=turn_scene.History(parts.values())
     found=set()
     prev=None
     for seg,part in sorted(parts.items(),key=lambda pair:pair[0].number):
@@ -187,6 +189,7 @@ def scenes(segments,item,check):
             features={'x':trajectory.features(rgb,h)[None,:],'origin':trajectory.baseline(h)[None,:]}
             if 'memory' in net:
                 features['turn_context']=memory.context(history,t)[None,:]
+                features['scene']=surroundings.sample(stamp,h)[None,:]
             prediction,angle=tm.predict(tm.FUSION,net,features)
             fusion=prediction[0]
             angle=None if angle is None else angle[0]

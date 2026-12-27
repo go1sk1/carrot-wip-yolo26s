@@ -21,12 +21,14 @@ import trajectory as ai
 import steering
 import turn_models as tm
 import turn_memory as memory
+import turn_scene as scene
+import turn_review
 import road_metrics as road
 
-VERSION = '1.8.0'
+VERSION = '1.9.0'
 MAX_MEAN_KPH = 50
-# Earlier caches lack the causal yaw and steering history. Keep them for old reports.
-FEATURE_VERSION = '1.8.0'
+# Earlier caches have no perception lines or measured acceleration.
+FEATURE_VERSION = '1.9.0'
 ASSIST, OFF, MISSING = '보조 포함', '조향 보조 꺼짐', '신호 불충분'
 
 
@@ -97,6 +99,7 @@ def extract(turn, parts, check, manual):
     if kind == MISSING or manual and kind != OFF:
         return kind, [], '조향 보조 기록 또는 불확실한 구간' if manual else '조향 신호 불충분'
     history = archive.prefix_motion(state, turn.prior, turn.a-1., check)
+    surroundings = scene.History(parts.values())
     result = []
     previous = -1
     for seg, part in parts.items():
@@ -128,6 +131,8 @@ def extract(turn, parts, check, manual):
             selected[idx] = (fid,t,h,dest,comma,dict(
                 stamp_ns=stamp,main_id=main,model_ns=model_ns,wheel_now=float(wheel[0]),
                 turn_context=memory.context(history,t),
+                scene=surroundings.sample(stamp,h),
+                hybrid=len(part)>6 and part[6].scene.hybrid,
                 wheel_deg=wheel[1:],comma_deg=equivalent))
             previous = t
         if not selected:
@@ -243,9 +248,12 @@ def fit(samples, check, log, provisional=False, *, replay=None):
                  geometry=road.vector(geometry,i),wheel_predictions={k:v[i] for k,v in angles.items()})
         if 'legacy' in paths:
             s['legacy']=paths['legacy'][i]
+        if angles and 'scene' in data and 'turn_context' in data:
+            s['review']=turn_review.describe(s)
     overall=score(all_rows)
     seconds=np.array([s.get('sec',0.) for s in samples])
     return final,dict(comparison=score(matched),routes=len(set(routes)),folds=len(folds),
+                      driver=turn_review.summarize(samples) if 'review' in samples[0] else None,
                       full=overall,all_ai=overall['ai'],window=seq.STEPS,gate_folds=gates,
                       max_mean_kph=MAX_MEAN_KPH,
                       by_speed={'평균 30 이하':score(np.array([s.get('turn_speed',0.)<=30 for s in samples])),
@@ -262,6 +270,7 @@ def public_sample(s):
     return {**{k:s[k] for k in ('key','number','frame','sec','kph','fold','img','main_id','wheel_now')},
             'skew_ms':round((s['stamp_ns']-s['model_ns'])/1.e6,3) if s['model_ns'] else None,
             'blend':round(s['blend'],4),'wheel_deg':vector(s['wheel_deg']),
+            'review':s.get('review'),
             'faster':s.get('turn_speed',0.)>30.,
             'opposing':((s['wheel_deg']*s['wheel_predictions']['fusion']<0)&
                          (np.abs(s['wheel_deg'])>=road.ANGLE_LIMIT)&
@@ -330,6 +339,8 @@ def export(out,info,samples,nets):
     info['purpose'] = "K5 DL3 24 · 녹화 재생 전용 · 차량 제어용 아님"
     text = json.dumps(info,ensure_ascii=False,indent=2,allow_nan=False)
     (out/'summary.json').write_text(text,encoding='utf-8')
+    if info.get('driver'):
+        turn_review.export(out,info,samples)
     with (out/'회전사례.csv').open('w',encoding='utf-8-sig',newline='') as f:
         writer=csv.writer(f)
         writer.writerow(['번호','방향','평균 km/h','방향 변화 °','회전 시간 s','등가 반경 m','조향 보조 상태',
@@ -432,7 +443,7 @@ def identity(turn):
 
 def save_examples(file, signature, mode, samples):
     # Keep a portable local training set with the data needed to replay individual examples.
-    arrays=('x','y','origin','comma','gray','wheel_deg','comma_deg','turn_context')
+    arrays=('x','y','origin','comma','gray','wheel_deg','comma_deg','turn_context','scene')
     meta=json.dumps([signature,mode,[{k:v for k,v in s.items() if k not in arrays}
                                      for s in samples]],separators=(',',':')).encode()
     with file.open('wb') as stream:
@@ -446,6 +457,12 @@ def load_examples(file, signature):
             expected,mode,samples=json.loads(f['meta'].tobytes())
             if signature!=expected or mode not in (OFF,ASSIST) or not samples:
                 return None
+            if 'scene' in f:
+                context=scene.validate(f['scene'],len(samples))
+                for sample,values in zip(samples,context):
+                    if type(sample.get('hybrid')) is not bool:
+                        return None
+                    sample['scene']=values
             if 'turn_context' in f:
                 ctx = f['turn_context']
                 if ctx.shape!=(len(samples),memory.CONTEXT) or not np.isfinite(ctx).all():
@@ -508,7 +525,7 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
                 signature=identity(a)
                 file=examples/(signature+'.npz')
                 prior=load_examples(file,signature) if file.is_file() else None
-                if prior and 'wheel_deg' in prior[1][0] and 'turn_context' in prior[1][0]:
+                if prior and all(k in prior[1][0] for k in ('wheel_deg','turn_context','scene')):
                     kind,group=prior
                     if manual and kind!=OFF:
                         reason,group='조향 보조 기록',[]
@@ -590,6 +607,7 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
             features={k:np.stack([a[k] for a in held]) for k in ('x','origin')}
             if 'memory' in restored:
                 features['turn_context']=np.stack([a['turn_context'] for a in held])
+                features['scene']=np.stack([a['scene'] for a in held])
             pred,wheel=tm.predict(tm.FUSION,restored,features)
             if (not np.allclose(pred,[a['fusion'] for a in held]) or
                     (wheel is not None and not np.allclose(wheel,[a['wheel_predictions']['fusion'] for a in held]))):

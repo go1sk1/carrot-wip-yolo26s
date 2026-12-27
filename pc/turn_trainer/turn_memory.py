@@ -8,6 +8,7 @@ from __future__ import annotations
 import numpy as np
 
 import trajectory as tr
+import turn_scene
 
 
 LOOKBACK = 15.
@@ -15,6 +16,7 @@ CONTEXT = 5
 LIMIT = 1024
 BATCH = 128
 SHAPES = {'key': 42, 'phase': 4, 'shape': 12, 'angle': 6, 'mass': 1}
+DRIVER_SHAPES = {**SHAPES, 'drive': 5, 'change': 6}
 
 
 def context(state, stamp):
@@ -74,6 +76,21 @@ def _descriptor(features):
     return key, phase, side, scale, evidence
 
 
+def _drive(features, side):
+    """Fold right turns onto left turns, preserving the longitudinal signs."""
+    if 'scene' not in features:
+        raise ValueError('가감속과 전방 도로 관측 이력이 필요합니다.')
+    a,b,_,near,far,q,_,_ = turn_scene.validate(features['scene'],len(side)).T
+    return np.column_stack((a,b,side*near,side*far,q))
+
+
+def _drive_dist(a, b):
+    # Unobserved geometry must not become evidence for a straight road.
+    common = np.minimum(a[:,4:5],b[:,4])
+    return (_sqdist(a[:,:2],b[:,:2])/1.4**2
+            + common*_sqdist(a[:,2:4],b[:,2:4])/.020**2)
+
+
 def _compress(table, mass):
     """Pool local neighbours in input space. Carry each turn's original mass."""
     if len(mass) <= LIMIT:
@@ -106,6 +123,12 @@ def _compress(table, mass):
     pooled_mass = np.add.reduceat(mass[order], starts)
     pooled = {name:np.add.reduceat(values[order]*mass[order, None], starts, axis=0)
                     / pooled_mass[:, None] for name,values in table.items()}
+    if 'drive' in table:
+        # Missing road readings carry no curvature mass, including during pooling.
+        d = table['drive'][order]
+        q = d[:,4:5]*mass[order,None]
+        pooled['drive'][:,2:4] = np.add.reduceat(d[:,2:4]*q,starts,axis=0) / np.maximum(
+            np.add.reduceat(q,starts,axis=0),1.e-12)
     return pooled, pooled_mass
 
 
@@ -117,21 +140,33 @@ def train(features, path, wheel, mass):
     shape = (path-.5*features['origin']) / speed[:, None, None]
     shape[:, :, 1] *= side[:, None]
     angle = wheel*(side*speed)[:, None]
-    table, mass = _compress(dict(key=key, phase=phase, shape=shape.reshape(len(key), 12),
-                                 angle=angle), mass)
+    table = dict(key=key, phase=phase, shape=shape.reshape(len(key), 12), angle=angle)
+    if 'scene' in features:
+        # Supervise winding and release directly. Target is the signed change
+        # over each half second, based on the last *available* steering angle.
+        table['drive'] = _drive(features,side)
+        table['change'] = side[:,None]*np.diff(wheel,axis=1,prepend=-features['x'][:,10:11])
+    table, mass = _compress(table, mass)
     table['mass'] = mass[:, None]
     return validated({k: np.asarray(v, dtype=np.float32) for k,v in table.items()})
 
 
-def validated(table):
-    if set(table) != set(SHAPES):
+def validated(table, *, driver=None):
+    driver = 'drive' in table if driver is None else driver
+    shapes = DRIVER_SHAPES if driver else SHAPES
+    if set(table) != set(shapes):
         raise ValueError('결합 모델의 회전 학습값 누락')
     n = table['key'].shape[0] if table['key'].ndim == 2 else 0
     if (not 0 < n <= LIMIT or any(table[k].shape != (n, cols)
             or table[k].dtype.kind != 'f' or not np.isfinite(table[k]).all()
-            or np.max(np.abs(table[k])) > 1.e5 for k, cols in SHAPES.items())
+            or np.max(np.abs(table[k])) > 1.e5 for k, cols in shapes.items())
             or np.any(table['mass'] <= 0) or not np.isclose(table['mass'].sum(), 1.)):
         raise ValueError('결합 모델의 회전 학습값 오류')
+    if driver:
+        d = table['drive']
+        if (np.any(abs(d[:,:2])>12.) or np.any(abs(d[:,2:4])>.160001)
+                or np.any((d[:,4]<0)|(d[:,4]>1)) or np.any(abs(table['change'])>=1520.)):
+            raise ValueError('결합 모델의 가감속·곡률·조향 변화 오류')
     return table
 
 
@@ -186,18 +221,32 @@ def predict(table, features, neural, neural_angle):
     key, phase, side, speed, evidence = _descriptor(features)
     origin, x = features['origin'], features['x']
     bank = {k:np.asarray(v, dtype=float) for k,v in table.items()}
+    drive = _drive(features,side) if 'drive' in bank else None
     mass = bank['mass'][:, 0]
     pred_shape = np.empty((len(x), 6, 2))
     angle = np.empty((len(x), 6))
+    changes = np.empty_like(angle)
     for start in range(0, len(key), BATCH):
         sl = slice(start, start+BATCH)
         d = _sqdist(key[sl], bank['key'])
+        # The extra descriptors inform the steering readout only. Keep the
+        # separately validated reference path independent of this readout.
+        dynamic = _drive_dist(drive[sl],bank['drive']) if drive is not None else None
         response = _average(d, mass, .85, bank['shape'])
         pred_shape[sl] = response.reshape(-1, 6, 2)
         for j, horizon in enumerate(tr.TIMES):
             extra = _sqdist(_phase_key(key[sl], phase[sl], horizon),
                             _phase_key(bank['key'], bank['phase'], horizon))
-            angle[sl, j] = _average(d+extra, mass, 1.5, bank['angle'][:, j:j+1])[:, 0]
+            targets = bank['angle'][:,j:j+1]
+            if drive is not None:
+                targets = np.column_stack((targets,bank['change'][:,j]))
+                # The last half-second of acceleration and the near road view
+                # lose relevance with time. At 2 s rely on absolute turn phase.
+                extra += min(1.,max(0.,2.-horizon))*dynamic
+            response = _average(d+extra,mass,1.5,targets)
+            angle[sl,j] = response[:,0]
+            if drive is not None:
+                changes[sl,j] = response[:,1]
     pred_shape[:, :, 1] *= side[:, None]
     pred_shape = pred_shape*speed[:, None, None]+.5*origin
     angle *= (side/speed)[:, None]
@@ -208,6 +257,11 @@ def predict(table, features, neural, neural_angle):
     near = near*near*(3.-2.*near)
     path += near[:, None]*(neural-path)
     angle += near*(neural_angle-angle)
+    if drive is not None:
+        # The predicted increments inform the onset of turning and release.
+        # Fade back to absolute angle, so errors in the increments cannot drift.
+        trend = -x[:,10:11]+side[:,None]*changes.cumsum(1)
+        angle += .4*near*(trend-angle)
     # Suppress transfer from tight-turn examples onto near-straight inputs.
     # A lamp by itself cannot establish that the vehicle has begun to turn.
     motion = np.maximum(abs(x[:, 9]), abs(x[:, 10])*x[:, 8]/2600.)

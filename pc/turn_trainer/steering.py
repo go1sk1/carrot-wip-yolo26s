@@ -10,6 +10,7 @@ import math
 
 import numpy as np
 from trajectory import TIMES
+import turn_scene
 
 
 def measured(state, t):
@@ -74,11 +75,13 @@ class Signals:
     """Small scalar projection of rlog; never persist the raw parameter map."""
     def __init__(self):
         self.vehicle = self.settings = None
+        self.scene = turn_scene.Readings()
         self.history = []
         self.forecasts = {}
 
     def observe(self, name, event):
         if name == 'initData':
+            self.scene.hybrid = event.initData.gitBranch == turn_scene.BRANCH
             try:
                 params = {a.key:float(bytes(a.value)) for a in event.initData.params.entries
                           if a.key in ('SteerRatioRate','CustomSR')}
@@ -96,6 +99,7 @@ class Signals:
             self.history.append((event.logMonoTime, valid, p.steerRatio, p.stiffnessFactor,
                                  p.angleOffsetDeg, p.roll, p.centerToFrontRatio))
         elif name == 'modelV2':
+            self.scene.observe_model(event)
             m = event.modelV2
             yaw, v = m.orientationRate, m.velocity
             if len(yaw.z) == len(yaw.t) == len(v.x) == len(v.t) == 33:

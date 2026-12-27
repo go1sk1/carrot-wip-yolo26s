@@ -51,6 +51,10 @@ def inputs(folder,info,check):
         data['turn_context']=np.stack([a['turn_context'] for a,_ in rows])
     elif info.get('models',{}).get(tm.FUSION,{}).get('prototypes'):
         raise ValueError('결합 모델의 회전 이력이 없습니다.')
+    if all('scene' in a for a,_ in rows):
+        data['scene']=np.stack([a['scene'] for a,_ in rows])
+    elif info.get('models',{}).get(tm.FUSION,{}).get('format',0)>=3:
+        raise ValueError('결합 모델의 가감속과 전방 도로 자료가 없습니다.')
     if info.get('steering_truth'):
         if any(r['mode']!=pipeline.OFF or 'wheel_deg' not in a for a,r in rows):
             raise ValueError('수동 조향 정답 누락')
