@@ -132,6 +132,11 @@ class SourceTests(unittest.TestCase):
         sm["carState"].leftBlinker=True
         self.assertTrue(approaching_turn(sm, now))
         self.assertEqual(("none",0.),route_turn(sm,sm["carState"],now))
+        sm["carState"].vEgo=50./3.6
+        self.assertTrue(approaching_turn(sm, now))
+        self.assertFalse(approaching_turn(sm, now, 30))
+        sm["carState"].vEgo=50./3.6+.001
+        self.assertFalse(approaching_turn(sm, now))
         sm["carState"].vEgo=15.
         self.assertFalse(approaching_turn(sm, now))
 

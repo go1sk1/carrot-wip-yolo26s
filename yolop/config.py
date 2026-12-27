@@ -17,6 +17,9 @@ DRIVE_PUBLISH_NS = 50_000_000
 # The camera ID in modelV2 continues to identify the native primary stream.
 # YOLOP consumes pixels from wideRoadCamera only.
 WIRE_VERSION = 2
+# Lateral eligibility only. Does not change a longitudinal target, speed
+# limit, planner curvature constraint or driver override.
+MAX_TURN_SPEED_KPH = 50
 LEGACY_SETTINGS = frozenset((
     "cutin_enabled", "max_cutin_speed_kph", "track_timeout_ms", "min_track_hits",
     "min_confidence", "max_deceleration_mps2", "max_jerk_mps3",
@@ -28,7 +31,7 @@ LEGACY_SETTINGS = frozenset((
 class Config:
     control_enabled: bool = True
     turn_enabled: bool = True
-    max_turn_speed_kph: int = 30
+    max_turn_speed_kph: int = MAX_TURN_SPEED_KPH
     max_source_age_ms: int = 200
     max_pair_skew_ms: int = 8
     max_model_skew_ms: int = 12
@@ -42,7 +45,7 @@ class Config:
             if type(getattr(self, name)) is not bool:
                 raise ValueError(name + " must be bool")
         limits = {
-            "max_turn_speed_kph": (5, 30), "max_source_age_ms": (50, 200),
+            "max_turn_speed_kph": (5, MAX_TURN_SPEED_KPH), "max_source_age_ms": (50, 200),
             "max_pair_skew_ms": (1, 8), "max_model_skew_ms": (1, 12),
             "max_turn_correction_m": (.01, .35), "max_turn_blend": (.01, .25),
             "turn_confirm_frames": (3, 20),

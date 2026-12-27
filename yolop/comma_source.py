@@ -5,6 +5,7 @@ import threading
 import math
 from pathlib import Path
 
+from .config import MAX_TURN_SPEED_KPH
 from .data import Frame, Model
 from .protocol import source_clock_ns
 from .sync import ExactSynchronizer
@@ -103,12 +104,14 @@ def model_turn_intent(md, indicator, conflict):
     return side
 
 
-def approaching_turn(sm, now):
+def approaching_turn(sm, now, cap_kph=MAX_TURN_SPEED_KPH):
     """Pre-roll only the wide stream. This is never permission to steer."""
     if not CommaSource.fresh(sm, "carState", now, 110):
         return False
     cs = sm["carState"]
-    if not -.001 <= cs.vEgo <= 40. / 3.6 or str(cs.gearShifter) != "drive" or not cs.canValid or cs.canTimeout:
+    # Preserve the pre-roll margin of installations with a lower local cap.
+    limit = min(MAX_TURN_SPEED_KPH, cap_kph + 10)
+    if not -.001 <= cs.vEgo <= limit / 3.6 or str(cs.gearShifter) != "drive" or not cs.canValid or cs.canTimeout:
         return False
     if cs.vEgo < 0 and not (cs.standstill and getattr(cs, "vEgoRaw", None) == 0.):
         return False
@@ -477,7 +480,7 @@ class CommaSource:
                     observed = source_clock_ns()
                     healthy = self.relay.observe_drive(sm["modelV2"], observed, self.drive_health(sm, observed),
                                                        int(sm.logMonoTime["modelV2"]))
-                    approaching = approaching_turn(sm, observed)
+                    approaching = approaching_turn(sm, observed, self.relay.cfg.max_turn_speed_kph)
                     if not healthy:
                         pending = None
                         with self.lock:

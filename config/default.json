@@ -1,7 +1,7 @@
 {
   "control_enabled": true,
   "turn_enabled": true,
-  "max_turn_speed_kph": 30,
+  "max_turn_speed_kph": 50,
   "max_source_age_ms": 200,
   "max_pair_skew_ms": 8,
   "max_model_skew_ms": 12,

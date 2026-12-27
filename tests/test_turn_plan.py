@@ -13,7 +13,7 @@ from yolop.config import Config
 from yolop.core import Pipeline
 from yolop.openpilot_hooks import OpenpilotHooks
 from yolop.protocol import atomic_json
-from yolop.turn_plan import TurnPlan, _current_delay, _k5_delay_contract, _response_aligned, bounded_plan
+from yolop.turn_plan import TurnPlan, _current_delay, _k5_delay_contract, _response_aligned, _response_state, bounded_plan
 
 
 class Helpers:
@@ -118,6 +118,16 @@ class TurnFixture(unittest.TestCase):
 
     def attempt(self):
         return self.turn.publish_if_ready(self.planner,self.sm,self.pm,None)
+
+    def test_response_snapshot_honours_configured_speed_through_publication(self):
+        for cap in (25,30,50):
+            cfg = Config(max_turn_speed_kph=cap)
+            self.sm["carState"].vEgo = cap/3.6
+            self.assertIsNotNone(_response_state(self.planner,self.sm,self.now,cfg))
+            self.sm["carState"].vEgo += .001
+            self.assertIsNone(_response_state(self.planner,self.sm,self.now,cfg))
+        self.assertFalse(self.attempt())
+        self.assertFalse(self.pm)
 
     def test_late_radar_wake_can_refine_exactly_once_without_mutating_original_mpc(self):
         self.assertFalse(self.attempt())

@@ -9,7 +9,7 @@ from tests.helpers import candidate, FakePerception, pair, turn_model
 from yolop.config import Config
 from yolop.consumer import Consumer, validate_result
 from yolop.core import Pipeline
-from yolop.planning import MODES
+from yolop.planning import MODES, control_hold
 
 
 class TurnTests(unittest.TestCase):
@@ -46,7 +46,7 @@ class TurnTests(unittest.TestCase):
         for key,value in (("steering_pressed",True),("gas_pressed",True),("brake_pressed",True),
                           ("lane_change",True),("active",False),("lateral_active",False),
                           ("can_valid",False),("gear","reverse"),("turn","none"),
-                          ("route_confidence",.79),("speed_mps",1.999),("speed_mps",30/3.6+.001),
+                          ("route_confidence",.79),("speed_mps",1.999),("speed_mps",50/3.6+.001),
                           ("yaw_rate",-.12),("calibrated",False),("mount",()),("camera_motion",())):
             with self.subTest(key=key,value=value):
                 m = replace(turn_model(),**{key:value})
@@ -76,9 +76,20 @@ class TurnTests(unittest.TestCase):
 
     def test_hard_caps_cannot_be_raised(self):
         for item in (dict(max_turn_blend=.251),dict(max_turn_correction_m=.351),
-                     dict(max_turn_speed_kph=31),dict(turn_confirm_frames=2)):
+                     dict(max_turn_speed_kph=51),dict(turn_confirm_frames=2)):
             with self.assertRaises(ValueError):
                 Config(**item)
+
+    def test_turn_limit_is_lateral_only_and_preserves_lower_configs(self):
+        for direction in ('left','right'):
+            for cap in (25,30,49,50):
+                cfg=Config(max_turn_speed_kph=cap)
+                model=turn_model(direction,speed_mps=cap/3.6)
+                self.assertIsNone(control_hold(model,cfg,True))
+                self.assertEqual(control_hold(replace(model,speed_mps=cap/3.6+.001),cfg,True),'turn_speed')
+                self.assertEqual(control_hold(replace(model,steering_pressed=True),cfg,True),'driver_override')
+                self.assertEqual(control_hold(replace(model,gas_pressed=True),cfg,True),'driver_override')
+                self.assertEqual(control_hold(replace(model,brake_pressed=True),cfg,True),'driver_override')
 
     def test_invalid_or_unbounded_proposal_is_never_applied(self):
         m=turn_model()

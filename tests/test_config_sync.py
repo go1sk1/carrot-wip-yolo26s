@@ -11,6 +11,7 @@ class ConfigTests(unittest.TestCase):
     def test_defaults_enable_actual_control(self):
         cfg = Config.load('config/default.json')
         self.assertEqual(cfg, Config())
+        self.assertEqual(cfg.max_turn_speed_kph, 50)
         self.assertTrue(cfg.control_enabled and cfg.turn_enabled)
 
     def test_legacy_disk_settings_migrate_without_enabling_old_features(self):
@@ -24,7 +25,7 @@ class ConfigTests(unittest.TestCase):
             self.assertTrue(json.loads(path.read_bytes())["cutin_enabled"])
 
     def test_invalid_caps(self):
-        for value in (0, 1, 49, 55, 50., True, '50'):
+        for value in (0, 1, 51, 55, 50., True, '50'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 Config(max_turn_speed_kph=value)
 

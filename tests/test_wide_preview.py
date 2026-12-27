@@ -57,7 +57,8 @@ class WidePreviewTests(unittest.TestCase):
         sm = signals()
         c = sm["carState"]
         for gear, speed, blink, engage in (("park", 0, False, False), ("park", 0, True, False),
-                                            ("drive", 20, False, False), ("drive", 41, True, False),
+                                            ("drive", 20, False, False), ("drive", 51, True, False),
+                                            ("drive", 50, True, True), ("drive", 41, True, True),
                                             ("drive", 40, True, True)):
             with self.subTest(gear=gear, speed=speed, blink=blink):
                 c.gearShifter, c.vEgo, c.leftBlinker = gear, speed / 3.6, blink

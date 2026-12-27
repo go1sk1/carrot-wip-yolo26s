@@ -41,7 +41,7 @@ class TurnEvidence(unittest.TestCase):
         for side in ("left", "right"):
             for gas in (False, True):
                 for guided in (False, True):
-                    for speed in (1., 1.95, 5.):
+                    for speed in (1., 1.95, 5., 41/3.6, 50/3.6):
                         pipe = Pipeline(self.cfg, FakePerception(self.cfg, mode="virtual"))
                         prior = np.zeros(33)
                         for i in range(12):
@@ -75,7 +75,7 @@ class TurnEvidence(unittest.TestCase):
                        dict(turn_intent="conflict"), dict(turn_intent="unknown"), dict(indicator="right"),
                        dict(indicator="none"), dict(active=True, always_lateral=False),
                        dict(lateral_active=False, always_lateral=False), dict(gear="reverse"),
-                       dict(yaw_rate=-.08), dict(speed_mps=.99), dict(speed_mps=0.), dict(speed_mps=8.34),
+                       dict(yaw_rate=-.08), dict(speed_mps=.99), dict(speed_mps=0.), dict(speed_mps=50/3.6+.001),
                        dict(a_ego=3.), dict(camera_motion=()), dict(turn_intent="lane_change")):
             with self.subTest(change=change):
                 self.pipe.reset()

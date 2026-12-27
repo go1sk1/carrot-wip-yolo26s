@@ -104,7 +104,7 @@ def bounded_plan(baseline, proposed, md, speed, *, verified_delay=False):
     return True
 
 
-def _response_state(planner, sm, now):
+def _response_state(planner, sm, now, cfg):
     """Inputs used by this K5's native curvature selector. Read only."""
     if not all(CommaSource.fresh(sm, name, now, age) for name, age in (
             ("controlsState", 50), ("carControl", 50), ("carState", 50),
@@ -117,7 +117,7 @@ def _response_state(planner, sm, now):
     previous = sm["controlsState"].desiredCurvature
     last = sm["carControl"].actuators
     state = (manual, smooth, live, previous, last.curvature, sm["liveParameters"].roll, sm["carState"].vEgo)
-    if last.parallaxActive or not np.isfinite(state).all() or not 1. <= state[-1] <= 30./3.6:
+    if last.parallaxActive or not np.isfinite(state).all() or not 1. <= state[-1] <= cfg.max_turn_speed_kph/3.6:
         return None
     return state
 
@@ -312,7 +312,7 @@ class TurnPlan:
             now = self.hooks.clock_ns()
             if not 0 <= now-stamp < 42_000_000:
                 return False
-            state = _response_state(planner, sm, now)
+            state = _response_state(planner, sm, now, self.hooks.cfg)
             if not self.k5_delay or state is None:
                 return self._hold(app, stamp, "response_unavailable")
             if not bounded_plan(planner, plan, sm["modelV2"], sm["carState"].vEgo, verified_delay=True):
@@ -330,7 +330,7 @@ class TurnPlan:
             if (model.timestamp_ns != app["source_timestamp_ns"] or result["hold"] is not None or
                     result.get("sequence") != app.get("candidate_sequence") or
                     result.get("guide", {}).get("mode") != app["mode"] or
-                    state != _response_state(planner, sm, self.hooks.clock_ns()) or
+                    state != _response_state(planner, sm, self.hooks.clock_ns(), self.hooks.cfg) or
                     vehicle_hold(sm, self.hooks.clock_ns()) is not None or
                     not 0 <= self.hooks.clock_ns()-stamp < 45_000_000 or
                     result.get("path_correction") != checked or model.always_lateral != app["always_lateral"] or
