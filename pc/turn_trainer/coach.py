@@ -21,7 +21,7 @@ JOB='코덱스상태.json'
 RESULT='AI분석'
 PLAN='API제안.json'
 REPORT='개선결과.html'
-ENGINE=4
+ENGINE=5
 
 
 def enabled(home):

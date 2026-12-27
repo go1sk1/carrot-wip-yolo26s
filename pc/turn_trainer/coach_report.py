@@ -25,12 +25,15 @@ def write(out,r):
         w=csv.writer(f)
         w.writerow(['자료','유형','모델','조건','회전 수','1초 오차 m','2초 오차 m','3초 오차 m',
                     '1초 핸들각 MAE °','2초 핸들각 MAE °','3초 핸들각 MAE °']+
-                   [f'{sec}초 {title} m' for title in SPATIAL.values() for sec in (1,2,3)])
+                   [f'{sec}초 {title} m' for title in SPATIAL.values() for sec in (1,2,3)]+
+                   [f'{sec}초 {title} 시점' for title in ('같은 방향','반대 방향','반대 부호 전체')
+                    for sec in (1,2,3)])
         for group,label,name,row in rows:
             for key,title in NAMES.items():
                 w.writerow([group,label,name,title,row[key]['turns'],*(row[key]['errors_m'] or ['']*3),
                             *(row[key].get('wheel_mae_deg') or ['']*3),
-                            *[v for k in SPATIAL for v in (row[key].get(k) or ['']*3)]])
+                            *[v for k in (*SPATIAL,'same','opposite','opposite_any')
+                              for v in (row[key].get(k) or ['']*3)]])
 
     def table(key,selected):
         body=[]
@@ -40,10 +43,12 @@ def write(out,r):
             for field in ('lateral_m','wheel_mae_deg','equal_distance_m','longitudinal_m','errors_m','span_m'):
                 z=cell[field][-1] if cell.get(field) else None
                 values.append('—' if z is None else f'{z:.1f}°' if field=='wheel_mae_deg' else f'{z:.3f} m')
+            values.extend(str(cell[k][-1]) if cell.get(k) else '—' for k in ('same','opposite'))
             body.append(f'<tr><td>{kind} · {model}</td><td>{cell["turns"]}건</td>'+
                         ''.join(f'<td>{v}</td>' for v in values)+'</tr>')
         return ('<div class="scroll"><table><thead><tr><th>구분 · 3초</th><th>회전</th><th>옆방향</th>'
                 '<th>핸들각</th><th>동일 거리</th><th>진행 방향</th><th>위치</th><th>공통 길이</th>'
+                '<th>같은 방향</th><th>반대 방향</th>'
                 '</tr></thead><tbody>'+''.join(body)+'</tbody></table></div>')
 
     held=r['holdout']
@@ -97,9 +102,10 @@ th,td{{padding:8px;border-bottom:1px solid #dce6ea}}th{{background:#edf4f6}}tr t
 <p>개발용 주행에서 3초 옆방향·핸들각·동일 거리 오차의 순위 합이 가장 작은 모델을 각 설정에서 고릅니다. 동점은 옆방향, 동일 거리 순으로 비교합니다. 핸들각은 수동 기록에서만 평가합니다. 별도 주행은 선택에 쓰지 않습니다.</p>
 <p>옆방향은 실측 이동 방향에 수직인 오차입니다. 동일 거리 오차는 기준과 후보 8개 경로 및 실측이 공통으로 도달한 길이를 10등분해 비교합니다. API 분석 전에는 기준 4개를 사용해 공통 길이가 달라질 수 있습니다.</p>
 <small>개발 및 별도 주행에서 각각 3초 주요 오차가 하나 이상 줄어야 합니다. 세 지표와 기존 위치 오차를 전체 1·2·3초와 좌우별 3초에서 확인하고 하나라도 악화되면 개선 판정을 보류합니다.
+실측 핸들각과 예측각의 크기가 모두 10° 이상인 시점에서 같은 방향과 반대 방향을 셉니다. 같은 방향이 줄거나 반대 방향이 늘면 개선 판정을 보류합니다. 실측 10° 이상에서 작은 반대 부호도 별도로 확인합니다.
 같은 교차로가 다른 주행에 포함될 수 있습니다. 검증 결과가 차량 제어 성능을 보장하지 않습니다.</small></section>
 <section><h2>개발용 주행 {dev}개 · 조건별 오차</h2>
 <p>주행을 나누어 검증한 값으로 각 회전에 같은 비중을 줍니다. 작을수록 기록에 가깝습니다. 검증할 수 없는 값은 —로 표시합니다.</p>{parts}</section>
-<p>차량 MLP는 MLP 설정에서 영상 비중을 0으로 두고, 결합 모델은 두 MLP의 비중을 학습 주행 안에서 정합니다. 네 후보 파일은 검증 후 전체 자료로 다시 학습한 결과입니다. <a href="개선비교.csv">1·2·3초, 속도와 각도별 결과 CSV</a></p>
+<p>차량 MLP는 MLP 설정에서 영상 비중을 0으로 두고, 결합 모델은 두 MLP의 비중을 학습 주행 안에서 정합니다. 수동운전 이력이 있으면 회전 진행량과 핸들 복귀에 따른 경로와 각도도 학습합니다. 네 후보 파일은 검증 후 전체 자료로 다시 학습한 결과입니다. <a href="개선비교.csv">1·2·3초, 속도와 각도별 결과 CSV</a></p>
 </main></html>"""
     (out/'개선결과.html').write_text(page,encoding='utf-8')

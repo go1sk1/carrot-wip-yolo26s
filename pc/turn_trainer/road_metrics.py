@@ -112,6 +112,24 @@ def vector(geom,index):
         'paths':{name:{k:x[index] for k,x in values.items()} for name,values in geom['paths'].items()}}
 
 
+ANGLE_LIMIT = 10.
+
+
+def directions(actual, forecast, mask):
+    """Counts at each horizon, on the same measured angles. Never drop weak predictions."""
+    a, b = actual[mask], forecast[mask]
+    if (a.shape != b.shape or a.ndim != 2 or a.shape[1] != 6
+            or not np.isfinite(a).all() or not np.isfinite(b).all()):
+        raise ValueError('방향 비교를 위한 핸들각 누락')
+    large = np.abs(a) >= ANGLE_LIMIT
+    strong = np.abs(b) >= ANGLE_LIMIT
+    opposite = a*b < 0.
+    return {key:use.sum(axis=0).tolist() for key,use in (
+        ('measured',large), ('same',large & strong & ~opposite),
+        ('opposite',large & strong & opposite), ('weak',large & ~strong),
+        ('opposite_any',large & opposite), ('spurious',~large & strong))}
+
+
 def primary_rank(rows):
     """Three 3 s criteria have equal votes. No summing metres and degrees."""
     criteria = ['lateral_m','equal_distance_m']

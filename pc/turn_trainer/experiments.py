@@ -47,6 +47,10 @@ def inputs(folder,info,check):
     if len(rows)!=info['samples']:
         raise ValueError('학습 표본 수 불일치')
     data={k:np.stack([a[k] for a,_ in rows]) for k in ('x','states','images','origin','y')}
+    if all('turn_context' in a for a,_ in rows):
+        data['turn_context']=np.stack([a['turn_context'] for a,_ in rows])
+    elif info.get('models',{}).get(tm.FUSION,{}).get('prototypes'):
+        raise ValueError('결합 모델의 회전 이력이 없습니다.')
     if info.get('steering_truth'):
         if any(r['mode']!=pipeline.OFF or 'wheel_deg' not in a for a,r in rows):
             raise ValueError('수동 조향 정답 누락')
@@ -93,6 +97,9 @@ def summarize(data,rows,pred=None,wheel=None,spatial=None,span=None):
             if wheel is not None:
                 diff=np.abs(data['wheel_deg'][rows]-wheel)
                 cell['wheel_mae_deg']=at_seconds(road.mean_by_turn(diff,ids,mask))
+                counts=road.directions(data['wheel_deg'][rows],wheel,mask)
+                for key in ('same','opposite','opposite_any'):
+                    cell[key]=at_seconds(counts[key])
         out[name]=cell
     return out
 
@@ -163,6 +170,17 @@ def improves(base,test):
             return False
         if not base[k]['turns']:
             continue
+        # Reducing wheel magnitude alone must not earn an improvement.
+        for metric in ('opposite','opposite_any','same'):
+            x,y=base[k].get(metric),test[k].get(metric)
+            if x is None and y is None:
+                continue
+            if not x or not y or len(x)!=3 or len(y)!=3:
+                return False
+            for j in ((0,1,2) if k=='all' else (2,)):
+                if (not np.isfinite([x[j],y[j]]).all() or
+                        (y[j]<x[j] if metric=='same' else y[j]>x[j])):
+                    return False
         for key in (*primary,'errors_m'):
             x,y=base[k].get(key),test[k].get(key)
             if x is None and y is None and (not spatial or key=='wheel_mae_deg'):

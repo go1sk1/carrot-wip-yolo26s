@@ -31,17 +31,19 @@ WHITE = '#ffffff'
 
 
 def latest(output):
+    fusion_versions=('1.6.0','1.7.0',VERSION)
+    sequence_versions=('1.2.0','1.3.0','1.3.1','1.4.0','1.5.0',*fusion_versions)
     paths=sorted(output.glob("*/summary.json"),reverse=True)
     for f in paths:
         if not f.parent.name.startswith('20') or not all((f.parent/k).is_file() for k in ('결과.html','turn_model.npz')):
             continue
         try:
             data=json.loads(f.read_text(encoding='utf-8'))
-            if data.get('version') in ('1.2.0','1.3.0','1.3.1','1.4.0','1.5.0','1.6.0',VERSION) and not (f.parent/'cnn_gru.npz').is_file():
+            if data.get('version') in sequence_versions and not (f.parent/'cnn_gru.npz').is_file():
                 continue
-            if data.get('version') in ('1.6.0',VERSION) and not all((f.parent/k).is_file() for k in ('fusion.npz','vehicle_mlp.npz')):
+            if data.get('version') in fusion_versions and not all((f.parent/k).is_file() for k in ('fusion.npz','vehicle_mlp.npz')):
                 continue
-            if data.get('version') in ('1.0.0','1.1.0','1.2.0','1.3.0','1.3.1','1.4.0','1.5.0','1.6.0',VERSION):
+            if data.get('version') in ('1.0.0','1.1.0',*sequence_versions):
                 return f.parent,data
         except (ValueError,OSError):
             pass
@@ -476,6 +478,11 @@ class Window:
                  if count else '콤마와 비교할 기록이 없어 PC 모델만 표시합니다.')
         if index!=1 and pair.get('wheel_common',{}).get('fusion'):
             details+=f"  ·  결합 핸들각 오차 {pair['wheel_common']['fusion'][-1]:.1f}°"
+        direction=pair.get('direction_common',{})
+        if index==1 and count and all(k in direction for k in ('legacy','fusion')):
+            before=direction['legacy']['opposite'][-1]
+            after=direction['fusion']['opposite'][-1]
+            details+=f"  ·  반대 예측(±10°) 기존 {before} → 결합 {after}시점"
         self.summary['text']=(f"좌회전 {s['left']}건 · 우회전 {s['turns']-s['left']}건 · {s['samples']:,}시점 · 보조 포함 {s['assist']}건 · {note}\n"
                               +(details if s.get('folds') and 'fusion' in comp else '결과 보기에서 회전별 기록을 확인하세요.'))
 

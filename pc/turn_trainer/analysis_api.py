@@ -38,7 +38,11 @@ as a non-regression check. longitudinal_m measures along-track error. All at 1/2
 Do not trade worse steering for displacement. 'left' and 'right' denote turn direction.
 through30 and over30 refer to mean turn speed in km/h.
 The MLP settings also fit the vehicle-only MLP (vision forced to zero) and both experts
-of 결합, a learned blend favoring wide MLP before entry and vehicle MLP during rotation.
+of 결합. Its manual mode also learns trajectory shape and absolute wheel angles from
+wide descriptors and past turn progress. The MLP blend estimates travel distance.
+If present, same and opposite count matching and opposing signs when both measured and
+predicted wheel magnitudes are >=10 deg. opposite_any also counts weaker opposing
+predictions for the same measured angles. Do not trade coverage for fewer opposites.
 Weights of that blend are trained locally. Suggest only MLP and GRU settings. All validation
 drives are held out of fitting in their fold. Null scores mean there is no validation yet:
 explain this, choose conservative settings and avoid comparisons.

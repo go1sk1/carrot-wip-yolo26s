@@ -125,6 +125,7 @@ class Turn:
     speed: float
     segs: list
     edge: bool
+    prior: Segment | None = None
 
     @property
     def key(self):
@@ -186,7 +187,43 @@ def scan(segs, notes, check, progress):
             raise
         except Exception as exc:
             notes.append(f"{seg.path.name} · 읽기 실패 · {exc}")
-    return [turn for r in read for turn in detect(r, read[r], bounds[r])]
+    result = []
+    for r in read:
+        # Extra CAN history only. Leave the original turn ID, eligible
+        # exposure window and ground-truth coverage unchanged.
+        lookup = {s.number:(s,hi) for s,_,hi in bounds[r]}
+        for turn in detect(r, read[r], bounds[r]):
+            previous = lookup.get(turn.segs[0].number-1) if turn.segs else None
+            if previous and previous[1] >= turn.a-16.2:
+                turn.prior = previous[0]
+            result.append(turn)
+    return result
+
+
+def motion_row(c, t):
+    ok = (c.canValid and not c.canTimeout and not c.aeb and not c.faultTemporary
+          and not c.faultPermanent and c.gear in (2, 5, 8, 9) and 0 <= c.vEgo <= 60
+          and abs(c.yawRate) <= 2 and abs(c.steeringAngleDeg) < 760)
+    if ok:
+        # Right positive, vehicle coordinates. Raw CAN wheel uses the opposite sign.
+        return (t, c.vEgo, -c.yawRate, -c.steeringAngleDeg, int(c.right)-int(c.left))
+
+
+def prefix_motion(state, prior, first, check):
+    """Complete a bounded causal history across the previous minute boundary."""
+    if prior is None or not len(state) or first-state[0, 0] > 15.1:
+        return state
+    rows = []
+    for name, ev in events(prior.log, check):
+        if name == 'carParams' and ev.carParams.fingerprint not in ('', FINGERPRINT):
+            raise ValueError('이전 구간의 차량 정보 불일치')
+        if name == 'carState':
+            t = ev.logMonoTime*1.e-9
+            if first-15.1 <= t < state[0, 0]:
+                row = motion_row(ev.carState, t)
+                if row:
+                    rows.append(row)
+    return np.vstack((sorted(rows), state)) if rows else state
 
 
 def detail(seg, check, observe=None, *, steering=None):
@@ -203,13 +240,9 @@ def detail(seg, check, observe=None, *, steering=None):
             if fp and fp != FINGERPRINT:
                 raise ValueError("다른 차종")
         elif name == "carState":
-            c = ev.carState
-            ok = (c.canValid and not c.canTimeout and not c.aeb and not c.faultTemporary
-                  and not c.faultPermanent and c.gear in (2, 5, 8, 9) and 0 <= c.vEgo <= 60
-                  and abs(c.yawRate) <= 2 and abs(c.steeringAngleDeg) < 760)
-            if ok:
-                # Right positive, road vehicle convention. No future samples used here.
-                states.append((t, c.vEgo, -c.yawRate, -c.steeringAngleDeg, int(c.right)-int(c.left)))
+            row = motion_row(ev.carState, t)
+            if row:
+                states.append(row)
         elif name == "carControl":
             c = ev.carControl
             control.append((t, c.latActive, c.actuators.torque))

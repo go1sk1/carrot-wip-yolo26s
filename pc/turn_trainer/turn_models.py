@@ -5,6 +5,7 @@ import numpy as np
 
 import trajectory as mlp
 import cnn_gru as gru
+import turn_memory as memory
 
 VISION, GRU, STATE, FUSION = 'MLP','CNN+GRU','차량 MLP','결합'
 NAMES = (VISION, GRU, STATE, FUSION)
@@ -13,7 +14,7 @@ FILES = {VISION:'turn_model.npz', GRU:'cnn_gru.npz', STATE:'vehicle_mlp.npz', FU
 CANDIDATES = {VISION:'mlp_candidate.npz', GRU:'cnn_gru_candidate.npz',
               STATE:'vehicle_candidate.npz', FUSION:'fusion_candidate.npz'}
 PRIOR = np.array([.85,.10])  # visual expert contribution at low/high rotation
-FORMAT = 1
+FORMAT = 2
 
 
 def groups(routes):
@@ -27,6 +28,8 @@ def pack(samples):
     """Only manual, complete sets may fit a driver steering readout."""
     data = {k:np.stack([s[k] for s in samples]) for k in ('x','states','images','origin','y')}
     data.update(id=np.array([s['key'] for s in samples]),route=np.array([s['route'] for s in samples]))
+    if all('turn_context' in s for s in samples):
+        data['turn_context'] = np.stack([s['turn_context'] for s in samples])
     if all(s.get('manual') and 'wheel_deg' in s for s in samples):
         data['wheel_deg'] = np.stack([s['wheel_deg'] for s in samples])
     return data
@@ -34,7 +37,10 @@ def pack(samples):
 
 def inputs(data, rows):
     # No time relative to a labelled turn, no future state, no comma predictions.
-    return {key:data[key][rows] for key in ('x','states','images','origin')}
+    result = {key:data[key][rows] for key in ('x','states','images','origin')}
+    if 'turn_context' in data:
+        result['turn_context'] = data['turn_context'][rows]
+    return result
 
 
 def phase(x):
@@ -90,7 +96,7 @@ def _readout(name,net,data,rows,check):
     net['wheel_head'] = beta
 
 
-def predict(name,net,features):
+def predict(name,net,features,*,legacy=False):
     """Return path in metres (x forward, y right) and direct left-positive CAN forecast."""
     if name == FUSION:
         a, wa = predict(VISION,net['visual'],features)
@@ -98,6 +104,8 @@ def predict(name,net,features):
         weight = contribution(net,features['x'])[:,None]
         path = b + weight[:,:,None]*(a-b)
         angle = None if wa is None else wb + weight*(wa-wb)
+        if 'memory' in net and not legacy:
+            path,angle = memory.predict(net['memory'],features,path,angle)
     else:
         path, h = _representation(name,net,features)
         head = net.get('wheel_head')
@@ -175,6 +183,11 @@ def fit(data,rows,settings,check,progress=lambda text:None):
     progress('결합 모델 · 진입과 회전 중 비중 학습')
     gate,folds = _gate(data,rows,settings[VISION],check)
     nets[FUSION] = dict(visual=nets[VISION],vehicle=nets[STATE],gate=gate,folds=folds)
+    if 'turn_context' in data and 'wheel_deg' in data:
+        check()
+        progress('결합 모델 · 회전 진행량과 핸들 복귀 학습')
+        nets[FUSION]['memory'] = memory.train(
+            inputs(data,rows),data['y'][rows],data['wheel_deg'][rows],_weights(data['id'][rows]))
     progress('CNN+GRU')
     args = [data[k][rows] for k in ('images','states','origin','y','id')]
     nets[GRU] = gru.train(*args,check=check,**settings[GRU])
@@ -187,7 +200,10 @@ def save(name,path,net):
         (gru if name==GRU else mlp).save(path,net)
         return
     payload = {side+'_'+key:value for side in ('vehicle','visual') for key,value in net[side].items()}
-    np.savez_compressed(path,version=FORMAT,seconds=mlp.TIMES,gate=net['gate'],folds=net['folds'],**payload)
+    if 'memory' in net:
+        payload.update({'memory_'+k:v for k,v in net['memory'].items()})
+    np.savez_compressed(path,version=FORMAT if 'memory' in net else 1,
+                        seconds=mlp.TIMES,gate=net['gate'],folds=net['folds'],**payload)
 
 
 def load(name,path):
@@ -195,7 +211,8 @@ def load(name,path):
         return (gru if name==GRU else mlp).load(path)
     with np.load(path,allow_pickle=False) as pack:
         gate,folds = pack['gate'],int(pack['folds'])
-        if (int(pack['version'])!=FORMAT or not np.array_equal(pack['seconds'],mlp.TIMES)
+        version = int(pack['version'])
+        if (version not in (1,FORMAT) or not np.array_equal(pack['seconds'],mlp.TIMES)
                 or gate.shape!=(2,) or not .55<=gate[0]<=.95 or not 0.<=gate[1]<=.35
                 or folds not in (0,2,3,4,5)):
             raise ValueError('결합 모델 비중 또는 형식 오류')
@@ -216,6 +233,13 @@ def load(name,path):
             net[side]=m
         if ('wheel_head' in net['visual'])!=('wheel_head' in net['vehicle']):
             raise ValueError('핸들각 계수 누락')
+        keys = [k for k in pack.files if k.startswith('memory_')]
+        if version == FORMAT:
+            if 'wheel_head' not in net['visual']:
+                raise ValueError('수동 조향 학습값 누락')
+            net['memory'] = memory.validated({k[7:]:pack[k] for k in keys})
+        elif keys:
+            raise ValueError('결합 모델 버전 불일치')
         return net
 
 
@@ -234,4 +258,7 @@ def verify(folder,nets,data,candidate=False):
                             wheel='wheel_deg' in data)
         if name==FUSION:
             report[name].update(gate=loaded['gate'].tolist(),inner_folds=loaded['folds'])
+            if 'memory' in loaded:
+                report[name].update(format=FORMAT,lookback_s=memory.LOOKBACK,
+                                    prototypes=len(loaded['memory']['key']))
     return report

@@ -20,12 +20,13 @@ import turn_compute as pc
 import trajectory as ai
 import steering
 import turn_models as tm
+import turn_memory as memory
 import road_metrics as road
 
-VERSION = '1.7.0'
+VERSION = '1.8.0'
 MAX_MEAN_KPH = 50
-# Earlier caches contain positions but no raw steering labels. Keep them for old reports.
-FEATURE_VERSION = '1.6.0'
+# Earlier caches lack the causal yaw and steering history. Keep them for old reports.
+FEATURE_VERSION = '1.8.0'
 ASSIST, OFF, MISSING = '보조 포함', '조향 보조 꺼짐', '신호 불충분'
 
 
@@ -95,6 +96,7 @@ def extract(turn, parts, check, manual):
     kind = status(control, out, turn.a-.5, turn.b)
     if kind == MISSING or manual and kind != OFF:
         return kind, [], '조향 보조 기록 또는 불확실한 구간' if manual else '조향 신호 불충분'
+    history = archive.prefix_motion(state, turn.prior, turn.a-1., check)
     result = []
     previous = -1
     for seg, part in parts.items():
@@ -125,6 +127,7 @@ def extract(turn, parts, check, manual):
                     equivalent = part[6].compare(fid,stamp,main,model_ns)
             selected[idx] = (fid,t,h,dest,comma,dict(
                 stamp_ns=stamp,main_id=main,model_ns=model_ns,wheel_now=float(wheel[0]),
+                turn_context=memory.context(history,t),
                 wheel_deg=wheel[1:],comma_deg=equivalent))
             previous = t
         if not selected:
@@ -173,6 +176,9 @@ def fit(samples, check, log, provisional=False, *, replay=None):
         angles={k:np.full((n,6),np.nan) for k in tm.KEYS.values()}
         angles['comma']=np.stack([s['comma_deg'] for s in samples])
         angles['hold']=np.repeat(-data['x'][:,10:11],6,axis=1)
+        if 'turn_context' in data:
+            paths['legacy']=np.full((n,6,2),np.nan)
+            angles['legacy']=np.full((n,6),np.nan)
     visual=np.full(n,np.nan)
     settings={key:{} for key in tm.NAMES}
     gates=[]
@@ -188,6 +194,9 @@ def fit(samples, check, log, provisional=False, *, replay=None):
                 if angles:
                     angles[k][test]=wheel
             visual[test]=tm.contribution(nets[tm.FUSION],inp['x'])
+            if 'legacy' in paths:
+                paths['legacy'][test],angles['legacy'][test]=tm.predict(
+                    tm.FUSION,nets[tm.FUSION],inp,legacy=True)
         return nets
 
     for j,test in enumerate(folds,1):
@@ -204,7 +213,7 @@ def fit(samples, check, log, provisional=False, *, replay=None):
             or any(not np.isfinite(v).all() for d in (paths,angles) for k,v in d.items() if k!='comma')):
         raise ValueError("비교 예측 누락")
 
-    geometry=road.measure(data['y'],{k:paths[k] for k in (*tm.KEYS.values(),'comma')},optional=('comma',))
+    geometry=road.measure(data['y'],{k:v for k,v in paths.items() if k!='basic'},optional=('comma',))
 
     def score(mask):
         use=mask if folds else np.zeros(n,bool)
@@ -222,12 +231,18 @@ def fit(samples, check, log, provisional=False, *, replay=None):
                         for k,v in angles.items() if k!='comma' or (m&~valid).sum()==0}
             result.update(wheel=angular(use),wheel_common=angular(valid),
                           wheel_samples=int(valid.sum()),wheel_turns=len(set(ids[valid])))
+            result['direction']={k:road.directions(data['wheel_deg'],v,use)
+                                 for k,v in angles.items() if k!='comma' or (use&~valid).sum()==0}
+            result['direction_common']={k:road.directions(data['wheel_deg'],v,valid)
+                                        for k,v in angles.items()}
         return result
 
     for i,s in enumerate(samples):
         s.update(pred=paths['ai'][i],seq=paths['cnn_gru'][i],motion=paths['motion'][i],
                  fusion=paths['fusion'][i],blend=float(visual[i]),fold=int(split[i]),
                  geometry=road.vector(geometry,i),wheel_predictions={k:v[i] for k,v in angles.items()})
+        if 'legacy' in paths:
+            s['legacy']=paths['legacy'][i]
     overall=score(all_rows)
     seconds=np.array([s.get('sec',0.) for s in samples])
     return final,dict(comparison=score(matched),routes=len(set(routes)),folds=len(folds),
@@ -247,6 +262,11 @@ def public_sample(s):
     return {**{k:s[k] for k in ('key','number','frame','sec','kph','fold','img','main_id','wheel_now')},
             'skew_ms':round((s['stamp_ns']-s['model_ns'])/1.e6,3) if s['model_ns'] else None,
             'blend':round(s['blend'],4),'wheel_deg':vector(s['wheel_deg']),
+            'faster':s.get('turn_speed',0.)>30.,
+            'opposing':((s['wheel_deg']*s['wheel_predictions']['fusion']<0)&
+                         (np.abs(s['wheel_deg'])>=road.ANGLE_LIMIT)&
+                         (np.abs(s['wheel_predictions']['fusion'])>=road.ANGLE_LIMIT)).tolist()
+                         if 'fusion' in s['wheel_predictions'] else [],
             'wheel_predictions':{k:vector(v) for k,v in s['wheel_predictions'].items()},
             'geometry':dict(span_m=vector(s['geometry']['span_m']),
                             paths={name:{key:vector(line) for key,line in values.items()}
@@ -305,6 +325,7 @@ def export(out,info,samples,nets):
                        matched=len([s for s in samples if s['model_ns']]),
                        skew_ms=max((abs(s['stamp_ns']-s['model_ns'])/1.e6 for s in samples if s['model_ns']),default=None))
     info['deployment']=False
+    info['direction_threshold_deg']=road.ANGLE_LIMIT
     info['scope']='offline_only'
     info['purpose'] = "K5 DL3 24 · 녹화 재생 전용 · 차량 제어용 아님"
     text = json.dumps(info,ensure_ascii=False,indent=2,allow_nan=False)
@@ -327,7 +348,9 @@ def export(out,info,samples,nets):
                    [f'{sec}초 {unit}' for unit in ('옆방향 m','진행방향 m','동일거리 m','공통 길이 m','옆방향 시점','동일거리 시점') for sec in (1,2,3)])
         for group,row in [('전체',info['full']),*info['by_side'].items(),
                           *info['by_phase'].items(),*info['by_speed'].items(),('콤마 동시 기록',info['comparison'])]:
-            for name,key in [*tm.KEYS.items(),('콤마','comma')]:
+            for name,key in [*tm.KEYS.items(),('콤마','comma'),('기존 결합 1.7','legacy')]:
+                if key not in row:
+                    continue
                 m=info['models'].get(name,{})
                 if key=='comma' and not row[key]:
                     continue
@@ -342,15 +365,34 @@ def export(out,info,samples,nets):
                            [line[i] if line else '' for line in
                             (*[numbers[q] for q in road.KEYS],spatial['span_m'],spatial['lateral_n'],spatial['distance_n'])
                             for i in (1,3,5)])
+    if info.get('steering_truth') and info.get('folds'):
+        with (out/'방향비교.csv').open('w',encoding='utf-8-sig',newline='') as f:
+            w=csv.writer(f)
+            w.writerow(['범위','모델','예측 시간 초','각도 기준 °','실측 기준 이상','같은 방향',
+                        '반대 방향','예측 기준 미만','크기 무관 반대 부호','실측 미만·예측 이상'])
+            for scope,entry in [('전체',info['full']),('콤마 동시 기록',info['comparison']),
+                                *info['by_side'].items(),*info['by_phase'].items(),*info['by_speed'].items(),
+                                *[(f"#{r['id']}",info['by_turn'][r['key']]) for r in info['records'] if r['frames']]]:
+                common=scope=='콤마 동시 기록'
+                if common and not entry['wheel_samples'] or not entry['samples']:
+                    continue
+                counts=entry['direction_common' if common else 'direction']
+                for name,key in [*tm.KEYS.items(),('콤마 환산','comma'),('기존 결합 1.7','legacy')]:
+                    if key in counts:
+                        for i,at in enumerate(ai.TIMES):
+                            w.writerow([scope,name,at,road.ANGLE_LIMIT]+
+                                       [counts[key][v][i] for v in ('measured','same','opposite','weak',
+                                                                   'opposite_any','spurious')])
     with (out/'검증.csv').open('w',encoding='utf-8-sig',newline='') as f:
         writer = csv.writer(f)
         writer.writerow(['회전','구간 번호','광각 프레임','진입 기준 초','검증 그룹','속도 km/h','예측 시간 초']
                         +[name+axis for name in ['복원','MLP','CNN+GRU','차량만','콤마','결합'] for axis in (' 전방 m',' 오른쪽 m')]
-                        +['결합 중 광각 MLP 비중','주 카메라 프레임','광각 촬영 ns','콤마 촬영 ns','광각-콤마 ms',
+                        +['두 MLP 중 광각 비중','주 카메라 프레임','광각 촬영 ns','콤마 촬영 ns','광각-콤마 ms',
                           '입력 직전 센서 °','촬영 시 실측 °','미래 실측 °','콤마 환산 °','광각 MLP °',
                           'CNN+GRU °','차량 MLP °','결합 °','실측 부호','조향 구분','공통 길이 m','실측 길이 m']+
                         [name+' '+unit for name in ('광각 MLP','CNN+GRU','차량 MLP','결합','콤마')
-                         for unit in ('옆방향 m','진행방향 m','동일거리 m')])
+                         for unit in ('옆방향 m','진행방향 m','동일거리 m')]+
+                        ['기존 결합 전방 m','기존 결합 오른쪽 m','기존 결합 °','누적 회전 °','회전 이력 초'])
         for s in samples:
             for i,at in enumerate(ai.TIMES):
                 writer.writerow([s['key'],s['number'],s['frame'],s['sec'],s['fold'],s['kph'],at]+
@@ -365,7 +407,11 @@ def export(out,info,samples,nets):
                                 ['좌 + / 우 −',OFF if s['manual'] else ASSIST]+
                                 [numeric(s['geometry'][q][i]) for q in ('span_m','reference_m')]+
                                 [numeric(s['geometry']['paths'][key][q][i])
-                                 for key in (*tm.KEYS.values(),'comma') for q in road.KEYS])
+                                 for key in (*tm.KEYS.values(),'comma') for q in road.KEYS]+
+                                ([numeric(z) for z in s['legacy'][i]]+
+                                 [numeric(s['wheel_predictions']['legacy'][i]),
+                                  numeric(np.degrees(s['turn_context'][0])),numeric(s['turn_context'][1])]
+                                 if 'legacy' in s else ['']*5))
     template=Path(__file__).with_name('report.html').read_text(encoding='utf-8')
     view=json.dumps(dict(summary=info, frames=[public_sample(a) for a in samples]),
                     ensure_ascii=False,separators=(',',':'),allow_nan=False).replace('<',r'\u003c')
@@ -374,6 +420,9 @@ def export(out,info,samples,nets):
 
 def identity(turn):
     sig = [FEATURE_VERSION,turn.key,turn.b]
+    if turn.prior is not None:
+        prior = turn.prior.log
+        sig.extend((str(prior.resolve()),prior.stat().st_size,prior.stat().st_mtime_ns))
     for seg in turn.segs:
         for file in (seg.log,seg.video):
             st=file.stat()
@@ -383,7 +432,7 @@ def identity(turn):
 
 def save_examples(file, signature, mode, samples):
     # Keep a portable local training set with the data needed to replay individual examples.
-    arrays=('x','y','origin','comma','gray','wheel_deg','comma_deg')
+    arrays=('x','y','origin','comma','gray','wheel_deg','comma_deg','turn_context')
     meta=json.dumps([signature,mode,[{k:v for k,v in s.items() if k not in arrays}
                                      for s in samples]],separators=(',',':')).encode()
     with file.open('wb') as stream:
@@ -397,6 +446,12 @@ def load_examples(file, signature):
             expected,mode,samples=json.loads(f['meta'].tobytes())
             if signature!=expected or mode not in (OFF,ASSIST) or not samples:
                 return None
+            if 'turn_context' in f:
+                ctx = f['turn_context']
+                if ctx.shape!=(len(samples),memory.CONTEXT) or not np.isfinite(ctx).all():
+                    return None
+                for sample,history in zip(samples,ctx):
+                    sample['turn_context']=history
             if 'wheel_deg' in f:
                 wheel,equiv=f['wheel_deg'],f['comma_deg']
                 if (wheel.shape!=(len(samples),6) or equiv.shape!=wheel.shape
@@ -453,7 +508,7 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
                 signature=identity(a)
                 file=examples/(signature+'.npz')
                 prior=load_examples(file,signature) if file.is_file() else None
-                if prior and 'wheel_deg' in prior[1][0]:
+                if prior and 'wheel_deg' in prior[1][0] and 'turn_context' in prior[1][0]:
                     kind,group=prior
                     if manual and kind!=OFF:
                         reason,group='조향 보조 기록',[]
@@ -533,6 +588,8 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
             restored=tm.load(tm.FUSION,path)
             held=[s for s in samples if s['fold']==j]
             features={k:np.stack([a[k] for a in held]) for k in ('x','origin')}
+            if 'memory' in restored:
+                features['turn_context']=np.stack([a['turn_context'] for a in held])
             pred,wheel=tm.predict(tm.FUSION,restored,features)
             if (not np.allclose(pred,[a['fusion'] for a in held]) or
                     (wheel is not None and not np.allclose(wheel,[a['wheel_predictions']['fusion'] for a in held]))):

@@ -27,6 +27,7 @@ import pipeline
 import steering
 import trajectory
 import turn_models as tm
+import turn_memory as memory
 
 FPS=20
 SIZE=(1920,1080)
@@ -45,7 +46,7 @@ def route(key):
 def read_work(folder, ids=None):
     info=json.loads((folder/'summary.json').read_text(encoding='utf-8'))
     if not info.get('folds') or not info.get('replay'):
-        raise ValueError('두 주행 이상으로 1.7 버전에서 다시 검증하세요.')
+        raise ValueError('두 주행 이상으로 1.7 이상 버전에서 다시 검증하세요.')
     by_key=defaultdict(lambda:defaultdict(list))
     with (folder/'검증.csv').open(encoding='utf-8-sig',newline='') as stream:
         for row in csv.DictReader(stream):
@@ -159,6 +160,9 @@ def scenes(segments,item,check):
         read(numbers[-1]+1)
     calibration.rows.sort(key=lambda r:r[0])
     state,control,out=(_join(parts,i,n) for i,n in enumerate((5,3,2)))
+    if 'memory' in net:
+        prior=segments.get((drive,min(seg.number for seg in parts)-1))
+        history=archive.prefix_motion(state,prior,a*1.e-9,check)
     found=set()
     prev=None
     for seg,part in sorted(parts.items(),key=lambda pair:pair[0].number):
@@ -181,6 +185,8 @@ def scenes(segments,item,check):
             main,ns,_=models[fid]
             equivalent=signals.compare(fid,stamp,main,ns)
             features={'x':trajectory.features(rgb,h)[None,:],'origin':trajectory.baseline(h)[None,:]}
+            if 'memory' in net:
+                features['turn_context']=memory.context(history,t)[None,:]
             prediction,angle=tm.predict(tm.FUSION,net,features)
             fusion=prediction[0]
             angle=None if angle is None else angle[0]
