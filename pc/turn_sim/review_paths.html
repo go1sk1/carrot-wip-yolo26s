@@ -23,6 +23,9 @@ img,canvas{display:block;width:100%}#wide{aspect-ratio:1.6;object-fit:contain;ma
 #map{height:100%;min-height:300px;position:absolute}.mapbox{background:#112b39;position:relative;min-height:300px;border-radius:9px}
 .legend{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 7px}.legend label{border:1px solid #cfdee5;border-radius:8px;font-size:14px;padding:6px 10px;display:flex;align-items:center;gap:6px;cursor:pointer}.legend i{height:5px;width:20px;border-radius:20px;box-shadow:0 0 0 1px #0003}.legend input{accent-color:#136d69}
 #decision{background:#e6f3fb;padding:10px 14px;border-radius:7px;margin:8px 0;color:#174b64}
+#hudSample{margin:14px 0 0;text-align:center;font-weight:800;border:3px solid #70e1cd;color:#70e1cd;background:#102a3b;border-radius:13px;padding:12px 18px;max-width:430px}
+#hudSample span{display:block;color:white;font-size:16px}#hudSample b{font-size:clamp(18px,3vw,26px)}
+#hudSample[data-kind="less"]{color:#d5b6ff;border-color:#d5b6ff}
 #decision strong{margin-right:12px}#seek{flex:1 1 28%;accent-color:#07705c;cursor:pointer;min-width:110px}
 #time{min-width:100px;text-align:right}#chart{height:116px;cursor:crosshair}table{width:100%;font-size:14px;border-collapse:collapse}
 th,td{padding:8px 10px;border-bottom:1px solid #dce6ec;text-align:right;white-space:nowrap}
@@ -32,7 +35,7 @@ summary{cursor:pointer;font-weight:bold;margin-top:14px}.mono{font:12px/1.5 Cons
 @media(max-width:800px){.wrap{padding:15px 12px}.cards,.dual{grid-template-columns:1fr}.tile,section{padding:14px}.cards{gap:7px}.stat{font-size:22px}.mapbox{height:335px}h1{font-size:23px}.caminfo{font-size:12px}.caminfo b{font-size:16px}#seek{order:2;min-width:80%}.tools{gap:5px}.tools button{font-size:13px}#chart{height:110px}}
 </style>
 <header><div class="wrap row"><div><div id="logo">K5 TURN LAB　/　경로 재학습 v5</div><h1>실주행으로 본 좌우회전 예측</h1></div>
-<div class="pills"><span class="pill">기록 재생 · 실제 조향 미반영</span><a href="#compare">검증 수치 ↓</a><a href="#sim">가상 주행 보기 ↓</a></div></div></header>
+<div class="pills"><span class="pill">기록 재생 · 실제 조향 미반영</span><a href="#compare">검증 수치 ↓</a><a href="#hud">콤마 표시 예시 ↓</a><a href="#sim">가상 주행 보기 ↓</a></div></div></header>
 <main class="wrap">
 <div class="cards" id="stats"></div>
 <section>
@@ -61,6 +64,15 @@ summary{cursor:pointer;font-weight:bold;margin-top:14px}.mono{font:12px/1.5 Cons
 <p class="note">기준은 이후 3초간의 차속과 요레이트를 적분한 이동 경로입니다. 정밀 지도나 차선 중심의 측량값과 차이가 있을 수 있습니다. 수동 자료는 주행 단위로 분리해 해당 주행을 빼고 학습했습니다. 개발 중 같은 자료를 여러 번 검토했으므로 완전히 새로운 도로에 대한 성능 보증으로 사용할 수 없습니다. 20Hz 결과에는 같은 주행이 다시 포함됩니다.</p>
 <p class="note">기록의 콤마 경로는 당시 차량에서 발행한 결과입니다. 새 내장 모델 세 개가 각각 해당 영상을 다시 주행한 기록은 아닙니다. 보조주행은 차량의 기존 보조가 실제 궤적에 영향을 줘 독립적인 운전자 정답으로 쓸 수 없습니다.</p>
 <div id="hash" class="mono"></div></details>
+</section>
+<section id="hud"><div class="row"><h2>콤마 표시 예시</h2><div class="tools">
+<button type="button" id="showMore">회전률 추가</button><button type="button" id="showLess">회전률 감소</button><button type="button" id="showNone">표시 끄기</button></div></div>
+<p class="note">위 버튼으로 문구를 미리 볼 수 있습니다. 녹화 당시의 작동 기록과는 별개입니다. 콤마는 비교용 경로에 보정량이 생길 때만 표시합니다. 운전자 개입, 경고, 신호 만료, 보정량 0일 때는 사라집니다.</p>
+<div hidden id="hudSample" role="status"><span>모의 계산 · 조향 미반영</span><b id="hudWord"></b></div></section>
+<section hidden id="graphs"><h2>내장 모델별 두 카메라 재생</h2>
+<p class="note" id="graphCount"></p><div class="inside"><table id="graphTable"></table></div>
+<p class="detail">단위는 m입니다. 3초 위치 오차와 마지막 0.5초의 실제 진행 방향에 수직인 횡오차를 비교했습니다. 결합 예측은 모델의 전체 출력이며, 최대 15cm로 제한한 복사 경로와 구분합니다. 오른쪽 두 열은 차선 근거와 연속 판정을 적용한 5Hz 모의 보정의 평가 시점 수입니다.</p>
+<p class="detail">PC에서 두 카메라의 압축 영상을 풀어 촬영 시점과 보정 자세를 맞췄습니다. 모델마다 같은 시간 지연을 가정하고, K-model의 지도 입력은 비웠습니다. 실제 기기에서 발행한 결과와 다를 수 있습니다. 검증 주행을 제외하고 학습한 5형식을 사용했습니다.</p>
 </section>
 <section id="sim"><div class="row"><h2>MetaDrive 가상 주행</h2><select id="filter" aria-label="시험 조건 필터"><option value="main">기본 비교</option><option value="all">전체 시험</option><option value="speed">좌 60 · 우 40</option><option value="fail">이탈 또는 진출 오차</option></select></div>
 <p class="note">각 행을 열면 CD210과 재학습 전후의 가상 차량을 같은 조건으로 재생할 수 있습니다. 세 차량 모두 각자 예측한 1초 지점을 같은 조향 계산식에 넣었습니다. 재학습 모델은 콤마 경로 입력과 별도 경로 보정을 쓰지 않았습니다.</p>
@@ -119,11 +131,11 @@ function paint(){
  txt('speed',fmt(f.speed,1)+' km/h');txt('camera',sign(f.side)+' · '+f.id+'번');txt('angle','실측 핸들 '+(f.hand<0?'우':'좌')+' '+fmt(Math.abs(f.hand),1)+'°');
  txt('time',fmt(f.time,2)+'초　'+(i+1)+'/'+group.length);
  for(let k in labels){if(k!='y')txt('v'+k,fmt(err(f,k))+'m')}
- let line=z.proposal?(z.proposal===1?'회전 부족 추정':'회전 과다 추정'):'기본 유지';
+ let line=z.proposal?(z.proposal===1?'모의 제안 · 회전률 추가':'모의 제안 · 회전률 감소'):'';
  let desc=z.proposal?('복사본을 '+(z.proposal>0?'안쪽':'바깥쪽')+'으로 최대 '+fmt(Math.abs(z.peak*100),1)+'cm 이동'):(reasons[z.reason]||'비교 대기');
  if(z.proposal&&z.desired!=null&&z.achieved!=null)desc+='　'+fmt(z.station,1)+'m 지점 오차 '+fmt(Math.abs(z.desired))+' → '+fmt(Math.abs(z.desired-z.achieved))+'m';
  if(![1,2,3].includes(f.guide))desc+=' · 차선 근거 부족';
- $('decision').innerHTML='<strong>'+line+'</strong>'+desc;
+ $('decision').innerHTML=(line?'<strong>'+line+'</strong>':'')+desc;
  drawMap(f);chart();
 }
 function stop(){clearTimeout(timer);play=false;txt('play','▶ 재생')}
@@ -143,6 +155,25 @@ function results(){
  for(let s of ['limited','with_guide'])for(let h of ['under','over']){let a=r[s][h];limits.push([(s==='limited'?'모션 판정':'차선 근거 추가')+' · '+(h==='under'?'부족':'과다'),a.turns,a.evaluated,a.better,a.worse,a.above_30,fmt(a.before,3),fmt(a.after,3)])}
  table('corrections',['조건','회전 수','평가 시점','개선','악화','30km/h 초과','이전 m','복사본 m'],limits)
 }
+function renderModels(){
+ const mm=sets.internal?.models, names={'cd210':'CD210','scarab':'Scarab (openpilot 1.0)','k-model':'K-model'};
+ if(!mm||Object.keys(names).some(key=>!mm[key]))return;
+ $('graphs').hidden=false;
+ const r=mm.cd210;
+ txt('graphCount','일반 전방·광각 영상이 모두 있는 수동 회전 '+Number(r.turns)+'회 · '+Number(r.frames)+'시점 · 기록된 CD210 경로와 PC에서 재생한 CD210 경로의 평균 3초 위치 차이 '+fmt(r.rerun_to_recorded_cd210_m,3)+'m');
+ let rows=Object.entries(names).map(([key,name])=>{
+  const a=mm[key],q=a.raw,z=a.main.suggestions;
+  return [name,fmt(q.native.point_m[2],3),fmt(q.paired.point_m[2],3),fmt(q.native.lateral_m,3),fmt(q.paired.lateral_m,3),Number(z.under.better)+Number(z.over.better),Number(z.under.worse)+Number(z.over.worse)];
+ });
+ table('graphTable',['내장 모델','원본 위치','결합 위치','원본 횡오차','결합 횡오차','복사본 개선','복사본 악화'],rows)
+}
+function preview(kind){
+ $('hudSample').hidden=!kind;
+ $('hudSample').dataset.kind=kind;
+ txt('hudWord',kind?('자동보정중 - 회전률 '+(kind==='more'?'추가':'감소')):'')
+}
+$('showMore').onclick=()=>preview('more');$('showLess').onclick=()=>preview('less');$('showNone').onclick=()=>preview('');
+renderModels();
 function runs(){
  const k=$('filter').value;let ss=sim.filter(s=>k==='all'||k==='main'&&s.main||k==='speed'&&s.kph===(s.side===1?60:40)||k==='fail'&&!s.learned.ok);
  function mark(a){return '<span class="'+(a.ok?'good':'bad')+'">'+fmt(a.max)+'m · '+(a.ok?'통과':a.result==='진출 완료'?'차로 초과':a.result)+'</span>'}

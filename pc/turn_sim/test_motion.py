@@ -149,5 +149,24 @@ class CompareOnly(unittest.TestCase):
         self.assertIsNone(ob.point(self.c*.01,6.))
 
 
+class TestComparisonReport(unittest.TestCase):
+    def test_extra_road_and_unsafe_links(self):
+        import tempfile
+        from pathlib import Path
+        import review_paths
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)/'report.html'
+            links = [dict(link=f'{case}/20261227-225136-986885/시뮬레이션.html')
+                     for case in ['B18','R40P','L60X','B24M','L40W']]
+            review_paths.write_report(dest,[],{},links)
+            text = dest.read_text(encoding='utf8')
+            self.assertTrue(all(row['link'] in text for row in links))
+            self.assertIn('모의 계산 · 조향 미반영',text)
+            for path in ('B18/../시뮬레이션.html','L50/123/시뮬레이션Xhtml','R40/1/시뮬레이션.html?bad',
+                         'B18/--/시뮬레이션.html','//a.test/B18/1/시뮬레이션.html'):
+                with self.assertRaises(ValueError):
+                    review_paths.write_report(dest,[],{},[dict(link=path)])
+
+
 if __name__=='__main__':
     unittest.main()

@@ -119,7 +119,7 @@ def frame_data(rows,events):
 
 def write_report(target,frames,report,simulations):
     for s in simulations:
-        if not re.fullmatch(r'[BLR][0-9]{2}[PX]?/[0-9-]+/시뮬레이션.html',s['link']):
+        if not re.fullmatch(r'[BLR][0-9]{2}[PXMW]?/[0-9]+(?:-[0-9]+)*/시뮬레이션\.html',s['link']):
             raise ValueError('시험 경로 확인 필요')
     page = Path(__file__).with_suffix('.html').read_text(encoding='utf8')
     block = json.dumps(dict(frames=frames,report=report,sims=simulations),ensure_ascii=False,
