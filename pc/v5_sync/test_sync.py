@@ -118,21 +118,27 @@ class PCTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed'):
             sync.packet(self.store, offer)
 
-    def test_balanced_model_requires_intact_cross_validation_reports(self):
+    def make_balanced(self, versioned=False):
         tag = dict(format='v5-balance-1', courses=1200, previous='d'*64)
         source = sync.sha((self.source/'summary.json').read_bytes())
         meta = dict(source=source, session=self.session)
         out = self.store/'실측가상비교'/self.session/self.model
-        out.mkdir(parents=True)
+        splits = self.folder/'분리검증'/self.model
         score = {'previous': {'position3': 1.5}, 'merged': {'position3': 1.4}}
         report = dict(meta, previous=tag['previous'], merged=self.model, bytes=len(self.data), parent=self.parent,
                       recorded={'scores': {'joint': {'all': {'values': score}}}})
+        if versioned:
+            tag.update(layout='folds-2', basis='metadrive-19-v1')
+            report['fold_basis'] = dict(method=tag['basis'])
+            out = out/'folds-2'
+            splits = splits/'folds-2'
+            score['merged']['position3'] = 1.2
+        out.mkdir(parents=True)
         tag['files'] = {}
         for name in ['평가.json', '회전별비교.csv', 'v5균형학습.html']:
             body = sync.encode(report) if name == '평가.json' else b'record'
             (out/name).write_bytes(body)
             tag['files'][name] = sync.sha(body)
-        splits = self.folder/'분리검증'/self.model
         splits.mkdir(parents=True)
         folds = {}
         for i in range(1,4):
@@ -142,11 +148,61 @@ class PCTest(unittest.TestCase):
         (splits/'목록.json').write_bytes(manifest)
         tag['validation'] = sync.sha(manifest)
         self.pointer.write_bytes(sync.encode(dict(self.rec, balance=tag)))
+        return out, splits, tag
+
+    def test_balanced_model_requires_intact_cross_validation_reports(self):
+        _, splits, _ = self.make_balanced()
         self.assertEqual(self.run_job(inspect=True)['comparison']['after'], 1.4)
         (splits/'group-2.npz').write_bytes(b'damaged')
         with self.assertRaises(ValueError):
             self.run_job()
         self.assertFalse(self.sent)
+
+    def test_rechecked_folds_choose_only_the_declared_evidence(self):
+        self.make_balanced()
+        out, splits, tag = self.make_balanced(True)
+        self.assertEqual(self.run_job(inspect=True)['comparison']['after'], 1.2)
+        for change in (dict(layout='../folds-2'), dict(layout=None), dict(basis='wrong')):
+            self.pointer.write_bytes(sync.encode(dict(self.rec, balance=dict(tag, **change))))
+            with self.assertRaises(ValueError):
+                self.run_job(inspect=True)
+        self.pointer.write_bytes(sync.encode(dict(self.rec, balance=tag)))
+        # Legacy and versioned copies of these files initially have identical hashes.
+        for file in (out/'회전별비교.csv', splits/'group-2.npz', splits/'목록.json'):
+            original = file.read_bytes()
+            file.write_bytes(b'damaged')
+            with self.assertRaisesRegex(ValueError, 'hash'):
+                self.run_job()
+            file.write_bytes(original)
+        self.assertFalse(self.sent)
+
+    def test_newer_private_release_blocks_stale_direct_delivery(self):
+        (self.home/'publisher.dpapi').touch()
+        with patch('publisher.publish', return_value='older') as publish:
+            result = self.run_job()
+            self.assertEqual(result['status'], 'older')
+            self.assertNotIn('sent', result)
+            self.state.write_bytes(sync.encode(result))
+            self.assertEqual(self.run_job(), result)
+            publish.assert_called_once()
+        self.assertFalse(self.sent)
+
+    def test_older_tag_does_not_override_newer_signed_head(self):
+        import publisher
+        config = dict(aes=publisher.b64(os.urandom(32)), git='mock', repo_id=1)
+        key = publisher.ec.generate_private_key(publisher.ec.SECP256R1())
+        raw = sync.packet(self.store, next(sync.offers(self.store)))
+        info = json.loads(raw.split(b'\n', 1)[0])
+        data = b'newer weights'
+        new = sync.encode(dict(info, ms=info['ms']+1, id=sync.sha(data), bytes=len(data)))+data
+        sealed = publisher.seal(config, key, new)
+        with patch('publisher.keys', return_value=(config, key)), patch('publisher.Github') as client:
+            api = client.return_value.api
+            api.side_effect = [{'object': {'sha': 'a'*40}}, {'object': {'sha': 'b'*40}}, sealed]
+            self.assertEqual(publisher.publish(self.home/'publisher.dpapi', raw), 'older')
+            api.assert_called_with('/contents/packet.v5?ref='+'b'*40, raw=True)
+            self.assertTrue(all(len(c.args) == 1 for c in api.call_args_list))
+            self.assertFalse((self.home/'published.json').exists())
 
     def test_pinned_transport_fallback_receipt_and_offline_retry(self):
         packet = sync.packet(self.store, next(sync.offers(self.store)))

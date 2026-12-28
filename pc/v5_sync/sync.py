@@ -62,6 +62,13 @@ def score(store, folder, rec, source, training):
     session, digest = rec['result'], rec['sha256']
     require(tag['format'] == 'v5-balance-1' and tag['courses'] > 0, 'balance_format')
     output = store/'실측가상비교'/session/digest
+    splits = folder/'분리검증'/digest
+    if 'layout' in tag:
+        # TurnLab can re-evaluate identical weights while keeping the original files.
+        # Both evidence directories must come from the pointer's exact revision.
+        require(tag['layout'] == 'folds-2', 'balance_layout')
+        output = plain(output)/'folds-2'
+        splits = plain(splits)/'folds-2'
     files = tag['files']
     require(set(files) == {'평가.json', '회전별비교.csv', 'v5균형학습.html'}, 'balance_files')
     report = json.loads(read(output/'평가.json', 32 << 20, files['평가.json']))
@@ -70,7 +77,10 @@ def score(store, folder, rec, source, training):
     require(report['session'] == session and report['merged'] == digest and report['source'] == source
             and report['parent'] == folder.name and report['previous'] == tag['previous']
             and report['bytes'] == rec['bytes'], 'report')
-    splits = folder/'분리검증'/digest
+    if 'layout' in tag:
+        basis = report.get('fold_basis')
+        require(isinstance(basis, dict) and isinstance(tag.get('basis'), str) and tag['basis']
+                and basis.get('method') == tag['basis'], 'balance_basis')
     receipt = json.loads(read(splits/'목록.json', 1 << 20, tag['validation']))
     folds = receipt['folds']
     require(receipt['session'] == session and receipt['source'] == source and receipt['model'] == digest
@@ -239,7 +249,10 @@ def run(home, state, *, force=False, inspect=False, deliver=send):
     now = int(time.time())
     if not force and not inspect and state.exists():
         prior = json.loads(read(state, 4096))
-        if prior.get('source') == identity and 0 <= now-prior.get('sent', 0) < 86400:
+        checked = prior.get('sent', 0)
+        if prior.get('status') == 'older':
+            checked = prior.get('checked', checked)
+        if prior.get('source') == identity and 0 <= now-checked < 86400:
             return prior
     raw = packet(store, offer)
     if inspect:
@@ -250,6 +263,10 @@ def run(home, state, *, force=False, inspect=False, deliver=send):
         # this version through the phone independently of the PC.
         from publisher import publish
         cloud = dict(commit=publish(remote, raw))
+        if cloud['commit'] == 'older':
+            # A newer signed result is already available to the phone. Do not
+            # put an older model in the device inbox, even if it is empty.
+            return dict(status='older', source=identity, id=rec['sha256'], ms=ms, checked=now)
         if re.fullmatch('[0-9a-f]{40}',cloud['commit']):
             header, payload = raw.split(b'\n',1)
             raw = encode(dict(json.loads(header),commit=cloud['commit'])) + payload

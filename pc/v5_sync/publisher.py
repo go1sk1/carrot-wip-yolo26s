@@ -148,6 +148,14 @@ def publish(path, raw):
     content='/contents/packet.v5'
     if ref:
         commit=ref['object']['sha']
+        # A previously tagged model can be older than a later standalone
+        # release. Check the signed head, not just the old tag's existence.
+        head=client.api('/git/ref/heads/main')['object']['sha']
+        if head!=commit:
+            latest=open_packet(cfg,key,client.api(content+'?ref='+head,raw=True))
+            prior=json.loads(latest.split(b'\n',1)[0])
+            if prior['id']!=info['id'] and info['ms']<=prior['ms']:
+                return 'older'
     else:
         cur=client.api(content+'?ref=main',missing=True)
         body=dict(branch='main',content=b64(packet))
