@@ -514,8 +514,10 @@ mod tests {
     fn correction_notice_and_target_confirmation_round_trip_separately() {
         for notice in [None, Some(HybridNotice::Under), Some(HybridNotice::Over)] {
             for control_target in [false, true] {
-                let mut now = UiSnapshot::default();
-                now.hybrid = HybridHud { notice, control_target, ..HybridHud::default() };
+                let now = UiSnapshot {
+                    hybrid: HybridHud { notice, control_target, ..HybridHud::default() },
+                    ..UiSnapshot::default()
+                };
                 assert_eq!(passed(&now).0.hybrid, now.hybrid);
             }
         }
