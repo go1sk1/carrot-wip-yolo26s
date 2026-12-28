@@ -57,7 +57,13 @@ fn build_native(root: &std::path::Path, cereal: PathBuf) {
     let msgq = root.join("msgq_repo");
     let (headers, archives) = if let Some(dir) = candidate.as_ref() {
         assert!(dir.is_absolute(), "use an absolute candidate build path");
-        assert_eq!(env::var("HOST").unwrap(), env::var("TARGET").unwrap());
+        if env::var("HOST").unwrap() != env::var("TARGET").unwrap() {
+            // Cross builds must identify the archives' target explicitly. The
+            // compiler and capnproto SDK must be for that same target.
+            let target = std::fs::read_to_string(dir.join("target"))
+                .expect("cross-built native archives need a target file");
+            assert_eq!(target.trim(), env::var("TARGET").unwrap());
+        }
         build.include(dir).cpp_link_stdlib(None::<&str>);
         (dir.join("cereal"), vec![(dir, "msgq"), (dir, "cereal")])
     } else {

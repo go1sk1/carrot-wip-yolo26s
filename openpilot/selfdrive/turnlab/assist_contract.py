@@ -21,6 +21,7 @@ TIMES = np.arange(33,dtype=float)**2*(10./1024.)
 REQUEST = Path('/dev/shm/carrot-turnlab-request.json')
 CURVATURE = Path('/dev/shm/carrot-turnlab-curvature.json')
 RECEIPT = Path('/dev/shm/carrot-turnlab-applied.json')
+VIEW = Path('/dev/shm/carrot-turnlab-view.json')
 
 
 def read_private(path, limit=8192):

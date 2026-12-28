@@ -100,7 +100,7 @@ fields! {
         drive, car, lateral, road, plan, navigation, monitor, device, compute, vision, gps_fix, recording,
         light, clock, vehicle, settings, shell, plot, hybrid,
     }
-    HybridHud { noo, notice }
+    HybridHud { noo, notice, control_target }
     Settings {
         metric, show_device_state, show_date_time, show_tpms, show_radar_info, show_model_view,
         show_debug_ui, show_plot_mode, show_tire_trajectory, obd_paired, share_data,
@@ -164,7 +164,7 @@ fields! {
 choices! {
     Device { C3, C4 }
     NooState { Active, Checking, Inactive }
-    HybridNotice { Braking, Approach, Left, Right }
+    HybridNotice { Under, Over }
     ControlState { Disengaged, Engaged, Override }
     AlertSize { Small, Mid, Full }
     AlertStatus { Normal, UserPrompt, Critical }
@@ -454,7 +454,11 @@ mod tests {
     fn full() -> UiSnapshot {
         let mut now = UiSnapshot::default();
         now.drive.state = ControlState::Override;
-        now.hybrid = HybridHud { noo: Some(NooState::Checking), notice: Some(HybridNotice::Right) };
+        now.hybrid = HybridHud {
+            noo: Some(NooState::Checking),
+            notice: Some(HybridNotice::Under),
+            control_target: true,
+        };
         now.drive.alert = Some(Alert {
             system: Some(SystemAlert::Blindspot),
             text1: "핸들을 잡으세요".into(),
@@ -504,6 +508,17 @@ mod tests {
             assert!((a.y - b.y).abs() < near && (a.z - b.z).abs() < near, "{a:?} {b:?}");
         }
         assert!(len < 1100, "{len}");
+    }
+
+    #[test]
+    fn correction_notice_and_target_confirmation_round_trip_separately() {
+        for notice in [None, Some(HybridNotice::Under), Some(HybridNotice::Over)] {
+            for control_target in [false, true] {
+                let mut now = UiSnapshot::default();
+                now.hybrid = HybridHud { notice, control_target, ..HybridHud::default() };
+                assert_eq!(passed(&now).0.hybrid, now.hybrid);
+            }
+        }
     }
 
     #[test]

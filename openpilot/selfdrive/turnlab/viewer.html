@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Carrot Web · v5 경로 비교</title><link rel="stylesheet" href="/turnlab/assets/viewer.css">
+<script type="module" src="/turnlab/assets/viewer.mjs"></script></head>
+<body><header><a class="brand" href="/turnlab/">CARROT <span>WEB</span></a><div class="heading"><h1>v5 경로 비교</h1><p>콤마 직접 연결 · 실시간 비교</p></div><div id="connection" class="connection">연결 중</div></header>
+<main><section class="plot-card"><div class="plot-top"><div><h2>같은 시점의 두 경로</h2><p>차량 위에서 본 3초 예측 · 실제 비율</p></div><label>표시 범위 <select id="range"><option value="0">자동</option><option value="12">12 m</option><option value="24">24 m</option><option value="48">48 m</option></select></label></div>
+<div class="legend"><span><i class="native"></i>콤마 원래 경로</span><span><i class="proposal"></i>v5 보정 제안 경로</span></div>
+<div class="canvas-wrap"><canvas id="paths" aria-label="콤마 원래 경로와 v5 보정 제안 경로를 같은 축에 표시"></canvas><div id="empty" class="empty"><div class="empty-icon">↗</div><strong>주행 경로 대기 중</strong><p>콤마에서 현재 모델의 경로를 기다립니다.</p></div></div>
+<div class="plot-foot"><span id="frame">현재 프레임 없음</span><span>경로 간격을 확대하지 않습니다</span></div></section>
+<aside><section class="status-card"><div class="eyebrow">조향 목표 반영 상태</div><h2 id="stage">현재 입력 확인 중</h2><p id="reason">수신한 최신 프레임만 표시합니다.</p><div id="model" class="model">주행모델 대기</div></section>
+<section class="metrics"><div><span>현재 속도</span><strong id="speed">—</strong><small>km/h</small></div><div><span>측정 핸들각</span><strong id="steering">—</strong><small>°</small></div><div class="shift"><span>v5 원래 경로 이동량</span><strong id="shift">—</strong><small>cm</small></div></section>
+<section class="notes"><h2>표시 읽는 법</h2><p>파란 선은 콤마 경로, 주황 점선은 같은 프레임의 보정 제안입니다. 두 경로가 같으면 보정량은 0입니다.</p><p><b>조향목표 반영</b>은 콤마가 실제로 발행한 제어 상태로 확인합니다. 주황 선 자체가 차량의 실제 이동 궤적은 아닙니다.</p><p id="profile">보조 설정 확인 중</p></section></aside></main>
+<footer>폐쇄코스 시험용 · 경로와 상태를 읽어 표시하며 제어 설정을 변경하지 않습니다.</footer></body></html>

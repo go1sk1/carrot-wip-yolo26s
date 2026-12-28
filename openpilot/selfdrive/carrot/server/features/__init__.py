@@ -30,6 +30,7 @@ from . import (
   support_terminal,
   system,
   terminal,
+  turnlab,
   tools,
   vision_diag,
   vision_test,
@@ -53,6 +54,7 @@ def register_all(app: web.Application) -> None:
   stream.register(app)
   support_terminal.register(app)
   ws.register(app)
+  turnlab.register(app)
   settings.register(app)
   params.register(app)
   setting_favorites.register(app)

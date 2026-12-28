@@ -23,6 +23,7 @@ on:
       - 'openpilot/system/tests/test_launch_order.py'
       - 'openpilot/selfdrive/carrot/webapp/**'
       - 'openpilot/selfdrive/carrot/vision/**'
+      - 'openpilot/selfdrive/turnlab/**'
       # The parts of the onroad UI that Carrot Vision is built from.
       - 'openpilot/selfdrive/ui/onroad_native/Cargo.toml'
       - 'openpilot/selfdrive/ui/onroad_native/assets/**'

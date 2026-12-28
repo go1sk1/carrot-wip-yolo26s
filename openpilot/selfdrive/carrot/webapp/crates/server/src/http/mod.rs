@@ -13,6 +13,7 @@ mod diagnostics;
 mod support;
 use support::*;
 mod terminal;
+mod turnlab;
 #[cfg(target_os = "linux")]
 pub use crate::terminal::Terminal;
 use terminal::*;
@@ -665,6 +666,7 @@ fn assemble(
     video: VideoSources,
 ) -> Router {
     api(access.clone())
+        .merge(turnlab::routes(&access))
         .merge(android::routes(&access))
         .merge(commands::legacy_routes(&access))
         .merge(terminal::legacy_routes(&access))

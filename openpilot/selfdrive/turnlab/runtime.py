@@ -52,6 +52,16 @@ def replace(path,value):
             Path(name).unlink(missing_ok=True)
 
 
+def display_snapshot(record,boot):
+    # A viewer failure must not interrupt the observer or its existing assist mailbox.
+    from .assist_contract import VIEW
+    try:
+        replace(VIEW,dict(schema=1,boot=boot,record=record) if record else {})
+        return True
+    except (OSError,ValueError,TypeError):
+        return False
+
+
 def append(root,record):
     path = root/'comparisons.jsonl'
     data = encode(record)
@@ -111,6 +121,7 @@ def run(root,display):
         last_control = None
         queued = False
         replace(display,{})
+        display_snapshot(None,boot)
         if assist_cfg:
             replace(assist_contract.REQUEST,{})
         while True:
@@ -132,6 +143,8 @@ def run(root,display):
                     record = dict(record,candidate_queued=bool(proposal))
                 shown = now if value else 0
                 append(root,record)
+                # Display-only paired paths; never consumed by a controller.
+                display_snapshot(record,boot)
             elif shown and (reader.reason in HIDE or now-shown>=285_000_000):
                 replace(display,{})
                 shown = 0
