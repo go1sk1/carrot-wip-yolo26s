@@ -1,4 +1,4 @@
-# CARROT 조향보조 0.5.0
+# CARROT 조향보조 0.5.1
 
 패키지는 `kr.carrot.v5viewer`이다. 콤마의 캐롯웹과 직접 통신한다. 경로 화면은 읽기 전용이다. 콤마의 실제 조향 권한이나 보정량을 앱에서 변경하지 않는다.
 
@@ -8,6 +8,10 @@
 2. **당근웹 연결**로 콤마 설정을 연다. 화면에 고정된 뒤로가기 버튼 또는 Android 뒤로가기로 돌아온다. 앱 **설정**에서 자동 검색, 주소 기억, 진단 기록 수집을 조절한다.
 3. 파란 실선은 콤마 경로, 주황 점선은 동일 프레임의 v5 보정 제안이다. 그래프의 가로와 세로에 같은 거리 비율을 쓴다. 회전하는 핸들은 측정 각도를 보여준다. 콤마가 횡제어 중이면 파란색이고, 같은 모델과 프레임의 조향목표 반영을 확인하면 주황색이다. 횡제어 해제나 운전자 개입은 회색이다. 새 데이터가 없으면 이전 각도와 경로를 지운다.
 4. 콤마에는 경로 비교 프로토콜을 지원하는 carrot-wip-hybrid와 호환되는 개인 v5 모델이 필요하다. 방향지시등이 꺼진 회전은 실제 램프 상태를 0으로 유지하고 회전 방향을 별도로 기록한다. 조향목표 반영 여부와 물리적인 핸들 반응은 구분해서 확인한다.
+
+0.5.1은 콤마에서 화면 데이터를 먼저 받고 진단 기록은 별도로 저장한다. 연속 전송을 지원하는 carrot-wip-hybrid에서는 약 50 ms 간격으로 전송한다. 이전 콤마도 같은 포트에서 자동으로 연결한다. 이때는 앞선 응답을 기다리지 않고 최대 세 건까지만 요청하고, 늦게 도착한 이전 응답은 화면에 다시 그리지 않는다.
+
+파란 경로와 속도·핸들각은 각각 0.3초가 지나면 최근 값으로 구분하고 0.55초가 되면 지운다. 실측값만 확인된 경우는 회색 핸들로 표시한다. 주황색 제안 경로는 최대 0.3초, 조향목표 반영 확인은 최대 0.1초까지 허용한다. 연결이 끊기거나 앱을 벗어나면 화면을 비운다.
 
 ## 학습 결과 관리
 
@@ -21,7 +25,7 @@
 
 ## 앱 업데이트
 
-0.2.0 이상은 인터넷에 연결하고 **설정 → 앱 업데이트**에서 GitHub의 조향보조 전용 버전을 확인한다. 콤마 연결은 필요 없다. 새 버전이 있으면 **다운로드 → 설치**를 누르고 Android에서 업데이트를 확인한다. 처음 설치하거나 0.1.0을 쓰는 경우 [0.5.0 APK](https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.0/CarrotV5Viewer-0.5.0.apk)를 직접 설치한다.
+0.2.0 이상은 인터넷에 연결하고 **설정 → 앱 업데이트**에서 GitHub의 조향보조 전용 버전을 확인한다. 콤마 연결은 필요 없다. 새 버전이 있으면 **다운로드 → 설치**를 누르고 Android에서 업데이트를 확인한다. 처음 설치하거나 0.1.0을 쓰는 경우 [0.5.1 APK](https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.1/CarrotV5Viewer-0.5.1.apk)를 직접 설치한다.
 
 앱은 `carrot-v5-viewer-updates` 브랜치의 version.json을 읽는다. 등록된 GitHub 릴리스의 APK만 받으며 파일 크기, SHA-256, 패키지, 버전 코드와 서명 인증서를 대조한다. 앱 업데이트 시 콤마 코드나 모델이 바뀌지 않는다.
 
@@ -57,3 +61,10 @@ python -B -m unittest discover -s tests
 ```
 
 Android 검증은 앱이 설치된 시험용 에뮬레이터와 저장소 루트에서 PYTHONPATH에 루트 경로를 추가한 뒤 실행한 `pc/v5_viewer_android/tests/model_fixture.py` 모의 서버를 사용한다. `tests/drive_fixture.py`는 별도 접수 시험에 쓰는 합성 데이터 서버다. 두 서버 모두 루프백 전용이며 동시에 실행하지 않는다. 일반 화면 시험은 진단 기록을 외부로 전송하지 않는다.
+
+지연 시험은 전용 에뮬레이터와 `tests/latency_fixture.py`로 실행한다. 각 방향에 60 ms 지연을 넣고 화면에서 8초간 핸들각 변경과 빈 표시 횟수를 센다. 연결된 다른 서버를 먼저 닫을 필요 없이 사용하지 않는 포트를 `--port`로 지정하고 전용 에뮬레이터에서 매핑할 수 있다.
+
+```powershell
+adb -s $testDevice shell am instrument -w -e latency snapshot kr.carrot.v5viewer.tests/kr.carrot.v5viewer.V5Instrumentation
+adb -s $testDevice shell am instrument -w -e latency stream kr.carrot.v5viewer.tests/kr.carrot.v5viewer.V5Instrumentation
+```

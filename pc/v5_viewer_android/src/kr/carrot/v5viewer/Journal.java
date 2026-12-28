@@ -41,7 +41,7 @@ final class Journal {
         }
         size=file.length();output=new FileOutputStream(file,true);
     }
-    synchronized void record(JSONObject frame,byte[] raw,int elapsed)throws Exception{
+    synchronized void record(JSONObject frame,byte[] raw,int elapsed,long received,String transport)throws Exception{
         if(!app.getSharedPreferences("comma-v5",0).getBoolean("collect",true))return;
         JSONObject events=frame.optJSONObject("events"),data=frame.optJSONObject("data");
         boolean rows=false;
@@ -53,7 +53,7 @@ final class Journal {
         String identity=frame.optString("boot")+"/"+(events!=null?events.optLong("at_ns"):data.optLong("model_ns"))+"/"+frame.optString("state");
         if(identity.equals(last))return;
         if(output==null)open();
-        String prefix="{\"received_ms\":"+System.currentTimeMillis()+",\"elapsed_ms\":"+elapsed+",\"snapshot\":";
+        String prefix="{\"received_ms\":"+received+",\"elapsed_ms\":"+elapsed+",\"transport\":\""+transport+"\",\"snapshot\":";
         byte[] head=Report.bytes(prefix);
         byte[] entry=new byte[head.length+raw.length+2];
         System.arraycopy(head,0,entry,0,head.length);

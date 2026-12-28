@@ -18,7 +18,8 @@ public final class V5Instrumentation extends Instrumentation {
     int checks;Activity activity;WebView web;StringBuilder report=new StringBuilder();
     private boolean verifyRelease;
     private String cloudTest;
-    @Override public void onCreate(Bundle args){super.onCreate(args);verifyRelease="yes".equals(args.getString("verifyRelease"));cloudTest=args.getString("cloud");start();}
+    private String latency;
+    @Override public void onCreate(Bundle args){super.onCreate(args);verifyRelease="yes".equals(args.getString("verifyRelease"));cloudTest=args.getString("cloud");latency=args.getString("latency");start();}
     void check(boolean value,String label){if(!value)throw new AssertionError(label);checks++;report.append("PASS ").append(label).append('\n');}
     AccessibilityNodeInfo find(String text,boolean edit){
         AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();if(root==null)return null;
@@ -60,11 +61,11 @@ public final class V5Instrumentation extends Instrumentation {
         File apk=new File(ctx.getApplicationInfo().sourceDir);
         StringBuilder sha=new StringBuilder();
         for(byte b:java.security.MessageDigest.getInstance("SHA-256").digest(java.nio.file.Files.readAllBytes(apk.toPath())))sha.append(String.format("%02x",b&255));
-        JSONObject file=new JSONObject().put("url","https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.0/CarrotV5Viewer-0.5.0.apk")
+        JSONObject file=new JSONObject().put("url","https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.1/CarrotV5Viewer-0.5.1.apk")
             .put("bytes",apk.length()).put("sha256",sha.toString()).put("signer_sha256","c4d51c757562a088b90ae2626bf3d2cb62e2ffa92b92c84a6e55a973dad784dc");
-        JSONObject feed=new JSONObject().put("schema",1).put("package",ctx.getPackageName()).put("version","0.5.0").put("version_code",5).put("apk",file);
+        JSONObject feed=new JSONObject().put("schema",1).put("package",ctx.getPackageName()).put("version","0.5.1").put("version_code",6).put("apk",file);
         Method validate=update.getDeclaredMethod("validate",Context.class,release,File.class,long.class);validate.setAccessible(true);
-        validate.invoke(null,ctx,create.newInstance(feed),apk,4L);check(true,"signed package and matching hash accepted");
+        validate.invoke(null,ctx,create.newInstance(feed),apk,5L);check(true,"signed package and matching hash accepted");
         android.net.Uri uri=android.net.Uri.parse("content://kr.carrot.v5viewer.update/CarrotV5Viewer.apk");
         File copy=new File(ctx.getCacheDir(),"verified-v5.apk");
         java.nio.file.Files.copy(apk.toPath(),copy.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
@@ -73,10 +74,10 @@ public final class V5Instrumentation extends Instrumentation {
         }finally{copy.delete();}
         try{ctx.getContentResolver().openInputStream(android.net.Uri.withAppendedPath(uri,"other"));throw new AssertionError("URI validation");}
         catch(FileNotFoundException ok){check(true,"provider refuses arbitrary paths");}
-        try{validate.invoke(null,ctx,create.newInstance(feed),apk,5L);throw new AssertionError("same version");}
+        try{validate.invoke(null,ctx,create.newInstance(feed),apk,6L);throw new AssertionError("same version");}
         catch(InvocationTargetException e){check(e.getCause() instanceof SecurityException,"same version blocked");}
         file.put("sha256",new String(new char[64]).replace((char)0,'0'));
-        try{validate.invoke(null,ctx,create.newInstance(feed),apk,4L);throw new AssertionError("hash");}
+        try{validate.invoke(null,ctx,create.newInstance(feed),apk,5L);throw new AssertionError("hash");}
         catch(InvocationTargetException e){check(e.getCause() instanceof SecurityException,"incorrect hash blocked");}
         file.put("url","http://invalid.example/download.apk");
         try{create.newInstance(feed);throw new AssertionError("download site");}
@@ -122,7 +123,7 @@ public final class V5Instrumentation extends Instrumentation {
         try{
             java.nio.file.Files.write(file.toPath(),data);
             Method validate=update.getDeclaredMethod("validate",Context.class,release,File.class,long.class);validate.setAccessible(true);
-            validate.invoke(null,ctx,r,file,4L);
+            validate.invoke(null,ctx,r,file,5L);
             check(data.length==size.getInt(r),"GitHub manifest, APK and release signature verified by installed app");
         }finally{file.delete();}
     }
@@ -163,16 +164,61 @@ public final class V5Instrumentation extends Instrumentation {
             out.write(signed.toString().getBytes("UTF-8"));
         }
     }
+    // Run on a dedicated emulator against latency_fixture.py. Watch actual DOM
+    // changes, including a low-rate visible-to-empty transition between responses.
+    void latencyTrial()throws Exception{
+        check("snapshot".equals(latency)||"stream".equals(latency),"fixture mode");
+        request("/__fixture/latency/"+latency);
+        getTargetContext().getSharedPreferences("comma-v5",0).edit()
+            .putString("origin","http://10.0.2.2:7000").putBoolean("collect",true).apply();
+        Intent start=new Intent(Intent.ACTION_MAIN).setClassName("kr.carrot.v5viewer","kr.carrot.v5viewer.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        activity=startActivitySync(start);web=(WebView)field("page");
+        waitJs("!!document.getElementById('connection') && document.getElementById('connection').innerText.includes('모의 입력')","synthetic source");
+        SystemClock.sleep(700);
+        js("(()=>{const el=id=>document.getElementById(id);window.trace=[];"+
+            "function log(){trace.push([Math.round(performance.now()),el('empty').hidden,el('speed').textContent,el('steering').textContent,el('vehicle').dataset.mode]);}"+
+            "window.monitor=new MutationObserver(log);monitor.observe(el('empty'),{attributes:true,attributeFilter:['hidden']});"+
+            "for(const id of ['speed','steering'])monitor.observe(el(id),{childList:true});log();return true;})()");
+        SystemClock.sleep(8000);
+        String raw=js("(()=>{monitor.disconnect();return JSON.stringify(trace)})()");
+        JSONArray trace=new JSONArray(raw);
+        try(FileOutputStream out=new FileOutputStream(new File(getTargetContext().getExternalFilesDir(null),"latency.json"))){
+            out.write(raw.getBytes("UTF-8"));
+        }
+        int changes=0,blank=0;
+        for(int i=0;i<trace.length();i++){
+            JSONArray row=trace.getJSONArray(i);
+            if(!row.getBoolean(1)||"—".equals(row.getString(2))||"—".equals(row.getString(3)))blank++;
+            if(i>0&&!row.getString(3).equals(trace.getJSONArray(i-1).getString(3)))changes++;
+            if("applied".equals(row.getString(4)))throw new AssertionError("false confirmation");
+        }
+        report.append("transport=").append(latency).append(" changes=").append(changes).append(" blank=").append(blank).append('\n');
+        screenshot("latency-"+latency);
+        if(getTargetContext().getPackageManager().getPackageInfo("kr.carrot.v5viewer",0).versionCode>=6){
+            File[] blocks=new File(getTargetContext().getFilesDir(),"drives").listFiles();
+            Arrays.sort(blocks);
+            String last="";
+            try(BufferedReader reader=new BufferedReader(new InputStreamReader(new FileInputStream(blocks[blocks.length-1]),"UTF-8"))){
+                for(String line;(line=reader.readLine())!=null;)last=line;
+            }
+            JSONObject row=new JSONObject(last);
+            check(latency.equals(row.getString("transport")),"expected transport stayed active");
+            check(row.getJSONObject("snapshot").getJSONObject("comparison").getString("padding").length()==4800,"full journal preserved");
+            check(changes>=70,"at least 70 measured updates in eight seconds");
+            check(blank==0,"no blank DOM state during steady delayed delivery");
+        }
+    }
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
+            if(latency!=null){latencyTrial();result.putString("report",report.toString());finish(Activity.RESULT_OK,result);return;}
             if(cloudTest!=null){cloud();result.putString("report",report.toString());finish(Activity.RESULT_OK,result);return;}
             if(verifyRelease){
                 publishedRelease();result.putString("report",report.toString());finish(Activity.RESULT_OK,result);return;
             }
             request("/__fixture/reset");request("/__fixture/mode/proposal");
             android.content.pm.PackageInfo pkg=getTargetContext().getPackageManager().getPackageInfo("kr.carrot.v5viewer",android.content.pm.PackageManager.GET_ACTIVITIES|android.content.pm.PackageManager.GET_PERMISSIONS);
-            check("0.5.0".equals(pkg.versionName),"dedicated APK version");
+            check("0.5.1".equals(pkg.versionName),"dedicated APK version");
             check(pkg.activities.length==1&&pkg.activities[0].name.equals("kr.carrot.v5viewer.MainActivity"),"only Comma Activity is packaged");
             check(pkg.requestedPermissions.length==3&&Arrays.asList(pkg.requestedPermissions).contains("android.permission.REQUEST_INSTALL_PACKAGES"),"network and explicit Android install permissions");
             Method normalize=Class.forName("kr.carrot.v5viewer.Address").getDeclaredMethod("origin",String.class);normalize.setAccessible(true);
@@ -205,7 +251,7 @@ public final class V5Instrumentation extends Instrumentation {
             press("preferences");waitJs("!document.getElementById('settings').hidden","settings opens");
             check(js("document.getElementById('ip').value").equals("10.0.2.2"),"resolved private IPv4 address");
             screenshot("settings");
-            check(js("document.getElementById('app-version').innerText").contains("0.5.0"),"update entry shows installed app");
+            check(js("document.getElementById('app-version').innerText").contains("0.5.1"),"update entry shows installed app");
             updateValidation();
             request("/__fixture/reset");
             check(js("document.querySelector('#models small').textContent").contains("PC 새 결과 확인"),"PC result entry");

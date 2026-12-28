@@ -9,8 +9,6 @@ import android.view.*;
 import android.webkit.*;
 import android.widget.*;
 import java.io.*;
-import java.net.*;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.*;
@@ -33,7 +31,8 @@ public final class MainActivity extends Activity {
     private volatile String origin;
     private volatile boolean paused=true;
     private volatile int epoch;
-    private int misses;
+    private LiveFeed feed;
+    private Presenter presenter;
     private long lastSnapshot;
     private boolean choosing;
     private String message="";
@@ -58,7 +57,6 @@ public final class MainActivity extends Activity {
                     if(url.equals(LOCAL+"/turnlab/"))return asset("viewer.html","text/html");
                     if(url.equals(LOCAL+"/turnlab/assets/viewer.css"))return asset("viewer.css","text/css");
                     if(url.equals(LOCAL+"/turnlab/assets/viewer.mjs"))return asset("viewer.mjs","text/javascript");
-                    if(url.equals(LOCAL+"/api/turnlab/state"))return state();
                 }catch(Exception ignored){return noContent(503);}
                 return noContent(403);
             }
@@ -93,33 +91,54 @@ public final class MainActivity extends Activity {
     private WebResourceResponse noContent(int status){
         return new WebResourceResponse("application/json","UTF-8",status,"Unavailable",Collections.singletonMap("Cache-Control","no-store"),new ByteArrayInputStream(Report.bytes("{}")));
     }
-    private WebResourceResponse state(){
-        String host=origin;int attempt=epoch;
-        if(host==null||paused)return noContent(503);
-        HttpURLConnection c=null;
-        try{
-            long t=SystemClock.elapsedRealtime();
-            c=(HttpURLConnection)new URL(host+"/api/turnlab/state").openConnection(Proxy.NO_PROXY);
-            c.setConnectTimeout(1100);c.setReadTimeout(3500);c.setInstanceFollowRedirects(false);c.setUseCaches(false);
-            if(c.getResponseCode()!=200)throw new IOException();
-            byte[] raw=Report.read(c.getInputStream(),65536);
-            JSONObject value=new JSONObject(new String(raw,StandardCharsets.UTF_8));
-            if(!"carrot-turnlab-view-v1".equals(value.optString("protocol")))throw new IOException();
-            if(attempt!=epoch||paused||!host.equals(origin))return noContent(503);
-            try{journal.record(value,raw,(int)(SystemClock.elapsedRealtime()-t));}
-            catch(Exception error){journal.close();ui.post(()->{progress="저장 공간을 확인하세요. 기록을 저장할 수 없습니다.";update(false,false);});}
-            ui.post(()->{if(epoch==attempt){misses=0;lastSnapshot=SystemClock.elapsedRealtime();}});
-            // Keep the complete time series in the journal, away from the chart's rendering budget.
-            value.remove("comparison");value.remove("events");
-            return new WebResourceResponse("application/json","UTF-8",200,"OK",Collections.singletonMap("Cache-Control","no-store"),new ByteArrayInputStream(Report.bytes(value.toString())));
-        }catch(Exception error){
+    private void stopFeed(){
+        presenter=null;
+        if(feed!=null)feed.close();
+        feed=null;
+    }
+    private void startFeed(){
+        stopFeed();
+        if(paused||origin==null)return;
+        presenter=new Presenter();
+        feed=new LiveFeed(origin,prefs.getBoolean("collect",true),journal,presenter);
+        feed.start();
+    }
+    // At most one callback in WebView. Replace any waiting frame with the newest.
+    private final class Presenter implements LiveFeed.Sink {
+        private String pending;
+        private long started;
+        private boolean busy;
+        @Override public synchronized void frame(String json,long t){
+            pending=json;started=t;
+            if(!busy){busy=true;ui.post(this::deliver);}
+        }
+        private void deliver(){
+            if(presenter!=this||paused||isDestroyed()||isFinishing())return;
+            String json;long t;
+            synchronized(this){
+                if(pending==null){busy=false;return;}
+                json=pending;t=started;pending=null;
+            }
+            lastSnapshot=SystemClock.elapsedRealtime();
+            String quoted=JSONObject.quote(json).replace("\u2028","\\u2028").replace("\u2029","\\u2029");
+            page.evaluateJavascript("window.CarrotTurnLab&&window.CarrotTurnLab.push(JSON.parse("+quoted+"),"+
+                (SystemClock.elapsedRealtime()-t)+","+System.currentTimeMillis()+")",ignored->deliver());
+        }
+        @Override public void unavailable(){
             ui.post(()->{
-                if(epoch!=attempt||paused||scan!=null||++misses<3)return;
-                origin=null;misses=0;message="콤마 연결이 끊겼습니다.";
-                if(prefs.getBoolean("auto",true)&&carrot==null)discover(false,null);else update(false,false);
+                if(presenter!=this||paused)return;
+                stopFeed();origin=null;message="콤마 연결이 끊겼습니다.";
+                if(scan==null&&prefs.getBoolean("auto",true)&&carrot==null)discover(false,null);
+                else update(false,false);
             });
-            return noContent(503);
-        }finally{if(c!=null)c.disconnect();}
+        }
+        @Override public void recordingError(){
+            ui.post(()->{
+                if(presenter!=this)return;
+                progress="진단 기록 일부를 저장하지 못했습니다. 저장 공간을 확인하세요.";
+                update(false,false);
+            });
+        }
     }
     private String saved(){return prefs.getBoolean("remember",true)?Address.origin(prefs.getString("origin","")):null;}
     private void update(boolean settings,boolean home){
@@ -155,7 +174,7 @@ public final class MainActivity extends Activity {
                     if(!on){stopScan();message=origin==null?"자동 검색 꺼짐":"콤마 연결됨";}
                     else if(origin==null)discover(false,null);
                 }
-                if(name.equals("collect")&&!on)journal.close();
+                if(name.equals("collect")){startFeed();if(!on)journal.close();}
                 update(false,false);break;
             case "models":
                 if(models!=null&&models.isShowing())return;
@@ -210,7 +229,7 @@ public final class MainActivity extends Activity {
                 if(request!=epoch||paused||isFinishing())return;
                 scan=null;
                 if(choices.isEmpty()){
-                    if(explicit&&origin!=null&&misses==0&&SystemClock.elapsedRealtime()-lastSnapshot<2000){
+                    if(explicit&&origin!=null&&SystemClock.elapsedRealtime()-lastSnapshot<2000){
                         message="기존 콤마 연결됨 · "+Uri.parse(origin).getHost()+" · 추가 기기 없음";
                         update(false,false);return;
                     }
@@ -227,9 +246,9 @@ public final class MainActivity extends Activity {
     }
     private void connect(String host,boolean web,boolean home){
         if(paused||Address.origin(host)==null)return;
-        stopScan();misses=0;lastSnapshot=0;AndroidLanRoutes.route(this,host);origin=host;
+        stopScan();lastSnapshot=0;AndroidLanRoutes.route(this,host);origin=host;
         if(prefs.getBoolean("remember",true))prefs.edit().putString("origin",host).apply();
-        message="연결됨 · "+Uri.parse(host).getHost()+" · 포트 7000";update(false,home);
+        message="연결됨 · "+Uri.parse(host).getHost()+" · 포트 7000";update(false,home);startFeed();
         if(web)openCarrot(host);
     }
     private void openCarrot(String host){
@@ -303,7 +322,7 @@ public final class MainActivity extends Activity {
         }
         if(updater!=null)updater.resume();
         if(!sending.get()&&new File(getFilesDir(),"pending.zip").isFile())progress="미완료된 접수가 있습니다. 전송을 누르면 이어서 보냅니다.";
-        if(origin!=null)AndroidLanRoutes.route(this,origin);
+        if(origin!=null){AndroidLanRoutes.route(this,origin);startFeed();}
         else if(prefs.getBoolean("auto",true))discover(false,null);
         else if(saved()!=null)discover(false,saved());
         if(carrot!=null)carrot.onResume();
@@ -312,14 +331,14 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause(){
         if(models!=null&&models.isShowing())models.dismiss();
-        paused=true;stopScan();journal.close();
+        paused=true;stopFeed();stopScan();journal.close();
         if(carrot!=null)carrot.onPause();
         page.evaluateJavascript("window.CarrotTurnLab&&window.CarrotTurnLab.pause()",null);page.onPause();super.onPause();
     }
     @Override protected void onStop(){AndroidLanRoutes.clearBinding(this);super.onStop();}
     @Override protected void onDestroy(){
         if(updater!=null)updater.close();
-        stopScan();closeCarrot();root.removeView(page);page.destroy();page=null;
+        stopFeed();stopScan();closeCarrot();root.removeView(page);page.destroy();page=null;
         AndroidLanRoutes.clearBinding(this);super.onDestroy();
     }
 }
