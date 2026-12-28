@@ -48,6 +48,16 @@ public final class V5Instrumentation extends Instrumentation {
         while(SystemClock.uptimeMillis()<deadline){if("true".equals(js(expression))){check(true,label);return;}SystemClock.sleep(100);}
         throw new AssertionError(label+": "+js("document.body.innerText"));
     }
+    void screenshot(String name)throws Exception{
+        SystemClock.sleep(300);
+        try(FileOutputStream out=new FileOutputStream(new File(getTargetContext().getExternalFilesDir(null),name+".png"))){
+            android.graphics.Bitmap screenshot=getUiAutomation().takeScreenshot();check(screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out),name+" captured");screenshot.recycle();
+        }
+    }
+    Object field(String name)throws Exception{
+        Field f=activity.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(activity);
+    }
+    void press(String id)throws Exception{js("document.getElementById('"+id+"').click();true");SystemClock.sleep(270);}
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
@@ -61,33 +71,54 @@ public final class V5Instrumentation extends Instrumentation {
             for(String bad:new String[]{"http://8.8.8.8:7000","http://127.0.0.1:7000","http://192.168.1.2:8787","http://user@192.168.1.2:7000","http://192.168.1.2:7000/?control=1","file:///sdcard/test","https://example.com"})
                 check(normalize.invoke(null,bad)==null,"invalid direct address rejected: "+bad);
             Intent start=new Intent(Intent.ACTION_MAIN).setClassName("kr.carrot.v5viewer","kr.carrot.v5viewer.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            activity=startActivitySync(start);SystemClock.sleep(500);click("콤마 연결");
-            AccessibilityNodeInfo edit=find("",true);check(edit!=null,"Comma-only IP form");Bundle text=new Bundle();
-            text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,"10.0.2.2");check(edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,text),"IP input");
-            click("연결 · 경로 비교");Field page=activity.getClass().getDeclaredField("page");page.setAccessible(true);web=(WebView)page.get(activity);
-            waitJs("location.pathname==='/turnlab/' && !!document.getElementById('paths')","direct comparison opened");
-            waitJs("document.getElementById('empty').hidden && document.getElementById('connection').textContent.includes('모의 입력')","labelled synthetic paired paths");
+
+            activity=startActivitySync(start);SystemClock.sleep(750);web=(WebView)field("page");
+            waitJs("location.pathname==='/turnlab/' && !!window.CarrotTurnLab","signed dashboard opened");
             check(js("document.body.innerText").indexOf("젯슨")==-1,"comparison has no Jetson UI");
-            waitJs("document.getElementById('stage').textContent.includes('반영 미확인')","proposal stays unconfirmed");
             runOnMainSync(()->check(!web.getSettings().getAllowFileAccess()&&!web.getSettings().getAllowContentAccess(),"local file access disabled"));
             check("false".equals(js("!!window.Android")),"no privileged JavaScript bridge");
-            request("/__fixture/mode/applied");waitJs("document.getElementById('stage').textContent==='조향목표 반영'","published-target status is separate");
+            waitJs("document.getElementById('empty').hidden && document.getElementById('connection').textContent.includes('모의 입력')","auto-connected on local network");
+            waitJs("document.getElementById('vehicle').dataset.mode==='native'","proposal alone remains blue");
+            report.append("Initial wheel ").append(js("document.querySelector('.wheel').style.transform")).append('\n');
+            waitJs("document.querySelector('.wheel').style.transform==='rotate(65deg)'","wheel shows measured right turn");
+            waitJs("getComputedStyle(document.querySelector('.wheel')).color==='rgb(91, 196, 255)'","blue steering color");
+            check(js("document.getElementById('direction').innerText").contains("없이"),"real indicator remains off");
+            screenshot("native");
+            request("/__fixture/mode/applied");waitJs("document.getElementById('vehicle').dataset.mode==='applied'","published-target status is separate");
+            waitJs("getComputedStyle(document.querySelector('.wheel')).color==='rgb(255, 173, 82)'","orange steering color");
             String expected=String.format(Locale.US,"%.1f",100*request("/api/turnlab/state").getJSONObject("data").getDouble("peak_m"));
             waitJs("document.getElementById('shift').textContent==='"+expected+"'","original correction is not attenuated");
-            try(FileOutputStream out=new FileOutputStream(new File(getTargetContext().getExternalFilesDir(null),"v5-comparison.png"))){
-                android.graphics.Bitmap screenshot=getUiAutomation().takeScreenshot();check(screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out),"screenshot captured");screenshot.recycle();
-            }
+            screenshot("active");
+            request("/__fixture/mode/idle");waitJs("document.getElementById('vehicle').dataset.mode==='idle'","deactivated lateral shows neutral");
+            screenshot("idle");
             request("/__fixture/mode/frozen");waitJs("!document.getElementById('empty').hidden","stale geometry disappears");
-            request("/__fixture/mode/error");waitJs("document.getElementById('connection').textContent==='연결 복구 중'","failed request clears geometry");
-            request("/__fixture/mode/proposal");waitJs("document.getElementById('empty').hidden","connection automatically recovers");
-            runOnMainSync(()->activity.moveTaskToBack(true));SystemClock.sleep(800);int before=request("/__fixture/stats").getInt("requests");
-            SystemClock.sleep(700);check(request("/__fixture/stats").getInt("requests")==before,"background stops polling");
-            getTargetContext().startActivity(start.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));SystemClock.sleep(600);
-            waitJs("document.getElementById('empty').hidden","foreground resumes fresh polling");
-            click("콤마 연결");SystemClock.sleep(700);int closed=request("/__fixture/stats").getInt("requests");SystemClock.sleep(500);
-            check(request("/__fixture/stats").getInt("requests")==closed,"connection form stops polling");
-            check("http://10.0.2.2:7000".equals(getTargetContext().getSharedPreferences("comma-v5",0).getString("origin","")),"only Comma address is saved");
-            check(find("접속 주소 전환",false)==null&&find("젯슨 찾기",false)==null,"no legacy connection settings");
+            request("/__fixture/mode/proposal");waitJs("document.getElementById('empty').hidden","fresh data returns");
+            press("preferences");waitJs("!document.getElementById('settings').hidden","settings opens");
+            check(js("document.getElementById('ip').value").equals("10.0.2.2"),"resolved private IPv4 address");
+            screenshot("settings");
+            SharedPreferences prefs=getTargetContext().getSharedPreferences("comma-v5",0);
+            press("collect");check(!prefs.getBoolean("collect",true),"diagnostic recording can be stopped");
+            press("collect");check(prefs.getBoolean("collect",false),"diagnostic recording can resume");
+            press("auto");check(!prefs.getBoolean("auto",true),"automatic search can be disabled");
+            press("auto");
+            press("find");waitJs("document.getElementById('scan-note').textContent.includes('연결됨')","on-demand match on port 7000");
+            press("back");waitJs("document.getElementById('settings').hidden","settings back to paths");
+            press("carrot");long until=SystemClock.uptimeMillis()+8000;
+            while(field("carrot")==null&&SystemClock.uptimeMillis()<until)SystemClock.sleep(100);
+            check(field("carrot")!=null,"Carrot web opens inside native panel");
+            WebView dashboard=web;web=(WebView)field("carrot");
+            waitJs("location.href==='http://10.0.2.2:7000/#/settings'","settings hash on selected Comma");
+            check("false".equals(js("!!window.CarrotTurnLab||!!window.Android")),"external web has no viewer privileges");
+            click("‹  뒤로가기");web=dashboard;check(field("carrot")==null,"fixed back button exits web");
+            waitJs("document.getElementById('empty').hidden","dashboard returns");
+            press("preferences");runOnMainSync(()->activity.onBackPressed());
+            waitJs("document.getElementById('settings').hidden","system back exits settings");
+            check("http://10.0.2.2:7000".equals(prefs.getString("origin","")),"only Comma address is saved");
+            File dir=new File(getTargetContext().getFilesDir(),"drives");
+            check(dir.listFiles()!=null&&dir.listFiles().length>0&&dir.listFiles()[0].length()>0,"real private journal contains synthetic drive");
+            request("/__fixture/mode/error");
+            waitJs("!document.getElementById('empty').hidden && document.getElementById('vehicle').dataset.mode==='idle'","network loss clears angles and paths");
+            request("/__fixture/mode/proposal");waitJs("document.getElementById('empty').hidden","recovery replots");
             result.putString("report",report.toString());result.putInt("checks",checks);finish(Activity.RESULT_OK,result);
         }catch(Throwable error){result.putString("report",report.toString());result.putString("failure",error.toString());finish(Activity.RESULT_CANCELED,result);}
     }

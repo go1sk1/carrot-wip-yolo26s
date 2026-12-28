@@ -13,7 +13,7 @@ Native "$j\javac.exe" @('--release','8','-encoding','UTF-8','-cp',$android,'-d',
 Native "$j\jar.exe" @('--create','--file',"$out\tests.jar",'-C',"$out\classes",'.')
 Native "$j\java.exe" @('-cp',"$bt\lib\d8.jar",'com.android.tools.r8.D8','--lib',$android,'--min-api','26','--output',"$out\dex","$out\tests.jar")
 Native "$bt\aapt.exe" @('package','-f','-M',"$out\AndroidManifest.xml",'-I',$android,'-F',"$out\tests-unsigned.apk")
-Add-Type -AssemblyName System.IO.Compression.FileSystem
+Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
 $zip=[IO.Compression.ZipFile]::Open("$out\tests-unsigned.apk",[IO.Compression.ZipArchiveMode]::Update)
 try{[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,"$out\dex\classes.dex",'classes.dex')|Out-Null}finally{$zip.Dispose()}
 Native "$bt\zipalign.exe" @('-f','4',"$out\tests-unsigned.apk","$out\tests-aligned.apk")
