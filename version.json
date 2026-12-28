@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "name": "CARROT 조향보조",
+  "package": "kr.carrot.v5viewer",
+  "version": "0.2.0",
+  "version_code": 2,
+  "source_commit": "ec4d24fee25f772137ad621067c8f1d5423bf20c",
+  "web_protocol": "carrot-turnlab-view-v1",
+  "minimum_comma_source": "5c1de67b6f7d59a712bfeca718dea9681bf5dc87",
+  "apk": {
+    "url": "https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.2.0/CarrotV5Viewer-0.2.0.apk",
+    "bytes": 70295,
+    "sha256": "720a93a9eb1d623c5a11299df6d3092e280fcf06f8b11c7b399145680a3090bf",
+    "signer_sha256": "c4d51c757562a088b90ae2626bf3d2cb62e2ffa92b92c84a6e55a973dad784dc"
+  },
+  "source": {
+    "url": "https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.2.0/CarrotV5Viewer-0.2.0-source.zip",
+    "bytes": 68466,
+    "sha256": "275631499c5be6bdcfed4978ee739dbb5e4577dc4bad1f398b3e41f8fd2d836c"
+  },
+  "device_connection": "comma-local-lan",
+  "dashboard_read_only": true,
+  "carrot_web_settings": true,
+  "diagnostic_transport": "carrotcast-private-v5",
+  "additional_device_required": false,
+  "comma_delivery_commit": "f015cb851ce46a057659001183c8a342aa4095c0",
+  "web_source_commit": "5c1de67b6f7d59a712bfeca718dea9681bf5dc87",
+  "model_protocol": "carrot-turnlab-models-v1",
+  "update_feed": "https://raw.githubusercontent.com/go1sk1/carrot-wip-yolo26s/carrot-v5-viewer-updates/version.json"
+}
