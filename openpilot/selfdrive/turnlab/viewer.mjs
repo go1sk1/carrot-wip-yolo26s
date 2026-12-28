@@ -46,12 +46,22 @@ if(typeof document!=='undefined'){
   const $=id=>document.getElementById(id),canvas=$('paths'),ctx=canvas.getContext('2d');
   const local=location.origin==='https://viewer.invalid';
   let current=null,expiry=0,lastStamp=0,lastBoot='',timer=0,expireTimer=0,appliedTimer=0,vehicleTimer=0,request=null,paused=false;
-  let pref={},failure='',generation=0;
+  let pref={},failure='',generation=0,lastGeometry='';
+  function label(id,text){const node=$(id);if(node.textContent!==text)node.textContent=text;}
   function draw(){
-    const rect=canvas.getBoundingClientRect(),ratio=Math.min(window.devicePixelRatio||1,2);
-    canvas.width=Math.max(1,Math.round(rect.width*ratio));canvas.height=Math.max(1,Math.round(rect.height*ratio));
+    if($('dashboard').hidden)return;
+    const rect=canvas.getBoundingClientRect();
+    if(!rect.width||!rect.height)return;
+    const ratio=Math.min(window.devicePixelRatio||1,2,1600/rect.width);
+    const width=Math.max(1,Math.round(rect.width*ratio)),height=Math.max(1,Math.round(rect.height*ratio));
+    const live=current&&performance.now()<expiry;
+    const geometry=JSON.stringify([width,height,$('range').value,live?current.data.native:null,live?current.data.proposed:null]);
+    if(lastGeometry===geometry)return;
+    lastGeometry=geometry;
+    if(canvas.width!==width)canvas.width=width;
+    if(canvas.height!==height)canvas.height=height;
     ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,rect.width,rect.height);
-    if(!current||performance.now()>=expiry)return;
+    if(!live)return;
     const d=current.data,paths=[d.native,...(d.proposed?[d.proposed]:[])],limit=Number($('range').value);
     const p=projection(paths,rect.width,rect.height,limit),step=p.forward>24?5:2;
     ctx.save();ctx.beginPath();ctx.rect(24,1,rect.width-48,rect.height-20);ctx.clip();
@@ -67,11 +77,11 @@ if(typeof document!=='undefined'){
   function wheel(){
     const v=current?.vehicle;
     const [title,detail]=status(current||{});
-    $('stage').textContent=title;
-    $('reason').textContent=detail;
-    $('vehicle').dataset.mode=wheelMode(current);
-    $('speed').textContent=Number.isFinite(v?.speed_kph)?v.speed_kph.toFixed(1):'—';
-    $('steering').textContent=Number.isFinite(v?.steering_deg)?v.steering_deg.toFixed(1):'—';
+    label('stage',title);label('reason',detail);
+    const mode=wheelMode(current);
+    if($('vehicle').dataset.mode!==mode)$('vehicle').dataset.mode=mode;
+    label('speed',Number.isFinite(v?.speed_kph)?v.speed_kph.toFixed(1):'—');
+    label('steering',Number.isFinite(v?.steering_deg)?v.steering_deg.toFixed(1):'—');
     const icon=document.querySelector('.wheel');
     icon.style.transform='rotate('+(Number.isFinite(v?.steering_deg)?-v.steering_deg:0)+'deg)';
   }
@@ -95,10 +105,10 @@ if(typeof document!=='undefined'){
     if(ttl<=0)current={...current,vehicle:null};
     else vehicleTimer=setTimeout(()=>{if(current){current={...current,vehicle:null};wheel();}},Math.ceil(ttl));
     wheel();
-    $('shift').textContent=d.proposed?(100*d.peak_m).toFixed(1):'—';
-    $('frame').textContent=models[d.source]+' · 보조 v5  ｜  같은 시점 · 실제 비율';
-    $('direction').textContent=d.direction_inferred?'방향지시등 없이 회전 판정':
-        d.indicator===1?'우측 방향지시등':d.indicator===-1?'좌측 방향지시등':'회전 판정 대기';
+    label('shift',d.proposed?(100*d.peak_m).toFixed(1):'—');
+    label('frame',models[d.source]+' · 보조 v5  ｜  같은 시점 · 실제 비율');
+    label('direction',d.direction_inferred?'방향지시등 없이 회전 판정':
+        d.indicator===1?'우측 방향지시등':d.indicator===-1?'좌측 방향지시등':'회전 판정 대기');
     draw();
   }
   function settings(show){
@@ -146,8 +156,8 @@ if(typeof document!=='undefined'){
       if(!response.ok)throw Error('http');const snapshot=await response.json();
       if(epoch!==generation||document.hidden||paused)return;
       if(snapshot.protocol!==protocol)throw Error('protocol');
-      $('connection').textContent=snapshot.fixture?'모의 입력 · 화면 시험':'콤마 연결됨';$('link').classList.add('live');
-      $('profile').textContent=snapshot.fixture?'모의 데이터':!snapshot.boot?'연결 확인 중':snapshot.reason==='profile_missing'?'v5 설치 확인 필요':snapshot.enabled?'v5 · 조향보조 설정 켜짐':'v5 · 관찰 모드';
+      label('connection',snapshot.fixture?'모의 입력 · 화면 시험':'콤마 연결됨');$('link').classList.add('live');
+      label('profile',snapshot.fixture?'모의 데이터':!snapshot.boot?'연결 확인 중':snapshot.reason==='profile_missing'?'v5 설치 확인 필요':snapshot.enabled?'v5 · 조향보조 설정 켜짐':'v5 · 관찰 모드');
       const elapsed=performance.now()-began;
       const value=checked(snapshot,elapsed);
       if(value)render(value,elapsed);

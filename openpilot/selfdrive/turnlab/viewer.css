@@ -142,7 +142,7 @@ button{color:inherit}
 
 .center{text-align:center}
 
-.wheel{flex:0 1 auto;min-height:0;transition:transform 65ms linear;transform-origin:50% 50%}
+.wheel{flex:0 1 auto;min-height:0;transition:transform 65ms linear;transform-origin:50% 50%;will-change:transform}
 
 .wheel-card:before{background:none}
 
