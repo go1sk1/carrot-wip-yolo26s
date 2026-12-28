@@ -26,6 +26,7 @@ public final class MainActivity extends Activity {
     private FrameLayout root;
     private WebView page,carrot;
     private ModelDialog models;
+    private boolean cloudChecked;
     private AppUpdate updater;
     private LinearLayout panel;
     private Journal journal;
@@ -69,7 +70,7 @@ public final class MainActivity extends Activity {
             }
             @Override public void onPageFinished(WebView v,String url){
                 if(url.equals(LOCAL+"/turnlab/")){
-                    v.evaluateJavascript("document.querySelector('#models small').textContent='PC 새 결과 확인 · 적용 · 날짜별 롤백'",null);
+                    v.evaluateJavascript("document.querySelector('#models small').textContent='PC 새 결과 확인 · GitHub · 날짜별 롤백'",null);
                     update(false,false);
                 }
             }
@@ -158,12 +159,9 @@ public final class MainActivity extends Activity {
                 update(false,false);break;
             case "models":
                 if(models!=null&&models.isShowing())return;
-                if(origin==null||scan!=null){
-                    Toast.makeText(this,"먼저 콤마에 연결하세요.",Toast.LENGTH_LONG).show();break;
-                }
                 final int session=epoch;
                 final String host=origin;
-                models=new ModelDialog(this,host,()->!paused&&session==epoch&&host.equals(origin));
+                models=new ModelDialog(this,host,()->host!=null&&!paused&&session==epoch&&host.equals(origin));
                 models.show();break;
             case "appupdate":
                 if(updater==null)updater=new AppUpdate(this);
@@ -289,6 +287,20 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();paused=false;
+        ModelCloud cloud=new ModelCloud(this);
+        if(!cloudChecked&&cloud.enrolled()){
+            cloudChecked=true;
+            new Thread(()->{
+                try{
+                    String old=cloud.index().optString("head");
+                    JSONObject row=cloud.fetch(this,null);
+                    if(!old.equals(row.getString("commit")))ui.post(()->{
+                        if(!paused&&!isFinishing())Toast.makeText(this,
+                            "새 PC 학습 결과를 받았습니다. 설정에서 학습 결과 관리를 확인하세요.",Toast.LENGTH_LONG).show();
+                    });
+                }catch(Exception ignored){/* Keep the verified offline copy. */}
+            },"v5-check").start();
+        }
         if(updater!=null)updater.resume();
         if(!sending.get()&&new File(getFilesDir(),"pending.zip").isFile())progress="미완료된 접수가 있습니다. 전송을 누르면 이어서 보냅니다.";
         if(origin!=null)AndroidLanRoutes.route(this,origin);

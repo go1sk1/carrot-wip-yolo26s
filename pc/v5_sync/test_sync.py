@@ -77,6 +77,29 @@ class PCTest(unittest.TestCase):
         self.assertEqual(self.run_job()['status'], 'waiting')
         self.assertEqual(self.sent, [])
 
+    def test_cloud_precedes_offline_device_and_propagates_commit(self):
+        (self.home/'publisher.dpapi').touch()
+        with patch('publisher.publish',return_value='f'*40) as publish:
+            def offline(cfg, raw):
+                publish.assert_called_once()
+                self.assertEqual(json.loads(raw.split(b'\n',1)[0])['commit'],'f'*40)
+                raise ConnectionError()
+            result = sync.run(self.home,self.state,deliver=offline)
+            self.assertEqual(result['status'],'github_ready')
+            self.assertEqual(result['commit'],'f'*40)
+
+    def test_sealed_model_roundtrip_and_tamper_rejection(self):
+        import publisher
+        from cryptography.exceptions import InvalidSignature
+        config = dict(aes=publisher.b64(os.urandom(32)))
+        key = publisher.ec.generate_private_key(publisher.ec.SECP256R1())
+        raw = sync.packet(self.store,next(sync.offers(self.store)))
+        packet = publisher.seal(config,key,raw)
+        self.assertNotIn(self.data,packet)
+        self.assertEqual(publisher.open_packet(config,key,packet),raw)
+        with self.assertRaises(InvalidSignature):
+            publisher.open_packet(config,key,packet+b'x')
+
     def test_no_partial_damaged_wrong_version_or_path_input(self):
         for change in (dict(format=4), dict(sha256='../oops'), dict(result='other'), dict(paired=0),
                        dict(bytes=100), dict(balance={'format':'bad'})):

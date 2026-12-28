@@ -8,7 +8,7 @@ import secrets
 import sys
 import time
 
-from . import inference, profile_history as history, profile_inbox as inbox, runtime
+from . import inference, paired_models as mobile, profile_history as history, profile_inbox as inbox, runtime
 
 PROTOCOL = 'carrot-turnlab-models-v1'
 CHALLENGE = 'confirm-model.json'
@@ -75,14 +75,32 @@ def pending(root,boot):
 
 def process(root,request,boot,guard=Parked):
     action = request.get('action')
-    if action not in ('list','prepare','confirm','cancel'):
+    if action not in ('list','prepare','confirm','cancel','bind','bindconfirm','authorize','signed'):
         raise Refused('invalid')
     # Subscribe and collect fresh ignition evidence *before* taking the reader lock.
-    check = guard() if action in ('prepare','confirm') else None
+    check = guard() if action in ('prepare','confirm','signed') else None
     with runtime.exclusive(root), inbox.exclusive(root):
         if action == 'list':
-            return history.catalog(root)
+            return mobile.listing(root)
+        if action == 'authorize':
+            return mobile.authorize(root,request,boot,clock())
+        if action == 'signed':
+            return mobile.select(root,request,boot,check)
+        if action in ('prepare','confirm') and mobile.phone(root):
+            raise Refused('pair_required')
         entry = pending(root,boot)
+        if action == 'bind':
+            if entry:
+                raise Refused('pending')
+            if not (root/mobile.TRUST).is_file():
+                raise Refused('no_cloud')
+            mobile.public(request['key'])
+            ident=mobile.sha(mobile.binary(request['key']))
+            ticket=secrets.token_hex(16)
+            runtime.replace(root/CHALLENGE,dict(boot=boot,ticket=ticket,pair=request['key'],
+                            target=ident,ms=time.time_ns()//1_000_000,code=f'{secrets.randbelow(1000000):06d}',
+                            expires=clock()+LIFETIME*10**9))
+            return dict(ticket=ticket,expires_in=LIFETIME,fingerprint=ident)
         if action == 'prepare':
             if entry:
                 raise Refused('pending')
@@ -100,13 +118,17 @@ def process(root,request,boot,guard=Parked):
         (root/CHALLENGE).unlink()
         if action == 'cancel':
             return dict(cancelled=True)
+        if ('pair' in entry) != (action == 'bindconfirm'):
+            raise Refused('invalid')
         if not secrets.compare_digest(entry['code'],request['code']):
             raise Refused('wrong_code')
+        if action == 'bindconfirm':
+            return mobile.provision(root,entry['pair'])
         def recheck():
             if clock() >= entry['expires']:
                 raise Refused('expired')
             check()
-        return history.activate(root,entry['revision'],entry['target'],recheck)
+        return mobile.listing(root,history.activate(root,entry['revision'],entry['target'],recheck))
 
 
 def reply(request,root=runtime.ROOT,guard=Parked):
@@ -130,8 +152,8 @@ def reply(request,root=runtime.ROOT,guard=Parked):
 
 def main():
     with contextlib.redirect_stdout(sys.stderr):
-        raw = sys.stdin.buffer.read(4097)
-        request = json.loads(raw) if len(raw) <= 4096 else {}
+        raw = sys.stdin.buffer.read((12<<20)+1)
+        request = json.loads(raw) if len(raw) <= 12<<20 else {}
         # Listing and cancellation require no vehicle signals. Only changing
         # the actual steering profile uses the existing parked guard above.
         result = reply(request)

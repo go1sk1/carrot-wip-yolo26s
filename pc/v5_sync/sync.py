@@ -55,7 +55,7 @@ def encode(data):
     return (json.dumps(data, sort_keys=True, allow_nan=False, separators=(',', ':'))+'\n').encode()
 
 
-def score(store, folder, rec, source):
+def score(store, folder, rec, source, training):
     tag = rec.get('balance')
     if tag is None:
         return 0, None
@@ -80,6 +80,21 @@ def score(store, folder, rec, source):
         require(fold['excluded'] and not set(fold['train']).intersection(fold['excluded']), 'fold_overlap')
         read(splits/f'group-{i}.npz', MAX, fold['sha256'])
     values = report['recorded']['scores']['joint']['all']['values']
+    if 'library' in report:
+        library = report['library']
+        require(library['sha256'] == tag['library'] and library['courses'] == tag['courses']
+                and library['frames'] == tag['frames'], 'course_manifest')
+        training.update(frames=library['frames'], holdout=report['holdout']['courses'],
+                        original=report['original_roads'])
+    joint = report['recorded']['scores']['joint']
+    if 'left' in joint and 'right' in joint:
+        training.update(left=joint['left']['turns'], right=joint['right']['turns'])
+    for name in ('lateral3', 'wheel1'):
+        if all(name in values[k] for k in ('previous','merged')):
+            training[name] = [values[k][name] for k in ('previous', 'merged')]
+    if 'virtual' in report:
+        virtual = report['virtual']['scores']['joint']['all']['values']
+        training['virtual3'] = [virtual[k]['position3'] for k in ('previous','merged')]
     return tag['courses'], dict(previous=tag['previous'], before=values['previous']['position3'],
                                 after=values['merged']['position3'])
 
@@ -117,6 +132,10 @@ def offers(store):
 def packet(store, offer):
     ms, pointer, blob, rec = offer
     folder, digest = pointer.parent, rec['sha256']
+    if folder.name == '이전-v5':
+        require(pointer.name == digest+'.json' and SHA.fullmatch(digest) and
+                folder.parent.name == rec['parent_sha256'], 'archived_pointer')
+        folder = folder.parent
     session = store/'학습결과'/rec['result']
     source = read(session/'summary.json', 128 << 20)
     summary = json.loads(source)
@@ -142,9 +161,10 @@ def packet(store, offer):
     require(parent == folder.name, 'parent')
     data = read(folder/f'fusion_path_{digest}.npz', MAX, digest)
     require(len(data) == rec['bytes'], 'length')
-    courses, comparison = score(store, folder, rec, sha(source))
+    training = {name:rec[name] for name in ('views','epochs','manual') if name in rec}
+    courses, comparison = score(store, folder, rec, sha(source), training)
     info = dict(format=5, id=digest, bytes=len(data), ms=ms, drives=rec['drives'], turns=rec['turns'],
-                paired=rec['paired'], courses=courses, comparison=comparison)
+                paired=rec['paired'], courses=courses, comparison=comparison, training=training)
     require(read(pointer, 64 << 10) == blob, 'changed')
     return encode(info)+data
 
@@ -214,7 +234,8 @@ def run(home, state, *, force=False, inspect=False, deliver=send):
     if not offer:
         return {'status': 'waiting'}
     ms, _, blob, rec = offer
-    identity = sha(blob + encode([cfg['pin_alias'], cfg['ssh_host']]))
+    remote = state.with_name('publisher.dpapi')
+    identity = sha(blob + encode([cfg['pin_alias'], cfg['ssh_host'], 'details-1', remote.is_file()]))
     now = int(time.time())
     if not force and not inspect and state.exists():
         prior = json.loads(read(state, 4096))
@@ -223,11 +244,26 @@ def run(home, state, *, force=False, inspect=False, deliver=send):
     raw = packet(store, offer)
     if inspect:
         return json.loads(raw.partition(b'\n')[0])
-    result = deliver(cfg, raw)
-    return dict(status=result, source=identity, id=rec['sha256'], ms=ms, sent=now)
+    cloud = {}
+    if remote.is_file():
+        # Publish before trying local routes. An unavailable car can receive
+        # this version through the phone independently of the PC.
+        from publisher import publish
+        cloud = dict(commit=publish(remote, raw))
+        if re.fullmatch('[0-9a-f]{40}',cloud['commit']):
+            header, payload = raw.split(b'\n',1)
+            raw = encode(dict(json.loads(header),commit=cloud['commit'])) + payload
+    try:
+        result = deliver(cfg, raw)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if not cloud:
+            raise
+        return dict(status='github_ready',source=identity,id=rec['sha256'],ms=ms,**cloud)
+    return dict(status=result, source=identity, id=rec['sha256'], ms=ms, sent=now, **cloud)
 
 
 def main():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     parser = argparse.ArgumentParser()
     parser.add_argument('--home', type=Path, default=Path(r'E:\K5-TurnLab'))
     parser.add_argument('--inspect', action='store_true', help='verify locally only')

@@ -30,7 +30,7 @@ def read_challenge(now):
       or not re.fullmatch('[a-f0-9]{64}',item['target'])):
     return None
   date = datetime.fromtimestamp(item['ms']/1000, timezone(timedelta(hours=9))).strftime('%Y.%m.%d  %H:%M:%S')
-  return date, item['target'][:8], item['code'], item['expires']
+  return date, item['target'][:8], item['code'], item['expires'], 'pair' in item
 
 
 class TurnLabConfirmation:
@@ -51,16 +51,18 @@ class TurnLabConfirmation:
         self.item = None
     if not self.item or self.item[3] <= now:
       return
-    date, digest, code, expires = self.item
+    date, digest, code, expires, pairing = self.item
     seconds = math.ceil((expires-now)/1e9)
     scale = min(gui_app.width/536.0, gui_app.height/216.0)
     width = 400*scale
     x = (gui_app.width-width)/2
     bounds = rl.Rectangle(x, 6*scale, width, 86*scale)
     rl.draw_rectangle_rounded(bounds, 0.22, 8, rl.Color(10, 36, 54, 255))
-    lines = ((f"조향 학습 결과 변경  ·  {date}  ·  {digest}", 14, 11, 19),
+    title = f"조향보조 휴대폰 등록  ·  {digest}" if pairing else f"조향 학습 결과 변경  ·  {date}  ·  {digest}"
+    note = "휴대폰 식별자가 같을 때만 승인하세요. 기존 등록은 교체됩니다." if pairing else "대상이 일치할 때만 앱에 번호를 입력하세요"
+    lines = ((title, 14, 11, 19),
              (f"{code[:3]}  {code[3:]}    ({seconds}초)", 26, 31, 32),
-             ("대상이 일치할 때만 앱에 번호를 입력하세요", 13, 64, 20))
+             (note, 13, 64, 20))
     for text, size, y, height in lines:
       gui_label(rl.Rectangle(x, y*scale, width, height*scale), text, int(size*scale), rl.WHITE,
                 font_weight=FontWeight.BOLD, alignment=TextAlignment.CENTER)

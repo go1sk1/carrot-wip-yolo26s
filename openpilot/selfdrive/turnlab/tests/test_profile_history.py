@@ -90,6 +90,77 @@ class HistoryTest(unittest.TestCase):
         self.assertIsNone(self.call('list')['pc'])
         self.assertEqual(self.confirm(self.prepare(target))['current'],target)
 
+    def test_description_survives_restore_and_bad_metadata_cannot_disable_rollback(self):
+        info,raw = inbox.unpack(self.packet())
+        info.update(commit='c'*40,training=dict(frames=319619,holdout=144,wheel1=[16.2,15.8]))
+        self.assertEqual(inbox.receive(self.root,runtime.encode(info)+raw),'ready')
+        first = self.confirm(self.prepare(info['id']))
+        self.assertEqual(first['models'][0]['details'],info)
+        self.assertFalse((self.root/inbox.PENDING).exists())
+        for digest in (self.a,info['id']):
+            state = self.confirm(self.prepare(digest))
+            self.assertEqual(state['models'][0]['details'],info)
+            self.assertEqual(state['models'][0]['bytes'],len(raw))
+        path = self.root/(info['id']+'.training.json')
+        path.write_bytes(runtime.encode(dict(info,training={'frames':-1})))
+        self.assertNotIn('details',self.call('list')['models'][0])
+        self.assertEqual(self.confirm(self.prepare(self.a))['current'],self.a)
+        inbox.restore_info(self.root,info)
+        self.assertEqual(self.call('list')['models'][0]['details'],info)
+        self.assertEqual(self.call('list')['current'],self.a)
+
+    def test_paired_offline_model_signature_replay_and_older_first_import(self):
+        from cryptography.hazmat.primitives import hashes,serialization as ser
+        from cryptography.hazmat.primitives.asymmetric import ec,padding,rsa
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from openpilot.selfdrive.turnlab import paired_models as mobile
+        phone = rsa.generate_private_key(public_exponent=65537,key_size=2048)
+        pc = ec.generate_private_key(ec.SECP256R1())
+        def public(key):
+            return mobile.b64(key.public_key().public_bytes(ser.Encoding.DER,ser.PublicFormat.SubjectPublicKeyInfo))
+        aes = AESGCM.generate_key(256)
+        trust = dict(reader='test',repo='test',aes=mobile.b64(aes),verify=public(pc))
+        runtime.replace(self.root/mobile.TRUST,trust)
+        first = self.call('bind',key=public(phone))
+        self.assertNotIn('code',first)
+        code = json.loads((self.root/api.CHALLENGE).read_bytes())['code']
+        result = self.call('bindconfirm',ticket=first['ticket'],code=code)
+        key = phone.decrypt(mobile.binary(result['wrapped']),padding.OAEP(
+            mgf=padding.MGF1(hashes.SHA1()),algorithm=hashes.SHA256(),label=None))
+        sealed = mobile.binary(result['sealed'])
+        reader = json.loads(AESGCM(key).decrypt(sealed[:12],sealed[12:],result['binding'].encode()))
+        self.assertEqual(reader,{k:trust[k] for k in ('reader','repo','verify')})
+        self.assertEqual(self.prepare(self.a)['error'],'pair_required')
+        def select(digest, packet=b''):
+            rev = self.call('list')['revision']
+            ticket = self.call('authorize',revision=rev,target=digest,key=result['binding'])['ticket']
+            challenge = '\n'.join(('carrot-select-v1',ticket,rev,digest,mobile.sha(packet))).encode()
+            sig = phone.sign(challenge,padding.PKCS1v15(),hashes.SHA256())
+            return dict(ticket=ticket,signature=mobile.b64(sig),packet=mobile.b64(packet))
+        def offer(data,ms):
+            header,raw = self.packet(data,ms).split(b'\n',1)
+            nonce = os.urandom(12)
+            content = header+b'\n'+nonce+AESGCM(aes).encrypt(nonce,raw,header)
+            signature = pc.sign(mobile.CONTEXT+content,ec.ECDSA(hashes.SHA256()))
+            return mobile.sha(raw), b'c'*40+b'\n'+mobile.b64(signature).encode()+b'\n'+content
+        newest, packet = offer(b'mock-cloud',1798445593673)
+        broken = packet[:-1]+bytes([packet[-1]^1])
+        self.assertEqual(self.call('signed',**select(newest,broken))['error'],'invalid')
+        request = select(newest,packet)
+        self.assertEqual(self.call('signed',**dict(request,packet=mobile.b64(broken)))['error'],'invalid')
+        self.assertEqual(self.call('list')['current'],self.a)
+        state = self.call('signed',**request)
+        self.assertEqual(state['current'],newest)
+        self.assertEqual(state['models'][0]['details']['commit'],'c'*40)
+        self.assertEqual(self.call('signed',**request)['error'],'expired')
+        older, packet = offer(b'mock-older',1798445593672)
+        rolled = self.call('signed',**select(older,packet))
+        self.assertEqual(rolled['latest'],newest)
+        self.assertEqual(rolled['current'],older)
+        latest = self.call('signed',**select(newest))
+        self.assertEqual(latest['current'],newest)
+        self.assertEqual(latest['models'][0],state['models'][0])
+
     def test_pc_verification_and_newer_result_expire_old_approval(self):
         first = self.packet()
         inbox.receive(self.root,first)
@@ -179,6 +250,12 @@ class HistoryTest(unittest.TestCase):
         req = self.prepare(self.a)
         path = self.root/(self.a+'.npz')
         path.write_bytes(b'changed')
+        # Size is now part of the visible snapshot. A size change invalidates
+        # the approval before loading, same-size corruption fails validation.
+        self.assertEqual(self.confirm(req)['error'],'outdated')
+        path.write_bytes(b'mock-A')
+        req = self.prepare(self.a)
+        path.write_bytes(b'mock-X')
         self.assertEqual(self.confirm(req)['error'],'invalid')
         path.unlink()
         path.symlink_to(self.work/'net')

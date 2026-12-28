@@ -157,6 +157,19 @@ def catalog(root):
             raise PendingApproval()
         assist = assist_contract.profile(root)
     models = [dict(row,available=readable(root/(row['id']+'.npz'))) for row in reversed(rows)]
+    # The web helper is capped at 256 KiB. Reserve room for the offer and
+    # envelope and give newest/current first choice of the detail budget.
+    for row in models:
+        if row['available']:
+            row['bytes'] = (root/(row['id']+'.npz')).lstat().st_size
+    budget = 235000 - len(runtime.encode(models))
+    for row in sorted(models, key=lambda r: r['id'] not in (observer['sha256'], rows[-1]['id'])):
+        if row['available'] and budget > 0:
+            info = inbox.describe(root, row['id'], row['bytes'])
+            if info:
+                budget -= len(runtime.encode(info))+16
+                if budget >= 0:
+                    row['details'] = info
     pc, pc_error = inbox.preview(root, {row['id'] for row in rows})
     state = [observer,assist,models,pc,pc_error]
     rev = hashlib.sha256(json.dumps(state,sort_keys=True).encode()).hexdigest()
@@ -172,10 +185,17 @@ class Outdated(ValueError):
     pass
 
 
-def validated(root,revision,target,*,promote=False):
+def validated(root,revision,target,*,promote=False,offer=None):
     data = catalog(root)
     if data['revision'] != revision or data['current'] == target:
         raise Outdated()
+    if offer and not any(row['id'] == target for row in data['models']):
+        info, payload = offer
+        if target != info['id']:
+            raise Outdated()
+        inference.load_model(root, data['current'])
+        inbox.validate(root, info, payload, keep=promote)
+        return info
     if data['pc'] and data['pc']['id'] == target:
         # A confirmed PC choice is the owner's review of this exact digest.
         # Never auto-approve an unregistered file or an ordinary history row.
@@ -192,18 +212,31 @@ def validated(root,revision,target,*,promote=False):
     return chosen
 
 
-def activate(root,revision,target,check):
-    chosen = validated(root,revision,target,promote=True)
+def activate(root,revision,target,check,*,offer=None):
+    chosen = validated(root,revision,target,promote=True,offer=offer)
     old = inference.settings(root)
     rows = entries_for(root,old)
     incoming = 'format' in chosen
     if incoming:
+        inbox.remember(root, chosen)
         register(rows, target, approved=(root/'assist.json').exists())
+        # Importing an older GitHub version for the first time must not make
+        # it the latest. Compare training dates, never the time of a rollback.
+        if offer:
+            added = rows.pop()
+            for pos, row in enumerate(rows):
+                file = root/(row['id']+'.npz')
+                info = inbox.describe(root,row['id'],file.lstat().st_size) if readable(file) else None
+                if info and info['ms'] > chosen['ms']:
+                    rows.insert(pos,added)
+                    break
+            else:
+                rows.append(added)
     changes = {'observer.json':dict(old,sha256=target),HISTORY:history(rows)}
     if (root/'assist.json').exists():
         changes['assist.json'] = dict(assist_contract.profile(root),sha256=target)
     commit(root,changes,check)
-    if incoming:
+    if incoming and (not offer or (inbox.preview(root,set())[0] or {}).get('id') == target):
         # The new history is already durable. Even if interrupted, catalog()
         # never offers a registered digest a second time.
         try:

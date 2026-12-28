@@ -17,7 +17,7 @@ import java.util.*;
 import java.util.function.BooleanSupplier;
 import org.json.*;
 
-/** Local-only history. Neither the dashboard nor remote WebView receives the confirmation code. */
+/** Private GitHub downloads and local history. WebViews never receive the confirmation code. */
 final class ModelDialog extends Dialog {
     private static final int BG=0xff08131f,PANEL=0xff102434,LINE=0xff28445c,WHITE=0xffedf6ff,
         BLUE=0xff75ceff,MUTED=0xffafc4d7,GREEN=0xff78e3bc,AMBER=0xffffbb78;
@@ -31,14 +31,17 @@ final class ModelDialog extends Dialog {
     private TextView status;
     private Button refresh;
     private String ticket,expected;
-    private int generation;
+    private volatile int generation;
+    private final ModelCloud cloud;
+    private boolean paired;
+    private String selectedSlot="latest",notice="";
     private boolean busy;
     private Runnable timeout;
     private final String protocol="carrot-turnlab-models-v1";
 
     ModelDialog(Activity a,String origin,BooleanSupplier session){
         super(a,android.R.style.Theme_Material_NoActionBar);
-        owner=a;host=origin;connected=session;kst.setTimeZone(TimeZone.getTimeZone("Asia/Seoul"));
+        owner=a;cloud=new ModelCloud(a);host=origin;connected=session;kst.setTimeZone(TimeZone.getTimeZone("Asia/Seoul"));
     }
     private int dp(int n){return Math.round(n*owner.getResources().getDisplayMetrics().density);}
     private GradientDrawable bg(int color,int line){
@@ -74,6 +77,8 @@ final class ModelDialog extends Dialog {
         });
         LinearLayout top=box(LinearLayout.HORIZONTAL);
         top.addView(label("학습 결과 관리",22,WHITE,true),new LinearLayout.LayoutParams(0,-2,1));
+        top.addView(button("GitHub 버전",false,v->versions()));
+        top.addView(new Space(owner),dp(9),1);
         refresh=button("새로고침",false,v->load());top.addView(refresh);
         Space space=new Space(owner);top.addView(space,dp(10),1);
         top.addView(button("닫기",false,v->dismiss()));base.addView(top,-1,-2);
@@ -97,7 +102,7 @@ final class ModelDialog extends Dialog {
         cancelTicket();start("list",null,null,null);
     }
     private JSONObject post(JSONObject data)throws Exception{
-        if(!host.equals(Address.origin(host)))throw new IOException();
+        if(host==null||!host.equals(Address.origin(host)))throw new IOException();
         HttpURLConnection c=(HttpURLConnection)new URL(host+"/api/turnlab/models").openConnection(Proxy.NO_PROXY);
         try{
             c.setRequestMethod("POST");c.setConnectTimeout(2400);c.setReadTimeout(13000);
@@ -117,43 +122,136 @@ final class ModelDialog extends Dialog {
     }
     private void start(String action,String revision,JSONObject choice,String code){
         if(busy)return;
-        if(!connected.getAsBoolean()){fail("연결이 바뀌었습니다. 닫고 다시 열어 주세요.");return;}
+        boolean reading=action.equals("list");
+        if(!reading&&!connected.getAsBoolean()){fail("연결이 바뀌었습니다. 다시 열어 주세요.");return;}
         int round=++generation;
         busy=true;refresh.setEnabled(false);content.removeAllViews();scroll.scrollTo(0,0);
-        showMessage(action.equals("list")?"콤마에 저장된 모델을 확인하고 있습니다…":action.equals("prepare")?
-            "모델 무결성과 시동 상태를 확인하고 있습니다…":"선택한 모델을 적용하고 있습니다…",BLUE);
+        showMessage(reading?"학습 결과 확인 중…":action.startsWith("bind")?
+            "휴대폰 등록 확인 중…":"선택한 모델을 확인하고 있습니다…",BLUE);
         final String id=ticket;
-        if("confirm".equals(action)){ticket=null;main.removeCallbacks(timeout);}
+        if(action.equals("confirm")||action.equals("bindconfirm")){ticket=null;main.removeCallbacks(timeout);}
         new Thread(()->{
             try{
                 JSONObject query=new JSONObject().put("action",action);
-                if("prepare".equals(action))query.put("revision",revision).put("target",choice.getString("id"));
-                if("confirm".equals(action))query.put("ticket",id).put("code",code);
-                if(!connected.getAsBoolean())throw new IOException();
-                JSONObject reply=post(query);
+                if(action.equals("prepare")||action.equals("authorize"))query.put("revision",revision).put("target",choice.getString("id"));
+                if(action.equals("confirm")||action.equals("bindconfirm"))query.put("ticket",id).put("code",code);
+                if(action.equals("bind"))query.put("key",cloud.key());
+                if(action.equals("authorize"))query.put("key",cloud.id());
+                JSONObject result;
+                if(reading&&!connected.getAsBoolean())result=new JSONObject().put("offline",true);
+                else{
+                    try{result=post(query);}
+                    catch(IOException e){if(!reading||!cloud.enrolled())throw e;result=new JSONObject().put("offline",true);}
+                }
+                if(!result.has("error")&&action.equals("authorize")){
+                    JSONObject request=cloud.signed(result.getString("ticket"),revision,choice);
+                    if(!connected.getAsBoolean()||round!=generation)throw new IOException();
+                    result=post(request);
+                }
+                if(action.equals("bind")&&!result.has("error")&&!cloud.id().equals(result.getString("fingerprint")))throw new SecurityException();
+                if(action.equals("bindconfirm")&&!result.has("error"))cloud.register(result);
+                boolean mine=cloud.enrolled()&&cloud.id().equals(result.optString("binding"));
+                JSONObject saved=null;
+                if(cloud.enrolled()&&!result.has("error")){
+                    try{saved=cloud.cached(selectedSlot);}catch(Exception ignored){}
+                }
+                final JSONObject reply=result,cache=saved;
                 main.post(()->{
                     if(round!=generation||!isShowing()){
                         if(reply.has("ticket")){ticket=reply.optString("ticket");cancelTicket();}
                         return;
                     }
                     busy=false;refresh.setEnabled(true);
-                    if(!connected.getAsBoolean()){fail("콤마 연결이 바뀌었습니다. 다시 연결해 현재 버전을 확인하세요.");return;}
+                    if(!reading&&!connected.getAsBoolean()){fail("콤마 연결이 바뀌었습니다. 다시 연결해 현재 버전을 확인하세요.");return;}
                     try{
                         if(reply.has("error"))fail(error(reply.optString("error")));
+                        else if(action.equals("bind"))confirm(reply,null);
+                        else if(action.equals("bindconfirm")){selectedSlot="latest";download(null);}
                         else if(action.equals("prepare"))confirm(reply,choice);
-                        else list(reply,action.equals("confirm"));
+                        else if(reply.optBoolean("offline"))offline(cache);
+                        else{paired=mine;list(reply,action.equals("confirm")||action.equals("authorize"),cache);}
                     }catch(Exception invalid){fail("콤마의 응답을 확인할 수 없습니다. 새로고침해 주세요.");}
                 });
             }catch(Exception e){
-                main.post(()->{if(round==generation&&isShowing())fail("응답을 받지 못했습니다. 새로고침해 현재 버전을 확인하세요.");});
+                main.post(()->{if(round==generation&&isShowing())fail("응답을 확인할 수 없습니다. 새로고침해 현재 버전을 확인하세요.");});
             }
         },"v5-models").start();
+    }
+    private void download(String tag){
+        if(busy||ticket!=null)return;
+        if(!cloud.enrolled()){
+            if(connected.getAsBoolean())bind();
+            else showMessage("처음 한 번은 콤마에 연결해 휴대폰을 등록하세요.",AMBER);
+            return;
+        }
+        busy=true;refresh.setEnabled(false);
+        int round=++generation;
+        showMessage("GitHub에서 학습 결과를 확인하고 있습니다…",BLUE);
+        new Thread(()->{
+            boolean ok=false,cached=false;
+            try{cloud.fetch(owner,tag);ok=true;}catch(Exception ignored){
+                try{
+                    JSONObject saved=cloud.cached(tag==null?"latest":"selection");
+                    cached=tag==null||tag.equals(saved.getLong("ms")+"-"+saved.getString("id"));
+                }catch(Exception absent){}
+            }
+            final boolean success=ok,available=cached;
+            main.post(()->{
+                if(round!=generation||!isShowing())return;
+                busy=false;refresh.setEnabled(true);
+                if(success||available)selectedSlot=tag==null?"latest":"selection";
+                notice=success?"GitHub 다운로드 및 서명 확인 완료":available?
+                    "오프라인 · 휴대폰에 저장된 버전입니다.":"선택한 버전을 받지 못했습니다. 기존 목록을 유지합니다.";
+                load();
+            });
+        },"v5-github").start();
+    }
+    private void versions(){
+        if(busy||ticket!=null)return;
+        JSONArray refs=cloud.index().optJSONArray("refs");
+        if(refs==null||refs.length()==0){download(null);return;}
+        String[] names=new String[refs.length()+1];names[0]="최신 결과 확인 및 다운로드";
+        try{
+            for(int i=0;i<refs.length();i++){
+                JSONObject ref=refs.getJSONObject(i);
+                String t=ref.getString("tag");
+                names[i+1]=kst.format(new Date(Long.parseLong(t.substring(0,13))))+"   ·   "+t.substring(14,22)
+                    +"   ·   커밋 "+ref.getString("commit").substring(0,8);
+            }
+            new AlertDialog.Builder(owner).setTitle("GitHub 학습 결과").setItems(names,(d,i)->
+                download(i==0?null:refs.optJSONObject(i-1).optString("tag"))).setNegativeButton("취소",null).show();
+        }catch(Exception e){download(null);}
+    }
+    private void offline(JSONObject cache)throws JSONException{
+        paired=false;
+        showMessage("콤마 연결 전  ·  인터넷으로 미리 받을 수 있습니다.",BLUE);
+        if(!notice.isEmpty()){add(label(notice,14,MUTED,false));notice="";}
+        if(cache!=null)pcResult(cache,null,new HashSet<>());
+        else add(label(cloud.enrolled()?"GitHub 버전에서 학습 결과를 다운로드하세요.":"콤마와 같은 Wi-Fi에서 휴대폰을 먼저 등록하세요.",16,WHITE,true));
+        add(label("적용할 때는 콤마와 같은 Wi-Fi로 연결한 뒤 학습 결과 관리를 다시 여세요.",14,MUTED,false));
+    }
+    private void bind(){
+        if(busy||ticket!=null)return;
+        new AlertDialog.Builder(owner).setTitle("이 휴대폰 등록").setMessage(
+            "콤마에 등록된 휴대폰이 있으면 교체됩니다. 등록 후에는 이 휴대폰으로 학습 결과를 내려받고 변경을 승인할 수 있습니다.")
+            .setPositiveButton("등록 시작",(d,i)->start("bind",null,null,null)).setNegativeButton("취소",null).show();
+    }
+    private void choose(String rev,JSONObject row){
+        if(busy||ticket!=null)return;
+        expected=row.optString("id");
+        if(!paired){start("prepare",rev,row,null);return;}
+        String when=kst.format(new Date(row.optLong("ms")));
+        new AlertDialog.Builder(owner).setTitle("이 모델을 적용할까요?").setMessage(when+"  ·  "+expected.substring(0,8)+
+            "\n기존 모델과 속도 설정을 보존합니다. 다음 시작부터 반영됩니다. PC 비교는 실차 검증을 대신하지 않습니다.")
+            .setPositiveButton("적용 확인",(d,i)->start("authorize",rev,row,null)).setNegativeButton("취소",null).show();
     }
     private void fail(String message){
         busy=false;refresh.setEnabled(true);content.removeAllViews();showMessage(message,AMBER);
     }
     private String error(String type){
         switch(type){
+            case "no_cloud":return "콤마에 PC 전송 설정을 먼저 등록하세요.";
+            case "pair_required":return "이 콤마에 등록된 휴대폰으로 승인하거나 다시 등록하세요.";
             case "upgrade":return "콤마의 carrot-wip-hybrid를 학습 결과 관리 지원 버전으로 업데이트하세요.";
             case "offroad":return "시동과 주행보조를 끈 뒤 잠시 기다렸다가 새로고침하세요.";
             case "busy":return "콤마에서 모델을 사용하거나 저장 중입니다. 잠시 뒤 새로고침하세요.";
@@ -173,32 +271,85 @@ final class ModelDialog extends Dialog {
         if(!value.matches("[a-f0-9]{64}"))throw new JSONException("id");return value;
     }
     private String date(JSONObject data)throws JSONException{return kst.format(new Date(data.getLong("ms")));}
+    private static String change(double before,double after){
+        if(before==after)return "변화 없음";
+        String direction=after<before?"감소":"증가";
+        if(before==0)return direction;
+        return String.format(Locale.KOREA,"%.2f%% %s",100*Math.abs(after-before)/before,direction);
+    }
+    private void metric(LinearLayout view,String title,double before,double after,String unit){
+        if(!Double.isFinite(before)||!Double.isFinite(after)||before<0||after<0)return;
+        String value=String.format(Locale.KOREA,"%s   %.3f → %.3f %s   ·   %s",title,before,after,unit,change(before,after));
+        view.addView(label(value,14,after<before?GREEN:after>before?AMBER:MUTED,false));
+    }
+    private void description(LinearLayout left,JSONObject info,String sha,boolean more){
+        if(info==null){left.addView(label("저장된 학습 보고서 없음",13,MUTED,false));return;}
+        int courses=info.optInt("courses");
+        String detail=courses>0?String.format(Locale.KOREA,"%,d코스 균형 학습",courses):"v5 경로 학습";
+        detail+="  ·  주행 "+info.optInt("drives")+"회  ·  회전 "+info.optInt("turns")+"건";
+        left.addView(label(detail,14,WHITE,false));
+        JSONObject comp=info.optJSONObject("comparison"),extra=info.optJSONObject("training");
+        if(comp!=null)metric(left,"3초 위치 오차",comp.optDouble("before"),comp.optDouble("after"),"m");
+        if(!more)return;
+        LinearLayout body=box(LinearLayout.VERTICAL);
+        body.setPadding(0,dp(5),0,dp(3));
+        body.addView(label("PC 학습  "+kst.format(new Date(info.optLong("ms")))+"  ·  동시 기록 "+info.optInt("paired")+"시점",13,MUTED,false));
+        if(extra!=null){
+            if(extra.has("frames"))body.addView(label(String.format(Locale.KOREA,"학습 %,d코스  ·  %,d프레임  /  별도 평가 %,d코스",
+                courses,extra.optInt("frames"),extra.optInt("holdout")),14,WHITE,false));
+            if(extra.has("original"))body.addView(label(String.format(Locale.KOREA,"원본 도로 %,d개",extra.optInt("original")),13,MUTED,false));
+            if(extra.has("left"))body.addView(label("실측 회전  ·  좌 "+extra.optInt("left")+"건  /  우 "+extra.optInt("right")+"건",13,MUTED,false));
+            if(extra.has("views"))body.addView(label(String.format(Locale.KOREA,"학습 장면 %,d개  ·  학습 반복 %,d회",extra.optInt("views"),extra.optInt("epochs")),13,MUTED,false));
+        }
+        if(comp!=null){
+            String prev=comp.optString("previous");
+            body.addView(label("PC 기록 비교  ·  기준 모델 "+prev.substring(0,Math.min(8,prev.length())),14,BLUE,true));
+            if(extra!=null){
+                String[] keys={"lateral3","wheel1","virtual3"};
+                String[] names={"3초 횡방향 오차","1초 핸들각 오차","가상 평가 3초 위치 오차"};
+                for(int i=0;i<keys.length;i++){
+                    JSONArray pair=extra.optJSONArray(keys[i]);
+                    if(pair!=null)metric(body,names[i],pair.optDouble(0),pair.optDouble(1),i==1?"°":"m");
+                }
+            }
+            body.addView(label("PC 예측 비교값입니다. 실제 차량의 조향 성능과 다를 수 있습니다.",12,MUTED,false));
+        }else body.addView(label("비교 가능한 이전 평가값 없음",13,MUTED,false));
+        if(info.optInt("bytes")>0)body.addView(label(String.format(Locale.KOREA,"모델 파일 %,d바이트",info.optInt("bytes")),13,MUTED,false));
+        body.setVisibility(View.GONE);
+        TextView expand=label("학습 상세 보기  ▾",14,BLUE,true);
+        expand.setPadding(0,dp(7),dp(10),dp(6));expand.setMinHeight(dp(36));
+        expand.setOnClickListener(v->{
+            boolean open=body.getVisibility()!=View.VISIBLE;
+            body.setVisibility(open?View.VISIBLE:View.GONE);
+            expand.setText(open?"학습 상세 접기  ▴":"학습 상세 보기  ▾");
+        });
+        left.addView(expand);left.addView(body);
+    }
+    private String meta(String sha,JSONObject info,int size){
+        String commit=info==null?"":info.optString("commit");
+        if(commit.isEmpty())commit=cloud.commit(sha);
+        String id="모델 "+sha.substring(0,8);
+        if(commit.matches("[0-9a-f]{40}"))id+="  ·  커밋 "+commit.substring(0,8);
+        if(size>0)id+=String.format(Locale.KOREA,"  ·  %,.1f KiB",size/1024.0);
+        return id;
+    }
     private void pcResult(JSONObject pc,String rev,Set<String> registered)throws JSONException{
         String sha=digest(pc,"id");
         if(registered.contains(sha)||pc.getInt("format")!=5)throw new JSONException("pc model");
-        int courses=pc.getInt("courses"),turns=pc.getInt("turns"),drives=pc.getInt("drives");
-        if(courses<0||turns<1||drives<2||pc.getLong("ms")<=0)throw new JSONException("pc data");
         LinearLayout card=box(LinearLayout.HORIZONTAL);card.setBackground(bg(0xff102c43,0xff3484b7));
-        card.setPadding(dp(16),dp(12),dp(13),dp(12));
+        card.setPadding(dp(16),dp(10),dp(13),dp(6));
         LinearLayout left=box(LinearLayout.VERTICAL);
-        left.addView(label("새 PC 학습 결과",16,BLUE,true));
-        left.addView(label(date(pc)+"  ·  "+sha.substring(0,8),18,WHITE,true));
-        String detail="주행 "+drives+"회  ·  회전 "+turns+"건";
-        if(courses>0)detail+=String.format(Locale.KOREA,"  ·  %,d코스",courses);
-        left.addView(label(detail,14,MUTED,false));
-        JSONObject comparison=pc.optJSONObject("comparison");
-        if(comparison!=null){
-            double before=comparison.getDouble("before"),after=comparison.getDouble("after");
-            if(!Double.isFinite(before)||!Double.isFinite(after)||before<0||after<0)throw new JSONException("comparison");
-            String prev=digest(comparison,"previous").substring(0,8);
-            left.addView(label(String.format(Locale.KOREA,"PC 기록 비교  ·  3초 뒤 위치 오차  %.2f → %.2f m  (%s 대비)",before,after,prev),
-                13,after>before?AMBER:MUTED,false));
-        }
+        String title=pc.has("cache")?("selection".equals(pc.optString("cache"))?"GitHub 선택 버전":"GitHub 최신 버전"):"새 PC 학습 결과";
+        left.addView(label(title,16,BLUE,true));
+        left.addView(label(date(pc)+"  ·  "+meta(sha,pc,pc.optInt("bytes")),14,WHITE,true));
+        description(left,pc,sha,true);
         card.addView(left,new LinearLayout.LayoutParams(0,-2,1));
-        card.addView(button("콤마에 적용",true,v->{expected=sha;start("prepare",rev,pc,null);}));
+        if(rev==null)card.addView(label("다운로드 완료",15,GREEN,true));
+        else if(pc.has("cache")&&!paired)card.addView(label("휴대폰 등록 필요",14,AMBER,true));
+        else card.addView(button("콤마에 적용",true,v->choose(rev,pc)));
         add(card);
     }
-    private void list(JSONObject data,boolean applied)throws JSONException{
+    private void list(JSONObject data,boolean applied,JSONObject cache)throws JSONException{
         String rev=digest(data,"revision"),current=digest(data,"current"),latest=digest(data,"latest");
         if(applied&&!current.equals(expected))throw new JSONException("mismatch");
         boolean assisted=data.getBoolean("assisted");
@@ -214,10 +365,14 @@ final class ModelDialog extends Dialog {
         if(active==null)throw new JSONException("selection");
         showMessage((applied?"변경 완료 · 다음 시작부터 적용  |  ":"현재  ")+date(active)+"  ·  "+
             current.substring(0,8)+"  |  "+(assisted?"조향보조":"관찰 전용"),applied?GREEN:BLUE);
+        if(!notice.isEmpty()){add(label(notice,14,MUTED,false));notice="";}
+        if(data.optBoolean("cloud")&&!paired)add(button("휴대폰 등록  ·  최초 1회 인증",true,v->bind()));
+        if(cache!=null&&!ids.contains(cache.optString("id"))&&paired)pcResult(cache,rev,ids);
         if(!data.has("pc"))add(label("PC 결과를 받으려면 콤마의 carrot-wip-hybrid를 업데이트하세요.",14,AMBER,false));
         else if(data.optBoolean("pc_error"))add(label("PC 결과의 파일을 확인할 수 없습니다. PC에서 다시 전송해 주세요.",14,AMBER,false));
-        else if(data.isNull("pc"))add(label("콤마에 도착한 새 PC 결과가 없습니다. 전송이 끝나면 새로고침하세요.",14,MUTED,false));
-        else pcResult(data.getJSONObject("pc"),rev,ids);
+        else if(!data.isNull("pc")&&(cache==null||!paired||!data.getJSONObject("pc").optString("id").equals(cache.optString("id"))))
+            pcResult(data.getJSONObject("pc"),rev,ids);
+        else if(data.isNull("pc")&&cache==null&&!data.optBoolean("cloud"))add(label("새 PC 결과가 도착하면 새로고침하세요.",14,MUTED,false));
         add(label("콤마에 보관된 버전  ·  "+records.length()+"개",14,MUTED,true));
         for(int i=0;i<records.length();i++){
             JSONObject row=records.getJSONObject(i);String sha=digest(row,"id");
@@ -226,15 +381,17 @@ final class ModelDialog extends Dialog {
             card.setPadding(dp(16),dp(11),dp(13),dp(11));
             LinearLayout left=box(LinearLayout.VERTICAL);
             left.addView(label(date(row),18,WHITE,true));
-            String meta=(newest?"최신  ·  ":"")+(row.getBoolean("legacy")?"기존 파일  ·  ":"")+sha.substring(0,8);
+            JSONObject info=row.optJSONObject("details");
+            if(info==null&&cache!=null&&sha.equals(cache.optString("id")))info=cache;
+            String meta=(newest?"최신  ·  ":"")+(row.getBoolean("legacy")?"기존 파일  ·  ":"")+meta(sha,info,row.optInt("bytes"));
             left.addView(label(meta,14,newest?BLUE:MUTED,false));
+            description(left,info,sha,true);
             card.addView(left,new LinearLayout.LayoutParams(0,-2,1));
             if(!row.getBoolean("available"))card.addView(label("파일 확인 필요",14,AMBER,true));
             else if(selected)card.addView(label("현재 선택",16,GREEN,true));
             else if(assisted&&!row.getBoolean("approved"))card.addView(label("관찰 전용",14,MUTED,true));
-            else card.addView(button(newest?"최신 버전으로 복귀":"이 버전으로 롤백",newest,v->{
-                expected=sha;start("prepare",rev,row,null);
-            }));
+            else if(!paired&&!data.isNull("binding"))card.addView(label("휴대폰 등록 필요",14,MUTED,true));
+            else card.addView(button(newest?"최신 버전으로 복귀":"이 버전으로 롤백",newest,v->choose(rev,row)));
             add(card);
         }
         add(label("한국 시각 기준입니다. 변경하면 기존 모델이 자동 보관되고 속도 설정은 유지됩니다.",13,MUTED,false));
@@ -242,13 +399,15 @@ final class ModelDialog extends Dialog {
     private void confirm(JSONObject reply,JSONObject choice)throws JSONException{
         ticket=reply.getString("ticket");
         if(!ticket.matches("[0-9a-f]{32}"))throw new JSONException("ticket");
-        showMessage("선택한 모델   "+date(choice)+"   ·   "+expected.substring(0,8),BLUE);
-        if(choice.has("format")){
+        boolean binding=choice==null;
+        if(binding)showMessage("휴대폰 식별자  "+reply.getString("fingerprint").substring(0,8)+"  ·  콤마의 식별자와 대조하세요.",BLUE);
+        else showMessage("선택한 모델   "+date(choice)+"   ·   "+expected.substring(0,8),BLUE);
+        if(!binding&&choice.has("format")){
             add(label("새 PC 결과를 검토한 뒤 승인하세요. PC 비교는 실차 검증을 대신하지 않습니다.",15,AMBER,true));
             add(label("기존 모델은 자동 보관됩니다. 현재 조향보조 설정을 유지하며 폐쇄코스용으로 사용합니다.",14,MUTED,false));
         }
-        add(label("콤마 화면에서 날짜와 번호를 확인하세요",19,WHITE,true));
-        add(label("대상이 일치하면 60초 안에 확인 번호 6자리를 입력하세요. 다음 시작부터 적용됩니다.",14,MUTED,false));
+        add(label(binding?"콤마 화면의 휴대폰 식별자와 번호를 확인하세요":"콤마 화면에서 날짜와 번호를 확인하세요",19,WHITE,true));
+        add(label(binding?"두 식별자가 일치할 때만 60초 안에 확인 번호 6자리를 입력하세요. 이후에는 번호 입력 없이 승인합니다.":"대상이 일치하면 60초 안에 확인 번호 6자리를 입력하세요. 다음 시작부터 적용됩니다.",14,MUTED,false));
         LinearLayout line=box(LinearLayout.HORIZONTAL);
         EditText input=new EditText(owner);input.setHint("확인 번호");input.setHintTextColor(MUTED);
         input.setTextColor(WHITE);input.setTextSize(22);input.setGravity(Gravity.CENTER);
@@ -260,7 +419,7 @@ final class ModelDialog extends Dialog {
         Button apply=button("변경 확인",true,v->{
             String code=input.getText().toString();
             if(!code.matches("[0-9]{6}")){input.setError("6자리를 입력하세요.");return;}
-            input.setText("");start("confirm",null,choice,code);
+            input.setText("");start(binding?"bindconfirm":"confirm",null,choice,code);
         });
         line.addView(apply);add(line);
         timeout=()->{ticket=null;fail(error("expired"));};

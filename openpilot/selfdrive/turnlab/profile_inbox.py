@@ -1,7 +1,7 @@
-"""A single private PC offer. Only the paired SSH user can stage model bytes.
+"""Private v5 offers and durable, hash-bound training descriptions.
 
-The web API can select an already validated digest, never a filename or upload.
-An offer grants no authority and is separate from the registered model history.
+SSH can stage one offer. The paired app can present PC-signed sealed data.
+Descriptions grant no authority and are separate from registered history.
 """
 from __future__ import annotations
 
@@ -48,12 +48,20 @@ def unpack(packet):
     if not sep or len(head) > HEADER or not 0 < len(data) <= MAX_BYTES:
         raise ValueError('size')
     info = json.loads(head)
-    if (not isinstance(info, dict) or set(info) != {
-            'format', 'id', 'bytes', 'ms', 'drives', 'turns', 'paired', 'courses', 'comparison'} or
-            not isinstance(info['id'], str) or not re.fullmatch('[0-9a-f]{64}', info['id']) or
-            hashlib.sha256(data).hexdigest() != info['id']):
+    if not isinstance(info, dict) or hashlib.sha256(data).hexdigest() != info.get('id'):
         raise ValueError('model')
-    for key, lo, hi in [('format', 5, 5), ('bytes', len(data), len(data)),
+    validate_info(info, len(data))
+    return info, data
+
+
+def validate_info(info, size):
+    if (not isinstance(info, dict) or set(info) - {'training', 'commit'} != {
+            'format', 'id', 'bytes', 'ms', 'drives', 'turns', 'paired', 'courses', 'comparison'} or
+            not isinstance(info['id'], str) or not re.fullmatch('[0-9a-f]{64}', info['id'])):
+        raise ValueError('description')
+    if 'commit' in info and not re.fullmatch('[0-9a-f]{40}',info['commit']):
+        raise ValueError('commit')
+    for key, lo, hi in [('format', 5, 5), ('bytes', size, size),
                         ('ms', 1, 10**13-1), ('drives', 2, 10**6), ('turns', 1, 10**7),
                         ('paired', 1, 10**8), ('courses', 0, 10**6)]:
         if type(info[key]) is not int or not lo <= info[key] <= hi:
@@ -64,7 +72,57 @@ def unpack(packet):
                               any(type(score[k]) not in (int, float) or not math.isfinite(score[k]) or not 0 <= score[k] <= 1e4
                                   for k in ('before', 'after'))):
         raise ValueError('comparison')
-    return info, data
+    if 'training' in info:
+        extra = info['training']
+        fields = {'views', 'epochs', 'frames', 'holdout', 'original', 'manual', 'left', 'right'}
+        if not isinstance(extra, dict) or not set(extra) <= fields | {'wheel1','lateral3','virtual3'}:
+            raise ValueError('training')
+        for name, value in extra.items():
+            if name in fields:
+                if type(value) is not int or not 0 <= value <= 10**9:
+                    raise ValueError('count')
+            elif (score is None or not isinstance(value, list) or len(value) != 2 or
+                  any(type(v) not in (float, int) or not math.isfinite(v) or not 0 <= v <= 1e4 for v in value)):
+                raise ValueError('pair')
+
+
+def describe(root, digest, size):
+    try:
+        info = json.loads(inference._private(root/(digest+'.training.json'), HEADER))
+        validate_info(info, size)
+        if info['id'] == digest:
+            return info
+    except (OSError, KeyError, TypeError, ValueError, OverflowError):
+        pass  # missing optional metadata never disables a valid rollback
+    return None
+
+
+def remember(root, info):
+    # Keep the first trusted summary with the immutable model, independently
+    # of approval, activation time, and the one replaceable incoming packet.
+    previous = describe(root, info['id'], info['bytes'])
+    if previous and ('training' in previous or 'training' not in info) and ('commit' in previous or 'commit' not in info):
+        return
+    if previous:
+        info = {**previous, **info}
+    path = root/(info['id']+'.training.json')
+    if path.is_symlink() or len(runtime.encode(info)) > HEADER:
+        raise ValueError('training file')
+    runtime.replace(path, info)
+    with path.open('rb') as stream:
+        os.fsync(stream.fileno())
+    sync(root)
+
+
+def restore_info(root, info):
+    # Restoring a description never changes the active file or inbox.
+    validate_info(info,info['bytes'])
+    path = root/(info['id']+'.npz')
+    data = inference._private(path, MAX_BYTES)
+    if hashlib.sha256(data).hexdigest() != info['id']:
+        raise ValueError('stored bytes')
+    validate_info(info, len(data))
+    remember(root, info)
 
 
 def read(root):
@@ -121,6 +179,7 @@ def receive(root, packet):
     with exclusive(root):
         active = inference.settings(root)
         if active['sha256'] == digest:
+            restore_info(root, info)
             return 'current'
         try:
             prev, _ = read(root)
@@ -128,18 +187,20 @@ def receive(root, packet):
             prev = None
         except (ValueError, TypeError, OverflowError):
             prev = None  # replace a damaged packet only with a fully validated one
-        if prev and prev['id'] == digest:
+        if (prev and prev['id'] == digest and ('training' in prev or 'training' not in info)
+                and ('commit' in prev or 'commit' not in info)):
             return 'ready'
-        if prev and prev['ms'] >= info['ms']:
-            return 'older'
         # Do not turn a restored PC pointer into a new candidate. Reading an
         # atomic history snapshot here is advisory. The API rechecks under both locks.
         try:
             records = json.loads(inference._private(root/'history.json', 256 << 10))['entries']
             if any(row['id'] == digest for row in records):
+                restore_info(root, info)
                 return 'registered'
         except FileNotFoundError:
             pass
+        if prev and prev['id'] != digest and prev['ms'] >= info['ms']:
+            return 'older'
         validate(root, info, data)
         with tempfile.NamedTemporaryFile(dir=root, prefix='.receive-v5-', delete=False) as f:
             name = Path(f.name)
