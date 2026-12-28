@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import inference, runtime
+from . import inference, runtime, profile_history
 
 
 def _sync(path):
@@ -24,6 +24,7 @@ def configure(root, *, weights=None, digest=None, left=None, right=None):
         if pointer.is_symlink():
             raise ValueError('linked configuration')
         previous = inference.load(root)[0] if pointer.exists() else {'left_kph':60,'right_kph':40}
+        rows = profile_history.entries_for(root,previous if 'sha256' in previous else None)
         if weights is None:
             if 'sha256' not in previous:
                 raise ValueError('a new profile needs weights')
@@ -54,13 +55,9 @@ def configure(root, *, weights=None, digest=None, left=None, right=None):
                     raise ValueError('stored bytes differ')
             else:
                 file.rename(destination)
-            # The single pointer is the activation record. Keep earlier weights for recovery.
-            os.replace(trial/'observer.json',pointer)
-            fd = os.open(root,os.O_DIRECTORY|os.O_RDONLY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            # Keep the old immutable weight file and its original registration date.
+            profile_history.register(rows,digest)
+            profile_history.commit(root,{'observer.json':validated,'history.json':profile_history.history(rows)})
         return validated
 
 

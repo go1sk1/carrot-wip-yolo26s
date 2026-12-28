@@ -102,6 +102,9 @@ def exclusive(root, *, create=False):
         if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_nlink!=1 or st.st_mode & 0o077:
             raise ValueError('lock permissions')
         fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if (root/'profile-transaction.json').exists():
+            from .profile_history import recover
+            recover(root)
         yield
 
 

@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import time
 
-from . import assist_contract as contract, inference, runtime
+from . import assist_contract as contract, inference, runtime, profile_history
 
 
 def configure(root, *, enabled, left=60, right=40):
@@ -20,6 +20,8 @@ def configure(root, *, enabled, left=60, right=40):
             if pointer.exists():
                 contract.read_private(pointer,1024)
                 # Keep the reviewed profile for recovery and subsequent test sessions.
+                rows = profile_history.entries_for(root,registered)
+                profile_history.commit(root,{'history.json':profile_history.history(rows)})
                 pointer.replace(root/('assist.disabled-'+str(time.time_ns())+'.json'))
             return None
         cfg = dict(schema=1,mode='closed_course',sha256=registered['sha256'],left_kph=left,right_kph=right)
@@ -28,7 +30,9 @@ def configure(root, *, enabled, left=60, right=40):
             runtime.replace(trial/'observer.json',registered)
             runtime.replace(trial/'assist.json',cfg)
             contract.profile(trial)
-        runtime.replace(pointer,cfg)
+        rows = profile_history.entries_for(root,registered)
+        profile_history.register(rows,registered['sha256'],approved=True)
+        profile_history.commit(root,{'assist.json':cfg,'history.json':profile_history.history(rows)})
         return cfg
 
 

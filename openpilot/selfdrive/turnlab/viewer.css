@@ -171,6 +171,11 @@ button:disabled{opacity:.52}
 summary{cursor:pointer}
 
 #settings{padding-bottom:20px;height:auto}
+.model-link{display:flex;align-items:center;gap:16px;width:100%;text-align:left;color:var(--white);padding:14px 22px;margin:0 0 16px;font-size:clamp(17px,2vw,22px);font-weight:700}
+.model-link:active{background:#1b3950}
+.model-link svg{width:26px;height:26px;color:var(--blue)}
+.model-link small{display:block;margin-top:4px;color:#aac3d8;font-size:clamp(13px,1.5vw,16px);font-weight:400}
+.model-link .chevron{margin-left:auto;color:var(--blue)}
 
 #settings:not([hidden]){display:block}
 

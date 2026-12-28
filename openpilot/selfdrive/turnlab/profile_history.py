@@ -1,0 +1,193 @@
+"""Content-addressed v5 registrations. Callers hold the observer's exclusive lock."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import time
+
+from . import assist_contract, inference, runtime
+
+HISTORY = 'history.json'
+JOURNAL = 'profile-transaction.json'
+FILES = ('assist.json', HISTORY, 'observer.json')
+MAX_MODELS = 1024
+LIMIT = 256 << 10
+
+
+def _sync_dir(root):
+    fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _write(path, data):
+    if data is None:
+        path.unlink(missing_ok=True)
+    else:
+        runtime.replace(path, data)
+        with path.open('rb') as stream:
+            os.fsync(stream.fileno())
+
+
+def _read(root, name):
+    try:
+        return json.loads(inference._private(root/name, LIMIT))
+    except FileNotFoundError:
+        if (root/name).is_symlink():
+            raise ValueError('linked profile')
+        return None
+
+
+def recover(root):
+    """Roll back an interrupted update before any new owner or observer takes the lock."""
+    before = _read(root, JOURNAL)
+    if not isinstance(before,dict) or not before or not set(before) <= set(FILES):
+        raise ValueError('profile journal')
+    for name in FILES:
+        if name in before:
+            _write(root/name, before[name])
+    _sync_dir(root)
+    (root/JOURNAL).unlink()
+    _sync_dir(root)
+
+
+def commit(root, changes, check=None):
+    # The journal is durable before either pointer changes. Assist consumers fail
+    # closed until all new files have been synced and the journal is removed.
+    if not changes or not set(changes) <= set(FILES):
+        raise ValueError('profile files')
+    before = {name: _read(root,name) for name in changes}
+    if len(runtime.encode(before)) > LIMIT or len(runtime.encode(changes)) > LIMIT:
+        raise ValueError('profile storage')
+    try:
+        _write(root/JOURNAL,before)
+        _sync_dir(root)
+        if check:
+            check()
+        for name in FILES:
+            if name in changes:
+                _write(root/name,changes[name])
+        _sync_dir(root)
+        if check:
+            check()
+    except Exception:
+        if (root/JOURNAL).exists():
+            recover(root)
+        raise
+    (root/JOURNAL).unlink()
+    _sync_dir(root)
+
+
+def register(entries,digest,*,approved=False,legacy_ms=None):
+    """Activation, re-installation and speed edits never reorder original registrations."""
+    for row in entries:
+        if row['id'] == digest:
+            if approved:
+                row['approved'] = True
+            return
+    if len(entries) >= MAX_MODELS:
+        raise ValueError('profile history full')
+    entries.append(dict(id=digest,ms=legacy_ms if legacy_ms is not None else time.time_ns()//1_000_000,
+                        legacy=legacy_ms is not None,approved=approved))
+
+
+def entries_for(root,observer):
+    history = _read(root,HISTORY)
+    if history is None:
+        rows = []
+    else:
+        if not isinstance(history,dict) or history.get('schema') != 1:
+            raise ValueError('history format')
+        rows = history['entries']
+        if not isinstance(rows,list) or not 1 <= len(rows) <= MAX_MODELS:
+            raise ValueError('history count')
+        seen = set()
+        for item in rows:
+            if (not isinstance(item,dict) or set(item) != {'id','ms','approved','legacy'} or
+                    not re.fullmatch('[0-9a-f]{64}',item['id']) or item['id'] in seen or
+                    type(item['ms']) is not int or not 0 < item['ms'] < 10**13 or
+                    type(item['approved']) is not bool or type(item['legacy']) is not bool):
+                raise ValueError('history record')
+            seen.add(item['id'])
+    if observer:
+        digest = observer['sha256']
+        # Only the actual registered profile is grandfathered. Never import
+        # arbitrary files, unapproved PC candidates, or an orphaned upload.
+        if not any(row['id'] == digest for row in rows):
+            try:
+                ms = (root/(digest+'.npz')).lstat().st_mtime_ns // 1_000_000
+            except FileNotFoundError:
+                ms = (root/'observer.json').lstat().st_mtime_ns // 1_000_000
+            register(rows,digest,legacy_ms=ms)
+        if (root/'assist.json').exists():
+            cfg = _read(root,'assist.json')
+            if cfg.get('sha256') == digest:
+                assist_contract.profile(root)
+                register(rows,digest,approved=True)
+    return rows
+
+
+def history(rows):
+    return {'schema':1,'entries':rows}
+
+
+def readable(path):
+    try:
+        st = path.lstat()
+        return (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.getuid()
+                and not st.st_mode & 0o077 and 1 <= st.st_size <= 8<<20)
+    except OSError:
+        return False
+
+
+def catalog(root):
+    observer = inference.settings(root)
+    rows = entries_for(root,observer)
+    assist = _read(root,'assist.json')
+    if assist is not None:
+        # An owner may be between configure and configure_assist. Do not
+        # silently authorize a newly uploaded network, or repair a bad binding.
+        if assist['sha256'] != observer['sha256']:
+            raise PendingApproval()
+        assist = assist_contract.profile(root)
+    models = [dict(row,available=readable(root/(row['id']+'.npz'))) for row in reversed(rows)]
+    state = [observer,assist,models]
+    rev = hashlib.sha256(json.dumps(state,sort_keys=True).encode()).hexdigest()
+    return dict(revision=rev,current=observer['sha256'],latest=rows[-1]['id'],
+                assisted=assist is not None,models=models)
+
+
+class PendingApproval(ValueError):
+    pass
+
+
+class Outdated(ValueError):
+    pass
+
+
+def validated(root,revision,target):
+    data = catalog(root)
+    if data['revision'] != revision or data['current'] == target:
+        raise Outdated()
+    chosen = next((row for row in data['models'] if row['id']==target),None)
+    if not chosen or not chosen['available'] or (data['assisted'] and not chosen['approved']):
+        raise ValueError('ineligible model')
+    inference.load_model(root,target)
+    return chosen
+
+
+def activate(root,revision,target,check):
+    validated(root,revision,target)
+    old = inference.settings(root)
+    rows = entries_for(root,old)
+    changes = {'observer.json':dict(old,sha256=target),HISTORY:history(rows)}
+    if (root/'assist.json').exists():
+        changes['assist.json'] = dict(assist_contract.profile(root),sha256=target)
+    commit(root,changes,check)
+    return catalog(root)

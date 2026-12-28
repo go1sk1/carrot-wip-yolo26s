@@ -121,7 +121,17 @@
 </section>
 <section class="subpage" id="settings" hidden>
 <h1>설정</h1>
-<p class="lead">콤마 연결과 주행 진단 기록을 관리합니다.</p>
+<p class="lead">콤마 연결, 학습 결과와 진단 기록을 관리합니다.</p>
+<button id="models" class="card model-link">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+<path d="M3 5v5h5M3 10a9 9 0 1 1 1 7M12 7v5l4 2"/>
+</svg><span>학습 결과 관리<small>날짜별 롤백 · 최신 버전으로 복귀</small></span><span class="chevron">›</span>
+</button>
+<button id="appupdate" class="card model-link">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+<path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>
+</svg><span>앱 업데이트<small id="app-version">GitHub에서 새 버전 확인</small></span><span class="chevron">›</span>
+</button>
 <div class="settings-grid">
 <article class="card setting">
 <h2>

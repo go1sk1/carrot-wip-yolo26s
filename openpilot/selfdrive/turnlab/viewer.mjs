@@ -121,6 +121,7 @@ if(typeof document!=='undefined'){
   function update(p){
     if(pref.ip!==p.ip && document.activeElement!==$('ip'))$('ip').value=p.ip||'';
     pref=p;failure=p.connection||'';
+    if(p.version)$('app-version').textContent='현재 v'+p.version+'  ·  GitHub에서 새 버전 확인';
     for(const id of ['auto','remember','collect'])$(id).setAttribute('aria-checked',String(!!p[id]));
     $('scan-note').textContent=failure||'콤마와 같은 Wi-Fi·휴대폰 핫스팟을 사용합니다.';
     $('progress').textContent=p.progress||'';
@@ -144,7 +145,7 @@ if(typeof document!=='undefined'){
   $('preferences').onclick=()=>settings(true);
   $('carrot').onclick=()=>{if(local)action('carrot');else location.href='/#/settings';};
   if(!local){$('preferences').hidden=true;document.querySelector('.right').classList.add('browser');}
-  for(const id of ['find','send','copy','export','auto','remember','collect'])$(id).onclick=()=>action(id);
+  for(const id of ['find','send','copy','export','auto','remember','collect','models','appupdate'])$(id).onclick=()=>action(id);
   $('manual').onclick=()=>action('manual',$('ip').value.trim());
   $('ip').onkeydown=e=>{if(e.key==='Enter')$('manual').click();};
   async function poll(){

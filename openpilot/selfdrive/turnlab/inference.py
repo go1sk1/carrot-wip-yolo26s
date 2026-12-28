@@ -28,7 +28,7 @@ def _private(path, limit):
         return payload
 
 
-def load(root):
+def settings(root):
     root = Path(root)
     if root.resolve()!=root.absolute():
         raise ValueError('turnlab path')
@@ -42,8 +42,20 @@ def load(root):
             or type(cfg['left_kph'])!=int or not 8<=cfg['left_kph']<=60
             or type(cfg['right_kph'])!=int or not 8<=cfg['right_kph']<=40):
         raise ValueError('turnlab settings')
-    payload = _private(root/(cfg['sha256']+'.npz'),8<<20)
-    if hashlib.sha256(payload).hexdigest()!=cfg['sha256']:
+    return cfg
+
+
+def load(root):
+    root = Path(root)
+    cfg = settings(root)
+    return cfg, load_model(root,cfg['sha256'])
+
+
+def load_model(root,digest):
+    if not isinstance(digest,str) or not re.fullmatch('[a-f0-9]{64}',digest):
+        raise ValueError('turnlab digest')
+    payload = _private(root/(digest+'.npz'),8<<20)
+    if hashlib.sha256(payload).hexdigest()!=digest:
         raise ValueError('turnlab hash')
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         items = archive.infolist()
@@ -54,7 +66,7 @@ def load(root):
     net = turn_models.load_fusion(io.BytesIO(payload))
     if 'motion' not in net or not net['motion']['support'][0]:
         raise ValueError('synchronized v5 required')
-    return cfg,net
+    return net
 
 
 def predict(net, features, pair):

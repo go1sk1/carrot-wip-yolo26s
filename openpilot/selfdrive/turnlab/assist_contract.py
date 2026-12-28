@@ -43,6 +43,8 @@ def profile(root):
     info = root.stat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise ValueError('private assist directory')
+    if (root/'profile-transaction.json').exists():
+        raise ValueError('pending profile transaction')
     cfg = read_private(root/'assist.json',1024)
     if (not isinstance(cfg,dict) or set(cfg) != {'schema','mode','sha256','left_kph','right_kph'}
             or type(cfg['schema']) is not int or cfg['schema'] != 1 or cfg['mode'] != 'closed_course'

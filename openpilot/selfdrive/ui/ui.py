@@ -57,12 +57,16 @@ def run(native):
   else:
     layout = MiciMainLayout()
   impact_prompt = ImpactDashcamPrompt()
+  from openpilot.selfdrive.ui.turnlab_confirmation import TurnLabConfirmation
+  model_prompt = TurnLabConfirmation() if TICI else None
 
   for rendered in native.frames(layout) if native else gui_app.render():
     ui_state.update()
     scheduler.update(ui_state.started)
     if rendered:
       impact_prompt.render()
+      if model_prompt is not None:
+        model_prompt.render(ui_state.started)
 
 
 if __name__ == "__main__":

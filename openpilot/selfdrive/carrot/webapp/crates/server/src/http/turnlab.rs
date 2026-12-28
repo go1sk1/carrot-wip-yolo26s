@@ -1,6 +1,9 @@
-//! A private, read-only path comparison. The existing Python/cereal reader runs
+//! The path comparison remains read-only. Owner-confirmed profile maintenance uses
+//! a separate, offroad-only worker. The existing Python/cereal reader runs
 //! only while requested, and never opens a camera or publishes vehicle messages.
 use super::{Access, Policy};
+#[cfg(target_os = "linux")]
+mod profiles;
 use axum::{
     Extension, Json, Router,
     http::header,
@@ -219,7 +222,10 @@ async fn style() -> Response {
 }
 
 pub(super) fn routes(access: &Access, live: bool) -> Router {
-    Router::new()
+    let router = Router::new();
+    #[cfg(target_os = "linux")]
+    let router = router.merge(profiles::routes(access, live));
+    router
         .route("/api/turnlab/info", access.guard(Policy::Read, get(info)))
         .route("/api/turnlab/state", access.guard(Policy::Read, get(state)))
         .route("/turnlab/", access.guard(Policy::Read, get(page)))
