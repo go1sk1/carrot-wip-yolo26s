@@ -31,7 +31,8 @@ WHITE = '#ffffff'
 
 
 def latest(output):
-    fusion_versions=('1.6.0','1.7.0','1.8.0','1.9.0','1.10.0','1.11.0',VERSION)
+    fusion_versions=('1.6.0','1.7.0','1.8.0','1.9.0','1.10.0','1.11.0','1.12.0','1.12.1',
+                     '1.13.0','1.13.1','1.13.2','1.13.3',VERSION)
     sequence_versions=('1.2.0','1.3.0','1.3.1','1.4.0','1.5.0',*fusion_versions)
     paths=sorted(output.glob("*/summary.json"),reverse=True)
     for f in paths:
@@ -127,7 +128,12 @@ class Window:
         self.sim_button.pack(side='right',padx=(0,12))
         self.body=tk.Frame(root,bg=BG,padx=24,pady=14)
         self.body.pack(fill='both',expand=True)
-        label(self.body,'회전 경로와 핸들각 학습',18,INK,True).pack(fill='x')
+        heading=tk.Frame(self.body,bg=BG)
+        heading.pack(fill='x')
+        label(heading,'회전 경로와 핸들각 학습',18,INK,True).pack(side='left')
+        self.loop_button=button(heading,'무한 시뮬레이션 학습',self.loop,True)
+        self.loop_button.configure(pady=5,padx=14)
+        self.loop_button.pack(side='right')
         label(self.body,'전방 곡률과 가감속으로 핸들 감기·풀기를 학습하고 회전이 부족한 장면을 찾습니다.',10,MUTED).pack(fill='x',pady=(1,10))
         first=self.card()
         row=tk.Frame(first,bg=WHITE)
@@ -223,6 +229,15 @@ class Window:
     def simulations(self):
         import simulation_panel
         simulation_panel.Panel(self)
+
+    def loop(self):
+        import loop_panel
+        panel=getattr(self,'loop_panel',None)
+        if panel and panel.top.winfo_exists():
+            panel.top.deiconify()
+            panel.top.lift()
+            return
+        self.loop_panel=loop_panel.Panel(self.root,self.home)
 
     def cutin(self):
         import cutin_ui
@@ -721,7 +736,13 @@ def main():
     p.add_argument('--course-json')
     p.add_argument('--sim-partial',action='store_true')
     p.add_argument('--sim-automatic',action='store_true',help=argparse.SUPPRESS)
+    p.add_argument('--loop',choices=('ui','start','pause','report'),help='PC 전용 무한 시뮬레이션 학습')
     args=p.parse_args()
+    if args.loop:
+        if any(v for k,v in vars(args).items() if k not in ('home','loop')):
+            p.error('무한 학습은 다른 실행 모드와 별도 프로세스로 시작하세요.')
+        import loop_client
+        return loop_client.command(args.loop,args.home.absolute())
     action=next((k for k in ('run','report','course','library','suite','balance','restore') if getattr(args,'sim_'+k)),None)
     if ((args.course_json or args.sim_partial) and action!='course') or (args.sim_automatic and action!='run'):
         p.error('가상 비교 실행 방식을 확인하세요.')

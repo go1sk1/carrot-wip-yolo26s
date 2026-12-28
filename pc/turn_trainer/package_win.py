@@ -52,6 +52,10 @@ https://github.com/commaai/metadrive/tree/2716f55a9c7b928ce957a497a15c2c19840c08
 Ultralytics YOLO26s is supplied separately by the user. https://github.com/ultralytics/ultralytics
 """
 synthetic=dist/'_internal'/'simulation_assets'/vision.FILE
+for needed in ('K5LoopWorker.exe','loop_report.html'):
+    p=dist/'_internal'/needed
+    if p not in files or p.is_symlink() or not p.stat().st_size:
+        raise ValueError('독립 학습 실행 파일과 보고서가 필요합니다.')
 if (synthetic not in files or synthetic.is_symlink() or synthetic.stat().st_size!=vision.BYTES
         or hashlib.sha256(synthetic.read_bytes()).hexdigest()!=vision.SHA256):
     raise ValueError('검증한 가상 도로 전용 CNN을 확인하세요.')
@@ -65,7 +69,7 @@ with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=6
         z.writestr('K5-TurnLab/'+name,data)
         hashes.append(hashlib.sha256(data).hexdigest()+'  '+name)
     for p in files:
-        if p.is_symlink() or (p!=synthetic and p not in public_features and p.suffix.lower() in ('.onnx','.npz','.hevc','.zst','.ytr','.key','.log','.csv','.zip') and
+        if p.is_symlink() or (p!=synthetic and p not in public_features and p.suffix.lower() in ('.onnx','.npz','.hevc','.zst','.ytr','.key','.log','.csv','.sqlite3','.sqlite3-shm','.sqlite3-wal','.zip') and
                              p.relative_to(dist).as_posix() != '_internal/base_library.zip'):
             raise ValueError(p)
         write(p.relative_to(dist).as_posix(),p.read_bytes())

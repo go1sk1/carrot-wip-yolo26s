@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>무한 시뮬레이션 학습 | K5 Turn Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.6 "Malgun Gothic",system-ui,sans-serif;color:#15373e;background:#eff4f5;font-variant-numeric:tabular-nums;word-break:keep-all}
+header{background:#10363d;color:white}main,header>div{max-width:1180px;margin:auto;padding:26px 34px}header>div{padding-block:28px 40px}
+nav,.line{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}nav{color:#ade6d7;font-weight:bold;letter-spacing:.06em;font-size:13px}
+h1,h2,h3,p{margin:0}h1{font-size:32px;letter-spacing:-1.3px;margin:23px 0 5px}header p{color:#cbe0df;font-size:14px}
+h2{font-size:20px;letter-spacing:-.4px;margin-bottom:5px}h3{font-size:15px}
+small,.muted,figcaption{color:#566d75;font-size:13px}.accent{color:#007564}.mono{font:13px Consolas,monospace;overflow-wrap:anywhere}
+.kpis,.cols{display:grid;gap:15px;grid-template-columns:repeat(4,1fr)}.cols{grid-template-columns:1fr 1.1fr}
+article,.tile{border:1px solid #d7e3e4;border-radius:14px;padding:23px;background:white;min-width:0}
+article{margin-top:18px}main{margin-top:-44px}.tile{padding:17px 20px}.tile b{display:block;font-size:27px;letter-spacing:-.9px;color:#133a40;margin:3px 0}
+.tile label,.tile p{font-size:13px;color:#526a72}.tile label{font-weight:bold;color:#156659}
+.wrap{overflow:auto;margin:14px -2px 8px}table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:14px;text-align:right}th{color:#4c666d;font-size:13px;background:#f2f7f7}
+td,th{padding:10px 12px;border-bottom:1px solid #e3ebed}td:first-child,th:first-child{text-align:left}td.good{color:#007665;font-weight:bold}td.warn{color:#a1401e;font-weight:bold}
+.flag{background:#daf6ee;color:#085f54;font-size:12px;font-weight:bold;border-radius:6px;padding:5px 10px;display:inline-block}.pale{background:#f5f1e3;color:#7d581d}
+#map{background:#133840;display:block;border-radius:10px;margin:15px 0 12px;width:100%;height:auto}
+.bullet{display:inline-block;width:9px;height:9px;border-radius:8px;margin:0 4px}.facts{font-size:13px;color:#576c71;margin-top:10px}#slider{accent-color:#008473;min-width:100px;flex:1}
+button{cursor:pointer;font:600 13px "Malgun Gothic";color:white;background:#08786e;border:0;border-radius:8px;padding:8px 15px}button:hover{background:#055c54}button:focus-visible,input:focus-visible{outline:3px solid #eea65a}
+.bar{display:flex;gap:12px;align-items:center;margin:14px 0}.track{background:#edf3f4;height:11px;flex:1;border-radius:4px;overflow:hidden}.track i{display:block;height:100%;background:#15957f}.bar span{font-size:14px;min-width:84px}.bar b{min-width:66px;text-align:right}
+.box{background:#f4f9f8;border-left:3px solid #71c9b8;padding:11px 14px;margin-top:14px;color:#3f6468;font-size:13px}.chart{display:flex;align-items:end;gap:7px;margin:18px 0 4px;height:135px;overflow-x:auto}
+.chart>div{flex:1;max-width:110px;min-width:22px;display:flex;height:100%;flex-direction:column;justify-content:end;align-items:center;gap:3px;font-size:11px;color:#59727a}
+.chart i{display:block;background:#44a795;border-radius:4px 4px 0 0;min-width:11px;width:70%}.chart div:last-child i{background:#103b40}
+details{margin-top:14px}summary{cursor:pointer;font-weight:bold;padding-block:4px}footer{font-size:13px;color:#526a71;margin:25px 4px 12px}footer p{margin-top:6px}
+[hidden]{display:none!important}
+@media(max-width:940px){.kpis{grid-template-columns:1fr 1fr}.cols{grid-template-columns:1fr}.cols article+article{margin-top:1px}}
+@media(max-width:550px){header>div,main{padding-inline:14px}article,.tile{padding:14px}.kpis{gap:9px}h1{font-size:25px}.tile b{font-size:22px}h2{font-size:18px}td,th{padding:8px}body{font-size:14px}.bar span{min-width:73px}}
+</style></head>
+<body><header><div>
+<nav><span>K5 &nbsp; / &nbsp; TURN LAB</span><span>PC 전용 &nbsp;·&nbsp; 차량 전송 없음</span></nav>
+<h1>무한 시뮬레이션 학습</h1><p id="stamp"></p>
+</div></header><main>
+<section class="kpis" id="kpis"></section>
+<div class="cols"><article>
+<div class="line"><h2>독립 평가</h2><span class="flag" id="stampEval">평가 대기</span></div>
+<p class="muted">같은 출발점에서 각각 달린 V5 단독 주행 결과입니다.</p>
+<div id="comparison"></div><p id="interpret" class="box"></p>
+</article><article>
+<div class="line"><h2>가상 주행 다시 보기</h2><span id="case" class="flag pale"></span></div>
+<p class="muted" id="detail">독립 평가가 끝나면 가상차가 달린 경로가 표시됩니다.</p>
+<section id="player" hidden>
+<svg id="map" viewBox="0 0 510 288" role="img" aria-label="기준 V5와 선발 모델의 가상 주행 비교"></svg>
+<div class="line"><button type="button" id="play">재생</button><input aria-label="가상 주행 시간" id="slider" type="range" min="0" step="1"><span id="clock" class="mono"></span></div>
+<div class="line facts"><span><i class="bullet" style="background:#f9b464"></i>기준 V5 &nbsp; <i class="bullet" style="background:#20ab93"></i>선발 모델</span><span id="distance"></span></div>
+<div class="facts">두 모델의 종합 점수 차이가 가장 큰 한 코스입니다. 먼저 종료된 차량은 마지막 지점에서 멈춥니다.</div>
+</section></article></div>
+<article><div class="line"><h2>시간별 학습량</h2><span class="muted">학습 시작 시각부터 60분 단위로 집계</span></div>
+<p class="muted">저장까지 끝난 회차를 집계합니다. 변형 학습은 이전에 어려웠던 코스의 조건을 바꿔 다시 연습한 횟수입니다.</p>
+<div id="bars" class="chart"></div><div class="muted">가로축은 학습 시간이고, 막대 높이는 새로 학습한 코스 수입니다. 마지막 구간은 진행 중입니다.</div>
+<div id="hourTable"></div></article>
+<article id="driftCard" hidden><h2>수동운전 녹화에서 달라진 예측</h2><p id="anchorText" class="muted"></p><div id="driftTable"></div>
+<p class="muted">두 모델이 예측한 위치 간 거리입니다. 실제 운전과의 오차나 개선량을 측정한 값은 아닙니다. 기준 모델이 이미 학습한 자료로, 출력이 지나치게 달라지지 않는지 확인하는 데 씁니다.</p></article>
+<article><h2>평가 이력</h2><p class="muted">매 평가마다 새 코스를 사용합니다. 서로 다른 회차의 점수는 도로 난이도도 달라집니다.</p><div id="auditTable"></div>
+<details><summary>후보 선발 내역 보기</summary><p class="muted">현 선발 모델과 새 후보를 별도 코스에서 비교합니다. 독립 평가 결과는 다음 학습과 후보 선발에 사용하지 않습니다.</p><div id="checks"></div></details>
+<details><summary>평가 방법과 모델 확인</summary><div id="conditions"></div></details></article>
+<footer><b>실제 조향 성능은 별도 검증이 필요합니다.</b><p>PC에서 광각 영상과 가상 차량 이력을 사용합니다. 실제 콤마의 경로와 조향 명령은 입력하지 않습니다. 기존 PC 기본 모델과 차량에는 후보를 반영하지 않습니다.</p>
+<p>이 파일은 표시된 시각에 저장한 결과입니다. 새 결과는 학습기에서 다시 여세요.</p></footer>
+</main><script id="run" type="application/json">__TURNLAB_LOOP_DATA__</script>
+<script>
+'use strict';
+const s=JSON.parse(document.getElementById('run').textContent),r=s.state;
+const id=v=>document.getElementById(v),num=v=>Number(v).toLocaleString('ko-KR'),txt=(k,v)=>id(k).textContent=v;
+const fixed=(v,n=2)=>Number(v).toFixed(n),ratio=(a,b)=>num(a)+' / '+num(b);
+const date=t=>new Date(1000*t).toLocaleString('ko-KR',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+const escape=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const table=(heads,rows)=>'<div class="wrap"><table><thead><tr>'+heads.map(x=>'<th>'+escape(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(x=>'<td>'+escape(x)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+txt('stamp','학습 시작 '+s.start+'    ·    마지막 저장 '+s.time+'    ·    보고서 작성 '+s.clock);
+id('kpis').innerHTML=[['새로 학습한 코스',num(r.turns)+'개',num(r.retry)+'개는 실패·난점 변형'],['신규 학습 시점',num(r.frames)+'개','회복 경로를 계산한 시점'],['가중치 갱신',num(r.cycle)+'회','회차당 새 코스 12개'],['PC 후보 선발',num(r.best_count)+'회',r.best_at?num(r.best_at)+'회차 모델 보관':'기준 V5 유지']].map(v=>'<div class="tile"><label>'+v[0]+'</label><b>'+v[1]+'</b><p>'+v[2]+'</p></div>').join('');
+const a=r.audit;
+if(a){
+ const b=a.old,c=a.new;
+ txt('stampEval',date(a.when)+' · '+(a.best_at?num(a.best_at)+'회차':'기준 유지'));
+ const bar=(name,t,color)=>'<div class="bar"><span>'+name+'</span><div class="track"><i style="width:'+(100*t.success/t.n)+'%;background:'+color+'"></i></div><b>'+ratio(t.success,t.n)+'</b></div>';
+ id('comparison').innerHTML=bar('기준 V5',b,'#d89039')+bar('선발 모델',c,'#138570')+table(['측정 항목','기준 V5','선발 모델'],[
+ ['좌회전 통과',ratio(b.left,b.left_n),ratio(c.left,c.left_n)],['우회전 통과',ratio(b.right,b.n-b.left_n),ratio(c.right,c.n-c.left_n)],
+ ['차체 폭 포함 통과',ratio(b.body_ok,b.n),ratio(c.body_ok,c.n)],['중심점 이탈',b.departed,c.departed],['횡가속도 한계 도달',b.saturation,c.saturation],
+ ['이탈 벌점 포함 평균 편차',fixed(b.mean)+' m',fixed(c.mean)+' m']]);
+ txt('interpret','같은 '+num(b.n)+'개에서 실패→통과 '+num(a.wins)+'개, 통과→실패 '+num(a.losses)+'개입니다. 기준 차량이 통과하지 못한 '+num(a.excluded)+'개는 평가 전에 제외했습니다.');
+}else txt('interpret','후보를 선발한 뒤 학습에 쓰지 않은 코스에서 두 모델을 비교합니다.');
+
+if(s.trace){
+ const q=s.trace,c=q.case,t1=q.base,t2=q.candidate,points=q.path.concat(t1,t2);
+ id('player').hidden=false;
+ txt('case',(c.sign>0?'좌회전':'우회전')+' · '+c.kph+' km/h');
+ txt('detail',c.name+' · '+['원호','완화곡선','점점 급하게','점점 완만하게','복합 곡선','반대 굽이'][c.shape]+' · 폭 '+c.width+' m · '+['양쪽 유도선','한쪽 유도선','유도선 없음','끊긴 유도선'][c.marks]);
+ const box=[0,1].map(i=>{const v=points.map(p=>p[i]);return [Math.min(...v),Math.max(...v)]});
+ const scale=Math.min(463/Math.max(1,box[0][1]-box[0][0]),239/Math.max(1,box[1][1]-box[1][0]));
+ const xy=p=>[255+(p[0]-(box[0][0]+box[0][1])/2)*scale,144-(p[1]-(box[1][0]+box[1][1])/2)*scale];
+ const svg=id('map'),slider=id('slider'),last=Math.max(t1.length,t2.length)-1;
+ const line=(v,col,w,d='')=>'<polyline points="'+v.map(xy).map(p=>p.join(',')).join(' ')+'" stroke="'+col+'" stroke-width="'+w+'" '+d+' stroke-linecap="round" fill="none"/>';
+ const road=line(q.path,'#4d656b',Math.max(3,c.width*scale)+1.8)+line(q.path,'#354e56',Math.max(2,c.width*scale))+line(q.path,'#98aeb1',1.1,'stroke-dasharray="4 5"');
+ slider.max=last;slider.value=last;
+ function draw(){
+   const k=+slider.value,offset=[];
+   let out=road;
+   [t1,t2].forEach((t,i)=>{
+    const head=t.slice(0,k+1),z=head.at(-1),p=xy(z),col=['#f9b464','#47e6c5'][i];
+    out+=line(head,col,2.6)+'<circle cx="'+p[0]+'" cy="'+p[1]+'" r="4.4" fill="'+col+'" stroke="#133840" stroke-width="1.5"/>';
+    offset.push(fixed(Math.abs(z[2]))+' m');
+   });
+   svg.innerHTML=out;
+   txt('clock',fixed(k*.2,1)+'초');
+   txt('distance','중심 편차 '+offset.join(' / '));
+ }
+ let timer=null;
+ function stop(){clearInterval(timer);timer=null;txt('play','재생')}
+ id('play').onclick=()=>{
+  if(timer){stop();return}
+  if(+slider.value===last)slider.value=0;
+  draw();txt('play','일시 정지');
+  timer=setInterval(()=>{slider.value=+slider.value+1;draw();if(+slider.value>=last)stop()},200);
+ };
+ slider.oninput=()=>{stop();draw()};draw();
+}
+if(r.winner_drift && r.winner_drift.solo && r.best_at){
+ id('driftCard').hidden=false;
+ const mm=f=>fixed(1000*f,3)+' mm',g=r.winner_drift;
+ txt('anchorText','기준 V5와 '+num(r.best_at)+'회차 선발 모델에 같은 시점의 카메라·차량 기록을 입력했습니다.');
+ id('driftTable').innerHTML=table(['입력','시점 수','1초 뒤 평균 차이','3초 뒤 평균 차이','전체 최대 차이'],
+  ['solo','joint'].filter(k=>g[k]).map(k=>[k==='solo'?'단독 예측':'콤마 경로 포함',num(g[k].n),mm(g[k].one),mm(g[k].three),mm(g[k].peak)]));
+}
+const times=s.hours,max=Math.max(1,...times.map(v=>v.turns));
+id('bars').innerHTML=times.map(x=>'<div title="'+escape(x.label)+'"><b>'+num(x.turns)+'</b><i style="height:'+Math.max(x.turns?3:1,92*x.turns/max)+'px"></i><span>'+x.num+'h</span></div>').join('');
+id('hourTable').innerHTML=table(['시작','회차','학습 코스','변형 학습','학습 시점','기준 개입','후보 선발','독립 통과'],times.slice().reverse().map(v=>[v.label+(v.active?' · 집계 중':''),num(v.steps),num(v.turns),num(v.retry),num(v.frames),num(v.teacher),ratio(v.passed,v.proposals),v.exam?ratio(v.new,v.exam):'—']));
+id('auditTable').innerHTML=s.audits.length?table(['시각','선발 회차','기준 통과','선발 통과','차체 폭 포함','실패→통과','통과→실패'],s.audits.map(v=>[date(v.when),v.best_at,ratio(v.old.success,v.old.n),ratio(v.new.success,v.new.n),ratio(v.new.body_ok,v.new.n),v.wins,v.losses])):'아직 독립 평가가 없습니다.';
+id('checks').innerHTML=table(['시각','회차','기존 통과','신규 통과','기존 점수','신규 점수','결과'],s.selections.map(v=>[date(v.when),v.tested_at,ratio(v.old.success,v.old.n),ratio(v.new.success,v.new.n),fixed(v.old.score),fixed(v.new.score),v.accepted?'선발':'보류']));
+id('conditions').innerHTML=table(['구분','값'],[['기준 v5',r.seed.slice(0,16)],['최근 학습',r.learner.slice(0,16)],['현재 PC 보관 후보',r.winner.slice(0,16)],['학습에서 제외한 기준 차량 실패',num(r.discarded)],['후보 비교용 코스',num(r.dev_turns)],['독립 평가용 코스',num(r.audit_turns)]])+
+ '<p class="muted">기준 차량이 도로를 끝까지 달릴 수 있는지 먼저 검사합니다. 통과하려면 가상차가 차로 중심에서 반폭 이상 벗어나지 않고 횡가속도 한계에 이르지 않은 채 목표 방향으로 진출해야 합니다. 차체 폭 검사는 1.86 × 4.90 m 가상 차체의 투영을 이용한 근사치입니다. 큰 이탈로 조기 종료한 이후에는 남은 시점에 차로 폭만큼의 편차를 부과합니다. 종합 점수에는 평균 편차, 진출 실패, 미통과, 차체 이탈 시간과 조향 변화가 포함되며 낮을수록 좋습니다.</p>';
+</script></body></html>
