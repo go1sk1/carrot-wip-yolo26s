@@ -37,7 +37,7 @@ def movie():
     return packets
 
 
-def recording(packets,flag=b'0',torque=False):
+def recording(packets,flag=b'0',torque=False,*,turn=True):
     def event(t):
         return archive.SCHEMA.Event.new_message(logMonoTime=t,valid=True)
     def stream():
@@ -56,7 +56,7 @@ def recording(packets,flag=b'0',torque=False):
             v.gear=2
             v.canValid=True
             v.vEgo=6.9
-            v.yawRate=-.31 if 100<=i<350 else 0
+            v.yawRate=-.31 if turn and 100<=i<350 else 0
             v.steeringAngleDeg=-87 if v.yawRate else 0
             yield e.to_bytes()
             e=event(t)
@@ -159,6 +159,109 @@ class AutoTests(unittest.TestCase):
         self.assertEqual(auto.file_hash(second/'cnn_gru.npz'),s['models']['CNN+GRU']['sha256'])
         self.assertTrue(all(m['pc_p95_ms']>=m['pc_median_ms']>0 for m in s['models'].values()))
         self.assertEqual(auto.file_hash(second/'turn_model.npz'),s['sha256'])
+
+    def _setup_automatic(self):
+        self.assertEqual(self.pull(Device({A:self.good}))['new'],1)
+        self.train()
+        return auto.read_json(self.root/auto.TRAIN)
+
+    def _append_straight(self,name=B):
+        sample=recording(self.packets,turn=False)
+        self.assertEqual(self.pull(Device({name:sample}))['new'],1)
+
+    def _expect_full(self,exclude=()):
+        with patch.object(auto.pipeline,'run',side_effect=auto.pipeline.NoTurns('재검사')) as run:
+            self.assertIn('추가 주행 대기',auto.train(self.root,exclude,nothing,nothing))
+        run.assert_called_once()
+
+    def test_reuse_legacy_after_multiple_turnless_drives(self):
+        before=self._setup_automatic()
+        self.assertNotIn('scanned_segments',before)
+        with patch.object(auto.pipeline,'run',side_effect=AssertionError('unexpected fit')) as run:
+            for n,name in enumerate((B,'12345670--0123456789--3'),2):
+                self._append_straight(name)
+                self.assertEqual(self.train(),before['summary'])
+                after=auto.read_json(self.root/auto.TRAIN)
+                self.assertEqual(after['result'],before['result'])
+                self.assertEqual(after['scanned_segments'],n)
+                self.assertNotEqual(after['token'],before['token'])
+                with patch.object(archive,'scan',side_effect=AssertionError('duplicate scan')):
+                    self.assertEqual(self.train(),before['summary'])
+        run.assert_not_called()
+        # An arrival following a skipped route may complete an old partial turn.
+        self._append_straight(B[:-1]+'1')
+        self._expect_full()
+
+    def test_straight_continuation_can_change_margins(self):
+        self._setup_automatic()
+        self._append_straight(A[:-1]+'1')
+        self._expect_full()
+
+    def test_new_turn_not_reused_after_straight_route(self):
+        self._setup_automatic()
+        self._append_straight()
+        self.train()
+        self.pull(Device({'1234567a--0123456789--1':self.good}))
+        self._expect_full()
+
+    def test_new_exclusions_do_not_reuse(self):
+        self._setup_automatic()
+        self._append_straight()
+        self._expect_full(['different'])
+
+    def test_scoring_revision_does_not_reuse(self):
+        self._setup_automatic()
+        self._append_straight()
+        with patch.object(auto.pipeline,'TRAINING_REVISION','changed'):
+            self._expect_full()
+
+    def test_notes_or_incomplete_results_never_reused(self):
+        before=self._setup_automatic()
+        self._append_straight()
+        def uncertain(segs,notes,check,say):
+            notes.append('불확실')
+            return []
+        with patch.object(archive,'scan',side_effect=uncertain):
+            self._expect_full()
+        auto.write_json(self.root/auto.TRAIN,before)
+        (self.root/'학습결과'/before['result']/'turn_model.npz').write_bytes(b'altered')
+        self._expect_full()
+
+    def test_changed_old_token_or_capture_not_reused(self):
+        before=self._setup_automatic()
+        self._append_straight()
+        auto.write_json(self.root/auto.TRAIN,dict(before,token='a'*64))
+        self._expect_full()
+        auto.write_json(self.root/auto.TRAIN,before)
+        raw=self.root/'realdata'/A/'ecamera.hevc'
+        data=raw.read_bytes()
+        raw.write_bytes(bytes([data[0]^1])+data[1:])
+        with self.assertRaisesRegex(ValueError,'해시 불일치'):
+            self.train()
+        self.assertEqual(auto.read_json(self.root/auto.TRAIN),before)
+
+    def test_cancel_or_changed_collection_does_not_advance(self):
+        before=self._setup_automatic()
+        self._append_straight()
+        with patch.object(archive,'scan',side_effect=archive.Stop):
+            with self.assertRaises(archive.Stop):
+                self.train()
+        self.assertEqual(auto.read_json(self.root/auto.TRAIN),before)
+        items=auto.approved(self.root)
+        with patch.object(auto,'approved',side_effect=[items,items[:1]]):
+            with self.assertRaisesRegex(ValueError,'확인 중'):
+                self.train()
+        self.assertEqual(auto.read_json(self.root/auto.TRAIN),before)
+        self.assertEqual(self.train(),before['summary'])
+
+    def test_old_queued_or_incomplete_ai_not_mistaken_for_done(self):
+        self._setup_automatic()
+        self._append_straight()
+        import coach
+        auto.write_json(self.root/coach.CONFIG,{'enabled':True})
+        with patch.object(auto.pipeline,'run',side_effect=auto.pipeline.NoTurns('재검사')) as run:
+            auto.train(self.root,[],nothing,nothing,self.root)
+        run.assert_called_once()
 
     def test_on_missing_and_conflicting_logs(self):
         on=recording(self.packets,b'1')

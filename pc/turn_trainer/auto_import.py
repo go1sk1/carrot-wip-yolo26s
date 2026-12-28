@@ -401,13 +401,72 @@ def approved(root):
     return paths
 
 
+def training_token(items,exclude):
+    # Keep the old encoding so a completed run can be reused after an update.
+    inputs=[pipeline.TRAINING_REVISION,sorted(exclude),[(p.name,files) for p,files in items]]
+    return hashlib.sha256(json.dumps(inputs,sort_keys=True).encode()).hexdigest()
+
+
+def _previous_run(root,last,coach_home):
+    """Require a usable automatic result before considering a no-op."""
+    import coach
+    name=last.get('result')
+    if (not isinstance(name,str) or not re.fullmatch(r'20\d{6}-\d{6}-\d{6}',name)
+            or not last.get('summary') or last['summary'].startswith('추가 주행 대기')):
+        return None
+    folder=root/'학습결과'/name
+    if any(p.is_symlink() or p.is_junction() for p in (folder.parent,folder)):
+        return None
+    for p in (folder/'summary.json',folder/'결과.html'):
+        if p.is_symlink() or not p.is_file() or not p.stat().st_size:
+            return None
+    info=read_json(folder/'summary.json')
+    if (info['automatic'] is not True or info['manual'] is not True or info['assist']!=0
+            or info['notes'] or info['turns']<1 or info['samples']<1
+            or (coach.enabled(coach_home) and not coach.completed(folder))):
+        return None
+    for key,file in pipeline.tm.FILES.items():
+        meta=info['models'][key]
+        p=folder/file
+        if (meta['file']!=file or p.is_symlink() or not p.is_file()
+                or p.stat().st_size!=meta['bytes'] or file_hash(p)!=meta['sha256']):
+            return None
+    return info['segments']
+
+
+def _unchanged_turns(root,items,exclude,last,check,progress,coach_home):
+    # Modification time only proposes a partition. The original token must
+    # authenticate the complete old data set, exclusions and scoring revision.
+    try:
+        used=_previous_run(root,last,coach_home)
+        n=last.get('scanned_segments',used)
+        if not used or not used<=n<len(items):
+            return False
+        order=sorted(items,key=lambda item:(item[0]/'verified.json').stat().st_mtime_ns)
+        previous=sorted(order[:n],key=lambda item:item[0].name)
+        if training_token(previous,exclude)!=last['token']:
+            return False
+    except (OSError,ValueError,KeyError,TypeError,AttributeError):
+        return False
+    old_routes={p.name.rsplit('--',1)[0] for p,_ in previous}
+    added=[p for p,_ in order[n:]]
+    # Another segment of a known route can change the detection, camera
+    # history, entry and exit windows even when it contains no turn itself.
+    if any(p.name.rsplit('--',1)[0] in old_routes for p in added):
+        return False
+    notes=[]
+    segs=archive.discover(added,notes,check)
+    if notes or len(segs)!=len(added) or {s.path for s in segs}!=set(added):
+        return False
+    turns=archive.scan(segs,notes,check,lambda i,n,msg:progress('추가 주행 · '+msg))
+    return not notes and not turns
+
+
 def train(root,exclude,check,progress,coach_home=None):
     items=approved(root)
     if not items:
         return '상시조향을 끄고 녹화한 주행을 기다립니다.'
-    # Re-score cached examples once per scoring or selection revision.
-    inputs=[pipeline.TRAINING_REVISION,sorted(exclude),[(p.name,files) for p,files in items]]
-    token=hashlib.sha256(json.dumps(inputs,sort_keys=True).encode()).hexdigest()
+    token=training_token(items,exclude)
     last=read_json(root/TRAIN)
     if token==last.get('token'):
         return last['summary']
@@ -420,6 +479,14 @@ def train(root,exclude,check,progress,coach_home=None):
                 raise ValueError('저장된 파일 해시 불일치 · 이전 결과를 유지합니다')
         if check_log((dest/'rlog.zst').read_bytes(),check)!='off':
             raise ValueError('상시조향 설정을 재확인할 수 없습니다')
+    if _unchanged_turns(root,items,exclude,last,check,progress,coach_home):
+        check()
+        if training_token(approved(root),exclude)!=token or read_json(root/TRAIN)!=last:
+            raise ValueError('수집 또는 학습 기록이 확인 중 바뀌었습니다. 다음 점검에서 다시 확인합니다.')
+        check()
+        write_json(root/TRAIN,dict(last,token=token,scanned_segments=len(items),when=now()))
+        progress('추가 주행에 회전 없음 · 이전 회전 학습 결과 유지')
+        return last['summary']
     class Stopper:
         @staticmethod
         def is_set():
@@ -430,6 +497,7 @@ def train(root,exclude,check,progress,coach_home=None):
                               exclude=exclude,stop=Stopper(),log=lambda n,s:progress(f'{n}%   {s}'))
     except pipeline.NoTurns as exc:
         summary='추가 주행 대기 · '+str(exc)[:140]
+        last.pop('scanned_segments',None)
         last.update(token=token,summary=summary,when=now())
     else:
         stage='예비 모델 · 검증 전' if not data['folds'] else f"{data['routes']}개 주행 분리 검증"

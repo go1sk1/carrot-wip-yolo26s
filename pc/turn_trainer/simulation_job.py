@@ -164,7 +164,8 @@ def payload(data):
 def compatible_version(session,version):
     # Restore the immutable 1.12.1 reports only for the pre-balance graph.
     # Source, model, inputs and asset digests are verified separately.
-    return version==VERSION or (version=='1.12.1' and bool(session.motion)
+    # 1.13.1 only changes import scheduling. Its graph and reports match 1.13.0.
+    return version in (VERSION,'1.13.0') or (version=='1.12.1' and bool(session.motion)
                                and not session.weights.get('v5',{}).get('balance'))
 
 

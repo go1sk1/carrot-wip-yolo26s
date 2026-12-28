@@ -416,6 +416,8 @@ class Activation(unittest.TestCase):
         current,report=pub.publish(s,self.stage,self.report,link.sha(self.live),lambda:None)
         self.assertFalse(simulation_job.compatible_version(current,'1.12.1'))
         self.assertTrue(simulation_job.compatible_version(current,simulation_job.VERSION))
+        self.assertTrue(simulation_job.compatible_version(current,'1.13.0'))
+        self.assertFalse(simulation_job.compatible_version(current,'1.14.0'))
         s,_=pub.restore(current)
         self.assertTrue(simulation_job.compatible_version(s,'1.12.1'))
 
