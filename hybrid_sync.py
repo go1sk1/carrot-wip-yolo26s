@@ -21,7 +21,7 @@ RESET = '45a8547219c265be372a825dfa6bdec00aedd4ba'
 
 # Trusted reference, independent of both moving branch tips. Never import candidate code.
 # Use a reviewed hybrid merge with the upstream mirror as its second parent.
-RESTORED = 'c2382583b94766f000f6960ae89371c97038be16'
+RESTORED = 'f1a8299421cb07cf581c0561adcda587f87cceb8'
 REGISTRY = 'openpilot/common/params_keys.h'
 SETTINGS = 'openpilot/selfdrive/carrot_settings.json'
 DESIRE = 'openpilot/selfdrive/controls/lib/desire_helper.py'
