@@ -76,7 +76,7 @@ summary{cursor:pointer;font-weight:bold;margin-top:14px}.mono{font:12px/1.5 Cons
 </section>
 <section id="rules" hidden>
 <div class="row"><h2>보정 판단을 바꾼 뒤</h2><label>재생 시작 시점　<select id="samplePhase" aria-label="5Hz 재생 시작 시점"><option value="0">기준</option><option value="1">1프레임 뒤</option><option value="2">2프레임 뒤</option><option value="3">3프레임 뒤</option></select></label></div>
-<p>핸들을 0.25초에 10도 이상 더 감으면 회전률 감소를 보류합니다. 회전 첫 1초나 빠르게 감는 중에는 현재 회전 움직임과 맞지 않는 작은 추가 제안도 보류합니다. 두 예측이 모두 3회 연속 30cm 넘게 차이 나면 그중 가장 작은 초과분의 25%를 복사본에 더 반영합니다. 최대 이동량은 15cm입니다.</p>
+<p>핸들을 0.25초에 10도 이상 더 감으면 회전률 감소를 보류합니다. 풀다가 다시 감는 순간에는 최근 두 구간의 각도 변화량 차이도 확인합니다. 회전 첫 1초나 빠르게 감는 중에는 현재 회전 움직임과 맞지 않는 작은 추가 제안도 보류합니다. 두 예측이 모두 3회 연속 30cm 넘게 차이 나면 그중 가장 작은 초과분의 25%를 복사본에 더 반영합니다. 최대 이동량은 15cm입니다.</p>
 <div class="inside"><table id="ruleTable"></table></div>
 <p id="ruleSummary" class="note"></p>
 <details><summary>모델별로 추가·감소 결과 보기</summary><div class="inside"><table id="signTable"></table></div>

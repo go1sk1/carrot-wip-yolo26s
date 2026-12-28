@@ -164,6 +164,23 @@ class CompareOnly(unittest.TestCase):
             self.x[6] = self.x[10]
             self.assertEqual(self.tick()['proposal'],ob.OVER)
 
+    def test_reapplying_after_unwinding_has_no_early_reduction(self):
+        for side in (-1,1):
+            for interval in (200_000_000,250_000_000):
+                for earlier,middle,now,expected in [(65.,61.,67.,ob.KEEP),
+                                                    (65.,60.,68.,ob.KEEP),
+                                                    (65.,63.,68.,ob.OVER),
+                                                    (56.,60.,68.,ob.OVER)]:
+                    self.make(side,ob.OVER)
+                    self.x[[2,6,10]] = side*np.array([earlier,middle,now])
+                    self.ctx[2] = -side*now
+                    for _ in range(3):
+                        vote = self.tick(advance=interval)
+                    self.assertEqual(vote['proposal'],expected)
+                    if expected==ob.KEEP:
+                        self.assertEqual(vote['reason'],'winding')
+                        self.assertEqual(ob.shadow_path(self.c,vote,side)[1],0.)
+
     def test_weak_addition_conflicts_with_present_motion(self):
         for side in (-1,1):
             self.make(side,ob.UNDER)

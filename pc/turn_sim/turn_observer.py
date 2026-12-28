@@ -166,14 +166,20 @@ class Observer:
         # excess steering. Suppress this phase without reading the future angle.
         # During entry or a rapid change of lock the measured turn is still
         # developing. A steady, established bend does not need this extra veto.
-        winding = side*(hand-x[6])>=WHEEL_WINDOW_S*RAPID_WINDING_DEG_S
+        change = side*(hand-x[6])
+        previous = side*(x[6]-x[2])
+        threshold = WHEEL_WINDOW_S*RAPID_WINDING_DEG_S
+        winding = change>=threshold
+        # Catch a return to increasing lock before the mean rate crosses
+        # the limit. Compare equal CAN windows, independent of camera cadence.
+        reapplying = previous<0.<change and change-previous>=threshold
         if not stable:
             reason = 'waiting'
         elif -side*context[0]>=1.1 or -side*context[2]-side*hand>=30.:
             reason = 'release'
         elif side*(hand-x[2])<0. or side*(hand-x[6])<0.:
             reason = 'unwinding'
-        elif raw==OVER and winding:
+        elif raw==OVER and (winding or reapplying):
             reason = 'winding'
         elif (raw==UNDER and (winding or context[1]<ENTRY_S) and min(abs(a),abs(b))<LARGE_GAP_M
                 and measured_offset(check,station,v,yaw,side)<-LARGE_GAP_M):
