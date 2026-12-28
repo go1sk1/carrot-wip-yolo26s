@@ -28,17 +28,19 @@ def app():
             cfg,rec,_,_=test_assist.fixture(1,1,20/3.6)
             capture=now-60_000_000;rec.update(capture_ns=capture,model_ns=capture,published_ns=now-30_000_000,
                                           decision_ns=now-10_000_000,frame=int(now//50_000_000))
+            rec.update(indicator=0,turn_side=1,direction_inferred=True,yaw_rate=.15,model_curvature=.01)
             data=viewer.paired(dict(schema=1,boot='synthetic-fixture',record=rec),cfg,'synthetic-fixture',now,'cd210')
             output=dict(protocol=viewer.PROTOCOL,fixture=True,boot='synthetic-fixture',enabled=True,
                         state='applied' if state['mode']=='applied' else 'proposal',reason='shadow',
-                        age_ms=60,valid_for_ms=240,applied_for_ms=100,data=data,vehicle=dict(speed_kph=20.,steering_deg=-65.,override=False))
+                        age_ms=60,valid_for_ms=240,applied_for_ms=100,data=data,
+                        vehicle=dict(speed_kph=20.,steering_deg=-65.,lat_active=state['mode']!='idle',override=False))
             state['frozen']=output
             if state['mode']=='waiting':output.update(state='waiting',data=None,reason='model',valid_for_ms=0)
             return output
     result['turnlab_view_feed']=Feed()
     async def mode(request):
         name=request.match_info['mode']
-        if name not in ('proposal','applied','waiting','error','frozen'):raise web.HTTPNotFound()
+        if name not in ('proposal','applied','waiting','error','frozen','idle'):raise web.HTTPNotFound()
         state['mode']=name
         return web.json_response({'fixture':True,'mode':name})
     async def stats(request):return web.json_response(dict(requests=state['requests'],mode=state['mode'],fixture=True))

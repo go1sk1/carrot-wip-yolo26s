@@ -8,7 +8,7 @@ import re
 import numpy as np
 
 from openpilot.common.internal_identity import INTERNAL_BY_HASH
-from . import assist_contract as contract,turn_observer as observer
+from . import assist_contract as contract,turn_observer as observer,diagnostics
 from .assist import clock,fresh
 
 PROTOCOL='carrot-turnlab-view-v1'
@@ -30,26 +30,30 @@ def paired(value,cfg,boot,now,owner):
         if type(rec[key]) is not int or (key!='indicator' and rec[key]<=0):
             raise ValueError('display identity')
     if (rec['weight']!=cfg['sha256'] or rec['source']!=owner or owner not in INTERNAL_BY_HASH.values()
-            or rec['indicator'] not in (-1,1) or abs(rec['capture_ns']-rec['model_ns'])>8_000_000
+            or rec['indicator'] not in (-1,0,1) or abs(rec['capture_ns']-rec['model_ns'])>8_000_000
             or not max(rec['capture_ns'],rec['model_ns'])<=rec['published_ns']<=rec['decision_ns']<=now
             or now-min(rec['capture_ns'],rec['model_ns'])>=DISPLAY_AGE_NS
             or rec['sent_to_planner'] is not False or rec['steering_request'] is not False):
         raise ValueError('display stale or mismatched')
     native,proposed=points(rec['native']),points(rec['shadow'])
+    side=contract.record_side(rec)
+    if side not in (-1,1):
+        raise ValueError('display turn direction')
     vote=rec['vote'];kind=vote['proposal'];peak=float(rec['peak_m'])
     if type(kind) is not int or kind not in (-1,0,1) or not math.isfinite(peak) or abs(peak)>.150001:
         raise ValueError('display proposal')
     if kind:
         if kind*peak<=0 or vote['reason']!='shadow' or kind!=vote['confirmed'] or vote['count']<3:
             raise ValueError('display confirmation')
-        regenerated,amount=observer.shadow_path(native,vote,rec['indicator'])
+        regenerated,amount=observer.shadow_path(native,vote,side)
         if not np.allclose(regenerated,proposed,rtol=0,atol=.000031) or abs(amount-peak)>.00001:
             raise ValueError('display changed displacement')
     elif peak!=0 or native!=proposed:
         raise ValueError('display idle path')
     return dict(frame=rec['frame'],model_ns=rec['published_ns'],capture_ns=rec['capture_ns'],
                 source=owner,weight=rec['weight'],native=native,proposed=proposed,proposal=kind,
-                peak_m=peak,side=rec['indicator'],reason=str(vote['reason'])[:40])
+                peak_m=peak,side=side,indicator=rec['indicator'],
+                direction_inferred=rec.get('direction_inferred',False),reason=str(vote['reason'])[:40])
 
 
 def applied(sm,data,now):
@@ -59,7 +63,9 @@ def applied(sm,data,now):
             return False
         cs,cc,trace=sm['carState'],sm['carControl'],sm['controlsState'].turnlabAssist
         return bool(cc.latActive and cs.latEnabled and not any((cs.steeringPressed,cs.gasPressed,cs.brakePressed))
-                    and int(cs.rightBlinker)-int(cs.leftBlinker)==data['side']
+                    and not (cs.leftBlinker and cs.rightBlinker)
+                    and contract.trace_direction(trace,int(cs.rightBlinker)-int(cs.leftBlinker),data['side'])
+                    and bool(getattr(trace,'directionInferred',False))==data.get('direction_inferred',False)
                     and trace.active and trace.status=='control_target' and trace.frame==data['frame']
                     and trace.modelMonoTime==data['model_ns'] and trace.weight==data['weight']
                     and trace.side==data['side'] and trace.mode==data['proposal']
@@ -74,6 +80,8 @@ class Feed:
         self.root,self.now,self.sm=Path(root),now,sm
         self.boot=boot or Path('/proc/sys/kernel/random/boot_id').read_text().strip()
         self.last_poll=-1
+        self.evidence=None
+        self.evidence_attempted=False
 
     def snapshot(self):
         now=self.now()
@@ -94,14 +102,29 @@ class Feed:
             if self.sm is None:
                 from openpilot.cereal import messaging
                 self.sm=messaging.SubMaster(['modelV2','carState','carControl','controlsState'])
+                if not self.evidence_attempted:
+                    self.evidence_attempted=True
+                    try:
+                        self.evidence=diagnostics.Evidence(messaging)
+                    except Exception:
+                        self.evidence=None
             # Aiohttp callers run serially on one event loop, sharing a nonblocking poll.
             if now-self.last_poll>=45_000_000:
                 self.sm.update(0);self.last_poll=now
             sm=self.sm
+            if self.evidence is not None:
+                try:
+                    out['events']=self.evidence.sample(self.now())
+                except Exception:
+                    out['events']=None
             if fresh(sm,'carState',now,100):
                 cs=sm['carState']
                 if np.isfinite((cs.vEgo,cs.steeringAngleDeg)).all():
                     out['vehicle']=dict(speed_kph=cs.vEgo*3.6,steering_deg=cs.steeringAngleDeg,
+                        valid_for_ms=max(0,int((sm.logMonoTime['carState']+100_000_000-now)//1_000_000)),
+                        stamp_ns=int(sm.logMonoTime['carState']),yaw_rate=cs.yawRate if math.isfinite(cs.yawRate) else None,
+                        lat_active=bool(fresh(sm,'carControl',now,100) and sm['carControl'].latActive and cs.latEnabled),
+                        left=bool(cs.leftBlinker),right=bool(cs.rightBlinker),
                         override=bool(cs.steeringPressed or cs.gasPressed or cs.brakePressed))
             if not fresh(sm,'modelV2',now,200):
                 return out
@@ -110,9 +133,11 @@ class Feed:
                 out['reason']='not_internal'
                 return out
             try:
-                data=paired(contract.read_private(contract.VIEW,8192),cfg,self.boot,now,owner)
+                value=contract.read_private(contract.VIEW,16384)
+                data=paired(value,cfg,self.boot,now,owner)
                 if data['model_ns']>sm.logMonoTime['modelV2']:
                     raise ValueError('unobserved model')
+                out['comparison']=diagnostics.comparison(value,data,self.boot,now)
             except (OSError,ValueError,TypeError,KeyError):
                 # The original path remains visible before the next comparison arrives.
                 t,x,y=[np.asarray(list(v),float) for v in (md.position.t,md.position.x,md.position.y)]
@@ -167,6 +192,7 @@ def main():
     finally:
         if feed is not None:
             feed.sm=None
+            feed.evidence=None
         signal.signal(signal.SIGTERM,previous)
 
 

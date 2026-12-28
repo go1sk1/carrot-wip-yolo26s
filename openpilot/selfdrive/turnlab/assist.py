@@ -42,7 +42,7 @@ def state(sm, params, cfg, now):
             ('selfdriveState',100),('liveParameters',250),('liveDelay',500),('livePose',100))):
         return None
     cs,cc,md,lp,pose = [sm[k] for k in ('carState','carControl','modelV2','liveParameters','livePose')]
-    side = int(cs.rightBlinker)-int(cs.leftBlinker)
+    side = contract.observer.current_side(cs,md)
     mode = authority(sm,params)
     cap = cfg['left_kph'] if side == -1 else cfg['right_kph']
     if (not mode or side not in (-1,1) or not 2 <= cs.vEgo <= cap/3.6
@@ -59,7 +59,7 @@ def state(sm, params, cfg, now):
     manual = params.get_float('SteerActuatorDelay')*.01
     smooth = params.get_float('LatSmoothSec')*.01
     values = (manual,smooth,delay,sm['controlsState'].desiredCurvature,
-              cc.actuators.curvature,lp.roll,cs.vEgo)
+              cc.actuators.curvature,lp.roll,cs.vEgo,int(cs.rightBlinker)-int(cs.leftBlinker))
     if not np.isfinite(values).all() or not 0 <= manual <= 1 or not 0 <= smooth <= .15 or not 0 < delay <= 1:
         return None
     return mode,side,values
@@ -155,7 +155,8 @@ class TurnAssist:
         from openpilot.common.internal_identity import INTERNAL_BY_HASH
         if rec['source'] != INTERNAL_BY_HASH.get(sha):
             raise ValueError('assist source identity')
-        if permission[1] != rec['indicator']:
+        if (permission[1] != contract.record_side(rec)
+                or rec['indicator'] != int(sm['carState'].rightBlinker)-int(sm['carState'].leftBlinker)):
             return False
         self.frame = None
         plan = copy(planner)
@@ -186,7 +187,7 @@ class TurnAssist:
             return False
         response = permission[2]
         original,proposed=samples(planner),samples(plan)
-        direction=rec['indicator']*rec['vote']['proposal']
+        direction=contract.record_side(rec)*rec['vote']['proposal']
         curvature_difference(original,proposed,self.vehicle,speed,*response[:3],direction,self.helpers)
         now = self.now()
         if (state(sm,planner.params,self.cfg,now) != permission or not fresh(sm,'carrotMan',now,500)

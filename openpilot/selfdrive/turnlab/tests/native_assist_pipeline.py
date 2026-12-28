@@ -20,7 +20,7 @@ import test_assist as fixtures
 
 
 class Pipeline(unittest.TestCase):
-    def prepare(self,side,kind,kph,lane):
+    def prepare(self,side,kind,kph,lane,*,indicated=True,manual=False):
         gates=fixtures.Gates(); gates.make(side,kph)
         self.sm,self.params=gates.sm,gates.params
         cfg,rec,md,path=fixtures.fixture(side,kind,kph/3.6)
@@ -45,6 +45,15 @@ class Pipeline(unittest.TestCase):
         shadow,amount=observer.shadow_path(six,vote,side)
         rec.update(native=six.tolist(),independent=ind.tolist(),paired=paired.tolist(),shadow=shadow.tolist(),
                    peak_m=amount,decision_ns=self.now)
+        if not indicated:
+            cs=self.sm['carState'];cs.leftBlinker=cs.rightBlinker=False
+            rec.update(indicator=0,turn_side=side,direction_inferred=True,
+                       yaw_rate=-float(cs.yawRate),model_curvature=k)
+        if manual:
+            sd,cc=self.sm['selfdriveState'],self.sm['carControl']
+            sd.active=sd.enabled=False;sd.state='disabled'
+            cc.enabled=cc.longActive=False
+            self.params.get_bool=lambda key:key=='AlwaysLateral'
         factor1=self.cp.wheelbase-self.cp.centerToFront
         factor2=self.cp.centerToFront*self.cp.mass/(self.cp.wheelbase*self.cp.tireStiffnessRear)
         v=np.full(33,speed); self.p=np.column_stack((v,np.clip(factor1-factor2*v*v,0.,np.inf)))
@@ -122,6 +131,36 @@ class Pipeline(unittest.TestCase):
             with patch.object(self.assist.solver,'run',side_effect=interrupted):
                 self.assertFalse(self.publish())
             self.assertNotIn(c.CURVATURE,self.box)
+
+    def test_no_indicator_in_both_modes_keeps_the_native_plan_and_published_provenance(self):
+        for side,cap in ((-1,60),(1,40)):
+            for kind in (-1,1):
+                for kph in (12,cap):
+                    for lane in (False,True):
+                        for manual in (False,True):
+                            with self.subTest(side=side,kind=kind,kph=kph,lane=lane,manual=manual):
+                                self.prepare(side,kind,kph,lane,indicated=False,manual=manual)
+                                self.assertTrue(self.publish(),self.assist.reason)
+                                for actual,saved in zip((self.plan.lat_mpc.x_sol,self.plan.lat_mpc.u_sol,
+                                                         self.plan.x0,self.plan.path_xyz),self.saved,strict=True):
+                                    np.testing.assert_array_equal(actual,saved)
+                                base=side*.01;tau=.1 if lane else drive_helpers.laneless_curvature_smooth_tau(kph/3.6,base,base)
+                                cc=self.sm['carControl']
+                                with patch.object(c,'read_private',side_effect=self.read),patch.object(runtime,'replace',side_effect=self.write):
+                                    target=self.control.refine(self.sm,cc,base,base,0.,tau)
+                                self.assertIsNotNone(self.control.trace,self.control.reason)
+                                self.assertGreater(side*kind*(target-base),0.)
+                                self.assertEqual(self.control.trace['peak'],self.raw['peak_m'])
+                                published,_=drive_helpers.clip_curvature(kph/3.6,base,target,0.)
+                                event=messaging.new_message('controlsState')
+                                self.control.annotate(event.controlsState.turnlabAssist,
+                                    self.sm.logMonoTime['modelV2'],True,published)
+                                trace=event.controlsState.turnlabAssist
+                                self.assertTrue(trace.active)
+                                self.assertTrue(trace.directionInferred)
+                                self.assertEqual(trace.indicator,0)
+                                self.assertEqual(trace.side,side)
+                                self.assertFalse(self.sm['carState'].leftBlinker or self.sm['carState'].rightBlinker)
 
 
 if __name__=='__main__':

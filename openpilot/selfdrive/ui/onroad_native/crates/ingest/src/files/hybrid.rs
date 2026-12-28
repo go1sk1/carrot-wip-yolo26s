@@ -34,12 +34,26 @@ fn read_comparison(v: &Value, boot: &str) -> Option<Comparison> {
         return None;
     }
     let shift = v.get("shift_um")?.as_i64()?;
+    let side = v.get("side")?.as_i64()?;
+    let inferred = match (v.get("direction_inferred"), v.get("indicator")) {
+        (None, None) => false,
+        (Some(flag), Some(raw)) => {
+            let inferred = flag.as_bool()?;
+            let raw = raw.as_i64()?;
+            if (inferred && raw != 0) || (!inferred && raw != side) {
+                return None;
+            }
+            inferred
+        }
+        _ => return None,
+    };
     Some(Comparison {
-        left: match v.get("side")?.as_i64()? {
+        left: match side {
             -1 => true,
             1 => false,
             _ => return None,
         },
+        inferred,
         graph: match v.get("model")?.as_str()? {
             "cd210" => "cd210",
             "scarab" => "scarab",

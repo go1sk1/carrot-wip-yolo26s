@@ -8,6 +8,7 @@ import time
 
 from openpilot.common.internal_identity import INTERNAL_BY_HASH
 from openpilot.selfdrive.turnlab.turn_observer import eligible
+from openpilot.selfdrive.turnlab.assist_contract import trace_direction
 
 RECEIPT = Path('/dev/shm/carrot-turnlab.json')
 MS = 1_000_000
@@ -27,10 +28,12 @@ def control_current(ui,now):
   try:
     cs,cc,md=sm['carState'],sm['carControl'],sm['modelV2']
     source=sm['controlsState'].turnlabAssist
-    side=int(cs.rightBlinker)-int(cs.leftBlinker)
+    side=int(source.side)
     if (not source.active or source.status != 'control_target' or not cc.latActive or not cs.latEnabled
         or cs.steeringPressed or cs.brakePressed or cs.gasPressed or side not in (-1,1)
+        or (cs.leftBlinker and cs.rightBlinker)
         or source.side != side or source.mode not in (-1,1) or source.frame != md.frameId
+        or not trace_direction(source,int(cs.rightBlinker)-int(cs.leftBlinker),side)
         or len(str(source.weight)) != 64 or any(ch not in '0123456789abcdef' for ch in str(source.weight))
         or source.modelMonoTime != sm.logMonoTime['modelV2']
         or not 0 < source.pathPeakM*source.mode <= .150001
@@ -64,15 +67,21 @@ def _read(path):
 def _mode(ui, app, boot_id, boot, now):
   sm = ui.sm
   cs, md = sm['carState'], sm['modelV2']
-  side = int(cs.rightBlinker) - int(cs.leftBlinker)
+  side = app.get('side') if isinstance(app,dict) else None
+  indicator=int(cs.rightBlinker)-int(cs.leftBlinker)
   if (not sm['carControl'].latActive or not cs.latEnabled or cs.steeringPressed or cs.brakePressed or cs.gasPressed
-      or not eligible(cs.vEgo, side)
+      or (cs.leftBlinker and cs.rightBlinker) or not eligible(cs.vEgo, side)
       or not all(sm.valid[k] and sm.alive[k] and 0 <= now - sm.logMonoTime[k] <= age * MS for k, age in LIMITS)):
     return None
   if (not isinstance(app, dict) or not boot_id or app.get('boot') != boot_id or app.get('sent') is not False
       or not all(type(app.get(k)) is int for k in ('schema', 'frame', 'side', 'mode', 'shift_um', 'capture', 'decision'))
       or app['schema'] != 2 or app['side'] != side or app['mode'] not in (-1,1) or not 0 < app['mode'] * app['shift_um'] <= 150_000
       or app['model'] not in INTERNAL_BY_HASH.values() or app['model'] != INTERNAL_BY_HASH.get(str(md.meta.cutinModelSha256))):
+    return None
+  inferred=app.get('direction_inferred',False)
+  raw=app.get('indicator',app['side'])
+  if (type(inferred) is not bool or type(raw) is not int or raw!=indicator
+      or (inferred and indicator!=0) or (not inferred and indicator!=side)):
     return None
   capture, decision = app['capture'], app['decision']
   if (not 0 < app['frame'] <= md.frameId <= app['frame'] + 6 or capture <= 0

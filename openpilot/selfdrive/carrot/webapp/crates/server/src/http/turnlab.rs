@@ -57,6 +57,9 @@ fn aged(mut value: Value, elapsed: Duration) -> Value {
     } else {
         let age = value.get("age_ms").and_then(Value::as_u64).unwrap_or(0);
         value["age_ms"] = json!(age.saturating_add(ms));
+        if let Some(ttl) = value["vehicle"]["valid_for_ms"].as_u64() {
+            value["vehicle"]["valid_for_ms"] = json!(ttl.min(100).saturating_sub(ms));
+        }
         let applied = value
             .get("applied_for_ms")
             .and_then(Value::as_u64)
@@ -166,8 +169,8 @@ impl Worker {
         self.input.write_all(b"snapshot\n").await?;
         self.input.flush().await?;
         let mut line = String::new();
-        let count = (&mut self.output).take(16385).read_line(&mut line).await?;
-        if count == 0 || count > 16384 || !line.ends_with('\n') {
+        let count = (&mut self.output).take(65537).read_line(&mut line).await?;
+        if count == 0 || count > 65536 || !line.ends_with('\n') {
             return Err(std::io::Error::other("invalid local viewer reply"));
         }
         serde_json::from_str(&line).map_err(std::io::Error::other)

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {checked,projection,status,protocol} from '../viewer.mjs';
+import {checked,projection,status,protocol,wheelMode} from '../viewer.mjs';
 
 const path=Array.from({length:6},(_,i)=>[(i+1)*3,(i+1)*.1]);
 const fixture=()=>({protocol,boot:'boot',state:'proposal',valid_for_ms:200,
@@ -22,10 +22,12 @@ test('slow, stale and malformed input is rejected instead of extending its lifet
   const input=fixture();input.data.native[0][0]=NaN;assert.equal(checked(input),null);
 });
 test('a displayed proposal cannot be promoted to an applied target by its geometry',()=>{
-  const input=fixture();assert.match(status(input)[0],/반영 미확인/);
-  input.state='applied';assert.equal(status(input)[0],'조향목표 반영');
+  const input=fixture();input.enabled=true;input.vehicle={lat_active:true,steering_deg:-42};
+  assert.match(status(input)[1],/반영 미확인/);assert.equal(wheelMode(input),'native');
+  input.state='applied';assert.equal(status(input)[0],'조향보조 작동 중');assert.equal(wheelMode(input),'applied');
+  input.vehicle.lat_active=false;assert.equal(wheelMode(input),'idle');
   input.vehicle={override:true};assert.match(status(input)[0],/운전자 개입/);
-  input.state='native';input.vehicle=null;input.data.proposed=null;assert.match(status(input)[0],/비교 대기/);
+  input.state='native';input.vehicle=null;input.data.proposed=null;assert.equal(wheelMode(input),'idle');
 });
 test('target confirmation expires before the paired geometry',()=>{
   const input={...fixture(),state:'applied',applied_for_ms:10};

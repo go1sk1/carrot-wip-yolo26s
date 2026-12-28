@@ -885,6 +885,8 @@ struct ControlsState @0x97ff69c53601abf1 {
     curvatureDelta @7 :Float32;
     nativeDesiredCurvature @8 :Float32;
     status @9 :Text;
+    directionInferred @10 :Bool; # Real lamps stay unchanged; direction comes from native path and measured motion.
+    indicator @11 :Int8; # Actual right-minus-left lamp state at the decision.
   }
 
   lateralControlState :union {

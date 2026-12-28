@@ -59,10 +59,11 @@ def profile(root):
 def request(record, boot, cfg):
     """A comparison remains a hypothesis until the current native planner approves it."""
     vote = record['vote']
-    cap = cfg['left_kph'] if record['indicator'] == -1 else cfg['right_kph']
+    side=record_side(record)
+    cap = cfg['left_kph'] if side == -1 else cfg['right_kph']
     if (record['weight'] != cfg['sha256'] or not record['lateral_active']
             or record['sent_to_planner'] is not False or record['steering_request'] is not False
-            or record['guide'] not in (1,2,3) or record['indicator'] not in (-1,1)
+            or record['guide'] not in (1,2,3) or side not in (-1,1)
             or not observer.MIN_KPH <= record['v_kph'] <= cap
             or not math.isfinite(record['measured_deg'])
             or vote.get('reason') != 'shadow' or vote.get('proposal') not in (-1,1)
@@ -72,6 +73,33 @@ def request(record, boot, cfg):
             or not 0 <= record['decision_ns']-record['published_ns'] < MAX_MODEL_AGE_NS):
         return {}
     return dict(schema=1,boot=boot,record=record)
+
+
+def record_side(record):
+    """Validate an inferred direction without pretending that a lamp was on."""
+    try:
+        indicator=record['indicator'];side=record.get('turn_side',indicator)
+        inferred=record.get('direction_inferred',False)
+        if type(indicator) is not int or type(side) is not int or type(inferred) is not bool:
+            return 0
+        if indicator in (-1,1):
+            return side if side==indicator and not inferred else 0
+        if indicator!=0 or not inferred or side not in (-1,1):
+            return 0
+        selected=observer.turn_side(0,float(record['v_kph'])/3.6,float(record['yaw_rate']),
+                                   -float(record['measured_deg']),record['native'],float(record['model_curvature']))
+        return side if selected==side else 0
+    except (KeyError,ValueError,TypeError,IndexError):
+        return 0
+
+
+def trace_direction(trace,indicator,side):
+    """Old traces remain usable only with their real, matching direction lamp."""
+    inferred=bool(getattr(trace,'directionInferred',False))
+    saved=int(getattr(trace,'indicator',0))
+    if inferred:
+        return indicator==saved==0 and side in (-1,1)
+    return indicator==side and indicator in (-1,1) and saved in (0,indicator)
 
 
 def checked_request(value, cfg, boot, md, published, now, *, max_age_ns=MAX_MODEL_AGE_NS):
@@ -104,6 +132,9 @@ def checked_request(value, cfg, boot, md, published, now, *, max_age_ns=MAX_MODE
     native = np.column_stack([np.interp(np.arange(1,7)*.5,t,q-q[0]) for q in (x,y)])
     if not np.allclose(native,rec['native'],rtol=0.,atol=.000051):
         raise ValueError('native model path changed')
+    if rec.get('direction_inferred',False) and not math.isclose(
+            float(rec['model_curvature']),float(md.action.desiredCurvature),rel_tol=0.,abs_tol=1.e-8):
+        raise ValueError('native model turn direction changed')
     return rec
 
 
@@ -115,7 +146,7 @@ def candidate_path(path, times, rec):
             or not np.isfinite(times).all() or not np.array_equal(times,TIMES)):
         raise ValueError('native plan path')
     base = np.column_stack([np.interp(np.arange(1,7)*.5,times,q-q[0]) for q in original[:,:2].T])
-    vote,side = rec['vote'],rec['indicator']
+    vote,side = rec['vote'],record_side(rec)
     d = float(vote['station'])
     a = observer.offset(base,rec['independent'],d,side)
     b = observer.offset(base,rec['paired'],d,side)

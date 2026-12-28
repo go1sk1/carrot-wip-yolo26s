@@ -23,8 +23,10 @@ def encode(record):
 def badge(record,boot):
     """A positive value denotes a sampled path turning further, never a steering command."""
     vote = record['vote']
+    from .assist_contract import record_side
+    side=record_side(record)
     if (not record['lateral_active'] or record['sent_to_planner'] or record['steering_request']
-            or vote['reason'] in HIDE or record['indicator'] not in (-1,1)):
+            or vote['reason'] in HIDE or side not in (-1,1)):
         return {}
     mode = vote['proposal']
     if (type(mode)!=int or mode not in (-1,1) or mode!=vote['confirmed'] or mode!=vote['raw']
@@ -35,7 +37,8 @@ def badge(record,boot):
     if not 0<mode*shift_um<=150000:
         return {}
     return dict(schema=2,shift_um=shift_um,boot=boot,frame=record['frame'],capture=record['capture_ns'],
-                decision=record['decision_ns'],side=record['indicator'],model=record['source'],
+                decision=record['decision_ns'],side=side,model=record['source'],
+                indicator=record['indicator'],direction_inferred=record.get('direction_inferred',False),
                 mode=mode,sent=False)
 
 
@@ -52,11 +55,15 @@ def replace(path,value):
             Path(name).unlink(missing_ok=True)
 
 
-def display_snapshot(record,boot):
+def display_snapshot(record,boot,features=None):
     # A viewer failure must not interrupt the observer or its existing assist mailbox.
     from .assist_contract import VIEW
     try:
-        replace(VIEW,dict(schema=1,boot=boot,record=record) if record else {})
+        value=dict(schema=1,boot=boot,record=record) if record else {}
+        if record and features is not None:
+            from .diagnostics import pack_features
+            value['inputs']=pack_features(features)
+        replace(VIEW,value)
         return True
     except (OSError,ValueError,TypeError):
         return False
@@ -144,7 +151,7 @@ def run(root,display):
                 shown = now if value else 0
                 append(root,record)
                 # Display-only paired paths; never consumed by a controller.
-                display_snapshot(record,boot)
+                display_snapshot(record,boot,reader.features)
             elif shown and (reader.reason in HIDE or now-shown>=285_000_000):
                 replace(display,{})
                 shown = 0

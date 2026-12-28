@@ -56,6 +56,27 @@ class Viewer(unittest.TestCase):
         self.assertEqual(self.snapshot()['state'],'proposal')
         self.assertTrue(self.snapshot()['vehicle']['override'])
 
+    def test_unsignalled_proposal_needs_explicit_inferred_control_provenance(self):
+        from test_no_indicator import without_indicator
+        without_indicator(self.fx)
+        self.value['record']=deepcopy(self.fx.payload['record'])
+        rec=self.value['record']
+        value=self.snapshot()
+        self.assertEqual(value['state'],'proposal')
+        self.assertEqual(value['data']['indicator'],0)
+        self.assertTrue(value['data']['direction_inferred'])
+        trace=NS(active=True,status='control_target',frame=rec['frame'],modelMonoTime=rec['published_ns'],
+                 weight=rec['weight'],side=1,mode=1,curvatureDelta=.001,pathPeakM=rec['peak_m'])
+        self.sm['controlsState'].turnlabAssist=trace
+        self.assertEqual(self.snapshot()['state'],'proposal')
+        trace.directionInferred=True;trace.indicator=0
+        self.assertEqual(self.snapshot()['state'],'applied')
+        trace.indicator=1
+        self.assertEqual(self.snapshot()['state'],'proposal')
+        trace.indicator=0
+        self.sm['carState'].leftBlinker=self.sm['carState'].rightBlinker=True
+        self.assertEqual(self.snapshot()['state'],'proposal')
+
     def test_mismatched_boot_weight_frame_time_or_geometry_never_draws_a_proposal(self):
         original=deepcopy(self.value)
         variants=[]

@@ -89,16 +89,17 @@ class CurvatureAssist:
         value=dict(schema=1,boot=self.boot,record=data['record'])
         rec=contract.checked_request(value,self.cfg,self.boot,sm['modelV2'],stamp,now,max_age_ns=100_000_000)
         cs=sm['carState']
-        if (rec['indicator'] != permission[1]
+        side=contract.record_side(rec)
+        if (side != permission[1] or rec['indicator'] != int(cs.rightBlinker)-int(cs.leftBlinker)
                 or rec['source'] != INTERNAL_BY_HASH.get(str(sm['modelV2'].meta.cutinModelSha256))
                 or not math.isfinite(float(sm['modelV2'].action.desiredCurvature))
-                or rec['indicator']*sm['modelV2'].action.desiredCurvature <= 0):
+                or side*sm['modelV2'].action.desiredCurvature <= 0):
             raise ValueError('current model source')
         if (abs(cs.vEgo-rec['v_kph']/3.6) > .5
-                or -rec['indicator']*cs.steeringAngleDeg < -rec['indicator']*rec['measured_deg']-1.
-                or (rec['vote']['proposal']==-1 and -rec['indicator']*cs.steeringRateDeg > 40.)):
+                or -side*cs.steeringAngleDeg < -side*rec['measured_deg']-1.
+                or (rec['vote']['proposal']==-1 and -side*cs.steeringRateDeg > 40.)):
             raise ValueError('motion changed after inference')
-        direction=rec['indicator']*rec['vote']['proposal']
+        direction=side*rec['vote']['proposal']
         delta=curvature_difference(data['native'],data['proposed'],self.vehicle,sm['carState'].vEgo,
                                    *permission[2][:3],direction,self.helpers)
         # This is exactly the native filter's alpha. No speed gain, additional
@@ -107,18 +108,20 @@ class CurvatureAssist:
         candidate=baseline+alpha*delta
         old,_=self.helpers.clip_curvature(sm['carState'].vEgo,previous,baseline,roll)
         new,_=self.helpers.clip_curvature(sm['carState'].vEgo,previous,candidate,roll)
-        if direction*(new-old) <= 1.e-10 or rec['indicator']*new <= 0:
+        if direction*(new-old) <= 1.e-10 or side*new <= 0:
             raise ValueError('native clipping removes or reverses correction')
         if state(CurrentControl(sm,cc,self.now(),previous),self.params,self.cfg,self.now()) != permission:
             raise ValueError('authority changed')
         self.reason='control_target'
         self.trace=dict(frame=rec['frame'],stamp=stamp,weight=self.cfg['sha256'],mode=rec['vote']['proposal'],
-                        side=rec['indicator'],peak=rec['peak_m'],delta=new-old,native=old,target=new)
+                        side=side,indicator=rec['indicator'],inferred=rec.get('direction_inferred',False),
+                        peak=rec['peak_m'],delta=new-old,native=old,target=new)
         identity=(stamp,rec['frame'],rec['vote']['proposal'])
         if self.received != identity:
             from .runtime import replace
             replace(contract.RECEIPT,dict(schema=3,boot=self.boot,stage='controlTarget',frame=rec['frame'],
-                        capture=rec['capture_ns'],decision=self.now(),model=rec['source'],side=rec['indicator'],
+                        capture=rec['capture_ns'],decision=self.now(),model=rec['source'],side=side,
+                        indicator=rec['indicator'],direction_inferred=rec.get('direction_inferred',False),
                         mode=rec['vote']['proposal'],shift_um=round(rec['peak_m']*1.e6),model_mono_ns=stamp,
                         raw_delta=delta,filtered_delta=alpha*delta,base_target=old,target=new,
                         weight=self.cfg['sha256'],steering_measured=False))
@@ -138,6 +141,8 @@ class CurvatureAssist:
             message.weight=trace['weight']
             message.mode=trace['mode']
             message.side=trace['side']
+            message.indicator=trace['indicator']
+            message.directionInferred=trace['inferred']
             message.pathPeakM=trace['peak']
             message.curvatureDelta=trace['delta']
             message.nativeDesiredCurvature=trace['native']

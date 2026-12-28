@@ -1,13 +1,201 @@
 <!doctype html>
-<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Carrot Web · v5 경로 비교</title><link rel="stylesheet" href="/turnlab/assets/viewer.css">
-<script type="module" src="/turnlab/assets/viewer.mjs"></script></head>
-<body><header><a class="brand" href="/turnlab/">CARROT <span>WEB</span></a><div class="heading"><h1>v5 경로 비교</h1><p>콤마 직접 연결 · 실시간 비교</p></div><div id="connection" class="connection">연결 중</div></header>
-<main><section class="plot-card"><div class="plot-top"><div><h2>같은 시점의 두 경로</h2><p>차량 위에서 본 3초 예측 · 실제 비율</p></div><label>표시 범위 <select id="range"><option value="0">자동</option><option value="12">12 m</option><option value="24">24 m</option><option value="48">48 m</option></select></label></div>
-<div class="legend"><span><i class="native"></i>콤마 원래 경로</span><span><i class="proposal"></i>v5 보정 제안 경로</span></div>
-<div class="canvas-wrap"><canvas id="paths" aria-label="콤마 원래 경로와 v5 보정 제안 경로를 같은 축에 표시"></canvas><div id="empty" class="empty"><div class="empty-icon">↗</div><strong>주행 경로 대기 중</strong><p>콤마에서 현재 모델의 경로를 기다립니다.</p></div></div>
-<div class="plot-foot"><span id="frame">현재 프레임 없음</span><span>경로 간격을 확대하지 않습니다</span></div></section>
-<aside><section class="status-card"><div class="eyebrow">조향 목표 반영 상태</div><h2 id="stage">현재 입력 확인 중</h2><p id="reason">수신한 최신 프레임만 표시합니다.</p><div id="model" class="model">주행모델 대기</div></section>
-<section class="metrics"><div><span>현재 속도</span><strong id="speed">—</strong><small>km/h</small></div><div><span>측정 핸들각</span><strong id="steering">—</strong><small>°</small></div><div class="shift"><span>v5 원래 경로 이동량</span><strong id="shift">—</strong><small>cm</small></div></section>
-<section class="notes"><h2>표시 읽는 법</h2><p>파란 선은 콤마 경로, 주황 점선은 같은 프레임의 보정 제안입니다. 두 경로가 같으면 보정량은 0입니다.</p><p><b>조향목표 반영</b>은 콤마가 실제로 발행한 제어 상태로 확인합니다. 주황 선 자체가 차량의 실제 이동 궤적은 아닙니다.</p><p id="profile">보조 설정 확인 중</p></section></aside></main>
-<footer>폐쇄코스 시험용 · 경로와 상태를 읽어 표시하며 제어 설정을 변경하지 않습니다.</footer></body></html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CARROT 조향보조</title>
+<link rel="stylesheet" href="/turnlab/assets/viewer.css">
+<script type="module" src="/turnlab/assets/viewer.mjs">
+</script>
+</head>
+<body>
+<header class="topbar">
+<div>
+<span class="link" id="link">
+<i class="dot">
+</i>
+<span id="connection">연결 대기</span>
+</span>
+<button class="back" id="back" hidden>‹&nbsp; 뒤로가기</button>
+</div>
+<div class="brand">
+<svg class="logo" viewBox="0 0 36 48" fill="none">
+<path d="M20 14C14 9 11 4 15 2c3-1 5 4 6 8 0-5 2-9 5-8 4 2 1 8-3 12" fill="#87d0a7"/>
+<path d="M8 19c1-5 6-8 11-7s10 5 9 10c-2 7-16 22-19 23-3-4-3-18-1-26Z" fill="#ffa74c"/>
+<path d="m9 24 6 3m-7 6 5 2" stroke="#dd7e2c" stroke-width="2" stroke-linecap="round"/>
+</svg>
+<span>
+<b>CARROT</b>&nbsp; 조향보조</span>
+</div>
+<span class="preview" id="profile">v5</span>
+</header>
+<main>
+<section class="dashboard" id="dashboard">
+<article class="plot">
+<div class="plot-head">
+<div>
+<h1>실시간 경로 비교</h1>
+<div class="legend">
+<span>
+<i class="stroke">
+</i>콤마 경로</span>
+<span>
+<i class="stroke orange" title="v5 보정 제안 경로">
+</i>조향보조 제안 경로</span>
+</div>
+</div>
+<select class="range" aria-label="표시 범위" id="range">
+<option value="0">자동</option>
+<option value="10">10 m</option>
+<option value="20">20 m</option>
+<option value="40">40 m</option>
+</select>
+</div>
+<div class="canvas-area">
+<canvas id="paths">
+</canvas>
+<div id="empty">
+<strong>연결 대기</strong>
+<p>설정에서 콤마를 찾을 수 있습니다.</p>
+</div>
+</div>
+<footer class="plot-foot">
+<span id="frame">같은 시점 · 실제 비율</span>
+<span class="auto" id="direction">회전 판정 대기</span>
+</footer>
+</article>
+<aside class="right">
+<section class="card speed">
+<div>
+<p class="speed-label">현재 속도</p>
+<span class="speed-value">
+<span id="speed">—</span>
+<span class="unit">km/h</span>
+</span>
+</div>
+<svg class="speed-icon" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.5">
+<path d="M6 30a17 17 0 1 1 28 0M20 20l8-8"/>
+<circle cx="20" cy="20" r="3"/>
+</svg>
+</section>
+<section class="card wheel-card" id="vehicle">
+<div class="center">
+<p class="mode" id="stage">조향 대기</p>
+<p class="mode-detail" id="reason">차량 신호 확인 중</p>
+</div>
+<svg class="wheel" viewBox="0 0 180 180" fill="none">
+<circle cx="90" cy="90" r="73" stroke="currentColor" stroke-width="12"/>
+<circle cx="90" cy="90" r="57" stroke="currentColor" stroke-width="2" opacity=".22"/>
+<path d="M22 71 69 88m89-17-47 17M90 111v48" stroke="currentColor" stroke-width="15" stroke-linecap="round"/>
+<path d="M67 80c9-7 37-7 46 0v23c-9 9-37 9-46 0Z" fill="#172b3c" stroke="currentColor" stroke-width="4"/>
+<path d="M84 91h12" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+</svg>
+<div class="center">
+<p class="angle-label">실측 핸들각</p>
+<span class="angle">
+<span id="steering">—</span>
+<small>°</small>
+</span>
+</div>
+<div class="shift">
+<span class="shift-label">보조 경로 이동량</span>
+<span class="shift-value">
+<span id="shift">—</span>
+<small>cm</small>
+</span>
+</div>
+</section>
+<button class="action" id="carrot">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+<rect x="3" y="4" width="18" height="14" rx="3"/>
+<path d="M8 21h8m-4-3v3M8 10h8m-8 4h5"/>
+</svg>당근웹 연결<span class="chevron">›</span>
+</button>
+<button class="action secondary" id="preferences">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+<path d="m9 3-1 3-3 1-2 3 2 2-1 4 3 2 3-1 3 3 3-1 1-3 3-1 1-4-3-2-1-4-4-1-2 2Z"/>
+<circle cx="12" cy="12" r="3"/>
+</svg>설정<span class="chevron">›</span>
+</button>
+</aside>
+</section>
+<section class="subpage" id="settings" hidden>
+<h1>설정</h1>
+<p class="lead">콤마 연결과 주행 진단 기록을 관리합니다.</p>
+<div class="settings-grid">
+<article class="card setting">
+<h2>
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+<path d="M3 8a14 14 0 0 1 18 0M6 12a9 9 0 0 1 12 0m-9 4a4 4 0 0 1 6 0"/>
+<circle cx="12" cy="20" r="1" fill="currentColor"/>
+</svg>콤마 연결</h2>
+<div class="row">
+<div>
+<div class="row-title">IP 대역 자동 검색</div>
+<p class="desc">현재 Wi-Fi 대역에서 콤마를 찾습니다.</p>
+</div>
+<button class="toggle" role="switch" id="auto" aria-label="자동 검색" aria-checked="false">
+</button>
+</div>
+<div class="field">
+<input id="ip" aria-label="콤마 IP" maxlength="15" inputmode="decimal" placeholder="콤마 IP 주소">
+<button class="port" id="manual">7000 연결</button>
+</div>
+<button class="action" id="find">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+<circle cx="10" cy="10" r="6"/>
+<path d="m15 15 6 6"/>
+</svg>콤마 자동 찾기</button>
+<p class="desc" id="scan-note">콤마와 같은 Wi-Fi·휴대폰 핫스팟을 사용합니다.</p>
+<div class="rule">
+</div>
+<div class="row">
+<div>
+<div class="row-title">연결 주소 기억</div>
+<p class="desc">다음 실행 시 마지막 콤마를 먼저 확인합니다.</p>
+</div>
+<button class="toggle" role="switch" id="remember" aria-label="연결 주소 기억" aria-checked="false">
+</button>
+</div>
+</article>
+<article class="card setting">
+<h2>
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+<path d="M6 3h9l4 4v14H6Z"/>
+<path d="M14 3v5h5M9 12h7m-7 4h7"/>
+</svg>진단 로그</h2>
+<div class="row">
+<div>
+<div class="row-title">주행 진단 기록 수집</div>
+<p class="desc">앱이 열린 동안 경로와 실측값을 함께 기록합니다.</p>
+</div>
+<button class="toggle" role="switch" id="collect" aria-label="진단 수집" aria-checked="false">
+</button>
+</div>
+<div class="items">콤마 경로 · 보조 제안 · 실제 조향목표<br>실측 핸들각 · 속도 · 회전·운전자 입력<br>동기화 정보 · 원인 분석·추가 학습용 자료</div>
+<button class="action" id="send">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+<path d="M12 16V3m-5 5 5-5 5 5M4 14v7h16v-7"/>
+</svg>진단 로그 전송</button>
+<div id="progress" role="status">
+</div>
+<div class="receipt">
+<div>
+<div class="receipt-label">최근 접수번호</div>
+<div class="receipt-number" id="receipt">—</div>
+<small id="receipt-note">아직 접수된 로그가 없습니다.</small>
+</div>
+<button class="copy" id="copy">복사</button>
+</div>
+<details>
+<summary>접수 내역 · 원본 저장</summary>
+<div id="history">
+</div>
+<button class="copy" id="export">PC용 로그 저장</button>
+</details>
+</article>
+</div>
+</section>
+</main>
+</body>
+</html>

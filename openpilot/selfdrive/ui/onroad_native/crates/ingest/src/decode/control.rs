@@ -26,6 +26,7 @@ pub(crate) struct TurnTarget {
     pub frame: u32,
     pub model_ns: u64,
     pub left: bool,
+    pub inferred: bool,
     pub mode: HybridNotice,
 }
 
@@ -35,12 +36,16 @@ fn turn_target(m: controls_state::Reader) -> Option<TurnTarget> {
     let mode = a.get_mode();
     let peak = finite(a.get_path_peak_m())?;
     let delta = finite(a.get_curvature_delta())?;
+    let inferred = a.get_direction_inferred();
+    let indicator = a.get_indicator();
     if !a.get_active()
         || ![-1, 1].contains(&side)
         || ![-1, 1].contains(&mode)
         || peak * f32::from(mode) <= 0.0
         || peak.abs() > 0.150_001
         || delta * f32::from(side * mode) <= 0.0
+        || (inferred && indicator != 0)
+        || (!inferred && indicator != 0 && indicator != side)
         || a.get_status().ok()?.to_str().ok()? != "control_target"
     {
         return None;
@@ -53,6 +58,7 @@ fn turn_target(m: controls_state::Reader) -> Option<TurnTarget> {
         frame: a.get_frame(),
         model_ns: a.get_model_mono_time(),
         left: side == -1,
+        inferred,
         mode: if mode == 1 { HybridNotice::Under } else { HybridNotice::Over },
     })
 }
@@ -194,6 +200,15 @@ mod turnlab_tests {
         root.reborrow().get_turnlab_assist().unwrap().set_curvature_delta(0.0001);
         assert!(turn_target(root.reborrow().into_reader()).is_none());
         root.reborrow().get_turnlab_assist().unwrap().set_curvature_delta(-0.0001);
+        root.reborrow().get_turnlab_assist().unwrap().set_direction_inferred(true);
+        assert!(turn_target(root.reborrow().into_reader()).unwrap().inferred);
+        root.reborrow().get_turnlab_assist().unwrap().set_indicator(-1);
+        assert!(
+            turn_target(root.reborrow().into_reader()).is_none(),
+            "inferred means the real lamps were off"
+        );
+        root.reborrow().get_turnlab_assist().unwrap().set_direction_inferred(false);
+        assert!(!turn_target(root.reborrow().into_reader()).unwrap().inferred);
         root.reborrow().get_turnlab_assist().unwrap().set_active(false);
         assert!(turn_target(root.into_reader()).is_none());
     }

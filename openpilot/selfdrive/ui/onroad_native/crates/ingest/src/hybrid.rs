@@ -14,11 +14,16 @@ pub struct Events {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Comparison {
     pub left: bool,
+    pub inferred: bool,
     pub graph: &'static str,
     pub frame: u32,
     pub capture: u64,
     pub decision: u64,
     pub mode: HybridNotice,
+}
+
+fn lamps_match(left: bool, right: bool, turning_left: bool, inferred: bool) -> bool {
+    if inferred { !left && !right } else { left == turning_left && right != turning_left }
 }
 
 impl Events {
@@ -27,8 +32,7 @@ impl Events {
         let car = &f.msg.car;
         let elapsed = f.link.now_ns().saturating_sub(f.session.started_ns);
         let age = boot.checked_sub(a.capture)?;
-        if car.blinker.left != a.left
-            || car.blinker.right == a.left
+        if !lamps_match(car.blinker.left, car.blinker.right, a.left, a.inferred)
             || !car.lat_enabled
             || !f.msg.control.lat_active
             || car.steering_pressed
@@ -72,8 +76,7 @@ impl History {
             || car.steering_pressed
             || car.brake_pressed
             || car.gas_pressed
-            || car.blinker.left != a.left
-            || car.blinker.right == a.left
+            || !lamps_match(car.blinker.left, car.blinker.right, a.left, a.inferred)
             || ![(S::ControlsState, 100), (S::CarState, 100), (S::CarControl, 100), (S::ModelV2, 100)]
                 .iter()
                 .all(|&(s, limit)| {
@@ -200,6 +203,14 @@ mod tests {
         msg.model.frame = 48;
         msg.car.steering_pressed = true;
         assert_eq!(show(&msg), None);
+        msg.car.steering_pressed = false;
+        msg.car.blinker.left = false;
+        assert_eq!(show(&msg), None, "an old indicated target cannot become an inferred one");
+        msg.controls.turnlab.as_mut().unwrap().inferred = true;
+        assert_eq!(show(&msg), Some(Under));
+        msg.car.blinker.left = true;
+        msg.car.blinker.right = true;
+        assert_eq!(show(&msg), None, "hazards never stand in for an unsignalled turn");
     }
 
     #[test]
@@ -228,6 +239,7 @@ mod tests {
         msg.model.frame = 48;
         let receipt = Comparison {
             left: true,
+            inferred: false,
             graph: "cd210",
             frame: 47,
             capture: boot - 90 * MS,

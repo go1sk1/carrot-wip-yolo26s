@@ -117,6 +117,7 @@ class ReadOnly:
         self.road,self.wide,self.images = (deque(maxlen=8) for _ in range(3))
         self.last_image = self.last_model = self.blocked_until = 0
         self.reason = 'starting'
+        self.features = None
 
     def reset(self,reason,*,clear=False):
         self.reason = reason
@@ -129,6 +130,7 @@ class ReadOnly:
             self.wide.clear()
 
     def collect(self,sm,client):
+        self.features = None
         now = self.now()
         if not fresh(sm,'carState',now,55):
             self.reset('can',clear=True)
@@ -163,7 +165,8 @@ class ReadOnly:
             self.reset('not_internal')
             return
         indicator = int(cs.rightBlinker)-int(cs.leftBlinker)
-        if not checks.eligible(float(cs.vEgo),indicator,self.left,self.right):
+        side=checks.current_side(cs,md)
+        if not checks.eligible(float(cs.vEgo),side,self.left,self.right):
             self.images.clear()
             self.reset('speed_or_indicator')
             return
@@ -202,10 +205,15 @@ class ReadOnly:
         self.images.clear()
         f = self.history.sample(stamp,found[0])
         native = inference.forecast(md.position)
+        curvature=float(getattr(getattr(md,'action',None),'desiredCurvature',0.))
+        if not math.isfinite(curvature):
+            self.reset('invalid')
+            return
+        sampled_side=checks.turn_side(float(f['x'][0,11]),*map(float,f['x'][0,8:11]),native,curvature)
         a,b,_ = inference.predict(self.net,f,native[None])
         decision = self.now()
         reason = permit(cs,sm['carControl'],f['scene'][0]) if cc_ok else 'car_control'
-        if not reason and (now<self.blocked_until or indicator!=f['x'][0,11]):
+        if not reason and (now<self.blocked_until or indicator!=f['x'][0,11] or side!=sampled_side):
             reason = 'recent_override'
         if decision-min(ts,stamp)>200*MS or decision<pub or not fresh(sm,'carState',decision,55):
             self.reset('expired')
@@ -215,14 +223,17 @@ class ReadOnly:
             vote = dict(reason=reason,raw=0,confirmed=0,proposal=0,count=0)
         else:
             vote = self.voter.observe(stamp,ts,pub,decision,f['x'][0],f['turn_context'][0],
-                                      native,a[0],b[0],matched=True)
+                                      native,a[0],b[0],matched=True,curvature=curvature)
             if vote['proposal'] and stamp-self.voter.start < self.min_evidence_ns:
                 vote = dict(vote,proposal=0,reason='waiting')
-        copied,delta = checks.shadow_path(native,vote,indicator)
+        copied,delta = checks.shadow_path(native,vote,sampled_side)
         self.reason = vote['reason']
+        self.features = f
         return dict(version=1,weight=self.model,source=owner,frame=road,wide=wide,
                     capture_ns=stamp,model_ns=ts,published_ns=pub,decision_ns=decision,
                     v_kph=round(float(f['x'][0,8])*3.6,3),indicator=indicator,
+                    turn_side=sampled_side,direction_inferred=indicator==0,
+                    yaw_rate=float(f['x'][0,9]),model_curvature=curvature,
                     lateral_active=bool(sm['carControl'].latActive),measured_deg=float(cs.steeringAngleDeg),
                     guide=int(f['scene'][0,6]),vote=vote,peak_m=delta,
                     evidence_ns=max(0,stamp-self.voter.start) if self.voter.last==stamp else 0,

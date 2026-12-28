@@ -68,6 +68,48 @@ def geometry(comma,distance):
     return p,np.array([-t[1],t[0]])/np.linalg.norm(t)
 
 
+def turn_side(indicator,speed,yaw,hand,comma,curvature=0.):
+    """Keep the real lamp separate from a direction corroborated by native motion.
+
+    All arguments use the existing right-positive local frame. No learned input
+    or car signal is rewritten when the lamps are off.
+    """
+    if indicator in (-1,1):
+        return int(indicator)
+    if indicator!=0 or not np.isfinite((speed,yaw,hand,curvature)).all() or speed<2.:
+        return 0
+    side=1 if yaw>.045 and hand>15. else -1 if yaw<-.045 and hand<-15. else 0
+    if not side or side*curvature<=0.:
+        return 0
+    station=min(12.,1.7*speed)
+    reference=geometry(comma,station)
+    previous=point(comma,station-1.) if station>=4.5 else None
+    if (reference is None or previous is None or side*reference[0][1]<=0.
+            or side*(reference[0][1]-previous[1])<=0.):
+        return 0
+    return side
+
+
+def current_side(cs,md):
+    """Freshness/authority remain the caller's responsibility. Hazards never opt in."""
+    try:
+        if cs.leftBlinker and cs.rightBlinker:
+            return 0
+        indicator=int(cs.rightBlinker)-int(cs.leftBlinker)
+        if indicator:
+            return indicator
+        t,x,y=[np.asarray(list(v),float) for v in (md.position.t,md.position.x,md.position.y)]
+        times=np.arange(33,dtype=float)**2*(10./1024.)
+        if (any(v.shape!=(33,) for v in (t,x,y)) or not np.isfinite((t,x,y)).all()
+                or not np.array_equal(t,times) or md.meta.laneChangeState.raw!=0):
+            return 0
+        native=np.column_stack([np.interp(np.arange(1,7)*.5,t,q-q[0]) for q in (x,y)])
+        return turn_side(0,float(cs.vEgo),-float(cs.yawRate),-float(cs.steeringAngleDeg),
+                         native,float(md.action.desiredCurvature))
+    except (AttributeError,ValueError,TypeError,IndexError):
+        return 0
+
+
 def offset(comma,path,distance,side):
     reference = geometry(comma,distance)
     p = point(path,distance)
@@ -127,7 +169,7 @@ class Observer:
         self.reset()
         return dict(reason=reason,raw=KEEP,confirmed=KEEP,proposal=KEEP,count=0)
 
-    def observe(self,stamp,model_stamp,published,decision,x,context,comma,independent,joint,*,matched):
+    def observe(self,stamp,model_stamp,published,decision,x,context,comma,independent,joint,*,matched,curvature=0.):
         if (not matched or min(stamp,model_stamp)<=0 or abs(stamp-model_stamp)>8_000_000
                 or published<max(stamp,model_stamp) or published-model_stamp>=50_000_000
                 or decision<published or decision-min(stamp,model_stamp)>200_000_000):
@@ -135,7 +177,8 @@ class Observer:
         if (np.shape(x)!=(408,) or np.shape(context)!=(5,) or not np.isfinite(x).all()
                 or not np.isfinite(context).all()):
             return self._hold('missing')
-        v,yaw,hand,side = map(float,x[8:12])
+        v,yaw,hand,indicator = map(float,x[8:12])
+        side=turn_side(indicator,v,yaw,hand,comma,curvature)
         if not eligible(v,side,self.left,self.right):
             return self._hold('speed_or_indicator')
         station = min(12.,1.7*v)
@@ -149,7 +192,7 @@ class Observer:
         if a is None or b is None or abs(a)<=.18 or abs(b)<=.09 or a*b<=0.:
             return self._hold('agreement')
         raw = UNDER if b>0. else OVER
-        key = (side,raw)
+        key = (side,raw,indicator)
         if self.last and stamp<=self.last:
             return self._hold('clock')
         if self.key!=key or stamp-self.last>self.max_gap_ns:
