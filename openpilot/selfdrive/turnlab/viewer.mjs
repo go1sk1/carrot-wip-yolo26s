@@ -86,7 +86,7 @@ if(typeof document!=='undefined'){
       if(!response.ok)throw Error('http');const snapshot=await response.json();
       if(snapshot.protocol!==protocol)throw Error('protocol');
       $('connection').textContent=snapshot.fixture?'모의 입력 · 화면 시험':'콤마 직접 연결';$('connection').classList.add('live');
-      $('profile').textContent=snapshot.reason==='profile_missing'?'v5 설치 확인 필요':snapshot.enabled?'등록된 개인 v5 · 원래 보정량 유지':'관찰 모드 · 조향 보조 설정 비활성';
+      $('profile').textContent=!snapshot.boot?'보조 설정 확인 중':snapshot.reason==='profile_missing'?'v5 설치 확인 필요':snapshot.enabled?'등록된 개인 v5 · 원래 보정량 유지':'관찰 모드 · 조향 보조 설정 비활성';
       const value=checked(snapshot,performance.now()-began);
       if(value)render(value.snapshot,value.remaining,value.appliedRemaining);
       else clear('주행 경로 대기 중',reasons[snapshot.reason]||'유효한 최신 경로를 기다립니다.');

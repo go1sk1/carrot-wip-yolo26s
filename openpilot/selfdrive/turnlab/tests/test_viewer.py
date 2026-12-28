@@ -5,6 +5,11 @@ from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import patch
 import importlib.util
+import io
+import json
+import select
+import signal
+import sys
 
 from openpilot.selfdrive.turnlab import assist_contract as c,viewer,runtime
 import test_assist_control as control
@@ -81,6 +86,34 @@ class Viewer(unittest.TestCase):
             self.assertFalse(runtime.display_snapshot(self.value['record'],'boot'))
             self.assertFalse(runtime.display_snapshot(None,'boot'))
         self.assertEqual(self.value,original)
+
+    def test_worker_eof_invalid_command_and_idle_release_the_subscriber(self):
+        previous=signal.getsignal(signal.SIGTERM)
+        for command in ('','invalid\n','snapshot\n'):
+            feed=NS(sm=object(),snapshot=lambda:dict(protocol=viewer.PROTOCOL))
+            source,output=io.StringIO(command),io.StringIO()
+            with patch.object(viewer,'Feed',return_value=feed),patch.object(sys,'stdin',source),patch.object(sys,'stdout',output),patch.object(select,'select',side_effect=[([source],[],[]),([],[],[])]):
+                viewer.main()
+            self.assertIsNone(feed.sm)
+            self.assertEqual(signal.getsignal(signal.SIGTERM),previous)
+            if command=='snapshot\n':
+                self.assertEqual(json.loads(output.getvalue())['protocol'],viewer.PROTOCOL)
+            else:
+                self.assertEqual(output.getvalue(),'')
+
+    def test_worker_broken_output_and_termination_release_the_subscriber(self):
+        class Closed(io.StringIO):
+            def write(self,value):raise BrokenPipeError()
+        for terminated in (False,True):
+            def snapshot():
+                if terminated:raise SystemExit(0)
+                return dict(protocol=viewer.PROTOCOL)
+            feed=NS(sm=object(),snapshot=snapshot);source=io.StringIO('snapshot\n')
+            with patch.object(viewer,'Feed',return_value=feed),patch.object(sys,'stdin',source),patch.object(sys,'stdout',Closed()),patch.object(select,'select',return_value=([source],[],[])):
+                if terminated:
+                    with self.assertRaises(SystemExit):viewer.main()
+                else:viewer.main()
+            self.assertIsNone(feed.sm)
 
 
 @unittest.skipUnless(importlib.util.find_spec('aiohttp') is not None,'legacy Python HTTP backend is not installed')

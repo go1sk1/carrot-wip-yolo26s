@@ -28,6 +28,8 @@ struct Session {
     cached: Option<(Instant, Value)>,
     #[cfg(target_os = "linux")]
     worker: Option<Worker>,
+    #[cfg(target_os = "linux")]
+    last_start: Option<Instant>,
 }
 
 fn waiting() -> Value {
@@ -99,8 +101,17 @@ impl Session {
             self.worker = None;
         }
         let first = self.worker.is_none();
-        // Own the worker across await. Cancelling a disconnected HTTP request
-        // drops its pipes and child, so the next request cannot consume its reply.
+        if first {
+            if self
+                .last_start
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(3))
+            {
+                return waiting();
+            }
+            self.last_start = Some(Instant::now());
+        }
+        // Own the worker across await. Cancellation closes its pipes, so the
+        // next request cannot consume its reply. EOF lets cereal free its slots.
         let worker = self.worker.take().or_else(|| Worker::spawn().ok());
         let Some(mut worker) = worker else {
             return waiting();
@@ -136,7 +147,9 @@ impl Worker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
+            // A killed cereal reader can leak shared queue slots. Closing the
+            // pipes lets the Python worker unwind and release its subscriptions.
+            .kill_on_drop(false)
             .spawn()?;
         let input = child.stdin.take().expect("piped worker input");
         let output = tokio::io::BufReader::new(child.stdout.take().expect("piped worker output"));
@@ -164,11 +177,17 @@ async fn info() -> Json<Value> {
     Json(json!({"protocol":PROTOCOL,"page":"/turnlab/","read_only":true}))
 }
 async fn state(Extension(feed): Extension<Feed>) -> Response {
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(feed.0.lock().await.snapshot().await),
-    )
-        .into_response()
+    // Only one reader request can run. A disconnected HTTP client drops its
+    // JoinHandle, letting this bounded task finish and return the worker to the
+    // cache. Competing callers never create queued work or another subscriber.
+    let value = if let Ok(mut session) = feed.0.try_lock_owned() {
+        tokio::spawn(async move { session.snapshot().await })
+            .await
+            .unwrap_or_else(|_| waiting())
+    } else {
+        waiting()
+    };
+    ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
 }
 fn text(body: &'static str, mime: &'static str) -> Response {
     (
@@ -210,6 +229,25 @@ pub(super) fn routes(access: &Access) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn competing_clients_do_not_queue_or_start_another_reader() {
+        let feed = Feed::default();
+        let owner = feed.0.lock().await;
+        let response =
+            tokio::time::timeout(Duration::from_millis(100), state(Extension(feed.clone())))
+                .await
+                .expect("a competing request must return without waiting for the reader");
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 16384)
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["protocol"], PROTOCOL);
+        assert_eq!(value["state"], "waiting");
+        assert!(value["data"].is_null());
+        drop(owner);
+    }
+
     #[test]
     fn cached_input_cannot_extend_geometry_or_control_confirmation() {
         let original = json!({"protocol":PROTOCOL,"state":"applied","valid_for_ms":200,"age_ms":60,

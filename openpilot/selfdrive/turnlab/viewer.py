@@ -142,17 +142,32 @@ def main():
     import contextlib
     import json
     import select
+    import signal
     import sys
     output=sys.stdout
-    with contextlib.redirect_stdout(sys.stderr):
-        feed=Feed()
-    while select.select([sys.stdin],[],[],5.)[0]:
-        line=sys.stdin.readline(32)
-        if line!='snapshot\n':
-            return
+    feed=None
+    def stop(*_):
+        raise SystemExit(0)
+    previous=signal.signal(signal.SIGTERM,stop)
+    try:
         with contextlib.redirect_stdout(sys.stderr):
-            value=feed.snapshot()
-        output.write(json.dumps(value,allow_nan=False,separators=(',',':'))+'\n');output.flush()
+            feed=Feed()
+        while select.select([sys.stdin],[],[],5.)[0]:
+            line=sys.stdin.readline(32)
+            if line!='snapshot\n':
+                return
+            with contextlib.redirect_stdout(sys.stderr):
+                value=feed.snapshot()
+            output.write(json.dumps(value,allow_nan=False,separators=(',',':'))+'\n');output.flush()
+    except BrokenPipeError:
+        try:
+            output.close()
+        except BrokenPipeError:
+            pass
+    finally:
+        if feed is not None:
+            feed.sm=None
+        signal.signal(signal.SIGTERM,previous)
 
 
 if __name__=='__main__':
