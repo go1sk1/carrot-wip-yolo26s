@@ -1,4 +1,4 @@
-"""One local Carrot Web request. Never accept a model upload or publish vehicle data."""
+"""One local Carrot Web request. Only paired phones may forward PC-sealed models."""
 from __future__ import annotations
 
 import contextlib
@@ -16,8 +16,7 @@ LIFETIME = 60
 STOPPED = {'turnlabd','plannerd','controlsd','selfdrived'}
 
 
-class Refused(ValueError):
-    pass
+Refused = mobile.Refused
 
 
 def clock():
@@ -85,7 +84,7 @@ def process(root,request,boot,guard=Parked):
         if action == 'authorize':
             return mobile.authorize(root,request,boot,clock())
         if action == 'signed':
-            return mobile.select(root,request,boot,check)
+            return mobile.select(root,request,boot,check,clock)
         if action in ('prepare','confirm') and mobile.phone(root):
             raise Refused('pair_required')
         entry = pending(root,boot)

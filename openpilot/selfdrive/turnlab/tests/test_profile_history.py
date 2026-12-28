@@ -109,6 +109,17 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(self.call('list')['models'][0]['details'],info)
         self.assertEqual(self.call('list')['current'],self.a)
 
+    def test_cli_does_not_lose_pairing_errors_to_a_second_module_import(self):
+        # python -m loads profile_api as __main__, distinct from an import by name.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(api.__package__+'.cli_entry',api.__file__)
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        request = dict(action='authorize',key='a'*64,revision='b'*64,target='c'*64)
+        self.assertEqual(entry.reply(request,self.root,lambda:lambda:None)['error'],'pair_required')
+        request = dict(action='signed',ticket='a'*32,signature='',packet='')
+        self.assertEqual(entry.reply(request,self.root,lambda:lambda:None)['error'],'expired')
+
     def test_paired_offline_model_signature_replay_and_older_first_import(self):
         from cryptography.hazmat.primitives import hashes,serialization as ser
         from cryptography.hazmat.primitives.asymmetric import ec,padding,rsa

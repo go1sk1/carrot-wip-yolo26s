@@ -7,7 +7,6 @@ import json
 import os
 import re
 import secrets
-import time
 
 from . import inference, profile_history as history, profile_inbox as inbox, runtime
 
@@ -15,6 +14,10 @@ TRUST = 'pc-cloud.json'
 PHONE = 'paired-phone.json'
 NONCE = 'phone-selection.json'
 CONTEXT = b'carrot-private-model-v1\n'
+
+
+class Refused(ValueError):
+    """Shared with the CLI even when the helper is launched as __main__."""
 
 
 def sha(data):
@@ -100,7 +103,6 @@ def open_packet(root, packet, expected):
 
 
 def authorize(root, request, boot, now):
-    from .profile_api import Refused
     ident=phone(root)
     if not ident or ident!=request['key']:
         raise Refused('pair_required')
@@ -112,10 +114,9 @@ def authorize(root, request, boot, now):
     return dict(ticket=ticket)
 
 
-def select(root,request,boot,check):
+def select(root,request,boot,check,clock):
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding
-    from .profile_api import Refused, clock
     try:
         entry=read(root,NONCE)
     except FileNotFoundError:
