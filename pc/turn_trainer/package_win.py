@@ -5,6 +5,7 @@ import hashlib
 import sys
 import zipfile
 from pipeline import VERSION
+import guide_inference as vision
 
 root = Path(__file__).resolve().parent
 dist = root/'dist'/'K5TurnLab'
@@ -47,13 +48,17 @@ ONNX Runtime https://onnxruntime.ai/
 MSVC runtime https://pypi.org/project/msvc-runtime/
 Ultralytics YOLO26s is supplied separately by the user. https://github.com/ultralytics/ultralytics
 """
+synthetic=dist/'_internal'/'simulation_assets'/vision.FILE
+if (synthetic not in files or synthetic.is_symlink() or synthetic.stat().st_size!=vision.BYTES
+        or hashlib.sha256(synthetic.read_bytes()).hexdigest()!=vision.SHA256):
+    raise ValueError('검증한 가상 도로 전용 CNN을 확인하세요.')
 hashes=[]
 with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as z:
     def write(name,data):
         z.writestr('K5-TurnLab/'+name,data)
         hashes.append(hashlib.sha256(data).hexdigest()+'  '+name)
     for p in files:
-        if p.is_symlink() or (p.suffix.lower() in ('.onnx','.npz','.hevc','.zst','.ytr','.key','.log','.csv','.zip') and
+        if p.is_symlink() or (p!=synthetic and p.suffix.lower() in ('.onnx','.npz','.hevc','.zst','.ytr','.key','.log','.csv','.zip') and
                              p.relative_to(dist).as_posix() != '_internal/base_library.zip'):
             raise ValueError(p)
         write(p.relative_to(dist).as_posix(),p.read_bytes())

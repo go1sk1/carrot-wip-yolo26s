@@ -28,3 +28,10 @@ API제안.json
 models/
 cutin.lock
 *.onnx
+!simulation_assets/guide.onnx
+가상비교상태.json
+시뮬레이션설정.json
+실측가상비교/
+코스학습자료/
+simulation.lock
+simulation-settings.lock

@@ -31,7 +31,7 @@ WHITE = '#ffffff'
 
 
 def latest(output):
-    fusion_versions=('1.6.0','1.7.0','1.8.0','1.9.0','1.10.0',VERSION)
+    fusion_versions=('1.6.0','1.7.0','1.8.0','1.9.0','1.10.0','1.11.0',VERSION)
     sequence_versions=('1.2.0','1.3.0','1.3.1','1.4.0','1.5.0',*fusion_versions)
     paths=sorted(output.glob("*/summary.json"),reverse=True)
     for f in paths:
@@ -122,6 +122,9 @@ class Window:
         self.cut_button=button(bar,'측면 끼어들기',self.cutin,True)
         self.cut_button.configure(pady=4,padx=13)
         self.cut_button.pack(side='right',padx=(0,12))
+        self.sim_button=button(bar,'실측·가상 비교',self.simulations)
+        self.sim_button.configure(pady=4,padx=12)
+        self.sim_button.pack(side='right',padx=(0,12))
         self.body=tk.Frame(root,bg=BG,padx=24,pady=14)
         self.body.pack(fill='both',expand=True)
         label(self.body,'회전 경로와 핸들각 학습',18,INK,True).pack(fill='x')
@@ -216,6 +219,10 @@ class Window:
                 auto.launch(home)
         except (KeyError,ValueError,OSError):
             self.auto_button.configure(text='자동 수집 설정 확인')
+
+    def simulations(self):
+        import simulation_panel
+        simulation_panel.Panel(self)
 
     def cutin(self):
         import cutin_ui
@@ -708,7 +715,23 @@ def main():
     p.add_argument('--manual',action='store_true')
     p.add_argument('--slow',action='store_true')
     p.add_argument('--log',type=Path)
+    simulation=p.add_mutually_exclusive_group()
+    for key in ('run','report','course','library','suite'):
+        simulation.add_argument('--sim-'+key,type=Path,metavar='RESULT')
+    p.add_argument('--course-json')
+    p.add_argument('--sim-partial',action='store_true')
+    p.add_argument('--sim-automatic',action='store_true',help=argparse.SUPPRESS)
     args=p.parse_args()
+    action=next((k for k in ('run','report','course','library','suite') if getattr(args,'sim_'+k)),None)
+    if ((args.course_json or args.sim_partial) and action!='course') or (args.sim_automatic and action!='run'):
+        p.error('가상 비교 실행 방식을 확인하세요.')
+    if action:
+        if any((args.video,args.watch,args.sync_now,args.review_pending,args.train,args.cutin,args.cutin_ui,
+                args.input,args.manual,args.slow,args.log,args.offline)):
+            p.error('가상 비교는 단독으로 실행하세요.')
+        import simulation_job
+        return simulation_job.worker(args.home.absolute(),getattr(args,'sim_'+action).absolute(),action,
+                                     course=args.course_json,partial=args.sim_partial,automatic=args.sim_automatic)
     if args.video and (args.watch or args.sync_now or args.review_pending or args.train or args.cutin or args.cutin_ui):
         p.error('--video는 다른 작업과 함께 사용할 수 없습니다.')
     if args.offline and (not (args.train or args.cutin or args.video) or args.watch or args.sync_now or args.review_pending):

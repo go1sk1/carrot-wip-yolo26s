@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'unsafe-inline'">
+<title>수동 운전과 가상 교차로 비교 · K5 Turn Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#173447;background:#f0f4f6;font:15px/1.55 'Malgun Gothic',sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+main,.wrap{max-width:1200px;margin:auto;padding:0 22px}header{background:#0e3040;color:white;padding:26px 0 22px}
+.top{display:flex;gap:15px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.eyebrow{font-size:12px;letter-spacing:.1em;color:#79dfce;font-weight:bold}h1{font-size:clamp(22px,3.3vw,32px);margin:6px 0;line-height:1.3}h2{font-size:19px;margin:0}h3{font-size:16px;margin:0 0 6px}
+p{margin:6px 0 10px}header p{margin:4px 0 0;color:#d1e4eb}.chip{font-size:13px;border:1px solid #86abb8;padding:5px 12px;border-radius:20px}
+button,select,.go,input{font:inherit;max-width:100%}button,select,.go{display:inline-block;text-decoration:none;background:#fff;color:#194559;border:1px solid #c0d1d9;padding:7px 12px;border-radius:7px;cursor:pointer}
+button:hover,.go:hover{background:#edf6f7}button[aria-pressed=true],.primary{background:#006b64;color:#fff;border-color:#006b64;font-weight:bold}
+button:disabled{opacity:.48;cursor:default}.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}nav{display:flex;gap:10px;margin-top:15px;flex-wrap:wrap}
+section,article{border:1px solid #d7e2e7;border-radius:12px;background:white;padding:18px;margin:14px 0;min-width:0}
+small,.small,summary,footer{font-size:13px;color:#506778}summary{cursor:pointer;font-weight:bold;line-height:1.9}small{display:block}.scroll{overflow:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{text-align:right;border-bottom:1px solid #dfe9ed;padding:9px 12px}
+thead th{font-size:13px;color:#466372;background:#f1f6f8}
+th:first-child,td:first-child{text-align:left}
+.focus td,.focus th{color:#016861;background:#e1f5ef;font-weight:bold}td.fail{color:#933a11;background:#fff2e9}.missing{color:#825214;background:#fff6e6;padding:9px;border-radius:6px}
+.graph{display:grid;grid-template-columns:minmax(0,1.57fr) minmax(275px,1fr);gap:18px;margin-top:14px}
+.views{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+figure{margin:0;background:#132f3c;color:#fff;overflow:hidden;border-radius:9px;min-width:0}
+figcaption{display:flex;align-items:center;justify-content:space-between;padding:6px 12px;font-size:13px}
+.photo{aspect-ratio:1.6;display:grid;place-items:center;color:#ccdae1;background:#253d49}
+.photo img{width:100%;height:100%;object-fit:contain;display:block}.strip{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;background:#eff6f7;padding:10px 14px;border-radius:8px;margin-top:12px}
+.strip b{font-size:16px;margin-left:6px}.player{margin-top:10px;display:flex;gap:6px;align-items:center}input[type=range]{accent-color:#007366;flex:1;min-width:20px}
+.legend{display:flex;gap:8px 12px;flex-wrap:wrap;font-size:13px}.legend span:before{content:'';display:inline-block;width:16px;height:3px;vertical-align:middle;margin-right:5px;background:currentColor}
+#curve{border:1px solid #e1e9ec;width:100%;height:auto;display:block;border-radius:8px;margin:8px 0}
+#angles th,#angles td{font-size:14px;padding:7px 9px}.small{margin:8px 0 0}a{color:#075c86;font-weight:bold;text-underline-offset:.18em}
+.hash{font-family:Consolas,monospace;color:#41576a;word-break:break-all}
+footer{padding-bottom:30px}.sw{border-bottom:2px solid #19a194}.hidden,[hidden]{display:none!important}.notice{border-left:3px solid #b26621;padding:7px 13px;background:#fff7eb;margin-top:12px;font-size:14px}
+@media(max-width:860px){.graph{grid-template-columns:minmax(0,1fr)}#curve{max-height:380px}section,article{padding:13px}main,.wrap{padding:0 12px}.player button{padding:6px 10px}#phase{width:100%}.actions{gap:6px}}
+@media(max-width:490px){.views{grid-template-columns:1fr}.actions select,button{font-size:14px}th,td{padding:7px 9px;font-size:14px}section,article{padding:12px;border-radius:8px}.top{gap:10px}.graph{gap:12px}.player{flex-wrap:wrap}.strip{font-size:13px}.strip b{font-size:14px}#angles th,#angles td{font-size:13px}}
+#closeup{padding:12px;border-radius:10px;background:#f2f6f8;margin:10px 0;font-size:14px}#residual>div{display:grid;grid-template-columns:74px 1fr 80px;gap:6px;align-items:center;margin:6px 0;font-size:13px;font-variant-numeric:tabular-nums}#residual i{border-radius:3px;height:9px;display:block}#residual b{text-align:right}
+#badge{background:#083b42;color:#fff;padding:9px 13px;border-radius:8px;margin:8px 0;line-height:1.45}#badge small{color:#fff;font-weight:700}#action{color:#85f7cf}
+#gapStudy{padding:13px 16px;background:#eef6fa;border-radius:10px;margin:15px 0 3px}
+#gapNote{border-top:1px solid #b5cbd0;padding-top:8px;margin:9px 0 0;color:#1e4a59;font-size:14px}#event{margin:6px 0}
+</style></head>
+<body>
+<header><div class="wrap top"><div><div class="eyebrow">K5 &nbsp; / &nbsp; TURN LAB &nbsp; + &nbsp; METADRIVE</div><h1>수동 운전과 가상 교차로 비교</h1><p id="summary"></p></div><span class="chip">PC 전용 · 차량 조향 미반영</span></div></header>
+<main>
+<nav><button id="realTab" aria-pressed="true">실제 주행 검증</button><button id="simTab" aria-pressed="false">가상 교차로</button><a class="go" id="extra" hidden>다양한 코스 시험</a></nav>
+<div id="real">
+<section>
+<div class="top"><h2>실제로 운전한 경로와의 차이</h2><div class="actions">
+<select id="area" aria-label="평가 구간"><option value="main">회전 기본 표본</option><option value="before">진입 전</option><option value="exit">복귀 후</option><option value="single">선택한 회전만</option></select>
+<select id="metric" aria-label="오차 종류"><option value="lateral_m">옆방향 오차</option><option value="equal_distance_m">동일 거리 오차</option><option value="position_m">같은 시각 위치 오차</option><option value="longitudinal_m">진행방향 오차</option><option value="angles">핸들각 오차</option></select>
+<select id="weight" aria-label="평균 기준"><option value="paths">회전별 같은 비중</option><option value="per_frame">시점별 같은 비중</option></select>
+</div></div><p class="small" id="counts"></p>
+<div class="scroll" tabindex="0"><table id="metrics"><thead><tr><th>비교 대상</th><th>0.5초</th><th>1초</th><th>1.5초</th><th>2초</th><th>2.5초</th><th>3초</th></tr></thead><tbody></tbody></table></div>
+<p class="small" id="metricNote"></p></section>
+<section id="traceStudy" hidden>
+<details id="traceMore"><summary>오차가 컸던 장면에서 얼마나 달라졌나요?</summary>
+<p>진입·복귀 개선 예측과 최근 2초의 오차까지 반영한 예측을 같은 시점에서 비교합니다. 아래는 시점별 평균입니다. 과거 예측은 그 뒤에 이미 측정된 속도와 회전 움직임에만 대조합니다.</p>
+<div class="top"><div class="actions">
+<select id="traceGroup" aria-label="오차 비교 구간"><option value="large">변경 전 3초 위치 오차 2m 초과</option><option value="all">전체</option><option value="before">진입 전</option><option value="main">회전</option><option value="exit">복귀 후</option></select>
+<select id="traceKind" aria-label="3초 오차 종류"><option value="position">3초 위치 오차</option><option value="lateral">3초 옆방향 오차</option></select></div>
+<div class="actions"><button id="traceGain">가장 많이 개선</button><button id="traceLoss">가장 많이 악화</button><button id="traceWorst">남은 오차 최대</button></div></div>
+<p id="traceScore" aria-live="polite"></p>
+<p class="small">오차가 큰 장면은 변경 전의 결과를 보고 고른 묶음입니다. 전체 결과도 함께 확인하세요. 변화가 1mm 이내이면 같은 값으로 집계합니다. 이 계산은 녹화 경로를 예측하는 데만 사용하며 제한 보정과 별개입니다.</p></details>
+</section>
+<section id="audit" hidden>
+<div class="top"><h2>콤마와 수동 주행의 경로 차이</h2><div class="actions"><button id="worstGap">콤마와 가장 큰 차이</button><button id="firstVote">기기판 보정 보기</button><button class="primary" id="pcVote">PC 보완판 보기</button></div></div>
+<p class="small" id="union"></p>
+<div class="scroll" tabindex="0"><table id="voters"><thead><tr><th>비교 경로</th><th>추가</th><th>감소</th><th>개선</th><th>악화</th><th>평균 옆방향 오차</th></tr></thead><tbody></tbody></table></div>
+<p class="small">수동운전 녹화를 같은 촬영 시각에 맞춰 다시 계산했습니다. 앞길의 같은 이동거리에서 세 버전 중 하나라도 보정한 시점만 비교하며, 보류한 시점은 콤마 경로를 그대로 둡니다. 기기판은 해당 판단 코드를 녹화 시각에 맞춰 계산한 결과입니다. PC 보완판은 확인 시간, 핸들 복귀와 실제 회전속도를 추가로 확인합니다. 이 수치는 녹화 재생 결과이며 차량의 실제 개입 기록은 없습니다.</p>
+<div id="gapStudy" hidden><h3>큰 차이가 난 지점의 운전자 경로 예측</h3>
+<div id="gapMean"></div><p class="small">PC 보완판이 보정한 시점 중 거리 비교가 가능한 시점만 집계합니다. 다섯 예측이 같은 방향으로 30 cm 넘게 차이 나면 운전자가 지날 위치를 추정합니다. 직전 오차를 반영한 여섯 번째 예측까지 일치하면, 가장 작은 차이에서 30 cm를 뺀 범위까지 추정치를 늘립니다. 예측 간에 같은 입력을 공유하므로 여섯 건의 독립된 증거로 볼 수 없습니다. 이 예측값은 모의 경로나 조향에 반영되지 않습니다.</p></div>
+</section>
+<article>
+<div class="top"><h2>같은 시점의 카메라와 예측</h2><div class="actions">
+<select id="turn" aria-label="회전 선택"></select>
+<button id="entry">진입 전</button><button id="peak">최대 핸들각</button><button id="exit">복귀</button></div></div>
+<div class="graph">
+<div>
+<div class="views">
+<figure><figcaption>일반 전방 <span id="dt"></span></figcaption><div id="front" class="photo"></div></figure>
+<figure><figcaption>광각 <span id="wideId"></span></figcaption><div id="wide" class="photo"></div></figure>
+</div>
+<div class="player"><button id="play" class="primary">재생</button><button id="prev" aria-label="이전 시점">◀</button>
+<input type="range" id="pos" min="0" value="0" aria-label="회전 시점"><button id="next" aria-label="다음 시점">▶</button><span id="counter"></span></div>
+<div class="strip"><span id="phase"></span><span>속도 <b id="speed"></b></span><span>핸들각 <b id="wheel"></b></span></div>
+<h3 style="margin-top:17px">해당 시점 이후의 핸들각</h3>
+<div class="scroll" tabindex="0"><table id="angles"><thead><tr><th>시간</th><th>수동 실측</th><th>콤마 환산</th><th>독립 결합</th><th>운전자 추정</th></tr></thead><tbody></tbody></table></div>
+<p class="small">좌회전은 +, 우회전은 −입니다. 실측은 차량이 기록한 핸들각입니다. 콤마 환산은 모델이 내놓은 경로에서 추산한 참고값입니다. 경로 재학습은 핸들각 출력과 별도로 평가합니다.</p>
+</div>
+<div>
+<div class="top"><h3>앞으로 3초의 경로</h3><select id="network" aria-label="경로 모드"><option value="cv">주행 분리 검증</option><option value="trace">직전 예측 오차 반영 전후</option><option value="process">가감속·복귀 전후</option><option value="history">기존 학습 방식</option><option value="shadow">기기판 v5 모의 보정</option><option value="refined">PC 보완판 모의 보정</option><option value="saved">저장 모델 재생</option></select></div>
+<div hidden id="badge" aria-live="polite"><small>모의 계산 · 조향 미반영</small><b id="action"></b></div><p class="small" id="event" hidden></p>
+<div id="closeup" hidden><b>동일 거리에서 수동 경로까지 남은 옆오차</b><div id="residual"></div><div class="small" id="actualMove"></div><p hidden id="gapNote"></p></div>
+<p id="tracePoint" class="small" hidden></p>
+<svg id="curve" viewBox="0 0 420 422" role="img" aria-label="시점별 실제 진행 위치와 예측 경로"></svg>
+<div id="legend" class="legend"></div>
+<p class="small" id="detail"></p><p id="note" class="notice" hidden>저장 모델이 학습에 사용한 장면입니다. 이 재생값은 위 검증 점수에서 제외했습니다.</p>
+<div id="cue" class="small"></div>
+</div></div>
+</article>
+<section id="transfer" hidden><details><summary>실제 카메라에서 가상 영상 모델 검증</summary>
+<p id="optics"></p><div class="scroll" tabindex="0"><table id="lenses"><thead><tr><th>예측</th><th>진입 전</th><th>회전</th><th>복귀 후</th><th>전체</th></tr></thead><tbody></tbody></table></div>
+<p class="small">두 카메라의 실제 높이와 자세, 촬영 간격 8ms 이내, 직전 1초 안의 유효한 보정값을 확인했습니다. 시속을 초당 거리로 바꿔 1.7초 동안 갈 거리와 12m 중 더 짧은 쪽을 기준으로 측정합니다. 가상 영상 전용 CNN은 실제 주행이나 보정 판단에 쓰지 않습니다.</p></details></section>
+<section><details><summary>정답과 평가 범위</summary>
+<p id="method"></p><p>실제 경로는 차량의 속도와 회전속도로 복원했습니다. 0.5초 간격의 같은 시각 위치와 진행 벡터에 수직인 옆방향 거리를 평가합니다. 동일 거리 오차는 각 예측과 실측이 함께 도달한 구간에서 열 지점의 거리 차이를 평균합니다.</p>
+<p>입력은 촬영 시점까지의 영상과 차량 신호입니다. 콤마와 함께 예측할 때는 같은 시점의 경로가 나온 뒤에만 비교합니다. 일반 전방은 촬영 시각 차이 20ms 이내인 대응 프레임만 표시합니다. 진입·복귀 개선 예측은 같은 이동거리에서의 진행 방향을 반영합니다. 가감속·복귀 보완 예측은 최근 회전 이력과 속도 변화도 확인합니다. 직전 예측 오차 반영은 최근 2초의 방향과 속도가 실제 움직임에 얼마나 가까웠는지를 반영합니다. 각 예측점은 가감속·복귀 보완에서 최대 30cm만 옮깁니다. 차량의 경로 복사본에 쓰는 15cm 한도는 그대로입니다.</p><p id="missing"></p>
+<p>당일 기록은 설계에도 사용했습니다. 별도 날짜의 운전이나 실제 제어 성능을 보장하지 않습니다.</p></details></section></div>
+<div id="sim" hidden><section>
+<div class="top"><h2>같은 학습본으로 달린 모의 교차로</h2><select id="family" aria-label="모델 구분"></select></div>
+<p class="small">학습 회차와 모델 파일 해시가 맞는 시험만 불러왔습니다. 숫자는 기준점의 최대 중심 편차입니다. 표의 재생을 누르면 그 시험의 녹화가 열립니다.</p>
+<div id="simInfo" class="strip"></div>
+<div class="scroll" tabindex="0"><table id="sims"><thead></thead><tbody></tbody></table></div>
+<p id="simNote"></p>
+<p class="notice">주황색은 진출 실패, 기준점의 차로 경계 초과, 또는 기준 차량도 조건을 만족하지 못한 코스입니다. 기준 차량이 통과하지 못한 코스는 성공률 산정에서 제외합니다. 차량 폭은 이 판정에 들어가지 않습니다.</p>
+</section>
+<section><h2>자동학습 보정과 경로 재학습의 차이</h2>
+<p><b>자동학습 보정</b>은 기본 학습 모델의 목표를 카메라로 추정한 원호 범위 안에 맞춥니다. <b>경로 재학습</b>은 학습된 경로의 1초 뒤 점을 직접 추종합니다. 모의주행에서 보정기를 쓰지 않은 경우와 사용한 경우를 분리했습니다.</p>
+<p>시뮬레이터와 차량은 조향 방식과 센서 환경이 다릅니다. 실제 주행 점수는 녹화와 비교한 예측 오차입니다. 가상 교차로의 최대 중심 편차와 단순 비교할 수 없습니다.</p>
+<div class="hash" id="digests"></div></section></div>
+<footer id="meta"></footer></main>
+<script type="application/json" id="dataset">/*COMBINED_DATA*/</script>
+<script>
+'use strict';
+const D=JSON.parse(document.getElementById('dataset').textContent), $=id=>document.getElementById(id);
+$('dataset').remove();
+const el=(name,text)=>{const n=document.createElement(name);if(text!=null)n.textContent=text;return n};
+const set=(name,text)=>$(name).textContent=text;
+const fmt=(x,n=2)=>Number.isFinite(x)?x.toFixed(n).replace(/^-0(\.0+)?$/,'0$1'):'—';
+const angle=x=>Number.isFinite(x)?(Number(fmt(x,1))>0?'+':'')+fmt(x,1)+'°':'—';
+const turns=new Map();
+D.rows.forEach(r=>{if(!turns.has(r.id))turns.set(r.id,[]);turns.get(r.id).push(r)});
+const names={truth:'실측 경로',...D.names,loaded:'저장본',loaded_joint:'저장본 + 콤마'};
+const palette={truth:'#172b3a',comma:'#2465d4',before:'#9b6b21',motion:'#9a4eb2',joint:'#00816e',mixed:'#925121',release:'#b75622',progress:'#ba215a',trace:'#8534b6',prior:'#8f6272',vehicle:'#068069',refined:'#c94221',loaded:'#9a4eb2',loaded_joint:'#00816e'};
+const phases={before:'진입 전',main:'기본 표본',exit:'복귀 후'};
+const addOption=(id,key,txt)=>$(id).add(new Option(txt,key));
+for(const [key,rows] of turns)addOption('turn',key,key+'번 '+rows[0].direction);
+const img=D.images;
+set('summary',D.run.when+'  ·  수동 회전 '+turns.size+'회  ·  광각 '+img.wide+'장  ·  일반 전방 '+img.front+'장');
+set('meta','학습기 '+D.version+'  ·  원본 '+D.run.id+'  ·  모델 '+D.run.parent.slice(0,12)+'  ·  개인용 로컬 자료');
+set('method',(D.alternate?'자동 분석의 1위가 다른 구조여서 경로 시험에는 기본 결합 모델을 사용했습니다. 원래 순위를 보존했습니다. ':D.kind==='candidate'?'시뮬레이터 원본은 AI 분석의 결합 후보입니다. 실차 모델 교체와 무관합니다. ':'')+(D.candidate?.sha256?'수동 '+D.candidate.manual+'시점과 가상 '+D.candidate.courses+'코스에서 새 후보를 학습했습니다. 각 검증 때 해당 주행의 모든 시점을 뺐습니다. ':'')+D.folds+'개 검증 그룹을 사용했습니다. '+(D.complete?'각 그룹의 해당 주행을 빼고 만든 전체 경로 모델을 사용했습니다.':D.folds?'각 그룹의 해당 주행을 빼고 실제 주행 경로 추정 부분을 다시 학습했습니다. 가상 영상용 경로 출력은 이 점수에서 제외했습니다.':'주행이 세 번 이상 있어야 새 경로 예측을 주행별로 나눠 검증할 수 있습니다.'));
+set('missing','두 카메라가 함께 있는 회전 '+img.pairs+'회 · 추가 표본 누락 '+img.omitted+'개 · 사진 확인 필요 '+D.notes.length+'구간. '+(img.wide<img.total?'일부 시점은 수치만 표시합니다. ':'')+D.notes.join(' / '));
+if(!D.replay)$('network').lastElementChild.disabled=true;
+if(D.extra){$('extra').href=D.extra;$('extra').hidden=false}
+let current=[],idx=0,timer=null;
+function table(){
+ const key=$('area').value==='single'?$('turn').value:$('area').value;
+ const q=D.metrics[key],f=$('metric').value,w=f==='angles';
+ $('weight').disabled=w;
+ const group=w?q.angles:q.geometry[$('weight').value]||{};
+ const tbody=$('metrics').tBodies[0];tbody.replaceChildren();
+ const labels=w?D.angles:D.names;
+ for(const k of Object.keys(labels)){
+   if(['prior','vehicle','refined'].includes(k))continue;
+   const seq=w?group[k]:group[k]?.[f];
+   const tr=el('tr');if(k===(w?'paired':D.names.trace?'trace':D.names.progress?'progress':D.candidate?.sha256?'release':'joint'))tr.className='focus';
+   tr.append(el('th',labels[k]));
+   for(let j=0;j<6;j++)tr.append(el('td',seq?.[j]==null?'—':fmt(seq[j],2)+(w?'°':' m')));
+   tbody.append(tr)
+ }
+ const n=w?q.angle_count:q.common;
+ set('counts',n+'개 시점 비교  ·  '+(w?'회전별 같은 비중':$('weight').selectedOptions[0].text)+'  ·  작을수록 실측과 가깝습니다.');
+ set('metricNote',w?'실제 핸들각을 정답으로 둔 평균 절대 오차입니다.':D.folds?'주행 한 그룹을 통째로 제외한 뒤 예측했습니다. 재학습 + 콤마는 두 경로와 차량 신호를 함께 사용한 예측입니다. 아래 제한 보정은 세 버전 중 제안이 나온 시점으로 따로 계산합니다.':'주행 그룹이 부족해 새 경로 예측 점수는 대기 중입니다.');
+}
+function shape(tag,attr,text){
+ const e=document.createElementNS('http://www.w3.org/2000/svg',tag);
+ for(const [k,v] of Object.entries(attr))e.setAttribute(k,v);
+ if(text!==undefined)e.textContent=text;$('curve').append(e);
+}
+function graph(r){
+ const saved=$('network').value==='saved';
+ const keys=(saved?['comma','loaded','loaded_joint']:$('network').value==='shadow'?['comma','prior','vehicle']:$('network').value==='refined'?['comma','vehicle','refined']:$('network').value==='history'?['comma','before','motion','joint','mixed']:$('network').value==='process'?['comma','release','progress']:$('network').value==='trace'?['comma','release','trace']:D.names.trace?['comma','joint','trace']:D.names.progress?['comma','joint','progress']:['comma','before','motion','joint','mixed','release']).filter(k=>r.paths[k]);
+ const paths={truth:r.truth,...r.paths};
+ keys.push('truth');
+ const all=[[0,0],...keys.flatMap(k=>paths[k])];
+ const f=all.map(q=>q[0]),s=all.map(q=>q[1]);
+ const xmin=Math.min(...s),xmax=Math.max(...s),ymin=Math.min(...f),ymax=Math.max(...f);
+ const scale=Math.min(324/Math.max(6,xmax-xmin),315/Math.max(6,ymax-ymin));
+ const x=a=>218+(a-(xmin+xmax)/2)*scale,y=a=>205-(a-(ymin+ymax)/2)*scale;
+ $('curve').replaceChildren();$('legend').replaceChildren();
+ const grid=scale<8?10:scale<17?5:2;
+ for(let a=-150;a<=150;a+=grid){
+   if(x(a)>35&&x(a)<401){
+     shape('line',{x1:x(a),y1:27,x2:x(a),y2:381,stroke:a?'#e6eef2':'#a9bdc6'});
+     shape('text',{x:x(a),y:399,fill:'#526973','text-anchor':'middle','font-size':12},a)
+   }
+   if(y(a)>28&&y(a)<379){
+     shape('line',{y1:y(a),x1:34,y2:y(a),x2:401,stroke:a?'#e6eef2':'#a9bdc6'});
+     shape('text',{x:28,y:y(a)+4,fill:'#526973','text-anchor':'end','font-size':12},a)
+   }
+ }
+ shape('text',{x:16,y:18,fill:'#526973','font-size':12},'↑ 전방 m');
+ shape('text',{x:399,y:18,fill:'#526973','text-anchor':'end','font-size':12},'오른쪽 m →');
+ for(const k of keys){
+    const color=palette[k];
+    const pts=[[0,0],...paths[k]];
+    shape('polyline',{points:pts.map(([u,v])=>x(v)+','+y(u)).join(' '),stroke:color,fill:'none',
+          'stroke-width':k==='truth'||k==='trace'||k==='progress'||k==='refined'||(k==='vehicle'&&$('network').value!=='refined')?3.2:2.3,'stroke-dasharray':k==='truth'||k==='trace'||k==='progress'||k==='refined'||(k==='vehicle'&&$('network').value!=='refined')||k.includes('joint')?'none':k==='before'?'2 5':'6 4'});
+    for(let j=2;j<=6;j+=2)shape('circle',{cx:x(pts[j][1]),cy:y(pts[j][0]),r:j===6?4:2.8,fill:color,stroke:'#fff','stroke-width':1});
+    let item=el('span',names[k]);item.style.color=color;$('legend').append(item)
+ }
+ shape('circle',{cx:x(0),cy:y(0),r:5,fill:'#fff',stroke:'#163649','stroke-width':2});
+ $('cue').textContent='원은 현재 위치와 1·2·3초 뒤 위치입니다. 검은 선은 차량 신호로 복원한 경로입니다.';
+ $('note').hidden=!saved;
+}
+function photo(key,pic){
+ const box=$(key);box.replaceChildren();
+ if(pic){const image=el('img');image.alt=key==='wide'?'광각':'일반 전방';image.src='data:image/jpeg;base64,'+pic;box.append(image)}
+ else box.textContent='확인된 영상 없음'
+}
+const cm=x=>Number.isFinite(x)?fmt(x*100,1)+' cm':'—';
+function diagnose(){
+ $('network').querySelector('[value=trace]').disabled=!D.names.trace;
+ $('network').querySelector('[value=process]').disabled=!D.names.progress;
+ const a=D.audit;
+ if(a?.vehicle){
+   $('audit').hidden=false;
+   set('union',a.turns+'회전 · 세 버전 합계 '+a.union+'개 시점 중 비교 가능 '+a.comparable+'개 · 경로 복사본만 최대 15 cm 이동');
+   const body=$('voters').tBodies[0];
+   for(const k of ['comma','prior','vehicle','refined']){
+      const v=a[k], tr=el('tr');
+      if(k==='refined')tr.className='focus';
+      tr.append(el('th',names[k]));
+      for(const c of ['more','less','better','worse'])tr.append(el('td',v?.[c]??'—'));
+      tr.append(el('td',cm(v?v.fixed_m:a.original)));
+      body.append(tr)
+   }
+   const point=a.gap;
+   if(point?.matched){
+      $('gapStudy').hidden=false;
+      set('gapMean',point.turns+'개 회전의 '+point.matched+'개 시점 평균 오차  ·  제한 보정 '+cm(point.limited_m)+(a.first_gap?' → 1차 추정 '+cm(a.first_gap.estimate_m):'')+' → 한 지점 예측 '+cm(point.estimate_m)+'  ·  개선 '+point.better+'개, 동일 '+(point.matched-point.better-point.worse)+'개, 악화 '+point.worse+'개');
+   }
+   $('firstVote').disabled=!a.vehicle.active;
+   $('pcVote').disabled=!a.refined.active;
+   $('worstGap').disabled=!a.comparable;
+ }else for(const k of ['shadow','refined'])$('network').querySelector('[value='+k+']').disabled=true;
+ const g=D.transfer?.groups?.all;
+ if(g?.n){
+   $('transfer').hidden=false;
+   set('optics',g.turns+'개 회전 · '+g.n+'개 동기화 시점에서 앞길의 같은 이동거리 기준 평균 옆방향 오차');
+   const labels={...names,optical:'가상 영상 전용 CNN'};
+   const body=$('lenses').tBodies[0];
+   for(const k of Object.keys(g.mae)){
+      const tr=el('tr');tr.append(el('th',labels[k]));
+      for(const p of ['before','main','exit','all'])tr.append(el('td',cm(D.transfer.groups[p].mae[k])));
+      body.append(tr)
+   }
+ }
+}
+function stamp(r){
+ const a=r.alert,network=$('network').value,show=['shadow','refined'].includes(network);
+ const version=network==='refined'?'refined':'vehicle';
+ $('badge').hidden=!show||!a?.[version]?.shift;
+ $('event').hidden=!show||a?.station==null;
+ $('closeup').hidden=!show||a?.station==null||!Number.isFinite(a?.wanted);
+ $('gapNote').hidden=true;
+ if(!show||!a)return;
+ if(a[version].shift)set('action','자동보정중 - 회전률 '+(a[version].shift>0?'추가':'감소'));
+ if(a.station!=null){
+    const actual=a[version].actual;
+    if(!$('closeup').hidden){
+        const blocks=[['comma','콤마',0],['vehicle','기기판',a.vehicle.actual],['refined','PC 보완',a.refined.actual]]
+                      .filter(b=>Number.isFinite(b[2]));
+        const outer=$('residual');outer.replaceChildren();
+        const max=Math.max(.01,...blocks.map(b=>Math.abs(a.wanted-b[2])));
+        for(const [tag,label,move] of blocks){
+            const error=Math.abs(a.wanted-move);
+            const row=el('div'),bar=el('i');
+            bar.style.background=palette[tag];
+            bar.style.width=100*error/max+'%';
+            row.append(el('span',label),bar,el('b',cm(error)));outer.append(row)
+        }
+        const q=a.gap;
+        if(network==='refined'&&Number.isFinite(q?.estimate_m)){
+           $('gapNote').hidden=false;
+           set('gapNote',q.reason==='estimate'?
+              (q.extended?'6개 경로 일치 · 1차 오차 '+cm(Math.abs(a.wanted-q.first_m))+' · ':'')+'한 지점 예측 · 콤마보다 '+(q.estimate_m>0?'회전 안쪽 ':'회전 바깥쪽 ')+cm(Math.abs(q.estimate_m))+'에서 운전자 경로를 예상했습니다. 수동 주행과의 오차는 '+cm(Math.abs(a.wanted-q.estimate_m))+'입니다. 조향과 모의 경로에는 적용하지 않습니다.':
+              '한 지점 예측에는 PC 보완판의 제한 보정 위치를 그대로 썼습니다.');
+        }
+        set('actualMove',Number.isFinite(actual)&&Math.abs(actual)>.000001?
+           '선택한 경로는 이 지점에서 '+(actual>0?'회전 안쪽으로 ':'회전 바깥쪽으로 ')+cm(Math.abs(actual))+' 이동했습니다.':'');
+    }
+    set('event',fmt(a.station,1)+' m 앞 옆방향 오차  ·  '+(Number.isFinite(a.wanted)&&Number.isFinite(actual)?cm(Math.abs(a.wanted))+' → '+cm(Math.abs(a.wanted-actual)):'실측 거리 부족'));
+ }
+}
+diagnose();
+function showVote(pc,worst=false){
+  let list=D.rows,first=list.indexOf(current[idx]);
+  if(worst){
+    list=list.filter(r=>Number.isFinite(r.alert?.wanted)).sort((a,b)=>Math.abs(b.alert.wanted)-Math.abs(a.alert.wanted));
+    first=-1
+  }
+  for(let i=1;i<=list.length;i++){
+    const r=list[(first+i)%list.length];
+    if(!worst&&!r.alert?.[pc?'refined':'vehicle']?.shift)continue;
+    $('turn').value=r.id;$('network').value=pc?'refined':'shadow';choose();change(current.indexOf(r));
+    $('network').scrollIntoView({block:'center'});return
+  }
+};
+$('firstVote').onclick=()=>showVote(false);
+$('pcVote').onclick=()=>showVote(true);
+$('worstGap').onclick=()=>showVote(true,true);
+function estimateError(row,key,lateral){
+ const p=row.paths[key]?.[5],b=row.truth?.[5],a=row.truth?.[4];
+ if(!p||!b||!a)return NaN;
+ const dx=p[0]-b[0],dy=p[1]-b[1],u=b[0]-a[0],v=b[1]-a[1];
+ return lateral?Math.abs(dy*u-dx*v)/Math.hypot(u,v):Math.hypot(dx,dy)
+}
+function traceStudy(){
+ if(!D.names.trace)return;
+ $('traceStudy').hidden=false;
+ const band=$('traceGroup').value,lat=$('traceKind').value==='lateral',rows=[];
+ for(const r of D.rows){
+   if(band==='large'?!(estimateError(r,'release',false)>2):band!=='all'&&band!==r.phase)continue;
+   const old=estimateError(r,'release',lat),now=estimateError(r,'trace',lat);
+   if(Number.isFinite(old+now))rows.push({r,old,now,gain:old-now})
+ }
+ const n=rows.length,best=rows.filter(x=>x.gain>.001),bad=rows.filter(x=>x.gain<-.001);
+ const avg=k=>rows.reduce((sum,x)=>sum+x[k],0)/n;
+ set('traceScore',n?new Set(rows.map(x=>x.r.id)).size+'회전 · '+n+'시점  │  '+fmt(avg('old'),3)+' → '+fmt(avg('now'),3)+' m  │  개선 '+best.length+' · 악화 '+bad.length+' · 동일 '+(n-best.length-bad.length):'이 조건에 맞는 시점이 없습니다.');
+ function jump(key,list,score){
+   const button=$(key);
+   button.disabled=!list.length;
+   button.onclick=()=>{
+     if(!list.length)return;
+     const entry=list.reduce((a,b)=>score(a)>=score(b)?a:b),r=entry.r;
+     $('turn').value=r.id;$('network').value='trace';choose();change(current.indexOf(r));
+     $('network').scrollIntoView({block:'center'})
+   }
+ }
+ jump('traceGain',best,x=>x.gain);jump('traceLoss',bad,x=>-x.gain);jump('traceWorst',rows,x=>x.now)
+}
+$('traceGroup').onchange=traceStudy;$('traceKind').onchange=traceStudy;
+traceStudy();
+function seek(n){
+ idx=Math.max(0,Math.min(n,current.length-1));const r=current[idx];
+ $('pos').value=idx;$('prev').disabled=idx===0;$('next').disabled=idx===current.length-1;
+ set('counter',(idx+1)+' / '+current.length);set('speed',fmt(r.speed,1)+' km/h');set('wheel',angle(r.now));
+ set('phase',phases[r.phase]+' · 진입 기준 '+(r.sec>0?'+':'')+r.sec.toFixed(2)+'초');
+ set('wideId','#'+r.frame);set('dt',r.front?'시각차 '+fmt(Math.abs(r.dt),3)+' ms':'');
+ photo('front',r.front);photo('wide',r.wide);graph(r);stamp(r);
+ $('tracePoint').hidden=$('network').value!=='trace'||!r.paths.trace;
+ if(!$('tracePoint').hidden){
+    const compare=lat=>['release','trace'].map(k=>fmt(estimateError(r,k,lat),3)).join(' → ')+' m';
+    set('tracePoint','3초 뒤 위치 '+compare(false)+'  ·  옆방향 '+compare(true))
+ }
+ const body=$('angles').tBodies[0];body.replaceChildren();
+ for(let j=0;j<6;j++){
+   const tr=el('tr');tr.append(el('td',(j+1)/2+'초'));
+   if(j===5)tr.className='focus';
+   for(const k of ['truth','comma','independent','paired'])tr.append(el('td',angle(r.hand[k]?.[j])));
+   body.append(tr)
+ }
+ set('detail','검증 그룹 '+(r.fold||'—')+' · '+(r.hand.paired?'기록된 실측과 예측을 대조했습니다.':'동기화된 핸들각 예측이 없어 실측만 표시합니다.'));
+}
+function stop(){clearTimeout(timer);timer=null;set('play','재생')}
+function change(n){stop();seek(n)}
+function play(){
+ if(idx===current.length-1){stop();return}
+ timer=setTimeout(()=>{seek(idx+1);play()},Math.max(55,Math.min(1000,(current[idx+1].sec-current[idx].sec)*1000)))
+}
+function choose(){current=turns.get(Number($('turn').value));$('pos').max=current.length-1;
+ const i=current.findIndex(r=>r.phase==='main');change(Math.max(i,0));table()}
+$('turn').onchange=choose;$('area').onchange=table;$('metric').onchange=table;$('weight').onchange=table;
+$('play').onclick=()=>{if(timer!==null){stop();return}if(idx>=current.length-1)seek(0);set('play','일시정지');play()};
+$('entry').onclick=()=>change(0);$('exit').onclick=()=>{let n=current.findIndex(r=>r.phase==='exit');change(n<0?current.length-1:n)};
+$('peak').onclick=()=>change(current.reduce((j,r,i)=>Math.abs(r.now)>Math.abs(current[j].now)?i:j,0));
+$('prev').onclick=()=>change(idx-1);$('next').onclick=()=>change(idx+1);$('pos').oninput=e=>change(+e.target.value);
+$('network').onchange=()=>change(idx);
+const kindNames={v5:'실주행 재학습 v5',v4:'경로 재학습 v4',candidate:'AI 개선 후보',base:'기존 결합'};
+for(const key of Object.keys(kindNames))if(D.runs.some(r=>r.kind===key))addOption('family',key,kindNames[key]);
+function drawSim(){
+ const key=$('family').value;
+ const group=D.runs.filter(r=>r.kind===key);
+ const path=key==='v4'||key==='v5';
+ const columns=path?['comma','before','learned']:['comma','learned','tracked'];
+ const table=$('sims');const head=el('tr');
+ for(const title of ['방향 · 속도','반경','시작','콤마',...(path?['재학습 전','재학습 후']:['학습 원본','학습 보정']),'결과'])head.append(el('th',title));
+ table.tHead.replaceChildren(head);const body=table.tBodies[0];body.replaceChildren();
+ let count=0,valid=0,passed=0,unknown=0;
+ for(const s of group)for(const [side,run] of Object.entries(s.runs)){
+   count++;if(run.valid)valid++;if(run.valid==null)unknown++;
+   const tr=el('tr');tr.append(el('th',side+' · '+s.kph+' km/h'+(s.paired?' · 연동':'')),el('td',run.radius?run.radius+' m':'—'),el('td',s.handoff));
+   for(const name of columns){
+      const q=run.scores[name],td=el('td',fmt(q.maximum,3)+' m');
+      const ok=q.outside===0&&q.result==='진출 완료'&&q.maximum<=1.75;
+      if(!ok||run.valid===false)td.className='fail';
+      td.append(el('small',q.result+' · 이탈 '+fmt(q.outside,2)+'초'));tr.append(td);
+      if(ok&&run.valid&&name===columns[2])passed++
+   }
+   const link=el('a','재생 ↗');link.href=s.url;link.target='_blank';link.rel='noopener';
+   const field=el('td');field.append(link,el('small',run.valid?'v'+s.version:run.valid===false?'기준 차량 미통과':'기준 판정 없음'));
+   tr.append(field);body.append(tr)
+ }
+ set('simInfo',count?unknown===count?'구버전 시험 '+count+'회 · 기준 차량의 경계 통과 판정이 기록되지 않아 성공률을 표시하지 않습니다.':'기준 차량 통과 '+valid+' / '+count+'회  ·  '+(path?'재학습 후':'학습 보정')+' 경계 안 진출 '+passed+' / '+valid+'회'+(unknown?'  ·  기준 미확인 '+unknown+'회':''):'이 학습본과 일치하는 양방향 또는 단일 방향 시험이 없습니다.');
+ set('simNote',key==='v5'?'이 모의시험은 실주행 재학습 모델이 낸 경로를 직접 따라갑니다. 연동 표시는 같은 순간의 콤마 경로가 모델에 함께 입력된 경우입니다.':'이 표에 같은 회차의 이전 시험 기록을 모았습니다.');
+ set('digests','부모 모델 SHA-256  '+D.run.parent+(group[0]?'  /  선택 모델  '+group[0].code:''));
+}
+function tab(sim){
+ stop();$('sim').hidden=!sim;$('real').hidden=sim;
+ $('simTab').setAttribute('aria-pressed',String(sim));$('realTab').setAttribute('aria-pressed',String(!sim))
+}
+$('family').onchange=drawSim;$('simTab').onclick=()=>tab(true);$('realTab').onclick=()=>tab(false);
+$('family').disabled=!D.runs.length;
+const preferred=D.rows.find(r=>r.front);if(preferred)$('turn').value=preferred.id;
+choose();drawSim();if(location.hash==='#sim')tab(true)
+</script>
+</body></html>

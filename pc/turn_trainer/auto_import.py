@@ -545,6 +545,11 @@ class Monitor:
             if enabled:
                 cutin.automatic(self.home,root,self.check,self.say)
         coach.resume(self.home,[root/'학습결과',self.home/'학습결과',cutin.output(self.home)],self.check,self.say)
+        try:
+            import simulation_job
+            simulation_job.resume(self.home)
+        except (OSError,KeyError,ValueError,TypeError,AttributeError):
+            message+='   ·   가상 비교 설정 또는 결과 확인 필요'
         self.say(message,True)
         return message
 
