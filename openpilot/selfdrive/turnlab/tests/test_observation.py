@@ -131,6 +131,14 @@ class TestObservation(unittest.TestCase):
         result = reader.observe(t, t, t + 15 * MS, t + 25 * MS, x, ctx, path, alt, alt, matched=True)
         self.assertEqual(check.shadow_path(path, result, side)[1], 0.)
       self.assertEqual(result["reason"], "winding")
+      # An easing wheel can start winding in again before crossing 10 deg in 250 ms.
+      x[2], x[6] = 65. * side, 60. * side
+      for seq in range(4, 7):
+        t = START + 250 * MS * seq
+        result = reader.observe(t, t, t + 15 * MS, t + 25 * MS, x, ctx, path, alt, alt, matched=True)
+      self.assertEqual(result["reason"], "winding")
+      self.assertEqual(check.shadow_path(path, result, side)[1], 0.)
+      reader.reset()
       x[6] = x[10]
       for seq in range(4, 7):
         t = START + 200 * MS * seq
