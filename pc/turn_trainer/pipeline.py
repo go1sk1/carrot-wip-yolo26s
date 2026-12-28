@@ -27,7 +27,7 @@ import hybrid_fit
 import hybrid_study
 import road_metrics as road
 
-VERSION = '1.13.1'
+VERSION = '1.13.2'
 # Change when the data selection, scoring or fitting changes. Saving another
 # camera file alone must never schedule another paid analysis of the same data.
 TRAINING_REVISION = '1.10.0'

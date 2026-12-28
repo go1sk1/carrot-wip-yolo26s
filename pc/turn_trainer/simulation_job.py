@@ -121,6 +121,7 @@ def standard(home,session,check,progress):
         return session
     check()
     exe=link.installed(sim)
+    signature=link.sha(session.folder/'summary.json')
     with tempfile.TemporaryDirectory(prefix='K5-compare-') as tmp:
         job=Path(tmp)
         entry=link.simulation_source(session,check)
@@ -146,10 +147,34 @@ def standard(home,session,check,progress):
         final=link.doc(job/'progress')
         if final.get('cancelled'):
             raise InterruptedError
+        crashed=(child.returncode & 0xffffffff)==0xc0000005
+        if (crashed and not session.motion and not final.get('error') and not final.get('report')
+                and final.get('message')=='모델 두 개의 SHA-256 확인 중'):
+            # MetaDrive 1.3 can exit in its native runtime between persisting
+            # a v5 and loading the comparison graph. Do not retry training.
+            check()
+            flushed=link.source(session.folder)
+            original={k:v for k,v in flushed.weights.items() if k!='v5'}
+            if (not flushed.motion or 'balance' in flushed.weights['v5']
+                    or (flushed.parent,flushed.kind,flushed.alternate)!=(session.parent,session.kind,session.alternate)
+                    or original!=session.weights or signature!=link.sha(session.folder/'summary.json')):
+                raise ValueError('시뮬레이터 종료 후 저장된 v5와 원래 회차를 대조할 수 없습니다.')
+            saved=link.plain(flushed.motion_folder/('fusion_path_'+flushed.motion+'.npz'))
+            # Validate the native model, not only its digest and receipt.
+            if 'motion' not in link.tm.load(link.tm.FUSION,saved):
+                raise ValueError('저장된 v5의 경로 모델 형식을 확인하세요.')
+            check()
+            progress(3,'시뮬레이터 종료 · 저장한 v5 검증 완료, 학습 없이 비교만 한 번 재개')
+            # flushed.motion is non-empty, so the next call always uses
+            # --model path --expect <sha> and cannot enter this branch.
+            return standard(home,flushed,check,progress)
         if child.returncode or final.get('error') or not final.get('report'):
+            if child.returncode and not final.get('error'):
+                raise ValueError(f'시뮬레이터 종료 0x{child.returncode & 0xffffffff:08X} · '+str(final.get('message',''))[:170])
             raise ValueError(str(final.get('message') or '시뮬레이션 완료 기록 누락')[:250])
         current=link.source(session.folder)
-        if current.parent!=session.parent or (session.motion and session.motion!=current.motion):
+        if (signature!=link.sha(session.folder/'summary.json') or current.parent!=session.parent
+                or (session.motion and session.motion!=current.motion)):
             raise ValueError('비교 도중 모델이 바뀌었습니다. 새 회차에서 다시 실행하세요.')
         verified=link.standard(link.reports(current,sim))
         if not verified or link.plain(Path(final['report'])).as_uri()!=verified['url']:
@@ -164,8 +189,8 @@ def payload(data):
 def compatible_version(session,version):
     # Restore the immutable 1.12.1 reports only for the pre-balance graph.
     # Source, model, inputs and asset digests are verified separately.
-    # 1.13.1 only changes import scheduling. Its graph and reports match 1.13.0.
-    return version in (VERSION,'1.13.0') or (version=='1.12.1' and bool(session.motion)
+    # The 1.13 scheduling and recovery fixes share the same graph and report format.
+    return version in (VERSION,'1.13.1','1.13.0') or (version=='1.12.1' and bool(session.motion)
                                and not session.weights.get('v5',{}).get('balance'))
 
 

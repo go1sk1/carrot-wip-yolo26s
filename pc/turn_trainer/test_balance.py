@@ -417,6 +417,7 @@ class Activation(unittest.TestCase):
         self.assertFalse(simulation_job.compatible_version(current,'1.12.1'))
         self.assertTrue(simulation_job.compatible_version(current,simulation_job.VERSION))
         self.assertTrue(simulation_job.compatible_version(current,'1.13.0'))
+        self.assertTrue(simulation_job.compatible_version(current,'1.13.1'))
         self.assertFalse(simulation_job.compatible_version(current,'1.14.0'))
         s,_=pub.restore(current)
         self.assertTrue(simulation_job.compatible_version(s,'1.12.1'))
