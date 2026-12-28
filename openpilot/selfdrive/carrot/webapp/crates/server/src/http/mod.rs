@@ -15,7 +15,7 @@ use support::*;
 mod terminal;
 mod turnlab;
 #[cfg(target_os = "linux")]
-pub use crate::terminal::Terminal;
+pub use crate::{remote::Remote, terminal::Terminal};
 use terminal::*;
 #[cfg(unix)]
 mod maintenance;
@@ -25,9 +25,14 @@ pub use crate::diagnostics::Diagnostics;
 pub use crate::heartbeat::Heartbeat;
 #[cfg(unix)]
 pub use crate::power::Power;
+#[cfg(unix)]
+pub use crate::recovery::Recovery;
 use diagnostics::*;
+pub use feeds::FeedHub;
+use feeds::*;
 #[cfg(unix)]
 pub use maintenance::{Maintenance, Running};
+mod feeds;
 #[cfg(unix)]
 mod file_range;
 mod job_routes;
@@ -40,6 +45,7 @@ use obd::*;
 mod pairing;
 mod preferences;
 mod recordings;
+mod recovery;
 mod research;
 use crate::dashcam::recordings::RecordingLibrary;
 #[cfg(target_os = "linux")]
@@ -48,11 +54,12 @@ pub use crate::pairing::Pairing;
 pub use crate::research::Research;
 use pairing::*;
 use recordings::*;
+use recovery::*;
 use research::*;
 mod road;
 mod settings;
 mod static_files;
-mod stream;
+pub(crate) mod stream;
 mod system;
 mod update;
 mod upload;
@@ -128,8 +135,8 @@ async fn capabilities(
     Extension(jobs): Extension<JobStore>,
     Extension(logs): Extension<LogSources>,
     Extension(navi): Extension<Option<NaviHub>>,
-    Extension(road): Extension<Option<RoadHub>>,
-    Extension(Cabin(cabin)): Extension<Cabin>,
+    Extension(feeds): Extension<Option<FeedHub>>,
+    (Extension(road), Extension(Cabin(cabin))): (Extension<Option<RoadHub>>, Extension<Cabin>),
 ) -> Json<Capabilities> {
     Json(Capabilities {
         protocol_version: PROTOCOL_VERSION,
@@ -169,6 +176,7 @@ async fn capabilities(
                     .as_ref()
                     .is_some_and(|library| library.writable),
                 NAVI_STATE | NAVI_MEDIA | NAVI_STATUS | NAVI_DIAGNOSTIC => navi.is_some(),
+                DATA | DATA_SERVICES => feeds.is_some(),
                 ROAD_VIDEO => road.is_some(),
                 DRIVER_CAMERA => cabin.is_some(),
                 _ => true,
@@ -316,6 +324,8 @@ routes!(
     post ASSISTANT_DRIVE => assistant_drive: Maintenance,
     get CAPABILITIES => capabilities: Read,
     get STREAM => stream: Stream,
+    get DATA => data_stream: Program,
+    get DATA_SERVICES => data_services: Read,
     get TERMINAL_STATUS => terminal_status: Read,
     get TERMINAL_COMMANDS => terminal_commands: Read,
     post TERMINAL_RUN => run_terminal_command: Maintenance,
@@ -386,6 +396,8 @@ routes!(
     post DEVICE_CLOCK => sync_clock: Maintenance,
     post POWER_PREVIEW => preview_power: Maintenance,
     post POWER_APPLY => apply_power: Maintenance,
+    get RECOVERY_PUSH => recovery_push: Read,
+    patch RECOVERY_PUSH => save_recovery_push: Maintenance,
     post STEERING_SUMMARY => export_steering_summary: Maintenance,
     get BACKUP => download_backup: Read,
     get BACKUP_QR => get_backup_qr: Read,
@@ -493,6 +505,9 @@ pub struct HostSources {
     /// Only hosts providing an explicit PTY program may attach a terminal.
     #[cfg(target_os = "linux")]
     pub terminal: Option<Terminal>,
+    /// Opens support sessions of that terminal to guests outside the network.
+    #[cfg(target_os = "linux")]
+    pub remote: Option<Remote>,
     #[cfg(target_os = "linux")]
     pub obd: Option<Obd>,
     /// Runs the checkout's own exporter. Needs consent and an ignition that is off.
@@ -515,10 +530,14 @@ pub struct HostSources {
     /// Explicit host opt-in. A recording catalog alone cannot send data.
     pub uploads: Option<UploadConfig>,
     pub navi: Option<NaviHub>,
+    /// The car's readings for other programs.
+    pub feeds: Option<FeedHub>,
     pub system: Option<crate::system::SystemSource>,
     pub diagnostics: Option<Diagnostics>,
     /// Independent grant for power requests and the named cleanup roots.
     pub power: Option<Power>,
+    /// Serves the recovery page in place of the web, and restarts without the manager.
+    pub recovery: Option<Recovery>,
     pub models: Option<carrot_platform::models::ModelFiles>,
     pub write_models: bool,
     /// Without the shared lock path, the checkout is read-only.
@@ -583,7 +602,9 @@ pub fn router_with_maintenance(
     #[cfg(target_os = "linux")]
     {
         source.bluetooth = sources.bluetooth;
-        source.terminal = sources.terminal.map(TerminalHost::new);
+        source.terminal = sources
+            .terminal
+            .map(|terminal| TerminalHost::new(terminal, sources.remote));
         source.obd = sources.obd;
         source.research = sources.research.map(std::sync::Arc::new);
         source.pairing = sources.pairing.map(std::sync::Arc::new);
@@ -591,6 +612,7 @@ pub fn router_with_maintenance(
     source.system = sources.system;
     source.diagnostics = sources.diagnostics.map(std::sync::Arc::new);
     source.power = sources.power.map(std::sync::Arc::new);
+    source.recovery = sources.recovery.map(std::sync::Arc::new);
     source.models = sources.models.map(std::sync::Arc::new);
     source.write_models = sources.write_models;
     source.write_update_policy = sources.write_update_policy;
@@ -642,6 +664,7 @@ pub fn router_with_maintenance(
                         .map(|path| std::sync::Arc::new(crate::dashcam::media::Media::new(path))),
                 },
                 navi: sources.navi,
+                feeds: sources.feeds,
             },
         ),
         maintenance,
@@ -655,6 +678,7 @@ struct VideoSources {
     cabin: Option<RoadHub>,
     logs: LogSources,
     navi: Option<NaviHub>,
+    feeds: Option<FeedHub>,
 }
 
 fn assemble(
@@ -674,13 +698,15 @@ fn assemble(
         .layer(DefaultBodyLimit::max(4096))
         .merge(vision::routes(&access, video.vision))
         .merge(navi::legacy_routes(&access))
-        .merge(static_files::routes(&access))
+        .merge(feeds::legacy_routes(&access))
+        .merge(static_files::routes(&access, source.recovers()))
         .layer(Extension(preferences))
         .layer(Extension(source))
         .layer(Extension(video.road))
         .layer(Extension(Cabin(video.cabin)))
         .layer(Extension(video.logs))
         .layer(Extension(video.navi))
+        .layer(Extension(video.feeds))
         .layer(Extension(Streams::new(telemetry)))
         .layer(Extension(jobs))
         .method_not_allowed_fallback(method_not_allowed)

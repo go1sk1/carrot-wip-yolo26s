@@ -163,6 +163,7 @@ fn read_car(raw: &Value, origin: Origin) -> Car {
             read_blindspot(&raw["blindspot"]["left"], &raw["leftBlindspot"]),
             read_blindspot(&raw["blindspot"]["right"], &raw["rightBlindspot"]),
         ),
+        corner_blocked: [flag(&raw["cornerBlockedLeft"]), flag(&raw["cornerBlockedRight"])],
         lane_changing: flag(&raw["laneChanging"]),
         brake_lights: flag(&raw["brakeLights"]),
         brake_hold: flag(&raw["brakeHoldActive"]),
@@ -274,6 +275,7 @@ fn read_plan(raw: &Value) -> Plan {
     Plan {
         follow_distance: follow_distance.filter(|distance| *distance > 0.0),
         traffic_state: integer_or(&raw["longTrafficState"], integer_or(&raw["trafficState"], 0)),
+        slowdown_kph: single(&raw["slowdownKph"]),
     }
 }
 

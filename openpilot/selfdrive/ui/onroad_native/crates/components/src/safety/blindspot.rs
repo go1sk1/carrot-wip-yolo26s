@@ -8,7 +8,7 @@ use crate::road::{RoadScene, joined};
 use crate::state::blindspot_color;
 use crate::tokens::blindspot::{self, Tokens};
 use crate::tokens::path;
-use crate::{Linger, Settle, Shown, Stay, Ui, ease_out, far_end, lerp, point_at, share};
+use crate::{Linger, Settle, Shown, Stay, Ui, beside, ease_out, far_end, lerp, share};
 
 /// 잠깐 끊긴 옆 차를 이어 두는 시간(초). 새로 잡힌 것은 늦추지 않는다
 const HOLD: f32 = 0.5;
@@ -68,23 +68,23 @@ impl<'a> Wall<'a> {
         Self { scene, lane, outward, on_path, t, lift: path::get(device).lift, near: t.near, end }
     }
 
-    /// `distance` 앞에서 빛이 선 자리의 옆과 높이(m).
-    fn foot(&self, distance: f32) -> (f32, f32) {
-        let p = point_at(&self.scene.road.path, distance);
-        let (y, z) = (p.y + self.outward * self.t.path_offset, p.z + self.lift);
+    /// `distance` 앞에서 빛이 선 바닥.
+    fn foot(&self, distance: f32) -> Point3 {
+        let p = beside(&self.scene.road.path, distance, self.outward * self.t.path_offset);
+        let p = Point3 { z: p.z + self.lift, ..p };
         if self.on_path >= 1.0 {
-            return (y, z);
+            return p;
         }
-        let q = point_at(self.lane, distance);
-        let beside = q.y + self.outward * self.t.lane_offset;
-        (lerp(beside, y, self.on_path), lerp(q.z, z, self.on_path))
+        let q = beside(self.lane, distance, self.outward * self.t.lane_offset);
+        let mix = |from: f32, to: f32| lerp(from, to, self.on_path);
+        Point3 { x: mix(q.x, p.x), y: mix(q.y, p.y), z: mix(q.z, p.z) }
     }
 
     /// `distance` 앞에서 바닥 위 `height` 미터. 화면 한 장보다 더 벗어나면 버린다.
     fn at(&self, distance: f32, height: f32) -> Option<Point> {
-        let (y, z) = self.foot(distance);
+        let foot = self.foot(distance);
         let (w, h) = (self.scene.view.w, self.scene.view.h);
-        let at = self.scene.projection.project(distance, y, z - height)?;
+        let at = self.scene.projection.project(foot.x, foot.y, foot.z - height)?;
         ((-w..=w * 2.0).contains(&at.x) && (-h..=h * 2.0).contains(&at.y)).then_some(at)
     }
 
@@ -187,6 +187,11 @@ pub struct Blindspot {
     sides: [Side; 2],
 }
 
+// Preserve the ordinary BSD colors and the side lights' original inputs.
+fn lane_warning(spot: Option<Source>, corner_blocked: bool) -> Option<Rgba> {
+    spot.map(blindspot_color).or_else(|| corner_blocked.then_some(Rgba::hex(0xFF861C)))
+}
+
 impl Blindspot {
     pub fn draw(&mut self, ui: &Ui<'_>, scene: &RoadScene<'_>, p: &mut Painter<'_>) {
         let t = blindspot::get(ui.device);
@@ -197,12 +202,22 @@ impl Blindspot {
             let seen = road.lanes[i + 1].len() >= 4;
             let lost = side.lost.follow(ui, !seen || road.lane_probs[i + 1] < LANE_SEEN, TRUST, MOVE);
             let on_path = if seen { scene.leaving.max(lost) } else { 1.0 };
-            let lit = side.spot.follow(ui, now).map(blindspot_color);
+            let lit = lane_warning(side.spot.follow(ui, now), car.corner_blocked[i]);
             let Some((color, shown)) = side.stay.follow(ui, lit) else { continue };
             if road.path.len() >= 3 {
                 draw_side(&Wall::new(scene, i, on_path, t, ui.device), *color, shown, t, p);
             }
         }
+    }
+}
+
+#[test]
+fn corner_is_lane_only_and_yields_to_bsd() {
+    assert_eq!(lane_warning(None, false), None);
+    assert_eq!(lane_warning(None, true), Some(Rgba::hex(0xFF861C)));
+    for vision in [true, false] {
+        let spot = Source { oem: true, vision };
+        assert_eq!(lane_warning(Some(spot), true), Some(blindspot_color(spot)));
     }
 }
 

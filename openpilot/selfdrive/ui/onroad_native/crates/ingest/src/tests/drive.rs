@@ -150,7 +150,8 @@ fn carrot_cruise_is_active_only_when_the_controller_uses_it() {
         (4, 0, true, Active),
         (5, 0, false, Waiting),
         (6, 1, true, Waiting),
-        (7, 0, true, Nothing),
+        (7, 0, true, Active),
+        (8, 0, false, Waiting),
     ] {
         bench.car_state(|mut m| {
             m.set_parallax_auto_state(section);
@@ -167,6 +168,32 @@ fn carrot_cruise_is_active_only_when_the_controller_uses_it() {
         m.set_brake_hold_active(true);
     });
     assert_eq!(bench.next().car.carrot_cruise_state, Nothing);
+}
+
+#[test]
+fn carrot_plus_needs_applied_steering() {
+    use CarrotCruiseState::{Active, Steering, Waiting};
+    let mut bench = Bench::driving();
+    for (section, applied, lateral, steering, shown) in [
+        (1, true, true, true, Steering),
+        (3, true, true, true, Steering),
+        (3, true, false, true, Active),
+        (1, true, true, false, Active),
+        (1, false, true, true, Waiting),
+        (7, true, true, true, Active),
+        (8, true, true, true, Active),
+    ] {
+        bench.car_state(|mut m| m.set_parallax_auto_state(section));
+        bench.send(Service::CarControl, |e| {
+            let mut control = e.init_car_control();
+            control.set_lat_active(lateral);
+            control.init_actuators().set_parallax_active(applied);
+        });
+        bench.send(Service::ControlsState, |e| {
+            e.init_controls_state().set_parallax_steering_active(steering);
+        });
+        assert_eq!(bench.next().car.carrot_cruise_state, shown);
+    }
 }
 
 #[test]
@@ -320,4 +347,27 @@ fn a_drive_that_ends_unseen_is_still_over() {
     bench.send(Service::DeviceState, |e| e.init_device_state().set_started(false));
     rest(&mut bench, 100);
     assert_nothing_is_left(&mut bench);
+}
+
+#[test]
+fn a_coming_slowdown_is_told_only_while_carrot_drives() {
+    let mut bench = Bench::driving();
+    let mut told = |long_active: bool, v_ego: f32, speeds: &[f32]| {
+        bench.car_state(|mut m| m.set_v_ego(v_ego));
+        bench.send(Service::CarControl, |e| e.init_car_control().set_long_active(long_active));
+        bench.send(Service::LongitudinalPlan, |e| e.init_longitudinal_plan().set_speeds(speeds).unwrap());
+        bench.next().plan.slowdown_kph
+    };
+    let to = |last: f32| {
+        let mut speeds = [20.0; 17];
+        speeds[16] = last;
+        speeds
+    };
+    assert_eq!(told(false, 20.0, &to(17.5)), None);
+    assert_eq!(told(true, 20.0, &to(17.5)), Some(9.0));
+    assert_eq!(told(true, 20.0, &to(25.0)), Some(0.0));
+    // 짧은 계획, 모르는 값, 거의 멈춘 차.
+    assert_eq!(told(true, 20.0, &to(17.5)[..4]), None);
+    assert_eq!(told(true, 20.0, &to(f32::NAN)), None);
+    assert_eq!(told(true, 2.0, &to(0.0)), None);
 }

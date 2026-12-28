@@ -62,7 +62,7 @@ def publish_fixture(brand, flags, enabled):
   cp.lateralTuning.init('pid')
   sent = {}
   control = NS(CP=cp, sm=Messages(), curvature=0.0, desired_curvature=0.0, calibrated_pose=None,
-               physical_blinker_hold=NS(read=lambda valid: 0), is_vw_meb=False,
+               physical_blinker_hold=NS(read=lambda valid: 0), is_vw_meb=False, turnlab_control=NS(cfg=None),
                params=NS(get_int=lambda key: 0), lanefull_mode_enabled=False, px_steering=NS(active=False),
                lat_hud_state=lambda lat_active, lac_log: 0,  # Controls.lat_hud_state is outside the compiled publish()
                LoC=NS(long_control_state='off', pid=NS(p=0.0, i=0.0, f=0.0)),

@@ -74,6 +74,7 @@ pub(crate) struct Model {
     pub changing_lane: bool,
     /// 준비가 끝나 실제로 옮기는 중
     pub moving_lanes: bool,
+    pub corner_blocked: [bool; 2],
     /// 패럴랙스가 이 장면의 조향까지 정했다
     pub parallax_steers: bool,
     pub scene: ParallaxScene,
@@ -102,6 +103,7 @@ impl Model {
         };
         self.native_noo = meta.get_noo_backend() == Ok(model_data_v2::meta_data::NooBackend::JetsonNative);
         self.noo_map = meta.get_noo_map_present();
+        self.corner_blocked = [meta.get_corner_blocked_left(), meta.get_corner_blocked_right()];
         let change = meta.get_lane_change_state();
         self.changing_lane = change != Ok(LaneChangeState::Off);
         self.moving_lanes =

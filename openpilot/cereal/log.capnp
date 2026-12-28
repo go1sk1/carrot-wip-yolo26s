@@ -1201,6 +1201,10 @@ struct ModelDataV2 {
 
     cutinModelSha256 @41 :Text; # Actual model for this frame. Empty for unsupported or fallback outputs.
 
+    # Display only. A corner track contributed to the current side-object veto.
+    cornerBlockedLeft @42 :Bool;
+    cornerBlockedRight @43 :Bool;
+
     enum NooBackend {
       unknown @0;
       baseOnly @1;

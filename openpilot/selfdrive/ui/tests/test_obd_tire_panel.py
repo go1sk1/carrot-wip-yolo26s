@@ -17,7 +17,7 @@ CONTENT = (0, 0, 476, 240)  # comma four onroad content rect; the 60 px side pan
 NOW = 1_000 * 10**9
 
 noo = road_view_test.noo
-cutin = road_view_test.cutin
+steering = road_view_test.steering
 screen = road_view_test.screen  # the real AugmentedRoadView._render with mocked renderers
 
 
