@@ -2,32 +2,34 @@
   "schema": 1,
   "name": "CARROT 조향보조",
   "package": "kr.carrot.v5viewer",
-  "version": "0.5.1",
-  "version_code": 6,
-  "source_commit": "1a641ca4b4a2ae61fd2440f7fbdf2e096b3dad33",
+  "version": "0.5.2",
+  "version_code": 7,
+  "source_commit": "0cb34a97b7aa71d58732543746db049de388efed",
   "web_protocol": "carrot-turnlab-view-v1",
   "minimum_comma_source": "0fd648e5fde4cac26d399534649dd4d4c14f83b2",
   "apk": {
-    "url": "https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.1/CarrotV5Viewer-0.5.1.apk",
-    "bytes": 361368,
-    "sha256": "3009ec99e4e51c1ee9c1f9bcd0fc2282bbd75632e6c325cafbc5f3f2875b8a04",
+    "url": "https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.2/CarrotV5Viewer-0.5.2.apk",
+    "bytes": 365464,
+    "sha256": "c81c8ff8b0a7c22f11c79d433b608c5a3a29c0471835d6320e5081a437cb071e",
     "signer_sha256": "c4d51c757562a088b90ae2626bf3d2cb62e2ffa92b92c84a6e55a973dad784dc"
   },
   "source": {
-    "url": "https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.1/CarrotV5Viewer-0.5.1-source.zip",
-    "bytes": 250994,
-    "sha256": "f4154b5b19e82dc5692603a9f22836bb32df1f062aea32372e1626a6b1ab20c4"
+    "url": "https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.2/CarrotV5Viewer-0.5.2-source.zip",
+    "bytes": 252380,
+    "sha256": "84657162727c30309b396d77fdd9a2f992e33bf516bc8fe4000e4d2490f9e58c"
   },
   "device_connection": "comma-local-lan",
   "dashboard_read_only": true,
   "carrot_web_settings": true,
   "diagnostic_transport": "carrotcast-private-v5",
   "additional_device_required": false,
-  "comma_delivery_commit": "8fc825b16f53c3982d11df84b6a2b8f09b8be74e",
-  "web_source_commit": "fe0a51c7aa83b9937a8800deddb2f0d530f808ae",
+  "comma_delivery_commit": "d2e2c546791b06c42bd64317df9ef7430ff1e791",
+  "web_source_commit": "ae01397c4103b9b8bbd793889d574ea1ed1726e9",
   "model_protocol": "carrot-turnlab-models-v1",
   "update_feed": "https://raw.githubusercontent.com/go1sk1/carrot-wip-yolo26s/carrot-v5-viewer-updates/version.json",
   "pc_protocol": "turnlab-pc-v1",
   "stream_protocol": "turnlab-ndjson-v1",
-  "stream_minimum_comma_source": "8fc825b16f53c3982d11df84b6a2b8f09b8be74e"
+  "stream_minimum_comma_source": "8fc825b16f53c3982d11df84b6a2b8f09b8be74e",
+  "instruments_interval_ms": 20,
+  "instruments_minimum_comma_source": "d2e2c546791b06c42bd64317df9ef7430ff1e791"
 }
