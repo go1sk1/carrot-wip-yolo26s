@@ -55,6 +55,30 @@ test('measured values survive normal RTT; confirmation, comparison and recent pa
   assert.equal(d.at(1000).sample.speed_kph,60.4);
   assert.equal(d.at(1000).state,'proposal');
 });
+test('instruments update between paths and never renew or promote control',()=>{
+  const d=new Display(),s=drive();
+  d.receive(s,30,1000);
+  const packet=(i,override=false)=>({protocol:s.protocol,boot:s.boot,state:'instruments',
+    vehicle:{...s.vehicle,stamp_ns:s.vehicle.stamp_ns+i*20e6,steering_deg:i,speed_kph:i+40,override}});
+  d.receive(packet(1),30,1020);
+  assert.equal(d.at(1020).sample.steering_deg,1);
+  assert.equal(wheelMode(d.at(1020)),'applied');
+  assert.equal(wheelMode(d.at(1030)),'native');
+  d.receive(packet(2),30,1040);
+  d.receive(packet(1),30,1041);
+  assert.equal(d.at(1041).sample.speed_kph,42);
+  assert.equal(wheelMode(d.at(1050)),'idle');
+  d.receive(packet(3),30,1060);
+  assert.equal(wheelMode(d.at(1060)),'idle');
+  assert.equal(d.at(1420).data,null);
+  d.receive(packet(3),0,1559);
+  assert.equal(d.at(1560).sample,null);
+  d.reset();d.receive(s,30,1000);
+  d.receive(packet(1,true),30,1020);
+  assert.equal(wheelMode(d.at(1020)),'idle');
+  d.receive({...packet(2),boot:'second'},30,1040);
+  assert.equal(d.at(1040).data,null);
+});
 test('dropped model, separate vehicle and frozen samples cannot renew old data',()=>{
   const d=new Display(),s=drive();
   d.receive(s,80,1000);

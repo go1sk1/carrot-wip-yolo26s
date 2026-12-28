@@ -80,10 +80,12 @@ class Feed:
         self.root,self.now,self.sm=Path(root),now,sm
         self.boot=boot or Path('/proc/sys/kernel/random/boot_id').read_text().strip()
         self.last_poll=-1
+        self.last_full=-1
+        self.full_key=None
         self.evidence=None
         self.evidence_attempted=False
 
-    def snapshot(self):
+    def snapshot(self,*,fast=False):
         now=self.now()
         out=dict(protocol=PROTOCOL,boot=self.boot,state='waiting',reason='model',valid_for_ms=0,
                  data=None,vehicle=None,enabled=False)
@@ -109,16 +111,11 @@ class Feed:
                     except Exception:
                         self.evidence=None
             # Aiohttp callers run serially on one event loop, sharing a nonblocking poll.
-            if now-self.last_poll>=45_000_000:
+            if now-self.last_poll>=(15_000_000 if fast else 45_000_000):
                 self.sm.update(0);self.last_poll=now
             # A message published during the poll is not a future sample.
             now=self.now()
             sm=self.sm
-            if self.evidence is not None:
-                try:
-                    out['events']=self.evidence.sample(self.now())
-                except Exception:
-                    out['events']=None
             if fresh(sm,'carState',now,100):
                 cs=sm['carState']
                 if np.isfinite((cs.vEgo,cs.steeringAngleDeg)).all():
@@ -128,6 +125,21 @@ class Feed:
                         lat_active=bool(fresh(sm,'carControl',now,100) and sm['carControl'].latActive and cs.latEnabled),
                         left=bool(cs.leftBlinker),right=bool(cs.rightBlinker),
                         override=bool(cs.steeringPressed or cs.gasPressed or cs.brakePressed))
+            # While the same model is on screen, only send the new instruments.
+            # Keep the independent event queues intact for the next full record.
+            # A stalled model still gets a full health/diagnostic read within 80 ms.
+            key=(sm.logMonoTime['modelV2'],cfg['sha256'],out['enabled'])
+            if fast and self.full_key==key and 0<=now-self.last_full<70_000_000:
+                out['state']='instruments'
+                out.pop('reason')
+                return out
+            self.last_full=now
+            self.full_key=key
+            if self.evidence is not None:
+                try:
+                    out['events']=self.evidence.sample(self.now())
+                except Exception:
+                    out['events']=None
             if not fresh(sm,'modelV2',now,200):
                 return out
             md=sm['modelV2'];owner=INTERNAL_BY_HASH.get(str(md.meta.cutinModelSha256))
@@ -181,10 +193,10 @@ def main():
             feed=Feed()
         while select.select([sys.stdin],[],[],5.)[0]:
             line=sys.stdin.readline(32)
-            if line!='snapshot\n':
+            if line not in ('snapshot\n','live\n'):
                 return
             with contextlib.redirect_stdout(sys.stderr):
-                value=feed.snapshot()
+                value=feed.snapshot(fast=True) if line=='live\n' else feed.snapshot()
             output.write(json.dumps(value,allow_nan=False,separators=(',',':'))+'\n');output.flush()
     except BrokenPipeError:
         try:

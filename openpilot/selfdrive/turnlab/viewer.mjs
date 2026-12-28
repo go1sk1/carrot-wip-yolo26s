@@ -52,14 +52,29 @@ export class Display {
     this.boot=boot;this.path=this.meter=this.control=null;
     this.pathStamp=this.meterStamp=0;
   }
+  updateMeter(m,start){
+    if(!m||m.stamp<=this.meterStamp)return;
+    this.meterStamp=m.stamp;
+    this.meter={speed_kph:m.v.speed_kph,steering_deg:m.v.steering_deg,
+                liveUntil:start+300-m.age,until:start+RECENT_MS-m.age};
+  }
   receive(s,elapsed,now){
     if(!s||s.protocol!==protocol||typeof s.boot!=='string'||!s.boot||
        !Number.isFinite(elapsed)||elapsed<0)return this.reset();
     if(s.boot!==this.boot)this.reset(s.boot);
+    const start=now-elapsed;
+    if(s.state==='instruments'){
+      // Intervening carState messages cannot add time to a model/control
+      // deadline. A newer disengagement or override can still end it early.
+      const m=s.vehicle&&!s.data?measurement(s):null;
+      if(m&&m.stamp<this.meterStamp)return;
+      if(!m||m.v.lat_active!==true||m.v.override!==false)this.control=null;
+      this.updateMeter(m,start);
+      return;
+    }
     const waiting=s.state==='waiting'&&!s.data&&['model','input_unavailable','expired'].includes(s.reason);
     const value=checked(s);
     if(!value&&!waiting)return this.reset(s.boot);
-    const start=now-elapsed;
     this.control=null;
     const newer=value&&s.data.model_ns>this.pathStamp;
     if(newer){
@@ -72,11 +87,7 @@ export class Display {
     }
     const m=measurement(s);
     if(!m||m.stamp<this.meterStamp)return;
-    if(m.stamp>this.meterStamp){
-      this.meterStamp=m.stamp;
-      this.meter={speed_kph:m.v.speed_kph,steering_deg:m.v.steering_deg,
-                  liveUntil:start+300-m.age,until:start+RECENT_MS-m.age};
-    }
+    this.updateMeter(m,start);
     // Never infer control from recorded signals, a different frame or held values.
     if(newer&&m.v===s.vehicle&&
        typeof m.v.lat_active==='boolean'&&typeof m.v.override==='boolean'){
@@ -131,6 +142,7 @@ if(typeof document!=='undefined'){
   const display=new Display();
   let timer=0,expireTimer=0,request=null,paused=false,autoRange=0;
   let pref={},failure='',generation=0,lastGeometry='';
+  let drawnNative,drawnProposal;
   function label(id,text){const node=$(id);if(node.textContent!==text)node.textContent=text;}
   function draw(){
     if($('dashboard').hidden)return;
@@ -139,6 +151,7 @@ if(typeof document!=='undefined'){
     const ratio=Math.min(window.devicePixelRatio||1,2,1600/rect.width);
     const width=Math.max(1,Math.round(rect.width*ratio)),height=Math.max(1,Math.round(rect.height*ratio));
     const {data:d}=display.at(performance.now());
+    drawnNative=d?.native;drawnProposal=d?.proposed;
     const geometry=JSON.stringify([width,height,$('range').value,d?.native,d?.proposed]);
     if(lastGeometry===geometry)return;
     lastGeometry=geometry;
@@ -187,7 +200,7 @@ if(typeof document!=='undefined'){
     label('frame',current.recent?'최근 콤마 경로 · 수신 지연':d?models[d.source]+' · 보조 v5  ｜  같은 시점 · 실제 비율':'같은 시점 · 실제 비율');
     label('direction',d?.direction_inferred?'방향지시등 없이 회전 판정':
         d?.indicator===1?'우측 방향지시등':d?.indicator===-1?'좌측 방향지시등':'회전 판정 대기');
-    draw();
+    if(drawnNative!==d?.native||drawnProposal!==d?.proposed)draw();
   }
   function settings(show){
     $('dashboard').hidden=show;$('settings').hidden=!show;$('back').hidden=!show;$('link').hidden=show;

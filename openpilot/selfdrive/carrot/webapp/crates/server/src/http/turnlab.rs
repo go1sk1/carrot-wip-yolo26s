@@ -29,6 +29,7 @@ struct Feed(Arc<Mutex<Session>>, bool);
 #[derive(Default)]
 struct Session {
     cached: Option<(Instant, Value)>,
+    instruments: Option<(Instant, Value)>,
     #[cfg(target_os = "linux")]
     worker: Option<Worker>,
     #[cfg(target_os = "linux")]
@@ -62,7 +63,11 @@ fn aged(mut value: Value, elapsed: Duration) -> Value {
     } else {
         value["vehicle"] = Value::Null;
     }
-    if remaining == 0 {
+    if value["state"] == "instruments" {
+        // An instrument update never confirms a control target or renews a path.
+        value["applied_for_ms"] = json!(0);
+        value["data"] = Value::Null;
+    } else if remaining == 0 {
         value["state"] = json!("waiting");
         if !value["data"].is_null() {
             value["reason"] = json!("expired");
@@ -87,25 +92,37 @@ fn aged(mut value: Value, elapsed: Duration) -> Value {
 }
 
 impl Session {
-    async fn snapshot(&mut self) -> Value {
+    async fn snapshot(&mut self, fast: bool) -> Value {
+        let reuse = Duration::from_millis(if fast { 15 } else { 45 });
+        if fast
+            && let Some((at, value)) = &self.instruments
+            && at.elapsed() < reuse
+        {
+            return aged(value.clone(), at.elapsed());
+        }
         if let Some((at, value)) = &self.cached
-            && at.elapsed() < Duration::from_millis(45)
+            && at.elapsed() < reuse
         {
             return aged(value.clone(), at.elapsed());
         }
         let started = Instant::now();
-        let value = self.read().await;
-        self.cached = Some((started, value.clone()));
+        let value = self.read(fast).await;
+        if fast && value["state"] == "instruments" {
+            self.instruments = Some((started, value.clone()));
+        } else {
+            self.instruments = None;
+            self.cached = Some((started, value.clone()));
+        }
         aged(value, started.elapsed())
     }
 
     #[cfg(not(target_os = "linux"))]
-    async fn read(&mut self) -> Value {
+    async fn read(&mut self, _fast: bool) -> Value {
         waiting()
     }
 
     #[cfg(target_os = "linux")]
-    async fn read(&mut self) -> Value {
+    async fn read(&mut self, fast: bool) -> Value {
         if !std::path::Path::new("/AGNOS").is_file() {
             return waiting();
         }
@@ -133,7 +150,7 @@ impl Session {
             return waiting();
         };
         let limit = Duration::from_millis(if first { 3000 } else { 750 });
-        match tokio::time::timeout(limit, worker.reply()).await {
+        match tokio::time::timeout(limit, worker.reply(fast)).await {
             Ok(Ok(value)) => {
                 self.worker = Some(worker);
                 value
@@ -177,9 +194,10 @@ impl Worker {
         })
     }
 
-    async fn reply(&mut self) -> std::io::Result<Value> {
+    async fn reply(&mut self, fast: bool) -> std::io::Result<Value> {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
-        self.input.write_all(b"snapshot\n").await?;
+        let command: &[u8] = if fast { b"live\n" } else { b"snapshot\n" };
+        self.input.write_all(command).await?;
         self.input.flush().await?;
         let mut line = String::new();
         let count = (&mut self.output).take(65537).read_line(&mut line).await?;
@@ -193,7 +211,7 @@ impl Worker {
 async fn info() -> Json<Value> {
     Json(json!({"protocol":PROTOCOL,"page":"/turnlab/","read_only":true}))
 }
-async fn sample(feed: Feed) -> Option<Value> {
+async fn sample(feed: Feed, fast: bool) -> Option<Value> {
     // Only one reader request can run. A disconnected HTTP client drops its
     // JoinHandle, letting this bounded task finish and return the worker to the
     // cache. Competing callers never create queued work or another subscriber.
@@ -202,7 +220,7 @@ async fn sample(feed: Feed) -> Option<Value> {
         value["reason"] = json!("live_disabled");
         value
     } else if let Ok(mut session) = feed.0.try_lock_owned() {
-        tokio::spawn(async move { session.snapshot().await })
+        tokio::spawn(async move { session.snapshot(fast).await })
             .await
             .unwrap_or_else(|_| waiting())
     } else {
@@ -211,7 +229,7 @@ async fn sample(feed: Feed) -> Option<Value> {
     Some(value)
 }
 async fn state(Extension(feed): Extension<Feed>) -> Response {
-    let value = sample(feed).await.unwrap_or_else(waiting);
+    let value = sample(feed, false).await.unwrap_or_else(waiting);
     ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
 }
 
@@ -246,8 +264,12 @@ async fn stream(Extension(feed): Extension<Feed>, headers: axum::http::HeaderMap
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let log = headers.get("x-turnlab-journal").is_some_and(|v| v == "1");
+    // Only clients that understand an unpaired instrument line opt into 50 Hz.
+    let fast = headers
+        .get("x-turnlab-instruments")
+        .is_some_and(|v| v == "1");
     let start = Instant::now();
-    let mut ticks = interval(Duration::from_millis(50));
+    let mut ticks = interval(Duration::from_millis(if fast { 20 } else { 50 }));
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     // Backpressure skips ticks. Never start another cereal subscription or
     // buffer a queue of frames. Renew the read policy and clock every 30 s.
@@ -262,13 +284,13 @@ async fn stream(Extension(feed): Extension<Feed>, headers: axum::http::HeaderMap
                 if start.elapsed() >= Duration::from_secs(30) {
                     return None;
                 }
-                let Some(value) = sample(feed.clone()).await else {
+                let Some(value) = sample(feed.clone(), fast).await else {
                     continue;
                 };
                 // Offset from request admission, before encoding. It allows
                 // the phone to charge queued bytes and transit against TTLs.
                 let offset = start.elapsed().as_millis();
-                let record = if log {
+                let record = if log && value["state"] != "instruments" {
                     let mut bytes = serde_json::to_vec(&value).ok()?;
                     bytes.push(b'\n');
                     Some(bytes)
@@ -376,6 +398,49 @@ mod tests {
             }
         }
     }
+    #[tokio::test]
+    async fn fast_instruments_never_replace_a_legacy_snapshot() {
+        let feed = Feed(Arc::default(), true);
+        let mut s = feed.0.lock().await;
+        s.cached = Some((
+            Instant::now(),
+            json!({"protocol":PROTOCOL,"state":"native","valid_for_ms":240}),
+        ));
+        s.instruments = Some((
+            Instant::now(),
+            json!({"protocol":PROTOCOL,"state":"instruments",
+            "vehicle":{"valid_for_ms":80,"steering_deg":21}}),
+        ));
+        let v = s.snapshot(true).await;
+        assert_eq!(v["state"], "instruments");
+        assert_eq!(v["vehicle"]["steering_deg"], 21);
+        assert_eq!(v["applied_for_ms"], 0);
+        assert!(aged(v, Duration::from_millis(81))["vehicle"].is_null());
+        assert_eq!(s.snapshot(false).await["state"], "native");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn fast_instrument_lines_do_not_consume_a_journal_line() {
+        use axum::http::HeaderMap;
+        use futures_util::StreamExt;
+        let feed = Feed(Arc::default(), true);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-turnlab-instruments", "1".parse().unwrap());
+        headers.insert("x-turnlab-journal", "1".parse().unwrap());
+        let response = stream(Extension(feed.clone()), headers).await;
+        let mut body = response.into_body().into_data_stream();
+        feed.0.lock().await.instruments = Some((
+            Instant::now(),
+            json!({"protocol":PROTOCOL,
+            "state":"instruments","vehicle":{"valid_for_ms":95,"speed_kph":24}}),
+        ));
+        let line: Value = serde_json::from_slice(&body.next().await.unwrap().unwrap()).unwrap();
+        assert_eq!(line[1]["state"], "instruments");
+        let next: Value = serde_json::from_slice(&body.next().await.unwrap().unwrap()).unwrap();
+        assert!(next.is_array());
+    }
+
     #[tokio::test]
     async fn competing_clients_do_not_queue_or_start_another_reader() {
         let feed = Feed(Arc::default(), true);

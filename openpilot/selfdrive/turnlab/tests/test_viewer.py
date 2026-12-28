@@ -24,11 +24,11 @@ class Viewer(unittest.TestCase):
         self.polls=[];self.sm.update=lambda timeout:self.polls.append(timeout)
         self.feed=viewer.Feed(now=lambda:self.fx.now,sm=self.sm,boot='boot')
 
-    def snapshot(self):
+    def snapshot(self,**kwargs):
         def read(path,*args):
             return self.value if path==c.VIEW else self.observer
         with patch.object(c,'read_private',side_effect=read),patch.object(c,'profile',return_value=self.cfg):
-            return self.feed.snapshot()
+            return self.feed.snapshot(**kwargs)
 
     def test_paired_paths_remain_numerically_unchanged_and_never_grant_control(self):
         before=deepcopy(self.value)
@@ -40,6 +40,30 @@ class Viewer(unittest.TestCase):
         self.assertEqual(self.value,before)
         self.assertEqual(self.polls,[0])
         self.snapshot();self.assertEqual(self.polls,[0],'multiple readers must share one poll')
+
+    def test_fast_reads_keep_new_measurements_and_batch_events_once_per_model(self):
+        calls=[]
+        self.feed.evidence=NS(sample=lambda now:calls.append(now) or {'schema':1})
+        self.assertIn('events',self.snapshot(fast=True))
+        for i in (1,2):
+            self.fx.now+=20_000_000
+            self.sm.logMonoTime['carState']=self.fx.now-1_000_000
+            self.sm['carState'].steeringAngleDeg=2.5*i
+            item=self.snapshot(fast=True)
+            self.assertEqual(item['vehicle']['steering_deg'],2.5*i)
+            self.assertEqual(item['state'],'instruments')
+            self.assertIsNone(item['data'])
+            self.assertNotIn('events',item)
+            self.assertNotIn('comparison',item)
+        self.assertEqual(self.polls,[0,0,0])
+        self.assertEqual(len(calls),1)
+        self.fx.now+=20_000_000
+        self.sm.logMonoTime['modelV2']=self.fx.now-2_000_000
+        self.assertIn('events',self.snapshot(fast=True))
+        self.assertIn('events',self.snapshot())
+        self.fx.now+=80_000_000
+        self.assertIn('events',self.snapshot(fast=True))
+        self.assertEqual(len(calls),4)
 
     def test_vehicle_published_during_poll_is_not_rejected_as_future(self):
         def arrive(_):
@@ -119,14 +143,15 @@ class Viewer(unittest.TestCase):
 
     def test_worker_eof_invalid_command_and_idle_release_the_subscriber(self):
         previous=signal.getsignal(signal.SIGTERM)
-        for command in ('','invalid\n','snapshot\n'):
-            feed=NS(sm=object(),snapshot=lambda:dict(protocol=viewer.PROTOCOL))
+        for command in ('','invalid\n','snapshot\n','live\n'):
+            feed=NS(sm=object(),snapshot=lambda fast=False:dict(protocol=viewer.PROTOCOL,fast=fast))
             source,output=io.StringIO(command),io.StringIO()
             with patch.object(viewer,'Feed',return_value=feed),patch.object(sys,'stdin',source),patch.object(sys,'stdout',output),patch.object(select,'select',side_effect=[([source],[],[]),([],[],[])]):
                 viewer.main()
             self.assertIsNone(feed.sm)
             self.assertEqual(signal.getsignal(signal.SIGTERM),previous)
-            if command=='snapshot\n':
+            if command in ('snapshot\n','live\n'):
+                self.assertEqual(json.loads(output.getvalue())['fast'],command=='live\n')
                 self.assertEqual(json.loads(output.getvalue())['protocol'],viewer.PROTOCOL)
             else:
                 self.assertEqual(output.getvalue(),'')
