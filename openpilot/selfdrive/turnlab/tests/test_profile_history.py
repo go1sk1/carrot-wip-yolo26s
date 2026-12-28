@@ -10,7 +10,7 @@ from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import patch
 
-from openpilot.selfdrive.turnlab import (assist_contract, configure, configure_assist, inference,
+from openpilot.selfdrive.turnlab import (assist_contract, configure, configure_assist, inference, profile_inbox as inbox,
                                          profile_api as api, profile_history as history, runtime)
 
 
@@ -53,6 +53,90 @@ class HistoryTest(unittest.TestCase):
     def confirm(self,req):
         code = json.loads((self.root/api.CHALLENGE).read_text())['code']
         return self.call('confirm',ticket=req['ticket'],code=code)
+
+    def packet(self,data=b'mock-new',ms=1798445593673):
+        info = dict(format=5,ms=ms,id=hashlib.sha256(data).hexdigest(),bytes=len(data),
+                    drives=3,turns=15,paired=546,courses=1200,
+                    comparison=dict(previous=self.a,before=1.53,after=1.48))
+        return runtime.encode(info)+data
+
+    def test_pc_offer_is_separate_until_owner_review_and_round_trip(self):
+        packet = self.packet()
+        old = self.call('list')
+        # Receiving a file cannot take the observer lock or change the live model.
+        with runtime.exclusive(self.root):
+            self.assertEqual(inbox.receive(self.root,packet),'ready')
+        self.assertEqual(inbox.receive(self.root,packet),'ready')
+        snapshot = self.call('list')
+        target = snapshot['pc']['id']
+        self.assertEqual(snapshot['models'],old['models'])
+        self.assertEqual(snapshot['latest'],self.a)
+        self.assertFalse((self.root/(target+'.npz')).exists())
+        self.assertEqual(assist_contract.profile(self.root)['sha256'],self.a)
+        req = self.prepare(target)
+        code = json.loads((self.root/api.CHALLENGE).read_text())['code']
+        self.assertEqual(self.call('confirm',ticket=req['ticket'],code=str((int(code)+1)%1000000).zfill(6))['error'],'wrong_code')
+        self.assertEqual(self.call('list'),snapshot)
+        updated = self.confirm(self.prepare(target))
+        self.assertIsNone(updated['pc'])
+        self.assertFalse((self.root/inbox.PENDING).exists())
+        self.assertEqual(updated['current'],target)
+        self.assertEqual(updated['latest'],target)
+        self.assertEqual(assist_contract.profile(self.root)['left_kph'],45)
+        self.assertEqual(inference.settings(self.root)['left_kph'],52)
+        self.assertEqual(inbox.receive(self.root,packet),'current')
+        self.assertEqual(self.confirm(self.prepare(self.a))['current'],self.a)
+        self.assertEqual(inbox.receive(self.root,packet),'registered')
+        self.assertIsNone(self.call('list')['pc'])
+        self.assertEqual(self.confirm(self.prepare(target))['current'],target)
+
+    def test_pc_verification_and_newer_result_expire_old_approval(self):
+        first = self.packet()
+        inbox.receive(self.root,first)
+        original = self.call('list')
+        req = self.prepare(original['pc']['id'])
+        for wrong in [first[:-1], self.packet(b'not-v5',1798445593674), b'{}\nraw', first.replace(b'"format":5',b'"format":4')]:
+            with self.assertRaises(ValueError):
+                inbox.receive(self.root,wrong)
+        self.assertEqual(self.call('list'),original)
+        self.assertEqual(inbox.receive(self.root,self.packet(b'mock-other',1798445593674)),'ready')
+        self.assertEqual(inbox.receive(self.root,first),'older')
+        self.assertEqual(self.confirm(req)['error'],'outdated')
+        self.assertEqual(self.call('list')['current'],self.a)
+        (self.root/inbox.PENDING).write_bytes(b'corrupt')
+        self.assertTrue(self.call('list')['pc_error'])
+        self.assertIsNone(self.call('list')['pc'])
+        self.assertEqual(inbox.receive(self.root,first),'ready')
+
+    def test_pc_preserves_observation_only_and_refuses_linked_or_busy_storage(self):
+        configure_assist.configure(self.root,enabled=False)
+        with inbox.exclusive(self.root):
+            with self.assertRaises(BlockingIOError):
+                inbox.receive(self.root,self.packet())
+            self.assertEqual(self.call('list')['error'],'busy')
+        link = self.root/inbox.PENDING
+        link.symlink_to(self.root/'observer.json')
+        with self.assertRaises(OSError):
+            inbox.receive(self.root,self.packet())
+        link.unlink()
+        inbox.receive(self.root,self.packet())
+        result = self.confirm(self.prepare(self.call('list')['pc']['id']))
+        self.assertFalse(result['assisted'])
+        self.assertFalse(result['models'][0]['approved'])
+        self.assertFalse((self.root/'assist.json').exists())
+
+    def test_pc_confirm_during_change_recovers_original_settings(self):
+        inbox.receive(self.root,self.packet())
+        snapshot = self.call('list')
+        req = self.prepare(snapshot['pc']['id'])
+        entry = json.loads((self.root/api.CHALLENGE).read_text())
+        def stopped():
+            raise api.Refused('offroad')
+        result = api.reply(dict(action='confirm',ticket=req['ticket'],code=entry['code']),self.root,lambda:stopped)
+        self.assertEqual(result['error'],'offroad')
+        self.assertEqual(self.call('list'),snapshot)
+        self.assertEqual(assist_contract.profile(self.root)['sha256'],self.a)
+        self.assertEqual(self.confirm(self.prepare(snapshot['pc']['id']))['current'],snapshot['pc']['id'])
 
     def test_migration_back_and_latest_preserve_limits_and_registration_order(self):
         legacy = self.call('list')

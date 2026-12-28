@@ -9,7 +9,7 @@ import re
 import stat
 import time
 
-from . import assist_contract, inference, runtime
+from . import assist_contract, inference, profile_inbox as inbox, runtime
 
 HISTORY = 'history.json'
 JOURNAL = 'profile-transaction.json'
@@ -157,10 +157,11 @@ def catalog(root):
             raise PendingApproval()
         assist = assist_contract.profile(root)
     models = [dict(row,available=readable(root/(row['id']+'.npz'))) for row in reversed(rows)]
-    state = [observer,assist,models]
+    pc, pc_error = inbox.preview(root, {row['id'] for row in rows})
+    state = [observer,assist,models,pc,pc_error]
     rev = hashlib.sha256(json.dumps(state,sort_keys=True).encode()).hexdigest()
     return dict(revision=rev,current=observer['sha256'],latest=rows[-1]['id'],
-                assisted=assist is not None,models=models)
+                assisted=assist is not None,models=models,pc=pc,pc_error=pc_error)
 
 
 class PendingApproval(ValueError):
@@ -171,10 +172,19 @@ class Outdated(ValueError):
     pass
 
 
-def validated(root,revision,target):
+def validated(root,revision,target,*,promote=False):
     data = catalog(root)
     if data['revision'] != revision or data['current'] == target:
         raise Outdated()
+    if data['pc'] and data['pc']['id'] == target:
+        # A confirmed PC choice is the owner's review of this exact digest.
+        # Never auto-approve an unregistered file or an ordinary history row.
+        info, payload = inbox.read(root)
+        if info != data['pc']:
+            raise Outdated()
+        inference.load_model(root, data['current'])
+        inbox.validate(root, info, payload, keep=promote)
+        return info
     chosen = next((row for row in data['models'] if row['id']==target),None)
     if not chosen or not chosen['available'] or (data['assisted'] and not chosen['approved']):
         raise ValueError('ineligible model')
@@ -183,11 +193,22 @@ def validated(root,revision,target):
 
 
 def activate(root,revision,target,check):
-    validated(root,revision,target)
+    chosen = validated(root,revision,target,promote=True)
     old = inference.settings(root)
     rows = entries_for(root,old)
+    incoming = 'format' in chosen
+    if incoming:
+        register(rows, target, approved=(root/'assist.json').exists())
     changes = {'observer.json':dict(old,sha256=target),HISTORY:history(rows)}
     if (root/'assist.json').exists():
         changes['assist.json'] = dict(assist_contract.profile(root),sha256=target)
     commit(root,changes,check)
+    if incoming:
+        # The new history is already durable. Even if interrupted, catalog()
+        # never offers a registered digest a second time.
+        try:
+            (root/inbox.PENDING).unlink(missing_ok=True)
+            _sync_dir(root)
+        except OSError:
+            pass
     return catalog(root)

@@ -8,7 +8,7 @@ import secrets
 import sys
 import time
 
-from . import inference, profile_history as history, runtime
+from . import inference, profile_history as history, profile_inbox as inbox, runtime
 
 PROTOCOL = 'carrot-turnlab-models-v1'
 CHALLENGE = 'confirm-model.json'
@@ -79,7 +79,7 @@ def process(root,request,boot,guard=Parked):
         raise Refused('invalid')
     # Subscribe and collect fresh ignition evidence *before* taking the reader lock.
     check = guard() if action in ('prepare','confirm') else None
-    with runtime.exclusive(root):
+    with runtime.exclusive(root), inbox.exclusive(root):
         if action == 'list':
             return history.catalog(root)
         entry = pending(root,boot)
@@ -132,12 +132,9 @@ def main():
     with contextlib.redirect_stdout(sys.stderr):
         raw = sys.stdin.buffer.read(4097)
         request = json.loads(raw) if len(raw) <= 4096 else {}
-        from openpilot.common.params import Params
-        params = Params()
-        if not params.get_bool('IsOffroad') or params.get_bool('IsOnroad'):
-            result = dict(protocol=PROTOCOL,error='offroad')
-        else:
-            result = reply(request)
+        # Listing and cancellation require no vehicle signals. Only changing
+        # the actual steering profile uses the existing parked guard above.
+        result = reply(request)
     sys.stdout.buffer.write(runtime.encode(result))
 
 

@@ -59,11 +59,11 @@ public final class V5Instrumentation extends Instrumentation {
         File apk=new File(ctx.getApplicationInfo().sourceDir);
         StringBuilder sha=new StringBuilder();
         for(byte b:java.security.MessageDigest.getInstance("SHA-256").digest(java.nio.file.Files.readAllBytes(apk.toPath())))sha.append(String.format("%02x",b&255));
-        JSONObject file=new JSONObject().put("url","https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.2.0/CarrotV5Viewer-0.2.0.apk")
+        JSONObject file=new JSONObject().put("url","https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.3.0/CarrotV5Viewer-0.3.0.apk")
             .put("bytes",apk.length()).put("sha256",sha.toString()).put("signer_sha256","c4d51c757562a088b90ae2626bf3d2cb62e2ffa92b92c84a6e55a973dad784dc");
-        JSONObject feed=new JSONObject().put("schema",1).put("package",ctx.getPackageName()).put("version","0.2.0").put("version_code",2).put("apk",file);
+        JSONObject feed=new JSONObject().put("schema",1).put("package",ctx.getPackageName()).put("version","0.3.0").put("version_code",3).put("apk",file);
         Method validate=update.getDeclaredMethod("validate",Context.class,release,File.class,long.class);validate.setAccessible(true);
-        validate.invoke(null,ctx,create.newInstance(feed),apk,1L);check(true,"signed package and matching hash accepted");
+        validate.invoke(null,ctx,create.newInstance(feed),apk,2L);check(true,"signed package and matching hash accepted");
         android.net.Uri uri=android.net.Uri.parse("content://kr.carrot.v5viewer.update/CarrotV5Viewer.apk");
         File copy=new File(ctx.getCacheDir(),"verified-v5.apk");
         java.nio.file.Files.copy(apk.toPath(),copy.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
@@ -72,10 +72,10 @@ public final class V5Instrumentation extends Instrumentation {
         }finally{copy.delete();}
         try{ctx.getContentResolver().openInputStream(android.net.Uri.withAppendedPath(uri,"other"));throw new AssertionError("URI validation");}
         catch(FileNotFoundException ok){check(true,"provider refuses arbitrary paths");}
-        try{validate.invoke(null,ctx,create.newInstance(feed),apk,2L);throw new AssertionError("same version");}
+        try{validate.invoke(null,ctx,create.newInstance(feed),apk,3L);throw new AssertionError("same version");}
         catch(InvocationTargetException e){check(e.getCause() instanceof SecurityException,"same version blocked");}
         file.put("sha256",new String(new char[64]).replace((char)0,'0'));
-        try{validate.invoke(null,ctx,create.newInstance(feed),apk,1L);throw new AssertionError("hash");}
+        try{validate.invoke(null,ctx,create.newInstance(feed),apk,2L);throw new AssertionError("hash");}
         catch(InvocationTargetException e){check(e.getCause() instanceof SecurityException,"incorrect hash blocked");}
         file.put("url","http://invalid.example/download.apk");
         try{create.newInstance(feed);throw new AssertionError("download site");}
@@ -121,7 +121,7 @@ public final class V5Instrumentation extends Instrumentation {
         try{
             java.nio.file.Files.write(file.toPath(),data);
             Method validate=update.getDeclaredMethod("validate",Context.class,release,File.class,long.class);validate.setAccessible(true);
-            validate.invoke(null,ctx,r,file,1L);
+            validate.invoke(null,ctx,r,file,2L);
             check(data.length==size.getInt(r),"GitHub manifest, APK and release signature verified by installed app");
         }finally{file.delete();}
     }
@@ -131,9 +131,9 @@ public final class V5Instrumentation extends Instrumentation {
             if(verifyRelease){
                 publishedRelease();result.putString("report",report.toString());finish(Activity.RESULT_OK,result);return;
             }
-            request("/__fixture/mode/proposal");
+            request("/__fixture/reset");request("/__fixture/mode/proposal");
             android.content.pm.PackageInfo pkg=getTargetContext().getPackageManager().getPackageInfo("kr.carrot.v5viewer",android.content.pm.PackageManager.GET_ACTIVITIES|android.content.pm.PackageManager.GET_PERMISSIONS);
-            check("0.2.0".equals(pkg.versionName),"dedicated APK version");
+            check("0.3.0".equals(pkg.versionName),"dedicated APK version");
             check(pkg.activities.length==1&&pkg.activities[0].name.equals("kr.carrot.v5viewer.MainActivity"),"only Comma Activity is packaged");
             check(pkg.requestedPermissions.length==3&&Arrays.asList(pkg.requestedPermissions).contains("android.permission.REQUEST_INSTALL_PACKAGES"),"network and explicit Android install permissions");
             Method normalize=Class.forName("kr.carrot.v5viewer.Address").getDeclaredMethod("origin",String.class);normalize.setAccessible(true);
@@ -166,10 +166,15 @@ public final class V5Instrumentation extends Instrumentation {
             press("preferences");waitJs("!document.getElementById('settings').hidden","settings opens");
             check(js("document.getElementById('ip').value").equals("10.0.2.2"),"resolved private IPv4 address");
             screenshot("settings");
-            check(js("document.getElementById('app-version').innerText").contains("0.2.0"),"update entry shows installed app");
+            check(js("document.getElementById('app-version').innerText").contains("0.3.0"),"update entry shows installed app");
             updateValidation();
             request("/__fixture/reset");
-            press("models");waitText("현재 선택");waitText("이 버전으로 롤백");screenshot("model-list");
+            check(js("document.querySelector('#models small').textContent").contains("PC 새 결과 확인"),"PC result entry");
+            press("models");waitText("새 PC 학습 결과");waitText("콤마에 적용");screenshot("pc-result");
+            click("콤마에 적용");waitText("변경 확인");screenshot("pc-confirm");enterCode("111111");
+            waitText("번호가 일치하지 않습니다. 새로고침하고 모델을 다시 선택하세요.");
+            click("새로고침");waitText("새 PC 학습 결과");click("콤마에 적용");enterCode("012345");
+            waitText("현재 선택");waitText("이 버전으로 롤백");screenshot("model-list");
             click("이 버전으로 롤백");waitText("변경 확인");screenshot("confirm");enterCode("111111");
             waitText("번호가 일치하지 않습니다. 새로고침하고 모델을 다시 선택하세요.");
             click("새로고침");click("이 버전으로 롤백");enterCode("012345");

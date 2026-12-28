@@ -1,0 +1,152 @@
+"""Synthetic training folders and mock transports. No vehicle or credentials needed."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import patch
+
+import sync
+
+
+class PCTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.store = self.home/'자동수집'
+        self.state = self.home/'status.json'
+        self.session = '20261227-213251-955148'
+        self.data = b'private weights'
+        self.parent = sync.sha(b'base')
+        self.model = sync.sha(self.data)
+        self.folder = self.store/'경로재학습'/self.session/self.parent
+        self.folder.mkdir(parents=True)
+        self.pointer = self.folder/'current-v5.json'
+        self.file = self.folder/f'fusion_path_{self.model}.npz'
+        self.file.write_bytes(self.data)
+        self.rec = dict(format=5, result=self.session, parent_sha256=self.parent, sha256=self.model,
+                        created='2026-12-28T17:13:13.673210', bytes=len(self.data), drives=3,
+                        turns=15, manual=70, paired=65)
+        self.pointer.write_bytes(sync.encode(self.rec))
+        self.source = self.store/'학습결과'/self.session
+        self.source.mkdir(parents=True)
+        (self.source/'fusion.npz').write_bytes(b'base')
+        summary = dict(manual=True, automatic=True, assist=0, records=[], folds=3, routes=3, samples=70, turns=15,
+                       models={'결합':dict(file='fusion.npz', sha256=self.parent)})
+        (self.source/'summary.json').write_bytes(sync.encode(summary))
+        self.cfg = dict(store=str(self.store), pin_alias='192.168.1.2', ssh_host='paired',
+                        ssh_config=str(self.home/'자동수집.json'), direct=['unit.local'], relay='192.168.1.7')
+        (self.home/'자동수집.json').write_bytes(sync.encode(self.cfg))
+        self.sent = []
+
+    def deliver(self, cfg, data):
+        self.sent.append(data)
+        return 'ready'
+
+    def run_job(self, **kwargs):
+        return sync.run(self.home, self.state, deliver=self.deliver, **kwargs)
+
+    def test_new_v5_minimal_private_packet_and_duplicate_suppression(self):
+        result = self.run_job()
+        self.assertEqual(result['status'], 'ready')
+        header, data = self.sent[0].split(b'\n', 1)
+        self.assertEqual(data, self.data)
+        self.assertNotIn(self.session.encode(), header)
+        self.assertNotIn(b'ssh', header)
+        self.assertEqual(json.loads(header)['ms'], 1798445593673)
+        sync.write_status(self.state, result)
+        self.assertEqual(self.run_job(), result)
+        self.assertEqual(len(self.sent), 1)
+        self.run_job(force=True)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_waits_for_final_job_and_ignores_unselected_output(self):
+        job = self.home/'가상비교상태.json'
+        info = dict(result=self.session, action='run', state='running', motion=self.model, parent=self.parent)
+        for phase in ('running', 'cancelled', 'error'):
+            job.write_bytes(sync.encode(dict(info, state=phase)))
+            self.assertEqual(self.run_job()['status'], 'waiting')
+        job.write_bytes(sync.encode(dict(info, state='done', motion='a'*64)))
+        self.assertEqual(self.run_job()['status'], 'waiting')
+        job.write_bytes(sync.encode(dict(info, state='done')))
+        self.assertEqual(self.run_job(inspect=True)['id'], self.model)
+        self.pointer.rename(self.folder/'current.json')
+        self.assertEqual(self.run_job()['status'], 'waiting')
+        self.assertEqual(self.sent, [])
+
+    def test_no_partial_damaged_wrong_version_or_path_input(self):
+        for change in (dict(format=4), dict(sha256='../oops'), dict(result='other'), dict(paired=0),
+                       dict(bytes=100), dict(balance={'format':'bad'})):
+            self.pointer.write_bytes(sync.encode(dict(self.rec, **change)))
+            with self.assertRaises(ValueError):
+                self.run_job()
+        self.pointer.write_bytes(sync.encode(self.rec))
+        self.file.write_bytes(b'wrong')
+        with self.assertRaises(ValueError):
+            self.run_job()
+        self.assertEqual(self.sent, [])
+
+    def test_no_source_changes_while_packaging(self):
+        offer = next(sync.offers(self.store))
+        self.pointer.write_bytes(sync.encode(dict(self.rec, drives=8)))
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            sync.packet(self.store, offer)
+
+    def test_balanced_model_requires_intact_cross_validation_reports(self):
+        tag = dict(format='v5-balance-1', courses=1200, previous='d'*64)
+        source = sync.sha((self.source/'summary.json').read_bytes())
+        meta = dict(source=source, session=self.session)
+        out = self.store/'실측가상비교'/self.session/self.model
+        out.mkdir(parents=True)
+        score = {'previous': {'position3': 1.5}, 'merged': {'position3': 1.4}}
+        report = dict(meta, previous=tag['previous'], merged=self.model, bytes=len(self.data), parent=self.parent,
+                      recorded={'scores': {'joint': {'all': {'values': score}}}})
+        tag['files'] = {}
+        for name in ['평가.json', '회전별비교.csv', 'v5균형학습.html']:
+            body = sync.encode(report) if name == '평가.json' else b'record'
+            (out/name).write_bytes(body)
+            tag['files'][name] = sync.sha(body)
+        splits = self.folder/'분리검증'/self.model
+        splits.mkdir(parents=True)
+        folds = {}
+        for i in range(1,4):
+            (splits/f'group-{i}.npz').write_bytes(b'fold')
+            folds[str(i)] = dict(train=[f'other-{i}'], excluded=[str(i)], sha256=sync.sha(b'fold'))
+        manifest = sync.encode(dict(meta, model=self.model, base=self.parent, folds=folds))
+        (splits/'목록.json').write_bytes(manifest)
+        tag['validation'] = sync.sha(manifest)
+        self.pointer.write_bytes(sync.encode(dict(self.rec, balance=tag)))
+        self.assertEqual(self.run_job(inspect=True)['comparison']['after'], 1.4)
+        (splits/'group-2.npz').write_bytes(b'damaged')
+        with self.assertRaises(ValueError):
+            self.run_job()
+        self.assertFalse(self.sent)
+
+    def test_pinned_transport_fallback_receipt_and_offline_retry(self):
+        packet = sync.packet(self.store, next(sync.offers(self.store)))
+        accepted = NS(returncode=0, stdout=sync.encode(dict(protocol=sync.PROTOCOL, result='ready', packet=sync.sha(packet))))
+        offline = NS(returncode=255, stdout=b'')
+        with patch.dict(os.environ, SystemRoot=str(self.home)), patch.object(subprocess, 'run') as run:
+            run.side_effect = [offline, accepted]
+            self.assertEqual(sync.send(self.cfg,packet), 'ready')
+            direct, relay = [call.args[0] for call in run.call_args_list]
+            self.assertIn('ProxyJump=none',direct)
+            self.assertNotIn('ProxyJump=none',relay)
+            self.assertIn('StrictHostKeyChecking=yes',relay)
+            self.assertEqual(direct[-1],sync.REMOTE)
+            run.side_effect = [offline, offline]
+            with self.assertRaises(ConnectionError):
+                sync.send(self.cfg, packet)
+            run.side_effect = [accepted]
+            with self.assertRaisesRegex(ValueError, 'receipt'):
+                sync.send(self.cfg, packet+b'changed')
+            for addr in ['8.8.8.8', '127.0.0.1', '-F', 'example.org']:
+                with self.assertRaises(ValueError):
+                    sync.command(self.cfg, addr, False)
+
+
+if __name__ == '__main__':
+    unittest.main()

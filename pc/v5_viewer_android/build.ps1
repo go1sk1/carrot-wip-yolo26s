@@ -23,6 +23,6 @@ try{
 Native "$bt\zipalign.exe" @('-f','4',"$Out\unsigned.apk","$Out\aligned.apk")
 if($SigningKeystore){
  if(!$KeyAlias -or !$env:V5_STORE_PASSWORD){throw 'Signing requires KeyAlias and V5_STORE_PASSWORD.'}
- Native "$jdk\bin\java.exe" @('-jar',"$bt\lib\apksigner.jar",'sign','--ks',$SigningKeystore,'--ks-key-alias',$KeyAlias,'--ks-pass','env:V5_STORE_PASSWORD','--out',"$Out\CarrotV5Viewer-0.2.0.apk","$Out\aligned.apk")
- Native "$jdk\bin\java.exe" @('-jar',"$bt\lib\apksigner.jar",'verify','--verbose','--print-certs',"$Out\CarrotV5Viewer-0.2.0.apk")
+ Native "$jdk\bin\java.exe" @('-jar',"$bt\lib\apksigner.jar",'sign','--ks',$SigningKeystore,'--ks-key-alias',$KeyAlias,'--ks-pass','env:V5_STORE_PASSWORD','--out',"$Out\CarrotV5Viewer-0.3.0.apk","$Out\aligned.apk")
+ Native "$jdk\bin\java.exe" @('-jar',"$bt\lib\apksigner.jar",'verify','--verbose','--print-certs',"$Out\CarrotV5Viewer-0.3.0.apk")
 }

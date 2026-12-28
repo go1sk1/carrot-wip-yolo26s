@@ -12,10 +12,11 @@ def app():
     result = viewer_fixture.app()
     older,latest = 'a'*64,'b'*64
     pending = None
-    current = latest
+    current = older
+    ready = True
 
     async def models(request):
-        nonlocal pending,current
+        nonlocal pending,current,ready
         if request.headers.get('Origin') != 'http://'+request.host:
             raise web.HTTPForbidden()
         data = await request.json()
@@ -35,13 +36,17 @@ def app():
             if data['code']!='012345':
                 return web.json_response(dict(base,error='wrong_code'))
             current = target
+            ready = False
         rows = [dict(id=latest,ms=1798427700000,approved=True,available=True,legacy=False),
                 dict(id=older,ms=1798415160000,approved=True,available=True,legacy=True)]
-        return web.json_response(dict(base,current=current,latest=latest,assisted=True,models=rows,revision=current))
+        pc = dict(id=latest,format=5,ms=1798427700000,drives=3,turns=15,courses=1200,paired=546,
+                  comparison=dict(previous=older,before=1.53,after=1.48))
+        return web.json_response(dict(base,current=current,latest=older if ready else latest,assisted=True,
+                                      pc=pc if ready else None,models=rows[1:] if ready else rows,revision=current))
 
     async def reset(_request):
-        nonlocal current,pending
-        current,pending=latest,None
+        nonlocal current,pending,ready
+        current,pending,ready=older,None,True
         return web.json_response({'fixture':True})
     result.router.add_post('/api/turnlab/models',models)
     result.router.add_get('/__fixture/reset',reset)

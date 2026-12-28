@@ -155,7 +155,8 @@ final class ModelDialog extends Dialog {
     private String error(String type){
         switch(type){
             case "upgrade":return "콤마의 carrot-wip-hybrid를 학습 결과 관리 지원 버전으로 업데이트하세요.";
-            case "offroad":case "busy":return "시동과 주행보조를 끈 뒤 잠시 기다렸다가 새로고침하세요.";
+            case "offroad":return "시동과 주행보조를 끈 뒤 잠시 기다렸다가 새로고침하세요.";
+            case "busy":return "콤마에서 모델을 사용하거나 저장 중입니다. 잠시 뒤 새로고침하세요.";
             case "signals":return "콤마가 시동 상태를 확인하지 못했습니다. 연결 상태를 확인하고 다시 시도하세요.";
             case "approval":return "새 모델의 조향용 등록이 끝나지 않았습니다. 콤마에서 등록을 완료하세요.";
             case "forbidden":return "같은 사설망에서 일반 모드로 실행 중인 콤마에 연결하세요.";
@@ -172,6 +173,31 @@ final class ModelDialog extends Dialog {
         if(!value.matches("[a-f0-9]{64}"))throw new JSONException("id");return value;
     }
     private String date(JSONObject data)throws JSONException{return kst.format(new Date(data.getLong("ms")));}
+    private void pcResult(JSONObject pc,String rev,Set<String> registered)throws JSONException{
+        String sha=digest(pc,"id");
+        if(registered.contains(sha)||pc.getInt("format")!=5)throw new JSONException("pc model");
+        int courses=pc.getInt("courses"),turns=pc.getInt("turns"),drives=pc.getInt("drives");
+        if(courses<0||turns<1||drives<2||pc.getLong("ms")<=0)throw new JSONException("pc data");
+        LinearLayout card=box(LinearLayout.HORIZONTAL);card.setBackground(bg(0xff102c43,0xff3484b7));
+        card.setPadding(dp(16),dp(12),dp(13),dp(12));
+        LinearLayout left=box(LinearLayout.VERTICAL);
+        left.addView(label("새 PC 학습 결과",16,BLUE,true));
+        left.addView(label(date(pc)+"  ·  "+sha.substring(0,8),18,WHITE,true));
+        String detail="주행 "+drives+"회  ·  회전 "+turns+"건";
+        if(courses>0)detail+=String.format(Locale.KOREA,"  ·  %,d코스",courses);
+        left.addView(label(detail,14,MUTED,false));
+        JSONObject comparison=pc.optJSONObject("comparison");
+        if(comparison!=null){
+            double before=comparison.getDouble("before"),after=comparison.getDouble("after");
+            if(!Double.isFinite(before)||!Double.isFinite(after)||before<0||after<0)throw new JSONException("comparison");
+            String prev=digest(comparison,"previous").substring(0,8);
+            left.addView(label(String.format(Locale.KOREA,"PC 기록 비교  ·  3초 뒤 위치 오차  %.2f → %.2f m  (%s 대비)",before,after,prev),
+                13,after>before?AMBER:MUTED,false));
+        }
+        card.addView(left,new LinearLayout.LayoutParams(0,-2,1));
+        card.addView(button("콤마에 적용",true,v->{expected=sha;start("prepare",rev,pc,null);}));
+        add(card);
+    }
     private void list(JSONObject data,boolean applied)throws JSONException{
         String rev=digest(data,"revision"),current=digest(data,"current"),latest=digest(data,"latest");
         if(applied&&!current.equals(expected))throw new JSONException("mismatch");
@@ -188,7 +214,11 @@ final class ModelDialog extends Dialog {
         if(active==null)throw new JSONException("selection");
         showMessage((applied?"변경 완료 · 다음 시작부터 적용  |  ":"현재  ")+date(active)+"  ·  "+
             current.substring(0,8)+"  |  "+(assisted?"조향보조":"관찰 전용"),applied?GREEN:BLUE);
-        if(records.length()==1)add(label("첫 모델입니다. 새 학습 결과를 등록하면 이 버전이 자동으로 보관됩니다.",15,MUTED,false));
+        if(!data.has("pc"))add(label("PC 결과를 받으려면 콤마의 carrot-wip-hybrid를 업데이트하세요.",14,AMBER,false));
+        else if(data.optBoolean("pc_error"))add(label("PC 결과의 파일을 확인할 수 없습니다. PC에서 다시 전송해 주세요.",14,AMBER,false));
+        else if(data.isNull("pc"))add(label("콤마에 도착한 새 PC 결과가 없습니다. 전송이 끝나면 새로고침하세요.",14,MUTED,false));
+        else pcResult(data.getJSONObject("pc"),rev,ids);
+        add(label("콤마에 보관된 버전  ·  "+records.length()+"개",14,MUTED,true));
         for(int i=0;i<records.length();i++){
             JSONObject row=records.getJSONObject(i);String sha=digest(row,"id");
             boolean selected=current.equals(sha),newest=latest.equals(sha);
@@ -207,12 +237,16 @@ final class ModelDialog extends Dialog {
             }));
             add(card);
         }
-        add(label("한국 시각 기준입니다. 시동과 주행보조가 꺼져 있을 때만 변경할 수 있습니다. 속도 설정은 그대로 유지됩니다.",13,MUTED,false));
+        add(label("한국 시각 기준입니다. 변경하면 기존 모델이 자동 보관되고 속도 설정은 유지됩니다.",13,MUTED,false));
     }
     private void confirm(JSONObject reply,JSONObject choice)throws JSONException{
         ticket=reply.getString("ticket");
         if(!ticket.matches("[0-9a-f]{32}"))throw new JSONException("ticket");
         showMessage("선택한 모델   "+date(choice)+"   ·   "+expected.substring(0,8),BLUE);
+        if(choice.has("format")){
+            add(label("새 PC 결과를 검토한 뒤 승인하세요. PC 비교는 실차 검증을 대신하지 않습니다.",15,AMBER,true));
+            add(label("기존 모델은 자동 보관됩니다. 현재 조향보조 설정을 유지하며 폐쇄코스용으로 사용합니다.",14,MUTED,false));
+        }
         add(label("콤마 화면에서 날짜와 번호를 확인하세요",19,WHITE,true));
         add(label("대상이 일치하면 60초 안에 확인 번호 6자리를 입력하세요. 다음 시작부터 적용됩니다.",14,MUTED,false));
         LinearLayout line=box(LinearLayout.HORIZONTAL);

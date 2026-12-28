@@ -68,7 +68,10 @@ public final class MainActivity extends Activity {
                 return true;
             }
             @Override public void onPageFinished(WebView v,String url){
-                if(url.equals(LOCAL+"/turnlab/"))update(false,false);
+                if(url.equals(LOCAL+"/turnlab/")){
+                    v.evaluateJavascript("document.querySelector('#models small').textContent='PC 새 결과 확인 · 적용 · 날짜별 롤백'",null);
+                    update(false,false);
+                }
             }
         });
         root.addView(page,new FrameLayout.LayoutParams(-1,-1));
