@@ -11,7 +11,7 @@ import org.json.*;
 /** One foreground connection. There is never a backlog of requests or UI frames. */
 final class LiveFeed implements AutoCloseable {
     interface Sink {
-        void frame(String json,long started);
+        void frame(String json,long started,boolean instruments);
         void unavailable();
         void recordingError();
     }
@@ -101,6 +101,7 @@ final class LiveFeed implements AutoCloseable {
         HttpURLConnection c=connect("/api/turnlab/stream");
         try{
             c.setRequestProperty("X-Turnlab-Journal",collect?"1":"0");
+            c.setRequestProperty("X-Turnlab-Instruments","1");
             c.setRequestProperty("Accept","application/x-ndjson");
             c.setRequestProperty("Accept-Encoding","identity");
             long began=SystemClock.elapsedRealtime(),previous=-1;
@@ -118,9 +119,11 @@ final class LiveFeed implements AutoCloseable {
                     // in-flight and buffered time plus a margin for clock drift.
                     long started=began+offset-5;
                     // Drain startup bursts without redisplaying a late sample.
-                    if(now-started<=550)publish(++nextId,pair.getJSONObject(1),started);
+                    JSONObject value=pair.getJSONObject(1);
+                    if(now-started<=550)publish(++nextId,value,started);
                     else if(offset>1000)throw new SocketTimeoutException("delayed stream");
-                    if(collect){
+                    // Only complete model frames are paired with a diagnostic line.
+                    if(collect&&!"instruments".equals(value.optString("state"))){
                         byte[] raw=lines.read(in);
                         if(raw==null)throw new EOFException();
                         record(raw,started,"stream");
@@ -163,7 +166,7 @@ final class LiveFeed implements AutoCloseable {
         if(!PROTOCOL.equals(value.optString("protocol")))throw new IOException();
         if(stopped||id<=accepted)return;
         failures=0;accepted=id;
-        sink.frame(value.toString(),started);
+        sink.frame(value.toString(),started,"instruments".equals(value.optString("state")));
     }
     private void record(byte[] raw,long started,String transport){
         if(stopped)return;

@@ -61,11 +61,11 @@ public final class V5Instrumentation extends Instrumentation {
         File apk=new File(ctx.getApplicationInfo().sourceDir);
         StringBuilder sha=new StringBuilder();
         for(byte b:java.security.MessageDigest.getInstance("SHA-256").digest(java.nio.file.Files.readAllBytes(apk.toPath())))sha.append(String.format("%02x",b&255));
-        JSONObject file=new JSONObject().put("url","https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.1/CarrotV5Viewer-0.5.1.apk")
+        JSONObject file=new JSONObject().put("url","https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.2/CarrotV5Viewer-0.5.2.apk")
             .put("bytes",apk.length()).put("sha256",sha.toString()).put("signer_sha256","c4d51c757562a088b90ae2626bf3d2cb62e2ffa92b92c84a6e55a973dad784dc");
-        JSONObject feed=new JSONObject().put("schema",1).put("package",ctx.getPackageName()).put("version","0.5.1").put("version_code",6).put("apk",file);
+        JSONObject feed=new JSONObject().put("schema",1).put("package",ctx.getPackageName()).put("version","0.5.2").put("version_code",7).put("apk",file);
         Method validate=update.getDeclaredMethod("validate",Context.class,release,File.class,long.class);validate.setAccessible(true);
-        validate.invoke(null,ctx,create.newInstance(feed),apk,5L);check(true,"signed package and matching hash accepted");
+        validate.invoke(null,ctx,create.newInstance(feed),apk,6L);check(true,"signed package and matching hash accepted");
         android.net.Uri uri=android.net.Uri.parse("content://kr.carrot.v5viewer.update/CarrotV5Viewer.apk");
         File copy=new File(ctx.getCacheDir(),"verified-v5.apk");
         java.nio.file.Files.copy(apk.toPath(),copy.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
@@ -74,10 +74,10 @@ public final class V5Instrumentation extends Instrumentation {
         }finally{copy.delete();}
         try{ctx.getContentResolver().openInputStream(android.net.Uri.withAppendedPath(uri,"other"));throw new AssertionError("URI validation");}
         catch(FileNotFoundException ok){check(true,"provider refuses arbitrary paths");}
-        try{validate.invoke(null,ctx,create.newInstance(feed),apk,6L);throw new AssertionError("same version");}
+        try{validate.invoke(null,ctx,create.newInstance(feed),apk,7L);throw new AssertionError("same version");}
         catch(InvocationTargetException e){check(e.getCause() instanceof SecurityException,"same version blocked");}
         file.put("sha256",new String(new char[64]).replace((char)0,'0'));
-        try{validate.invoke(null,ctx,create.newInstance(feed),apk,5L);throw new AssertionError("hash");}
+        try{validate.invoke(null,ctx,create.newInstance(feed),apk,6L);throw new AssertionError("hash");}
         catch(InvocationTargetException e){check(e.getCause() instanceof SecurityException,"incorrect hash blocked");}
         file.put("url","http://invalid.example/download.apk");
         try{create.newInstance(feed);throw new AssertionError("download site");}
@@ -123,7 +123,7 @@ public final class V5Instrumentation extends Instrumentation {
         try{
             java.nio.file.Files.write(file.toPath(),data);
             Method validate=update.getDeclaredMethod("validate",Context.class,release,File.class,long.class);validate.setAccessible(true);
-            validate.invoke(null,ctx,r,file,5L);
+            validate.invoke(null,ctx,r,file,6L);
             check(data.length==size.getInt(r),"GitHub manifest, APK and release signature verified by installed app");
         }finally{file.delete();}
     }
@@ -166,20 +166,36 @@ public final class V5Instrumentation extends Instrumentation {
     }
     // Run on a dedicated emulator against latency_fixture.py. Watch actual DOM
     // changes, including a low-rate visible-to-empty transition between responses.
+    long accepted()throws Exception{
+        Object feed=field("feed");
+        Field count=feed.getClass().getDeclaredField("accepted");count.setAccessible(true);
+        synchronized(feed){return count.getLong(feed);}
+    }
     void latencyTrial()throws Exception{
-        check("snapshot".equals(latency)||"stream".equals(latency),"fixture mode");
-        request("/__fixture/latency/"+latency);
+        boolean renew="renew".equals(latency),plain="plain".equals(latency),classic="classic".equals(latency);
+        boolean stream=!"snapshot".equals(latency);
+        check(!stream||"stream".equals(latency)||classic||renew||plain,"fixture mode");
+        request("/__fixture/latency/"+(renew||plain?"stream":latency));
         getTargetContext().getSharedPreferences("comma-v5",0).edit()
-            .putString("origin","http://10.0.2.2:7000").putBoolean("collect",true).apply();
+            .putString("origin","http://10.0.2.2:7000").putBoolean("collect",!plain).apply();
         Intent start=new Intent(Intent.ACTION_MAIN).setClassName("kr.carrot.v5viewer","kr.carrot.v5viewer.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         activity=startActivitySync(start);web=(WebView)field("page");
         waitJs("!!document.getElementById('connection') && document.getElementById('connection').innerText.includes('모의 입력')","synthetic source");
         SystemClock.sleep(700);
         js("(()=>{const el=id=>document.getElementById(id);window.trace=[];"+
+            "window.arrivals=[];const api=window.CarrotTurnLab,orig=api.push;api.push=(s,n,t)=>{"+
+            "arrivals.push([Math.round(performance.now()),s.state,Math.round(t),s.vehicle?.stamp_ns,s.data?.frame]);orig(s,n,t);};"+
             "function log(){trace.push([Math.round(performance.now()),el('empty').hidden,el('speed').textContent,el('steering').textContent,el('vehicle').dataset.mode]);}"+
             "window.monitor=new MutationObserver(log);monitor.observe(el('empty'),{attributes:true,attributeFilter:['hidden']});"+
             "for(const id of ['speed','steering'])monitor.observe(el(id),{childList:true});log();return true;})()");
-        SystemClock.sleep(8000);
+        long startId=accepted(),startAt=SystemClock.elapsedRealtime();
+        SystemClock.sleep(renew?34500:8000);
+        long samples=accepted()-startId,duration=SystemClock.elapsedRealtime()-startAt;
+        report.append("native_samples=").append(samples).append(" duration_ms=").append(duration).append('\n');
+        String arrivals=js("JSON.stringify(arrivals)");
+        try(FileOutputStream out=new FileOutputStream(new File(getTargetContext().getExternalFilesDir(null),"arrivals.json"))){
+            out.write(arrivals.getBytes("UTF-8"));
+        }
         String raw=js("(()=>{monitor.disconnect();return JSON.stringify(trace)})()");
         JSONArray trace=new JSONArray(raw);
         try(FileOutputStream out=new FileOutputStream(new File(getTargetContext().getExternalFilesDir(null),"latency.json"))){
@@ -194,18 +210,24 @@ public final class V5Instrumentation extends Instrumentation {
         }
         report.append("transport=").append(latency).append(" changes=").append(changes).append(" blank=").append(blank).append('\n');
         screenshot("latency-"+latency);
-        if(getTargetContext().getPackageManager().getPackageInfo("kr.carrot.v5viewer",0).versionCode>=6){
+        int code=getTargetContext().getPackageManager().getPackageInfo("kr.carrot.v5viewer",0).versionCode;
+        boolean fast=code>=7&&stream&&!classic;
+        check(fast==arrivals.contains("\"instruments\""),"negotiated instrument rate");
+        if(fast)check(samples*28>=duration,"average native interval below 28 ms");
+        if(fast)check(changes>=(renew?800:200),"measured instruments update faster than model frames");
+        if(code>=6){
+            check(blank==0,"no blank DOM state during steady delayed delivery");
             File[] blocks=new File(getTargetContext().getFilesDir(),"drives").listFiles();
+            if(plain){check(blocks==null||blocks.length==0,"no journal without opt in");return;}
             Arrays.sort(blocks);
             String last="";
             try(BufferedReader reader=new BufferedReader(new InputStreamReader(new FileInputStream(blocks[blocks.length-1]),"UTF-8"))){
                 for(String line;(line=reader.readLine())!=null;)last=line;
             }
             JSONObject row=new JSONObject(last);
-            check(latency.equals(row.getString("transport")),"expected transport stayed active");
+            check((stream?"stream":"snapshot").equals(row.getString("transport")),"expected transport stayed active");
             check(row.getJSONObject("snapshot").getJSONObject("comparison").getString("padding").length()==4800,"full journal preserved");
-            check(changes>=70,"at least 70 measured updates in eight seconds");
-            check(blank==0,"no blank DOM state during steady delayed delivery");
+            check(changes>=70,"at least 70 measured updates");
         }
     }
     @Override public void onStart(){
@@ -218,7 +240,7 @@ public final class V5Instrumentation extends Instrumentation {
             }
             request("/__fixture/reset");request("/__fixture/mode/proposal");
             android.content.pm.PackageInfo pkg=getTargetContext().getPackageManager().getPackageInfo("kr.carrot.v5viewer",android.content.pm.PackageManager.GET_ACTIVITIES|android.content.pm.PackageManager.GET_PERMISSIONS);
-            check("0.5.1".equals(pkg.versionName),"dedicated APK version");
+            check("0.5.2".equals(pkg.versionName),"dedicated APK version");
             check(pkg.activities.length==1&&pkg.activities[0].name.equals("kr.carrot.v5viewer.MainActivity"),"only Comma Activity is packaged");
             check(pkg.requestedPermissions.length==3&&Arrays.asList(pkg.requestedPermissions).contains("android.permission.REQUEST_INSTALL_PACKAGES"),"network and explicit Android install permissions");
             Method normalize=Class.forName("kr.carrot.v5viewer.Address").getDeclaredMethod("origin",String.class);normalize.setAccessible(true);
@@ -251,7 +273,7 @@ public final class V5Instrumentation extends Instrumentation {
             press("preferences");waitJs("!document.getElementById('settings').hidden","settings opens");
             check(js("document.getElementById('ip').value").equals("10.0.2.2"),"resolved private IPv4 address");
             screenshot("settings");
-            check(js("document.getElementById('app-version').innerText").contains("0.5.1"),"update entry shows installed app");
+            check(js("document.getElementById('app-version').innerText").contains("0.5.2"),"update entry shows installed app");
             updateValidation();
             request("/__fixture/reset");
             check(js("document.querySelector('#models small').textContent").contains("PC 새 결과 확인"),"PC result entry");

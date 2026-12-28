@@ -68,7 +68,10 @@ public final class MainActivity extends Activity {
             }
             @Override public void onPageFinished(WebView v,String url){
                 if(url.equals(LOCAL+"/turnlab/")){
-                    v.evaluateJavascript("document.querySelector('#models small').textContent='PC 새 결과 확인 · GitHub · 날짜별 롤백'",null);
+                    // Native instruments can arrive every 20 ms. Rotate directly
+                    // to the measured angle without restarting a 65 ms tween.
+                    v.evaluateJavascript("document.querySelector('#models small').textContent='PC 새 결과 확인 · GitHub · 날짜별 롤백';"+
+                        "Object.assign(document.querySelector('.wheel').style,{transition:'none',filter:'none'})",null);
                     update(false,false);
                 }
             }
@@ -103,26 +106,44 @@ public final class MainActivity extends Activity {
         feed=new LiveFeed(origin,prefs.getBoolean("collect",true),journal,presenter);
         feed.start();
     }
-    // At most one callback in WebView. Replace any waiting frame with the newest.
+    // WebView acknowledgements can take several display intervals. Bound the
+    // number already submitted and coalesce pending work into one slot.
     private final class Presenter implements LiveFeed.Sink {
+        private static final int MAX_SUBMITTED=4;
         private String pending;
         private long started;
-        private boolean busy;
-        @Override public synchronized void frame(String json,long t){
-            pending=json;started=t;
-            if(!busy){busy=true;ui.post(this::deliver);}
+        private boolean posted,pendingInstruments;
+        private int submitted;
+        @Override public synchronized void frame(String json,long t,boolean instruments){
+            // Keep a waiting path ahead of an instrument-only update. Full frames
+            // contain both instruments and path, so a newer full one always wins.
+            if(instruments&&pending!=null&&!pendingInstruments)return;
+            pending=json;started=t;pendingInstruments=instruments;
+            schedule();
+        }
+        private void schedule(){
+            if(pending!=null&&!posted&&submitted<MAX_SUBMITTED){
+                posted=true;
+                ui.post(this::deliver);
+            }
+        }
+        private synchronized void acknowledged(){
+            submitted--;
+            schedule();
         }
         private void deliver(){
             if(presenter!=this||paused||isDestroyed()||isFinishing())return;
             String json;long t;
             synchronized(this){
-                if(pending==null){busy=false;return;}
+                posted=false;
+                if(pending==null)return;
+                submitted++;
                 json=pending;t=started;pending=null;
             }
             lastSnapshot=SystemClock.elapsedRealtime();
             String quoted=JSONObject.quote(json).replace("\u2028","\\u2028").replace("\u2029","\\u2029");
             page.evaluateJavascript("window.CarrotTurnLab&&window.CarrotTurnLab.push(JSON.parse("+quoted+"),"+
-                (SystemClock.elapsedRealtime()-t)+","+System.currentTimeMillis()+")",ignored->deliver());
+                (SystemClock.elapsedRealtime()-t)+","+System.currentTimeMillis()+")",ignored->acknowledged());
         }
         @Override public void unavailable(){
             ui.post(()->{
