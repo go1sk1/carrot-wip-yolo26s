@@ -90,7 +90,7 @@ python -m openpilot.selfdrive.turnlab.configure_assist --disable
 
 네이티브 웹 소유자가 실시간 읽기를 허용한 일반 설치에서만 작업자를 실행한다. 기존 `live-queue` 중지와 복구·격리 모드에서는 경로 대기 화면만 제공하며 새 구독을 열지 않는다. 이 정책이나 차량의 설정값을 뷰어가 변경하지 않는다.
 
-촬영 후 300 ms를 넘은 비교와 다른 부팅·가중치·기본 모델의 비교는 버린다. 실제 목표 반영 표시는 발행된 `controlsState.turnlabAssist`와 현재 차량·횡제어 상태가 같은 프레임에 일치할 때만 허용한다. 이 확인은 100 ms 이내에서 따로 만료한다. 서버 캐시와 화면은 통신 시간만큼 남은 수명을 줄이며 연결·백그라운드·만료 때 과거 경로를 지운다. 화면 숫자는 원래 보정량이며 실측 궤적이나 추가 제어 권한이 아니다.
+촬영 후 300 ms를 넘은 비교와 다른 부팅·가중치·기본 모델의 비교는 버린다. 실제 목표 반영 표시는 발행된 `controlsState.turnlabAssist`와 현재 차량·횡제어 상태가 같은 프레임에 일치할 때만 허용한다. 이 확인은 100 ms 이내에서 따로 만료한다. 기본 경로와 실측 속도·핸들각은 각각 수신 간격을 고려해 300 ms부터 최근 값으로 구분하고 550 ms가 되면 지운다. 서버 캐시 시간과 통신 시간도 포함한다. 차량 요약이 빠지면 같은 응답의 최신 유효 carState에서 실측값만 읽는다. 연결 해제와 백그라운드 전환 시 화면을 비운다.
 
 - 같은 폴더의 status.json에 현재 모델, 사용 중인 가중치 해시, 속도 상한, 최근 상태가 남는다. comparisons.jsonl과 comparisons.previous.jsonl은 각 4 MiB로 제한한다. 영상은 쓰지 않는다.
 - native는 주행 모델, independent는 학습 단독, paired는 결합 예측, shadow는 비교용 경로다. peak_m은 복사본에 사용한 부호 있는 최대 이동 계수다. 측정 핸들각은 measured_deg에 따로 둔다. 비교 자체의 sent_to_planner와 steering_request는 항상 false다. candidate_queued는 별도 보조 후보 전달만 뜻한다.

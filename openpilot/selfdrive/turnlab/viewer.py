@@ -111,6 +111,8 @@ class Feed:
             # Aiohttp callers run serially on one event loop, sharing a nonblocking poll.
             if now-self.last_poll>=45_000_000:
                 self.sm.update(0);self.last_poll=now
+            # A message published during the poll is not a future sample.
+            now=self.now()
             sm=self.sm
             if self.evidence is not None:
                 try:

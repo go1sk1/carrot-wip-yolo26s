@@ -52,22 +52,32 @@ fn aged(mut value: Value, elapsed: Duration) -> Value {
         .min(300)
         .saturating_sub(ms);
     value["valid_for_ms"] = json!(remaining);
+    let vehicle = value["vehicle"]["valid_for_ms"]
+        .as_u64()
+        .unwrap_or(0)
+        .min(100)
+        .saturating_sub(ms);
+    if vehicle > 0 {
+        value["vehicle"]["valid_for_ms"] = json!(vehicle);
+    } else {
+        value["vehicle"] = Value::Null;
+    }
     if remaining == 0 {
         value["state"] = json!("waiting");
-        value["reason"] = json!("expired");
+        if !value["data"].is_null() {
+            value["reason"] = json!("expired");
+        }
         value["data"] = Value::Null;
-        value["vehicle"] = Value::Null;
+        value["applied_for_ms"] = json!(0);
     } else {
         let age = value.get("age_ms").and_then(Value::as_u64).unwrap_or(0);
         value["age_ms"] = json!(age.saturating_add(ms));
-        if let Some(ttl) = value["vehicle"]["valid_for_ms"].as_u64() {
-            value["vehicle"]["valid_for_ms"] = json!(ttl.min(100).saturating_sub(ms));
-        }
         let applied = value
             .get("applied_for_ms")
             .and_then(Value::as_u64)
             .unwrap_or(0)
-            .saturating_sub(ms);
+            .saturating_sub(ms)
+            .min(vehicle);
         value["applied_for_ms"] = json!(applied);
         if value.get("state").and_then(Value::as_str) == Some("applied") && applied == 0 {
             value["state"] = json!("proposal");
@@ -183,7 +193,7 @@ impl Worker {
 async fn info() -> Json<Value> {
     Json(json!({"protocol":PROTOCOL,"page":"/turnlab/","read_only":true}))
 }
-async fn state(Extension(feed): Extension<Feed>) -> Response {
+async fn sample(feed: Feed) -> Option<Value> {
     // Only one reader request can run. A disconnected HTTP client drops its
     // JoinHandle, letting this bounded task finish and return the worker to the
     // cache. Competing callers never create queued work or another subscriber.
@@ -196,9 +206,90 @@ async fn state(Extension(feed): Extension<Feed>) -> Response {
             .await
             .unwrap_or_else(|_| waiting())
     } else {
-        waiting()
+        return None;
     };
+    Some(value)
+}
+async fn state(Extension(feed): Extension<Feed>) -> Response {
+    let value = sample(feed).await.unwrap_or_else(waiting);
     ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
+}
+
+// Send the plot before the optional, much larger diagnostic record. When the
+// conflated vehicle summary is absent, retain just the last raw measurement.
+#[cfg(target_os = "linux")]
+fn dashboard(mut value: Value) -> Value {
+    let missing = value["vehicle"].is_null();
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("comparison");
+        if let Some(events) = fields.remove("events")
+            && missing
+            && events["schema"] == 1
+            && let Some(row) = events["carState"].as_array().and_then(|rows| rows.last())
+        {
+            fields.insert(
+                "events".into(),
+                json!({"schema":1,"at_ns":events["at_ns"],"carState":[row]}),
+            );
+        }
+    }
+    value
+}
+
+#[cfg(target_os = "linux")]
+async fn stream(Extension(feed): Extension<Feed>, headers: axum::http::HeaderMap) -> Response {
+    use axum::body::Body;
+    use futures_util::stream::unfold;
+    use tokio::time::{MissedTickBehavior, interval};
+
+    if !feed.1 {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let log = headers.get("x-turnlab-journal").is_some_and(|v| v == "1");
+    let start = Instant::now();
+    let mut ticks = interval(Duration::from_millis(50));
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // Backpressure skips ticks. Never start another cereal subscription or
+    // buffer a queue of frames. Renew the read policy and clock every 30 s.
+    let body = unfold((ticks, None::<Vec<u8>>), move |(mut ticks, pending)| {
+        let feed = feed.clone();
+        async move {
+            if let Some(bytes) = pending {
+                return Some((Ok::<_, std::io::Error>(bytes), (ticks, None)));
+            }
+            loop {
+                ticks.tick().await;
+                if start.elapsed() >= Duration::from_secs(30) {
+                    return None;
+                }
+                let Some(value) = sample(feed.clone()).await else {
+                    continue;
+                };
+                // Offset from request admission, before encoding. It allows
+                // the phone to charge queued bytes and transit against TTLs.
+                let offset = start.elapsed().as_millis();
+                let record = if log {
+                    let mut bytes = serde_json::to_vec(&value).ok()?;
+                    bytes.push(b'\n');
+                    Some(bytes)
+                } else {
+                    None
+                };
+                let mut bytes = serde_json::to_vec(&(offset, dashboard(value))).ok()?;
+                bytes.push(b'\n');
+                return Some((Ok(bytes), (ticks, record)));
+            }
+        }
+    });
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_TYPE, "application/x-ndjson"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        Body::from_stream(body),
+    )
+        .into_response()
 }
 fn text(body: &'static str, mime: &'static str) -> Response {
     (
@@ -224,7 +315,10 @@ async fn style() -> Response {
 pub(super) fn routes(access: &Access, live: bool) -> Router {
     let router = Router::new();
     #[cfg(target_os = "linux")]
-    let router = router.merge(profiles::routes(access, live));
+    let router = router.merge(profiles::routes(access, live)).route(
+        "/api/turnlab/stream",
+        access.guard(Policy::Read, get(stream)),
+    );
     router
         .route("/api/turnlab/info", access.guard(Policy::Read, get(info)))
         .route("/api/turnlab/state", access.guard(Policy::Read, get(state)))
@@ -243,6 +337,45 @@ pub(super) fn routes(access: &Access, live: bool) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn stream_sends_plot_first_and_only_logs_on_request() {
+        use axum::http::HeaderMap;
+        use futures_util::StreamExt;
+        let disabled = stream(Extension(Feed::default()), HeaderMap::new()).await;
+        assert_eq!(
+            disabled.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        for log in [true, false] {
+            let feed = Feed(Arc::default(), true);
+            let record = json!({"protocol":PROTOCOL,"state":"native","valid_for_ms":240,
+                "vehicle":null,"events":{"schema":1,"at_ns":100,"carState":[[1],[2]],"carControl":[[3]]},
+                "comparison":{"inputs":42}});
+            feed.0.lock().await.cached = Some((Instant::now(), record));
+            let mut headers = HeaderMap::new();
+            if log {
+                headers.insert("x-turnlab-journal", "1".parse().unwrap());
+            }
+            let response = stream(Extension(feed), headers).await;
+            let mut body = response.into_body().into_data_stream();
+            let first = body.next().await.unwrap().unwrap();
+            assert_eq!(first.last(), Some(&b'\n'));
+            let frame: Value = serde_json::from_slice(&first).unwrap();
+            assert!(frame[0].is_u64());
+            assert_eq!(frame[1]["events"]["carState"], json!([[2]]));
+            assert!(frame[1]["events"]["carControl"].is_null());
+            assert!(frame[1]["comparison"].is_null());
+            let second: Value =
+                serde_json::from_slice(&body.next().await.unwrap().unwrap()).unwrap();
+            if log {
+                assert_eq!(second["comparison"]["inputs"], 42);
+                assert_eq!(second["events"]["carState"], json!([[1], [2]]));
+            } else {
+                assert!(second.is_array());
+            }
+        }
+    }
     #[tokio::test]
     async fn competing_clients_do_not_queue_or_start_another_reader() {
         let feed = Feed(Arc::default(), true);
@@ -279,6 +412,17 @@ mod tests {
         drop(owner);
     }
 
+    #[test]
+    fn vehicle_expires_independently_of_the_model() {
+        let input = json!({"protocol":PROTOCOL,"state":"native","valid_for_ms":10,
+            "data":{"frame":2},"vehicle":{"speed_kph":0,"valid_for_ms":80}});
+        let waiting = aged(input, Duration::from_millis(20));
+        assert_eq!(waiting["reason"], "expired");
+        assert!(waiting["data"].is_null());
+        assert_eq!(waiting["vehicle"]["valid_for_ms"], 60);
+        let next = aged(waiting, Duration::from_millis(60));
+        assert!(next["vehicle"].is_null());
+    }
     #[test]
     fn cached_input_cannot_extend_geometry_or_control_confirmation() {
         let original = json!({"protocol":PROTOCOL,"state":"applied","valid_for_ms":200,"age_ms":60,

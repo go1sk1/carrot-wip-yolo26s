@@ -41,6 +41,15 @@ class Viewer(unittest.TestCase):
         self.assertEqual(self.polls,[0])
         self.snapshot();self.assertEqual(self.polls,[0],'multiple readers must share one poll')
 
+    def test_vehicle_published_during_poll_is_not_rejected_as_future(self):
+        def arrive(_):
+            self.fx.now+=2_000_000
+            self.sm.logMonoTime['carState']=self.fx.now-1_000_000
+        self.sm.update=arrive
+        v=self.snapshot()['vehicle']
+        self.assertEqual(v['valid_for_ms'],99)
+        self.assertAlmostEqual(v['steering_deg'],self.sm['carState'].steeringAngleDeg)
+
     def test_only_published_matching_control_metadata_confirms_the_target(self):
         rec=self.value['record']
         trace=NS(active=True,status='control_target',frame=rec['frame'],modelMonoTime=rec['published_ns'],
