@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 import numpy as np
 
+from .learned import trajectory
+
 LEFT_KPH = 60
 RIGHT_KPH = 40
 MIN_KPH = 7.2
@@ -119,6 +121,95 @@ def offset(comma,path,distance,side):
     return float(side*((p-c)@normal))
 
 
+def _body_gap(reference, distance, path, side):
+    """Measure a body-centre arc along the native path's normal."""
+    p = point(path,distance)
+    if p is None:
+        return None
+    center,normal = reference
+    return side*float((p-center)@normal)
+
+
+def _end_change(previous, recent):
+    # End slope of the quadratic through three equally spaced readings,
+    # expressed as a change per quarter-second window.
+    return recent+.5*(recent-previous)
+
+
+def _opposes(gaps, raw):
+    # Use all three observations and the latest quarter-second trend.
+    first, earlier, now = gaps
+    return max(raw*g for g in (first, earlier, now, now+now-earlier))<0.
+
+
+def _motion_hold(reference, distance, comma, x, context, side, raw, support):
+    """Veto conflicting motion only. Never negate, rescale or accumulate a vote."""
+    history = np.asarray(x[:12],float).reshape(3,4)
+    speed,yaw = history[-1,:2]
+    previous,change = side*np.diff(history[:,2])
+    limit = WHEEL_WINDOW_S*RAPID_WINDING_DEG_S
+    entering = context[1]<ENTRY_S
+    weak = support<LARGE_GAP_M
+    # Preserve the original CAN arithmetic at the 10 degree boundary. A
+    # float32 difference can round up to the limit before promotion. A
+    # wider calculation may veto a vote too, but cannot undo a prior veto.
+    can_change = side*(float(x[10])-x[6])
+    can_previous = side*(x[6]-x[2])
+    winding = change>=limit
+    if raw==OVER and (can_change>=limit or (can_previous<0.<can_change and can_change-can_previous>=limit)
+                      or winding or (previous<0.<change and change-previous>=limit)):
+        return 'winding'
+    outside = (raw==UNDER and (winding or entering or (weak and can_change>=limit))
+               and measured_offset(reference,distance,speed,yaw,side)<-LARGE_GAP_M)
+    if outside and weak:
+        return 'weak_motion'
+    if not (outside or weak):
+        return None
+
+    # Two models can share a misplaced native reference. Compare the same
+    # body-centre arc used by training, at exactly the same station and normal.
+    current = trajectory.baseline(history)
+    now = _body_gap(reference,distance,current,side)
+    if now is None or (outside and now<=-support):
+        return 'weak_motion'
+    if not weak:
+        return None
+
+    # A small outward vote during turn-in can oppose increasing steering.
+    growing = (raw==OVER and entering and change>0. and side*(yaw-history[1,1])>0.)
+    if growing and _end_change(previous,change)>=limit:
+        return 'winding'
+    sustained = growing and previous+change>=2.*limit and change>=.5*limit
+    if not sustained and raw*now>=0.:
+        return None
+    past = trajectory.baseline(history[:2])
+    earlier = _body_gap(reference,distance,past,side)
+    if earlier is None:
+        return 'weak_motion'
+    trend = now-earlier
+    if sustained and trend>0. and now+2.*trend>=0.:
+        return 'winding'
+
+    # Away from rapid wind-in, only use a steady, strictly opposing sign
+    # at both half and full distance. A small or uncertain gap alone is
+    # insufficient to discard a useful correction.
+    if raw*now>=0. or abs(trend)>.5*MAX_SHIFT_M:
+        return None
+    start = trajectory.baseline(history[:1])
+    first = _body_gap(reference,distance,start,side)
+    if first is None:
+        return 'weak_motion'
+    if abs(earlier-first)>.5*MAX_SHIFT_M or not _opposes((first,earlier,now),raw):
+        return None
+    near = geometry(comma,.5*distance)
+    if near is None:
+        return 'weak_motion'
+    gaps = [_body_gap(near,.5*distance,p,side) for p in (start,past,current)]
+    if None in gaps or _opposes(gaps,raw):
+        return 'weak_motion'
+    return None
+
+
 def shadow_path(comma, vote, side):
     """Return a detached six-point comparison path and signed peak shift.
 
@@ -207,27 +298,16 @@ class Observer:
                       sustained_m=min(self.support) if stable else 0.)
         # Near release, an intersection followed by another bend can look like
         # excess steering. Suppress this phase without reading the future angle.
-        # During entry or a rapid change of lock the measured turn is still
-        # developing. A steady, established bend does not need this extra veto.
-        change = side*(hand-x[6])
-        previous = side*(x[6]-x[2])
-        threshold = WHEEL_WINDOW_S*RAPID_WINDING_DEG_S
-        winding = change>=threshold
-        # Catch a return to increasing lock before the mean rate crosses
-        # the limit. Compare equal CAN windows, independent of camera cadence.
-        reapplying = previous<0.<change and change-previous>=threshold
+        # Use the fixed CAN history windows regardless of camera cadence.
         if not stable:
             reason = 'waiting'
         elif -side*context[0]>=1.1 or -side*context[2]-side*hand>=30.:
             reason = 'release'
         elif side*(hand-x[2])<0. or side*(hand-x[6])<0.:
             reason = 'unwinding'
-        elif raw==OVER and (winding or reapplying):
-            reason = 'winding'
-        elif (raw==UNDER and (winding or context[1]<ENTRY_S) and min(abs(a),abs(b))<LARGE_GAP_M
-                and measured_offset(check,station,v,yaw,side)<-LARGE_GAP_M):
-            reason = 'weak_motion'
         else:
-            reason = 'shadow'
-            result['proposal'] = raw
+            reason = _motion_hold(check,station,comma,x,context,side,raw,min(abs(a),abs(b)))
+            if reason is None:
+                reason = 'shadow'
+                result['proposal'] = raw
         return dict(result,reason=reason)
