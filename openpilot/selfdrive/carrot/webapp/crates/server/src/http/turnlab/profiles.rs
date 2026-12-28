@@ -26,12 +26,16 @@ enum Request {
     Prepare {
         revision: String,
         target: String,
+        on_reboot: bool,
     },
     Confirm {
         ticket: String,
         code: String,
     },
     Cancel {
+        ticket: String,
+    },
+    Reboot {
         ticket: String,
     },
     Bind {
@@ -45,6 +49,7 @@ enum Request {
         key: String,
         revision: String,
         target: String,
+        on_reboot: bool,
     },
     Signed {
         ticket: String,
@@ -62,17 +67,22 @@ impl Request {
         };
         match self {
             Self::List {} => true,
-            Self::Prepare { revision, target } => hex(revision, 64) && hex(target, 64),
+            Self::Prepare {
+                revision,
+                target,
+                on_reboot,
+            } => *on_reboot && hex(revision, 64) && hex(target, 64),
             Self::Confirm { ticket, code } | Self::Bindconfirm { ticket, code } => {
                 hex(ticket, 32) && code.len() == 6 && code.bytes().all(|x| x.is_ascii_digit())
             }
-            Self::Cancel { ticket } => hex(ticket, 32),
+            Self::Cancel { ticket } | Self::Reboot { ticket } => hex(ticket, 32),
             Self::Bind { key } => key.len() == 392 && b64(key),
             Self::Authorize {
                 key,
                 revision,
                 target,
-            } => hex(key, 64) && hex(revision, 64) && hex(target, 64),
+                on_reboot,
+            } => *on_reboot && hex(key, 64) && hex(revision, 64) && hex(target, 64),
             Self::Signed {
                 ticket,
                 signature,
@@ -174,13 +184,24 @@ mod tests {
         for bad in [
             json!({"action":"list","path":"/tmp/x"}),
             json!({"action":"enable"}),
+            json!({"action":"reboot","ticket":"abc"}),
+            json!({"action":"reboot","ticket":"a".repeat(32),"force":true}),
+            json!({"action":"prepare","revision":"a".repeat(64),"target":"b".repeat(64)}),
+            json!({"action":"authorize","key":"a".repeat(64),"revision":"b".repeat(64),"target":"c".repeat(64),"on_reboot":false}),
             json!({"action":"confirm","ticket":"0".repeat(32),"code":"12345x"}),
-            json!({"action":"prepare","revision":"a".repeat(64),"target":"../x"}),
+            json!({"action":"prepare","revision":"a".repeat(64),"target":"../x","on_reboot":true}),
             json!({"action":"bind","key":"short"}),
             json!({"action":"signed","ticket":"a".repeat(32),"signature":"b".repeat(344),"packet":"!"}),
-            json!({"action":"authorize","key":"c".repeat(64),"revision":"d".repeat(64),"target":"x"}),
+            json!({"action":"authorize","key":"c".repeat(64),"revision":"d".repeat(64),"target":"x","on_reboot":true}),
         ] {
             assert!(!serde_json::from_value::<Request>(bad).is_ok_and(|r| r.valid()));
+        }
+        for good in [
+            json!({"action":"reboot","ticket":"a".repeat(32)}),
+            json!({"action":"prepare","revision":"a".repeat(64),"target":"b".repeat(64),"on_reboot":true}),
+            json!({"action":"authorize","key":"a".repeat(64),"revision":"b".repeat(64),"target":"c".repeat(64),"on_reboot":true}),
+        ] {
+            assert!(serde_json::from_value::<Request>(good).is_ok_and(|r| r.valid()));
         }
         assert!(
             serde_json::from_value::<Request>(json!({"action":"list"}))
