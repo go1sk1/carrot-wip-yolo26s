@@ -25,12 +25,15 @@ public final class MainActivity extends Activity {
     private SharedPreferences prefs;
     private FrameLayout root;
     private WebView page,carrot;
+    private ModelDialog models;
+    private AppUpdate updater;
     private LinearLayout panel;
     private Journal journal;
     private volatile String origin;
     private volatile boolean paused=true;
     private volatile int epoch;
     private int misses;
+    private long lastSnapshot;
     private boolean choosing;
     private String message="";
     private LanScanner.Cancellation scan;
@@ -101,7 +104,7 @@ public final class MainActivity extends Activity {
             if(attempt!=epoch||paused||!host.equals(origin))return noContent(503);
             try{journal.record(value,raw,(int)(SystemClock.elapsedRealtime()-t));}
             catch(Exception error){journal.close();ui.post(()->{progress="저장 공간을 확인하세요. 기록을 저장할 수 없습니다.";update(false,false);});}
-            ui.post(()->{if(epoch==attempt)misses=0;});
+            ui.post(()->{if(epoch==attempt){misses=0;lastSnapshot=SystemClock.elapsedRealtime();}});
             // Keep the complete time series in the journal, away from the chart's rendering budget.
             value.remove("comparison");value.remove("events");
             return new WebResourceResponse("application/json","UTF-8",200,"OK",Collections.singletonMap("Cache-Control","no-store"),new ByteArrayInputStream(Report.bytes(value.toString())));
@@ -119,7 +122,7 @@ public final class MainActivity extends Activity {
         if(isDestroyed()||isFinishing()||page==null)return;
         try{
             String host=origin==null?saved():origin;
-            JSONObject p=new JSONObject().put("ip",host==null?"":Uri.parse(host).getHost()).put("connected",origin!=null)
+            JSONObject p=new JSONObject().put("version",AppUpdate.installed(this)).put("ip",host==null?"":Uri.parse(host).getHost()).put("connected",origin!=null)
                 .put("connection",message).put("searching",scan!=null).put("openSettings",settings).put("home",home)
                 .put("progress",progress).put("busy",sending.get()).put("receipt",prefs.getString("receipt",""))
                 .put("received",prefs.getString("received","")).put("history",new JSONArray(prefs.getString("history","[]")));
@@ -150,6 +153,18 @@ public final class MainActivity extends Activity {
                 }
                 if(name.equals("collect")&&!on)journal.close();
                 update(false,false);break;
+            case "models":
+                if(models!=null&&models.isShowing())return;
+                if(origin==null||scan!=null){
+                    Toast.makeText(this,"먼저 콤마에 연결하세요.",Toast.LENGTH_LONG).show();break;
+                }
+                final int session=epoch;
+                final String host=origin;
+                models=new ModelDialog(this,host,()->!paused&&session==epoch&&host.equals(origin));
+                models.show();break;
+            case "appupdate":
+                if(updater==null)updater=new AppUpdate(this);
+                updater.check();break;
             case "send":sendLogs();break;
             case "export":
                 if(!journal.available()){progress="저장된 주행 기록이 없습니다.";update(false,false);break;}
@@ -194,6 +209,10 @@ public final class MainActivity extends Activity {
                 if(request!=epoch||paused||isFinishing())return;
                 scan=null;
                 if(choices.isEmpty()){
+                    if(explicit&&origin!=null&&misses==0&&SystemClock.elapsedRealtime()-lastSnapshot<2000){
+                        message="기존 콤마 연결됨 · "+Uri.parse(origin).getHost()+" · 추가 기기 없음";
+                        update(false,false);return;
+                    }
                     message="콤마를 찾지 못했습니다. 같은 Wi-Fi·핫스팟 또는 IP 주소를 확인하세요.";
                     update(web,false);if(origin==null&&prefs.getBoolean("auto",true))ui.postDelayed(retry,12000);return;
                 }
@@ -207,7 +226,7 @@ public final class MainActivity extends Activity {
     }
     private void connect(String host,boolean web,boolean home){
         if(paused||Address.origin(host)==null)return;
-        stopScan();misses=0;AndroidLanRoutes.route(this,host);origin=host;
+        stopScan();misses=0;lastSnapshot=0;AndroidLanRoutes.route(this,host);origin=host;
         if(prefs.getBoolean("remember",true))prefs.edit().putString("origin",host).apply();
         message="연결됨 · "+Uri.parse(host).getHost()+" · 포트 7000";update(false,home);
         if(web)openCarrot(host);
@@ -267,6 +286,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();paused=false;
+        if(updater!=null)updater.resume();
         if(!sending.get()&&new File(getFilesDir(),"pending.zip").isFile())progress="미완료된 접수가 있습니다. 전송을 누르면 이어서 보냅니다.";
         if(origin!=null)AndroidLanRoutes.route(this,origin);
         else if(prefs.getBoolean("auto",true))discover(false,null);
@@ -276,12 +296,14 @@ public final class MainActivity extends Activity {
         update(false,false);
     }
     @Override protected void onPause(){
+        if(models!=null&&models.isShowing())models.dismiss();
         paused=true;stopScan();journal.close();
         if(carrot!=null)carrot.onPause();
         page.evaluateJavascript("window.CarrotTurnLab&&window.CarrotTurnLab.pause()",null);page.onPause();super.onPause();
     }
     @Override protected void onStop(){AndroidLanRoutes.clearBinding(this);super.onStop();}
     @Override protected void onDestroy(){
+        if(updater!=null)updater.close();
         stopScan();closeCarrot();root.removeView(page);page.destroy();page=null;
         AndroidLanRoutes.clearBinding(this);super.onDestroy();
     }

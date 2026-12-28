@@ -16,7 +16,8 @@ import org.json.*;
 /** Test emulator only. Every displayed road sample is explicitly synthetic. */
 public final class V5Instrumentation extends Instrumentation {
     int checks;Activity activity;WebView web;StringBuilder report=new StringBuilder();
-    @Override public void onCreate(Bundle args){super.onCreate(args);start();}
+    private boolean verifyRelease;
+    @Override public void onCreate(Bundle args){super.onCreate(args);verifyRelease="yes".equals(args.getString("verifyRelease"));start();}
     void check(boolean value,String label){if(!value)throw new AssertionError(label);checks++;report.append("PASS ").append(label).append('\n');}
     AccessibilityNodeInfo find(String text,boolean edit){
         AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();if(root==null)return null;
@@ -31,6 +32,54 @@ public final class V5Instrumentation extends Instrumentation {
         long deadline=SystemClock.uptimeMillis()+12000;
         while(SystemClock.uptimeMillis()<deadline){AccessibilityNodeInfo n=find(text,false);if(n!=null&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK)){SystemClock.sleep(250);return;}SystemClock.sleep(100);}
         throw new AssertionError("button "+text);
+    }
+    void enterCode(String digits)throws Exception{
+        long until=SystemClock.uptimeMillis()+7500;
+        while(SystemClock.uptimeMillis()<until){
+            AccessibilityNodeInfo input=find("",true);
+            if(input!=null){
+                Bundle b=new Bundle();b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,digits);
+                if(input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b)){click("변경 확인");return;}
+            }
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("confirmation field");
+    }
+    void waitText(String name)throws Exception{
+        long until=SystemClock.uptimeMillis()+8000;
+        while(SystemClock.uptimeMillis()<until){
+            if(find(name,false)!=null){check(true,name);return;}SystemClock.sleep(100);
+        }
+        throw new AssertionError("missing "+name);
+    }
+    void updateValidation()throws Exception{
+        Context ctx=getTargetContext();
+        Class<?> update=Class.forName("kr.carrot.v5viewer.AppUpdate"),release=Class.forName("kr.carrot.v5viewer.AppUpdate$Release");
+        Constructor<?> create=release.getDeclaredConstructor(JSONObject.class);create.setAccessible(true);
+        File apk=new File(ctx.getApplicationInfo().sourceDir);
+        StringBuilder sha=new StringBuilder();
+        for(byte b:java.security.MessageDigest.getInstance("SHA-256").digest(java.nio.file.Files.readAllBytes(apk.toPath())))sha.append(String.format("%02x",b&255));
+        JSONObject file=new JSONObject().put("url","https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.2.0/CarrotV5Viewer-0.2.0.apk")
+            .put("bytes",apk.length()).put("sha256",sha.toString()).put("signer_sha256","c4d51c757562a088b90ae2626bf3d2cb62e2ffa92b92c84a6e55a973dad784dc");
+        JSONObject feed=new JSONObject().put("schema",1).put("package",ctx.getPackageName()).put("version","0.2.0").put("version_code",2).put("apk",file);
+        Method validate=update.getDeclaredMethod("validate",Context.class,release,File.class,long.class);validate.setAccessible(true);
+        validate.invoke(null,ctx,create.newInstance(feed),apk,1L);check(true,"signed package and matching hash accepted");
+        android.net.Uri uri=android.net.Uri.parse("content://kr.carrot.v5viewer.update/CarrotV5Viewer.apk");
+        File copy=new File(ctx.getCacheDir(),"verified-v5.apk");
+        java.nio.file.Files.copy(apk.toPath(),copy.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        try(InputStream in=ctx.getContentResolver().openInputStream(uri)){
+            check(in!=null&&in.read()==80,"Android installer stream contains the APK");
+        }finally{copy.delete();}
+        try{ctx.getContentResolver().openInputStream(android.net.Uri.withAppendedPath(uri,"other"));throw new AssertionError("URI validation");}
+        catch(FileNotFoundException ok){check(true,"provider refuses arbitrary paths");}
+        try{validate.invoke(null,ctx,create.newInstance(feed),apk,2L);throw new AssertionError("same version");}
+        catch(InvocationTargetException e){check(e.getCause() instanceof SecurityException,"same version blocked");}
+        file.put("sha256",new String(new char[64]).replace((char)0,'0'));
+        try{validate.invoke(null,ctx,create.newInstance(feed),apk,1L);throw new AssertionError("hash");}
+        catch(InvocationTargetException e){check(e.getCause() instanceof SecurityException,"incorrect hash blocked");}
+        file.put("url","http://invalid.example/download.apk");
+        try{create.newInstance(feed);throw new AssertionError("download site");}
+        catch(InvocationTargetException e){check(e.getCause() instanceof SecurityException,"external download address blocked");}
     }
     JSONObject request(String path)throws Exception{
         HttpURLConnection c=(HttpURLConnection)new URL("http://10.0.2.2:7000"+path).openConnection();c.setConnectTimeout(2000);c.setReadTimeout(2000);
@@ -58,14 +107,35 @@ public final class V5Instrumentation extends Instrumentation {
         Field f=activity.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(activity);
     }
     void press(String id)throws Exception{js("document.getElementById('"+id+"').click();true");SystemClock.sleep(270);}
+    // Opt in after publishing. This uses the production HTTPS/redirect and archive validation paths.
+    void publishedRelease()throws Exception{
+        Context ctx=getTargetContext();
+        Class<?> update=Class.forName("kr.carrot.v5viewer.AppUpdate"),release=Class.forName("kr.carrot.v5viewer.AppUpdate$Release");
+        Method latest=update.getDeclaredMethod("latest",Context.class);latest.setAccessible(true);
+        Object r=latest.invoke(null,ctx);
+        Field url=release.getDeclaredField("url"),size=release.getDeclaredField("size");
+        url.setAccessible(true);size.setAccessible(true);
+        Method fetch=update.getDeclaredMethod("fetch",Context.class,String.class,int.class);fetch.setAccessible(true);
+        byte[] data=(byte[])fetch.invoke(null,ctx,url.get(r),size.get(r));
+        File file=File.createTempFile("release-",".apk",ctx.getCacheDir());
+        try{
+            java.nio.file.Files.write(file.toPath(),data);
+            Method validate=update.getDeclaredMethod("validate",Context.class,release,File.class,long.class);validate.setAccessible(true);
+            validate.invoke(null,ctx,r,file,1L);
+            check(data.length==size.getInt(r),"GitHub manifest, APK and release signature verified by installed app");
+        }finally{file.delete();}
+    }
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
+            if(verifyRelease){
+                publishedRelease();result.putString("report",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             request("/__fixture/mode/proposal");
             android.content.pm.PackageInfo pkg=getTargetContext().getPackageManager().getPackageInfo("kr.carrot.v5viewer",android.content.pm.PackageManager.GET_ACTIVITIES|android.content.pm.PackageManager.GET_PERMISSIONS);
-            check("0.1.0".equals(pkg.versionName),"dedicated APK version");
+            check("0.2.0".equals(pkg.versionName),"dedicated APK version");
             check(pkg.activities.length==1&&pkg.activities[0].name.equals("kr.carrot.v5viewer.MainActivity"),"only Comma Activity is packaged");
-            check(pkg.requestedPermissions.length==2,"only Internet and network-state permissions");
+            check(pkg.requestedPermissions.length==3&&Arrays.asList(pkg.requestedPermissions).contains("android.permission.REQUEST_INSTALL_PACKAGES"),"network and explicit Android install permissions");
             Method normalize=Class.forName("kr.carrot.v5viewer.Address").getDeclaredMethod("origin",String.class);normalize.setAccessible(true);
             check("http://192.168.60.1:7000".equals(normalize.invoke(null,"192.168.60.1")),"private address canonicalization");
             for(String bad:new String[]{"http://8.8.8.8:7000","http://127.0.0.1:7000","http://192.168.1.2:8787","http://user@192.168.1.2:7000","http://192.168.1.2:7000/?control=1","file:///sdcard/test","https://example.com"})
@@ -96,6 +166,16 @@ public final class V5Instrumentation extends Instrumentation {
             press("preferences");waitJs("!document.getElementById('settings').hidden","settings opens");
             check(js("document.getElementById('ip').value").equals("10.0.2.2"),"resolved private IPv4 address");
             screenshot("settings");
+            check(js("document.getElementById('app-version').innerText").contains("0.2.0"),"update entry shows installed app");
+            updateValidation();
+            request("/__fixture/reset");
+            press("models");waitText("현재 선택");waitText("이 버전으로 롤백");screenshot("model-list");
+            click("이 버전으로 롤백");waitText("변경 확인");screenshot("confirm");enterCode("111111");
+            waitText("번호가 일치하지 않습니다. 새로고침하고 모델을 다시 선택하세요.");
+            click("새로고침");click("이 버전으로 롤백");enterCode("012345");
+            waitText("최신 버전으로 복귀");screenshot("restored");
+            click("최신 버전으로 복귀");enterCode("012345");waitText("이 버전으로 롤백");
+            click("닫기");
             SharedPreferences prefs=getTargetContext().getSharedPreferences("comma-v5",0);
             press("collect");check(!prefs.getBoolean("collect",true),"diagnostic recording can be stopped");
             press("collect");check(prefs.getBoolean("collect",false),"diagnostic recording can resume");
@@ -120,6 +200,6 @@ public final class V5Instrumentation extends Instrumentation {
             waitJs("!document.getElementById('empty').hidden && document.getElementById('vehicle').dataset.mode==='idle'","network loss clears angles and paths");
             request("/__fixture/mode/proposal");waitJs("document.getElementById('empty').hidden","recovery replots");
             result.putString("report",report.toString());result.putInt("checks",checks);finish(Activity.RESULT_OK,result);
-        }catch(Throwable error){result.putString("report",report.toString());result.putString("failure",error.toString());finish(Activity.RESULT_CANCELED,result);}
+        }catch(Throwable error){result.putString("report",report.toString());result.putString("failure",error.toString()+" "+error.getCause());finish(Activity.RESULT_CANCELED,result);}
     }
 }
