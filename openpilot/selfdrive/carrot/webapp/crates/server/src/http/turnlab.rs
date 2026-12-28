@@ -21,7 +21,7 @@ const SCRIPT: &str = include_str!("../../../../../../turnlab/viewer.mjs");
 const STYLE: &str = include_str!("../../../../../../turnlab/viewer.css");
 
 #[derive(Clone, Default)]
-struct Feed(Arc<Mutex<Session>>);
+struct Feed(Arc<Mutex<Session>>, bool);
 
 #[derive(Default)]
 struct Session {
@@ -144,6 +144,7 @@ impl Worker {
             .env("OPENBLAS_NUM_THREADS", "1")
             .env("OMP_NUM_THREADS", "1")
             .env("PYTHONDONTWRITEBYTECODE", "1")
+            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -180,7 +181,11 @@ async fn state(Extension(feed): Extension<Feed>) -> Response {
     // Only one reader request can run. A disconnected HTTP client drops its
     // JoinHandle, letting this bounded task finish and return the worker to the
     // cache. Competing callers never create queued work or another subscriber.
-    let value = if let Ok(mut session) = feed.0.try_lock_owned() {
+    let value = if !feed.1 {
+        let mut value = waiting();
+        value["reason"] = json!("live_disabled");
+        value
+    } else if let Ok(mut session) = feed.0.try_lock_owned() {
         tokio::spawn(async move { session.snapshot().await })
             .await
             .unwrap_or_else(|_| waiting())
@@ -210,7 +215,7 @@ async fn style() -> Response {
     text(STYLE, "text/css; charset=utf-8")
 }
 
-pub(super) fn routes(access: &Access) -> Router {
+pub(super) fn routes(access: &Access, live: bool) -> Router {
     Router::new()
         .route("/api/turnlab/info", access.guard(Policy::Read, get(info)))
         .route("/api/turnlab/state", access.guard(Policy::Read, get(state)))
@@ -223,7 +228,7 @@ pub(super) fn routes(access: &Access) -> Router {
             "/turnlab/assets/viewer.css",
             access.guard(Policy::Read, get(style)),
         )
-        .layer(Extension(Feed::default()))
+        .layer(Extension(Feed(Arc::default(), live)))
 }
 
 #[cfg(test)]
@@ -231,7 +236,7 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn competing_clients_do_not_queue_or_start_another_reader() {
-        let feed = Feed::default();
+        let feed = Feed(Arc::default(), true);
         let owner = feed.0.lock().await;
         let response =
             tokio::time::timeout(Duration::from_millis(100), state(Extension(feed.clone())))
@@ -245,6 +250,23 @@ mod tests {
         assert_eq!(value["protocol"], PROTOCOL);
         assert_eq!(value["state"], "waiting");
         assert!(value["data"].is_null());
+        drop(owner);
+    }
+
+    #[tokio::test]
+    async fn recovery_and_disabled_live_sources_never_start_or_read_a_worker() {
+        let feed = Feed::default();
+        let owner = feed.0.lock().await;
+        let response = state(Extension(feed.clone())).await;
+        let bytes = axum::body::to_bytes(response.into_body(), 16384)
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["state"], "waiting");
+        assert_eq!(value["reason"], "live_disabled");
+        assert!(value["data"].is_null());
+        #[cfg(target_os = "linux")]
+        assert!(owner.worker.is_none());
         drop(owner);
     }
 

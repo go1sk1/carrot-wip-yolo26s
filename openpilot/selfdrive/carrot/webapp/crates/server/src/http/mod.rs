@@ -666,7 +666,7 @@ fn assemble(
     video: VideoSources,
 ) -> Router {
     api(access.clone())
-        .merge(turnlab::routes(&access))
+        .merge(turnlab::routes(&access, video.navi.is_some()))
         .merge(android::routes(&access))
         .merge(commands::legacy_routes(&access))
         .merge(terminal::legacy_routes(&access))
