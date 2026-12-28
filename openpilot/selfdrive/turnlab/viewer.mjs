@@ -80,7 +80,7 @@ if(typeof document!=='undefined'){
   }
   async function poll(){
     if(document.hidden||paused||request)return;
-    request=new AbortController();const began=performance.now();const abort=setTimeout(()=>request?.abort(),800);let delay=50;
+    request=new AbortController();const began=performance.now();const abort=setTimeout(()=>request?.abort(),3500);let delay=50;
     try{
       const response=await fetch('/api/turnlab/state',{cache:'no-store',signal:request.signal,credentials:'same-origin'});
       if(!response.ok)throw Error('http');const snapshot=await response.json();

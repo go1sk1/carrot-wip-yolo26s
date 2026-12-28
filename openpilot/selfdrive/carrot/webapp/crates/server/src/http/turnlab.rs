@@ -98,18 +98,20 @@ impl Session {
         {
             self.worker = None;
         }
-        if self.worker.is_none() {
-            self.worker = Worker::spawn().ok();
-        }
-        let Some(worker) = self.worker.as_mut() else {
+        let first = self.worker.is_none();
+        // Own the worker across await. Cancelling a disconnected HTTP request
+        // drops its pipes and child, so the next request cannot consume its reply.
+        let worker = self.worker.take().or_else(|| Worker::spawn().ok());
+        let Some(mut worker) = worker else {
             return waiting();
         };
-        match tokio::time::timeout(Duration::from_millis(750), worker.reply()).await {
-            Ok(Ok(value)) => value,
-            _ => {
-                self.worker = None;
-                waiting()
+        let limit = Duration::from_millis(if first { 3000 } else { 750 });
+        match tokio::time::timeout(limit, worker.reply()).await {
+            Ok(Ok(value)) => {
+                self.worker = Some(worker);
+                value
             }
+            _ => waiting(),
         }
     }
 }
