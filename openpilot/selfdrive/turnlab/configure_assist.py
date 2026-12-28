@@ -6,12 +6,12 @@ from pathlib import Path
 import tempfile
 import time
 
-from . import assist_contract as contract, inference, runtime, profile_history
+from . import assist_contract as contract, inference, runtime, profile_history, profile_inbox
 
 
 def configure(root, *, enabled, left=60, right=40):
     root = Path(root)
-    with runtime.exclusive(root):
+    with runtime.exclusive(root), profile_inbox.exclusive(root):
         registered,_ = inference.load(root)
         pointer = root/'assist.json'
         if pointer.is_symlink():

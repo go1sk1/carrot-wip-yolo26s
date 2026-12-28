@@ -1,4 +1,4 @@
-"""Owner-paired mobile model selections. Caller holds the observer and inbox locks."""
+"""Owner-paired mobile model reservations. Caller holds the inbox lock."""
 from __future__ import annotations
 
 import base64
@@ -109,19 +109,19 @@ def authorize(root, request, boot, now):
     if not re.fullmatch('[a-f0-9]{64}',request['target']) or request['revision']!=history.catalog(root)['revision']:
         raise Refused('outdated')
     ticket=secrets.token_hex(16)
-    runtime.replace(root/NONCE,dict(boot=boot,ticket=ticket,key=ident,expires=now+60*10**9,
+    runtime.replace(root/NONCE,dict(boot=boot,ticket=ticket,key=ident,expires=now+60*10**9,on_reboot=True,
                                    target=request['target'],revision=request['revision']))
     return dict(ticket=ticket)
 
 
-def select(root,request,boot,check,clock):
+def select(root,request,boot,clock):
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding
     try:
         entry=read(root,NONCE)
     except FileNotFoundError:
         raise Refused('expired') from None
-    if (entry['boot']!=boot or entry['ticket']!=request['ticket'] or
+    if (entry.get('on_reboot') is not True or entry['boot']!=boot or entry['ticket']!=request['ticket'] or
             not 0 < entry['expires']-clock() <= 60*10**9 or entry['key']!=phone(root)):
         raise Refused('expired')
     target,revision=entry['target'],entry['revision']
@@ -132,7 +132,6 @@ def select(root,request,boot,check,clock):
     def recheck():
         if clock() >= entry['expires']:
             raise Refused('expired')
-        check()
     recheck()
     offer=open_packet(root,packet,target) if packet else None
-    return listing(root,history.activate(root,revision,target,recheck,offer=offer))
+    return listing(root,history.schedule(root,revision,target,boot,recheck,offer=offer))

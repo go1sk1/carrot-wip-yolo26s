@@ -9,6 +9,7 @@ import tempfile
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from openpilot.selfdrive.turnlab import (assist_contract, configure, configure_assist, inference, profile_inbox as inbox,
                                          profile_api as api, profile_history as history, runtime)
@@ -21,6 +22,9 @@ class HistoryTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.work = Path(folder.name).resolve()
         self.root = self.work/'models'
+        boot = patch.object(runtime,'boot_id',return_value=str(uuid4()))
+        self.boot = boot.start()
+        self.addCleanup(boot.stop)
         def validator(root,digest):
             data = inference._private(root/(digest+'.npz'),1024)
             if hashlib.sha256(data).hexdigest()!=digest or not data.startswith(b'mock-'):
@@ -45,7 +49,24 @@ class HistoryTest(unittest.TestCase):
         return digest
 
     def call(self,action,**data):
-        return api.reply(dict(action=action,**data),self.root,lambda:lambda:None)
+        if action in ('prepare','authorize'):
+            data.setdefault('on_reboot',True)
+        return api.reply(dict(action=action,**data),self.root,lambda:self.fail('unexpected power action'))
+
+    def restart(self, result):
+        self.assertIn('queued',result)
+        self.assertIsNotNone(result['queued'])
+        self.assertNotEqual(result['queued'],result['current'])
+        self.assertEqual(result['current'],inference.settings(self.root)['sha256'])
+        self.assertFalse(history.apply_on_boot(self.root))  # same-boot manager restart
+        self.boot.return_value = str(uuid4())
+        self.assertTrue(history.apply_on_boot(self.root))
+        self.assertFalse(history.apply_on_boot(self.root))
+        state = self.call('list')
+        self.assertEqual(state['current'],result['queued'])
+        self.assertIsNone(state['queued'])
+        self.assertIsNone(state['failed'])
+        return state
 
     def prepare(self,target):
         return self.call('prepare',revision=self.call('list')['revision'],target=target)
@@ -77,7 +98,7 @@ class HistoryTest(unittest.TestCase):
         code = json.loads((self.root/api.CHALLENGE).read_text())['code']
         self.assertEqual(self.call('confirm',ticket=req['ticket'],code=str((int(code)+1)%1000000).zfill(6))['error'],'wrong_code')
         self.assertEqual(self.call('list'),snapshot)
-        updated = self.confirm(self.prepare(target))
+        updated = self.restart(self.confirm(self.prepare(target)))
         self.assertIsNone(updated['pc'])
         self.assertFalse((self.root/inbox.PENDING).exists())
         self.assertEqual(updated['current'],target)
@@ -85,26 +106,26 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(assist_contract.profile(self.root)['left_kph'],45)
         self.assertEqual(inference.settings(self.root)['left_kph'],52)
         self.assertEqual(inbox.receive(self.root,packet),'current')
-        self.assertEqual(self.confirm(self.prepare(self.a))['current'],self.a)
+        self.assertEqual(self.restart(self.confirm(self.prepare(self.a)))['current'],self.a)
         self.assertEqual(inbox.receive(self.root,packet),'registered')
         self.assertIsNone(self.call('list')['pc'])
-        self.assertEqual(self.confirm(self.prepare(target))['current'],target)
+        self.assertEqual(self.restart(self.confirm(self.prepare(target)))['current'],target)
 
     def test_description_survives_restore_and_bad_metadata_cannot_disable_rollback(self):
         info,raw = inbox.unpack(self.packet())
         info.update(commit='c'*40,training=dict(frames=319619,holdout=144,wheel1=[16.2,15.8]))
         self.assertEqual(inbox.receive(self.root,runtime.encode(info)+raw),'ready')
-        first = self.confirm(self.prepare(info['id']))
+        first = self.restart(self.confirm(self.prepare(info['id'])))
         self.assertEqual(first['models'][0]['details'],info)
         self.assertFalse((self.root/inbox.PENDING).exists())
         for digest in (self.a,info['id']):
-            state = self.confirm(self.prepare(digest))
+            state = self.restart(self.confirm(self.prepare(digest)))
             self.assertEqual(state['models'][0]['details'],info)
             self.assertEqual(state['models'][0]['bytes'],len(raw))
         path = self.root/(info['id']+'.training.json')
         path.write_bytes(runtime.encode(dict(info,training={'frames':-1})))
         self.assertNotIn('details',self.call('list')['models'][0])
-        self.assertEqual(self.confirm(self.prepare(self.a))['current'],self.a)
+        self.assertEqual(self.restart(self.confirm(self.prepare(self.a)))['current'],self.a)
         inbox.restore_info(self.root,info)
         self.assertEqual(self.call('list')['models'][0]['details'],info)
         self.assertEqual(self.call('list')['current'],self.a)
@@ -115,7 +136,7 @@ class HistoryTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location(api.__package__+'.cli_entry',api.__file__)
         entry = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(entry)
-        request = dict(action='authorize',key='a'*64,revision='b'*64,target='c'*64)
+        request = dict(action='authorize',key='a'*64,revision='b'*64,target='c'*64,on_reboot=True)
         self.assertEqual(entry.reply(request,self.root,lambda:lambda:None)['error'],'pair_required')
         request = dict(action='signed',ticket='a'*32,signature='',packet='')
         self.assertEqual(entry.reply(request,self.root,lambda:lambda:None)['error'],'expired')
@@ -160,15 +181,21 @@ class HistoryTest(unittest.TestCase):
         request = select(newest,packet)
         self.assertEqual(self.call('signed',**dict(request,packet=mobile.b64(broken)))['error'],'invalid')
         self.assertEqual(self.call('list')['current'],self.a)
-        state = self.call('signed',**request)
+        with runtime.exclusive(self.root):
+            queued = self.call('signed',**request)
+            self.assertEqual(queued['queued'],newest)
+            self.assertEqual(queued['current'],self.a)
+            self.assertEqual(assist_contract.profile(self.root)['sha256'],self.a)
+            self.assertEqual(self.call('signed',**request)['error'],'expired')
+        state = self.restart(queued)
         self.assertEqual(state['current'],newest)
         self.assertEqual(state['models'][0]['details']['commit'],'c'*40)
         self.assertEqual(self.call('signed',**request)['error'],'expired')
         older, packet = offer(b'mock-older',1798445593672)
-        rolled = self.call('signed',**select(older,packet))
+        rolled = self.restart(self.call('signed',**select(older,packet)))
         self.assertEqual(rolled['latest'],newest)
         self.assertEqual(rolled['current'],older)
-        latest = self.call('signed',**select(newest))
+        latest = self.restart(self.call('signed',**select(newest)))
         self.assertEqual(latest['current'],newest)
         self.assertEqual(latest['models'][0],state['models'][0])
 
@@ -202,23 +229,135 @@ class HistoryTest(unittest.TestCase):
             inbox.receive(self.root,self.packet())
         link.unlink()
         inbox.receive(self.root,self.packet())
-        result = self.confirm(self.prepare(self.call('list')['pc']['id']))
+        result = self.restart(self.confirm(self.prepare(self.call('list')['pc']['id'])))
         self.assertFalse(result['assisted'])
         self.assertFalse(result['models'][0]['approved'])
         self.assertFalse((self.root/'assist.json').exists())
 
-    def test_pc_confirm_during_change_recovers_original_settings(self):
+    def test_busy_observer_can_queue_and_power_denial_does_not_lose_selection(self):
         inbox.receive(self.root,self.packet())
-        snapshot = self.call('list')
-        req = self.prepare(snapshot['pc']['id'])
-        entry = json.loads((self.root/api.CHALLENGE).read_text())
+        before = [(self.root/f).read_bytes() for f in ('observer.json','assist.json')]
+        with runtime.exclusive(self.root):
+            snapshot = self.call('list')
+            req = self.prepare(snapshot['pc']['id'])
+            selected = self.confirm(req)
+            self.assertEqual(selected['queued'],snapshot['pc']['id'])
+            self.assertEqual(selected['current'],self.a)
+            self.assertNotIn('reboot_ticket',self.call('list'))
+            self.assertEqual(before,[(self.root/f).read_bytes() for f in ('observer.json','assist.json')])
+            self.assertFalse((self.root/history.JOURNAL).exists())
         def stopped():
             raise api.Refused('offroad')
-        result = api.reply(dict(action='confirm',ticket=req['ticket'],code=entry['code']),self.root,lambda:stopped)
+        power = dict(action='reboot',ticket=selected['reboot_ticket'])
+        result = api.reply(power,self.root,stopped)
         self.assertEqual(result['error'],'offroad')
-        self.assertEqual(self.call('list'),snapshot)
+        self.assertEqual(api.reply(power,self.root,stopped)['error'],'expired')
+        self.assertEqual(self.call('list')['queued'],selected['queued'])
         self.assertEqual(assist_contract.profile(self.root)['sha256'],self.a)
-        self.assertEqual(self.confirm(self.prepare(snapshot['pc']['id']))['current'],snapshot['pc']['id'])
+        self.restart(selected)
+
+    def test_only_last_selection_survives_replacement_and_authenticated_cancel(self):
+        b = self.add('B',True)
+        c = self.add('C',True)
+        with runtime.exclusive(self.root):
+            old = self.confirm(self.prepare(self.a))
+            new = self.confirm(self.prepare(b))
+            self.assertEqual(self.call('reboot',ticket=old['reboot_ticket'])['error'],'expired')
+            self.assertEqual(self.call('list')['queued'],b)
+            self.assertEqual(self.call('list')['current'],c)
+            cancelled = self.confirm(self.prepare(c))
+            self.assertIsNone(cancelled['queued'])
+            self.assertIsNone(cancelled['reboot_ticket'])
+            self.assertEqual(self.call('reboot',ticket=new['reboot_ticket'])['error'],'expired')
+        self.boot.return_value = str(uuid4())
+        self.assertFalse(history.apply_on_boot(self.root))
+        self.assertEqual(self.call('list')['current'],c)
+
+    def test_reboot_must_be_explicit_and_fresh_and_is_consumed_once(self):
+        self.add('B',True)
+        blocked = self.call('prepare',revision=self.call('list')['revision'],target=self.a,on_reboot=False)
+        self.assertEqual(blocked['error'],'upgrade')
+        selected = self.confirm(self.prepare(self.a))
+        request = dict(action='reboot',ticket=selected['reboot_ticket'])
+        writes = []
+        guard = lambda:NS(reboot=lambda:writes.append('reboot'))
+        with patch.object(api,'clock',return_value=api.clock()+61*10**9):
+            self.assertEqual(api.reply(request,self.root,guard)['error'],'expired')
+        self.assertEqual(api.reply(dict(request,ticket='0'*32),self.root,guard)['error'],'expired')
+        self.assertFalse(writes)
+        self.assertTrue(api.reply(request,self.root,guard)['reboot_requested'])
+        self.assertEqual(api.reply(request,self.root,guard)['error'],'expired')
+        self.assertEqual(writes,['reboot'])
+        self.restart(selected)
+
+    def test_corrupt_on_boot_preserves_live_pair_and_does_not_retry(self):
+        active = self.add('B',True)
+        self.confirm(self.prepare(self.a))
+        path = self.root/(self.a+'.npz')
+        path.write_bytes(b'mock-X')
+        self.boot.return_value = str(uuid4())
+        with self.assertRaises(ValueError):
+            history.apply_on_boot(self.root)
+        self.assertEqual(assist_contract.profile(self.root)['sha256'],active)
+        self.assertEqual(inference.settings(self.root)['sha256'],active)
+        self.assertEqual(self.call('list')['failed'],self.a)
+        path.write_bytes(b'mock-A')
+        self.boot.return_value = str(uuid4())
+        self.assertFalse(history.apply_on_boot(self.root))
+
+    def test_boot_waits_for_a_short_inbox_write_but_not_an_observer(self):
+        import threading
+        self.add('B',True)
+        self.confirm(self.prepare(self.a))
+        self.boot.return_value = str(uuid4())
+        with runtime.exclusive(self.root), self.assertRaises(BlockingIOError):
+            history.apply_on_boot(self.root)
+        started = threading.Event()
+        def receive():
+            with inbox.exclusive(self.root):
+                started.set()
+                threading.Event().wait(.1)
+        writer = threading.Thread(target=receive)
+        writer.start()
+        try:
+            self.assertTrue(started.wait(1))
+            self.assertTrue(history.apply_on_boot(self.root))
+        finally:
+            writer.join()
+        self.assertEqual(assist_contract.profile(self.root)['sha256'],self.a)
+
+    def test_boot_rechecks_approval_and_preserves_observation_only(self):
+        active = self.add('B',True)
+        self.confirm(self.prepare(self.a))
+        stored = json.loads((self.root/history.HISTORY).read_bytes())
+        stored['entries'][0]['approved'] = False
+        runtime.replace(self.root/history.HISTORY,stored)
+        self.boot.return_value = str(uuid4())
+        with self.assertRaises(ValueError):
+            history.apply_on_boot(self.root)
+        self.assertEqual(assist_contract.profile(self.root)['sha256'],active)
+        configure_assist.configure(self.root,enabled=False)
+        state = self.restart(self.confirm(self.prepare(self.a)))
+        self.assertFalse(state['assisted'])
+        self.assertFalse((self.root/'assist.json').exists())
+
+    def test_new_pc_offer_and_power_loss_do_not_replace_the_reviewed_bytes(self):
+        inbox.receive(self.root,self.packet())
+        selected = self.confirm(self.prepare(self.call('list')['pc']['id']))
+        inbox.receive(self.root,self.packet(b'mock-next',1798445593674))
+        self.boot.return_value = str(uuid4())
+        write = history._write
+        def fail_once(path,data):
+            if path.name == 'observer.json' and data['sha256'] == selected['queued']:
+                raise OSError('disk')
+            write(path,data)
+        with patch.object(history,'_write',fail_once), self.assertRaises(OSError):
+            history.apply_on_boot(self.root)
+        self.assertEqual(assist_contract.profile(self.root)['sha256'],self.a)
+        self.assertEqual(self.call('list')['queued'],selected['queued'])
+        self.assertTrue(history.apply_on_boot(self.root))
+        self.assertEqual(self.call('list')['current'],selected['queued'])
+        self.assertEqual(self.call('list')['pc']['id'],hashlib.sha256(b'mock-next').hexdigest())
 
     def test_migration_back_and_latest_preserve_limits_and_registration_order(self):
         legacy = self.call('list')
@@ -231,7 +370,7 @@ class HistoryTest(unittest.TestCase):
             req = self.prepare(target)
             self.assertNotIn('code',req)
             self.assertEqual(self.prepare(target)['error'],'pending')
-            result = self.confirm(req)
+            result = self.restart(self.confirm(req))
             self.assertEqual(result['current'],target)
             self.assertEqual(result['latest'],c)
             self.assertEqual(result['models'],original['models'])
@@ -249,13 +388,13 @@ class HistoryTest(unittest.TestCase):
         self.add('C',True)
         self.assertEqual(self.prepare(b)['error'],'invalid')
         configure_assist.configure(self.root,enabled=False)
-        self.assertEqual(self.confirm(self.prepare(b))['current'],b)
+        self.assertEqual(self.restart(self.confirm(self.prepare(b)))['current'],b)
         self.assertFalse((self.root/'assist.json').exists())
 
     def test_no_unregistered_or_corrupted_target_and_no_live_change(self):
         self.add('B',True)
         with runtime.exclusive(self.root):
-            self.assertEqual(self.call('list')['error'],'busy')
+            self.assertEqual(self.call('list')['latest'],self.call('list')['current'])
         self.assertEqual(self.prepare('../model')['error'],'invalid')
         self.assertEqual(self.prepare('c'*64)['error'],'invalid')
         req = self.prepare(self.a)
@@ -301,7 +440,7 @@ class HistoryTest(unittest.TestCase):
                 raise api.Refused('offroad')
         with runtime.exclusive(self.root):
             with self.assertRaises(api.Refused):
-                history.activate(self.root,original['revision'],self.a,check)
+                history.commit(self.root,{'observer.json':dict(inference.settings(self.root),sha256=self.a)},check)
         self.assertEqual(self.call('list'),original)
         self.assertEqual(assist_contract.profile(self.root)['sha256'],b)
         old = inference.settings(self.root)
@@ -324,6 +463,20 @@ class GateTest(unittest.TestCase):
         signals = Signals(deviceState=NS(started=False),pandaStates=[board],managerState=NS(processes=procs))
         params = NS(get_bool=lambda k:k=='IsOffroad')
         api.require_parked(signals,params,now)
+        for key in ('IsEngaged','IsOnroad','ControlsReady','DoShutdown','DoReboot','DoUninstall'):
+            with self.assertRaises(api.Refused):
+                api.require_parked(signals,NS(get_bool=lambda k:k in ('IsOffroad',key)),now)
+        writes = []
+        guard = object.__new__(api.Parked)
+        guard.sm = signals
+        signals.update = lambda _:None
+        guard.params = NS(get_bool=params.get_bool,put_bool=lambda *args:writes.append(args))
+        with patch.object(api,'clock',return_value=now):
+            with patch.object(board,'ignitionLine',True),self.assertRaises(api.Refused):
+                guard.reboot()
+            self.assertFalse(writes)
+            guard.reboot()
+        self.assertEqual(writes,[('DoReboot',True)])
         for obj,attr in [(board,'ignitionCan'),(board,'ignitionLine'),(board,'controlsAllowed'),
                          (signals['deviceState'],'started'),(procs[0],'running'),(procs[1],'shouldBeRunning')]:
             with patch.object(obj,attr,True),self.assertRaises(api.Refused):

@@ -1,11 +1,11 @@
-"""Content-addressed v5 registrations. Callers hold the observer's exclusive lock."""
+"""Hold the inbox lock for registrations. Only offline writers may move live pointers."""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
+import secrets
 import stat
 import time
 
@@ -171,9 +171,12 @@ def catalog(root):
                 if budget >= 0:
                     row['details'] = info
     pc, pc_error = inbox.preview(root, {row['id'] for row in rows})
-    state = [observer,assist,models,pc,pc_error]
+    saved = _read(root,HISTORY) or {}
+    queue = saved.get('queue')
+    state = [observer,assist,models,pc,pc_error,queue]
     rev = hashlib.sha256(json.dumps(state,sort_keys=True).encode()).hexdigest()
     return dict(revision=rev,current=observer['sha256'],latest=rows[-1]['id'],
+                queued=queue['target'] if queue else None,failed=saved.get('failed'),
                 assisted=assist is not None,models=models,pc=pc,pc_error=pc_error)
 
 
@@ -187,7 +190,8 @@ class Outdated(ValueError):
 
 def validated(root,revision,target,*,promote=False,offer=None):
     data = catalog(root)
-    if data['revision'] != revision or data['current'] == target:
+    # Selecting the active profile again is an authenticated cancellation.
+    if data['revision'] != revision or (data['current'] == target and not data['queued']):
         raise Outdated()
     if offer and not any(row['id'] == target for row in data['models']):
         info, payload = offer
@@ -212,7 +216,16 @@ def validated(root,revision,target,*,promote=False,offer=None):
     return chosen
 
 
-def activate(root,revision,target,check,*,offer=None):
+def _save_history(root, saved):
+    # No transaction journal while driving. Even a brief journal would make
+    # a newly started assist consumer reject the still-active profile.
+    if len(runtime.encode(saved)) > LIMIT:
+        raise ValueError('profile storage')
+    _write(root/HISTORY,saved)
+    _sync_dir(root)
+
+
+def schedule(root,revision,target,boot,check,*,offer=None):
     chosen = validated(root,revision,target,promote=True,offer=offer)
     old = inference.settings(root)
     rows = entries_for(root,old)
@@ -232,10 +245,16 @@ def activate(root,revision,target,check,*,offer=None):
                     break
             else:
                 rows.append(added)
-    changes = {'observer.json':dict(old,sha256=target),HISTORY:history(rows)}
-    if (root/'assist.json').exists():
-        changes['assist.json'] = dict(assist_contract.profile(root),sha256=target)
-    commit(root,changes,check)
+    saved = history(rows)
+    ticket = None
+    if target != old['sha256']:
+        ticket = secrets.token_hex(16)
+        saved['queue'] = dict(boot=boot,target=target,previous=old['sha256'],
+                              assisted=(root/'assist.json').exists(),
+                              reboot=hashlib.sha256(ticket.encode()).hexdigest(),
+                              expires=time.clock_gettime_ns(time.CLOCK_BOOTTIME)+60*10**9)
+    check()
+    _save_history(root,saved)
     if incoming and (not offer or (inbox.preview(root,set())[0] or {}).get('id') == target):
         # The new history is already durable. Even if interrupted, catalog()
         # never offers a registered digest a second time.
@@ -244,4 +263,47 @@ def activate(root,revision,target,check,*,offer=None):
             _sync_dir(root)
         except OSError:
             pass
-    return catalog(root)
+    return dict(catalog(root),reboot_ticket=ticket)
+
+
+def consume_reboot(root,boot,ticket,now):
+    """The ticket is returned only to the client that just authorized this queue."""
+    saved = _read(root,HISTORY)
+    queue = (saved or {}).get('queue')
+    if (not queue or queue['boot'] != boot or not 0 < queue['expires']-now <= 60*10**9
+            or not secrets.compare_digest(queue.get('reboot',''),hashlib.sha256(ticket.encode()).hexdigest())):
+        return False
+    del queue['reboot']
+    _save_history(root,saved)
+    return True
+
+
+def apply_on_boot(root=runtime.ROOT):
+    """Manager only, before any observer, planner or controller is prepared."""
+    boot = runtime.boot_id()
+    with runtime.exclusive(root), inbox.exclusive(root,timeout=1.5):
+        saved = _read(root,HISTORY)
+        queue = (saved or {}).get('queue')
+        if not queue or queue['boot'] == boot:
+            return False
+        target = queue['target']
+        try:
+            old = inference.settings(root)
+            rows = entries_for(root,old)
+            assisted = (root/'assist.json').exists()
+            if (not re.fullmatch('[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',queue['boot'])
+                    or queue['previous'] != old['sha256'] or queue['assisted'] is not assisted
+                    or not any(row['id'] == target and (not assisted or row['approved']) for row in rows)):
+                raise ValueError('stale selection')
+            inference.load_model(root,target)
+            changes = {'observer.json':dict(old,sha256=target),HISTORY:history(rows)}
+            if assisted:
+                changes['assist.json'] = dict(assist_contract.profile(root),sha256=target)
+        except Exception:
+            # Never retry rejected bytes on some later boot without new approval.
+            saved.pop('queue')
+            saved['failed'] = target
+            _save_history(root,saved)
+            raise
+        commit(root,changes)
+        return True

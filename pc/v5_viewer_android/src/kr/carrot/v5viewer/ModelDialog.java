@@ -31,6 +31,9 @@ final class ModelDialog extends Dialog {
     private TextView status;
     private Button refresh;
     private String ticket,expected;
+    private String currentId,queuedId;
+    private boolean canSchedule;
+    private AlertDialog prompt;
     private volatile int generation;
     private final ModelCloud cloud;
     private boolean paired;
@@ -90,6 +93,7 @@ final class ModelDialog extends Dialog {
     }
     @Override protected void onStart(){super.onStart();load();}
     @Override public void dismiss(){
+        if(prompt!=null){prompt.dismiss();prompt=null;}
         generation++;cancelTicket();super.dismiss();
     }
     private void cancelTicket(){
@@ -113,7 +117,7 @@ final class ModelDialog extends Dialog {
             int rc=c.getResponseCode();
             if(rc==403)return new JSONObject().put("error","forbidden");
             if(rc==429)return new JSONObject().put("error","busy");
-            if(rc==404||rc==405)return new JSONObject().put("error","upgrade");
+            if(rc==404||rc==405||rc==422)return new JSONObject().put("error","upgrade");
             if(rc!=200)throw new IOException();
             JSONObject result=new JSONObject(new String(Report.read(c.getInputStream(),262144),StandardCharsets.UTF_8));
             if(!protocol.equals(result.optString("protocol")))throw new IOException();
@@ -122,25 +126,35 @@ final class ModelDialog extends Dialog {
     }
     private void start(String action,String revision,JSONObject choice,String code){
         if(busy)return;
-        boolean reading=action.equals("list");
+        boolean reading=action.equals("list"),reboot=action.equals("reboot");
         if(!reading&&!connected.getAsBoolean()){fail("연결이 바뀌었습니다. 다시 열어 주세요.");return;}
         int round=++generation;
         busy=true;refresh.setEnabled(false);content.removeAllViews();scroll.scrollTo(0,0);
-        showMessage(reading?"학습 결과 확인 중…":action.startsWith("bind")?
+        showMessage(reboot?"콤마의 시동과 주행보조 상태를 확인하고 있습니다…":reading?"학습 결과 확인 중…":action.startsWith("bind")?
             "휴대폰 등록 확인 중…":"선택한 모델을 확인하고 있습니다…",BLUE);
         final String id=ticket;
         if(action.equals("confirm")||action.equals("bindconfirm")){ticket=null;main.removeCallbacks(timeout);}
         new Thread(()->{
             try{
                 JSONObject query=new JSONObject().put("action",action);
-                if(action.equals("prepare")||action.equals("authorize"))query.put("revision",revision).put("target",choice.getString("id"));
+                if(action.equals("prepare")||action.equals("authorize"))query.put("revision",revision).put("target",choice.getString("id")).put("on_reboot",true);
+                if(reboot)query.put("ticket",code);
                 if(action.equals("confirm")||action.equals("bindconfirm"))query.put("ticket",id).put("code",code);
                 if(action.equals("bind"))query.put("key",cloud.key());
                 if(action.equals("authorize"))query.put("key",cloud.id());
                 JSONObject result;
                 if(reading&&!connected.getAsBoolean())result=new JSONObject().put("offline",true);
                 else{
-                    try{result=post(query);}
+                    try{
+                        if(reboot&&(!connected.getAsBoolean()||round!=generation))throw new IOException();
+                        result=post(query);
+                        if(reading&&"busy".equals(result.optString("error"))){
+                            Thread.sleep(500);
+                            if(round!=generation)return;
+                            if(!connected.getAsBoolean())throw new IOException();
+                            result=post(query);
+                        }
+                    }
                     catch(IOException e){if(!reading||!cloud.enrolled())throw e;result=new JSONObject().put("offline",true);}
                 }
                 if(!result.has("error")&&action.equals("authorize")){
@@ -164,7 +178,17 @@ final class ModelDialog extends Dialog {
                     busy=false;refresh.setEnabled(true);
                     if(!reading&&!connected.getAsBoolean()){fail("콤마 연결이 바뀌었습니다. 다시 연결해 현재 버전을 확인하세요.");return;}
                     try{
-                        if(reply.has("error"))fail(error(reply.optString("error")));
+                        if(reboot){
+                            if(reply.optBoolean("reboot_requested"))
+                                showMessage("콤마에 재부팅을 요청했습니다. 다시 연결한 뒤 현재 모델을 확인하세요.",GREEN);
+                            else{
+                                String reason=reply.optString("error");
+                                notice="offroad".equals(reason)?"변경 예약을 유지합니다. 시동과 주행보조를 끈 뒤 재부팅하세요.":
+                                    "expired".equals(reason)?"재부팅 확인 시간이 지났습니다. 예약된 모델을 다시 선택하세요.":error(reason);
+                                load();
+                            }
+                        }
+                        else if(reply.has("error"))fail(error(reply.optString("error")));
                         else if(action.equals("bind"))confirm(reply,null);
                         else if(action.equals("bindconfirm")){selectedSlot="latest";download(null);}
                         else if(action.equals("prepare"))confirm(reply,choice);
@@ -173,7 +197,9 @@ final class ModelDialog extends Dialog {
                     }catch(Exception invalid){fail("콤마의 응답을 확인할 수 없습니다. 새로고침해 주세요.");}
                 });
             }catch(Exception e){
-                main.post(()->{if(round==generation&&isShowing())fail("응답을 확인할 수 없습니다. 새로고침해 현재 버전을 확인하세요.");});
+                main.post(()->{if(round==generation&&isShowing())fail(reboot?
+                    "재부팅 응답을 받지 못했습니다. 다시 연결한 뒤 현재 모델과 예약을 확인하세요.":
+                    "응답을 확인할 수 없습니다. 새로고침해 현재 버전을 확인하세요.");});
             }
         },"v5-models").start();
     }
@@ -238,12 +264,23 @@ final class ModelDialog extends Dialog {
     }
     private void choose(String rev,JSONObject row){
         if(busy||ticket!=null)return;
+        if(!canSchedule){showMessage(error("upgrade"),AMBER);return;}
         expected=row.optString("id");
         if(!paired){start("prepare",rev,row,null);return;}
+        if(expected.equals(queuedId)){start("authorize",rev,row,null);return;}
+        boolean cancel=expected.equals(currentId);
         String when=kst.format(new Date(row.optLong("ms")));
-        new AlertDialog.Builder(owner).setTitle("이 모델을 적용할까요?").setMessage(when+"  ·  "+expected.substring(0,8)+
-            "\n기존 모델과 속도 설정을 보존합니다. 다음 시작부터 반영됩니다. PC 비교는 실차 검증을 대신하지 않습니다.")
-            .setPositiveButton("적용 확인",(d,i)->start("authorize",rev,row,null)).setNegativeButton("취소",null).show();
+        prompt=new AlertDialog.Builder(owner).setTitle(cancel?"변경 예약을 취소할까요?":"이 모델로 변경할까요?")
+            .setMessage(when+"  ·  "+expected.substring(0,8)+(cancel?"\n재부팅 후에도 현재 모델을 유지합니다.":
+                "\n콤마를 재부팅하면 이 모델이 적용됩니다. 기존 모델과 속도 설정은 보존됩니다. PC 평가값은 실차 성능과 다를 수 있습니다."))
+            .setPositiveButton(cancel?"예약 취소 확인":"적용 확인",(d,i)->start("authorize",rev,row,null)).setNegativeButton("닫기",null).show();
+    }
+    private void askReboot(String token,String model)throws JSONException{
+        if(!token.matches("[0-9a-f]{32}"))throw new JSONException("reboot ticket");
+        prompt=new AlertDialog.Builder(owner).setTitle("재부팅하시겠습니까?")
+            .setMessage("콤마를 재부팅하면 모델 "+model.substring(0,8)+"이 적용됩니다.\n시동과 주행보조가 꺼져 있을 때만 재부팅할 수 있습니다.\n‘나중에’를 선택해도 다음 재부팅 때 적용됩니다.")
+            .setNegativeButton("나중에",null)
+            .setPositiveButton("지금 재부팅",(d,i)->{if(isShowing())start("reboot",null,null,token);}).show();
     }
     private void fail(String message){
         busy=false;refresh.setEnabled(true);content.removeAllViews();showMessage(message,AMBER);
@@ -252,9 +289,9 @@ final class ModelDialog extends Dialog {
         switch(type){
             case "no_cloud":return "콤마에 PC 전송 설정을 먼저 등록하세요.";
             case "pair_required":return "이 콤마에 등록된 휴대폰으로 승인하거나 다시 등록하세요.";
-            case "upgrade":return "콤마의 carrot-wip-hybrid를 학습 결과 관리 지원 버전으로 업데이트하세요.";
+            case "upgrade":return "변경 예약을 사용하려면 콤마의 carrot-wip-hybrid를 업데이트하고 재부팅하세요.";
             case "offroad":return "시동과 주행보조를 끈 뒤 잠시 기다렸다가 새로고침하세요.";
-            case "busy":return "콤마에서 모델을 사용하거나 저장 중입니다. 잠시 뒤 새로고침하세요.";
+            case "busy":return "저장 작업이 끝나면 새로고침하세요. 계속되면 콤마의 carrot-wip-hybrid를 업데이트하세요.";
             case "signals":return "콤마가 시동 상태를 확인하지 못했습니다. 연결 상태를 확인하고 다시 시도하세요.";
             case "approval":return "새 모델의 조향용 등록이 끝나지 않았습니다. 콤마에서 등록을 완료하세요.";
             case "forbidden":return "같은 사설망에서 일반 모드로 실행 중인 콤마에 연결하세요.";
@@ -345,13 +382,17 @@ final class ModelDialog extends Dialog {
         description(left,pc,sha,true);
         card.addView(left,new LinearLayout.LayoutParams(0,-2,1));
         if(rev==null)card.addView(label("다운로드 완료",15,GREEN,true));
+        else if(!canSchedule)card.addView(label("콤마 업데이트 필요",14,AMBER,true));
         else if(pc.has("cache")&&!paired)card.addView(label("휴대폰 등록 필요",14,AMBER,true));
         else card.addView(button("콤마에 적용",true,v->choose(rev,pc)));
         add(card);
     }
     private void list(JSONObject data,boolean applied,JSONObject cache)throws JSONException{
         String rev=digest(data,"revision"),current=digest(data,"current"),latest=digest(data,"latest");
-        if(applied&&!current.equals(expected))throw new JSONException("mismatch");
+        canSchedule=data.has("queued");
+        currentId=current;
+        queuedId=data.isNull("queued")?null:digest(data,"queued");
+        if(applied&&(!canSchedule||!(queuedId==null?current:queuedId).equals(expected)))throw new JSONException("mismatch");
         boolean assisted=data.getBoolean("assisted");
         JSONArray records=data.getJSONArray("models");
         if(records.length()<1||records.length()>1024||!latest.equals(digest(records.getJSONObject(0),"id")))throw new JSONException("count");
@@ -362,9 +403,12 @@ final class ModelDialog extends Dialog {
             if(!ids.add(sha))throw new JSONException("duplicate");
             if(sha.equals(current))active=row;
         }
-        if(active==null)throw new JSONException("selection");
-        showMessage((applied?"변경 완료 · 다음 시작부터 적용  |  ":"현재  ")+date(active)+"  ·  "+
-            current.substring(0,8)+"  |  "+(assisted?"조향보조":"관찰 전용"),applied?GREEN:BLUE);
+        if(active==null||(queuedId!=null&&(!ids.contains(queuedId)||current.equals(queuedId))))throw new JSONException("selection");
+        String next=queuedId!=null?"    →    재부팅 후  "+queuedId.substring(0,8):applied?"  ·  변경 예약 취소 완료":"";
+        showMessage("현재  "+date(active)+"  ·  "+current.substring(0,8)+"  |  "+
+            (assisted?"조향보조":"관찰 전용")+next,queuedId!=null||applied?GREEN:BLUE);
+        if(!canSchedule)add(label(error("upgrade"),14,AMBER,true));
+        if(!data.isNull("failed"))add(label("예약한 모델을 확인할 수 없어 기존 모델을 유지했습니다. 다른 모델을 선택하세요.",14,AMBER,true));
         if(!notice.isEmpty()){add(label(notice,14,MUTED,false));notice="";}
         if(data.optBoolean("cloud")&&!paired)add(button("휴대폰 등록  ·  최초 1회 인증",true,v->bind()));
         if(cache!=null&&!ids.contains(cache.optString("id"))&&paired)pcResult(cache,rev,ids);
@@ -388,13 +432,21 @@ final class ModelDialog extends Dialog {
             description(left,info,sha,true);
             card.addView(left,new LinearLayout.LayoutParams(0,-2,1));
             if(!row.getBoolean("available"))card.addView(label("파일 확인 필요",14,AMBER,true));
-            else if(selected)card.addView(label("현재 선택",16,GREEN,true));
+            else if(selected){
+                LinearLayout now=box(LinearLayout.VERTICAL);
+                now.addView(label("현재 선택",16,GREEN,true));
+                if(queuedId!=null&&(paired||data.isNull("binding")))now.addView(button("예약 취소",false,v->choose(rev,row)));
+                card.addView(now);
+            }
             else if(assisted&&!row.getBoolean("approved"))card.addView(label("관찰 전용",14,MUTED,true));
+            else if(!canSchedule)card.addView(label("콤마 업데이트 필요",14,AMBER,true));
             else if(!paired&&!data.isNull("binding"))card.addView(label("휴대폰 등록 필요",14,MUTED,true));
+            else if(sha.equals(queuedId))card.addView(button("재부팅 대기",true,v->choose(rev,row)));
             else card.addView(button(newest?"최신 버전으로 복귀":"이 버전으로 롤백",newest,v->choose(rev,row)));
             add(card);
         }
-        add(label("한국 시각 기준입니다. 변경하면 기존 모델이 자동 보관되고 속도 설정은 유지됩니다.",13,MUTED,false));
+        add(label(queuedId!=null?"‘재부팅 대기’를 누르면 재부팅을 다시 요청할 수 있습니다.":"한국 시각 기준입니다. 기존 모델과 속도 설정은 유지됩니다.",13,MUTED,false));
+        if(applied&&queuedId!=null)askReboot(data.getString("reboot_ticket"),queuedId);
     }
     private void confirm(JSONObject reply,JSONObject choice)throws JSONException{
         ticket=reply.getString("ticket");
@@ -407,7 +459,8 @@ final class ModelDialog extends Dialog {
             add(label("기존 모델은 자동 보관됩니다. 현재 조향보조 설정을 유지하며 폐쇄코스용으로 사용합니다.",14,MUTED,false));
         }
         add(label(binding?"콤마 화면의 휴대폰 식별자와 번호를 확인하세요":"콤마 화면에서 날짜와 번호를 확인하세요",19,WHITE,true));
-        add(label(binding?"두 식별자가 일치할 때만 60초 안에 확인 번호 6자리를 입력하세요. 이후에는 번호 입력 없이 승인합니다.":"대상이 일치하면 60초 안에 확인 번호 6자리를 입력하세요. 다음 시작부터 적용됩니다.",14,MUTED,false));
+        add(label(binding?"두 식별자가 일치할 때만 60초 안에 확인 번호 6자리를 입력하세요. 이후에는 번호 입력 없이 승인합니다.":
+            (expected.equals(currentId)?"변경 예약을 취소합니다.":"재부팅 후 적용됩니다.")+" 시동을 끈 상태에서 60초 안에 확인 번호 6자리를 입력하세요.",14,MUTED,false));
         LinearLayout line=box(LinearLayout.HORIZONTAL);
         EditText input=new EditText(owner);input.setHint("확인 번호");input.setHintTextColor(MUTED);
         input.setTextColor(WHITE);input.setTextSize(22);input.setGravity(Gravity.CENTER);

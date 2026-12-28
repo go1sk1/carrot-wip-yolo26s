@@ -16,6 +16,11 @@ HIDE = frozenset(('resources','camera','driver','steering','car_control','model'
                   'road','invalid','unwinding','release','lane_change','missing','clock','winding','weak_motion'))
 
 
+def boot_id():
+    from uuid import UUID
+    return str(UUID(Path('/proc/sys/kernel/random/boot_id').read_text().strip()))
+
+
 def encode(record):
     return json.dumps(record,allow_nan=False,separators=(',',':')).encode()+b'\n'
 
@@ -120,7 +125,7 @@ def run(root,display):
             assist_cfg = assist_contract.profile(root)
         except (OSError,ValueError,TypeError,KeyError):
             assist_cfg = None
-        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        boot = boot_id()
         sm = messaging.SubMaster([*TOPICS,'controlsState'],poll='carState')
         reader = ReadOnly(cfg,net,period_ns=45_000_000 if assist_cfg else 165_000_000,
                           min_evidence_ns=assist_contract.MIN_EVIDENCE_NS if assist_cfg else 90_000_000)

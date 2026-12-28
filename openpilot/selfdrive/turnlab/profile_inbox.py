@@ -15,6 +15,7 @@ import re
 import stat
 import sys
 import tempfile
+import time
 
 from . import inference, runtime
 
@@ -25,9 +26,10 @@ PROTOCOL = 'turnlab-pc-v1'
 
 
 @contextmanager
-def exclusive(root):
+def exclusive(root, *, timeout=0):
     # The running observer owns observer.lock. Receiving a private file must
-    # neither wait for nor interrupt it. API writers always take this lock last.
+    # neither wait for nor interrupt it. Only manager startup waits briefly
+    # for a PC transfer or a list request already in flight.
     import fcntl
     if not root.is_absolute() or root.resolve() != root:
         raise ValueError('root')
@@ -39,7 +41,15 @@ def exclusive(root):
         st = os.fstat(stream.fileno())
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1 or st.st_mode & 0o077:
             raise ValueError('lock')
-        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(.025)
         yield
 
 

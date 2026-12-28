@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import inference, runtime, profile_history
+from . import inference, runtime, profile_history, profile_inbox
 
 
 def _sync(path):
@@ -19,7 +19,7 @@ def configure(root, *, weights=None, digest=None, left=None, right=None):
     root = Path(root)
     if (weights is None)!=(digest is None):
         raise ValueError('supply weights and SHA-256 together')
-    with runtime.exclusive(root,create=True):
+    with runtime.exclusive(root,create=True), profile_inbox.exclusive(root):
         pointer = root/'observer.json'
         if pointer.is_symlink():
             raise ValueError('linked configuration')

@@ -142,6 +142,16 @@ def manager_init() -> UpdateStatus:
                        dirty=build_metadata.openpilot.is_dirty,
                        device=HARDWARE.get_device_type())
 
+  # Apply a reviewed private profile before any consumer caches its settings.
+  # A manager restart on the same kernel boot must leave the live pair intact.
+  if AGNOS and os.getenv("PREPAREONLY") is None and os.path.isfile('/data/k5-turnlab/observer.json'):
+    try:
+      from openpilot.selfdrive.turnlab.profile_history import apply_on_boot
+      if apply_on_boot():
+        cloudlog.info("Applied pending TurnLab profile on boot")
+    except Exception:
+      cloudlog.exception("TurnLab startup check failed, keeping previous profile")
+
   # preimport all processes
   for p in managed_processes.values():
     p.prepare()

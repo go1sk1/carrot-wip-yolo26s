@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-from pathlib import Path
 import secrets
 import sys
 import time
@@ -26,7 +25,8 @@ def clock():
 def require_parked(sm, params, now):
     # Control publications normally cease offroad. Require the manager to
     # positively identify each stopped publisher, in addition to physical ignition.
-    if not params.get_bool('IsOffroad') or params.get_bool('IsOnroad') or params.get_bool('ControlsReady'):
+    if not params.get_bool('IsOffroad') or any(params.get_bool(k) for k in
+            ('IsOnroad','ControlsReady','IsEngaged','DoReboot','DoShutdown','DoUninstall')):
         raise Refused('offroad')
     for name,age in (('pandaStates',400),('deviceState',1400),('managerState',1400)):
         if not sm.valid[name] or not 0 < sm.logMonoTime[name] <= now <= sm.logMonoTime[name]+age*1_000_000:
@@ -61,6 +61,10 @@ class Parked:
         self.sm.update(0)
         require_parked(self.sm,self.params,clock())
 
+    def reboot(self):
+        self()
+        self.params.put_bool('DoReboot',True)
+
 
 def pending(root,boot):
     try:
@@ -74,17 +78,28 @@ def pending(root,boot):
 
 def process(root,request,boot,guard=Parked):
     action = request.get('action')
-    if action not in ('list','prepare','confirm','cancel','bind','bindconfirm','authorize','signed'):
+    if action not in ('list','prepare','confirm','cancel','bind','bindconfirm','authorize','signed','reboot'):
         raise Refused('invalid')
-    # Subscribe and collect fresh ignition evidence *before* taking the reader lock.
-    check = guard() if action in ('prepare','confirm','signed') else None
-    with runtime.exclusive(root), inbox.exclusive(root):
+    if action in ('prepare','authorize') and request.get('on_reboot') is not True:
+        raise Refused('upgrade')
+    # The observer owns observer.lock throughout its session. A queue is a
+    # single metadata update and never touches its two live configuration files.
+    with inbox.exclusive(root):
+        if (root/history.JOURNAL).exists():
+            with runtime.exclusive(root):
+                pass  # recover an interrupted offline transaction, never a live one
+        if action == 'reboot':
+            if not history.consume_reboot(root,boot,request['ticket'],clock()):
+                raise Refused('expired')
+            # No deferred power request. Recheck fresh signals at the write.
+            guard().reboot()
+            return dict(reboot_requested=True)
         if action == 'list':
             return mobile.listing(root)
         if action == 'authorize':
             return mobile.authorize(root,request,boot,clock())
         if action == 'signed':
-            return mobile.select(root,request,boot,check,clock)
+            return mobile.select(root,request,boot,clock)
         if action in ('prepare','confirm') and mobile.phone(root):
             raise Refused('pair_required')
         entry = pending(root,boot)
@@ -104,9 +119,8 @@ def process(root,request,boot,guard=Parked):
             if entry:
                 raise Refused('pending')
             row = history.validated(root,request['revision'],request['target'])
-            check()
             ticket = secrets.token_hex(16)
-            runtime.replace(root/CHALLENGE,dict(boot=boot,ticket=ticket,revision=request['revision'],
+            runtime.replace(root/CHALLENGE,dict(boot=boot,ticket=ticket,revision=request['revision'],on_reboot=True,
                             target=row['id'],ms=row['ms'],code=f'{secrets.randbelow(1000000):06d}',
                             expires=clock()+LIFETIME*10**9))
             return dict(ticket=ticket,expires_in=LIFETIME)
@@ -123,18 +137,19 @@ def process(root,request,boot,guard=Parked):
             raise Refused('wrong_code')
         if action == 'bindconfirm':
             return mobile.provision(root,entry['pair'])
+        if entry.get('on_reboot') is not True:
+            raise Refused('upgrade')
         def recheck():
             if clock() >= entry['expires']:
                 raise Refused('expired')
-            check()
-        return mobile.listing(root,history.activate(root,entry['revision'],entry['target'],recheck))
+        return mobile.listing(root,history.schedule(root,entry['revision'],entry['target'],boot,recheck))
 
 
 def reply(request,root=runtime.ROOT,guard=Parked):
     try:
         if not (root/'observer.json').is_file():
             raise Refused('missing')
-        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        boot = runtime.boot_id()
         value = process(root,request,boot,guard)
     except Refused as exc:
         value = dict(error=str(exc))
@@ -153,8 +168,7 @@ def main():
     with contextlib.redirect_stdout(sys.stderr):
         raw = sys.stdin.buffer.read((12<<20)+1)
         request = json.loads(raw) if len(raw) <= 12<<20 else {}
-        # Listing and cancellation require no vehicle signals. Only changing
-        # the actual steering profile uses the existing parked guard above.
+        # Only an explicit reboot request subscribes to vehicle signals.
         result = reply(request)
     sys.stdout.buffer.write(runtime.encode(result))
 

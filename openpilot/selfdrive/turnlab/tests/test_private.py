@@ -31,7 +31,7 @@ class PrivateProfile(unittest.TestCase):
       configure.configure(self.root, weights=self.weights, digest='0' * 64)
     with self.assertRaises(ValueError):
       configure.configure(self.root, weights=self.weights, digest=self.digest, left=61)
-    self.assertEqual([x.name for x in self.root.iterdir()], ['observer.lock'])
+    self.assertEqual({x.name for x in self.root.iterdir()}, {'observer.lock', 'pc-inbox.lock'})
 
   def test_limits_ownership_and_profile_type(self):
     path = self.root / 'observer.json'
