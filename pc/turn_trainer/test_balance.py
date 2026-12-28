@@ -17,6 +17,7 @@ import balance_scores as scores
 import balance_store as store
 import balance_targets as bt
 import balance_train as job
+import balance_views
 import course_candidate as research
 import course_learning as learning
 import course_run as run
@@ -418,6 +419,7 @@ class Activation(unittest.TestCase):
         self.assertTrue(simulation_job.compatible_version(current,simulation_job.VERSION))
         self.assertTrue(simulation_job.compatible_version(current,'1.13.0'))
         self.assertTrue(simulation_job.compatible_version(current,'1.13.1'))
+        self.assertTrue(simulation_job.compatible_version(current,'1.13.2'))
         self.assertFalse(simulation_job.compatible_version(current,'1.14.0'))
         s,_=pub.restore(current)
         self.assertTrue(simulation_job.compatible_version(s,'1.12.1'))
@@ -489,3 +491,153 @@ class Activation(unittest.TestCase):
             cold=job._fold(train,source,lambda:None)
         self.assertEqual(len(cold['memory']['mass']),len(train['x']))
         self.assertEqual(cold['motion']['support'][0],1.)
+
+    def _legacy(self):
+        import shutil
+        self.copy=self.root/'comparison-stage'
+        shutil.copytree(self.stage,self.copy)
+        self.report['archived_folds']=False
+        self.active,self.report_file=pub.publish(self.session,self.stage,self.report,link.sha(self.live),lambda:None)
+        self.previous_pointer=self.live.read_bytes()
+        self.legacy_scores=link.sha(self.report_file)
+        self.reference=dict(self.report,fold_basis=balance_views.provenance())
+        self.assertTrue(pub.needs_recheck(self.active))
+        self.assertEqual(pub.original(self.active),self.session)
+
+    def _recheck(self):
+        return pub.publish(self.session,self.copy,self.reference,link.sha(self.live),
+                           lambda:None,current=self.active)
+
+    def test_recheck_keeps_bytes_and_separate_validation_and_restore(self):
+        self._legacy()
+        old_npz=pub.model_file(self.active,self.active.motion)
+        model_time=old_npz.stat().st_mtime_ns
+        active,report=self._recheck()
+        self.assertEqual(active.motion,self.active.motion)
+        self.assertEqual(active.weights['v5']['views'],self.active.weights['v5']['views'])
+        self.assertEqual(old_npz.stat().st_mtime_ns,model_time)
+        self.assertEqual(old_npz, pub.model_file(active,active.motion))
+        self.assertEqual(link.sha(old_npz),active.motion)
+        self.assertFalse(pub.needs_recheck(active))
+        self.assertEqual(report,pub.ready(active))
+        self.assertEqual(active.output.parent,self.active.output)
+        self.assertTrue((active.output/ pub.HTML).is_file())
+        self.assertEqual(link.sha(self.report_file),self.legacy_scores)
+        self.assertEqual(pub.ready(self.active),self.report_file)
+        self.assertNotEqual(job.review.validation_dir(active),job.review.validation_dir(self.active))
+        self.assertNotEqual(self.previous_pointer,self.live.read_bytes())
+        self.assertIn(self.previous_pointer,[p.read_bytes() for p in (active.motion_folder/'이전-v5').glob('report-*.json')])
+        self.assertTrue(simulation_job.compatible_version(active,simulation_job.VERSION))
+        self.assertFalse(simulation_job.compatible_version(active,'1.13.2'))
+        with patch.object(job,'train',side_effect=AssertionError('duplicate training')):
+            self.assertEqual(job.run(active,None,lambda:None,lambda *args:None),(active,report))
+        restored,_=pub.restore(active)
+        self.assertEqual(restored,self.session)
+        self.assertEqual(self.live.read_bytes(),self.old)
+
+    def test_recheck_requires_same_model(self):
+        self._legacy()
+        bad=self.copy/'model.npz'
+        bad.write_bytes(b'different')
+        self.reference['merged']=link.sha(bad)
+        with self.assertRaises(ValueError):self._recheck()
+        self.assertEqual(self.previous_pointer,self.live.read_bytes())
+        self.assertEqual(pub.ready(self.active),self.report_file)
+
+    def test_recheck_rejects_changed_input_and_recipe(self):
+        self._legacy()
+        for key,value in (('holdout',{'sha256':'9'*64}),('config',{'new':1}),('fold_basis',{}),
+                          ('weight',{'effective':0}),('archived_folds',True)):
+            with self.subTest(key=key):
+                with patch.dict(self.reference,{key:value}):
+                    with self.assertRaises(ValueError):self._recheck()
+            self.assertEqual(self.previous_pointer,self.live.read_bytes())
+
+    def test_recheck_must_start_from_verified_original(self):
+        self._legacy()
+        old=pub.checkpoint(self.active,self.session.motion)
+        old.write_bytes(old.read_bytes()+b' ')
+        with patch.object(job,'preflight',side_effect=AssertionError('bad original')):
+            with self.assertRaises(ValueError):
+                job.run(self.active,None,lambda:None,lambda *args:None)
+        self.assertEqual(self.previous_pointer,self.live.read_bytes())
+
+    def test_validation_layout_not_taken_from_path_in_pointer(self):
+        self._legacy()
+        record=json.loads(self.live.read_bytes())
+        record['balance']['layout']='../other'
+        self.live.write_bytes(learning.encoded(record))
+        with self.assertRaises(ValueError):link.source(self.folder)
+
+    def test_recheck_skips_sessions_with_archived_folds(self):
+        self.report['archived_folds']=True
+        selected,html=pub.publish(self.session,self.stage,self.report,link.sha(self.live),lambda:None)
+        self.assertFalse(pub.needs_recheck(selected))
+        with patch.object(job,'preflight',side_effect=AssertionError('archive already verified')):
+            self.assertEqual(job.run(selected,None,lambda:None,lambda *args:None),(selected,html))
+
+    def test_invalid_frozen_basis_is_not_activated(self):
+        self.report['archived_folds']=False
+        self.report['fold_basis']=dict(balance_views.provenance(),frames=1)
+        with self.assertRaises(ValueError):pub.publish(self.session,self.stage,self.report,link.sha(self.live),lambda:None)
+        self.assertEqual(self.old,self.live.read_bytes())
+
+    def test_recheck_job_refreshes_combined_report(self):
+        self._legacy()
+        home=self.root/'home'
+        home.mkdir()
+        def refresh(session,*unused):
+            self.assertEqual(session,self.active)
+            return self._recheck()
+        with (patch.object(link,'simulator',return_value=self.root),
+              patch.object(job,'run',side_effect=refresh),
+              patch.object(simulation_job,'standard',side_effect=AssertionError('no simulator')),
+              patch.object(simulation_job.review,'study',return_value={}) as evaluate,
+              patch.object(simulation_job,'report',return_value=None) as combined):
+            self.assertEqual(simulation_job.worker(home,self.folder,'balance'),0)
+        s=link.source(self.folder)
+        self.assertEqual(combined.call_args.args[0],s)
+        self.assertEqual(evaluate.call_args.args[0],s)
+        self.assertEqual(s.motion,self.active.motion)
+        self.assertEqual(Path(simulation_job.status(home)['file']),pub.ready(s))
+        self.assertIn('가중치 유지',simulation_job.status(home)['message'])
+
+
+class ValidationImages(unittest.TestCase):
+    def test_no_stand_in_for_different_simulator(self):
+        r=dict(views=34200,epochs=115,speeds=list(balance_views.SPEEDS),corners=list(balance_views.CORNERS))
+        balance_views.check_recipe(r)
+        for key,other in [('views',319619),('epochs',110),('speeds',[18]),('corners',[10,17])]:
+            with self.assertRaises(ValueError):balance_views.check_recipe({**r,key:other})
+
+    def test_fixed_synthetic_basis_dimensions_and_finiteness(self):
+        ref=balance_views.load()
+        self.assertEqual(set(ref),{'x','turn_context','y'})
+        for key,shape in [('x',(34200,408)),('turn_context',(34200,5)),('y',(34200,6,2))]:
+            self.assertEqual(ref[key].shape,shape)
+            self.assertFalse(ref[key].flags.writeable)
+            self.assertTrue(np.isfinite(ref[key]).all())
+        self.assertEqual(len(balance_views.CORNERS),19)
+        self.assertEqual(sum(p[1] for p in balance_views.PACKS),19)
+
+    def test_pack_digest_is_checked_before_decoding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp).resolve()
+            record=('synthetic.npz',1,4,'0'*64)
+            (folder/record[0]).write_bytes(b'test')
+            with patch.object(np,'load',side_effect=AssertionError('must verify first')):
+                with self.assertRaisesRegex(ValueError,'해시'):
+                    balance_views._read(folder,record)
+        def stop():raise InterruptedError
+        with self.assertRaises(InterruptedError):balance_views.load(stop)
+
+    def test_missing_pack_prevents_partial_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):balance_views.load(folder=Path(tmp))
+
+    def test_rejects_personal_fields_and_nan(self):
+        d={k:np.ones((1,*phase),kind) for k,(phase,kind) in balance_views.FIELDS.items()}
+        balance_views._validate(d,1)
+        with self.assertRaises(ValueError):balance_views._validate(dict(d,route='other'),1)
+        d['y'][0,0,0]=np.nan
+        with self.assertRaises(ValueError):balance_views._validate(d,1)

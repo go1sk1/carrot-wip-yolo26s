@@ -30,7 +30,7 @@ import road_metrics as road
 import turn_models as tm
 import turn_motion
 import turn_path
-from simulation_link import SHA, doc, plain, sha
+from simulation_link import SHA, comparison_path, doc, plain, sha
 
 NAMES={'comma':'콤마','before':'기존 결합','motion':'실주행 재학습','joint':'재학습 + 콤마'}
 ANGLES={'comma':'콤마 환산','independent':'독립 결합','paired':'운전자 추정'}
@@ -150,7 +150,7 @@ def samples(session,check):
 
 
 def validation_dir(session):
-    return plain(session.motion_folder/'분리검증'/session.motion)
+    return comparison_path(session,session.motion_folder/'분리검증'/session.motion)
 
 
 def validation_files(session,data):

@@ -189,8 +189,10 @@ def payload(data):
 def compatible_version(session,version):
     # Restore the immutable 1.12.1 reports only for the pre-balance graph.
     # Source, model, inputs and asset digests are verified separately.
-    # The 1.13 scheduling and recovery fixes share the same graph and report format.
-    return version in (VERSION,'1.13.1','1.13.0') or (version=='1.12.1' and bool(session.motion)
+    # A recalculated comparison uses its own folder; older results stay intact.
+    if session.weights.get('v5',{}).get('balance',{}).get('layout')==link.FOLD_LAYOUT:
+        return version==VERSION
+    return version in (VERSION,'1.13.2','1.13.1','1.13.0') or (version=='1.12.1' and bool(session.motion)
                                and not session.weights.get('v5',{}).get('balance'))
 
 
@@ -338,6 +340,7 @@ def worker(home,folder,action,*,course=None,partial=False,automatic=False):
                 import balance_train
                 auto_fit=(session.weights.get('v5',{}).get('drives',0)>=3
                           and balance_train.available(session.root))
+            revised=False
             complete='비교 완료'
             if action=='restore':
                 import balance_publish
@@ -345,10 +348,14 @@ def worker(home,folder,action,*,course=None,partial=False,automatic=False):
                 complete='이전 PC v5로 복구 완료'
             if action=='balance' or auto_fit:
                 import balance_train
+                comparing=action=='balance' and bool(session.weights.get('v5',{}).get('balance'))
+                previous=session.output if comparing else None
                 def training(n,t):
-                    emit(50+.29*n if auto_fit else (50+.5*n if needs_prior else n),t)
+                    emit(50+.29*n if auto_fit else (50+.5*n if needs_prior else .80*n if comparing else n),t)
                 session,target=balance_train.run(session,sim,check,training)
-                complete='1,200코스 균형 학습 · PC v5 반영 완료'
+                revised=comparing and session.output!=previous
+                complete=('가중치 유지 · 19개 교차로 기준 분리 검증 완료' if revised else
+                          '기존 PC v5와 비교 결과 확인 완료' if comparing else '1,200코스 균형 학습 · PC v5 반영 완료')
                 if auto_fit:
                     session=standard(home,session,check,lambda n,t:emit(79+.14*n,t))
             if action in ('course','library','suite'):
@@ -360,15 +367,17 @@ def worker(home,folder,action,*,course=None,partial=False,automatic=False):
                     target=course_suite.rebuild(session,sim,check,emit)
                 else:
                     target=course_report.build(session,sim,check,emit)
-            elif action in ('run','report'):
-                start=86 if auto_fit else (50 if action=='run' else 1)
+            elif action in ('run','report') or revised:
+                start=80 if revised else 86 if auto_fit else (50 if action=='run' else 1)
                 def stage(p,t):
                     emit(start+(95-start)*p/80,t)
                 check()
                 data=review.study(session,check,stage)
                 check()
                 emit(96,'실측 경로와 시뮬레이션 결과 통합')
-                target=report(session,sim,data,check)
+                combined=report(session,sim,data,check)
+                if not revised:
+                    target=combined
             emit(100,complete if action!='library' else '기존 비교용 코스 준비 완료','done',
                  parent=session.parent,motion=session.motion,file=str(target),sha256=link.sha(target))
             return 0

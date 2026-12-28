@@ -12,6 +12,7 @@ import numpy as np
 
 import balance_scores as scores
 import balance_store as store
+import balance_views
 import course_learning as lib
 import simulation_link as link
 import simulation_review as review
@@ -78,6 +79,15 @@ def ready(session):
     if (report.get('previous')!=tag.get('previous') or report.get('merged')!=session.motion
             or report.get('source')!=link.sha(session.folder/'summary.json')):
         raise ValueError('비교 보고서가 현재 v5나 주행 회차와 다릅니다.')
+    if 'layout' in tag:
+        basis=report.get('fold_basis',{})
+        archived=report.get('archived_folds')
+        if (not isinstance(basis,dict) or tag.get('basis')!=basis.get('method')
+                or (archived is True and (basis.get('method')!='archived' or
+                    not link.SHA.fullmatch(str(basis.get('sha256')))))
+                or (archived is False and basis!=balance_views.provenance())
+                or type(archived)!=bool):
+            raise ValueError('주행 분리 검증의 입력 기준을 확인하세요.')
     return link.plain(folder/HTML)
 
 
@@ -128,23 +138,65 @@ def _switch(session,receipt,check,expected,verify):
     return current
 
 
-def publish(session,stage,report,expected,check):
+def needs_recheck(session):
+    """Only old, substitute-road folds need a new comparison."""
+    tag=session.weights.get('v5',{}).get('balance',{})
+    if tag.get('format')!=REV or 'layout' in tag or not tag.get('validation'):
+        return False
+    # A quick check for the UI. ready() verifies the full manifest before work.
+    report=link.doc(session.output/SUMMARY,32<<20)
+    return report.get('archived_folds') is False and 'fold_basis' not in report
+
+
+def original(session):
+    tag=session.weights['v5']['balance']
+    backup=checkpoint(session,tag['previous'])
+    old=link.doc(backup)
+    if (link.sha(backup)!=tag['backup'] or old.get('sha256')!=tag['previous']
+            or old.get('format')!=5 or old.get('parent_sha256')!=session.parent
+            or old.get('result')!=session.folder.name or 'balance' in old
+            or old.get('manual')!=session.info['samples'] or old.get('turns')!=session.info['turns']):
+        raise ValueError('이전 v5 복구 기록을 확인하세요.')
+    link.checked(model_file(session,old['sha256']),old)
+    return replace(session,weights=dict(session.weights,v5=old))
+
+
+def _check_repeat(active,prior,report,digest):
+    ready(active)
+    old=link.doc(active.output/SUMMARY,32<<20)
+    if (not needs_recheck(active) or original(active)!=prior or digest!=active.motion
+            or report.get('fold_basis')!=balance_views.provenance() or report.get('archived_folds') is not False
+            or any(old.get(k)!=report.get(k) for k in ('source','session','parent','previous','merged',
+                'config','library','holdout','manual','paired','weight','fold_counts','original_frames'))):
+        raise ValueError('기존 v5 또는 평가 자료가 달라 검증 결과를 교체하지 않았습니다.')
+    # No second calibration of the active network. The full-data output must
+    # have reproduced the exact file that was selected when the job began.
+    return active.weights['v5']['balance']['backup']
+
+
+def publish(session,stage,report,expected,check,*,current=None):
     import balance_report
     previous=session.weights['v5']
     if 'balance' in previous:
         raise ValueError('같은 라이브러리를 중복 적용할 수 없습니다.')
-    _same(session,expected)
+    selected=session if current is None else current
+    _same(selected,expected)
     digest=report['merged']
+    prior_hash=expected if current is None else _check_repeat(current,session,report,digest)
     if digest==session.motion or link.sha(stage/'model.npz')!=digest:
         raise ValueError('학습 결과 가중치를 확인하세요.')
     (stage/SUMMARY).write_bytes(lib.encoded(report))
     balance_report.render(stage,report)
-    tag=dict(format=REV,previous=session.motion,data=store.VERSION,backup=expected,
+    tag=dict(format=REV,previous=session.motion,data=store.VERSION,backup=prior_hash,
              train=store.design('train'),hold=store.design('hold'),library=report['library']['sha256'],
              courses=report['library']['courses'],frames=report['library']['frames'],
              validation=link.sha(stage/'folds'/'목록.json'),
              files={k:link.sha(stage/k) for k in (HTML,CSV,SUMMARY)})
-    record=dict(previous,sha256=digest,created=datetime.now().isoformat(),bytes=(stage/'model.npz').stat().st_size,
+    if 'fold_basis' in report:
+        tag['layout']=link.FOLD_LAYOUT
+        tag['basis']=report['fold_basis']['method']
+    created=selected.weights['v5']['created'] if current is not None else datetime.now().isoformat()
+    record=dict(previous,sha256=digest,created=created,bytes=(stage/'model.npz').stat().st_size,
                 views=previous['views']+tag['frames'],balance=tag)
     future=replace(session,weights=dict(session.weights,v5=record))
     check()
@@ -153,14 +205,21 @@ def publish(session,stage,report,expected,check):
     shutil.copyfile(link.plain(session.motion_folder/POINTER),backup)
     if link.sha(backup)!=expected:
         raise ValueError('원본 v5 기록이 변경됐습니다.')
-    _put(backup,checkpoint(session,session.motion))
+    if current is not None:
+        # Keep the previous pointer and its old reports. The existing backup
+        # remains the exact unmerged v5 for the normal restore command.
+        _put(backup,link.plain(session.motion_folder/'이전-v5'/('report-'+expected+'.json')))
+        if link.sha(checkpoint(session,session.motion))!=prior_hash:
+            raise ValueError('이전 v5 기록이 변경됐습니다.')
+    else:
+        _put(backup,checkpoint(session,session.motion))
     _put(stage/'model.npz',model_file(session,digest))
     for file in sorted((stage/'folds').iterdir()):
         _put(file,review.validation_dir(future)/file.name)
     for name in (CSV,HTML,SUMMARY):
         _put(stage/name,future.output/name)
     ready(future)
-    current=_switch(session,lib.encoded(record),check,expected,ready)
+    current=_switch(selected,lib.encoded(record),check,expected,ready)
     return current,current.output/HTML
 
 
@@ -169,10 +228,7 @@ def restore(session,check=lambda:None):
     if tag.get('format')!=REV:
         raise ValueError('복구 가능한 v5 균형 학습 기록이 없습니다.')
     backup=checkpoint(session,tag['previous'])
-    old=link.doc(backup)
-    if (link.sha(backup)!=tag['backup'] or old.get('sha256')!=tag['previous']
-            or old.get('parent_sha256')!=session.parent or old.get('result')!=session.folder.name):
-        raise ValueError('이전 v5 복구 기록을 확인하세요.')
+    original(session)
     before=link.sha(session.motion_folder/POINTER)
     current=_switch(session,backup.read_bytes(),check,before,
                     lambda c:tm.load(tm.FUSION,model_file(c,c.motion)))

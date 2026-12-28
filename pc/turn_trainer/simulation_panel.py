@@ -160,12 +160,18 @@ class Panel:
             self.details.configure(text='v5 경로 학습 후 코스 시험을 시작할 수 있습니다.')
             return
         path=src.output
+        self.merge.configure(text='1,200코스 v5 학습')
         tag=src.weights.get('v5',{}).get('balance')
         if tag:
+            import balance_publish
             self.merge.configure(state='disabled')
             self.comparison.configure(state='normal')
             self.explain.configure(text=f"PC 기본 v5에 {tag['courses']:,}코스 반영 · 콤마 기기 전송 없음\n"
                                    f"이전 {tag['previous'][:10]}  →  현재 {src.motion[:10]}  ·  학습 전후 비교에서 결과 확인")
+            if balance_publish.needs_recheck(src):
+                self.merge.configure(text='분리 검증 갱신',state='disabled' if busy else 'normal')
+                self.explain.configure(text=f"현재 {src.motion[:10]} · 이전 {tag['previous'][:10]} · 예전 120코스 기준 검증\n"
+                                       "분리 검증 갱신은 같은 가중치를 확인하고 검증 결과만 새 폴더에 저장합니다.")
         else:
             self.restore.configure(state='disabled')
             if src.info.get('routes',0)<3:

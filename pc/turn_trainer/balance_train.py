@@ -13,6 +13,7 @@ import balance_roads as layout
 import balance_scores as scores
 import balance_store as store
 import balance_targets as targets
+import balance_views
 import course_learning as library
 import simulation_link as link
 import simulation_review as review
@@ -45,8 +46,9 @@ def _priors(session,core):
 def _fold(train,views,check):
     """Cold start for future runs without archived, excluded-drive v5 files.
 
-    Both sides receive the same auxiliary direct path fitted on the historical
-    120 roads. The full-data path, memory and encoder never enter this fold.
+    Both sides receive the same auxiliary path fitted on the fixed synthetic
+    intersections of the base simulator. The 120/1200 road comparisons remain
+    separate. The scored drive, full path, memory and encoder cannot enter here.
     """
     all_rows=np.ones(len(train['id']),bool)
     q=tm.fit_fusion(train,all_rows,turn_motion.PROPOSAL,check)[tm.FUSION]
@@ -114,12 +116,17 @@ def preflight(session,check):
             len(np.unique(core['route'][good&~test]))<2 for test in groups):
         raise ValueError('시각이 맞는 수동 회전이 서로 다른 주행 3건 이상 필요합니다.')
     prior,files=_priors(session,core)
+    if not files:
+        balance_views.check_recipe(session.weights['v5'])
     return rows,main,missing,core,good,groups,prior,files
 
 
 def train(session,stage,check,emit,inputs=None):
     """The held-out road bank is not read here, including during reweighting."""
     rows,main,missing,core,good,groups,prior,files=inputs or preflight(session,check)
+    if not files:
+        emit(37,'기준 시뮬레이터의 19개 학습 교차로 확인')
+        views=balance_views.load(check)
     sim,info=store.dataset(session.root,'train',check,
                          lambda f:emit(37+int(3*f),'학습 자료 대조  %.0f%%'%(f*100)))
     initial=len(store.run.courses('train'))
@@ -139,7 +146,9 @@ def train(session,stage,check,emit,inputs=None):
              previous=session.motion,config=asdict(recipe),library=_summary(sim,info),
              original_roads=initial,original_frames=limit,manual=main,missing=missing,
              paired=int(good.sum()),weight=_features(fit.subset(core,good)).info(),
-             archived_folds=bool(files),fold_counts=[],format=publish.REV)
+             archived_folds=bool(files),fold_counts=[],format=publish.REV,
+             fold_basis=dict(method='archived',sha256=link.sha(review.validation_dir(session)/'목록.json'))
+                        if files else balance_views.provenance())
     count=len(groups)+1
     for i,mask in enumerate([*groups,None],1):
         check()
@@ -163,7 +172,6 @@ def train(session,stage,check,emit,inputs=None):
             if files:
                 ref=tm.load(tm.FUSION,files[i])
             else:
-                views={k:sim[k][:limit] for k in ('x','turn_context','y')}
                 ref=_fold(fit.subset(core,~mask),views,check)
             dest=folds/f'group-{i}.npz'
         models=_variants(ref,train_rows,sim,limit,extra,recipe,check,notice)
@@ -211,10 +219,17 @@ def evaluate(session,models,report,check,emit):
 def run(session,sim,check,emit):
     if not session.motion:
         raise ValueError('수동 회전 v5가 필요합니다.')
+    current=None
     if session.weights['v5'].get('balance'):
-        return session,publish.ready(session)
+        target=publish.ready(session)
+        if not publish.needs_recheck(session):
+            return session,target
+        current=session
+        session=publish.original(current)
+        emit(1,'선택한 가중치를 유지하고 최초 v5에서 검증 다시 계산')
+    else:
+        emit(1,'기존 v5와 동기화된 수동 회전 확인')
     expected=link.sha(session.motion_folder/publish.POINTER)
-    emit(1,'기존 v5와 동기화된 수동 회전 확인')
     inputs=preflight(session,check)
     resources(session,sim,check,emit)
     with tempfile.TemporaryDirectory(prefix='.balance-',dir=session.motion_folder) as tmp:
@@ -222,5 +237,5 @@ def run(session,sim,check,emit):
         models,report=train(session,stage,check,emit,inputs)
         evaluate(session,models,report,check,emit)
         check()
-        emit(99,'이전 v5 보관 및 새 PC 기본 모델 확인')
-        return publish.publish(session,stage,report,expected,check)
+        emit(99,'기존 파일과 재현한 v5 대조' if current else '이전 v5 보관 및 새 PC 기본 모델 확인')
+        return publish.publish(session,stage,report,expected,check,current=current)

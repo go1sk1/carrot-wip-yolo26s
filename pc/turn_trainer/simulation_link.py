@@ -21,6 +21,7 @@ SETTINGS = '시뮬레이션설정.json'
 INDEX = '실측가상비교'
 ONNX = 'f73a9e535523d5e9acb9e642c64e33d631825dc8ba74123757d107cedd047bb5'
 DEFAULT = 18
+FOLD_LAYOUT = 'folds-2'
 
 
 def plain(path):
@@ -53,6 +54,16 @@ def checked(path,item):
     return digest
 
 
+def comparison_path(session,root):
+    # Never overwrite legacy measurements when only validation inputs change.
+    tag=session.weights.get('v5',{}).get('balance',{})
+    if 'layout' not in tag:
+        return plain(root)
+    if tag.get('layout')!=FOLD_LAYOUT:
+        raise ValueError('지원하지 않는 분리 검증 기록입니다.')
+    return plain(root/FOLD_LAYOUT)
+
+
 @dataclass(frozen=True)
 class Source:
     folder: Path
@@ -80,7 +91,7 @@ class Source:
     def output(self):
         # Keep the previous v5's reports and resume cache intact on activation.
         version=self.motion if self.weights.get('v5',{}).get('balance') else self.parent
-        return plain(self.root/INDEX/self.folder.name/version)
+        return comparison_path(self,self.root/INDEX/self.folder.name/version)
 
     @property
     def motion(self):
@@ -135,7 +146,8 @@ def source(folder):
             raise ValueError(f'{key} 경로 모델이 이 학습 회차와 일치하지 않습니다.')
         if 'balance' in rec:
             tag=rec['balance']
-            if (fmt!=5 or not isinstance(tag,dict) or not isinstance(tag.get('previous'),str)
+            if (fmt!=5 or not isinstance(tag,dict) or tag.get('layout',FOLD_LAYOUT)!=FOLD_LAYOUT
+                    or not isinstance(tag.get('previous'),str)
                     or not SHA.fullmatch(tag['previous']) or tag['previous']==code
                     or tag.get('courses')!=1200 or type(tag.get('frames'))!=int or tag['frames']<=0):
                 raise ValueError('v5 추가 학습 기록이 잘못됐습니다.')

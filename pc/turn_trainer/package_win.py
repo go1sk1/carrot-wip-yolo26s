@@ -1,4 +1,4 @@
-"""Create an allowlisted, data-free Windows distribution from a clean PyInstaller build."""
+"""Build the allowlisted PC package without user data or personal models."""
 from pathlib import Path
 from importlib.metadata import distribution
 import hashlib
@@ -6,6 +6,7 @@ import sys
 import zipfile
 from pipeline import VERSION
 import guide_inference as vision
+import balance_views
 
 root = Path(__file__).resolve().parent
 dist = root/'dist'/'K5TurnLab'
@@ -46,19 +47,25 @@ Car data fields https://github.com/commaai/opendbc
 PyInstaller https://pyinstaller.org/
 ONNX Runtime https://onnxruntime.ai/
 MSVC runtime https://pypi.org/project/msvc-runtime/
+Synthetic intersection features from the local turn_sim generator with MetaDrive
+https://github.com/commaai/metadrive/tree/2716f55a9c7b928ce957a497a15c2c19840c08bc
 Ultralytics YOLO26s is supplied separately by the user. https://github.com/ultralytics/ultralytics
 """
 synthetic=dist/'_internal'/'simulation_assets'/vision.FILE
 if (synthetic not in files or synthetic.is_symlink() or synthetic.stat().st_size!=vision.BYTES
         or hashlib.sha256(synthetic.read_bytes()).hexdigest()!=vision.SHA256):
     raise ValueError('검증한 가상 도로 전용 CNN을 확인하세요.')
+public_features={synthetic.parent/name for name,_,_,_ in balance_views.PACKS}
+balance_views.load(folder=synthetic.parent)
+if not public_features.issubset(files):
+    raise ValueError('19개 교차로 합성 입력 파일이 없습니다.')
 hashes=[]
 with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as z:
     def write(name,data):
         z.writestr('K5-TurnLab/'+name,data)
         hashes.append(hashlib.sha256(data).hexdigest()+'  '+name)
     for p in files:
-        if p.is_symlink() or (p!=synthetic and p.suffix.lower() in ('.onnx','.npz','.hevc','.zst','.ytr','.key','.log','.csv','.zip') and
+        if p.is_symlink() or (p!=synthetic and p not in public_features and p.suffix.lower() in ('.onnx','.npz','.hevc','.zst','.ytr','.key','.log','.csv','.zip') and
                              p.relative_to(dist).as_posix() != '_internal/base_library.zip'):
             raise ValueError(p)
         write(p.relative_to(dist).as_posix(),p.read_bytes())
