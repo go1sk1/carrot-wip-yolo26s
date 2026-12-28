@@ -28,12 +28,12 @@ import simulation_link as link
 import turn_replay
 import turn_return
 
-EDITION='compare-3'
+EDITION='compare-5'
 STUDIES='고정경로검증.json'
 CSV='코스별결과.csv'
 INDEX='코스시험.json'
 PARTS={'test':'기본 시험','stress':'한계 시험','blind':'환경 변화 시험',**sensor.SCENES}
-OBSERVED=('aligned','refined','old','adjusted','guided','vehicle','corridor')
+OBSERVED=('aligned',*sensor.LIMITED,'old','adjusted','guided','corridor')
 
 
 def plan():
@@ -55,6 +55,7 @@ def key(session,candidate):
     return dict(edition=EDITION,engine=run.ENGINE,loop=drive.LOOP,protocol=extra.PROTOCOL,
                 alignment=aligned.REV,refinement=turn_progress.REV,
                 version=job.VERSION,sensor=sensor.EDITION,consistency=turn_replay.refined.REV,
+                confirmation_ns=turn_replay.refined.WINDOW_NS,
                 base=session.parent,motion=session.motion,candidate=candidate,
                 release=turn_return.REV,observer=turn_replay.VOTER,vision=lens.SHA256,
                 graph=run.sm.COMMA_SHA,lookahead=report.CAMERA_SETUP)
@@ -173,7 +174,7 @@ def summary(rows):
                                peak_p95=float(np.percentile([a['maximum'] for a,b in pairs],95)),
                                outside_s=float(sum(a['outside'] for a,b in pairs)))
         comparison={}
-        for candidate,original in (('aligned','near'),('progress','release')):
+        for candidate,original in (('aligned','near'),('progress','release'),('refined','prior_pc'),('checked','timed'),('bounded','timed')):
             paired=[(r['scores'][candidate],r['scores'][original]) for r in eligible
                     if candidate in r['scores'] and original in r['scores']]
             if not paired:

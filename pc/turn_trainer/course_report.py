@@ -74,7 +74,7 @@ def labels():
     labels['old']='연구용 제한 보정'
     labels['adjusted']='도로 근거 확인 후'
     labels['mixed']='코스 학습 예측'
-    return {k:labels[k] for k in ('comma','vehicle','refined','near','aligned','progress','release','mixed','joint','motion','legacy',
+    return {k:labels[k] for k in ('comma','vehicle','prior_pc','refined','timed','checked','bounded','near','aligned','progress','release','mixed','joint','motion','legacy',
                                   'old','adjusted','sight','blend','guided','corridor')}
 
 

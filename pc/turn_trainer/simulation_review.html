@@ -64,7 +64,7 @@ footer{padding-bottom:30px}.sw{border-bottom:2px solid #19a194}.hidden,[hidden]{
 <div class="top"><h2>콤마와 수동 주행의 경로 차이</h2><div class="actions"><button id="worstGap">콤마와 가장 큰 차이</button><button id="firstVote">기기판 보정 보기</button><button class="primary" id="pcVote">PC 보완판 보기</button></div></div>
 <p class="small" id="union"></p>
 <div class="scroll" tabindex="0"><table id="voters"><thead><tr><th>비교 경로</th><th>추가</th><th>감소</th><th>개선</th><th>악화</th><th>평균 옆방향 오차</th></tr></thead><tbody></tbody></table></div>
-<p class="small">수동운전 녹화를 같은 촬영 시각에 맞춰 다시 계산했습니다. 앞길의 같은 이동거리에서 세 버전 중 하나라도 보정한 시점만 비교하며, 보류한 시점은 콤마 경로를 그대로 둡니다. 기기판은 해당 판단 코드를 녹화 시각에 맞춰 계산한 결과입니다. PC 보완판은 확인 시간, 핸들 복귀와 실제 회전속도를 추가로 확인합니다. 이 수치는 녹화 재생 결과이며 차량의 실제 개입 기록은 없습니다.</p>
+<p class="small">수동운전 녹화를 같은 촬영 시각에 맞춰 다시 계산했습니다. 앞길의 같은 이동거리에서 세 버전 중 하나라도 보정한 시점만 비교하며, 보류한 시점은 콤마 경로를 그대로 둡니다. 기기판은 해당 판단 코드를 녹화 시각에 맞춰 계산한 결과입니다. PC 보완판은 확인 시간, 핸들 복귀와 실제 회전속도를 확인합니다. 회전 초기 도로 경계와 움직임의 근거가 부족하면 추가 보정을 보류하고 차선을 다시 확인합니다. 330ms 조건만 따로 넣은 가상 시험은 전체 시험에서 비교할 수 있습니다. 이 수치는 녹화 재생 결과이며 차량의 실제 개입 기록은 없습니다.</p>
 <div id="gapStudy" hidden><h3>큰 차이가 난 지점의 운전자 경로 예측</h3>
 <div id="gapMean"></div><p class="small">PC 보완판이 보정한 시점 중 거리 비교가 가능한 시점만 집계합니다. 다섯 예측이 같은 방향으로 30 cm 넘게 차이 나면 운전자가 지날 위치를 추정합니다. 직전 오차를 반영한 여섯 번째 예측까지 일치하면, 가장 작은 차이에서 30 cm를 뺀 범위까지 추정치를 늘립니다. 예측 간에 같은 입력을 공유하므로 여섯 건의 독립된 증거로 볼 수 없습니다. 이 예측값은 모의 경로나 조향에 반영되지 않습니다.</p></div>
 </section>

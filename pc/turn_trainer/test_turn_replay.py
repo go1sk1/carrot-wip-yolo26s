@@ -332,5 +332,248 @@ class ResumeTests(unittest.TestCase):
                 suite.retain_studies(Path(temp),d,dict(test=dict(p['test'],observer='9')))
 
 
+class EarlyConflictTests(unittest.TestCase):
+    def frame(self,side=1):
+        x=np.zeros(408)
+        x[:12]=np.tile([9.,side*.075,side*21.,side],3)
+        g=np.zeros(8);g[5:]=[.45,3.,.05]
+        ctx=np.array([-.03*side,.4,-side*21.,0.,0.])
+        a=np.arange(1,7)*.5*.16
+        path=np.column_stack([np.sin(a),side*(1.-np.cos(a))])*9./.16
+        tag=dict(proposal=1,station=12.,reason='shadow',raw=1,confirmed=1,
+                 count=4,independent_m=.62,joint_m=.29,sustained_m=.27)
+        return tag,x,ctx,g,path
+
+    def decision(self,rule,frame,t=0,start=1_000_000_000):
+        v,x,ctx,scene,path=frame
+        return rule.assess(v,start,1_300_000_000+int(t),x,ctx,scene,path)
+
+    def test_same_sign_and_explicit_three_observation_recovery(self):
+        for side in (-1,1):
+            check=consistency.EntryCheck()
+            frame=self.frame(side)
+            v,x,ctx,g,p=frame
+            copy=deepcopy(frame)
+            hold=self.decision(check,frame)
+            self.assertEqual((hold['reason'],hold['proposal']),('entry_conflict',0))
+            self.assertEqual(v,copy[0])
+            for item,orig in zip(frame[1:],copy[1:]):
+                np.testing.assert_array_equal(item,orig)
+            ctx[1]=.8
+            for i,lane in enumerate([2,3,1,1,2],1):
+                g[6]=lane
+                q=self.decision(check,frame,i*50_000_000)
+                self.assertEqual(q['proposal'],int(i==5))
+            self.assertFalse(check.hold)
+            self.assertIs(self.decision(check,frame,350_000_000),v)
+
+    def test_reacquisition_requires_elapsed_time_and_valid_observations(self):
+        screen=consistency.EntryCheck()
+        f=self.frame()
+        self.assertFalse(self.decision(screen,f)['proposal'])
+        f[3][6]=1.
+        for ms in (25,50,75,100):
+            self.assertFalse(self.decision(screen,f,ms*1_000_000)['proposal'])
+        f[3][7]=.23
+        self.assertFalse(self.decision(screen,f,125_000_000)['proposal'])
+        f[3][7]=0.
+        for ms in (150,200):
+            self.assertFalse(self.decision(screen,f,ms*1_000_000)['proposal'])
+        self.assertTrue(self.decision(screen,f,250_000_000)['proposal'])
+
+    def test_no_new_votes_or_extensions_to_out_of_scope_frames(self):
+        for name in ('wait','release','less','station','time','lines','arc','speed'):
+            rule=consistency.EntryCheck()
+            f=self.frame()
+            vote,x,ctx,scene,base=f
+            if name in ('wait','release'):vote.update(proposal=0,reason=name)
+            if name=='less':vote.update(proposal=-1,raw=-1,confirmed=-1)
+            if name=='station':vote['station']=11.9
+            if name=='time':ctx[1]=.5
+            if name=='lines':scene[6]=2.
+            if name=='arc':x[9]=.31
+            if name=='speed':x[8]=30.
+            self.assertIs(self.decision(rule,f),vote)
+            self.assertFalse(rule.hold)
+
+    def test_unrelated_turn_gap_and_motion_alignment_end_hold(self):
+        for name in ('side','gap','clock','start','agreement','reset'):
+            rule=consistency.EntryCheck()
+            f=self.frame()
+            self.assertFalse(self.decision(rule,f)['proposal'])
+            ms=50
+            start=1_000_000_000
+            if name=='side':f=self.frame(-1)
+            if name=='gap':ms=261
+            if name=='clock':ms=0
+            if name=='start':start+=100
+            if name=='agreement':f[1][9]=.32
+            if name=='reset':rule.reset()
+            f[2][1]=1.
+            self.assertIs(self.decision(rule,f,ms*1_000_000,start),f[0])
+            self.assertFalse(rule.hold)
+
+    def test_window_rejects_missing_ages_and_keeps_exact_boundary(self):
+        v=self.frame()[0]
+        start=1_000_000_000
+        end=start+330_000_000
+        self.assertIs(consistency.elapsed(v,start,end,end),v)
+        for a,b,c in ((0,end,end),(start,end-1,end-1),(start,end-1,end),(start,end,start-1)):
+            q=consistency.elapsed(v,a,b,c)
+            self.assertEqual(q['proposal'],0)
+            self.assertEqual(q['reason'],'short')
+        self.assertEqual(v['proposal'],1)
+        held=dict(v,reason='not_matched',proposal=0)
+        self.assertIs(consistency.elapsed(held,start,end,end),held)
+
+    def test_no_leakage_between_turns_or_from_future_camera(self):
+        d=sample(n=13,step=50_000_000)
+        _,x,ctx,scene,base=self.frame()
+        d['x'][:]=x;d['turn_context'][:]=ctx;d['scene'][:]=scene
+        d['comma'][:]=base
+        for k in ('motion','joint'):
+            d[k][:]=base;d[k][:,:,1]+=.7
+        d['turn_context'][3:,1]=.9
+        d['id'][7:]=2
+        copies,events=replay.votes(d,d)
+        self.assertGreater(events[2]['vehicle']['shift'],0)
+        self.assertEqual(events[2]['refined']['reason'],'entry_conflict')
+        self.assertGreater(events[10]['refined']['shift'],0)
+        d['scene'][4:,6]=1.
+        d['y'][:]=np.nan
+        after,tag=replay.votes(d,d)
+        np.testing.assert_array_equal(copies['refined'][:6],after['refined'][:6])
+        self.assertGreater(tag[6]['refined']['shift'],0)
+        np.testing.assert_array_equal(copies['vehicle'],after['vehicle'])
+
+    def test_paired_labels_are_available_to_custom_and_full_tests(self):
+        labels=course_report.labels()
+        self.assertTrue(set(sensor.LIMITED)<=set(sensor.CHALLENGE))
+        self.assertTrue(set(sensor.LIMITED)<=set(suite.OBSERVED))
+        for key in sensor.LIMITED:
+            self.assertIn(key,labels)
+        self.assertNotEqual(labels['refined'],labels['prior_pc'])
+        self.assertIn('330ms',labels['checked'])
+        self.assertIn('330ms',labels['timed'])
+        self.assertIn('v5 이동량',labels['bounded'])
+
+class MatchedMagnitudeTests(unittest.TestCase):
+    @staticmethod
+    def simulate(side,delay):
+        from unittest.mock import patch
+        frames=sample(n=16,side=side,step=50_000_000,more=True)
+        class Model:
+            def step(self,tick,*args):
+                return {k:frames[k][tick] for k in ('x','scene','turn_context','comma','motion','joint')}
+        trial=sensor.Trial.__new__(sensor.Trial)
+        trial.model=Model()
+        trial.observer=sensor.extension.Comparison()
+        trial.entry=consistency.EntryCheck()
+        trial.kinds={'vehicle','timed','checked','bounded'}
+        # Inject a vote that is eligible but has different v5 and PC tapers.
+        vote={'reason':'shadow','raw':1,'proposal':1,'confirmed':1,'count':4,'station':6.,'independent_m':.22,
+              'joint_m':.22,'sustained_m':.22}
+        tick=12
+        stamp=(tick+1)*50_000_000
+        trial.observer.voter.start=stamp-delay
+        trial.observer.voter.last=stamp
+        with patch.object(trial.observer.voter,'observe',return_value=vote):
+            return trial.step(tick,(None,None),5.,.18*side,45.*side,side)
+
+    def test_bounded_trial_retains_reference_amount_after_confirmation(self):
+        for side in (-1,1):
+            values=self.simulate(side,330_000_000)
+            self.assertGreater(values['timed'][1],0.)
+            self.assertEqual(values['bounded'],values['timed'])
+            self.assertGreater(values['checked'][1],values['bounded'][1])
+            self.assertLessEqual(values['checked'][1],.15)
+
+    def test_both_tapers_require_the_complete_confirmation_interval(self):
+        values=self.simulate(-1,329_999_999)
+        self.assertGreater(values['vehicle'][1],0.)
+        for name in ('timed','checked','bounded'):
+            self.assertEqual(values[name][1],0.)
+
+    def test_bounded_trial_cannot_restore_a_held_vote(self):
+        from unittest.mock import patch
+        with patch.object(consistency.EntryCheck,'assess',return_value=dict(reason='entry_conflict',proposal=0)):
+            values=self.simulate(1,400_000_000)
+        self.assertGreater(values['timed'][1],0.)
+        self.assertEqual(values['checked'][1],0.)
+        self.assertEqual(values['bounded'][1],0.)
+
+
+class SharedApproachTests(unittest.TestCase):
+    """A shared camera approach must equal independent drives after any fork."""
+
+    def exercise(self, side, partial, invalid=False):
+        from unittest.mock import patch
+
+        class Memory:
+            digest = 'fixture'
+
+            def reset(self):
+                self.vote = []
+                self.ai = SimpleNamespace(motion=[], frames=[])
+                self.comma = SimpleNamespace(images=[], features=[], desires=[])
+
+        course = course_run.Course('pair', side, 29., 89., 24.)
+        road, states = course_run.reference(course)
+        first = next(i for i, r in enumerate(states)
+                     if (r[2] * side >= np.deg2rad(20.) if partial else r[6] >= -2.))
+        labels = ('vehicle', 'prior_pc', 'refined', 'timed', 'checked')
+        calls = []
+
+        def script(trial, tick, pair, speed, yaw, hand, lamp):
+            # This is a deterministic fixture for compare(), not an accuracy test.
+            # Check that each fork inherits history exactly once and at the right time.
+            for history in (trial.model.vote, trial.model.ai.frames, trial.model.ai.motion,
+                            trial.model.comma.images, trial.model.comma.features,
+                            trial.model.comma.desires):
+                self.assertEqual(len(history), tick)
+                history.append(tick)
+            self.assertEqual(trial.entry.line_count, tick)
+            trial.entry.line_count += 1
+            self.assertEqual(trial.observer.voter.last, tick)
+            trial.observer.voter.last = tick + 1
+            n = tick - first
+            calls.append(n)
+            targets = {}
+            for name in trial.kinds:
+                change = 0.
+                if 3 <= n < 9 and name in ('refined', 'checked'):
+                    change = .3
+                if 6 <= n < 13 and name in ('prior_pc', 'checked'):
+                    change -= .5
+                amount = .03 * change
+                if invalid and name == 'timed' and n == 2:
+                    amount = float('nan')
+                targets[name] = (float(states[tick, 8] + side * change), amount, 'test')
+            return targets
+
+        with (patch.object(sensor.run, 'reference', return_value=(road, states)),
+              patch.object(sensor.Scene, 'frame', return_value=(None, None)),
+              patch.object(sensor.Trial, 'step', script)):
+            whole = sensor.compare(course, Memory(), None, partial=partial, kinds=labels)
+            self.assertEqual(whole['first'], first)
+            self.assertEqual(calls.count(0), 1)
+            self.assertEqual(calls.count(4), 2)
+            self.assertGreaterEqual(calls.count(7), 4)
+            self.assertEqual(tuple(whole['scores']), labels)
+            for name in labels:
+                trial = sensor.compare(course, Memory(), None, partial=partial, kinds=(name,))
+                self.assertEqual(trial['scores'][name], whole['scores'][name], name)
+                failed = trial['scores'][name]['result'] == '예측 형식 오류'
+                self.assertEqual(failed, invalid and name == 'timed')
+            whole['scores']['vehicle']['track'][0][8] = 1.
+            self.assertEqual(whole['scores']['checked']['track'][0][8], 0.)
+
+    def test_split_twice_and_return_to_a_shared_target(self):
+        self.exercise(1, False)
+
+    def test_invalid_branch_does_not_end_the_other_drives(self):
+        self.exercise(-1, True, invalid=True)
+
+
 if __name__=='__main__':
     unittest.main()

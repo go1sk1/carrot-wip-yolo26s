@@ -13,7 +13,7 @@ import course_run
 import turn_observer as reference
 
 
-REV='persistence-1'
+REV='entry-2'
 # Two intervals of the fastest nominal (about 5 Hz) scheduled observer.
 WINDOW_NS=330_000_000
 LIMIT=reference.MAX_SHIFT_M
@@ -74,3 +74,62 @@ def shadow_path(native,vote,side):
         return path,amount
     native=np.asarray(native,dtype=float)
     return native+(path-native)*(peak/abs(amount)),sign*peak
+
+class EntryCheck:
+    """Hold only a detached positive proposal during the same conflicting episode."""
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.key=None
+        self.last=0
+        self.hold=False
+        self.line_start=0
+        self.line_count=0
+
+    def assess(self,vote,start,stamp,x,context,scene,native):
+        if (not start or start>stamp or vote.get('raw')!=reference.UNDER or
+                vote.get('station')!=12. or np.shape(scene)!=(8,) or
+                np.shape(x)!=(408,) or np.shape(context)!=(5,) or
+                not np.isfinite(scene).all() or not np.isfinite(context).all() or not np.isfinite(x).all() or
+                x[11] not in (-1.,1.) or not reference.eligible(x[8],x[11])):
+            self.reset()
+            return vote
+        key=(start,int(x[11]))
+        if self.key!=key or not 0<stamp-self.last<=reference.MAX_GAP_NS:
+            self.reset()
+        self.key=key
+        self.last=stamp
+        geom=reference.geometry(native,vote['station'])
+        if geom is None:
+            self.reset()
+            return vote
+        arc=reference.measured_offset(geom,vote['station'],float(x[8]),float(x[9]),key[1])
+        if not math.isfinite(arc) or arc>=0.:
+            self.hold=False
+        elif (vote.get('proposal')==reference.UNDER and vote.get('reason')=='shadow'
+                and scene[6]==3. and 0.<=context[1]<2*reference.WHEEL_WINDOW_S
+                and arc< -reference.MAX_SHIFT_M):
+            self.hold=True
+        # Discard the early edge-only hold when marked lines support the
+        # current scene for the normal three observations and time window.
+        if self.hold and scene[6] in (1.,2.) and 0.<scene[5]<=1. and 0.<=scene[7]<=.2:
+            if not self.line_count:
+                self.line_start=stamp
+            self.line_count+=1
+            if self.line_count>=3 and stamp-self.line_start>=reference.MIN_EVIDENCE_NS:
+                self.hold=False
+        else:
+            self.line_count=self.line_start=0
+        if self.hold and vote.get('proposal')==reference.UNDER:
+            return dict(vote,proposal=reference.KEEP,reason='entry_conflict')
+        return vote
+
+
+def elapsed(vote,start,last,stamp):
+    """Isolate the 330 ms confirmation time only. No implied vehicle authority."""
+    if not vote.get('proposal'):
+        return vote
+    if not start or last!=stamp or stamp-start<WINDOW_NS:
+        return dict(vote,proposal=reference.KEEP,reason='short')
+    return vote

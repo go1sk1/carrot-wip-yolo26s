@@ -70,6 +70,15 @@ details{margin-top:8px}summary{cursor:pointer;font-weight:700}footer{color:#5a71
 </div></div>
 </div>
 </section>
+<section id="entryResults">
+<div class="row"><h2>진입 보정 전후</h2><div class="bar"><label>비교 기준
+<select id="interval"><option value="refined">PC 1.12.0 → 진입 보완</option><option value="checked">330ms 확인 · v5 → PC</option><option value="bounded">330ms 확인 · v5 → PC 판단만</option><option value="magnitude">330ms 확인 · PC 이동량 → v5 이동량</option></select></label></div></div>
+<p id="heldSummary"></p>
+<p>‘PC 판단만’은 PC의 보류 조건을 적용하고, 보정이 허용된 순간의 이동량은 v5 방식으로 계산합니다. ‘PC 이동량 → v5 이동량’은 두 경로의 확인 시간과 보류 조건을 같게 두고 이동량 계산만 바꿉니다. 이동량이 달라진 뒤에는 각 차량이 보는 영상도 달라집니다. 이 비교는 PC 시험용입니다.</p>
+<div class="bar"><button id="entryWin">통과로 바뀐 진입</button><button id="entryLoss">실패로 바뀐 진입</button><button id="entryChanged">경로가 달라진 진입</button></div>
+<p id="heldDetail"></p>
+<p>두 가상 차량의 시작 위치와 속도는 같습니다. 평균 편차는 두 차량이 모두 주행 중인 시간까지만 계산합니다. 통과 여부는 각각 진출할 때까지 판정합니다. 330ms 확인은 판단이 이어진 시간만 반영한 별도 모의 시험입니다. 실제 차량에서 조향에 반영된 기록은 여기에 없습니다.</p>
+</section>
 <section id="paired"><div class="row"><h2>같은 거리에서 영상 보정만 바꾼 결과</h2><div class="bar">
 <button id="jumpWin">통과로 바뀐 코스</button><button id="jumpLoss">실패로 바뀐 코스</button></div></div>
 <p id="pairedSummary"></p><p id="pairedCount"></p>
@@ -103,7 +112,9 @@ details{margin-top:8px}summary{cursor:pointer;font-weight:700}footer{color:#5a71
 <p>‘예측’은 각 모델이 내놓은 경로를 그대로 추종하는 비교입니다. ‘보정’은 콤마 경로 일부분을 바꾼 비교입니다. 축소한 가상 도로와 카메라 영상, 원본 콤마 모델의 PC용 복사본을 사용합니다. 실제 주행에는 같은 결과를 기대할 수 없습니다.</p>
 <p>20Hz로 두 카메라를 다시 그립니다. 일반 경로는 1초 뒤 예측, 영상 도로 추정은 속도에 따른 앞쪽 지점을 사용하고, 조향각·조향 속도·지연을 반영합니다. 진입 전과 20° 회전 후 시험의 공통 구간에서만 기준 운전자를 사용합니다. 인계 이후 도로 중심선은 영상 생성과 채점에만 사용합니다.</p>
 <p>‘영상 도로 추정’은 가상 도로 영상만으로 학습한 CNN이 표시한 도로 중심을 따라가는 실험입니다. 이 점수에는 도로가 부족하게 보이는 경우도 포함됩니다. ‘콤마 + 영상 제한 보정’은 회전 신호, 영상 속 흰색 또는 노란색 선의 밝기 차이, CNN의 도로 추정과 오차 크기를 확인합니다. 3회 연속 일치할 때만 기본 경로 복사본을 최대 15cm 이동합니다. 두 영상 방식은 이 모의 카메라 전용이며 실제 녹화 예측 점수와 분리했습니다.</p>
-<p>‘PC 보완판’은 기기판과 같은 입력으로 핸들 복귀와 회전 방향의 불일치를 추가 확인합니다. 330 ms보다 짧은 구간의 불안정한 판단을 보류합니다. 경로 차이가 지속되면 기본 보정량과 세 번 연속 확인한 차이의 절반 중 큰 값을 적용하며 최대 이동량은 15 cm입니다.</p>
+<p>‘PC 진입 보완’은 속도에 따라 정한 비교 거리가 12m 상한에 걸렸을 때 작동합니다. 회전 첫 0.5초 동안 유도선 없이 양쪽 도로 경계만 관측됐고 현재 회전속도로 그린 원호가 콤마 경로보다 15cm 넘게 덜 도는 쪽이면 회전 추가를 보류합니다. 회전 방향이 바뀌거나 관측이 끊기면 초기화합니다. 원호가 추가 방향과 일치하거나 차선을 90ms 이상에 걸쳐 세 번 연속 확인하면 기존 판단으로 돌아갑니다. 이때 다른 확인 조건도 충족해야 다시 추가할 수 있습니다.</p>
+<p>‘330ms 확인’은 20Hz의 가상 카메라에서 같은 판단이 적어도 330ms 이어진 경우만 허용합니다. 첫 판단부터 50ms 간격이라면 350ms가 처음 허용되는 시점입니다. 기기의 처리 간격, 운전자 권한, 제어기와 조향 응답 전체를 재현하지 않습니다.</p>
+<p>‘PC 1.12.0’과 ‘PC 진입 보완’은 같은 입력으로 핸들 복귀와 회전 방향의 불일치를 확인합니다. 330 ms보다 짧은 구간의 불안정한 판단을 보류합니다. 경로 차이가 지속되면 기본 보정량과 세 번 연속 확인한 차이의 절반 중 큰 값을 적용하며 최대 이동량은 15 cm입니다. ‘v5 이동량’ 비교에서는 보정량을 더 키우지 않습니다.</p>
 <p>‘콤마 + 가상 영상 예측’은 가상 영상에서 얻은 가까운 지점을 콤마 경로와 합친 별도 예측입니다. 이 실험에는 15 cm 제한을 쓰지 않으며 실차로 전달하지 않습니다. 가상 영상 CNN은 실제 녹화 영상에서 오차가 커서 가상 전용으로 분류했습니다.</p>
 <p>전체 시험의 추가 24개 도로와 직접 지정한 시야 시험은 같은 코스를 네 번씩 비교합니다. 흐린 선은 유도선의 명암 차이를 13.5%로 낮춥니다. 앞차 가림은 시야의 일부를 같은 시간에 가리는 합성 물체입니다. 복합 조건에서는 두 가지에 가상 카메라 높이 1.20 m와 기울기 추정 편차 0.45°를 더합니다. 앞차 추적과 충돌 안전성은 측정하지 않습니다.</p>
 <p>‘v5 현행 판단’은 콤마용 비교 로직의 방향·시각·운동·유도선 근거를 매 프레임에 확인합니다. 실제 차량은 약 5Hz로 경로 복사본만 계산합니다. 이 시험은 20Hz에서 가상차가 그 경로를 따라간 경우이므로 기기 작동 횟수와 다릅니다.</p>
@@ -127,13 +138,13 @@ const order=Object.keys(names).filter(k=>all.some(r=>r.scores[k]));
 const valid=r=>r.valid&&r.reference?.valid;
 const partNames={test:'기본 시험',stress:'한계 조건',custom:'직접 지정',additional:'추가 시험',blind:'환경 변화 시험',clear:'추가 도로 · 기본 시야',faint:'추가 도로 · 흐린 유도선',van:'추가 도로 · 앞차 가림',both:'추가 도로 · 복합 조건'};
 const titles={manual:'수동 회전 15회',dense:'같은 수동 기록 · 20 Hz',external:'별도 보조 주행',test:'기본 코스',stress:'한계 조건',custom:'직접 지정한 코스',tune:'설정 비교 코스',train:'훈련 코스'};
-const colors={near:'#365caf',aligned:'#087064',progress:'#af2158',comma:'#1171c1',old:'#a35c1e',adjusted:'#00705d',motion:'#7e49a4',joint:'#92507a',mixed:'#bf491f',sight:'#8157bc',guided:'#187057',vehicle:'#0d8878',refined:'#cc3354',blend:'#505ad6',release:'#ce462b',legacy:'#425770',corridor:'#ac6417'};
-const ink={near:'#9db9ff',aligned:'#3defd3',progress:'#ff88bc',comma:'#6db9ff',old:'#ffb45e',adjusted:'#2ae6b0',motion:'#cfadff',joint:'#ef99c4',mixed:'#ff855f',sight:'#cab2ff',guided:'#77efac',vehicle:'#53e8bb',refined:'#ff849b',blend:'#a6acff',release:'#fdac6e',legacy:'#abbdef',corridor:'#ffd866'};
+const colors={prior_pc:'#6c5593',timed:'#176e86',checked:'#a03808',bounded:'#19504d',near:'#365caf',aligned:'#087064',progress:'#af2158',comma:'#1171c1',old:'#a35c1e',adjusted:'#00705d',motion:'#7e49a4',joint:'#92507a',mixed:'#bf491f',sight:'#8157bc',guided:'#187057',vehicle:'#0d8878',refined:'#cc3354',blend:'#505ad6',release:'#ce462b',legacy:'#425770',corridor:'#ac6417'};
+const ink={prior_pc:'#d9affb',timed:'#78dbef',checked:'#ffb57b',bounded:'#64e8ce',near:'#9db9ff',aligned:'#3defd3',progress:'#ff88bc',comma:'#6db9ff',old:'#ffb45e',adjusted:'#2ae6b0',motion:'#cfadff',joint:'#ef99c4',mixed:'#ff855f',sight:'#cab2ff',guided:'#77efac',vehicle:'#53e8bb',refined:'#ff849b',blend:'#a6acff',release:'#fdac6e',legacy:'#abbdef',corridor:'#ffd866'};
 const lamps=['정상 신호','늦게 켬','방향지시등 끔','일찍 끔'];
 const filters={part:'전체 묶음',handoff:'시작 전체',side:'좌우 전체',shape_label:'모든 곡선',kph:'모든 속도',mark_label:'모든 유도선',speed_label:'모든 가감속',light_label:'모든 조명',lamp:'모든 방향지시등',radius:'모든 반경',angle:'모든 각도'};
 const keys=Object.keys(filters);
 const actual=(r,k)=>String(r[k]??r.case[k]);
-const active=k=>['refined','vehicle','aligned','adjusted','old','guided','corridor'].includes(k);
+const active=k=>['refined','prior_pc','checked','bounded','timed','vehicle','aligned','adjusted','old','guided','corridor'].includes(k);
 const pass=v=>v?.success;
 const entry=r=>r.handoff+(valid(r)?'':' · 기준 미통과');
 const caption=r=>r.case.name+(r.mode?' · '+partNames[r.mode]:'')+' · '+r.case.side+' '+r.case.kph+' km/h · '+r.case.shape_label+' · R '+r.case.radius+' m · '+r.case.angle+'° · '+entry(r);
@@ -194,7 +205,7 @@ function pick(k,idx){
  $('time').max=n-1;
  $('result').className=score.success&&valid(row)?'pass':'note';
  set('result',names[mode]+'  ·  '+score.result+'  ·  횡가속도 한도 도달 '+fmt(score.saturated/20)+'초');
- set('actions',active(mode)?'회전률 추가 '+score.under+'시점   ·   감소 '+score.over+'시점'+(score.alias?'   ·   보정값이 없어 콤마와 같은 궤적입니다.':''):mode==='blend'?'가상 영상 추정과 콤마 예측을 함께 쓴 시점 '+(score.reasons.combined||0)+'개 · 15cm 제한을 적용하지 않은 가상 카메라 전용 예측입니다.':mode==='legacy'?'사거리 원호를 이용해 각도를 바꾼 시점 '+(score.reasons.angle||0)+'개 · 콤마 제한 보정과 별도 실험입니다.':mode==='near'?'보정하지 않은 콤마 경로에서 근거리 지점을 골라 따라갑니다.':mode==='progress'?'최근 회전과 가감속을 함께 확인한 전체 경로 예측입니다. 보정 표시가 나타나지 않습니다.':mode==='release'?'진입 안정화 '+(score.reasons.near||0)+'시점 · 복귀 예측 '+(score.reasons.returning||0)+'시점 · PC 전용입니다.':'이 경로를 독립적으로 추종한 비교입니다. 보정 표시가 나오지 않습니다.');
+ set('actions',active(mode)?((score.reasons.entry_conflict||0)?'진입 보류 '+score.reasons.entry_conflict+'시점 · ':'')+'회전률 추가 '+score.under+'시점   ·   감소 '+score.over+'시점'+(score.alias?'   ·   보정값이 없어 콤마와 같은 궤적입니다.':''):mode==='blend'?'가상 영상 추정과 콤마 예측을 함께 쓴 시점 '+(score.reasons.combined||0)+'개 · 15cm 제한을 적용하지 않은 가상 카메라 전용 예측입니다.':mode==='legacy'?'사거리 원호를 이용해 각도를 바꾼 시점 '+(score.reasons.angle||0)+'개 · 콤마 제한 보정과 별도 실험입니다.':mode==='near'?'보정하지 않은 콤마 경로에서 근거리 지점을 골라 따라갑니다.':mode==='progress'?'최근 회전과 가감속을 함께 확인한 전체 경로 예측입니다. 보정 표시가 나타나지 않습니다.':mode==='release'?'진입 안정화 '+(score.reasons.near||0)+'시점 · 복귀 예측 '+(score.reasons.returning||0)+'시점 · PC 전용입니다.':'이 경로를 독립적으로 추종한 비교입니다. 보정 표시가 나오지 않습니다.');
  set('caution',valid(row)?'판정 기준은 가상차 중심점입니다. 통과해도 차량 전체가 차로 안에 있었다는 뜻은 아닙니다.':
         '기준 차량도 경계·횡가속도·진출 조건을 모두 만족하지 못했습니다. 이 시험은 통과 횟수에서 뺐습니다.');
  draw();seek(idx)
@@ -207,7 +218,7 @@ function svg(tag,attr,text){
  $('map').append(n);return n
 }
 function draw(){
- const other=mode==='aligned'?'near':mode==='progress'&&row.scores.release?'release':'comma';
+ const other=mode==='refined'&&row.scores.prior_pc?'prior_pc':mode==='bounded'&&$('interval').value==='magnitude'&&row.scores.checked?'checked':(mode==='checked'||mode==='bounded')&&row.scores.timed?'timed':mode==='aligned'?'near':mode==='progress'&&row.scores.release?'release':'comma';
  const current=row.scores[mode],native=row.scores[other];
  const xy=q=>q.track.map(r=>r.slice(1,3)),ref=row.route;
  const coords=[...ref,...row.shared,...xy(current),...xy(native)];
@@ -269,7 +280,7 @@ function jump(code){
  if(!shown.length)return;
  const matches=[];
  for(const [i,r] of shown.entries()){
-    for(const m of ['refined','vehicle','aligned','adjusted','old','guided','corridor']){
+    for(const m of ['refined','prior_pc','checked','bounded','timed','vehicle','aligned','adjusted','old','guided','corridor']){
       const t=r.scores[m]?.track;if(!t)continue;
       for(let j=0;j<t.length;j++)if(code*t[j][8]>0&&(!j||code*t[j-1][8]<=0))matches.push([i,m,j])
     }
@@ -281,8 +292,51 @@ function jump(code){
  const [i,m,j]=matches[(at+1)%matches.length];$('case').value=i;mode=m;choose();seek(j)
 }
 $('jumpMore').onclick=()=>jump(1);$('jumpLess').onclick=()=>jump(-1);
+function compareEntry(use){
+ const key=$('interval').value,now=key==='magnitude'?'bounded':key;
+ const was=key==='magnitude'?'checked':key==='refined'?'prior_pc':'timed';
+ const applicable=r=>r.scores[was]&&r.scores[now];
+ $('entryResults').hidden=!all.some(applicable);
+ const rows=use.filter(applicable);
+ let pre=0,post=0,net=0;
+ const wins=[],losses=[],changed=[];
+ for(const r of rows){
+    const a=r.scores[was],b=r.scores[now];
+    if(a.success)pre++;
+    if(b.success)post++;
+    if(b.success&&!a.success)wins.push(r);
+    if(a.success&&!b.success)losses.push(r);
+    const n=Math.min(a.track.length,b.track.length);
+    let delta=0,different=a.track.length!==b.track.length;
+    for(let j=0;j<n;j++){
+       const p=a.track[j],q=b.track[j];
+       delta+=Math.abs(q[7])-Math.abs(p[7]);
+       if(p[1]!==q[1]||p[2]!==q[2]||p[3]!==q[3])different=true;
+    }
+    if(different){changed.push(r);net+=delta/n}
+ }
+ set('heldSummary',rows.length?names[was]+' '+pre+'회 → '+names[now]+' '+post+'회 통과  ·  평가 '+rows.length+'회 중 통과 전환 '+wins.length+'회, 실패 전환 '+losses.length+'회':'선택한 조건에서 비교할 수 있는 코스가 없습니다.');
+ for(const [id,subset] of [['entryWin',wins],['entryLoss',losses],['entryChanged',changed]]){
+    $(id).disabled=!subset.length;
+    $(id).onclick=()=>{
+       const next=subset[(subset.indexOf(row)+1)%subset.length];
+       if(!next)return;
+       $('case').value=String(shown.indexOf(next));mode=now;choose();
+       const a=next.scores[was].track,b=next.scores[now].track;
+       const at=b.findIndex((q,j)=>a[j]&&a[j][8]!==q[8]);
+       if(at>=0)seek(at);
+       $('case').scrollIntoView({block:'center'});
+    };
+ }
+ set('heldDetail',changed.length?'궤적이 바뀐 '+changed.length+'회에서 같은 시간 동안의 중심선 평균 절대 편차가 '+(Math.abs(net/changed.length)<.0005?'1mm 이내로 달라졌습니다.':fmt(Math.abs(net/changed.length),3)+' m '+(net>0?'늘었습니다.':'줄었습니다.')):'같은 조건의 두 경로에서 위치 차이가 없습니다.');
+}
+$('interval').onchange=()=>{
+ compareEntry(shown.filter(valid));
+ if(row&&mode==='bounded')seek(pointer);
+};
 function totals(){
  const use=shown.filter(valid),n=use.length;
+ compareEntry(use);
  const pairs=use.filter(r=>r.scores.near&&r.scores.aligned);
  $('paired').hidden=!pairs.length;
  if(pairs.length){
@@ -305,7 +359,7 @@ function totals(){
     set('pairedSummary',pairs.length+'회 중 통과  ·  근거리 원본 '+stat('near')+'회 → 영상 제한 보정 '+stat('aligned')+'회  ·  통과 전환 '+wins+'회, 실패 전환 '+losses+'회');
     set('pairedCount','코스별 최대 옆편차의 평균 '+dist(peak('near'))+' → '+dist(peak('aligned'))+'  ·  보정 발생 '+pairs.filter(r=>r.scores.aligned.active).length+'회');
  }
- for(const key of ['jumpMore','jumpLess'])$(key).disabled=!shown.some(r=>['refined','vehicle','aligned','adjusted','old','guided','corridor'].some(k=>r.scores[k]?.[key==='jumpMore'?'under':'over']>0));
+ for(const key of ['jumpMore','jumpLess'])$(key).disabled=!shown.some(r=>['refined','prior_pc','checked','bounded','timed','vehicle','aligned','adjusted','old','guided','corridor'].some(k=>r.scores[k]?.[key==='jumpMore'?'under':'over']>0));
  set('denom','아래 전환 횟수의 기준은 1초 지점을 보는 콤마입니다. 조회 '+shown.length+'회 중 기준 차량이 통과한 '+n+'회로 집계합니다. 시작 시점이 다르면 따로 셉니다. 조건별로 시험한 방식이 달라 분모를 함께 표시합니다.');
  const t=$('totals');t.replaceChildren();
  for(const key of order){

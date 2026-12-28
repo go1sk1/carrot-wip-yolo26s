@@ -33,11 +33,13 @@ def votes(rows,forecast):
     names=VERSIONS
     observers=[(version,version.Observer()) for version in (historical,installed)]
     paths={k:np.array(forecast['comma'],dtype=float,copy=True) for k in names}
+    screen=refined.EntryCheck()
     order=np.lexsort((rows['stamp_ns'],rows['id']))
     events=[None]*len(order)
     key=None
     for i in order:
         if key!=rows['id'][i]:
+            screen.reset()
             for _,observer in observers:
                 observer.reset()
         key=rows['id'][i]
@@ -50,7 +52,9 @@ def votes(rows,forecast):
         e={'side':side,'station':None,'wanted':None}
         votes=[o.observe(stamp,model,pub,pub,x,rows['turn_context'][i],native,
                          motion,joint,matched=matched) for _,o in observers]
-        votes.append(refined.check(votes[1],observers[1][1].start,stamp,x,native,rows['turn_context'][i]))
+        start=observers[1][1].start
+        current=screen.assess(votes[1],start,stamp,x,rows['turn_context'][i],guide,native)
+        votes.append(refined.check(current,start,stamp,x,native,rows['turn_context'][i]))
         for name,version,vote in zip(names,(historical,installed,refined),votes):
             result,shift=version.shadow_path(native,vote,side)
             if not shift:

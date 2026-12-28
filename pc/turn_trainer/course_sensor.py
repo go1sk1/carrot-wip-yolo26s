@@ -22,8 +22,12 @@ import turn_consistency as stability
 
 EDITION='optics-1'
 SCENES={'clear':'기본 시야','faint':'흐린 유도선','van':'앞차 가림','both':'가림 · 흐린 선 · 낮은 카메라'}
-NAMES={'refined':'PC 보완판 · 20Hz 모의','blend':'콤마 + 가상 영상 예측'}
-CHALLENGE=('comma','vehicle','refined','sight','blend')
+LIMITED=('vehicle','prior_pc','refined','timed','checked','bounded')
+NAMES={'prior_pc':'PC 1.12.0 · 20Hz 모의','refined':'PC 진입 보완 · 20Hz 모의',
+       'timed':'v5 · 330ms 확인','checked':'PC 진입 보완 · 330ms 확인',
+       'bounded':'PC 진입 보완 · 330ms · v5 이동량',
+       'blend':'콤마 + 가상 영상 예측'}
+CHALLENGE=('comma',*LIMITED,'sight','blend')
 TITLES=dict(NAMES,comma='콤마',vehicle=extension.NAMES['vehicle'],sight=optical.NAMES['sight'])
 
 
@@ -131,6 +135,7 @@ class Trial:
     def __init__(self,models,visual,view,kinds,maximum):
         self.model=models
         self.observer=extension.Comparison()
+        self.entry=stability.EntryCheck()
         self.optical=optical.Perception(visual,view.estimate,view.height)
         self.kinds=set(kinds)
         self.maximum=maximum
@@ -139,9 +144,10 @@ class Trial:
         clone=copy.copy(self)
         clone.model=drive.fork(self.model)
         clone.observer=copy.deepcopy(self.observer)
+        clone.entry=copy.copy(self.entry)
         clone.optical=copy.copy(self.optical)
         clone.optical.motion=copy.copy(self.optical.motion)
-        clone.kinds={name}
+        clone.kinds={name} if isinstance(name,str) else set(name)
         return clone
 
     def step(self,tick,pair,speed,yaw,hand,lamp):
@@ -154,7 +160,7 @@ class Trial:
                 out['sight']=(aim,0.,'image')
         if not self.kinds-{'sight'}:
             return out
-        if self.kinds.intersection(('vehicle','refined')):
+        if self.kinds.intersection(LIMITED):
             bundle=self.model.step(tick,*pair,*sensors)
             if bundle is None:
                 return out
@@ -165,13 +171,23 @@ class Trial:
             x,ctx=bundle['x'],bundle['turn_context']
             vote=voter.observe(clock,clock,pub,pub,x,ctx,base,bundle['motion'],bundle['joint'],
                                matched=extension.eligible(bundle['scene']))
-            if 'vehicle' in self.kinds:
-                path,m=stability.reference.shadow_path(base,vote,int(x[11]))
-                out['vehicle']=run.sim_world.follow(path),m,vote['reason']
-            if 'refined' in self.kinds:
-                v=stability.check(vote,voter.start,clock,x,base,ctx)
-                path,m=stability.shadow_path(base,v,int(x[11]))
-                out['refined']=run.sim_world.follow(path),m,v['reason']
+            screened=self.entry.assess(vote,voter.start,clock,x,ctx,bundle['scene'],base)
+            # Preserve the unchanged v5 and the previous PC calculation for comparison.
+            for label in LIMITED:
+                if label not in self.kinds:
+                    continue
+                v=screened if label in ('refined','checked','bounded') else vote
+                if label in ('timed','checked','bounded'):
+                    v=stability.elapsed(v,voter.start,voter.last,clock)
+                if label in ('prior_pc','refined','checked','bounded'):
+                    v=stability.check(v,voter.start,clock,x,base,ctx)
+                    # Isolate the movement rule at the same confirmation time.
+                    # The screened decision is the same until the first different target.
+                    move=stability.reference.shadow_path if label=='bounded' else stability.shadow_path
+                    path,m=move(base,v,int(x[11]))
+                else:
+                    path,m=stability.reference.shadow_path(base,v,int(x[11]))
+                out[label]=run.sim_world.follow(path),m,v['reason']
         else:
             base,_=self.model.comma.run(*pair,lamp)
         if 'comma' in self.kinds:
@@ -212,39 +228,64 @@ def compare(c,models,visual,*,partial=False,kinds=None,mode='clear',maximum=.86,
         raise ValueError('공통 진입 경로를 만들 수 없습니다.')
     if not np.allclose([*car.position,car.hd],ref[first,:3]):
         raise ValueError('시야 시험 인계 상태 오류')
+    # Six limited variants see identical images until their first distinct
+    # simulated target. Share the observation only for that identical prefix.
+    # A fork copies all camera buffers, recurrent history, vote and car state.
     scores={}
-    for j,name in enumerate(names):
+    grouped=tuple(k for k in names if k in LIMITED)
+    batches=([grouped] if grouped else [])+[(k,) for k in names if k not in LIMITED]
+    completed=0
+    for batch in batches:
         check()
-        twin=common.split(name)
-        vehicle=copy.deepcopy(car)
-        status='시간 초과'
-        trace=[]
-        reasons=Counter()
-        last=ref[first,6]
+        traces={k:[] for k in batch}
+        reasons={k:Counter() for k in batch}
+        statuses={k:'시간 초과' for k in batch}
+        branches=[(batch,common.split(batch),copy.deepcopy(car),ref[first,6])]
         for tick in range(first,end):
+            if not branches:
+                break
             if tick%10==0:
                 check()
-                progress(.2+.8*(j+(tick-first)/(end-first))/len(names),TITLES[name])
-            at,side=route.nearest(vehicle.position)
-            row=drive._state(tick,vehicle,at,side,0.)
-            trace.append(row)
-            stop=drive._status(vehicle,route,c,at,side,last)
-            if stop:
-                status=stop
-                break
-            last=at
-            target,amount,reason=compute(tick,twin,vehicle).get(name,(None,0.,'invalid'))
-            if target is None or not math.isfinite(target) or abs(amount)>stability.LIMIT:
-                status='예측 형식 오류'
-                break
-            row[8]=round(float(amount),7)
-            reasons[reason]+=1
-            vehicle.step(target,c.speed(run.START+(tick+1)*run.DT))
-        result=drive._result(trace,status,c.width,reasons)
-        result.update(start=first,sensor=EDITION)
-        if name in ('sight','blend'):
-            result['camera_model']=optical.SHA256
-        scores[name]=result
+                done=completed+len(batch)*(tick-first)/(end-first)
+                progress(.2+.8*done/len(names),TITLES[batch[0]])
+            following=[]
+            for group,twin,vehicle,last in branches:
+                at,side=route.nearest(vehicle.position)
+                row=drive._state(tick,vehicle,at,side,0.)
+                stop=drive._status(vehicle,route,c,at,side,last)
+                if stop:
+                    for k in group:
+                        traces[k].append(list(row))
+                        statuses[k]=stop
+                    continue
+                targets=compute(tick,twin,vehicle)
+                matching={}
+                for k in group:
+                    item=list(row)
+                    traces[k].append(item)
+                    target,amount,reason=targets.get(k,(None,0.,'invalid'))
+                    if (target is None or not math.isfinite(target) or
+                            not math.isfinite(amount) or abs(amount)>stability.LIMIT):
+                        statuses[k]='예측 형식 오류'
+                        continue
+                    item[8]=round(float(amount),7)
+                    reasons[k][reason]+=1
+                    matching.setdefault(target,[]).append(k)
+                for target,keys in matching.items():
+                    use_parent=len(keys)==len(group)
+                    branch=twin if use_parent else twin.split(keys)
+                    clone=vehicle if use_parent else copy.deepcopy(vehicle)
+                    clone.step(target,c.speed(run.START+(tick+1)*run.DT))
+                    following.append((tuple(keys),branch,clone,at))
+            branches=following
+        for name in batch:
+            result=drive._result(traces[name],statuses[name],c.width,reasons[name])
+            result.update(start=first,sensor=EDITION)
+            if name in ('sight','blend'):
+                result['camera_model']=optical.SHA256
+            scores[name]=result
+        completed+=len(batch)
+    scores={k:scores[k] for k in names}
     sample=route.point(np.linspace(-5.,c.length+10.,max(60,math.ceil(2*c.length))))
     shared=ref[:first+1]
     valid=bool(np.all(abs(shared[:,7])<=c.width*.5) and not shared[:,9].any())
