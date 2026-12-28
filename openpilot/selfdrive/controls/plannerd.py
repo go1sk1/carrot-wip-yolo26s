@@ -23,6 +23,32 @@ from openpilot.selfdrive.carrot.radar_motion.timing import front_radar_distance_
 
 LIVE_TRACKS_FALLBACK_TIMEOUT_S = 0.10
 MIN_LONGITUDINAL_PLAN_INTERVAL_NS = 25_000_000
+TURNLAB_INPUTS = ('carState', 'carControl', 'controlsState', 'selfdriveState', 'modelV2',
+                  'liveParameters', 'liveDelay', 'livePose', 'carrotMan')
+
+
+def update_planner_inputs(sm, assist_sm, lateral_planner, pm, carrot):
+  assist = lateral_planner.turnlab
+  if assist_sm is None or assist.frame is None:
+    sm.update()
+    return
+
+  # SubMaster.update also consumes non-polled sockets on timeout. Calling it
+  # every 5 ms samples 100 Hz vehicle inputs above the planner's 20/40 Hz
+  # observation rate. Only the private reader may refresh between triggers.
+  deadline = time.monotonic() + 0.100
+  while assist.frame is not None and time.monotonic() < deadline:
+    if sm.poller.poll(5):
+      # Polling doesn't consume the model/radar message. Give it priority.
+      sm.update(0)
+      return
+    try:
+      assist_sm.update(0)
+      assist.publish_if_ready(lateral_planner, assist_sm, pm, carrot)
+    except Exception:
+      assist.frame = None
+      assist.reason = 'input_error'
+  sm.update(max(0, int((deadline - time.monotonic()) * 1000)))
 
 
 def main():
@@ -63,6 +89,15 @@ def main():
     poll=(['modelV2', 'liveTracks'] if live_tracks_longitudinal else 'modelV2'),
     ignore_avg_freq=['radarState', 'liveCalibration', 'navInstruction'],
   )
+  assist_sm = None
+  if lateral_planner.turnlab.cfg is not None:
+    try:
+      # One read-only subscription set for the process lifetime. A pending
+      # candidate must see fresh driver overrides even before the next model.
+      assist_sm = messaging.SubMaster(list(TURNLAB_INPUTS))
+    except Exception:
+      lateral_planner.turnlab.cfg = None
+      cloudlog.exception("TurnLab input subscription failed, keeping native planning")
   carrot = CarrotPlanner()
   signal_shadow = SignalModelShadow(cloudlog.event)
   model_frame = 0
@@ -71,11 +106,7 @@ def main():
 
   while True:
     wait_start = time.monotonic()
-    if lateral_planner.turnlab.cfg is None:
-      sm.update()
-    else:
-      # Wake for a ready result inside this model frame, without delaying either planner.
-      sm.update(5)
+    update_planner_inputs(sm, assist_sm, lateral_planner, pm, carrot)
     loop_start, cpu_start = time.monotonic(), time.thread_time()
     timings = {'poll_ms': (loop_start - wait_start) * 1000}
 

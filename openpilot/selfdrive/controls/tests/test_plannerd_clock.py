@@ -16,6 +16,15 @@ class EndOfInputs(Exception):
   pass
 
 
+def planner_namespace(**namespace):
+  # Exercise the production event loop without importing hardware or the native MPC solver.
+  path = Path(__file__).parents[1] / 'plannerd.py'
+  tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+  tree.body = [node for node in tree.body if isinstance(node, (ast.Assign, ast.FunctionDef))]
+  exec(compile(tree, str(path), 'exec'), namespace)
+  return namespace
+
+
 def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopping=False, gas_pressed=False):
   model_times = list(range(0, 1000, 50))
   radar_times = list(range(20, 1000, radar_period_ms))
@@ -76,6 +85,9 @@ def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopp
     radar_state=radar_state, lead_mask=1, lead_one_track_id=35, lead_one_reason='active',
   )
   planner = mocker.Mock()
+  lateral = mocker.Mock()
+  lateral.turnlab.cfg = None
+  lateral.turnlab.frame = None
   calls = []
   planner.publish.side_effect = lambda *args, **kwargs: calls.append((sm.now, kwargs))
   namespace = {
@@ -87,7 +99,8 @@ def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopp
     'cloudlog': mocker.Mock(),
     'RuntimeDiagnostics': RuntimeDiagnostics,
     'LongitudinalPlanner': mocker.Mock(return_value=planner),
-    'LateralPlanner': mocker.Mock(),
+    'LateralPlanner': mocker.Mock(return_value=lateral),
+    'SignalModelShadow': mocker.Mock(),
     'FastRadarOverlay': mocker.Mock(return_value=fast_radar),
     'RadarStateOverride': RadarStateOverride,
     'StoppingLeadFilter': StoppingLeadFilter,
@@ -102,14 +115,9 @@ def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopp
       new_message=lambda service: SimpleNamespace(driverAssistance=SimpleNamespace()),
     ),
   }
-  # Exercise the production event loop without loading hardware, messaging or
-  # the native MPC solver. Only imports and the __main__ invocation are omitted.
-  path = Path(__file__).parents[1] / 'plannerd.py'
-  tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-  tree.body = [node for node in tree.body if isinstance(node, (ast.Assign, ast.FunctionDef))]
-  exec(compile(tree, str(path), 'exec'), namespace)
   with pytest.raises(EndOfInputs):
-    namespace['main']()
+    planner_namespace(**namespace)['main']()
+  sub_master_factory.assert_called_once()
   assert planner.update.call_count == len(calls)
   return calls, sub_master_factory.call_args.kwargs['poll'], fast_radar, planner
 
@@ -162,3 +170,93 @@ def test_stopping_conditions_final_planner_input_on_model_and_fast_radar_clocks(
 def test_driver_gas_override_bypasses_stopping_input_filter(mocker):
   _, _, _, planner = run_planner_events(mocker, 'hyundai', 1, 50, stopping=True, gas_pressed=True)
   assert all(call.args[0]['radarState'].leadOne.vLead == pytest.approx(0.217) for call in planner.update.call_args_list)
+
+
+@pytest.mark.parametrize('tracks', [False, True])
+def test_turnlab_wakes_preserve_planner_health_and_live_overrides(monkeypatch, tracks):
+  # Run the real SubMaster (including conflation on timeouts and frequency bounds).
+  # Only the socket transport and monotonic clock are simulated.
+  from openpilot.cereal import messaging
+
+  clock = SimpleNamespace(ms=0)
+  clock.monotonic = lambda: 10. + clock.ms / 1000.
+  monkeypatch.setattr(messaging, 'time', clock)
+  monkeypatch.delenv('SIMULATION', raising=False)
+  namespace = planner_namespace(time=clock)
+  services = list(namespace['TURNLAB_INPUTS'])
+  poll = ['modelV2', 'liveTracks'] if tracks else 'modelV2'
+  control = ['carState', 'controlsState', 'selfdriveState']
+  assistance = ['carState', 'carControl', 'modelV2', 'liveParameters']
+
+  class Socket:
+    def __init__(self, name, poller, **kwargs):
+      self.name = name
+      self.period = 10 if name in control + ['carControl'] else 50
+      self.phase = 20 if name == 'liveTracks' else 0
+      self.last = -1
+      if poller is not None:
+        poller.sockets.append(self)
+
+    def ready(self):
+      return (clock.ms - self.phase) // self.period > self.last and not (self.name == 'carState' and clock.ms >= 2100)
+
+    def receive(self, non_blocking):
+      if not self.ready():
+        return None
+      self.last = (clock.ms - self.phase) // self.period
+      msg = messaging.new_message(self.name, valid=not (self.name == 'carState' and clock.ms == 2000))
+      if self.name == 'carState':
+        msg.carState.brakePressed = 1010 <= clock.ms < 1020
+      return msg.to_bytes()
+
+  class Poller:
+    def __init__(self):
+      self.sockets = []
+
+    def poll(self, timeout):
+      end = clock.ms + timeout
+      while not any(s.ready() for s in self.sockets) and clock.ms < end:
+        clock.ms += 1
+      return [s for s in self.sockets if s.ready()]
+
+  monkeypatch.setattr(messaging, 'Poller', Poller)
+  monkeypatch.setattr(messaging, 'sub_sock', Socket)
+  sm = messaging.SubMaster(services + ['liveTracks'], poll=poll)
+  private = messaging.SubMaster(services)
+  checks = []
+
+  def check_candidate(planner, current, pm, carrot):
+    assert current is private
+    checks.append((clock.ms, current['carState'].brakePressed))
+    if current['carState'].brakePressed or clock.ms % 50 >= 35:
+      planner.turnlab.frame = None
+
+  assist = SimpleNamespace(frame=None, publish_if_ready=check_candidate)
+  lateral = SimpleNamespace(turnlab=assist)
+  observed = []
+  while clock.ms < 2250:
+    namespace['update_planner_inputs'](sm, private, lateral, None, None)
+    observed.append(clock.ms)
+    if sm.updated['modelV2']:
+      assist.frame = clock.ms
+    if 200 <= clock.ms < 2000 or clock.ms == 2050:
+      assert sm.all_checks(control) and sm.all_checks(assistance)
+    if clock.ms == 2000 or clock.ms >= 2200:
+      assert not sm.all_checks(control) and not sm.all_checks(assistance)
+  assert observed == [t for t in range(2251) if t % 50 == 0 or (tracks and t % 50 == 20)]
+  assert (1010, True) in checks  # driver intervention before the next radar or model
+  assert (1035, False) not in checks
+  assert (1085, False) in checks  # a later frame can still receive its result
+  assert not sm.alive['carState']
+
+
+def test_failed_turnlab_read_drops_candidate_but_keeps_planner_poll(mocker):
+  clock = SimpleNamespace(monotonic=lambda: 10.)
+  sm, private, assist = mocker.Mock(), mocker.Mock(), mocker.Mock()
+  sm.poller.poll.return_value = []
+  private.update.side_effect = OSError('private reader unavailable')
+  planner_namespace(time=clock)['update_planner_inputs'](sm, private, SimpleNamespace(turnlab=assist), None, None)
+  assert assist.frame is None and assist.reason == 'input_error'
+  assist.publish_if_ready.assert_not_called()
+  sm.update.assert_called_once()
+  assert 0 < sm.update.call_args.args[0] <= 100
