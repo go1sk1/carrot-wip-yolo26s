@@ -23,7 +23,7 @@ COURSES='다양한코스.html'
 STATE='가상비교상태.json'
 LOCK='simulation.lock'
 CANCEL='가상비교중지'
-ACTIONS=('run','report','course','library','suite')
+ACTIONS=('run','report','course','library','suite','balance','restore')
 FLAGS=getattr(subprocess,'CREATE_NO_WINDOW',0)|getattr(subprocess,'BELOW_NORMAL_PRIORITY_CLASS',0)
 
 
@@ -161,6 +161,13 @@ def payload(data):
     return json.dumps(data,ensure_ascii=False,allow_nan=False,separators=(',',':')).replace('<','\\u003c')
 
 
+def compatible_version(session,version):
+    # Restore the immutable 1.12.1 reports only for the pre-balance graph.
+    # Source, model, inputs and asset digests are verified separately.
+    return version==VERSION or (version=='1.12.1' and bool(session.motion)
+                               and not session.weights.get('v5',{}).get('balance'))
+
+
 def _extra(session):
     out=link.plain(session.output/COURSES)
     meta=link.plain(session.output/'코스시험.json')
@@ -171,7 +178,8 @@ def _extra(session):
             info=link.doc(meta,8<<20)
             _,model=learning.load(session)
             want=suite.key(session,model['sha256'])
-            if (info.get('runs')==len(suite.expanded()) and all(info.get(k)==v for k,v in want.items())
+            if (compatible_version(session,info.get('version')) and info.get('runs')==len(suite.expanded())
+                    and all(info.get(k)==v for k,v in want.items() if k!='version')
                     and info.get('sha256')==link.sha(out)
                     and info.get('csv_sha256')==link.sha(link.plain(session.output/suite.CSV))):
                 return out.as_uri()
@@ -210,7 +218,8 @@ def report(session,sim,study,check=lambda:None):
 def ready(session):
     root=session.output
     data=link.doc(root/SUMMARY,64<<20)
-    if (data.get('version')!=VERSION or data['run']['id']!=session.folder.name or data['run']['parent']!=session.parent
+    if (not compatible_version(session,data.get('version'))
+            or data['run']['id']!=session.folder.name or data['run']['parent']!=session.parent
             or data.get('motion')!=session.motion or data.get('source_hash')!=link.sha(session.folder/'summary.json')
             or any(link.sha(root/k)!=data['sha256'][k] for k in (HTML,CSV))):
         raise ValueError('기존 통합 비교를 새로 계산하세요.')
@@ -293,8 +302,29 @@ def worker(home,folder,action,*,course=None,partial=False,automatic=False):
             session=link.source(folder)
             sim=link.simulator(home)
             check()
-            if action=='run':
+            auto_fit=False
+            needs_prior=action=='balance' and not session.motion
+            if needs_prior and session.info['routes']<3:
+                raise ValueError('v5 균형 학습을 하려면 수동 회전이 포함된 주행이 3건 이상 필요합니다.')
+            if action=='run' or needs_prior:
                 session=standard(home,session,check,emit)
+            if action=='run' and automatic and not session.weights.get('v5',{}).get('balance'):
+                import balance_train
+                auto_fit=(session.weights.get('v5',{}).get('drives',0)>=3
+                          and balance_train.available(session.root))
+            complete='비교 완료'
+            if action=='restore':
+                import balance_publish
+                session,target=balance_publish.restore(session,check)
+                complete='이전 PC v5로 복구 완료'
+            if action=='balance' or auto_fit:
+                import balance_train
+                def training(n,t):
+                    emit(50+.29*n if auto_fit else (50+.5*n if needs_prior else n),t)
+                session,target=balance_train.run(session,sim,check,training)
+                complete='1,200코스 균형 학습 · PC v5 반영 완료'
+                if auto_fit:
+                    session=standard(home,session,check,lambda n,t:emit(79+.14*n,t))
             if action in ('course','library','suite'):
                 import course_report
                 if action=='course':
@@ -304,8 +334,8 @@ def worker(home,folder,action,*,course=None,partial=False,automatic=False):
                     target=course_suite.rebuild(session,sim,check,emit)
                 else:
                     target=course_report.build(session,sim,check,emit)
-            else:
-                start=50 if action=='run' else 1
+            elif action in ('run','report'):
+                start=86 if auto_fit else (50 if action=='run' else 1)
                 def stage(p,t):
                     emit(start+(95-start)*p/80,t)
                 check()
@@ -313,7 +343,7 @@ def worker(home,folder,action,*,course=None,partial=False,automatic=False):
                 check()
                 emit(96,'실측 경로와 시뮬레이션 결과 통합')
                 target=report(session,sim,data,check)
-            emit(100,'비교 완료' if action!='library' else '훈련 코스 준비 완료','done',
+            emit(100,complete if action!='library' else '기존 비교용 코스 준비 완료','done',
                  parent=session.parent,motion=session.motion,file=str(target),sha256=link.sha(target))
             return 0
         except InterruptedError:

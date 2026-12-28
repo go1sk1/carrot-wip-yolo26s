@@ -430,17 +430,17 @@ def course_forecast(session,data,main,forecast,check,progress,*,detail=None):
     if not session.motion or 'joint' not in forecast:
         return {}
     import course_learning as local
-    if not local.library(session.root).exists():
+    if not session.weights.get('v5',{}).get('balance') and not local.library(session.root).exists():
         return {}
     progress(28,'가상 코스와 수동 회전을 주행별로 분리해 검증')
-    train,meta=local.compiled(session.root)
+    train,meta=local.for_session(session,check)
     _,paired=local.paired_rows(data,main)
     if (not np.isfinite(forecast['joint'][paired]).all()
             or len(set(data['route'][:main][paired[:main]]))<3):
         return {}
     mixed,raw,_=local.folds(train,data,main,forecast['joint'],check)
     check()
-    net,count=local.train_full(train,data,main)
+    net,count=local.train_full(train,data,main,check=check)
     code=local.save(session,net,meta,count)
     forecast['mixed']=mixed
     release,weights=turn_return.predict(dict(data,comma=data['paired']),raw,mixed)
@@ -452,7 +452,7 @@ def course_forecast(session,data,main,forecast,check,progress,*,detail=None):
     if detail is not None:
         detail['raw']=raw
     return dict(sha256=code,manual=count,simulation=len(train[0]),
-                courses=len(np.unique(train[2])),format=local.REV,config=local.CONFIG,
+                courses=len(np.unique(train[2])),format=meta['format'],config=local.CONFIG,
                 predictor=turn_return.REV,refinement=turn_progress.REV,history=turn_history.REV,
                 approach=int((weights[:,0]>.01).sum()),
                 returning=int((weights[:,1]>.01).sum()))
@@ -464,6 +464,9 @@ def study(session,check,progress):
     files=validation_files(session,{k:v[:main] for k,v in data.items()})
     forecast,fold=held_out(data,main,check,progress,files)
     observations=turn_replay.prepare(data,used)
+    if session.weights.get('v5',{}).get('balance'):
+        observations.update(side=np.array([1 if q[0]['direction']=='우회전' else -1 for q in used],np.int8),
+                            equiv=np.array([q[1]['comma_deg'][1] for q in used]))
     detail={}
     candidate=course_forecast(session,observations,main,forecast,check,progress,detail=detail)
     names=dict(NAMES)

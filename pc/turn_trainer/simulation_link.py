@@ -78,7 +78,9 @@ class Source:
 
     @property
     def output(self):
-        return plain(self.root/INDEX/self.folder.name/self.parent)
+        # Keep the previous v5's reports and resume cache intact on activation.
+        version=self.motion if self.weights.get('v5',{}).get('balance') else self.parent
+        return plain(self.root/INDEX/self.folder.name/version)
 
     @property
     def motion(self):
@@ -131,6 +133,12 @@ def source(folder):
                 or rec.get('turns')!=s['turns'] or not isinstance(code,str)
                 or not SHA.fullmatch(code) or type(rec.get('views'))!=int or rec['views']<1):
             raise ValueError(f'{key} 경로 모델이 이 학습 회차와 일치하지 않습니다.')
+        if 'balance' in rec:
+            tag=rec['balance']
+            if (fmt!=5 or not isinstance(tag,dict) or not isinstance(tag.get('previous'),str)
+                    or not SHA.fullmatch(tag['previous']) or tag['previous']==code
+                    or tag.get('courses')!=1200 or type(tag.get('frames'))!=int or tag['frames']<=0):
+                raise ValueError('v5 추가 학습 기록이 잘못됐습니다.')
         checked(root/('fusion_path_'+code+'.npz'),rec)
         weights[key]=rec
     return session

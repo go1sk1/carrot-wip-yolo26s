@@ -716,13 +716,13 @@ def main():
     p.add_argument('--slow',action='store_true')
     p.add_argument('--log',type=Path)
     simulation=p.add_mutually_exclusive_group()
-    for key in ('run','report','course','library','suite'):
+    for key in ('run','report','course','library','suite','balance','restore'):
         simulation.add_argument('--sim-'+key,type=Path,metavar='RESULT')
     p.add_argument('--course-json')
     p.add_argument('--sim-partial',action='store_true')
     p.add_argument('--sim-automatic',action='store_true',help=argparse.SUPPRESS)
     args=p.parse_args()
-    action=next((k for k in ('run','report','course','library','suite') if getattr(args,'sim_'+k)),None)
+    action=next((k for k in ('run','report','course','library','suite','balance','restore') if getattr(args,'sim_'+k)),None)
     if ((args.course_json or args.sim_partial) and action!='course') or (args.sim_automatic and action!='run'):
         p.error('가상 비교 실행 방식을 확인하세요.')
     if action:

@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>K5 Turn Lab · v5 학습 전후 비교</title>
+<style>
+:root{--ink:#152e37;--sub:#506971;--teal:#006b5d;--line:#dae5e5;--orange:#a13c1d;--paper:#f1f5f5}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.58 "Malgun Gothic",system-ui,sans-serif;word-break:keep-all;font-variant-numeric:tabular-nums}
+header{background:#10333d;color:white;border-bottom:5px solid #22bc9f;padding:28px 0}
+main,.page{max-width:1180px;width:94%;margin:auto}
+h1{margin:6px 0;font-size:clamp(22px,3.5vw,31px);letter-spacing:-.9px}
+h2{font-size:20px;line-height:1.4;margin:0 0 8px;letter-spacing:-.3px}
+h3{font-size:16px;margin:4px 0}
+p{margin:6px 0}.sub,small{color:var(--sub);font-size:13px}
+header p{color:#c4dadf;font-size:14px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.brand{font-weight:700;letter-spacing:1.4px;font-size:13px;color:#96f1da}
+.tag{display:inline-block;font-weight:700;border-radius:18px;font-size:12px;background:#e3fbf3;color:#125b53;padding:4px 11px}
+section{padding:20px 23px;background:white;border-radius:14px;margin:16px 0;border:1px solid var(--line)}
+#switches{padding:10px 0 0}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;border:1px solid #cfdbdc;padding:4px;border-radius:11px;background:#fff}
+button,select{font:inherit;font-size:14px;font-weight:700;color:var(--ink);padding:9px 14px;cursor:pointer;background:white;border:1px solid #c4d4d4;border-radius:8px}
+button{border:0}button[aria-pressed=true]{background:var(--teal);color:white}
+button:hover:not([aria-pressed=true]){background:#edf5f4}
+button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #db841c;outline-offset:2px}
+.pickers{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:15px 0}
+.tile{border:1px solid var(--line);border-radius:10px;padding:14px 16px;background:#fcfefe}
+.big{font-weight:800;font-size:27px;line-height:1.45;letter-spacing:-.6px}
+.gain{color:var(--teal);font-weight:bold}.loss{color:var(--orange);font-weight:bold}
+.scroller{overflow:auto;margin:8px 0 10px}
+table{border-collapse:collapse;width:100%;text-align:right;white-space:nowrap;font-size:14px}
+th,td{border-bottom:1px solid var(--line);padding:10px 12px}th{font-size:13px;background:#f1f6f6;color:#405d64;font-weight:700}
+td:first-child,th:first-child{text-align:left}
+tr.current{background:#eaf8f3;color:#07584c;font-weight:700}
+.meter{display:flex;gap:12px;align-items:center;justify-content:space-between;min-width:125px}
+.meter i{display:block;height:7px;border-radius:10px;background:#87a6ae}
+tr.current .meter i{background:#099080}
+.callout{border-radius:9px;padding:12px 14px;background:#f4f7f8;font-size:13px;color:#354e56;margin-top:10px}
+ul{margin:8px 0 0;padding:0 0 0 19px}li{margin:4px 0}
+summary{cursor:pointer;font-weight:bold}details{margin:12px 0 3px}
+code{font-size:13px;overflow-wrap:anywhere}
+#cases{max-height:430px}#cases th{position:sticky;top:0}
+#records{font-weight:bold;color:var(--teal);font-size:13px;margin:5px 0}
+footer{margin:0 0 27px;font-size:12px;color:#577178}
+@media(max-width:760px){header{padding:16px 0}section{padding:15px 13px}.grid{grid-template-columns:1fr}.tile{padding:9px 14px}.big{font-size:22px}td,th{padding:8px 9px}button,select{font-size:13px;padding:8px}.sub{font-size:12px}.pickers{gap:6px}}
+@media print{body{background:white}section{break-inside:avoid}button[aria-pressed=false]{display:none}main,.page{width:100%}table{font-size:11px}th,td{padding:6px 5px}.scroller{overflow:visible}header{color:black;background:white}header p,.brand{color:#123}}
+</style>
+</head>
+<body>
+<header><div class="page">
+<div class="top"><span class="brand">K5 TURN LAB &nbsp; / &nbsp; V5</span><span class="tag">PC 검증 · 콤마 기기 전송 없음</span></div>
+<h1>회전 보정 모델의 학습 전후 비교</h1>
+<p id="run"></p>
+</div></header>
+<main>
+<div class="top" id="switches">
+<div class="tabs" role="group" aria-label="평가 자료">
+<button data-set="recorded" aria-pressed="true">수동 주행</button>
+<button data-set="virtual" aria-pressed="false">평가 전용 가상도로</button>
+</div>
+<span id="records" aria-live="polite"></span>
+</div>
+<section>
+<div class="top">
+<h2>예측 오차</h2>
+<div class="pickers">
+<select id="mode" aria-label="경로 예측 방식"><option value="joint">콤마 연동 경로</option><option value="solo">독립 경로</option></select>
+<select id="slice" aria-label="구간과 조건"></select>
+</div></div>
+<div id="population" class="sub"></div>
+<div class="grid" id="headline" aria-live="polite"></div>
+<div class="scroller"><table><thead><tr><th>예측 모델</th><th>1초 위치 m</th><th>3초 위치 m</th><th>3초 횡오차 m</th><th>동일 거리 m</th><th>관측 거리 횡오차 m</th><th>1초 핸들각 °</th></tr></thead><tbody id="errors"></tbody></table></div>
+<p class="sub" id="definitions"></p>
+<div class="callout">위 표는 모델이 예측한 전체 경로입니다. 콤마를 기본으로 쓰면서 v5가 제안한 만큼만 옮긴 결과는 아래 표에서 확인하세요. 한 회전 안에서 먼저 평균을 구하고 회전별로 같은 비중을 줬습니다. 모든 오차는 작을수록 좋습니다.</div>
+<details><summary>모델과 지표 설명</summary><ul class="sub">
+<li>기존 v5에서 같은 방식으로 학습을 이어갔습니다. 120코스 행은 같은 갱신 방법을 기존 120개 도로에만 적용한 대조군입니다. 1,200개 중 나머지 1,080개는 새 도로입니다.</li>
+<li>원래 비중은 회전별로 동일하게 출발합니다. 균형 학습은 부족과 과다 사례의 총비중을 맞춥니다. 평가에서는 원래 기록을 복제하거나 줄이지 않습니다.</li>
+<li>콤마 연동 경로는 해당 시점에 발표된 콤마 경로도 입력합니다. 독립 경로는 이 경로를 빼고 예측합니다. 두 경우에 핸들각 예측은 같습니다.</li>
+<li>위치는 기준점까지의 직선거리, 횡오차는 실제 경로의 마지막 0.5초 진행 방향에 수직인 오차입니다. 동일 거리는 모든 모델이 도달한 공통 구간에서 이동거리별 위치 차이를 평균했습니다.</li>
+<li>관측 거리는 현재 속도로 1.7초 가는 거리와 12m 중 작은 값입니다. 4.5m 이상이고 양쪽 경로가 모두 도달하면 콤마 진행 방향에 수직인 거리를 잽니다.</li>
+<li>콤마 핸들각은 예측을 환산한 추정치입니다. 수동 기록은 차량 보정값과 모델의 속도·회전속도를, 가상도로는 0.5·1·1.5초 세 점의 곡률과 가상차의 조향비를 사용했습니다. 실제 제어 명령은 측정하지 않았습니다.</li>
+</ul></details>
+</section>
+<section>
+<h2>콤마 경로에 보정을 제안한 시점</h2>
+<p class="sub" id="events"></p>
+<div class="scroller"><table><thead><tr><th>비교 경로</th><th>추가</th><th>감소</th><th>보류</th><th>개선</th><th>악화</th><th>평균 횡오차 m</th><th>최대 악화 cm</th></tr></thead><tbody id="votes"></tbody></table></div>
+<details open><summary>회전량을 더하거나 줄인 경우의 세부 결과</summary>
+<div class="scroller"><table><thead><tr><th>경로 보정</th><th>추가 후 개선</th><th>추가 후 악화</th><th>감소 후 개선</th><th>감소 후 악화</th></tr></thead><tbody id="directions"></tbody></table></div>
+</details>
+<p class="sub" id="voteInfo"></p>
+<div class="callout">조향 보조가 꺼진 수동 기록과 모의 도로를 재생해 경로 복사본에만 최대 15cm를 반영했습니다. 촬영 간격 165ms 이상, 방향지시등과 도로 근거, 기존 v5의 연속 확인 조건을 적용했습니다. 방향지시등이 없을 때 필요한 원래의 곡률 신호가 없어 그 조건의 적용은 재현하지 않았습니다. 조향 목표 발행 및 실제 바퀴 반응은 평가 범위에서 제외했습니다.</div>
+</section>
+<section>
+<h2>부족·과다 학습 비중</h2>
+<p class="sub">학습할 때 각 자료에서 부족과 과다가 모두 있으면 두 비중을 맞춥니다. 핸들각 차이는 1초 뒤 10도, 경로 차이는 같은 관측 거리에서 15cm를 넘어야 분류합니다. 정답은 직접 운전한 경로·핸들각과 가상 기준 차량의 경로·핸들각입니다.</p>
+<div class="scroller"><table><thead><tr><th>학습 자료</th><th>부족</th><th>과다</th><th>차이 작음</th><th>판정 제외</th><th>부족 비중</th><th>과다 비중</th></tr></thead><tbody id="mass"></tbody></table></div>
+<p class="sub" id="balanceNote"></p>
+</section>
+<section>
+<div class="top"><h2>회전별 비교</h2><select id="sort" aria-label="회전별 정렬"><option value="id">번호순</option><option value="bad">악화가 큰 순</option><option value="good">개선이 큰 순</option></select></div>
+<p class="sub">회전 중 전체 구간의 콤마 연동 경로를 비교합니다. 증감은 새 v5의 오차에서 기존 v5 오차를 뺀 값입니다.</p>
+<div class="scroller" id="cases"><table><thead><tr><th>회전</th><th>시점</th><th>콤마 3초 m</th><th>기존 v5 m</th><th>통합 v5 m</th><th>증감 m</th><th>기존 각도 °</th><th>통합 각도 °</th></tr></thead><tbody id="byturn"></tbody></table></div>
+</section>
+<section><h2>자료 범위와 재현 기록</h2><div id="about" class="sub"></div>
+<details><summary>v5 파일 SHA-256 확인</summary><p>학습 전 <code id="prev"></code></p><p>학습 후 <code id="next"></code></p></details>
+</section>
+<footer>PC에서 생성한 오프라인 보고서입니다. 통계는 이 회차의 자료에 한정됩니다. 같은 회전의 연속 시점은 독립적인 주행 횟수로 계산하지 않았습니다.</footer>
+</main>
+<script>
+'use strict';
+const R=/*RESULT*/;
+const $=id=>document.getElementById(id), num=(v,d=3)=>Number.isFinite(v)?v.toLocaleString('ko-KR',{minimumFractionDigits:d,maximumFractionDigits:d}):'—';
+const names={comma:'콤마 단독',previous:'기존 v5',small:'120코스 · 균형',expanded:'1,200코스 · 원래 비중',merged:'통합 v5 · 균형'};
+const groups={main:'회전 중',before:'회전 진입',exit:'핸들 복귀',all:'진입부터 복귀까지',hand_under:'핸들각 부족',hand_over:'핸들각 과다',hand_near:'핸들각 차이 작음',path_under:'경로 회전 부족',path_over:'경로 회전 과다',path_near:'경로 차이 작음',left:'좌회전',right:'우회전',slow:'20km/h 미만',medium:'20 이상 35km/h 미만',fast:'35km/h 이상'};
+const metrics=['position1','position3','lateral3','distance3','station','wheel1'];
+const cell=x=>'<td>'+x+'</td>', tr=(items,cls='')=>'<tr class="'+cls+'">'+items.map(cell).join('')+'</tr>';
+const changed=(v,s='')=>v==null?'—':'<span class="'+(v<0?'gain':v>0?'loss':'')+'">'+(v>0?'+':'')+num(v)+s+'</span>';
+let set='recorded';
+function errors(){
+ const row=R[set].scores[$('mode').value][$('slice').value],vals=row.values;
+ $('population').textContent=num(row.turns,0)+'회 · '+num(row.rows,0)+'개 시점 · 관측 거리 '+num(row.counts.station,0)+'개 · 핸들각 '+num(row.counts.wheel1,0)+'개 비교 가능';
+ $('headline').innerHTML=[['3초 위치','position3','m'],['3초 옆방향','lateral3','m'],['1초 핸들각','wheel1','°']].map(([title,k,unit])=>{
+    const a=vals.previous[k],b=vals.merged[k],rel=(a>0&&b!=null)?100*(b/a-1):null;
+    const trend=rel==null?'비교 불가':(Math.abs(rel)<.05?'변화 0.1% 미만':num(Math.abs(rel),1)+'% '+(rel>0?'증가':'감소'));
+    return '<div class="tile"><span class="sub">'+title+' 오차</span><div class="big">'+num(b,k=='wheel1'?2:3)+' '+unit+'</div><span class="sub">기존 '+num(a,k=='wheel1'?2:3)+unit+' &nbsp; </span><span class="'+(rel<0?'gain':rel>0?'loss':'')+'">'+trend+'</span></div>';
+ }).join('');
+ const high=Math.max(.001,...Object.values(vals).map(r=>r.position3||0));
+ $('errors').innerHTML=Object.entries(names).map(([k,name])=>tr([name,...metrics.map(f=>{
+   const v=vals[k][f];
+   return f=='position3'&&v!=null?'<div class="meter"><i style="width:'+Math.round(80*v/high)+'px"></i>'+num(v)+'</div>':num(v,f=='wheel1'?2:3);
+ })],k=='merged'?'current':'')).join('');
+ $('definitions').textContent=(set==='recorded'?'검증 대상 주행 전체를 해당 모델의 학습에서 제외했습니다. ':'학습에 들어가지 않은 도로의 기준 주행입니다. ')+'위의 구간 선택은 예측 오차 표에만 적용됩니다.';
+}
+function votes(){
+ const v=R[set].proposals;
+ $('events').textContent='두 모델 중 하나라도 보정을 제안한 회전 '+num(v.turns,0)+'회에서 같은 '+num(v.comparable,0)+'개 시점을 비교했습니다. 비교할 수 없는 '+num(v.unscored,0)+'개는 제외했습니다.';
+ $('votes').innerHTML=tr(['콤마 단독','—','—','—','—','—',num(v.comma,4),'—'])+['previous','merged'].map(k=>{
+   const q=v[k];return tr([names[k],q.added,q.released,q.stayed,q.better,q.worse,num(q.mean,4),q.worst==null?'—':num(q.worst*100,2)],k=='merged'?'current':'');
+ }).join('');
+ $('directions').innerHTML=['previous','merged'].map(k=>{
+   const q=v[k];return tr([names[k],...['added','released'].flatMap(a=>q[a]?[q[a+'_better'],q[a+'_worse']]:['—','—'])],k=='merged'?'current':'');
+ }).join('');
+ $('voteInfo').textContent='개선과 악화는 각 시점에서 콤마 단독 대비 관측 거리의 횡오차로 판단했습니다. 보류한 시점은 원래 경로를 사용해 평균에 포함했습니다.'+(v.merged.released===0?' 통합 v5가 회전량 감소를 제안한 사례가 없어 해당 동작의 성능은 이 기록으로 판단할 수 없습니다.':'');
+}
+function cases(){
+ const records=Object.entries(R[set].scores.by_id).map(([id,r])=>{
+   const a=r.values;return {id:Number(id),n:r.rows,a,d:a.merged.position3-a.previous.position3};
+ });
+ const key=$('sort').value;
+ records.sort((a,b)=>key==='id'?a.id-b.id:key==='good'?a.d-b.d:b.d-a.d);
+ $('byturn').innerHTML=records.map(q=>tr([set==='recorded'?q.id:'H'+String(q.id+1).padStart(4,'0'),q.n,num(q.a.comma.position3),num(q.a.previous.position3),num(q.a.merged.position3),changed(q.d),num(q.a.previous.wheel1,2),num(q.a.merged.wheel1,2)])).join('');
+}
+function change(k){
+ set=k;
+ document.querySelectorAll('[data-set]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.set===k)));
+ const s=R[set].scores;
+ $('records').textContent=(set==='recorded'?s.drives+'개 주행 · '+'회전 '+s.turns+'회':s.turns+'개 가상도로')+' · '+num(s.paired,0)+' / '+num(s.rows,0)+'시점';
+ $('slice').replaceChildren();
+ Object.entries(groups).forEach(([id,name])=>{
+   if (s.joint[id]&&(k==='recorded'||id!=='all')) $('slice').add(new Option(name,id));
+ });
+ errors();votes();cases();
+}
+$('slice').onchange=$('mode').onchange=errors;
+$('sort').onchange=cases;
+document.querySelectorAll('[data-set]').forEach(b=>b.onclick=()=>change(b.dataset.set));
+$('run').textContent='좌회전 600개 · 우회전 600개 · 수동 운전 '+R.recorded.scores.turns+'회 · 별도 검증 도로 '+R.holdout.courses+'개';
+$('mass').innerHTML=[['수동',R.weight],['가상',R.library.counts]].map(([name,q])=>[['핸들각','steering'],['경로','path']].map(([label,key])=>{
+ const m=q[key];return tr([name+' · '+label,...[m.under,m.over,m.near,m.missing].map(q=>num(q,0)),num(m.under_mass*100,2)+'%',num(m.over_mass*100,2)+'%']);
+}).join('')).join('');
+$('balanceNote').textContent='수동 회전 중 동기화된 '+num(R.paired,0)+' / '+num(R.manual,0)+'개 시점과 가상 '+num(R.library.frames,0)+'개 시점을 추가 학습했습니다. 나머지 비중은 차이가 작거나 한 지표만 판정할 수 있는 표본에 남겼습니다.';
+$('about').textContent='학습 회차 '+R.session+' · 직접 운전한 속도와 차체 회전 속도를 적분한 위치 및 차량에 기록된 핸들각을 기준으로 삼았습니다. 진입과 복귀 시점은 평가에만 썼습니다. '+(R.archived_folds?'기존 주행별 분리 모델에서 같은 주행을 계속 제외하고 학습했습니다.':'저장된 분리 모델이 없어 각 주행을 뺀 뒤 공통 120코스와 나머지 주행으로 비교 기준을 다시 학습했습니다.')+' 현재 개발 자료와 같은 기록을 다시 평가했다면 새로운 주행으로 일반화되는지 따로 확인해야 합니다. 가상도로는 정해진 기준 차량의 움직임에서 예측을 대조한 시험입니다. 실제 주행 성능과는 차이가 날 수 있습니다.';
+$('prev').textContent=R.previous;$('next').textContent=R.merged;
+change('recorded');
+</script>
+</body></html>

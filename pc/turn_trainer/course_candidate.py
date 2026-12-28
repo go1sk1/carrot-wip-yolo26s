@@ -100,7 +100,48 @@ def _design(x,hidden):
     return np.column_stack([x,np.tanh(x@hidden)])
 
 
-def fit(simulated,manual,*,share=.6,penalty=.04,units=96):
+def _balanced_fit(sim,manual,share,penalty,units,check):
+    """The optional PC research comparator uses the same balanced targets."""
+    import balance_targets
+    for f,y,ids,labels in (sim,manual):
+        if (f.shape!=(len(ids),61) or y.shape!=(len(ids),12)
+                or not np.isfinite(f).all() or not np.isfinite(y).all()):
+            raise ValueError('균형 학습용 코스 행렬 오류')
+    rng=np.random.default_rng(19062)
+    hidden=rng.standard_normal((61,units))/np.sqrt(61)*1.7
+    dim=61+units
+    ridge=np.eye(dim)*penalty
+    ridge[0,0]*=.1
+    scale=np.tile(.09+.07*T,(1,2))
+    domains=[]
+    for fraction,(x,y,ids,labels) in zip((1.-share,share),(sim,manual)):
+        measure=balance_targets.Weights(ids,labels)
+        domains.append((x,y,measure,fraction))
+    coef=None
+    for step in range(3):
+        gram=rhs=0.
+        for x,y,measure,fraction in domains:
+            # Rebuild the fixed design in pieces to bound working memory.
+            factor=np.ones(len(x))
+            if step:
+                for j in range(0,len(x),8192):
+                    check()
+                    r=slice(j,j+8192)
+                    residual=(_design(x[r],hidden)@coef-y[r])/scale
+                    factor[r]=1./np.sqrt(1.+np.mean(residual**2,axis=1))
+            w=fraction*measure.robust(factor)
+            for j in range(0,len(x),8192):
+                check()
+                r=slice(j,j+8192)
+                z=_design(x[r],hidden)
+                xtw=z.T*w[r]
+                gram=gram+xtw@z
+                rhs=rhs+xtw@y[r]
+        coef=np.linalg.solve(gram+ridge,rhs)
+    return dict(hidden=hidden.astype(np.float32),coef=coef.astype(np.float32))
+
+
+def fit(simulated,manual,*,share=.6,penalty=.04,units=96,check=lambda:None):
     """Balanced per-course and per-manual-turn regression on future vectors.
 
     Training rows never include previous learned outputs or synthetic map IDs as
@@ -108,6 +149,8 @@ def fit(simulated,manual,*,share=.6,penalty=.04,units=96):
     """
     if not 0<=share<=1 or not 1e-6<=penalty<=10 or not 0<=units<=384:
         raise ValueError('학습 설정 범위 오류')
+    if len(simulated)==len(manual)==4:
+        return _balanced_fit(simulated,manual,share,penalty,units,check)
     a,b=simulated,manual
     for feat,label,ids in (a,b):
         n=len(ids)
@@ -168,8 +211,8 @@ def verify(net,params):
     return net
 
 
-def train(a,b,config):
-    return verify(fit(a,b,**{k:config[k] for k in ('share','penalty','units')}),config)
+def train(a,b,config,check=lambda:None):
+    return verify(fit(a,b,check=check,**{k:config[k] for k in ('share','penalty','units')}),config)
 
 
 def forecast(net,config,rows,base):

@@ -91,9 +91,11 @@ def _drive_dist(a, b):
             + common*_sqdist(a[:,2:4],b[:,2:4])/.020**2)
 
 
-def _compress(table, mass, *, coords=None):
+def _compress(table, mass, *, coords=None, limit=LIMIT):
     """Pool local neighbours in input space. Carry each turn's original mass."""
-    if len(mass) <= LIMIT:
+    if type(limit)!=int or not 1<=limit<=LIMIT:
+        raise ValueError('회전 학습 표 크기 오류')
+    if len(mass) <= limit:
         return table, mass
     # Split on the highest-variance coordinate at each level. Sorting by
     # heading alone can cancel opposite steering trends at the same heading.
@@ -118,7 +120,7 @@ def _compress(table, mass, *, coords=None):
         split(order[:cut], left)
         split(order[cut:], leaves-left)
 
-    split(np.arange(len(mass)), LIMIT)
+    split(np.arange(len(mass)), limit)
     order = np.concatenate(groups)
     starts = np.cumsum([0]+[len(g) for g in groups[:-1]])
     pooled_mass = np.add.reduceat(mass[order], starts)
@@ -133,7 +135,7 @@ def _compress(table, mass, *, coords=None):
     return pooled, pooled_mass
 
 
-def train(features, path, wheel, mass):
+def train(features, path, wheel, mass, *, limit=LIMIT):
     """Fit on the supplied training rows only. Each manoeuvre has equal total weight."""
     key, phase, side, speed, _ = _descriptor(features)
     # A half-strength constant-yaw prior stabilizes the near field. Learning
@@ -147,7 +149,7 @@ def train(features, path, wheel, mass):
         # over each half second, based on the last *available* steering angle.
         table['drive'] = _drive(features,side)
         table['change'] = side[:,None]*np.diff(wheel,axis=1,prepend=-features['x'][:,10:11])
-    table, mass = _compress(table, mass)
+    table, mass = _compress(table, mass, limit=limit)
     table['mass'] = mass[:, None]
     return validated({k: np.asarray(v, dtype=np.float32) for k,v in table.items()})
 

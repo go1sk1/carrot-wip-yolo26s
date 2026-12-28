@@ -105,6 +105,45 @@ def assemble(root,raw,session,check=lambda:None):
     return compiled(root)
 
 
+def _additional(session):
+    import balance_store
+    info=balance_store.manifest(session.root,'train')
+    tag=session.weights['v5']['balance']
+    if (info['design']!=tag['train'] or info['sha256']!=tag.get('library')
+            or len(info['records'])!=tag['courses'] or sum(r['n'] for r in info['records'])!=tag['frames']):
+        raise ValueError('v5 균형 학습의 원래 코스 목록이 필요합니다.')
+    return dict(format='mixed-balance-1',sha256=info['sha256'],
+                records=[dict(name=r['name'],valid=True,frames=r['n']) for r in info['records']])
+
+
+def for_session(session,check):
+    if not session.weights.get('v5',{}).get('balance'):
+        return compiled(session.root)
+    import balance_store
+    import balance_targets
+    meta=_additional(session)
+    rows,info=balance_store.dataset(session.root,'train',check)
+    if meta['sha256']!=info['sha256']:
+        raise ValueError('코스 학습 입력이 변경됐습니다.')
+    x=np.empty((len(rows['id']),61))
+    y=np.empty((len(rows['id']),12))
+    source=dict(rows,comma=rows['paired'])
+    for j in range(0,len(x),4096):
+        check()
+        use=slice(j,j+4096)
+        x[use],y[use],_=model.prepare(model.batch(source,use,labels=True))
+    return (x,y,rows['id'],balance_targets.labels(rows)),meta
+
+
+def _fit(train,rows,indices,config,check):
+    sample=model.prepare(model.batch(rows,indices,labels=True))
+    if len(train)==4:
+        import balance_targets
+        selected={k:rows[k][indices] for k in ('id','x','paired','wheel_deg','side','equiv','y')}
+        sample=(*sample,balance_targets.labels(selected))
+    return model.train(train,sample,config,check)
+
+
 def paired_rows(data,main):
     n=len(data['x'])
     if not 1<=main<=n:
@@ -134,7 +173,7 @@ def folds(train,data,main,joint,check,config=CONFIG):
                 or set(rows['route'][fit])&set(rows['route'][test])):
             raise ValueError('수동 주행 분리 또는 유효한 콤마 표본 수를 확인하세요.')
         test_ids[test]=i
-        net=model.train(train,model.prepare(model.batch(rows,fit,labels=True)),config)
+        net=_fit(train,rows,fit,config,check)
         nets.append((net,sorted(set(rows['route'][test].tolist()))))
         if test.any():
             proposals[test],out[test]=model.forecast(net,config,model.batch(rows,test),joint[test])
@@ -143,18 +182,18 @@ def folds(train,data,main,joint,check,config=CONFIG):
     return out,proposals,nets
 
 
-def train_full(train,data,main,config=CONFIG):
+def train_full(train,data,main,config=CONFIG,check=lambda:None):
     rows,paired=paired_rows(data,main)
     use=paired&(np.arange(len(paired))<main)
     if len(np.unique(rows['route'][use]))<2:
         raise ValueError('수동 주행 2회 이상과 같은 시각의 콤마 경로가 필요합니다.')
-    return model.train(train,model.prepare(model.batch(rows,use,labels=True)),config),int(use.sum())
+    return _fit(train,rows,use,config,check),int(use.sum())
 
 
 def identity(session,meta,count,config):
     if not session.motion:
         raise ValueError('코스 후보에는 v5 경로 모델이 필요합니다.')
-    return dict(format=REV,engine=run.ENGINE,result=session.folder.name,
+    return dict(format=meta.get('format',REV),engine=run.ENGINE,result=session.folder.name,
                 parent=session.parent,motion=session.motion,comma=ONNX,
                 summary=sha(session.folder/'summary.json'),library=meta['sha256'],
                 config=config,manual=count,simulation=sum(q['frames'] for q in meta['records'] if q['valid']))
@@ -196,7 +235,10 @@ def load(session,config=CONFIG):
     code=index.get('sha256','')
     if not isinstance(code,str) or not SHA.fullmatch(code):
         raise ValueError('보정 후보 식별자 형식 오류')
-    _,meta=compiled(session.root)
+    if session.weights.get('v5',{}).get('balance'):
+        meta=_additional(session)
+    else:
+        _,meta=compiled(session.root)
     count=index['manual']
     tag=identity(session,meta,count,config)
     if (type(count)!=int or not 1<=count<=session.info['samples']

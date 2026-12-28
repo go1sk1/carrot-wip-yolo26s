@@ -73,15 +73,21 @@ class Panel:
         text(row,'경로 학습과 검증',11,True).pack(side='left')
         self.run=button(row,'경로 학습·비교',lambda:self.start('run'),True)
         self.run.pack(side='right')
-        self.explain=text(middle,'표준 좌우회전은 18 km/h로 비교합니다. 같은 모델의 완료 결과가 있으면 재사용합니다.\n'
-                          '일반 전방·광각, 실제 핸들각과 경로를 함께 확인할 수 있습니다.',10,color=MUTED,justify='left')
+        training=tk.Frame(middle,bg=WHITE)
+        training.pack(fill='x',pady=(8,2))
+        self.merge=button(training,'1,200코스 v5 학습',lambda:self.start('balance'),True)
+        self.comparison=button(training,'학습 전후 비교',self.open_balance)
+        self.restore=button(training,'이전 v5 복구',self.restore_previous)
+        for b in (self.merge,self.comparison,self.restore):
+            b.pack(side='left',padx=(0,7))
+        self.explain=text(middle,'',9,color=MUTED,justify='left',wraplength=610)
         self.explain.pack(fill='x',pady=(4,5))
         self.enabled=tk.BooleanVar()
-        self.opt=tk.Checkbutton(middle,text='다음 자동 학습부터 가상 비교도 실행',font=('맑은 고딕',10,'bold'),
+        self.opt=tk.Checkbutton(middle,text='다음 자동 학습부터 준비된 1,200코스로 v5 갱신과 가상 비교 실행',font=('맑은 고딕',10,'bold'),
               bg=WHITE,fg=TEAL,activebackground=WHITE,activeforeground=TEAL,bd=0,variable=self.enabled,
               command=self.toggle,anchor='w',cursor='hand2')
         self.opt.pack(fill='x')
-        text(middle,'완료한 새 회차에 한 번 실행합니다. 가상 시험은 추가 API 크레딧을 쓰지 않습니다.',9,color=MUTED).pack(fill='x')
+        text(middle,'수동 주행 3건 이상부터 균형 학습 · 표준 회전 18 km/h · 추가 API 비용 없음',9,color=MUTED).pack(fill='x')
         lower=block(pop)
         row=tk.Frame(lower,bg=WHITE)
         row.pack(fill='x')
@@ -108,7 +114,7 @@ class Panel:
         self.cancel.pack(side='right')
         self.last=button(foot,'최근 코스 열기',self.open_last)
         self.last.pack(side='left')
-        self.action=[self.run,self.report,self.road,self.lib,self.suite]
+        self.action=[self.run,self.report,self.road,self.lib,self.suite,self.merge,self.restore]
         self.refresh()
         self.poll()
 
@@ -148,10 +154,24 @@ class Panel:
             btn.configure(state='normal' if src and not busy else 'disabled')
         self.cancel.configure(state='normal' if busy else 'disabled')
         self.courses.configure(state='disabled')
+        self.comparison.configure(state='disabled')
+        self.explain.configure(text='')
         if not src:
             self.details.configure(text='v5 경로 학습 후 코스 시험을 시작할 수 있습니다.')
             return
         path=src.output
+        tag=src.weights.get('v5',{}).get('balance')
+        if tag:
+            self.merge.configure(state='disabled')
+            self.comparison.configure(state='normal')
+            self.explain.configure(text=f"PC 기본 v5에 {tag['courses']:,}코스 반영 · 콤마 기기 전송 없음\n"
+                                   f"이전 {tag['previous'][:10]}  →  현재 {src.motion[:10]}  ·  학습 전후 비교에서 결과 확인")
+        else:
+            self.restore.configure(state='disabled')
+            if src.info.get('routes',0)<3:
+                self.merge.configure(state='disabled')
+            self.explain.configure(text="기존 PC v5에 좌우 각 600코스를 추가합니다. 이전 v5는 복구할 수 있습니다.\n"
+                                  "처음에는 수 시간 걸릴 수 있습니다. 중지 후 같은 버튼으로 이어서 준비하세요.")
         if not (path/job.HTML).is_file():
             self.show.configure(state='disabled')
         if not path.is_dir():
@@ -164,8 +184,11 @@ class Panel:
         import course_learning as cl
         if not src.motion or not (src.output/cl.MODEL/src.motion/cl.INDEX).is_file():
             self.suite.configure(state='disabled')
-        if (cl.library(src.root)/cl.INDEX).is_file():
-            self.details.configure(text='120개 훈련 코스 준비됨 · 실측 다시 계산 후\n전체 360회 시험은 중지 후 이어서 실행할 수 있습니다.')
+        if tag:
+            self.details.configure(text='1,200코스 균형 학습 적용 중\n전체 시험은 실측 다시 계산 후 실행')
+            self.lib.configure(state='disabled')
+        elif (cl.library(src.root)/cl.INDEX).is_file():
+            self.details.configure(text='기존 비교용 120코스 준비됨\n새 v5는 위의 1,200코스 학습으로 갱신')
             self.lib.configure(state='disabled')
         else:
             self.details.configure(text='훈련 코스 준비 후 실측 다시 계산을 누르세요.\n훈련과 전체 시험은 몇 시간 걸릴 수 있습니다.')
@@ -231,6 +254,15 @@ class Panel:
             os.startfile(str(p))
         except (KeyError,OSError,ValueError,TypeError) as err:
             self.error(err)
+
+    def open_balance(self):
+        import balance_publish
+        self._open(lambda:balance_publish.ready(self.session))
+
+    def restore_previous(self):
+        if messagebox.askyesno('이전 PC v5 복구','이 회차의 PC 기본 모델을 추가 학습 직전 v5로 되돌릴까요?\n'
+                               '가중치와 비교 기록은 보관합니다. 콤마 기기에는 영향이 없습니다.',parent=self.win):
+            self.start('restore')
 
     def open_report(self):
         self._open(lambda:job.ready(self.session))
