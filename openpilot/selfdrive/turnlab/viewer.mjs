@@ -13,14 +13,97 @@ export function checked(snapshot,roundTrip=0){
   const valid=a=>Array.isArray(a)&&a.length===6&&a.every(p=>Array.isArray(p)&&p.length===2&&p.every(v=>Number.isFinite(v)&&Math.abs(v)<=150));
   if(!valid(d.native)||(d.proposed!==null&&!valid(d.proposed))||
       (snapshot.state!=='native'&&(!d.proposal||!d.proposed||d.peak_m*d.proposal<=0)))return null;
-  const appliedRemaining=Math.min(remaining,Math.max(0,(snapshot.applied_for_ms||0)-roundTrip));
+  const confirmation=snapshot.applied_for_ms;
+  const appliedRemaining=Number.isInteger(confirmation)&&confirmation>0&&confirmation<=100?
+    Math.min(remaining,Math.max(0,confirmation-roundTrip)):0;
   const normalized=snapshot.state==='applied'&&appliedRemaining<=0?{...snapshot,state:'proposal'}:snapshot;
   return {snapshot:normalized,remaining,appliedRemaining};
 }
 
-export function projection(paths,width,height,limit=0){
+// The blue line and measured instruments are observations. They may bridge a
+// short radio gap, but never extend a proposal, control status or confirmation.
+const RECENT_MS=550;
+function measurement(s){
+  const v=s.vehicle;
+  if(v!=null){
+    const ttl=v.valid_for_ms??(s.fixture?100:0),stamp=v.stamp_ns??(s.fixture?s.data?.model_ns:0);
+    if(Number.isInteger(ttl)&&ttl>0&&ttl<=100&&Number.isFinite(stamp)&&stamp>0&&
+        Number.isFinite(v.speed_kph)&&Number.isFinite(v.steering_deg))return {v,stamp,age:100-ttl};
+    return null;
+  }
+  // The independent, non-conflated reader can have a valid carState when
+  // the snapshot's carState sample was unavailable. Never use actuator angles.
+  const e=s.events,rows=e?.carState,d=s.data;
+  if(e?.schema!==1||!Array.isArray(rows)||!rows.length||!Number.isFinite(e.at_ns)||
+     !Number.isFinite(d?.capture_ns)||d.capture_ns<=0)return null;
+  const r=rows[rows.length-1];
+  if(!Array.isArray(r)||r.length!==17||r[14]!==true||!Number.isFinite(r[0])||
+     r[0]<=0||r[0]>e.at_ns||!Number.isFinite(r[1])||!Number.isFinite(r[3]))return null;
+  // Include server cache time, even if the event batch itself was cached.
+  const asOf=d.capture_ns+(300-s.valid_for_ms)*1e6;
+  const age=(Math.max(e.at_ns,asOf)-r[0])/1e6;
+  if(Math.abs(asOf-e.at_ns)>300e6||age>=100||!Number.isFinite(r[1]*3.6))return null;
+  return {v:{speed_kph:r[1]*3.6,steering_deg:r[3]},stamp:r[0],age};
+}
+
+export class Display {
+  constructor(){this.reset();}
+  reset(boot=''){
+    this.boot=boot;this.path=this.meter=this.control=null;
+    this.pathStamp=this.meterStamp=0;
+  }
+  receive(s,elapsed,now){
+    if(!s||s.protocol!==protocol||typeof s.boot!=='string'||!s.boot||
+       !Number.isFinite(elapsed)||elapsed<0)return this.reset();
+    if(s.boot!==this.boot)this.reset(s.boot);
+    const waiting=s.state==='waiting'&&!s.data&&['model','input_unavailable','expired'].includes(s.reason);
+    const value=checked(s);
+    if(!value&&!waiting)return this.reset(s.boot);
+    const start=now-elapsed;
+    this.control=null;
+    const newer=value&&s.data.model_ns>this.pathStamp;
+    if(newer){
+      this.pathStamp=s.data.model_ns;
+      const liveUntil=start+value.remaining;
+      this.path={snapshot:value.snapshot,liveUntil,until:liveUntil+RECENT_MS-300,
+                 appliedUntil:start+value.appliedRemaining};
+    }else if(this.path&&(waiting||s.data.model_ns<this.pathStamp||s.state!==this.path.snapshot.state)){
+      this.path.liveUntil=Math.min(now,this.path.liveUntil);
+    }
+    const m=measurement(s);
+    if(!m||m.stamp<this.meterStamp)return;
+    if(m.stamp>this.meterStamp){
+      this.meterStamp=m.stamp;
+      this.meter={speed_kph:m.v.speed_kph,steering_deg:m.v.steering_deg,
+                  liveUntil:start+300-m.age,until:start+RECENT_MS-m.age};
+    }
+    // Never infer control from recorded signals, a different frame or held values.
+    if(newer&&m.v===s.vehicle&&
+       typeof m.v.lat_active==='boolean'&&typeof m.v.override==='boolean'){
+      this.control={v:m.v,until:Math.min(this.path.liveUntil,start+100-m.age,this.meter.liveUntil-200)};
+    }
+  }
+  at(now){
+    const path=this.path,live=now<path?.liveUntil;
+    const sample=now<this.meter?.until?this.meter:null;
+    const source=now<path?.until?path.snapshot:null;
+    const vehicle=live&&now<this.control?.until?this.control.v:null;
+    const applied=vehicle?.lat_active&&!vehicle.override&&source.enabled===true&&
+      now<path.appliedUntil&&source.state==='applied';
+    const state=!live?'native':source.state==='applied'&&!applied?'proposal':source.state;
+    const data=!source?null:live?source.data:{source:source.data.source,native:source.data.native};
+    const next=Math.min(...[path?.until,path?.liveUntil,applied?path.appliedUntil:0,
+      this.control?.until,sample?.liveUntil,sample?.until].filter(t=>t>now));
+    return {data,state,enabled:!!source?.enabled,vehicle,sample,recent:!!data&&!live,next};
+  }
+}
+
+export function projection(paths,width,height,limit=0,previous=0){
   const all=[[0,0],...paths.flat()].filter(p=>!limit||p[0]<=limit);
-  const forward=limit||Math.max(6,Math.ceil(Math.max(...all.map(p=>p[0]))/5)*5);
+  const far=Math.max(...all.map(p=>p[0]));
+  // Keep the same grid near a 5 m boundary until there is 1 m of headroom.
+  const auto=Math.max(6,Math.ceil(far/5)*5);
+  const forward=limit||(previous===auto+5&&far>auto-1?previous:auto);
   const lo=Math.min(-2,...all.map(p=>p[1]))-1,hi=Math.max(2,...all.map(p=>p[1]))+1;
   const scale=Math.max(.01,Math.min((width-96)/(hi-lo),(height-70)/forward));
   const cx=width/2-(hi+lo)/2*scale,bottom=height-36;
@@ -45,7 +128,8 @@ export function status(snapshot){
 if(typeof document!=='undefined'){
   const $=id=>document.getElementById(id),canvas=$('paths'),ctx=canvas.getContext('2d');
   const local=location.origin==='https://viewer.invalid';
-  let current=null,expiry=0,lastStamp=0,lastBoot='',timer=0,expireTimer=0,appliedTimer=0,vehicleTimer=0,request=null,paused=false;
+  const display=new Display();
+  let timer=0,expireTimer=0,request=null,paused=false,autoRange=0;
   let pref={},failure='',generation=0,lastGeometry='';
   function label(id,text){const node=$(id);if(node.textContent!==text)node.textContent=text;}
   function draw(){
@@ -54,16 +138,17 @@ if(typeof document!=='undefined'){
     if(!rect.width||!rect.height)return;
     const ratio=Math.min(window.devicePixelRatio||1,2,1600/rect.width);
     const width=Math.max(1,Math.round(rect.width*ratio)),height=Math.max(1,Math.round(rect.height*ratio));
-    const live=current&&performance.now()<expiry;
-    const geometry=JSON.stringify([width,height,$('range').value,live?current.data.native:null,live?current.data.proposed:null]);
+    const {data:d}=display.at(performance.now());
+    const geometry=JSON.stringify([width,height,$('range').value,d?.native,d?.proposed]);
     if(lastGeometry===geometry)return;
     lastGeometry=geometry;
     if(canvas.width!==width)canvas.width=width;
     if(canvas.height!==height)canvas.height=height;
     ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,rect.width,rect.height);
-    if(!live)return;
-    const d=current.data,paths=[d.native,...(d.proposed?[d.proposed]:[])],limit=Number($('range').value);
-    const p=projection(paths,rect.width,rect.height,limit),step=p.forward>24?5:2;
+    if(!d){autoRange=0;return;}
+    const paths=[d.native,...(d.proposed?[d.proposed]:[])],limit=Number($('range').value);
+    const p=projection(paths,rect.width,rect.height,limit,autoRange),step=p.forward>24?5:2;
+    autoRange=limit?0:p.forward;
     ctx.save();ctx.beginPath();ctx.rect(24,1,rect.width-48,rect.height-20);ctx.clip();
     ctx.font=rect.height>500?'15px system-ui':'11px system-ui';ctx.fillStyle='#7893a6';ctx.lineWidth=1;
     for(let x=0;x<=p.forward;x+=step){const y=p.point([x,0])[1];ctx.strokeStyle='#203647';ctx.beginPath();ctx.moveTo(24,y);ctx.lineTo(rect.width-24,y);ctx.stroke();if(x)ctx.fillText(`${x} m`,30,y-5);}
@@ -74,41 +159,34 @@ if(typeof document!=='undefined'){
     ctx.fillStyle='#8aa4b6';ctx.font=rect.height>500?'15px system-ui':'11px system-ui';ctx.fillText('차량',p.cx+12,p.bottom+10);
   }
 
-  function wheel(){
-    const v=current?.vehicle;
-    const [title,detail]=status(current||{});
+  function wheel(current,now){
+    const v=current.sample;
+    const [title,detail]=v&&!current.vehicle?['실측값 표시','조향 상태 확인 중']:status(current);
     label('stage',title);label('reason',detail);
     const mode=wheelMode(current);
     if($('vehicle').dataset.mode!==mode)$('vehicle').dataset.mode=mode;
-    label('speed',Number.isFinite(v?.speed_kph)?v.speed_kph.toFixed(1):'—');
-    label('steering',Number.isFinite(v?.steering_deg)?v.steering_deg.toFixed(1):'—');
+    const delayed=v&&now>=v.liveUntil;
+    label('speed-label',delayed?'최근 속도':'현재 속도');
+    label('angle-label',delayed?'최근 핸들각':'실측 핸들각');
+    label('speed',v?v.speed_kph.toFixed(1):'—');
+    label('steering',v?v.steering_deg.toFixed(1):'—');
     const icon=document.querySelector('.wheel');
     icon.style.transform='rotate('+(Number.isFinite(v?.steering_deg)?-v.steering_deg:0)+'deg)';
   }
   function clear(message='최신 경로 대기 중',detail='수신이 지연되면 이전 경로를 지웁니다.'){
-    current=null;expiry=0;clearTimeout(expireTimer);clearTimeout(appliedTimer);clearTimeout(vehicleTimer);
-    $('empty').hidden=false;$('empty').querySelector('strong').textContent=message;$('empty').querySelector('p').textContent=detail;
-    $('shift').textContent='—';$('frame').textContent='같은 시점 · 실제 비율';$('direction').textContent='회전 판정 대기';wheel();draw();
+    display.reset();render(message,detail);
   }
-  function render({snapshot,remaining,appliedRemaining},elapsed){
-    if(snapshot.boot!==lastBoot){lastBoot=snapshot.boot;lastStamp=0;clear();}
-    const d=snapshot.data;
-    if(d.model_ns<lastStamp)return;
-    lastStamp=d.model_ns;current=snapshot;expiry=performance.now()+remaining;
-    clearTimeout(expireTimer);expireTimer=setTimeout(()=>clear(),Math.ceil(remaining));
-    $('empty').hidden=true;
-    clearTimeout(appliedTimer);clearTimeout(vehicleTimer);
-    if(snapshot.state==='applied')appliedTimer=setTimeout(()=>{
-      if(current===snapshot){current={...current,state:'proposal'};wheel();}
-    },Math.ceil(appliedRemaining));
-    const ttl=Math.min(remaining,Math.max(0,(snapshot.vehicle?.valid_for_ms??100)-elapsed));
-    if(ttl<=0)current={...current,vehicle:null};
-    else vehicleTimer=setTimeout(()=>{if(current){current={...current,vehicle:null};wheel();}},Math.ceil(ttl));
-    wheel();
-    label('shift',d.proposed?(100*d.peak_m).toFixed(1):'—');
-    label('frame',models[d.source]+' · 보조 v5  ｜  같은 시점 · 실제 비율');
-    label('direction',d.direction_inferred?'방향지시등 없이 회전 판정':
-        d.indicator===1?'우측 방향지시등':d.indicator===-1?'좌측 방향지시등':'회전 판정 대기');
+  function render(message='최신 경로 대기 중',detail='수신이 지연되면 이전 경로를 지웁니다.'){
+    const now=performance.now(),current=display.at(now),d=current.data;
+    clearTimeout(expireTimer);
+    if(Number.isFinite(current.next))expireTimer=setTimeout(()=>render(message,detail),Math.ceil(current.next-now));
+    $('empty').hidden=!!d;
+    if(!d){$('empty').querySelector('strong').textContent=message;$('empty').querySelector('p').textContent=detail;}
+    wheel(current,now);
+    label('shift',d?.proposed?(100*d.peak_m).toFixed(1):'—');
+    label('frame',current.recent?'최근 콤마 경로 · 수신 지연':d?models[d.source]+' · 보조 v5  ｜  같은 시점 · 실제 비율':'같은 시점 · 실제 비율');
+    label('direction',d?.direction_inferred?'방향지시등 없이 회전 판정':
+        d?.indicator===1?'우측 방향지시등':d?.indicator===-1?'좌측 방향지시등':'회전 판정 대기');
     draw();
   }
   function settings(show){
@@ -119,7 +197,10 @@ if(typeof document!=='undefined'){
     if(local)location.href='/app/'+name+'?v='+encodeURIComponent(value);
   }
   function update(p){
-    if(pref.ip!==p.ip && document.activeElement!==$('ip'))$('ip').value=p.ip||'';
+    if(pref.ip!==p.ip){
+      if(document.activeElement!==$('ip'))$('ip').value=p.ip||'';
+      if(pref.connected){generation++;request?.abort();clear();}
+    }
     pref=p;failure=p.connection||'';
     if(p.version)$('app-version').textContent='현재 v'+p.version+'  ·  GitHub에서 새 버전 확인';
     for(const id of ['auto','remember','collect'])$(id).setAttribute('aria-checked',String(!!p[id]));
@@ -148,8 +229,21 @@ if(typeof document!=='undefined'){
   for(const id of ['find','send','copy','export','auto','remember','collect','models','appupdate'])$(id).onclick=()=>action(id);
   $('manual').onclick=()=>action('manual',$('ip').value.trim());
   $('ip').onkeydown=e=>{if(e.key==='Enter')$('manual').click();};
+  function accept(snapshot,elapsed){
+    if(document.hidden||paused||snapshot?.protocol!==protocol)return;
+    label('connection',snapshot.fixture?'모의 입력 · 화면 시험':'콤마 연결됨');$('link').classList.add('live');
+    label('profile',snapshot.fixture?'모의 데이터':!snapshot.boot?'연결 확인 중':snapshot.reason==='profile_missing'?'v5 설치 확인 필요':snapshot.enabled?'v5 · 조향보조 설정 켜짐':'v5 · 관찰 모드');
+    display.receive(snapshot,elapsed,performance.now());
+    render('주행 경로 대기 중',reasons[snapshot.reason]||'유효한 최신 경로를 기다립니다.');
+  }
+  function push(snapshot,elapsed,posted){
+    if(!local||!pref.connected)return;
+    const queued=Date.now()-posted;
+    if(queued<0||!Number.isFinite(queued))return clear();
+    accept(snapshot,elapsed+queued);
+  }
   async function poll(){
-    if(document.hidden||paused||request)return;
+    if(local||document.hidden||paused||request)return;
     request=new AbortController();const began=performance.now(),epoch=generation;
     const abort=setTimeout(()=>request?.abort(),4200);let delay=50;
     try{
@@ -157,12 +251,7 @@ if(typeof document!=='undefined'){
       if(!response.ok)throw Error('http');const snapshot=await response.json();
       if(epoch!==generation||document.hidden||paused)return;
       if(snapshot.protocol!==protocol)throw Error('protocol');
-      label('connection',snapshot.fixture?'모의 입력 · 화면 시험':'콤마 연결됨');$('link').classList.add('live');
-      label('profile',snapshot.fixture?'모의 데이터':!snapshot.boot?'연결 확인 중':snapshot.reason==='profile_missing'?'v5 설치 확인 필요':snapshot.enabled?'v5 · 조향보조 설정 켜짐':'v5 · 관찰 모드');
-      const elapsed=performance.now()-began;
-      const value=checked(snapshot,elapsed);
-      if(value)render(value,elapsed);
-      else clear('주행 경로 대기 중',reasons[snapshot.reason]||'유효한 최신 경로를 기다립니다.');
+      accept(snapshot,performance.now()-began);
     }catch(error){
       if(epoch!==generation)return;
       $('connection').textContent=pref.searching?'콤마 검색 중':'연결 대기';$('link').classList.remove('live');$('profile').textContent='v5';
@@ -174,7 +263,7 @@ if(typeof document!=='undefined'){
   function resume(){paused=false;clearTimeout(timer);poll();}
   document.addEventListener('visibilitychange',()=>document.hidden?pause():resume());
   window.addEventListener('offline',()=>{request?.abort();clear('네트워크 연결 대기');});
-  window.CarrotTurnLab={pause,resume,update,back(){if($('settings').hidden)return false;settings(false);return true;}};
+  window.CarrotTurnLab={pause,resume,update,push,back(){if($('settings').hidden)return false;settings(false);return true;}};
   if(local)action('ready');
   poll();
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {checked,projection,status,protocol,wheelMode} from '../viewer.mjs';
+import {checked,projection,status,protocol,wheelMode,Display} from '../viewer.mjs';
 
 const path=Array.from({length:6},(_,i)=>[(i+1)*3,(i+1)*.1]);
 const fixture=()=>({protocol,boot:'boot',state:'proposal',valid_for_ms:200,
@@ -34,4 +34,68 @@ test('target confirmation expires before the paired geometry',()=>{
   assert.equal(checked(input,11).snapshot.state,'proposal');
   assert.equal(checked(input,5).snapshot.state,'applied');
   assert.equal(checked(input,5).appliedRemaining,5);
+});
+
+const drive=()=>({...fixture(),state:'applied',enabled:true,applied_for_ms:60,
+  vehicle:{speed_kph:60.4,steering_deg:-25.5,valid_for_ms:80,stamp_ns:1e12+50e6,lat_active:true,override:false}});
+test('measured values survive normal RTT; confirmation, comparison and recent path expire separately',()=>{
+  const d=new Display();d.receive(drive(),30,1000);
+  assert.equal(wheelMode(d.at(1029)),'applied');
+  assert.equal(wheelMode(d.at(1030)),'native');
+  assert.equal(wheelMode(d.at(1050)),'idle');
+  assert.ok(d.at(1169).data.proposed);
+  assert.equal(d.at(1170).data.proposed,undefined);
+  assert.equal(d.at(1170).recent,true);
+  assert.equal(d.at(1170).sample.steering_deg,-25.5);
+  assert.equal(d.at(1420).data,null);
+  assert.equal(d.at(1499).sample.speed_kph,60.4);
+  assert.equal(d.at(1500).sample,null);
+  d.reset();d.receive(drive(),120,1000);
+  assert.equal(wheelMode(d.at(1000)),'idle');
+  assert.equal(d.at(1000).sample.speed_kph,60.4);
+  assert.equal(d.at(1000).state,'proposal');
+});
+test('dropped model, separate vehicle and frozen samples cannot renew old data',()=>{
+  const d=new Display(),s=drive();
+  d.receive(s,80,1000);
+  d.receive(structuredClone(s),5,1200);
+  const waiting={...s,state:'waiting',reason:'model',data:null,valid_for_ms:0,vehicle:null};
+  d.receive(waiting,1,1250);
+  assert.ok(d.at(1300).data.native);
+  assert.equal(wheelMode(d.at(1300)),'idle');
+  d.receive({...waiting,vehicle:{...s.vehicle,speed_kph:0,steering_deg:0,stamp_ns:1.1e12}},30,1350);
+  assert.equal(d.at(1370).data,null);
+  assert.equal(d.at(1370).sample.speed_kph,0);
+  assert.equal(d.at(1370).sample.steering_deg,0);
+  d.receive({...s,boot:'two',state:'waiting',reason:'model',data:null,vehicle:null},0,1400);
+  assert.equal(d.at(1400).sample,null);
+});
+test('only newest valid measured carState with a recent timestamp can supply missing instruments',()=>{
+  const s=drive(),d=new Display();s.vehicle=null;s.data.capture_ns=1e12-40e6;
+  const row=[1e12+55e6,10,0,-34,0,0,0,0,false,false,false,false,false,true,true,false,false];
+  s.events={schema:1,at_ns:1e12+60e6,carState:[row]};
+  d.receive(s,120,1000);
+  assert.equal(d.at(1000).sample.speed_kph,36);
+  assert.equal(d.at(1000).sample.steering_deg,-34);
+  assert.equal(d.at(1000).state,'proposal');
+  assert.equal(wheelMode(d.at(1000)),'idle');
+  for(const changes of [{0:1e12-60e6},{0:1e12+61e6},{1:null},{3:NaN},{14:false}]){
+    d.reset();s.events.carState=[row,Object.assign([...row],changes)];
+    d.receive(s,0,1000);assert.equal(d.at(1000).sample,null);
+  }
+});
+test('a burst of delayed responses cannot replay old frames, controls or meters',()=>{
+  const d=new Display(),s=drive();
+  d.receive(s,950,1000);assert.equal(d.at(1000).data,null);assert.equal(d.at(1000).sample,null);
+  d.receive(s,0,1050);assert.equal(d.at(1050).data,null);assert.equal(d.at(1050).sample,null);
+  d.reset();d.receive(drive(),20,2000);
+  s.data.model_ns--;s.vehicle.stamp_ns--;s.vehicle.steering_deg=22;
+  d.receive(s,5,2010);assert.equal(d.at(2010).sample.steering_deg,-25.5);
+  assert.equal(wheelMode(d.at(2010)),'idle');
+  d.reset();assert.equal(d.at(2010).sample,null);assert.equal(d.at(2010).data,null);
+});
+test('automatic scale does not jump across the same boundary on every read',()=>{
+  const scale=(x,last)=>projection([[[x,0]]],800,500,0,last).forward;
+  assert.equal(scale(50.1,50),55);assert.equal(scale(49.9,55),55);assert.equal(scale(49,55),50);
+  assert.equal(projection([path],800,500,10,55).forward,10);
 });
