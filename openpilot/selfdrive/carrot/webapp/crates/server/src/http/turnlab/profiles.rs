@@ -1,8 +1,9 @@
-//! Bounded, direct-LAN requests. No uploaded weights, file paths or shell arguments.
-//! The helper owns the device lock, offroad proof, single-use challenge and transaction.
+//! Direct LAN only. The helper verifies a paired signature and PC-sealed packet
+//! before accepting a new model. No file paths or shell arguments are accepted.
 use super::super::{Access, Policy, SettingsSource, access::LocalPeer};
 use axum::{
     Extension, Json, Router,
+    extract::DefaultBodyLimit,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::post,
@@ -22,21 +23,67 @@ struct Profiles {
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
     List {},
-    Prepare { revision: String, target: String },
-    Confirm { ticket: String, code: String },
-    Cancel { ticket: String },
+    Prepare {
+        revision: String,
+        target: String,
+    },
+    Confirm {
+        ticket: String,
+        code: String,
+    },
+    Cancel {
+        ticket: String,
+    },
+    Bind {
+        key: String,
+    },
+    Bindconfirm {
+        ticket: String,
+        code: String,
+    },
+    Authorize {
+        key: String,
+        revision: String,
+        target: String,
+    },
+    Signed {
+        ticket: String,
+        signature: String,
+        packet: String,
+    },
 }
 
 impl Request {
     fn valid(&self) -> bool {
         let hex = |s: &str, n| s.len() == n && s.bytes().all(|x| x.is_ascii_hexdigit());
+        let b64 = |s: &str| {
+            s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c))
+        };
         match self {
             Self::List {} => true,
             Self::Prepare { revision, target } => hex(revision, 64) && hex(target, 64),
-            Self::Confirm { ticket, code } => {
+            Self::Confirm { ticket, code } | Self::Bindconfirm { ticket, code } => {
                 hex(ticket, 32) && code.len() == 6 && code.bytes().all(|x| x.is_ascii_digit())
             }
             Self::Cancel { ticket } => hex(ticket, 32),
+            Self::Bind { key } => key.len() == 392 && b64(key),
+            Self::Authorize {
+                key,
+                revision,
+                target,
+            } => hex(key, 64) && hex(revision, 64) && hex(target, 64),
+            Self::Signed {
+                ticket,
+                signature,
+                packet,
+            } => {
+                hex(ticket, 32)
+                    && signature.len() == 344
+                    && b64(signature)
+                    && packet.len() <= 11 * 1024 * 1024
+                    && b64(packet)
+            }
         }
     }
 }
@@ -108,7 +155,9 @@ pub(super) fn routes(access: &Access, live: bool) -> Router {
     Router::new()
         .route(
             "/api/turnlab/models",
-            access.guard(Policy::Maintenance, post(handle)),
+            access
+                .guard(Policy::Maintenance, post(handle))
+                .layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
         .layer(Extension(Profiles {
             live,
@@ -127,6 +176,9 @@ mod tests {
             json!({"action":"enable"}),
             json!({"action":"confirm","ticket":"0".repeat(32),"code":"12345x"}),
             json!({"action":"prepare","revision":"a".repeat(64),"target":"../x"}),
+            json!({"action":"bind","key":"short"}),
+            json!({"action":"signed","ticket":"a".repeat(32),"signature":"b".repeat(344),"packet":"!"}),
+            json!({"action":"authorize","key":"c".repeat(64),"revision":"d".repeat(64),"target":"x"}),
         ] {
             assert!(!serde_json::from_value::<Request>(bad).is_ok_and(|r| r.valid()));
         }
@@ -134,6 +186,12 @@ mod tests {
             serde_json::from_value::<Request>(json!({"action":"list"}))
                 .unwrap()
                 .valid()
+        );
+        assert!(
+            serde_json::from_value::<Request>(json!({"action":"signed","ticket":"a".repeat(32),
+                "signature":"b".repeat(344),"packet":"AA=="}))
+            .unwrap()
+            .valid()
         );
     }
 }
