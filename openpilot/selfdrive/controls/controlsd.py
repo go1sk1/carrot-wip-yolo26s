@@ -43,6 +43,7 @@ from openpilot.selfdrive.carrot.carrot_man_input import get_carrot_man
 from openpilot.selfdrive.monitoring.dm_alerts import driver_monitoring_hud_alert
 from openpilot.selfdrive.carrot.bluetooth.physical import HoldReader
 from openpilot.selfdrive.selfdrived.vehicle_faults import inhibit_faulted_controls
+from openpilot.selfdrive.turnlab.assist_control import CurvatureAssist
 
 State = log.SelfdriveState.OpenpilotState
 LAT_CURVATURE_SATURATION_ACCEL = 0.1  # infiniteCable2 LatControlCurvature: 곡률 기반 steer_limited 임계 (m/s^2 환산)
@@ -81,6 +82,7 @@ class Controls:
     self.px_steering = ParallaxSteering()
     self.lateral_startup = LateralStartupGate()
     self.lateral_started = False
+    self.turnlab_control = CurvatureAssist(self.CP,self.params)
 
     # VW MEB(ID.4/ID.5)에서만 사용. infiniteCable2 LatControlCurvature 정확 복제:
     # EnableCurvatureController=1(기본 ON) 상태의 곡률 폐루프 PID + useCarSteerCurvature 보정
@@ -225,6 +227,7 @@ class Controls:
       alpha = 1 - np.exp(-DT_CTRL / tau) if tau > 0 else 1
       return alpha * val + (1 - alpha) * prev_val
 
+    turnlab_tau = 0.
     if not CC.latActive:
       new_desired_curvature = self.curvature
     elif use_px_steering:
@@ -245,10 +248,16 @@ class Controls:
       else:
         curvature = get_lag_adjusted_curvature(self.CP, CS.vEgo, lat_plan.psis, lat_plan.curvatures, steer_actuator_delay + lat_smooth_seconds, lat_plan.distances)
         new_desired_curvature = smooth_value(curvature, self.desired_curvature, lat_smooth_seconds)
+        turnlab_tau = lat_smooth_seconds
     else:
       target_curvature = model_v2.action.desiredCurvature
       laneless_tau = laneless_curvature_smooth_tau(CS.vEgo, target_curvature, self.desired_curvature)
       new_desired_curvature = smooth_value(target_curvature, self.desired_curvature, laneless_tau)
+      turnlab_tau = laneless_tau
+
+    new_desired_curvature = self.turnlab_control.refine(
+      self.sm,CC,new_desired_curvature,self.desired_curvature,lp.roll,turnlab_tau,
+      allowed=CC.latActive and not use_px_steering and not self.is_vw_meb)
 
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
 
@@ -485,6 +494,9 @@ class Controls:
     cs.longitudinalPlanMonoTime = self.sm.logMonoTime['longitudinalPlan']
     cs.lateralPlanMonoTime = self.sm.logMonoTime['modelV2']
     cs.desiredCurvature = self.desired_curvature
+    if self.turnlab_control.cfg is not None:
+      self.turnlab_control.annotate(cs.init('turnlabAssist'),self.sm.logMonoTime['modelV2'],
+                                   CC.latActive,self.desired_curvature)
     cs.longControlState = self.LoC.long_control_state
     cs.upAccelCmd = float(self.LoC.pid.p)
     cs.uiAccelCmd = float(self.LoC.pid.i)

@@ -82,6 +82,8 @@ pub struct UiSnapshot {
 pub struct HybridHud {
     pub noo: Option<NooState>,
     pub notice: Option<HybridNotice>,
+    /// Native control target includes the isolated v5 contribution.
+    pub control_target: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

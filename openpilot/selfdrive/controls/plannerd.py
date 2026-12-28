@@ -71,7 +71,11 @@ def main():
 
   while True:
     wait_start = time.monotonic()
-    sm.update()
+    if lateral_planner.turnlab.cfg is None:
+      sm.update()
+    else:
+      # Wake for a ready result inside this model frame, without delaying either planner.
+      sm.update(5)
     loop_start, cpu_start = time.monotonic(), time.thread_time()
     timings = {'poll_ms': (loop_start - wait_start) * 1000}
 
@@ -174,6 +178,7 @@ def main():
       model_frame += 1
       lateral_planner.update(sm, carrot)
       lateral_planner.publish(sm, pm, carrot)
+      lateral_planner.turnlab.publish_if_ready(lateral_planner,sm,pm,carrot)
 
       ldw.update(model_frame, sm['modelV2'], sm['carState'], sm['carControl'])
       msg = messaging.new_message('driverAssistance')
@@ -182,6 +187,9 @@ def main():
       msg.driverAssistance.rightLaneDeparture = ldw.right
       pm.send('driverAssistance', msg)
       timings['lateral_and_assistance_ms'] = (time.monotonic() - lateral_start) * 1000
+    else:
+      # A radar wake may observe a result for the current model. Never wait for it.
+      lateral_planner.turnlab.publish_if_ready(lateral_planner,sm,pm,carrot)
 
     diagnostics.record(
       context={'planning_trigger': planning_trigger, 'model_frame_id': int(sm['modelV2'].frameId)},

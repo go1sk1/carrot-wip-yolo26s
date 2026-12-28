@@ -84,7 +84,11 @@ fn notice_plate(ui: &Ui<'_>, notice: HybridNotice, p: &mut Painter<'_>) {
     let cx = rect.x + width * 0.5;
     ui.text(
         p,
-        "모의 계산 · 조향 미반영",
+        if ui.now.hybrid.control_target {
+            "v5 조향목표 반영"
+        } else {
+            "모의 계산 · 조향 미반영"
+        },
         cx,
         top + pad * 0.5 + size * 0.88,
         Look::text(size * 0.90, Rgba::hex(0xFFFFFF)).centered().within(width - 2.0 * pad).plain(),

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from openpilot.selfdrive.turnlab import configure, inference, runtime
+from openpilot.selfdrive.turnlab import configure, configure_assist, assist_contract, inference, runtime
 
 
 @unittest.skipUnless(os.name == 'posix', 'device file semantics')
@@ -77,3 +77,21 @@ class PrivateProfile(unittest.TestCase):
         self.assertEqual(json.loads(inference._private(p, 14)), dict(a=value))
     with self.assertRaises(ValueError):
       runtime.append(self.root, dict(payload='a' * 4097))
+
+  def test_closed_course_is_separate_bound_to_exact_weight_and_locked(self):
+    registered=dict(schema=1,role='observe',sha256=self.digest,left_kph=60,right_kph=40)
+    runtime.replace(self.root/'observer.json',registered)
+    with patch.object(inference,'load',return_value=(registered,{})):
+      cfg=configure_assist.configure(self.root,enabled=True)
+      self.assertEqual(assist_contract.profile(self.root),cfg)
+      with runtime.exclusive(self.root):
+        with self.assertRaises(BlockingIOError):
+          configure_assist.configure(self.root,enabled=False)
+      for left,right in ((61,40),(60,41),(7,40)):
+        with self.assertRaises(ValueError):
+          configure_assist.configure(self.root,enabled=True,left=left,right=right)
+        self.assertEqual(assist_contract.profile(self.root),cfg)
+      configure_assist.configure(self.root,enabled=False)
+      self.assertFalse((self.root/'assist.json').exists())
+      self.assertEqual(len(list(self.root.glob('assist.disabled-*.json'))),1)
+      self.assertEqual(json.loads((self.root/'observer.json').read_text()),registered)

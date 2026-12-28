@@ -872,6 +872,20 @@ struct ControlsState @0x97ff69c53601abf1 {
 
   activeLaneLine @67 : Bool;
   parallaxSteeringActive @68 :Bool; # lateral selection only, independent of longitudinal trim
+  turnlabAssist @69 :TurnLabAssist;
+
+  struct TurnLabAssist {
+    active @0 :Bool; # A contribution to the native target, not measured wheel motion.
+    frame @1 :UInt32;
+    modelMonoTime @2 :UInt64;
+    weight @3 :Text;
+    mode @4 :Int8;
+    side @5 :Int8;
+    pathPeakM @6 :Float32;
+    curvatureDelta @7 :Float32;
+    nativeDesiredCurvature @8 :Float32;
+    status @9 :Text;
+  }
 
   lateralControlState :union {
     pidState @53 :LateralPIDState;

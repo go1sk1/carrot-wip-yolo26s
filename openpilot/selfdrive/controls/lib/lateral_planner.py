@@ -15,6 +15,7 @@ from openpilot.common.params import Params
 from openpilot.selfdrive.controls.lib.lane_planner_2 import LanePlanner
 from openpilot.selfdrive.controls.lib.lane_model_speed import LaneModelSpeedGuard
 from collections import deque
+from openpilot.selfdrive.turnlab.assist import TurnAssist
 
 TRAJECTORY_SIZE = 33
 CAMERA_OFFSET = 0.04
@@ -79,6 +80,7 @@ class LateralPlanner:
     self.curve_speed = 0
     self.lane_model_speed_guard = LaneModelSpeedGuard(recovery_frames=int(1 / DT_MDL))
     self.laneless_only = True
+    self.turnlab = TurnAssist(CP,LateralMpc,yaw_from_path_no_scipy)
 
   def reset_mpc(self, x0=None):
     if x0 is None:
@@ -181,6 +183,8 @@ class LateralPlanner:
     assert len(yaw_rate_pts) == LAT_MPC_N + 1
     lateral_factor = np.clip(self.factor1 - (self.factor2 * self.v_plan**2), 0.0, np.inf)
     p = np.column_stack([self.v_plan, lateral_factor])
+    self.turnlab.capture(self,sm,p,(self.lateralPathCost,self.lateralMotionCost,
+                                  LATERAL_ACCEL_COST,LATERAL_JERK_COST,STEERING_RATE_COST))
     self.lat_mpc.run(self.x0,
                      p,
                      y_pts,

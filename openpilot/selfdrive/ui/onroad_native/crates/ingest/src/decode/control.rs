@@ -1,5 +1,5 @@
 use capnp::Result;
-use model::{AlertStatus, Line};
+use model::{AlertStatus, HybridNotice, Line};
 
 use super::model::read_line;
 use super::{finite, read_text};
@@ -18,6 +18,43 @@ pub(crate) struct ControlsState {
     pub angle_control: bool,
     /// 패럴랙스가 고른 조향을 쓰는 중
     pub parallax_steering: bool,
+    pub turnlab: Option<TurnTarget>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TurnTarget {
+    pub frame: u32,
+    pub model_ns: u64,
+    pub left: bool,
+    pub mode: HybridNotice,
+}
+
+fn turn_target(m: controls_state::Reader) -> Option<TurnTarget> {
+    let a = m.get_turnlab_assist().ok()?;
+    let side = a.get_side();
+    let mode = a.get_mode();
+    let peak = finite(a.get_path_peak_m())?;
+    let delta = finite(a.get_curvature_delta())?;
+    if !a.get_active()
+        || ![-1, 1].contains(&side)
+        || ![-1, 1].contains(&mode)
+        || peak * f32::from(mode) <= 0.0
+        || peak.abs() > 0.150_001
+        || delta * f32::from(side * mode) <= 0.0
+        || a.get_status().ok()?.to_str().ok()? != "control_target"
+    {
+        return None;
+    }
+    let weight = a.get_weight().ok()?.to_str().ok()?;
+    if weight.len() != 64 || !weight.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(TurnTarget {
+        frame: a.get_frame(),
+        model_ns: a.get_model_mono_time(),
+        left: side == -1,
+        mode: if mode == 1 { HybridNotice::Under } else { HybridNotice::Over },
+    })
 }
 
 impl ControlsState {
@@ -28,6 +65,7 @@ impl ControlsState {
         self.v_cruise = finite(m.get_deprecated().get_v_cruise()).unwrap_or_default();
         self.active_lane_line = m.get_active_lane_line();
         self.parallax_steering = m.get_parallax_steering_active();
+        self.turnlab = turn_target(m);
         self.angle_control = matches!(m.get_lateral_control_state().which()?, Which::AngleState(_));
         Ok(())
     }
@@ -128,5 +166,35 @@ impl LiveParameters {
     pub fn read(&mut self, m: live_parameters_data::Reader) {
         self.roll = finite(m.get_roll()).unwrap_or_default();
         self.steer_ratio = finite(m.get_steer_ratio());
+    }
+}
+
+#[cfg(test)]
+mod turnlab_tests {
+    use super::*;
+
+    #[test]
+    fn only_controller_provenance_has_a_control_target() {
+        let mut message = capnp::message::Builder::new_default();
+        let mut root = message.init_root::<controls_state::Builder>();
+        assert!(turn_target(root.reborrow().into_reader()).is_none());
+        {
+            let mut a = root.reborrow().init_turnlab_assist();
+            a.set_active(true);
+            a.set_frame(32);
+            a.set_model_mono_time(100);
+            a.set_weight("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+            a.set_status("control_target");
+            a.set_side(-1);
+            a.set_mode(1);
+            a.set_path_peak_m(0.15);
+            a.set_curvature_delta(-0.0001);
+        }
+        assert!(turn_target(root.reborrow().into_reader()).unwrap().left);
+        root.reborrow().get_turnlab_assist().unwrap().set_curvature_delta(0.0001);
+        assert!(turn_target(root.reborrow().into_reader()).is_none());
+        root.reborrow().get_turnlab_assist().unwrap().set_curvature_delta(-0.0001);
+        root.reborrow().get_turnlab_assist().unwrap().set_active(false);
+        assert!(turn_target(root.into_reader()).is_none());
     }
 }

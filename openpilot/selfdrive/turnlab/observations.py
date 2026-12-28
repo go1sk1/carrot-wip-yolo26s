@@ -106,9 +106,11 @@ def fresh(sm,name,now,ms):
 
 class ReadOnly:
     """No publisher, planner, service request, vehicle parameter or writable frame."""
-    def __init__(self,cfg,net,now=clock):
+    def __init__(self,cfg,net,now=clock,*,period_ns=PERIOD,min_evidence_ns=90_000_000):
         self.left,self.right = cfg['left_kph'],cfg['right_kph']
         self.model,self.net,self.now = cfg['sha256'],net,now
+        self.period_ns = period_ns
+        self.min_evidence_ns = min_evidence_ns
         self.voter = checks.Observer(self.left,self.right)
         self.history = History()
         self.owner = ''
@@ -175,7 +177,7 @@ class ReadOnly:
         buf = client.recv(0)
         if buf is not None:
             fid,stamp = int(client.frame_id),int(client.timestamp_eof)
-            if (stamp-self.last_image>=PERIOD and 0<=now-stamp<=110*MS
+            if (stamp-self.last_image>=self.period_ns and 0<=now-stamp<=110*MS
                     and 0<int(client.timestamp_sof)<=stamp and fid>0):
                 self.images.append((fid,stamp,read_image(buf,fid)))
                 self.last_image = stamp
@@ -214,6 +216,8 @@ class ReadOnly:
         else:
             vote = self.voter.observe(stamp,ts,pub,decision,f['x'][0],f['turn_context'][0],
                                       native,a[0],b[0],matched=True)
+            if vote['proposal'] and stamp-self.voter.start < self.min_evidence_ns:
+                vote = dict(vote,proposal=0,reason='waiting')
         copied,delta = checks.shadow_path(native,vote,indicator)
         self.reason = vote['reason']
         return dict(version=1,weight=self.model,source=owner,frame=road,wide=wide,
@@ -221,6 +225,7 @@ class ReadOnly:
                     v_kph=round(float(f['x'][0,8])*3.6,3),indicator=indicator,
                     lateral_active=bool(sm['carControl'].latActive),measured_deg=float(cs.steeringAngleDeg),
                     guide=int(f['scene'][0,6]),vote=vote,peak_m=delta,
+                    evidence_ns=max(0,stamp-self.voter.start) if self.voter.last==stamp else 0,
                     native=native.round(5).tolist(),independent=a[0].round(5).tolist(),
                     paired=b[0].round(5).tolist(),shadow=copied.round(5).tolist(),
                     sent_to_planner=False,steering_request=False)

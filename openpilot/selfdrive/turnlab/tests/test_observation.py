@@ -235,8 +235,11 @@ class TestObservation(unittest.TestCase):
           self.assertNotIn(n.attr, ('PubMaster', 'pub_sock', 'send', 'put_bool', 'publish', 'set_curvature'))
     for f in ('plannerd.py', 'lib/lateral_planner.py', 'lib/longitudinal_planner.py'):
       code = (base.parent / 'controls' / f).read_text(encoding='utf8')
-      self.assertNotIn('turnlab', code)
       self.assertNotIn('turn_observer', code)
+      if f == 'lib/longitudinal_planner.py':
+        self.assertNotIn('turnlab', code)
+      else:
+        self.assertIn('turnlab', code)
 
   def test_no_persistent_activity_on_reset(self):
     with tempfile.TemporaryDirectory() as folder:
@@ -245,3 +248,37 @@ class TestObservation(unittest.TestCase):
       runtime.replace(path, {})
       self.assertEqual(json.loads(path.read_bytes()), {})
       self.assertEqual(list(path.parent.iterdir()), [path])
+
+  def test_control_badge_requires_current_native_control_provenance(self):
+    sm=Messages.make(CD210,1)
+    sm.tick(1)
+    now=sm.logMonoTime['modelV2']
+    trace=NS(active=True,status='control_target',side=1,mode=1,frame=sm['modelV2'].frameId,
+             modelMonoTime=now,pathPeakM=.15,curvatureDelta=.0001,weight='a'*64)
+    sm['controlsState']=NS(turnlabAssist=trace)
+    sm.valid['controlsState']=sm.alive['controlsState']=True
+    sm.logMonoTime['controlsState']=now
+    ui=NS(sm=sm,started_time=1.)
+    self.assertEqual(steering_badge.control_current(ui,now),2)
+    for key,bad in (('active',False),('frame',trace.frame+1),('modelMonoTime',now-1),
+                    ('curvatureDelta',-.0001),('weight',''),('status','proposal')):
+      before=getattr(trace,key); setattr(trace,key,bad)
+      self.assertIsNone(steering_badge.control_current(ui,now))
+      setattr(trace,key,before)
+    sm['carState'].steeringPressed=True
+    self.assertIsNone(steering_badge.control_current(ui,now))
+
+  def test_control_cadence_preserves_the_original_confirmation_time(self):
+    def enable(seq,reader,sm,camera):
+      reader.period_ns=45*MS
+      reader.min_evidence_ns=330*MS
+    def prediction(_,features,pair):
+      out=pair.copy()
+      out[:,:,1]+=.72
+      return out,out,None
+    with patch.object(inference,'predict',prediction):
+      _,_,records=replay(CFG,None,CD210,1,last=20,reader_fn=enable)
+    proposals=[r for r in records if r['vote']['proposal']]
+    self.assertTrue(proposals)
+    self.assertTrue(all(r['evidence_ns']>=330*MS for r in proposals))
+    self.assertTrue(all(not r['vote']['proposal'] for r in records if r['evidence_ns']<330*MS))

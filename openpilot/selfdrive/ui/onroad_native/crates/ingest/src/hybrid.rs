@@ -61,6 +61,35 @@ pub(crate) struct History {
 }
 
 impl History {
+    fn control_notice(f: &Frame<'_>) -> Option<HybridNotice> {
+        let a = f.msg.controls.turnlab?;
+        let car = &f.msg.car;
+        if a.frame != f.msg.model.frame
+            || a.model_ns != f.link.logged_ns(S::ModelV2)
+            || f.msg.model.graph.is_none()
+            || !car.lat_enabled
+            || !f.msg.control.lat_active
+            || car.steering_pressed
+            || car.brake_pressed
+            || car.gas_pressed
+            || car.blinker.left != a.left
+            || car.blinker.right == a.left
+            || ![(S::ControlsState, 100), (S::CarState, 100), (S::CarControl, 100), (S::ModelV2, 100)]
+                .iter()
+                .all(|&(s, limit)| {
+                    f.link.healthy(s)
+                        && f.link
+                            .now_ns()
+                            .checked_sub(f.link.logged_ns(s))
+                            .is_some_and(|age| age <= limit * MS)
+                })
+            || f.link.logged_ns(S::ControlsState) <= f.session.started_ns
+        {
+            return None;
+        }
+        Some(a.mode)
+    }
+
     pub fn update(&mut self, f: &Frame<'_>, alert: bool) -> HybridHud {
         if f.session.restarted || !f.session.started || alert {
             *self = Self::default();
@@ -78,7 +107,8 @@ impl History {
             let boot = f.link.now_ns();
             events.notice(f, boot)
         };
-        HybridHud { noo: self.noo(f), notice }
+        let controlled = Self::control_notice(f);
+        HybridHud { noo: self.noo(f), notice: controlled.or(notice), control_target: controlled.is_some() }
     }
 
     // noo_badge.py와 같이 유실 즉시 파란색을 지우고, 서로 다른 정상 메시지 세 개를 기다린다.
@@ -122,6 +152,55 @@ mod tests {
     use super::*;
     use crate::{decode::Messages, derive::Session, inputs::Inputs, link::Links};
     use model::HybridNotice::{Over, Under};
+
+    #[test]
+    fn control_target_is_bound_to_the_exact_current_model() {
+        let mut msg = Messages::default();
+        let mut links = Links::new();
+        let mut session = Session::default();
+        let inputs = Inputs::default();
+        msg.device.started = true;
+        msg.ignition.on = true;
+        links.check(200 * MS);
+        session.update(&msg, &links);
+        links.finish_frame();
+        let now = 1000 * MS;
+        let source = now - 2 * MS;
+        for service in [S::ControlsState, S::CarState, S::CarControl, S::ModelV2] {
+            links.receive(service, source, true, now);
+        }
+        links.check(now);
+        session.update(&msg, &links);
+        msg.car.lat_enabled = true;
+        msg.car.blinker.left = true;
+        msg.control.lat_active = true;
+        msg.model.graph = Some("cd210");
+        msg.model.frame = 48;
+        let mut message = capnp::message::Builder::new_default();
+        let mut root = message.init_root::<crate::log_capnp::controls_state::Builder>();
+        {
+            let mut a = root.reborrow().init_turnlab_assist();
+            a.set_active(true);
+            a.set_frame(48);
+            a.set_model_mono_time(source);
+            a.set_weight("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+            a.set_status("control_target");
+            a.set_side(-1);
+            a.set_mode(1);
+            a.set_path_peak_m(0.15);
+            a.set_curvature_delta(-0.0001);
+        }
+        msg.controls.read(root.into_reader()).unwrap();
+        let show = |msg: &Messages| {
+            History::control_notice(&Frame { msg, link: &links, inputs: &inputs, session: &session })
+        };
+        assert_eq!(show(&msg), Some(Under));
+        msg.model.frame = 49;
+        assert_eq!(show(&msg), None);
+        msg.model.frame = 48;
+        msg.car.steering_pressed = true;
+        assert_eq!(show(&msg), None);
+    }
 
     #[test]
     fn expired_or_unrelated_predictions_do_not_show() {

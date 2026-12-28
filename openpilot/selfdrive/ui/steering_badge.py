@@ -14,9 +14,35 @@ MS = 1_000_000
 LABELS = {
   1: ('자동보정중 - 회전률 추가', (112, 225, 205)),
   -1: ('자동보정중 - 회전률 감소', (213, 182, 255)),
+  2: ('자동보정중 - 회전률 추가', (112, 225, 205)),
+  -2: ('자동보정중 - 회전률 감소', (213, 182, 255)),
 }
 LIMITS = (('carState', 100), ('carControl', 100), ('modelV2', 180))
 NOTE = '모의 계산 · 조향 미반영'
+CONTROL_NOTE = 'v5 조향목표 반영'
+
+
+def control_current(ui,now):
+  sm=ui.sm
+  try:
+    cs,cc,md=sm['carState'],sm['carControl'],sm['modelV2']
+    source=sm['controlsState'].turnlabAssist
+    side=int(cs.rightBlinker)-int(cs.leftBlinker)
+    if (not source.active or source.status != 'control_target' or not cc.latActive or not cs.latEnabled
+        or cs.steeringPressed or cs.brakePressed or cs.gasPressed or side not in (-1,1)
+        or source.side != side or source.mode not in (-1,1) or source.frame != md.frameId
+        or len(str(source.weight)) != 64 or any(ch not in '0123456789abcdef' for ch in str(source.weight))
+        or source.modelMonoTime != sm.logMonoTime['modelV2']
+        or not 0 < source.pathPeakM*source.mode <= .150001
+        or not 0 < source.curvatureDelta*side*source.mode
+        or str(md.meta.cutinModelSha256) not in INTERNAL_BY_HASH
+        or sm.logMonoTime['controlsState'] <= int(ui.started_time*1e9)
+        or not all(sm.valid[k] and sm.alive[k] and 0 <= now-sm.logMonoTime[k] <= 100*MS
+                   for k in ('controlsState','carState','carControl','modelV2'))):
+      return None
+    return source.mode*2
+  except (AttributeError,KeyError,TypeError,ValueError,OverflowError):
+    return None
 
 
 @lru_cache(maxsize=1)
@@ -45,7 +71,7 @@ def _mode(ui, app, boot_id, boot, now):
     return None
   if (not isinstance(app, dict) or not boot_id or app.get('boot') != boot_id or app.get('sent') is not False
       or not all(type(app.get(k)) is int for k in ('schema', 'frame', 'side', 'mode', 'shift_um', 'capture', 'decision'))
-      or app['schema'] != 2 or app['side'] != side or app['mode'] not in LABELS or not 0 < app['mode'] * app['shift_um'] <= 150_000
+      or app['schema'] != 2 or app['side'] != side or app['mode'] not in (-1,1) or not 0 < app['mode'] * app['shift_um'] <= 150_000
       or app['model'] not in INTERNAL_BY_HASH.values() or app['model'] != INTERNAL_BY_HASH.get(str(md.meta.cutinModelSha256))):
     return None
   capture, decision = app['capture'], app['decision']
@@ -60,6 +86,9 @@ def current(ui, *, alert):
   if alert or not ui.started:
     return None
   try:
+    controlled=control_current(ui,time.monotonic_ns())
+    if controlled is not None:
+      return controlled
     app = _read(RECEIPT)
     if not app:
       return None
@@ -104,7 +133,8 @@ def draw(rect, turn, *, compact=False, inset=24, min_top=0, top_free=True):
       return
     max_width = max(measure_text_cached(font, s, size).x for s, _ in LABELS.values())
   sub = int(size * .90)
-  primary, secondary = measure_text_cached(font, label, size), measure_text_cached(font, NOTE, sub)
+  note = CONTROL_NOTE if abs(turn)==2 else NOTE
+  primary, secondary = measure_text_cached(font, label, size), measure_text_cached(font, note, sub)
   width, height = max(max_width, secondary.x) + 2 * pad, 2.40 * size + pad
   if width > available or top + height > rect.y + rect.height - (64 if compact else 0):
     return
@@ -113,5 +143,5 @@ def draw(rect, turn, *, compact=False, inset=24, min_top=0, top_free=True):
   rl.draw_rectangle_rounded(box, .32, 10, rl.Color(16, 42, 59, 248))
   rl.draw_rectangle_rounded_lines_ex(box, .32, 10, 2 if compact else 4, accent)
   mid = right - width / 2
-  rl.draw_text_ex(font, NOTE, rl.Vector2(mid - secondary.x / 2, top + pad / 2), sub, 0, rl.WHITE)
+  rl.draw_text_ex(font, note, rl.Vector2(mid - secondary.x / 2, top + pad / 2), sub, 0, rl.WHITE)
   rl.draw_text_ex(font, label, rl.Vector2(mid - primary.x / 2, top + pad / 2 + 1.06 * size), size, 0, accent)

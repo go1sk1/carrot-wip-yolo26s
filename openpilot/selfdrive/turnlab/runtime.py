@@ -1,4 +1,4 @@
-"""Optional Turn Lab reader. Never imported by the planner and never a message publisher."""
+"""Optional Turn Lab reader and private atomic files. Never a message publisher."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -93,15 +93,26 @@ def run(root,display):
     from msgq.visionipc import VisionIpcClient, VisionStreamType
     from .inference import load
     from .observations import ReadOnly, TOPICS, clock
+    from . import assist_contract
     with exclusive(root):
         cfg,net = load(root)
+        try:
+            assist_cfg = assist_contract.profile(root)
+        except (OSError,ValueError,TypeError,KeyError):
+            assist_cfg = None
         boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
-        sm = messaging.SubMaster(list(TOPICS),poll='carState')
-        reader = ReadOnly(cfg,net)
+        sm = messaging.SubMaster([*TOPICS,'controlsState'],poll='carState')
+        reader = ReadOnly(cfg,net,period_ns=45_000_000 if assist_cfg else 165_000_000,
+                          min_evidence_ns=assist_contract.MIN_EVIDENCE_NS if assist_cfg else 90_000_000)
         client = VisionIpcClient('camerad',VisionStreamType.VISION_STREAM_WIDE_ROAD,True)
         shown = 0
         previous = 0
+        candidate_count = control_count = 0
+        last_control = None
+        queued = False
         replace(display,{})
+        if assist_cfg:
+            replace(assist_contract.REQUEST,{})
         while True:
             sm.update(100)
             try:
@@ -113,15 +124,34 @@ def run(root,display):
             if record:
                 value = badge(record,boot)
                 replace(display,value)
+                if assist_cfg:
+                    proposal = assist_contract.request(record,boot,assist_cfg)
+                    replace(assist_contract.REQUEST,proposal)
+                    queued = bool(proposal)
+                    candidate_count += queued
+                    record = dict(record,candidate_queued=bool(proposal))
                 shown = now if value else 0
                 append(root,record)
             elif shown and (reader.reason in HIDE or now-shown>=285_000_000):
                 replace(display,{})
                 shown = 0
+            if assist_cfg and record is None and reader.reason in HIDE:
+                replace(assist_contract.REQUEST,{})
+                queued = False
+            if assist_cfg and sm.updated['controlsState']:
+                try:
+                    trace = sm['controlsState'].turnlabAssist
+                    key = (int(trace.modelMonoTime),int(trace.frame))
+                    if trace.active and trace.weight == cfg['sha256'] and key != last_control:
+                        last_control = key
+                        control_count += 1
+                except (AttributeError,TypeError,ValueError):
+                    pass
             if now-previous>5_000_000_000:
-                replace(root/'status.json',dict(schema=1,role='observe',weight=cfg['sha256'],
+                replace(root/'status.json',dict(schema=1,role='closed_course' if assist_cfg else 'observe',weight=cfg['sha256'],
                         boot=boot,at=now,model=reader.owner,reason=reader.reason,
-                        left_kph=reader.left,right_kph=reader.right,sent_to_planner=False))
+                        left_kph=reader.left,right_kph=reader.right,sent_to_planner=bool(assist_cfg and queued),
+                        candidate_requests=candidate_count,observed_control_frames=control_count))
                 previous = now
 
 

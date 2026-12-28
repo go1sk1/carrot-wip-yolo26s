@@ -1,0 +1,204 @@
+"""Private closed-course native-MPC refinement. No new steering permission or CAN writer."""
+from __future__ import annotations
+
+from copy import copy
+from pathlib import Path
+import time
+
+import numpy as np
+
+from . import assist_contract as contract
+from .assist_response import (
+    _k5_delay_contract, _native_history, _seed_solver, bounded_difference, samples, curvature_difference,
+)
+
+
+def clock():
+    return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+
+
+def fresh(sm, name, now, age):
+    return bool(sm.valid[name] and sm.alive[name] and 0 < sm.logMonoTime[name] <= now <= sm.logMonoTime[name]+age*1_000_000)
+
+
+def authority(sm, params):
+    cs,cc,sd = [sm[k] for k in ('carState','carControl','selfdriveState')]
+    if (not cc.latActive or not cs.latEnabled or str(cs.gearShifter) != 'drive' or cs.standstill
+            or cs.steeringPressed or cs.gasPressed or cs.brakePressed or not cs.canValid or cs.canTimeout
+            or cs.steerFaultTemporary or cs.steerFaultPermanent or str(sd.alertStatus) != 'normal'
+            or str(sd.alertSound) != 'none'):
+        return None
+    if sd.active and sd.enabled and cc.enabled:
+        return 'active'
+    if (not sd.active and not sd.enabled and str(sd.state) == 'disabled' and not cc.enabled
+            and not cc.longActive and params.get_bool('AlwaysLateral')):
+        return 'always_lateral'
+    return None
+
+
+def state(sm, params, cfg, now):
+    if not all(fresh(sm,n,now,age) for n,age in (
+            ('modelV2',100),('carState',50),('carControl',50),('controlsState',50),
+            ('selfdriveState',100),('liveParameters',250),('liveDelay',500),('livePose',100))):
+        return None
+    cs,cc,md,lp,pose = [sm[k] for k in ('carState','carControl','modelV2','liveParameters','livePose')]
+    side = int(cs.rightBlinker)-int(cs.leftBlinker)
+    mode = authority(sm,params)
+    cap = cfg['left_kph'] if side == -1 else cfg['right_kph']
+    if (not mode or side not in (-1,1) or not 2 <= cs.vEgo <= cap/3.6
+            or md.meta.laneChangeState.raw != 0 or not pose.inputsOK or not pose.sensorsOK or not pose.posenetOK
+            or not lp.valid or not lp.sensorValid or not lp.posenetValid or not lp.angleOffsetValid or not lp.steerRatioValid
+            or cc.actuators.parallaxActive or not np.isfinite((cs.yawRate,cs.steeringAngleDeg)).all()
+            or -side*cs.yawRate <= .045 or -side*cs.steeringAngleDeg <= 15):
+        return None
+    if any(getattr(cs,k,False) for k in (
+            'espActive','espDisabled','stockAeb','stockFcw','vehicleSensorsInvalid','brakeHoldActive',
+            'parkingBrake','regenBraking','stockSccFault','stockFcaFault','stockFcaFaultConfirmed')):
+        return None
+    delay = sm['liveDelay'].lateralDelay
+    manual = params.get_float('SteerActuatorDelay')*.01
+    smooth = params.get_float('LatSmoothSec')*.01
+    values = (manual,smooth,delay,sm['controlsState'].desiredCurvature,
+              cc.actuators.curvature,lp.roll,cs.vEgo)
+    if not np.isfinite(values).all() or not 0 <= manual <= 1 or not 0 <= smooth <= .15 or not 0 < delay <= 1:
+        return None
+    return mode,side,values
+
+
+class TurnAssist:
+    def __init__(self, vehicle, solver_factory, heading, *, root=Path('/data/k5-turnlab'), now=clock):
+        self.vehicle,self.heading,self.root,self.now = vehicle,heading,Path(root),now
+        self.cfg = self.solver = self.helpers = None
+        self.frame = None
+        self.blocked_until = self.last_model = self.last_applied = 0
+        self.shown = False
+        self.reason = 'disabled'
+        try:
+            if not _k5_delay_contract(vehicle):
+                return
+            self.cfg = contract.profile(self.root)
+            self.boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+            from openpilot.selfdrive.controls.lib import drive_helpers
+            self.helpers = drive_helpers
+            self.solver = solver_factory()
+            self.reason = 'ready'
+        except Exception:
+            self.cfg = None
+
+    def clear(self):
+        if self.shown:
+            from .runtime import replace
+            try:
+                replace(contract.CURVATURE,{})
+            except OSError:
+                pass
+            self.shown = False
+
+    def capture(self, planner, sm, parameters, weights):
+        self.frame = None
+        self.clear()
+        if self.cfg is None:
+            return
+        try:
+            from openpilot.common.internal_identity import INTERNAL_BY_HASH
+            now = self.now()
+            current = state(sm,planner.params,self.cfg,now)
+            if current is None:
+                self.blocked_until = now+300_000_000
+                self.reason = 'authority'
+                return
+            if now < self.blocked_until or planner.solution_invalid_cnt or planner.laneless_only:
+                return
+            sha = str(sm['modelV2'].meta.cutinModelSha256)
+            if sha not in INTERNAL_BY_HASH:
+                return
+            # Match the exact native solve and its previous iterate. No second update().
+            self.frame = (sm.logMonoTime['modelV2'],sha,planner.x0.copy(),parameters.copy(),
+                          tuple(weights),current,_native_history(planner.lat_mpc))
+            self.last_model = sm.logMonoTime['modelV2']
+        except Exception:
+            self.frame = None
+            self.reason = 'capture'
+
+    def publish_if_ready(self, planner, sm, pm, carrot):
+        if self.frame is None or self.cfg is None:
+            return False
+        try:
+            return self._publish(planner,sm,pm,carrot)
+        except Exception:
+            self.frame = None
+            self.reason = 'invalid'
+            return False
+
+    def _publish(self, planner, sm, pm, carrot):
+        stamp,sha,x0,parameters,weights,permission,history = self.frame
+        now = self.now()
+        if (stamp != sm.logMonoTime['modelV2'] or not 0 <= now-stamp < contract.MAX_MODEL_AGE_NS
+                or state(sm,planner.params,self.cfg,now) != permission
+                or str(sm['modelV2'].meta.cutinModelSha256) != sha):
+            self.frame = None
+            self.reason = 'expired'
+            return False
+        try:
+            value = contract.read_private(contract.REQUEST)
+        except FileNotFoundError:
+            return False
+        if not value:
+            return False
+        pending=value.get('record') if isinstance(value,dict) else None
+        if (isinstance(pending,dict) and (pending.get('published_ns') != stamp
+                or pending.get('frame') != sm['modelV2'].frameId)):
+            # The atomic mailbox can still contain the preceding model's result.
+            # Leave this frame available for its own result instead of consuming it.
+            return False
+        rec = contract.checked_request(value,self.cfg,self.boot,sm['modelV2'],stamp,now)
+        from openpilot.common.internal_identity import INTERNAL_BY_HASH
+        if rec['source'] != INTERNAL_BY_HASH.get(sha):
+            raise ValueError('assist source identity')
+        if permission[1] != rec['indicator']:
+            return False
+        self.frame = None
+        plan = copy(planner)
+        path,amount = contract.candidate_path(planner.path_xyz,planner.t_idxs,rec)
+        change = path[:,:2]-planner.path_xyz[:,:2]
+        if rec['vote']['proposal']*amount <= 0:
+            return False
+        plan.path_xyz = planner.path_xyz.copy()
+        plan.path_xyz[:,:2] += change
+        old_yaw,old_rate = self.heading(planner.path_xyz,planner.v_plan,smooth_window=5,clip_rate=2.,align_first_yaw=None)
+        new_yaw,new_rate = self.heading(plan.path_xyz,planner.v_plan,smooth_window=5,clip_rate=2.,align_first_yaw=None)
+        plan.plan_yaw = planner.plan_yaw+(new_yaw-old_yaw)
+        plan.plan_yaw_rate = planner.plan_yaw_rate+(new_rate-old_rate)
+        if np.max(abs(new_yaw-old_yaw)) > .06 or np.max(abs(new_rate-old_rate)) > .35:
+            return False
+        plan.y_pts = plan.path_xyz[:,1].copy()
+        if not 0 <= self.now()-stamp < 38_000_000:
+            self.reason = 'deadline'
+            return False
+        _seed_solver(self.solver,planner.lat_mpc,history)
+        self.solver.set_weights(*weights)
+        self.solver.run(x0,parameters,plan.y_pts,plan.plan_yaw,plan.plan_yaw_rate)
+        plan.lat_mpc = self.solver
+        plan.x_sol = self.solver.x_sol
+        speed = sm['carState'].vEgo
+        if not bounded_difference(planner,plan,speed):
+            self.reason = 'native_bounds'
+            return False
+        response = permission[2]
+        original,proposed=samples(planner),samples(plan)
+        direction=rec['indicator']*rec['vote']['proposal']
+        curvature_difference(original,proposed,self.vehicle,speed,*response[:3],direction,self.helpers)
+        now = self.now()
+        if (state(sm,planner.params,self.cfg,now) != permission or not fresh(sm,'carrotMan',now,500)
+                or not 0 <= now-stamp < contract.MAX_MODEL_AGE_NS):
+            return False
+        self.last_applied = stamp
+        self.reason = 'mpc_candidate'
+        from .runtime import replace
+        try:
+            replace(contract.CURVATURE,dict(schema=2,boot=self.boot,record=rec,planned_ns=self.now(),
+                        model_mono_ns=stamp,native=original,proposed=proposed))
+            self.shown = True
+        except OSError:
+            self.reason = 'candidate_write_failed'
+        return True
