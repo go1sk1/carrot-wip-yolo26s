@@ -48,6 +48,7 @@ def phone(root):
 
 def listing(root, data=None):
     result = history.catalog(root) if data is None else data
+    result['delete_history'] = True
     result['binding'] = phone(root)
     result['cloud'] = (root/TRUST).is_file()
     return result
@@ -103,36 +104,48 @@ def open_packet(root, packet, expected):
     return dict(info,commit=commit.decode('ascii')),data
 
 
-def authorize(root, request, boot, now):
+def authorize(root, request, boot, now, *, deleting=False):
     ident=phone(root)
     if not ident or ident!=request['key']:
         raise Refused('pair_required')
-    if not re.fullmatch('[a-f0-9]{64}',request['target']) or request['revision']!=history.catalog(root)['revision']:
+    target, revision = request['target'], request['revision']
+    if deleting:
+        history.deletion_candidate(root, revision, target)
+    elif not re.fullmatch('[a-f0-9]{64}', target) or revision != history.catalog(root)['revision']:
         raise Refused('outdated')
-    ticket=secrets.token_hex(16)
-    runtime.replace(root/NONCE,dict(boot=boot,ticket=ticket,key=ident,expires=now+60*10**9,on_reboot=True,
-                                   target=request['target'],revision=request['revision']))
-    return dict(ticket=ticket)
+    ticket = secrets.token_hex(16)
+    purpose = dict(operation='delete') if deleting else dict(on_reboot=True)
+    runtime.replace(root/NONCE, dict(boot=boot, ticket=ticket, key=ident, expires=now+60*10**9,
+                                     target=target, revision=revision, **purpose))
+    return dict(ticket=ticket, operation='delete', target=target, revision=revision) if deleting else dict(ticket=ticket)
 
 
-def select(root,request,boot,clock):
+def select(root,request,boot,clock,*,deleting=False):
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding
     try:
         entry=read(root,NONCE)
     except FileNotFoundError:
         raise Refused('expired') from None
-    if (entry.get('on_reboot') is not True or entry['boot']!=boot or entry['ticket']!=request['ticket'] or
+    purpose = (entry.get('operation') == 'delete' and 'on_reboot' not in entry if deleting else
+               entry.get('on_reboot') is True and 'operation' not in entry)
+    if (not purpose or entry['boot']!=boot or entry['ticket']!=request['ticket'] or
             not 0 < entry['expires']-clock() <= 60*10**9 or entry['key']!=phone(root)):
         raise Refused('expired')
     target,revision=entry['target'],entry['revision']
-    packet=binary(request['packet'])
-    challenge='\n'.join(('carrot-select-v1',entry['ticket'],revision,target,sha(packet))).encode()
+    # A reservation proof (even with an empty upload) cannot authorize removal.
+    if deleting:
+        challenge='\n'.join(('carrot-delete-v1',entry['ticket'],revision,target)).encode()
+    else:
+        packet=binary(request['packet'])
+        challenge='\n'.join(('carrot-select-v1',entry['ticket'],revision,target,sha(packet))).encode()
     public(read(root,PHONE)['key']).verify(binary(request['signature']),challenge,padding.PKCS1v15(),hashes.SHA256())
     (root/NONCE).unlink()
     def recheck():
         if clock() >= entry['expires']:
             raise Refused('expired')
     recheck()
+    if deleting:
+        return listing(root, history.remove(root, revision, target, recheck))
     offer=open_packet(root,packet,target) if packet else None
     return listing(root,history.schedule(root,revision,target,boot,recheck,offer=offer))

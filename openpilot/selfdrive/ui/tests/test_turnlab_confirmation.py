@@ -50,6 +50,20 @@ class ConfirmationTest(unittest.TestCase):
     self.view = self.ui.TurnLabConfirmation()
     self.native = Mock()
 
+  def test_delete_challenge_is_distinct_and_never_uses_the_enrollment_overlay(self):
+    data = dict(self.info, operation='delete', revision='b'*64)
+    del data['pair'], data['display']
+    runtime.replace(self.file, data)
+    self.assertEqual(self.ui.read_challenge(self.now).display, 'delete')
+    self.view.update(self.state, False, self.native)
+    self.native.pairing.assert_not_called()
+    self.state.started = self.state.ignition = False
+    self.view._draw = Mock()
+    self.view.update(self.state, True)
+    self.assertEqual(self.view._draw.call_args.args[0].display, 'delete')
+    runtime.replace(self.file, dict(data, on_reboot=True))
+    self.assertIsNone(self.ui.read_challenge(self.now))
+
   def test_native_then_immediate_exit_without_waiting_for_file_poll(self):
     self.view.update(self.state, False, self.native)
     fingerprint, code, ttl = self.native.pairing.call_args.args

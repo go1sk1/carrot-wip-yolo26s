@@ -79,7 +79,8 @@ def pending(root,boot):
 
 def process(root,request,boot,guard=Parked,pair_guard=PairGuard):
     action = request.get('action')
-    if action not in ('list','prepare','confirm','cancel','bind','bindconfirm','authorize','signed','reboot'):
+    if action not in ('list','prepare','confirm','cancel','bind','bindconfirm','authorize','signed','reboot',
+                      'prepare_delete','delete_confirm','delete_signed'):
         raise Refused('invalid')
     if action in ('prepare','authorize') and request.get('on_reboot') is not True:
         raise Refused('upgrade')
@@ -99,9 +100,11 @@ def process(root,request,boot,guard=Parked,pair_guard=PairGuard):
             return mobile.listing(root)
         if action == 'authorize':
             return mobile.authorize(root,request,boot,clock())
-        if action == 'signed':
-            return mobile.select(root,request,boot,clock)
-        if action in ('prepare','confirm') and mobile.phone(root):
+        if action in ('signed', 'delete_signed'):
+            return mobile.select(root, request, boot, clock, deleting=action == 'delete_signed')
+        if action == 'prepare_delete' and (request['key'] or mobile.phone(root)):
+            return mobile.authorize(root, request, boot, clock(), deleting=True)
+        if action in ('prepare','confirm','delete_confirm') and mobile.phone(root):
             raise Refused('pair_required')
         entry = pending(root,boot)
         if action == 'bind':
@@ -118,6 +121,15 @@ def process(root,request,boot,guard=Parked,pair_guard=PairGuard):
                             target=ident,ms=time.time_ns()//1_000_000,code=f'{secrets.randbelow(1000000):06d}',
                             expires=clock()+LIFETIME*10**9))
             return dict(ticket=ticket,expires_in=LIFETIME,fingerprint=ident,display=display)
+        if action == 'prepare_delete':
+            if entry:
+                raise Refused('pending')
+            revision, target = request['revision'], request['target']
+            row = history.deletion_candidate(root, revision, target)
+            challenge = dict(ticket=secrets.token_hex(16), operation='delete', target=target, revision=revision)
+            runtime.replace(root/CHALLENGE, dict(boot=boot, ms=row['ms'], code=f'{secrets.randbelow(1000000):06d}',
+                                                 expires=clock()+LIFETIME*10**9, **challenge))
+            return dict(challenge, expires_in=LIFETIME)
         if action == 'prepare':
             if entry:
                 raise Refused('pending')
@@ -134,7 +146,8 @@ def process(root,request,boot,guard=Parked,pair_guard=PairGuard):
         (root/CHALLENGE).unlink()
         if action == 'cancel':
             return dict(cancelled=True)
-        if ('pair' in entry) != (action == 'bindconfirm'):
+        if (('pair' in entry) != (action == 'bindconfirm') or
+                (entry.get('operation') == 'delete') != (action == 'delete_confirm')):
             raise Refused('invalid')
         if not secrets.compare_digest(entry['code'],request['code']):
             raise Refused('wrong_code')
@@ -144,11 +157,13 @@ def process(root,request,boot,guard=Parked,pair_guard=PairGuard):
                 if parked() != entry.get('display') or clock() >= entry['expires']:
                     raise Refused('expired')
             return mobile.provision(root,entry['pair'],recheck_pair)
-        if entry.get('on_reboot') is not True:
-            raise Refused('upgrade')
         def recheck():
             if clock() >= entry['expires']:
                 raise Refused('expired')
+        if action == 'delete_confirm':
+            return mobile.listing(root, history.remove(root, entry['revision'], entry['target'], recheck))
+        if entry.get('on_reboot') is not True:
+            raise Refused('upgrade')
         return mobile.listing(root,history.schedule(root,entry['revision'],entry['target'],boot,recheck))
 
 
@@ -164,6 +179,8 @@ def reply(request,root=runtime.ROOT,guard=Parked,pair_guard=PairGuard):
         value = dict(error='busy')
     except history.PendingApproval:
         value = dict(error='approval')
+    except history.Protected:
+        value = dict(error='protected')
     except history.Outdated:
         value = dict(error='outdated')
     except Exception:

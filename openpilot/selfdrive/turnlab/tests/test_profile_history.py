@@ -395,6 +395,163 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(self.call('list')['current'],selected['queued'])
         self.assertEqual(self.call('list')['pc']['id'],hashlib.sha256(b'mock-next').hexdigest())
 
+    def removal(self, target, key=''):
+        return self.call('prepare_delete', revision=self.call('list')['revision'], target=target, key=key)
+
+    def delete_code(self, request):
+        code = json.loads((self.root/api.CHALLENGE).read_bytes())['code']
+        return self.call('delete_confirm', ticket=request['ticket'], code=code)
+
+    def test_delete_old_local_only_preserves_queue_and_reboot_and_latest(self):
+        b = self.add('B', True)
+        c = self.add('C', True)
+        info, _ = inbox.unpack(self.packet(b'mock-A'))
+        inbox.restore_info(self.root, info)
+        reserved = self.confirm(self.prepare(b))
+        inbox.receive(self.root, self.packet())
+        previous = self.call('list')
+        self.assertTrue(previous['delete_history'])
+        self.assertEqual(self.removal(c)['error'], 'protected')
+        self.assertEqual(self.removal(b)['error'], 'protected')
+        self.assertEqual(self.removal(previous['pc']['id'])['error'], 'outdated')
+        self.assertEqual(self.removal('../observer.json')['error'], 'invalid')
+        unchanged = {p: (self.root/p).read_bytes() for p in
+                     ('observer.json', 'assist.json', inbox.PENDING, b+'.npz', c+'.npz')}
+        queue = history._read(self.root, history.HISTORY)['queue']
+        with runtime.exclusive(self.root):
+            req = self.removal(self.a)
+            self.assertNotIn('code', req)
+            self.assertEqual(req['operation'], 'delete')
+            result = self.delete_code(req)
+        self.assertEqual(result['deleted'], self.a)
+        self.assertEqual(result['models'], previous['models'][:-1])
+        self.assertEqual((result['current'],result['queued'],result['latest']), (c,b,c))
+        self.assertNotEqual(result['revision'], previous['revision'])
+        for p, data in unchanged.items():
+            self.assertEqual((self.root/p).read_bytes(), data)
+        for ext in ('.npz', '.training.json'):
+            self.assertFalse((self.root/(self.a+ext)).exists())
+        self.assertEqual(history._read(self.root,history.HISTORY)['queue'], queue)
+        self.assertFalse((self.root/history.REMOVING).exists())
+        self.assertEqual(self.call('delete_confirm', ticket=req['ticket'], code='000000')['error'], 'expired')
+        self.assertEqual(self.restart(reserved)['current'], b)
+        self.assertEqual(self.removal(c)['error'], 'protected')
+        self.assertEqual(self.restart(self.confirm(self.prepare(c)))['current'], c)
+        self.assertEqual(inbox.receive(self.root, self.packet(b'mock-A', ms=1798445593674)), 'ready')
+        self.assertEqual(self.call('list')['pc']['id'], self.a)
+
+    def test_delete_cannot_use_a_model_code_or_change_a_different_revision(self):
+        self.add('B', True)
+        before = self.call('list')
+        self.assertEqual(self.delete_code(self.prepare(self.a))['error'], 'invalid')
+        self.assertEqual(self.confirm(self.removal(self.a))['error'], 'invalid')
+        req = self.removal(self.a)
+        self.assertEqual(self.removal(self.a)['error'], 'pending')
+        self.assertTrue(self.call('cancel', ticket=req['ticket'])['cancelled'])
+        req = self.removal(self.a)
+        code = json.loads((self.root/api.CHALLENGE).read_bytes())['code']
+        bad = str((int(code)+1)%1000000).zfill(6)
+        self.assertEqual(self.call('delete_confirm', ticket=req['ticket'], code=bad)['error'], 'wrong_code')
+        req = self.removal(self.a)
+        with patch.object(api,'clock',return_value=api.clock()+61*10**9):
+            self.assertEqual(self.delete_code(req)['error'], 'expired')
+        # The simulated clock jumps back after the patch. Do not resurrect its ticket.
+        self.boot.return_value = str(uuid4())
+        self.assertEqual(self.call('list'), before)
+        req = self.removal(self.a)
+        self.add('C', True)
+        self.assertEqual(self.delete_code(req)['error'], 'outdated')
+        self.assertTrue((self.root/(self.a+'.npz')).is_file())
+
+    def test_paired_delete_binds_phone_ticket_purpose_revision_and_target(self):
+        from cryptography.hazmat.primitives import hashes, serialization as ser
+        from cryptography.hazmat.primitives.asymmetric import padding, rsa
+        from openpilot.selfdrive.turnlab import paired_models as mobile
+        phone = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        def register():
+            pub = phone.public_key().public_bytes(ser.Encoding.DER,ser.PublicFormat.SubjectPublicKeyInfo)
+            runtime.replace(self.root/mobile.PHONE, dict(key=mobile.b64(pub)))
+            return mobile.sha(pub)
+        def proof(req, purpose='carrot-delete-v1', target=None):
+            message = '\n'.join((purpose, req['ticket'], req['revision'], target or req['target'])).encode()
+            signature = phone.sign(message, padding.PKCS1v15(), hashes.SHA256())
+            return dict(ticket=req['ticket'], signature=mobile.b64(signature))
+        b = self.add('B', True)
+        c = self.add('C', True)
+        key = register()
+        self.assertEqual(self.removal(self.a)['error'], 'pair_required')
+        self.assertEqual(self.removal(self.a, '0'*64)['error'], 'pair_required')
+        self.assertEqual(self.removal(c, key)['error'], 'protected')
+        req = self.removal(self.a, key)
+        self.assertFalse((self.root/api.CHALLENGE).exists())
+        self.assertEqual(self.call('delete_confirm', ticket=req['ticket'], code='012345')['error'], 'pair_required')
+        self.assertEqual(self.call('signed', packet='', **proof(req))['error'], 'expired')
+        self.assertEqual(self.call('delete_signed', **proof(req, target=b))['error'], 'invalid')
+        self.assertEqual(self.call('delete_signed', **proof(req, 'carrot-select-v1'))['error'], 'invalid')
+        auth = self.call('authorize', revision=req['revision'], target=self.a, key=key)
+        self.assertEqual(self.call('delete_signed', **proof(dict(req, ticket=auth['ticket'])))['error'], 'expired')
+        req = self.removal(self.a, key)
+        with patch.object(api, 'clock', return_value=api.clock()+61*10**9):
+            self.assertEqual(self.call('delete_signed', **proof(req))['error'], 'expired')
+        req = self.removal(self.a, key)
+        self.boot.return_value = str(uuid4())
+        self.assertEqual(self.call('delete_signed', **proof(req))['error'], 'expired')
+        req = self.removal(self.a, key)
+        inbox.receive(self.root, self.packet())
+        self.assertEqual(self.call('delete_signed', **proof(req))['error'], 'outdated')
+        req = self.removal(self.a, key)
+        with inbox.exclusive(self.root):
+            self.assertEqual(self.call('delete_signed', **proof(req))['error'], 'busy')
+        deleted = self.call('delete_signed', **proof(req))
+        self.assertEqual([row['id'] for row in deleted['models']], [c,b])
+        self.assertEqual((deleted['deleted'], deleted['current'], deleted['binding']), (self.a,c,key))
+        self.assertIsNone(deleted['queued'])
+        self.assertEqual(self.call('delete_signed', **proof(req))['error'], 'expired')
+
+    def test_delete_refuses_tampered_or_linked_files_but_can_clear_a_missing_row(self):
+        self.add('B', True)
+        weights = self.root/(self.a+'.npz')
+        external = self.work/'other'
+        weights.rename(external)
+        for make in (lambda: weights.symlink_to(external), lambda: os.link(external, weights),
+                     lambda: weights.write_bytes(b'mock-X')):
+            make()
+            if not weights.is_symlink():
+                weights.chmod(0o600)
+            self.assertEqual(self.delete_code(self.removal(self.a))['error'], 'invalid')
+            self.assertEqual(external.read_bytes(), b'mock-A')
+            self.assertEqual(len(self.call('list')['models']), 2)
+            weights.unlink()
+        metadata = self.root/(self.a+'.training.json')
+        metadata.symlink_to(external)
+        self.assertEqual(self.delete_code(self.removal(self.a))['error'], 'invalid')
+        metadata.unlink()
+        self.assertEqual(self.delete_code(self.removal(self.a))['deleted'], self.a)
+        self.assertEqual(external.read_bytes(), b'mock-A')
+
+    def test_removal_recovery_before_and_after_the_history_commit(self):
+        self.add('B', True)
+        info, _ = inbox.unpack(self.packet(b'mock-A'))
+        inbox.restore_info(self.root, info)
+        first = self.call('list')
+        with patch.object(history, '_save_history', side_effect=OSError('full')):
+            self.assertEqual(self.delete_code(self.removal(self.a))['error'], 'invalid')
+        self.assertEqual(self.call('list'), first)
+        stage = self.root/history.REMOVING
+        stage.mkdir(mode=0o700)
+        weights = self.root/(self.a+'.npz')
+        weights.rename(stage/weights.name)
+        self.assertEqual(self.call('list'), first)
+        self.assertFalse(stage.exists())
+        req = self.removal(self.a)
+        with patch.object(history,'recover_removal',side_effect=OSError('interrupted')):
+            self.assertEqual(self.delete_code(req)['error'], 'invalid')
+        self.assertTrue(stage.exists())
+        recovered = self.call('list')
+        self.assertFalse(stage.exists())
+        self.assertFalse(weights.exists())
+        self.assertEqual(recovered['models'],first['models'][:1])
+
     def test_migration_back_and_latest_preserve_limits_and_registration_order(self):
         legacy = self.call('list')
         self.assertTrue(legacy['models'][0]['legacy'])

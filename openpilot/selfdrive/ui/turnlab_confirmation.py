@@ -24,7 +24,7 @@ class Challenge(NamedTuple):
   code: str
   expires: int
   ticket: str
-  display: str  # model, offroad, or park
+  display: str  # model, delete, offroad, or park
 
 
 def read_challenge(now):
@@ -45,7 +45,11 @@ def read_challenge(now):
       or not re.fullmatch('[a-f0-9]{64}',item['target']) or not re.fullmatch('[a-f0-9]{32}', item['ticket'])):
     return None
   display = 'model'
-  if 'pair' in item:
+  if item.get('operation') == 'delete':
+    if 'pair' in item or 'on_reboot' in item or not re.fullmatch('[a-f0-9]{64}', item['revision']):
+      return None
+    display = 'delete'
+  elif 'pair' in item:
     display = item.get('display', 'offroad')
     if (display not in ('park', 'offroad') or 'revision' in item or 'on_reboot' in item
         or not isinstance(item['pair'], str) or pairing_id(item['pair']) != item['target']):
@@ -70,7 +74,7 @@ class TurnLabConfirmation:
     # Do not race another request replacing this file, or wait for the writer.
     with profile_inbox.exclusive(CHALLENGE.parent):
       current = read_challenge(now)
-      if current and current.display != 'model' and current.ticket == self.revoking:
+      if current and current.display in ('park', 'offroad') and current.ticket == self.revoking:
         CHALLENGE.unlink()
       self.revoking = None
 
@@ -83,7 +87,7 @@ class TurnLabConfirmation:
     item = self.item
     if not item or item.expires <= now:
       return None
-    if item.display == 'model':
+    if item.display in ('model', 'delete'):
       return None if state.started or state.ignition else item
     sm = state.sm
     if item.display == 'park' and 'carState' not in sm.services:
@@ -124,7 +128,7 @@ class TurnLabConfirmation:
   @staticmethod
   def _draw(item, now):
     date, digest, code, expires, _, display = item
-    pairing = display != 'model'
+    pairing = display in ('park', 'offroad')
     seconds = math.ceil((expires-now)/1e9)
     scale = min(gui_app.width/536.0, gui_app.height/216.0)
     width = 400*scale
@@ -134,6 +138,9 @@ class TurnLabConfirmation:
     rl.draw_rectangle_rounded(bounds, 0.22, 8, rl.Color(10, 36, 54, 255))
     title = f"조향보조 휴대폰 등록  ·  {digest}" if pairing else f"조향 학습 결과 변경  ·  {date}  ·  {digest}"
     note = "휴대폰 식별자가 같을 때만 승인하세요. 기존 등록은 교체됩니다." if pairing else "대상이 일치할 때만 앱에 번호를 입력하세요"
+    if display == 'delete':
+      title = f"콤마 보관 모델 삭제  ·  {date}  ·  {digest}"
+      note = "이 버전을 콤마에서 삭제할 때만 앱에 번호를 입력하세요."
     lines = ((title, 14, 11, 19),
              (f"{code[:3]}  {code[3:]}    ({seconds}초)", 26, 31, 32),
              (note, 13, 64, 20))

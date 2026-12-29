@@ -12,6 +12,7 @@ import time
 from . import assist_contract, inference, profile_inbox as inbox, runtime
 
 HISTORY = 'history.json'
+REMOVING = '.removing-profile'
 JOURNAL = 'profile-transaction.json'
 FILES = ('assist.json', HISTORY, 'observer.json')
 MAX_MODELS = 1024
@@ -180,6 +181,10 @@ def catalog(root):
                 assisted=assist is not None,models=models,pc=pc,pc_error=pc_error)
 
 
+class Protected(ValueError):
+    pass
+
+
 class PendingApproval(ValueError):
     pass
 
@@ -223,6 +228,104 @@ def _save_history(root, saved):
         raise ValueError('profile storage')
     _write(root/HISTORY,saved)
     _sync_dir(root)
+
+
+def deletion_candidate(root, revision, target):
+    """Never infer a deletable path from a client-supplied file name."""
+    if not isinstance(target, str) or not re.fullmatch('[0-9a-f]{64}', target):
+        raise ValueError('target')
+    data = catalog(root)
+    if revision != data['revision']:
+        raise Outdated()
+    if target in (data['current'], data['latest'], data['queued']):
+        raise Protected()
+    row = next((row for row in data['models'] if row['id'] == target), None)
+    if not row:
+        raise Outdated()
+    return row
+
+
+def _owned_files(root, target):
+    # A missing file can have a stale registration. Never follow links or
+    # remove unrelated bytes from the private profile directory.
+    files = []
+    weights = root/(target+'.npz')
+    if os.path.lexists(weights):
+        payload = inference._private(weights, inbox.MAX_BYTES)
+        if hashlib.sha256(payload).hexdigest() != target:
+            raise ValueError('model contents')
+        files.append(weights)
+    description = root/(target+'.training.json')
+    if os.path.lexists(description):
+        info = json.loads(inference._private(description, inbox.HEADER))
+        inbox.validate_info(info, len(payload) if files else info['bytes'])
+        if info['id'] != target:
+            raise ValueError('description contents')
+        files.append(description)
+    return files
+
+
+def recover_removal(root):
+    """The atomic history replacement decides whether to restore or finish.
+    Called under pc-inbox.lock, including before another import of this digest.
+    """
+    stage = root/REMOVING
+    st = stage.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise ValueError('removal directory')
+    files = list(stage.iterdir())
+    if files:
+        target = files[0].name.partition('.')[0]
+        if (not re.fullmatch('[0-9a-f]{64}', target)
+                or any(p.name not in (target+'.npz', target+'.training.json') or not readable(p) for p in files)):
+            raise ValueError('removal contents')
+        if set(_owned_files(stage, target)) != set(files):
+            raise ValueError('staged file mismatch')
+        rows = entries_for(root, None)
+        if not rows:
+            raise ValueError('missing history')
+        restore = any(r['id'] == target for r in rows)
+        if any(os.path.lexists(root/p.name) for p in files):
+            raise ValueError('removal collision')
+        for p in files:
+            if restore:
+                p.rename(root/p.name)
+            else:
+                p.unlink()
+        _sync_dir(stage)
+    stage.rmdir()
+    _sync_dir(root)
+
+
+def remove(root, revision, target, check):
+    # Keep both live configuration files and every unrelated queue field
+    # intact. In particular, never open the live profile transaction journal.
+    deletion_candidate(root, revision, target)
+    saved = _read(root, HISTORY)
+    if not saved or not any(row['id'] == target for row in saved['entries']):
+        raise Outdated()
+    if (saved.get('queue') or {}).get('previous') == target:
+        raise Protected()
+    files = _owned_files(root, target)
+    rows = entries_for(root, inference.settings(root))
+    saved['entries'] = [row for row in rows if row['id'] != target]
+    if saved.get('failed') == target:
+        saved.pop('failed')
+    if not saved['entries']:
+        raise Protected()
+    check()
+    stage = root/REMOVING
+    stage.mkdir(mode=0o700)
+    try:
+        for path in files:
+            path.rename(stage/path.name)
+        _sync_dir(stage)
+        _sync_dir(root)
+        check()
+        _save_history(root, saved)
+    finally:
+        recover_removal(root)
+    return dict(catalog(root), deleted=target)
 
 
 def schedule(root,revision,target,boot,check,*,offer=None):

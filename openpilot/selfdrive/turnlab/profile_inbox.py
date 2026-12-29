@@ -50,6 +50,11 @@ def exclusive(root, *, timeout=0):
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(.025)
+        # Complete an interrupted removal before any inbox, registration,
+        # configuration or startup operation can re-use the same digest.
+        from . import profile_history
+        if os.path.lexists(root/profile_history.REMOVING):
+            profile_history.recover_removal(root)
         yield
 
 

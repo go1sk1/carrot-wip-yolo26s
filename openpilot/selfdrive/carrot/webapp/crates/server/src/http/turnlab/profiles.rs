@@ -56,6 +56,22 @@ enum Request {
         target: String,
         on_reboot: bool,
     },
+    #[serde(rename = "prepare_delete")]
+    PrepareDelete {
+        revision: String,
+        target: String,
+        key: String,
+    },
+    #[serde(rename = "delete_signed")]
+    DeleteSigned {
+        ticket: String,
+        signature: String,
+    },
+    #[serde(rename = "delete_confirm")]
+    DeleteConfirm {
+        ticket: String,
+        code: String,
+    },
     Confirm {
         ticket: String,
         code: String,
@@ -100,7 +116,17 @@ impl Request {
                 target,
                 on_reboot,
             } => *on_reboot && hex(revision, 64) && hex(target, 64),
-            Self::Confirm { ticket, code } | Self::Bindconfirm { ticket, code } => {
+            Self::PrepareDelete {
+                revision,
+                target,
+                key,
+            } => hex(revision, 64) && hex(target, 64) && (key.is_empty() || hex(key, 64)),
+            Self::DeleteSigned { ticket, signature } => {
+                hex(ticket, 32) && signature.len() == 344 && b64(signature)
+            }
+            Self::Confirm { ticket, code }
+            | Self::DeleteConfirm { ticket, code }
+            | Self::Bindconfirm { ticket, code } => {
                 hex(ticket, 32) && code.len() == 6 && code.bytes().all(|x| x.is_ascii_digit())
             }
             Self::Cancel { ticket } | Self::Reboot { ticket } => hex(ticket, 32),
@@ -240,6 +266,12 @@ mod tests {
         for bad in [
             json!({"action":"list","path":"/tmp/x"}),
             json!({"action":"enable"}),
+            json!({"action":"delete","target":"a".repeat(64)}),
+            json!({"action":"prepare_delete","revision":"a".repeat(64),"target":"../old","key":""}),
+            json!({"action":"prepare_delete","revision":"a".repeat(64),"target":"a".repeat(64),"key":"bad"}),
+            json!({"action":"delete_signed","ticket":"a".repeat(32),"signature":"b".repeat(344),"packet":""}),
+            json!({"action":"delete_signed","ticket":"a".repeat(32),"signature":"b".repeat(343)}),
+            json!({"action":"delete_confirm","ticket":"a".repeat(32),"code":"12345x"}),
             json!({"action":"reboot","ticket":"abc"}),
             json!({"action":"reboot","ticket":"a".repeat(32),"force":true}),
             json!({"action":"prepare","revision":"a".repeat(64),"target":"b".repeat(64)}),
@@ -253,6 +285,10 @@ mod tests {
             assert!(!serde_json::from_value::<Request>(bad).is_ok_and(|r| r.valid()));
         }
         for good in [
+            json!({"action":"prepare_delete","revision":"a".repeat(64),"target":"c".repeat(64),"key":""}),
+            json!({"action":"prepare_delete","revision":"a".repeat(64),"target":"c".repeat(64),"key":"b".repeat(64)}),
+            json!({"action":"delete_signed","ticket":"b".repeat(32),"signature":"a".repeat(344)}),
+            json!({"action":"delete_confirm","ticket":"a".repeat(32),"code":"012345"}),
             json!({"action":"reboot","ticket":"a".repeat(32)}),
             json!({"action":"prepare","revision":"a".repeat(64),"target":"b".repeat(64),"on_reboot":true}),
             json!({"action":"authorize","key":"a".repeat(64),"revision":"b".repeat(64),"target":"c".repeat(64),"on_reboot":true}),
