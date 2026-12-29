@@ -133,6 +133,8 @@ button{color:inherit}
 #empty p{max-width:38em;color:#90a9bf;font-size:.9em}
 
 #speed,#steering{font-variant-numeric:tabular-nums}
+.speed,.wheel-card{contain:layout}
+.speed>div,.wheel-card>.center{will-change:transform}
 
 #vehicle{--accent:var(--muted)}
 

@@ -118,6 +118,42 @@ test('new inactive and override messages supersede a confirmation, never regrant
   assert.equal(d.at(1050).vehicle,null);
   assert.equal(d.at(1050).sample.speed_kph,60.4);
 });
+test('timely active models display immediately, including the first frame',()=>{
+  const d=new Display();
+  for(let i=0;i<500;i++){
+    const s=drive(),now=1000+i*10;
+    s.data.model_ns+=i*10e6;
+    s.vehicle.stamp_ns+=i*10e6;
+    s.vehicle.steering_deg=i*.1;
+    if(i%5){s.state='instruments';s.data=null;}
+    d.receive(s,15,now);
+    assert.equal(d.at(now).sample.steering_deg,i*.1);
+    assert.equal(wheelMode(d.at(now)),'applied');
+  }
+});
+test('repeated expired control windows cannot flash positive on every reading',()=>{
+  const d=new Display();
+  const push=(i,elapsed=55,changes={})=>{
+    const s=drive(),now=1000+i*50;
+    s.data.model_ns+=i*50e6;
+    s.vehicle.stamp_ns+=i*50e6;
+    Object.assign(s.vehicle,{steering_deg:i},changes);
+    d.receive(s,elapsed,now);
+    return d.at(now);
+  };
+  for(let i=0;i<20;i++){
+    const view=push(i);
+    assert.equal(view.sample.steering_deg,i);
+    if(i>=2)assert.equal(wheelMode(view),'idle');
+    assert.equal(d.at(1025+i*50).vehicle,null);
+  }
+  for(let i=20;i<=23;i++)assert.equal(wheelMode(push(i,5)),'idle');
+  assert.equal(wheelMode(push(24,5)),'applied');
+  push(25);push(26);push(27);
+  assert.equal(status(push(28,10,{override:true}))[0],'운전자 개입');
+  assert.equal(status(push(29,10,{lat_active:false}))[0],'조향 대기');
+  assert.equal(wheelMode(push(30,10)),'applied');
+});
 test('dropped model, separate vehicle and frozen samples cannot renew old data',()=>{
   const d=new Display(),s=drive();
   d.receive(s,80,1000);

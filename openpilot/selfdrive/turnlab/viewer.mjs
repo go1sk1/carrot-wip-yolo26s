@@ -51,6 +51,7 @@ export class Display {
   reset(boot=''){
     this.boot=boot;this.path=this.meter=this.control=null;
     this.pathStamp=this.meterStamp=0;
+    this.lastLoss=-Infinity;this.recovery=0;
   }
   updateMeter(m,start){
     if(!m||m.stamp<=this.meterStamp)return;
@@ -73,6 +74,7 @@ export class Display {
       else this.control=null;
       return;
     }
+    if(!active){this.lastLoss=-Infinity;this.recovery=0;}
     this.control={v:m.v,active,until:active?Math.min(until,this.path.liveUntil):until};
   }
   receive(s,elapsed,now){
@@ -80,6 +82,15 @@ export class Display {
        !Number.isFinite(elapsed)||elapsed<0)return this.reset();
     if(s.boot!==this.boot)this.reset(s.boot);
     const start=now-elapsed;
+    // A congested link can leave only a few ms of a positive confirmation
+    // before its deadline. Drop it immediately. After repeated gaps require
+    // continuity over four model periods before showing positive status again.
+    // This never delays a new reading, disengagement or driver intervention.
+    if(this.control?.active&&now>=this.control.until){
+      if(now-this.lastLoss<1000)this.recovery=4;
+      this.lastLoss=now;
+      this.control=null;
+    }
     if(s.state==='instruments'){
       // Intervening carState messages cannot add time to a model/control
       // deadline. A newer disengagement or override can still end it early.
@@ -92,6 +103,7 @@ export class Display {
     const waiting=s.state==='waiting'&&!s.data&&['model','input_unavailable','expired'].includes(s.reason);
     const value=checked(s);
     if(!value&&!waiting)return this.reset(s.boot);
+    const continuous=this.control?.active===true;
     this.control=null;
     const newer=value&&s.data.model_ns>this.pathStamp;
     if(newer){
@@ -107,18 +119,21 @@ export class Display {
     this.updateMeter(m,start);
     // A raw diagnostic row supplies only the two measured numbers.
     if(m.v===s.vehicle)this.observeControl(m,start,newer);
+    if(this.recovery){
+      this.recovery=continuous&&this.control?.active&&now<this.control.until?this.recovery-1:4;
+    }
   }
   at(now){
     const path=this.path,live=now<path?.liveUntil;
     const sample=now<this.meter?.until?this.meter:null;
     const source=now<path?.until?path.snapshot:null;
-    const vehicle=now<this.control?.until&&(!this.control.active||live)?this.control.v:null;
+    const vehicle=now<this.control?.until&&(!this.control.active||(live&&!this.recovery))?this.control.v:null;
     const applied=vehicle?.lat_active&&!vehicle.override&&source.enabled===true&&
       now<path.appliedUntil&&source.state==='applied';
     const state=!live?'native':source.state==='applied'&&!applied?'proposal':source.state;
     const data=!source?null:live?source.data:{source:source.data.source,native:source.data.native};
     const next=Math.min(...[path?.until,path?.liveUntil,applied?path.appliedUntil:0,
-      this.control?.until,sample?.liveUntil,sample?.until].filter(t=>t>now));
+      vehicle?this.control.until:0,sample?.liveUntil,sample?.until].filter(t=>t>now));
     return {data,state,enabled:!!source?.enabled,vehicle,sample,recent:!!data&&!live,next};
   }
 }
@@ -157,12 +172,15 @@ if(typeof document!=='undefined'){
   const display=new Display();
   let timer=0,expireTimer=0,request=null,paused=false,autoRange=0;
   let pref={},failure='',generation=0,lastGeometry='';
-  let drawnNative,drawnProposal;
+  let drawnNative,drawnProposal,canvasBox;
   const icon=document.querySelector('.wheel');
   function label(id,text){const node=$(id);if(node.textContent!==text)node.textContent=text;}
-  function draw(){
+  function draw(resize=true){
     if($('dashboard').hidden)return;
-    const rect=canvas.getBoundingClientRect();
+    // Reading layout after updating the digits forces a second grid layout.
+    // The observer refreshes the box when the plot or viewport actually moves.
+    if(resize||!canvasBox)canvasBox=canvas.getBoundingClientRect();
+    const rect=canvasBox;
     if(!rect.width||!rect.height)return;
     const ratio=Math.min(window.devicePixelRatio||1,2,1600/rect.width);
     const width=Math.max(1,Math.round(rect.width*ratio)),height=Math.max(1,Math.round(rect.height*ratio));
@@ -216,7 +234,7 @@ if(typeof document!=='undefined'){
     label('frame',current.recent?'최근 콤마 경로 · 수신 지연':d?models[d.source]+' · 보조 v5  ｜  같은 시점 · 실제 비율':'같은 시점 · 실제 비율');
     label('direction',d?.direction_inferred?'방향지시등 없이 회전 판정':
         d?.indicator===1?'우측 방향지시등':d?.indicator===-1?'좌측 방향지시등':'회전 판정 대기');
-    if(drawnNative!==d?.native||drawnProposal!==d?.proposed)draw();
+    if(drawnNative!==d?.native||drawnProposal!==d?.proposed)draw(false);
   }
   function settings(show){
     $('dashboard').hidden=show;$('settings').hidden=!show;$('back').hidden=!show;$('link').hidden=show;
