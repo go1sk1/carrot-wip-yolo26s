@@ -118,6 +118,33 @@ class Pipeline(unittest.TestCase):
                             self.assertGreater(side*kind*(target-base),0.)
                             self.assertEqual(self.box[c.RECEIPT]['shift_um'],round(self.raw['peak_m']*1.e6))
 
+    def test_vehicle_updates_while_the_same_model_result_is_pending(self):
+        for side in (-1,1):
+            for manual in (False,True):
+                with self.subTest(side=side,manual=manual):
+                    self.prepare(side,1,24,True,manual=manual)
+                    pending=self.box.pop(c.REQUEST)
+                    self.box[c.REQUEST]={}
+                    for step in (27,32):
+                        self.now=self.raw['published_ns']+step*1_000_000
+                        for name in ('carState','controlsState','carControl'):
+                            self.sm.logMonoTime[name]=self.now-1_000_000
+                        self.sm['carState'].vEgo-=.009
+                        self.sm['carState'].steeringAngleDeg-=side*.2
+                        self.sm['controlsState'].desiredCurvature+=side*.0001
+                        self.sm['carControl'].actuators.curvature+=side*.0001
+                        self.assertFalse(self.publish())
+                        self.assertIsNotNone(self.assist.frame)
+                    self.box[c.REQUEST]=pending
+                    self.now+=2_000_000
+                    self.assertTrue(self.publish(),self.assist.reason)
+                    base=side*.01
+                    with patch.object(c,'read_private',side_effect=self.read),patch.object(runtime,'replace',side_effect=self.write):
+                        target=self.control.refine(self.sm,self.sm['carControl'],base,base,0.,.1)
+                    self.assertGreater(side*(target-base),0.,self.control.reason)
+                    self.assertEqual(self.box[c.RECEIPT]['frame'],self.raw['frame'])
+                    np.testing.assert_array_equal(self.saved[0],self.plan.lat_mpc.x_sol)
+
     def test_intervention_and_deadline_during_solve_never_emit_a_candidate(self):
         for scenario in ('intervention','deadline'):
             self.prepare(1,-1,30,False)

@@ -16,6 +16,7 @@ LEFT_KPH = 60
 RIGHT_KPH = 40
 MAX_SHIFT_M = observer.MAX_SHIFT_M
 MAX_MODEL_AGE_NS = 45_000_000
+MAX_SPEED_CHANGE_MPS = .5
 MIN_EVIDENCE_NS = 2*165_000_000  # Preserve the original reader's three-sample minimum span.
 TIMES = np.arange(33,dtype=float)**2*(10./1024.)
 REQUEST = Path('/dev/shm/carrot-turnlab-request.json')

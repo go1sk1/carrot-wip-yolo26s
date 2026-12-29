@@ -163,7 +163,8 @@ class TestObservation(unittest.TestCase):
     for sha, graph in INTERNAL_BY_HASH.items():
       for side in (-1, 1):
         for mode in (-1, 0, 1):
-          def predict(net, f, pair):
+          def predict(net, f, pair, *, with_wheel):
+            self.assertFalse(with_wheel)
             p = pair.copy()
             p[:, :, 1] += side * mode * .55
             return p, p, np.zeros((1, 6))
@@ -272,7 +273,8 @@ class TestObservation(unittest.TestCase):
     def enable(seq,reader,sm,camera):
       reader.period_ns=45*MS
       reader.min_evidence_ns=330*MS
-    def prediction(_,features,pair):
+    def prediction(_,features,pair,*,with_wheel):
+      self.assertFalse(with_wheel)
       out=pair.copy()
       out[:,:,1]+=.72
       return out,out,None

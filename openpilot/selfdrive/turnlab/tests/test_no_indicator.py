@@ -122,7 +122,8 @@ class Unsignalled(unittest.TestCase):
             reader.period_ns=45_000_000;reader.min_evidence_ns=c.MIN_EVIDENCE_NS
             # Fixture history is constructed from real lamp samples, not an inferred cue.
             reader.history.rows[:reader.history.n,4]=0.
-        def predict(_,features,native):
+        def predict(_,features,native,*,with_wheel):
+            self.assertFalse(with_wheel)
             seen.append((features['x'][0,11],features['turn_context'][0,3:].copy()))
             independent=native.copy();independent[:,:,1]+=.72
             return independent,independent,None

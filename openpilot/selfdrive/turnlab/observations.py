@@ -69,7 +69,8 @@ class History:
         self.roads = deque(maxlen=12)
 
     def add(self,row):
-        if self.last and not 0<row[0]-self.last<=55*MS:
+        gap = self.last != 0 and not 0 < row[0]-self.last <= 55*MS
+        if gap:
             self.n = 0
             self.roads.clear()
         self.last = row[0]
@@ -79,18 +80,19 @@ class History:
             self.n = 2000
         self.rows[self.n] = row
         self.n += 1
+        return gap
 
     def sample(self,stamp,image):
         start,end = np.searchsorted(self.rows[:self.n,0],[stamp-15_500*MS,stamp],side='right')
         rows = self.rows[start:end]
         if len(rows)==0 or stamp-rows[0,0]<500*MS:
-            raise ValueError('short history')
+            return None
         state = rows.copy()
         state[:,0] *= 1.e-9
         t = stamp*1.e-9
         h = trajectory.history(state,t)
         if h is None:
-            raise ValueError('state hole')
+            return None
         history = turn_scene.History([])
         history.accel = [(r[0],r[5]) for r in rows[-96:] if r[0]>=stamp-550*MS]
         history.at = [r[0] for r in history.accel]
@@ -136,8 +138,9 @@ class ReadOnly:
             self.reset('can',clear=True)
             return
         cs = sm['carState']
-        if sm.updated['carState']:
-            self.history.add(sensor_row(cs,int(sm.logMonoTime['carState'])))
+        if sm.updated['carState'] and self.history.add(sensor_row(cs,int(sm.logMonoTime['carState']))):
+            self.images.clear()
+            self.reset('history')
         if (not fresh(sm,'deviceState',now,3000) or sm['deviceState'].thermalStatus.raw not in (0,1)
                 or sm['deviceState'].memoryUsagePercent>88):
             self.reset('resources',clear=True)
@@ -201,16 +204,24 @@ class ReadOnly:
         self.history.roads.append((pub,min(ts,stamp),turn_scene.geometry(md)))
         found = [im for k,t,im in self.images if (k,t)==(wide,stamp)]
         if len(found)!=1:
+            self.reason = 'image_wait'
             return
         self.images.clear()
         f = self.history.sample(stamp,found[0])
+        if f is None:
+            # Waiting for a full half-second after a gap is normal. Throwing
+            # here would discard the partial history on every 50 ms exposure.
+            self.reset('history')
+            return
         native = inference.forecast(md.position)
         curvature=float(getattr(getattr(md,'action',None),'desiredCurvature',0.))
         if not math.isfinite(curvature):
             self.reset('invalid')
             return
         sampled_side=checks.turn_side(float(f['x'][0,11]),*map(float,f['x'][0,8:11]),native,curvature)
-        a,b,_ = inference.predict(self.net,f,native[None])
+        # Only the two paths are used by the observer. Avoid six extra
+        # steering readouts while the same-frame MPC deadline is running.
+        a,b,_ = inference.predict(self.net,f,native[None],with_wheel=False)
         decision = self.now()
         reason = permit(cs,sm['carControl'],f['scene'][0]) if cc_ok else 'car_control'
         if not reason and (now<self.blocked_until or indicator!=f['x'][0,11] or side!=sampled_side):

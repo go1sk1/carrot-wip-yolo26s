@@ -1,6 +1,7 @@
 """The log must preserve source timestamps and never promote a plan to a command."""
 import base64
 import json
+from pathlib import Path
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import patch
@@ -12,6 +13,27 @@ import test_assist_control as control
 
 
 class Diagnostics(unittest.TestCase):
+    def test_offline_observer_summary_never_replaces_events_or_crosses_boot(self):
+        messaging=NS(sub_sock=lambda k,conflate:k,recv_one_or_none=lambda k:None)
+        reader=diag.Evidence(messaging,root=Path('/example'),boot='boot')
+        report=dict(schema=1,boot='boot',role='closed_course',weight='a'*64,at=8_000_000_000,
+                    model_outcomes={'history':12,'image_wait':3,'driver':1},candidate_requests=1,
+                    observed_control_frames=0,unrelated='not part of the diagnostic')
+        with patch.object(diag.contract,'read_private',return_value=report) as read:
+            first=reader.sample(9_000_000_000)
+            self.assertEqual(first['observer']['model_outcomes'],report['model_outcomes'])
+            self.assertNotIn('unrelated',first['observer'])
+            self.assertNotIn('observer',reader.sample(9_010_000_000))
+            read.assert_called_once_with(Path('/example/status.json'),4096)
+            self.assertNotIn('observer',reader.sample(10_000_000_000))
+        for change in ({'boot':'another'},{'at':1},{'at':17_000_000_000},{'model_outcomes':{'a':-1}},
+                       {'model_outcomes':{'a':'bad'}},{'schema':2},{'role':'other'}):
+            reader=diag.Evidence(messaging,root=Path('/example'),boot='boot')
+            with patch.object(diag.contract,'read_private',return_value=dict(report,**change)):
+                result=reader.sample(9_000_000_000)
+                self.assertNotIn('observer',result)
+                self.assertEqual(result['controlsState'],[])
+
     def test_features_round_trip_without_entering_the_request(self):
         f={k:np.zeros(shape,dtype=np.float32 if k=='x' else float) for k,shape in
            zip(diag.FEATURES,((1,408),(1,6,2),(1,5),(1,8)))}

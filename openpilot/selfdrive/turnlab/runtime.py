@@ -1,6 +1,7 @@
 """Optional Turn Lab reader and private atomic files. Never a message publisher."""
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import contextmanager
 import json
 import os
@@ -11,7 +12,7 @@ import time
 ROOT = Path('/data/k5-turnlab')
 HUD = Path('/dev/shm/carrot-turnlab.json')
 LIMIT_BYTES = 4*1024*1024
-HIDE = frozenset(('resources','camera','driver','steering','car_control','model','not_internal',
+HIDE = frozenset(('history','image_wait','resources','camera','driver','steering','car_control','model','not_internal',
                   'sync','expired','owner','can','recent_override','lateral_inactive','speed_or_indicator',
                   'road','invalid','unwinding','release','lane_change','missing','clock','winding','weak_motion'))
 
@@ -133,6 +134,7 @@ def run(root,display):
         shown = 0
         previous = 0
         candidate_count = control_count = 0
+        model_outcomes = Counter()
         last_control = None
         queued = False
         replace(display,{})
@@ -147,15 +149,20 @@ def run(root,display):
                 reader.reset('invalid',clear=True)
                 record = None
             now = clock()
+            if sm.updated['modelV2']:
+                model_outcomes[reader.reason] += 1
             if record:
-                value = badge(record,boot)
-                replace(display,value)
                 if assist_cfg:
                     proposal = assist_contract.request(record,boot,assist_cfg)
-                    replace(assist_contract.REQUEST,proposal)
+                    # This process is the sole writer. Clear a previous request
+                    # once, and publish eligible results ahead of display I/O.
+                    if proposal or queued:
+                        replace(assist_contract.REQUEST,proposal)
                     queued = bool(proposal)
                     candidate_count += queued
                     record = dict(record,candidate_queued=bool(proposal))
+                value = badge(record,boot)
+                replace(display,value)
                 shown = now if value else 0
                 append(root,record)
                 # Display-only paired paths; never consumed by a controller.
@@ -163,7 +170,7 @@ def run(root,display):
             elif shown and (reader.reason in HIDE or now-shown>=285_000_000):
                 replace(display,{})
                 shown = 0
-            if assist_cfg and record is None and reader.reason in HIDE:
+            if queued and record is None and reader.reason in HIDE:
                 replace(assist_contract.REQUEST,{})
                 queued = False
             if assist_cfg and sm.updated['controlsState']:
@@ -179,7 +186,8 @@ def run(root,display):
                 replace(root/'status.json',dict(schema=1,role='closed_course' if assist_cfg else 'observe',weight=cfg['sha256'],
                         boot=boot,at=now,model=reader.owner,reason=reader.reason,
                         left_kph=reader.left,right_kph=reader.right,sent_to_planner=bool(assist_cfg and queued),
-                        candidate_requests=candidate_count,observed_control_frames=control_count))
+                        candidate_requests=candidate_count,observed_control_frames=control_count,
+                        model_outcomes=dict(model_outcomes)))
                 previous = now
 
 

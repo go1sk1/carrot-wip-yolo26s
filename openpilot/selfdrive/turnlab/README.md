@@ -80,6 +80,10 @@ python -m openpilot.selfdrive.turnlab.configure_assist --left-kph 60 --right-kph
 python -m openpilot.selfdrive.turnlab.configure_assist --disable
 ~~~
 
+같은 모델 프레임의 결과를 기다리는 동안 차속·기본 곡률·차체 기울기는 새 측정값으로 갱신된다. 조향 권한과 방향, 실제 방향지시등, 지연 설정을 다시 확인하고, 차속 차이가 0.5 m/s를 넘거나 기본 목표가 반대로 바뀌면 후보를 취소한다. 계산을 시작할 때 모델 발행 후 38 ms가 지났거나, 계산을 마칠 때 45 ms가 지났으면 그 프레임은 사용하지 않는다.
+
+차량 신호가 55 ms 넘게 끊기면 이전 이력과 연속 판정을 지운다. 새 이력이 0.5초 이상 쌓일 때까지 보정을 보류한 뒤 처음부터 근거를 확인한다. 영상과 차량 상태를 맞출 수 없거나, 한쪽 도로 경계만 보이고 사용할 차선도 없으면 조향을 추가하지 않는다.
+
 ## 기록과 검사
 
 개인 경로 비교는 Carrot Web의 `/turnlab/`과 전용 `kr.carrot.v5viewer` APK에서 확인한다. APK 소스와 빌드는 `pc/v5_viewer_android`에 있다. 같은 Wi-Fi의 콤마 주소와 포트 7000에 직접 연결한다. 별도의 연산 기기나 영상 송신은 필요 없다. 파란 실선은 기본 모델, 주황 점선은 같은 기록 프레임의 v5 제안이며 두 축과 이동량을 실제 미터 비율로 그린다.
@@ -94,7 +98,7 @@ python -m openpilot.selfdrive.turnlab.configure_assist --disable
 
 촬영 후 300 ms를 넘은 비교와 다른 부팅·가중치·기본 모델의 비교는 버린다. 실제 목표 반영 표시는 발행된 `controlsState.turnlabAssist`와 현재 차량·횡제어 상태가 같은 프레임에 일치할 때만 허용한다. 이 확인은 100 ms 이내에서 따로 만료한다. 기본 경로와 실측 속도·핸들각은 각각 수신 간격을 고려해 300 ms부터 최근 값으로 구분하고 550 ms가 되면 지운다. 서버 캐시 시간과 통신 시간도 포함한다. 차량 요약이 빠지면 같은 응답의 최신 유효 carState에서 실측값만 읽는다. 연결 해제와 백그라운드 전환 시 화면을 비운다.
 
-- 같은 폴더의 status.json에 현재 모델, 사용 중인 가중치 해시, 속도 상한, 최근 상태가 남는다. comparisons.jsonl과 comparisons.previous.jsonl은 각 4 MiB로 제한한다. 영상은 쓰지 않는다.
+- 같은 폴더의 status.json에 현재 모델, 사용 중인 가중치 해시, 속도 상한, 최근 상태가 남는다. `model_outcomes`는 관찰기를 시작한 후 모델 프레임별 판정 횟수를 누적한다. 예를 들어 `history`는 차량 이력 대기, `image_wait`는 해당 광각 영상 대기, `lateral_inactive`는 기본 조향 비활성이다. 연결된 뷰어는 새 요약을 `events.observer`로 전달한다. comparisons.jsonl과 comparisons.previous.jsonl은 각 4 MiB로 제한한다. 영상은 쓰지 않는다.
 - native는 주행 모델, independent는 학습 단독, paired는 결합 예측, shadow는 비교용 경로다. peak_m은 복사본에 사용한 부호 있는 최대 이동 계수다. 측정 핸들각은 measured_deg에 따로 둔다. 비교 자체의 sent_to_planner와 steering_request는 항상 false다. candidate_queued는 별도 보조 후보 전달만 뜻한다.
 - 실제 목표 반영은 기존 rlog의 `controlsState.turnlabAssist`에 프레임, 모델 시각, 가중치, 원래 경로량, 기본 목표와 곡률 차이로 남는다. `carControl`, `carOutput`, `carState`와 원래 시각을 맞춰 실제 발행과 측정값을 따로 검토한다. status.json의 후보 수와 반영 프레임 수는 요약값이다.
 - 관찰기는 메시지를 구독하고 기기 내부의 상태 파일만 쓴다. 보조 설정이 없거나 유효하지 않으면 계획기와 제어기는 기본 경로를 사용한다. 그림과 벤치 시험은 실제 차량 제어 결과나 안전성 검증을 대신할 수 없다.

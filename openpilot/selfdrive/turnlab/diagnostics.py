@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import math
+import re
 
 import numpy as np
 
@@ -49,9 +50,34 @@ def row(topic,event):
 
 class Evidence:
     """Use non-conflated reads so short control publications survive a 20 Hz display."""
-    def __init__(self,messaging):
+    def __init__(self,messaging,*,root=None,boot=None):
         self.messaging=messaging
         self.sockets={key:messaging.sub_sock(key,conflate=False) for key in TOPICS}
+        self.root,self.boot=root,boot
+        self.next_check=self.last_report=0
+
+    def observer_progress(self,now):
+        # The observer's existing five-second status file is useful even
+        # when no matched camera pair reached the display. Never feed it back.
+        if self.root is None or not self.boot or now<self.next_check:
+            return None
+        self.next_check=now+1_000_000_000
+        try:
+            s=contract.read_private(self.root/'status.json',4096)
+            stamp=s['at']
+            counts=s['model_outcomes']
+            if (s['schema']!=1 or s['boot']!=self.boot or s['role'] not in ('observe','closed_course')
+                    or type(stamp)!=int or not self.last_report<stamp<=now or now-stamp>6_000_000_000
+                    or not re.fullmatch('[a-f0-9]{64}',s['weight'])
+                    or not isinstance(counts,dict) or len(counts)>64
+                    or not all(re.fullmatch('[a-z_]{1,32}',key) for key in counts)
+                    or not all(type(v)==int and v>=0 for v in
+                               (*counts.values(),s['candidate_requests'],s['observed_control_frames']))):
+                return None
+            self.last_report=stamp
+            return {k:s[k] for k in ('at','weight','role','model_outcomes','candidate_requests','observed_control_frames')}
+        except (OSError,ValueError,KeyError,TypeError,OverflowError):
+            return None
 
     def sample(self,now):
         result={'schema':1,'at_ns':now,'limited':[]}
@@ -69,6 +95,9 @@ class Evidence:
             else:
                 if topic not in result['limited']:
                     result['limited'].append(topic)
+        progress=self.observer_progress(now)
+        if progress is not None:
+            result['observer']=progress
         return result
 
 

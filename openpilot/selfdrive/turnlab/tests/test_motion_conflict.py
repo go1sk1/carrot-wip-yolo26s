@@ -169,7 +169,8 @@ class TestMotionConflict(unittest.TestCase):
                     reader.period_ns = 45_000_000
                     reader.min_evidence_ns = contract.MIN_EVIDENCE_NS
 
-                def predict(net, features, native):
+                def predict(net, features, native, *, with_wheel):
+                    self.assertFalse(with_wheel)
                     return arc(.062, side)[None], arc(.0615, side)[None], None
 
                 with patch.object(fixture.inference, 'predict', predict):

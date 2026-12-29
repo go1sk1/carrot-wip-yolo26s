@@ -31,7 +31,7 @@ def run(path,runs):
         trajectory.road_features(image,data['x'][k,:12].reshape(3,4))
         prepared=time.perf_counter()
         f={name:data[name][k:k+1] for name in ('x','origin','turn_context','scene')}
-        a,b,_=inference.predict(net,f,data['paired'][k:k+1])
+        a,b,_=inference.predict(net,f,data['paired'][k:k+1],with_wheel=False)
         assert np.isfinite(a).all() and np.isfinite(b).all()
         end=time.perf_counter()
         if index>=12:

@@ -148,23 +148,27 @@ def _phase_key(k, phase, time):
 
 
 def predict(table, features, neural, neural_angle):
-    """Pure inference, with workspace bounded independently of the number of examples."""
+    """Pass None for neural_angle to compute only the independent path readout."""
     key, phase, side, speed, evidence = _descriptor(features)
     origin, x = features['origin'], features['x']
     bank = {k:np.asarray(v, dtype=float) for k,v in table.items()}
-    drive = _drive(features,side) if 'drive' in bank else None
+    with_wheel = neural_angle is not None
+    drive = _drive(features,side) if with_wheel and 'drive' in bank else None
     mass = bank['mass'][:, 0]
     pred_shape = np.empty((len(x), 6, 2))
-    angle = np.empty((len(x), 6))
-    changes = np.empty_like(angle)
+    if with_wheel:
+        angle = np.empty((len(x), 6))
+        changes = np.empty_like(angle)
     for start in range(0, len(key), BATCH):
         sl = slice(start, start+BATCH)
         d = _sqdist(key[sl], bank['key'])
         # The extra descriptors inform the steering readout only. Keep the
         # separately validated reference path independent of this readout.
-        dynamic = _drive_dist(drive[sl],bank['drive']) if drive is not None else None
         response = _average(d, mass, .85, bank['shape'])
         pred_shape[sl] = response.reshape(-1, 6, 2)
+        if not with_wheel:
+            continue
+        dynamic = _drive_dist(drive[sl],bank['drive']) if drive is not None else None
         for j, horizon in enumerate(tr.TIMES):
             extra = _sqdist(_phase_key(key[sl], phase[sl], horizon),
                             _phase_key(bank['key'], bank['phase'], horizon))
@@ -180,19 +184,12 @@ def predict(table, features, neural, neural_angle):
                 changes[sl,j] = response[:,1]
     pred_shape[:, :, 1] *= side[:, None]
     pred_shape = pred_shape*speed[:, None, None]+.5*origin
-    angle *= (side/speed)[:, None]
     path = _timing(pred_shape, neural, origin, x)
     # The short-horizon MLP captures fast steering changes. Hand off to the
     # absolute phase estimate continuously before the two-second horizon.
     near = np.clip(1.-tr.TIMES/2., 0., 1.)
     near = near*near*(3.-2.*near)
     path += near[:, None]*(neural-path)
-    angle += near*(neural_angle-angle)
-    if drive is not None:
-        # The predicted increments inform the onset of turning and release.
-        # Fade back to absolute angle, so errors in the increments cannot drift.
-        trend = -x[:,10:11]+side[:,None]*changes.cumsum(1)
-        angle += .4*near*(trend-angle)
     # Suppress transfer from tight-turn examples onto near-straight inputs.
     # A lamp by itself cannot establish that the vehicle has begun to turn.
     motion = np.maximum(abs(x[:, 9]), abs(x[:, 10])*x[:, 8]/2600.)
@@ -213,5 +210,14 @@ def predict(table, features, neural, neural_angle):
     prior = .4*np.maximum(abs(lamp)*np.clip((11.-x[:, 8])/4., 0., 1.), approach)
     base = origin + prior[:, None, None]*(neural-origin)
     path = base + amount[:, :, None]*(path-base)
+    if not with_wheel:
+        return path, None
+    angle *= (side/speed)[:, None]
+    angle += near*(neural_angle-angle)
+    if drive is not None:
+        # The predicted increments inform the onset of turning and release.
+        # Fade back to absolute angle, so errors in the increments cannot drift.
+        trend = -x[:,10:11]+side[:,None]*changes.cumsum(1)
+        angle += .4*near*(trend-angle)
     anchor = -x[:, 10:11]
     return path, anchor+amount*(angle-anchor)

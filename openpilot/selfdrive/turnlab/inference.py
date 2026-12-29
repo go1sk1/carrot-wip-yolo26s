@@ -69,7 +69,7 @@ def load_model(root,digest):
     return net
 
 
-def predict(net, features, pair):
+def predict(net, features, pair, *, with_wheel=True):
     """Compute independent and paired paths from a single shared encoder pass."""
     x = features['x']
     base = features['origin']
@@ -80,13 +80,15 @@ def predict(net, features, pair):
     for key in ('visual','vehicle'):
         expert = net[key]
         positions,latent = tr.run_net(expert,x,base,with_hidden=True)
-        h = expert['wheel_head']
-        angle = -x[:,10:11]+latent@h[:-1]+h[-1]
+        angle = None
+        if with_wheel:
+            h = expert['wheel_head']
+            angle = -x[:,10:11]+latent@h[:-1]+h[-1]
         results.append((positions,angle))
     (pa,wa),(pb,wb) = results
     w = turn_models.contribution(net,x)[:,None]
     origin,wheel = turn_memory.predict(net['memory'],features,
-            pb+w[:,:,None]*(pa-pb),wb+w*(wa-wb))
+            pb+w[:,:,None]*(pa-pb),wb+w*(wa-wb) if with_wheel else None)
     paths = []
     weight = turn_path.probability(net['path'],x)[:,None,None]
     direct = turn_path.direct(net['path'],net,features)

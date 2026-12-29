@@ -107,7 +107,7 @@ class Feed:
                 if not self.evidence_attempted:
                     self.evidence_attempted=True
                     try:
-                        self.evidence=diagnostics.Evidence(messaging)
+                        self.evidence=diagnostics.Evidence(messaging,root=self.root,boot=self.boot)
                     except Exception:
                         self.evidence=None
             # Aiohttp callers run serially on one event loop, sharing a nonblocking poll.

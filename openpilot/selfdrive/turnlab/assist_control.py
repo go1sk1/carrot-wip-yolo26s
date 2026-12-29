@@ -95,7 +95,7 @@ class CurvatureAssist:
                 or not math.isfinite(float(sm['modelV2'].action.desiredCurvature))
                 or side*sm['modelV2'].action.desiredCurvature <= 0):
             raise ValueError('current model source')
-        if (abs(cs.vEgo-rec['v_kph']/3.6) > .5
+        if (abs(cs.vEgo-rec['v_kph']/3.6) > contract.MAX_SPEED_CHANGE_MPS
                 or -side*cs.steeringAngleDeg < -side*rec['measured_deg']-1.
                 or (rec['vote']['proposal']==-1 and -side*cs.steeringRateDeg > 40.)):
             raise ValueError('motion changed after inference')

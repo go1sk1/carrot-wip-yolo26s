@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import copy
 from pathlib import Path
 import time
+from typing import NamedTuple
 
 import numpy as np
 
@@ -36,6 +37,17 @@ def authority(sm, params):
     return None
 
 
+class TurnInputs(NamedTuple):
+    manual: float
+    smooth: float
+    delay: float
+    desired: float
+    actuator: float
+    roll: float
+    speed: float
+    indicator: int
+
+
 def state(sm, params, cfg, now):
     if not all(fresh(sm,n,now,age) for n,age in (
             ('modelV2',100),('carState',50),('carControl',50),('controlsState',50),
@@ -58,11 +70,31 @@ def state(sm, params, cfg, now):
     delay = sm['liveDelay'].lateralDelay
     manual = params.get_float('SteerActuatorDelay')*.01
     smooth = params.get_float('LatSmoothSec')*.01
-    values = (manual,smooth,delay,sm['controlsState'].desiredCurvature,
-              cc.actuators.curvature,lp.roll,cs.vEgo,int(cs.rightBlinker)-int(cs.leftBlinker))
+    values = TurnInputs(manual,smooth,delay,sm['controlsState'].desiredCurvature,
+                        cc.actuators.curvature,lp.roll,cs.vEgo,int(cs.rightBlinker)-int(cs.leftBlinker))
     if not np.isfinite(values).all() or not 0 <= manual <= 1 or not 0 <= smooth <= .15 or not 0 < delay <= 1:
         return None
     return mode,side,values
+
+
+def same_turn(captured, current):
+    """The planner waits across 100 Hz updates of the same model frame."""
+    if current is None or captured[:2] != current[:2]:
+        return False
+    initial, latest = captured[2], current[2]
+    # Delay settings, lag and the physical lamp must still match. The two
+    # native targets, roll and speed are measurements, not frame identities.
+    # state() has rechecked the full permission and sensor contract above.
+    return (initial[:3] == latest[:3] and initial.indicator == latest.indicator
+            and initial.desired*latest.desired >= 0 and initial.actuator*latest.actuator >= 0
+            and abs(initial.speed-latest.speed) <= contract.MAX_SPEED_CHANGE_MPS)
+
+
+def input_times(sm):
+    # The model and radar loop and the private poller own different sockets.
+    # Never rewind a permission check when switching between their snapshots.
+    return tuple(sm.logMonoTime[k] for k in ('carState','carControl','controlsState','selfdriveState',
+                                             'liveParameters','liveDelay','livePose'))
 
 
 class TurnAssist:
@@ -70,6 +102,7 @@ class TurnAssist:
         self.vehicle,self.heading,self.root,self.now = vehicle,heading,Path(root),now
         self.cfg = self.solver = self.helpers = None
         self.frame = None
+        self.pending_times = ()
         self.blocked_until = self.last_model = self.last_applied = 0
         self.shown = False
         self.reason = 'disabled'
@@ -107,13 +140,18 @@ class TurnAssist:
                 self.blocked_until = now+300_000_000
                 self.reason = 'authority'
                 return
-            if now < self.blocked_until or planner.solution_invalid_cnt or planner.laneless_only:
+            if now < self.blocked_until:
+                self.reason = 'recent_override'
+                return
+            if planner.solution_invalid_cnt or planner.laneless_only:
+                self.reason = 'native_plan'
                 return
             sha = str(sm['modelV2'].meta.cutinModelSha256)
             if sha not in INTERNAL_BY_HASH:
                 return
             # Match the exact native solve and its previous iterate. No second update().
-            self.frame = (sm.logMonoTime['modelV2'],sha,planner.x0.copy(),parameters.copy(),
+            self.pending_times = input_times(sm)
+            self.frame = (sm.logMonoTime['modelV2'],sm['modelV2'].frameId,sha,planner.x0.copy(),parameters.copy(),
                           tuple(weights),current,_native_history(planner.lat_mpc))
             self.last_model = sm.logMonoTime['modelV2']
         except Exception:
@@ -131,14 +169,23 @@ class TurnAssist:
             return False
 
     def _publish(self, planner, sm, pm, carrot):
-        stamp,sha,x0,parameters,weights,permission,history = self.frame
+        stamp,frame,sha,x0,parameters,weights,captured,history = self.frame
         now = self.now()
-        if (stamp != sm.logMonoTime['modelV2'] or not 0 <= now-stamp < contract.MAX_MODEL_AGE_NS
-                or state(sm,planner.params,self.cfg,now) != permission
+        if (stamp != sm.logMonoTime['modelV2'] or frame != sm['modelV2'].frameId
+                or not 0 <= now-stamp < contract.MAX_MODEL_AGE_NS
                 or str(sm['modelV2'].meta.cutinModelSha256) != sha):
             self.frame = None
             self.reason = 'expired'
             return False
+        permission = state(sm,planner.params,self.cfg,now)
+        times = input_times(sm)
+        if not same_turn(captured,permission) or any(a<b for a,b in zip(times,self.pending_times,strict=True)):
+            self.frame = None
+            if permission is None:
+                self.blocked_until = now+300_000_000
+            self.reason = 'authority_changed'
+            return False
+        self.pending_times = times
         try:
             value = contract.read_private(contract.REQUEST)
         except FileNotFoundError:
@@ -182,7 +229,7 @@ class TurnAssist:
         plan.lat_mpc = self.solver
         plan.x_sol = self.solver.x_sol
         speed = sm['carState'].vEgo
-        if not bounded_difference(planner,plan,speed):
+        if not bounded_difference(planner,plan,max(speed,captured[2].speed)):
             self.reason = 'native_bounds'
             return False
         response = permission[2]
@@ -190,16 +237,19 @@ class TurnAssist:
         direction=contract.record_side(rec)*rec['vote']['proposal']
         curvature_difference(original,proposed,self.vehicle,speed,*response[:3],direction,self.helpers)
         now = self.now()
-        if (state(sm,planner.params,self.cfg,now) != permission or not fresh(sm,'carrotMan',now,500)
+        if (stamp != sm.logMonoTime['modelV2'] or frame != sm['modelV2'].frameId
+                or str(sm['modelV2'].meta.cutinModelSha256) != sha
+                or state(sm,planner.params,self.cfg,now) != permission or not fresh(sm,'carrotMan',now,500)
                 or not 0 <= now-stamp < contract.MAX_MODEL_AGE_NS):
             return False
-        self.last_applied = stamp
-        self.reason = 'mpc_candidate'
         from .runtime import replace
         try:
-            replace(contract.CURVATURE,dict(schema=2,boot=self.boot,record=rec,planned_ns=self.now(),
+            replace(contract.CURVATURE,dict(schema=2,boot=self.boot,record=rec,planned_ns=now,
                         model_mono_ns=stamp,native=original,proposed=proposed))
             self.shown = True
         except OSError:
             self.reason = 'candidate_write_failed'
+            return False
+        self.last_applied = stamp
+        self.reason = 'mpc_candidate'
         return True
