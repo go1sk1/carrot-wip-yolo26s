@@ -158,9 +158,9 @@
     "openpilot/system/tests/test_carrot_recovery.py": "ac7ae4004cee08e702e2608eb4bce4c2fa2fb5a2a95f15b46c7cd84037e018ac",
     "openpilot/system/tests/test_finish_update.py": "5cc05fa1cc7ffe5b758f737fb698d80a012ec99e94b5fcd4d2e8e171d120bffd",
     "openpilot/system/tests/test_launch_order.py": "49033c4878190cd6508c32718ef933656bac4ebb2d230fa0a7ea53b80f2b540d",
-    "openpilot/selfdrive/carrot/webapp/**": "922698af2caaa5fb30f1a1e944bcc72906b5f48c1adee73725177bb7eaffa4ce",
+    "openpilot/selfdrive/carrot/webapp/**": "6dfd19e9eb632b9c06369353531d92ea9021b39fb637852d2362e6ac6bb2bf08",
     "openpilot/selfdrive/carrot/vision/**": "84d65133492f212bf995969d7846113f50ea7abd0091e317dceb93efe6793ab6",
-    "openpilot/selfdrive/turnlab/**": "60afbe71ae1ee5cba56ecca0c4d2a713b04ed3d9dc7607f838808df9347d45d7",
+    "openpilot/selfdrive/turnlab/**": "7b51e74a45130f1d5db801ed02c52c4d48ee49db67370e3ce3bb7d7ad4ba5981",
     "openpilot/selfdrive/ui/onroad_native/Cargo.toml": "ec4a1e11d1d0221dc85bb92a9c69467c6f8860c8f4259695ee56f758c3b85709",
     "openpilot/selfdrive/ui/onroad_native/assets/**": "3ee73acb857a4c342e939fc9abf10ae0185c26b5f02f272dbe75e817fa763227",
     "openpilot/selfdrive/ui/onroad_native/vendor/**": "fad77fa8395b726c6aa6592a27466c8b3e7e6272adc95f0dc4035c33e030051e",
@@ -201,11 +201,11 @@
     "pyproject.toml": "01ce32de8321ab2c34d7fcbb60c73ed25505bdbd0eb7991033ebf03b70558d92",
     "uv.lock": "e7890237e2298525248ab49164088627b9707d7110aefe9c2c9a01f3e10a5d7b"
   },
-  "build_id": "1275a0e48d73644125c712d7ef5038a8c5e7fd4e-aarch64-candidate",
-  "server_build_id": "1275a0e48d73644125c712d7ef5038a8c5e7fd4e-aarch64-candidate",
+  "build_id": "67d17cbcbe1200ae04500dcd0ee40ccf1f82764d-aarch64-candidate",
+  "server_build_id": "67d17cbcbe1200ae04500dcd0ee40ccf1f82764d-aarch64-candidate",
   "protocol_version": 1,
   "api_version": "1.0.0",
-  "openpilot_commit": "1275a0e48d73644125c712d7ef5038a8c5e7fd4e",
+  "openpilot_commit": "67d17cbcbe1200ae04500dcd0ee40ccf1f82764d",
   "arch": "aarch64",
   "token_rule": "0.2.0",
   "inputs_sha256": {
@@ -228,7 +228,7 @@
     "log.capnp": "325a625fa88e430d51df27275978ca6791107e201d7ed304bd9a48a72f46a8db"
   },
   "files_sha256": {
-    "carrot-web": "5786a5e07ee3b14d0dc57f4c620c051a26631c04184b2ca4d2bf26e68b32fbe2",
+    "carrot-web": "a1188b535e05df390715412377a39fd273c0056b9d986f389c19eff917281594",
     "carrot-collector": "0d5bb5ebd540ee5c175959932916c5c041e03bf5fb7ab7cb32631afee2148fcf",
     "carrot-vision": "5f9b51d02fb2af677916c093986fb98821569bebfea4bd5dd6449fdf6b95d317",
     "handoff.html": "a114067e9e73216d12f8bf253a9373dd9f441fbc3c4cf1b04f34a8e028784810",
