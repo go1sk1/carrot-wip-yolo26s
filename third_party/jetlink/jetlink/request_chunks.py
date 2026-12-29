@@ -60,6 +60,12 @@ def packet_parts(kind, seq, parts, flags, checksum):
            HEADER.pack(kind, flags, len(raw), offset, crc), body, bytes(pad))
 
 
+def packet_batch(kind, seq, parts, flags=0):
+  """Join the validated immutable envelope views once for a bounded AIO write."""
+  from jetlink.transport import request_writer
+  return b''.join(piece for packet in packet_parts(kind, seq, parts, flags, request_writer.checksum) for piece in packet)
+
+
 def packets(kind, seq, parts, flags=0):
   """Exact protocol-2 gadget frames for the native same-request queue."""
   from jetlink.transport import request_writer

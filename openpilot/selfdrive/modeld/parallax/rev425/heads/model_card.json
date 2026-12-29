@@ -1,28 +1,24 @@
 {
-  "name": "V4.2.25",
-  "id": "4e49f4939dae",
-  "date": "2026-12-25",
-  "summary": "The driver camera model, with your newer drives",
+  "name": "V4.4.4",
+  "id": "abd67d55d1fc",
+  "date": "2026-12-28",
+  "summary": "Fresh from V4.3.1 with more and harder practice. To go back: V4.4.3",
   "sections": [
     {
       "title": "better",
       "items": [
-        "2.4 h more to learn from"
-      ]
-    },
-    {
-      "title": "worse",
-      "items": [
-        "Back roads: over left line more"
+        "3,391 practice drives, 539 places",
+        "Harder moments, evenly mixed",
+        "More people at night, lots, gaps"
       ]
     },
     {
       "title": "watch for",
       "items": [
-        "Roundabouts right only sometimes",
-        "Fast bends can still run wide",
-        "May turn by itself",
-        "Still does not stop for walkers"
+        "May start early at red lights",
+        "Blinker on: may not change lanes",
+        "Exits and U turns still fail",
+        "Does not stop for walkers"
       ]
     }
   ]

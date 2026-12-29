@@ -292,7 +292,8 @@ def test_only_badge_text_is_cached(monkeypatch):
     contracts._catalog_model_name.cache_clear()
 
 
-def test_camera_poll_between_dispatch_and_reply_keeps_one_deadline(monkeypatch):
+@pytest.mark.parametrize('setup', [False, True])
+def test_camera_poll_between_dispatch_and_reply_keeps_one_deadline(monkeypatch, setup):
   from openpilot.selfdrive.modeld.jetlink import link
   calls = []
   client = object.__new__(link.Client)
@@ -305,9 +306,12 @@ def test_camera_poll_between_dispatch_and_reply_keeps_one_deadline(monkeypatch):
 
   client.reader = NS(receive=receive)
   monkeypatch.setattr(link, 'send_parts', lambda *args, deadline: calls.append(('send', deadline)))
-  client.infer(np.zeros(SPEC.warped_shape, np.uint8), buffers()[0], 7, after_send=lambda: calls.append(('poll', 0)))
-  assert [c[0] for c in calls] == ['send', 'poll', 'reply']
-  assert calls[0][1] == calls[2][1]
+  prepare = (lambda: calls.append(('setup', 0))) if setup else None
+  client.infer(np.zeros(SPEC.warped_shape, np.uint8), buffers()[0], 7,
+               while_waiting=prepare, after_send=lambda: calls.append(('poll', 0)))
+  expected = ['send', 'setup', 'poll', 'reply'] if setup else ['send', 'poll', 'reply']
+  assert [c[0] for c in calls] == expected
+  assert calls[0][1] == calls[-1][1]
 
 
 @pytest.mark.parametrize('disconnected', [False, True])
@@ -672,6 +676,17 @@ def test_warp_output_needs_completion_and_invalidation_every_frame(monkeypatch):
     assert warp._read_output(result, dst) is dst
     assert np.all(dst == i)
   assert calls == ['complete', 'invalidate', 'copy'] * 2
+  def direct():
+    assert calls[-2:] == ['complete', 'invalidate']
+    calls.append('direct')
+    return NS(mv=memoryview(bytes([len(calls)]) * 16))
+  buf.nbytes = dst.nbytes
+  buf._buf.cpu_view = direct
+  for i in (9, 12):
+    assert warp._read_output(result, dst) is dst
+    assert np.all(dst == i)
+  assert calls[-6:] == ['complete', 'invalidate', 'direct'] * 2
+
   def fail(*args, **kwargs):
     raise OSError('invalidate failed')
   kgsl.IOCTL_KGSL_GPUMEM_SYNC_CACHE = fail

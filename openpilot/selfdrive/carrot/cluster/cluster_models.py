@@ -442,6 +442,8 @@ class ClusterUiState:
     disengage_risk: float = 0.0
     hard_brake_predicted: bool = False
     corner_blocked: tuple[bool, bool] = (False, False)
+    blindspot_confirmed: tuple[bool, bool] = (False, False)
+    driver_override: bool = False
     lane_change_available_left: bool | None = None
     lane_change_available_right: bool | None = None
     lane_change_prob: float = 0.0
@@ -497,6 +499,11 @@ class ClusterUiState:
     disk_used_percent: float | None = None
     network_address: str | None = None
     network_connected: bool = False
+    network_type: str = "?"
+    network_strength: int = 0
+    gps_fix: bool = False
+    external_route_active: bool = False
+    active_carrot: int = 0
     egpu_active: bool = False
     external_compute_label: str = ''
     external_nav_active: bool = False

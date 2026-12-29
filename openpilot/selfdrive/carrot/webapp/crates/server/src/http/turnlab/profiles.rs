@@ -1,17 +1,45 @@
 //! Direct LAN only. The helper verifies a paired signature and PC-sealed packet
 //! before accepting a new model. No file paths or shell arguments are accepted.
-use super::super::{Access, Policy, SettingsSource, access::LocalPeer};
+use super::super::{Access, Policy, SettingsSource};
 use axum::{
     Extension, Json, Router,
-    extract::DefaultBodyLimit,
-    http::{StatusCode, header},
+    extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts},
+    http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::post,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{process::Stdio, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    net::{IpAddr, SocketAddr},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{io::AsyncWriteExt, sync::Mutex};
+
+/// True only for a direct request from an address on the device's own network.
+/// A host that does not report its peers never qualifies.
+struct LocalPeer(bool);
+
+impl<S: Send + Sync> FromRequestParts<S> for LocalPeer {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let forwarded = ["forwarded", "x-forwarded-for"]
+            .iter()
+            .any(|name| parts.headers.contains_key(*name));
+        let near = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .is_some_and(|ConnectInfo(peer)| match peer.ip().to_canonical() {
+                IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+                IpAddr::V6(_) => false,
+            });
+        Ok(Self(near && !forwarded))
+    }
+}
 
 #[derive(Clone)]
 struct Profiles {
@@ -178,6 +206,34 @@ pub(super) fn routes(access: &Access, live: bool) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn profile_operations_require_a_direct_local_peer() {
+        async fn allowed(parts: &mut Parts) -> bool {
+            let LocalPeer(local) = LocalPeer::from_request_parts(parts, &()).await.unwrap();
+            local
+        }
+
+        let (mut parts, _) = axum::http::Request::new(()).into_parts();
+        assert!(!allowed(&mut parts).await);
+        for (address, expected) in [
+            ("192.168.1.5:1234", true),
+            ("127.0.0.1:1234", true),
+            ("169.254.1.1:1234", true),
+            ("[::ffff:10.1.2.3]:1234", true),
+            ("[::1]:1234", false),
+            ("203.0.113.1:1234", false),
+        ] {
+            let peer = address.parse::<SocketAddr>().unwrap();
+            parts.extensions.insert(ConnectInfo(peer));
+            assert_eq!(allowed(&mut parts).await, expected);
+            for header in ["forwarded", "x-forwarded-for"] {
+                parts.headers.insert(header, "127.0.0.1".parse().unwrap());
+                assert!(!allowed(&mut parts).await);
+                parts.headers.remove(header);
+            }
+        }
+    }
 
     #[test]
     fn only_fixed_owner_operations_are_accepted() {

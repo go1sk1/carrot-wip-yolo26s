@@ -97,6 +97,20 @@ class Writer:
     sizes = packets.sizes if batch else tuple(map(len, packets))
     lengths = _lengths(self.quantum, sizes)
     data = packets.data if batch else b''.join(packets)
+    self._submit(data, lengths, budget)
+
+  def send_batch(self, data, budget):
+    if self.context is None:
+      raise RuntimeError('bounded USB writer closed')
+    if not isinstance(data, bytes) or not 0 < len(data) <= 34 * request_chunks.WIRE_BYTES:
+      raise ValueError('bounded USB batch size')
+    # All but the last envelope have WIRE_BYTES. Reuse the same checked
+    # layout as prepare()/send() for both supported native write quanta.
+    count, tail = divmod(len(data), request_chunks.WIRE_BYTES)
+    sizes = (request_chunks.WIRE_BYTES,) * count + ((tail,) if tail else ())
+    self._submit(data, _lengths(self.quantum, sizes), budget)
+
+  def _submit(self, data, lengths, budget):
     result = self.lib.jetlink_writer_send(self.context, data, len(data), lengths, len(lengths), budget)
     if result < 0:
       raise OSError(-result, 'bounded USB write failed')

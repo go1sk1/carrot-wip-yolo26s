@@ -496,8 +496,13 @@ class FfsTransport(StreamTransport):
       if self.protocol_version != 2 or self.tx_align != request_chunks.P.GADGET_TX_ALIGN:
         raise LinkError('bounded native requests require protocol-2 gadget framing')
       self._lock_protocol_version()
-      prepare = getattr(writer, 'prepare', request_chunks.packets)
-      packets = prepare(msg_type, seq, parts, flags)
+      submit = getattr(writer, 'send_batch', None)
+      if submit is not None:
+        packets = request_chunks.packet_batch(msg_type, seq, parts, flags)
+      else:
+        submit = writer.send
+        prepare = getattr(writer, 'prepare', request_chunks.packets)
+        packets = prepare(msg_type, seq, parts, flags)
       budget = deadline - time.monotonic()
       if budget <= 0:
         raise LinkTimeout('bounded request preparation deadline exceeded')
@@ -507,7 +512,7 @@ class FfsTransport(StreamTransport):
         if not self._write_guard.arm(budget):
           raise LinkError('gadget write watchdog already expired or closed')
         try:
-          writer.send(packets, budget)
+          submit(packets, budget)
           self._had_host = True
         except OSError as exc:
           raise LinkError('bounded USB request failed; abandoning this session') from exc
