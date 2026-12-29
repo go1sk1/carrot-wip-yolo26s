@@ -134,6 +134,21 @@ final class ModelCloud {
         if(!hash(data).equals(rec.getString("sha")))throw new SecurityException();
         return downloadInfo(config(),name,data,rec.getString("commit"));
     }
+    void clearSelection(String id,String commit)throws Exception{
+        // The only removable download is the single, explicit version selection.
+        // Revalidate under the same lock as fetch and registration.
+        synchronized(SYNC){
+            JSONObject saved=cached("selection");
+            if(!id.equals(saved.getString("id"))||!commit.equals(saved.getString("commit")))throw new SecurityException();
+            JSONObject idx=index();
+            idx.getJSONObject("selection");
+            File current=file("selection");
+            new AtomicFile(current).delete();
+            if(current.exists()||new File(current+".bak").exists()||new File(current+".new").exists())throw new IOException();
+            idx.remove("selection");
+            write(file("index"),PrivateGit.bytes(idx.toString()));
+        }
+    }
     String commit(String digest){
         JSONArray refs=index().optJSONArray("refs");
         if(refs!=null)for(int n=0;n<refs.length();n++){
@@ -141,6 +156,14 @@ final class ModelCloud {
             if(ref!=null&&ref.optString("tag").endsWith("-"+digest))return ref.optString("commit");
         }
         return "";
+    }
+    JSONObject signedRemoval(String ticket,String revision,String target)throws Exception{
+        if(!ticket.matches("[0-9a-f]{32}")||!revision.matches("[0-9a-f]{64}")||!target.matches("[0-9a-f]{64}"))
+            throw new SecurityException();
+        Signature sig=Signature.getInstance("SHA256withRSA");
+        sig.initSign(secret());
+        sig.update(PrivateGit.bytes("carrot-delete-v1\n"+ticket+"\n"+revision+"\n"+target));
+        return new JSONObject().put("action","delete_signed").put("ticket",ticket).put("signature",b64(sig.sign()));
     }
     JSONObject signed(String ticket,String revision,JSONObject choice)throws Exception{
         String target=choice.getString("id");

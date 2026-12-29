@@ -31,7 +31,7 @@ final class ModelDialog extends Dialog {
     private TextView status;
     private Button refresh;
     private String ticket,expected;
-    private String currentId,queuedId;
+    private String currentId,queuedId,latestId;
     private boolean canSchedule;
     private AlertDialog prompt;
     private volatile int generation;
@@ -64,6 +64,11 @@ final class ModelDialog extends Dialog {
         b.setBackground(bg(primary?BLUE:0xff173248,primary?BLUE:LINE));
         b.setMinHeight(dp(46));b.setMinimumHeight(dp(46));b.setMinWidth(dp(72));
         b.setPadding(dp(16),dp(7),dp(16),dp(7));b.setOnClickListener(click);return b;
+    }
+    private Button removeButton(String title,View.OnClickListener click){
+        Button b=button(title,false,click);
+        b.setTextColor(0xffffada7);b.setBackground(bg(0xff34232d,0xff75414a));
+        return b;
     }
     private void add(View view){
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(10);
@@ -127,26 +132,31 @@ final class ModelDialog extends Dialog {
     private void start(String action,String revision,JSONObject choice,String code){
         if(busy)return;
         boolean reading=action.equals("list"),reboot=action.equals("reboot");
+        boolean deleting=action.equals("prepare_delete")||action.equals("delete_confirm");
+        boolean signedDelete=action.equals("prepare_delete")&&paired;
+        boolean submitCode=action.equals("confirm")||action.equals("bindconfirm")||action.equals("delete_confirm");
         if(!reading&&!connected.getAsBoolean()){fail("연결이 바뀌었습니다. 다시 열어 주세요.");return;}
         int round=++generation;
         busy=true;refresh.setEnabled(false);content.removeAllViews();scroll.scrollTo(0,0);
         showMessage(reboot?"콤마의 시동과 주행보조 상태를 확인하고 있습니다…":reading?"학습 결과 확인 중…":action.startsWith("bind")?
-            "휴대폰 등록 확인 중…":"선택한 모델을 확인하고 있습니다…",BLUE);
+            "휴대폰 등록 확인 중…":deleting?"삭제할 모델을 확인하고 있습니다…":"선택한 모델을 확인하고 있습니다…",BLUE);
         final String id=ticket;
-        if(action.equals("confirm")||action.equals("bindconfirm")){ticket=null;main.removeCallbacks(timeout);}
+        if(submitCode){ticket=null;main.removeCallbacks(timeout);}
         new Thread(()->{
             try{
                 JSONObject query=new JSONObject().put("action",action);
                 if(action.equals("prepare")||action.equals("authorize"))query.put("revision",revision).put("target",choice.getString("id")).put("on_reboot",true);
                 if(reboot)query.put("ticket",code);
-                if(action.equals("confirm")||action.equals("bindconfirm"))query.put("ticket",id).put("code",code);
+                if(submitCode)query.put("ticket",id).put("code",code);
+                if(action.equals("prepare_delete"))query.put("revision",revision).put("target",digest(choice,"id"))
+                    .put("key",signedDelete?cloud.id():"");
                 if(action.equals("bind"))query.put("key",cloud.key());
                 if(action.equals("authorize"))query.put("key",cloud.id());
                 JSONObject result;
                 if(reading&&!connected.getAsBoolean())result=new JSONObject().put("offline",true);
                 else{
                     try{
-                        if(reboot&&(!connected.getAsBoolean()||round!=generation))throw new IOException();
+                        if((reboot||deleting)&&(!connected.getAsBoolean()||round!=generation))throw new IOException();
                         result=post(query);
                         if(reading&&"busy".equals(result.optString("error"))){
                             Thread.sleep(500);
@@ -162,14 +172,26 @@ final class ModelDialog extends Dialog {
                     if(!connected.getAsBoolean()||round!=generation)throw new IOException();
                     result=post(request);
                 }
+                if(action.equals("prepare_delete")&&!result.has("error")){
+                    String target=digest(choice,"id");
+                    if(!"delete".equals(result.getString("operation"))||!revision.equals(digest(result,"revision"))||
+                        !target.equals(digest(result,"target")))throw new SecurityException();
+                    if(signedDelete){
+                        JSONObject request=cloud.signedRemoval(result.getString("ticket"),revision,target);
+                        if(!connected.getAsBoolean()||round!=generation)throw new IOException();
+                        result=post(request);
+                    }
+                }
                 if(action.equals("bind")&&!result.has("error")&&!cloud.id().equals(result.getString("fingerprint")))throw new SecurityException();
                 if(action.equals("bindconfirm")&&!result.has("error"))cloud.register(result);
                 boolean mine=cloud.enrolled()&&cloud.id().equals(result.optString("binding"));
-                JSONObject saved=null;
-                if(cloud.enrolled()&&!result.has("error")){
+                JSONObject saved=null,selection=null;
+                if(cloud.enrolled()&&!result.has("error")&&(reading||result.has("models"))){
                     try{saved=cloud.cached(selectedSlot);}catch(Exception ignored){}
+                    if("selection".equals(selectedSlot))selection=saved;
+                    else try{selection=cloud.cached("selection");}catch(Exception ignored){}
                 }
-                final JSONObject reply=result,cache=saved;
+                final JSONObject reply=result,cache=saved,previous=selection;
                 main.post(()->{
                     if(round!=generation||!isShowing()){
                         if(reply.has("ticket")){ticket=reply.optString("ticket");cancelTicket();}
@@ -190,16 +212,21 @@ final class ModelDialog extends Dialog {
                         }
                         else if(reply.has("error")&&action.startsWith("bind"))fail(pairError(reply.optString("error")));
                         else if(reply.has("error"))fail(error(reply.optString("error")));
-                        else if(action.equals("bind"))confirm(reply,null);
+                        else if(action.equals("bind"))confirm(reply,null,false);
                         else if(action.equals("bindconfirm")){selectedSlot="latest";download(null);}
-                        else if(action.equals("prepare"))confirm(reply,choice);
-                        else if(reply.optBoolean("offline"))offline(cache);
-                        else{paired=mine;list(reply,action.equals("confirm")||action.equals("authorize"),cache);}
+                        else if(action.equals("prepare"))confirm(reply,choice,false);
+                        else if(action.equals("prepare_delete")&&!signedDelete)confirm(reply,choice,true);
+                        else if(reply.optBoolean("offline")&&reading)offline(cache,previous);
+                        else{
+                            if(deleting)verifyRemoval(reply,digest(choice,"id"));
+                            paired=mine;list(reply,action.equals("confirm")||action.equals("authorize"),cache,previous);
+                        }
                     }catch(Exception invalid){fail("콤마의 응답을 확인할 수 없습니다. 새로고침해 주세요.");}
                 });
             }catch(Exception e){
                 main.post(()->{if(round==generation&&isShowing())fail(reboot?
                     "재부팅 응답을 받지 못했습니다. 다시 연결한 뒤 현재 모델과 예약을 확인하세요.":
+                    deleting?"삭제 결과를 확인할 수 없습니다. 새로고침해 보관 목록을 확인하세요.":
                     "응답을 확인할 수 없습니다. 새로고침해 현재 버전을 확인하세요.");});
             }
         },"v5-models").start();
@@ -249,12 +276,13 @@ final class ModelDialog extends Dialog {
                 download(i==0?null:refs.optJSONObject(i-1).optString("tag"))).setNegativeButton("취소",null).show();
         }catch(Exception e){download(null);}
     }
-    private void offline(JSONObject cache)throws JSONException{
+    private void offline(JSONObject cache,JSONObject previous)throws JSONException{
         paired=false;
         showMessage("콤마 연결 전  ·  인터넷으로 미리 받을 수 있습니다.",BLUE);
         if(!notice.isEmpty()){add(label(notice,14,MUTED,false));notice="";}
         if(cache!=null)pcResult(cache,null,new HashSet<>());
         else add(label(cloud.enrolled()?"GitHub 버전에서 학습 결과를 다운로드하세요.":"콤마와 같은 Wi-Fi에서 휴대폰을 먼저 등록하세요.",16,WHITE,true));
+        if(previous!=null&&previous!=cache)phoneCopy(previous);
         add(label("적용할 때는 콤마와 같은 Wi-Fi로 연결한 뒤 학습 결과 관리를 다시 여세요.",14,MUTED,false));
     }
     private void bind(){
@@ -275,6 +303,51 @@ final class ModelDialog extends Dialog {
             .setMessage(when+"  ·  "+expected.substring(0,8)+(cancel?"\n재부팅 후에도 현재 모델을 유지합니다.":
                 "\n콤마를 재부팅하면 이 모델이 적용됩니다. 기존 모델과 속도 설정은 보존됩니다. PC 평가값은 실차 성능과 다를 수 있습니다."))
             .setPositiveButton(cancel?"예약 취소 확인":"적용 확인",(d,i)->start("authorize",rev,row,null)).setNegativeButton("닫기",null).show();
+    }
+    private void askRemove(JSONObject row,String revision){
+        if(busy||ticket!=null||!isShowing())return;
+        final boolean phone=revision==null;
+        final String id=row.optString("id"),commit=row.optString("commit");
+        if(!id.matches("[0-9a-f]{64}"))return;
+        String what=kst.format(new Date(row.optLong("ms")))+"  ·  모델 "+id.substring(0,8);
+        String message=phone?"휴대폰에 내려받은 선택 버전만 지웁니다. 콤마와 PC의 모델은 그대로 유지되며 GitHub에서 다시 받을 수 있습니다.":
+            "콤마에서 이 모델과 학습 상세 정보를 지웁니다. 삭제한 버전으로 롤백하려면 다시 등록해야 합니다.\n휴대폰, PC와 GitHub의 사본은 유지됩니다.";
+        int round=generation;
+        prompt=new AlertDialog.Builder(owner).setTitle(phone?"휴대폰 사본을 삭제할까요?":"콤마에서 이 모델을 삭제할까요?")
+            .setMessage(what+"\n\n"+message)
+            .setNegativeButton("취소",null)
+            .setPositiveButton(phone?"휴대폰에서 삭제":paired?"콤마에서 삭제":"확인 번호 요청",(d,i)->{
+                if(round!=generation||!isShowing()||busy||ticket!=null)return;
+                if(phone)removePhoneCopy(id,commit);
+                else start("prepare_delete",revision,row,null);
+            }).show();
+        prompt.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(0xffffada7);
+    }
+    private void removePhoneCopy(String id,String commit){
+        int round=++generation;
+        busy=true;refresh.setEnabled(false);content.removeAllViews();
+        showMessage("휴대폰에 저장된 버전을 확인하고 있습니다…",BLUE);
+        new Thread(()->{
+            boolean removed=false;
+            try{cloud.clearSelection(id,commit);removed=true;}catch(Exception ignored){}
+            final boolean done=removed;
+            main.post(()->{
+                if(round!=generation||!isShowing())return;
+                busy=false;refresh.setEnabled(true);
+                if(done)selectedSlot="latest";
+                notice=done?"휴대폰에서 모델 "+id.substring(0,8)+" 사본을 삭제했습니다.":"저장된 버전이 바뀌었거나 삭제 결과를 확인할 수 없습니다.";
+                load();
+            });
+        },"v5-remove-selection").start();
+    }
+    private void verifyRemoval(JSONObject result,String target)throws JSONException{
+        String queued=result.isNull("queued")?null:digest(result,"queued");
+        if(!target.equals(digest(result,"deleted"))||!currentId.equals(digest(result,"current"))||
+            !latestId.equals(digest(result,"latest"))||!result.has("queued")||!Objects.equals(queuedId,queued))
+            throw new JSONException("changed selection");
+        JSONArray models=result.getJSONArray("models");
+        for(int i=0;i<models.length();i++)if(target.equals(digest(models.getJSONObject(i),"id")))throw new JSONException("still listed");
+        notice="콤마에서 모델 "+target.substring(0,8)+"을 삭제했습니다.";
     }
     private void askReboot(String token,String model)throws JSONException{
         if(!token.matches("[0-9a-f]{32}"))throw new JSONException("reboot ticket");
@@ -309,6 +382,7 @@ final class ModelDialog extends Dialog {
             case "pending":return "이미 요청한 확인 번호가 있습니다. 최대 60초 뒤 다시 시도하세요.";
             case "expired":return "확인 시간이 지났습니다. 목록을 새로고침한 뒤 다시 선택하세요.";
             case "wrong_code":return "번호가 일치하지 않습니다. 새로고침하고 모델을 다시 선택하세요.";
+            case "protected":return "현재 선택한 모델, 최신 모델, 재부팅 대기 모델은 삭제할 수 없습니다.";
             case "outdated":return "등록 정보가 변경됐습니다. 새로고침해 다시 선택하세요.";
             default:return "모델 파일이나 등록 정보를 확인할 수 없습니다. 새로고침해 현재 버전을 확인하세요.";
         }
@@ -380,6 +454,25 @@ final class ModelDialog extends Dialog {
         if(size>0)id+=String.format(Locale.KOREA,"  ·  %,.1f KiB",size/1024.0);
         return id;
     }
+    private void phoneCopy(JSONObject row)throws JSONException{
+        String sha=digest(row,"id");
+        LinearLayout card=box(LinearLayout.HORIZONTAL);card.setBackground(bg(PANEL,LINE));
+        card.setPadding(dp(16),dp(10),dp(13),dp(10));
+        LinearLayout left=box(LinearLayout.VERTICAL);
+        left.addView(label("휴대폰에 저장한 선택 버전",15,BLUE,true));
+        left.addView(label(date(row)+"  ·  "+meta(sha,row,row.optInt("bytes")),14,WHITE,false));
+        card.addView(left,new LinearLayout.LayoutParams(0,-2,1));
+        card.addView(removeButton("휴대폰에서 삭제",v->askRemove(row,null)));
+        add(card);
+    }
+    private LinearLayout actions(){
+        LinearLayout group=box(LinearLayout.VERTICAL);
+        // All children, including gaps, match the width of the widest action.
+        // A fixed-width gap would collapse the other children during measurement.
+        group.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        group.setPadding(dp(8),0,0,0);
+        return group;
+    }
     private void pcResult(JSONObject pc,String rev,Set<String> registered)throws JSONException{
         String sha=digest(pc,"id");
         if(registered.contains(sha)||pc.getInt("format")!=5)throw new JSONException("pc model");
@@ -391,16 +484,22 @@ final class ModelDialog extends Dialog {
         left.addView(label(date(pc)+"  ·  "+meta(sha,pc,pc.optInt("bytes")),14,WHITE,true));
         description(left,pc,sha,true);
         card.addView(left,new LinearLayout.LayoutParams(0,-2,1));
-        if(rev==null)card.addView(label("다운로드 완료",15,GREEN,true));
-        else if(!canSchedule)card.addView(label("콤마 업데이트 필요",14,AMBER,true));
-        else if(pc.has("cache")&&!paired)card.addView(label("휴대폰 등록 필요",14,AMBER,true));
-        else card.addView(button("콤마에 적용",true,v->choose(rev,pc)));
+        LinearLayout group=actions();
+        if(rev==null)group.addView(label("다운로드 완료",15,GREEN,true));
+        else if(!canSchedule)group.addView(label("콤마 업데이트 필요",14,AMBER,true));
+        else if(pc.has("cache")&&!paired)group.addView(label("휴대폰 등록 필요",14,AMBER,true));
+        else group.addView(button("콤마에 적용",true,v->choose(rev,pc)));
+        if("selection".equals(pc.optString("cache"))){
+            group.addView(new Space(owner),LinearLayout.LayoutParams.MATCH_PARENT,dp(8));
+            group.addView(removeButton("휴대폰에서 삭제",v->askRemove(pc,null)));
+        }
+        card.addView(group);
         add(card);
     }
-    private void list(JSONObject data,boolean applied,JSONObject cache)throws JSONException{
+    private void list(JSONObject data,boolean applied,JSONObject cache,JSONObject previous)throws JSONException{
         String rev=digest(data,"revision"),current=digest(data,"current"),latest=digest(data,"latest");
         canSchedule=data.has("queued");
-        currentId=current;
+        currentId=current;latestId=latest;
         queuedId=data.isNull("queued")?null:digest(data,"queued");
         if(applied&&(!canSchedule||!(queuedId==null?current:queuedId).equals(expected)))throw new JSONException("mismatch");
         boolean assisted=data.getBoolean("assisted");
@@ -421,13 +520,19 @@ final class ModelDialog extends Dialog {
         if(!data.isNull("failed"))add(label("예약한 모델을 확인할 수 없어 기존 모델을 유지했습니다. 다른 모델을 선택하세요.",14,AMBER,true));
         if(!notice.isEmpty()){add(label(notice,14,MUTED,false));notice="";}
         if(data.optBoolean("cloud")&&!paired)add(button("휴대폰 등록  ·  최초 1회 인증",true,v->bind()));
-        if(cache!=null&&!ids.contains(cache.optString("id"))&&paired)pcResult(cache,rev,ids);
+        boolean showCache=cache!=null&&!ids.contains(cache.optString("id"))&&paired;
+        if(showCache)pcResult(cache,rev,ids);
+        if(previous!=null&&(!showCache||cache!=previous))phoneCopy(previous);
         if(!data.has("pc"))add(label("PC 결과를 받으려면 콤마의 carrot-wip-hybrid를 업데이트하세요.",14,AMBER,false));
         else if(data.optBoolean("pc_error"))add(label("PC 결과의 파일을 확인할 수 없습니다. PC에서 다시 전송해 주세요.",14,AMBER,false));
         else if(!data.isNull("pc")&&(cache==null||!paired||!data.getJSONObject("pc").optString("id").equals(cache.optString("id"))))
             pcResult(data.getJSONObject("pc"),rev,ids);
         else if(data.isNull("pc")&&cache==null&&!data.optBoolean("cloud"))add(label("새 PC 결과가 도착하면 새로고침하세요.",14,MUTED,false));
-        add(label("콤마에 보관된 버전  ·  "+records.length()+"개",14,MUTED,true));
+        boolean removable=data.optBoolean("delete_history")&&canSchedule;
+        boolean ownerPhone=paired||data.isNull("binding");
+        String protection=removable&&records.length()>1?"    |    현재 선택 · 최신 · 재부팅 대기 모델은 삭제할 수 없습니다.":"";
+        add(label("콤마에 보관된 버전  ·  "+records.length()+"개"+protection,14,MUTED,true));
+        if(!removable&&canSchedule)add(label("이전 모델 삭제는 콤마를 업데이트하고 재부팅한 뒤 사용할 수 있습니다.",14,AMBER,false));
         for(int i=0;i<records.length();i++){
             JSONObject row=records.getJSONObject(i);String sha=digest(row,"id");
             boolean selected=current.equals(sha),newest=latest.equals(sha);
@@ -441,37 +546,45 @@ final class ModelDialog extends Dialog {
             left.addView(label(meta,14,newest?BLUE:MUTED,false));
             description(left,info,sha,true);
             card.addView(left,new LinearLayout.LayoutParams(0,-2,1));
-            if(!row.getBoolean("available"))card.addView(label("파일 확인 필요",14,AMBER,true));
+            LinearLayout group=actions();
+            if(!row.getBoolean("available"))group.addView(label("파일 확인 필요",14,AMBER,true));
             else if(selected){
-                LinearLayout now=box(LinearLayout.VERTICAL);
-                now.addView(label("현재 선택",16,GREEN,true));
-                if(queuedId!=null&&(paired||data.isNull("binding")))now.addView(button("예약 취소",false,v->choose(rev,row)));
-                card.addView(now);
+                group.addView(label("현재 선택",16,GREEN,true));
+                if(queuedId!=null&&ownerPhone)group.addView(button("예약 취소",false,v->choose(rev,row)));
             }
-            else if(assisted&&!row.getBoolean("approved"))card.addView(label("관찰 전용",14,MUTED,true));
-            else if(!canSchedule)card.addView(label("콤마 업데이트 필요",14,AMBER,true));
-            else if(!paired&&!data.isNull("binding"))card.addView(label("휴대폰 등록 필요",14,MUTED,true));
-            else if(sha.equals(queuedId))card.addView(button("재부팅 대기",true,v->choose(rev,row)));
-            else card.addView(button(newest?"최신 버전으로 복귀":"이 버전으로 롤백",newest,v->choose(rev,row)));
+            else if(assisted&&!row.getBoolean("approved"))group.addView(label("관찰 전용",14,MUTED,true));
+            else if(!canSchedule)group.addView(label("콤마 업데이트 필요",14,AMBER,true));
+            else if(!ownerPhone)group.addView(label("휴대폰 등록 필요",14,MUTED,true));
+            else if(sha.equals(queuedId))group.addView(button("재부팅 대기",true,v->choose(rev,row)));
+            else group.addView(button(newest?"최신 버전으로 복귀":"이 버전으로 롤백",newest,v->choose(rev,row)));
+            if(removable&&ownerPhone&&!selected&&!newest&&!sha.equals(queuedId)){
+                group.addView(new Space(owner),LinearLayout.LayoutParams.MATCH_PARENT,dp(8));
+                Button remove=removeButton("삭제",v->askRemove(row,rev));
+                remove.setContentDescription("콤마 모델 "+sha.substring(0,8)+" 삭제");
+                group.addView(remove);
+            }
+            card.addView(group);
             add(card);
         }
-        add(label(queuedId!=null?"‘재부팅 대기’를 누르면 재부팅을 다시 요청할 수 있습니다.":"한국 시각 기준입니다. 기존 모델과 속도 설정은 유지됩니다.",13,MUTED,false));
+        add(label(queuedId!=null?"‘재부팅 대기’를 누르면 재부팅을 다시 요청할 수 있습니다.":"날짜는 한국 시각 기준입니다. 모델을 삭제해도 속도 설정은 유지됩니다.",13,MUTED,false));
         if(applied&&queuedId!=null)askReboot(data.getString("reboot_ticket"),queuedId);
     }
-    private void confirm(JSONObject reply,JSONObject choice)throws JSONException{
+    private void confirm(JSONObject reply,JSONObject choice,boolean deleting)throws JSONException{
         ticket=reply.getString("ticket");
         if(!ticket.matches("[0-9a-f]{32}"))throw new JSONException("ticket");
         boolean binding=choice==null;
         if(binding)showMessage("휴대폰 식별자  "+reply.getString("fingerprint").substring(0,8)+"  ·  콤마의 식별자와 대조하세요.",BLUE);
+        else if(deleting)showMessage("삭제할 모델   "+date(choice)+"   ·   "+digest(choice,"id").substring(0,8),AMBER);
         else showMessage("선택한 모델   "+date(choice)+"   ·   "+expected.substring(0,8),BLUE);
-        if(!binding&&choice.has("format")){
+        if(!binding&&!deleting&&choice.has("format")){
             add(label("새 PC 결과를 검토한 뒤 승인하세요. PC 비교는 실차 검증을 대신하지 않습니다.",15,AMBER,true));
             add(label("기존 모델은 자동 보관됩니다. 현재 조향보조 설정을 유지하며 폐쇄코스용으로 사용합니다.",14,MUTED,false));
         }
         String where="park".equals(reply.optString("display"))?"P단 유지 · 콤마 주행 화면에서 번호를 확인하세요":
             "offroad".equals(reply.optString("display"))?"시동을 끈 채 콤마 화면에서 번호를 확인하세요":"기존 콤마에서는 시동을 끄고 번호를 확인하세요";
-        add(label(binding?where:"콤마 화면에서 날짜와 번호를 확인하세요",19,WHITE,true));
+        add(label(binding?where:deleting?"콤마의 ‘보관 모델 삭제’ 번호를 확인하세요":"콤마 화면에서 날짜와 번호를 확인하세요",19,WHITE,true));
         add(label(binding?"식별자가 같을 때만 60초 안에 6자리를 입력하세요. 주차 상태가 바뀌면 다시 등록하세요.":
+            deleting?"시동을 끈 상태에서 날짜와 모델이 일치할 때만 60초 안에 확인 번호 6자리를 입력하세요.":
             (expected.equals(currentId)?"변경 예약을 취소합니다.":"재부팅 후 적용됩니다.")+" 시동을 끈 상태에서 60초 안에 확인 번호 6자리를 입력하세요.",14,MUTED,false));
         LinearLayout line=box(LinearLayout.HORIZONTAL);
         EditText input=new EditText(owner);input.setHint("확인 번호");input.setHintTextColor(MUTED);
@@ -481,11 +594,12 @@ final class ModelDialog extends Dialog {
         input.setSaveEnabled(false);input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         line.addView(input,new LinearLayout.LayoutParams(0,-2,1));
         line.addView(button("취소",false,v->load()));line.addView(new Space(owner),dp(10),1);
-        Button apply=button(binding?"등록 확인":"변경 확인",true,v->{
+        View.OnClickListener submit=v->{
             String code=input.getText().toString();
             if(!code.matches("[0-9]{6}")){input.setError("6자리를 입력하세요.");return;}
-            input.setText("");start(binding?"bindconfirm":"confirm",null,choice,code);
-        });
+            input.setText("");start(binding?"bindconfirm":deleting?"delete_confirm":"confirm",null,choice,code);
+        };
+        Button apply=deleting?removeButton("삭제 확인",submit):button(binding?"등록 확인":"변경 확인",true,submit);
         line.addView(apply);add(line);
         timeout=()->{ticket=null;fail(binding?pairError("expired"):error("expired"));};
         main.postDelayed(timeout,60000);

@@ -9,6 +9,11 @@ import java.io.*;
 import java.lang.reflect.*;
 import java.net.*;
 import java.util.*;
+import java.nio.file.Files;
+import java.security.*;
+import java.security.spec.*;
+import javax.crypto.Cipher;
+import javax.crypto.spec.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.*;
@@ -63,7 +68,12 @@ public final class V5Instrumentation extends Instrumentation {
     }
     void waitDetail(String name)throws Exception{
         // The expanded list extends below the fold at large display scales.
-        if(find(name,false)==null){
+        long deadline=SystemClock.uptimeMillis()+800;
+        while(SystemClock.uptimeMillis()<deadline&&find(name,false)==null)SystemClock.sleep(60);
+        AccessibilityNodeInfo visible=find(name,false);
+        android.graphics.Rect area=new android.graphics.Rect();
+        if(visible!=null)visible.getBoundsInScreen(area);
+        if(visible==null||(visible.isClickable()&&area.height()<44*getTargetContext().getResources().getDisplayMetrics().density)){
             AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
             if(root!=null){
                 ArrayDeque<AccessibilityNodeInfo> nodes=new ArrayDeque<>();nodes.add(root);
@@ -75,8 +85,36 @@ public final class V5Instrumentation extends Instrumentation {
                     }
                 }
             }
+            SystemClock.sleep(430);
         }
         waitText(name);
+    }
+    void deletionTrial(boolean paired)throws Exception{
+        waitText("현재 선택");
+        waitDetail("삭제");
+        android.graphics.Rect bounds=new android.graphics.Rect();
+        find("삭제",false).getBoundsInScreen(bounds);
+        float density=getTargetContext().getResources().getDisplayMetrics().density;
+        check(bounds.width()>=70*density,"delete button has a usable width");
+        screenshot("old-model-delete");
+        click("삭제");waitText("콤마에서 이 모델을 삭제할까요?");screenshot("confirm-delete");
+        click("취소");waitText("삭제");
+        check(!request("/__fixture/power/status").getBoolean("removed"),"cancel keeps old model");
+        if(paired){
+            click("삭제");click("콤마에서 삭제");
+        }else{
+            click("삭제");click("확인 번호 요청");waitText("삭제 확인");screenshot("delete-code");
+            enterCode("111111","삭제 확인");waitText("번호가 일치하지 않습니다. 새로고침하고 모델을 다시 선택하세요.");
+            check(!request("/__fixture/power/status").getBoolean("removed"),"wrong code keeps old model");
+            click("새로고침");waitText("현재 선택");waitDetail("삭제");
+            click("삭제");click("확인 번호 요청");enterCode("012345","삭제 확인");
+        }
+        waitText("콤마에서 모델 aaaaaaaa을 삭제했습니다.");waitText("콤마에 보관된 버전  ·  1개");
+        JSONObject status=request("/__fixture/power/status");
+        check(status.getBoolean("removed")&&status.getString("current").startsWith("b")&&status.isNull("queued"),
+            paired?"Keystore-authorized removal only":"code-authorized removal only");
+        check(find("삭제",false)==null&&find("이 버전으로 롤백",false)==null,"remaining protected model has no delete or rollback");
+        click("새로고침");waitText("콤마에 보관된 버전  ·  1개");screenshot("removed");
     }
     void enrollmentTrial()throws Exception{
         request("/__fixture/reset");
@@ -107,11 +145,11 @@ public final class V5Instrumentation extends Instrumentation {
         File apk=new File(ctx.getApplicationInfo().sourceDir);
         StringBuilder sha=new StringBuilder();
         for(byte b:java.security.MessageDigest.getInstance("SHA-256").digest(java.nio.file.Files.readAllBytes(apk.toPath())))sha.append(String.format("%02x",b&255));
-        JSONObject file=new JSONObject().put("url","https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.3/CarrotV5Viewer-0.5.3.apk")
+        JSONObject file=new JSONObject().put("url","https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.4/CarrotV5Viewer-0.5.4.apk")
             .put("bytes",apk.length()).put("sha256",sha.toString()).put("signer_sha256","c4d51c757562a088b90ae2626bf3d2cb62e2ffa92b92c84a6e55a973dad784dc");
-        JSONObject feed=new JSONObject().put("schema",1).put("package",ctx.getPackageName()).put("version","0.5.3").put("version_code",8).put("apk",file);
+        JSONObject feed=new JSONObject().put("schema",1).put("package",ctx.getPackageName()).put("version","0.5.4").put("version_code",9).put("apk",file);
         Method validate=update.getDeclaredMethod("validate",Context.class,release,File.class,long.class);validate.setAccessible(true);
-        validate.invoke(null,ctx,create.newInstance(feed),apk,7L);check(true,"signed package and matching hash accepted");
+        validate.invoke(null,ctx,create.newInstance(feed),apk,8L);check(true,"signed package and matching hash accepted");
         android.net.Uri uri=android.net.Uri.parse("content://kr.carrot.v5viewer.update/CarrotV5Viewer.apk");
         File copy=new File(ctx.getCacheDir(),"verified-v5.apk");
         java.nio.file.Files.copy(apk.toPath(),copy.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
@@ -120,10 +158,10 @@ public final class V5Instrumentation extends Instrumentation {
         }finally{copy.delete();}
         try{ctx.getContentResolver().openInputStream(android.net.Uri.withAppendedPath(uri,"other"));throw new AssertionError("URI validation");}
         catch(FileNotFoundException ok){check(true,"provider refuses arbitrary paths");}
-        try{validate.invoke(null,ctx,create.newInstance(feed),apk,8L);throw new AssertionError("same version");}
+        try{validate.invoke(null,ctx,create.newInstance(feed),apk,9L);throw new AssertionError("same version");}
         catch(InvocationTargetException e){check(e.getCause() instanceof SecurityException,"same version blocked");}
         file.put("sha256",new String(new char[64]).replace((char)0,'0'));
-        try{validate.invoke(null,ctx,create.newInstance(feed),apk,7L);throw new AssertionError("hash");}
+        try{validate.invoke(null,ctx,create.newInstance(feed),apk,8L);throw new AssertionError("hash");}
         catch(InvocationTargetException e){check(e.getCause() instanceof SecurityException,"incorrect hash blocked");}
         file.put("url","http://invalid.example/download.apk");
         try{create.newInstance(feed);throw new AssertionError("download site");}
@@ -169,13 +207,89 @@ public final class V5Instrumentation extends Instrumentation {
         try{
             java.nio.file.Files.write(file.toPath(),data);
             Method validate=update.getDeclaredMethod("validate",Context.class,release,File.class,long.class);validate.setAccessible(true);
-            validate.invoke(null,ctx,r,file,7L);
+            validate.invoke(null,ctx,r,file,8L);
             check(data.length==size.getInt(r),"GitHub manifest, APK and release signature verified by installed app");
         }finally{file.delete();}
     }
     Object invokeCloud(Object obj,String name,Class<?>[] signature,Object... args)throws Exception{
         Method method=obj.getClass().getDeclaredMethod(name,signature);method.setAccessible(true);
         try{return method.invoke(obj,args);}catch(InvocationTargetException e){throw new Exception(e.getCause());}
+    }
+    private String enc(byte[] data){return Base64.getEncoder().encodeToString(data);}
+    private String sha(byte[] data)throws Exception{
+        StringBuilder s=new StringBuilder();
+        for(byte b:MessageDigest.getInstance("SHA-256").digest(data))s.append(String.format(Locale.US,"%02x",b&255));
+        return s.toString();
+    }
+    private byte[] sample(KeyPair key,String id,long ms)throws Exception{
+        JSONObject info=new JSONObject().put("format",5).put("id",id).put("ms",ms).put("bytes",256)
+            .put("drives",3).put("turns",14).put("courses",6).put("paired",123);
+        ByteArrayOutputStream data=new ByteArrayOutputStream();
+        data.write((info+"\n").getBytes("UTF-8"));data.write(new byte[28+256]);
+        Signature sig=Signature.getInstance("SHA256withECDSA");sig.initSign(key.getPrivate());
+        sig.update("carrot-private-model-v1\n".getBytes("UTF-8"));sig.update(data.toByteArray());
+        ByteArrayOutputStream packet=new ByteArrayOutputStream();
+        packet.write((enc(sig.sign())+"\n").getBytes("UTF-8"));data.writeTo(packet);return packet.toByteArray();
+    }
+    void phoneDeletionTrial(Object cloud)throws Exception{
+        // Only create disposable, signed dummy packets on a fresh emulator.
+        check("ranchu".equals(Build.HARDWARE)||"goldfish".equals(Build.HARDWARE),"emulator-only phone cache fixture");
+        File dir=getTargetContext().getNoBackupFilesDir();
+        File binding=new File(dir,"model-binding"),latest=new File(dir,"model-latest"),
+            old=new File(dir,"model-selection"),index=new File(dir,"model-index");
+        for(File f:dir.listFiles())if(f.getName().startsWith("model-"))throw new AssertionError("not an empty fixture");
+        String key=(String)invokeCloud(cloud,"key",new Class<?>[]{});
+        byte[] der=Base64.getDecoder().decode(key);
+        String fp=sha(der),id=sha(new byte[]{1}),other=sha(new byte[]{2}),commit=id.substring(0,40);
+        KeyPairGenerator generator=KeyPairGenerator.getInstance("EC");
+        generator.initialize(new ECGenParameterSpec("secp256r1"));KeyPair signer=generator.generateKeyPair();
+        JSONObject cfg=new JSONObject().put("reader","-----BEGIN RSA PRIVATE KEY----- TEST ONLY")
+            .put("verify",enc(signer.getPublic().getEncoded())).put("repo","go1sk1/CarrotV5-Models");
+        SecureRandom rng=new SecureRandom();byte[] aes=new byte[32],iv=new byte[12];rng.nextBytes(aes);rng.nextBytes(iv);
+        Cipher rsa=Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
+        rsa.init(Cipher.ENCRYPT_MODE,KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(der)),
+            new OAEPParameterSpec("SHA-256","MGF1",MGF1ParameterSpec.SHA1,PSource.PSpecified.DEFAULT));
+        Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE,new SecretKeySpec(aes,"AES"),new GCMParameterSpec(128,iv));
+        cipher.updateAAD(fp.getBytes("UTF-8"));ByteArrayOutputStream sealed=new ByteArrayOutputStream();
+        sealed.write(iv);sealed.write(cipher.doFinal(cfg.toString().getBytes("UTF-8")));
+        JSONObject envelope=new JSONObject().put("binding",fp).put("wrapped",enc(rsa.doFinal(aes))).put("sealed",enc(sealed.toByteArray()));
+        byte[] prior=sample(signer,id,1798415160000L),newest=sample(signer,other,1798427700000L);
+        JSONObject idx=new JSONObject().put("head",other.substring(0,40))
+            .put("selection",new JSONObject().put("commit",commit).put("sha",sha(prior)))
+            .put("latest",new JSONObject().put("commit",other.substring(0,40)).put("sha",sha(newest)))
+            .put("refs",new JSONArray().put(new JSONObject().put("tag","1798415160000-"+id).put("commit",commit)));
+        Constructor<?> dialog=Class.forName("kr.carrot.v5viewer.ModelDialog")
+            .getDeclaredConstructor(Activity.class,String.class,java.util.function.BooleanSupplier.class);
+        dialog.setAccessible(true);
+        FutureTask<Dialog> create=new FutureTask<>(()->(Dialog)dialog.newInstance(activity,null,(java.util.function.BooleanSupplier)()->false));
+        runOnMainSync(create);
+        Dialog offline=create.get();
+        try{
+            invokeCloud(cloud,"register",new Class<?>[]{JSONObject.class},envelope);
+            Files.write(old.toPath(),prior);Files.write(latest.toPath(),newest);Files.write(index.toPath(),idx.toString().getBytes("UTF-8"));
+            for(String[] wrong:new String[][]{{other,commit},{id,other.substring(0,40)}}){
+                try{
+                    invokeCloud(cloud,"clearSelection",new Class<?>[]{String.class,String.class},wrong[0],wrong[1]);
+                    throw new AssertionError("stale selection");
+                }catch(Exception e){check(e.getCause() instanceof SecurityException&&old.isFile(),"changed selection is kept");}
+            }
+            runOnMainSync(offline::show);
+            waitText("휴대폰에서 삭제");screenshot("phone-cache");
+            click("휴대폰에서 삭제");waitText("휴대폰 사본을 삭제할까요?");click("취소");
+            check(Arrays.equals(prior,Files.readAllBytes(old.toPath())),"cancel keeps verified phone cache");
+            click("휴대폰에서 삭제");waitText("휴대폰 사본을 삭제할까요?");screenshot("phone-confirm");click("휴대폰에서 삭제");
+            waitText("휴대폰에서 모델 "+id.substring(0,8)+" 사본을 삭제했습니다.");waitText("GitHub 최신 버전");
+            JSONObject after=(JSONObject)invokeCloud(cloud,"index",new Class<?>[]{});
+            idx.remove("selection");
+            check(!old.exists()&&after.toString().equals(idx.toString())&&find("휴대폰에서 삭제",false)==null,
+                "offline deletion preserves remote references and only removes selection");
+            check(Arrays.equals(newest,Files.readAllBytes(latest.toPath()))&&binding.exists(),"latest bytes and pairing preserved");
+            screenshot("phone-removed");
+        }finally{
+            runOnMainSync(offline::dismiss);
+            for(File f:new File[]{old,latest,binding,index})Files.deleteIfExists(f.toPath());
+        }
     }
     void cloud()throws Exception{
         Context ctx=getTargetContext();
@@ -297,7 +411,7 @@ public final class V5Instrumentation extends Instrumentation {
             }
             request("/__fixture/reset");request("/__fixture/mode/proposal");
             android.content.pm.PackageInfo pkg=getTargetContext().getPackageManager().getPackageInfo("kr.carrot.v5viewer",android.content.pm.PackageManager.GET_ACTIVITIES|android.content.pm.PackageManager.GET_PERMISSIONS);
-            check("0.5.3".equals(pkg.versionName),"dedicated APK version");
+            check("0.5.4".equals(pkg.versionName),"dedicated APK version");
             check(pkg.activities.length==1&&pkg.activities[0].name.equals("kr.carrot.v5viewer.MainActivity"),"only Comma Activity is packaged");
             check(pkg.requestedPermissions.length==3&&Arrays.asList(pkg.requestedPermissions).contains("android.permission.REQUEST_INSTALL_PACKAGES"),"network and explicit Android install permissions");
             Method normalize=Class.forName("kr.carrot.v5viewer.Address").getDeclaredMethod("origin",String.class);normalize.setAccessible(true);
@@ -330,7 +444,7 @@ public final class V5Instrumentation extends Instrumentation {
             press("preferences");waitJs("!document.getElementById('settings').hidden","settings opens");
             check(js("document.getElementById('ip').value").equals("10.0.2.2"),"resolved private IPv4 address");
             screenshot("settings");
-            check(js("document.getElementById('app-version').innerText").contains("0.5.3"),"update entry shows installed app");
+            check(js("document.getElementById('app-version').innerText").contains("0.5.4"),"update entry shows installed app");
             updateValidation();
             enrollmentTrial();
             request("/__fixture/reset");
@@ -340,13 +454,14 @@ public final class V5Instrumentation extends Instrumentation {
             waitText("번호가 일치하지 않습니다. 새로고침하고 모델을 다시 선택하세요.");
             click("새로고침");waitText("새 PC 학습 결과");click("콤마에 적용");enterCode("012345");
             waitText("재부팅하시겠습니까?");screenshot("reboot-prompt");click("나중에");
-            waitText("현재 선택");waitText("재부팅 대기");screenshot("queued");
+            waitText("재부팅 대기");waitDetail("현재 선택");screenshot("queued");
             click("새로고침");waitText("재부팅 대기");
+            check(find("삭제",false)==null,"no delete for queued or current");
             JSONObject state=request("/__fixture/power/status");
             check(state.getString("current").startsWith("a")&&state.getString("queued").startsWith("b"),"later keeps active bytes and queue");
             click("재부팅 대기");enterCode("012345");click("지금 재부팅");
             waitText("변경 예약을 유지합니다. 시동과 주행보조를 끈 뒤 재부팅하세요.");screenshot("reboot-blocked");
-            click("예약 취소");enterCode("012345");waitText("최신 버전으로 복귀");
+            waitDetail("예약 취소");click("예약 취소");enterCode("012345");waitText("최신 버전으로 복귀");
             check(request("/__fixture/power/status").isNull("queued"),"authenticated cancellation");
             click("최신 버전으로 복귀");enterCode("012345");waitText("재부팅하시겠습니까?");
             request("/__fixture/power/parked");click("지금 재부팅");
@@ -364,6 +479,10 @@ public final class V5Instrumentation extends Instrumentation {
             waitText("3초 위치 오차   1.530 → 1.480 m   ·   3.27% 감소");
             click("학습 상세 보기  ▾");waitDetail("1초 핸들각 오차   16.262 → 15.865 °   ·   2.44% 감소");screenshot("details");
             click("새로고침");waitText("3초 위치 오차   1.530 → 1.480 m   ·   3.27% 감소");
+            request("/__fixture/power/legacy");click("새로고침");
+            waitText("이전 모델 삭제는 콤마를 업데이트하고 재부팅한 뒤 사용할 수 있습니다.");
+            check(find("삭제",false)==null,"old Comma hides removal");
+            request("/__fixture/power/modern");click("새로고침");deletionTrial(false);
             click("닫기");
             File binding=new File(getTargetContext().getNoBackupFilesDir(),"model-binding");
             if(binding.isFile()){
@@ -390,8 +509,9 @@ public final class V5Instrumentation extends Instrumentation {
                     waitText("재부팅하시겠습니까?");click("나중에");waitText("재부팅 대기");
                     click("재부팅 대기");request("/__fixture/power/parked");click("지금 재부팅");
                     waitText("콤마에 재부팅을 요청했습니다. 다시 연결한 뒤 현재 모델을 확인하세요.");
-                    click("새로고침");waitText("이 버전으로 롤백");click("닫기");
+                    click("새로고침");deletionTrial(true);click("닫기");
                 }finally{binding.delete();request("/__fixture/reset");}
+                phoneDeletionTrial(ctor.newInstance(getTargetContext()));
             }
             SharedPreferences prefs=getTargetContext().getSharedPreferences("comma-v5",0);
             press("collect");check(!prefs.getBoolean("collect",true),"diagnostic recording can be stopped");

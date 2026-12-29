@@ -23,9 +23,10 @@ def app():
     public = None
     description = None
     enrollment = None
+    removed = legacy = False
 
     async def models(request):
-        nonlocal pending,current,ready,description,latest,queued,ticket
+        nonlocal pending,current,ready,description,latest,queued,ticket,removed
         if request.headers.get('Origin') != 'http://'+request.host:
             raise web.HTTPForbidden()
         data = await request.json()
@@ -57,6 +58,34 @@ def app():
                 return web.json_response(dict(base,error='offroad'))
             current,queued=queued,None
             return web.json_response(dict(base,reboot_requested=True))
+        if not legacy:
+            base.update(delete_history=True)
+        if action=='prepare_delete':
+            assert not legacy and set(data)=={'action','target','revision','key'}
+            assert not removed and not ready and older not in (current,latest,queued)
+            assert data['target']==older and data['revision']==current
+            assert data['key']==(hashlib.sha256(public).hexdigest() if public else '')
+            pending='delete'
+            return web.json_response(dict(base,operation='delete',ticket='7'*32,revision=current,target=older,expires_in=60))
+        if pending=='delete' and action in ('delete_signed','delete_confirm','cancel'):
+            assert data['ticket']=='7'*32
+            pending=None
+            if action=='cancel':
+                return web.json_response(dict(base,cancelled=True))
+            if public:
+                from cryptography.hazmat.primitives import hashes,serialization
+                from cryptography.hazmat.primitives.asymmetric import padding
+                assert action=='delete_signed' and set(data)=={'action','ticket','signature'}
+                challenge='\n'.join(('carrot-delete-v1','7'*32,current,older))
+                serialization.load_der_public_key(public).verify(base64.b64decode(data['signature'],validate=True),
+                    challenge.encode(),padding.PKCS1v15(),hashes.SHA256())
+            else:
+                assert action=='delete_confirm' and set(data)=={'action','ticket','code'}
+                if data['code']!='012345':
+                    return web.json_response(dict(base,error='wrong_code'))
+            removed=True
+            base['deleted']=older
+            action='list'
         if public:
             from cryptography.hazmat.primitives import hashes,serialization
             from cryptography.hazmat.primitives.asymmetric import padding
@@ -110,11 +139,14 @@ def app():
             pc=description
         rows[0].update(bytes=pc['bytes'],details=pc)
         rows[1].update(bytes=487344)
+        if removed:
+            rows.pop()
         return web.json_response(dict(base,current=current,queued=queued,latest=older if ready else latest,assisted=True,
                                       pc=pc if ready and not public else None,models=rows[1:] if ready else rows,revision=current))
 
     async def reset(_request):
-        nonlocal current,pending,ready,public,description,latest,queued,ticket,parked,enrollment
+        nonlocal current,pending,ready,public,description,latest,queued,ticket,parked,enrollment,removed,legacy
+        removed=legacy=False
         current,pending,ready=older,None,True
         enrollment=None
         queued,ticket,parked=None,None,False
@@ -128,12 +160,14 @@ def app():
             ready=False
         return web.json_response({'fixture':True})
     async def power(request):
-        nonlocal parked,current,queued,ticket
+        nonlocal parked,current,queued,ticket,legacy
         if request.match_info['mode']=='parked':
             parked=True
         elif request.match_info['mode']=='restart' and queued:
             current,queued,ticket=queued,None,None
-        return web.json_response(dict(current=current,queued=queued,parked=parked))
+        elif request.match_info['mode'] in ('legacy','modern'):
+            legacy=request.match_info['mode']=='legacy'
+        return web.json_response(dict(current=current,queued=queued,parked=parked,removed=removed))
     async def enroll(request):
         nonlocal enrollment
         enrollment=request.match_info['mode']
