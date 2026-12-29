@@ -51,6 +51,9 @@ int32_t carrot_onroad_wait_event(void *handle, uint32_t timeout_ms, carrot_onroa
 // 걸려 있던 raylib 의 버퍼와 기본 평면 상태를 되돌려야 한다. raylib 은 모드를 다시 잡지 않고 페이지만 넘긴다.
 int32_t carrot_onroad_yield_display(void *handle, uint32_t timeout_ms);
 
+// 등록 중에만 매 UI 틱마다 갱신한다. 남은 시간이 0이면 즉시 숨긴다.
+int32_t carrot_onroad_pairing(void *handle, uint32_t fingerprint, uint32_t code, uint32_t remaining_ms);
+
 typedef struct {
   uint32_t size;  // sizeof(carrot_onroad_stats_t)
   uint64_t frames;

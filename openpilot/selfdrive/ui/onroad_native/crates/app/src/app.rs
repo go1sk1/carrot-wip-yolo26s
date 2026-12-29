@@ -66,6 +66,10 @@ impl App {
         self.session.rest(timeout)
     }
 
+    pub fn pairing(&self, fingerprint: u32, code: u32, remaining_ms: u32) {
+        self.session.pairing(crate::pairing::Prompt::new(fingerprint, code, remaining_ms));
+    }
+
     pub fn wait_event(&mut self, timeout: Duration) -> Option<Event> {
         // 부르는 파이썬 스레드도 메시지를 구독하지만 읽는 것은 돌아간 뒤다.
         let _quiet = Undisturbed::new();

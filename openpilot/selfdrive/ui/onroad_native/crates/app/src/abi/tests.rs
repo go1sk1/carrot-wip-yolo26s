@@ -129,6 +129,10 @@ fn the_whole_thread_draws_and_rests_in_turn() {
     let _prefix = Prefix::new();
     for follow in [0, 1] {
         let handle = Handle::create(follow);
+        // SAFETY: handle is live and exclusively used by this thread.
+        let pair = |ms| unsafe { carrot_onroad_pairing(handle.0, 0x00c0ffee, 42, ms) };
+        assert_eq!(pair(59_000), 0);
+        assert_eq!(pair(0), 0);
         assert_eq!(handle.frames(), 0, "부르기 전에 그렸다");
         for _ in 0..3 {
             handle.draw();

@@ -8,6 +8,7 @@ mod brightness;
 mod engine;
 mod feed;
 mod output;
+mod pairing;
 mod record;
 mod session;
 mod stats;

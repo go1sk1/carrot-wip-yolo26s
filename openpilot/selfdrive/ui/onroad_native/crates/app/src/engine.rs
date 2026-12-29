@@ -153,6 +153,7 @@ impl<'a> Display<'a> {
                 library,
                 screen: Screen::new(options.device, &options.locale),
                 scene: Scene::default(),
+                private_frame: false,
                 output: Output::open(fd, options, &library.assets, library.correction)?,
             },
             eyes: None,
@@ -234,7 +235,7 @@ impl<'a> Display<'a> {
                 self.stats.dropped += u64::from(seen.id.saturating_sub(before.id.saturating_add(1)));
             }
         }
-        let Easel { library, screen, scene, output } = &mut self.easel;
+        let Easel { library, screen, scene, output, private_frame } = &mut self.easel;
         output.paint(scene, &library.fonts, Eyes::video(shown, frame))?;
         self.stats.add(spent + started.elapsed());
         desk.keep_stats(self.stats);
@@ -248,7 +249,8 @@ impl<'a> Display<'a> {
             output.record(socket);
         }
         // 화면은 이미 나갔다. 여기서 쓰는 시간은 다음 장면을 기다리는 동안이다.
-        output.capture(visible);
+        // Finish any pending readback, but never start one for a pairing code.
+        output.capture(visible && !*private_frame);
         feed.set_recording(output.recording());
         // 밝기는 천천히 바뀌므로 그림을 내보낸 뒤에 잰다.
         let due = frame.as_ref().filter(|frame| frame.frame_id % BRIGHTNESS_EVERY == 0);
@@ -267,6 +269,7 @@ struct Easel<'a> {
     library: &'a Library,
     screen: Screen,
     scene: Scene,
+    private_frame: bool,
     output: Output,
 }
 
@@ -281,6 +284,8 @@ impl Easel<'_> {
             &self.library.fonts,
             &mut self.scene,
         );
+        self.private_frame =
+            desk.pairing().is_some_and(|prompt| prompt.draw(snapshot, &self.library.fonts, &mut self.scene));
         self.output.load(&self.scene, &self.library.fonts)
     }
 }

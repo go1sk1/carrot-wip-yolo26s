@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::Failure;
+use crate::pairing::Prompt;
 use crate::stats::Stats;
 
 /// 파이썬에 알릴 일.
@@ -43,6 +44,7 @@ enum State {
 }
 
 struct Board {
+    pairing: Option<Prompt>,
     wanted: Wanted,
     state: State,
     events: VecDeque<Event>,
@@ -73,6 +75,7 @@ impl Desk {
     fn new() -> Self {
         Self {
             board: Mutex::new(Board {
+                pairing: None,
                 wanted: Wanted::Rest,
                 state: State::Loading,
                 events: VecDeque::with_capacity(MAX_EVENTS),
@@ -97,6 +100,10 @@ impl Desk {
 
     pub fn wanted(&self) -> Wanted {
         self.board().wanted
+    }
+
+    pub fn pairing(&self) -> Option<Prompt> {
+        self.board().pairing
     }
 
     /// 쉬라는 말이 바뀔 때까지, 길어도 `timeout`만큼 잔다.
@@ -220,8 +227,15 @@ impl Session {
     }
 
     pub fn rest(&self, timeout: Duration) -> Result<(), Failure> {
-        self.desk.change(|board| board.wanted = Wanted::Rest);
+        self.desk.change(|board| {
+            board.pairing = None;
+            board.wanted = Wanted::Rest;
+        });
         self.desk.wait_for(State::Resting, timeout)
+    }
+
+    pub fn pairing(&self, prompt: Option<Prompt>) {
+        self.desk.board().pairing = prompt;
     }
 
     /// 다음 화면부터 녹화하거나 그만둔다. 기다리지 않는다.

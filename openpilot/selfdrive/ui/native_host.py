@@ -63,6 +63,7 @@ SIGNATURES = {
   'start': ([ctypes.c_void_p, ctypes.c_int32], ctypes.c_int32),
   'wait_event': ([ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(Event)], ctypes.c_int32),
   'yield_display': ([ctypes.c_void_p, ctypes.c_uint32], ctypes.c_int32),
+  'pairing': ([ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32], ctypes.c_int32),
   'record': ([ctypes.c_void_p, ctypes.c_int32], ctypes.c_int32),
   'stats': ([ctypes.c_void_p, ctypes.POINTER(Stats)], ctypes.c_int32),
   'stop': ([ctypes.c_void_p], None),
@@ -148,6 +149,11 @@ class NativeHost:
     self._stop('closing')
     self._failures.finish()
     self._close_raylib()
+
+  def pairing(self, fingerprint: int, code: int, remaining_ms: int) -> None:
+    # No strings, files or diagnostic fields cross the renderer boundary.
+    if self._handle:
+      self._functions['pairing'](self._handle, fingerprint, code, remaining_ms)
 
   def record_exception(self, error: Exception) -> None:
     """Python 쪽 예외로 UI 가 끝난다. manager 가 fork 한 프로세스는 atexit 을 부르지 않으므로 여기서 이유를 남긴다."""

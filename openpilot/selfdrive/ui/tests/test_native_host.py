@@ -48,6 +48,9 @@ int32_t carrot_onroad_create(const carrot_onroad_config *c, void **handle) {
   return option("FAKE_CREATE");
 }
 int32_t carrot_onroad_start(void *h, int32_t fd) { return h && fd == 7 ? 0 : -1; }
+int32_t carrot_onroad_pairing(void *h, uint32_t id, uint32_t code, uint32_t ms) {
+  return h && id == 0x00c0ffee && code == 42 && ms == 59000 ? 0 : -1;
+}
 int32_t carrot_onroad_wait_event(void *h, uint32_t ms, carrot_onroad_event *out) { out->kind = 5; out->value = -7; return ms <= 100; }
 int32_t carrot_onroad_yield_display(void *h, uint32_t ms) { return 0; }
 int32_t carrot_onroad_stats(void *h, carrot_onroad_stats_t *s) {
@@ -107,6 +110,10 @@ class Library:
     return {name: getattr(self, name) for name in nh.SIGNATURES}
 
   def abi_version(self): return nh.ABI
+  def pairing(self, handle, fingerprint, code, remaining_ms):
+    self.calls.append(('pairing', fingerprint, code, remaining_ms))
+    return 0
+
   def create(self, config, handle):
     handle._obj.value = 1
     return self.results.get('create', 0)
@@ -479,6 +486,7 @@ def test_real_library_matches_the_header(ui, compiled):
   assert (stats.frames, stats.dropped, stats.draw_ms_avg, stats.draw_ms_max, stats.last_error) == (1 << 40, 3, 1.5, 2.5, -4)
   assert (stats.uneven, stats.delay_ms_avg) == (5, 32.5)
   assert host._functions['record'](host._handle, -1) == 0 and host._functions['record'](None, 3) == -1
+  assert host._functions['pairing'](host._handle, 0x00c0ffee, 42, 59000) == 0
   host.close()
 
 

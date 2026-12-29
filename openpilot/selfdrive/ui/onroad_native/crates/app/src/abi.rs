@@ -175,6 +175,23 @@ pub unsafe extern "C" fn carrot_onroad_yield_display(handle: *mut c_void, timeou
 }
 
 /// # Safety
+/// `handle`은 `create`가 준 것이며 다른 호출과 겹치지 않아야 한다.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn carrot_onroad_pairing(
+    handle: *mut c_void,
+    fingerprint: u32,
+    code: u32,
+    remaining_ms: u32,
+) -> i32 {
+    guarded(|| {
+        // SAFETY: 부르는 쪽의 약속이다.
+        let app = unsafe { app(handle) }?;
+        app.pairing(fingerprint, code, remaining_ms);
+        Ok(0)
+    })
+}
+
+/// # Safety
 /// `handle`은 `create`가 준 것이고 `out`은 `size`만큼 쓸 수 있어야 한다.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn carrot_onroad_stats(handle: *mut c_void, out: *mut StatsOut) -> i32 {
