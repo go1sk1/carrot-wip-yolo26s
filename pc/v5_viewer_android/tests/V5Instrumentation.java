@@ -19,7 +19,13 @@ public final class V5Instrumentation extends Instrumentation {
     private boolean verifyRelease;
     private String cloudTest;
     private String latency;
-    @Override public void onCreate(Bundle args){super.onCreate(args);verifyRelease="yes".equals(args.getString("verifyRelease"));cloudTest=args.getString("cloud");latency=args.getString("latency");start();}
+    private String fixture="http://10.0.2.2:7000";
+    @Override public void onCreate(Bundle args){
+        super.onCreate(args);
+        verifyRelease="yes".equals(args.getString("verifyRelease"));cloudTest=args.getString("cloud");latency=args.getString("latency");
+        if(latency!=null&&"yes".equals(args.getString("reverse")))fixture="http://10.0.2.16:7000";
+        start();
+    }
     void check(boolean value,String label){if(!value)throw new AssertionError(label);checks++;report.append("PASS ").append(label).append('\n');}
     AccessibilityNodeInfo find(String text,boolean edit){
         AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();if(root==null)return null;
@@ -35,13 +41,14 @@ public final class V5Instrumentation extends Instrumentation {
         while(SystemClock.uptimeMillis()<deadline){AccessibilityNodeInfo n=find(text,false);if(n!=null&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK)){SystemClock.sleep(250);return;}SystemClock.sleep(100);}
         throw new AssertionError("button "+text);
     }
-    void enterCode(String digits)throws Exception{
+    void enterCode(String digits)throws Exception{enterCode(digits,"변경 확인");}
+    void enterCode(String digits,String submit)throws Exception{
         long until=SystemClock.uptimeMillis()+7500;
         while(SystemClock.uptimeMillis()<until){
             AccessibilityNodeInfo input=find("",true);
             if(input!=null){
                 Bundle b=new Bundle();b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,digits);
-                if(input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b)){click("변경 확인");return;}
+                if(input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b)){click(submit);return;}
             }
             SystemClock.sleep(100);
         }
@@ -54,6 +61,45 @@ public final class V5Instrumentation extends Instrumentation {
         }
         throw new AssertionError("missing "+name);
     }
+    void waitDetail(String name)throws Exception{
+        // The expanded list extends below the fold at large display scales.
+        if(find(name,false)==null){
+            AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+            if(root!=null){
+                ArrayDeque<AccessibilityNodeInfo> nodes=new ArrayDeque<>();nodes.add(root);
+                while(!nodes.isEmpty()){
+                    AccessibilityNodeInfo n=nodes.remove();
+                    if(n.isScrollable()&&n.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))break;
+                    for(int i=0;i<n.getChildCount();i++){
+                        AccessibilityNodeInfo child=n.getChild(i);if(child!=null)nodes.add(child);
+                    }
+                }
+            }
+        }
+        waitText(name);
+    }
+    void enrollmentTrial()throws Exception{
+        request("/__fixture/reset");
+        request("/__fixture/enroll/drive");
+        press("models");
+        String pair="휴대폰 등록  ·  최초 1회 인증";
+        click(pair);click("등록 시작");
+        waitText("P단에 완전히 정차하고 주행보조를 끈 뒤 휴대폰 등록을 다시 시작하세요.");
+        check(find("",true)==null,"no phone code field while driving");
+        request("/__fixture/enroll/park");
+        click("새로고침");click(pair);click("등록 시작");
+        waitText("P단 유지 · 콤마 주행 화면에서 번호를 확인하세요");
+        waitText("등록 확인");screenshot("park-registration");
+        request("/__fixture/enroll/drive");
+        enterCode("000042","등록 확인");
+        waitText("등록이 취소됐거나 시간이 지났습니다. 주차 상태에서 휴대폰 등록을 다시 시작하세요.");
+        request("/__fixture/enroll/offroad");
+        click("새로고침");click(pair);click("등록 시작");
+        waitText("시동을 끈 채 콤마 화면에서 번호를 확인하세요");
+        enterCode("111111","등록 확인");
+        waitText("번호가 일치하지 않습니다. 휴대폰 등록을 다시 시작하세요.");
+        click("닫기");
+    }
     void updateValidation()throws Exception{
         Context ctx=getTargetContext();
         Class<?> update=Class.forName("kr.carrot.v5viewer.AppUpdate"),release=Class.forName("kr.carrot.v5viewer.AppUpdate$Release");
@@ -61,11 +107,11 @@ public final class V5Instrumentation extends Instrumentation {
         File apk=new File(ctx.getApplicationInfo().sourceDir);
         StringBuilder sha=new StringBuilder();
         for(byte b:java.security.MessageDigest.getInstance("SHA-256").digest(java.nio.file.Files.readAllBytes(apk.toPath())))sha.append(String.format("%02x",b&255));
-        JSONObject file=new JSONObject().put("url","https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.2/CarrotV5Viewer-0.5.2.apk")
+        JSONObject file=new JSONObject().put("url","https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.3/CarrotV5Viewer-0.5.3.apk")
             .put("bytes",apk.length()).put("sha256",sha.toString()).put("signer_sha256","c4d51c757562a088b90ae2626bf3d2cb62e2ffa92b92c84a6e55a973dad784dc");
-        JSONObject feed=new JSONObject().put("schema",1).put("package",ctx.getPackageName()).put("version","0.5.2").put("version_code",7).put("apk",file);
+        JSONObject feed=new JSONObject().put("schema",1).put("package",ctx.getPackageName()).put("version","0.5.3").put("version_code",8).put("apk",file);
         Method validate=update.getDeclaredMethod("validate",Context.class,release,File.class,long.class);validate.setAccessible(true);
-        validate.invoke(null,ctx,create.newInstance(feed),apk,6L);check(true,"signed package and matching hash accepted");
+        validate.invoke(null,ctx,create.newInstance(feed),apk,7L);check(true,"signed package and matching hash accepted");
         android.net.Uri uri=android.net.Uri.parse("content://kr.carrot.v5viewer.update/CarrotV5Viewer.apk");
         File copy=new File(ctx.getCacheDir(),"verified-v5.apk");
         java.nio.file.Files.copy(apk.toPath(),copy.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
@@ -74,17 +120,17 @@ public final class V5Instrumentation extends Instrumentation {
         }finally{copy.delete();}
         try{ctx.getContentResolver().openInputStream(android.net.Uri.withAppendedPath(uri,"other"));throw new AssertionError("URI validation");}
         catch(FileNotFoundException ok){check(true,"provider refuses arbitrary paths");}
-        try{validate.invoke(null,ctx,create.newInstance(feed),apk,7L);throw new AssertionError("same version");}
+        try{validate.invoke(null,ctx,create.newInstance(feed),apk,8L);throw new AssertionError("same version");}
         catch(InvocationTargetException e){check(e.getCause() instanceof SecurityException,"same version blocked");}
         file.put("sha256",new String(new char[64]).replace((char)0,'0'));
-        try{validate.invoke(null,ctx,create.newInstance(feed),apk,6L);throw new AssertionError("hash");}
+        try{validate.invoke(null,ctx,create.newInstance(feed),apk,7L);throw new AssertionError("hash");}
         catch(InvocationTargetException e){check(e.getCause() instanceof SecurityException,"incorrect hash blocked");}
         file.put("url","http://invalid.example/download.apk");
         try{create.newInstance(feed);throw new AssertionError("download site");}
         catch(InvocationTargetException e){check(e.getCause() instanceof SecurityException,"external download address blocked");}
     }
     JSONObject request(String path)throws Exception{
-        HttpURLConnection c=(HttpURLConnection)new URL("http://10.0.2.2:7000"+path).openConnection();c.setConnectTimeout(2000);c.setReadTimeout(2000);
+        HttpURLConnection c=(HttpURLConnection)new URL(fixture+path).openConnection();c.setConnectTimeout(2000);c.setReadTimeout(2000);
         try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
             byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1)out.write(b,0,n);return new JSONObject(out.toString("UTF-8"));
         }finally{c.disconnect();}
@@ -123,7 +169,7 @@ public final class V5Instrumentation extends Instrumentation {
         try{
             java.nio.file.Files.write(file.toPath(),data);
             Method validate=update.getDeclaredMethod("validate",Context.class,release,File.class,long.class);validate.setAccessible(true);
-            validate.invoke(null,ctx,r,file,6L);
+            validate.invoke(null,ctx,r,file,7L);
             check(data.length==size.getInt(r),"GitHub manifest, APK and release signature verified by installed app");
         }finally{file.delete();}
     }
@@ -173,21 +219,21 @@ public final class V5Instrumentation extends Instrumentation {
     }
     void latencyTrial()throws Exception{
         boolean renew="renew".equals(latency),plain="plain".equals(latency),classic="classic".equals(latency);
-        boolean stream=!"snapshot".equals(latency);
-        check(!stream||"stream".equals(latency)||classic||renew||plain,"fixture mode");
+        boolean stream=!"snapshot".equals(latency),park="park".equals(latency),oldFast="legacy20".equals(latency);
+        check(!stream||"stream".equals(latency)||"motion".equals(latency)||classic||renew||plain||park||oldFast,"fixture mode");
         request("/__fixture/latency/"+(renew||plain?"stream":latency));
         getTargetContext().getSharedPreferences("comma-v5",0).edit()
-            .putString("origin","http://10.0.2.2:7000").putBoolean("collect",!plain).apply();
+            .putString("origin",fixture).putBoolean("collect",!plain).apply();
         Intent start=new Intent(Intent.ACTION_MAIN).setClassName("kr.carrot.v5viewer","kr.carrot.v5viewer.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         activity=startActivitySync(start);web=(WebView)field("page");
         waitJs("!!document.getElementById('connection') && document.getElementById('connection').innerText.includes('모의 입력')","synthetic source");
         SystemClock.sleep(700);
         js("(()=>{const el=id=>document.getElementById(id);window.trace=[];"+
-            "window.arrivals=[];const api=window.CarrotTurnLab,orig=api.push;api.push=(s,n,t)=>{"+
-            "arrivals.push([Math.round(performance.now()),s.state,Math.round(t),s.vehicle?.stamp_ns,s.data?.frame]);orig(s,n,t);};"+
-            "function log(){trace.push([Math.round(performance.now()),el('empty').hidden,el('speed').textContent,el('steering').textContent,el('vehicle').dataset.mode]);}"+
+            "window.arrivals=[];const api=window.CarrotTurnLab,orig=api.push;api.push=(s,n,t,more)=>{"+
+            "arrivals.push([Math.round(performance.now()),s.state,Math.round(t),s.vehicle?.stamp_ns,s.data?.frame]);orig(s,n,t,more);};"+
+            "function log(){trace.push([Math.round(performance.now()),el('empty').hidden,el('speed').textContent,el('steering').textContent,el('vehicle').dataset.mode,el('stage').textContent,el('reason').textContent]);}"+
             "window.monitor=new MutationObserver(log);monitor.observe(el('empty'),{attributes:true,attributeFilter:['hidden']});"+
-            "for(const id of ['speed','steering'])monitor.observe(el(id),{childList:true});log();return true;})()");
+            "for(const id of ['speed','steering','stage','reason'])monitor.observe(el(id),{childList:true});log();return true;})()");
         long startId=accepted(),startAt=SystemClock.elapsedRealtime();
         SystemClock.sleep(renew?34500:8000);
         long samples=accepted()-startId,duration=SystemClock.elapsedRealtime()-startAt;
@@ -201,19 +247,30 @@ public final class V5Instrumentation extends Instrumentation {
         try(FileOutputStream out=new FileOutputStream(new File(getTargetContext().getExternalFilesDir(null),"latency.json"))){
             out.write(raw.getBytes("UTF-8"));
         }
-        int changes=0,blank=0;
+        int changes=0,blank=0,switches=0;
         for(int i=0;i<trace.length();i++){
             JSONArray row=trace.getJSONArray(i);
             if(!row.getBoolean(1)||"—".equals(row.getString(2))||"—".equals(row.getString(3)))blank++;
             if(i>0&&!row.getString(3).equals(trace.getJSONArray(i-1).getString(3)))changes++;
+            if(i>0&&!row.getString(5).equals(trace.getJSONArray(i-1).getString(5)))switches++;
             if("applied".equals(row.getString(4)))throw new AssertionError("false confirmation");
         }
         report.append("transport=").append(latency).append(" changes=").append(changes).append(" blank=").append(blank).append('\n');
+        report.append("status_changes=").append(switches).append('\n');
         screenshot("latency-"+latency);
         int code=getTargetContext().getPackageManager().getPackageInfo("kr.carrot.v5viewer",0).versionCode;
         boolean fast=code>=7&&stream&&!classic;
         check(fast==arrivals.contains("\"instruments\""),"negotiated instrument rate");
         if(fast)check(samples*28>=duration,"average native interval below 28 ms");
+        if(code>=8&&fast&&!oldFast)check(samples*14>=duration,"negotiated 10 ms instrument stream");
+        if(park){
+            if(code>=8){
+                check(switches==0&&blank==0,"no parked status flicker or gaps");
+                check("조향 대기".equals(trace.getJSONArray(0).getString(5))&&"횡제어 비활성".equals(trace.getJSONArray(0).getString(6)),"fresh disabled controls");
+                check("0.0".equals(trace.getJSONArray(0).getString(2))&&"-0.7".equals(trace.getJSONArray(0).getString(3)),"parked measurements unchanged");
+            }
+            return;
+        }
         if(fast)check(changes>=(renew?800:200),"measured instruments update faster than model frames");
         if(code>=6){
             check(blank==0,"no blank DOM state during steady delayed delivery");
@@ -240,7 +297,7 @@ public final class V5Instrumentation extends Instrumentation {
             }
             request("/__fixture/reset");request("/__fixture/mode/proposal");
             android.content.pm.PackageInfo pkg=getTargetContext().getPackageManager().getPackageInfo("kr.carrot.v5viewer",android.content.pm.PackageManager.GET_ACTIVITIES|android.content.pm.PackageManager.GET_PERMISSIONS);
-            check("0.5.2".equals(pkg.versionName),"dedicated APK version");
+            check("0.5.3".equals(pkg.versionName),"dedicated APK version");
             check(pkg.activities.length==1&&pkg.activities[0].name.equals("kr.carrot.v5viewer.MainActivity"),"only Comma Activity is packaged");
             check(pkg.requestedPermissions.length==3&&Arrays.asList(pkg.requestedPermissions).contains("android.permission.REQUEST_INSTALL_PACKAGES"),"network and explicit Android install permissions");
             Method normalize=Class.forName("kr.carrot.v5viewer.Address").getDeclaredMethod("origin",String.class);normalize.setAccessible(true);
@@ -273,8 +330,9 @@ public final class V5Instrumentation extends Instrumentation {
             press("preferences");waitJs("!document.getElementById('settings').hidden","settings opens");
             check(js("document.getElementById('ip').value").equals("10.0.2.2"),"resolved private IPv4 address");
             screenshot("settings");
-            check(js("document.getElementById('app-version').innerText").contains("0.5.2"),"update entry shows installed app");
+            check(js("document.getElementById('app-version').innerText").contains("0.5.3"),"update entry shows installed app");
             updateValidation();
+            enrollmentTrial();
             request("/__fixture/reset");
             check(js("document.querySelector('#models small').textContent").contains("PC 새 결과 확인"),"PC result entry");
             press("models");waitText("새 PC 학습 결과");waitText("콤마에 적용");screenshot("pc-result");
@@ -304,7 +362,7 @@ public final class V5Instrumentation extends Instrumentation {
             click("새로고침");waitText("이 버전으로 롤백");
             waitText("최신  ·  모델 bbbbbbbb  ·  커밋 cccccccc  ·  502.5 KiB");
             waitText("3초 위치 오차   1.530 → 1.480 m   ·   3.27% 감소");
-            click("학습 상세 보기  ▾");waitText("1초 핸들각 오차   16.262 → 15.865 °   ·   2.44% 감소");screenshot("details");
+            click("학습 상세 보기  ▾");waitDetail("1초 핸들각 오차   16.262 → 15.865 °   ·   2.44% 감소");screenshot("details");
             click("새로고침");waitText("3초 위치 오차   1.530 → 1.480 m   ·   3.27% 감소");
             click("닫기");
             File binding=new File(getTargetContext().getNoBackupFilesDir(),"model-binding");

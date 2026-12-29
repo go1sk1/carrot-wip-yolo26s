@@ -1,4 +1,4 @@
-"""Loopback-only phone test. A frame costs 60 ms each way, plus local processing."""
+"""Loopback phone test. Use 5 ms each way for local motion and Park, 60 ms for slow links."""
 import asyncio
 import json
 import time
@@ -45,20 +45,24 @@ def app():
     async def stream(request):
         if mode=='snapshot':
             raise web.HTTPNotFound()
-        await asyncio.sleep(HOP)
+        hop=.005 if mode in ('park','motion') else HOP
+        await asyncio.sleep(hop)
         begin=time.monotonic()
         response=web.StreamResponse(headers={'Content-Type':'application/x-ndjson'})
         await response.prepare(request)
         log=request.headers.get('X-Turnlab-Journal')=='1'
-        fast=mode=='stream' and request.headers.get('X-Turnlab-Instruments')=='1'
-        period=.020 if fast else .050
+        fast=mode in ('stream','park','motion','legacy20') and request.headers.get('X-Turnlab-Instruments')=='1'
+        realtime=fast and mode!='legacy20' and request.headers.get('X-Turnlab-Meter-Ms')=='10'
+        period=.010 if realtime else .020 if fast else .050
         last=None
         try:
-            await asyncio.sleep(HOP)
+            await asyncio.sleep(hop)
             deadline=time.monotonic()
             while time.monotonic()-begin<30:
-                t=time.monotonic()-HOP
+                t=time.monotonic()-hop
                 full=sample(t)
+                if mode=='park':
+                    full['vehicle'].update(speed_kph=0,steering_deg=-.7,lat_active=False,override=False)
                 small={k:v for k,v in full.items() if k not in ('events','comparison')}
                 lightweight=fast and last==full['data']['frame']
                 last=full['data']['frame']
@@ -77,7 +81,7 @@ def app():
             pass
         return response
 
-    server.router.add_get('/__fixture/latency/{name:snapshot|stream|classic}',setup)
+    server.router.add_get('/__fixture/latency/{name:snapshot|stream|classic|park|motion|legacy20}',setup)
     server.router.add_get('/api/turnlab/info',info)
     server.router.add_get('/api/turnlab/state',state)
     server.router.add_get('/api/turnlab/stream',stream)

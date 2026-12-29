@@ -188,6 +188,7 @@ final class ModelDialog extends Dialog {
                                 load();
                             }
                         }
+                        else if(reply.has("error")&&action.startsWith("bind"))fail(pairError(reply.optString("error")));
                         else if(reply.has("error"))fail(error(reply.optString("error")));
                         else if(action.equals("bind"))confirm(reply,null);
                         else if(action.equals("bindconfirm")){selectedSlot="latest";download(null);}
@@ -259,7 +260,7 @@ final class ModelDialog extends Dialog {
     private void bind(){
         if(busy||ticket!=null)return;
         new AlertDialog.Builder(owner).setTitle("이 휴대폰 등록").setMessage(
-            "콤마에 등록된 휴대폰이 있으면 교체됩니다. 등록 후에는 이 휴대폰으로 학습 결과를 내려받고 변경을 승인할 수 있습니다.")
+            "P단에 완전히 정차하고 주행보조를 끄세요. 시동을 끈 상태에서도 등록할 수 있습니다.\n기존에 등록한 휴대폰이 있으면 교체됩니다.")
             .setPositiveButton("등록 시작",(d,i)->start("bind",null,null,null)).setNegativeButton("취소",null).show();
     }
     private void choose(String rev,JSONObject row){
@@ -284,6 +285,15 @@ final class ModelDialog extends Dialog {
     }
     private void fail(String message){
         busy=false;refresh.setEnabled(true);content.removeAllViews();showMessage(message,AMBER);
+    }
+    private String pairError(String type){
+        switch(type){
+            case "park_required":return "P단에 완전히 정차하고 주행보조를 끈 뒤 휴대폰 등록을 다시 시작하세요.";
+            case "signals":return "콤마가 주차 상태를 확인하지 못했습니다. 차량 신호가 안정되면 다시 시도하세요.";
+            case "expired":return "등록이 취소됐거나 시간이 지났습니다. 주차 상태에서 휴대폰 등록을 다시 시작하세요.";
+            case "wrong_code":return "번호가 일치하지 않습니다. 휴대폰 등록을 다시 시작하세요.";
+            default:return error(type);
+        }
     }
     private String error(String type){
         switch(type){
@@ -458,8 +468,10 @@ final class ModelDialog extends Dialog {
             add(label("새 PC 결과를 검토한 뒤 승인하세요. PC 비교는 실차 검증을 대신하지 않습니다.",15,AMBER,true));
             add(label("기존 모델은 자동 보관됩니다. 현재 조향보조 설정을 유지하며 폐쇄코스용으로 사용합니다.",14,MUTED,false));
         }
-        add(label(binding?"콤마 화면의 휴대폰 식별자와 번호를 확인하세요":"콤마 화면에서 날짜와 번호를 확인하세요",19,WHITE,true));
-        add(label(binding?"두 식별자가 일치할 때만 60초 안에 확인 번호 6자리를 입력하세요. 이후에는 번호 입력 없이 승인합니다.":
+        String where="park".equals(reply.optString("display"))?"P단 유지 · 콤마 주행 화면에서 번호를 확인하세요":
+            "offroad".equals(reply.optString("display"))?"시동을 끈 채 콤마 화면에서 번호를 확인하세요":"기존 콤마에서는 시동을 끄고 번호를 확인하세요";
+        add(label(binding?where:"콤마 화면에서 날짜와 번호를 확인하세요",19,WHITE,true));
+        add(label(binding?"식별자가 같을 때만 60초 안에 6자리를 입력하세요. 주차 상태가 바뀌면 다시 등록하세요.":
             (expected.equals(currentId)?"변경 예약을 취소합니다.":"재부팅 후 적용됩니다.")+" 시동을 끈 상태에서 60초 안에 확인 번호 6자리를 입력하세요.",14,MUTED,false));
         LinearLayout line=box(LinearLayout.HORIZONTAL);
         EditText input=new EditText(owner);input.setHint("확인 번호");input.setHintTextColor(MUTED);
@@ -469,13 +481,13 @@ final class ModelDialog extends Dialog {
         input.setSaveEnabled(false);input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         line.addView(input,new LinearLayout.LayoutParams(0,-2,1));
         line.addView(button("취소",false,v->load()));line.addView(new Space(owner),dp(10),1);
-        Button apply=button("변경 확인",true,v->{
+        Button apply=button(binding?"등록 확인":"변경 확인",true,v->{
             String code=input.getText().toString();
             if(!code.matches("[0-9]{6}")){input.setError("6자리를 입력하세요.");return;}
             input.setText("");start(binding?"bindconfirm":"confirm",null,choice,code);
         });
         line.addView(apply);add(line);
-        timeout=()->{ticket=null;fail(error("expired"));};
+        timeout=()->{ticket=null;fail(binding?pairError("expired"):error("expired"));};
         main.postDelayed(timeout,60000);
     }
 }

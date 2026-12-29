@@ -68,8 +68,7 @@ public final class MainActivity extends Activity {
             }
             @Override public void onPageFinished(WebView v,String url){
                 if(url.equals(LOCAL+"/turnlab/")){
-                    // Native instruments can arrive every 20 ms. Rotate directly
-                    // to the measured angle without restarting a 65 ms tween.
+                    // The shared page renders the latest measurement at vsync.
                     v.evaluateJavascript("document.querySelector('#models small').textContent='PC 새 결과 확인 · GitHub · 날짜별 롤백';"+
                         "Object.assign(document.querySelector('.wheel').style,{transition:'none',filter:'none'})",null);
                     update(false,false);
@@ -106,25 +105,34 @@ public final class MainActivity extends Activity {
         feed=new LiveFeed(origin,prefs.getBoolean("collect",true),journal,presenter);
         feed.start();
     }
-    // WebView acknowledgements can take several display intervals. Bound the
-    // number already submitted and coalesce pending work into one slot.
+    private static final class Packet {
+        final String json;
+        final long started;
+        Packet(String json,long t){this.json=json;started=t;}
+        void append(StringBuilder script,long now,long wall,boolean more){
+            String quoted=JSONObject.quote(json).replace("\u2028","\\u2028").replace("\u2029","\\u2029");
+            script.append("window.CarrotTurnLab&&window.CarrotTurnLab.push(JSON.parse(").append(quoted)
+                .append("),").append(now-started).append(',').append(wall).append(',').append(more).append(");");
+        }
+    }
+    // Keep the newest model and the newest measurement independently. Preserve
+    // an intervening loss of control even when WebView has fallen behind.
     private final class Presenter implements LiveFeed.Sink {
-        private static final int MAX_SUBMITTED=4;
-        private String pending;
-        private long started;
-        private boolean posted,pendingInstruments;
+        private static final int MAX_SUBMITTED=3;
+        private Packet path,interruption,meter;
+        private boolean posted;
         private int submitted;
-        @Override public synchronized void frame(String json,long t,boolean instruments){
-            // Keep a waiting path ahead of an instrument-only update. Full frames
-            // contain both instruments and path, so a newer full one always wins.
-            if(instruments&&pending!=null&&!pendingInstruments)return;
-            pending=json;started=t;pendingInstruments=instruments;
+        @Override public synchronized void frame(String json,long t,boolean instruments,boolean interrupts){
+            Packet next=new Packet(json,t);
+            if(!instruments){path=next;meter=interruption=null;}
+            else if(interrupts){interruption=next;meter=null;}
+            else meter=next;
             schedule();
         }
         private void schedule(){
-            if(pending!=null&&!posted&&submitted<MAX_SUBMITTED){
+            if((path!=null||interruption!=null||meter!=null)&&!posted&&submitted<MAX_SUBMITTED){
                 posted=true;
-                ui.post(this::deliver);
+                ui.post(()->{if(presenter==this&&!paused&&page!=null)page.postOnAnimation(this::deliver);});
             }
         }
         private synchronized void acknowledged(){
@@ -133,17 +141,21 @@ public final class MainActivity extends Activity {
         }
         private void deliver(){
             if(presenter!=this||paused||isDestroyed()||isFinishing())return;
-            String json;long t;
+            Packet full,stop,measurement;
             synchronized(this){
                 posted=false;
-                if(pending==null)return;
+                if(path==null&&interruption==null&&meter==null)return;
                 submitted++;
-                json=pending;t=started;pending=null;
+                full=path;stop=interruption;measurement=meter;
+                path=interruption=meter=null;
             }
             lastSnapshot=SystemClock.elapsedRealtime();
-            String quoted=JSONObject.quote(json).replace("\u2028","\\u2028").replace("\u2029","\\u2029");
-            page.evaluateJavascript("window.CarrotTurnLab&&window.CarrotTurnLab.push(JSON.parse("+quoted+"),"+
-                (SystemClock.elapsedRealtime()-t)+","+System.currentTimeMillis()+")",ignored->acknowledged());
+            long wall=System.currentTimeMillis();
+            StringBuilder script=new StringBuilder();
+            if(full!=null)full.append(script,lastSnapshot,wall,stop!=null||measurement!=null);
+            if(stop!=null)stop.append(script,lastSnapshot,wall,measurement!=null);
+            if(measurement!=null)measurement.append(script,lastSnapshot,wall,false);
+            page.evaluateJavascript(script.toString(),ignored->acknowledged());
         }
         @Override public void unavailable(){
             ui.post(()->{

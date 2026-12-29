@@ -14,7 +14,8 @@ public final class ViewProbe implements LanScanner.Probe {
         Socket socket = null;
         try {
             if (cancellation.stopped()) return false;
-            socket = target.route.sockets.create();
+            // Android may hide the hotspot interface for a saved LAN address.
+            socket = target.newSocket();
             if (!cancellation.add(socket)) return false;
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1600);
             socket.connect(target.socketAddress(), 450);

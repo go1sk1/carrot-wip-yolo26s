@@ -11,7 +11,7 @@ import org.json.*;
 /** One foreground connection. There is never a backlog of requests or UI frames. */
 final class LiveFeed implements AutoCloseable {
     interface Sink {
-        void frame(String json,long started,boolean instruments);
+        void frame(String json,long started,boolean instruments,boolean interrupts);
         void unavailable();
         void recordingError();
     }
@@ -102,6 +102,7 @@ final class LiveFeed implements AutoCloseable {
         try{
             c.setRequestProperty("X-Turnlab-Journal",collect?"1":"0");
             c.setRequestProperty("X-Turnlab-Instruments","1");
+            c.setRequestProperty("X-Turnlab-Meter-Ms","10");
             c.setRequestProperty("Accept","application/x-ndjson");
             c.setRequestProperty("Accept-Encoding","identity");
             long began=SystemClock.elapsedRealtime(),previous=-1;
@@ -166,7 +167,10 @@ final class LiveFeed implements AutoCloseable {
         if(!PROTOCOL.equals(value.optString("protocol")))throw new IOException();
         if(stopped||id<=accepted)return;
         failures=0;accepted=id;
-        sink.frame(value.toString(),started,"instruments".equals(value.optString("state")));
+        JSONObject v=value.optJSONObject("vehicle");
+        boolean interrupts=v==null||!Boolean.TRUE.equals(v.opt("lat_active"))||
+            !Boolean.FALSE.equals(v.opt("override"))||v.optInt("control_valid_for_ms",100)<=0;
+        sink.frame(value.toString(),started,"instruments".equals(value.optString("state")),interrupts);
     }
     private void record(byte[] raw,long started,String transport){
         if(stopped)return;

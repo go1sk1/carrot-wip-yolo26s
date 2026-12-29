@@ -22,6 +22,7 @@ def app():
     ready = True
     public = None
     description = None
+    enrollment = None
 
     async def models(request):
         nonlocal pending,current,ready,description,latest,queued,ticket
@@ -30,6 +31,22 @@ def app():
         data = await request.json()
         base = {'protocol':'carrot-turnlab-models-v1'}
         action = data['action']
+        if enrollment:
+            base.update(cloud=True,binding=None)
+            if action=='bind':
+                if enrollment=='drive':
+                    return web.json_response(dict(base,error='park_required'))
+                key=base64.b64decode(data['key'],validate=True)
+                pending='phone'
+                return web.json_response(dict(base,ticket='f'*32,display=enrollment,
+                                              fingerprint=hashlib.sha256(key).hexdigest(),expires_in=60))
+            if action in ('cancel','bindconfirm'):
+                assert pending=='phone' and data['ticket']=='f'*32
+                pending=None
+                if action=='cancel':
+                    return web.json_response(dict(base,cancelled=True))
+                # Never issue actual credentials from the loopback test.
+                return web.json_response(dict(base,error='expired' if enrollment=='drive' else 'wrong_code'))
         if action in ('prepare','authorize'):
             assert data['on_reboot'] is True
         if action=='reboot':
@@ -97,8 +114,9 @@ def app():
                                       pc=pc if ready and not public else None,models=rows[1:] if ready else rows,revision=current))
 
     async def reset(_request):
-        nonlocal current,pending,ready,public,description,latest,queued,ticket,parked
+        nonlocal current,pending,ready,public,description,latest,queued,ticket,parked,enrollment
         current,pending,ready=older,None,True
+        enrollment=None
         queued,ticket,parked=None,None,False
         latest,public,description='b'*64,None,None
         return web.json_response({'fixture':True})
@@ -116,6 +134,11 @@ def app():
         elif request.match_info['mode']=='restart' and queued:
             current,queued,ticket=queued,None,None
         return web.json_response(dict(current=current,queued=queued,parked=parked))
+    async def enroll(request):
+        nonlocal enrollment
+        enrollment=request.match_info['mode']
+        return web.json_response(dict(fixture=True))
+    result.router.add_get('/__fixture/enroll/{mode:park|offroad|drive}',enroll)
     result.router.add_get('/__fixture/power/{mode}',power)
     result.router.add_get('/__fixture/paired/{key}',paired)
     result.router.add_post('/api/turnlab/models',models)
