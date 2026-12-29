@@ -58,6 +58,23 @@ export class Display {
     this.meter={speed_kph:m.v.speed_kph,steering_deg:m.v.steering_deg,
                 liveUntil:start+300-m.age,until:start+RECENT_MS-m.age};
   }
+  // Fresh disengagement and driver intervention are useful between models.
+  // Only a new, matched model can establish positive control.
+  observeControl(m,start,full=false){
+    if(!m||typeof m.v.lat_active!=='boolean'||typeof m.v.override!=='boolean'){
+      this.control=null;return;
+    }
+    const ttl=m.v.control_valid_for_ms===undefined?100-m.age:m.v.control_valid_for_ms;
+    if(!Number.isInteger(ttl)||ttl<=0||ttl>100){this.control=null;return;}
+    const active=m.v.lat_active&&!m.v.override;
+    const until=Math.min(start+ttl,this.meter.liveUntil-200);
+    if(active&&!full){
+      if(this.control?.active)this.control.until=Math.min(this.control.until,until);
+      else this.control=null;
+      return;
+    }
+    this.control={v:m.v,active,until:active?Math.min(until,this.path.liveUntil):until};
+  }
   receive(s,elapsed,now){
     if(!s||s.protocol!==protocol||typeof s.boot!=='string'||!s.boot||
        !Number.isFinite(elapsed)||elapsed<0)return this.reset();
@@ -68,8 +85,8 @@ export class Display {
       // deadline. A newer disengagement or override can still end it early.
       const m=s.vehicle&&!s.data?measurement(s):null;
       if(m&&m.stamp<this.meterStamp)return;
-      if(!m||m.v.lat_active!==true||m.v.override!==false)this.control=null;
       this.updateMeter(m,start);
+      this.observeControl(m,start);
       return;
     }
     const waiting=s.state==='waiting'&&!s.data&&['model','input_unavailable','expired'].includes(s.reason);
@@ -88,17 +105,14 @@ export class Display {
     const m=measurement(s);
     if(!m||m.stamp<this.meterStamp)return;
     this.updateMeter(m,start);
-    // Never infer control from recorded signals, a different frame or held values.
-    if(newer&&m.v===s.vehicle&&
-       typeof m.v.lat_active==='boolean'&&typeof m.v.override==='boolean'){
-      this.control={v:m.v,until:Math.min(this.path.liveUntil,start+100-m.age,this.meter.liveUntil-200)};
-    }
+    // A raw diagnostic row supplies only the two measured numbers.
+    if(m.v===s.vehicle)this.observeControl(m,start,newer);
   }
   at(now){
     const path=this.path,live=now<path?.liveUntil;
     const sample=now<this.meter?.until?this.meter:null;
     const source=now<path?.until?path.snapshot:null;
-    const vehicle=live&&now<this.control?.until?this.control.v:null;
+    const vehicle=now<this.control?.until&&(!this.control.active||live)?this.control.v:null;
     const applied=vehicle?.lat_active&&!vehicle.override&&source.enabled===true&&
       now<path.appliedUntil&&source.state==='applied';
     const state=!live?'native':source.state==='applied'&&!applied?'proposal':source.state;
@@ -128,6 +142,7 @@ export function wheelMode(snapshot){
 }
 
 export function status(snapshot){
+  if(snapshot.sample&&!snapshot.vehicle)return ['실측값 표시','조향 상태 확인 중'];
   const mode=wheelMode(snapshot);
   if(mode==='applied')return ['조향보조 작동 중','조향목표 반영 확인'];
   if(snapshot.vehicle?.override)return ['운전자 개입','보정 보류'];
@@ -143,6 +158,7 @@ if(typeof document!=='undefined'){
   let timer=0,expireTimer=0,request=null,paused=false,autoRange=0;
   let pref={},failure='',generation=0,lastGeometry='';
   let drawnNative,drawnProposal;
+  const icon=document.querySelector('.wheel');
   function label(id,text){const node=$(id);if(node.textContent!==text)node.textContent=text;}
   function draw(){
     if($('dashboard').hidden)return;
@@ -174,7 +190,7 @@ if(typeof document!=='undefined'){
 
   function wheel(current,now){
     const v=current.sample;
-    const [title,detail]=v&&!current.vehicle?['실측값 표시','조향 상태 확인 중']:status(current);
+    const [title,detail]=status(current);
     label('stage',title);label('reason',detail);
     const mode=wheelMode(current);
     if($('vehicle').dataset.mode!==mode)$('vehicle').dataset.mode=mode;
@@ -183,8 +199,8 @@ if(typeof document!=='undefined'){
     label('angle-label',delayed?'최근 핸들각':'실측 핸들각');
     label('speed',v?v.speed_kph.toFixed(1):'—');
     label('steering',v?v.steering_deg.toFixed(1):'—');
-    const icon=document.querySelector('.wheel');
-    icon.style.transform='rotate('+(Number.isFinite(v?.steering_deg)?-v.steering_deg:0)+'deg)';
+    const rotation='rotate('+(Number.isFinite(v?.steering_deg)?-v.steering_deg:0)+'deg)';
+    if(icon.style.transform!==rotation)icon.style.transform=rotation;
   }
   function clear(message='최신 경로 대기 중',detail='수신이 지연되면 이전 경로를 지웁니다.'){
     display.reset();render(message,detail);
@@ -193,7 +209,7 @@ if(typeof document!=='undefined'){
     const now=performance.now(),current=display.at(now),d=current.data;
     clearTimeout(expireTimer);
     if(Number.isFinite(current.next))expireTimer=setTimeout(()=>render(message,detail),Math.ceil(current.next-now));
-    $('empty').hidden=!!d;
+    if($('empty').hidden!==!!d)$('empty').hidden=!!d;
     if(!d){$('empty').querySelector('strong').textContent=message;$('empty').querySelector('p').textContent=detail;}
     wheel(current,now);
     label('shift',d?.proposed?(100*d.peak_m).toFixed(1):'—');
@@ -242,18 +258,22 @@ if(typeof document!=='undefined'){
   for(const id of ['find','send','copy','export','auto','remember','collect','models','appupdate'])$(id).onclick=()=>action(id);
   $('manual').onclick=()=>action('manual',$('ip').value.trim());
   $('ip').onkeydown=e=>{if(e.key==='Enter')$('manual').click();};
-  function accept(snapshot,elapsed){
-    if(document.hidden||paused||snapshot?.protocol!==protocol)return;
-    label('connection',snapshot.fixture?'모의 입력 · 화면 시험':'콤마 연결됨');$('link').classList.add('live');
-    label('profile',snapshot.fixture?'모의 데이터':!snapshot.boot?'연결 확인 중':snapshot.reason==='profile_missing'?'v5 설치 확인 필요':snapshot.enabled?'v5 · 조향보조 설정 켜짐':'v5 · 관찰 모드');
-    display.receive(snapshot,elapsed,performance.now());
-    render('주행 경로 대기 중',reasons[snapshot.reason]||'유효한 최신 경로를 기다립니다.');
+  function accept(s,elapsed,more=false){
+    if(document.hidden||paused||s?.protocol!==protocol)return;
+    display.receive(s,elapsed,performance.now());
+    // Android already submits at vsync. Apply the whole batch in order and
+    // paint once without waiting for a second animation frame in WebView.
+    if(more)return;
+    label('connection',s.fixture?'모의 입력 · 화면 시험':'콤마 연결됨');
+    if(!$('link').classList.contains('live'))$('link').classList.add('live');
+    label('profile',s.fixture?'모의 데이터':!s.boot?'연결 확인 중':s.reason==='profile_missing'?'v5 설치 확인 필요':s.enabled?'v5 · 조향보조 설정 켜짐':'v5 · 관찰 모드');
+    render('주행 경로 대기 중',reasons[s.reason]||'유효한 최신 경로를 기다립니다.');
   }
-  function push(snapshot,elapsed,posted){
+  function push(snapshot,elapsed,posted,more){
     if(!local||!pref.connected)return;
     const queued=Date.now()-posted;
     if(queued<0||!Number.isFinite(queued))return clear();
-    accept(snapshot,elapsed+queued);
+    accept(snapshot,elapsed+queued,more);
   }
   async function poll(){
     if(local||document.hidden||paused||request)return;

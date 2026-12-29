@@ -901,6 +901,7 @@ class GuiApplication:
         for widget in self._nav_stack[-self._nav_stack_widgets_to_render:]:
           widget.render(rl.Rectangle(0, 0, self.width, self.height))
 
+        self.private_frame = False
         yield True
 
         if self._scale != 1.0:
@@ -932,7 +933,7 @@ class GuiApplication:
 
         rl.end_drawing()
 
-        if (RECORD or self._record_enabled) and render_texture is not None:
+        if (RECORD or self._record_enabled) and render_texture is not None and not self.private_frame:
           self._record_frame_idx += 1
           # A saturated encoder queue cannot use another frame. Skip the costly
           # synchronous GPU readback and copy rather than discarding it afterward.

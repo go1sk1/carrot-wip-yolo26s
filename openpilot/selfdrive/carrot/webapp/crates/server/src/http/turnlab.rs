@@ -1,5 +1,5 @@
 //! The path comparison remains read-only. Owner-confirmed profile maintenance uses
-//! a separate, offroad-only worker. The existing Python/cereal reader runs
+//! a separate worker with its own parking checks. The Python/cereal reader runs
 //! only while requested, and never opens a camera or publishes vehicle messages.
 use super::{Access, Policy};
 #[cfg(target_os = "linux")]
@@ -58,8 +58,17 @@ fn aged(mut value: Value, elapsed: Duration) -> Value {
         .unwrap_or(0)
         .min(100)
         .saturating_sub(ms);
+    let control = value["vehicle"]["control_valid_for_ms"]
+        .as_u64()
+        .map_or(vehicle, |ttl| ttl.saturating_sub(ms).min(vehicle));
     if vehicle > 0 {
         value["vehicle"]["valid_for_ms"] = json!(vehicle);
+        if value["vehicle"]["control_valid_for_ms"].is_u64() {
+            value["vehicle"]["control_valid_for_ms"] = json!(control);
+            if control == 0 {
+                value["vehicle"]["lat_active"] = Value::Null;
+            }
+        }
     } else {
         value["vehicle"] = Value::Null;
     }
@@ -82,7 +91,7 @@ fn aged(mut value: Value, elapsed: Duration) -> Value {
             .and_then(Value::as_u64)
             .unwrap_or(0)
             .saturating_sub(ms)
-            .min(vehicle);
+            .min(control);
         value["applied_for_ms"] = json!(applied);
         if value.get("state").and_then(Value::as_str) == Some("applied") && applied == 0 {
             value["state"] = json!("proposal");
@@ -93,7 +102,7 @@ fn aged(mut value: Value, elapsed: Duration) -> Value {
 
 impl Session {
     async fn snapshot(&mut self, fast: bool) -> Value {
-        let reuse = Duration::from_millis(if fast { 15 } else { 45 });
+        let reuse = Duration::from_millis(if fast { 6 } else { 45 });
         if fast
             && let Some((at, value)) = &self.instruments
             && at.elapsed() < reuse
@@ -255,6 +264,22 @@ fn dashboard(mut value: Value) -> Value {
 }
 
 #[cfg(target_os = "linux")]
+fn stream_period(headers: &axum::http::HeaderMap) -> (bool, Duration) {
+    // The fastest negotiated cadence is the published carState rate.
+    let fast = headers
+        .get("x-turnlab-instruments")
+        .is_some_and(|v| v == "1");
+    let ms = if !fast {
+        50
+    } else if headers.get("x-turnlab-meter-ms").is_some_and(|v| v == "10") {
+        10
+    } else {
+        20
+    };
+    (fast, Duration::from_millis(ms))
+}
+
+#[cfg(target_os = "linux")]
 async fn stream(Extension(feed): Extension<Feed>, headers: axum::http::HeaderMap) -> Response {
     use axum::body::Body;
     use futures_util::stream::unfold;
@@ -264,12 +289,9 @@ async fn stream(Extension(feed): Extension<Feed>, headers: axum::http::HeaderMap
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let log = headers.get("x-turnlab-journal").is_some_and(|v| v == "1");
-    // Only clients that understand an unpaired instrument line opt into 50 Hz.
-    let fast = headers
-        .get("x-turnlab-instruments")
-        .is_some_and(|v| v == "1");
+    let (fast, period) = stream_period(&headers);
     let start = Instant::now();
-    let mut ticks = interval(Duration::from_millis(if fast { 20 } else { 50 }));
+    let mut ticks = interval(period);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     // Backpressure skips ticks. Never start another cereal subscription or
     // buffer a queue of frames. Renew the read policy and clock every 30 s.
@@ -475,6 +497,39 @@ mod tests {
         #[cfg(target_os = "linux")]
         assert!(owner.worker.is_none());
         drop(owner);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stream_keeps_legacy_rates_and_bounds_the_new_rate() {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("x-turnlab-meter-ms", "10".parse().unwrap());
+        assert_eq!(stream_period(&h), (false, Duration::from_millis(50)));
+        h.insert("x-turnlab-instruments", "1".parse().unwrap());
+        assert_eq!(stream_period(&h), (true, Duration::from_millis(10)));
+        h.remove("x-turnlab-meter-ms");
+        assert_eq!(stream_period(&h), (true, Duration::from_millis(20)));
+        for requested in ["0", "1", "0.001", "9999999"] {
+            h.insert("x-turnlab-meter-ms", requested.parse().unwrap());
+            assert_eq!(stream_period(&h), (true, Duration::from_millis(20)));
+        }
+    }
+
+    #[test]
+    fn a_fresh_angle_cannot_renew_a_stale_control_sample() {
+        let value = json!({"protocol":PROTOCOL,"state":"instruments",
+            "vehicle":{"valid_for_ms":80,"control_valid_for_ms":15,"steering_deg":-0.7,"lat_active":true}});
+        let mut model = value.clone();
+        model["state"] = json!("applied");
+        model["valid_for_ms"] = json!(200);
+        model["applied_for_ms"] = json!(75);
+        let expired = aged(model, Duration::from_millis(18));
+        assert_eq!(expired["state"], "proposal");
+        assert_eq!(expired["applied_for_ms"], 0);
+        let aged = aged(value, Duration::from_millis(18));
+        assert_eq!(aged["vehicle"]["valid_for_ms"], 62);
+        assert_eq!(aged["vehicle"]["control_valid_for_ms"], 0);
+        assert!(aged["vehicle"]["lat_active"].is_null());
     }
 
     #[test]

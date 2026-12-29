@@ -79,6 +79,45 @@ test('instruments update between paths and never renew or promote control',()=>{
   d.receive({...packet(2),boot:'second'},30,1040);
   assert.equal(d.at(1040).data,null);
 });
+test('a stationary wheel never alternates labels between 20 Hz paths and 100 Hz measurements',()=>{
+  const d=new Display(),s=drive();
+  for(let i=0;i<1000;i++){
+    const time=1000+i*10;
+    const vehicle={...s.vehicle,stamp_ns:s.vehicle.stamp_ns+i*10e6,lat_active:false,
+      control_valid_for_ms:72,speed_kph:0,steering_deg:-.7};
+    const p=i%5?{protocol,boot:s.boot,state:'instruments',vehicle}:
+      {...s,data:{...s.data,model_ns:s.data.model_ns+i*10e6},vehicle};
+    d.receive(p,15,time);
+    const current=d.at(time);
+    assert.deepEqual(status(current),['조향 대기','횡제어 비활성']);
+    assert.equal(current.sample.steering_deg,-.7);
+    assert.equal(current.sample.speed_kph,0);
+    assert.equal(wheelMode(current),'idle');
+  }
+  assert.deepEqual(status(d.at(11047)),['실측값 표시','조향 상태 확인 중']);
+  assert.equal(d.at(11506).sample,null);
+});
+test('new inactive and override messages supersede a confirmation, never regrant it and expire independently',()=>{
+  const d=new Display(),s=drive();
+  const send=(i,v)=>d.receive({protocol,boot:s.boot,state:'instruments',
+    vehicle:{...s.vehicle,stamp_ns:s.vehicle.stamp_ns+i*10e6,control_valid_for_ms:40,...v}},5,1000+i*10);
+  d.receive(s,5,1000);
+  assert.equal(wheelMode(d.at(1000)),'applied');
+  send(1,{override:true});
+  assert.equal(status(d.at(1010))[0],'운전자 개입');
+  send(2,{});
+  assert.equal(wheelMode(d.at(1020)),'idle');
+  send(3,{lat_active:false});
+  assert.equal(status(d.at(1064))[0],'조향 대기');
+  assert.equal(status(d.at(1065))[0],'실측값 표시');
+  for(const ttl of [0,-1,101,null]){
+    send(4,{lat_active:false,control_valid_for_ms:ttl});
+    assert.equal(d.at(1040).vehicle,null);
+  }
+  send(5,{lat_active:null,control_valid_for_ms:60});
+  assert.equal(d.at(1050).vehicle,null);
+  assert.equal(d.at(1050).sample.speed_kph,60.4);
+});
 test('dropped model, separate vehicle and frozen samples cannot renew old data',()=>{
   const d=new Display(),s=drive();
   d.receive(s,80,1000);

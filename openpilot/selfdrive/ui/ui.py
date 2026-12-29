@@ -65,8 +65,10 @@ def run(native):
     scheduler.update(ui_state.started)
     if rendered:
       impact_prompt.render()
-      if model_prompt is not None:
-        model_prompt.render(ui_state.started)
+    # Native road frames yield False while raylib is paused. Keep monitoring
+    # enrollment and revoking it on every UI tick, including those frames.
+    if model_prompt is not None:
+      model_prompt.update(ui_state, rendered, native, bool(impact_prompt.notice))
 
 
 if __name__ == "__main__":

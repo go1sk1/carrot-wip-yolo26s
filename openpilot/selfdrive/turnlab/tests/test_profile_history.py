@@ -51,7 +51,8 @@ class HistoryTest(unittest.TestCase):
     def call(self,action,**data):
         if action in ('prepare','authorize'):
             data.setdefault('on_reboot',True)
-        return api.reply(dict(action=action,**data),self.root,lambda:self.fail('unexpected power action'))
+        return api.reply(dict(action=action,**data),self.root,lambda:self.fail('unexpected power action'),
+                         pair_guard=lambda:lambda:'offroad')
 
     def restart(self, result):
         self.assertIn('queued',result)
@@ -140,6 +141,41 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(entry.reply(request,self.root,lambda:lambda:None)['error'],'pair_required')
         request = dict(action='signed',ticket='a'*32,signature='',packet='')
         self.assertEqual(entry.reply(request,self.root,lambda:lambda:None)['error'],'expired')
+
+    def test_parked_registration_checks_again_at_write_and_never_reserves_or_reboots(self):
+        from cryptography.hazmat.primitives import serialization as ser
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from openpilot.selfdrive.turnlab import paired_models as mobile
+        public = rsa.generate_private_key(public_exponent=65537,key_size=2048).public_key()
+        key = mobile.b64(public.public_bytes(ser.Encoding.DER,ser.PublicFormat.SubjectPublicKeyInfo))
+        runtime.replace(self.root/mobile.TRUST,dict(reader='test',repo='test',verify='test'))
+        def call(mode, action='bind', **data):
+            def check():
+                if mode == 'drive':
+                    raise api.Refused('park_required')
+                return mode
+            if action == 'bind':
+                data['key'] = key
+            return api.reply(dict(action=action,**data), self.root, lambda:self.fail('power'),
+                             pair_guard=lambda:check)
+        self.assertEqual(call('drive')['error'],'park_required')
+        self.assertFalse((self.root/api.CHALLENGE).exists())
+        for mode,expected in (('drive','park_required'),('offroad','expired'),('park',None)):
+            first = call('park')
+            self.assertEqual(first['display'],'park')
+            self.assertNotIn('code',first)
+            entry = json.loads((self.root/api.CHALLENGE).read_bytes())
+            self.assertEqual(entry['display'],'park')
+            request = dict(ticket=first['ticket'],code=entry['code'])
+            result = call(mode,'bindconfirm',**request)
+            self.assertEqual(result.get('error'),expected)
+            self.assertEqual(call('park','bindconfirm',**request)['error'],'expired')
+            if expected:
+                self.assertIsNone(mobile.phone(self.root))
+            else:
+                self.assertEqual(mobile.phone(self.root),first['fingerprint'])
+        self.assertIsNone(self.call('list')['queued'])
+        self.assertEqual(inference.settings(self.root)['sha256'],self.a)
 
     def test_paired_offline_model_signature_replay_and_older_first_import(self):
         from cryptography.hazmat.primitives import hashes,serialization as ser

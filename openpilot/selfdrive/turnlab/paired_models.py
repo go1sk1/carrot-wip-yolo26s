@@ -62,7 +62,7 @@ def public(encoded):
     return key
 
 
-def provision(root, encoded):
+def provision(root, encoded, recheck):
     # Only this ciphertext crosses the LAN. The phone's private key stays
     # inside Android Keystore. The GitHub key is scoped to a single read-only repo.
     from cryptography.hazmat.primitives import hashes
@@ -75,6 +75,7 @@ def provision(root, encoded):
     ident = sha(binary(encoded))
     wrapped = public(encoded).encrypt(key,padding.OAEP(mgf=padding.MGF1(hashes.SHA1()),algorithm=hashes.SHA256(),label=None))
     sealed = AESGCM(key).encrypt(nonce, secret, ident.encode())
+    recheck()
     runtime.replace(root/PHONE,dict(key=encoded))
     with (root/PHONE).open('rb') as stream:
         os.fsync(stream.fileno())

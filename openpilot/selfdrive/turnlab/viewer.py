@@ -111,7 +111,7 @@ class Feed:
                     except Exception:
                         self.evidence=None
             # Aiohttp callers run serially on one event loop, sharing a nonblocking poll.
-            if now-self.last_poll>=(15_000_000 if fast else 45_000_000):
+            if now-self.last_poll>=(6_000_000 if fast else 45_000_000):
                 self.sm.update(0);self.last_poll=now
             # A message published during the poll is not a future sample.
             now=self.now()
@@ -119,10 +119,13 @@ class Feed:
             if fresh(sm,'carState',now,100):
                 cs=sm['carState']
                 if np.isfinite((cs.vEgo,cs.steeringAngleDeg)).all():
+                    valid_control=fresh(sm,'carControl',now,100)
+                    control_until=min(sm.logMonoTime['carState'],sm.logMonoTime['carControl'])+100_000_000
                     out['vehicle']=dict(speed_kph=cs.vEgo*3.6,steering_deg=cs.steeringAngleDeg,
                         valid_for_ms=max(0,int((sm.logMonoTime['carState']+100_000_000-now)//1_000_000)),
                         stamp_ns=int(sm.logMonoTime['carState']),yaw_rate=cs.yawRate if math.isfinite(cs.yawRate) else None,
-                        lat_active=bool(fresh(sm,'carControl',now,100) and sm['carControl'].latActive and cs.latEnabled),
+                        control_valid_for_ms=max(0,int((control_until-now)//1_000_000)) if valid_control else 0,
+                        lat_active=bool(sm['carControl'].latActive and cs.latEnabled) if valid_control else None,
                         left=bool(cs.leftBlinker),right=bool(cs.rightBlinker),
                         override=bool(cs.steeringPressed or cs.gasPressed or cs.brakePressed))
             # While the same model is on screen, only send the new instruments.

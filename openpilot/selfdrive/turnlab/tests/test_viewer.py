@@ -65,6 +65,27 @@ class Viewer(unittest.TestCase):
         self.assertIn('events',self.snapshot(fast=True))
         self.assertEqual(len(calls),4)
 
+    def test_10_ms_speed_and_angle_do_not_disguise_missing_controls(self):
+        self.sm['carControl'].latActive=False
+        self.sm.logMonoTime['carControl']=self.fx.now-5_000_000
+        self.snapshot(fast=True)
+        for i in range(1,5):
+            self.fx.now+=10_000_000
+            self.sm.logMonoTime['carState']=self.fx.now-1_000_000
+            self.sm['carState'].steeringAngleDeg=-.7*i
+            item=self.snapshot(fast=True)
+            self.assertEqual(item['state'],'instruments')
+            v=item['vehicle']
+            self.assertAlmostEqual(v['steering_deg'],-.7*i)
+            self.assertIs(v['lat_active'],False)
+            self.assertEqual(v['control_valid_for_ms'],95-10*i)
+        self.assertEqual(len(self.polls),5)
+        self.sm.logMonoTime['carControl']=self.fx.now-101_000_000
+        v=self.snapshot(fast=True)['vehicle']
+        self.assertIsNone(v['lat_active'])
+        self.assertEqual(v['control_valid_for_ms'],0)
+        self.assertEqual(v['valid_for_ms'],99)
+
     def test_vehicle_published_during_poll_is_not_rejected_as_future(self):
         def arrive(_):
             self.fx.now+=2_000_000

@@ -8,6 +8,7 @@ import sys
 import time
 
 from . import inference, paired_models as mobile, profile_history as history, profile_inbox as inbox, runtime
+from .pairing import PairGuard
 
 PROTOCOL = 'carrot-turnlab-models-v1'
 CHALLENGE = 'confirm-model.json'
@@ -76,7 +77,7 @@ def pending(root,boot):
     return None
 
 
-def process(root,request,boot,guard=Parked):
+def process(root,request,boot,guard=Parked,pair_guard=PairGuard):
     action = request.get('action')
     if action not in ('list','prepare','confirm','cancel','bind','bindconfirm','authorize','signed','reboot'):
         raise Refused('invalid')
@@ -110,11 +111,13 @@ def process(root,request,boot,guard=Parked):
                 raise Refused('no_cloud')
             mobile.public(request['key'])
             ident=mobile.sha(mobile.binary(request['key']))
+            parked=pair_guard()
+            display=parked()
             ticket=secrets.token_hex(16)
-            runtime.replace(root/CHALLENGE,dict(boot=boot,ticket=ticket,pair=request['key'],
+            runtime.replace(root/CHALLENGE,dict(boot=boot,ticket=ticket,pair=request['key'],display=display,
                             target=ident,ms=time.time_ns()//1_000_000,code=f'{secrets.randbelow(1000000):06d}',
                             expires=clock()+LIFETIME*10**9))
-            return dict(ticket=ticket,expires_in=LIFETIME,fingerprint=ident)
+            return dict(ticket=ticket,expires_in=LIFETIME,fingerprint=ident,display=display)
         if action == 'prepare':
             if entry:
                 raise Refused('pending')
@@ -136,7 +139,11 @@ def process(root,request,boot,guard=Parked):
         if not secrets.compare_digest(entry['code'],request['code']):
             raise Refused('wrong_code')
         if action == 'bindconfirm':
-            return mobile.provision(root,entry['pair'])
+            parked = pair_guard()
+            def recheck_pair():
+                if parked() != entry.get('display') or clock() >= entry['expires']:
+                    raise Refused('expired')
+            return mobile.provision(root,entry['pair'],recheck_pair)
         if entry.get('on_reboot') is not True:
             raise Refused('upgrade')
         def recheck():
@@ -145,12 +152,12 @@ def process(root,request,boot,guard=Parked):
         return mobile.listing(root,history.schedule(root,entry['revision'],entry['target'],boot,recheck))
 
 
-def reply(request,root=runtime.ROOT,guard=Parked):
+def reply(request,root=runtime.ROOT,guard=Parked,pair_guard=PairGuard):
     try:
         if not (root/'observer.json').is_file():
             raise Refused('missing')
         boot = runtime.boot_id()
-        value = process(root,request,boot,guard)
+        value = process(root,request,boot,guard,pair_guard)
     except Refused as exc:
         value = dict(error=str(exc))
     except BlockingIOError:
@@ -168,7 +175,7 @@ def main():
     with contextlib.redirect_stdout(sys.stderr):
         raw = sys.stdin.buffer.read((12<<20)+1)
         request = json.loads(raw) if len(raw) <= 12<<20 else {}
-        # Only an explicit reboot request subscribes to vehicle signals.
+        # Only phone enrollment and an explicit reboot read vehicle signals.
         result = reply(request)
     sys.stdout.buffer.write(runtime.encode(result))
 
