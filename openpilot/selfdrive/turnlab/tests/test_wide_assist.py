@@ -20,6 +20,62 @@ MS = 1_000_000
 
 
 class Exposure(unittest.TestCase):
+    def test_next_exposure_does_not_evict_pending_frame_before_its_model(self):
+        sm=camera.Messages.make(CD210,1)
+        client=camera.Camera()
+        t=sm.tick(4,lag=30)
+        reader=obs.ReadOnly(camera.CFG,None,lambda:now,assist=True,period_ns=45*MS)
+        reader.owner='cd210'
+        reader.last_model=t-50*MS
+        for i in range(-80,6):
+            reader.history.add(obs.sensor_row(sm['carState'],t+i*10*MS))
+        reader.road.append((104,t))
+        reader.wide.append((904,t))
+        frame=np.ones((96,320),np.float32)
+        reader.images.append((904,t,frame))
+        with patch.object(inference,'prepare',side_effect=['first','second']) as prepare, \
+             patch.object(inference,'finish',side_effect=lambda net,f,pair,p:(pair,pair,None)) as finish:
+            reader.prepare_wide(t+10*MS)
+            reader.images.append((905,t+50*MS,frame*2))
+            reader.prepare_wide(t+53*MS)
+            self.assertEqual(prepare.call_count,1)
+            self.assertEqual(reader.voter.count,0)
+            now=t+56*MS
+            sm.updated=dict.fromkeys(obs.TOPICS,False)
+            sm.updated['modelV2']=True
+            sm.logMonoTime['carState']=t+50*MS
+            result=reader.collect(sm,client)
+            self.assertTrue(result['wide_prepared'])
+            self.assertEqual((result['wide'],finish.call_args.args[-1]),(904,'first'))
+            self.assertIsNone(reader.prepared)
+            reader.prepare_wide(now)
+            self.assertEqual(reader.prepared[0],(905,t+50*MS))
+            self.assertEqual(reader.prepared[3],'second')
+            self.assertIs(reader.prepared[1],reader.history.roads[-1])
+            self.assertEqual(prepare.call_count,2)
+
+    def test_missing_expired_or_superseded_frame_cannot_hold_new_work(self):
+        t=camera.START
+        latest=t+obs.MAX_CAMERA_SKEW+obs.MAX_PUBLICATION+c.MAX_SOLVE_START_NS
+        for case in ('pending','expired','removed','superseded','reset'):
+            with self.subTest(case=case):
+                reader=obs.ReadOnly(camera.CFG,None,assist=True,period_ns=45*MS)
+                reader.images.append((101,t,None))
+                reader.images.append((102,t+50*MS,None))
+                reader.history.last=t+50*MS
+                reader.prepared=((101,t),None,{},'old')
+                if case=='removed':
+                    reader.images.popleft()
+                elif case=='superseded':
+                    reader.last_model=t-obs.MAX_CAMERA_SKEW
+                elif case=='reset':
+                    reader.reset('history')
+                with patch.object(reader.history,'sample',return_value={}), \
+                     patch.object(inference,'prepare',return_value='new') as prepare:
+                    reader.prepare_wide(latest if case=='expired' else latest-1)
+                    self.assertEqual(prepare.call_count,int(case!='pending'))
+                    self.assertEqual(reader.prepared[3],'old' if case=='pending' else 'new')
+
     def test_queue_uses_start_budget_and_counts_only_timely_requests(self):
         cfg,r,_,_=fixtures.fixture()
         t=r['published_ns']

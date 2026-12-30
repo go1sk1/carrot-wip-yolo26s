@@ -8,12 +8,14 @@ import time
 import numpy as np
 from PIL import Image
 
-from . import inference, turn_observer as checks
+from . import assist_contract, inference, turn_observer as checks
 from .learned import trajectory, turn_memory, turn_scene
 from openpilot.common.internal_identity import INTERNAL_BY_HASH
 
 MS = 1_000_000
 PERIOD = 165*MS
+MAX_PUBLICATION = 50*MS
+MAX_CAMERA_SKEW = 8*MS
 TOPICS = ('carState','carControl','roadCameraState','wideRoadCameraState','modelV2','deviceState')
 
 
@@ -205,6 +207,15 @@ class ReadOnly:
         if (self.history.last<stamp or not 0<=now-stamp<50*MS
                 or (self.prepared is not None and self.prepared[0]==(fid,stamp))):
             return
+        if self.prepared is not None:
+            # At 20 Hz the next exposure can arrive before the pending model
+            # is read. Its geometry is not in history yet. Avoid evicting
+            # useful work or blocking that read with a speculative regression.
+            pending = self.prepared[0][1]
+            latest = pending+MAX_CAMERA_SKEW+MAX_PUBLICATION+assist_contract.MAX_SOLVE_START_NS
+            if (self.last_model+MAX_CAMERA_SKEW<pending<stamp and now<latest
+                    and any((k,t)==self.prepared[0] for k,t,_ in self.images)):
+                return
         # Once a measured sample covers the exposure, later CAN samples
         # cannot change this window. No vote, permission or request is cached.
         f = self.history.sample(stamp,image)
@@ -278,8 +289,8 @@ class ReadOnly:
         candidates = [t for k,t in self.wide if k==wide]
         if (ts<=self.last_model or
                 sum(pair==(road,ts) for pair in self.road)!=1 or len(candidates)!=1
-                or min(road,wide,ts)<=0 or not 0<=pub-ts<50*MS or
-                not 0<md.modelExecutionTime<.050 or abs(candidates[0]-ts)>8*MS
+                or min(road,wide,ts)<=0 or not 0<=pub-ts<MAX_PUBLICATION or
+                not 0<md.modelExecutionTime<.050 or abs(candidates[0]-ts)>MAX_CAMERA_SKEW
                 or candidates[0]>pub or not 0<=now-min(candidates[0],ts)<=200*MS):
             self.reset('sync')
             return
