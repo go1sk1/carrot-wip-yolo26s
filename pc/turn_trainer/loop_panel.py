@@ -207,7 +207,15 @@ class Panel:
             self.audit.configure(text='후보 선발 후 훈련에 사용하지 않은 교차로에서 다시 평가합니다.')
         if saved:
             selection=f"{r['best_at']:,}회차 모델 보관" if r['best_at'] else '기준 V5 유지'
-            self.status.configure(text=f"{selection}    ·    총 {r['best_count']:,}회 선발    ·    기준 {r['seed'][:10]}")
+            x=r.get('transfer')
+            if r.get('transfer_issue'):
+                extra='경로 검증 보류 · 보고서에서 원인 확인'
+            elif x:
+                q=x['scores']['joint']
+                extra=f"결합 횡오차 {q['current']['arc']:.2f} → {q['combined']['arc']:.2f} mm · PC 전용"
+            else:
+                extra=f"기준 {r['seed'][:10]}"
+            self.status.configure(text=f"{selection}  ·  총 {r['best_count']:,}회 선발  ·  {extra}")
             priority=f"    ·    우선순위 15    ·    가상차 {s.get('parallel',1)}대" if running and s.get('priority')=='High / Highest' else ''
             self.info.configure(text=f"첫 시작  {clock(r['start'])}    ·    마지막 저장  {clock(r['committed'])}"+priority)
         else:

@@ -245,6 +245,47 @@ class PairedStudy(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run()
 
+    def test_replay_preserves_original_batch_with_skipped_and_extra_frames(self):
+        # Mimic a float32 kernel switch at a batch boundary near zero.
+        main=[example(1.,1,i+1) for i in range(4)]
+        main[0]['hybrid']=False
+        main[2]['hybrid']=False
+        extra=dict(example(1.,1,11),phase='exit')
+        expected=main[1]['wheel_predictions']['fusion'].copy()
+        expected[1]=-.13241081434587443
+        calls=[]
+        def fake(name,net,features):
+            self.assertEqual(set(features),{'x','scene','turn_context','origin'})
+            n=len(features['x'])
+            calls.append(n)
+            a=np.tile(expected,(n,1))
+            if n!=len(main):
+                a[:,1]-=.000003
+            return None,a
+        with patch.object(study.models,'predict',side_effect=fake):
+            bag=[main[3],extra,main[1]]
+            out=study._fold_angles(None,main,bag)
+            self.assertEqual(calls,[4,1])
+            np.testing.assert_array_equal(out[[0,2]],np.tile(expected,(2,1)))
+            self.assertFalse(np.allclose(out[1],expected))
+            with self.assertRaises(ValueError):
+                study._fold_angles(None,main,[dict(main[1],frame=999)])
+            with self.assertRaises(ValueError):
+                study._fold_angles(None,main,[dict(main[1],x=main[1]['x']+1.)])
+            with self.assertRaises(ValueError):
+                study._fold_angles(None,main+[main[0]],bag)
+
+    def test_real_replay_disagreement_still_blocks_publication(self):
+        rows=[example(1.,1),example(1.,2)]
+        expected=rows[0]['wheel_predictions']['fusion'][None].copy()
+        for r in rows:
+            r['wheel_predictions']['fusion'][1]=-.13241081434587443
+        expected[0,1]=-.1324138403711146
+        with patch.object(study.models,'predict',return_value=(None,expected)),tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError,'분리 검증값 불일치'):
+                study._estimate(Path(tmp),rows,{1:1,2:2},lambda:None,samples=rows)
+            self.assertFalse((Path(tmp)/fit.FILE).exists())
+
     def test_report_and_provisional_output(self):
         one,two=example(),example(1.,2)
         info=dict(folds=2,steering_truth=True,records=[dict(key=r['key'],id=i) for i,r in enumerate([one,two])],

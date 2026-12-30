@@ -421,7 +421,8 @@ class Activation(unittest.TestCase):
         self.assertTrue(simulation_job.compatible_version(current,'1.13.1'))
         self.assertTrue(simulation_job.compatible_version(current,'1.13.2'))
         self.assertTrue(simulation_job.compatible_version(current,'1.13.3'))
-        self.assertFalse(simulation_job.compatible_version(current,'1.15.0'))
+        self.assertTrue(simulation_job.compatible_version(current,'1.14.0'))
+        self.assertFalse(simulation_job.compatible_version(current,'1.16.0'))
         s,_=pub.restore(current)
         self.assertTrue(simulation_job.compatible_version(s,'1.12.1'))
 
@@ -530,6 +531,8 @@ class Activation(unittest.TestCase):
         self.assertIn(self.previous_pointer,[p.read_bytes() for p in (active.motion_folder/'이전-v5').glob('report-*.json')])
         self.assertTrue(simulation_job.compatible_version(active,simulation_job.VERSION))
         self.assertTrue(simulation_job.compatible_version(active,'1.13.3'))
+        self.assertTrue(simulation_job.compatible_version(active,'1.14.0'))
+        self.assertFalse(simulation_job.compatible_version(active,'1.16.0'))
         self.assertFalse(simulation_job.compatible_version(active,'1.13.2'))
         with patch.object(job,'train',side_effect=AssertionError('duplicate training')):
             self.assertEqual(job.run(active,None,lambda:None,lambda *args:None),(active,report))

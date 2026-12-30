@@ -20,7 +20,7 @@ HIDDEN = 64
 EPOCHS = 115
 
 
-def manual_examples(folder,summary,*,supervised=False):
+def manual_examples(folder,summary,*,supervised=False,timing=False):
     """Use precisely the validated clips referenced by the completed automatic run."""
     groups = []
     root = folder.parent.parent/'학습자료'
@@ -55,6 +55,9 @@ def manual_examples(folder,summary,*,supervised=False):
                         return np.array([rows[j].get(name,0) for j in indices],np.int64)
                     part['wheel_deg'] = z['wheel_deg'][indices]
                     pub = field('published_ns')
+                    if timing:
+                        part.update(stamp_ns=field('stamp_ns'),model_ns=field('model_ns'),
+                                    published_ns=pub,frame=field('frame'))
                     part['paired'] = turn_motion.paired(z['comma'][indices],field('stamp_ns'),
                         field('model_ns'),pub,pub,field('main_id')>0)
                 part.update(route=np.repeat(rows[0]['route'],len(indices)),id=np.repeat(r['id'],len(indices)))

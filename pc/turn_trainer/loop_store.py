@@ -141,6 +141,8 @@ def connection(root):
       learner BLOB NOT NULL, winner BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY, t REAL NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS replay(id INTEGER PRIMARY KEY, digest TEXT NOT NULL, sample BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS trajectory(id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL,
+      weights BLOB NOT NULL, bank BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS saved(id INTEGER PRIMARY KEY, digest TEXT NOT NULL, weights BLOB NOT NULL);
     """)
     return db

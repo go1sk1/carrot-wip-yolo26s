@@ -50,13 +50,50 @@ def _select(samples,extended):
     return rows
 
 
-def _estimate(out,rows,replay,check):
+def _fold_angles(net,held,selected):
+    """Replay the original validation batch, then the extra exposures.
+
+    Different float32 matrix kernels can be chosen for a different number
+    of rows. Match the original order and size even when some frames are
+    ineligible for the hybrid comparison. Keep the angle check unchanged.
+    """
+    def infer(batch):
+        blind={k:np.stack([s[k] for s in batch]) for k in ('x','scene','turn_context','origin')}
+        _,wheel=models.predict(models.FUSION,net,blind)
+        if wheel is None or wheel.shape!=(len(batch),6) or not np.isfinite(wheel).all():
+            raise ValueError('분리 검증용 핸들각 누락')
+        return wheel
+
+    def identity(row):
+        return row['route'],row['key'],row['stamp_ns'],row['frame']
+
+    answer=np.empty((len(selected),6))
+    main=[i for i,s in enumerate(selected) if s['phase']=='main']
+    if main:
+        batch=infer(held)
+        lookup={identity(s):i for i,s in enumerate(held)}
+        if len(lookup)!=len(held):
+            raise ValueError('분리 검증용 기본 시점 중복')
+        for i in main:
+            s=selected[i]
+            j=lookup.get(identity(s))
+            if j is None or any(not np.array_equal(s[k],held[j][k])
+                                for k in ('x','scene','turn_context','origin')):
+                raise ValueError('기본 검증 시점과 입력이 다릅니다.')
+            answer[i]=batch[j]
+    extra=[i for i,s in enumerate(selected) if s['phase']!='main']
+    if extra:
+        answer[extra]=infer([selected[i] for i in extra])
+    return answer
+
+
+def _estimate(out,rows,replay,check,*,samples=None):
     ids = np.array([r['key'] for r in rows])
     drives = np.array([r['route'] for r in rows])
     fold = np.array([r['fold'] for r in rows])
     features = {k:np.stack([r[k] for r in rows]) for k in INPUTS}
     truth = np.stack([r['wheel_deg'] for r in rows])
-    origin = np.stack([r['origin'] for r in rows])
+    original = samples if samples is not None else [r for r in rows if r['phase']=='main']
     paired = np.full_like(truth,np.nan,dtype=float)
     independent = paired.copy()
     groups = []
@@ -70,10 +107,8 @@ def _estimate(out,rows,replay,check):
             raise ValueError('기본 모델과 주행 분리가 일치하지 않습니다.')
         bank = fit.train(subset(train),truth[train],ids[train])
         view = subset(test)
-        blind = {k:view[k] for k in ('x','scene','turn_context')}
-        _,wheel = models.predict(models.FUSION,replay[j],dict(blind,origin=origin[test]))
-        if wheel is None:
-            raise ValueError('분리 검증용 핸들각 누락')
+        held = [s for s in original if s['fold']==j]
+        wheel = _fold_angles(replay[j],held,[rows[i] for i in np.flatnonzero(test)])
         independent[test] = wheel
         paired[test] = fit.predict(bank,view,wheel)
         groups.append(dict(fold=int(j),train=int(train.sum()),test=int(test.sum()),
@@ -203,7 +238,7 @@ def run(out,info,samples,extended,replay,check):
     rows = _select(samples,extended)
     if len({r['fold'] for r in rows if r['phase']=='main'})<2:
         return dict(result,reason='기본 브랜치와 동시 기록을 확인할 수 있는 검증 그룹이 부족합니다.')
-    independent,paired,model = _estimate(out,rows,replay,check)
+    independent,paired,model = _estimate(out,rows,replay,check,samples=samples)
     summary = _evaluate(rows,independent,paired)
     lag = [(r['published_ns']-r['stamp_ns'])/1.e6 for r in rows]
     result.update(ready=True,model=model,groups=summary,extra_available=len(extended),

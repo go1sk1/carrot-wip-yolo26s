@@ -1,0 +1,163 @@
+"""Periodic PC research pass. It has no authority to replace the loop winner."""
+from __future__ import annotations
+
+import io
+import json
+import sqlite3
+import time
+import zipfile
+
+import numpy as np
+
+import loop_data as data
+import loop_store as store
+import loop_transfer_data as corpus
+import loop_transfer_eval as evaluation
+
+
+FORMAT=1
+INTERVAL=64
+START=4096
+FIRST=48
+ADD=24
+LIMIT=144
+RESEARCH='pc-research-only'
+FILE='연구후보.npz'
+RECEIPT='평가.json'
+
+
+def commit(db,state,*,result=None,weights=None,bank=None,problem=None):
+    """CAS against the current checkpoint. Do not reserialize its two models."""
+    row=db.execute('SELECT meta FROM live WHERE id=1').fetchone()
+    stored=json.loads(row[0]) if row else {}
+    guarded=('cycle','seed','winner','learner','manual_extension','transfer','transfer_issue')
+    if not stored or any(stored.get(k)!=state.get(k) for k in guarded):
+        raise ValueError('독립 학습 체크포인트가 변경됐습니다.')
+    updated=dict(state)
+    if problem:
+        updated['transfer_issue']=dict(cycle=state['cycle'],problem=problem,when=time.time())
+    else:
+        if (not result or result['cycle']!=state['cycle'] or result['prior']!=state['winner']
+                or result['weights']!=data.digest(weights) or result['bank']!=data.digest(bank)
+                or result['mode']!=RESEARCH or result['enabled'] is not False):
+            raise ValueError('경로 검증 기록이 일치하지 않습니다.')
+        updated.pop('transfer_issue',None)
+        updated['transfer']=result
+    with db:
+        q=db.execute('UPDATE live SET meta=? WHERE id=1 AND meta=?',(data.encode(updated).decode(),row[0]))
+        if q.rowcount!=1:
+            raise ValueError('저장 도중 독립 학습 체크포인트가 변경됐습니다.')
+        if problem:
+            store.event(db,'transfer_issue',updated['transfer_issue'])
+        else:
+            db.execute('INSERT OR REPLACE INTO trajectory VALUES (1,?,?,?)',
+                       (data.digest(data.encode(result)),weights,bank))
+            store.event(db,'transfer',result)
+    return updated
+
+
+def restore(db,state):
+    """One bounded bank, separate from simulation replay and selected models."""
+    row=db.execute('SELECT digest,weights,bank FROM trajectory WHERE id=1').fetchone()
+    detail=state.get('transfer')
+    if row is None and detail is None:
+        return None,None
+    if (not row or not detail or detail['format']!=FORMAT or detail['mode']!=RESEARCH
+            or detail['enabled'] is not False or detail['cycle']>state['cycle']
+            or detail['evidence']['seed']!=state['seed']
+            or data.digest(data.encode(detail))!=row[0] or data.digest(row[1])!=detail['weights']
+            or data.digest(row[2])!=detail['bank']):
+        raise ValueError('별도 경로 학습의 가중치 또는 기록을 확인하세요.')
+    data.read_model(row[1])
+    with np.load(io.BytesIO(row[2]),allow_pickle=False) as f:
+        bank=corpus.merge(None,dict(f),LIMIT)
+    if (len(bank['id'])!=detail['virtual_samples'] or len(set(bank['id']))!=detail['virtual_turns']
+            or int(max(bank['id']))+1!=detail['next']):
+        raise ValueError('별도 경로 학습의 회전 번호를 확인하세요.')
+    return row[1],bank
+
+
+def export(root,detail,weights):
+    if detail['weights']!=data.digest(weights) or detail['enabled'] is not False or detail['mode']!=RESEARCH:
+        raise ValueError('PC 연구용 모델 해시를 확인하세요.')
+    folder=root/corpus.DIRECTORY
+    # The DB is authoritative. Publish the matching receipt last, repair
+    # interrupted writes from the committed row on the next launch.
+    data.atomic(folder/FILE,weights)
+    data.write(folder/RECEIPT,detail)
+
+
+class Trainer:
+    def __init__(self,home,info,bank):
+        self.home=home
+        self.info=info
+        self.bank=bank
+        self.ready=False
+        self.cache=None
+        self.key=None
+
+    def due(self,state):
+        if not state['cycle'] or not state['best_count']:
+            return False
+        latest=state.get('transfer_issue') or state.get('transfer')
+        return not self.ready or not latest or state['cycle']>=latest['cycle']+INTERVAL
+
+    def step(self,db,state,winner,signal):
+        self.ready=True
+        try:
+            weights,bank=restore(db,state)
+            prior=state.get('transfer')
+            signal.report('수동 회전 확인','수동 시범과 분리 검증 기록을 확인합니다.')
+            rows,cases,evidence=corpus.load(self.home,self.info,self.bank,state)
+            if data.digest(data.bytes_of(winner))!=state['winner']:
+                raise ValueError('선발 모델이 현재 저장본과 다릅니다.')
+            if prior and prior['evidence']!=evidence:
+                raise ValueError('기준 주행 또는 수동 학습 자료가 변경됐습니다.')
+            if prior and state['cycle']<prior['cycle']+INTERVAL:
+                export(signal.root,prior,weights)
+                if state.get('transfer_issue'):
+                    # Re-publish only. Do not count another fit or advance the stream.
+                    return clear_issue(db,state)
+                return state
+            signal.check()
+            start=prior['next'] if prior else START
+            count=ADD if prior else FIRST
+            signal.report('회전 경로 학습',f'새 가상 코스 {count}개 · 좌우 동수')
+            fresh=corpus.windows(start,count,signal.check)
+            bank=corpus.merge(bank,fresh,LIMIT)
+            signal.report('주행 분리 검증','기존 모델 · 수동 시범 · 시뮬레이션 결합 비교')
+            if self.key!=evidence:
+                self.cache=evaluation.prepare(rows,cases,signal.check)
+                self.key=evidence
+            candidate,report=evaluation.experiment(winner,rows,self.cache,bank,signal.check)
+            weights=data.bytes_of(candidate)
+            data.read_model(weights)
+            blob=data.pack(**bank)
+            result=dict(report,format=FORMAT,mode=RESEARCH,enabled=False,evidence=evidence,
+                        weights=data.digest(weights),bank=data.digest(blob),prior=state['winner'],
+                        cycle=state['cycle'],prior_cycle=state['best_at'],when=time.time(),
+                        step=1+(prior['step'] if prior else 0),first=start,next=int(max(bank['id']))+1,
+                        added=count,total=count+(prior['total'] if prior else 0))
+            signal.check()
+            state=commit(db,state,result=result,weights=weights,bank=blob)
+            export(signal.root,result,weights)
+            return state
+        except (ValueError,KeyError,IndexError,TypeError,AttributeError,OSError,OverflowError,
+                zipfile.BadZipFile,EOFError,np.linalg.LinAlgError,FloatingPointError) as exc:
+            # Bad or unavailable optional inputs must not corrupt or stall the
+            # independent simulation. Stops and database failures propagate.
+            problem=str(exc)[:180] or type(exc).__name__
+            return commit(db,state,problem=problem)
+
+
+def clear_issue(db,state):
+    previous=db.execute('SELECT meta FROM live WHERE id=1').fetchone()[0]
+    stored=json.loads(previous)
+    if stored.get('transfer')!=state['transfer'] or stored['cycle']!=state['cycle']:
+        raise ValueError('검증 중 체크포인트가 바뀌었습니다.')
+    del stored['transfer_issue']
+    with db:
+        q=db.execute('UPDATE live SET meta=? WHERE id=1 AND meta=?',(data.encode(stored).decode(),previous))
+        if q.rowcount!=1:
+            raise sqlite3.OperationalError('경로 검증의 저장 시점이 바뀌었습니다.')
+    return stored

@@ -13,6 +13,7 @@ import loop_pool
 import loop_road as road
 import loop_stats as stats
 import loop_store as store
+import loop_transfer_run as transfer
 
 VERSION='1.0'
 BATCH=12
@@ -157,6 +158,7 @@ def execute(home,signal,limit=None):
         state['drift']=fit.drift(base,model,bank)
         state['winner_drift']=fit.drift(base,winner,bank)
         parts=store.history(db)
+        trainer=transfer.Trainer(home,info,bank)
         signal.run=state
         if state['best_count']:
             store.publish(root,db)
@@ -192,6 +194,13 @@ def execute(home,signal,limit=None):
                 state=store.commit(db,state,model,winner,'audit',audit)
                 signal.run=state
                 data.write(root/'주행비교.json',dict(audit=state['audit'],trace=trace))
+                report(root)
+            if trainer.due(state):
+                state=trainer.step(db,state,winner,signal)
+                signal.run=state
+                issue=state.get('transfer_issue')
+                signal.report('경로 학습 보류' if issue else '분리 검증 저장',
+                              issue['problem'] if issue else '연구용 후보를 별도로 보관합니다.')
                 report(root)
             if end_at is not None and state['cycle']>=end_at:
                 return state

@@ -191,8 +191,8 @@ def compatible_version(session,version):
     # Source, model, inputs and asset digests are verified separately.
     # A recalculated comparison uses its own folder; older results stay intact.
     if session.weights.get('v5',{}).get('balance',{}).get('layout')==link.FOLD_LAYOUT:
-        return version in (VERSION,'1.13.3')
-    return version in (VERSION,'1.13.3','1.13.2','1.13.1','1.13.0') or (version=='1.12.1' and bool(session.motion)
+        return version in (VERSION,'1.14.0','1.13.3')
+    return version in (VERSION,'1.14.0','1.13.3','1.13.2','1.13.1','1.13.0') or (version=='1.12.1' and bool(session.motion)
                                and not session.weights.get('v5',{}).get('balance'))
 
 

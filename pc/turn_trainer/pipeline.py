@@ -27,7 +27,7 @@ import hybrid_fit
 import hybrid_study
 import road_metrics as road
 
-VERSION = '1.14.0'
+VERSION = '1.15.0'
 # Change when the data selection, scoring or fitting changes. Saving another
 # camera file alone must never schedule another paid analysis of the same data.
 TRAINING_REVISION = '1.10.0'
@@ -645,12 +645,13 @@ def run(roots, output, manual=False, slow=False, exclude=(), log=lambda *a:None,
         if group and (len(paired)<5 or paired[-1]['sec']<(a.b-a.a)*.5):
             reason='연속된 광각 4장으로 구성한 비교 표본 부족'
             paired=[]
-        if review and paired and file.is_file():
+        # PC training can replay a verified cache even with online analysis off.
+        if (review or (automatic and manual)) and paired and file.is_file():
             try:
                 with file.open('rb') as stream:
                     source=[signature,hashlib.file_digest(stream,'sha256').hexdigest()]
             except OSError:
-                notes.append('AI 분석용 캐시 확인 실패')
+                notes.append('수동 회전 캐시 확인 실패')
         records.append(dict(id=n,key=a.key,direction=a.direction,speed=round(float(a.speed),1),
                             angle=round(float(a.angle),1),mode=kind,frames=len(paired),reason=reason,
                             source=source,example=example(a,group) if paired else None))

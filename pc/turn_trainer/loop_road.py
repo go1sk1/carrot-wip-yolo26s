@@ -17,7 +17,7 @@ import turn_scene
 
 
 # Tenths of millimetres: no radius on the existing integer-millimetre grids.
-DOMAINS={'learn':2,'select':4,'audit':6,'challenge':8}
+DOMAINS={'learn':2,'select':4,'audit':6,'transfer':7,'challenge':8}
 PERIOD=4  # 20 Hz physics, 5 Hz optical decisions
 W=world
 
