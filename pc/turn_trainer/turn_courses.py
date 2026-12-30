@@ -188,13 +188,16 @@ class Bicycle:
         self.position=self.rear+np.array([REAR,0.])
         self.saturated=False
 
-    def step(self,target,v_next):
+    def step(self,target,v_next,*,held=0,previous=0.):
+        """Advance 50 ms. Keep a previously issued goal for held 10 ms substeps."""
+        if type(held)!=int or not 0<=held<=5:
+            raise ValueError('가상 목표의 대기 간격을 확인하세요.')
         dt=DT/5.
         old=self.hd
         self.saturated=False
         for j in range(5):
             v=self.v+(v_next-self.v)*(j+.5)/5.
-            rate=(min(32.,max(-32.,target))-self.steer)/max(dt,self.c.lag)
+            rate=(min(32.,max(-32.,previous if j<held else target))-self.steer)/max(dt,self.c.lag)
             self.steer+=dt*max(-28.,min(28.,rate))
             ideal=v*math.tan(math.radians(self.steer))/BASE
             self.saturated |= abs(ideal*v)>7.

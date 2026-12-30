@@ -20,6 +20,29 @@ import turn_scene
 DOMAINS={'learn':2,'select':4,'audit':6,'transfer':7,'challenge':8}
 PERIOD=4  # 20 Hz physics, 5 Hz optical decisions
 W=world
+DELAY_MS=70
+
+
+class GoalDelay:
+    """Virtual input queue, independent of the steering actuator's time constant.
+
+    Each physics tick contributes exactly 50 ms of goals. A delayed switch
+    inside a tick happens on the original 10 ms integration grid. No camera
+    time, supervision horizon or timestamp is advanced to disguise the lag.
+    """
+    def __init__(self,initial,ms):
+        if type(ms)!=int or ms not in range(0,200,10) or W.FPS!=20:
+            raise ValueError('가상차의 계산 대기 시간을 확인하세요.')
+        self.previous=initial
+        steps,remainder=divmod(ms,50)
+        self.held=remainder//10
+        self.pending=deque([initial]*steps)
+
+    def advance(self,car,goal,v_next):
+        self.pending.append(goal)
+        current=self.pending.popleft()
+        car.step(current,v_next,held=self.held,previous=self.previous)
+        self.previous=current
 
 
 def design(kind,number,parent=None):
@@ -141,7 +164,7 @@ def prepare(course):
     return route,W.Cameras(route),start,steps,initial,tracker
 
 
-def trial(scene,net,*,learning=False,teacher_rate=0.,check=lambda:None):
+def trial(scene,net,*,learning=False,teacher_rate=0.,check=lambda:None,delay_ms=0):
     route,camera,start,end,car,tracker=scene
     course=route.c
     car=clone(car)
@@ -153,6 +176,7 @@ def trial(scene,net,*,learning=False,teacher_rate=0.,check=lambda:None):
     errors=[]
     losses=[]
     last=car.steer
+    queue=GoalDelay(last,delay_ms)
     variations=[]
     interventions=outside=body=saturated=0
     stopped=False
@@ -194,7 +218,7 @@ def trial(scene,net,*,learning=False,teacher_rate=0.,check=lambda:None):
                     interventions+=1
             variations.append(abs(cmd-last))
             last=cmd
-        car.step(cmd,course.speed(t+W.DT))
+        queue.advance(car,cmd,course.speed(t+W.DT))
     finish=bool(not stopped and station>=course.length+3 and abs(car.hd-route.angle[-1])<math.radians(15))
     valid=bool(finish and not outside and not saturated)
     # Score all elapsed steps. An early exit cannot improve the mean.
@@ -202,7 +226,7 @@ def trial(scene,net,*,learning=False,teacher_rate=0.,check=lambda:None):
     mean=float((sum(errors)+tail*max(3.,course.width))/(end-start))
     jerk=float(np.mean(variations)) if variations else 0.
     loss=mean+2.0*int(not finish)+1.0*int(not valid)+.20*body/(end-start)+.04*jerk
-    return dict(name=course.name,side=course.sign,score=round(loss,6),finish=finish,
+    return dict(name=course.name,side=course.sign,delay_ms=delay_ms,score=round(loss,6),finish=finish,
                 success=valid,body_ok=valid and not body,departed=bool(outside),saturation=bool(saturated),
                 mean=round(mean,6),peak=round(float(max(errors)),6),frames=len(trace),
                 interventions=interventions,change=round(jerk,5),

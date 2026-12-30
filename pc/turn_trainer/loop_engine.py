@@ -41,7 +41,7 @@ def qualify(a,b,drift):
             and b['score']<a['score']*.975 and b['mean']<a['mean'])
 
 
-def eligible(kind,start,count,signal,net,other=None,hard=None,rate=0.):
+def eligible(kind,start,count,signal,net,other=None,hard=None,rate=0.,delay_ms=0):
     # Every rejected design is counted and never fitted. Preserve seed order across restarts.
     pool=signal.pool
     pool.adjust()
@@ -64,9 +64,11 @@ def eligible(kind,start,count,signal,net,other=None,hard=None,rate=0.):
             raise ValueError('계속해서 기준 차량이 통과하지 못했습니다.')
         c=group[0][0]
         label={'learn':'가상 주행','select':'후보 선발','audit':'독립 평가'}[kind]
+        if delay_ms:
+            label+=f' · {delay_ms}ms'
         prefix=f"{signal.run['cycle']+1:,}회차  ·  " if kind=='learn' else ''
         signal.report(label,f'{prefix}{accepted+1} / {count}  ·  {c.side}  {c.kph} km/h',force=False)
-        values=pool.group([v[0] for v in group],net,other,rate)
+        values=pool.group([v[0] for v in group],net,other,rate,delay_ms)
         for (c,end,mutated),result in zip(group,values):
             if result is not None:
                 accepted+=1
@@ -95,12 +97,12 @@ def learn(state,model,signal):
     return batch,result,hard
 
 
-def compare(kind,start,n,baseline,candidate,signal):
+def compare(kind,start,n,baseline,candidate,signal,*,delay_ms=0):
     base=[]
     test=[]
     trace={}
-    for c,(old,new,ta,tb),end,_ in eligible(kind,start,n,signal,baseline,candidate):
-        if not trace or abs(old['score']-new['score'])>trace['delta']:
+    for c,(old,new,ta,tb),end,_ in eligible(kind,start,n,signal,baseline,candidate,delay_ms=delay_ms):
+        if not delay_ms and (not trace or abs(old['score']-new['score'])>trace['delta']):
             route=road.W.Route(c)
             pts=route.point(np.linspace(-c.kph/3.6-1.,c.length+c.kph*.85,180))
             trace=dict(case=asdict(c),delta=abs(old['score']-new['score']),
@@ -111,6 +113,33 @@ def compare(kind,start,n,baseline,candidate,signal):
     return dict(old=a,new=b,wins=sum(y['success'] and not x['success'] for x,y in zip(base,test)),
                 losses=sum(x['success'] and not y['success'] for x,y in zip(base,test)),
                 first=start,next=end,excluded=end-start-n,base=base,test=test),trace
+
+
+def delayed_comparison(kind,reference,baseline,candidate,signal):
+    """Repeat precisely these preflight-accepted roads. Never draw another bank."""
+    ms=road.DELAY_MS
+    check,_=compare(kind,reference['first'],reference['old']['n'],baseline,candidate,signal,delay_ms=ms)
+    if (check['next']!=reference['next'] or check['excluded']!=reference['excluded']
+            or any([(q['name'],q['side']) for q in check[key]]!=[(q['name'],q['side']) for q in reference[key]]
+                   for key in ('base','test'))
+            or any(q['delay_ms']!=ms for key in ('base','test') for q in check[key])):
+        raise ValueError('계산 대기 비교에서 코스 순서 또는 시간이 달라졌습니다.')
+    for key in ('base','test'):
+        # Only the DB retains per-course results. The first run remains the
+        # source of names, counts, qualification inputs and displayed traces.
+        for row,repeated in zip(reference[key],check[key],strict=True):
+            row['delayed']=repeated
+    return dict(strip(check),ms=ms)
+
+
+def declines(check):
+    """An additional veto only. Never relax the existing no-delay test."""
+    a,b=check['old'],check['new']
+    if (a['n']!=b['n'] or b['n']<SELECT or check['ms']!=road.DELAY_MS
+            or a['left_n']!=b['left_n']):
+        raise ValueError('계산 대기 시의 비교 대상을 확인하세요.')
+    return ([k for k in ('success','body_ok','left','right') if b[k]<a[k]]+
+            [k for k in ('saturation','departed','score','mean') if b[k]>a[k]])
 
 
 def replay(parts):
@@ -170,6 +199,11 @@ def execute(home,signal,limit=None):
             if step and state['last_check']!=step and (step==1 or step%8==0):
                 dev,_=compare('select',state['dev_road'],SELECT,winner,model,signal)
                 yes=qualify(dev['old'],dev['new'],state['drift'])
+                dev['timing_check']=bool(yes)
+                if yes:
+                    dev['delayed']=delayed_comparison('select',dev,winner,model,signal)
+                    dev['declines']=declines(dev['delayed'])
+                    yes=not dev['declines']
                 dev.update(accepted=bool(yes),tested_at=step,prior=state['winner'],when=time.time())
                 if yes:
                     winner=model
@@ -181,9 +215,13 @@ def execute(home,signal,limit=None):
                 if yes:
                     store.publish(root,db)
                 report(root)
-            if step and (time.time()>=state['next_audit'] or (not state['audit'] and state['best_count'])):
+            # The first paired audit uses a fresh reserved block, even after
+            # an upgrade. Its results never enter training or qualification.
+            first_pair=state['best_count'] and not (state.get('audit') or {}).get('delayed')
+            if step and (time.time()>=state['next_audit'] or first_pair):
                 # A fresh, one-use, out-of-sample audit. Never consulted by fit or selection.
                 audit,trace=compare('audit',state['audit_road'],AUDIT,base,winner,signal)
+                audit['delayed']=delayed_comparison('audit',audit,base,winner,signal)
                 audit.update(tested_at=step,best_at=state['best_at'],when=time.time(),
                              model=state['winner'])
                 due=state['next_audit']

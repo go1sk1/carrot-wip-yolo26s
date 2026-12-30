@@ -39,6 +39,10 @@ details{margin-top:14px}summary{cursor:pointer;font-weight:bold;padding-block:4p
 <div id="transferResults" hidden>
 <p id="transferInputs" class="muted"></p><div id="transferTable"></div>
 <p id="transferReading" class="box"></p>
+<section id="followup" hidden>
+<h3>학습에서 제외한 추가 수동 주행</h3>
+<p id="newStatus" class="muted"></p><div id="newTable"></div><p class="facts" id="newReading"></p>
+</section>
 <details><summary>좌우 회전과 주행별 결과 보기</summary><div id="transferDetail"></div>
 <p id="transferAgreement" class="facts"></p><p id="transferSensitivity" class="facts"></p><p class="facts" id="transferLog"></p>
 <p class="facts">같은 시동에서 녹화한 주행을 통째로 빼고 학습한 뒤 해당 주행에서 평가합니다. 이 자료는 방식 개발에 반복 사용됩니다. 새 주행에서의 성능은 별도로 확인해야 합니다.</p>
@@ -57,6 +61,11 @@ details{margin-top:14px}summary{cursor:pointer;font-weight:bold;padding-block:4p
 <div class="line facts"><span><i class="bullet" style="background:#f9b464"></i>기준 V5 &nbsp; <i class="bullet" style="background:#20ab93"></i>선발 모델</span><span id="distance"></span></div>
 <div class="facts">두 모델의 종합 점수 차이가 가장 큰 한 코스입니다. 먼저 종료된 차량은 마지막 지점에서 멈춥니다.</div>
 </section></article></div>
+<article id="timing" hidden>
+<div class="line"><h2>계산 시간이 가상 주행에 미치는 영향</h2><span id="waitLabel" class="flag"></span></div>
+<p id="waitExplanation" class="muted"></p><div id="waitScore"></div><p class="box" id="waitChange"></p>
+<p class="facts">이 시험은 PC 단독 주행에서 초당 5회 계산하는 조향 목표의 전달만 늦춥니다. 목표가 도착할 때까지 직전 목표를 유지하며, 가상 조향장치의 응답 시간은 두 경우에 동일합니다. 실제 콤마의 모델 발행, 제어 권한과 기한 초과는 재현하지 않습니다.</p>
+</article>
 <article><div class="line"><h2>시간별 학습량</h2><span class="muted">학습 시작 시각부터 60분 단위로 집계</span></div>
 <p class="muted">저장까지 끝난 회차를 집계합니다. 변형 학습은 이전에 어려웠던 코스의 조건을 바꿔 다시 연습한 횟수입니다.</p>
 <div id="bars" class="chart"></div><div class="muted">가로축은 학습 시간이고, 막대 높이는 새로 학습한 코스 수입니다. 마지막 구간은 진행 중입니다.</div>
@@ -64,7 +73,7 @@ details{margin-top:14px}summary{cursor:pointer;font-weight:bold;padding-block:4p
 <article id="driftCard" hidden><h2>수동운전 녹화에서 달라진 예측</h2><p id="anchorText" class="muted"></p><div id="driftTable"></div>
 <p class="muted">두 모델이 예측한 위치 간 거리입니다. 실제 운전과의 오차나 개선량을 측정한 값은 아닙니다. 기준 모델이 이미 학습한 자료로, 출력이 지나치게 달라지지 않는지 확인하는 데 씁니다.</p></article>
 <article><h2>평가 이력</h2><p class="muted">매 평가마다 새 코스를 사용합니다. 서로 다른 회차의 점수는 도로 난이도도 달라집니다.</p><div id="auditTable"></div>
-<details><summary>후보 선발 내역 보기</summary><p class="muted">현 선발 모델과 새 후보를 별도 코스에서 비교합니다. 독립 평가 결과는 다음 학습과 후보 선발에 사용하지 않습니다.</p><div id="checks"></div></details>
+<details><summary>후보 선발 내역 보기</summary><p class="muted">첫 비교를 통과한 후보만 같은 선발 코스에서 70ms 대기를 두고 다시 비교합니다. 통과 수, 좌우 통과, 차체 폭 포함 통과, 이탈, 횡가속도 한계, 편차와 점수 중 한 항목이라도 나빠지면 보류합니다. 독립 평가 결과는 학습이나 선발에 쓰지 않습니다.</p><div id="checks"></div></details>
 <details><summary>평가 방법과 모델 확인</summary><div id="conditions"></div></details></article>
 <footer><b>실제 조향 성능은 별도 검증이 필요합니다.</b><p>PC에서 광각 영상과 가상 차량 이력을 사용합니다. 가상 주행에는 실제 콤마 경로나 조향 명령을 넣지 않습니다. 수동 회전 기록의 결합 경로를 계산할 때는 같은 시점의 콤마 경로를 씁니다. PC 기본 모델과 차량에는 연구 후보를 적용하지 않습니다.</p>
 <p>이 파일은 표시된 시각에 저장한 결과입니다. 새 결과는 학습기에서 다시 여세요.</p></footer>
@@ -111,6 +120,19 @@ function showTransfer(){
  txt('transferSensitivity','학습에 쓴 기록을 다시 입력했을 때 1초 뒤 결합 경로가 1mm 이상 달라진 시점은 '+ratio(z.moved_1mm,x.samples)+'입니다. 변화량의 중앙값은 '+fixed(z.p50)+'mm입니다. 이 수치는 예측이 얼마나 달라졌는지만 보여 줍니다.');
  txt('transferLog','연구 후보 '+num(x.step)+'회 학습 · '+num(x.cycle)+'회차 저장 · '+num(x.prior_cycle)+'회차 기반 · 누적 가상 회전 '+num(x.total)+'개 · 최근 '+num(x.virtual_turns)+'개 사용');
  txt('transferHash','SHA-256  '+x.weights);
+ const h=x.followup;
+ if(!h)return;
+ id('followup').hidden=false;
+ if(h.status!=='measured'){
+  const msg={waiting:'다른 주행에서 녹화한 수동 회전이 추가되면 비교합니다.',pending:'새 자동 학습의 주행별 검증 기록을 기다리고 있습니다.',unavailable:'추가 수동 주행의 원본 대조 또는 공통 거리 비교를 완료하지 못했습니다. 학습 결과는 유지합니다.'};
+  txt('newStatus',msg[h.status]||msg.unavailable);
+  return;
+ }
+ const extra=h.scores.joint;
+ txt('newStatus',num(h.drives)+'개 주행 · 수동 회전 '+num(h.turns)+'건 (좌 '+num(h.left_turns)+' / 우 '+num(h.turns-h.left_turns)+') · 횡오차 비교 '+ratio(extra.compared,h.samples)+'시점');
+ id('newTable').innerHTML=table(['학습 방식','결합 횡오차 (mm)','결합 1초 위치 (mm)','결합 횡오차 95백분위 (mm)'],
+   modes.map(([k,name])=>[name,fixed(extra[k].arc),fixed(extra[k].one),fixed(extra[k].p95)]));
+ txt('newReading','결합 횡오차가 기존 대비 '+diff(extra.combined.arc,extra.current.arc)+' mm입니다. 개선 '+num(extra.versus_current.wins)+'건 · 악화 '+num(extra.versus_current.losses)+'건. 자동 학습 회차 '+h.session+'에서 기존 학습 주행을 통째로 제외했습니다. 이 결과는 평가에만 쓰며 같은 녹화를 여러 번 비교해도 새 주행으로 세지 않습니다.');
 }
 showTransfer();
 const a=r.audit;
@@ -125,6 +147,20 @@ if(a){
  txt('interpret','같은 '+num(b.n)+'개에서 실패→통과 '+num(a.wins)+'개, 통과→실패 '+num(a.losses)+'개입니다. 기준 차량이 통과하지 못한 '+num(a.excluded)+'개는 평가 전에 제외했습니다.');
 }else txt('interpret','후보를 선발한 뒤 학습에 쓰지 않은 코스에서 두 모델을 비교합니다.');
 
+if(a&&a.delayed){
+ const paired=a.delayed,ms=paired.ms;
+ id('timing').hidden=false;
+ txt('waitLabel','추가 대기 0ms · '+ms+'ms');
+ txt('waitExplanation',date(a.when)+' 독립 평가 · 같은 '+num(a.new.n)+'개 코스에서 대기를 바꿔 두 번 비교했습니다.');
+ const lines=[];
+ for(const [key,label] of [['old','기준 V5'],['new','선발 모델']]){
+  for(const [z,wait] of [[a,0],[paired,ms]]){
+   const v=z[key]; lines.push([label,wait+' ms',ratio(v.success,v.n),ratio(v.body_ok,v.n),fixed(v.mean*100,1)+' cm',num(v.departed)]);
+  }
+ }
+ id('waitScore').innerHTML=table(['모델','계산 대기','통과','차체 폭 포함','평균 편차','중심점 이탈'],lines);
+ txt('waitChange','선발 모델에 '+ms+'ms 대기를 적용하면 차체 폭 포함 통과가 '+a.new.body_ok+'개에서 '+paired.new.body_ok+'개로, 이탈 벌점을 포함한 평균 편차가 '+fixed(a.new.mean*100,1)+'cm에서 '+fixed(paired.new.mean*100,1)+'cm로 바뀝니다. 이 결과는 선발에 사용하지 않습니다.');
+}
 if(s.trace){
  const q=s.trace,c=q.case,t1=q.base,t2=q.candidate,points=q.path.concat(t1,t2);
  id('player').hidden=false;
@@ -170,7 +206,12 @@ const times=s.hours,max=Math.max(1,...times.map(v=>v.turns));
 id('bars').innerHTML=times.map(x=>'<div title="'+escape(x.label)+'"><b>'+num(x.turns)+'</b><i style="height:'+Math.max(x.turns?3:1,92*x.turns/max)+'px"></i><span>'+x.num+'h</span></div>').join('');
 id('hourTable').innerHTML=table(['시작','회차','학습 코스','변형 학습','학습 시점','기준 개입','후보 선발','독립 통과'],times.slice().reverse().map(v=>[v.label+(v.active?' · 집계 중':''),num(v.steps),num(v.turns),num(v.retry),num(v.frames),num(v.teacher),ratio(v.passed,v.proposals),v.exam?ratio(v.new,v.exam):'—']));
 id('auditTable').innerHTML=s.audits.length?table(['시각','선발 회차','기준 통과','선발 통과','차체 폭 포함','실패→통과','통과→실패'],s.audits.map(v=>[date(v.when),v.best_at,ratio(v.old.success,v.old.n),ratio(v.new.success,v.new.n),ratio(v.new.body_ok,v.new.n),v.wins,v.losses])):'아직 독립 평가가 없습니다.';
-id('checks').innerHTML=table(['시각','회차','기존 통과','신규 통과','기존 점수','신규 점수','결과'],s.selections.map(v=>[date(v.when),v.tested_at,ratio(v.old.success,v.old.n),ratio(v.new.success,v.new.n),fixed(v.old.score),fixed(v.new.score),v.accepted?'선발':'보류']));
+function timingReview(v){
+ if(!v.delayed)return v.timing_check===false?'1차 보류':'이전 기록';
+ const k={success:'통과',body_ok:'차체 폭',left:'좌회전',right:'우회전',departed:'중심점 이탈',saturation:'횡가속도',mean:'편차',score:'점수'};
+ return v.declines.length?'보류 · '+v.declines.map(x=>k[x]).join(', '):'통과';
+}
+id('checks').innerHTML=table(['시각','회차','기존 통과','신규 통과','기존 점수','신규 점수','70ms 재검사','결과'],s.selections.map(v=>[date(v.when),v.tested_at,ratio(v.old.success,v.old.n),ratio(v.new.success,v.new.n),fixed(v.old.score),fixed(v.new.score),timingReview(v),v.accepted?'선발':'보류']));
 id('conditions').innerHTML=table(['구분','값'],[['기준 v5',r.seed.slice(0,16)],['최근 학습',r.learner.slice(0,16)],['현재 PC 보관 후보',r.winner.slice(0,16)],['학습에서 제외한 기준 차량 실패',num(r.discarded)],['후보 비교용 코스',num(r.dev_turns)],['독립 평가용 코스',num(r.audit_turns)]])+
  '<p class="muted">기준 차량이 도로를 끝까지 달릴 수 있는지 먼저 검사합니다. 통과하려면 가상차가 차로 중심에서 반폭 이상 벗어나지 않고 횡가속도 한계에 이르지 않은 채 목표 방향으로 진출해야 합니다. 차체 폭 검사는 1.86 × 4.90 m 가상 차체의 투영을 이용한 근사치입니다. 큰 이탈로 조기 종료한 이후에는 남은 시점에 차로 폭만큼의 편차를 부과합니다. 종합 점수에는 평균 편차, 진출 실패, 미통과, 차체 이탈 시간과 조향 변화가 포함되며 낮을수록 좋습니다.</p>';
 </script></body></html>

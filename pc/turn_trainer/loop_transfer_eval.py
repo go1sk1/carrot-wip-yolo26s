@@ -40,7 +40,7 @@ def _mean(ids,values):
     return float(tr._turn_mass(ids)@values)
 
 
-def score(d,pred):
+def score(d,pred,*,both_sides=True):
     """Same-frame comparisons on common support. Report changes of support."""
     st=geometry.station(d['x'])
     def offset(path):
@@ -52,7 +52,7 @@ def score(d,pred):
     valid=available & np.isfinite(list(out.values())).all(0)
     ids=d['id']
     sides=d['side']
-    if not valid.any() or set(sides[valid])!={-1,1}:
+    if not valid.any() or (both_sides and set(sides[valid])!={-1,1}):
         raise ValueError('양방향의 유효한 공통 거리 표본이 부족합니다.')
     result=dict(samples=len(ids),turns=len(set(ids)),eligible=int(available.sum()),
                 compared=int(valid.sum()),compared_turns=len(set(ids[valid])))
@@ -65,7 +65,7 @@ def score(d,pred):
     masks=dict(arc=valid,left=valid&(sides==-1),right=valid&(sides==1))
     errors={k:abs(values-label)*1000 for k,values in out.items()}
     for name,err in errors.items():
-        row={k:_mean(ids[m],err[m]) for k,m in masks.items()}
+        row={k:(_mean(ids[m],err[m]) if m.any() else None) for k,m in masks.items()}
         one=np.linalg.norm(pred[name][:,1]-target,axis=1)*1000
         row.update(one=_mean(ids,one),p95=float(np.percentile(err[valid],95)),
                    drives=[_mean(ids[m],err[m]) for m in by_drive],
@@ -148,15 +148,19 @@ def impact(net,combined,rows):
     return result
 
 
-def experiment(winner,rows,prepared,virtual,check):
+def compare_variants(winner,rows,prepared,virtual,check):
     folds,all_proposals=prepared
     scores,agreement=cross_validate(folds,virtual,check)
     # Always evaluate the same declared procedure rather than selecting the
     # best result on the same folds. No change to the simulation champion.
     variants=tr.calibrated(winner,rows,all_proposals,virtual,check)
-    candidate=variants['combined']
-    report=dict(scores=scores,agreement=agreement,unresolved=flags(scores),impact=impact(winner,candidate,rows),
+    report=dict(scores=scores,agreement=agreement,unresolved=flags(scores),impact=impact(winner,variants['combined'],rows),
                 drives=len(set(rows['route'])),folds=len(folds),turns=len(set(rows['id'])),
                 left_turns=len(set(rows['id'][rows['side']==-1])),samples=len(rows['id']),
                 virtual_turns=len(set(virtual['id'])),virtual_samples=len(virtual['id']))
-    return candidate,report
+    return variants,report
+
+
+def experiment(winner,rows,prepared,virtual,check):
+    variants,report=compare_variants(winner,rows,prepared,virtual,check)
+    return variants['combined'],report

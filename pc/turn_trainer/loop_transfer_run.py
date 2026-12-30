@@ -10,6 +10,7 @@ import zipfile
 import numpy as np
 
 import loop_data as data
+import loop_followup as followup
 import loop_store as store
 import loop_transfer_data as corpus
 import loop_transfer_eval as evaluation
@@ -129,9 +130,12 @@ class Trainer:
             if self.key!=evidence:
                 self.cache=evaluation.prepare(rows,cases,signal.check)
                 self.key=evidence
-            candidate,report=evaluation.experiment(winner,rows,self.cache,bank,signal.check)
-            weights=data.bytes_of(candidate)
+            variants,report=evaluation.compare_variants(winner,rows,self.cache,bank,signal.check)
+            # Seal the fitted candidate before reading any later observations.
+            weights=data.bytes_of(variants['combined'])
             data.read_model(weights)
+            signal.check()
+            report['followup']=followup.assess(self.home,self.info,rows,variants)
             blob=data.pack(**bank)
             result=dict(report,format=FORMAT,mode=RESEARCH,enabled=False,evidence=evidence,
                         weights=data.digest(weights),bank=data.digest(blob),prior=state['winner'],

@@ -39,16 +39,18 @@ def capacity(old,now,current,logical,free):
     return min(current,maximum)
 
 
-def simulate(c,net,other,rate):
+def simulate(c,net,other,rate,delay_ms=0,check=lambda:None):
     """Separate process receives an immutable copy and no path to the home directory."""
     scene=road.prepare(c)
     if scene is None:
         return None
     if other is None:
-        score,records,_=road.trial(scene,net,learning=True,teacher_rate=rate)
+        if delay_ms:
+            raise ValueError('계산 대기 비교는 학습과 분리합니다.')
+        score,records,_=road.trial(scene,net,learning=True,teacher_rate=rate,check=check)
         return score,records
-    old,_,a=road.trial(scene,net)
-    new,_,b=road.trial(scene,other)
+    old,_,a=road.trial(scene,net,check=check,delay_ms=delay_ms)
+    new,_,b=road.trial(scene,other,check=check,delay_ms=delay_ms)
     return old,new,a,b
 
 
@@ -91,11 +93,11 @@ class Pool:
             self.pool.shutdown(wait=True,cancel_futures=True)
             self.pool=None
 
-    def group(self,cases,net,other,rate):
+    def group(self,cases,net,other,rate,delay_ms=0):
         self.signal.check()
         if self.width>1 and self.pool:
             try:
-                items=[self.pool.submit(simulate,c,net,other,rate) for c in cases]
+                items=[self.pool.submit(simulate,c,net,other,rate,delay_ms) for c in cases]
                 values=[]
                 for f in items:
                     while True:
@@ -113,14 +115,5 @@ class Pool:
                 self.fallback()
         result=[]
         for c in cases:
-            scene=road.prepare(c)
-            if scene is None:
-                result.append(None)
-            elif other is None:
-                score,records,_=road.trial(scene,net,learning=True,teacher_rate=rate,check=self.signal.check)
-                result.append((score,records))
-            else:
-                a,_,ta=road.trial(scene,net,check=self.signal.check)
-                b,_,tb=road.trial(scene,other,check=self.signal.check)
-                result.append((a,b,ta,tb))
+            result.append(simulate(c,net,other,rate,delay_ms,self.signal.check))
         return result
