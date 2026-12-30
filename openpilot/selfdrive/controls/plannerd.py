@@ -37,12 +37,19 @@ def update_planner_inputs(sm, assist_sm, lateral_planner, pm, carrot):
   # every 5 ms samples 100 Hz vehicle inputs above the planner's 20/40 Hz
   # observation rate. Only the private reader may refresh between triggers.
   deadline = time.monotonic() + 0.100
+  # Split only the first two waits. When there is no request, preserve
+  # the usual private reads at 5 and 10 ms without polling all the private
+  # vehicle sockets again. A pending radar or model always wins.
+  waits = iter((2, 3, 2, 3))
   while assist.frame is not None and time.monotonic() < deadline:
-    if sm.poller.poll(5):
+    wait_ms = next(waits, 5)
+    if sm.poller.poll(wait_ms):
       # Polling doesn't consume the model/radar message. Give it priority.
       sm.update(0)
       return
     try:
+      if wait_ms == 2 and not assist.may_have_request():
+        continue
       assist_sm.update(0)
       assist.publish_if_ready(lateral_planner, assist_sm, pm, carrot)
     except Exception:

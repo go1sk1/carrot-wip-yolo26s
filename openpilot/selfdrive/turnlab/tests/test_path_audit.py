@@ -125,7 +125,34 @@ class Scoring(unittest.TestCase):
         self.assertEqual(row['observed_control_ns'],1060*MS)
         self.assertEqual(row['native_curvature'],.01)
         self.assertEqual(row['curvature_delta'],-.0002)
+        self.assertEqual(row['last_control_ns'],1070*MS)
+        self.assertEqual(row['observed_ticks'],2)
+        self.assertEqual(row['torque_samples'],0)
+        self.assertIsNone(row['max_abs_torque'])
         self.assertTrue(row['blocked'])
+        self.assertEqual(self.audit.counts['observed_targets'],1)
+
+    def test_count_matched_distinct_ticks_and_preserve_first_target(self):
+        h=history(100)
+        self.audit.update(h,'cd210',0,self.sample)
+        p=self.audit.pending[0]
+        self.assertEqual(p['predictions']['requested'],self.sample['shadow'][1])
+        base=dict(active=True,status='control_target',weight='a'*64,frame=100,modelMonoTime=1030*MS,
+                  nativeDesiredCurvature=.01)
+        def observe(t,delta,torque,*,error=0.,active=True):
+            state=NS(desiredCurvature=.01+delta+error,lateralControlState=NS(
+                which=lambda:'torqueState',torqueState=NS(output=torque,active=active)))
+            self.audit.update(h,'cd210',0,None,(t*MS,NS(**base,curvatureDelta=delta),state))
+        observe(1060,-.0001,1.)
+        observe(1060,-.0002,.5)
+        observe(1055,-.0002,.5)
+        observe(1070,-.0008,.5,error=.0002)
+        observe(1080,-.0002,-.6)
+        observe(1090,-.0003,np.nan)
+        observe(1100,-.0002,.8,active=False)
+        self.assertEqual((p['observed_ticks'],p['torque_samples'],p['torque_at_limit']),(4,2,1))
+        self.assertEqual((p['observed_control_ns'],p['last_control_ns']),(1060*MS,1100*MS))
+        self.assertEqual((p['curvature_delta'],p['max_abs_delta'],p['max_abs_torque']),(-.0001,.0003,1.))
         self.assertEqual(self.audit.counts['observed_targets'],1)
 
     def test_no_target_for_an_unsent_comparison_or_an_invalid_message(self):

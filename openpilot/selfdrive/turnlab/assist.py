@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import copy
 from pathlib import Path
+import math
 import time
 from typing import NamedTuple
 
@@ -61,7 +62,7 @@ def state(sm, params, cfg, now):
     if (not mode or side not in (-1,1) or not 2 <= cs.vEgo <= cap/3.6
             or md.meta.laneChangeState.raw != 0 or not pose.inputsOK or not pose.sensorsOK or not pose.posenetOK
             or not lp.valid or not lp.sensorValid or not lp.posenetValid or not lp.angleOffsetValid or not lp.steerRatioValid
-            or cc.actuators.parallaxActive or not np.isfinite((cs.yawRate,cs.steeringAngleDeg)).all()
+            or cc.actuators.parallaxActive or not math.isfinite(cs.yawRate) or not math.isfinite(cs.steeringAngleDeg)
             or -side*cs.yawRate <= .045 or -side*cs.steeringAngleDeg <= 15):
         return None
     if any(getattr(cs,k,False) for k in (
@@ -73,7 +74,7 @@ def state(sm, params, cfg, now):
     smooth = params.get_float('LatSmoothSec')*.01
     values = TurnInputs(manual,smooth,delay,sm['controlsState'].desiredCurvature,
                         cc.actuators.curvature,lp.roll,cs.vEgo,int(cs.rightBlinker)-int(cs.leftBlinker))
-    if not np.isfinite(values).all() or not 0 <= manual <= 1 or not 0 <= smooth <= .15 or not 0 < delay <= 1:
+    if not all(map(math.isfinite,values)) or not 0 <= manual <= 1 or not 0 <= smooth <= .15 or not 0 < delay <= 1:
         return None
     return mode,side,values
 
@@ -162,6 +163,14 @@ class TurnAssist:
             self.frame = None
             self.reason = 'capture'
 
+    @staticmethod
+    def may_have_request():
+        """Negative hint for extra wakeups only. The regular poll still runs."""
+        try:
+            return contract.REQUEST.lstat().st_size > 3  # empty mailbox is "{}" plus newline
+        except OSError:
+            return False
+
     def publish_if_ready(self, planner, sm, pm, carrot):
         if self.frame is None or self.cfg is None:
             return False
@@ -211,7 +220,7 @@ class TurnAssist:
         from openpilot.common.internal_identity import INTERNAL_BY_HASH
         if rec['source'] != INTERNAL_BY_HASH.get(sha):
             raise ValueError('assist source identity')
-        if (permission[1] != contract.record_side(rec)
+        if (permission[1] != rec.get('turn_side',rec['indicator'])
                 or rec['indicator'] != int(sm['carState'].rightBlinker)-int(sm['carState'].leftBlinker)):
             return False
         self.frame = None
@@ -227,7 +236,7 @@ class TurnAssist:
             new_yaw,new_rate = self.heading(plan.path_xyz,planner.v_plan,smooth_window=5,clip_rate=2.,align_first_yaw=None)
         plan.plan_yaw = planner.plan_yaw+(new_yaw-old_yaw)
         plan.plan_yaw_rate = planner.plan_yaw_rate+(new_rate-old_rate)
-        if np.max(abs(new_yaw-old_yaw)) > .06 or np.max(abs(new_rate-old_rate)) > .35:
+        if abs(new_yaw-old_yaw).max() > .06 or abs(new_rate-old_rate).max() > .35:
             return False
         plan.y_pts = plan.path_xyz[:,1].copy()
         started = self.now()

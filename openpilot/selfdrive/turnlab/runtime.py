@@ -49,16 +49,21 @@ def badge(record,boot):
 
 
 def replace(path,value):
-    # Use a unique owner-only file, including on the shared RAM filesystem.
-    import tempfile
-    with tempfile.NamedTemporaryFile(dir=path.parent,prefix='.turnlab-',delete=False) as temp:
-        name = temp.name
+    """Publish one complete owner-only message. Do not buffer or flush twice."""
+    raw = encode(value)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+    tmp = path.parent / ('.turnlab-' + os.urandom(12).hex())
+    fd = os.open(tmp, flags, 0o600)
+    try:
         try:
-            temp.write(encode(value))
-            temp.close()
-            os.replace(name,path)
+            if os.write(fd, raw) != len(raw):
+                raise OSError('short private write')
         finally:
-            Path(name).unlink(missing_ok=True)
+            os.close(fd)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def display_snapshot(record,boot,features=None):
@@ -99,7 +104,8 @@ def audit_step(root,audit,reader,record,sm):
     try:
         control = None
         if sm.updated['controlsState'] and sm.valid['controlsState'] and sm.alive['controlsState']:
-            control = int(sm.logMonoTime['controlsState']),sm['controlsState'].turnlabAssist
+            state = sm['controlsState']
+            control = int(sm.logMonoTime['controlsState']),state.turnlabAssist,state
         result = audit.update(reader.history,reader.owner,reader.blocked_until,record,control)
         if result is not None:
             append(root,result,stream_name='path-audit')

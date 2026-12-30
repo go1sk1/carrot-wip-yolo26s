@@ -84,7 +84,11 @@ def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopp
   fast_radar.build.return_value = SimpleNamespace(
     radar_state=radar_state, lead_mask=1, lead_one_track_id=35, lead_one_reason='active',
   )
-  planner = mocker.Mock()
+  # main() owns the tuning reader and writer. Exercise the event loop without
+  # starting a background parameter thread or reading real vehicle settings.
+  mocker.patch('openpilot.common.control_io.ControlIO')
+  mocker.patch('openpilot.common.control_io.Tuning')
+  planner = mocker.Mock(tesla_dash=None)
   lateral = mocker.Mock()
   lateral.turnlab.cfg = None
   lateral.turnlab.frame = None
@@ -105,7 +109,8 @@ def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopp
     'RadarStateOverride': RadarStateOverride,
     'StoppingLeadFilter': StoppingLeadFilter,
     'LaneDepartureWarning': mocker.Mock(),
-    'CarrotPlanner': lambda: SimpleNamespace(mode='acc'),
+    'CarrotPlanner': lambda: SimpleNamespace(mode='acc', params=params, _start_runtime=None,
+                                            _signal_runtime=None, _prepare_runtime=None),
     'effective_radar_track_mode': effective_radar_track_mode,
     'front_radar_distance_delay_s': front_radar_distance_delay_s,
     'messaging': SimpleNamespace(
@@ -231,7 +236,7 @@ def test_turnlab_wakes_preserve_planner_health_and_live_overrides(monkeypatch, t
     if current['carState'].brakePressed or clock.ms % 50 >= 35:
       planner.turnlab.frame = None
 
-  assist = SimpleNamespace(frame=None, publish_if_ready=check_candidate)
+  assist = SimpleNamespace(frame=None, publish_if_ready=check_candidate, may_have_request=lambda: True)
   lateral = SimpleNamespace(turnlab=assist)
   observed = []
   while clock.ms < 2250:
@@ -244,10 +249,31 @@ def test_turnlab_wakes_preserve_planner_health_and_live_overrides(monkeypatch, t
     if clock.ms == 2000 or clock.ms >= 2200:
       assert not sm.all_checks(control) and not sm.all_checks(assistance)
   assert observed == [t for t in range(2251) if t % 50 == 0 or (tracks and t % 50 == 20)]
+  assert (1002, False) in checks and (1007, False) in checks
+  assert (1005, False) in checks
   assert (1010, True) in checks  # driver intervention before the next radar or model
   assert (1035, False) not in checks
   assert (1085, False) in checks  # a later frame can still receive its result
   assert not sm.alive['carState']
+
+
+def test_empty_auxiliary_mailbox_skips_only_extra_reads(mocker):
+  clock = SimpleNamespace(ms=0)
+  clock.monotonic = lambda: clock.ms / 1000.
+  sm, private, assist = mocker.Mock(), mocker.Mock(), mocker.Mock()
+  checks = []
+
+  def poll(ms):
+    clock.ms += ms
+    return clock.ms >= 15
+
+  sm.poller.poll.side_effect = poll
+  assist.may_have_request.return_value = False
+  private.update.side_effect = lambda _: checks.append(clock.ms)
+  planner_namespace(time=clock)['update_planner_inputs'](sm, private, SimpleNamespace(turnlab=assist), None, None)
+  assert checks == [5, 10]
+  assert assist.may_have_request.call_count == 2
+  sm.update.assert_called_once_with(0)
 
 
 def test_failed_turnlab_read_drops_candidate_but_keeps_planner_poll(mocker):

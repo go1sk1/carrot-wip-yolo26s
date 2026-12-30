@@ -353,19 +353,30 @@ class ReadOnly:
                 vote = dict(reason='road',raw=0,confirmed=0,proposal=0,count=0)
             if vote['proposal'] and stamp-self.voter.start < self.min_evidence_ns:
                 vote = dict(vote,proposal=0,reason='waiting')
-        copied,delta = checks.shadow_path(native,vote,sampled_side)
+        rounded=native.round(5)
+        independent=a[0].round(5)
+        paired=b[0].round(5)
+        v_kph=round(float(f['x'][0,8])*3.6,3)
+        yaw_rate=float(f['x'][0,9])
+        # The planner must reconstruct the same shape from the serialized
+        # coordinates, including at the near-gap boundaries.
+        approach=bool(self.assist and vote['proposal'])
+        if approach:
+            copied,delta=checks.supported_path(rounded,vote,sampled_side,independent,paired,v_kph/3.6,yaw_rate)
+        else:
+            copied,delta=checks.shadow_path(native,vote,sampled_side)
         self.reason = vote['reason']
         self.features = f
         self.readout = readout
         return dict(version=1,weight=self.model,source=owner,frame=road,wide=wide,
                     capture_ns=stamp,model_ns=ts,published_ns=pub,decision_ns=decision,
                     model_seen_ns=now,wide_prepared=early,
-                    v_kph=round(float(f['x'][0,8])*3.6,3),indicator=indicator,
+                    v_kph=v_kph,indicator=indicator,
                     turn_side=sampled_side,direction_inferred=indicator==0,
-                    yaw_rate=float(f['x'][0,9]),model_curvature=curvature,
+                    yaw_rate=yaw_rate,model_curvature=curvature,
                     lateral_active=bool(sm['carControl'].latActive),measured_deg=float(cs.steeringAngleDeg),
                     guide=guide,path_only=path_only and bool(vote['raw']),vote=vote,peak_m=delta,
                     evidence_ns=max(0,stamp-self.voter.start) if self.voter.last==stamp else 0,
-                    native=native.round(5).tolist(),independent=a[0].round(5).tolist(),
-                    paired=b[0].round(5).tolist(),shadow=copied.round(5).tolist(),
+                    native=rounded.tolist(),independent=independent.tolist(),
+                    paired=paired.tolist(),shadow=copied.round(5).tolist(),approach=approach,
                     sent_to_planner=False,steering_request=False)

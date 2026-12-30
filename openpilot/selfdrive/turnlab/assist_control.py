@@ -74,10 +74,6 @@ class CurvatureAssist:
     def _refine(self,sm,cc,baseline,previous,roll,tau):
         from openpilot.common.internal_identity import INTERNAL_BY_HASH
         now=self.now()
-        current=CurrentControl(sm,cc,now,previous)
-        permission=state(current,self.params,self.cfg,now)
-        if permission is None or not np.isfinite((baseline,previous,roll,tau)).all() or not 0 <= tau <= 2.:
-            raise ValueError('current authority')
         try:
             data=contract.read_private(contract.CURVATURE,8192)
         except FileNotFoundError:
@@ -87,6 +83,12 @@ class CurvatureAssist:
             self.reason='no_correction_plan'
             self.clear()
             return baseline
+        # Empty mailboxes are common at 100 Hz. No authority lookup or
+        # model interpolation is necessary to keep the unmodified target.
+        current=CurrentControl(sm,cc,now,previous)
+        permission=state(current,self.params,self.cfg,now)
+        if permission is None or not all(map(math.isfinite,(baseline,previous,roll,tau))) or not 0 <= tau <= 2.:
+            raise ValueError('current authority')
         if (not isinstance(data,dict) or data.get('schema') != 2 or data.get('boot') != self.boot
                 or type(data.get('planned_ns')) is not int or type(data.get('model_mono_ns')) is not int):
             raise ValueError('MPC receipt')
@@ -97,7 +99,8 @@ class CurvatureAssist:
         value=dict(schema=1,boot=self.boot,record=data['record'])
         rec=contract.checked_request(value,self.cfg,self.boot,sm['modelV2'],stamp,now,max_age_ns=100_000_000)
         cs=sm['carState']
-        side=contract.record_side(rec)
+        # checked_request has just validated the full inferred direction.
+        side=rec.get('turn_side',rec['indicator'])
         if (side != permission[1] or rec['indicator'] != int(cs.rightBlinker)-int(cs.leftBlinker)
                 or rec['source'] != INTERNAL_BY_HASH.get(str(sm['modelV2'].meta.cutinModelSha256))
                 or not math.isfinite(float(sm['modelV2'].action.desiredCurvature))

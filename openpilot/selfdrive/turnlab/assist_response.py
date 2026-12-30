@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 
@@ -13,9 +15,9 @@ def bounded_difference(baseline, proposed, speed):
             or old.x_sol.shape != (33,4) or new.x_sol.shape != (33,4)
             or not all(np.isfinite(v).all() for v in (old.x_sol,new.x_sol,new.u_sol,baseline.v_plan))):
         return False
-    if (np.max(abs(new.x_sol[:17,1]-old.x_sol[:17,1])) > .35
-            or np.max(abs(new.x_sol[:17,2]-old.x_sol[:17,2])) > .035
-            or np.any(np.diff(new.x_sol[:17,0]) <= 0) or np.any(np.diff(old.x_sol[:17,0]) <= 0)):
+    if (abs(new.x_sol[:17,1]-old.x_sol[:17,1]).max() > .35
+            or abs(new.x_sol[:17,2]-old.x_sol[:17,2]).max() > .035
+            or (new.x_sol[1:17,0]<=new.x_sol[:16,0]).any() or (old.x_sol[1:17,0]<=old.x_sol[:16,0]).any()):
         return False
     v=np.maximum(baseline.v_plan[:17],6.)
     return bool(np.max(abs((new.x_sol[:17,3]-old.x_sol[:17,3])/v))*speed**2 <= .30)
@@ -36,14 +38,13 @@ def curvature_difference(original, proposed, vehicle, speed, manual, smooth, liv
 
 def curvature_response(original, proposed, vehicle, speed, manual, smooth, live, direction, helpers, *, release=None):
     """Compare both independent solves in the active controller's reference frame."""
-    for src in (original,proposed):
-        for key in ('psis','curvatures','distances'):
-            value=np.asarray(src[key],float)
-            if value.shape != (17,) or not np.isfinite(value).all():
-                raise ValueError('curvature sample')
-        if abs(src['distances'][0]) > 1.e-5 or np.any(np.diff(src['distances']) <= 0):
-            raise ValueError('curvature distance')
-    if direction not in (-1,1) or not np.isfinite((speed,manual,smooth,live)).all():
+    values=np.asarray([[src[k] for k in ('psis','curvatures','distances')] for src in (original,proposed)],float)
+    if values.shape!=(2,3,17) or not np.isfinite(values).all():
+        raise ValueError('curvature sample')
+    distance=values[:,2]
+    if abs(distance[:,0]).max()>1.e-5 or (distance[:,1:]<=distance[:,:-1]).any():
+        raise ValueError('curvature distance')
+    if direction not in (-1,1) or not all(map(math.isfinite,(speed,manual,smooth,live))):
         raise ValueError('curvature state')
     delays=[(manual or live)+smooth]
     if not manual:
@@ -60,7 +61,7 @@ def curvature_response(original, proposed, vehicle, speed, manual, smooth, live,
     difference=new-old
     if not np.isfinite(difference).all():
         raise ValueError('invalid MPC response')
-    if np.min(direction*difference)>1.e-8:
+    if (direction*difference).min()>1.e-8:
         return float(difference[0]),False
     if release is None or not np.array_equal(old,new):
         raise ValueError('opposite or ineffective MPC response')
@@ -70,7 +71,7 @@ def curvature_response(original, proposed, vehicle, speed, manual, smooth, live,
     # rate limit. Only a reduction is eligible and it must fit the *actual*
     # native model step, without clipping either endpoint or changing modes.
     desired,previous,side=release
-    if (side not in (-1,1) or direction!=-side or not np.isfinite(release).all()
+    if (side not in (-1,1) or direction!=-side or not all(map(math.isfinite,release))
             or side*desired<=0 or side*previous<=0 or speed<2.):
         raise ValueError('invalid model reference')
     step=helpers.MAX_LATERAL_JERK*helpers.DT_MDL/speed**2
@@ -79,8 +80,8 @@ def curvature_response(original, proposed, vehicle, speed, manual, smooth, live,
     def response(src):
         start=src['curvatures'][0]
         length=np.interp(lag,grid,src['distances'])
-        if (side*start<=0 or abs(src['psis'][0])>1.e-5 or np.min(length)<=.001
-                or np.max(abs(old-(start+side*step)))>1.e-10):
+        if (side*start<=0 or abs(src['psis'][0])>1.e-5 or length.min()<=.001
+                or abs(old-(start+side*step)).max()>1.e-10):
             raise ValueError('not a common turn-side limit')
         heading=np.interp(lag,grid,src['psis'])
         return 2.*heading/length-start,np.interp(lag,grid,src['curvatures'])
@@ -91,10 +92,10 @@ def curvature_response(original, proposed, vehicle, speed, manual, smooth, live,
     # Verify the direction of the heading and the local curvature at the
     # measured lag, its neighbourhood and every intervening interpolation knot.
     if (not np.isfinite([base,edited,k_base,k_edited,adjusted]).all()
-            or np.min(side*(edited-old))<=0. or np.min(direction*relative)<=1.e-8
-            or np.min(direction*(k_edited-k_base))<=1.e-8 or np.min(side*k_edited)<=0.
-            or np.min(side*adjusted)<=0. or np.max(abs(relative))*speed**2>.30
-            or max(abs(desired-previous),np.max(abs(adjusted-previous)),np.max(abs(relative)))>step):
+            or (side*(edited-old)).min()<=0. or (direction*relative).min()<=1.e-8
+            or (direction*(k_edited-k_base)).min()<=1.e-8 or (side*k_edited).min()<=0.
+            or (side*adjusted).min()<=0. or abs(relative).max()*speed**2>.30
+            or max(abs(desired-previous),abs(adjusted-previous).max(),abs(relative).max())>step):
         raise ValueError('unconfirmed model reduction')
     return float(relative[0]),True
 

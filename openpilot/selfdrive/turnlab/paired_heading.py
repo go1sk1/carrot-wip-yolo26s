@@ -25,18 +25,20 @@ def _derivatives(xy,s):
     # coefficients for both axes and both derivatives. As in np.gradient,
     # the two end points use one-sided first differences.
     d = np.diff(s,axis=-1)[:,None,:]
-    if np.any(d<=0.) or not np.isfinite(d).all():
+    if (d<=0.).any() or not np.isfinite(d).all():
         raise ValueError('invalid arc lengths')
     left,right = d[:,:,:-1],d[:,:,1:]
     a = -right/(left*(left+right))
     b = (right-left)/(left*right)
     c = left/(right*(left+right))
-    uniform = np.flatnonzero((d==d[:,:,:1]).all(axis=(1,2)))
+    uniform = (d==d[:,:,:1]).all(axis=(1,2))
 
     def gradient(x):
         out = np.empty_like(x)
         out[:,:,1:-1] = a*x[:,:,:-2]+b*x[:,:,1:-1]+c*x[:,:,2:]
-        for i in uniform:
+        for i,equal in enumerate(uniform):
+            if not equal:
+                continue
             out[i,:,1:-1] = (x[i,:,2:]-x[i,:,:-2])/(2.*d[i,0,0])
         out[:,:,0] = (x[:,:,1]-x[:,:,0])/d[:,:,0]
         out[:,:,-1] = (x[:,:,-1]-x[:,:,-2])/d[:,:,-1]
@@ -63,7 +65,9 @@ def pair(native,proposed,speed):
     first,second = _derivatives(_smooth(coords,9 if slow else 5),s)
     x,y = first[:,0],first[:,1]
     x2,y2 = second[:,0],second[:,1]
-    yaw = np.unwrap(np.arctan2(y,x),axis=-1)
+    yaw = np.arctan2(y,x)
+    if (abs(yaw[:,1:]-yaw[:,:-1])>=np.pi).any():
+        yaw = np.unwrap(yaw,axis=-1)
     denom = (x*x+y*y)**1.5
     denom[denom<1.e-9] = 1.e-9
     rate = ((x*y2-y*x2)/denom)*v

@@ -29,14 +29,17 @@ VIEW = Path('/dev/shm/carrot-turnlab-view.json')
 
 
 def read_private(path, limit=8192):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as stream:
-        info = os.fstat(stream.fileno())
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
                 or info.st_mode & 0o077 or not 1 <= info.st_size <= limit):
             raise ValueError('private assist file')
-        data = stream.read(limit+1)
-        if len(data) != info.st_size:
+        data = os.read(fd, limit+1)
+        if len(data) != info.st_size or os.fstat(fd).st_size != info.st_size:
             raise ValueError('changed assist file')
+    finally:
+        os.close(fd)
     return json.loads(data)
 
 
@@ -122,7 +125,7 @@ def checked_request(value, cfg, boot, md, published, now, *, max_age_ns=MAX_MODE
             or type(value['schema']) is not int or value['schema'] != 1 or value['boot'] != boot):
         raise ValueError('assist session')
     rec = value['record']
-    if request(rec,boot,cfg) != value:
+    if request(rec,boot,cfg) != value or type(rec.get('approach',False)) is not bool:
         raise ValueError('assist proposal')
     for key in ('frame','wide','capture_ns','model_ns','published_ns','decision_ns','indicator','guide'):
         if type(rec[key]) is not int:
@@ -133,46 +136,72 @@ def checked_request(value, cfg, boot, md, published, now, *, max_age_ns=MAX_MODE
             or not max(rec['capture_ns'],rec['model_ns']) <= published <= rec['decision_ns'] <= now
             or now-published >= max_age_ns or now-min(rec['capture_ns'],rec['model_ns']) >= 200_000_000):
         raise ValueError('assist frame or deadline')
-    for key in ('native','independent','paired','shadow'):
-        data = np.asarray(rec[key],float)
-        if data.shape != (6,2) or not np.isfinite(data).all() or np.max(abs(data)) > 150:
-            raise ValueError('assist path')
+    paths = np.asarray([rec[k] for k in ('native','independent','paired','shadow')],float)
+    if paths.shape != (4,6,2) or not np.isfinite(paths).all() or abs(paths).max() > 150:
+        raise ValueError('assist path')
     # Match the numerical path, not just a frame counter which can be reused after restart.
-    t,x,y = [np.asarray(list(v),float) for v in (md.position.t,md.position.x,md.position.y)]
-    if (any(v.shape != (33,) for v in (t,x,y)) or not np.isfinite([t,x,y]).all()
-            or t[0] < 0 or t[0] > .01 or np.any(np.diff(t) <= 0) or t[-1] < 3):
-        raise ValueError('native model grid')
-    if not np.array_equal(t,TIMES):
-        raise ValueError('native controller time grid')
-    native = np.array([np.interp(PATH_TIMES,t,q-q[0]) for q in (x,y)]).T
-    if not np.max(abs(native-rec['native']))<=.000051:
+    native=observer.native_points(md.position)
+    if not abs(native-paths[0]).max()<=.000051:
         raise ValueError('native model path changed')
     if (rec.get('direction_inferred',False) or rec.get('path_only',False)) and not math.isclose(
             float(rec['model_curvature']),float(md.action.desiredCurvature),rel_tol=0.,abs_tol=1.e-8):
         raise ValueError('native model turn direction changed')
     if rec.get('path_only',False) and not observer.model_path_support(
-            md,native,rec['independent'],rec['paired'],record_side(rec),
+            md,native,paths[1],paths[2],rec.get('turn_side',rec['indicator']),
             rec['v_kph']/3.6,rec['yaw_rate'],-rec['measured_deg'],rec['vote']['proposal'],rec['vote']['station']):
         raise ValueError('model path support changed')
     return rec
+
+
+# Time knots are identical on every validated native frame. Interpolate the
+# signed displacement along the common normal with zero initial slope. Straight
+# chords imply an instantaneous heading step followed by zero curvature.
+_INTERVAL=np.searchsorted(SHIFT_TIMES,TIMES,side='right').clip(1,len(SHIFT_TIMES)-1)-1
+_WIDTH=np.diff(SHIFT_TIMES)
+_H=_WIDTH[_INTERVAL]
+_U=((TIMES-SHIFT_TIMES[_INTERVAL])/_H).clip(0.,1.)
+_C0=(1.+2.*_U)*(1.-_U)**2
+_C1=_U*(1.-_U)**2*_H
+_C2=_U**2*(_U-1.)*_H
+
+
+def approach_grid(delta):
+    """Shape-preserving Hermite interpolation of a detached 6-point edit."""
+    values=np.sqrt(np.einsum('ij,ij->i',delta,delta))
+    slopes=(values[1:]-values[:-1])/_WIDTH
+    a,b=slopes[:-1],slopes[1:]
+    # Steffen's monotone derivatives, with zero slopes at both endpoints.
+    chord=(a*_WIDTH[1:]+b*_WIDTH[:-1])/(_WIDTH[1:]+_WIDTH[:-1])
+    rate=np.zeros(8)
+    rate[1:-1]=(np.sign(a)+np.sign(b))*np.minimum(np.minimum(abs(a),abs(b)),.5*abs(chord))
+    i=_INTERVAL
+    left,right=values[i],values[i+1]
+    sample=_C0*left+(1.-_C0)*right+_C1*rate[i]+_C2*rate[i+1]
+    weight=np.divide(sample-left,right-left,out=1.-_C0,where=right!=left).clip(0.,1.)
+    return (1.-weight[:,None])*delta[i]+weight[:,None]*delta[i+1]
 
 
 def candidate_path(path, times, rec):
     """Recheck agreement against the current native lane plan, then bound its detached copy."""
     original = np.asarray(path,float)
     times = np.asarray(times,float)
-    if (original.shape != (33,3) or times.shape != (33,) or not np.isfinite(original).all()
-            or not np.isfinite(times).all() or not np.array_equal(times,TIMES)):
+    if (original.shape != (33,3) or not np.isfinite(original).all() or not np.array_equal(times,TIMES)):
         raise ValueError('native plan path')
     base = np.array([np.interp(PATH_TIMES,times,q-q[0]) for q in original[:,:2].T]).T
     vote,side = rec['vote'],record_side(rec)
     d = float(vote['station'])
-    a = observer.offset(base,rec['independent'],d,side)
-    b = observer.offset(base,rec['paired'],d,side)
+    a,b = observer.offsets(base,rec['independent'],rec['paired'],d,side)
     mode = vote['proposal']
     if a is None or b is None or mode*a <= .18 or mode*b <= .09:
         raise ValueError('native lane plan already accounts for gap')
-    original_copy,amount = observer.shadow_path(rec['native'],vote,side)
+    approach=rec.get('approach',False)
+    if approach is True:
+        original_copy,amount=observer.supported_path(rec['native'],vote,side,rec['independent'],rec['paired'],
+                                                      rec['v_kph']/3.6,rec['yaw_rate'],plan=base)
+    elif approach is False:
+        original_copy,amount = observer.shadow_path(rec['native'],vote,side)
+    else:
+        raise ValueError('approach flag')
     if (not np.max(abs(original_copy-rec['shadow']))<=.000031
             or not math.isclose(amount,rec['peak_m'],rel_tol=0.,abs_tol=.00001)
             or not math.isfinite(amount) or mode*amount <= 0 or abs(amount) > MAX_SHIFT_M
@@ -184,7 +213,11 @@ def candidate_path(path, times, rec):
     delta = np.zeros((8,2))
     delta[1:-1] = np.asarray(rec['shadow'])-np.asarray(rec['native'])
     changed = original.copy()
-    changed[:,:2] += np.array([np.interp(times,SHIFT_TIMES,q,right=0.) for q in delta.T]).T
-    if np.max(np.linalg.norm(changed[:,:2]-original[:,:2],axis=1)) > MAX_SHIFT_M+1.e-10:
+    if approach:
+        changed[:,:2]+=approach_grid(delta)
+    else:
+        # A previous-version observation still describes straight chords.
+        changed[:,:2]+=np.array([np.interp(times,SHIFT_TIMES,q,right=0.) for q in delta.T]).T
+    if not np.linalg.norm(changed[:,:2]-original[:,:2],axis=1).max() <= MAX_SHIFT_M+1.e-10:
         raise ValueError('assist path bound')
     return changed,amount

@@ -105,31 +105,58 @@ class PathAudit:
         self.counts['shift_ge_1mm'] += int(learn['independent_shift_mm']>=1.)
         predicted = {k:record[k][1] for k in ('native','independent','paired')}
         predicted.update(direct=learn['direct_1s'],motion=learn['motion_1s'])
+        if record['candidate_queued']:
+            predicted['requested']=record['shadow'][1]
         original = {k:record[k] for k in ('frame','wide','capture_ns','published_ns','decision_ns',
                     'guide','turn_side','path_only','wide_prepared','v_kph','peak_m','candidate_queued',
                     'request_checked_ns','submitted_ns','model_seen_ns')}
         self.pending.append(dict(original,schema=1,boot=self.boot,weight=self.weight,source=self.source,
             direct_weight=learn['direct_weight'],independent_shift_mm=learn['independent_shift_mm'],
             predictions=predicted,comparison_reason=record['vote']['reason'],blocked=False,
-            observed_control_ns=None,native_curvature=None,curvature_delta=None))
+            observed_control_ns=None,native_curvature=None,curvature_delta=None,
+            last_control_ns=None,observed_ticks=0,max_abs_delta=None,
+            torque_samples=0,torque_at_limit=0,max_abs_torque=None))
 
     def _control(self,control):
         if control is None:
             return
-        stamp,trace = control
+        stamp,trace=control[:2]
         if (not trace.active or trace.status!='control_target' or trace.weight!=self.weight
                 or not math.isfinite(trace.nativeDesiredCurvature)
                 or not math.isfinite(trace.curvatureDelta) or trace.curvatureDelta==0.):
             return
+        # Conflated controlsState can skip a tick. Count only distinct
+        # observations, never interpolate or add per-tick curvature deltas.
         for p in reversed(self.pending):
-            if (p['candidate_queued'] and p['observed_control_ns'] is None
-                    and p['frame']==trace.frame and p['published_ns']==trace.modelMonoTime
-                    and p['decision_ns']<=p['request_checked_ns']<=stamp<p['published_ns']+100_000_000):
-                p['observed_control_ns'] = int(stamp)
-                p['native_curvature'] = float(trace.nativeDesiredCurvature)
-                p['curvature_delta'] = float(trace.curvatureDelta)
-                self.counts['observed_targets'] += 1
-                break
+            if not (p['candidate_queued'] and p['frame']==trace.frame
+                    and p['published_ns']==trace.modelMonoTime
+                    and p['decision_ns']<=p['request_checked_ns']<=stamp<p['published_ns']+100_000_000
+                    and (p['last_control_ns'] is None or stamp>p['last_control_ns'])):
+                continue
+            state=control[2] if len(control)>2 else None
+            if state is not None and not math.isclose(
+                    float(state.desiredCurvature),trace.nativeDesiredCurvature+trace.curvatureDelta,
+                    rel_tol=0.,abs_tol=1.e-7):
+                return
+            if p['observed_control_ns'] is None:
+                p['observed_control_ns']=int(stamp)
+                p['native_curvature']=float(trace.nativeDesiredCurvature)
+                p['curvature_delta']=float(trace.curvatureDelta)
+                self.counts['observed_targets']+=1
+            p['last_control_ns']=int(stamp)
+            p['observed_ticks']+=1
+            p['max_abs_delta']=max(p['max_abs_delta'] or 0.,abs(float(trace.curvatureDelta)))
+            # This is the total controller output, not the assist's torque
+            # contribution, a CAN acknowledgement or measured wheel movement.
+            lateral=getattr(state,'lateralControlState',None)
+            if lateral is not None and lateral.which()=='torqueState':
+                value=lateral.torqueState
+                if value.active and math.isfinite(value.output) and abs(value.output)<=1.:
+                    torque=abs(float(value.output))
+                    p['torque_samples']+=1
+                    p['torque_at_limit']+=int(torque==1.)
+                    p['max_abs_torque']=max(p['max_abs_torque'] or 0.,torque)
+            return
 
     def update(self, history, source, blocked_until, record, control=None):
         if history is not self.history or source!=self.source:
