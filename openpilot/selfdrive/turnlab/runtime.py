@@ -75,8 +75,10 @@ def display_snapshot(record,boot,features=None):
         return False
 
 
-def append(root,record):
-    path = root/'comparisons.jsonl'
+def append(root,record,*,stream_name='comparisons'):
+    if stream_name not in ('comparisons','path-audit'):
+        raise ValueError('comparison stream')
+    path = root/(stream_name+'.jsonl')
     data = encode(record)
     if len(data)>4096:
         raise ValueError('comparison size')
@@ -85,11 +87,25 @@ def append(root,record):
         if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_uid!=os.getuid() or st.st_mode&0o077:
             raise ValueError('comparison permissions')
         if st.st_size+len(data)>LIMIT_BYTES:
-            os.replace(path,root/'comparisons.previous.jsonl')
+            os.replace(path,root/(stream_name+'.previous.jsonl'))
     except FileNotFoundError:
         pass
     with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_APPEND|os.O_NOFOLLOW,0o600),'ab') as stream:
         stream.write(data)
+
+
+def audit_step(root,audit,reader,record,sm):
+    """Only run after the original observer completed its mailbox and HUD work."""
+    try:
+        control = None
+        if sm.updated['controlsState'] and sm.valid['controlsState'] and sm.alive['controlsState']:
+            control = int(sm.logMonoTime['controlsState']),sm['controlsState'].turnlabAssist
+        result = audit.update(reader.history,reader.owner,reader.blocked_until,record,control)
+        if result is not None:
+            append(root,result,stream_name='path-audit')
+    except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError,ArithmeticError,RuntimeError):
+        audit.counts['errors'] += 1
+        audit.reset()
 
 
 @contextmanager
@@ -119,7 +135,7 @@ def run(root,display):
     from msgq.visionipc import VisionIpcClient, VisionStreamType
     from .inference import load
     from .observations import CarSamples, ReadOnly, TOPICS, clock
-    from . import assist_contract
+    from . import assist_contract, path_audit
     with exclusive(root):
         cfg,net = load(root)
         try:
@@ -136,6 +152,7 @@ def run(root,display):
                           assist=bool(assist_cfg))
         if assist_cfg:
             reader.samples=CarSamples(messaging)
+        audit = path_audit.PathAudit(boot,cfg['sha256']) if assist_cfg else None
         client = VisionIpcClient('camerad',VisionStreamType.VISION_STREAM_WIDE_ROAD,True)
         shown = 0
         previous = 0
@@ -167,6 +184,11 @@ def run(root,display):
                     queued = bool(proposal)
                     candidate_count += queued
                     record = dict(record,candidate_queued=queued,request_checked_ns=now,submitted_ns=clock() if queued else 0)
+                    # Never send learning diagnostics to the planner or control.
+                    try:
+                        record = path_audit.with_learning(record,reader.readout)
+                    except (ValueError,TypeError,IndexError,AttributeError,ArithmeticError):
+                        audit.counts['errors'] += 1
                 value = badge(record,boot)
                 replace(display,value)
                 shown = now if value else 0
@@ -179,6 +201,8 @@ def run(root,display):
             if queued and record is None and reader.reason in HIDE:
                 replace(assist_contract.REQUEST,{})
                 queued = False
+            if audit is not None:
+                audit_step(root,audit,reader,record,sm)
             if assist_cfg and sm.updated['controlsState']:
                 try:
                     trace = sm['controlsState'].turnlabAssist
@@ -193,7 +217,7 @@ def run(root,display):
                         boot=boot,at=now,model=reader.owner,reason=reader.reason,
                         left_kph=reader.left,right_kph=reader.right,sent_to_planner=bool(assist_cfg and queued),
                         candidate_requests=candidate_count,observed_control_frames=control_count,
-                        model_outcomes=dict(model_outcomes)))
+                        model_outcomes=dict(model_outcomes),path_audit=dict(audit.counts) if audit else None))
                 previous = now
 
 

@@ -51,7 +51,7 @@ class Exposure(unittest.TestCase):
                 sm.logMonoTime['carState']=t-MS
                 def paths(net,f,pair,*args,**kwargs):
                     return pair,pair,None
-                with patch.object(inference,'prepare',return_value='wide') as prepare, \
+                with patch.object(inference,'prepare',side_effect=['wide','fresh']) as prepare, \
                      patch.object(inference,'finish',side_effect=paths) as finish, \
                      patch.object(inference,'predict',side_effect=paths):
                     self.assertIsNone(reader.collect(sm,client))
@@ -78,7 +78,15 @@ class Exposure(unittest.TestCase):
                     sm.updated.update(modelV2=True,carState=False)
                     sm.logMonoTime['modelV2']=t+30*MS
                     result=reader.collect(sm,client)
-                    self.assertEqual(finish.call_count,int(change=='none'))
+                    paired = change in ('none','road','driver')
+                    self.assertEqual(finish.call_count,int(paired))
+                    self.assertEqual(prepare.call_count,1+int(change in ('road','driver')))
+                    if paired:
+                        expected='wide' if change=='none' else 'fresh'
+                        self.assertEqual(finish.call_args.args[-1],expected)
+                        self.assertEqual(reader.readout,expected)
+                    else:
+                        self.assertIsNone(reader.readout)
                     if change=='none':
                         self.assertTrue(result['wide_prepared'])
                         self.assertEqual(result['capture_ns'],t)
@@ -148,7 +156,9 @@ class PathEvidence(unittest.TestCase):
                     client=camera.Camera()
                     pair=tuple(np.asarray(r[k])[None] for k in ('independent','paired'))+(None,)
                     proposals=[]
-                    with patch.object(inference,'predict',return_value=pair):
+                    with patch.object(inference,'predict',return_value=pair), \
+                         patch.object(inference,'prepare',return_value='wide'), \
+                         patch.object(inference,'finish',return_value=pair):
                         for i in range(43):
                             timestamp=sm.tick(i)
                             client.set(sm['wideRoadCameraState'])

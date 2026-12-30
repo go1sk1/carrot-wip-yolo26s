@@ -75,7 +75,13 @@ class Evidence:
                                (*counts.values(),s['candidate_requests'],s['observed_control_frames']))):
                 return None
             self.last_report=stamp
-            return {k:s[k] for k in ('at','weight','role','model_outcomes','candidate_requests','observed_control_frames')}
+            progress = {k:s[k] for k in ('at','weight','role','model_outcomes','candidate_requests','observed_control_frames')}
+            audit = s.get('path_audit')
+            if isinstance(audit,dict):
+                keys = ('predictions','prepared','shift_ge_1mm','scored','blocked','dropped','errors','observed_targets')
+                if all(type(audit.get(k)) is int and audit[k]>=0 for k in keys):
+                    progress['path_audit'] = {k:audit[k] for k in keys}
+            return progress
         except (OSError,ValueError,KeyError,TypeError,OverflowError):
             return None
 
@@ -108,6 +114,11 @@ def comparison(value,data,boot,now):
              'model_seen_ns','wide_prepared','path_only','request_checked_ns','submitted_ns',
              'independent','paired','candidate_queued','model_curvature','yaw_rate','v_kph','measured_deg') if k in rec}
     result['inputs']=value.get('inputs')
+    learn=rec.get('learning')
+    if isinstance(learn,dict):
+        weight,shift=learn.get('direct_weight'),learn.get('independent_shift_mm')
+        if (type(weight) is float and 0.<=weight<=1. and type(shift) is float and 0.<=shift<=300_000.):
+            result['learning']=dict(direct_weight=weight,independent_shift_mm=shift)
     # Keep proposal, request and target separate even on older clients.
     if type(rec.get('decision_ns')) is int and type(rec.get('published_ns')) is int:
         delay=rec['decision_ns']-rec['published_ns']

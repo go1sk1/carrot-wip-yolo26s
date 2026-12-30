@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+from typing import NamedTuple
 import zipfile
 
 import numpy as np
@@ -66,7 +67,67 @@ def load_model(root,digest):
     net = turn_models.load_fusion(io.BytesIO(payload))
     if 'motion' not in net or not net['motion']['support'][0]:
         raise ValueError('synchronized v5 required')
+    # The memory lookup uses float64. Avoid converting the full reference bank
+    # on each exposure. Hash and validate the serialized tensors first.
+    net['memory'] = {k:np.asarray(v,dtype=float) for k,v in net['memory'].items()}
     return net
+
+
+class MotionBasis(NamedTuple):
+    side: np.ndarray
+    heading_terms: np.ndarray
+    speed_terms: np.ndarray
+    angle: np.ndarray
+    velocity: np.ndarray
+    quality: np.ndarray
+    fast: np.ndarray
+    intent: np.ndarray
+
+
+class Prepared(NamedTuple):
+    independent: np.ndarray
+    motion: np.ndarray
+    weight: np.ndarray
+    direct: np.ndarray
+    wheel: np.ndarray | None
+    basis: MotionBasis
+
+
+_WARM = np.clip(turn_motion.MID-.15,0.,1.)
+
+
+def _common_motion(model, features, origin):
+    # The two learned regressions share all terms up to the paired-path
+    # section of the exported turn_motion._basis. Keep the original feature
+    # order, dtype and summation order, including the four/three extra terms.
+    side,za,zv,angle,velocity = turn_motion._basis(features,origin)
+    motion = turn_motion.integrate(angle+(za*model['heading']).sum(2),
+                                   velocity+(zv*model['speed']).sum(2),side)
+    x = np.asarray(features['x'],float)
+    quality = np.minimum(1.,features['scene'][:,5:6]*2.5)
+    fast = np.clip((np.maximum(x[:,8:9],1.)-6.)/6.,0.,1.)
+    ctx = features['turn_context']
+    recent = np.where(side>0,ctx[:,4:5],ctx[:,3:4])
+    intent = np.maximum(recent,.55*np.clip((abs(x[:,10:11]*side)-30.)/80.,0.,1.))
+    basis = MotionBasis(side,za*model['joint_heading'][:,:9],zv*model['joint_speed'][:,:8],
+                        angle,velocity,quality,fast,intent)
+    return motion,basis
+
+
+def _paired_motion(model, pair, basis):
+    side,ha,sv,angle,velocity,quality,fast,intent = basis
+    ch,cs = turn_motion.segments(pair,side)
+    dh = np.clip(ch-angle,-.45,.45)
+    ds = np.clip(cs-velocity,-2.5,2.5)
+    extra_h = np.stack((dh,dh*quality,dh*fast,dh*intent),axis=2)
+    extra_v = np.stack((ds,ds*quality,ds*fast),axis=2)
+    # Do not update the cached wide prediction in place. In particular the
+    # later native forecast never becomes an input to the independent path.
+    angle = angle+dh*(.43+.22*fast)*(.1+.9*_WARM)
+    velocity = velocity+ds*(.15+.85*_WARM)*.15
+    angle += np.concatenate((ha,extra_h*model['joint_heading'][:,9:]),axis=2).sum(2)
+    velocity += np.concatenate((sv,extra_v*model['joint_speed'][:,8:]),axis=2).sum(2)
+    return turn_motion.integrate(angle,velocity,side)
 
 
 def prepare(net, features, *, with_wheel=False):
@@ -91,17 +152,17 @@ def prepare(net, features, *, with_wheel=False):
             pb+w[:,:,None]*(pa-pb),wb+w*(wa-wb) if with_wheel else None)
     weight = turn_path.probability(net['path'],x)[:,None,None]
     direct = turn_path.direct(net['path'],net,features)
-    motion = turn_motion.predict(net['motion'],features,origin)
+    motion,basis = _common_motion(net['motion'],features,origin)
     independent = weight*direct+(1.-weight)*motion
-    return independent,origin,weight,direct,wheel
+    return Prepared(independent,motion,weight,direct,wheel,basis)
 
 
 def finish(net, features, pair, prepared):
     """Pair only with the native prediction for this exact camera exposure."""
     if pair.shape!=features['origin'].shape or not np.isfinite(pair).all():
         raise ValueError('turnlab inputs')
-    independent,origin,weight,direct,wheel = prepared
-    motion = turn_motion.predict(net['motion'],dict(features,paired=pair),origin)
+    independent,original,weight,direct,wheel,basis = prepared
+    motion = _paired_motion(net['motion'],pair,basis) if net['motion']['support'][0] else original
     paired = weight*direct+(1.-weight)*motion
     for path in (independent,paired):
         if not np.isfinite(path).all() or np.max(abs(path))>150:

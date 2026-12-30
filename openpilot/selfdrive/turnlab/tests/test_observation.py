@@ -229,7 +229,8 @@ class TestObservation(unittest.TestCase):
 
   def test_no_write_path_to_driving_services(self):
     base = Path(obs.__file__).parent
-    for p in (base / 'runtime.py', base / 'observations.py', base / 'turn_observer.py', base / 'inference.py'):
+    for p in (base / 'runtime.py', base / 'observations.py', base / 'turn_observer.py',
+              base / 'inference.py', base / 'path_audit.py'):
       tree = ast.parse(p.read_text(encoding='utf8'))
       for n in ast.walk(tree):
         if isinstance(n, ast.Attribute):

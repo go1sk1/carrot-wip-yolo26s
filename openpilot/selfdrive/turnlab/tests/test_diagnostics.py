@@ -47,6 +47,20 @@ class Diagnostics(unittest.TestCase):
             np.testing.assert_array_equal(np.frombuffer(base64.b64decode(v['bytes']),v['type']).reshape(v['shape']),f[k])
         self.assertLess(len(runtime.encode(data)),16384)
 
+    def test_path_scores_expose_only_valid_counts_without_hiding_older_status(self):
+        messaging=NS(sub_sock=lambda k,conflate:k,recv_one_or_none=lambda k:None)
+        counts=dict(predictions=31,prepared=18,shift_ge_1mm=0,scored=10,blocked=3,
+                    dropped=1,errors=0,observed_targets=2)
+        for change in ({},{'scored':-1},{'observed_targets':True},{'prepared':None}):
+            report=dict(schema=1,boot='boot',role='closed_course',weight='a'*64,at=8_000_000_000,
+                        model_outcomes={},candidate_requests=3,observed_control_frames=2,
+                        path_audit=dict(counts,secret='ignored',**change))
+            reader=diag.Evidence(messaging,root=Path('/example'),boot='boot')
+            with patch.object(diag.contract,'read_private',return_value=report):
+                summary=reader.sample(9_000_000_000)['observer']
+                self.assertEqual(summary.get('path_audit'),None if change else counts)
+                self.assertEqual(summary['candidate_requests'],3)
+
     def test_match_plan_by_frame_and_time(self):
         fx=control.Control();fx.make()
         rec=fx.payload['record']

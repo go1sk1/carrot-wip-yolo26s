@@ -157,10 +157,12 @@ class ReadOnly:
         self.features = None
         self.assist = assist
         self.prepared = None
+        self.readout = None
 
     def reset(self,reason,*,clear=False):
         self.reason = reason
         self.prepared = None
+        self.readout = None
         self.voter.reset()
         if clear:
             self.images.clear()
@@ -211,6 +213,7 @@ class ReadOnly:
 
     def collect(self,sm,client):
         self.features = None
+        self.readout = None
         now = self.now()
         if not fresh(sm,'carState',now,55):
             self.reset('can',clear=True)
@@ -306,8 +309,12 @@ class ReadOnly:
         sampled_side=checks.turn_side(float(f['x'][0,11]),*map(float,f['x'][0,8:11]),native,curvature)
         # Only the two paths are used by the observer. Avoid six extra
         # steering readouts while the same-frame MPC deadline is running.
-        if early:
-            a,b,_ = inference.finish(self.net,f,native[None],prepared[3])
+        readout = None
+        if self.assist:
+            # Even a late image uses exactly one motion basis. Retain the
+            # separately computed paths for diagnostics only after submission.
+            readout = prepared[3] if early else inference.prepare(self.net,f)
+            a,b,_ = inference.finish(self.net,f,native[None],readout)
         else:
             a,b,_ = inference.predict(self.net,f,native[None],with_wheel=False)
         decision = self.now()
@@ -338,6 +345,7 @@ class ReadOnly:
         copied,delta = checks.shadow_path(native,vote,sampled_side)
         self.reason = vote['reason']
         self.features = f
+        self.readout = readout
         return dict(version=1,weight=self.model,source=owner,frame=road,wide=wide,
                     capture_ns=stamp,model_ns=ts,published_ns=pub,decision_ns=decision,
                     model_seen_ns=now,wide_prepared=early,
