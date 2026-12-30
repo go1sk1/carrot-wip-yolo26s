@@ -19,7 +19,7 @@
       ]
     },
     "openpilot/cereal/custom.capnp": {
-      "sha256": "4649a66da7cf65e352d9acba369126609ed1945d0189607a7462865058952dbb",
+      "sha256": "bff9e43a0e9fab0283aa16e65a411306f30db37d91213ea76b03a25e906ea134",
       "imports": [
         "/include/c++.capnp"
       ]
