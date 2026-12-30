@@ -107,6 +107,18 @@ def comparison(value,data,boot,now):
     result={k:rec[k] for k in ('wide','model_ns','decision_ns','guide','vote','evidence_ns',
              'independent','paired','candidate_queued','model_curvature','yaw_rate','v_kph','measured_deg') if k in rec}
     result['inputs']=value.get('inputs')
+    # Keep proposal, request and target separate even on older clients.
+    if type(rec.get('decision_ns')) is int and type(rec.get('published_ns')) is int:
+        delay=rec['decision_ns']-rec['published_ns']
+        result['decision_delay_ms']=round(delay/1e6,3)
+        if not data.get('proposal'):
+            result['request_status']=data.get('reason','held')
+        elif rec.get('candidate_queued'):
+            result['request_status']='queued'
+        elif delay>=contract.MAX_MODEL_AGE_NS:
+            result['request_status']='decision_expired'
+        else:
+            result['request_status']='not_queued'
     result['mpc']=None
     try:
         plan=contract.read_private(contract.CURVATURE,8192)

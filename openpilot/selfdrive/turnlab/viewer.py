@@ -22,6 +22,16 @@ def points(value):
     return array.tolist()
 
 
+def display_revision():
+    # The observer publishes by atomic replacement. Poll metadata only while
+    # waiting for the matching comparison, never open the JSON on every tick.
+    try:
+        st=contract.VIEW.lstat()
+        return st.st_ino,st.st_mtime_ns
+    except OSError:
+        return None
+
+
 def paired(value,cfg,boot,now,owner):
     if not isinstance(value,dict) or value.get('schema')!=1 or value.get('boot')!=boot:
         raise ValueError('display boot')
@@ -51,7 +61,7 @@ def paired(value,cfg,boot,now,owner):
     elif peak!=0 or native!=proposed:
         raise ValueError('display idle path')
     return dict(frame=rec['frame'],model_ns=rec['published_ns'],capture_ns=rec['capture_ns'],
-                source=owner,weight=rec['weight'],native=native,proposed=proposed,proposal=kind,
+                source=owner,weight=rec['weight'],native=native,proposed=proposed if kind else None,proposal=kind,
                 peak_m=peak,side=side,indicator=rec['indicator'],
                 direction_inferred=rec.get('direction_inferred',False),reason=str(vote['reason'])[:40])
 
@@ -82,6 +92,8 @@ class Feed:
         self.last_poll=-1
         self.last_full=-1
         self.full_key=None
+        self.pending_view=False
+        self.view_revision=None
         self.evidence=None
         self.evidence_attempted=False
 
@@ -132,12 +144,16 @@ class Feed:
             # Keep the independent event queues intact for the next full record.
             # A stalled model still gets a full health/diagnostic read within 80 ms.
             key=(sm.logMonoTime['modelV2'],cfg['sha256'],out['enabled'])
-            if fast and self.full_key==key and 0<=now-self.last_full<70_000_000:
+            revision=display_revision() if fast else None
+            late=self.pending_view and revision is not None and revision!=self.view_revision
+            if fast and self.full_key==key and 0<=now-self.last_full<70_000_000 and not late:
                 out['state']='instruments'
                 out.pop('reason')
                 return out
             self.last_full=now
             self.full_key=key
+            self.view_revision=revision
+            self.pending_view=False
             if self.evidence is not None:
                 try:
                     out['events']=self.evidence.sample(self.now())
@@ -150,10 +166,13 @@ class Feed:
                 out['reason']='not_internal'
                 return out
             try:
+                self.pending_view=fast
                 value=contract.read_private(contract.VIEW,16384)
                 data=paired(value,cfg,self.boot,now,owner)
-                if data['model_ns']>sm.logMonoTime['modelV2']:
-                    raise ValueError('unobserved model')
+                if (data['model_ns']!=sm.logMonoTime['modelV2'] or data['frame']!=md.frameId
+                        or abs(data['capture_ns']-int(md.timestampEof))>8_000_000):
+                    raise ValueError('different model frame')
+                self.pending_view=False
                 out['comparison']=diagnostics.comparison(value,data,self.boot,now)
             except (OSError,ValueError,TypeError,KeyError):
                 # The original path remains visible before the next comparison arrives.

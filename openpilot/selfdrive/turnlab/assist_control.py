@@ -78,7 +78,15 @@ class CurvatureAssist:
         permission=state(current,self.params,self.cfg,now)
         if permission is None or not np.isfinite((baseline,previous,roll,tau)).all() or not 0 <= tau <= 2.:
             raise ValueError('current authority')
-        data=contract.read_private(contract.CURVATURE,8192)
+        try:
+            data=contract.read_private(contract.CURVATURE,8192)
+        except FileNotFoundError:
+            # The plan mailbox is only created after a successful solve.
+            data={}
+        if data=={}:
+            self.reason='no_correction_plan'
+            self.clear()
+            return baseline
         if (not isinstance(data,dict) or data.get('schema') != 2 or data.get('boot') != self.boot
                 or type(data.get('planned_ns')) is not int or type(data.get('model_mono_ns')) is not int):
             raise ValueError('MPC receipt')

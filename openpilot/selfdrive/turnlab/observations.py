@@ -106,6 +106,40 @@ def fresh(sm,name,now,ms):
     return sm.valid[name] and sm.alive[name] and 0<=now-int(sm.logMonoTime[name])<=ms*MS
 
 
+class CarSamples:
+    """Collect actual samples skipped by the latest-only reader during inference.
+
+    The main reader still owns the live state. Only use complete, ordered
+    batches ending at that exact state. Never extrapolate across a real gap.
+    """
+    def __init__(self,messaging):
+        self.sock=messaging.sub_sock('carState',conflate=False)
+        self.recv=messaging.recv_one_or_none
+        self.next_event=None
+
+    def between(self,previous,current):
+        rows=[]
+        for _ in range(16):
+            event=self.next_event
+            self.next_event=None
+            if event is None:
+                event=self.recv(self.sock)
+            if event is None:
+                return rows,False
+            stamp=int(event.logMonoTime)
+            if stamp>current:
+                self.next_event=event
+                return rows,False
+            if stamp==current:
+                return rows,True
+            if not previous or stamp<=previous:
+                continue
+            if not event.valid or (rows and stamp<=rows[-1][0]):
+                raise ValueError('unordered car history')
+            rows.append((stamp,event.carState))
+        raise ValueError('car history backlog')
+
+
 class ReadOnly:
     """No publisher, planner, service request, vehicle parameter or writable frame."""
     def __init__(self,cfg,net,now=clock,*,period_ns=PERIOD,min_evidence_ns=90_000_000):
@@ -119,6 +153,7 @@ class ReadOnly:
         self.road,self.wide,self.images = (deque(maxlen=8) for _ in range(3))
         self.last_image = self.last_model = self.blocked_until = 0
         self.reason = 'starting'
+        self.samples = None
         self.features = None
 
     def reset(self,reason,*,clear=False):
@@ -131,6 +166,28 @@ class ReadOnly:
             self.road.clear()
             self.wide.clear()
 
+    def update_history(self,cs,current,now):
+        previous=self.history.last
+        delayed=previous>0 and current-previous>55*MS
+        if delayed:
+            # Even with intact measured history, start a new confirmation.
+            self.images.clear()
+            self.reset('history')
+        if self.samples is not None:
+            rows,complete=self.samples.between(previous,current)
+            for stamp,item in rows:
+                if (not item.latEnabled or item.steeringPressed or item.gasPressed or item.brakePressed
+                        or item.steerFaultTemporary or item.steerFaultPermanent or item.standstill):
+                    self.blocked_until=now+300*MS
+                    self.reset('recent_override')
+                # Do not alter the normal sampling grid or catch up stale bursts.
+                row=sensor_row(item,stamp)
+                if delayed and complete and current-previous<=100*MS:
+                    self.history.add(row)
+        if self.history.add(sensor_row(cs,current)):
+            self.images.clear()
+            self.reset('history')
+
     def collect(self,sm,client):
         self.features = None
         now = self.now()
@@ -138,9 +195,8 @@ class ReadOnly:
             self.reset('can',clear=True)
             return
         cs = sm['carState']
-        if sm.updated['carState'] and self.history.add(sensor_row(cs,int(sm.logMonoTime['carState']))):
-            self.images.clear()
-            self.reset('history')
+        if sm.updated['carState']:
+            self.update_history(cs,int(sm.logMonoTime['carState']),now)
         if (not fresh(sm,'deviceState',now,3000) or sm['deviceState'].thermalStatus.raw not in (0,1)
                 or sm['deviceState'].memoryUsagePercent>88):
             self.reset('resources',clear=True)

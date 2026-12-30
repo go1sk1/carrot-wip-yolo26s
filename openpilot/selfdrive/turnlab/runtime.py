@@ -118,7 +118,7 @@ def run(root,display):
     from openpilot.cereal import messaging
     from msgq.visionipc import VisionIpcClient, VisionStreamType
     from .inference import load
-    from .observations import ReadOnly, TOPICS, clock
+    from .observations import CarSamples, ReadOnly, TOPICS, clock
     from . import assist_contract
     with exclusive(root):
         cfg,net = load(root)
@@ -130,6 +130,8 @@ def run(root,display):
         sm = messaging.SubMaster([*TOPICS,'controlsState'],poll='carState')
         reader = ReadOnly(cfg,net,period_ns=45_000_000 if assist_cfg else 165_000_000,
                           min_evidence_ns=assist_contract.MIN_EVIDENCE_NS if assist_cfg else 90_000_000)
+        if assist_cfg:
+            reader.samples=CarSamples(messaging)
         client = VisionIpcClient('camerad',VisionStreamType.VISION_STREAM_WIDE_ROAD,True)
         shown = 0
         previous = 0

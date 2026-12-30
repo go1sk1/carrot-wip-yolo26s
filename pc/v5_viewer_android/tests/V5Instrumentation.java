@@ -558,7 +558,7 @@ public final class V5Instrumentation extends Instrumentation {
             }
             request("/__fixture/reset");request("/__fixture/mode/proposal");
             android.content.pm.PackageInfo pkg=getTargetContext().getPackageManager().getPackageInfo("kr.carrot.v5viewer",android.content.pm.PackageManager.GET_ACTIVITIES|android.content.pm.PackageManager.GET_PERMISSIONS);
-            check("0.6.0".equals(pkg.versionName)&&pkg.versionCode==10,"dedicated APK version");
+            check("0.6.1".equals(pkg.versionName)&&pkg.versionCode==11,"dedicated APK version");
             check(pkg.activities.length==1&&pkg.activities[0].name.equals("kr.carrot.v5viewer.MainActivity"),"only Comma Activity is packaged");
             check(pkg.requestedPermissions.length==5&&Arrays.asList(pkg.requestedPermissions).containsAll(Arrays.asList(
                 "android.permission.REQUEST_INSTALL_PACKAGES","android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
@@ -581,10 +581,14 @@ public final class V5Instrumentation extends Instrumentation {
             waitJs("getComputedStyle(document.querySelector('.wheel')).color==='rgb(91, 196, 255)'","blue steering color");
             check(js("document.getElementById('direction').innerText").contains("없이"),"real indicator remains off");
             screenshot("native");
+            request("/__fixture/mode/road");
+            waitJs("document.getElementById('comparison').textContent.includes('도로 정보 부족') && document.getElementById('proposal-mark').hidden && document.getElementById('shift').textContent==='—' && document.getElementById('vehicle').dataset.mode==='native'","held legacy paths remain blue with no proposal");
+            screenshot("road-hold");
             request("/__fixture/mode/applied");waitJs("document.getElementById('vehicle').dataset.mode==='applied'","published-target status is separate");
             waitJs("getComputedStyle(document.querySelector('.wheel')).color==='rgb(255, 173, 82)'","orange steering color");
             String expected=String.format(Locale.US,"%.1f",100*request("/api/turnlab/state").getJSONObject("data").getDouble("peak_m"));
             waitJs("document.getElementById('shift').textContent==='"+expected+"'","original correction is not attenuated");
+            waitJs("!document.getElementById('proposal-mark').hidden && document.getElementById('comparison').textContent.includes('보정 제안')","actual proposal returns");
             screenshot("active");
             request("/__fixture/mode/idle");waitJs("document.getElementById('vehicle').dataset.mode==='idle'","deactivated lateral shows neutral");
             screenshot("idle");
@@ -593,7 +597,7 @@ public final class V5Instrumentation extends Instrumentation {
             press("preferences");waitJs("!document.getElementById('settings').hidden","settings opens");
             check(js("document.getElementById('ip').value").equals("10.0.2.2"),"resolved private IPv4 address");
             screenshot("settings");
-            check(js("document.getElementById('app-version').innerText").contains("0.6.0"),"update entry shows installed app");
+            check(js("document.getElementById('app-version').innerText").contains("0.6.1"),"update entry shows installed app");
             updateValidation();
             enrollmentTrial();
             request("/__fixture/reset");

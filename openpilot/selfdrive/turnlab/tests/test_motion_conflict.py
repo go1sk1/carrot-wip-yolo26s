@@ -186,4 +186,5 @@ class TestMotionConflict(unittest.TestCase):
                 payload = dict(schema=1, boot='boot', record=last)
                 view = viewer.paired(payload, fixture.CFG, 'boot', last['decision_ns'], last['source'])
                 self.assertEqual(view['proposal'], 0)
-                self.assertEqual(view['proposed'], view['native'])
+                self.assertEqual(view['native'], last['native'])
+                self.assertIsNone(view['proposed'])

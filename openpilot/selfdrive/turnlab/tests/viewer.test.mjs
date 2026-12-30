@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {checked,projection,status,protocol,wheelMode,Display} from '../viewer.mjs';
+import {checked,comparisonLabel,projection,status,protocol,wheelMode,Display} from '../viewer.mjs';
 
 const path=Array.from({length:6},(_,i)=>[(i+1)*3,(i+1)*.1]);
 const fixture=()=>({protocol,boot:'boot',state:'proposal',valid_for_ms:200,
@@ -38,6 +38,51 @@ test('target confirmation expires before the paired geometry',()=>{
 
 const drive=()=>({...fixture(),state:'applied',enabled:true,applied_for_ms:60,
   vehicle:{speed_kph:60.4,steering_deg:-25.5,valid_for_ms:80,stamp_ns:1e12+50e6,lat_active:true,override:false}});
+const pending=()=>{const s=drive();s.state='native';s.reason='comparison_waiting';
+  Object.assign(s.data,{proposal:0,peak_m:0,proposed:null,reason:s.reason});return s;};
+test('a legacy zero shift is never a proposal, even with the turn signal on',()=>{
+  const d=new Display(), s=pending();
+  Object.assign(s.data,{indicator:-1,proposed:structuredClone(s.data.native),reason:'road'});
+  s.reason='road';s.vehicle.left=true;
+  d.receive(s,5,1000);
+  assert.equal(d.at(1000).data.proposed,null);
+  assert.equal(d.at(1000).data.reason,'road');
+  assert.match(comparisonLabel(d.at(1000).data),/도로 정보 부족/);
+  assert.match(comparisonLabel(d.at(1300).data),/대기/);
+  assert.equal(wheelMode(d.at(1000)),'native');
+  assert.ok(s.data.proposed,'original transport evidence must survive normalization');
+  const bogus=drive();bogus.data.proposed=structuredClone(bogus.data.native);
+  assert.equal(checked(bogus),null);
+});
+test('a late matching comparison may fill a live native frame only once, without extending it',()=>{
+  const d=new Display(),s=pending();s.valid_for_ms=130;
+  d.receive(s,10,1000);
+  const next=drive();next.state='proposal';next.data.native[0][0]+=.000004;
+  next.vehicle.stamp_ns+=20e6;
+  d.receive(next,5,1020);
+  assert.equal(d.at(1020).state,'proposal');assert.ok(d.at(1119).data.proposed);
+  assert.equal(wheelMode(d.at(1020)),'native');
+  d.receive(next,0,1070);assert.equal(d.at(1120).data.proposed,undefined);
+  for(const alter of [v=>v.data.frame++,v=>v.data.source='scarab',v=>v.data.native[1][0]+=.001,
+                      v=>v.data.model_ns--,v=>v.vehicle.stamp_ns--,v=>v.data.capture_ns+=9e6]){
+    const x=new Display(),start=pending(),late=drive();
+    start.data.capture_ns=late.data.capture_ns=1e12-40e6;alter(late);
+    x.receive(start,0,1000);x.receive(late,0,1010);
+    assert.ok(!x.at(1010).data?.proposed);assert.notEqual(wheelMode(x.at(1010)),'applied');
+  }
+  const x=new Display();x.receive(s,0,1000);x.receive(next,0,1130);
+  assert.ok(!x.at(1130).data.proposed);
+});
+test('an intervening driver input or loss of lateral authority retires the live overlay',()=>{
+  for(const changed of [{override:true},{lat_active:false}]){
+    const v=new Display(),s=drive();v.receive(s,5,1000);
+    v.receive({protocol,boot:s.boot,state:'instruments',vehicle:{...s.vehicle,stamp_ns:1e12+60e6,...changed}},1,1010);
+    assert.ok(v.at(1010).data.native);assert.ok(!v.at(1010).data.proposed);
+    assert.equal(v.at(1010).state,'native');assert.equal(wheelMode(v.at(1010)),'idle');
+    v.receive({...s,vehicle:{...s.vehicle,stamp_ns:1e12+70e6}},1,1020);
+    assert.ok(!v.at(1020).data.proposed);assert.notEqual(v.at(1020).state,'applied');
+  }
+});
 test('measured values survive normal RTT; confirmation, comparison and recent path expire separately',()=>{
   const d=new Display();d.receive(drive(),30,1000);
   assert.equal(wheelMode(d.at(1029)),'applied');

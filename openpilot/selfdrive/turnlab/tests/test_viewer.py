@@ -65,6 +65,50 @@ class Viewer(unittest.TestCase):
         self.assertIn('events',self.snapshot(fast=True))
         self.assertEqual(len(calls),4)
 
+    def test_no_shift_comparison_preserves_diagnostics_without_an_orange_path(self):
+        rec=self.value['record']
+        rec.update(shadow=deepcopy(rec['native']),peak_m=0.,guide=0,
+                   vote=dict(reason='road',proposal=0,raw=0,count=0,confirmed=0))
+        s=self.snapshot()
+        self.assertEqual(s['state'],'native')
+        self.assertIsNone(s['data']['proposed'])
+        self.assertEqual(s['comparison']['guide'],0)
+        self.assertEqual(s['comparison']['request_status'],'road')
+        self.assertEqual(s['data']['reason'],'road')
+        self.assertEqual(rec['shadow'],rec['native'])
+
+    def test_expired_decision_and_queued_proposal_do_not_claim_control(self):
+        rec=self.value['record']
+        rec.update(candidate_queued=True)
+        s=self.snapshot()
+        self.assertEqual(s['state'],'proposal')
+        self.assertEqual(s['comparison']['request_status'],'queued')
+        rec.update(candidate_queued=False,decision_ns=rec['published_ns']+73_000_000)
+        self.fx.now=rec['decision_ns']+1_000_000
+        s=self.snapshot()
+        self.assertEqual(s['comparison']['decision_delay_ms'],73)
+        self.assertEqual(s['comparison']['request_status'],'decision_expired')
+        self.assertNotEqual(s['state'],'applied')
+
+    def test_fast_feed_accepts_an_atomic_late_pair_once_and_does_not_freeze_the_next_blue_line(self):
+        original=deepcopy(self.value)
+        self.value={}
+        with patch.object(viewer,'display_revision',side_effect=[(1,2),(1,2),(2,3),(2,3),(2,3)]):
+            self.assertEqual(self.snapshot(fast=True)['reason'],'comparison_waiting')
+            self.fx.now+=8_000_000
+            self.assertEqual(self.snapshot(fast=True)['state'],'instruments')
+            self.value=original
+            self.fx.now+=8_000_000
+            self.assertEqual(self.snapshot(fast=True)['state'],'proposal')
+            self.assertEqual(self.snapshot(fast=True)['state'],'instruments')
+            self.sm.logMonoTime['modelV2']+=40_000_000
+            self.sm['modelV2'].frameId+=1
+            self.fx.now+=40_000_000
+            new=self.snapshot(fast=True)
+            self.assertEqual(new['reason'],'comparison_waiting')
+            self.assertEqual(new['data']['frame'],self.sm['modelV2'].frameId)
+            self.assertIsNone(new['data']['proposed'])
+
     def test_10_ms_speed_and_angle_do_not_disguise_missing_controls(self):
         self.sm['carControl'].latActive=False
         self.sm.logMonoTime['carControl']=self.fx.now-5_000_000

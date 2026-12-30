@@ -34,13 +34,19 @@ def app():
                         state='applied' if state['mode']=='applied' else 'proposal',reason='shadow',
                         age_ms=60,valid_for_ms=240,applied_for_ms=100,data=data,
                         vehicle=dict(speed_kph=20.,steering_deg=-65.,lat_active=state['mode']!='idle',override=False))
+            if state['mode']=='road':
+                # Older devices supplied both identical paths when evidence was missing.
+                data.update(proposed=data['native'],proposal=0,peak_m=0.,reason='road',
+                            side=-1,indicator=-1,direction_inferred=False)
+                output.update(state='native',reason='road')
+                output['vehicle'].update(left=True,right=False)
             state['frozen']=output
             if state['mode']=='waiting':output.update(state='waiting',data=None,reason='model',valid_for_ms=0)
             return output
     result['turnlab_view_feed']=Feed()
     async def mode(request):
         name=request.match_info['mode']
-        if name not in ('proposal','applied','waiting','error','frozen','idle'):raise web.HTTPNotFound()
+        if name not in ('proposal','applied','waiting','error','frozen','idle','road'):raise web.HTTPNotFound()
         state['mode']=name
         return web.json_response({'fixture':True,'mode':name})
     async def stats(request):return web.json_response(dict(requests=state['requests'],mode=state['mode'],fixture=True))

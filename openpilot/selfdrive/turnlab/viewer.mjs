@@ -13,6 +13,12 @@ export function checked(snapshot,roundTrip=0){
   const valid=a=>Array.isArray(a)&&a.length===6&&a.every(p=>Array.isArray(p)&&p.length===2&&p.every(v=>Number.isFinite(v)&&Math.abs(v)<=150));
   if(!valid(d.native)||(d.proposed!==null&&!valid(d.proposed))||
       (snapshot.state!=='native'&&(!d.proposal||!d.proposed||d.peak_m*d.proposal<=0)))return null;
+  // Older observers also supplied an exact copy of the native line on a hold.
+  // Never paint that copy as a proposal, or mutate the journal's original data.
+  if(snapshot.state==='native'){
+    if(d.proposal||d.peak_m!==0)return null;
+    if(d.proposed)snapshot={...snapshot,data:{...d,proposed:null}};
+  }else if(!d.proposed.some(([x,y],i)=>x!==d.native[i][0]||y!==d.native[i][1]))return null;
   const confirmation=snapshot.applied_for_ms;
   const appliedRemaining=Number.isInteger(confirmation)&&confirmation>0&&confirmation<=100?
     Math.min(remaining,Math.max(0,confirmation-roundTrip)):0;
@@ -23,6 +29,31 @@ export function checked(snapshot,roundTrip=0){
 // The blue line and measured instruments are observations. They may bridge a
 // short radio gap, but never extend a proposal, control status or confirmation.
 const RECENT_MS=550;
+// A full native frame can arrive before its asynchronous paired result. Only
+// complete that exact frame once. The native and wide timestamps may differ
+// by up to 8 ms, and the comparison path is recorded to five decimals.
+function completesFrame(old,s){
+  const a=old.data,b=s.data;
+  return old.state==='native'&&a.reason==='comparison_waiting'&&b.reason!=='comparison_waiting'&&
+    a.frame===b.frame&&a.model_ns===b.model_ns&&a.source===b.source&&old.enabled===s.enabled&&
+    (a.capture_ns===b.capture_ns||Math.abs(a.capture_ns-b.capture_ns)<=8e6)&&
+    a.native.every((point,i)=>point.every((v,k)=>Math.abs(v-b.native[i][k])<=.000051));
+}
+export function comparisonLabel(d){
+  if(d?.proposed)return 'V5 보정 제안 경로';
+  switch(d?.reason){
+    case 'road':return '보류 · 도로 정보 부족';
+    case 'driver':return '보류 · 운전자 개입';
+    case 'recent_override':return '보류 · 개입 직후';
+    case 'lateral_inactive':return '보류 · 기본 조향 꺼짐';
+    case 'waiting':return '보류 · 연속 확인 중';
+    case 'agreement':return '보류 · 예측 불일치';
+    case 'unwinding':case 'release':return '보류 · 핸들 복귀';
+    case 'motion':case 'winding':case 'weak_motion':return '보류 · 회전 확인 중';
+    case 'comparison_waiting':case undefined:return 'V5 비교 대기';
+    default:return 'V5 보정 보류';
+  }
+}
 function measurement(s){
   const v=s.vehicle;
   if(v!=null){
@@ -74,7 +105,10 @@ export class Display {
       else this.control=null;
       return;
     }
-    if(!active){this.lastLoss=-Infinity;this.recovery=0;}
+    if(!active){
+      this.lastLoss=-Infinity;this.recovery=0;
+      if(this.path)this.path.cancelled=m.v.override?'driver':'lateral_inactive';
+    }
     this.control={v:m.v,active,until:active?Math.min(until,this.path.liveUntil):until};
   }
   receive(s,elapsed,now){
@@ -105,20 +139,26 @@ export class Display {
     if(!value&&!waiting)return this.reset(s.boot);
     const continuous=this.control?.active===true;
     this.control=null;
+    const m=measurement(s);
     const newer=value&&s.data.model_ns>this.pathStamp;
+    const matched=value&&this.path&&!this.path.cancelled&&now<this.path.liveUntil&&
+      (!m||m.stamp>=this.meterStamp)&&completesFrame(this.path.snapshot,s);
     if(newer){
       this.pathStamp=s.data.model_ns;
       const liveUntil=start+value.remaining;
       this.path={snapshot:value.snapshot,liveUntil,until:liveUntil+RECENT_MS-300,
                  appliedUntil:start+value.appliedRemaining};
+    }else if(matched){
+      this.path.snapshot=value.snapshot;
+      this.path.liveUntil=Math.min(this.path.liveUntil,start+value.remaining);
+      this.path.appliedUntil=Math.min(this.path.liveUntil,start+value.appliedRemaining);
     }else if(this.path&&(waiting||s.data.model_ns<this.pathStamp||s.state!==this.path.snapshot.state)){
       this.path.liveUntil=Math.min(now,this.path.liveUntil);
     }
-    const m=measurement(s);
     if(!m||m.stamp<this.meterStamp)return;
     this.updateMeter(m,start);
     // A raw diagnostic row supplies only the two measured numbers.
-    if(m.v===s.vehicle)this.observeControl(m,start,newer);
+    if(m.v===s.vehicle)this.observeControl(m,start,newer||matched);
     if(this.recovery){
       this.recovery=continuous&&this.control?.active&&now<this.control.until?this.recovery-1:4;
     }
@@ -128,10 +168,11 @@ export class Display {
     const sample=now<this.meter?.until?this.meter:null;
     const source=now<path?.until?path.snapshot:null;
     const vehicle=now<this.control?.until&&(!this.control.active||(live&&!this.recovery))?this.control.v:null;
-    const applied=vehicle?.lat_active&&!vehicle.override&&source.enabled===true&&
+    const applied=!path?.cancelled&&vehicle?.lat_active&&!vehicle.override&&source.enabled===true&&
       now<path.appliedUntil&&source.state==='applied';
-    const state=!live?'native':source.state==='applied'&&!applied?'proposal':source.state;
-    const data=!source?null:live?source.data:{source:source.data.source,native:source.data.native};
+    const state=!live||path.cancelled?'native':source.state==='applied'&&!applied?'proposal':source.state;
+    const data=!source?null:!live?{source:source.data.source,native:source.data.native}:
+      path.cancelled?{...source.data,proposed:null,proposal:0,peak_m:0,reason:path.cancelled}:source.data;
     const next=Math.min(...[path?.until,path?.liveUntil,applied?path.appliedUntil:0,
       vehicle?this.control.until:0,sample?.liveUntil,sample?.until].filter(t=>t>now));
     return {data,state,enabled:!!source?.enabled,vehicle,sample,recent:!!data&&!live,next};
@@ -231,6 +272,8 @@ if(typeof document!=='undefined'){
     if(!d){$('empty').querySelector('strong').textContent=message;$('empty').querySelector('p').textContent=detail;}
     wheel(current,now);
     label('shift',d?.proposed?(100*d.peak_m).toFixed(1):'—');
+    label('comparison',comparisonLabel(d));
+    $('proposal-mark').hidden=!d?.proposed;
     label('frame',current.recent?'최근 콤마 경로 · 수신 지연':d?models[d.source]+' · 보조 v5  ｜  같은 시점 · 실제 비율':'같은 시점 · 실제 비율');
     label('direction',d?.direction_inferred?'방향지시등 없이 회전 판정':
         d?.indicator===1?'우측 방향지시등':d?.indicator===-1?'좌측 방향지시등':'회전 판정 대기');

@@ -97,6 +97,8 @@ class Control(unittest.TestCase):
         self.make()
         with patch.object(c,'read_private',side_effect=FileNotFoundError):
             self.assertEqual(self.h.refine(self.sm,self.cc,.01,.01,0.,.13),.01)
+            self.assertEqual(self.h.reason,'no_correction_plan')
+            self.assertIsNone(self.h.trace)
         self.make()
         self.payload['record']['source']='scarab'
         self.assertEqual(self.refine(),.01)
