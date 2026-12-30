@@ -9,6 +9,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import assist_contract as contract
+from . import paired_heading
 from .assist_response import (
     _k5_delay_contract, _native_history, _seed_solver, bounded_difference, samples, curvature_response,
 )
@@ -101,6 +102,7 @@ class TurnAssist:
     def __init__(self, vehicle, solver_factory, heading, *, root=Path('/data/k5-turnlab'), now=clock):
         self.vehicle,self.heading,self.root,self.now = vehicle,heading,Path(root),now
         self.cfg = self.solver = self.helpers = None
+        self.native_heading = None
         self.frame = None
         self.pending_times = ()
         self.blocked_until = self.last_model = self.last_applied = 0
@@ -112,6 +114,8 @@ class TurnAssist:
             self.cfg = contract.profile(self.root)
             self.boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
             from openpilot.selfdrive.controls.lib import drive_helpers
+            from openpilot.selfdrive.controls.lib.lateral_planner import yaw_from_path_no_scipy
+            self.native_heading = yaw_from_path_no_scipy
             self.helpers = drive_helpers
             self.solver = solver_factory()
             self.reason = 'ready'
@@ -216,8 +220,11 @@ class TurnAssist:
         if rec['vote']['proposal']*amount <= 0:
             return False
         plan.path_xyz = path
-        old_yaw,old_rate = self.heading(planner.path_xyz,planner.v_plan,smooth_window=5,clip_rate=2.,align_first_yaw=None)
-        new_yaw,new_rate = self.heading(plan.path_xyz,planner.v_plan,smooth_window=5,clip_rate=2.,align_first_yaw=None)
+        if self.native_heading is not None and self.heading is self.native_heading:
+            (old_yaw,old_rate),(new_yaw,new_rate) = paired_heading.pair(planner.path_xyz,plan.path_xyz,planner.v_plan)
+        else:
+            old_yaw,old_rate = self.heading(planner.path_xyz,planner.v_plan,smooth_window=5,clip_rate=2.,align_first_yaw=None)
+            new_yaw,new_rate = self.heading(plan.path_xyz,planner.v_plan,smooth_window=5,clip_rate=2.,align_first_yaw=None)
         plan.plan_yaw = planner.plan_yaw+(new_yaw-old_yaw)
         plan.plan_yaw_rate = planner.plan_yaw_rate+(new_rate-old_rate)
         if np.max(abs(new_yaw-old_yaw)) > .06 or np.max(abs(new_rate-old_rate)) > .35:

@@ -20,6 +20,17 @@ import test_assist as fixtures
 
 
 class Pipeline(unittest.TestCase):
+    def test_two_path_references_match_native_yaw_and_rate_at_all_33_points(self):
+        from openpilot.selfdrive.turnlab import paired_heading
+        from test_paired_heading import references
+        for a,b,v in references(180):
+            pair=paired_heading.pair(a,b,v)
+            for path,observed in zip((a,b),pair,strict=True):
+                expected=yaw_from_path_no_scipy(path,v,smooth_window=5,clip_rate=2.,align_first_yaw=None)
+                for result,want in zip(observed,expected,strict=True):
+                    self.assertEqual(result.dtype,want.dtype)
+                    np.testing.assert_array_equal(result,want)
+
     def test_batch_lag_response_is_the_native_scalar_result_at_every_probe(self):
         rng=np.random.default_rng(123)
         delays=np.array([0.,.01,.35,.45,.55,1.15,*c.TIMES[:17]])
