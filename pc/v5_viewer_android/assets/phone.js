@@ -44,7 +44,7 @@
     const tick=()=>{clock.textContent=busy?duration(performance.now()-start)+' 경과':done?duration(t.elapsed)+' 소요':'';};
     tick();if(busy)timer=setInterval(tick,1000);
     if(!$('settings').hidden&&(!previous||previous==='paused'||previous==='error'||previous==='done')&&busy)
-      requestAnimationFrame(()=>box.scrollIntoView({block:'nearest'}));
+      requestAnimationFrame(()=>box.scrollIntoView({block:'center'}));
     previous=t.phase;
   };
 })();
