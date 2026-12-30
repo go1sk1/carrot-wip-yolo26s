@@ -165,7 +165,7 @@ final class ModelDialog extends Dialog {
                             result=post(query);
                         }
                     }
-                    catch(IOException e){if(!reading||!cloud.enrolled())throw e;result=new JSONObject().put("offline",true);}
+                    catch(IOException e){if(!reading)throw e;result=new JSONObject().put("offline",true);}
                 }
                 if(!result.has("error")&&action.equals("authorize")){
                     JSONObject request=cloud.signed(result.getString("ticket"),revision,choice);
@@ -184,9 +184,9 @@ final class ModelDialog extends Dialog {
                 }
                 if(action.equals("bind")&&!result.has("error")&&!cloud.id().equals(result.getString("fingerprint")))throw new SecurityException();
                 if(action.equals("bindconfirm")&&!result.has("error"))cloud.register(result);
-                boolean mine=cloud.enrolled()&&cloud.id().equals(result.optString("binding"));
+                boolean mine=cloud.paired(result.optString("binding"));
                 JSONObject saved=null,selection=null;
-                if(cloud.enrolled()&&!result.has("error")&&(reading||result.has("models"))){
+                if(cloud.hasReader()&&!result.has("error")&&(reading||result.has("models"))){
                     try{saved=cloud.cached(selectedSlot);}catch(Exception ignored){}
                     if("selection".equals(selectedSlot))selection=saved;
                     else try{selection=cloud.cached("selection");}catch(Exception ignored){}
@@ -233,9 +233,9 @@ final class ModelDialog extends Dialog {
     }
     private void download(String tag){
         if(busy||ticket!=null)return;
-        if(!cloud.enrolled()){
-            if(connected.getAsBoolean())bind();
-            else showMessage("처음 한 번은 콤마에 연결해 휴대폰을 등록하세요.",AMBER);
+        if(!cloud.hasReader()){
+            if(paired&&connected.getAsBoolean())bind();
+            else showMessage("콤마와 같은 Wi-Fi에 연결하고 휴대폰 등록 상태를 확인하세요.",AMBER);
             return;
         }
         busy=true;refresh.setEnabled(false);
@@ -281,14 +281,15 @@ final class ModelDialog extends Dialog {
         showMessage("콤마 연결 전  ·  인터넷으로 미리 받을 수 있습니다.",BLUE);
         if(!notice.isEmpty()){add(label(notice,14,MUTED,false));notice="";}
         if(cache!=null)pcResult(cache,null,new HashSet<>());
-        else add(label(cloud.enrolled()?"GitHub 버전에서 학습 결과를 다운로드하세요.":"콤마와 같은 Wi-Fi에서 휴대폰을 먼저 등록하세요.",16,WHITE,true));
+        else add(label(cloud.hasReader()?"GitHub 버전에서 학습 결과를 다운로드하세요.":"연결 후 휴대폰 등록 상태를 확인합니다.",16,WHITE,true));
         if(previous!=null&&previous!=cache)phoneCopy(previous);
         add(label("적용할 때는 콤마와 같은 Wi-Fi로 연결한 뒤 학습 결과 관리를 다시 여세요.",14,MUTED,false));
     }
     private void bind(){
         if(busy||ticket!=null)return;
-        new AlertDialog.Builder(owner).setTitle("이 휴대폰 등록").setMessage(
-            "P단에 완전히 정차하고 주행보조를 끄세요. 시동을 끈 상태에서도 등록할 수 있습니다.\n기존에 등록한 휴대폰이 있으면 교체됩니다.")
+        new AlertDialog.Builder(owner).setTitle(paired?"GitHub 다운로드 설정 복구":"이 휴대폰 등록").setMessage(
+            "P단에 완전히 정차하고 주행보조를 끄세요. 시동을 끈 상태에서도 등록할 수 있습니다.\n"+
+            (paired?"콤마의 확인 번호로 이 휴대폰의 다운로드 설정을 다시 받습니다.":"기존에 등록한 휴대폰이 있으면 교체됩니다."))
             .setPositiveButton("등록 시작",(d,i)->start("bind",null,null,null)).setNegativeButton("취소",null).show();
     }
     private void choose(String rev,JSONObject row){
@@ -519,7 +520,16 @@ final class ModelDialog extends Dialog {
         if(!canSchedule)add(label(error("upgrade"),14,AMBER,true));
         if(!data.isNull("failed"))add(label("예약한 모델을 확인할 수 없어 기존 모델을 유지했습니다. 다른 모델을 선택하세요.",14,AMBER,true));
         if(!notice.isEmpty()){add(label(notice,14,MUTED,false));notice="";}
-        if(data.optBoolean("cloud")&&!paired)add(button("휴대폰 등록  ·  최초 1회 인증",true,v->bind()));
+        if(paired&&data.optBoolean("cloud")&&!cloud.hasReader()){
+            add(label("등록된 휴대폰입니다. 다운로드 설정은 ‘GitHub 버전’에서 복구할 수 있습니다.",14,MUTED,false));
+        }else if(data.optBoolean("cloud")&&data.has("binding")&&!paired){
+            if(data.isNull("binding"))add(button("휴대폰 등록  ·  최초 1회 인증",true,v->bind()));
+            else{
+                digest(data,"binding");
+                add(label("다른 휴대폰이 등록되어 있습니다.",14,AMBER,true));
+                add(button("이 휴대폰으로 교체",false,v->bind()));
+            }
+        }
         boolean showCache=cache!=null&&!ids.contains(cache.optString("id"))&&paired;
         if(showCache)pcResult(cache,rev,ids);
         if(previous!=null&&(!showCache||cache!=previous))phoneCopy(previous);

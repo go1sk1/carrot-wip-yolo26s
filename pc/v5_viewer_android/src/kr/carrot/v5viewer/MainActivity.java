@@ -18,7 +18,13 @@ public final class MainActivity extends Activity {
     private static final String LOCAL="https://viewer.invalid";
     private static final int NAVY=0xff0b1824,EXPORT=42;
     private static final AtomicBoolean sending=new AtomicBoolean();
+    static boolean uploading(){return sending.get();}
     private static volatile String progress="";
+    private static volatile Report.State transfer;
+    private static volatile long startedAt;
+    private static volatile java.lang.ref.WeakReference<MainActivity> foreground=new java.lang.ref.WeakReference<>(null);
+    private String updateNote="";
+    private int notified;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
     private FrameLayout root;
@@ -57,6 +63,7 @@ public final class MainActivity extends Activity {
                     if(url.equals(LOCAL+"/turnlab/"))return asset("viewer.html","text/html");
                     if(url.equals(LOCAL+"/turnlab/assets/viewer.css"))return asset("viewer.css","text/css");
                     if(url.equals(LOCAL+"/turnlab/assets/viewer.mjs"))return asset("viewer.mjs","text/javascript");
+                    if(url.equals(LOCAL+"/turnlab/assets/phone.css"))return asset("phone.css","text/css");
                 }catch(Exception ignored){return noContent(503);}
                 return noContent(403);
             }
@@ -71,6 +78,9 @@ public final class MainActivity extends Activity {
                     // The shared page renders the latest measurement at vsync.
                     v.evaluateJavascript("document.querySelector('#models small').textContent='PC 새 결과 확인 · GitHub · 날짜별 롤백';"+
                         "Object.assign(document.querySelector('.wheel').style,{transition:'none',filter:'none'})",null);
+                    try{
+                        v.evaluateJavascript(new String(Report.read(getAssets().open("phone.js"),65536),java.nio.charset.StandardCharsets.UTF_8),null);
+                    }catch(IOException ignored){}
                     update(false,false);
                 }
             }
@@ -183,7 +193,10 @@ public final class MainActivity extends Activity {
                 .put("progress",progress).put("busy",sending.get()).put("receipt",prefs.getString("receipt",""))
                 .put("received",prefs.getString("received","")).put("history",new JSONArray(prefs.getString("history","[]")));
             for(String key:new String[]{"auto","remember","collect"})p.put(key,prefs.getBoolean(key,true));
-            page.evaluateJavascript("window.CarrotTurnLab&&window.CarrotTurnLab.update("+p.toString()+")",null);
+            Report.State state=transfer;
+            p.put("updateNote",updateNote);
+            if(state!=null)p.put("transfer",state.json(startedAt));
+            page.evaluateJavascript("(()=>{const p="+p+";window.CarrotTurnLab?.update(p);window.CarrotPhone?.(p)})()",null);
         }catch(JSONException ignored){}
     }
     private void action(String name,String arg){
@@ -308,18 +321,51 @@ public final class MainActivity extends Activity {
         carrot.stopLoading();panel.removeView(carrot);root.removeView(panel);carrot.destroy();carrot=null;panel=null;
         if(!paused&&origin==null)ui.post(retry);
     }
+    void updateReady(){
+        if(isDestroyed()||isFinishing()||page==null)return;
+        AppUpdate.Release r=UpdateJob.cached(this);
+        boolean auto=UpdateJob.enabled(this);
+        updateNote=auto?"자동 업데이트 켜짐":"자동 업데이트 꺼짐";
+        if(auto&&!getPackageManager().canRequestPackageInstalls())updateNote="자동 업데이트 · 설치 권한 필요";
+        if(r!=null){
+            boolean silent=UpdateJob.automatic(this,r);
+            updateNote="v"+r.name+(silent?" · 앱 종료 후 설치 예정":" · 설치 준비 완료");
+            if(auto&&!silent&&!paused&&notified!=r.code){
+                notified=r.code;
+                Toast.makeText(this,"새 버전을 받았습니다. 설정 → 앱 업데이트에서 설치를 완료하세요.",Toast.LENGTH_LONG).show();
+            }
+        }
+        if(!paused)update(false,false);
+    }
+    private final Runnable renderTransfer=()->{if(!paused)update(false,false);};
+    private static void renderProgress(){
+        MainActivity screen=foreground.get();
+        if(screen!=null){
+            screen.ui.removeCallbacks(screen.renderTransfer);
+            screen.ui.post(screen.renderTransfer);
+        }
+    }
+    private static void transfer(Report.State state){
+        transfer=state;progress=state.title;
+        renderProgress();
+    }
     private void sendLogs(){
         if(!sending.compareAndSet(false,true))return;
         Context app=getApplicationContext();
-        progress="진단 로그 준비 중…";update(false,false);
+        startedAt=SystemClock.elapsedRealtime();
+        transfer(new Report.State("prepare","기록을 준비하고 있습니다.","",0,0));
         new Thread(()->{
             try{
-                String ticket=Report.submit(app,journal,prefs,body->Report.post(app,body),p->{progress=p;ui.post(()->update(false,false));});
-                progress="전송 완료 · 접수번호 "+ticket;
+                String ticket=Report.submit(app,journal,prefs,(body,part)->Report.post(app,body,part),MainActivity::transfer);
+                Report.State last=transfer;
+                transfer(new Report.State("done","전송 완료","접수번호 "+ticket,last.total,last.total));
             }catch(Exception e){
-                if(e instanceof IOException&&e.getMessage()!=null&&e.getMessage().matches(".*[가-힣].*"))progress=e.getMessage();
-                else progress="인터넷 연결을 확인한 뒤 다시 전송하세요. 미전송 자료는 보관됩니다.";
-            }finally{sending.set(false);ui.post(()->update(false,false));}
+                String reason=e instanceof IOException&&e.getMessage()!=null&&e.getMessage().matches(".*[가-힣].*")?
+                    e.getMessage():"인터넷 연결을 확인하고 다시 시도하세요.";
+                Report.State last=transfer;
+                boolean keep=new File(app.getFilesDir(),"pending.zip").isFile();
+                transfer(new Report.State(keep?"paused":"error",keep?"전송 일시 중지":"전송 준비 실패",reason,last.acked,last.total));
+            }finally{sending.set(false);renderProgress();UpdateJob.defer(app);}
         },"carrot-diagnostics").start();
     }
     @Override protected void onActivityResult(int code,int result,Intent data){
@@ -337,10 +383,13 @@ public final class MainActivity extends Activity {
         if(carrot!=null){closeCarrot();return;}
         page.evaluateJavascript("!!window.CarrotTurnLab&&window.CarrotTurnLab.back()",v->{if(!"true".equals(v))finish();});
     }
+    @Override protected void onStart(){super.onStart();UpdateJob.start(this);}
     @Override protected void onResume(){
         super.onResume();paused=false;
+        foreground=new java.lang.ref.WeakReference<>(this);
+        updateReady();
         ModelCloud cloud=new ModelCloud(this);
-        if(!cloudChecked&&cloud.enrolled()){
+        if(!cloudChecked&&cloud.hasReader()){
             cloudChecked=true;
             new Thread(()->{
                 try{
@@ -354,7 +403,8 @@ public final class MainActivity extends Activity {
             },"v5-check").start();
         }
         if(updater!=null)updater.resume();
-        if(!sending.get()&&new File(getFilesDir(),"pending.zip").isFile())progress="미완료된 접수가 있습니다. 전송을 누르면 이어서 보냅니다.";
+        if(!sending.get()&&transfer==null&&new File(getFilesDir(),"pending.zip").isFile())
+            transfer(new Report.State("paused","전송 일시 중지","저장된 묶음부터 이어 보낼 수 있습니다.",prefs.getInt("next",0),prefs.getInt("total",0)));
         if(origin!=null){AndroidLanRoutes.route(this,origin);startFeed();}
         else if(prefs.getBoolean("auto",true))discover(false,null);
         else if(saved()!=null)discover(false,saved());
@@ -363,12 +413,13 @@ public final class MainActivity extends Activity {
         update(false,false);
     }
     @Override protected void onPause(){
+        if(foreground.get()==this)foreground.clear();
         if(models!=null&&models.isShowing())models.dismiss();
         paused=true;stopFeed();stopScan();journal.close();
         if(carrot!=null)carrot.onPause();
         page.evaluateJavascript("window.CarrotTurnLab&&window.CarrotTurnLab.pause()",null);page.onPause();super.onPause();
     }
-    @Override protected void onStop(){AndroidLanRoutes.clearBinding(this);super.onStop();}
+    @Override protected void onStop(){AndroidLanRoutes.clearBinding(this);UpdateJob.stop(getApplicationContext());super.onStop();}
     @Override protected void onDestroy(){
         if(updater!=null)updater.close();
         stopFeed();stopScan();closeCarrot();root.removeView(page);page.destroy();page=null;

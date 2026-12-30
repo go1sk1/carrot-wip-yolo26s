@@ -15,7 +15,7 @@ $sources=@(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Recurse -
 Native "$jdk\bin\javac.exe" (@('--release','8','-encoding','UTF-8','-cp',"$android;$lib",'-d',"$Out\classes")+$sources)
 Native "$jdk\bin\jar.exe" @('--create','--file',"$Out\app.jar",'-C',"$Out\classes",'.')
 Native "$jdk\bin\java.exe" @('-cp',"$bt\lib\d8.jar",'com.android.tools.r8.D8','--lib',$android,'--min-api','26','--output',"$Out\dex","$Out\app.jar",$lib)
-Native "$bt\aapt.exe" @('package','-f','-M',"$PSScriptRoot\AndroidManifest.xml",'-S',"$PSScriptRoot\res",'-I',$android,'-F',"$Out\unsigned.apk")
+Native "$bt\aapt.exe" @('package','-f','-M',"$PSScriptRoot\AndroidManifest.xml",'-S',"$PSScriptRoot\res",'-A',"$PSScriptRoot\assets",'-I',$android,'-F',"$Out\unsigned.apk")
 Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
 $zip=[IO.Compression.ZipFile]::Open("$Out\unsigned.apk",[IO.Compression.ZipArchiveMode]::Update)
 try{
@@ -36,6 +36,9 @@ try{
 Native "$bt\zipalign.exe" @('-f','4',"$Out\unsigned.apk","$Out\aligned.apk")
 if($SigningKeystore){
  if(!$KeyAlias -or !$env:V5_STORE_PASSWORD){throw 'Signing requires KeyAlias and V5_STORE_PASSWORD.'}
- Native "$jdk\bin\java.exe" @('-jar',"$bt\lib\apksigner.jar",'sign','--ks',$SigningKeystore,'--ks-key-alias',$KeyAlias,'--ks-pass','env:V5_STORE_PASSWORD','--out',"$Out\CarrotV5Viewer-0.5.4.apk","$Out\aligned.apk")
- Native "$jdk\bin\java.exe" @('-jar',"$bt\lib\apksigner.jar",'verify','--verbose','--print-certs',"$Out\CarrotV5Viewer-0.5.4.apk")
+ $version=([xml](Get-Content -Raw -Encoding UTF8 "$PSScriptRoot\AndroidManifest.xml")).manifest.versionName
+ if($version -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid app version'}
+ $apk="$Out\CarrotV5Viewer-$version.apk"
+ Native "$jdk\bin\java.exe" @('-jar',"$bt\lib\apksigner.jar",'sign','--ks',$SigningKeystore,'--ks-key-alias',$KeyAlias,'--ks-pass','env:V5_STORE_PASSWORD','--out',$apk,"$Out\aligned.apk")
+ Native "$jdk\bin\java.exe" @('-jar',"$bt\lib\apksigner.jar",'verify','--verbose','--print-certs',$apk)
 }

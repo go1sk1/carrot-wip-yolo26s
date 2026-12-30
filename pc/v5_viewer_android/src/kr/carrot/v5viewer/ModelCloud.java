@@ -14,19 +14,25 @@ import org.json.*;
 /** Android Keystore binding, encrypted private-repository cache and one-call owner proof. */
 final class ModelCloud {
     private static final String ALIAS="carrot-v5-phone-v1";
-    private final File dir;
+    private final File dir,recovery;
     private static final Object SYNC=new Object();
-    ModelCloud(Context context){dir=context.getNoBackupFilesDir();}
+    ModelCloud(Context context){
+        dir=context.getNoBackupFilesDir();
+        recovery=new File(context.getFilesDir(),"v5-reader.enc");
+    }
     File file(String name){return new File(dir,"model-"+name);}
-    boolean enrolled(){return file("binding").isFile();}
+    boolean hasReader(){
+        File primary=file("binding");
+        return primary.isFile()||recovery.isFile()||new File(primary+".bak").isFile()||new File(recovery+".bak").isFile();
+    }
     static String hash(byte[] data)throws Exception{
         return PrivateGit.hex(MessageDigest.getInstance("SHA-256").digest(data));
     }
     static String b64(byte[] b){return Base64.getEncoder().encodeToString(b);}
     static byte[] bin(String s){return Base64.getDecoder().decode(s);}
-    static synchronized KeyStore store()throws Exception{
+    private static synchronized KeyStore store(boolean enrolling)throws Exception{
         KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
-        if(!ks.containsAlias(ALIAS)){
+        if(enrolling&&!ks.containsAlias(ALIAS)){
             KeyPairGenerator k=KeyPairGenerator.getInstance("RSA","AndroidKeyStore");
             k.initialize(new KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_DECRYPT|KeyProperties.PURPOSE_SIGN)
                 .setKeySize(2048).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
@@ -36,9 +42,20 @@ final class ModelCloud {
         }
         return ks;
     }
-    String key()throws Exception{return b64(store().getCertificate(ALIAS).getPublicKey().getEncoded());}
-    String id()throws Exception{return hash(bin(key()));}
-    private PrivateKey secret()throws Exception{return (PrivateKey)store().getKey(ALIAS,null);}
+    // Only an explicit enrollment may create a key. A read or update must never replace it.
+    String key()throws Exception{return b64(store(true).getCertificate(ALIAS).getPublicKey().getEncoded());}
+    String id()throws Exception{
+        java.security.cert.Certificate cert=store(false).getCertificate(ALIAS);
+        return cert==null?"":hash(cert.getPublicKey().getEncoded());
+    }
+    boolean paired(String binding)throws Exception{
+        // The Comma authenticates the phone's signature. The encrypted GitHub
+        // reader is independent and may be missing after an interrupted enrollment.
+        if(!binding.matches("[0-9a-f]{64}")||!binding.equals(id()))return false;
+        if(secret()==null)throw new KeyStoreException("Phone signing key unavailable");
+        return true;
+    }
+    private PrivateKey secret()throws Exception{return (PrivateKey)store(false).getKey(ALIAS,null);}
     private static synchronized void write(File file,byte[] body)throws Exception{
         AtomicFile atomic=new AtomicFile(file);FileOutputStream out=atomic.startWrite();
         try{out.write(body);atomic.finishWrite(out);}catch(Exception e){atomic.failWrite(out);throw e;}
@@ -61,17 +78,45 @@ final class ModelCloud {
         if(!PrivateGit.REPO.equals(data.getString("repo")))throw new SecurityException();
         return data;
     }
+    private JSONObject reader(JSONObject envelope)throws Exception{
+        JSONObject cfg=unwrap(envelope);
+        if(!cfg.getString("reader").startsWith("-----BEGIN RSA PRIVATE KEY-----"))throw new SecurityException();
+        pin(cfg);
+        return cfg;
+    }
     void register(JSONObject envelope)throws Exception{
         synchronized(SYNC){
-            JSONObject cfg=unwrap(envelope);
-            if(!cfg.getString("reader").startsWith("-----BEGIN RSA PRIVATE KEY-----"))throw new SecurityException();
-            pin(cfg);
+            reader(envelope);
+            byte[] data=PrivateGit.bytes(envelope.toString());
+            synchronized(ModelCloud.class){
+                write(file("binding"),data);
+                new AtomicFile(recovery).delete();
+                try{write(recovery,data);}catch(IOException ignored){} // primary already committed
+            }
             file("index").delete();file("latest").delete();file("selection").delete();
-            write(file("binding"),PrivateGit.bytes(envelope.toString()));
         }
     }
     private JSONObject config()throws Exception{
-        return unwrap(new JSONObject(PrivateGit.str(read(file("binding"),12288))));
+        // Migrate legacy installs lazily. Both copies are sealed to this Keystore
+        // key. Never restore unverified bytes or export the private key.
+        synchronized(ModelCloud.class){
+            File primary=file("binding");
+            byte[] data;
+            JSONObject cfg;
+            try{
+                data=read(primary,12288);
+                cfg=reader(new JSONObject(PrivateGit.str(data)));
+            }catch(Exception unavailable){
+                data=read(recovery,12288);
+                cfg=reader(new JSONObject(PrivateGit.str(data)));
+                try{write(primary,data);}catch(IOException ignored){}
+                return cfg;
+            }
+            try{
+                if(!recovery.isFile()||!Arrays.equals(data,read(recovery,12288)))write(recovery,data);
+            }catch(IOException ignored){}
+            return cfg;
+        }
     }
     private PublicKey pin(JSONObject cfg)throws Exception{
         return KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(bin(cfg.getString("verify"))));

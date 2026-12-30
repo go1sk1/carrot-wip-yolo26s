@@ -6,6 +6,22 @@ import java.net.*;
 import java.util.*;
 
 final class AndroidLanRoutes {
+    // Never send Internet traffic through a process binding intended for the Comma WebView.
+    static Network internet(Context app)throws java.io.IOException{
+        ConnectivityManager cm=app.getSystemService(ConnectivityManager.class);
+        Network active=cm.getActiveNetwork(),choice=null;
+        for(Network n:cm.getAllNetworks()){
+            NetworkCapabilities caps=cm.getNetworkCapabilities(n);
+            if(caps==null||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))continue;
+            if(n.equals(active))return n;
+            if(choice==null)choice=n;
+        }
+        if(choice!=null)return choice;
+        // Some networks block Android's connectivity probe. Keep the default route usable.
+        if(active!=null)return active;
+        throw new java.net.UnknownHostException("인터넷 연결이 없습니다.");
+    }
     static final class Entry {
         final LanScanner.Route route;
         final Network network;

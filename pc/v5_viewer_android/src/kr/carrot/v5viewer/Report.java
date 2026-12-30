@@ -78,7 +78,7 @@ final class Report {
               .put("text_sha256",sha(raw)).put("utf8_repaired",false).put("category","06-driving")
               .put("bytes",raw.length).put("segments",segments));
     }
-    static void prepare(File dest,List<File> snapshots,String ticket,String nonce,long created)throws Exception{
+    static void prepare(File dest,List<File> snapshots,String ticket,String nonce,long created,Progress status)throws Exception{
         try(ZipOutputStream out=new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(dest)))){
             Report report=new Report(out);
             boolean synthetic=false;
@@ -90,8 +90,10 @@ final class Report {
             }
             report.add("설명.txt","CARROT-V5-"+ticket+"\nCARROT 조향보조 · v5 경로 비교 및 조향 기록\n"+
                     (synthetic?"모의 데이터 포함 · 기능 시험용\n":"")+"전송된 파일은 시간순 JSONL을 gzip 압축 후 Base64로 인코딩했습니다.\n");
+            int number=0;
             for(File f:snapshots){
                 byte[] raw=read(new FileInputStream(f),Journal.BLOCK+131072);
+                status.onProgress(new State("prepare","기록 압축 중","파일 "+(++number)+" / "+snapshots.size(),0,0));
                 report.add(f.getName()+".gz.b64",Base64.getEncoder().encodeToString(gzip(raw)));
             }
             report.flush();
@@ -102,8 +104,64 @@ final class Report {
             report.entry("ticket.txt",bytes(ticket));
         }
     }
-    interface Sender {JSONObject post(byte[] body)throws Exception;}
-    interface Progress {void onProgress(String value);}
+    static final class State {
+        final String phase,title,detail;
+        final int acked,total;
+        final long at=android.os.SystemClock.elapsedRealtime();
+        State(String phase,String title,String detail,int acked,int total){
+            this.phase=phase;this.title=title;this.detail=detail;this.acked=acked;this.total=total;
+        }
+        JSONObject json(long start)throws JSONException{
+            long now=phase.equals("done")||phase.equals("paused")||phase.equals("error")?at:android.os.SystemClock.elapsedRealtime();
+            return new JSONObject().put("phase",phase).put("title",title).put("detail",detail)
+                .put("acked",acked).put("total",total).put("elapsed",start>0?Math.max(0,now-start):0);
+        }
+    }
+    interface Part {void written(int count);}
+    interface Sender {JSONObject post(byte[] body,Part part)throws Exception;}
+    interface Progress {void onProgress(State value);}
+    private static final class HttpError extends IOException {
+        final int code;
+        HttpError(int code){super("접수 서버 응답 오류 "+code);this.code=code;}
+    }
+    // Retrying the identical bytes preserves the manifest identity and the server's batch cursor.
+    static JSONObject send(Sender sender,Progress status,byte[] body,int start,int end,int total)throws Exception{
+        String range="묶음 "+(start+1)+(start+1==end?"":"–"+end)+" / "+total;
+        for(int attempt=0;;attempt++){
+            int delay=attempt==0?3:9;
+            String reason="인터넷 연결이 불안정합니다.";
+            status.onProgress(new State("upload","로그 전송 중",range,start,total));
+            try{
+                JSONObject ack=sender.post(body,count->{
+                    boolean sent=count==body.length;
+                    String title=sent?(end==total?"최종 접수 확인 중":"서버 응답 대기 중"):"로그 전송 중";
+                    String detail=sent?range:range+String.format(Locale.KOREA,"  ·  %.1f / %.1f MB",count/1e6,body.length/1e6);
+                    status.onProgress(new State(sent?"waiting":"upload",title,detail,start,total));
+                });
+                String code=ack.optString("code");
+                if(ack.optBoolean("ok")||!ack.optBoolean("retry")||
+                    !Arrays.asList("BUSY","SERVER_UNAVAILABLE","GITHUB_UNAVAILABLE","RATE_LIMIT").contains(code))return ack;
+                long wait=ack.optLong("retry_after_seconds",0);
+                if(wait>30||("RATE_LIMIT".equals(code)&&wait<=0))return ack;
+                delay=(int)Math.max(delay,wait);
+                reason="접수 서버가 바쁩니다.";
+            }catch(JSONException unavailable){
+                reason="접수 서버의 응답을 확인하지 못했습니다.";
+            }catch(HttpError error){
+                if(error.code==429)throw new IOException("접수 한도에 도달했습니다. 잠시 후 이어 보내세요.");
+                if(error.code<500&&error.code!=408)throw error;
+                reason="접수 서버가 응답하지 않습니다.";
+            }catch(javax.net.ssl.SSLException unsafe){
+                throw new IOException("서버 보안 연결을 확인할 수 없습니다.");
+            }catch(SocketTimeoutException timeout){reason="서버 응답 시간이 초과됐습니다.";}
+            catch(IOException unavailable){reason="인터넷 연결이 불안정합니다.";}
+            if(attempt>=2)throw new IOException(reason+" 잠시 후 이어 보내세요.");
+            for(int left=delay;left>0;left--){
+                status.onProgress(new State("retry","자동 재시도 "+(attempt+1)+" / 2",reason+" "+left+"초 후 다시 시도합니다.",start,total));
+                Thread.sleep(1000);
+            }
+        }
+    }
     static String deliver(File file,SharedPreferences prefs,Sender sender,Progress status)throws Exception{
         try(ZipFile z=new ZipFile(file)){
             byte[] raw=read(z.getInputStream(z.getEntry("manifest.json")),4194304);
@@ -116,6 +174,8 @@ final class Report {
             if(receipt.equals(prefs.getString("full","")))return prefs.getString("receipt","");
             int index=id.equals(prefs.getString("uploadId",""))?prefs.getInt("next",0):0;
             if(index<0||index>=total)index=0;
+            boolean reset=false;
+            prefs.edit().putInt("total",total).putInt("next",index).putString("uploadId",id).apply();
             while(index<total){
                 JSONObject payload=new JSONObject().put("schema",5).put("id",id).put("start",index);
                 if(index==0)payload.put("manifest_json",manifest);
@@ -128,15 +188,24 @@ final class Report {
                     parts.put(new JSONObject().put("index",end).put("data_gzip",Base64.getEncoder().encodeToString(zipped)));
                     end++;wire+=2*zipped.length;
                 }
-                status.onProgress("전송 중 · "+(index+1)+"–"+end+" / "+total);
                 byte[] body=bytes(payload.put("parts",parts).toString());
                 if(body.length>8388608)throw new IOException("전송 묶음 크기 초과");
-                JSONObject ack=sender.post(body);
+                JSONObject ack=send(sender,status,body,index,end,total);
                 if(!ack.optBoolean("ok")||!id.equals(ack.optString("id"))||!receipt.equals(ack.optString("receipt"))||
                         ack.optInt("schema")!=5||ack.optInt("start",-1)!=index||ack.optInt("end",-1)!=end||
                         ack.optInt("total")!=total||(end==total&&!ack.optBoolean("complete"))){
                     String code=ack.optString("code");
-                    if("OUT_OF_ORDER".equals(code))prefs.edit().remove("next").commit();
+                    if("OUT_OF_ORDER".equals(code)&&!reset&&index>0){
+                        reset=true;index=0;prefs.edit().remove("next").commit();
+                        status.onProgress(new State("retry","서버와 전송 순서를 맞추고 있습니다.","같은 기록을 확인합니다.",0,total));
+                        continue;
+                    }
+                    if("INVALID_REPORT".equals(code))throw new IOException("서버가 기록 형식을 거절했습니다. PC용 로그를 보관하세요.");
+                    if(!ack.optBoolean("ok")&&ack.optLong("retry_after_seconds",0)>30){
+                        long wait=Math.min(86400,ack.optLong("retry_after_seconds"));
+                        String at=new SimpleDateFormat("HH:mm",Locale.KOREA).format(new Date(System.currentTimeMillis()+wait*1000+59999));
+                        throw new IOException("접수 서버가 대기를 요청했습니다. "+at+" 이후 이어 보내세요.");
+                    }
                     throw new IOException("RATE_LIMIT".equals(code)?"접수 한도에 도달했습니다. 나중에 다시 전송하세요.":
                         "접수 확인 실패 · 다시 누르면 이어서 전송합니다.");
                 }
@@ -148,7 +217,7 @@ final class Report {
             history.put(ticket+" · "+at+" · "+receipt);
             for(int j=0;j<Math.min(previous.length(),19);j++)history.put(previous.getString(j));
             if(!prefs.edit().putString("full",receipt).putString("receipt",ticket).putString("received",at+" 접수 완료")
-                    .putString("history",history.toString()).remove("next").remove("uploadId").commit())throw new IOException("접수 정보 저장 실패");
+                    .putString("history",history.toString()).remove("next").remove("total").remove("uploadId").commit())throw new IOException("접수 정보 저장 실패");
             return ticket;
         }
     }
@@ -174,7 +243,7 @@ final class Report {
                 String ticket;
                 do {ticket=String.format(Locale.US,"%06d",new SecureRandom().nextInt(1000000));}
                 while(prefs.getString("history","").contains(ticket));
-                prepare(temp,journal.snapshot(copy),ticket,UUID.randomUUID().toString().replace("-",""),System.currentTimeMillis());
+                prepare(temp,journal.snapshot(copy),ticket,UUID.randomUUID().toString().replace("-",""),System.currentTimeMillis(),status);
                 Files.move(temp.toPath(),pending.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE);
             }finally{Journal.clearCopies(copy);temp.delete();}
         }
@@ -182,18 +251,25 @@ final class Report {
         pending.delete();
         return ticket;
     }
-    static JSONObject post(Context app,byte[] body)throws Exception{
-        ConnectivityManager cm=(ConnectivityManager)app.getSystemService(Context.CONNECTIVITY_SERVICE);
-        Network net=cm.getActiveNetwork();
+    static JSONObject post(Context app,byte[] body,Part part)throws Exception{
+        Network net=AndroidLanRoutes.internet(app);
         URL url=new URL(ENDPOINT);
         for(int hop=0;hop<3;hop++){
-            HttpsURLConnection c=(HttpsURLConnection)(net==null?url.openConnection():net.openConnection(url));
+            HttpsURLConnection c=(HttpsURLConnection)net.openConnection(url);
             try{
                 c.setConnectTimeout(15000);c.setReadTimeout(120000);c.setInstanceFollowRedirects(false);c.setUseCaches(false);
                 if(hop==0){
                     c.setDoOutput(true);c.setRequestMethod("POST");c.setRequestProperty("Content-Type","application/json; charset=utf-8");
                     c.setFixedLengthStreamingMode(body.length);
-                    try(OutputStream out=c.getOutputStream()){out.write(body);}
+                    try(OutputStream out=c.getOutputStream()){
+                        int offset=0;
+                        while(offset<body.length){
+                            int n=Math.min(256*1024,body.length-offset);
+                            out.write(body,offset,n);offset+=n;
+                            if(offset<body.length)part.written(offset);
+                        }
+                    }
+                    part.written(body.length);
                 }
                 int result=c.getResponseCode();
                 if(result==302||result==303){
@@ -202,7 +278,7 @@ final class Report {
                     if(!"https".equals(url.getProtocol())||!"script.googleusercontent.com".equals(url.getHost())||url.getUserInfo()!=null||url.getPort()!=-1)break;
                     continue;
                 }
-                if(result!=200)throw new IOException("접수 서버 응답 오류 "+result);
+                if(result!=200)throw new HttpError(result);
                 return new JSONObject(new String(read(c.getInputStream(),8192),StandardCharsets.UTF_8));
             }finally{c.disconnect();}
         }
