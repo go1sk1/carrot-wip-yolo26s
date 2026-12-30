@@ -15,10 +15,13 @@ from . import turn_observer as observer
 LEFT_KPH = 60
 RIGHT_KPH = 40
 MAX_SHIFT_M = observer.MAX_SHIFT_M
+MAX_SOLVE_START_NS = 38_000_000
 MAX_MODEL_AGE_NS = 45_000_000
 MAX_SPEED_CHANGE_MPS = .5
 MIN_EVIDENCE_NS = 2*165_000_000  # Preserve the original reader's three-sample minimum span.
 TIMES = np.arange(33,dtype=float)**2*(10./1024.)
+PATH_TIMES = np.arange(1,7)*.5
+SHIFT_TIMES = np.r_[0.,PATH_TIMES,4.]
 REQUEST = Path('/dev/shm/carrot-turnlab-request.json')
 CURVATURE = Path('/dev/shm/carrot-turnlab-curvature.json')
 RECEIPT = Path('/dev/shm/carrot-turnlab-applied.json')
@@ -59,21 +62,30 @@ def profile(root):
     return cfg
 
 
-def request(record, boot, cfg):
+def evidence_source(record):
+    """Preserve the actual guide classification through both mailboxes."""
+    guide=record.get('guide')
+    path_only=record.get('path_only',False)
+    return type(guide) is int and ((guide in (1,2,3) and path_only is False)
+                                    or (guide in (0,4) and path_only is True))
+
+
+def request(record, boot, cfg, *, now=None):
     """A comparison remains a hypothesis until the current native planner approves it."""
     vote = record['vote']
     side=record_side(record)
     cap = cfg['left_kph'] if side == -1 else cfg['right_kph']
     if (record['weight'] != cfg['sha256'] or not record['lateral_active']
             or record['sent_to_planner'] is not False or record['steering_request'] is not False
-            or record['guide'] not in (1,2,3) or side not in (-1,1)
+            or not evidence_source(record) or side not in (-1,1)
             or not observer.MIN_KPH <= record['v_kph'] <= cap
             or not math.isfinite(record['measured_deg'])
             or vote.get('reason') != 'shadow' or vote.get('proposal') not in (-1,1)
             or vote['proposal'] != vote.get('confirmed') or vote.get('count',0) < 3
             or type(record.get('evidence_ns')) is not int or record['evidence_ns'] < MIN_EVIDENCE_NS
             or not 4.5 <= vote.get('station',0.) <= 12.
-            or not 0 <= record['decision_ns']-record['published_ns'] < MAX_MODEL_AGE_NS):
+            or not 0 <= record['decision_ns']-record['published_ns'] < MAX_SOLVE_START_NS
+            or (now is not None and not record['decision_ns']<=now<record['published_ns']+MAX_SOLVE_START_NS)):
         return {}
     return dict(schema=1,boot=boot,record=record)
 
@@ -132,12 +144,16 @@ def checked_request(value, cfg, boot, md, published, now, *, max_age_ns=MAX_MODE
         raise ValueError('native model grid')
     if not np.array_equal(t,TIMES):
         raise ValueError('native controller time grid')
-    native = np.column_stack([np.interp(np.arange(1,7)*.5,t,q-q[0]) for q in (x,y)])
-    if not np.allclose(native,rec['native'],rtol=0.,atol=.000051):
+    native = np.array([np.interp(PATH_TIMES,t,q-q[0]) for q in (x,y)]).T
+    if not np.max(abs(native-rec['native']))<=.000051:
         raise ValueError('native model path changed')
-    if rec.get('direction_inferred',False) and not math.isclose(
+    if (rec.get('direction_inferred',False) or rec.get('path_only',False)) and not math.isclose(
             float(rec['model_curvature']),float(md.action.desiredCurvature),rel_tol=0.,abs_tol=1.e-8):
         raise ValueError('native model turn direction changed')
+    if rec.get('path_only',False) and not observer.model_path_support(
+            md,native,rec['independent'],rec['paired'],record_side(rec),
+            rec['v_kph']/3.6,rec['yaw_rate'],-rec['measured_deg'],rec['vote']['proposal'],rec['vote']['station']):
+        raise ValueError('model path support changed')
     return rec
 
 
@@ -148,7 +164,7 @@ def candidate_path(path, times, rec):
     if (original.shape != (33,3) or times.shape != (33,) or not np.isfinite(original).all()
             or not np.isfinite(times).all() or not np.array_equal(times,TIMES)):
         raise ValueError('native plan path')
-    base = np.column_stack([np.interp(np.arange(1,7)*.5,times,q-q[0]) for q in original[:,:2].T])
+    base = np.array([np.interp(PATH_TIMES,times,q-q[0]) for q in original[:,:2].T]).T
     vote,side = rec['vote'],record_side(rec)
     d = float(vote['station'])
     a = observer.offset(base,rec['independent'],d,side)
@@ -157,7 +173,7 @@ def candidate_path(path, times, rec):
     if a is None or b is None or mode*a <= .18 or mode*b <= .09:
         raise ValueError('native lane plan already accounts for gap')
     original_copy,amount = observer.shadow_path(rec['native'],vote,side)
-    if (not np.allclose(original_copy,rec['shadow'],rtol=0.,atol=.000031)
+    if (not np.max(abs(original_copy-rec['shadow']))<=.000031
             or not math.isclose(amount,rec['peak_m'],rel_tol=0.,abs_tol=.00001)
             or not math.isfinite(amount) or mode*amount <= 0 or abs(amount) > MAX_SHIFT_M
             or min(mode*a,mode*b) < abs(amount)):
@@ -165,11 +181,10 @@ def candidate_path(path, times, rec):
     # Transfer the producer's actual six-point displacement unchanged. Neither
     # speed nor acceptance checks rescale it. Outside its 3 s prediction, return
     # to the native path by 4 s rather than extending an unobserved correction.
-    delta = np.asarray(rec['shadow'])-np.asarray(rec['native'])
-    knots = np.r_[0.,np.arange(1,7)*.5,4.]
-    delta = np.vstack((np.zeros(2),delta,np.zeros(2)))
+    delta = np.zeros((8,2))
+    delta[1:-1] = np.asarray(rec['shadow'])-np.asarray(rec['native'])
     changed = original.copy()
-    changed[:,:2] += np.column_stack([np.interp(times,knots,q,right=0.) for q in delta.T])
+    changed[:,:2] += np.array([np.interp(times,SHIFT_TIMES,q,right=0.) for q in delta.T]).T
     if np.max(np.linalg.norm(changed[:,:2]-original[:,:2],axis=1)) > MAX_SHIFT_M+1.e-10:
         raise ValueError('assist path bound')
     return changed,amount

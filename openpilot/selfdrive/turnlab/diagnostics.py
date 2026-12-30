@@ -105,6 +105,7 @@ def comparison(value,data,boot,now):
     """Only export the observation and MPC samples for this exact display pair."""
     rec=value['record']
     result={k:rec[k] for k in ('wide','model_ns','decision_ns','guide','vote','evidence_ns',
+             'model_seen_ns','wide_prepared','path_only','request_checked_ns','submitted_ns',
              'independent','paired','candidate_queued','model_curvature','yaw_rate','v_kph','measured_deg') if k in rec}
     result['inputs']=value.get('inputs')
     # Keep proposal, request and target separate even on older clients.
@@ -115,7 +116,7 @@ def comparison(value,data,boot,now):
             result['request_status']=data.get('reason','held')
         elif rec.get('candidate_queued'):
             result['request_status']='queued'
-        elif delay>=contract.MAX_MODEL_AGE_NS:
+        elif max(rec.get('request_checked_ns',0)-rec['published_ns'],delay)>=contract.MAX_SOLVE_START_NS:
             result['request_status']='decision_expired'
         else:
             result['request_status']='not_queued'
@@ -131,7 +132,8 @@ def comparison(value,data,boot,now):
                 if values.shape!=(3,17) or not np.isfinite(values).all():
                     return result
                 parts[key]=values.tolist()
-            result['mpc']=dict(parts,planned_ns=plan['planned_ns'])
+            result['mpc']=dict(parts,planned_ns=plan['planned_ns'],
+                               **{k:plan[k] for k in ('received_ns','started_ns','model_release') if k in plan})
     except (OSError,ValueError,KeyError,TypeError,OverflowError):
         pass
     return result

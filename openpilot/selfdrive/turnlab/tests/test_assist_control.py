@@ -79,7 +79,8 @@ class Control(unittest.TestCase):
             for mapping in (self.sm.valid,self.sm.alive,self.sm.logMonoTime):
                 mapping.pop(topic)
         self.assertGreater(self.refine(),.01)
-        for field,value in (('vEgo',20/3.6+.51),('steeringAngleDeg',-63.9),('steeringRateDeg',-40.1)):
+        for field,value in (('vEgo',20/3.6+.51),('steeringAngleDeg',-63.9),('steeringRateDeg',-40.1),
+                            ('steeringRateDeg',float('nan'))):
             self.make(kind=-1)
             setattr(self.sm['carState'],field,value)
             self.assertEqual(self.refine(),.01)

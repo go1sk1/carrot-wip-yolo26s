@@ -142,7 +142,7 @@ class CarSamples:
 
 class ReadOnly:
     """No publisher, planner, service request, vehicle parameter or writable frame."""
-    def __init__(self,cfg,net,now=clock,*,period_ns=PERIOD,min_evidence_ns=90_000_000):
+    def __init__(self,cfg,net,now=clock,*,period_ns=PERIOD,min_evidence_ns=90_000_000,assist=False):
         self.left,self.right = cfg['left_kph'],cfg['right_kph']
         self.model,self.net,self.now = cfg['sha256'],net,now
         self.period_ns = period_ns
@@ -155,9 +155,12 @@ class ReadOnly:
         self.reason = 'starting'
         self.samples = None
         self.features = None
+        self.assist = assist
+        self.prepared = None
 
     def reset(self,reason,*,clear=False):
         self.reason = reason
+        self.prepared = None
         self.voter.reset()
         if clear:
             self.images.clear()
@@ -187,6 +190,24 @@ class ReadOnly:
         if self.history.add(sensor_row(cs,current)):
             self.images.clear()
             self.reset('history')
+
+    def road_at(self,stamp):
+        # History.sample uses the last road published *by exposure*, not the
+        # geometry published later with the model we are waiting for.
+        return next((row for row in reversed(self.history.roads) if row[0]<=stamp),None)
+
+    def prepare_wide(self,now):
+        if not self.assist or not self.images or now<self.blocked_until:
+            return
+        fid,stamp,image = self.images[-1]
+        if (self.history.last<stamp or not 0<=now-stamp<50*MS
+                or (self.prepared is not None and self.prepared[0]==(fid,stamp))):
+            return
+        # Once a measured sample covers the exposure, later CAN samples
+        # cannot change this window. No vote, permission or request is cached.
+        f = self.history.sample(stamp,image)
+        if f is not None:
+            self.prepared = ((fid,stamp),self.road_at(stamp),f,inference.prepare(self.net,f))
 
     def collect(self,sm,client):
         self.features = None
@@ -236,7 +257,10 @@ class ReadOnly:
         if not client.is_connected() and not client.connect(False):
             self.reset('camera')
             return
-        buf = client.recv(0)
+        # A new exposure may already be available when a delayed model arrives.
+        # Complete its matched pair first, then receive the next wide frame.
+        have_image = sm.updated['modelV2'] and any(k==md.frameIdExtra for k,_,_ in self.images)
+        buf = None if have_image else client.recv(0)
         if buf is not None:
             fid,stamp = int(client.frame_id),int(client.timestamp_eof)
             if (stamp-self.last_image>=self.period_ns and 0<=now-stamp<=110*MS
@@ -244,6 +268,7 @@ class ReadOnly:
                 self.images.append((fid,stamp,read_image(buf,fid)))
                 self.last_image = stamp
         if not sm.updated['modelV2']:
+            self.prepare_wide(now)
             return
         pub = int(sm.logMonoTime['modelV2'])
         road,wide,ts = int(md.frameId),int(md.frameIdExtra),int(md.timestampEof)
@@ -262,8 +287,12 @@ class ReadOnly:
         if len(found)!=1:
             self.reason = 'image_wait'
             return
-        self.images.clear()
-        f = self.history.sample(stamp,found[0])
+        while self.images and self.images[0][1]<=stamp:
+            self.images.popleft()
+        prepared,self.prepared = self.prepared,None
+        early = (prepared is not None and prepared[0]==(wide,stamp)
+                 and prepared[1] is self.road_at(stamp))
+        f = prepared[2] if early else self.history.sample(stamp,found[0])
         if f is None:
             # Waiting for a full half-second after a gap is normal. Throwing
             # here would discard the partial history on every 50 ms exposure.
@@ -277,9 +306,18 @@ class ReadOnly:
         sampled_side=checks.turn_side(float(f['x'][0,11]),*map(float,f['x'][0,8:11]),native,curvature)
         # Only the two paths are used by the observer. Avoid six extra
         # steering readouts while the same-frame MPC deadline is running.
-        a,b,_ = inference.predict(self.net,f,native[None],with_wheel=False)
+        if early:
+            a,b,_ = inference.finish(self.net,f,native[None],prepared[3])
+        else:
+            a,b,_ = inference.predict(self.net,f,native[None],with_wheel=False)
         decision = self.now()
         reason = permit(cs,sm['carControl'],f['scene'][0]) if cc_ok else 'car_control'
+        guide = int(f['scene'][0,6])
+        path_only = self.assist and reason=='road' and guide in (0,4)
+        if path_only:
+            # A missing guide can only be replaced by a verified model path.
+            # Keep driver, sensor, recency and evidence checks common.
+            reason = ''
         if not reason and (now<self.blocked_until or indicator!=f['x'][0,11] or side!=sampled_side):
             reason = 'recent_override'
         if decision-min(ts,stamp)>200*MS or decision<pub or not fresh(sm,'carState',decision,55):
@@ -291,6 +329,10 @@ class ReadOnly:
         else:
             vote = self.voter.observe(stamp,ts,pub,decision,f['x'][0],f['turn_context'][0],
                                       native,a[0],b[0],matched=True,curvature=curvature)
+            if path_only and vote['raw'] and not checks.model_path_support(
+                    md,native,a[0],b[0],sampled_side,*map(float,f['x'][0,8:11]),vote['raw'],vote['station']):
+                self.reset('road')
+                vote = dict(reason='road',raw=0,confirmed=0,proposal=0,count=0)
             if vote['proposal'] and stamp-self.voter.start < self.min_evidence_ns:
                 vote = dict(vote,proposal=0,reason='waiting')
         copied,delta = checks.shadow_path(native,vote,sampled_side)
@@ -298,11 +340,12 @@ class ReadOnly:
         self.features = f
         return dict(version=1,weight=self.model,source=owner,frame=road,wide=wide,
                     capture_ns=stamp,model_ns=ts,published_ns=pub,decision_ns=decision,
+                    model_seen_ns=now,wide_prepared=early,
                     v_kph=round(float(f['x'][0,8])*3.6,3),indicator=indicator,
                     turn_side=sampled_side,direction_inferred=indicator==0,
                     yaw_rate=float(f['x'][0,9]),model_curvature=curvature,
                     lateral_active=bool(sm['carControl'].latActive),measured_deg=float(cs.steeringAngleDeg),
-                    guide=int(f['scene'][0,6]),vote=vote,peak_m=delta,
+                    guide=guide,path_only=path_only and bool(vote['raw']),vote=vote,peak_m=delta,
                     evidence_ns=max(0,stamp-self.voter.start) if self.voter.last==stamp else 0,
                     native=native.round(5).tolist(),independent=a[0].round(5).tolist(),
                     paired=b[0].round(5).tolist(),shadow=copied.round(5).tolist(),

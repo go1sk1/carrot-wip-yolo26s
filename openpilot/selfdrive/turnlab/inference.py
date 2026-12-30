@@ -69,12 +69,12 @@ def load_model(root,digest):
     return net
 
 
-def predict(net, features, pair, *, with_wheel=True):
-    """Compute independent and paired paths from a single shared encoder pass."""
+def prepare(net, features, *, with_wheel=False):
+    """Only the wide image and observations up to its exposure are used here."""
     x = features['x']
     base = features['origin']
-    if (x.ndim!=2 or x.shape[1]!=408 or base.shape!=(len(x),6,2) or pair.shape!=base.shape
-            or not np.isfinite(x).all() or not np.isfinite(base).all() or not np.isfinite(pair).all()):
+    if (x.ndim!=2 or x.shape[1]!=408 or base.shape!=(len(x),6,2)
+            or not np.isfinite(x).all() or not np.isfinite(base).all()):
         raise ValueError('turnlab inputs')
     results = []
     for key in ('visual','vehicle'):
@@ -89,16 +89,29 @@ def predict(net, features, pair, *, with_wheel=True):
     w = turn_models.contribution(net,x)[:,None]
     origin,wheel = turn_memory.predict(net['memory'],features,
             pb+w[:,:,None]*(pa-pb),wb+w*(wa-wb) if with_wheel else None)
-    paths = []
     weight = turn_path.probability(net['path'],x)[:,None,None]
     direct = turn_path.direct(net['path'],net,features)
-    for f in (features,dict(features,paired=pair)):
-        motion = turn_motion.predict(net['motion'],f,origin)
-        path = weight*direct+(1.-weight)*motion
+    motion = turn_motion.predict(net['motion'],features,origin)
+    independent = weight*direct+(1.-weight)*motion
+    return independent,origin,weight,direct,wheel
+
+
+def finish(net, features, pair, prepared):
+    """Pair only with the native prediction for this exact camera exposure."""
+    if pair.shape!=features['origin'].shape or not np.isfinite(pair).all():
+        raise ValueError('turnlab inputs')
+    independent,origin,weight,direct,wheel = prepared
+    motion = turn_motion.predict(net['motion'],dict(features,paired=pair),origin)
+    paired = weight*direct+(1.-weight)*motion
+    for path in (independent,paired):
         if not np.isfinite(path).all() or np.max(abs(path))>150:
             raise ValueError('turnlab output')
-        paths.append(path)
-    return paths[0],paths[1],wheel
+    return independent,paired,wheel
+
+
+def predict(net, features, pair, *, with_wheel=True):
+    """The synchronous and split paths use identical arithmetic."""
+    return finish(net,features,pair,prepare(net,features,with_wheel=with_wheel))
 
 
 def forecast(position):

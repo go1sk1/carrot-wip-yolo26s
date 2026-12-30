@@ -20,6 +20,20 @@ import test_assist as fixtures
 
 
 class Pipeline(unittest.TestCase):
+    def test_batch_lag_response_is_the_native_scalar_result_at_every_probe(self):
+        rng=np.random.default_rng(123)
+        delays=np.array([0.,.01,.35,.45,.55,1.15,*c.TIMES[:17]])
+        for speed in (1.,2.,5.,5.01,10.,60./3.6):
+            for side in (-1,1):
+                for _ in range(8):
+                    curvature=side*rng.uniform(-.01,.09,17)
+                    distance=np.r_[0.,rng.uniform(.02,4.,16).cumsum()]
+                    yaw=distance*curvature
+                    paths=(yaw.tolist(),curvature.tolist(),distance.tolist())
+                    def native(d):
+                        return drive_helpers.get_lag_adjusted_curvature(None,speed,paths[0],paths[1],d,paths[2])
+                    np.testing.assert_array_equal(native(delays),[native(float(dt)) for dt in delays])
+
     def prepare(self,side,kind,kph,lane,*,indicated=True,manual=False):
         gates=fixtures.Gates(); gates.make(side,kph)
         self.sm,self.params=gates.sm,gates.params

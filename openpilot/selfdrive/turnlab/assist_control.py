@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import numpy as np
 
 from . import assist_contract as contract
-from .assist import _k5_delay_contract,clock,state
-from .assist_response import curvature_difference
+from .assist import _k5_delay_contract,clock,fresh,state
+from .assist_response import curvature_response
 
 
 class CurrentControl:
@@ -103,20 +103,35 @@ class CurvatureAssist:
                 or not math.isfinite(float(sm['modelV2'].action.desiredCurvature))
                 or side*sm['modelV2'].action.desiredCurvature <= 0):
             raise ValueError('current model source')
-        if (abs(cs.vEgo-rec['v_kph']/3.6) > contract.MAX_SPEED_CHANGE_MPS
+        if (not math.isfinite(cs.steeringRateDeg) or abs(cs.vEgo-rec['v_kph']/3.6) > contract.MAX_SPEED_CHANGE_MPS
                 or -side*cs.steeringAngleDeg < -side*rec['measured_deg']-1.
                 or (rec['vote']['proposal']==-1 and -side*cs.steeringRateDeg > 40.)):
             raise ValueError('motion changed after inference')
         direction=side*rec['vote']['proposal']
-        delta=curvature_difference(data['native'],data['proposed'],self.vehicle,sm['carState'].vEgo,
-                                   *permission[2][:3],direction,self.helpers)
+        release=None
+        if data.get('model_release') is True:
+            # A preceding plan, an active lane selector or a different native
+            # target cannot authorise a model-referenced reduction.
+            plan=sm['lateralPlan']
+            target=float(sm['modelV2'].action.desiredCurvature)
+            expected=self.helpers.laneless_curvature_smooth_tau(cs.vEgo,target,previous)
+            if (not fresh(sm,'lateralPlan',now,100) or plan.modelMonoTime!=stamp
+                    or not plan.mpcSolutionValid or plan.useLaneLines or rec['vote']['proposal']!=-1
+                    or tau!=expected or not math.isclose(baseline,target+(previous-target)*math.exp(
+                        -self.helpers.DT_CTRL/tau),rel_tol=0.,abs_tol=1.e-10)):
+                raise ValueError('model reference changed')
+            release=(target,previous,side)
+        delta,relative=curvature_response(data['native'],data['proposed'],self.vehicle,cs.vEgo,
+                                          *permission[2][:3],direction,self.helpers,release=release)
+        if relative!=(release is not None):
+            raise ValueError('MPC response changed')
         # This is exactly the native filter's alpha. No speed gain, additional
         # attenuation or selector change is introduced by the experiment.
         alpha=1.-math.exp(-self.helpers.DT_CTRL/tau) if tau > 0 else 1.
         candidate=baseline+alpha*delta
         old,_=self.helpers.clip_curvature(sm['carState'].vEgo,previous,baseline,roll)
         new,_=self.helpers.clip_curvature(sm['carState'].vEgo,previous,candidate,roll)
-        if direction*(new-old) <= 1.e-10 or side*new <= 0:
+        if direction*(new-old) <= 1.e-10 or side*new <= 0 or np.float32(new)==np.float32(old):
             raise ValueError('native clipping removes or reverses correction')
         if state(CurrentControl(sm,cc,self.now(),previous),self.params,self.cfg,self.now()) != permission:
             raise ValueError('authority changed')

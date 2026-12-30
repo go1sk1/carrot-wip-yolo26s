@@ -52,12 +52,20 @@ def point(path,distance):
     path = np.asarray(path,dtype=float)
     if path.shape!=(6,2) or not np.isfinite(path).all() or not 0.<distance<=12.:
         return None
-    q = np.vstack(([0.,0.],path))
-    ds = np.linalg.norm(np.diff(q,axis=0),axis=1)
-    s = np.r_[0.,ds.cumsum()]
-    if s[-1]<distance or ds.min()<=.02:
-        return None
-    return np.array([np.interp(distance,s,v) for v in q.T])
+    # Six segments fit in a single pass. Validate the tail even if the
+    # station is in the first segment, just as for the full cumulative grid.
+    x=y=arc=0.
+    point_at=None
+    for u,v in path.tolist():
+        dx,dy=u-x,v-y
+        length=math.sqrt(dx*dx+dy*dy)
+        end=arc+length
+        if length<=.02 or not math.isfinite(end) or end<=arc:
+            return None
+        if point_at is None and distance<=end:
+            point_at=(u,v) if distance==end else (x+dx/(end-arc)*(distance-arc),y+dy/(end-arc)*(distance-arc))
+        x,y,arc=u,v,end
+    return None if point_at is None else np.asarray(point_at)
 
 
 def geometry(comma,distance):
@@ -65,9 +73,10 @@ def geometry(comma,distance):
     if p is None or back is None:
         return None
     t = p-back
-    if np.linalg.norm(t)<.8:
+    length=np.linalg.norm(t)
+    if length<.8:
         return None
-    return p,np.array([-t[1],t[0]])/np.linalg.norm(t)
+    return p,np.array([-t[1],t[0]])/length
 
 
 def turn_side(indicator,speed,yaw,hand,comma,curvature=0.):
@@ -128,6 +137,43 @@ def _body_gap(reference, distance, path, side):
         return None
     center,normal = reference
     return side*float((p-center)@normal)
+
+
+def model_path_support(md, native, independent, paired, side, speed, yaw, hand, mode, station):
+    """Extra corroboration for missing lanes/edges. Never infer a straight road from missing data."""
+    if (side not in (-1,1) or mode not in (UNDER,OVER) or not 4.5<=station<=12.
+            or not np.isfinite((speed,yaw,hand,station)).all() or speed<2.
+            or abs(station-min(12.,1.7*speed))>.001 or side*yaw<=.045 or side*hand<=15.):
+        return False
+    try:
+        t=np.asarray(list(md.position.t),float)
+        std=np.asarray(list(md.position.yStd),float)
+        curvature=float(md.action.desiredCurvature)
+    except (AttributeError,TypeError,ValueError):
+        return False
+    # The model reports position uncertainty on its own time grid. Require
+    # the first half-second to be resolved within the maximum path edit.
+    if (t.shape!=(33,) or std.shape!=(33,) or not np.isfinite([t,std]).all()
+            or not 0<=t[0]<=.01 or t[-1]<3. or np.any(np.diff(t)<=0.)
+            or np.any(std<=0.) or np.max(std[t<=.5])>MAX_SHIFT_M or np.interp(.5,t,std)>MAX_SHIFT_M
+            or not math.isfinite(curvature) or side*curvature<=0.):
+        return False
+    # Compare in metres along the native path, never in pixels from cameras
+    # with different intrinsics. The measured body-centre arc supplies a
+    # separate sign check, independent of either learned prediction.
+    body=trajectory.baseline(np.array([[speed,yaw,hand,0.]]))
+    for distance in (.5*station,station):
+        ref=geometry(native,distance)
+        if ref is None or side*ref[0][1]<=0. or side*ref[1][0]>=0.:
+            return False
+        for path,threshold in ((independent,.18),(paired,.09),(body,0.)):
+            p=point(path,distance)
+            if p is None or side*p[1]<=0.:
+                return False
+            gap=mode*side*float((p-ref[0])@ref[1])
+            if gap<=(threshold if distance==station else 0.):
+                return False
+    return True
 
 
 def _end_change(previous, recent):

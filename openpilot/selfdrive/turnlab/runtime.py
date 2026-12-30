@@ -29,7 +29,7 @@ def encode(record):
 def badge(record,boot):
     """A positive value denotes a sampled path turning further, never a steering command."""
     vote = record['vote']
-    from .assist_contract import record_side
+    from .assist_contract import evidence_source,record_side
     side=record_side(record)
     if (not record['lateral_active'] or record['sent_to_planner'] or record['steering_request']
             or vote['reason'] in HIDE or side not in (-1,1)):
@@ -37,7 +37,7 @@ def badge(record,boot):
     mode = vote['proposal']
     if (type(mode)!=int or mode not in (-1,1) or mode!=vote['confirmed'] or mode!=vote['raw']
             or vote['count']<3 or not 0.<mode*record['peak_m']<=.15 or vote['reason']!='shadow'
-            or record['guide'] not in (1,2,3) or record['native']==record['shadow']):
+            or not evidence_source(record) or record['native']==record['shadow']):
         return {}
     shift_um = round(1e6*record['peak_m'])
     if not 0<mode*shift_um<=150000:
@@ -127,9 +127,13 @@ def run(root,display):
         except (OSError,ValueError,TypeError,KeyError):
             assist_cfg = None
         boot = boot_id()
-        sm = messaging.SubMaster([*TOPICS,'controlsState'],poll='carState')
+        # Wake directly for a model, instead of waiting up to another CAN cycle.
+        # Non-conflated intermediate car observations are still drained below.
+        sm = messaging.SubMaster([*TOPICS,'controlsState'],
+                                 poll=['carState','modelV2'] if assist_cfg else 'carState')
         reader = ReadOnly(cfg,net,period_ns=45_000_000 if assist_cfg else 165_000_000,
-                          min_evidence_ns=assist_contract.MIN_EVIDENCE_NS if assist_cfg else 90_000_000)
+                          min_evidence_ns=assist_contract.MIN_EVIDENCE_NS if assist_cfg else 90_000_000,
+                          assist=bool(assist_cfg))
         if assist_cfg:
             reader.samples=CarSamples(messaging)
         client = VisionIpcClient('camerad',VisionStreamType.VISION_STREAM_WIDE_ROAD,True)
@@ -155,14 +159,14 @@ def run(root,display):
                 model_outcomes[reader.reason] += 1
             if record:
                 if assist_cfg:
-                    proposal = assist_contract.request(record,boot,assist_cfg)
+                    proposal = assist_contract.request(record,boot,assist_cfg,now=now)
                     # This process is the sole writer. Clear a previous request
                     # once, and publish eligible results ahead of display I/O.
                     if proposal or queued:
                         replace(assist_contract.REQUEST,proposal)
                     queued = bool(proposal)
                     candidate_count += queued
-                    record = dict(record,candidate_queued=bool(proposal))
+                    record = dict(record,candidate_queued=queued,request_checked_ns=now,submitted_ns=clock() if queued else 0)
                 value = badge(record,boot)
                 replace(display,value)
                 shown = now if value else 0

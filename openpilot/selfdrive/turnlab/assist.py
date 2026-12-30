@@ -10,7 +10,7 @@ import numpy as np
 
 from . import assist_contract as contract
 from .assist_response import (
-    _k5_delay_contract, _native_history, _seed_solver, bounded_difference, samples, curvature_difference,
+    _k5_delay_contract, _native_history, _seed_solver, bounded_difference, samples, curvature_response,
 )
 
 
@@ -198,7 +198,12 @@ class TurnAssist:
             # The atomic mailbox can still contain the preceding model's result.
             # Leave this frame available for its own result instead of consuming it.
             return False
-        rec = contract.checked_request(value,self.cfg,self.boot,sm['modelV2'],stamp,now)
+        received = self.now()
+        if not 0<=received-stamp<contract.MAX_SOLVE_START_NS:
+            self.frame = None
+            self.reason = 'deadline'
+            return False
+        rec = contract.checked_request(value,self.cfg,self.boot,sm['modelV2'],stamp,received)
         from openpilot.common.internal_identity import INTERNAL_BY_HASH
         if rec['source'] != INTERNAL_BY_HASH.get(sha):
             raise ValueError('assist source identity')
@@ -208,11 +213,9 @@ class TurnAssist:
         self.frame = None
         plan = copy(planner)
         path,amount = contract.candidate_path(planner.path_xyz,planner.t_idxs,rec)
-        change = path[:,:2]-planner.path_xyz[:,:2]
         if rec['vote']['proposal']*amount <= 0:
             return False
-        plan.path_xyz = planner.path_xyz.copy()
-        plan.path_xyz[:,:2] += change
+        plan.path_xyz = path
         old_yaw,old_rate = self.heading(planner.path_xyz,planner.v_plan,smooth_window=5,clip_rate=2.,align_first_yaw=None)
         new_yaw,new_rate = self.heading(plan.path_xyz,planner.v_plan,smooth_window=5,clip_rate=2.,align_first_yaw=None)
         plan.plan_yaw = planner.plan_yaw+(new_yaw-old_yaw)
@@ -220,7 +223,8 @@ class TurnAssist:
         if np.max(abs(new_yaw-old_yaw)) > .06 or np.max(abs(new_rate-old_rate)) > .35:
             return False
         plan.y_pts = plan.path_xyz[:,1].copy()
-        if not 0 <= self.now()-stamp < 38_000_000:
+        started = self.now()
+        if not received<=started<stamp+contract.MAX_SOLVE_START_NS:
             self.reason = 'deadline'
             return False
         _seed_solver(self.solver,planner.lat_mpc,history)
@@ -234,18 +238,31 @@ class TurnAssist:
             return False
         response = permission[2]
         original,proposed=samples(planner),samples(plan)
-        direction=contract.record_side(rec)*rec['vote']['proposal']
-        curvature_difference(original,proposed,self.vehicle,speed,*response[:3],direction,self.helpers)
+        direction=permission[1]*rec['vote']['proposal']
+        release = None
+        if not planner.lanelines_active and rec['vote']['proposal']==-1:
+            release = (sm['modelV2'].action.desiredCurvature,response.desired,permission[1])
+        try:
+            _,model_release = curvature_response(original,proposed,self.vehicle,speed,*response[:3],
+                                                  direction,self.helpers,release=release)
+        except ValueError:
+            self.reason = 'mpc_response'
+            return False
         now = self.now()
         if (stamp != sm.logMonoTime['modelV2'] or frame != sm['modelV2'].frameId
                 or str(sm['modelV2'].meta.cutinModelSha256) != sha
-                or state(sm,planner.params,self.cfg,now) != permission or not fresh(sm,'carrotMan',now,500)
-                or not 0 <= now-stamp < contract.MAX_MODEL_AGE_NS):
+                or state(sm,planner.params,self.cfg,now) != permission or not fresh(sm,'carrotMan',now,500)):
+            self.reason = 'authority_changed'
+            return False
+        now = self.now()
+        if not started<=now<stamp+contract.MAX_MODEL_AGE_NS:
+            self.reason = 'deadline'
             return False
         from .runtime import replace
         try:
             replace(contract.CURVATURE,dict(schema=2,boot=self.boot,record=rec,planned_ns=now,
-                        model_mono_ns=stamp,native=original,proposed=proposed))
+                        received_ns=received,started_ns=started,
+                        model_mono_ns=stamp,native=original,proposed=proposed,model_release=model_release))
             self.shown = True
         except OSError:
             self.reason = 'candidate_write_failed'

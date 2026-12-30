@@ -41,7 +41,10 @@ def get_lag_adjusted_curvature(CP, v_ego, psis, curvatures, steer_actuator_delay
   v_ego = max(MIN_SPEED, v_ego)
 
   # TODO this needs more thought, use .2s extra for now to estimate other delays
-  delay = max(0.01, steer_actuator_delay)
+  # TurnLab checks a whole lag neighbourhood against the same frozen plan.
+  # Keep the scalar controller path and its original rounding unchanged.
+  batch = isinstance(steer_actuator_delay, np.ndarray) and steer_actuator_delay.ndim == 1
+  delay = np.maximum(0.01, steer_actuator_delay) if batch else max(0.01, steer_actuator_delay)
 
   # MPC can plan to turn the wheel and turn back before t_delay. This means
   # in high delay cases some corrections never even get commanded. So just use
@@ -52,7 +55,8 @@ def get_lag_adjusted_curvature(CP, v_ego, psis, curvatures, steer_actuator_delay
 
   psi = np.interp(delay, ModelConstants.T_IDXS[:CONTROL_N], psis)
 
-  distance = max(np.interp(delay, ModelConstants.T_IDXS[:CONTROL_N], distances), 0.001)
+  distance = np.interp(delay, ModelConstants.T_IDXS[:CONTROL_N], distances)
+  distance = np.maximum(distance, 0.001) if batch else max(distance, 0.001)
   #average_curvature_desired = psi / (v_ego * delay)
 
   # curve -> straight or reverse curve

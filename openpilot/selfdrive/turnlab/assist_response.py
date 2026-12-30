@@ -30,14 +30,17 @@ def samples(planner):
 
 
 def curvature_difference(original, proposed, vehicle, speed, manual, smooth, live, direction, helpers):
-    """Return the unscaled solver difference; reject any lag with a conflicting sign."""
-    arrays=[]
+    """Lane-mode response and the default for callers without a verified selector."""
+    return curvature_response(original,proposed,vehicle,speed,manual,smooth,live,direction,helpers)[0]
+
+
+def curvature_response(original, proposed, vehicle, speed, manual, smooth, live, direction, helpers, *, release=None):
+    """Compare both independent solves in the active controller's reference frame."""
     for src in (original,proposed):
         for key in ('psis','curvatures','distances'):
             value=np.asarray(src[key],float)
             if value.shape != (17,) or not np.isfinite(value).all():
                 raise ValueError('curvature sample')
-            arrays.append(value)
         if abs(src['distances'][0]) > 1.e-5 or np.any(np.diff(src['distances']) <= 0):
             raise ValueError('curvature distance')
     if direction not in (-1,1) or not np.isfinite((speed,manual,smooth,live)).all():
@@ -47,12 +50,53 @@ def curvature_difference(original, proposed, vehicle, speed, manual, smooth, liv
         lo,hi=max(.01,live-.1)+smooth,min(1.,live+.1)+smooth
         delays.extend((lo,hi))
         delays.extend(t for t in helpers.ModelConstants.T_IDXS[:17] if lo < t < hi)
-    def target(src,lag):
-        return helpers.get_lag_adjusted_curvature(vehicle,speed,src['psis'],src['curvatures'],lag,src['distances'])
-    difference=np.array([target(proposed,d)-target(original,d) for d in delays])
-    if not np.isfinite(difference).all() or np.min(direction*difference) <= 1.e-8:
+    lag=np.asarray(delays,float)
+    def targets(src):
+        result=helpers.get_lag_adjusted_curvature(vehicle,speed,src['psis'],src['curvatures'],lag,src['distances'])
+        if np.shape(result)!=lag.shape:
+            raise ValueError('incomplete MPC response')
+        return result
+    old,new=targets(original),targets(proposed)
+    difference=new-old
+    if not np.isfinite(difference).all():
+        raise ValueError('invalid MPC response')
+    if np.min(direction*difference)>1.e-8:
+        return float(difference[0]),False
+    if release is None or not np.array_equal(old,new):
         raise ValueError('opposite or ineffective MPC response')
-    return float(difference[0])
+
+    # With lane lines off, controlsd follows modelV2.action, not the lane
+    # solver's absolute heading. Both proxies can hit the very same turn-side
+    # rate limit. Only a reduction is eligible and it must fit the *actual*
+    # native model step, without clipping either endpoint or changing modes.
+    desired,previous,side=release
+    if (side not in (-1,1) or direction!=-side or not np.isfinite(release).all()
+            or side*desired<=0 or side*previous<=0 or speed<2.):
+        raise ValueError('invalid model reference')
+    step=helpers.MAX_LATERAL_JERK*helpers.DT_MDL/speed**2
+    grid=helpers.ModelConstants.T_IDXS[:17]
+    lag=np.maximum(lag,.01)
+    def response(src):
+        start=src['curvatures'][0]
+        length=np.interp(lag,grid,src['distances'])
+        if (side*start<=0 or abs(src['psis'][0])>1.e-5 or np.min(length)<=.001
+                or np.max(abs(old-(start+side*step)))>1.e-10):
+            raise ValueError('not a common turn-side limit')
+        heading=np.interp(lag,grid,src['psis'])
+        return 2.*heading/length-start,np.interp(lag,grid,src['curvatures'])
+    base,k_base=response(original)
+    edited,k_edited=response(proposed)
+    relative=edited-base
+    adjusted=desired+relative
+    # Verify the direction of the heading and the local curvature at the
+    # measured lag, its neighbourhood and every intervening interpolation knot.
+    if (not np.isfinite([base,edited,k_base,k_edited,adjusted]).all()
+            or np.min(side*(edited-old))<=0. or np.min(direction*relative)<=1.e-8
+            or np.min(direction*(k_edited-k_base))<=1.e-8 or np.min(side*k_edited)<=0.
+            or np.min(side*adjusted)<=0. or np.max(abs(relative))*speed**2>.30
+            or max(abs(desired-previous),np.max(abs(adjusted-previous)),np.max(abs(relative)))>step):
+        raise ValueError('unconfirmed model reduction')
+    return float(relative[0]),True
 
 def _k5_delay_contract(vehicle):
     """Only recognise the actual K5 control time grid and lag estimator."""
