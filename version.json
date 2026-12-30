@@ -2,21 +2,21 @@
   "schema": 1,
   "name": "CARROT 조향보조",
   "package": "kr.carrot.v5viewer",
-  "version": "0.5.4",
-  "version_code": 9,
-  "source_commit": "17e57ffd8a5195eaff4e20f6d82d133fe61aed55",
+  "version": "0.6.0",
+  "version_code": 10,
+  "source_commit": "09131d3aed37cb8a096287513546b73a5343c702",
   "web_protocol": "carrot-turnlab-view-v1",
   "minimum_comma_source": "0fd648e5fde4cac26d399534649dd4d4c14f83b2",
   "apk": {
-    "url": "https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.4/CarrotV5Viewer-0.5.4.apk",
-    "bytes": 369560,
-    "sha256": "643a21dc24740ca7a636d925192c2c8200288420f7f12d7931fe1269449f2fbb",
+    "url": "https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.6.0/CarrotV5Viewer-0.6.0.apk",
+    "bytes": 377875,
+    "sha256": "d76725896599dfd0eef8260b3e00e6dddb8554ce58c45f45a5c51ad3b006defd",
     "signer_sha256": "c4d51c757562a088b90ae2626bf3d2cb62e2ffa92b92c84a6e55a973dad784dc"
   },
   "source": {
-    "url": "https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.5.4/CarrotV5Viewer-0.5.4-source.zip",
-    "bytes": 344593,
-    "sha256": "4d23f821d81f9c9d40e9cba36808d03d1c7f253f132e588490ece64a49a8b3de"
+    "url": "https://github.com/go1sk1/carrot-wip-yolo26s/releases/download/carrot-v5-viewer-v0.6.0/CarrotV5Viewer-0.6.0-source.zip",
+    "bytes": 357794,
+    "sha256": "1218efe3f576799618372ccc292f65ba8e858e9fd45e891287cb36b17aefbd52"
   },
   "device_connection": "comma-local-lan",
   "dashboard_read_only": true,
