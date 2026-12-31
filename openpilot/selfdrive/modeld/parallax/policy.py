@@ -2,7 +2,7 @@
 import math
 import time
 
-from openpilot.selfdrive.car.parallax_auto import DECEL_ONLY, LONG_ONLY, REQUESTS
+from openpilot.selfdrive.car.parallax_auto import DECEL_ONLY, LONG_ONLY, READY, REQUESTS
 from openpilot.selfdrive.modeld.parallax import PARALLAX_SHA
 
 FRAME_BUDGET = .050
@@ -87,7 +87,11 @@ def request(mode, sm, main, extra, calibrated, now, *, history=None):
   if mode != 2 and history is not None and not selected(cs, mode):
     if not history.allow(main.frame_id, now - main.timestamp_eof * 1e-9):
       return None
-  requested = wire_mode(cs, mode) if engaged(cs, mode) else 0
+  # READY may report a forecast, but it is never an active control request.
+  if engaged(cs, mode):
+    requested = wire_mode(cs, mode)
+  else:
+    requested = READY if mode == 3 and getattr(cs, 'parallaxAutoState', 0) == READY else 0
   return motion(requested, motion_speed(cs), sm['controlsState'].curvature, cs.leftBlinker, cs.rightBlinker, main.frame_id, main.timestamp_eof,
                 left_blindspot=cs.leftBlindspot, right_blindspot=cs.rightBlindspot)
 
