@@ -62,12 +62,12 @@ def fit(model,bank,previous,new,cycle,check=lambda:None):
     n=0
     m={}
     v={}
-    importance=np.array([.55,1.,1.,3.,.7,1.25,.55,.8,.45,.75,.35,.6],np.float32)
+    importance=np.array([.55,1.,1.,3.,.7,1.25,.55,2.0,.45,.75,.35,.6],np.float32)
     total=390 if not cycle else 38
     for step in range(total):
         if step%12==0:
             check()
-        counts=([128],[64,64],[30,42,56])[len(groups)-1]
+        counts=([128],[64,64],[46,32,50])[len(groups)-1]
         rows=[]
         for (data,target,weight),count in zip(groups,counts):
             j=rng.integers(0,len(data),size=count)
@@ -78,7 +78,7 @@ def fit(model,bank,previous,new,cycle,check=lambda:None):
         h2=np.tanh(h1@net['w2']+net['b2'])
         err=h2@net['w3']+net['b3']-y
         delta=np.clip(err,-.65,.65)*importance*weights[:,None]/weights.sum()
-        lr=(.00125 if not cycle else .00044/(1.+cycle/150.)**.23)
+        lr=(.00125 if not cycle else 0.00019/(1.+cycle/150.)**.23)
         lr*=.13+.87*math.cos(math.pi*step/(2*total))**2
         for layer,inp in ((3,h2),(2,h1),(1,z)):
             key='w'+str(layer)

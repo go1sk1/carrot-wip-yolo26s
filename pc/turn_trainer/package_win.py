@@ -7,6 +7,7 @@ import zipfile
 from pipeline import VERSION
 import guide_inference as vision
 import balance_views
+import k5_mpc
 
 root = Path(__file__).resolve().parent
 dist = root/'dist'/'K5TurnLab'
@@ -14,7 +15,14 @@ target = Path(sys.argv[1]) if len(sys.argv)>1 else root/'dist'
 target.mkdir(exist_ok=True, parents=True)
 output = target/f'K5-TurnLab-{VERSION}-win64.zip'
 files = [dist/'K5TurnLab.exe']+[p for p in sorted((dist/'_internal').rglob('*')) if p.is_file()]
-docs={'사용방법.txt':(root/'guide.txt').read_bytes()}
+docs={'사용방법.txt':(root/'guide.txt').read_bytes(),
+      'licenses/k5-control/NOTICE.txt':(root/'K5_NOTICES.txt').read_bytes()}
+for package in ('acados','blasfeo','hpipm'):
+    name='LICENSE.'+package
+    docs['licenses/k5-control/'+name]=(root/'native_lateral'/name).read_bytes()
+dll=dist/'_internal'/'native_lateral'/'K5Lateral.dll'
+if dll not in files or dll.is_symlink() or hashlib.sha256(dll.read_bytes()).hexdigest()!=k5_mpc.SHA256:
+    raise ValueError('검증된 Windows K5 경로 계산기가 필요합니다.')
 for path in [Path(sys.base_prefix)/'LICENSE.txt',Path(sys.base_prefix)/'tcl'/'tk8.6'/'license.terms']:
     if path.is_file():
         docs['licenses/python/'+path.name]=path.read_bytes()
@@ -42,6 +50,10 @@ FFmpeg https://ffmpeg.org/   PyAV binary builds https://github.com/PyAV-Org/pyav
 Pillow https://github.com/python-pillow/Pillow
 pycapnp https://github.com/capnproto/pycapnp
 Cap'n Proto https://github.com/capnproto/capnproto
+K5 offline lateral planning (pinned revisions and build instructions in native_lateral/)
+https://github.com/acados/acados
+https://github.com/giaf/hpipm
+https://github.com/giaf/blasfeo
 Openpilot wire field definitions https://github.com/commaai/openpilot
 Car data fields https://github.com/commaai/opendbc
 PyInstaller https://pyinstaller.org/

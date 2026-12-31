@@ -4,6 +4,8 @@ from __future__ import annotations
 import numpy as np
 
 import balance_targets as geometry
+import k5_loss
+import k5_study
 import loop_transfer as tr
 import turn_models as models
 import turn_path
@@ -148,16 +150,29 @@ def impact(net,combined,rows):
     return result
 
 
-def compare_variants(winner,rows,prepared,virtual,check):
+def compare_variants(winner,rows,prepared,virtual,check,*,controls=None):
     folds,all_proposals=prepared
-    scores,agreement=cross_validate(folds,virtual,check)
-    # Always evaluate the same declared procedure rather than selecting the
-    # best result on the same folds. No change to the simulation champion.
-    variants=tr.calibrated(winner,rows,all_proposals,virtual,check)
+    if controls is None:
+        scores,agreement=cross_validate(folds,virtual,check)
+        variants=tr.calibrated(winner,rows,all_proposals,virtual,check)
+        steering=dict(status='unavailable',problems=['no_windows'])
+    else:
+        weight=k5_loss.virtual_weights(virtual,check)
+        # Seal the full fit independently of held-out and follow-up scores.
+        variants,detail=k5_loss.fit(winner,rows,all_proposals,virtual,check,weight,controls)
+        held,paths,steering=k5_study.validate(folds,virtual,controls,check,weight)
+        scores={key:score(held,values) for key,values in paths.items()}
+        agreement=compare_paths(held,paths)
+        steering['fit']=detail
     report=dict(scores=scores,agreement=agreement,unresolved=flags(scores),impact=impact(winner,variants['combined'],rows),
                 drives=len(set(rows['route'])),folds=len(folds),turns=len(set(rows['id'])),
                 left_turns=len(set(rows['id'][rows['side']==-1])),samples=len(rows['id']),
                 virtual_turns=len(set(virtual['id'])),virtual_samples=len(virtual['id']))
+    if controls is not None and (not detail.get('qualified') or not all(
+            part.get('qualified') for part in steering['folds'])):
+        steering['problems'].append('training_response')
+    report['steering']=steering
+    report['unresolved'].extend('k5.'+p for p in steering['problems'])
     return variants,report
 
 

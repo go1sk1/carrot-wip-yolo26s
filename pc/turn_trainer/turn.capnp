@@ -68,7 +68,7 @@ struct Event {
     liveParameters @61 :LiveParameters;
     slot62 @62 :AnyPointer;
     slot63 @63 :AnyPointer;
-    slot64 @64 :AnyPointer;
+    lateralPlan @64 :LateralPlan;
     slot65 @65 :AnyPointer;
     slot66 @66 :AnyPointer;
     slot68 @68 :AnyPointer;
@@ -110,7 +110,7 @@ struct Event {
     slot104 @104 :AnyPointer;
     slot105 @105 :AnyPointer;
     slot106 @106 :AnyPointer;
-    slot107 @107 :AnyPointer;
+    carrotMan @107 :CarrotMan;
     slot108 @108 :AnyPointer;
     slot109 @109 :AnyPointer;
     slot110 @110 :AnyPointer;
@@ -132,7 +132,7 @@ struct Event {
     slot126 @126 :AnyPointer;
     carOutput @127 :Output;
     slot128 @128 :AnyPointer;
-    slot129 @129 :AnyPointer;
+    livePose @129 :LivePose;
     slot130 @130 :AnyPointer;
     liveTracks @131 :Radar;
     slot132 @132 :AnyPointer;
@@ -149,7 +149,7 @@ struct Event {
     slot143 @143 :AnyPointer;
     slot144 @144 :AnyPointer;
     slot145 @145 :AnyPointer;
-    slot146 @146 :AnyPointer;
+    liveDelay @146 :LiveDelay;
     slot147 @147 :AnyPointer;
     slot148 @148 :AnyPointer;
     slot149 @149 :AnyPointer;
@@ -252,6 +252,111 @@ struct CarState {
   hold @38 :Bool;
   parking @39 :Bool;
   canTimeout @40 :Bool;
+  field41 @41 :Float32;
+  field42 @42 :Bool;
+  field43 @43 :Bool;
+  field44 @44 :Float32;
+  regenBraking @45 :Bool;
+  field46 @46 :Float32;
+  field47 @47 :Bool;
+  field48 @48 :UInt32;
+  field49 @49 :Bool;
+  field50 @50 :Float32;
+  espActive @51 :Bool;
+  vehicleSensorsInvalid @52 :Bool;
+  field53 @53 :Float32;
+  field54 @54 :Float32;
+  field55 @55 :Bool;
+  field56 @56 :Bool;
+  field57 @57 :Bool;
+  field58 @58 :Float32;
+  field59 @59 :Text;
+  field60 @60 :Int16;
+  field61 @61 :Int16;
+  field62 @62 :Bool;
+  field63 @63 :Int16;
+  field64 @64 :Float32;
+  field65 @65 :Float32;
+  field66 @66 :Int16;
+  field67 @67 :AnyPointer;
+  field68 @68 :Float32;
+  field69 @69 :Float32;
+  field70 @70 :Float32;
+  field71 @71 :Float32;
+  field72 @72 :Float32;
+  field73 @73 :Int16;
+  field74 @74 :Int16;
+  field75 @75 :Int16;
+  field76 @76 :UInt64;
+  field77 @77 :Float32;
+  field78 @78 :Float32;
+  field79 @79 :Float32;
+  field80 @80 :Float32;
+  field81 @81 :Bool;
+  field82 @82 :Float32;
+  field83 @83 :Bool;
+  field84 @84 :Float32;
+  field85 @85 :Bool;
+  field86 @86 :Bool;
+  field87 @87 :Float32;
+  field88 @88 :Bool;
+  field89 @89 :Bool;
+  field90 @90 :Bool;
+  field91 @91 :Float32;
+  field92 @92 :Bool;
+  field93 @93 :AnyPointer;
+  field94 @94 :AnyPointer;
+  field95 @95 :Bool;
+  field96 @96 :Bool;
+  field97 @97 :Bool;
+  field98 @98 :Bool;
+  field99 @99 :Bool;
+  field100 @100 :UInt8;
+  field101 @101 :UInt8;
+  field102 @102 :UInt8;
+  field103 @103 :UInt8;
+  field104 @104 :AnyPointer;
+  field105 @105 :UInt8;
+  field106 @106 :Text;
+  field107 @107 :Bool;
+  field108 @108 :UInt8;
+  field109 @109 :UInt64;
+  field110 @110 :Bool;
+  field111 @111 :Bool = true;
+  field112 @112 :UInt64;
+  field113 @113 :AnyPointer;
+  stockSccFault @114 :Bool;
+  field115 @115 :Bool;
+  field116 @116 :Bool;
+  field117 @117 :Bool;
+  field118 @118 :Bool;
+  field119 @119 :Bool;
+  field120 @120 :Float32;
+  field121 @121 :Float32;
+  field122 @122 :Float32;
+  field123 @123 :Bool;
+  field124 @124 :UInt8;
+  field125 @125 :Float32;
+  field126 @126 :Bool;
+  field127 @127 :Bool;
+  field128 @128 :UInt8;
+  field129 @129 :UInt8;
+  field130 @130 :Float32;
+  field131 @131 :UInt8;
+  field132 @132 :UInt8;
+  field133 @133 :Int8;
+  field134 @134 :Float32;
+  field135 @135 :Float32;
+  field136 @136 :UInt8;
+  field137 @137 :Bool;
+  field138 @138 :UInt8;
+  field139 @139 :UInt8;
+  field140 @140 :AnyPointer;
+  field141 @141 :UInt8;
+  field142 @142 :Bool;
+  field143 @143 :Bool;
+  stockFcaFault @144 :Bool;
+  stockFcaFaultConfirmed @145 :Bool;
 }
 struct CarControl {
   enabled @0 :Bool;
@@ -341,6 +446,9 @@ struct Path {
   y @1 :List(Float32);
   z @2 :List(Float32);
   t @3 :List(Float32);
+  xStd @4 :List(Float32);
+  yStd @5 :List(Float32);
+  zStd @6 :List(Float32);
 }
 struct Model {
   frameId @0 :UInt32;
@@ -355,7 +463,7 @@ struct Model {
   laneLineProbs @9 :List(Float32);
   roadEdges @10 :List(Path);
   g @11 :AnyPointer;
-  h @12 :AnyPointer;
+  meta @12 :ModelMeta;
   laneLineStds @13 :List(Float32);
   roadEdgeStds @14 :List(Float32);
   runtime @15 :Float32;
@@ -364,7 +472,15 @@ struct Model {
   l @18 :AnyPointer;
   m @19 :AnyPointer;
   frameIdExtra @20 :UInt32;
+  temporalPose @21 :AnyPointer;
+  navEnabled @22 :Bool;
+  confidence @23 :UInt16;
+  locationTime @24 :UInt64;
+  planner @25 :AnyPointer;
+  action @26 :Action;
 }
+struct Action { desiredCurvature @0 :Float32; }
+struct LiveDelay { lateralDelay @0 :Float32; }
 
 struct Calibration {
   unused @0 :AnyPointer;
@@ -406,4 +522,82 @@ struct Radar {
     jerk @9 :Float32;
     source @10 :UInt16;
   }
+}
+
+# Match all preceding ordinals, including historical group fields.
+struct LateralPlan {
+  laneWidth @0 :Float32;
+  dPoly @1 :List(Float32);
+  cPoly @2 :List(Float32);
+  cProb @3 :Float32;
+  lPoly @4 :List(Float32);
+  lProb @5 :Float32;
+  rPoly @6 :List(Float32);
+  rProb @7 :Float32;
+  steeringAngleDeg @8 :Float32;
+  mpcSolutionValid @9 :Bool;
+  paramsValid @10 :Bool;
+  angleOffsetDeg @11 :Float32;
+  modelValid @12 :Bool;
+  steeringRateDeg @13 :Float32;
+  sensorValid @14 :Bool;
+  commIssue @15 :Bool;
+  posenetValid @16 :Bool;
+  desire @17 :UInt16;
+  laneChangeState @18 :UInt16;
+  laneChangeDirection @19 :UInt16;
+  dPathPoints @20 :List(Float32);
+  dProb @21 :Float32;
+  curvature @22 :Float32;
+  curvatureRate @23 :Float32;
+  rawCurvature @24 :Float32;
+  rawCurvatureRate @25 :Float32;
+  psis @26 :List(Float32);
+  curvatures @27 :List(Float32);
+  curvatureRates @28 :List(Float32);
+  useLaneLines @29 :Bool;
+  solverExecutionTime @30 :Float32;
+  modelMonoTime @31 :UInt64;
+  solverCost @32 :Float32;
+  solverState @33 :AnyPointer;
+  latDebugText @34 :Text;
+  position @35 :Path;
+  distances @36 :List(Float32);
+}
+
+struct CarrotMan {
+  activeCarrot @0 :Int32;
+  nRoadLimitSpeed @1 :Int32;
+  remote @2 :Text;
+  xSpdType @3 :Int32;
+  xSpdLimit @4 :Int32;
+  xSpdDist @5 :Int32;
+  xSpdCountDown @6 :Int32;
+  xTurnInfo @7 :Int32;
+  xDistToTurn @8 :Int32;
+  xTurnCountDown @9 :Int32;
+  atcType @10 :Text;
+  vTurnSpeed @11 :Int32;
+}
+
+struct ModelMeta {
+  engagedProb @0 :Float32;
+  desirePrediction @1 :List(Float32);
+  brakeDisengageProb @2 :Float32;
+  gasDisengageProb @3 :Float32;
+  steerOverrideProb @4 :Float32;
+  desireState @5 :List(Float32);
+  flags @6 :AnyPointer;
+  hardBrake @7 :Bool;
+  laneChangeState @8 :UInt16;
+}
+
+struct LivePose {
+  orientation @0 :AnyPointer;
+  velocity @1 :AnyPointer;
+  acceleration @2 :AnyPointer;
+  angularVelocity @3 :AnyPointer;
+  inputsOK @4 :Bool;
+  posenetOK @5 :Bool;
+  sensorsOK @6 :Bool;
 }

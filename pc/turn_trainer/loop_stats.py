@@ -72,14 +72,17 @@ def snapshot(root,now=None,limit=24):
             log.append({k:v for k,v in d.items() if k not in ('base','test')})
     finally:
         db.close()
-    record=None
+    record=steering_trace=None
     trace_file=root/'주행비교.json'
     if trace_file.exists():
         value=link.doc(trace_file)
         if value.get('audit')==st['audit']:
             record=value.get('trace')
+            if st['audit'] and st['audit'].get('steering'):
+                steering_trace=value.get('steering_trace')
     return dict(now=now,clock=local(now),start=local(st['start']),time=local(st['committed']),
-                status=pulse.get('phase','준비 중'),state=st,hours=stats,audits=audit,selections=log,trace=record)
+                status=pulse.get('phase','준비 중'),state=st,hours=stats,audits=audit,selections=log,trace=record,
+                steering_trace=steering_trace)
 
 
 def render(root):

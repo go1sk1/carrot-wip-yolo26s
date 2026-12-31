@@ -1,0 +1,263 @@
+"""Offline, actuator-aware calibration of the two deployable V5 motion heads."""
+from __future__ import annotations
+
+import numpy as np
+
+import k5_coach as coach
+import k5_control as k
+import k5_projection as projection
+import k5_replay as replay
+import k5_response as plant
+import k5_virtual as virtual_test
+import loop_transfer as transfer
+import turn_models as models
+import turn_motion as motion
+import turn_path
+
+REVISION = 'K5-acados-torque-1'
+
+
+def _weights(ids, gain):
+    # Give every turn equal total mass. A long turn cannot dominate.
+    mass = np.ones(len(ids))
+    for i in np.unique(ids):
+        mask = ids==i
+        mass[mask] = gain[mask]/gain[mask].mean()
+    return mass
+
+
+def manual_weights(rows, simulator):
+    """Local sensitivity probes are for importance only, never interventions."""
+    ix = simulator.index
+    speed = np.maximum(rows['x'][:,8].astype(float),2.)
+    target = rows['k5_live'][:,0]
+    step = np.minimum(.25/speed**2,.85*abs(target))
+    probes = np.column_stack((np.zeros_like(step),step,-step))
+    result = simulator.run(probes,sequence=False)
+    cost = result['loss']
+    best = 1+cost[:,1:].argmin(1)
+    i = np.arange(len(ix))
+    gain = cost[:,0]-cost[i,best]
+    angle = result['angle'].mean(2)
+    path = result['path'].mean(2)
+    useful = ((gain>.01)&(angle[i,best]<angle[:,0])&(path[i,best]<path[:,0])
+              &(result['output'][i,best]!=result['output'][:,0]).any(1))
+    measured = abs(rows['x'][ix,10])<85.
+    raw = np.ones(len(step))
+    raw[ix] = .35+np.where(useful,np.minimum(4.,np.maximum(0.,gain)*6.)*np.where(measured,1.,.25),0.)
+    anchor = rows.get('k5_anchor',np.ones(len(step),bool))
+    return _weights(rows['id'][anchor],raw[anchor]),dict(windows=len(ix),usable=int(useful.sum()),
+        in_range=int((useful&measured).sum()),expired=int((result['pulses']==0).sum()))
+
+
+def virtual_weights(rows, check):
+    """Re-evaluate the teacher's path with the same quantized plant.
+
+    Historical virtual examples have a measured pose but no torque history.
+    Compare a cold start and a steady-state estimate. Require consistent
+    progress. These probes never create a paired comma trajectory.
+    """
+    x = rows['x'].astype(float)
+    speed, wheel = x[:,8],-x[:,10]
+    rate = (x[:,6]-x[:,10])*4.
+    vm = k.Geometry(speed,batch=True)
+    current = vm.actual(wheel)
+    old = np.degrees(np.arctan(-current*k.BASE))
+    p,y = rows['y'][:,3].T
+    goal = np.degrees(np.arctan2(-2*k.BASE*y,p*p+y*y+2.*(k.BASE-k.FRONT)*p))
+    options = np.column_stack([old,np.clip(goal,-28.,28.)])
+    if 'k5_state' in rows:
+        # Score the deployed preview conversion from an identical state.
+        initial = rows['k5_state']
+        choices = np.column_stack([initial[:,9],virtual_test.commands(rows['y'])])
+        trial = virtual_test.score(rows,choices,check)
+        wheel = trial['angle'][:,0]-trial['angle'][:,1]
+        path = trial['path'][:,0]-trial['path'][:,1]
+        gain = trial['loss'][:,0]-trial['loss'][:,1]
+        improved = trial['motion'][:,1] & (wheel>0.) & (path>0.)
+        return _weights(rows['id'],.5+np.where(improved,np.clip(gain,0.,2.),0.))
+    match = (plant.STIFF+plant.LOAD*speed**2/(1.+.00115*speed**2))*wheel
+    estimate = np.clip(np.rint(match),-k.MAX,k.MAX)
+    gain = []
+    for prior in (np.zeros_like(estimate),estimate):
+        z = np.zeros_like(prior)
+        start = np.column_stack((speed,wheel,rate,current,z,prior,z,z,old,goal,*([prior]*plant.PIPE)))
+        paths,angles,counts,full,slew = coach.rollout(start,options,goal,delay=replay.CAMERA_MS//10,hold=5,check=check)
+        residual = abs(paths-rows['y'][:,None,:3,1])
+        cost = residual@np.array([.5,1.,.6])+.24*full+.08*slew
+        moves = (counts[:,1]>0)&(abs(angles[:,1]-angles[:,0]).max(1)>=.1)
+        gain.append(np.where(moves,cost[:,0]-cost[:,1],0.))
+    robust = np.minimum(*gain)
+    return _weights(rows['id'],.5+np.clip(robust/.05,0.,2.))
+
+
+def paths(net,rows):
+    return tuple(models.predict(models.FUSION,net,transfer.inputs(rows,joint))[0] for joint in (False,True))
+
+
+def _near(net,rows,parent,importance,key):
+    """Fit the first two headings separately. No use of the validation drive."""
+    joint = key=='joint_heading'
+    side,z,_,start,_ = motion._basis(transfer.inputs(rows),parent,rows['paired'] if joint else None)
+    start += (z*net['motion'][key]).sum(2)
+    desired,_ = motion.segments(rows['y'],side)
+    error = (desired-start+np.pi)%(2.*np.pi)-np.pi
+    mass = transfer._turn_mass(rows['id'])*importance
+    def solve(mask):
+        if not mask.any():
+            raise ValueError('회전 방향 갱신의 주행 분리 오류')
+        coeff = np.zeros((2,len(transfer.COLUMNS)))
+        for _ in range(3):
+            for j in range(2):
+                design = z[:,j,transfer.COLUMNS]
+                residual = error[:,j]-design@coeff[j]
+                weights = mass*mask/mass[mask].sum()/np.sqrt(1.+(residual/.04)**2)
+                lhs = design.T*weights
+                step = np.linalg.solve(lhs@design+.003*np.eye(len(transfer.COLUMNS)),lhs@error[:,j])
+                coeff[j] = np.clip(step,-transfer.MAX_COEFFICIENT,transfer.MAX_COEFFICIENT)
+        return coeff
+    value = solve(np.ones(len(mass),bool))
+    if joint:
+        for drive in np.unique(rows['route']):
+            value = np.where(value*solve(rows['route']!=drive)>0.,value,0.)
+    return value
+
+
+def _candidates(net,rows,parent,virtual,importance,sim_weight,physical):
+    """Two short horizons, two supervised directions. All hard bounds remain."""
+    sim = _near(net,virtual,transfer.previous(net,virtual),sim_weight,'heading')
+    directions = [{},{}]
+    for key in transfer.HEADS:
+        original = net['motion'][key]
+        directions[0][key] = (physical['motion'][key]-original)[:2,transfer.COLUMNS].astype(float)
+        manual = _near(net,rows,parent,importance,key)
+        directions[1][key] = transfer.consensus(manual,sim)
+    for direction in directions:
+        for scale in ((.5,.5),(1.,1.),(1.,0.),(0.,1.),(1.5,1.5)):
+            updated = dict(net['motion'])
+            cap = transfer.MAX_COEFFICIENT
+            for key in transfer.HEADS:
+                step = direction[key]*np.asarray(scale)[:,None]
+                weights = updated[key].copy()
+                weights[:,transfer.COLUMNS] += transfer.TEMPORAL@np.clip(step,-cap,cap)
+                updated[key] = weights
+            yield dict(net,motion=motion.validate(updated))
+
+
+def _prepare(net,rows):
+    """Reuse only frozen quantities within this split. See turn_models.predict."""
+    f = transfer.inputs(rows)
+    old = transfer.previous(net,rows)
+    gate = turn_path.probability(net['path'],f['x'])[:,None,None]
+    direct = gate*turn_path.direct(net['path'],net,f)
+    def run(candidate):
+        return tuple(direct+(1.-gate)*motion.predict(candidate['motion'],transfer.inputs(rows,j),old)
+                     for j in (False,True))
+    return run
+
+
+def assess(data,mass,*,drives=None,ids=None):
+    """Paired, equal-turn training errors; compare only within a fixed delay."""
+    def change(field):
+        return mass@(field-field[:,:1])
+    movement = abs(data['wheel']-data['wheel'][:,:1]).max(2)>=.1
+    result = dict(loss=change(data['loss']),angle=change(data['angle'].mean(2)),
+                  path=change(data['path'].mean(2)),full=change(data['full']),slew=change(data['slew']),
+                  motion=movement.sum(0))
+    if drives is not None:
+        loss = data['loss']-data['loss'][:,:1]
+        result['worst_drive'] = np.max([mass[drives==d]@loss[drives==d] for d in np.unique(drives)],axis=0)
+        result['motion_drives'] = np.array([len(set(drives[mask])) for mask in movement.T])
+        result['motion_turns'] = np.array([len(set(ids[mask])) for mask in movement.T])
+    return result
+
+
+def choose(scores,geometric,simulation=None):
+    """A measured improvement must survive task, delay and drive checks.
+
+    Preserve both independent baselines. Unqualified but directionally
+    useful probes can be inspected on the PC. No probe authorizes a
+    real vehicle, a selected simulation model or another training fold.
+    """
+    if (not np.isfinite(geometric).all() or replay.CAMERA_MS not in scores
+            or not all(np.isfinite(list(q.values())).all() for q in scores.values())):
+        raise ValueError('조향 검증 결과에 누락된 수치가 있습니다.')
+    nominal = scores[replay.CAMERA_MS]
+    eligible = (geometric<=geometric[0]*1.005).all(1)
+    eligible[:2] = False
+    if simulation is None or not eligible.any():
+        return 0,False
+    if not np.isfinite(list(simulation.values())).all():
+        raise ValueError('가상 조향 결과에 누락된 수치가 있습니다.')
+    # Every proposed vector is tested as a unit. Independent readouts
+    # must retain their geometric quality. No credit for mere actuation.
+    eligible &= (simulation['motion']>=2)
+    for key in ('angle','path','loss'):
+        eligible &= (simulation[key]<0.) & (nominal[key]<0.)
+        eligible &= np.max([q[key] for q in scores.values()],axis=0)<=0.
+    for key in ('full','slew'):
+        eligible &= simulation[key]<=.01
+    if not eligible.any():
+        return 0,False
+    robust = eligible & (nominal['motion']>=2)
+    if 'motion_drives' in nominal:
+        robust &= (nominal['motion_drives']>=2) & (nominal['motion_turns']>=2)
+    for q in scores.values():
+        robust &= (q['full']<=0.) & (q['slew']<=0.)
+        if 'worst_drive' in q:
+            robust &= q['worst_drive']<=0.
+    # The product ranks a common reduction in training losses without a
+    # unit-dependent trade-off. Each input must already pass its own gates.
+    gain = -nominal['loss']-np.mean([q['loss'] for q in scores.values()],axis=0)
+    utility = -simulation['loss']*gain
+    choice = robust if robust.any() else eligible
+    return int(np.argmax(np.where(choice,utility,-np.inf))),bool(robust.any())
+
+
+def fit(net,rows,parent,virtual,check,sim_weight=None,control_rows=None):
+    """Refit only on the current training split. Never advance from a prior edit."""
+    original = transfer.calibrated(net,rows,parent,virtual,check)
+    observations = control_rows if control_rows is not None else rows
+    if ('k5_ready' not in observations or
+            not (observations['k5_ready']&observations.get('k5_anchor',True)).any()):
+        return original,dict(status='unavailable')
+    anchor = observations.get('k5_anchor',np.ones(len(observations['id']),bool))
+    if any(not np.array_equal(observations[q][anchor],rows[q]) for q in ('route','id','stamp_ns','frame')):
+        raise ValueError('학습 주행과 광각 재생의 기준 시점이 다릅니다.')
+    sim = replay.Replay(observations,check)
+    importance,detail = manual_weights(observations,sim)
+    if sim_weight is None:
+        sim_weight = virtual_weights(virtual,check)
+    physical = transfer.calibrated(net,rows,parent,virtual,check,importance=importance,sim_weight=sim_weight)
+    candidates = [net,original['combined']]
+    candidates.extend(_candidates(net,rows,parent,virtual,importance,sim_weight,physical['combined']))
+    supervised = len(candidates)
+    if 'k5_state' in virtual:
+        candidates.extend(virtual_test.proposals(virtual,net,check))
+    mass = transfer._turn_mass(rows['id'])
+    geometry,edits,bounds = [],[],[]
+    predict = _prepare(net,observations)
+    for candidate in candidates:
+        check()
+        solo,joint = predict(candidate)
+        geometry.append([float(mass@np.linalg.norm(p[anchor,:2]-rows['y'][:,:2],axis=2).mean(1))
+                         for p in (solo,joint)])
+        correction,_,limits = projection.project(observations,solo,joint,check)
+        edits.append(correction)
+        bounds.append(limits)
+    edits = np.column_stack(edits)
+    bounds = np.stack(bounds,axis=1)
+    weights = transfer._turn_mass(observations['id'][sim.index])
+    scores = {ms:assess(sim.run(edits,camera_ms=ms,bounds=bounds),weights,
+                        drives=observations['route'][sim.index],ids=observations['id'][sim.index])
+              for ms in replay.TRAIN_DELAYS}
+    physical_test = virtual_test.compare(virtual,net,candidates,check) if 'k5_state' in virtual else None
+    selected,passed = choose(scores,np.asarray(geometry),physical_test)
+    results = {str(ms):{name:vec.tolist() for name,vec in q.items()} for ms,q in scores.items()}
+    detail.update(status='trained',selected=selected,candidates=len(candidates),qualified=passed,
+                  search='retain' if not selected else 'controller' if selected>=supervised else 'supervised',
+                  controller_candidates=len(candidates)-supervised,
+                  training_gain=float(-scores[replay.CAMERA_MS]['loss'][selected]),
+                  deltas=results,geometry=geometry,
+                  virtual={k:v.tolist() for k,v in (physical_test or {}).items()})
+    return dict(original,combined=candidates[selected],path_only=original['combined']),detail

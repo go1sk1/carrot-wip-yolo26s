@@ -142,13 +142,20 @@ class Motion(unittest.TestCase):
 
     def test_worlds_reproducible_and_replay_bounded(self):
         gen=corpus.windows(3100,2,check)
-        self.assertEqual(set(gen),set(corpus.COMMON))
+        self.assertEqual(set(gen),set(corpus.COMMON)|{'k5_state','k5_wheel'})
+        self.assertEqual(gen['k5_wheel'].shape,(len(gen['id']),6))
+        corrupt=gen['k5_state'].copy()
+        corrupt[0,10]=409.5
+        with self.assertRaises(ValueError):
+            corpus.merge(None,dict(gen,k5_state=corrupt),4)
         self.assertEqual(len(set(gen['id'])),2)
         self.assertEqual(set(gen['id']%2),{0,1})
         with self.assertRaises(ValueError):
             corpus.windows(0,3,check)
         old=virtual(self.rows)
         new=virtual(self.rows,16)
+        with self.assertRaisesRegex(ValueError,'조향 방식'):
+            corpus.merge(old,gen,4)
         with self.assertRaises(ValueError):
             corpus.merge(old,old,12)
         self.assertEqual(set(corpus.merge(old,new,4)['id']),{18,19,20,21})

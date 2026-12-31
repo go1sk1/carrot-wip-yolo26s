@@ -3,7 +3,8 @@
 The simulator's image classifier stays frozen. Only seven shared heading
 features available in both domains can receive a correction. A second system
 uses an actual, synchronized comma path on manual frames only. Synthetic
-examples never invent modelV2 output, a wheel command or an actuator response.
+examples never supply a modelV2 output. The K5 counterfactual loss is separate
+from the inputs and never treats a predicted wheel command as a measurement.
 """
 from __future__ import annotations
 
@@ -82,7 +83,7 @@ class Objective:
     be partial. We hold speeds fixed, so these lengths are angle-independent.
     """
 
-    def __init__(self,rows,parent,prior,*,joint=False,virtual=False):
+    def __init__(self,rows,parent,prior,*,joint=False,virtual=False,importance=None):
         if virtual and (joint or 'paired' in rows):
             raise ValueError('가상 차량에는 콤마 경로를 추가하지 않습니다.')
         x=rows['x']
@@ -103,6 +104,11 @@ class Objective:
         self.step=np.maximum(0.,speed+(zv*prior[prefix+'speed']).sum(2))*.5
         self.side=side
         self.mass=_turn_mass(rows['id'])
+        if importance is not None:
+            if importance.shape!=(n,) or not np.isfinite(importance).all() or (importance<=0).any():
+                raise ValueError('조향 학습 가중치를 확인하세요.')
+            self.mass=self.mass*importance
+            self.mass/=self.mass.sum()
         self.y=rows['y']
         if (self.y.shape!=(n,6,2) or not np.isfinite(self.y).all() or
                 not np.isfinite(self.start).all() or not np.isfinite(self.step).all()):
@@ -183,16 +189,16 @@ def fit(real,sim,check):
     return base,combined
 
 
-def calibrated(net,manual,parent,virtual,check):
+def calibrated(net,manual,parent,virtual,check,*,importance=None,sim_weight=None):
     original=net['motion']
     motion.validate(original)
     if not original['support'][0]:
         raise ValueError('실제 콤마 경로로 학습한 V5가 필요합니다.')
     prior=previous(net,virtual)
-    sim=Objective(virtual,prior,original,virtual=True)
+    sim=Objective(virtual,prior,original,virtual=True,importance=sim_weight)
     outputs={name:dict(original) for name in MODES[1:]}
     for key in HEADS:
-        real=Objective(manual,parent,original,joint=key.startswith('joint_'))
+        real=Objective(manual,parent,original,joint=key.startswith('joint_'),importance=importance)
         if not real.ok.any() or not sim.ok.any():
             raise ValueError('회전 경로의 같은 거리에서 비교할 표본이 없습니다.')
         for name,amount in zip(MODES[1:],fit(real,sim,check),strict=True):

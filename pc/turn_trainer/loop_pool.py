@@ -39,7 +39,7 @@ def capacity(old,now,current,logical,free):
     return min(current,maximum)
 
 
-def simulate(c,net,other,rate,delay_ms=0,check=lambda:None):
+def simulate(c,net,other,rate,delay_ms=0,check=lambda:None,controlled=False):
     """Separate process receives an immutable copy and no path to the home directory."""
     scene=road.prepare(c)
     if scene is None:
@@ -47,10 +47,18 @@ def simulate(c,net,other,rate,delay_ms=0,check=lambda:None):
     if other is None:
         if delay_ms:
             raise ValueError('계산 대기 비교는 학습과 분리합니다.')
-        score,records,_=road.trial(scene,net,learning=True,teacher_rate=rate,check=check)
+        score,records,_=road.trial(scene,net,learning=True,teacher_rate=rate,check=check,
+                                   delay_ms=road.DELAY_MS,controlled=True)
         return score,records
-    old,_,a=road.trial(scene,net,check=check,delay_ms=delay_ms)
-    new,_,b=road.trial(scene,other,check=check,delay_ms=delay_ms)
+    first,second=[],[]
+    old,_,a=road.trial(scene,net,check=check,delay_ms=delay_ms,controlled=controlled,outputs=first)
+    new,_,b=road.trial(scene,other,check=check,delay_ms=delay_ms,controlled=controlled,outputs=second)
+    if controlled:
+        new['matched_ticks']=min(len(first),len(second))
+        new['changed_ticks']=sum(x!=y for x,y in zip(first,second))
+        # 5 Hz trace samples share the same initial pose and clock. Compare
+        # only the common prefix, never reward a longer or a truncated trial.
+        new['wheel_delta']=round(max((abs(x[4]-y[4]) for x,y in zip(a,b,strict=False)),default=0.),4)
     return old,new,a,b
 
 
@@ -93,11 +101,11 @@ class Pool:
             self.pool.shutdown(wait=True,cancel_futures=True)
             self.pool=None
 
-    def group(self,cases,net,other,rate,delay_ms=0):
+    def group(self,cases,net,other,rate,delay_ms=0,controlled=False):
         self.signal.check()
         if self.width>1 and self.pool:
             try:
-                items=[self.pool.submit(simulate,c,net,other,rate,delay_ms) for c in cases]
+                items=[self.pool.submit(simulate,c,net,other,rate,delay_ms,controlled=controlled) for c in cases]
                 values=[]
                 for f in items:
                     while True:
@@ -115,5 +123,5 @@ class Pool:
                 self.fallback()
         result=[]
         for c in cases:
-            result.append(simulate(c,net,other,rate,delay_ms,self.signal.check))
+            result.append(simulate(c,net,other,rate,delay_ms,self.signal.check,controlled))
         return result

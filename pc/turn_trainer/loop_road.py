@@ -9,6 +9,8 @@ import random
 import numpy as np
 from PIL import Image
 
+import k5_coach
+import k5_response
 import turn_courses as world
 import trajectory as tr
 import turn_memory
@@ -18,7 +20,8 @@ import turn_scene
 
 # Tenths of millimetres: no radius on the existing integer-millimetre grids.
 DOMAINS={'learn':2,'select':4,'audit':6,'transfer':7,'challenge':8}
-PERIOD=4  # 20 Hz physics, 5 Hz optical decisions
+PERIOD=4  # Legacy 5 Hz optical decisions and logging / teacher sample interval.
+K5_PERIOD=1  # One camera decision every 50 ms; five 10 ms controller steps.
 W=world
 DELAY_MS=70
 
@@ -38,10 +41,13 @@ class GoalDelay:
         self.held=remainder//10
         self.pending=deque([initial]*steps)
 
-    def advance(self,car,goal,v_next):
+    def advance(self,car,goal,v_next,steering=None):
         self.pending.append(goal)
         current=self.pending.popleft()
-        car.step(current,v_next,held=self.held,previous=self.previous)
+        if steering is None:
+            car.step(current,v_next,held=self.held,previous=self.previous)
+        else:
+            steering.step(car,current,v_next,held=self.held,previous=self.previous)
         self.previous=current
 
 
@@ -77,9 +83,10 @@ def design(kind,number,parent=None):
                     seed=seed)
 
 
-def follow(path):
-    # The same one-second tracker as turn_sim.sim_world.follow.
-    x,y=path[1]
+def follow(path,index=1):
+    # One second is the legacy check. K5 uses a two-second preview to allow
+    # the slew-limited controller to wind in and release before the apex.
+    x,y=path[index]
     if not np.isfinite(path).all() or x<.4:
         return None
     return math.degrees(math.atan2(-2*W.BASE*y,x*x+y*y+2*W.REAR*x))
@@ -164,7 +171,7 @@ def prepare(course):
     return route,W.Cameras(route),start,steps,initial,tracker
 
 
-def trial(scene,net,*,learning=False,teacher_rate=0.,check=lambda:None,delay_ms=0):
+def trial(scene,net,*,learning=False,teacher_rate=0.,check=lambda:None,delay_ms=0,controlled=False,outputs=None):
     route,camera,start,end,car,tracker=scene
     course=route.c
     car=clone(car)
@@ -177,6 +184,8 @@ def trial(scene,net,*,learning=False,teacher_rate=0.,check=lambda:None,delay_ms=
     losses=[]
     last=car.steer
     queue=GoalDelay(last,delay_ms)
+    steering=k5_response.Steering(car,W.RATIO) if controlled else None
+    snapshots=[]
     variations=[]
     interventions=outside=body=saturated=0
     stopped=False
@@ -192,33 +201,41 @@ def trial(scene,net,*,learning=False,teacher_rate=0.,check=lambda:None,delay_ms=
         body+=int(e+.93*abs(math.cos(diff))+2.45*abs(math.sin(diff))>course.width/2.)
         saturated+=int(car.saturated)
         obs.sample(i,car,course.indicator(t))
-        if (i-start)%PERIOD==0:
+        sample=(i-start)%PERIOD==0
+        if (i-start)%(K5_PERIOD if controlled else PERIOD)==0:
             check()
-            trace.append([round(float(z),4) for z in (*car.position,d,car.v,car.steer*W.RATIO,t)])
+            if sample:
+                trace.append([round(float(z),4) for z in (*car.position,d,car.v,car.steer*W.RATIO,t)])
             if e>max(3.,course.width) or abs(diff)>1.25:
                 stopped=True
                 break
             f=obs.see(camera.view(car.position,car.hd,True))
             path=tm.predict(tm.FUSION,net,f)[0][0]
-            cmd=follow(path)
+            cmd=follow(path,3) if controlled else follow(path)
             if cmd is None:
                 if not learning:
                     stopped=True
                     break
                 cmd=0.
             cmd=max(-32.,min(32.,cmd))
-            if learning:
+            if learning and sample:
                 y,ref=target(route,car,t)
                 # Cap hard examples, so a single crash never dominates all subsequent fits.
                 weight=1.+min(2.,e+abs(diff)*3+abs(cmd-ref)*.04)
                 records.append((f['x'][0],f['turn_context'][0],y,ref,weight))
+                if controlled:
+                    snapshots.append(steering.snapshot(car.v,last,cmd)+(queue.previous,))
                 losses.append(float(np.linalg.norm(y[1]-path[1])))
                 if e>.57*course.width or abs(diff)>.56 or rng.random()<teacher_rate:
                     cmd=ref
+                    if controlled:
+                        preview=follow(y,3)
+                        if preview is not None:
+                            cmd=max(-28.,min(28.,preview))
                     interventions+=1
             variations.append(abs(cmd-last))
             last=cmd
-        queue.advance(car,cmd,course.speed(t+W.DT))
+        queue.advance(car,cmd,course.speed(t+W.DT),steering)
     finish=bool(not stopped and station>=course.length+3 and abs(car.hd-route.angle[-1])<math.radians(15))
     valid=bool(finish and not outside and not saturated)
     # Score all elapsed steps. An early exit cannot improve the mean.
@@ -226,11 +243,19 @@ def trial(scene,net,*,learning=False,teacher_rate=0.,check=lambda:None,delay_ms=
     mean=float((sum(errors)+tail*max(3.,course.width))/(end-start))
     jerk=float(np.mean(variations)) if variations else 0.
     loss=mean+2.0*int(not finish)+1.0*int(not valid)+.20*body/(end-start)+.04*jerk
-    return dict(name=course.name,side=course.sign,delay_ms=delay_ms,score=round(loss,6),finish=finish,
+    result=dict(name=course.name,side=course.sign,delay_ms=delay_ms,score=round(loss,6),finish=finish,
                 success=valid,body_ok=valid and not body,departed=bool(outside),saturation=bool(saturated),
                 mean=round(mean,6),peak=round(float(max(errors)),6),frames=len(trace),
                 interventions=interventions,change=round(jerk,5),
-                error1=round(float(np.mean(losses)),6) if losses else None),records,trace
+                error1=round(float(np.mean(losses)),6) if losses else None)
+    if controlled:
+        result.update(steering.summary(),speed_kph=course.kph,camera_hz=W.FPS//K5_PERIOD)
+        if outputs is not None:
+            outputs.extend(steering.outputs)
+        if learning:
+            records,metrics=k5_coach.relabel(records,snapshots,delay_ms,K5_PERIOD,check)
+            result.update(metrics)
+    return result,records,trace
 
 
 def as_arrays(records):

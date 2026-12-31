@@ -70,7 +70,7 @@ def score(rows,variants):
                 scores=scores,agreement=evaluation.compare_paths(rows,predictions))
 
 
-def assess(home,info,training,variants):
+def assess(home,info,training,variants,check=None):
     """Missing, corrupt or incomplete external data cannot block PC training."""
     try:
         record=read(home,info,training)
@@ -79,7 +79,11 @@ def assess(home,info,training,variants):
         if record.get('status')=='pending':
             return record
         rows=record.pop('rows')
-        return dict(record,**score(rows,variants))
+        result=dict(record,**score(rows,variants))
+        if check is not None:
+            import k5_study
+            result['steering']=k5_study.external(home,rows,variants,check)
+        return result
     except (ValueError,OSError,KeyError,TypeError,IndexError,AttributeError,ArithmeticError,
             AssertionError,EOFError,zipfile.BadZipFile,np.linalg.LinAlgError):
         return dict(status='unavailable')

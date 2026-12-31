@@ -9,6 +9,8 @@ import zipfile
 
 import numpy as np
 
+import k5_loss
+import k5_study
 import loop_data as data
 import loop_followup as followup
 import loop_store as store
@@ -95,6 +97,8 @@ class Trainer:
         self.bank=bank
         self.ready=False
         self.cache=None
+        self.controls=None
+        self.source=None
         self.key=None
 
     def due(self,state):
@@ -114,7 +118,8 @@ class Trainer:
                 raise ValueError('선발 모델이 현재 저장본과 다릅니다.')
             if prior and prior['evidence']!=evidence:
                 raise ValueError('기준 주행 또는 수동 학습 자료가 변경됐습니다.')
-            if prior and state['cycle']<prior['cycle']+INTERVAL:
+            if (prior and prior.get('revision')==k5_loss.REVISION
+                    and state['cycle']<prior['cycle']+INTERVAL):
                 export(signal.root,prior,weights)
                 if state.get('transfer_issue'):
                     # Re-publish only. Do not count another fit or advance the stream.
@@ -122,25 +127,44 @@ class Trainer:
                 return state
             signal.check()
             start=prior['next'] if prior else START
-            count=ADD if prior else FIRST
+            # Never assign invented PI or actuator history to an old
+            # trajectory. Regenerate a balanced bank on new training roads.
+            refresh=bank is not None and 'k5_state' not in bank
+            count=LIMIT if refresh else ADD if prior else FIRST
+            if refresh:
+                bank=None
             signal.report('회전 경로 학습',f'새 가상 코스 {count}개 · 좌우 동수')
             fresh=corpus.windows(start,count,signal.check)
             bank=corpus.merge(bank,fresh,LIMIT)
             signal.report('주행 분리 검증','기존 모델 · 수동 시범 · 시뮬레이션 결합 비교')
             if self.key!=evidence:
+                signal.report('광각 원본 대조','중간 프레임과 조향 기록을 읽습니다. 첫 실행은 시간이 걸립니다.')
+                controls,source=k5_study.controls(self.home,rows,signal.check)
+                if (prior and prior.get('revision')==k5_loss.REVISION
+                        and prior.get('control_source',{}).get('status') in ('complete','partial')
+                        and source!=prior['control_source']):
+                    raise ValueError('검증한 광각 영상 또는 조향 시계열이 변경됐습니다.')
                 self.cache=evaluation.prepare(rows,cases,signal.check)
+                self.controls,self.source=controls,source
                 self.key=evidence
-            variants,report=evaluation.compare_variants(winner,rows,self.cache,bank,signal.check)
+            signal.report('K5 조향 검증','주행별로 분리해 토크 제한 후의 반응을 비교합니다.')
+            variants,report=evaluation.compare_variants(winner,rows,self.cache,bank,signal.check,
+                                                        controls=self.controls)
             # Seal the fitted candidate before reading any later observations.
             weights=data.bytes_of(variants['combined'])
             data.read_model(weights)
             signal.check()
-            report['followup']=followup.assess(self.home,self.info,rows,variants)
+            signal.report('추가 주행 확인','학습에 포함되지 않은 주행에서만 재생합니다.')
+            report['followup']=followup.assess(self.home,self.info,rows,variants,signal.check)
+            later=report['followup'].get('steering',{})
+            report['unresolved'].extend('followup.'+key for key in later.get('problems',['no_windows']))
             blob=data.pack(**bank)
             result=dict(report,format=FORMAT,mode=RESEARCH,enabled=False,evidence=evidence,
+                        revision=k5_loss.REVISION,control_source=self.source,
                         weights=data.digest(weights),bank=data.digest(blob),prior=state['winner'],
                         cycle=state['cycle'],prior_cycle=state['best_at'],when=time.time(),
                         step=1+(prior['step'] if prior else 0),first=start,next=int(max(bank['id']))+1,
+                        refreshed=refresh,torque_samples=len(bank.get('k5_state',[])),
                         added=count,total=count+(prior['total'] if prior else 0))
             signal.check()
             state=commit(db,state,result=result,weights=weights,bank=blob)

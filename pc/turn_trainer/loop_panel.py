@@ -87,7 +87,8 @@ class Panel:
         card.pack(fill='x',pady=(13,0))
         bar=frame(card)
         bar.pack(fill='x')
-        label(bar,'독립 평가',13,INK,True).pack(side='left')
+        self.heading=label(bar,'독립 평가',13,INK,True)
+        self.heading.pack(side='left')
         self.tested=label(bar,'평가 대기',9,MUTED)
         self.tested.pack(side='right')
         self.compare=[]
@@ -193,14 +194,16 @@ class Panel:
         self.pause.configure(state='normal' if running and not pending else 'disabled')
         self.report.configure(state='normal' if saved else 'disabled')
         a=r.get('audit')
+        steering=(a or {}).get('steering')
+        self.heading.configure(text='K5 독립 평가 · 70ms' if steering else '기본 독립 평가')
         for k,(v,p,shape) in zip(('old','new'),self.compare):
-            item=(a or {}).get(k,{})
+            item=(steering or a or {}).get(k,{})
             n=item.get('n',0)
             val=item.get('success',0)
             v.configure(text=f'{val} / {n}' if n else '—')
             p.coords(shape,0,0,p.winfo_width()*val/max(n,1),10)
         if a:
-            b=a['new']
+            b=(steering or a)['new']
             self.tested.configure(text=f"{clock(a['when'])}   ·   {a['best_at']:,}회차 모델")
             self.audit.configure(text=f"좌회전 {b['left']} / {b['left_n']}    ·    우회전 {b['right']} / {b['n']-b['left_n']}    ·    차체 폭 포함 {b['body_ok']} / {b['n']}")
         else:
@@ -210,6 +213,10 @@ class Panel:
             x=r.get('transfer')
             if r.get('transfer_issue'):
                 extra='경로 검증 보류 · 보고서에서 원인 확인'
+            elif x and x.get('steering',{}).get('status')=='measured':
+                q=x['steering']
+                moved=q['models']['combined']['moved_01']
+                extra=f"수동 기록 재생 · 핸들각 0.1° 이상 변화 {moved}/{q['windows']}개 · PC 전용"
             elif x:
                 q=x['scores']['joint']
                 extra=f"결합 횡오차 {q['current']['arc']:.2f} → {q['combined']['arc']:.2f} mm · PC 전용"

@@ -7,6 +7,7 @@ import time
 
 import numpy as np
 
+import k5_control
 import loop_data as data
 import loop_fit as fit
 import loop_pool
@@ -15,7 +16,7 @@ import loop_stats as stats
 import loop_store as store
 import loop_transfer_run as transfer
 
-VERSION='1.0'
+VERSION='1.1'
 BATCH=12
 SELECT=24
 AUDIT=36
@@ -30,6 +31,20 @@ def summary(rows):
     result['left']=sum(int(r['success']) for r in rows if r['side']==1)
     result['right']=result['success']-result['left']
     result['left_n']=sum(r['side']==1 for r in rows)
+    if rows and rows[0].get('controller'):
+        if not all(r.get('controller')==k5_control.MODEL and r['delay_ms']==road.DELAY_MS for r in rows):
+            raise ValueError('조향 제어 비교 조건이 다릅니다.')
+        result.update(controller=k5_control.MODEL,delay_ms=road.DELAY_MS)
+        for k in ('ticks','full','slew','cut','extrapolated','matched_ticks','changed_ticks',
+                  'probes','reachable','improved','relabeled','gain_mm'):
+            if k in rows[0]:
+                result[k]=sum(r[k] for r in rows)
+        for k in ('torque_change','peak_rate'):
+            result[k]=round(float(np.mean([r[k] for r in rows])),6)
+        result['p95']=round(float(np.percentile([r['mean'] for r in rows],95)),6)
+        slow=[r['mean'] for r in rows if r['speed_kph']<25.2]
+        result['slow_n']=len(slow)
+        result['slow']=round(float(np.mean(slow)),6) if slow else None
     return result
 
 
@@ -41,7 +56,7 @@ def qualify(a,b,drift):
             and b['score']<a['score']*.975 and b['mean']<a['mean'])
 
 
-def eligible(kind,start,count,signal,net,other=None,hard=None,rate=0.,delay_ms=0):
+def eligible(kind,start,count,signal,net,other=None,hard=None,rate=0.,delay_ms=0,controlled=False):
     # Every rejected design is counted and never fitted. Preserve seed order across restarts.
     pool=signal.pool
     pool.adjust()
@@ -64,11 +79,13 @@ def eligible(kind,start,count,signal,net,other=None,hard=None,rate=0.,delay_ms=0
             raise ValueError('계속해서 기준 차량이 통과하지 못했습니다.')
         c=group[0][0]
         label={'learn':'가상 주행','select':'후보 선발','audit':'독립 평가'}[kind]
-        if delay_ms:
-            label+=f' · {delay_ms}ms'
+        if controlled or kind=='learn':
+            label+=' · K5 100Hz'
+        if delay_ms or kind=='learn':
+            label+=f' · {delay_ms or road.DELAY_MS}ms'
         prefix=f"{signal.run['cycle']+1:,}회차  ·  " if kind=='learn' else ''
         signal.report(label,f'{prefix}{accepted+1} / {count}  ·  {c.side}  {c.kph} km/h',force=False)
-        values=pool.group([v[0] for v in group],net,other,rate,delay_ms)
+        values=pool.group([v[0] for v in group],net,other,rate,delay_ms,controlled)
         for (c,end,mutated),result in zip(group,values):
             if result is not None:
                 accepted+=1
@@ -97,12 +114,12 @@ def learn(state,model,signal):
     return batch,result,hard
 
 
-def compare(kind,start,n,baseline,candidate,signal,*,delay_ms=0):
+def compare(kind,start,n,baseline,candidate,signal,*,delay_ms=0,controlled=False):
     base=[]
     test=[]
     trace={}
-    for c,(old,new,ta,tb),end,_ in eligible(kind,start,n,signal,baseline,candidate,delay_ms=delay_ms):
-        if not delay_ms and (not trace or abs(old['score']-new['score'])>trace['delta']):
+    for c,(old,new,ta,tb),end,_ in eligible(kind,start,n,signal,baseline,candidate,delay_ms=delay_ms,controlled=controlled):
+        if (controlled or not delay_ms) and (not trace or abs(old['score']-new['score'])>trace['delta']):
             route=road.W.Route(c)
             pts=route.point(np.linspace(-c.kph/3.6-1.,c.length+c.kph*.85,180))
             trace=dict(case=asdict(c),delta=abs(old['score']-new['score']),
@@ -140,6 +157,52 @@ def declines(check):
         raise ValueError('계산 대기 시의 비교 대상을 확인하세요.')
     return ([k for k in ('success','body_ok','left','right') if b[k]<a[k]]+
             [k for k in ('saturation','departed','score','mean') if b[k]>a[k]])
+
+
+def steering_comparison(kind,reference,baseline,candidate,signal):
+    """A separate controller test on the identical cases with no teacher."""
+    result,trace=compare(kind,reference['first'],reference['old']['n'],baseline,candidate,signal,
+                         delay_ms=road.DELAY_MS,controlled=True)
+    if (result['next']!=reference['next'] or result['excluded']!=reference['excluded']
+            or any([(q['name'],q['side']) for q in result[key]]!=[(q['name'],q['side']) for q in reference[key]]
+                   for key in ('base','test'))):
+        raise ValueError('조향 재검증의 코스가 다릅니다.')
+    changed=moved=0
+    for key in ('base','test'):
+        for row,repeat in zip(reference[key],result[key],strict=True):
+            if (repeat['controller']!=k5_control.MODEL or repeat['interventions']
+                    or repeat['delay_ms']!=road.DELAY_MS):
+                raise ValueError('조향 비교 조건을 확인하세요.')
+            row['steering']=repeat
+            if key=='test' and repeat['changed_ticks']:
+                changed+=1
+                moved+=int(repeat['wheel_delta']>=.1)
+    return dict(strip(result),ms=road.DELAY_MS,changed_roads=changed,moved_roads=moved),trace
+
+
+def steering_veto(result):
+    """No credit for more torque. Require useful tracking after the limits."""
+    a,b=result['old'],result['new']
+    if (a['controller']!=k5_control.MODEL or b['controller']!=k5_control.MODEL
+            or not 0<=b['changed_ticks']<=b['matched_ticks']<=min(a['ticks'],b['ticks'])
+            or a['slow_n']!=b['slow_n'] or not 0<=result['moved_roads']<=result['changed_roads']<=b['n']
+            or a['ticks']<=0 or b['ticks']<=0):
+        raise ValueError('제한 후 토크 비교가 누락됐습니다.')
+    reasons=declines(result)
+    if result['moved_roads']<2 or not b['changed_ticks']:
+        reasons.append('unreachable')
+    if b['finish']<a['finish']:
+        reasons.append('finish')
+    if a['mean']-b['mean']<max(.005,.005*a['mean']):
+        reasons.append('tracking')
+    if a['slow_n'] and b['slow']>a['slow']:
+        reasons.append('slow')
+    if b['p95']>a['p95']:
+        reasons.append('tail')
+    for key in ('full','slew','cut'):
+        if b[key]/b['ticks']>a[key]/a['ticks']+.01:
+            reasons.append(key)
+    return reasons
 
 
 def replay(parts):
@@ -204,6 +267,9 @@ def execute(home,signal,limit=None):
                     dev['delayed']=delayed_comparison('select',dev,winner,model,signal)
                     dev['declines']=declines(dev['delayed'])
                     yes=not dev['declines']
+                dev['steering'],_=steering_comparison('select',dev,winner,model,signal)
+                dev['steering_veto']=steering_veto(dev['steering'])
+                yes=yes and not dev['steering_veto']
                 dev.update(accepted=bool(yes),tested_at=step,prior=state['winner'],when=time.time())
                 if yes:
                     winner=model
@@ -217,11 +283,12 @@ def execute(home,signal,limit=None):
                 report(root)
             # The first paired audit uses a fresh reserved block, even after
             # an upgrade. Its results never enter training or qualification.
-            first_pair=state['best_count'] and not (state.get('audit') or {}).get('delayed')
+            first_pair=state['best_count'] and not (state.get('audit') or {}).get('steering')
             if step and (time.time()>=state['next_audit'] or first_pair):
                 # A fresh, one-use, out-of-sample audit. Never consulted by fit or selection.
                 audit,trace=compare('audit',state['audit_road'],AUDIT,base,winner,signal)
                 audit['delayed']=delayed_comparison('audit',audit,base,winner,signal)
+                audit['steering'],steering_trace=steering_comparison('audit',audit,base,winner,signal)
                 audit.update(tested_at=step,best_at=state['best_at'],when=time.time(),
                              model=state['winner'])
                 due=state['next_audit']
@@ -231,7 +298,7 @@ def execute(home,signal,limit=None):
                            last_eval=step,next_audit=due,audit=strip(audit))
                 state=store.commit(db,state,model,winner,'audit',audit)
                 signal.run=state
-                data.write(root/'주행비교.json',dict(audit=state['audit'],trace=trace))
+                data.write(root/'주행비교.json',dict(audit=state['audit'],trace=trace,steering_trace=steering_trace))
                 report(root)
             if trainer.due(state):
                 state=trainer.step(db,state,winner,signal)

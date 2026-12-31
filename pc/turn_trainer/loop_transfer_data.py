@@ -7,6 +7,7 @@ import json
 
 import numpy as np
 
+import k5_courses
 import loop_data as data
 import loop_road as road
 import simulation_link as link
@@ -22,6 +23,8 @@ EXTRA={'paired':(6,2),'wheel_deg':(6,),'stamp_ns':(),'model_ns':(),'published_ns
 
 def _check(rows,manual):
     shapes=COMMON|EXTRA if manual else COMMON
+    if not manual and 'k5_state' in rows:
+        shapes=shapes|{'k5_state':(k5_courses.WIDTH,),'k5_wheel':(6,)}
     n=len(rows['id'])
     if not n or set(rows)!=set(shapes) or rows['id'].dtype.kind!='i':
         raise ValueError('경로 학습 자료 구성이 다릅니다.')
@@ -34,10 +37,12 @@ def _check(rows,manual):
                 raise ValueError('주행 식별자가 누락됐습니다.')
         elif a.dtype.kind not in 'fi' or not np.isfinite(a).all():
             raise ValueError('경로 학습에 누락된 수치가 있습니다.')
+    if 'k5_state' in rows:
+        k5_courses.verify(rows)
     return rows
 
 
-def aligned(rows):
+def aligned(rows,*,training=True):
     _check(rows,True)
     exposure,model,pub,frame=(rows[k] for k in ('stamp_ns','model_ns','published_ns','frame'))
     if (any(a.dtype.kind!='i' or min(a)<=0 for a in (exposure,model,pub,frame))
@@ -47,7 +52,8 @@ def aligned(rows):
             or len(set(zip(rows['route'],frame)))!=len(frame)
             or len(set(zip(rows['route'],exposure)))!=len(frame)):
         raise ValueError('수동 주행의 카메라·콤마 경로 시각 또는 중복을 확인하세요.')
-    if (len(set(rows['route']))<3 or set(rows['side'])!={-1,1}
+    if ((training and (len(set(rows['route']))<3 or set(rows['side'])!={-1,1}))
+            or not set(rows['side'])<={-1,1}
             or len(set(zip(rows['id'],rows['route'],rows['side'])))!=len(set(rows['id']))):
         raise ValueError('세 주행 이상의 양방향 수동 회전과 고유한 회전 번호가 필요합니다.')
 
@@ -144,8 +150,7 @@ def windows(start,count,check):
         raise ValueError('좌우 동수의 가상 회전이 필요합니다.')
     items=[]
     accepted=Counter()
-    dt=road.W.DT
-    for j in range(start,start+count*6):
+    for j in range(start,start+count*12):
         check()
         c=road.design('transfer',j)
         if accepted[c.sign]>=count//2:
@@ -153,18 +158,7 @@ def windows(start,count,check):
         scene=road.prepare(c)
         if scene is None:
             continue
-        route,camera,first,end,car,obs=scene
-        seq=[]
-        ticks=set(np.linspace(first+14,end-33,12,dtype=int))
-        for step in range(first,end):
-            t=step*dt-5.
-            obs.sample(step,car,c.indicator(t))
-            if (step in ticks and car.v>=2.65 and abs(car.yaw)>.045
-                    and abs(car.steer*road.W.RATIO)>15 and car.steer*car.yaw>0):
-                f=obs.see(camera.view(car.position,car.hd,True))
-                y,_=road.target(route,car,t)
-                seq.append({k:v[0] for k,v in f.items()}|dict(y=y,id=j))
-            car.step(route.guide(car.position,car.hd,car.v),c.speed(t+dt))
+        seq=k5_courses.samples(scene,j,check)
         if len(seq)<3:
             continue
         accepted[c.sign]+=1
@@ -181,6 +175,8 @@ def merge(old,new,limit):
         _check(old,False)
         if max(old['id'])>=min(new['id']):
             raise ValueError('이미 학습한 가상 회전 번호입니다.')
+        if set(old)!=set(new):
+            raise ValueError('이전 조향 방식과 K5 방식의 가상 표본이 섞였습니다.')
         new={k:np.concatenate([old[k],new[k]]) for k in new}
     ids,counts=np.unique(new['id'],return_counts=True)
     if (limit<2 or limit%2 or min(ids)<0 or (np.diff(new['id'])<0).any()
