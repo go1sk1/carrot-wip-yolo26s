@@ -46,7 +46,11 @@ details{margin-top:14px}summary{cursor:pointer;font-weight:bold;padding-block:4p
 <div class="line"><h2>수동 기록으로 추정한 조향 반응</h2><span class="flag pale" id="verdictK5"></span></div>
 <p id="aboutK5" class="muted"></p><div id="replayStats"></div>
 <p class="box" id="motionK5"></p>
+<p class="facts" id="gateK5"></p>
 <p class="facts" id="fitK5"></p>
+<details id="blockedK5" hidden><summary>계획 차이가 조향 목표까지 전달되지 않은 이유</summary>
+<div id="reasonsK5"></div>
+<p class="facts">두 모델의 보정 곡률 차이가 있는 프레임만 비교합니다. 시각이 맞는 한 프레임이 여러 10ms 주기와 겹치는 재생 구간에 포함됩니다. 제동, 가속, 다른 차량·센서 조건, 회전 움직임, 곡률 제한 순서로 처음 걸린 사유만 셉니다. 목표까지 전달된 뒤에도 토크가 같을 수 있습니다.</p></details>
 <details><summary>기존 보조가 남은 경우와 달라진 경우</summary>
 <div id="impactK5"></div>
 <div id="stagesK5"></div>
@@ -152,11 +156,13 @@ function showReplay(){
   return;
  }
  txt('aboutK5',num(x.cycle)+'회차 연구 후보 · '+num(y.matched)+'개 광각 프레임 대조 · '+num(y.reconstructed)+'개에서 원본 경로 계산 재현 · 나머지는 보정 평가에서 제외했습니다. 1초 구간에 같은 시점이 여러 번 포함됩니다.');
- const rows=[],models=[],deltas=[],impact=[],stages=[];
+ const rows=[],models=[],deltas=[],impact=[],stages=[],reasons=[];
  for(const [label,m] of [['주행 분리',y],['추가 주행',x.followup?.steering]]){
   if(m?.status!=='measured')continue;
   const b=m.models.combined;
   const effect=b.impact;
+  const u=m.opportunities;
+  if(u)reasons.push([label,ratio(u.timed_frames,u.changed_frames),num(u.slots),num(u.brake),num(u.gas),num(u.vehicle),num(u.motion),num(u.curvature),num(u.delivered)]);
   if(effect)impact.push([label,ratio(b.available_turns,m.turns),num(effect.retained),num(effect.modified),num(effect.lost),num(effect.gained),num(effect.assisted)]);
   if(b.target_ticks!=null)stages.push([label,num(b.target_ticks),num(b.requested_ticks),num(b.masked_ticks),num(b.carry_ticks),num(b.changed_ticks)]);
   rows.push([label,ratio(b.changed_turns,m.turns),ratio(b.changed_windows,m.windows),ratio(b.changed_ticks,m.ticks),num(b.moved_01),fixed(b.peak_delta,5)+'°']);
@@ -174,12 +180,24 @@ function showReplay(){
  if(stages.length)id('stagesK5').innerHTML=table(['변화 주기','목표 곡률','제한 전 정수 토크','제한 전만','제한 후만','제한 후 정수 토크'],stages);
  id('latencyK5').innerHTML=table(['구분','계산 대기','시간상 가능','보정 제안','조건 통과','곡률 제한 통과','토크 변화','0.1° 이상 구간'],deltas);
  const z=y.models.combined;
+ if(reasons.length){
+  id('blockedK5').hidden=false;
+  id('reasonsK5').innerHTML=table(['70 ms 기준','시각 일치 / 변화 프레임','비교 주기','제동','가속','차량·센서','회전 조건','곡률 제한','목표 반영'],reasons);
+ }
+ const u=y.opportunities;
+ if(u){
+  const a='주행 분리 검증에서 보정 곡률 차이가 난 '+num(u.changed_frames)+'개 프레임 중 '+num(u.timed_frames)+'개가 시각 조건을 통과했습니다.';
+  const b=u.slots?' 비교한 '+num(u.slots)+'주기 중 제동 '+num(u.brake)+'주기, 가속 '+num(u.gas)+'주기를 제외하고 다른 조건까지 통과한 주기는 '+num(u.delivered)+'개입니다.':'';
+  txt('gateK5',u.changed_frames?a+b:'주행 분리 검증에서 기존 V5와 보정 곡률이 달라진 프레임이 없었습니다.');
+ }
  if(y.fit){
   const f=y.fit,folds=y.folds||[];
   const found=f.search==='retain'?'두 학습 자료의 오차가 함께 줄어드는 변경을 찾지 못해 기존 가중치를 유지했습니다.':'가상 주행과 수동 기록 양쪽에서 학습 오차가 줄어든 가중치를 연구 후보로 저장했습니다.';
   const qualified=folds.filter(q=>q.qualified).length;
   const detail=' 전체 학습에서 비교한 후보 '+num(f.candidates)+'개 · 한 주행씩 뺀 재학습 중 핸들 반응과 제한 조건까지 충족한 경우 '+ratio(qualified,folds.length)+'회.';
-  txt('fitK5',found+detail+' 위 표는 학습에서 뺀 주행의 결과입니다.');
+  const c=f.control;
+  const focused=c?' 수동 기록 '+num(f.windows)+'개 구간 중 반응과 오차 개선 가능성을 함께 확인한 구간 '+num(c.blocks)+'개('+num(c.drives)+'개 주행).':'';
+  txt('fitK5',found+detail+focused+' 위 표는 학습에서 뺀 주행의 결과입니다.');
  }
  const first=z.moved_turns<2?'예상 핸들각이 0.1° 이상 달라진 회전이 2건 미만입니다.':num(z.moved_turns)+'건의 회전에서 예상 핸들각 차이가 0.1° 이상입니다.';
  const later=rows.length===1?' 추가 주행에서 조향을 따로 검증하지 못했습니다.':'';

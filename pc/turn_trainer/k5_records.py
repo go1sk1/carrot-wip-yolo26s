@@ -41,13 +41,14 @@ def _windows(rows, indexes, states, actions, history, future, ready, *, selector
                                  actions[cmd,2].astype(bool),poses,parameters)
         if selection is None:
             return
-        available,lane,change,same,speed,permit,indicator = selection
+        available,lane,change,same,speed,permit,indicator,pedal = selection
         usable &= available.all(1)
         data['k5_lane_ticks'][indexes] = lane
         data['k5_change'][indexes] = change
         data['k5_same'][indexes] = same[:,PRE:]
         data['k5_speed'][indexes] = speed[:,PRE:]
         data['k5_permit'][indexes] = permit[:,PRE:] & (actions[cmd[:,PRE:],3]==0)
+        data['k5_pedal'][indexes] = pedal[:,PRE:]
         data['k5_indicator'][indexes] = indicator[:,PRE:]
     ix = np.asarray(indexes)[usable]
     history[ix,:,:3] = states[cs[usable],1:4]
@@ -110,6 +111,7 @@ def attach(home, rows, check):
     data['k5_same'] = np.zeros((len(native),POST),bool)
     data['k5_speed'] = np.zeros((len(native),POST))
     data['k5_permit'] = np.zeros((len(native),POST),bool)
+    data['k5_pedal'] = np.zeros((len(native),POST),np.uint8)
     data['k5_indicator'] = np.zeros((len(native),POST),np.int8)
     digests = []
     for route, lookup in keys.items():
@@ -164,7 +166,7 @@ def attach(home, rows, check):
                         cs = event.carState
                         speed = cs.vEgo if cs.canValid and not cs.canTimeout else -1.
                         states.append((t,speed,cs.steeringAngleDeg,cs.rate,track.conditions(cs),
-                                       int(cs.right)-int(cs.left)))
+                                       int(cs.right)-int(cs.left),int(cs.gasPressed)+2*int(cs.brakePressed)))
                     elif name == 'modelV2':
                         m = event.modelV2
                         actions.append((t,float(m.action.desiredCurvature),track.lane_change(m),m.meta.laneChangeState))

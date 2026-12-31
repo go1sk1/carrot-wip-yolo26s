@@ -119,7 +119,8 @@ class Replay:
         self.goal = get('wheel_deg')[:,:2]
         self.center = get('y')[:,:2,1]
 
-    def run(self, corrections, *, camera_ms=CAMERA_MS, sequence=True, bounds=None, trace=False):
+    def run(self, corrections, *, camera_ms=CAMERA_MS, sequence=True, bounds=None, trace=False,
+            first_block=False):
         """One edit per exposure. Expire at the next model publication.
 
         Branches start with exactly the same PI state, pending commands and
@@ -135,6 +136,11 @@ class Replay:
         frames = self.schedule[camera_ms]
         if not sequence:
             frames = np.where(frames==self.index[:,None],frames,-1)
+        if first_block:
+            # A 5 Hz training label covers the following 200 ms of camera
+            # exposures. Keep each one's true delay, including any expiry.
+            dt = self.rows['stamp_ns'][frames]-self.rows['stamp_ns'][self.index,None]
+            frames = np.where((dt>=0)&(dt<200_000_000),frames,-1)
         source = np.vstack((corrections,np.zeros((1,edits.shape[1]))))
         if bounds is not None:
             if bounds.shape!=(*corrections.shape,2) or not np.isfinite(bounds).all():
@@ -151,7 +157,7 @@ class Replay:
         cuts = np.zeros_like(offered)
         yaw,y = np.zeros_like(edits),np.zeros_like(edits)
         angles,offsets,outputs = [],[],[]
-        targets,requests = [],[]
+        targets,requests,permitted,filtered = [],[],[],[]
         if self.track is not None:
             # Compare the virtual wheel to that same branch at model
             # publication. The human's later wheel angles are labels only.
@@ -173,6 +179,7 @@ class Replay:
             base = target[:,None]
             offered += addition!=0.
             lane = self.lanes[:,PRE+j,None]
+            accepted = addition
             if np.any(addition):
                 if self.track is not None:
                     frame = frames[:,j]
@@ -191,6 +198,7 @@ class Replay:
                 else:
                     turn = base
                 admitted += addition!=0.
+                accepted = addition
                 before = vm.filtered(base,c.desired,lane=lane)
                 after = vm.filtered(base,c.desired,addition,lane=lane)
                 valid = ((after-before)*np.sign(addition)>1.e-10)&(after*turn>0.)
@@ -209,6 +217,8 @@ class Replay:
             if trace:
                 targets.append(c.desired.astype('f'))
                 requests.append(c.requested.astype(np.int16))
+                permitted.append(accepted)
+                filtered.append(addition)
             full += abs(c.torque) >= 1.-1.e-6
             slew += c.requested!=c.output
             queue.append(applied)
@@ -234,5 +244,6 @@ class Replay:
                       output=np.stack(outputs,axis=2),pulses=pulses,full=full,slew=slew,
                       offered=offered,admitted=admitted,effective=effective,cuts=cuts)
         if trace:
-            result.update(target=np.stack(targets,axis=2),request=np.stack(requests,axis=2))
+            result.update(target=np.stack(targets,axis=2),request=np.stack(requests,axis=2),
+                          permitted=np.stack(permitted,axis=2),filtered=np.stack(filtered,axis=2))
         return result

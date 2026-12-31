@@ -152,4 +152,4 @@ def select(stamps, plans, switches, delays, states, commands, changes, poses, pa
     ok &= speed_ok & (ego>=0.) & (ego<60.)
     permit = (pose_ok & (pose[ip,1]>0.) & lp_ok & (lp[il,-1]>0.) & sw_ok
               & d_ok & (tau>.13) & (tau<=1.13) & (speed[vi,4]>0.) & (ego>=2.))
-    return ok,lane,changes,same,ego,permit,speed[vi,5]
+    return ok,lane,changes,same,ego,permit,speed[vi,5],speed[vi,6].astype(np.uint8)

@@ -36,6 +36,37 @@ def stages(data,old,new):
                 masked_ticks=int((raw&~delivered).sum()),carry_ticks=int((~raw&delivered).sum()))
 
 
+def opportunities(sim,edits,response,old,new,ms):
+    """Partition the timed differences, counting brake first if both pedals are down.
+
+    A frame can reach several ticks or replay windows. A later change due to
+    stored controller state is deliberately counted by stages(), not here.
+    """
+    changed = abs(edits[:,old]-edits[:,new])>1.e-10
+    frames = sim.schedule[ms]
+    valid = (frames>=0)&changed[frames]
+    reached = len(np.unique(frames[valid]))
+    pedal = sim.rows['k5_pedal'][sim.index]
+    if (pedal.shape!=valid.shape or not np.isin(pedal,[0,1,2,3]).all()
+            or ((pedal!=0)&sim.permit).any()):
+        raise ValueError('가감속 페달과 차량 보류 기록이 다릅니다.')
+    answer = dict(changed_frames=int(changed.sum()),timed_frames=reached,
+                  missing_frames=int(changed.sum())-reached,slots=int(valid.sum()))
+
+    def partition(name,mask):
+        answer[name] = int((valid&mask).sum())
+        valid[mask] = False
+
+    partition('brake',pedal>=2)
+    partition('gas',pedal==1)
+    partition('vehicle',~sim.permit)
+    partition('motion',abs(response['permitted'][:,old]-response['permitted'][:,new])<=1.e-10)
+    partition('curvature',(abs(response['filtered'][:,old]-response['filtered'][:,new])<=1.e-10)
+              | (response['target'][:,old]==response['target'][:,new]))
+    answer['delivered'] = int(valid.sum())
+    return answer
+
+
 def compare(rows,pred,check=lambda:None):
     """A fresh controller for each one-second anchor. Never fit on these results."""
     if not rows or 'k5_ready' not in rows or not (rows['k5_ready']&rows.get('k5_anchor',True)).any():
@@ -79,6 +110,8 @@ def compare(rows,pred,check=lambda:None):
                   pulses=int(data['pulses'].sum()),ticks=len(ix)*k5_replay.POST,
                   anchors=int(rows.get('k5_anchor',np.ones(len(valid),bool)).sum()),
                   low=int(low.sum()),in_range=int(active.sum()),models={},delay_trials=[])
+    if 'k5_pedal' in rows:
+        result['opportunities'] = opportunities(sim,edits,data,old,trial,k5_replay.CAMERA_MS)
     # One trained model and one common reference. Recompute the deadline
     # join and the closed loop for each delay, without changing the split.
     for ms in (*k5_replay.TRAIN_DELAYS,90):

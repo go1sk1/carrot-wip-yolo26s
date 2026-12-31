@@ -14,7 +14,7 @@ import turn_models as models
 import turn_motion as motion
 import turn_path
 
-REVISION = 'K5-acados-torque-1'
+REVISION = 'K5-acados-torque-2'
 
 
 def _weights(ids, gain):
@@ -48,6 +48,42 @@ def manual_weights(rows, simulator):
     anchor = rows.get('k5_anchor',np.ones(len(step),bool))
     return _weights(rows['id'][anchor],raw[anchor]),dict(windows=len(ix),usable=int(useful.sum()),
         in_range=int((useful&measured).sum()),expired=int((result['pulses']==0).sum()))
+
+
+def control_weights(rows, simulator):
+    """An extra fit on locally controllable training labels only.
+
+    The existing geometric teacher still sees the whole turn. This fit
+    gets no gradient from a block where a pedal, timing, motion, rounding
+    or the rate limit prevents a useful change. Never feed these labels
+    into the policy. The two probes are local sensitivity tests only.
+    """
+    ix = simulator.index
+    target = rows['k5_live'][:,0]
+    speed = np.maximum(rows['x'][:,8].astype(float),2.)
+    step = np.minimum(.25/speed**2,.85*abs(target))
+    probes = np.column_stack((np.zeros_like(step),step,-step))
+    result = simulator.run(probes,first_block=True)
+    old = result['output'][:,:1]
+    usable = (result['output'][:,1:]!=old).any(axis=2)
+    movement = abs(result['wheel'][:,1:]-result['wheel'][:,:1]).max(axis=2)
+    for field in ('angle','path'):
+        err = result[field].mean(axis=2)
+        usable &= err[:,1:]<err[:,:1]
+    gain = result['loss'][:,:1]-result['loss'][:,1:]
+    usable &= (gain>.01)&(movement>=.1)
+    best = np.max(np.where(usable,gain,0.),axis=1)
+    mask = best>0.
+    near = abs(rows['x'][ix,10])<85.
+    selected = ix[mask]
+    drives = len(np.unique(rows['route'][selected]))
+    info = dict(blocks=int(mask.sum()),measured_range=int((mask&near).sum()),
+                turns=len(np.unique(rows['id'][selected])),drives=drives)
+    if drives<2 or info['turns']<2:
+        return None,info
+    raw = np.zeros(len(target))
+    raw[ix] = np.minimum(1.,best/.15)*np.where(near,1.,.25)
+    return raw[rows.get('k5_anchor',np.ones(len(raw),bool))],info
 
 
 def virtual_weights(rows, check):
@@ -123,15 +159,17 @@ def _near(net,rows,parent,importance,key):
     return value
 
 
-def _candidates(net,rows,parent,virtual,importance,sim_weight,physical):
-    """Two short horizons, two supervised directions. All hard bounds remain."""
+def _candidates(net,rows,parent,virtual,importance,sim_weight,physical,focus=None):
+    """Two short horizons, with a separate fit for controllable blocks."""
     sim = _near(net,virtual,transfer.previous(net,virtual),sim_weight,'heading')
-    directions = [{},{}]
+    directions = [{},{}] if focus is None else [{},{},{}]
     for key in transfer.HEADS:
         original = net['motion'][key]
         directions[0][key] = (physical['motion'][key]-original)[:2,transfer.COLUMNS].astype(float)
         manual = _near(net,rows,parent,importance,key)
         directions[1][key] = transfer.consensus(manual,sim)
+        if focus is not None:
+            directions[2][key] = transfer.consensus(_near(net,rows,parent,focus,key),sim)
     for direction in directions:
         for scale in ((.5,.5),(1.,1.),(1.,0.),(0.,1.),(1.5,1.5)):
             updated = dict(net['motion'])
@@ -226,11 +264,12 @@ def fit(net,rows,parent,virtual,check,sim_weight=None,control_rows=None):
         raise ValueError('학습 주행과 광각 재생의 기준 시점이 다릅니다.')
     sim = replay.Replay(observations,check)
     importance,detail = manual_weights(observations,sim)
+    focus,detail['control'] = control_weights(observations,sim)
     if sim_weight is None:
         sim_weight = virtual_weights(virtual,check)
     physical = transfer.calibrated(net,rows,parent,virtual,check,importance=importance,sim_weight=sim_weight)
     candidates = [net,original['combined']]
-    candidates.extend(_candidates(net,rows,parent,virtual,importance,sim_weight,physical['combined']))
+    candidates.extend(_candidates(net,rows,parent,virtual,importance,sim_weight,physical['combined'],focus))
     supervised = len(candidates)
     if 'k5_state' in virtual:
         candidates.extend(virtual_test.proposals(virtual,net,check))

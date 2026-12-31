@@ -214,6 +214,61 @@ class OfflineTests(unittest.TestCase):
             invalid = dict(state,**{key:not state[key]})
             self.assertFalse(track.conditions(SimpleNamespace(**invalid)),key)
 
+    def test_pedal_reasons_partition_ticks_without_counting_frames_twice(self):
+        sim = SimpleNamespace(index=np.array([0]),permit=np.array([[0,0,0,0,1,1,1,1,1]],bool),
+                              rows=dict(k5_pedal=np.array([[3,2,1,0,0,0,0,0,0]])),
+                              schedule={70:np.array([[0,0,0,1,1,1,2,2,-1]])})
+        edits = np.column_stack([np.zeros(4),np.ones(4)])
+        a = np.zeros((1,2,9))
+        a[0,1,5:] = 1.
+        b = a.copy()
+        b[0,1,5] = 0.
+        t = b.copy()
+        t[0,1,6] = 0.
+        result = dict(permitted=a,filtered=b,target=t)
+        stats = metrics.opportunities(sim,edits,result,0,1,70)
+        self.assertEqual(stats,dict(changed_frames=4,timed_frames=3,missing_frames=1,slots=8,
+                                   brake=2,gas=1,vehicle=1,motion=1,curvature=2,delivered=1))
+        sim.permit[0,2] = True
+        with self.assertRaises(ValueError):
+            metrics.opportunities(sim,edits,result,0,1,70)
+
+    def test_actuator_fit_needs_independent_useful_examples(self):
+        rows = samples.sequence()
+        rows['route'][1] = 'b'
+        rows['id'][1] = 2
+        a = np.full((2,3,2),1.)
+        a[:,1,:] = .5
+        wheel = a.copy()
+        cmd = np.zeros((2,3,100))
+        cmd[:,1,7] = 1
+        def evidence(**overrides):
+            def run(probes,*,first_block):
+                self.assertTrue(first_block)
+                return dict(angle=a,path=a,wheel=wheel,loss=a.mean(2),output=cmd) | overrides
+            return loss.control_weights(rows,SimpleNamespace(index=np.array([0,1]),run=run))
+        weights,stats = evidence()
+        self.assertEqual((stats['blocks'],stats['drives'],stats['turns']),(2,2,2))
+        self.assertTrue(np.all(weights>0.))
+        for key,value in (('output',cmd*0.),('angle',a*0.),('path',a*0.),('wheel',wheel*.05)):
+            no,stats = evidence(**{key:value})
+            self.assertIsNone(no)
+            self.assertEqual(stats['blocks'],0)
+        rows['route'][1] = rows['route'][0]
+        self.assertIsNone(evidence()[0])
+
+    def test_block_probes_include_intermediate_frames_only_up_to_next_label(self):
+        rows = samples.sequence()
+        sim = replay.Replay(rows)
+        edit = np.tile([0.,.003],(len(rows['id']),1))
+        short = sim.run(edit,first_block=True,trace=True)
+        self.assertEqual(short['pulses'][0],4)
+        self.assertEqual(np.flatnonzero(short['permitted'][0,1]).tolist(),[7,12,17,22])
+        edit[4:,1] *= -1.
+        later = sim.run(edit,first_block=True)
+        np.testing.assert_array_equal(short['output'][0],later['output'][0])
+        self.assertEqual(short['pulses'][1],4)
+
 
 if __name__=='__main__':
     unittest.main()
