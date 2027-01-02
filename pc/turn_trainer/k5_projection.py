@@ -101,7 +101,7 @@ def project(rows, solo, joint, check=lambda:None):
         judge = observer.Observer()
         ix = np.flatnonzero(rows['id']==identifier)
         for i in ix[np.argsort(rows['stamp_ns'][ix])]:
-            if not rows['k5_valid'][i]:
+            if not rows['k5_valid'][i] or ('k5_clear' in rows and not rows['k5_clear'][i]):
                 judge.reset()
                 continue
             target,ratio,stiffness,roll,offset,lag = rows['k5_live'][i]

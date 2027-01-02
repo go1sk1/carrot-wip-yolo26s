@@ -19,6 +19,21 @@ POST = 100
 NS = 10_000_000
 
 
+def clear_history(states, times):
+    """C3X observer hold following a pedal, standstill or unavailable vehicle.
+
+    Preserve every intervening carState, including a one-tick brake between
+    images. A discontinuity must first accumulate a new continuous history.
+    A manual demonstration supplies its steering label, never permission.
+    """
+    t = states[:,0].astype(np.int64)
+    ix = t.searchsorted(times,side='right')-1
+    broken = (np.diff(t,prepend=t[0])<=0)|(np.diff(t,prepend=t[0])>30_000_000)
+    stops = broken | (states[:,4]!=1) | (states[:,1]<0.)
+    last = np.maximum.accumulate(np.where(stops,t,0))
+    return (ix>=0)&(times-t[ix]<30_000_000)&(times-last[ix]>=300_000_000)
+
+
 def _windows(rows, indexes, states, actions, history, future, ready, *, selectors=None):
     # Only the pre-exposure vehicle samples warm the counterfactual PID.
     # Subsequent native targets are frozen exogenous references on the loss
@@ -47,7 +62,9 @@ def _windows(rows, indexes, states, actions, history, future, ready, *, selector
         data['k5_change'][indexes] = change
         data['k5_same'][indexes] = same[:,PRE:]
         data['k5_speed'][indexes] = speed[:,PRE:]
-        data['k5_permit'][indexes] = permit[:,PRE:] & (actions[cmd[:,PRE:],3]==0)
+        data['k5_clear'][indexes] = clear_history(states,rows['published_ns'][indexes])
+        data['k5_permit'][indexes] = (permit[:,PRE:] & (actions[cmd[:,PRE:],3]==0)
+                                      & clear_history(states,stamps[:,PRE:]))
         data['k5_pedal'][indexes] = pedal[:,PRE:]
         data['k5_indicator'][indexes] = indicator[:,PRE:]
     ix = np.asarray(indexes)[usable]
@@ -111,6 +128,7 @@ def attach(home, rows, check):
     data['k5_same'] = np.zeros((len(native),POST),bool)
     data['k5_speed'] = np.zeros((len(native),POST))
     data['k5_permit'] = np.zeros((len(native),POST),bool)
+    data['k5_clear'] = np.zeros(len(native),bool)
     data['k5_pedal'] = np.zeros((len(native),POST),np.uint8)
     data['k5_indicator'] = np.zeros((len(native),POST),np.int8)
     digests = []

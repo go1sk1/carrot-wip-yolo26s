@@ -8,6 +8,7 @@ import time
 import numpy as np
 
 import k5_control
+import k5_field
 import loop_data as data
 import loop_fit as fit
 import loop_pool
@@ -312,7 +313,10 @@ def execute(home,signal,limit=None):
             t=time.time()
             batch,metrics,hard=learn(state,model,signal)
             signal.report('가중치 갱신',f'{step+1:,}회차  ·  새 표본 {len(batch["x"]):,}개')
-            model,draws=fit.fit(model,bank,replay(parts),batch,step+1,signal.check)
+            previous,training,used=k5_field.training_batches(state,replay(parts),batch)
+            if used:
+                metrics['field_training']=used
+            model,draws=fit.fit(model,bank,previous,training,step+1,signal.check)
             drift=fit.drift(base,model,bank)
             metrics.update(seconds=time.time()-t,draws=draws,drift=drift)
             if not np.isfinite(drift['peak']) or drift['peak']>1.0:

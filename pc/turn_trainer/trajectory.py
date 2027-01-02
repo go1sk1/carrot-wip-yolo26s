@@ -63,8 +63,13 @@ def road_features(p,h):
     p = (p - p.mean()) / (p.std() + 12.)
     def pool(x):
         return x.reshape(8,12,16,20).mean((1, 3)).reshape(-1)
-    dy = np.diff(p, axis=0, append=p[-1:])
-    dx = np.diff(p, axis=1, append=p[:, -1:])
+    # A repeated border has zero difference. Avoid allocating and copying
+    # two larger, padded images for each wide exposure.
+    dy,dx = np.empty_like(p),np.empty_like(p)
+    np.subtract(p[1:],p[:-1],out=dy[:-1])
+    np.subtract(p[:,1:],p[:,:-1],out=dx[:,:-1])
+    dy[-1] = 0.
+    dx[:,-1] = 0.
     image = np.concatenate([pool(p), pool(abs(dx+dy)), pool(abs(dx-dy))])
     return np.r_[vehicle_features(h), image].astype(np.float32)
 

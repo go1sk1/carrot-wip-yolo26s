@@ -5,6 +5,7 @@ import numpy as np
 
 import k5_coach as coach
 import k5_control as k
+import k5_field
 import k5_projection as projection
 import k5_replay as replay
 import k5_response as plant
@@ -14,7 +15,7 @@ import turn_models as models
 import turn_motion as motion
 import turn_path
 
-REVISION = 'K5-acados-torque-2'
+REVISION = 'K5-acados-torque-3'
 
 
 def _weights(ids, gain):
@@ -182,6 +183,67 @@ def _candidates(net,rows,parent,virtual,importance,sim_weight,physical,focus=Non
             yield dict(net,motion=motion.validate(updated))
 
 
+def _field_steps(net,rows,parent,virtual,sim_weight,gain,available,check):
+    """Use the Jacobian of the two earliest measured positions.
+
+    Restrict the search to physical heading columns shared by car and
+    simulation. The signed regression uses nested held-out predictions.
+    An additional loss at the actual operating point ranks combinations.
+    Never transfer a virtual vehicle target as a native plan.
+    """
+    if len(np.unique(rows['route'][available]))<2:
+        return
+    sim_base = transfer.previous(net,virtual)
+    sim = _near(net,virtual,sim_base,sim_weight,'heading')
+    observed = transfer.previous(net,rows)
+    terms = {}
+    # A first-order approximation only orders steps. Full MPC, steering
+    # limits, response and exact geometry are evaluated on complete models.
+    for key in transfer.HEADS:
+        joint = key=='joint_heading'
+        live = transfer.Objective(rows,observed,net['motion'],joint=joint)
+        start = live.start[:,:2]
+        dt = live.step[:,:2]
+        sin,cos = np.sin(start),np.cos(start)
+        change = np.stack((-sin,cos*live.side),axis=2)
+        delta = dt[:,:,None]*np.stack((cos,sin*live.side),axis=2)
+        residual = delta.cumsum(1)-rows['y'][:,:2]
+        unit = residual/np.maximum(np.linalg.norm(residual,axis=2,keepdims=True),.01)
+        slope = (dt[:,:,None]*change*np.flip(np.flip(unit,axis=1).cumsum(1),axis=1)).sum(2)
+        terms[key] = slope[:,:,None]*live.heading[:,:2,:].sum(1).reshape(len(dt),2,-1)
+    # Rows receiving higher density in a recent, disjoint drive get more
+    # influence. Keep all manual turns represented and cap every coefficient.
+    base = transfer._turn_mass(rows['id'])
+    focus = base*gain*available
+    focus /= focus.sum()
+    seen = set()
+    for importance in (gain, gain*(.1+available)):
+        fit = {key:_near(net,rows,parent,importance,key) for key in transfer.HEADS}
+        for priority in (0.,.5,.9):
+            check()
+            directions = {}
+            for key in transfer.HEADS:
+                real = fit[key]
+                gradient = np.einsum('n,nij->ij',base*(1.-priority)+focus*priority,terms[key])
+                benefit = np.einsum('n,nij->ij',focus,terms[key])
+                keep = (gradient*real<0.) & (benefit*real<0.) & (real*sim>0.)
+                step = np.where(keep,transfer.consensus(real,sim),0.)
+                directions[key] = step
+            for scale in (.125,.25,.375,.5,.625):
+                result = dict(net['motion'])
+                fingerprint = []
+                for key in transfer.HEADS:
+                    cap = transfer.MAX_COEFFICIENT
+                    step = np.clip(directions[key]*scale,-cap,cap)
+                    edited = result[key].copy()
+                    edited[:,transfer.COLUMNS] += transfer.TEMPORAL@step
+                    result[key] = edited
+                    fingerprint.append(edited.tobytes())
+                if tuple(fingerprint) not in seen:
+                    seen.add(tuple(fingerprint))
+                    yield dict(net,motion=motion.validate(result))
+
+
 def _prepare(net,rows):
     """Reuse only frozen quantities within this split. See turn_models.predict."""
     f = transfer.inputs(rows)
@@ -252,7 +314,42 @@ def choose(scores,geometric,simulation=None):
     return int(np.argmax(np.where(choice,utility,-np.inf))),bool(robust.any())
 
 
-def fit(net,rows,parent,virtual,check,sim_weight=None,control_rows=None):
+def field_experiment(scores, geometry, reachable, virtual):
+    """A separate, non-promotable geometry experiment for sparse control data.
+
+    Keep the existing selector independent. Ties in the manual steering loss
+    can inform research, never a positive finding about steering performance.
+    Require improved real paths on both heads, including field-weighted
+    opportunities, and improved simulated response beyond the torque limiter.
+    """
+    if virtual is None or reachable is None:
+        return 0
+    geometry = np.asarray(geometry,float)
+    reachable = np.asarray(reachable,float)
+    if (geometry.shape!=reachable.shape or geometry.ndim!=2 or geometry.shape[1]!=2
+            or not np.isfinite([geometry,reachable]).all() or np.any(geometry<0.)
+            or np.any(reachable<0.) or not np.isfinite(list(virtual.values())).all()):
+        raise ValueError('실차 조건 학습 오차를 확인하세요.')
+    keep = (geometry<geometry[0]).all(1)&(reachable<reachable[0]).all(1)
+    keep[:2] = False
+    keep &= virtual['motion']>=2
+    for key in ('angle','path','loss'):
+        keep &= virtual[key]<0.
+    for key in ('full','slew'):
+        keep &= virtual[key]<=.01
+    for score in scores.values():
+        for key in ('angle','path','loss','full','slew','worst_drive'):
+            if key in score:
+                keep &= np.asarray(score[key])<=0.
+    if not keep.any():
+        return 0
+    # Rank the already eligible models by the product of three gains.
+    # Treat the weaker path head as limiting in both real-data strata.
+    improvement = (reachable[0]-reachable).min(1)*(geometry[0]-geometry).min(1)
+    return int(np.argmax(np.where(keep,-virtual['loss']*improvement,-np.inf)))
+
+
+def fit(net,rows,parent,virtual,check,sim_weight=None,control_rows=None,*,field=None):
     """Refit only on the current training split. Never advance from a prior edit."""
     original = transfer.calibrated(net,rows,parent,virtual,check)
     observations = control_rows if control_rows is not None else rows
@@ -267,20 +364,42 @@ def fit(net,rows,parent,virtual,check,sim_weight=None,control_rows=None):
     focus,detail['control'] = control_weights(observations,sim)
     if sim_weight is None:
         sim_weight = virtual_weights(virtual,check)
+    # A disjoint assisted drive sets density ratios only. The signed target
+    # still comes exclusively from a manual example or a simulated road.
+    # Recompute the denominator on the training split, never the held drive.
+    opportunity = None
+    if field and field['status']=='calibrated':
+        gain = k5_field.weights(rows,field)
+        importance = _weights(rows['id'],importance*gain)
+        sim_weight = _weights(virtual['id'],sim_weight*k5_field.weights(virtual,field))
+        if focus is not None:
+            focus = focus*gain
+        available = observations['k5_clear'][anchor] & observations['k5_ready'][anchor]
+        opportunity = transfer._turn_mass(rows['id'])*gain*available
+        if len(np.unique(rows['route'][available]))<2 or opportunity.sum()<=0.:
+            opportunity = None
+        else:
+            opportunity /= opportunity.sum()
+        detail['field'] = dict(source=field['source']['digest'],up=int((gain>1.).sum()),
+                               down=int((gain<1.).sum()),clear=int(observations['k5_clear'].sum()))
     physical = transfer.calibrated(net,rows,parent,virtual,check,importance=importance,sim_weight=sim_weight)
     candidates = [net,original['combined']]
     candidates.extend(_candidates(net,rows,parent,virtual,importance,sim_weight,physical['combined'],focus))
+    if opportunity is not None:
+        candidates.extend(_field_steps(net,rows,parent,virtual,sim_weight,gain,available,check))
     supervised = len(candidates)
     if 'k5_state' in virtual:
         candidates.extend(virtual_test.proposals(virtual,net,check))
     mass = transfer._turn_mass(rows['id'])
-    geometry,edits,bounds = [],[],[]
+    geometry,edits,bounds,reachable = [],[],[],[]
     predict = _prepare(net,observations)
     for candidate in candidates:
         check()
         solo,joint = predict(candidate)
-        geometry.append([float(mass@np.linalg.norm(p[anchor,:2]-rows['y'][:,:2],axis=2).mean(1))
-                         for p in (solo,joint)])
+        errors = [np.linalg.norm(p[anchor,:2]-rows['y'][:,:2],axis=2).mean(1) for p in (solo,joint)]
+        geometry.append([float(mass@error) for error in errors])
+        if opportunity is not None:
+            reachable.append([float(opportunity@error) for error in errors])
         correction,_,limits = projection.project(observations,solo,joint,check)
         edits.append(correction)
         bounds.append(limits)
@@ -299,4 +418,9 @@ def fit(net,rows,parent,virtual,check,sim_weight=None,control_rows=None):
                   training_gain=float(-scores[replay.CAMERA_MS]['loss'][selected]),
                   deltas=results,geometry=geometry,
                   virtual={k:v.tolist() for k,v in (physical_test or {}).items()})
-    return dict(original,combined=candidates[selected],path_only=original['combined']),detail
+    variants = dict(original,combined=candidates[selected],path_only=original['combined'])
+    if field and field['status']=='calibrated':
+        alternative = field_experiment(scores,geometry,reachable or None,physical_test)
+        variants['field'] = candidates[alternative]
+        detail['field'].update(selected=alternative,geometry=reachable,enabled=False)
+    return variants,detail

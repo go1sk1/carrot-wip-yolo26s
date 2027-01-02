@@ -39,14 +39,14 @@ def predict(variants,rows):
     return {key:k5_loss.paths(value,rows) for key,value in variants.items()}
 
 
-def validate(folds,virtual,dense,check,weight):
+def validate(folds,virtual,dense,check,weight,*,field=None):
     """One fit per excluded drive. Every additional frame follows its drive."""
     records = []
     diagnostics = []
     for net,train,parent,trial in folds:
         check()
         fit,held = split(dense,train,trial)
-        models,detail = k5_loss.fit(net,train,parent,virtual,check,weight,fit)
+        models,detail = k5_loss.fit(net,train,parent,virtual,check,weight,fit,field=field)
         if detail['status']!='trained':
             raise ValueError('학습용 조향 이력이 없는 분리 주행입니다.')
         mask = held['k5_anchor']

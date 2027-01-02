@@ -110,6 +110,10 @@ def compare(rows,pred,check=lambda:None):
                   pulses=int(data['pulses'].sum()),ticks=len(ix)*k5_replay.POST,
                   anchors=int(rows.get('k5_anchor',np.ones(len(valid),bool)).sum()),
                   low=int(low.sum()),in_range=int(active.sum()),models={},delay_trials=[])
+    if 'k5_clear' in rows:
+        result['clear_frames'] = int(rows['k5_clear'].sum())
+    if 'field' in modes and 'k5_pedal' in rows:
+        result['field_opportunities'] = opportunities(sim,edits,data,old,modes.index('field'),k5_replay.CAMERA_MS)
     if 'k5_pedal' in rows:
         result['opportunities'] = opportunities(sim,edits,data,old,trial,k5_replay.CAMERA_MS)
     # One trained model and one common reference. Recompute the deadline

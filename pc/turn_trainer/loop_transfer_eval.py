@@ -150,7 +150,7 @@ def impact(net,combined,rows):
     return result
 
 
-def compare_variants(winner,rows,prepared,virtual,check,*,controls=None):
+def compare_variants(winner,rows,prepared,virtual,check,*,controls=None,field=None):
     folds,all_proposals=prepared
     if controls is None:
         scores,agreement=cross_validate(folds,virtual,check)
@@ -159,8 +159,8 @@ def compare_variants(winner,rows,prepared,virtual,check,*,controls=None):
     else:
         weight=k5_loss.virtual_weights(virtual,check)
         # Seal the full fit independently of held-out and follow-up scores.
-        variants,detail=k5_loss.fit(winner,rows,all_proposals,virtual,check,weight,controls)
-        held,paths,steering=k5_study.validate(folds,virtual,controls,check,weight)
+        variants,detail=k5_loss.fit(winner,rows,all_proposals,virtual,check,weight,controls,field=field)
+        held,paths,steering=k5_study.validate(folds,virtual,controls,check,weight,field=field)
         scores={key:score(held,values) for key,values in paths.items()}
         agreement=compare_paths(held,paths)
         steering['fit']=detail
@@ -171,6 +171,11 @@ def compare_variants(winner,rows,prepared,virtual,check,*,controls=None):
     if controls is not None and (not detail.get('qualified') or not all(
             part.get('qualified') for part in steering['folds'])):
         steering['problems'].append('training_response')
+    if 'field' in variants:
+        report['field_impact']=impact(winner,variants['field'],rows)
+    if field is not None:
+        # Store the aggregate with the hashed receipt for resumable training.
+        report['field']=dict(field)
     report['steering']=steering
     report['unresolved'].extend('k5.'+p for p in steering['problems'])
     return variants,report

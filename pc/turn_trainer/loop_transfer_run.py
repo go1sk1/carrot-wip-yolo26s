@@ -9,6 +9,7 @@ import zipfile
 
 import numpy as np
 
+import k5_field
 import k5_loss
 import k5_study
 import loop_data as data
@@ -26,10 +27,23 @@ ADD=24
 LIMIT=144
 RESEARCH='pc-research-only'
 FILE='연구후보.npz'
+FIELD_FILE='운행조건실험.npz'
 RECEIPT='평가.json'
 
 
-def commit(db,state,*,result=None,weights=None,bank=None,problem=None):
+def experiment(db,detail):
+    """Never conflate an experimental head with the selected trajectory."""
+    if not detail.get('field_weights'):
+        return None
+    row = db.execute('SELECT digest,weights FROM field_trial WHERE id=1').fetchone()
+    if (not row or row[0]!=detail['field_weights'] or data.digest(row[1])!=row[0]
+            or detail.get('enabled') is not False or detail.get('mode')!=RESEARCH):
+        raise ValueError('운행 조건 실험 가중치가 평가 기록과 다릅니다.')
+    data.read_model(row[1])
+    return row[1]
+
+
+def commit(db,state,*,result=None,weights=None,bank=None,problem=None,field_weights=None):
     """CAS against the current checkpoint. Do not reserialize its two models."""
     row=db.execute('SELECT meta FROM live WHERE id=1').fetchone()
     stored=json.loads(row[0]) if row else {}
@@ -44,6 +58,10 @@ def commit(db,state,*,result=None,weights=None,bank=None,problem=None):
                 or result['weights']!=data.digest(weights) or result['bank']!=data.digest(bank)
                 or result['mode']!=RESEARCH or result['enabled'] is not False):
             raise ValueError('경로 검증 기록이 일치하지 않습니다.')
+        if field_weights is not None:
+            data.read_model(field_weights)
+        if result.get('field_weights')!=(data.digest(field_weights) if field_weights is not None else None):
+            raise ValueError('운행 조건 실험 결과가 일치하지 않습니다.')
         updated.pop('transfer_issue',None)
         updated['transfer']=result
     with db:
@@ -55,6 +73,13 @@ def commit(db,state,*,result=None,weights=None,bank=None,problem=None):
         else:
             db.execute('INSERT OR REPLACE INTO trajectory VALUES (1,?,?,?)',
                        (data.digest(data.encode(result)),weights,bank))
+            db.execute('CREATE TABLE IF NOT EXISTS field_trial (id INTEGER PRIMARY KEY CHECK(id=1), '
+                       'digest TEXT NOT NULL, weights BLOB NOT NULL)')
+            if field_weights is not None:
+                db.execute('INSERT OR REPLACE INTO field_trial VALUES(1,?,?)',
+                           (result['field_weights'],field_weights))
+            else:
+                db.execute('DELETE FROM field_trial WHERE id=1')
             store.event(db,'transfer',result)
     return updated
 
@@ -72,6 +97,7 @@ def restore(db,state):
             or data.digest(row[2])!=detail['bank']):
         raise ValueError('별도 경로 학습의 가중치 또는 기록을 확인하세요.')
     data.read_model(row[1])
+    experiment(db,detail)
     with np.load(io.BytesIO(row[2]),allow_pickle=False) as f:
         bank=corpus.merge(None,dict(f),LIMIT)
     if (len(bank['id'])!=detail['virtual_samples'] or len(set(bank['id']))!=detail['virtual_turns']
@@ -80,12 +106,16 @@ def restore(db,state):
     return row[1],bank
 
 
-def export(root,detail,weights):
+def export(root,detail,weights,field_weights=None):
     if detail['weights']!=data.digest(weights) or detail['enabled'] is not False or detail['mode']!=RESEARCH:
         raise ValueError('PC 연구용 모델 해시를 확인하세요.')
     folder=root/corpus.DIRECTORY
     # The DB is authoritative. Publish the matching receipt last, repair
     # interrupted writes from the committed row on the next launch.
+    if detail.get('field_weights')!=(data.digest(field_weights) if field_weights is not None else None):
+        raise ValueError('운행 조건 실험 파일이 일치하지 않습니다.')
+    if field_weights is not None:
+        data.atomic(folder/FIELD_FILE,field_weights)
     data.atomic(folder/FILE,weights)
     data.write(folder/RECEIPT,detail)
 
@@ -97,6 +127,7 @@ class Trainer:
         self.bank=bank
         self.ready=False
         self.cache=None
+        self.field=None
         self.controls=None
         self.source=None
         self.key=None
@@ -118,9 +149,12 @@ class Trainer:
                 raise ValueError('선발 모델이 현재 저장본과 다릅니다.')
             if prior and prior['evidence']!=evidence:
                 raise ValueError('기준 주행 또는 수동 학습 자료가 변경됐습니다.')
+            selection=k5_field.select(self.home,rows['route'])
+            source_id=selection[3] if selection else None
             if (prior and prior.get('revision')==k5_loss.REVISION
+                    and prior.get('field',{}).get('source')==source_id
                     and state['cycle']<prior['cycle']+INTERVAL):
-                export(signal.root,prior,weights)
+                export(signal.root,prior,weights,experiment(db,prior))
                 if state.get('transfer_issue'):
                     # Re-publish only. Do not count another fit or advance the stream.
                     return clear_issue(db,state)
@@ -147,12 +181,20 @@ class Trainer:
                 self.cache=evaluation.prepare(rows,cases,signal.check)
                 self.controls,self.source=controls,source
                 self.key=evidence
+            if (self.field or {}).get('source')!=source_id:
+                signal.report('실차 운행 조건','검증한 최근 주행에서 페달 해제와 토크 여유를 집계합니다.')
+                self.field=k5_field.profile(selection,signal.check)
             signal.report('K5 조향 검증','주행별로 분리해 토크 제한 후의 반응을 비교합니다.')
             variants,report=evaluation.compare_variants(winner,rows,self.cache,bank,signal.check,
-                                                        controls=self.controls)
+                                                        controls=self.controls,field=self.field)
             # Seal the fitted candidate before reading any later observations.
             weights=data.bytes_of(variants['combined'])
             data.read_model(weights)
+            field_weights=None
+            if 'field' in variants:
+                field_weights=data.bytes_of(variants['field'])
+                data.read_model(field_weights)
+                report['field_weights']=data.digest(field_weights)
             signal.check()
             signal.report('추가 주행 확인','학습에 포함되지 않은 주행에서만 재생합니다.')
             report['followup']=followup.assess(self.home,self.info,rows,variants,signal.check)
@@ -167,8 +209,8 @@ class Trainer:
                         refreshed=refresh,torque_samples=len(bank.get('k5_state',[])),
                         added=count,total=count+(prior['total'] if prior else 0))
             signal.check()
-            state=commit(db,state,result=result,weights=weights,bank=blob)
-            export(signal.root,result,weights)
+            state=commit(db,state,result=result,weights=weights,bank=blob,field_weights=field_weights)
+            export(signal.root,result,weights,field_weights)
             return state
         except (ValueError,KeyError,IndexError,TypeError,AttributeError,OSError,OverflowError,
                 zipfile.BadZipFile,EOFError,np.linalg.LinAlgError,FloatingPointError) as exc:
