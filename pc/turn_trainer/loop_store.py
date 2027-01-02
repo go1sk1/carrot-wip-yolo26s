@@ -157,7 +157,7 @@ def event(db,kind,detail):
     db.execute('INSERT INTO log(t,kind,detail) VALUES (?,?,?)',(time.time(),kind,data.encode(detail).decode()))
 
 
-def commit(db,state,learner,winner,kind,detail,batch=None,save=False):
+def commit(db,state,learner,winner,kind,detail,batch=None,save=False,*,experiment=None):
     """The model, replay, launch counters and history always advance together."""
     a=data.bytes_of(learner)
     b=data.bytes_of(winner)
@@ -169,6 +169,9 @@ def commit(db,state,learner,winner,kind,detail,batch=None,save=False):
             raw=data.pack(**batch)
             db.execute('INSERT INTO replay VALUES (?,?,?)',(st['cycle'],data.digest(raw),raw))
             db.execute('DELETE FROM replay WHERE id<=?',(st['cycle']-24,))
+        if experiment is not None:
+            import loop_field_fit
+            loop_field_fit.persist(db,st,experiment)
         if save:
             db.execute('INSERT INTO saved VALUES (?,?,?)',(st['cycle'],st['winner'],b))
             db.execute('DELETE FROM saved WHERE id NOT IN (SELECT id FROM saved ORDER BY id DESC LIMIT 8)')

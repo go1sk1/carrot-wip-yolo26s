@@ -8,7 +8,7 @@ import time
 import numpy as np
 
 import k5_control
-import k5_field
+import loop_field_fit
 import loop_data as data
 import loop_fit as fit
 import loop_pool
@@ -275,6 +275,11 @@ def execute(home,signal,limit=None):
                 if yes:
                     winner=model
                     state=dict(state,best_at=step,best_count=state['best_count']+1,winner_drift=state['drift'])
+                # Finalize the ordinary choice before the optional test. The
+                # test has no path to the winner, its next road, or the teacher.
+                review=loop_field_fit.review(db,state,model,dev,signal,steering_comparison,steering_veto)
+                if review:
+                    state=dict(state,field_review=review)
                 state=dict(state,dev_road=dev['next'],dev_turns=state['dev_turns']+SELECT,
                            last_check=step,selection=strip(dev))
                 state=store.commit(db,state,model,winner,'select',dev,save=yes)
@@ -313,10 +318,12 @@ def execute(home,signal,limit=None):
             t=time.time()
             batch,metrics,hard=learn(state,model,signal)
             signal.report('가중치 갱신',f'{step+1:,}회차  ·  새 표본 {len(batch["x"]):,}개')
-            previous,training,used=k5_field.training_batches(state,replay(parts),batch)
-            if used:
-                metrics['field_training']=used
-            model,draws=fit.fit(model,bank,previous,training,step+1,signal.check)
+            previous=replay(parts)
+            baseline=model
+            model,draws=fit.fit(baseline,bank,previous,batch,step+1,signal.check)
+            experiment,receipt=loop_field_fit.experiment(db,state,baseline,bank,previous,batch,signal.check)
+            if receipt:
+                metrics['field_training']=receipt
             drift=fit.drift(base,model,bank)
             metrics.update(seconds=time.time()-t,draws=draws,drift=drift)
             if not np.isfinite(drift['peak']) or drift['peak']>1.0:
@@ -325,7 +332,7 @@ def execute(home,signal,limit=None):
                        turns=state['turns']+metrics['n'],discarded=state['discarded']+metrics['discarded'],
                        teacher=state['teacher']+metrics['interventions'],retry=state['retry']+metrics['retry'],
                        drift=drift,draws=state['draws']+draws,train=strip(metrics))
-            state=store.commit(db,state,model,winner,'train',metrics,batch=batch)
+            state=store.commit(db,state,model,winner,'train',metrics,batch=batch,experiment=experiment)
             signal.run=state
             parts=(parts+[batch])[-24:]
             signal.report('회차 저장',f'{step+1:,}회차  ·  독립 저장 완료')

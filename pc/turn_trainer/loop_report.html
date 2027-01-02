@@ -166,8 +166,14 @@ function showReplay(){
   if(trial){
    summary+='수동 시범 분리 검증에서 운행 조건 실험 모델은 기존 V5 대비 목표가 '+num(trial.target_ticks)+'주기, 제한 후 토크가 '+num(trial.changed_ticks)+'주기 달랐습니다. 예상 핸들각 차이가 0.1° 이상인 회전은 '+num(trial.moved_turns)+'건입니다. ';
   }else summary+='유효한 관측이 부족해 실험 모델을 만들지 않았습니다. ';
-  const batch=r.train?.field_training;
-  if(batch)summary+='직전 학습에서 새 가상 주행과 재사용 표본 중 '+num(batch.samples)+'개의 운행 조건을 비교했습니다. '+num(batch.raised)+'개는 비중을 높이고 '+num(batch.lowered)+'개는 낮췄습니다. ';
+  const batch=r.train?.field_training, paired=r.field_review;
+  if(batch?.mode==='paired-pc-only'&&batch.enabled===false&&batch.samples)summary+='별도 실험에서만 '+num(batch.samples)+'개 표본의 비중을 비교했습니다. '+num(batch.raised)+'개는 높이고 '+num(batch.lowered)+'개는 낮췄습니다. ';
+  if(paired?.mode==='paired-pc-only'&&paired.enabled===false&&paired.steering){
+   const z=paired.steering;
+   summary+=num(paired.cycle)+'회차 토크 제한 후 가상 비교에서 같은 '+num(z.old.n)+'개 코스 중 기본 학습은 '+num(z.old.success)+'개, 운행 조건 실험은 '+num(z.new.success)+'개를 통과했습니다. 기존에 통과한 코스 중 '+num(z.losses)+'개를 놓쳤습니다. ';
+   summary+=paired.problems.length?'개선 기준 미충족 · 기본 학습 유지. ':'기본 학습과 분리한 비교 결과입니다. ';
+  }else if(paired?.error||batch?.problem)summary+='별도 비교 자료 확인 필요 · 기본 학습 유지. ';
+  summary+='실험 모델은 기본 학습의 다음 표본 수집과 선발에 사용하지 않습니다. ';
   if(trial&&x.field_weights===x.prior)summary+='이번 실험에서는 기존 선발 가중치를 유지했습니다. ';
   txt('fieldK5',summary+'PC 실험용이며 콤마에 자동 적용되지 않습니다.');
  }
