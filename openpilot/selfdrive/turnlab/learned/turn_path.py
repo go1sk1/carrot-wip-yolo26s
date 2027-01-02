@@ -7,31 +7,34 @@ WIDTH = 128
 HIDDEN = 64
 
 
-def _embedding(base,x,ctx):
+def _embedding(base,x,ctx,hidden=None):
     # Reuse both trained hidden layers, without feeding back commanded steering,
     # predicted steering, map coordinates, a route index or a simulation clock.
-    vectors = []
-    for side in ('visual','vehicle'):
-        m = base[side]
-        vectors.append(np.tanh(tr.standardize(x,m)@m['w1']+m['b1']))
+    # The C3X has just evaluated these experts for this same batch.
+    # Reuse only those local activations. Training can compute them here.
+    if hidden is None:
+        hidden = []
+        for side in ('visual','vehicle'):
+            m = base[side]
+            hidden.append(np.tanh(tr.standardize(x,m)@m['w1']+m['b1']))
     v = x[:,8:9]
     signals = np.column_stack((v/3.,x[:,11]*1.7,ctx[:,0]*1.8,ctx[:,3:5]*1.4,
                                x[:,9]/.55,x[:,10]/270.,x[:,[1,5]]/.8,x[:,[2,6]]/400.))
-    return np.hstack([signals,*[.15*v for v in vectors]]).astype(np.float32)
+    return np.hstack([signals,*[.15*v for v in hidden]]).astype(np.float32)
 
 
-def _inputs(net,base,x,ctx):
+def _inputs(net,base,x,ctx,hidden=None):
     image = (x[:,tr.N_STATE:]-net['mean']) @ net['basis']
-    return np.hstack((np.clip(image,-4.,4.),_embedding(base,x,ctx))).astype(np.float32)
+    return np.hstack((np.clip(image,-4.,4.),_embedding(base,x,ctx,hidden))).astype(np.float32)
 
 
 def _distance(x):
     return np.maximum(1.,x[:,8:9])*tr.TIMES
 
 
-def direct(net,base,features):
+def direct(net,base,features,*,hidden=None):
     x = features['x']
-    z = _inputs(net,base,x,features['turn_context'])
+    z = _inputs(net,base,x,features['turn_context'],hidden)
     for layer in ('1','2'):
         z = np.tanh(z@net['w'+layer]+net['b'+layer])
     y = (z@net['w3']+net['b3'])*net['std']+net['offset']

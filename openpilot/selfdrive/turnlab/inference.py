@@ -138,9 +138,11 @@ def prepare(net, features, *, with_wheel=False):
             or not np.isfinite(x).all() or not np.isfinite(base).all()):
         raise ValueError('turnlab inputs')
     results = []
+    hidden = []
     for key in ('visual','vehicle'):
         expert = net[key]
         positions,latent = tr.run_net(expert,x,base,with_hidden=True)
+        hidden.append(latent)
         angle = None
         if with_wheel:
             h = expert['wheel_head']
@@ -151,7 +153,7 @@ def prepare(net, features, *, with_wheel=False):
     origin,wheel = turn_memory.predict(net['memory'],features,
             pb+w[:,:,None]*(pa-pb),wb+w*(wa-wb) if with_wheel else None)
     weight = turn_path.probability(net['path'],x)[:,None,None]
-    direct = turn_path.direct(net['path'],net,features)
+    direct = turn_path.direct(net['path'],net,features,hidden=hidden)
     motion,basis = _common_motion(net['motion'],features,origin)
     independent = weight*direct+(1.-weight)*motion
     return Prepared(independent,motion,weight,direct,wheel,basis)

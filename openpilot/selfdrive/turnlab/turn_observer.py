@@ -54,9 +54,10 @@ def eligible(speed, indicator, left=LEFT_KPH, right=RIGHT_KPH):
 def _stations(path, distance, *, earlier=None):
     """Resolve one or two ordered stations in a single validated pass."""
     path = np.asarray(path,dtype=float)
-    if (path.shape!=(6,2) or not 0.<distance<=12. or (earlier is not None and not 0.<earlier<distance)
-            or not np.isfinite(path).all()):
+    if path.shape!=(6,2) or not 0.<distance<=12. or (earlier is not None and not 0.<earlier<distance):
         return None
+    # Every segment, including those beyond the station, must make
+    # finite forward progress. The length check rejects NaN and infinity.
     x=y=arc=0.
     end_point=previous=None
     for u,v in path.tolist():
@@ -121,13 +122,17 @@ def turn_side(indicator,speed,yaw,hand,comma,curvature=0.):
     if not side or side*curvature<=0.:
         return 0
     station=min(12.,1.7*speed)
-    pair=_reference(comma,station) if station>=4.5 else None
+    pair=_stations(comma,station,earlier=station-1.) if station>=4.5 else None
     if pair is None:
         return 0
-    reference,previous=pair
-    if side*reference[0][1]<=0. or side*(reference[0][1]-previous[1])<=0.:
+    end,previous=pair
+    if side*end[1]<=0. or side*(end[1]-previous[1])<=0.:
         return 0
-    return side
+    # Direction needs the tangent length check, but never its unit normal.
+    length=math.hypot(end[0]-previous[0],end[1]-previous[1])
+    if abs(length-.8)<1.e-12:
+        length=np.linalg.norm(np.asarray(end)-previous)
+    return side if math.isfinite(length) and length>=.8 else 0
 
 
 @lru_cache(maxsize=1)

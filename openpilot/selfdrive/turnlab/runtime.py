@@ -207,6 +207,12 @@ def run(root,display):
             if queued and record is None and reader.reason in HIDE:
                 replace(assist_contract.REQUEST,{})
                 queued = False
+            if assist_cfg:
+                # After the request, before the next SubMaster.update().
+                try:
+                    reader.complete_road()
+                except (ValueError,ArithmeticError,AttributeError,IndexError,TypeError,BufferError,RuntimeError):
+                    reader.reset('invalid',clear=True)
             if audit is not None:
                 audit_step(root,audit,reader,record,sm)
             if assist_cfg and sm.updated['controlsState']:

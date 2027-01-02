@@ -158,6 +158,7 @@ class ReadOnly:
         self.samples = None
         self.features = None
         self.assist = assist
+        self.pending_road = None
         self.prepared = None
         self.readout = None
 
@@ -167,6 +168,7 @@ class ReadOnly:
         self.readout = None
         self.voter.reset()
         if clear:
+            self.pending_road = None
             self.images.clear()
             self.history = History()
             self.last_image = self.last_model = 0
@@ -200,7 +202,15 @@ class ReadOnly:
         # geometry published later with the model we are waiting for.
         return next((row for row in reversed(self.history.roads) if row[0]<=stamp),None)
 
+    def complete_road(self):
+        """Materialize the next road observation before another frame can use it."""
+        if self.pending_road is not None:
+            published,exposure,md = self.pending_road
+            self.pending_road = None
+            self.history.roads.append((published,exposure,turn_scene.geometry(md)))
+
     def prepare_wide(self,now):
+        self.complete_road()
         if not self.assist or not self.images or now<self.blocked_until:
             return
         fid,stamp,image = self.images[-1]
@@ -223,6 +233,9 @@ class ReadOnly:
             self.prepared = ((fid,stamp),self.road_at(stamp),f,inference.prepare(self.net,f))
 
     def collect(self,sm,client):
+        # Some replay clients do not run the outer loop. Never let a queued
+        # geometry survive a second collect or a change of source.
+        self.complete_road()
         self.features = None
         self.readout = None
         now = self.now()
@@ -296,7 +309,12 @@ class ReadOnly:
             return
         self.last_model = ts
         stamp = candidates[0]
-        self.history.roads.append((pub,min(ts,stamp),turn_scene.geometry(md)))
+        # History.sample uses publication <= exposure. Geometry published
+        # strictly after this exposure is only an input to a future image.
+        # The native path, camera pairing and live permission still run now.
+        self.pending_road = (pub,min(ts,stamp),md)
+        if not self.assist or pub<=stamp:
+            self.complete_road()
         found = [im for k,t,im in self.images if (k,t)==(wide,stamp)]
         if len(found)!=1:
             self.reason = 'image_wait'
