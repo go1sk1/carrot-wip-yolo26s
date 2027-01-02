@@ -62,7 +62,7 @@ Carrot Web provides:
 - **Profiles** to save and restore named groups of values
 - **Compare** to inspect a profile or backup before applying it
 - **Reset** to restore the catalog defaults
-- **File and QR backups** from the tools screen
+- **File and QR backups** are available on the tools screen. Restoring an older backup preserves the route sequence. [Five counters stay on the device](carrot-web.md#settings-backup-and-restore).
 
 A full reset or a backup from another vehicle can change many values at once. Save the current settings as both a profile and a file first.
 
@@ -301,7 +301,7 @@ Stock-navigation curve deceleration and junction acceleration assistance default
 
 [Carrot Cruise Mode](cruise-gap.md#carrot-cruise) 0 keeps standard control. In mode 3, set [LFA Button Mode](buttons-presets.md#button-modes) to 2, then tap and release LFA. Gray **Carrot** on comma four means standby. Engage regular cruise separately. With CarrotPilot controlling speed, the label turns green when Parallax assists, for example on approach to a signal stop or a guided turn.
 
-With NOO v8 in mode 3, both models and radar can agree to assist with slowing behind a moving lead during gray standby. There is no separate switch. V4.4.6 highway lane centering requires eligible Parallax steering. Mode 1 and deceleration-only sections exclude it. Review the version and cautions in the [model dialog](carrot-web.md).
+With NOO v8 in mode 3, both models and radar can agree to assist with slowing behind a moving lead during gray standby. There is no separate switch. V4.4.8 highway lane centering requires eligible Parallax steering. Mode 1 and deceleration-only sections exclude it. Review the version and cautions in the [model dialog](carrot-web.md).
 
 `MyDrivingMode` is `1` eco, `2` safe, `3` normal, or `4` high speed. High-speed mode ignores traffic-light control and increases acceleration tendency, so read its behavior before selecting it.
 
@@ -341,7 +341,7 @@ These settings describe the car, harness, and device hardware configuration. Do 
 > [!CAUTION]
 > Incorrect `HyundaiCameraSCC`, `CanfdHDA2`, `EnableRadarTracks`, `CarrotRadarMode`, `CarrotRadarCutInSensitivity`, or `SpeedFromPCM` values can change vehicle identification, SCC, radar, or longitudinal behavior. Confirm the vehicle, model year, HDA generation, harness location, and whether stock ACC is retained.
 
-`NaviLimitDisplay` defaults to off. Restart after changing it. On compatible classic CAN Hyundai/Kia vehicles with camera SCC and openpilot longitudinal control, the option applies while the stock cluster shows `AUTO`. When the selected and displayed speeds match the stock navigation limit, both `AUTO` and the digits turn green. During camera slowdown, only `AUTO` turns green. Existing blinking and driver alerts remain active.
+`NaviLimitDisplay` defaults to off. Restart after changing it. On compatible classic CAN Hyundai/Kia vehicles with camera SCC and openpilot longitudinal control, the option applies while the stock cluster shows `AUTO`. When the selected and displayed speeds match the stock navigation limit, both `AUTO` and the digits turn green. During camera slowdown, only `AUTO` turns green. While the set speed matches the limit, the green display stays on without the camera blink; other blinking and driver alerts are unchanged.
 
 The display requires a 4-byte `LFAHDA_MFC` and compatible 8-byte `SCC11` and `Navi_HU` messages. CAN-FD and mph clusters are excluded. The previous display returns when stock AUTO is off or data expires. Acceleration, braking and steering are unchanged.
 
@@ -554,6 +554,8 @@ Other:
 ## Signal Assistance Mode (Trial)
 
 `SignalAssistMode` defaults to `0`, which disables signal assistance. With a 1344×760 road camera, mode `1` enables recognition, display, alerts and the stopped-red departure veto. Mode `2` also enables moving-red preparation.
+
+With signal assistance enabled, traffic light and lead brake light processing pauses after one second at rest in Park with driving assistance off and both pedals released. Pressing either pedal or shifting out of Park resumes processing. Observation continues when stopped in Drive.
 
 **On comma 3 and 3X devices with a 1928×1208 road camera, modes 1 and 2 only analyze the video and display signal colors.** These observations cannot hold the vehicle or request deceleration. Check the actual light for your lane before proceeding.
 

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from openpilot.selfdrive.controls.lib.lane_model_speed import LaneModelSpeedGuard
+from openpilot.selfdrive.turnlab.assist import TurnAssist
 from opendbc.car.lateral_geometry import LateralGeometry
 
 
@@ -51,6 +52,7 @@ def make_planner(cp=None):
     'Params': lambda: params,
     'LateralMpc': StubMpc,
     'LanePlanner': StubLanePlanner,
+    'TurnAssist': TurnAssist,
     'LaneModelSpeedGuard': LaneModelSpeedGuard,
     'LateralGeometry': LateralGeometry,
     'time': SimpleNamespace(monotonic=lambda: 0),

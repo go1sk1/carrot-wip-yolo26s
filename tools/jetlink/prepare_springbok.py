@@ -20,7 +20,7 @@ from tools.jetlink import update_host  # noqa: TID251  Standalone Jetson tools.
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = ROOT / 'openpilot/selfdrive/modeld/model_catalog'
 MODEL = '833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432'
-HOST = 'db046c12b59cd8311471adb6fa7a37c81b0b16e1'
+HOST = '0df578d865e09b5aebdfc5ae1b5abeb126c8083e'
 
 
 def read_catalog(directory=CATALOG):

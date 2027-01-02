@@ -61,7 +61,7 @@ def test_ui_updates_onroad_policy_even_without_a_render(big_ui, device_type):
     "ensure_ui_sched_other": lambda: events.append("sched_other"),
     "gui_app": SimpleNamespace(init_window=lambda _: None, render=lambda: iter([True, False, True])),
     "ui_state": ui_state, "MainLayout": lambda: None, "MiciMainLayout": lambda: None,
-    "ImpactDashcamPrompt": lambda: SimpleNamespace(render=lambda: None),
+    "ImpactDashcamPrompt": lambda: SimpleNamespace(notice={}, render=lambda: None),
   })
   run(None)  # no native renderer
   assert events == ["gc_disabled", (0,), "sched_other"]

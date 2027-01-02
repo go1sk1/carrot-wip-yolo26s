@@ -3,7 +3,7 @@
   "abi": 3,
   "arch": "aarch64",
   "rust": "1.94.1",
-  "inputs": "d58c4bd0cecc82c62230c1a600409f5248109c58dbccc483420fc3a6547d8f32",
+  "inputs": "e122d90d2ee52d46966603f8979f8bc477c7d55b1a61d0c32c3a43d311149812",
   "shared": "6f10c9a57730e82cc94546729b8d6c5a2672e2d0fabe394378b0e3096c126162",
   "host": "ecd0eedb54360bcef2c4c16b14360d9cece26822d18773c1b1db3e7c84026cde",
   "assets": [
@@ -16,7 +16,7 @@
     "images/experimental.png"
   ],
   "files": {
-    "libcarrot_onroad.so": "cef5a960eea5420266571a062cb68cecf760d32e49e7913c679ac72e4e674a6f"
+    "libcarrot_onroad.so": "1e31a05c73e2a4d25991f1ea9caca54200eff5d2108d8872765d79a257515b8e"
   },
   "messages": {
     "Event": [
@@ -2591,6 +2591,7 @@
       "parallaxScene @28:ParallaxScene",
       "modelRequests @29:ModelRequests",
       "nooReadout @30:NooReadout",
+      "readyForecast @31:ReadyForecast",
       "lateralPlannerSolutionDEPRECATED @25:Deprecated.LateralPlannerSolution",
       "deprecated:group"
     ],
@@ -2609,6 +2610,15 @@
       "yStd @5:List(Float32)",
       "yawStd @6:List(Float32)",
       "yawRateStd @7:List(Float32)"
+    ],
+    "log.capnp/struct ModelDataV2/struct ReadyForecast": [
+      "present @0:Bool",
+      "sourceFrame @1:UInt32",
+      "sourceEof @2:UInt64",
+      "accel @3:Float32",
+      "speed3 @4:Float32",
+      "speed5 @5:Float32",
+      "parkedTest @6:Bool"
     ],
     "log.capnp/struct ModelDataV2/struct NooReadout": [
       "present @0:Bool",

@@ -219,6 +219,8 @@ After deleting logs or videos, Carrot Web cannot replay or upload them for analy
 
 ### Settings backup and restore
 
+Both versions of Carrot Web omit the next route number, total onroad and offroad time, and the route count and onroad time recorded at the last update. Restoring an older file or QR code skips these five values. Existing route numbers and dates stay unchanged.
+
 The page provides file backup/restore, QR backup/restore, setting-value copy, and a full value view. Compare current and backup values before restoring. A backup from another vehicle or an older branch can have different meaning or recommended ranges even when parameter names match.
 
 ### System command field
@@ -316,7 +318,7 @@ The optional CD210 signal observer is unavailable on Scarab and K-model Nav.
 
 The shared eGPU and Jetson choices are N16 Nav (default), Flip Flop, Light speed, Light speed 2, Springbock and Springbock NOO v8.
 
-When either Springbock option is selected or in use, the model dialog displays [Parallax](cruise-gap.md) cautions. Expand the version line to review V4.4.6 training changes and map use. The model can drift on highways and may fail to stop for pedestrians. The version shown comes from the software installed on comma.
+When either Springbock option is selected or in use, the model dialog displays [Parallax](cruise-gap.md) cautions. Expand the version line to review V4.4.8 training changes and map use. The model can drift on highways and may fail to stop for pedestrians. The version shown comes from the software installed on comma.
 
 A USB connection alone does not guarantee a compatible Jetson runtime. The internal model stays in use if the profiles do not match. The new v8 runtime can serve standard Springbock + Parallax at the same version without running v8 route corrections. Switching from the standard runtime to v8 requires its dedicated files. Park, switch off the ignition, connect to the internet and update and restart both devices.
 
